@@ -38,7 +38,7 @@ use crate::{
     IntoView, Widget, WidgetLayout, WidgetLook,
     entry::{Composed, Preedit, Secret},
     tree::Place,
-    view::{Keystroke, Kind, Modifiers, Paint, View},
+    view::{Keystroke, Kind, Length, Modifiers, Paint, View},
 };
 
 /// Minimum and natural default size for a [`CodeEditor`] widget.
@@ -539,6 +539,7 @@ pub(crate) struct CodeEditorSpec<M> {
     pub(crate) dark_mode: bool,
     pub(crate) accent_color: Color,
     pub(crate) warning_color: Color,
+    pub(crate) scroll_insets: (f32, f32),
 }
 
 impl<M> CodeEditorSpec<M> {
@@ -593,6 +594,7 @@ impl<M> CodeEditorSpec<M> {
             dark_mode: self.dark_mode,
             accent_color: self.accent_color,
             warning_color: self.warning_color,
+            scroll_insets: self.scroll_insets,
         }
     }
 
@@ -647,6 +649,7 @@ pub fn code_editor<M>(handle: &CodeEditorHandle) -> CodeEditor<M> {
         dark_mode: false,
         accent_color: [0.2, 0.55, 0.85, 1.0],
         warning_color: [0.9, 0.65, 0.04, 1.0],
+        scroll_insets: (0.0, 0.0),
     };
     CodeEditor(
         crate::view::view_of(Kind::CodeEditor(Box::new(spec)))
@@ -751,6 +754,22 @@ impl<M> CodeEditor<M> {
     pub fn on_scroll(self, on_scroll: impl Fn(f32, f32) -> M + 'static) -> Self {
         self.edit_spec(|spec| spec.on_scroll = Some(Rc::new(on_scroll)))
     }
+
+    /// Keeps line 1 clear of `top` (such as a floating toolbar) and the last
+    /// line clear of `bottom` (such as floating bottom controls), letting
+    /// scrolled lines and the gutter flow behind those regions while aligning
+    /// hit-testing, caret reveal, and overlay scrollbars to the insets.
+    pub fn scroll_insets(self, top: impl Into<Length>, bottom: impl Into<Length>) -> Self {
+        let clean = |value: f32| {
+            if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let insets = (clean(top.into().0), clean(bottom.into().0));
+        self.edit_spec(|spec| spec.scroll_insets = insets)
+    }
 }
 
 impl<M> From<CodeEditor<M>> for View<M> {
@@ -846,9 +865,11 @@ impl<M> CodeEditorNode<M> {
                 state.scroll_y.to_bits(),
             )
         };
+        let mut layout = LineLayoutCache::default();
+        layout.set_insets(spec.scroll_insets);
         Self {
             spec,
-            layout: LineLayoutCache::default(),
+            layout,
             highlights: HighlightCache::default(),
             bars: CodeEditorBars::default(),
             match_index,
@@ -868,13 +889,20 @@ impl<M> CodeEditorNode<M> {
         let wrap_changed = self.spec.word_wrap != new_spec.word_wrap;
         let gutter_changed = self.spec.show_line_numbers != new_spec.show_line_numbers;
         let tab_width_changed = self.spec.tab_width != new_spec.tab_width;
+        let insets_changed = self.spec.scroll_insets.0.to_bits()
+            != new_spec.scroll_insets.0.to_bits()
+            || self.spec.scroll_insets.1.to_bits() != new_spec.scroll_insets.1.to_bits();
         let same_highlighter = match (&self.spec.highlighter, &new_spec.highlighter) {
             (Some(old), Some(new)) => Rc::ptr_eq(old, new),
             (None, None) => true,
             _ => false,
         };
-        let layout_changed =
-            font_changed || wrap_changed || gutter_changed || tab_width_changed || !same_handle;
+        let layout_changed = font_changed
+            || wrap_changed
+            || gutter_changed
+            || tab_width_changed
+            || insets_changed
+            || !same_handle;
         let look_changed = layout_changed
             || !same_highlighter
             || self.spec.shade_alternate_lines != new_spec.shade_alternate_lines
@@ -889,6 +917,7 @@ impl<M> CodeEditorNode<M> {
                 != new_spec.warning_color.map(f32::to_bits);
         self.spec = new_spec;
         self.spec.sync_buffer_options();
+        self.layout.set_insets(self.spec.scroll_insets);
         self.match_index = MatchIndex::of(&self.spec.highlights);
         if font_changed {
             self.font = build_editor_font(self.spec.font_family.as_deref(), self.spec.font_size);
@@ -964,7 +993,7 @@ impl<M> CodeEditorNode<M> {
                 self.spec.word_wrap,
                 metrics.text_width,
             );
-            state.scroll_y = (line_top - layout::PAD_Y).clamp(0.0, metrics.max_scroll_y);
+            state.scroll_y = (line_top - metrics.pad_top()).clamp(0.0, metrics.max_scroll_y);
         }
         let reveal = std::mem::take(&mut state.reveal_caret);
         if reveal != RevealCaret::None {
@@ -994,8 +1023,12 @@ impl<M> CodeEditorNode<M> {
             let geometry_changed = self.shape_visible_range(state, visible.clone(), typesetter);
             if !geometry_changed
                 && (!self.spec.word_wrap
-                    || layout::has_vertical_scrollbar(metrics.total_height, viewport.1)
-                        == self.layout.vbar_reserved())
+                    || layout::has_vertical_scrollbar(
+                        metrics.total_height,
+                        viewport.1,
+                        metrics.top_inset,
+                        metrics.bottom_inset,
+                    ) == self.layout.vbar_reserved())
             {
                 state.scroll_x = if self.spec.word_wrap {
                     0.0
@@ -1057,7 +1090,12 @@ impl<M> CodeEditorNode<M> {
             return None;
         }
         let exact_h = self.layout.total_height(buffer, true, metrics.text_width);
-        let needs_vbar = layout::has_vertical_scrollbar(exact_h, viewport.1);
+        let needs_vbar = layout::has_vertical_scrollbar(
+            exact_h,
+            viewport.1,
+            metrics.top_inset,
+            metrics.bottom_inset,
+        );
         if needs_vbar == self.layout.vbar_reserved() {
             return None;
         }
@@ -1152,7 +1190,9 @@ impl<M> CodeEditorNode<M> {
         } else {
             self.preferred_visual_x = None;
             let line_h = self.layout.line_height().max(1.0);
-            let page_lines = ((viewport.1 / line_h).floor() as usize)
+            let usable_h =
+                (viewport.1 - self.spec.scroll_insets.0 - self.spec.scroll_insets.1).max(line_h);
+            let page_lines = ((usable_h / line_h).floor() as usize)
                 .saturating_sub(1)
                 .max(1);
             let mut state = self.spec.handle.borrow_mut();
@@ -1423,14 +1463,16 @@ impl<M> CodeEditorNode<M> {
         typesetter: &mut Typesetter,
     ) {
         let metrics = self.current_metrics(place.width, place.height, typesetter);
+        let top_edge = metrics.top_inset;
+        let bottom_edge = (place.height - metrics.bottom_inset).max(top_edge);
         let clamped_local = (
             local
                 .0
                 .clamp(metrics.text_x, place.width.max(metrics.text_x)),
-            local.1.clamp(0.0, place.height.max(0.0)),
+            local.1.clamp(top_edge, bottom_edge),
         );
-        let outside = local.1 < 0.0
-            || local.1 > place.height
+        let outside = local.1 < top_edge
+            || local.1 > bottom_edge
             || (!self.spec.word_wrap && (local.0 < metrics.text_x || local.0 > place.width));
         let wake = {
             let mut state = self.spec.handle.borrow_mut();
@@ -1483,7 +1525,9 @@ impl<M> CodeEditorNode<M> {
         told: &mut Vec<M>,
     ) -> (bool, bool) {
         let metrics = self.current_metrics(place.width, place.height, typesetter);
-        let depth_y = crate::focus::outside_edge_depth(local.1, 0.0, place.height);
+        let top_edge = metrics.top_inset;
+        let bottom_edge = (place.height - metrics.bottom_inset).max(top_edge);
+        let depth_y = crate::focus::outside_edge_depth(local.1, top_edge, bottom_edge);
         let depth_x = if self.spec.word_wrap {
             0.0
         } else {

@@ -1031,7 +1031,10 @@ impl<M> Node<M> {
 
     pub(crate) fn tell_scroll_past_top(&mut self, told: &mut Vec<M>) {
         if !self.holds.laid_out
-            || (!self.holds.scroll && !self.holds.anchors && self.told_past_top != Some(true))
+            || (!self.holds.scroll
+                && !self.holds.entry
+                && !self.holds.anchors
+                && self.told_past_top != Some(true))
         {
             return;
         }
@@ -1051,12 +1054,15 @@ impl<M> Node<M> {
     }
 
     fn any_vertical_scroll_past_top(&self) -> bool {
-        if !self.holds.scroll {
+        if !self.holds.scroll && !self.holds.entry {
             return false;
         }
         if matches!(
             &self.shown,
             Shown::Scroll(scrolled) if scrolled.axis == Axis::Down && scrolled.offset > 0.5
+        ) || matches!(
+            &self.shown,
+            Shown::CodeEditor(editor) if editor.scroll_offset().1 > 0.5
         ) {
             return true;
         }

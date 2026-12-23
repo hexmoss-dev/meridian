@@ -27,6 +27,7 @@ Give every `scroll` view (or its enclosing page) bounded height via `.expand()`,
 - Call `.sorted(active, on_sort)` to enable clickable column headers with sort arrows. Set `.sort_desc_first()` on numeric columns like size or memory.
 - Call `.row_selected(|row| ...)` (or `.selection(&selection)`) to highlight chosen rows.
 - Call `.tree(|row| ...)` returning `TreeRow::branch(depth, expanded, toggle_msg)` or `TreeRow::leaf(depth)` to render hierarchical disclosure chevrons and depth indentation in column 0.
+- Call `.top_clearance(toolbar_height(cx.style().corner_scale))` on a `Page::under_toolbar()` page so the sticky column headers sit below the floating toolbar and scrolled rows flow beneath a unified frosted header band with a single bottom hairline.
 
 ```rust,ignore
 {{#include ../../../crates/meridian-toolkit-book/src/bin/guide-data.rs:table_tree}}

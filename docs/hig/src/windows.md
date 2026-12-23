@@ -99,6 +99,33 @@ when App Glass is off. Scrolled content clips crisply with no scroll-edge
 fade. A section's header can stay pinned under the toolbar while its rows are
 still in sight. Each page keeps where it was scrolled to.
 
+Every vertically scrollable page lets its content flow behind the floating
+toolbar through `Page::scrolled` or `Page::under_toolbar()`. A plain
+`Page::new` without `under_toolbar()` is reserved for fixed, non-scrolling
+layouts such as empty states or single-screen forms that fit inside the window.
+
+- Standard vertical pages use `Page::scrolled`, which applies top toolbar
+  clearance, bottom bar clearance, and the docked scrolled header band
+  automatically.
+- Pages that manage their own scroll container (such as a `LazyList`, a
+  `LazyGrid`, or a split document view) use `Page::under_toolbar()` paired
+  with `Scroll::scroll_insets` so content starts clear of the toolbar and
+  bottom controls while scrolling full-bleed behind them.
+- Data tables use `Page::under_toolbar()` with `Table::top_clearance` so the
+  sticky column header row sits directly below the floating toolbar and
+  scrolled rows flow behind a single unified top band ending in one bottom
+  hairline under the column headers, with no second divider between the
+  toolbar and the column titles.
+- Code editors use `Page::under_toolbar()` with `CodeEditor::scroll_insets`
+  so line 1 starts clear of the toolbar, scrolled lines and the line-number
+  gutter pass behind the frosted header band, and caret reveal and scrollbars
+  stay inside the unobstructed viewport.
+- A persistent top search bar or status strip directly below the toolbar uses
+  `Page::pinned`.
+- Custom canvases and viewports without a toolkit `Scroll` or `CodeEditor`
+  use `Page::under_toolbar()` and report scroll state through
+  `Page::scrolled_past_top(bool)`.
+
 A scrollbar lies over the content along its edge and takes no room from
 it. It shows while the content scrolls and while the pointer is near it,
 and goes a second after both stop. It is

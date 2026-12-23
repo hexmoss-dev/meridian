@@ -24,8 +24,14 @@ const SCROLLBAR_GUTTER: f32 = BAR_ROOM + BAR_SLIM + TEXT_PAD_LEFT;
 pub(crate) const GUTTER_PAD_LEFT: f32 = 10.0;
 pub(crate) const GUTTER_PAD_RIGHT: f32 = 10.0;
 
-pub(crate) fn has_vertical_scrollbar(total_height: f32, viewport_height: f32) -> bool {
-    (total_height - viewport_height).max(0.0) > 0.5 && viewport_height > BAR_SHORTEST
+pub(crate) fn has_vertical_scrollbar(
+    total_height: f32,
+    viewport_height: f32,
+    top_inset: f32,
+    bottom_inset: f32,
+) -> bool {
+    (total_height - viewport_height).max(0.0) > 0.5
+        && (viewport_height - top_inset - bottom_inset) > BAR_SHORTEST
 }
 
 pub(crate) fn has_horizontal_scrollbar(
@@ -48,17 +54,24 @@ pub(crate) struct ScrollbarTrack {
 
 impl ScrollbarTrack {
     pub(crate) fn vertical(metrics: ViewportMetrics, scroll_y: f32) -> Option<Self> {
-        if !has_vertical_scrollbar(metrics.total_height, metrics.height) {
+        if !has_vertical_scrollbar(
+            metrics.total_height,
+            metrics.height,
+            metrics.top_inset,
+            metrics.bottom_inset,
+        ) {
             return None;
         }
-        let track_len = (metrics.height - BAR_ROOM * 2.0).max(1.0);
+        let track_start = metrics.top_inset + BAR_ROOM;
+        let track_len =
+            (metrics.height - metrics.top_inset - metrics.bottom_inset - BAR_ROOM * 2.0).max(1.0);
         let ratio = (metrics.height / metrics.total_height.max(1.0)).clamp(0.0, 1.0);
         let thumb_len = (track_len * ratio).clamp(BAR_SHORTEST.min(track_len), track_len);
         let travel = (track_len - thumb_len).max(0.0);
-        let thumb_start = BAR_ROOM + travel * (scroll_y / metrics.max_scroll_y).clamp(0.0, 1.0);
+        let thumb_start = track_start + travel * (scroll_y / metrics.max_scroll_y).clamp(0.0, 1.0);
         Some(Self {
             axis: Axis::Down,
-            track_start: BAR_ROOM,
+            track_start,
             track_len,
             thumb_start,
             thumb_len,
@@ -124,11 +137,12 @@ pub(crate) fn scrollbar_at(
     local: (f32, f32),
 ) -> Option<ScrollbarTrack> {
     let vbar = ScrollbarTrack::vertical(metrics, scroll.1);
+    let v_end = (metrics.height - metrics.bottom_inset).max(metrics.top_inset);
     if let Some(track) = vbar
         && local.0 >= (metrics.width - BAR_REACH).max(0.0)
         && local.0 < metrics.width
-        && local.1 >= 0.0
-        && local.1 < metrics.height
+        && local.1 >= metrics.top_inset
+        && local.1 < v_end
     {
         return Some(track);
     }
@@ -138,8 +152,9 @@ pub(crate) fn scrollbar_at(
     } else {
         metrics.width
     };
-    if local.1 >= (metrics.height - BAR_REACH).max(0.0)
-        && local.1 < metrics.height
+    let h_bottom = (metrics.height - metrics.bottom_inset).max(0.0);
+    if local.1 >= (h_bottom - BAR_REACH).max(0.0)
+        && local.1 < h_bottom
         && local.0 >= metrics.gutter_width
         && local.0 < h_right
     {
@@ -199,6 +214,8 @@ pub(crate) enum RevealCaret {
 pub(crate) struct ViewportMetrics {
     pub(crate) width: f32,
     pub(crate) height: f32,
+    pub(crate) top_inset: f32,
+    pub(crate) bottom_inset: f32,
     pub(crate) gutter_width: f32,
     pub(crate) text_x: f32,
     pub(crate) text_width: f32,
@@ -206,6 +223,16 @@ pub(crate) struct ViewportMetrics {
     pub(crate) total_height: f32,
     pub(crate) max_scroll_x: f32,
     pub(crate) max_scroll_y: f32,
+}
+
+impl ViewportMetrics {
+    pub(crate) fn pad_top(self) -> f32 {
+        PAD_Y + self.top_inset
+    }
+
+    pub(crate) fn pad_bottom(self) -> f32 {
+        PAD_Y + self.bottom_inset
+    }
 }
 
 pub(crate) struct ShapedLine {
@@ -267,13 +294,14 @@ impl ShapedLine {
     }
 }
 
-#[derive(Default)]
 struct WrappedHeights {
     buffer_version: u64,
     wrap_width_bits: u32,
     line_height_bits: u32,
     char_advance_bits: u32,
     tab_width: usize,
+    pad_top: f32,
+    pad_bottom: f32,
     heights: Vec<f32>,
     block_sums: Vec<f64>,
     block_tops: Vec<f64>,
@@ -282,7 +310,36 @@ struct WrappedHeights {
     full_syncs: u64,
 }
 
+impl Default for WrappedHeights {
+    fn default() -> Self {
+        Self {
+            buffer_version: 0,
+            wrap_width_bits: 0,
+            line_height_bits: 0,
+            char_advance_bits: 0,
+            tab_width: 0,
+            pad_top: PAD_Y,
+            pad_bottom: PAD_Y,
+            heights: Vec::new(),
+            block_sums: Vec::new(),
+            block_tops: Vec::new(),
+            dirty_block: None,
+            #[cfg(test)]
+            full_syncs: 0,
+        }
+    }
+}
+
 impl WrappedHeights {
+    fn set_padding(&mut self, pad_top: f32, pad_bottom: f32) {
+        if self.pad_top.to_bits() != pad_top.to_bits() {
+            self.pad_top = pad_top;
+            if !self.block_tops.is_empty() {
+                self.dirty_block = Some(0);
+            }
+        }
+        self.pad_bottom = pad_bottom;
+    }
     fn sync(
         &mut self,
         buffer: &CodeBuffer,
@@ -353,7 +410,7 @@ impl WrappedHeights {
         self.block_sums.reserve(num_blocks);
         self.block_tops.clear();
         self.block_tops.reserve(num_blocks + 1);
-        let mut total = f64::from(PAD_Y);
+        let mut total = f64::from(self.pad_top);
         self.block_tops.push(total);
         let mut block_acc = 0.0_f64;
         let mut in_block = 0_usize;
@@ -412,11 +469,12 @@ impl WrappedHeights {
         };
         let num_blocks = self.block_sums.len();
         if self.block_tops.len() != num_blocks + 1 {
-            self.block_tops.resize(num_blocks + 1, f64::from(PAD_Y));
+            self.block_tops
+                .resize(num_blocks + 1, f64::from(self.pad_top));
         }
         let start = from_block.min(num_blocks);
         if start == 0 {
-            self.block_tops[0] = f64::from(PAD_Y);
+            self.block_tops[0] = f64::from(self.pad_top);
         }
         let mut acc = self.block_tops[start];
         for block in start..num_blocks {
@@ -428,7 +486,11 @@ impl WrappedHeights {
     fn line_top_f64(&mut self, line_idx: usize) -> f64 {
         self.flush_tops();
         if line_idx >= self.heights.len() {
-            return self.block_tops.last().copied().unwrap_or(f64::from(PAD_Y));
+            return self
+                .block_tops
+                .last()
+                .copied()
+                .unwrap_or(f64::from(self.pad_top));
         }
         let block = line_idx / HEIGHT_BLOCK;
         let mut acc = self.block_tops[block];
@@ -444,13 +506,18 @@ impl WrappedHeights {
 
     fn total_height(&mut self) -> f32 {
         self.flush_tops();
-        (self.block_tops.last().copied().unwrap_or(f64::from(PAD_Y)) + f64::from(PAD_Y)) as f32
+        (self
+            .block_tops
+            .last()
+            .copied()
+            .unwrap_or(f64::from(self.pad_top))
+            + f64::from(self.pad_bottom)) as f32
     }
 
     fn line_at_y(&mut self, y: f32) -> usize {
         self.flush_tops();
         let count = self.heights.len();
-        if count <= 1 || y <= PAD_Y {
+        if count <= 1 || y <= self.pad_top {
             return 0;
         }
         let y64 = f64::from(y);
@@ -612,6 +679,8 @@ struct VbarScope {
     tab_width: usize,
     width_bits: u32,
     height_bits: u32,
+    top_inset_bits: u32,
+    bottom_inset_bits: u32,
     gutter_width_bits: u32,
     word_wrap: bool,
 }
@@ -622,6 +691,8 @@ impl VbarScope {
         tab_width: 0,
         width_bits: 0,
         height_bits: 0,
+        top_inset_bits: 0,
+        bottom_inset_bits: 0,
         gutter_width_bits: 0,
         word_wrap: false,
     };
@@ -632,6 +703,8 @@ pub(crate) struct LineLayoutCache {
     font: Font,
     line_height: f32,
     char_advance: f32,
+    top_inset: f32,
+    bottom_inset: f32,
     wrap_width: Option<f32>,
     vbar_reserved: bool,
     vbar_scope: VbarScope,
@@ -653,6 +726,8 @@ impl Default for LineLayoutCache {
             font: Font::MONOSPACE,
             line_height: 18.0,
             char_advance: 8.0,
+            top_inset: 0.0,
+            bottom_inset: 0.0,
             wrap_width: None,
             vbar_reserved: false,
             vbar_scope: VbarScope::UNSET,
@@ -674,6 +749,29 @@ impl LineLayoutCache {
         self.generation
     }
 
+    pub(crate) fn set_insets(&mut self, (top, bottom): (f32, f32)) {
+        if self.top_inset.to_bits() == top.to_bits()
+            && self.bottom_inset.to_bits() == bottom.to_bits()
+        {
+            return;
+        }
+        self.top_inset = top;
+        self.bottom_inset = bottom;
+        let (pad_top, pad_bottom) = (self.pad_top(), self.pad_bottom());
+        self.wrapped.set_padding(pad_top, pad_bottom);
+        self.wrapped_unreserved.set_padding(pad_top, pad_bottom);
+        self.vbar_scope = VbarScope::UNSET;
+        self.last_metrics = None;
+    }
+
+    fn pad_top(&self) -> f32 {
+        PAD_Y + self.top_inset
+    }
+
+    fn pad_bottom(&self) -> f32 {
+        PAD_Y + self.bottom_inset
+    }
+
     pub(crate) fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.lines.clear();
@@ -682,6 +780,8 @@ impl LineLayoutCache {
         self.vbar_reserved = false;
         self.vbar_scope = VbarScope::UNSET;
         self.wrapped_unreserved = WrappedHeights::default();
+        self.wrapped_unreserved
+            .set_padding(self.pad_top(), self.pad_bottom());
         self.cached_gutter_width = None;
         self.gutter_digits = CachedGutterDigits::Unchecked;
         self.last_metrics = None;
@@ -726,6 +826,8 @@ impl LineLayoutCache {
         self.vbar_reserved = false;
         self.vbar_scope = VbarScope::UNSET;
         self.wrapped_unreserved = WrappedHeights::default();
+        self.wrapped_unreserved
+            .set_padding(self.pad_top(), self.pad_bottom());
         self.cached_gutter_width = None;
         self.gutter_digits = CachedGutterDigits::Unchecked;
         self.last_metrics = None;
@@ -756,13 +858,17 @@ impl LineLayoutCache {
             tab_width: buffer.tab_width(),
             width_bits: width.to_bits(),
             height_bits: height.to_bits(),
+            top_inset_bits: self.top_inset.to_bits(),
+            bottom_inset_bits: self.bottom_inset.to_bits(),
             gutter_width_bits: gutter_width.to_bits(),
             word_wrap,
         };
         if word_wrap {
             if self.vbar_scope != scope {
-                let min_height = PAD_Y * 2.0 + buffer.line_count() as f32 * self.line_height;
-                if has_vertical_scrollbar(min_height, height) {
+                let min_height = self.pad_top()
+                    + self.pad_bottom()
+                    + buffer.line_count() as f32 * self.line_height;
+                if has_vertical_scrollbar(min_height, height, self.top_inset, self.bottom_inset) {
                     self.vbar_reserved = true;
                 } else {
                     let base_width = text_width_for(width, text_x, true, false);
@@ -778,7 +884,12 @@ impl LineLayoutCache {
                     } else {
                         self.total_height(buffer, true, base_width)
                     };
-                    self.vbar_reserved = has_vertical_scrollbar(est_height, height);
+                    self.vbar_reserved = has_vertical_scrollbar(
+                        est_height,
+                        height,
+                        self.top_inset,
+                        self.bottom_inset,
+                    );
                 }
                 self.vbar_scope = scope;
             }
@@ -809,6 +920,8 @@ impl LineLayoutCache {
             tab_width: buffer.tab_width(),
             width_bits: width.to_bits(),
             height_bits: height.to_bits(),
+            top_inset_bits: self.top_inset.to_bits(),
+            bottom_inset_bits: self.bottom_inset.to_bits(),
             gutter_width_bits: gutter_width.to_bits(),
             word_wrap: true,
         };
@@ -881,8 +994,9 @@ impl LineLayoutCache {
                 top += f64::from(step_h);
             }
         } else {
+            let pad_top = self.pad_top();
             for line_idx in visible {
-                let top = PAD_Y + line_idx as f32 * self.line_height;
+                let top = pad_top + line_idx as f32 * self.line_height;
                 let line_h = self
                     .shaped_line(line_idx)
                     .map_or(self.line_height, |line| line.editable.height());
@@ -908,8 +1022,9 @@ impl LineLayoutCache {
             self.sync_wrapped(buffer, text_width);
             return self.wrapped.visible_range(scroll_y, viewport_h);
         }
-        let first = ((scroll_y - PAD_Y) / self.line_height).floor().max(0.0) as usize;
-        let last = (((scroll_y + viewport_h - PAD_Y) / self.line_height)
+        let pad_top = self.pad_top();
+        let first = ((scroll_y - pad_top) / self.line_height).floor().max(0.0) as usize;
+        let last = (((scroll_y + viewport_h - pad_top) / self.line_height)
             .ceil()
             .max(0.0) as usize)
             .min(count);
@@ -927,7 +1042,7 @@ impl LineLayoutCache {
             self.sync_wrapped(buffer, text_width);
             return self.wrapped.line_top(line_idx);
         }
-        PAD_Y + line_idx as f32 * self.line_height
+        self.pad_top() + line_idx as f32 * self.line_height
     }
 
     pub(crate) fn total_height(
@@ -940,7 +1055,7 @@ impl LineLayoutCache {
             self.sync_wrapped(buffer, text_width);
             return self.wrapped.total_height();
         }
-        PAD_Y * 2.0 + buffer.line_count() as f32 * self.line_height
+        self.pad_top() + self.pad_bottom() + buffer.line_count() as f32 * self.line_height
     }
 
     pub(crate) fn line_at_y(
@@ -951,14 +1066,15 @@ impl LineLayoutCache {
         text_width: f32,
     ) -> usize {
         let count = buffer.line_count();
-        if count <= 1 || doc_y <= PAD_Y {
+        let pad_top = self.pad_top();
+        if count <= 1 || doc_y <= pad_top {
             return 0;
         }
         if word_wrap {
             self.sync_wrapped(buffer, text_width);
             return self.wrapped.line_at_y(doc_y);
         }
-        let idx = ((doc_y - PAD_Y) / self.line_height).floor().max(0.0) as usize;
+        let idx = ((doc_y - pad_top) / self.line_height).floor().max(0.0) as usize;
         idx.min(count - 1)
     }
 
@@ -1119,6 +1235,8 @@ impl LineLayoutCache {
         let metrics = ViewportMetrics {
             width,
             height,
+            top_inset: self.top_inset,
+            bottom_inset: self.bottom_inset,
             gutter_width,
             text_x,
             text_width,
@@ -1276,16 +1394,20 @@ pub(crate) fn reveal_scroll_targets(
         sx = 0.0;
     }
     let (caret_x, caret_y, caret_h) = caret;
+    let pad_top = metrics.pad_top();
+    let pad_bottom = metrics.pad_bottom();
     match reveal {
         RevealCaret::None => return (sx, sy),
         RevealCaret::Center => {
-            sy = (caret_y + caret_h * 0.5 - metrics.height * 0.5).clamp(0.0, metrics.max_scroll_y);
+            let center_y = (metrics.height + metrics.top_inset - metrics.bottom_inset) * 0.5;
+            sy = (caret_y + caret_h * 0.5 - center_y).clamp(0.0, metrics.max_scroll_y);
         }
         RevealCaret::EnsureVisible => {
-            if caret_y < sy + PAD_Y {
-                sy = (caret_y - PAD_Y).max(0.0);
-            } else if caret_y + caret_h > sy + metrics.height - PAD_Y {
-                sy = (caret_y + caret_h - metrics.height + PAD_Y).clamp(0.0, metrics.max_scroll_y);
+            if caret_y < sy + pad_top {
+                sy = (caret_y - pad_top).max(0.0);
+            } else if caret_y + caret_h > sy + metrics.height - pad_bottom {
+                sy = (caret_y + caret_h - metrics.height + pad_bottom)
+                    .clamp(0.0, metrics.max_scroll_y);
             }
         }
     }

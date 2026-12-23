@@ -10,8 +10,8 @@ use crate::{
     access::Role,
     i18n::tr,
     view::{
-        Align, Axis, Band, Cursor, DragPhase, Insets, IntoView, Keysym, Kind, Length, Modifiers,
-        Paint, ScrollBounds, View, Widget, empty, icon, label, lazy_grid, scroll,
+        Align, Axis, Band, Cursor, DragPhase, Insets, IntoView, Key, Keysym, Kind, Length,
+        Modifiers, Paint, ScrollBounds, View, Widget, empty, icon, label, lazy_grid, scroll,
     },
     widgets::{LazyGrid, Scroll},
 };
@@ -25,6 +25,9 @@ const EDGE_TOUCH: f32 = 16.0;
 const TREE_INDENT: f32 = 16.0;
 const TREE_CHEVRON: f32 = 20.0;
 const TREE_CHEVRON_TOUCH: f32 = 36.0;
+const HEADER_BAND_KEY: &str = "table-header-band";
+const HEADER_BACKDROP_KEY: &str = "table-header-backdrop";
+const HEADER_HAIRLINE_KEY: &str = "table-header-hairline";
 
 fn row_height() -> f32 {
     crate::density::density_metrics().table_row
@@ -239,6 +242,7 @@ pub struct Table<M> {
     fill_min_width: Option<f32>,
     resized: Option<Resized<M>>,
     scroll_insets: (f32, f32),
+    top_clearance: f32,
 }
 
 type SortHandler<M> = Box<dyn Fn(Sorted) -> M>;
@@ -283,6 +287,7 @@ pub fn table<M: 'static, W: IntoView<M>>(
         fill_min_width: None,
         resized: None,
         scroll_insets: (0.0, 0.0),
+        top_clearance: 0.0,
     }
 }
 
@@ -441,6 +446,21 @@ impl<M: 'static> Table<M> {
         self
     }
 
+    /// Overlays the sticky column header row `clearance` logical pixels down
+    /// from the table's top edge (such as `toolbar_height(cx.style().corner_scale)`
+    /// on a `Page::under_toolbar()` page), scrolling rows beneath a unified
+    /// top backdrop covering `0 .. clearance + header_height` with a single
+    /// bottom hairline under the column headers.
+    pub fn top_clearance(mut self, clearance: impl Into<Length>) -> Self {
+        let clearance = clearance.into().0;
+        self.top_clearance = if clearance.is_finite() {
+            clearance.max(0.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
     fn body(mut self, change: impl FnOnce(LazyGrid<M>) -> LazyGrid<M> + 'static) -> Self {
         self.body.push(Box::new(change));
         self
@@ -560,6 +580,7 @@ impl<M: 'static> From<Table<M>> for View<M> {
             fill_min_width,
             resized,
             scroll_insets,
+            top_clearance,
         } = table;
         let cells: Rc<[CellSpec]> = columns
             .iter()
@@ -578,58 +599,169 @@ impl<M: 'static> From<Table<M>> for View<M> {
             &widths,
             fill_min_width,
         );
-        let tree_for_keys = tree.clone();
-        let rows = lazy_grid(1, row_count, (0.0, height), move |at| {
-            let row_cells = table_row_cells(
-                at,
-                &cells,
-                &widths,
+        let rows = build_table_rows(
+            RowBuild {
+                row_count,
+                height,
+                cells: &cells,
+                widths: &widths,
                 fill_min_width,
-                cell.as_ref(),
-                tree.as_deref(),
-            );
-            let is_chosen = chosen.as_ref().is_some_and(|chosen| chosen(at));
-            let mut row = crate::overlay![row_cells]
-                .radius(crate::preferences::sidebar_item_radius())
-                .color_transition(Spring::QUICK)
-                .role(Role::ListItem)
-                .selected(is_chosen);
-            if let Some(pressed) = &pressed {
-                let pressed = Rc::clone(pressed);
-                row = row
-                    .hover_background(Paint::Foreground(0.06))
-                    .pressed_background(Paint::Foreground(0.12))
-                    .on_press_with(move |keys| pressed(at, keys));
-            }
-            let row: View<M> = row.into();
-            let row = if washed {
-                row.washed_item(is_chosen)
-            } else {
-                row.list_item(is_chosen)
-            };
-            match &each_row {
-                Some(each_row) => each_row(at, row),
-                None => row,
-            }
-        })
-        .fit_columns(1, 1);
-        let mut rows = body.into_iter().fold(rows, |rows, change| change(rows));
-        if let (Some(at), Some(tree)) = (step_at.filter(|&at| at < row_count), tree_for_keys) {
-            rows = attach_tree_step_keys(rows, at, tree);
-        }
-        let rows = rows.margin(Insets::x(crate::preferences::SIDEBAR_SIDES));
-        let scroller = if scroll_insets == (0.0, 0.0) {
-            scroll(Axis::Down, rows)
+                cell,
+                tree,
+                chosen,
+                pressed,
+                each_row,
+                washed,
+                step_at,
+            },
+            body,
+        );
+        if top_clearance > 0.0 {
+            let band_height = top_clearance + row_height();
+            let scroller = scroll(Axis::Down, rows)
+                .scroll_insets(band_height + scroll_insets.0, scroll_insets.1)
+                .with_view(View::under_glass_header);
+            let scroller = scroll_changes
+                .into_iter()
+                .fold(scroller, |scroller, change| change(scroller));
+            let header_band = table_header_band(header, top_clearance, band_height);
+            shell.kind = Kind::Overlay(vec![scroller.expand().into(), header_band]);
         } else {
-            scroll(Axis::Down, rows).scroll_insets(scroll_insets.0, scroll_insets.1)
-        };
-        let scroller = scroll_changes
-            .into_iter()
-            .fold(scroller, |scroller, change| change(scroller));
-        if let Kind::Boxed(boxed) = &mut shell.kind {
-            boxed.children = vec![header, scroller.expand().into()];
+            let scroller = if scroll_insets == (0.0, 0.0) {
+                scroll(Axis::Down, rows)
+            } else {
+                scroll(Axis::Down, rows).scroll_insets(scroll_insets.0, scroll_insets.1)
+            };
+            let scroller = scroll_changes
+                .into_iter()
+                .fold(scroller, |scroller, change| change(scroller));
+            if let Kind::Boxed(boxed) = &mut shell.kind {
+                boxed.children = vec![header, scroller.expand().into()];
+            }
         }
         shell
+    }
+}
+
+struct RowBuild<'a, M> {
+    row_count: usize,
+    height: f32,
+    cells: &'a Rc<[CellSpec]>,
+    widths: &'a Rc<[Option<f32>]>,
+    fill_min_width: Option<f32>,
+    cell: Rc<dyn Fn(usize, usize) -> View<M>>,
+    tree: Option<RowTree<M>>,
+    chosen: Option<RowChosen>,
+    pressed: Option<RowPress<M>>,
+    each_row: Option<EachRow<M>>,
+    washed: bool,
+    step_at: Option<usize>,
+}
+
+fn build_table_rows<M: 'static>(spec: RowBuild<'_, M>, body: Vec<BodyChange<M>>) -> View<M> {
+    let RowBuild {
+        row_count,
+        height,
+        cells,
+        widths,
+        fill_min_width,
+        cell,
+        tree,
+        chosen,
+        pressed,
+        each_row,
+        washed,
+        step_at,
+    } = spec;
+    let tree_for_keys = tree.clone();
+    let cells = Rc::clone(cells);
+    let widths = Rc::clone(widths);
+    let rows = lazy_grid(1, row_count, (0.0, height), move |at| {
+        let row_cells = table_row_cells(
+            at,
+            &cells,
+            &widths,
+            fill_min_width,
+            cell.as_ref(),
+            tree.as_deref(),
+        );
+        let is_chosen = chosen.as_ref().is_some_and(|chosen| chosen(at));
+        let mut row = crate::overlay![row_cells]
+            .radius(crate::preferences::sidebar_item_radius())
+            .color_transition(Spring::QUICK)
+            .role(Role::ListItem)
+            .selected(is_chosen);
+        if let Some(pressed) = &pressed {
+            let pressed = Rc::clone(pressed);
+            row = row
+                .hover_background(Paint::Foreground(0.06))
+                .pressed_background(Paint::Foreground(0.12))
+                .on_press_with(move |keys| pressed(at, keys));
+        }
+        let row: View<M> = row.into();
+        let row = if washed {
+            row.washed_item(is_chosen)
+        } else {
+            row.list_item(is_chosen)
+        };
+        match &each_row {
+            Some(each_row) => each_row(at, row),
+            None => row,
+        }
+    })
+    .fit_columns(1, 1);
+    let mut rows = body.into_iter().fold(rows, |rows, change| change(rows));
+    if let (Some(at), Some(tree)) = (step_at.filter(|&at| at < row_count), tree_for_keys) {
+        rows = attach_tree_step_keys(rows, at, tree);
+    }
+    rows.margin(Insets::x(crate::preferences::SIDEBAR_SIDES))
+        .into()
+}
+
+#[track_caller]
+fn table_header_backdrop<M>(background: Option<meridian_style::Color>) -> View<M> {
+    crate::app_window::header_band_backdrop(background, HEADER_BACKDROP_KEY, HEADER_HAIRLINE_KEY)
+        .input_region()
+}
+
+#[track_caller]
+fn table_header_band<M>(header: View<M>, top_clearance: f32, band_height: f32) -> View<M> {
+    let mut header = header.align(Align::Fill, Align::Start);
+    header.layout.margin.top += top_clearance;
+    crate::overlay![table_header_backdrop(None), header]
+        .min_size(0.0, band_height)
+        .align(Align::Fill, Align::Start)
+        .key(HEADER_BAND_KEY)
+        .into()
+}
+
+pub(crate) fn has_table_header_band<M>(view: &View<M>) -> bool {
+    if view.key == Some(Key::of(HEADER_BAND_KEY)) {
+        return true;
+    }
+    view.kind
+        .children()
+        .is_some_and(|children| children.iter().any(has_table_header_band))
+}
+
+pub(crate) fn sync_table_header_backdrop<M>(
+    view: &mut View<M>,
+    show_backdrop: bool,
+    background: Option<meridian_style::Color>,
+) {
+    if view.key == Some(Key::of(HEADER_BAND_KEY))
+        && let Kind::Overlay(children) = &mut view.kind
+    {
+        children.retain(|child| child.key != Some(Key::of(HEADER_BACKDROP_KEY)));
+        if show_backdrop {
+            children.insert(0, table_header_backdrop(background));
+        }
+        return;
+    }
+    if let Some(children) = view.kind.children_mut() {
+        for child in children {
+            sync_table_header_backdrop(child, show_backdrop, background);
+        }
     }
 }
 

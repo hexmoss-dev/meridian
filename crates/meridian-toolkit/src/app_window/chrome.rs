@@ -116,12 +116,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         } else {
             self.overlay_page_body(
                 page,
-                toolbar.bar,
-                toolbar.clearance,
-                toolbar.key,
-                bottom_overlay,
-                below,
-                bottom_fade,
+                toolbar,
+                (bottom_overlay, below, bottom_fade),
                 background,
                 bottom_relocation_key,
             )
@@ -166,22 +162,21 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     #[track_caller]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal page composition helper passing resolved chrome parts"
-    )]
     fn overlay_page_body(
         &self,
-        page: Page<M>,
-        bar: Option<View<M>>,
-        bar_clearance: f32,
-        toolbar_key: String,
-        bottom_overlay: Option<View<M>>,
-        below: f32,
-        bottom_bar_end: bool,
+        mut page: Page<M>,
+        toolbar: super::toolbar::PageToolbar<M>,
+        (bottom_overlay, below, bottom_bar_end): (Option<View<M>>, f32, bool),
         background: crate::view::Paint,
         bottom_relocation_key: ((bool, bool, bool), bool),
     ) -> View<M> {
+        let super::toolbar::PageToolbar {
+            bar,
+            clearance: bar_clearance,
+            key: toolbar_key,
+            table_header_scrolled,
+            ..
+        } = toolbar;
         let bottom_corner = if self.end_on_info {
             crate::view::CornerClearance::None
         } else {
@@ -212,6 +207,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             ));
             (content, sticky_over)
         } else if page.under_toolbar {
+            if let Some(show_backdrop) = table_header_scrolled {
+                crate::table::sync_table_header_backdrop(
+                    &mut page.content,
+                    show_backdrop,
+                    page.background,
+                );
+            }
             let pinned_view = page
                 .pinned
                 .map(|pinned| add_vertical_margin(align_pinned(pinned), top_clearance, 0.0));

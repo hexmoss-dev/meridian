@@ -125,6 +125,7 @@ pub(super) struct PageToolbar<M> {
     pub(super) stacked_bottom: bool,
     pub(super) key: String,
     pub(super) bottom_relocation_key: (bool, bool, bool),
+    pub(super) table_header_scrolled: Option<bool>,
 }
 
 struct PartitionedToolbar<M> {
@@ -677,9 +678,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let subtitle = page.subtitle.take();
         let bar_clearance = self.window.toolbar_height_for(&toolbar_key);
         let docked_start = !start;
-        let scrolled_header = page.scrolled_past_top.unwrap_or_else(|| {
-            (page.scrolled || page.under_toolbar) && self.window.page_scrolled(&toolbar_key)
-        });
+        let (scrolled_header, table_header_scrolled) = self.resolve_header_band(page, &toolbar_key);
         let backdrop = if page.under_toolbar {
             Backdrop::Floating
         } else {
@@ -734,7 +733,46 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         if part.caps.has_switcher || part.caps.has_popovers || part.caps.has_sec_leading {
             content = self.told.attach_middle_fit(content, toolbar_key.clone());
         }
-        let page_background = page.background;
+        let bar = self.build_toolbar_bar(
+            content,
+            page.background,
+            toolbar,
+            scrolled_header,
+            &toolbar_key,
+            page.toolbar_hidden,
+        );
+        PageToolbar {
+            bar,
+            clearance: bar_clearance,
+            stacked_bottom: part.stacked_bottom,
+            key: toolbar_key,
+            bottom_relocation_key: part.reloc_mask,
+            table_header_scrolled,
+        }
+    }
+
+    fn resolve_header_band(&self, page: &Page<M>, toolbar_key: &str) -> (bool, Option<bool>) {
+        let past_top = page.scrolled_past_top.unwrap_or_else(|| {
+            (page.scrolled || page.under_toolbar) && self.window.page_scrolled(toolbar_key)
+        });
+        let table_owns_band =
+            page.under_toolbar && crate::table::has_table_header_band(&page.content);
+        (
+            past_top && !table_owns_band,
+            table_owns_band.then_some(past_top),
+        )
+    }
+
+    #[track_caller]
+    fn build_toolbar_bar(
+        &self,
+        content: View<M>,
+        page_background: Option<meridian_style::Color>,
+        toolbar: f32,
+        scrolled_header: bool,
+        toolbar_key: &str,
+        toolbar_hidden: Option<bool>,
+    ) -> Option<View<M>> {
         let mut bar = self
             .as_window_handle(
                 crate::overlay![
@@ -748,18 +786,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         if scrolled_header {
             bar = bar.input_region();
         }
-        let bar = self.told.attach_toolbar_size(bar, toolbar_key.clone());
-        let bar = match page.toolbar_hidden {
+        let bar = self.told.attach_toolbar_size(bar, toolbar_key.to_owned());
+        match toolbar_hidden {
             None => Some(bar),
             Some(false) => Some(bar.animate(SLIDE)),
             Some(true) => None,
-        };
-        PageToolbar {
-            bar,
-            clearance: bar_clearance,
-            stacked_bottom: part.stacked_bottom,
-            key: toolbar_key,
-            bottom_relocation_key: part.reloc_mask,
         }
     }
 
@@ -783,6 +814,15 @@ pub(super) fn page_toolbar_key<M>(page: &Page<M>) -> String {
 
 #[track_caller]
 fn scrolled_header_band<M>(background: Option<meridian_style::Color>) -> View<M> {
+    header_band_backdrop(background, "scrolled-header-band", "header-hairline")
+}
+
+#[track_caller]
+pub(crate) fn header_band_backdrop<M>(
+    background: Option<meridian_style::Color>,
+    band_key: &'static str,
+    hairline_key: &'static str,
+) -> View<M> {
     let hairline = empty()
         .min_size(0.0, 1.0)
         .align(Align::Fill, Align::End)
@@ -795,7 +835,7 @@ fn scrolled_header_band<M>(background: Option<meridian_style::Color>) -> View<M>
             look.fill = Some(rim.into());
         })
         .hidden_from_access()
-        .key("header-hairline");
+        .key(hairline_key);
     View::from(crate::overlay![hairline].expand())
         .styled(move |look, style| {
             if crate::view::widget::material::app_glass_active(style) {
@@ -818,5 +858,5 @@ fn scrolled_header_band<M>(background: Option<meridian_style::Color>) -> View<M>
         })
         .fade_transition(Spring::QUICK)
         .hidden_from_access()
-        .key("scrolled-header-band")
+        .key(band_key)
 }
