@@ -672,10 +672,9 @@ fn narrow_drawer_info_docks_slide_offset_and_sidebar_title_padding_match_spec() 
     let hidden_panel = find_sidebar_panel(&slide_root).expect("hidden sidebar");
     assert!(
         (hidden_panel.place.width - 232.0).abs() < 0.5
-            && (hidden_panel.look.offset.x + 232.0).abs() < 0.5,
-        "hidden content-fitted sidebar must keep width 232 and slide by -232, got w={} offset={:?}",
-        hidden_panel.place.width,
-        hidden_panel.look.offset
+            && (hidden_panel.place.x + 232.0).abs() < 0.5,
+        "hidden content-fitted sidebar must keep width 232 and slide to x=-232, got place={:?}",
+        hidden_panel.place
     );
 
     // sidebar_title has symmetric left: 14 px and right: 14 px padding.
@@ -693,5 +692,74 @@ fn narrow_drawer_info_docks_slide_offset_and_sidebar_title_padding_match_spec() 
             && (inner_label.layout.margin.right - SIDEBAR_ITEM_SIDES).abs() < 1e-4,
         "sidebar_title must use symmetric 14 px horizontal padding, got {:?}",
         inner_label.layout.margin
+    );
+}
+
+#[test]
+fn closed_info_panel_keeps_hidden_position_across_updates() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let style = Style::new(Choices::default());
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    win.update(AppWindowMessage::Sized(1000.0, 600.0));
+    let mut typesetter = Typesetter::default();
+    let mut ids = Ids::default();
+    let mut edits = Vec::new();
+    let mut gone = Vec::new();
+    let build = |win: &AppWindow, title: &str| {
+        let page = Page::new(label(title).expand()).title(title);
+        let body = Body::page(page)
+            .info(label("Details").expand())
+            .info_hidden_by_default();
+        build_sidebar_view(win, body, &style)
+    };
+
+    let mut root = Node::new(build(&win, "Main"));
+    allocate_at(&mut root, 1000.0, 600.0, &mut typesetter);
+    drawn_with_mode(
+        &mut root,
+        &mut typesetter,
+        &mut ids,
+        &mut edits,
+        DrawMode::default(),
+        false,
+    );
+
+    // Frame 2: identical layout update (SidePanel skips relayout).
+    root.update(build(&win, "Main"), &mut gone);
+    allocate_at(&mut root, 1000.0, 600.0, &mut typesetter);
+    drawn_with_mode(
+        &mut root,
+        &mut typesetter,
+        &mut ids,
+        &mut edits,
+        DrawMode::default(),
+        false,
+    );
+    let (info, _, _) = find_key(&root, Key::of("info")).expect("closed info panel");
+    assert!(
+        info.place.x + info.look.offset.x >= 999.5,
+        "closed info panel must stay off the right edge: place={:?} offset={:?}",
+        info.place,
+        info.look.offset
+    );
+
+    // Frame 3: page layout changes at the same window size so SidePanel
+    // re-runs allocate_side_panel while info's rect stays unchanged.
+    root.update(build(&win, "Longer Page Title"), &mut gone);
+    allocate_at(&mut root, 1000.0, 600.0, &mut typesetter);
+    drawn_with_mode(
+        &mut root,
+        &mut typesetter,
+        &mut ids,
+        &mut edits,
+        DrawMode::default(),
+        false,
+    );
+    let (info, _, _) = find_key(&root, Key::of("info")).expect("closed info panel after relayout");
+    assert!(
+        info.place.x + info.look.offset.x >= 999.5,
+        "closed info panel must stay off the right edge after relayout: place={:?} offset={:?}",
+        info.place,
+        info.look.offset
     );
 }

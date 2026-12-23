@@ -391,15 +391,15 @@ fn body_list_supports_leading_title_tight_narrow_top_and_animated_slide() {
     assert!(find_key(&wide, Key::of("panel-title")).is_some());
     assert!(find_key(&wide, Key::of("list-add")).is_some());
     let (panel, _, _) = find_key(&wide, Key::of("list-panel")).expect("wide list panel");
-    assert!(panel.look.offset.x.abs() < 0.01 && panel.look.opacity > 0.99);
+    assert!(panel.place.x.abs() < 0.01 && panel.look.opacity > 0.99);
 
     win.update(AppWindowMessage::Sidebar);
     let hidden = build(&win, 960.0, 600.0);
     let (panel, _, _) = find_key(&hidden, Key::of("list-panel")).expect("hidden list panel");
     assert!(
-        panel.look.offset.x < -200.0 && panel.look.opacity == 0.0,
-        "hidden list panel must slide off left edge: offset={:?} opacity={}",
-        panel.look.offset,
+        panel.place.x < -200.0 && panel.look.opacity == 0.0,
+        "hidden list panel must slide off left edge: place={:?} opacity={}",
+        panel.place,
         panel.look.opacity
     );
 
