@@ -1,4 +1,4 @@
-use std::net::Shutdown;
+use std::{net::Shutdown, os::unix::net::UnixStream};
 
 use super::*;
 

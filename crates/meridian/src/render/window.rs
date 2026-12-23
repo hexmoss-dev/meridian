@@ -1,0 +1,573 @@
+use super::{
+    BLACK, DIM, OutputElement, Painter, Place, Posing, conversions, edges, icon,
+    rounded::{Radii, RoundedRect, rounded_surface},
+    shadow::Cast,
+    titlebar,
+};
+use crate::{
+    animation::Pose,
+    geometry::{Logical, Physical, Point, Rectangle, Scale, Size},
+    outputs::Output,
+    scene,
+    settings::WindowBorder,
+    shell::output_area,
+    titlebar::SYMBOL,
+    window::{CORNER_RADIUS, Window},
+    xdg::popups_of,
+};
+
+pub(super) struct Framing {
+    pub(super) pose: Pose,
+    decor: f64,
+    titlebar: f64,
+    content: Rectangle<f64, Logical>,
+    pub(super) real_content: Rectangle<i32, Logical>,
+    surface_offset: Point<i32, Logical>,
+    corners: i32,
+    live_corners: f64,
+}
+
+impl Framing {
+    pub(super) fn new(window: &Window, pose: Pose, live_corner_scale: Option<f32>) -> Self {
+        let real = window.frame();
+        let scale = |shown: f64, real: i32| {
+            if real > 0 {
+                shown / f64::from(real)
+            } else {
+                1.0
+            }
+        };
+        let decor = scale(pose.frame.size.w, real.size.w);
+        // As tall a share of the frame as at rest, as in a picture of it.
+        let titlebar = f64::from(window.titlebar_height()) * scale(pose.frame.size.h, real.size.h);
+        let geometry = window.geometry();
+        let corners = window.corner_radius();
+        let live_corners = live_corner_scale.map_or_else(
+            || f64::from(corners),
+            |scale| f64::from(window.base_corner_radius()) * f64::from(scale),
+        );
+        Self {
+            pose,
+            decor,
+            titlebar,
+            content: Rectangle::new(
+                pose.frame.loc + Point::from((0.0, titlebar)),
+                (pose.frame.size.w, pose.frame.size.h - titlebar).into(),
+            ),
+            real_content: Rectangle::new(window.content_origin(), geometry.size),
+            surface_offset: Point::default() - geometry.loc,
+            corners,
+            live_corners,
+        }
+    }
+
+    pub(super) fn radius(&self) -> f64 {
+        self.live_corners * self.decor * self.pose.round
+    }
+}
+
+impl Painter<'_> {
+    pub(super) fn window_on_workspace(
+        &mut self,
+        window: &mut Window,
+        dimmed: f32,
+        output: &Output,
+        offset: f64,
+        opacity: f32,
+    ) {
+        let mut pose = window.pose(self.now);
+        pose.frame.loc.x += offset;
+        pose.alpha *= opacity;
+        let start = self.elements.len();
+        let covers_before = self.covered_frames.len();
+        self.window(window, pose, dimmed);
+        if offset == 0.0 {
+            return;
+        }
+        let area = output_area(output).to_f64();
+        let slid = Rectangle::new(area.loc + Point::from((offset, 0.0)), area.size);
+        let mut idx = covers_before;
+        while idx < self.covered_frames.len() {
+            if let Some(clipped) = self.covered_frames[idx].0.intersection(slid) {
+                self.covered_frames[idx].0 = clipped;
+                idx += 1;
+            } else {
+                self.covered_frames.swap_remove(idx);
+            }
+        }
+        let bounds = edges(self.place.physical_rect(slid));
+        let drawn = self.elements.split_off(start);
+        self.elements
+            .extend(drawn.into_iter().map(|element| element.clipped(bounds)));
+    }
+
+    fn record_window_cover(
+        &mut self,
+        window: &Window,
+        framing: &Framing,
+        surfaces_start: usize,
+        reshaping: bool,
+    ) {
+        if framing.pose.alpha < 1.0
+            || reshaping
+            || self.rounded.is_some()
+            || window.asked_content().is_some()
+        {
+            return;
+        }
+        let content = self.place.physical_rect(framing.content);
+        let radius = framing.radius() * self.place.scale.x;
+        if window_covers_interior(
+            content,
+            radius,
+            self.look.simple_corners,
+            &self.elements[surfaces_start..],
+        ) {
+            self.covered_frames
+                .push((framing.pose.frame, framing.radius()));
+        }
+    }
+
+    pub(super) fn window(&mut self, window: &mut Window, pose: Pose, dimmed: f32) {
+        let pose = Pose {
+            alpha: pose.alpha * window.opacity,
+            ..pose
+        };
+        if self.blackout.is_some_and(|out| out.contains(&window.id)) {
+            self.blacked_out(window, pose);
+            return;
+        }
+        let bent = window.motion.and_then(|motion| motion.bent(self.now));
+        if let (Some(lamp), Some(along)) = (&window.lamp, bent) {
+            let bands = lamp.elements(self.place, along, self.now, self.target.sdr);
+            self.elements.extend(bands);
+            return;
+        }
+        let reshaping = window.motion.and_then(|motion| motion.reshaping(self.now));
+        if let (Some(before), Some(share)) = (&window.reshaped, reshaping) {
+            self.picture(before.element(self.place, pose, share as f32));
+        }
+        let framing = Framing::new(window, pose, self.live_corner_scale);
+        let covered = frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
+        if dimmed > 0.0 {
+            self.dim(window, &framing, dimmed);
+        }
+        let surfaces_start = self.elements.len();
+        self.surfaces(window, &framing);
+        self.record_window_cover(window, &framing, surfaces_start, reshaping.is_some());
+        // One drawn as a card casts none, as cards do.
+        if window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none() {
+            // Keep the canvas floor behind this window's own border and shadow
+            // so behind-window glass and gauges read the scene underneath, while
+            // leaving `content_floor` right below the canvas' own elements so
+            // intra-window glass excludes border, shadow, and desktop wallpaper.
+            let floor = crate::canvas::floor_ids(window.wl_surface()).and_then(
+                |(floor_id, content_floor_id)| {
+                    let index = self
+                        .elements
+                        .iter()
+                        .rposition(|element| element.id == floor_id)?;
+                    let floor = self.elements[index].clone();
+                    self.elements[index].id = content_floor_id;
+                    Some(floor)
+                },
+            );
+            if !covered {
+                self.border(window, &framing);
+                self.shadow(window, &framing);
+            }
+            if let Some(floor) = floor {
+                self.elements.push(floor);
+            }
+        }
+    }
+
+    fn border(&mut self, window: &Window, framing: &Framing) {
+        let Some(border) = self.look.border else {
+            return;
+        };
+        let width = f64::from(border.width) * framing.decor;
+        let frame = framing.pose.frame;
+        let area = Rectangle::new(
+            frame.loc - self.place.origin.to_f64() - Point::from((width, width)),
+            frame.size + Size::from((2.0 * width, 2.0 * width)),
+        );
+        let radii = Radii::all(framing.radius() + width);
+        // Its inside runs a pixel under the window's edge: met edge to edge,
+        // what lies behind would show between their smoothed curves.
+        let tucked = 1.0 / self.place.scale.x;
+        let alpha = framing.pose.alpha * framing.pose.round as f32;
+        let looks = match border.colors {
+            None => [
+                (WindowBorder::neutral(self.look.dark), 1.0),
+                (WindowBorder::neutral(self.look.dark), 0.0),
+            ],
+            Some([focused, others]) => {
+                let in_use = window.in_use.value(self.now) as f32;
+                [(focused, in_use), (others, 1.0 - in_use)]
+            }
+        };
+        for ((gradient, share), id) in looks.into_iter().zip(window.ids.border) {
+            if share <= 0.0 {
+                continue;
+            }
+            self.shape(
+                RoundedRect::new(id, area, gradient.start, radii, alpha * share)
+                    .shaded_along(gradient.end, gradient.angle)
+                    .hollowed([width + tucked; 4]),
+            );
+        }
+    }
+
+    fn blacked_out(&mut self, window: &Window, pose: Pose) {
+        let framing = Framing::new(window, pose, self.live_corner_scale);
+        let covered = frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
+        self.shape(RoundedRect::new(
+            window.ids.blackout,
+            Rectangle::new(pose.frame.loc - self.place.origin.to_f64(), pose.frame.size),
+            BLACK,
+            Radii::all(framing.radius()),
+            pose.alpha,
+        ));
+        if pose.alpha >= 1.0 && self.rounded.is_none() {
+            self.covered_frames.push((pose.frame, framing.radius()));
+        }
+        if !covered && window.gets_shadow() && pose.round > 0.0 {
+            self.border(window, &framing);
+            self.shadow(window, &framing);
+        }
+    }
+
+    fn shadow(&mut self, window: &Window, framing: &Framing) {
+        let alpha = framing.pose.alpha * framing.pose.round as f32;
+        let in_use = window.in_use.value(self.now) as f32;
+        let looks = [(true, in_use), (false, 1.0 - in_use)];
+        for (active, share) in looks.into_iter().filter(|&(_, share)| share > 0.0) {
+            let pieces = self.assets.shadows.elements(
+                self.renderer,
+                &window.ids.shadow[usize::from(active)],
+                Cast::Window {
+                    active,
+                    radius: framing.corners,
+                },
+                framing.pose.frame,
+                framing.decor,
+                (self.place.origin, self.place.scale),
+                alpha * share,
+            );
+            for piece in pieces {
+                self.picture(piece);
+            }
+        }
+    }
+
+    fn dim(&mut self, window: &Window, framing: &Framing, dimmed: f32) {
+        let frame = framing.pose.frame;
+        self.shape(RoundedRect::new(
+            window.ids.dim,
+            Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size),
+            [0.0, 0.0, 0.0, DIM],
+            Radii::all(framing.radius()),
+            framing.pose.alpha * dimmed,
+        ));
+    }
+
+    fn surfaces(&mut self, window: &mut Window, framing: &Framing) {
+        let place = self.place;
+        let alpha = framing.pose.alpha;
+        let posing = window_posing(place, framing);
+        let surface_origin = |offset: Point<i32, Logical>| {
+            (framing.real_content.loc - place.origin + offset)
+                .to_physical_precise_round(place.scale)
+                .to_f64()
+        };
+
+        for (popup, offset) in popups_of(window.wl_surface()) {
+            if self.promoted_popups.contains(popup.wl_surface()) {
+                continue;
+            }
+            let origin = surface_origin(offset);
+            self.posed_surface_tree(popup.wl_surface(), origin, alpha, posing);
+        }
+
+        self.titlebar(window, framing);
+
+        let in_place = posing.in_place();
+        // A tile whose client has yet to take a smaller size asked of it is
+        // cut to that size, not drawn over the tiles beside it.
+        let asked = window
+            .asked_content()
+            .filter(|_| in_place)
+            .and_then(|asked| framing.content.intersection(asked.to_f64()));
+        let shape = place.physical_rect(asked.unwrap_or(framing.content));
+        // A window with glass of its own draws its own shape and shadow.
+        let own_shape = !window.gets_shadow() && self.rounded.is_none();
+        let radii = if let Some(radius) = self.rounded {
+            Radii::all(radius)
+        } else if own_shape {
+            Radii::default()
+        } else if window.decorated && framing.titlebar > 0.0 {
+            Radii::bottom(framing.radius())
+        } else {
+            Radii::all(framing.radius())
+        }
+        .scaled(place.scale.x);
+        let surfaces = self.shaped_tree(
+            window.wl_surface(),
+            surface_origin(framing.surface_offset),
+            alpha,
+            posing,
+            (!own_shape).then_some((shape, radii)),
+        );
+        let canvas_shaped = !own_shape && crate::canvas::is_canvas_only(window.wl_surface());
+        let conversions = conversions(window.wl_surface(), self.target);
+        let own = scene::surface_id(window.wl_surface());
+        let content = edges(place.physical_rect(framing.content));
+        let clip = edges(shape);
+        for element in surfaces {
+            if canvas_shaped {
+                self.elements.push(element.clipped(clip));
+                continue;
+            }
+            let conversion = conversions
+                .iter()
+                .find(|(id, _)| *id == element.id)
+                .map(|&(_, conversion)| conversion);
+            // A surface reaching out of the window, a menu some clients draw
+            // on a surface of its own, is not the window's to round or cut;
+            // one over most of it is what the client draws its window on, as
+            // browsers do, larger than it for a while as it shrinks.
+            let reaching_out = element.id != own
+                && !lies_within(element.geometry, content)
+                && !covers_most(element.geometry, content);
+            let radii = if reaching_out {
+                Radii::default()
+            } else {
+                radii
+            };
+            let element = rounded_surface(
+                element,
+                shape,
+                radii,
+                in_place,
+                self.look.simple_corners,
+                conversion,
+            );
+            // What a client draws outside its geometry, a shadow or a
+            // margin of its own, is not shown.
+            self.elements.push(if own_shape || reaching_out {
+                element
+            } else {
+                element.clipped(clip)
+            });
+        }
+    }
+
+    fn titlebar(&mut self, window: &mut Window, framing: &Framing) {
+        if window.titlebar_height() == 0
+            || framing.real_content.size.w <= 0
+            || framing.titlebar <= 0.0
+        {
+            return;
+        }
+        let drawn = crate::titlebar::Content {
+            width: framing.real_content.size.w,
+            title: window.title(),
+            active: window.in_use.value(self.now) as f32,
+            maximized: window.maximized(),
+            can_maximize: !window.no_maximize,
+            round: framing.pose.round as f32,
+            buttons: window.buttons.map(|button| button.value(self.now) as f32),
+        };
+        let frame = framing.pose.frame;
+        let area = Rectangle::new(frame.loc, (frame.size.w, framing.titlebar).into());
+        let bar = Size::from((f64::from(drawn.width), f64::from(crate::titlebar::HEIGHT)));
+        let stretch = (area.size.w / bar.w, area.size.h / bar.h);
+        let posed = frame != window.frame().to_f64();
+        let typesetter = self.typesetter;
+        let (paint, title) = window.titlebar.draw(self.look, &drawn, typesetter);
+        if let Some((title, color)) = title {
+            // Stretched only when posed, so that a title as it is is placed
+            // on the pixels it was set for.
+            let stretch = if posed { stretch } else { (1.0, 1.0) };
+            let at = area.loc + Point::from((title.at.x * stretch.0, title.at.y * stretch.1));
+            self.text(&title.text, at, stretch, color, framing.pose.alpha);
+        }
+        let maximize = if paint.maximized {
+            "window-restore-symbolic"
+        } else {
+            "window-maximize-symbolic"
+        };
+        let buttons = [
+            (paint.close, "window-close-symbolic"),
+            (paint.maximize, maximize),
+            (paint.minimize, "window-minimize-symbolic"),
+        ];
+        let pixels = (SYMBOL * self.place.scale.x).ceil() as u32;
+        let mut glyphs = [false; 3];
+        for ((((center, name), id), glyph), color) in buttons
+            .into_iter()
+            .zip(&window.ids.buttons)
+            .zip(&mut glyphs)
+            .zip(paint.symbols)
+        {
+            let Some(center) = center else {
+                continue;
+            };
+            let Some(icon) = self
+                .assets
+                .theme_icons
+                .icon(&[name], icon::Drawing::square(pixels, self.place.scale.x))
+            else {
+                *glyph = true;
+                continue;
+            };
+            let middle = Point::<f64, Logical>::from((f64::from(center), bar.h / 2.0));
+            let corner = middle - Point::from((SYMBOL / 2.0, SYMBOL / 2.0));
+            let at = area.loc - self.place.origin.to_f64()
+                + Point::from((corner.x * stretch.0, corner.y * stretch.1));
+            self.icon(
+                *id,
+                icon.texture,
+                Rectangle::new(at, (SYMBOL * stretch.0, SYMBOL * stretch.1).into()),
+                color,
+                framing.pose.alpha,
+            );
+        }
+        let mut paint = paint;
+        paint.radius = (self.rounded(f64::from(CORNER_RADIUS)) * framing.pose.round) as f32;
+        paint.background = self.target.color(paint.background);
+        for colors in [&mut paint.fills, &mut paint.rims, &mut paint.symbols] {
+            for color in colors {
+                *color = self.target.color(*color);
+            }
+        }
+        self.elements.push(titlebar::titlebar(
+            window.ids.titlebar,
+            (
+                Rectangle::new(area.loc - self.place.origin.to_f64(), area.size),
+                self.place.scale,
+            ),
+            bar,
+            &paint,
+            glyphs,
+            framing.pose.alpha,
+        ));
+    }
+}
+
+pub(super) fn within_corners(
+    shape: Rectangle<f64, Physical>,
+    radius: f64,
+    simple_corners: bool,
+) -> Vec<Rectangle<i32, Physical>> {
+    let (left, top) = (shape.loc.x.ceil() + 1.0, shape.loc.y.ceil() + 1.0);
+    let right = (shape.loc.x + shape.size.w).floor() - 1.0;
+    let bottom = (shape.loc.y + shape.size.h).floor() - 1.0;
+    let shorter = shape.size.w.min(shape.size.h) / 2.0;
+    let radius = radius.clamp(0.0, shorter);
+    let span = if simple_corners || radius >= shorter - 0.01 {
+        radius
+    } else {
+        (radius * f64::from(meridian_style::CONTINUOUS)).min(shorter)
+    };
+    let round = span.ceil();
+    let rect = |left: f64, top: f64, right: f64, bottom: f64| {
+        (right > left && bottom > top).then(|| {
+            Rectangle::new(
+                (left as i32, top as i32).into(),
+                ((right - left) as i32, (bottom - top) as i32).into(),
+            )
+        })
+    };
+    [
+        rect(left + round, top, right - round, bottom),
+        rect(left, top + round, right, bottom - round),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+pub(super) fn window_covers_interior(
+    content: Rectangle<f64, Physical>,
+    radius: f64,
+    simple_corners: bool,
+    elements: &[OutputElement],
+) -> bool {
+    let uncut = within_corners(content, radius, simple_corners);
+    if uncut.is_empty() {
+        return false;
+    }
+    let opaque = elements
+        .iter()
+        .filter(|element| element.alpha >= 1.0 && element.hole.is_none())
+        .flat_map(|element| {
+            element.area().into_iter().flat_map(move |area| {
+                element
+                    .opaque
+                    .iter()
+                    .filter_map(move |&rect| rect.intersection(area))
+            })
+        });
+    Rectangle::subtract_rects_many(uncut, opaque).is_empty()
+}
+
+pub(super) fn frame_covered_by(
+    lower: Rectangle<f64, Logical>,
+    lower_radius: f64,
+    covers: &[(Rectangle<f64, Logical>, f64)],
+) -> bool {
+    const EPS: f64 = 0.5;
+    covers.iter().any(|&(upper, upper_radius)| {
+        let l_right = lower.loc.x + lower.size.w;
+        let l_bottom = lower.loc.y + lower.size.h;
+        let u_right = upper.loc.x + upper.size.w;
+        let u_bottom = upper.loc.y + upper.size.h;
+        if upper.loc.x > lower.loc.x + EPS
+            || upper.loc.y > lower.loc.y + EPS
+            || u_right < l_right - EPS
+            || u_bottom < l_bottom - EPS
+        {
+            return false;
+        }
+        if upper_radius <= lower_radius + EPS {
+            return true;
+        }
+        let near_left = lower.loc.x < upper.loc.x + upper_radius - EPS;
+        let near_right = l_right > u_right - upper_radius + EPS;
+        let near_top = lower.loc.y < upper.loc.y + upper_radius - EPS;
+        let near_bottom = l_bottom > u_bottom - upper_radius + EPS;
+        !((near_top || near_bottom) && (near_left || near_right))
+    })
+}
+
+fn covers_most(surface: Rectangle<i32, Physical>, content: Rectangle<i32, Physical>) -> bool {
+    let area = |rect: Rectangle<i32, Physical>| i64::from(rect.size.w) * i64::from(rect.size.h);
+    surface
+        .intersection(content)
+        .is_some_and(|both| 2 * area(both) > area(content))
+}
+
+fn lies_within(surface: Rectangle<i32, Physical>, content: Rectangle<i32, Physical>) -> bool {
+    Rectangle::new(
+        content.loc - Point::from((1, 1)),
+        content.size + Size::from((2, 2)),
+    )
+    .contains_rect(surface)
+}
+
+pub(super) fn window_posing(place: Place, framing: &Framing) -> Posing {
+    let real_origin = place
+        .physical(framing.real_content.loc.to_f64())
+        .to_i32_round();
+    let size = framing.real_content.size;
+    Posing {
+        origin: real_origin.to_f64(),
+        stretch: Scale::from((
+            framing.content.size.w / f64::from(size.w.max(1)),
+            framing.content.size.h / f64::from(size.h.max(1)),
+        )),
+        moved: (place.physical(framing.content.loc).to_i32_round() - real_origin).to_f64(),
+    }
+}

@@ -9,33 +9,32 @@
 //! commit changed it; a buffer on the GPU is taken in once and kept while
 //! its client cycles through it.
 
+mod draw;
+
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    os::fd::BorrowedFd,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use meridian_vulkan::{self as vulkan, Encoding, Region, Renderer, Texture, VulkanError};
+use meridian_vulkan::{self as vulkan, Encoding, Texture};
 use tracing::warn;
-use wayland_server::{
-    Resource,
-    protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
-};
+use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
 
-use super::{Content, Draw, Element, Held, History, Id, Sampled};
-use crate::render::canvas::{Painting, Spot};
+#[cfg(test)]
+use self::draw::snap_output_overshoot;
+pub use self::draw::{ClientBuffer, client_buffer, elements, upload};
+use super::{History, Id};
 use crate::{
-    alpha_modifier::multiplier_of,
     color::representation::{self, encoding_of},
     compositor::{
         BufferAssignment, Damage, Role, SurfaceAttributes, SurfaceData, TraversalAction,
         is_sync_subsurface, with_states, with_surface_tree_downward, with_surface_tree_upward,
     },
     dmabuf::{Dmabuf, WeakDmabuf, dmabuf_of},
-    geometry::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    geometry::{Buffer, Logical, Point, Rectangle, Scale, Size, Transform},
     outputs::Output,
     shm,
     single_pixel::pixel_of,
@@ -44,11 +43,6 @@ use crate::{
     viewporter::{self, viewport_of},
 };
 
-/// Buffers on the GPU a surface keeps taken in, for a client cycling through
-/// a few: a video decoder goes through as many as it holds references, and
-/// taking one in again each time it comes round would be work for the GPU on
-/// every frame.
-const KEPT_IMPORTS: usize = 12;
 /// The most pieces a surface's opaque area is kept in; the rest of its
 /// region is drawn as translucent. Every piece is cut out of each frame's
 /// damage, and a region may hold any number of rectangles, but it is only
@@ -258,84 +252,6 @@ impl State {
             self.opaque = opaque_of(self.alpha, attributes, view.dst);
         }
     }
-
-    fn texture(&mut self, renderer: &mut Renderer) -> Result<Option<Texture>, VulkanError> {
-        self.drawn = Some(Instant::now());
-        match &self.kind {
-            Some(Kind::Memory) => {
-                if let Some((texture, _)) = &self.memory
-                    && !texture.on(renderer.device())
-                {
-                    self.memory = None;
-                }
-                let count = self.history.count();
-                if let Some((texture, uploaded)) = &self.memory
-                    && *uploaded == count
-                    && self.attached.is_none()
-                {
-                    return Ok(Some(texture.clone()));
-                }
-                let Some(attached) = self.attached.take() else {
-                    return Ok(self.memory.as_ref().map(|(texture, _)| texture.clone()));
-                };
-                let changed = self
-                    .memory
-                    .as_ref()
-                    .and_then(|(_, uploaded)| self.history.since(*uploaded));
-                let reused = self.memory.take().map(|(texture, _)| texture);
-                let read = self
-                    .ahead
-                    .take()
-                    .and_then(|ahead| ahead.take(&attached.buffer))
-                    .filter(|read| {
-                        read.staged.on(renderer.device())
-                            && read.makes(reused.as_ref(), changed.as_deref())
-                    });
-                let texture = match read {
-                    Some(read) => copy_read(renderer, read, reused)?,
-                    None => copy_memory(renderer, &attached.buffer, reused, changed)?,
-                };
-                // Copied: the client may draw into it again.
-                drop(attached);
-                self.memory = texture.clone().map(|texture| (texture, count));
-                Ok(texture)
-            }
-            Some(Kind::Gpu(dmabuf)) => {
-                self.imported
-                    .retain(|(_, _, texture)| texture.on(renderer.device()));
-                let weak = dmabuf.weak();
-                if let Some((_, _, texture)) = self
-                    .imported
-                    .iter()
-                    .find(|(kept, encoding, _)| *kept == weak && *encoding == self.encoding)
-                {
-                    return Ok(Some(texture.clone()));
-                }
-                let preimported = self
-                    .attached
-                    .as_ref()
-                    .and_then(|attached| crate::dmabuf::take_imported(&attached.buffer))
-                    .filter(|texture| {
-                        self.encoding == vulkan::Encoding::default()
-                            && texture.on(renderer.device())
-                    });
-                let texture = match preimported {
-                    Some(texture) => texture,
-                    None => {
-                        crate::renderer::import_encoded(renderer, dmabuf, false, self.encoding)?
-                    }
-                };
-                self.imported.retain(|(kept, _, _)| !kept.is_gone());
-                if self.imported.len() >= KEPT_IMPORTS {
-                    self.imported.pop_front();
-                }
-                self.imported
-                    .push_back((weak, self.encoding, texture.clone()));
-                Ok(Some(texture))
-            }
-            Some(Kind::Pixel(_) | Kind::Canvas) | None => Ok(None),
-        }
-    }
 }
 
 fn kind_of(buffer: &WlBuffer) -> Option<(Kind, Size<i32, Buffer>, bool)> {
@@ -370,66 +286,6 @@ fn opaque_of(
         .filter(|rect| !rect.is_empty())
         .take(MAX_OPAQUE)
         .collect()
-}
-
-fn copy_memory(
-    renderer: &mut Renderer,
-    buffer: &WlBuffer,
-    reused: Option<Texture>,
-    changed: Option<Vec<Rectangle<i32, Buffer>>>,
-) -> Result<Option<Texture>, VulkanError> {
-    let Some(shm) = shm::buffer_of(buffer) else {
-        return Ok(None);
-    };
-    let size = shm.size();
-    let (width, height) = (size.w.unsigned_abs(), size.h.unsigned_abs());
-    let fits = reused.filter(|texture| {
-        texture.size() == (width, height) && texture.format().fourcc == shm.fourcc()
-    });
-    let copied = match (fits, changed) {
-        (Some(texture), Some(changed)) => {
-            let regions: Vec<Region> = changed
-                .iter()
-                .map(|rect| Region {
-                    x: rect.loc.x.max(0) as u32,
-                    y: rect.loc.y.max(0) as u32,
-                    width: rect.size.w.max(0) as u32,
-                    height: rect.size.h.max(0) as u32,
-                })
-                .collect();
-            renderer
-                .upload_pixels(&texture, &mut shm.pixels(), shm.stride(), &regions)
-                .map(|()| texture)
-        }
-        _ => renderer.import_pixels(
-            &mut shm.pixels(),
-            shm.fourcc(),
-            (width, height),
-            shm.stride(),
-            false,
-        ),
-    };
-    match copied {
-        Ok(texture) => Ok(Some(texture)),
-        Err(error @ VulkanError::Unreadable(_)) => {
-            shm::refuse(buffer, &error);
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn copy_read(
-    renderer: &mut Renderer,
-    read: shm::Read,
-    reused: Option<Texture>,
-) -> Result<Option<Texture>, VulkanError> {
-    match reused.filter(|texture| read.staged.fits(texture)) {
-        Some(texture) => renderer
-            .upload_staged(&texture, read.staged)
-            .map(|()| Some(texture)),
-        None => renderer.import_staged(read.staged, false).map(Some),
-    }
 }
 
 fn state_of(states: &SurfaceData) -> &RefCell<State> {
@@ -661,327 +517,6 @@ pub fn hides(states: &SurfaceData, rect: Rectangle<i32, Logical>) -> bool {
             .iter()
             .any(|opaque| opaque.contains_rect(rect))
     })
-}
-
-/// Keeps a client's buffer from it until the frame drawing the element
-/// that holds it is fenced.
-#[derive(Clone)]
-pub struct ClientBuffer {
-    keep: Rc<Attached>,
-    /// The client's dmabuf backing the element, eligible for direct plane
-    /// scanout without GPU compositing.
-    pub dmabuf: Dmabuf,
-    /// How it holds its colors, if it is YUV.
-    pub encoding: Encoding,
-}
-
-impl ClientBuffer {
-    /// Keeps `buffer`, of `dmabuf`, from its client until every holder is
-    /// gone, the frames drawing it fenced.
-    pub fn of(buffer: WlBuffer, dmabuf: Dmabuf) -> Self {
-        Self {
-            keep: Rc::new(Attached {
-                buffer,
-                release: RefCell::new(None),
-            }),
-            dmabuf,
-            encoding: Encoding::default(),
-        }
-    }
-}
-
-/// The client's buffer `element` shows, which a plane may show as it is.
-pub fn client_buffer<T>(element: &Element<T>) -> Option<&ClientBuffer> {
-    element.held.as_ref()?.downcast_ref()
-}
-
-/// A buffer in shared memory copied onto the GPU anew; none when it is not
-/// one, or its file cannot be read, which ends its client.
-///
-/// # Errors
-/// When the GPU refuses the texture.
-pub fn upload(renderer: &mut Renderer, buffer: &WlBuffer) -> Result<Option<Texture>, VulkanError> {
-    copy_memory(renderer, buffer, None, None)
-}
-
-impl vulkan::Fenced for ClientBuffer {
-    fn fenced(&self, sync_file: BorrowedFd<'_>) -> bool {
-        let mut release = self.keep.release.borrow_mut();
-        let Some(release) = release.as_mut() else {
-            return true;
-        };
-        match sync_file.try_clone_to_owned() {
-            Ok(fence) => {
-                release.after(fence);
-                true
-            }
-            Err(error) => {
-                warn!("a buffer waits for the GPU to end without its fence: {error}");
-                false
-            }
-        }
-    }
-}
-
-impl std::fmt::Debug for ClientBuffer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ClientBuffer")
-    }
-}
-
-/// The elements of a surface and its subsurfaces at `location`, topmost
-/// first, at `scale`, faded to `alpha`. Once the surface is destroyed, as
-/// its client quits, its subsurfaces are forgotten, and only what it shows
-/// itself is left to draw its way out with.
-pub fn elements(
-    renderer: &mut Renderer,
-    surface: &WlSurface,
-    location: Point<f64, Physical>,
-    scale: Scale<f64>,
-    alpha: f32,
-    painting: Painting<'_>,
-) -> Vec<Element<Texture>> {
-    let mut elements = Vec::new();
-    if !surface.is_alive() {
-        with_states(surface, |states| {
-            if let Some(state) = states.data_map.get::<Kept>() {
-                let drawn = (location, scale, alpha, painting);
-                elements_of(
-                    &mut state.borrow_mut(),
-                    states,
-                    renderer,
-                    drawn,
-                    &mut elements,
-                );
-            }
-        });
-        return elements;
-    }
-    with_surface_tree_downward(
-        surface,
-        &location,
-        |_, states, location| match states
-            .data_map
-            .get::<Kept>()
-            .and_then(|state| state.borrow().view)
-        {
-            Some(view) => {
-                TraversalAction::DoChildren(*location + view.offset.to_f64().to_physical(scale))
-            }
-            None => TraversalAction::SkipChildren,
-        },
-        |_, states, location| {
-            let Some(state) = states.data_map.get::<Kept>() else {
-                return;
-            };
-            let multiplier = multiplier_of(states);
-            let drawn = (*location, scale, alpha * multiplier, painting);
-            elements_of(
-                &mut state.borrow_mut(),
-                states,
-                renderer,
-                drawn,
-                &mut elements,
-            );
-        },
-        |_, _, _| true,
-    );
-    elements
-}
-
-fn elements_of(
-    state: &mut State,
-    states: &SurfaceData,
-    renderer: &mut Renderer,
-    (location, scale, alpha, painting): (Point<f64, Physical>, Scale<f64>, f32, Painting<'_>),
-    elements: &mut Vec<Element<Texture>>,
-) {
-    if matches!(state.kind, Some(Kind::Canvas)) {
-        let Some(view) = state.view else {
-            return;
-        };
-        let spot = Spot {
-            origin: location + view.offset.to_f64().to_physical(scale),
-            scale,
-            alpha,
-        };
-        if let Some(drawn) =
-            crate::canvas::with_canvas(states, |canvas| canvas.elements(renderer, spot, painting))
-        {
-            state.drawn = Some(Instant::now());
-            elements.extend(drawn);
-        }
-        return;
-    }
-    match element_of(state, renderer, location, scale, alpha, painting.area) {
-        Ok(Some(element)) => elements.push(element),
-        Err(error) if !error.is_device_lost() => warn!("a surface cannot be drawn: {error}"),
-        Ok(None) | Err(_) => {}
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Snapped {
-    geometry: Rectangle<i32, Physical>,
-    shown: Size<f64, Physical>,
-    src: Option<Rectangle<f64, Buffer>>,
-}
-
-fn fits_output_edge(shown: f64, geom: i32, area: i32, scale: f64) -> bool {
-    if !(area.saturating_sub(1)..=area.saturating_add(1)).contains(&geom) {
-        return false;
-    }
-    let half = 0.5 * scale.max(1.0);
-    let target = f64::from(area);
-    if shown >= target {
-        shown - target <= half + 1e-6
-    } else {
-        target - shown < half - 1e-6
-    }
-}
-
-fn snap_output_overshoot(
-    location: Point<f64, Physical>,
-    geometry: Rectangle<i32, Physical>,
-    shown: Size<f64, Physical>,
-    scale: Scale<f64>,
-    area: Option<Rectangle<i32, Physical>>,
-    src: Option<(Rectangle<f64, Buffer>, Transform)>,
-) -> Snapped {
-    let unchanged = Snapped {
-        geometry,
-        shown,
-        src: src.map(|(rect, _)| rect),
-    };
-    let Some(area) = area else {
-        return unchanged;
-    };
-    let at_origin = (location.x - f64::from(area.loc.x)).abs() <= f64::EPSILON
-        && (location.y - f64::from(area.loc.y)).abs() <= f64::EPSILON;
-    let within_one = at_origin
-        && geometry.loc == area.loc
-        && fits_output_edge(shown.w, geometry.size.w, area.size.w, scale.x)
-        && fits_output_edge(shown.h, geometry.size.h, area.size.h, scale.y);
-    if !within_one {
-        return unchanged;
-    }
-    let cropped = src.map(|(rect, transform)| {
-        let turned = transform.transform_size(rect.size);
-        let matches_overshoot = geometry.size != area.size
-            && geometry.size.w >= area.size.w
-            && geometry.size.h >= area.size.h
-            && (turned.w - f64::from(geometry.size.w)).abs() <= f64::EPSILON
-            && (turned.h - f64::from(geometry.size.h)).abs() <= f64::EPSILON;
-        if !matches_overshoot {
-            return rect;
-        }
-        let visible = transform
-            .invert()
-            .transform_rect_in(Rectangle::from_size(area.size), &geometry.size);
-        Rectangle::new(
-            rect.loc
-                + Point::<f64, Buffer>::from((f64::from(visible.loc.x), f64::from(visible.loc.y))),
-            Size::<f64, Buffer>::from((f64::from(visible.size.w), f64::from(visible.size.h))),
-        )
-    });
-    Snapped {
-        geometry: area,
-        shown: area.size.to_f64(),
-        src: cropped,
-    }
-}
-
-fn element_of(
-    state: &mut State,
-    renderer: &mut Renderer,
-    location: Point<f64, Physical>,
-    scale: Scale<f64>,
-    alpha: f32,
-    area: Option<Rectangle<i32, Physical>>,
-) -> Result<Option<Element<Texture>>, VulkanError> {
-    let Some(view) = state.view else {
-        return Ok(None);
-    };
-    let location = location + view.offset.to_f64().to_physical(scale);
-    let shown = view.dst.to_f64().to_physical(scale);
-    let origin = location.to_i32_round();
-    let size = ((shown.to_point() + location).to_i32_round() - origin).to_size();
-    let raw_geometry = Rectangle::new(origin, size);
-    let raw_src = (!matches!(state.kind, Some(Kind::Pixel(_)))).then(|| {
-        view.src.to_buffer(
-            f64::from(state.scale),
-            state.transform,
-            &state.surface_size().to_f64(),
-        )
-    });
-    let Snapped {
-        geometry,
-        shown,
-        src: snapped_src,
-    } = snap_output_overshoot(
-        location,
-        raw_geometry,
-        shown,
-        scale,
-        area,
-        raw_src.map(|rect| (rect, state.transform)),
-    );
-    let draw = if let Some(Kind::Pixel(color)) = state.kind {
-        Draw::Solid(color)
-    } else {
-        let Some(image) = state.texture(renderer)? else {
-            return Ok(None);
-        };
-        let src = snapped_src.expect("texture surface carries a source rectangle");
-        Draw::Texture(Sampled {
-            image,
-            src,
-            transform: state.transform,
-            content: Some(Content::of_surface(&state.history)),
-        })
-    };
-    let mut element = Element::new(state.id, geometry, draw);
-    element.alpha = alpha;
-    if alpha >= 1.0 {
-        let margin = match &element.draw {
-            Draw::Texture(sampled) => {
-                let texels = state.transform.transform_size(sampled.src.size);
-                super::texel_margin((shown.w / texels.w, shown.h / texels.h))
-            }
-            _ => (0.0, 0.0),
-        };
-        let opaque_scale = if view.dst.w > 0 && view.dst.h > 0 {
-            Scale::from((
-                shown.w / f64::from(view.dst.w),
-                shown.h / f64::from(view.dst.h),
-            ))
-        } else {
-            scale
-        };
-        element.opaque = state
-            .opaque
-            .iter()
-            .filter_map(|rect| {
-                let rect = rect.to_f64();
-                let loc = rect.loc.to_physical(opaque_scale) + location;
-                super::opaque_within(
-                    Rectangle::new(loc, rect.size.to_physical(opaque_scale)),
-                    margin,
-                )
-            })
-            .filter_map(|rect| rect.intersection(geometry))
-            .collect();
-    }
-    if let Some(Kind::Gpu(dmabuf)) = &state.kind
-        && let Some(attached) = &state.attached
-    {
-        element.held = Some(Held::new(ClientBuffer {
-            keep: Rc::clone(attached),
-            dmabuf: dmabuf.clone(),
-            encoding: state.encoding,
-        }));
-    }
-    Ok(Some(element))
 }
 
 fn damage_to_buffer(
