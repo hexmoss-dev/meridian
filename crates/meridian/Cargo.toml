@@ -131,3 +131,7 @@ path = "tests/open_files.rs"
 [[test]]
 name = "realtime"
 path = "tests/realtime.rs"
+
+[[test]]
+name = "e2e"
+path = "tests/e2e.rs"
