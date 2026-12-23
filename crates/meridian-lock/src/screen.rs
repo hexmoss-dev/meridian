@@ -393,7 +393,10 @@ impl Screen {
         let Some(face) = &mut self.face else {
             return;
         };
-        if matches!(said, Said::Typed(_) | Said::Erase | Said::Digit(_)) {
+        if matches!(
+            said,
+            Said::Typed(_) | Said::Erase | Said::Digit(_) | Said::Pad(_)
+        ) {
             self.pending_submit = false;
         }
         match face.update(said) {

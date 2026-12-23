@@ -13,11 +13,13 @@ use std::{
 
 use meridian_loop::bus;
 use serde::Serialize;
-use zbus::{Connection, Message, zvariant::DynamicType};
+use zbus::{Connection, Message, message::Flags, zvariant::DynamicType};
 
 pub const DAEMON: &str = "org.hexmoss.meridian.Daemon";
 pub const PATH: &str = "/org/hexmoss/meridian/Audio";
 pub const INTERFACE: &str = "org.hexmoss.meridian.Audio";
+pub const KEY_PRESS: &str = "keyboard-key-press";
+pub const KEY_ACTION: &str = "keyboard-key-action";
 
 /// Over-amplified ceiling when louder-than-100% is enabled.
 pub const LOUDER: f64 = 1.5;
@@ -329,6 +331,37 @@ pub fn call(method: &'static str, body: impl Serialize + DynamicType + 'static) 
     });
 }
 
+fn build_play_key_message(name: &str, volume: f64) -> zbus::Result<Message> {
+    Message::method_call(PATH, "PlayKey")?
+        .destination(DAEMON)?
+        .interface(INTERFACE)?
+        .with_flags(Flags::NoAutoStart)?
+        .with_flags(Flags::NoReplyExpected)?
+        .build(&(name, volume))
+}
+
+/// Plays a tactile key sound through `meridian-daemon` without auto-starting
+/// the daemon or waiting for a reply.
+pub fn play_key(name: &'static str, volume: f64) {
+    if !volume.is_finite() || volume <= 0.0 {
+        return;
+    }
+    let volume = volume.clamp(0.0, 1.0);
+    let message = match build_play_key_message(name, volume) {
+        Ok(message) => message,
+        Err(error) => {
+            tracing::debug!("{name} not built: {error}");
+            return;
+        }
+    };
+    meridian_loop::spawn(async move {
+        let sent = async { bus::session().await?.send(&message).await };
+        if let Err(error) = sent.await {
+            tracing::debug!("{name} not played: {error}");
+        }
+    });
+}
+
 /// Extracts `(output, input)` peak levels from an `org.hexmoss.meridian.Audio.Levels` signal.
 pub fn levels_from_signal(signal: &Message) -> Option<(f64, f64)> {
     let header = signal.header();
@@ -343,11 +376,12 @@ pub fn levels_from_signal(signal: &Message) -> Option<(f64, f64)> {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use zbus::Message;
+    use zbus::{Message, message::Flags};
 
     use super::{
-        HELD, HeldSlider, INTERFACE, KEY_SOUND_COOLDOWN, KeySoundPace, LOUDER, PATH, PaceAction,
-        SLIDER_DEADBAND, SLIDER_PACE, SliderHolds, SliderPace, levels_from_signal, max_volume,
+        HELD, HeldSlider, INTERFACE, KEY_ACTION, KEY_PRESS, KEY_SOUND_COOLDOWN, KeySoundPace,
+        LOUDER, PATH, PaceAction, SLIDER_DEADBAND, SLIDER_PACE, SliderHolds, SliderPace,
+        build_play_key_message, levels_from_signal, max_volume,
     };
 
     fn at(ms: u64) -> Instant {
@@ -483,5 +517,27 @@ mod tests {
             )
         );
         assert!(pace.should_play(at(1_000) + KEY_SOUND_COOLDOWN));
+    }
+
+    #[test]
+    fn play_key_message_sets_no_reply_and_no_auto_start_flags() {
+        for (name, volume) in [(KEY_PRESS, 0.5), (KEY_ACTION, 0.75)] {
+            let message = build_play_key_message(name, volume).expect("method call builds");
+            let header = message.header();
+            let flags = header.primary().flags();
+            assert!(flags.contains(Flags::NoReplyExpected));
+            assert!(flags.contains(Flags::NoAutoStart));
+            assert_eq!(
+                header.member().map(zbus::names::MemberName::as_str),
+                Some("PlayKey")
+            );
+            assert_eq!(
+                header.interface().map(zbus::names::InterfaceName::as_str),
+                Some(INTERFACE)
+            );
+            let body: (String, f64) = message.body().deserialize().expect("body deserializes");
+            assert_eq!(body.0, name);
+            assert!((body.1 - volume).abs() < f64::EPSILON);
+        }
     }
 }

@@ -1,19 +1,12 @@
-//! Tactile key-press pops played through meridian-daemon's persistent low-latency stream.
+//! Mapping on-screen keyboard actions to `meridian-daemon` key-press sounds.
 
-use zbus::message::Flags;
+use meridian_services::audio::{KEY_ACTION, KEY_PRESS};
 
 use crate::layout::Action;
 
-const DAEMON: &str = "org.hexmoss.meridian.Daemon";
-const AUDIO_PATH: &str = "/org/hexmoss/meridian/Audio";
-const AUDIO: &str = "org.hexmoss.meridian.Audio";
-
-pub const PRESS: &str = "keyboard-key-press";
-pub const ACTION: &str = "keyboard-key-action";
-
 pub fn for_action(action: &Action) -> &'static str {
     match action {
-        Action::Text { .. } => PRESS,
+        Action::Text { .. } => KEY_PRESS,
         Action::Space
         | Action::Backspace
         | Action::Enter
@@ -21,43 +14,16 @@ pub fn for_action(action: &Action) -> &'static str {
         | Action::Modifier(_)
         | Action::Page(_)
         | Action::NextLayout
-        | Action::Control(_) => ACTION,
+        | Action::Control(_) => KEY_ACTION,
     }
-}
-
-fn build_play_key_message(name: &str, volume: f64) -> zbus::Result<zbus::Message> {
-    zbus::Message::method_call(AUDIO_PATH, "PlayKey")?
-        .destination(DAEMON)?
-        .interface(AUDIO)?
-        .with_flags(Flags::NoAutoStart)?
-        .with_flags(Flags::NoReplyExpected)?
-        .build(&(name, volume))
-}
-
-pub fn play(name: &'static str, volume: f64) {
-    let volume = volume.clamp(0.0, 1.0);
-    if volume <= 0.0 {
-        return;
-    }
-    let message = match build_play_key_message(name, volume) {
-        Ok(message) => message,
-        Err(error) => {
-            tracing::debug!("{name} not built: {error}");
-            return;
-        }
-    };
-    meridian_loop::spawn(async move {
-        let sent = async { meridian_loop::bus::session().await?.send(&message).await };
-        if let Err(error) = sent.await {
-            tracing::debug!("{name} not played: {error}");
-        }
-    });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::layout::{Control, Modifier, Page};
+    use meridian_services::audio::{KEY_ACTION, KEY_PRESS};
+
+    use super::for_action;
+    use crate::layout::{Action, Control, Modifier, Page};
 
     #[test]
     fn character_and_action_keys_map_to_distinct_pop_sounds() {
@@ -65,7 +31,7 @@ mod tests {
             plain: "a".to_owned(),
             shifted: "A".to_owned(),
         };
-        assert_eq!(for_action(&letter), PRESS);
+        assert_eq!(for_action(&letter), KEY_PRESS);
         for action in [
             Action::Space,
             Action::Backspace,
@@ -76,27 +42,7 @@ mod tests {
             Action::NextLayout,
             Action::Control(Control::Left),
         ] {
-            assert_eq!(for_action(&action), ACTION, "{action:?}");
+            assert_eq!(for_action(&action), KEY_ACTION, "{action:?}");
         }
-    }
-
-    #[test]
-    fn play_key_message_sets_no_reply_and_no_auto_start_flags() {
-        let message = build_play_key_message(PRESS, 0.5).expect("method call builds");
-        let header = message.header();
-        let flags = header.primary().flags();
-        assert!(flags.contains(Flags::NoReplyExpected));
-        assert!(flags.contains(Flags::NoAutoStart));
-        assert_eq!(
-            header.member().map(zbus::names::MemberName::as_str),
-            Some("PlayKey")
-        );
-        assert_eq!(
-            header.interface().map(zbus::names::InterfaceName::as_str),
-            Some("org.hexmoss.meridian.Audio")
-        );
-        let body: (String, f64) = message.body().deserialize().expect("body deserializes");
-        assert_eq!(body.0, PRESS);
-        assert!((body.1 - 0.5).abs() < f64::EPSILON);
     }
 }

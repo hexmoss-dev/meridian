@@ -369,7 +369,7 @@ impl Keys {
     pub(super) fn feedback(&self, haptic: Haptic, sound_name: &'static str) {
         self.display.feel(haptic);
         if self.kept.key_sound() {
-            crate::sound::play(sound_name, self.kept.key_sound_volume());
+            meridian_services::audio::play_key(sound_name, self.kept.key_sound_volume());
         }
     }
 
@@ -872,7 +872,7 @@ impl Keys {
 
     fn on_delete(&mut self, down: bool) {
         if down {
-            self.feedback(Haptic::Key, crate::sound::ACTION);
+            self.feedback(Haptic::Key, meridian_services::audio::KEY_ACTION);
             self.backspace_once();
             self.start_repeat(Action::Backspace);
         } else {
