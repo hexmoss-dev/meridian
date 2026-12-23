@@ -3,17 +3,21 @@
 //! revealed, are never copied out or told to input methods, and wipe what
 //! they held from memory as it goes.
 
+mod edit;
+
 use std::{borrow::Cow, collections::VecDeque, fmt, ops::Range};
 
 use meridian_text::{Editable, Font, Typesetter};
 use zeroize::Zeroizing;
 
-use crate::view::{Keystroke, Keysym};
+use edit::Before;
+#[cfg(test)]
+use edit::{SURROUNDING, UNDOS};
 
 /// Text kept secret, as a password: wiped from memory as it is dropped,
 /// and never printed.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct Secret(Zeroizing<String>);
+pub struct Secret(pub(super) Zeroizing<String>);
 
 impl Secret {
     /// Returns the secret text as a string slice without cloning.
@@ -26,7 +30,7 @@ impl Secret {
         self.0.is_empty()
     }
 
-    fn replaced(&self, range: Range<usize>, with: &str) -> Self {
+    pub(super) fn replaced(&self, range: Range<usize>, with: &str) -> Self {
         let mut text = String::with_capacity(self.0.len() - range.len() + with.len());
         text.push_str(&self.0[..range.start]);
         text.push_str(with);
@@ -53,24 +57,11 @@ impl fmt::Debug for Secret {
     }
 }
 
-const UNDOS: usize = 100;
-
-#[derive(Clone)]
-struct Before {
-    text: Secret,
-    anchor: usize,
-    caret: usize,
-}
-
 /// The room a field takes across at least, a few characters, and as it
 /// would, a short phrase; it never grows with its text.
 pub(crate) const WIDTH: (f32, f32) = (40.0, 160.0);
 
 const DOT: char = '\u{25CF}';
-
-/// Text-input tells an input method less than this much of a field's text,
-/// in bytes.
-const SURROUNDING: usize = 4000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Struck {
@@ -122,19 +113,19 @@ pub(crate) struct Field {
     /// Its text changed since it was last laid out, which can change how
     /// tall its lines are.
     pub(crate) reflowed: bool,
-    anchor: usize,
-    caret: usize,
+    pub(super) anchor: usize,
+    pub(super) caret: usize,
     pub(crate) scroll: f32,
     pub(crate) scroll_down: f32,
-    column: Option<f32>,
+    pub(super) column: Option<f32>,
     undos: VecDeque<Before>,
     redos: Vec<Before>,
-    typing: bool,
-    preedit: Option<Preedit>,
+    pub(super) typing: bool,
+    pub(super) preedit: Option<Preedit>,
     line: Option<Editable>,
-    line_dirty: bool,
+    pub(super) line_dirty: bool,
     pub(crate) completion: String,
-    completing: Option<usize>,
+    pub(super) completing: Option<usize>,
     pub(crate) focus_selects: Option<Range<usize>>,
     pub(crate) line_numbers: bool,
     pub(crate) highlights: Vec<Range<usize>>,
@@ -238,7 +229,7 @@ impl Field {
         self.reflowed = true;
     }
 
-    fn strip_completion(&mut self) {
+    pub(super) fn strip_completion(&mut self) {
         if let Some(at) = self.completing.take() {
             self.text = self.text.replaced(at..self.text.0.len(), "");
             self.anchor = self.anchor.min(at);
@@ -362,7 +353,7 @@ impl Field {
         ))
     }
 
-    fn to_shown(&self, index: usize) -> usize {
+    pub(super) fn to_shown(&self, index: usize) -> usize {
         let composed = self
             .composing()
             .filter(|_| index > self.caret)
@@ -370,7 +361,7 @@ impl Field {
         self.shown_len(&self.text.0[..index]) + composed
     }
 
-    fn to_text(&self, mut index: usize) -> usize {
+    pub(super) fn to_text(&self, mut index: usize) -> usize {
         if let Some((start, length)) = self.composing() {
             if (start..start + length).contains(&index) {
                 return self.caret;
@@ -707,350 +698,6 @@ impl Field {
             }
             None => self.select_all(),
         }
-    }
-
-    pub(crate) fn key(&mut self, keystroke: &Keystroke, typesetter: &mut Typesetter) -> Struck {
-        if !keystroke.pressed {
-            return Struck::Passed;
-        }
-        let held = keystroke.modifiers;
-        // Whatever the key does, the completion is the text's from now on.
-        let completing = self.completing.take().is_some();
-        if completing
-            && matches!(keystroke.keysym, Keysym::Tab | Keysym::ISO_Left_Tab)
-            && !held.control
-            && !held.alt
-        {
-            return self.go(self.text.0.len(), false);
-        }
-        let typed = !keystroke.text.is_empty() && !held.control && !held.alt && !held.logo;
-        if typed {
-            if self.read_only {
-                return Struck::Passed;
-            }
-            // A word and the space after it are undone together.
-            let goes_on = self.typing
-                && self.selection().is_empty()
-                && !keystroke.text.starts_with(char::is_whitespace);
-            if !goes_on {
-                self.keep();
-            }
-            self.insert(&keystroke.text);
-            self.typing = true;
-            return Struck::Changed;
-        }
-        if !self.read_only && held.control && !held.alt {
-            let sym = crate::accelerator::latin_fallback(keystroke).unwrap_or(keystroke.plain);
-            match (sym, held.shift) {
-                (Keysym::z | Keysym::Z, false) => return self.undo(),
-                (Keysym::z | Keysym::Z, true) | (Keysym::y | Keysym::Y, false) => {
-                    return self.redo();
-                }
-                _ => {}
-            }
-        }
-        let before = self.before();
-        let struck = self.struck(keystroke, typesetter);
-        if matches!(struck, Struck::Changed | Struck::Copy { cut: true, .. }) {
-            self.kept(before);
-        } else if struck != Struck::Passed {
-            self.typing = false;
-        }
-        struck
-    }
-
-    fn before(&self) -> Before {
-        Before {
-            text: self.text.clone(),
-            anchor: self.anchor,
-            caret: self.caret,
-        }
-    }
-
-    fn keep(&mut self) {
-        let before = self.before();
-        self.kept(before);
-    }
-
-    fn kept(&mut self, before: Before) {
-        self.typing = false;
-        if self.secret {
-            return;
-        }
-        self.redos.clear();
-        if self.undos.len() == UNDOS {
-            self.undos.pop_front();
-        }
-        self.undos.push_back(before);
-    }
-
-    fn undo(&mut self) -> Struck {
-        let Some(before) = self.undos.pop_back() else {
-            return Struck::Passed;
-        };
-        let now = self.before();
-        self.redos.push(now);
-        self.restore(before);
-        Struck::Changed
-    }
-
-    fn redo(&mut self) -> Struck {
-        let Some(after) = self.redos.pop() else {
-            return Struck::Passed;
-        };
-        let now = self.before();
-        self.undos.push_back(now);
-        self.restore(after);
-        Struck::Changed
-    }
-
-    fn restore(&mut self, to: Before) {
-        self.completing = None;
-        self.preedit = None;
-        self.text = to.text;
-        self.anchor = to.anchor;
-        self.caret = to.caret;
-        self.typing = false;
-        self.column = None;
-        self.line_dirty = true;
-        self.reflowed = true;
-    }
-
-    fn struck(&mut self, keystroke: &Keystroke, typesetter: &mut Typesetter) -> Struck {
-        let held = keystroke.modifiers;
-        let words = held.control;
-        let keysym = crate::accelerator::latin_fallback(keystroke).unwrap_or(keystroke.keysym);
-        match keysym {
-            Keysym::Return | Keysym::KP_Enter | Keysym::ISO_Enter
-                if self.lines
-                    && !self.read_only
-                    && !held.control
-                    && !held.alt
-                    && (!self.submit_on_enter || held.shift) =>
-            {
-                self.insert("\n");
-                Struck::Changed
-            }
-            Keysym::Up | Keysym::KP_Up if self.lines => {
-                self.vertical(false, held.shift, typesetter)
-            }
-            Keysym::Down | Keysym::KP_Down if self.lines => {
-                self.vertical(true, held.shift, typesetter)
-            }
-            Keysym::Home | Keysym::KP_Home if self.lines && !held.control => {
-                let to = self.line_end(false, typesetter);
-                self.go(to, held.shift)
-            }
-            Keysym::End | Keysym::KP_End if self.lines && !held.control => {
-                let to = self.line_end(true, typesetter);
-                self.go(to, held.shift)
-            }
-            Keysym::BackSpace if !self.read_only => self.delete(false, words, typesetter),
-            Keysym::Delete | Keysym::KP_Delete if held.shift && !self.read_only => self.copy(true),
-            Keysym::Delete | Keysym::KP_Delete if !self.read_only => {
-                self.delete(true, words, typesetter)
-            }
-            Keysym::Left | Keysym::KP_Left => self.step(false, words, held.shift, typesetter),
-            Keysym::Right | Keysym::KP_Right => self.step(true, words, held.shift, typesetter),
-            Keysym::Home | Keysym::KP_Home => self.go(0, held.shift),
-            Keysym::End | Keysym::KP_End => self.go(self.text.0.len(), held.shift),
-            Keysym::a | Keysym::A if held.control => {
-                self.select_all();
-                Struck::Moved
-            }
-            Keysym::v | Keysym::V if held.control && !self.read_only => Struck::Paste,
-            Keysym::Insert | Keysym::KP_Insert if held.shift && !self.read_only => Struck::Paste,
-            Keysym::c | Keysym::C | Keysym::Insert | Keysym::KP_Insert if held.control => {
-                self.copy(false)
-            }
-            Keysym::x | Keysym::X if held.control && !self.read_only => self.copy(true),
-            _ => Struck::Passed,
-        }
-    }
-
-    fn copy(&mut self, cut: bool) -> Struck {
-        let selection = self.selection();
-        if self.secret || selection.is_empty() {
-            return Struck::Passed;
-        }
-        let text = self.text.0[selection].to_owned();
-        if cut {
-            self.insert("");
-        }
-        Struck::Copy { text, cut }
-    }
-
-    pub(crate) fn paste(&mut self, pasted: &Secret) -> bool {
-        if self.read_only {
-            return false;
-        }
-        let lines = self.lines;
-        let kept = Secret(Zeroizing::new(
-            pasted
-                .0
-                .chars()
-                .filter(|&c| !c.is_control() || (lines && c == '\n'))
-                .collect(),
-        ));
-        if kept.is_empty() && self.selection().is_empty() {
-            return false;
-        }
-        self.keep();
-        self.insert(kept.as_str());
-        true
-    }
-
-    pub(crate) fn compose(&mut self, composed: Composed) -> bool {
-        if self.read_only {
-            return false;
-        }
-        let preedit = composed.preedit.filter(|preedit| !preedit.text.is_empty());
-        if composed.delete != (0, 0) || composed.commit.is_some() || preedit.is_some() {
-            self.strip_completion();
-        }
-        let clears_selection = preedit.is_some() && !self.selection().is_empty();
-        if composed.commit.is_some() || composed.delete != (0, 0) || clears_selection {
-            self.keep();
-        }
-        self.preedit = None;
-        self.line_dirty = true;
-        self.reflowed = true;
-        let mut changed = false;
-        let (before, after) = composed.delete;
-        if before > 0 || after > 0 {
-            let text = self.text.as_str();
-            let selection = self.selection();
-            let start = text.floor_char_boundary(selection.start.saturating_sub(before));
-            let end = text.ceil_char_boundary(selection.end.saturating_add(after));
-            changed = start < selection.start || end > selection.end;
-            self.text = self
-                .text
-                .replaced(selection.end..end, "")
-                .replaced(start..selection.start, "");
-            let moved = selection.start - start;
-            self.anchor -= moved;
-            self.caret -= moved;
-        }
-        if let Some(commit) = composed.commit {
-            changed |= !commit.is_empty() || !self.selection().is_empty();
-            self.insert(commit.as_str());
-        }
-        if let Some(preedit) = preedit {
-            if !self.selection().is_empty() {
-                self.insert("");
-                changed = true;
-            }
-            self.preedit = Some(preedit);
-        }
-        changed
-    }
-
-    pub(crate) fn surrounding(&self) -> Option<(String, usize, usize)> {
-        if self.secret {
-            return None;
-        }
-        let text = self.text.as_str();
-        let start = text.floor_char_boundary(self.caret.saturating_sub(SURROUNDING / 2));
-        let end = text.floor_char_boundary(start + SURROUNDING - 1);
-        let anchor = self.anchor.clamp(start, end);
-        Some((
-            text[start..end].to_owned(),
-            self.caret - start,
-            anchor - start,
-        ))
-    }
-
-    pub(crate) fn insert(&mut self, text: &str) {
-        self.column = None;
-        self.completing = None;
-        let selection = self.selection();
-        self.text = self.text.replaced(selection.clone(), text);
-        self.caret = selection.start + text.len();
-        self.anchor = self.caret;
-        self.line_dirty = true;
-        self.reflowed = true;
-    }
-
-    fn delete(&mut self, forward: bool, words: bool, typesetter: &mut Typesetter) -> Struck {
-        let mut range = self.selection();
-        if range.is_empty() {
-            let caret = self.to_shown(self.caret);
-            let shown = self.shown().into_owned();
-            let line = self.line(typesetter);
-            let span = match (forward, words) {
-                (false, false) => line.before(&shown, caret),
-                (false, true) => line.previous_word(caret)..caret,
-                (true, false) => line.after(caret),
-                (true, true) => caret..line.next_word(caret),
-            };
-            range = self.to_text(span.start)..self.to_text(span.end);
-        }
-        if range.is_empty() {
-            return Struck::Passed;
-        }
-        self.anchor = range.start;
-        self.caret = range.end;
-        self.insert("");
-        Struck::Changed
-    }
-
-    fn step(
-        &mut self,
-        right: bool,
-        words: bool,
-        extend: bool,
-        typesetter: &mut Typesetter,
-    ) -> Struck {
-        let selection = self.selection();
-        if !extend && !selection.is_empty() && !words {
-            let to = if right {
-                selection.end
-            } else {
-                selection.start
-            };
-            return self.go(to, false);
-        }
-        let caret = self.to_shown(self.caret);
-        let line = self.line(typesetter);
-        let to = match (right, words) {
-            (true, false) => line.right(caret),
-            (true, true) => line.next_word(caret),
-            (false, false) => line.left(caret),
-            (false, true) => line.previous_word(caret),
-        };
-        let to = self.to_text(to);
-        self.go(to, extend)
-    }
-
-    fn vertical(&mut self, down: bool, extend: bool, typesetter: &mut Typesetter) -> Struck {
-        let caret = self.to_shown(self.caret);
-        let column = self.column;
-        let line = self.line(typesetter);
-        let across = column.unwrap_or_else(|| line.caret_place(caret).0);
-        let to = line.vertical(caret, across, down);
-        let to = match to {
-            Some(to) => self.to_text(to),
-            None if down => self.text.0.len(),
-            None => 0,
-        };
-        self.go(to, extend);
-        self.column = Some(across);
-        Struck::Moved
-    }
-
-    fn line_end(&mut self, end: bool, typesetter: &mut Typesetter) -> usize {
-        let caret = self.to_shown(self.caret);
-        let (start, finish) = self.line(typesetter).line_ends(caret);
-        self.to_text(if end { finish } else { start })
-    }
-
-    fn go(&mut self, to: usize, extend: bool) -> Struck {
-        self.column = None;
-        self.caret = to;
-        if !extend {
-            self.anchor = to;
-        }
-        Struck::Moved
     }
 }
 

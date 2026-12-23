@@ -1,4 +1,9 @@
+use std::sync::atomic::AtomicBool;
+
+use meridian_media::decode::DecodeBuffers;
+
 use super::*;
+use crate::image::return_pixel_buffer;
 
 #[test]
 fn coalesce_commands_drops_superseded_seeks_volumes_and_short_circuits_stop() {
