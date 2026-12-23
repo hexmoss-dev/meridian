@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use futures_util::future::{join, join_all};
 use meridian_locale::tr;
 use meridian_loop::bus::{self, Properties, get, object_path, owned, path_of, paths_of};
 use zbus::{Connection, zvariant::OwnedObjectPath};
@@ -251,40 +252,61 @@ pub fn add_and_activate(
     );
 }
 
+enum ReadDevice {
+    Wifi(String, u32),
+    Link(Link),
+}
+
+async fn read_device(connection: &Connection, path: &str) -> Option<ReadDevice> {
+    let device = bus::properties(connection, SERVICE, path, DEVICE).await;
+    if !get(&device, "Managed").unwrap_or(false) {
+        return None;
+    }
+    let state: u32 = get(&device, "State").unwrap_or(0);
+    let udi: String = get(&device, "Udi").unwrap_or_default();
+    let device_type = get::<u32>(&device, "DeviceType").unwrap_or(0);
+    if device_type == WIFI {
+        return Some(ReadDevice::Wifi(path.to_owned(), state));
+    }
+    let (kind, (active_id, saved)) = join(
+        link_kind(connection, path, device_type, &udi),
+        active_connection(connection, &device, state),
+    )
+    .await;
+    let kind = kind?;
+    Some(ReadDevice::Link(Link {
+        path: path.to_owned(),
+        udi,
+        kind,
+        state,
+        connection: active_id,
+        saved,
+    }))
+}
+
 /// Reads managed non-Wi-Fi links and selects the best managed Wi-Fi device
 /// across `device_paths`.
 pub async fn read_devices(connection: &Connection, device_paths: &[String]) -> Devices {
+    let read = join_all(
+        device_paths
+            .iter()
+            .map(|path| read_device(connection, path)),
+    )
+    .await;
     let mut devices = Devices::default();
-    for path in device_paths {
-        let device = bus::properties(connection, SERVICE, path, DEVICE).await;
-        if !get(&device, "Managed").unwrap_or(false) {
-            continue;
-        }
-        let state: u32 = get(&device, "State").unwrap_or(0);
-        let udi: String = get(&device, "Udi").unwrap_or_default();
-        let device_type = get::<u32>(&device, "DeviceType").unwrap_or(0);
-        if device_type == WIFI {
-            if devices
-                .wifi_device
-                .as_ref()
-                .is_none_or(|&(_, best)| state_rank(state) > state_rank(best))
-            {
-                devices.wifi_device = Some((path.clone(), state));
+    for entry in read.into_iter().flatten() {
+        match entry {
+            ReadDevice::Wifi(path, state) => {
+                if devices
+                    .wifi_device
+                    .as_ref()
+                    .is_none_or(|&(_, best)| state_rank(state) > state_rank(best))
+                {
+                    devices.wifi_device = Some((path, state));
+                }
             }
-            continue;
+            ReadDevice::Link(link) => devices.links.push(link),
         }
-        let Some(kind) = link_kind(connection, path, device_type, &udi).await else {
-            continue;
-        };
-        let (active_id, saved) = active_connection(connection, &device, state).await;
-        devices.links.push(Link {
-            path: path.clone(),
-            udi,
-            kind,
-            state,
-            connection: active_id,
-            saved,
-        });
     }
     devices
 }
@@ -337,15 +359,13 @@ pub async fn read_access_points(
 ) -> (String, Vec<AccessPoint>) {
     let wireless = bus::properties(connection, SERVICE, wireless_path, WIRELESS).await;
     let active_point = path_of(&wireless, "ActiveAccessPoint");
-    let mut in_reach = Vec::new();
-    for point_path in paths_of(&wireless, "AccessPoints") {
+    let point_paths = paths_of(&wireless, "AccessPoints");
+    let in_reach = join_all(point_paths.into_iter().map(|point_path| async move {
         let point = bus::properties(connection, SERVICE, &point_path, ACCESS_POINT).await;
-        let Some(ssid) = get::<Vec<u8>>(&point, "Ssid") else {
-            continue;
-        };
+        let ssid = get::<Vec<u8>>(&point, "Ssid")?;
         let flag = |key: &str| get::<u32>(&point, key).unwrap_or(0);
         let strength = get(&point, "Strength").unwrap_or(0);
-        in_reach.push(AccessPoint {
+        Some(AccessPoint {
             path: point_path,
             ssid: String::from_utf8_lossy(&ssid).into_owned(),
             strength,
@@ -355,8 +375,12 @@ pub async fn read_access_points(
                 flag("WpaFlags"),
                 flag("RsnFlags"),
             ),
-        });
-    }
+        })
+    }))
+    .await
+    .into_iter()
+    .flatten()
+    .collect();
     (active_point, in_reach)
 }
 
@@ -397,8 +421,7 @@ pub async fn saved_connections(
     let Ok((paths,)) = listed else {
         return Vec::new();
     };
-    let mut saved = Vec::new();
-    for path in paths {
+    join_all(paths.into_iter().map(|path| async move {
         let settings = connection
             .call_method(
                 Some(SERVICE),
@@ -409,11 +432,14 @@ pub async fn saved_connections(
             )
             .await
             .and_then(|reply| reply.body().deserialize::<(HashMap<String, Properties>,)>());
-        if let Ok((settings,)) = settings {
-            saved.push((path.to_string(), settings));
-        }
-    }
-    saved
+        settings
+            .ok()
+            .map(|(settings,)| (path.to_string(), settings))
+    }))
+    .await
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 #[cfg(test)]
