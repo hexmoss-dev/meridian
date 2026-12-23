@@ -395,7 +395,7 @@ impl Lamp {
                 return Some(idx);
             }
         }
-        let area = glass::evened(sweep.merge(needed), blur_unit(blur), whole);
+        let area = glass::evened(sweep.merge(needed), glass::blur_unit(blur.0, blur.1), whole);
         let backdrop = match Backdrop::with_format(renderer, area, blur, fourcc) {
             Ok(backdrop) => backdrop,
             Err(error) => {
@@ -536,16 +536,6 @@ fn contrast_code(contrast: Contrast) -> f32 {
         Contrast::Dark => 1.0,
         Contrast::Light => 2.0,
         Contrast::Adaptive => 3.0,
-    }
-}
-
-fn blur_unit((halvings, spread): (u32, f32)) -> i32 {
-    if halvings > 0 {
-        1_i32 << halvings.min(16)
-    } else if glass::is_half_gaussian(halvings, spread) {
-        2
-    } else {
-        1
     }
 }
 

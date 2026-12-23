@@ -116,3 +116,15 @@ fn an_output_too_small_to_even_takes_all_of_it() {
     let area = evened(output, 64, output);
     assert_eq!(area, output);
 }
+
+#[test]
+fn blur_unit_locks_half_gaussian_and_pyramid_boundaries() {
+    assert_eq!(blur_unit(0, 0.0), 1);
+    assert_eq!(blur_unit(0, 3.5), 1);
+    assert_eq!(blur_unit(0, 4.0), 1);
+    assert_eq!(blur_unit(0, 6.2), 2);
+    assert_eq!(blur_unit(0, 12.0), 2);
+    assert_eq!(blur_unit(1, 1.0), 2);
+    assert_eq!(blur_unit(3, 0.7), 8);
+    assert_eq!(blur_unit(4, 0.72), 16);
+}

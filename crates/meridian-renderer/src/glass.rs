@@ -29,6 +29,17 @@ pub fn is_half_gaussian(halvings: u32, spread: f32) -> bool {
     halvings == 0 && spread > FULL_RES_GAUSSIAN_MAX_SIGMA
 }
 
+/// Physical-pixel alignment unit so mip boundaries (including half-resolution
+/// Gaussian downsampling) stay locked to integer texels across animations.
+#[must_use]
+pub fn blur_unit(halvings: u32, spread: f32) -> i32 {
+    if is_half_gaussian(halvings, spread) {
+        2
+    } else {
+        1_i32 << halvings.min(16)
+    }
+}
+
 /// Scales a half-resolution Gaussian `spread` (in output pixels) into the
 /// equivalent blur parameters on a source texture drawn at `scale`, handing
 /// off smoothly to Dual Kawase past `MAX_GAUSSIAN_SIGMA`.

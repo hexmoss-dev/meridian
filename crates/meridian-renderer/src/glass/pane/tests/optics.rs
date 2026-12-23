@@ -627,17 +627,20 @@ fn pane_emits_single_texture_glass_and_sets_magnification_reach() {
                 ..
             } if shader.name == glass_inside::SHADER.name
         ));
-        if refraction > 0.0 || lens {
-            assert!(els[1].reach > 0, "magnified interior needs reach > 0");
+        if lens {
+            assert!(els[1].reach > 0, "convex lens interior needs reach > 0");
         } else {
-            assert_eq!(els[1].reach, 0);
+            assert_eq!(
+                els[1].reach, 0,
+                "flat frosted glass interior must not magnify"
+            );
         }
     }
 
-    let attached = make_pane(0.8, 0.5, false, [true; 4]);
+    let attached = make_pane(0.8, 0.5, true, [true; 4]);
     assert_eq!(
         attached[1].reach, 0,
-        "fully attached pane clamps slab magnification on runs_on axes"
+        "fully attached lens clamps magnification on runs_on axes"
     );
 }
 

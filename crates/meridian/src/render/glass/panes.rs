@@ -7,8 +7,9 @@ use foldhash::{HashMap, HashSet};
 use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::{
     SLACK,
-    atlas::{AtlasLayout, BlurAtlas, PackedSlot, blur_unit as atlas_blur_unit},
+    atlas::{AtlasLayout, BlurAtlas, PackedSlot},
     backdrop::Backdrop,
+    blur_unit,
     gauge::Gauge,
 };
 use meridian_vulkan::{Renderer, Texture, VulkanError};
@@ -366,13 +367,13 @@ impl Panes {
             glazed.display_area = None;
             return Ok(true);
         }
-        let area = has_move_slack(backdrop.area, ctx.needed, ctx.whole, ctx.blur.0)
-            .then(|| moved_over(backdrop.area.size, ctx.needed, ctx.whole, ctx.blur.0))
+        let area = has_move_slack(backdrop.area, ctx.needed, ctx.whole, ctx.blur)
+            .then(|| moved_over(backdrop.area.size, ctx.needed, ctx.whole, ctx.blur))
             .flatten()
             .or_else(|| {
                 oversize_ok.then(|| {
                     let bounds = ctx.move_bounds.merge(ctx.whole).merge(ctx.needed);
-                    moved_over(backdrop.area.size, ctx.needed, bounds, ctx.blur.0)
+                    moved_over(backdrop.area.size, ctx.needed, bounds, ctx.blur)
                         .unwrap_or_else(|| Rectangle::new(ctx.needed.loc, backdrop.area.size))
                 })
             });
@@ -431,7 +432,7 @@ impl Panes {
                 backdrop_area(
                     ctx.needed,
                     alloc_whole,
-                    ctx.blur.0,
+                    ctx.blur,
                     prev_area,
                     ctx.intra_window,
                     min_backdrop,
@@ -489,14 +490,13 @@ impl Panes {
                 {
                     return None;
                 }
-                let area = moved_over(spare.area.size, ctx.needed, ctx.whole, ctx.blur.0).or_else(
-                    || {
+                let area =
+                    moved_over(spare.area.size, ctx.needed, ctx.whole, ctx.blur).or_else(|| {
                         ctx.allow_oversize.then(|| {
-                            moved_over(spare.area.size, ctx.needed, move_bounds, ctx.blur.0)
+                            moved_over(spare.area.size, ctx.needed, move_bounds, ctx.blur)
                                 .unwrap_or_else(|| Rectangle::new(ctx.needed.loc, spare.area.size))
                         })
-                    },
-                )?;
+                    })?;
                 let fits = spare.area.size.w >= ctx.needed.size.w
                     && spare.area.size.h >= ctx.needed.size.h;
                 fits.then_some((idx, pixels(spare.area), area))
@@ -530,17 +530,13 @@ fn matches_backdrop(backdrop: &Backdrop, blur: (u32, f32), fourcc: DrmFourcc) ->
     backdrop.can_serve_blur(blur) && backdrop.behind().0.format().fourcc == fourcc as u32
 }
 
-pub(super) fn blur_unit(halvings: u32) -> i32 {
-    1_i32 << halvings.min(16)
-}
-
 fn has_move_slack(
     area: Rectangle<i32, Physical>,
     needed: Rectangle<i32, Physical>,
     whole: Rectangle<i32, Physical>,
-    halvings: u32,
+    blur: (u32, f32),
 ) -> bool {
-    let unit = blur_unit(halvings);
+    let unit = blur_unit(blur.0, blur.1);
     let axis_ready = |start: i32, size: i32, req_start: i32, req_size: i32, room: i32| {
         let fits = req_start >= start && req_start + req_size <= start + size;
         fits || size >= req_size + 2 * unit || size + unit > room
@@ -565,7 +561,7 @@ pub(super) fn aligned_capture_area(
     whole: Rectangle<i32, Physical>,
     blur: (u32, f32),
 ) -> Rectangle<i32, Physical> {
-    let unit = atlas_blur_unit(blur.0, blur.1);
+    let unit = blur_unit(blur.0, blur.1);
     let (x, w) = aligned_span(needed.loc.x, needed.size.w, whole.loc.x, whole.size.w, unit);
     let (y, h) = aligned_span(needed.loc.y, needed.size.h, whole.loc.y, whole.size.h, unit);
     Rectangle::new((x, y).into(), (w, h).into())
@@ -617,12 +613,12 @@ fn expand_aligned(
 pub(super) fn backdrop_area(
     needed: Rectangle<i32, Physical>,
     whole: Rectangle<i32, Physical>,
-    halvings: u32,
+    blur: (u32, f32),
     prev_area: Option<Rectangle<i32, Physical>>,
     intra_window: bool,
     min_backdrop: Option<Size<i32, Physical>>,
 ) -> Rectangle<i32, Physical> {
-    let unit = blur_unit(halvings);
+    let unit = blur_unit(blur.0, blur.1);
     let across = axis_slack(
         (needed.loc.x, needed.size.w),
         prev_area.map(|a| (a.loc.x, a.size.w)),
@@ -669,7 +665,7 @@ pub(super) fn moved_over(
     size: Size<i32, Physical>,
     needed: Rectangle<i32, Physical>,
     whole: Rectangle<i32, Physical>,
-    halvings: u32,
+    blur: (u32, f32),
 ) -> Option<Rectangle<i32, Physical>> {
     if size.w < needed.size.w
         || size.h < needed.size.h
@@ -678,7 +674,7 @@ pub(super) fn moved_over(
     {
         return None;
     }
-    let unit = blur_unit(halvings);
+    let unit = blur_unit(blur.0, blur.1);
     let x = moved_axis(
         needed.loc.x,
         needed.size.w,

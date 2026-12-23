@@ -1,11 +1,12 @@
 use std::time::Instant;
 
 use meridian_renderer::glass::{
+    blur_unit,
     pane::{Contrast, Optics, Placed},
     reach, thinned,
 };
 
-use super::{outward_sample, panes::blur_unit};
+use super::outward_sample;
 use crate::{
     geometry::{Logical, Physical, Rectangle, Scale, Size},
     glass::{CardGlass, Glass},
@@ -72,7 +73,7 @@ pub(super) fn title_pill_min_backdrop(
     optics: Optics,
 ) -> Size<i32, Physical> {
     let blur = thinned(3, optics.clarity, scale.x);
-    let unit = blur_unit(blur.0);
+    let unit = blur_unit(blur.0, blur.1);
     let pill_width = crate::overview::TITLE_MAX_WIDTH * scale.x;
     let pill_height = f64::from(height) * scale.y;
     let shape = Placed {

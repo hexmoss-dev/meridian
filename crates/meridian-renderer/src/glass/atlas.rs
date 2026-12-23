@@ -134,16 +134,10 @@ impl AtlasMode {
     }
 }
 
-/// Alignment granularity (physical pixels) so every mip boundary in the blur
-/// chain lands on exact integer texels.
-pub fn blur_unit(halvings: u32, spread: f32) -> i32 {
-    AtlasMode::from_blur((halvings, spread)).map_or(1, AtlasMode::unit)
-}
-
 /// Per-side guard padding (physical pixels) reserved around each packed slot:
-/// at least `reach + 2`, rounded up to [`blur_unit`].
+/// at least `reach + 2`, rounded up to [`super::blur_unit`].
 pub fn slot_pad(halvings: u32, spread: f32) -> i32 {
-    let unit = blur_unit(halvings, spread);
+    let unit = super::blur_unit(halvings, spread);
     let raw = super::reach(halvings, spread).saturating_add(2);
     align_up_checked(raw, unit).unwrap_or(MAX_ATLAS_DIM)
 }
@@ -210,7 +204,7 @@ fn compute_padded_sizes(regions: &[Rect], pad: i32, step: i32) -> Option<PaddedR
 }
 
 /// Packs `regions` with per-slot `reach + 2` guard padding into a shelf layout
-/// aligned to [`blur_unit`], returning `None` when dimensions exceed
+/// aligned to [`super::blur_unit`], returning `None` when dimensions exceed
 /// [`MAX_ATLAS_DIM`] or [`MAX_ATLAS_PIXELS`], or when `blur` is unsupported.
 pub fn pack_regions(regions: &[Rect], blur: (u32, f32)) -> Option<AtlasLayout> {
     if regions.is_empty() || regions.len() > MAX_ATLAS_REGIONS {

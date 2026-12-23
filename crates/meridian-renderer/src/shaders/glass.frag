@@ -103,8 +103,7 @@ const float STEEPNESS = 1.8;
 const float DISPERSION = 0.10;
 const float DISPERSION_HIGH = 0.18;
 const float LENS_DISPERSION = 0.16;
-// Global interior slab magnification, matching glass and glass_inside cleanly.
-const float GLASS_MAGNIFICATION = 0.045;
+// Convex interior magnification for interactive optical lenses (`lens > 0.5`).
 const float LENS_MAGNIFICATION = 0.20;
 const float HIGHLIGHT_CHROMA_GAIN = 1.22;
 // Overhead light angled toward top-left (3-4-5 unit vector): top-left and
@@ -123,8 +122,10 @@ vec4 at(vec2 pixel) {
 }
 
 vec2 magnify_pixel(vec2 pixel) {
+    if (lens <= 0.5)
+        return pixel;
     float r = clamp(refraction, 0.0, 1.0);
-    float mag_k = lens > 0.5 ? LENS_MAGNIFICATION * max(r, 0.5) : GLASS_MAGNIFICATION * r;
+    float mag_k = LENS_MAGNIFICATION * max(r, 0.5);
     if (mag_k <= 0.0)
         return pixel;
     vec2 free_axes = vec2(
@@ -296,7 +297,9 @@ vec4 sample_dispersed(vec2 base, vec2 shift, float shift_mag, float disp, float 
 }
 
 vec4 blur_ray(vec2 pixel, float depth, vec2 normal, float dir) {
-    float shift_mag = dir * bend * turned(depth / bezel);
+    float a = clamp(alpha, 0.0, 1.0);
+    float fade_bend = lens > 0.5 ? bend : bend * a * a;
+    float shift_mag = dir * fade_bend * turned(depth / bezel);
     float blur_disp = mix(
         DISPERSION,
         DISPERSION_HIGH,
@@ -307,8 +310,8 @@ vec4 blur_ray(vec2 pixel, float depth, vec2 normal, float dir) {
     float px = max(scale, 1.0);
     if (lens <= 0.5 && depth < 4.0 * px && abs(shift_mag) > 6.0 * px) {
         float step_r = min(0.5 * px, max(bezel * 0.15, 0.25));
-        float s0 = dir * bend * turned(clamp(depth - step_r, 0.0, bezel) / bezel);
-        float s1 = dir * bend * turned(clamp(depth + step_r, 0.0, bezel) / bezel);
+        float s0 = dir * fade_bend * turned(clamp(depth - step_r, 0.0, bezel) / bezel);
+        float s1 = dir * fade_bend * turned(clamp(depth + step_r, 0.0, bezel) / bezel);
         // Clamp radial AA tap spacing so steep meniscus slopes prefilter
         // smoothly without double-imaging thin strokes.
         float half_span = clamp(abs(s0 - s1) * 0.25, 1.0 * px, 2.0 * px);
@@ -665,6 +668,7 @@ void main() {
     if (rimmed > 0.5 && bend > 0.0 && bezel > 0.0 && depth >= -1.0 && depth < bezel && color.a > 0.0) {
         vec4 outside = at(pixel + normal * (depth + 4.0 * px));
         if (outside.a > 1e-4) {
+            float a = clamp(alpha, 0.0, 1.0);
             float c = clamp(clarity, 0.0, 1.0);
             float r = clamp(refraction, 0.0, 1.0);
             float spill_k = mix(0.055, 0.12, 0.5 * c + 0.5 * r)
@@ -673,7 +677,8 @@ void main() {
             float spill = spill_k
                 * exp(-d / max(bezel * 0.35, 1.0))
                 * smoothstep(bezel, bezel * 0.65, d)
-                * outside.a;
+                * outside.a
+                * (lens > 0.5 ? 1.0 : a * a);
             color.rgb = mix(color.rgb, outside.rgb * (color.a / outside.a), spill);
         }
     }

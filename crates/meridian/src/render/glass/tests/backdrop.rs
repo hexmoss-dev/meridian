@@ -8,7 +8,7 @@ fn backdrops_taken(from: i32, to: i32) -> usize {
     for width in (from..=to).step_by(2) {
         let needed = Rectangle::new(((2880 - width) / 2, 800).into(), (width, 160).into());
         if area.is_none_or(|area| !area.contains_rect(needed)) {
-            area = Some(backdrop_area(needed, whole, 4, area, false, None));
+            area = Some(backdrop_area(needed, whole, (4, 1.0), area, false, None));
             taken += 1;
         }
     }
@@ -33,14 +33,14 @@ fn a_backdrop_moved_holds_its_glass_within_the_output() {
         Rectangle::new((2700, 1700).into(), (180, 100).into()),
         Rectangle::new((0, 0).into(), (400, 200).into()),
     ] {
-        let area = moved_over(size, needed, whole, 4).expect("room for it");
+        let area = moved_over(size, needed, whole, (4, 1.0)).expect("room for it");
         assert_eq!(area.size, size);
         assert!(area.contains_rect(needed), "{area:?} {needed:?}");
         assert!(whole.contains_rect(area), "{area:?}");
         assert_eq!((area.loc.x % 16, area.loc.y % 16), (0, 0));
     }
     let larger = Rectangle::new((0, 0).into(), (401, 200).into());
-    assert_eq!(moved_over(size, larger, whole, 4), None);
+    assert_eq!(moved_over(size, larger, whole, (4, 1.0)), None);
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn a_backdrop_holds_what_its_glass_needs_within_the_output() {
         Some(Rectangle::new((2690, 10).into(), (120, 80).into())),
         Some(Rectangle::new((2680, 10).into(), (170, 100).into())),
     ] {
-        let area = backdrop_area(needed, whole, 4, prev_area, false, None);
+        let area = backdrop_area(needed, whole, (4, 1.0), prev_area, false, None);
         assert!(area.contains_rect(needed));
         assert!(whole.contains_rect(area));
     }
@@ -441,10 +441,34 @@ fn moved_over_stays_phase_locked_across_long_horizontal_travel() {
     let unit = 1_i32 << 3;
     for x in (100..=2400).step_by(3) {
         let needed = Rectangle::new((x, 1650).into(), (260, 150).into());
-        let area = moved_over(size, needed, whole, 3).expect("aligned move");
+        let area = moved_over(size, needed, whole, (3, 1.0)).expect("aligned move");
         assert!(area.contains_rect(needed));
         assert!(whole.contains_rect(area));
         assert_eq!((area.loc.x % unit, area.loc.y % unit), (0, 0));
+    }
+}
+
+#[test]
+fn half_gaussian_backdrop_aligns_to_even_pixels_across_motion() {
+    let whole = Rectangle::from_size((2880, 1800).into());
+    let blur = (0_u32, 6.2_f32);
+    for step in 0..10 {
+        let needed = Rectangle::new(
+            (101 + step, 203 + step).into(),
+            (251 + step, 117 + step).into(),
+        );
+        let area = backdrop_area(needed, whole, blur, None, false, None);
+        assert!(area.contains_rect(needed));
+        assert_eq!((area.loc.x % 2, area.loc.y % 2), (0, 0));
+        assert_eq!((area.size.w % 2, area.size.h % 2), (0, 0));
+        let moved = moved_over(
+            Size::from((400, 200)),
+            Rectangle::new((301 + step, 405 + step).into(), (251, 117).into()),
+            whole,
+            blur,
+        )
+        .expect("even-aligned move");
+        assert_eq!((moved.loc.x % 2, moved.loc.y % 2), (0, 0));
     }
 }
 
