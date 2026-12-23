@@ -4,7 +4,7 @@
 use crate::support;
 use meridian::{
     control::{Request, Response, Switch, WindowInfo},
-    settings::WindowRule,
+    settings::{WindowRule, WorkspaceCount},
 };
 
 use support::{
@@ -257,4 +257,28 @@ fn shadowed(session: &Session, window: &WindowInfo) -> bool {
         .iter()
         .zip(BACKGROUND)
         .all(|(&below, background)| u16::from(background) >= u16::from(below) + 12)
+}
+
+#[test]
+fn a_rule_workspace_clamps_to_ordinary_workspaces_past_a_stream() {
+    let session = Session::configured(|config| {
+        config.desktop.workspaces = WorkspaceCount::Fixed(2);
+    });
+    session.change_settings(|desktop| {
+        desktop.window_rules = vec![WindowRule {
+            app_id: "ruled".to_owned(),
+            workspace: Some(3),
+            ..WindowRule::default()
+        }];
+    });
+    let (stream_client, stream_win) =
+        session.open_window(Solid::new("stream", 0x00FF00).streaming("Desk"));
+    stream_client
+        .heard()
+        .wait_for("stream shown", |heard| *heard == Heard::StreamShown(true));
+    assert_eq!(session.window(stream_win.id).workspace, 3);
+
+    let (_ruled, ruled) = session.open_window(Solid::new("ruled", 0xFF0000).size(200, 150));
+    session.settle();
+    assert_eq!(session.window(ruled.id).workspace, 2);
 }

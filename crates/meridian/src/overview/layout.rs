@@ -25,6 +25,7 @@ const LIFT: f64 = 1.04;
 pub(super) const STRIP_TOP: i32 = 24;
 pub(super) const WORKSPACE_HEIGHT: i32 = 72;
 pub(super) const WORKSPACE_GAP: i32 = 16;
+pub(super) const STREAM_GAP: i32 = 16;
 pub(super) const STRIP_BELOW: i32 = 32;
 
 const PEEK: f64 = 0.06;
@@ -77,26 +78,42 @@ pub(super) fn strip(
     usable: Rectangle<i32, Logical>,
     size: Size<i32, Logical>,
     count: usize,
+    ordinary: usize,
 ) -> Vec<Rectangle<f64, Logical>> {
     let usable = usable.to_f64();
     let shape = f64::from(size.w) / f64::from(size.h.max(1));
     let number = count as f64;
-    let (height, gap) = (f64::from(WORKSPACE_HEIGHT), f64::from(WORKSPACE_GAP));
-    let wanted = number * height * shape + (number - 1.0).max(0.0) * gap;
+    let has_stream_gap = ordinary > 0 && ordinary < count;
+    let (height, gap, stream_gap) = (
+        f64::from(WORKSPACE_HEIGHT),
+        f64::from(WORKSPACE_GAP),
+        if has_stream_gap {
+            f64::from(STREAM_GAP)
+        } else {
+            0.0
+        },
+    );
+    let wanted = number * height * shape + (number - 1.0).max(0.0) * gap + stream_gap;
     let room = usable.size.w - 2.0 * f64::from(MARGIN);
     let fit = (room / wanted.max(1.0)).min(1.0);
-    let (width, height, gap) = (
+    let (width, height, gap, stream_gap) = (
         (height * shape * fit).round(),
         (height * fit).round(),
         (gap * fit).round(),
+        (stream_gap * fit).round(),
     );
-    let row = number * width + (number - 1.0).max(0.0) * gap;
+    let row = number * width + (number - 1.0).max(0.0) * gap + stream_gap;
     let left = (usable.loc.x + (usable.size.w - row) / 2.0).round();
     (0..count)
         .map(|index| {
+            let extra = if has_stream_gap && index >= ordinary {
+                stream_gap
+            } else {
+                0.0
+            };
             Rectangle::new(
                 Point::from((
-                    left + index as f64 * (width + gap),
+                    left + index as f64 * (width + gap) + extra,
                     usable.loc.y + f64::from(STRIP_TOP),
                 )),
                 (width, height).into(),

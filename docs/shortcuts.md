@@ -33,7 +33,7 @@ types in your layout.
 | Super+Return | Open a terminal |
 | Super+E | Open the home folder |
 | Super+Space, Super+Shift+Space | Next or previous keyboard layout |
-| Super+Escape | Take the shortcuts back from an app holding them, or click a window to kill it |
+| Super+Escape, Super+Insert | Take the shortcuts back from an app holding them, or click a window to kill it |
 | Super+Shift+F12 | Show how fast frames come |
 | Super+Ctrl+T | Switch between the light and dark styles |
 
@@ -54,8 +54,8 @@ types in your layout.
 
 | Shortcut | Does |
 | --- | --- |
-| Super+Page Up, Super+Alt+Left, Ctrl+Alt+Left | Previous workspace |
-| Super+Page Down, Super+Alt+Right, Ctrl+Alt+Right | Next workspace |
+| Super+Page Up, Super+Alt+Left | Previous workspace |
+| Super+Page Down, Super+Alt+Right | Next workspace |
 | Super+1 to Super+9, Super+0 | Workspaces 1 to 10 |
 | Super+Home | First workspace |
 | Super+End | Last workspace |
@@ -110,6 +110,6 @@ keys to give it; what you chose is listed on the same page, where it can be
 changed or unbound.
 
 When an app holds the shortcuts for itself, as virtual machines and remote
-desktops do while they have the keyboard, Super+Escape takes them back.
-Otherwise Super+Escape shows a crosshair cursor: a left click kills the
+desktops do while they have the keyboard, Super+Escape or Super+Insert takes them back.
+Otherwise Super+Escape or Super+Insert shows a crosshair cursor: a left click kills the
 window under the pointer, and Escape or any other button cancels.

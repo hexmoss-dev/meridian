@@ -32,9 +32,9 @@ const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub(super) struct Riding {
-    output: Output,
-    workspace: WorkspaceId,
-    offset: f64,
+    pub(super) output: Output,
+    pub(super) workspace: WorkspaceId,
+    pub(super) offset: f64,
     moved: f64,
 }
 
@@ -368,9 +368,13 @@ impl Overview {
     /// The workspace a window dragged would be dropped on: one in the
     /// strip, or one whose card peeks in at the side.
     pub fn drop_target(&self, pointer: Point<f64, Logical>, now: Instant) -> Option<WorkspaceId> {
+        if self.pressed.is_some_and(|press| press.card.is_some()) {
+            return None;
+        }
         self.dragged()?;
         self.workspace_at(pointer)
             .or_else(|| self.peek_at(pointer, now))
+            .filter(|&workspace| !self.is_stream(workspace))
     }
 
     pub(super) fn flying(&self) -> Vec<WindowId> {
@@ -494,7 +498,8 @@ impl State {
                 stream.ask_to_disconnect();
             }
             let own = stream.workspace;
-            self.drop_on_workspace(id, None, own, carried, true, false);
+            let in_view = own.is_some_and(|workspace| overview.card_shows(workspace, now));
+            self.drop_on_workspace(id, None, own, carried, in_view, false);
             return true;
         }
         if let Some(window) = self.shell.windows.iter().find(|window| window.id == id)
@@ -538,7 +543,13 @@ impl State {
                 carried: false,
             });
         }
-        let target = workspace.unwrap_or(shown);
+        let target = match workspace {
+            Some(workspace) if workspace == on || !self.shell.workspaces.is_stream(workspace) => {
+                workspace
+            }
+            _ if !self.shell.workspaces.is_stream(shown) => shown,
+            _ => from.unwrap_or(on),
+        };
         if target != from.unwrap_or(on) {
             self.send_to_workspace(id, target);
             self.tidy_workspaces();

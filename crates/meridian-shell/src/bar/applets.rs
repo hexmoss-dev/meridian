@@ -353,8 +353,8 @@ impl Bars {
                 let workspaces = self.shell.wayland.workspaces_on(Some(&spot.output));
                 let output = spot.output.clone();
                 let resting = spot.output.clone();
-                let dots = dots::view(&workspaces, Self::button_height(), |name| {
-                    Message::Rested(resting.clone(), name.to_owned())
+                let dots = dots::view(&workspaces, Self::button_height(), |id| {
+                    Message::Rested(resting.clone(), id.to_owned())
                 });
                 button(dots, SIDES)
                     .accessible_name(tr!("workspaces"))

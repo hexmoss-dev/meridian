@@ -323,8 +323,10 @@ impl State {
                 } else if let Some(index) = overview.index_of(Some(id)) {
                     overview.places[index].motion.shift(by);
                 }
-                // Held over a card at the side, it waits there to slide over.
-                let over = overview.peek_at(point, now);
+                // Held over an ordinary card at the side, it waits there to slide over.
+                let over = overview
+                    .peek_at(point, now)
+                    .filter(|&workspace| !overview.is_stream(workspace));
                 if over != overview.waiting.map(|(workspace, _)| workspace) {
                     overview.waiting = over.map(|workspace| (workspace, now));
                 }
@@ -446,7 +448,6 @@ impl State {
         let workspace = overview
             .workspace_at(point)
             .or_else(|| overview.peek_at(point, now));
-        let in_view = workspace.is_some_and(|workspace| overview.card_shows(workspace, now));
         overview.waiting = None;
         overview.riding = None;
         // As it shows while it is held.
@@ -479,10 +480,26 @@ impl State {
         match (press.window, press.dragged, workspace) {
             (Some(id), Some(_), _) => {
                 let from = press.from.map(|(from, _)| from);
+                let target = workspace.filter(|&workspace| !overview.is_stream(workspace));
+                let on_strip = on_strip && target.is_some();
+                let effective = target.or_else(|| {
+                    let shown = self.current_workspace();
+                    if self.shell.workspaces.is_stream(shown) {
+                        from.or_else(|| self.shell.window(id).map(|window| window.workspace))
+                    } else {
+                        Some(shown)
+                    }
+                });
+                let target_in_view = effective.is_some_and(|workspace| {
+                    self.shell
+                        .overview
+                        .as_ref()
+                        .is_some_and(|overview| overview.card_shows(workspace, now))
+                });
                 // Let go on a picture in the strip, it goes from the hand and
                 // grows in its place in the card peeking in, if one does.
-                let grows = on_strip && in_view;
-                self.drop_on_workspace(id, from, workspace, carried, in_view, grows);
+                let grows = on_strip && target_in_view;
+                self.drop_on_workspace(id, from, effective, carried, target_in_view, grows);
             }
             (_, _, Some(workspace)) => self.overview_workspace(workspace),
             _ => {

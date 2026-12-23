@@ -836,3 +836,36 @@ fn lock_after_touch_restores_pointer_and_cursor_on_stream_display() {
         |heard| *heard == Locking::Button,
     );
 }
+
+#[test]
+fn unlocking_at_the_pc_restores_windows_on_higher_dynamic_workspaces() {
+    let session = Session::start();
+    let (_first_client, first) = session.open_window(Solid::new("first", WINDOW));
+    session.request(Request::Workspaces(Some(2)));
+    let (_second_client, second) = session.open_window(Solid::new("second", WINDOW));
+    assert_eq!(session.window(first.id).workspace, 1);
+    assert_eq!(session.window(second.id).workspace, 2);
+
+    let taker = take(&session);
+    tap(&session, "a");
+    let locker = Locker::lock(session.connect(), LOCK);
+    locker.wait_locked();
+    wait_until(
+        || outputs(&session).contains(&MONITOR.to_owned()),
+        "the monitors back for the lock",
+    );
+    locker.unlock();
+    taker
+        .client
+        .heard()
+        .wait_for("the frames ended", |told| *told == Told::Stopped);
+    session.settle();
+
+    assert_eq!(outputs(&session), [MONITOR]);
+    assert_eq!(session.window(first.id).workspace, 1);
+    assert_eq!(session.window(second.id).workspace, 2);
+    assert!(matches!(
+        session.request(Request::Workspaces(None)),
+        Response::Workspaces { count: 3, .. }
+    ));
+}

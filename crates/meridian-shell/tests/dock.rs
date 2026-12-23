@@ -797,6 +797,10 @@ fn pictures_leaving_with_their_workspace_stay_before_the_trash() {
     let dock = Dock::start_with(
         Dock::builder()
             .animated(1.0)
+            .config::<groups::Workspaces>(|workspaces| {
+                workspaces.dynamic = false;
+                workspaces.count = 2;
+            })
             .config::<groups::Dock>(|dock| dock.current_workspace_only = true)
             .config::<groups::Dock>(|dock| dock.applets = applets(&["trash"])),
     );

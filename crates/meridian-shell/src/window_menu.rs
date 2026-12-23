@@ -163,7 +163,7 @@ fn sections(asked: &Asked) -> Vec<Vec<MenuItem<Message>>> {
                 format!("window workspace {id} {}", asked.workspace - 1),
             ));
         }
-        if asked.workspace < asked.workspaces {
+        if asked.workspace > 0 && asked.workspace < asked.workspaces {
             moves.push(item(
                 tr!("move-to-workspace-right"),
                 format!("window workspace {id} {}", asked.workspace + 1),

@@ -178,9 +178,7 @@ impl Requests<ZwpKeyboardShortcutsInhibitManagerV1> for Manager {
         );
         state.shortcut_inhibitors.inhibitors.push(inhibitor.clone());
         if granted {
-            if state.keyboard_focus().as_ref() == Some(&inhibitor_of(&inhibitor).surface) {
-                activate(&inhibitor);
-            }
+            state.shortcuts_follow_focus(state.keyboard_focus().as_ref());
         } else if let Some(app_id) = app_id.as_deref() {
             state.ask_shortcuts_inhibit_grant(app_id);
         }
@@ -328,6 +326,15 @@ impl State {
             .is_some()
     }
 
+    fn surface_inhibits_allowed(&self, surface: &WlSurface) -> bool {
+        !self.overview_active()
+            && self
+                .shell
+                .streams
+                .of_surface(surface)
+                .is_none_or(|stream| stream.lost.is_none())
+    }
+
     pub(crate) fn restore_shortcuts(&self) {
         if let Some(inhibitor) = self
             .keyboard_focus()
@@ -335,14 +342,14 @@ impl State {
         {
             if inhibitor_of(inhibitor).active.load(Ordering::Relaxed) {
                 deactivate(inhibitor);
-            } else {
+            } else if self.surface_inhibits_allowed(&inhibitor_of(inhibitor).surface) {
                 activate(inhibitor);
             }
         }
     }
 
     pub(crate) fn shortcuts_follow_focus(&self, focused: Option<&WlSurface>) {
-        let focused = focused.filter(|_| !self.overview_active());
+        let focused = focused.filter(|surface| self.surface_inhibits_allowed(surface));
         for inhibitor in &self.shortcut_inhibitors.inhibitors {
             if Some(&inhibitor_of(inhibitor).surface) == focused {
                 activate(inhibitor);

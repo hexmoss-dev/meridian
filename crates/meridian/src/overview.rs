@@ -301,6 +301,13 @@ impl Overview {
         !self.active && !self.animating(now)
     }
 
+    pub(super) fn is_stream(&self, workspace: WorkspaceId) -> bool {
+        self.views.iter().any(|view| {
+            view.index(workspace)
+                .is_some_and(|index| index >= view.ordinary)
+        })
+    }
+
     fn index_of(&self, id: Option<WindowId>) -> Option<usize> {
         let id = id?;
         self.places.iter().position(|place| place.id == id)
@@ -387,6 +394,7 @@ impl State {
         self.select(self.focused());
         self.repoint(InputTime::now());
         self.shortcuts_follow_focus(self.keyboard_focus().as_ref());
+        self.tell_streams_shown();
         self.shell_actions
             .activate_with("overview", Some(meridian_loop::bus::owned(true)));
         self.tty_refresh_policy();
@@ -433,6 +441,7 @@ impl State {
         }
         self.repoint(InputTime::now());
         self.shortcuts_follow_focus(self.keyboard_focus().as_ref());
+        self.tell_streams_shown();
         self.shell_actions
             .activate_with("overview", Some(meridian_loop::bus::owned(false)));
         self.tty_refresh_policy();
@@ -447,23 +456,44 @@ impl State {
         else {
             return;
         };
-        if overview.index_of(Some(id)).is_none() {
-            return;
+        let in_places = overview.index_of(Some(id)).is_some();
+        let cleared_press = overview
+            .pressed
+            .take_if(|press| press.window == Some(id) || press.closing == Some(id))
+            .is_some();
+        if cleared_press {
+            overview.waiting = None;
+            overview.riding = None;
+            if overview.closing.is_none() {
+                overview.rim = Animated::at(0.0);
+            }
         }
-        overview.places.retain(|place| place.id != id);
+        let had_flight = overview.flights.iter().any(|flight| flight.id == id);
         overview.flights.retain(|flight| flight.id != id);
-        overview.closer.take_if(|&mut closer| closer == id);
+        let cleared_closer = overview
+            .closer
+            .take_if(|&mut closer| closer == id)
+            .is_some();
+        if cleared_closer {
+            overview.close_hovered = false;
+        }
+        overview.landing.take_if(|&mut landing| landing == id);
+        overview.under_pointer.take_if(|&mut under| under == id);
         if overview.title_window == Some(id) {
             overview.title = None;
             overview.title_window = None;
         }
-        if overview
+        let cleared_closing = overview
             .closing
             .take_if(|&mut (closing, _)| closing == id)
-            .is_some()
-        {
+            .is_some();
+        if cleared_closing {
             overview.rim = Animated::at(0.0);
         }
+        if !in_places && !cleared_press && !had_flight && !cleared_closer && !cleared_closing {
+            return;
+        }
+        overview.places.retain(|place| place.id != id);
         let selected = overview.selected.take().filter(|&selected| selected != id);
         self.lay_out_overview();
         self.select(selected);
@@ -503,7 +533,81 @@ impl State {
         }
     }
 
+    fn prune_overview_stale(&mut self) -> bool {
+        let workspaces = &self.shell.workspaces;
+        let streams = &self.shell.streams;
+        let windows = &self.shell.windows;
+        let Some(overview) = self.shell.overview.as_mut() else {
+            return false;
+        };
+        let ws_exists = |ws: WorkspaceId| workspaces.row_of(ws).is_some();
+        let win_exists = |id: WindowId| {
+            windows
+                .iter()
+                .any(|window| window.id == id && window.mapped)
+        };
+        let mut changed = false;
+        changed |= overview
+            .stream_closer
+            .take_if(|&mut ws| !ws_exists(ws) || streams.of_workspace(ws).is_none())
+            .is_some();
+        changed |= overview
+            .thrown
+            .take_if(|thrown| !ws_exists(thrown.workspace))
+            .is_some();
+        changed |= overview
+            .waiting
+            .take_if(|&mut (ws, _)| !ws_exists(ws) || workspaces.is_stream(ws))
+            .is_some();
+        changed |= overview
+            .riding
+            .take_if(|riding| !ws_exists(riding.workspace))
+            .is_some();
+        let cleared_press = overview
+            .pressed
+            .take_if(|press| {
+                press.card.is_some_and(|ws| !ws_exists(ws))
+                    || press.from.is_some_and(|(ws, _)| !ws_exists(ws))
+                    || press.window.is_some_and(|id| !win_exists(id))
+                    || press.closing.is_some_and(|id| !win_exists(id))
+            })
+            .is_some();
+        if cleared_press {
+            overview.waiting = None;
+            overview.riding = None;
+            if overview.closing.is_none() {
+                overview.rim = Animated::at(0.0);
+            }
+            changed = true;
+        }
+        if overview.closer.take_if(|&mut id| !win_exists(id)).is_some() {
+            overview.close_hovered = false;
+            changed = true;
+        }
+        changed |= overview
+            .landing
+            .take_if(|&mut id| !win_exists(id))
+            .is_some();
+        changed |= overview
+            .under_pointer
+            .take_if(|&mut id| !win_exists(id))
+            .is_some();
+        if overview
+            .closing
+            .take_if(|&mut (id, _)| !win_exists(id))
+            .is_some()
+        {
+            overview.rim = Animated::at(0.0);
+            changed = true;
+        }
+        changed
+    }
+
     pub(crate) fn overview_sync(&mut self) {
+        if self.shell.overview.is_none() {
+            return;
+        }
+        let pruned = self.prune_overview_stale();
         let Some(overview) = self.shell.overview.as_ref() else {
             return;
         };
@@ -526,6 +630,7 @@ impl State {
                     view.output == **output
                         && view.area == output_area(output)
                         && view.ids == row.ids()
+                        && view.ordinary == row.ordinary()
                         && view.active == row.active()
                 })
             && overview.places.iter().all(|place| {
@@ -534,6 +639,9 @@ impl State {
                     .is_none_or(|window| window.frame().size == place.laid_from)
             });
         if current {
+            if pruned {
+                self.queue_frame();
+            }
             return;
         }
         let selected = self

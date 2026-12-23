@@ -28,6 +28,7 @@ use crate::{
     },
     serial::Serial,
     session::{self, BusType},
+    settings::WorkspaceCount,
     shell::output_area,
     state::{PcPointer, State},
     window::WindowId,
@@ -200,11 +201,14 @@ impl State {
             .iter()
             .filter_map(|window| {
                 let output = self.home_of(window)?;
-                let workspace = self
-                    .shell
-                    .workspaces
-                    .row(&output.name())
-                    .and_then(|row| row.index_of(window.workspace));
+                let workspace = (!self.shell.workspaces.is_stream(window.workspace))
+                    .then(|| {
+                        self.shell.workspaces.row(&output.name()).and_then(|row| {
+                            row.index_of(window.workspace)
+                                .filter(|&at| at < row.ordinary())
+                        })
+                    })
+                    .flatten();
                 Some(Home {
                     window: window.id,
                     area: output_area(&output),
@@ -661,6 +665,7 @@ impl State {
         for home in &session.homes {
             self.put_window_back(home);
         }
+        self.tidy_workspaces();
         self.wake_outputs();
         if let Some(monitor) = self.shell.outputs.first() {
             let area = output_area(monitor).to_f64();
@@ -679,12 +684,19 @@ impl State {
             return;
         }
         let area = output_area(&home.output);
-        let workspace = home.workspace.and_then(|at| {
-            self.shell
-                .workspaces
-                .row(&home.output.name())
-                .and_then(|row| row.ids().get(at).copied())
-        });
+        let workspace = if self.is_stream_window(home.window) {
+            None
+        } else {
+            home.workspace.and_then(|at| {
+                let output = home.output.name();
+                if self.shell.desktop.workspaces == WorkspaceCount::Dynamic {
+                    self.shell.workspaces.grow_to(&output, at + 1);
+                }
+                let row = self.shell.workspaces.row(&output)?;
+                let ordinary = &row.ids()[..row.ordinary()];
+                ordinary.get(at).or(ordinary.last()).copied()
+            })
+        };
         let Some(window) = self.shell.window_mut(home.window) else {
             return;
         };

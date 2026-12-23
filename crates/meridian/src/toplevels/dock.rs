@@ -38,6 +38,7 @@ use crate::{
     state::State,
     tiling::Fit,
     window::{Window, WindowId},
+    workspaces::SCRATCHPAD,
     xdg::popups_of,
 };
 
@@ -61,7 +62,7 @@ struct WindowBox {
     told_corners: Option<i32>,
     told_tiled: Option<bool>,
     told_identifier: bool,
-    told_workspace: Option<(String, usize)>,
+    told_workspace: Option<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -214,22 +215,13 @@ impl State {
             window_box.told_identifier = true;
             window_box.resource.identifier(identifier);
         }
-        if window_box.resource.version() >= 5
-            && let Some(output) = self.shell.workspaces.output_of(window.workspace)
-        {
-            let number = self.workspace_number(window);
-            let same =
-                window_box
-                    .told_workspace
-                    .as_ref()
-                    .is_some_and(|(told_output, told_number)| {
-                        told_output == output && *told_number == number
-                    });
-            if !same {
+        if window_box.resource.version() >= 5 {
+            let workspace = self.window_box_workspace(window);
+            if window_box.told_workspace.as_ref() != Some(&workspace) {
                 window_box
                     .resource
-                    .workspace(output.to_owned(), number.to_string());
-                window_box.told_workspace = Some((output.to_owned(), number));
+                    .workspace(workspace.0.clone(), workspace.1.clone());
+                window_box.told_workspace = Some(workspace);
             }
         }
         if window_box.told != Some(frame) {
@@ -237,6 +229,20 @@ impl State {
             window_box
                 .resource
                 ._box(frame.loc.x, frame.loc.y, frame.size.w, frame.size.h);
+        }
+    }
+
+    fn window_box_workspace(&self, window: &Window) -> (String, String) {
+        if window.workspace == SCRATCHPAD {
+            return (String::new(), String::new());
+        }
+        let Some(output) = self.shell.workspaces.output_of(window.workspace) else {
+            return (String::new(), String::new());
+        };
+        if window.sticky {
+            (output.to_owned(), "*".to_owned())
+        } else {
+            (output.to_owned(), self.workspace_number(window).to_string())
         }
     }
 

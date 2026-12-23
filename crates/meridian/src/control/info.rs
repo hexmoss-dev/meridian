@@ -151,6 +151,9 @@ pub struct Prioritized {
 pub struct WorkspaceInfo {
     pub output: String,
     pub count: usize,
+    /// How many of `count` are streamed displays, at the end of the row.
+    #[serde(default)]
+    pub streams: usize,
     /// Counted from 1.
     pub active: usize,
     /// Whether the pointer is on its display, which workspace requests go

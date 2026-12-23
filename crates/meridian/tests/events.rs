@@ -2,9 +2,11 @@ use crate::support;
 use std::time::Duration;
 
 use meridian::WindowId;
-use meridian::control::{Event, OutputChange, Request, Switch, WindowChange, WorkspaceTarget};
+use meridian::control::{
+    Event, OutputChange, Request, Response, Switch, WindowChange, WorkspaceTarget,
+};
 
-use support::{Session, Solid};
+use support::{Session, Solid, heard::Heard, wait_until};
 
 #[test]
 fn subscribers_hear_windows_open_take_focus_and_close() {
@@ -111,5 +113,64 @@ fn subscribers_hear_only_the_kinds_and_changes_they_name() {
             }
         )),
         "{heard:?}"
+    );
+}
+
+#[test]
+fn workspace_events_include_stream_count_and_fire_on_same_total_replacement() {
+    let session = Session::start();
+    let (_first, first) = session.open_window(Solid::new("first", 0x0000FF));
+    session.settle();
+    let rows = match session.request(Request::WorkspaceList) {
+        Response::WorkspaceList(rows) => rows,
+        other => panic!("workspace list: {other:?}"),
+    };
+    assert_eq!((rows[0].count, rows[0].streams), (2, 0));
+
+    let events = session.subscribe(&["workspace"]);
+    let (stream_client, _stream_win) =
+        session.open_window(Solid::new("stream", 0xFF0000).streaming("Desk"));
+    stream_client
+        .heard()
+        .wait_for("stream shown", |heard| *heard == Heard::StreamShown(true));
+    session.settle();
+
+    // Closing `first` while back on workspace 1 shrinks ordinary 2->1 so total
+    // count returns to 2 (1 ordinary + 1 stream) with `streams == 1`.
+    session.request(Request::Workspaces(Some(1)));
+    session.request(Request::Close(first.id));
+    wait_until(
+        || match session.request(Request::WorkspaceList) {
+            Response::WorkspaceList(rows) => rows[0].count == 2 && rows[0].streams == 1,
+            _ => false,
+        },
+        "1 ordinary + 1 stream",
+    );
+
+    // Dropping the stream leaves 1 ordinary and 0 streams.
+    drop(stream_client);
+    wait_until(
+        || match session.request(Request::WorkspaceList) {
+            Response::WorkspaceList(rows) => rows[0].count == 1 && rows[0].streams == 0,
+            _ => false,
+        },
+        "stream closed",
+    );
+    session.settle();
+
+    let seen = heard(&events);
+    assert!(
+        seen.iter().any(|event| matches!(
+            event,
+            Event::Workspace { workspace } if workspace.count == 2 && workspace.streams == 1
+        )),
+        "missing 1-ordinary+1-stream workspace event: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|event| matches!(
+            event,
+            Event::Workspace { workspace } if workspace.count == 1 && workspace.streams == 0
+        )),
+        "missing stream-removed workspace event: {seen:?}"
     );
 }

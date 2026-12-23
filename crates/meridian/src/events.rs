@@ -257,6 +257,7 @@ impl State {
                 && rows.iter().zip(told).all(|(row, before)| {
                     before.output == row.output
                         && before.count == row.count()
+                        && before.streams == row.stream_count()
                         && before.active == row.active_index() + 1
                 });
             if unchanged {
@@ -267,8 +268,8 @@ impl State {
         if let Some(told) = &self.told.workspaces {
             for row in &now {
                 let same = told.iter().any(|before| {
-                    (&before.output, before.count, before.active)
-                        == (&row.output, row.count, row.active)
+                    (&before.output, before.count, before.streams, before.active)
+                        == (&row.output, row.count, row.streams, row.active)
                 });
                 if !same {
                     events.push(Event::Workspace {

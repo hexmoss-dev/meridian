@@ -169,6 +169,9 @@ impl Overview {
             .strip
             .iter()
             .find(|thumbnail| thumbnail.frame.contains(point))?;
+        if workspaces.is_stream(thumbnail.workspace) {
+            return None;
+        }
         windows
             .iter()
             .rev()
@@ -206,9 +209,12 @@ impl State {
         let now = Instant::now();
         let due = self.shell.overview.as_ref().and_then(|overview| {
             let (workspace, since) = overview.waiting?;
-            (now.duration_since(since) >= CARRY_WAIT).then_some(workspace)
+            (!overview.is_stream(workspace) && now.duration_since(since) >= CARRY_WAIT)
+                .then_some(workspace)
         });
-        if let Some(workspace) = due {
+        if let Some(workspace) =
+            due.filter(|&workspace| !self.shell.workspaces.is_stream(workspace))
+        {
             self.start_riding(workspace, now);
             self.overview_workspace(workspace);
         }
@@ -272,7 +278,12 @@ impl State {
             if ids.len() < 2 {
                 continue;
             }
-            let frames = strip(usable_area(output), output_area(output).size, ids.len());
+            let frames = strip(
+                usable_area(output),
+                output_area(output).size,
+                ids.len(),
+                row.ordinary(),
+            );
             for (&workspace, frame) in ids.iter().zip(frames) {
                 let kept = old.iter().position(|thumbnail| {
                     thumbnail.output == *output && thumbnail.workspace == workspace
@@ -383,13 +394,16 @@ impl State {
         shown: bool,
         area: Rectangle<i32, Logical>,
     ) -> Vec<(WindowId, Rectangle<i32, Logical>)> {
+        let stream = self.shell.workspaces.is_stream(workspace);
         self.shell
             .windows
             .iter()
             .filter(|window| {
                 if window.sticky {
-                    shown
-                        && self.shell.shows(window)
+                    !stream
+                        && shown
+                        && window.shown()
+                        && self.shell.workspaces.holds(window, workspace)
                         && area.to_f64().contains(center(window.frame()))
                 } else {
                     window.workspace == workspace && window.shown()
@@ -425,16 +439,18 @@ impl State {
                 );
             }
             let ids = row.ids().to_vec();
-            views.push(View::new(output.clone(), ids, row.active(), frame));
+            views.push(View::new(
+                output.clone(),
+                ids,
+                row.ordinary(),
+                row.active(),
+                frame,
+            ));
         }
         let Some(mut overview) = self.shell.overview.take() else {
             return;
         };
-        for view in &mut views {
-            if let Some(old) = overview.views.iter().find(|old| old.output == view.output) {
-                view.follows(old, now, speed);
-            }
-        }
+        follow_overview_views(&mut overview, &mut views, now, speed);
         overview.views = views;
         self.lay_out_strip(&mut overview);
         let old = std::mem::take(&mut overview.places);
@@ -488,6 +504,37 @@ impl State {
 }
 
 type Spread = (WindowId, Rectangle<i32, Logical>, usize);
+
+fn follow_overview_views(overview: &mut Overview, views: &mut [View], now: Instant, speed: f64) {
+    for view in views {
+        let Some(old) = overview.views.iter().find(|old| old.output == view.output) else {
+            continue;
+        };
+        let shift = view.follows(old, now, speed);
+        if let Some(riding) = overview
+            .riding
+            .as_mut()
+            .filter(|riding| riding.output == view.output)
+        {
+            if view.index(riding.workspace).is_some() {
+                riding.offset += shift;
+            } else {
+                overview.riding = None;
+            }
+        }
+        if let Some(hold) = overview
+            .hold
+            .as_mut()
+            .filter(|hold| hold.output == view.output)
+        {
+            hold.raw += shift;
+            hold.start = old
+                .at_place(hold.start)
+                .and_then(|id| view.index(id))
+                .unwrap_or_else(|| view.active_index());
+        }
+    }
+}
 
 fn over_placed_parent(
     dialog: Rectangle<i32, Logical>,

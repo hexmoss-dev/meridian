@@ -257,16 +257,15 @@ fn workspace_stamp_changes_on_wallpaper_and_look_updates() {
     );
 }
 
-#[test]
-fn title_window_hides_while_dragging_and_persists_during_close_fade() {
-    let mut overview = Overview {
+fn blank_overview() -> Overview {
+    Overview {
         active: true,
         places: Vec::new(),
-        selected: Some(WindowId(7)),
+        selected: None,
         pressed: None,
         shown: Animated::at(1.0),
         title: None,
-        title_window: Some(WindowId(7)),
+        title_window: None,
         title_pill: Id::new(),
         title_shadow: Default::default(),
         dim: Id::new(),
@@ -293,6 +292,33 @@ fn title_window_hides_while_dragging_and_persists_during_close_fade() {
         riding: None,
         reduced: false,
         laid: true,
+    }
+}
+
+fn thumbnail(
+    output: Output,
+    workspace: WorkspaceId,
+    frame: Rectangle<f64, Logical>,
+) -> WorkspaceThumbnail {
+    WorkspaceThumbnail {
+        output,
+        workspace,
+        frame,
+        texture: None,
+        element: Id::new(),
+        ring: Id::new(),
+        ring_rim: Id::new(),
+        mark: Id::new(),
+        drawn: None,
+    }
+}
+
+#[test]
+fn title_window_hides_while_dragging_and_persists_during_close_fade() {
+    let mut overview = Overview {
+        selected: Some(WindowId(7)),
+        title_window: Some(WindowId(7)),
+        ..blank_overview()
     };
     assert_eq!(overview.title_window(), Some(WindowId(7)));
 
@@ -323,4 +349,83 @@ fn title_window_hides_while_dragging_and_persists_during_close_fade() {
         Some(WindowId(7)),
         "title pill must remain available to fade out during close"
     );
+}
+
+#[test]
+fn drop_target_rejects_stream_workspaces_and_stream_card_drags() {
+    use crate::{
+        outputs::{Mode, PhysicalProperties, Subpixel},
+        workspaces::Workspaces,
+    };
+
+    let output = Output::new(
+        "DP-1".to_owned(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: String::new(),
+            model: String::new(),
+            serial_number: String::new(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (1000, 600).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(1.0),
+        None,
+    );
+
+    let mut workspaces = Workspaces::default();
+    let ordinary = workspaces.rows()[0].ids()[0];
+    let stream = workspaces.add_stream("").unwrap();
+    let card = Rectangle::new((150.0, 120.0).into(), (700.0, 420.0).into());
+    let now = Instant::now();
+
+    let mut overview = Overview {
+        pressed: Some(Press {
+            at: Point::from((200.0, 200.0)),
+            window: Some(WindowId(1)),
+            from: Some((ordinary, card)),
+            dragged: Some(Point::from((400.0, 50.0))),
+            closing: None,
+            velocity: Point::default(),
+            moved: now,
+            line: None,
+            card: None,
+            beside: false,
+            row: None,
+        }),
+        views: vec![View::new(
+            output.clone(),
+            vec![ordinary, stream],
+            1,
+            ordinary,
+            card,
+        )],
+        strip: vec![
+            thumbnail(
+                output.clone(),
+                ordinary,
+                Rectangle::new((350.0, 20.0).into(), (100.0, 60.0).into()),
+            ),
+            thumbnail(
+                output,
+                stream,
+                Rectangle::new((500.0, 20.0).into(), (100.0, 60.0).into()),
+            ),
+        ],
+        ..blank_overview()
+    };
+
+    assert_eq!(
+        overview.drop_target(Point::from((400.0, 50.0)), now),
+        Some(ordinary)
+    );
+    assert_eq!(overview.drop_target(Point::from((550.0, 50.0)), now), None);
+
+    overview.pressed.as_mut().unwrap().card = Some(stream);
+    assert_eq!(overview.drop_target(Point::from((400.0, 50.0)), now), None);
 }

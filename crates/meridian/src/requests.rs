@@ -451,10 +451,19 @@ impl State {
     }
 
     fn move_to_workspace_request(&mut self, window: WindowId, target: WorkspaceTarget) -> Response {
-        let Some(index) = self
-            .row_of_window(window)
-            .and_then(|row| self.workspace_index(row, target))
-        else {
+        if self.is_stream_window(window) {
+            return Response::error("a stream stays on its own workspace");
+        }
+        let Some(row) = self.row_of_window(window) else {
+            return Response::error(no_workspace(target));
+        };
+        let Some(index) = self.move_workspace_index(row, target) else {
+            if self
+                .workspace_index(row, target)
+                .is_some_and(|index| index >= row.ordinary())
+            {
+                return Response::error("cannot move a window to a stream workspace");
+            }
             return Response::error(no_workspace(target));
         };
         self.move_to_workspace(window, index);
@@ -499,6 +508,7 @@ impl State {
             .map(|row| WorkspaceInfo {
                 output: row.output.clone(),
                 count: row.count(),
+                streams: row.stream_count(),
                 active: row.active_index() + 1,
                 pointer: current.as_ref() == Some(&row.output),
             })
