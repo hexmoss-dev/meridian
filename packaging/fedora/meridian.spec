@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.7.0
+Version:        0.8.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -691,6 +691,14 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.8.0-1
+- Migrate D-Bus services, desktop application IDs, portal names, and project URLs to org.hexmoss
+- Introduce continuous backdrop-adaptive Liquid Glass with directional bevel refraction, specular rims, smooth ink crossfades, polarity-invariant dock plates, pre-show backdrop polarity probing for overlays and the on-screen keyboard, floating glass hover pills on transparent panels, source-over opt-in glass tinting, live blurred backdrops in Magic Lamp warps, and a multi-region dynamic blur scratch atlas
+- Add expansion-only content-fitted sidebar widths, non-overlapping fit-driven toolbar relocation, scrolled header band overrides, Table top clearance, CodeEditor scroll insets, stacked combo-row alignment, and an About dialog Legal subpage with a version pill in meridian-toolkit
+- Make clipboard history opt-in by default, disable the Always Dark shell toggle in Settings while glass is enabled, remove the outer PIN keypad card on lock and greeter screens while playing key click sounds, widen power menu tiles, and expand Meridian icon theme coverage
+- Isolate streaming workspaces in overview and dynamic workspace pruning, fix one-finger bottom-edge touch gestures, resolve context menu collisions with the dock, add call audio focus and split media keys with AVRCP playback guards, and eliminate Settings page loading flashes by parallelizing NetworkManager D-Bus queries
+- Fix screen recording frame serial tracking, audio gap synchronization, disjoint dmabuf handling, VP9 software fallback, cursor-plane captures, and HiDPI window captures, and bucket large Vulkan heap blocks while reusing stretched layer textures in meridian-renderer
+
 * Tue Dec 22 2026 sachesi <xsachesi@pm.me> - 0.7.0-1
 - Switch application chrome to full-height docked sidebars, frosted toolbar pills and titles over scrolled header bands, floating glass tabs, and optical press lenses across meridian-toolkit and meridian-style, with independent App Glass clarity and refraction controls and opt-in Active Window Only gating in Settings
 - Enable App Glass by default, calibrate cool-neutral untinted grounds and Oklab surface tinting at 50% strength, make glass tinting, surface shadows, colored window buttons, and Magic Lamp minimize opt-in, default window controls to right-side minimize, maximize, and close, and cascade opening windows by default
