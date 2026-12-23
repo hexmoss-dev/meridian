@@ -17,9 +17,25 @@ use super::{
 use crate::{
     OutputElement,
     geometry::{Logical, Physical, Point, Rectangle, Scale},
+    glass::grown,
     rounded::Radii,
     scene::{Draw, Element, Id},
 };
+
+// Pad disjoint stretched-run clusters by 2 physical pixels so linear sampling
+// and rounded edge coordinates never mix neighboring clusters across a seam.
+const CLUSTER_PAD: i32 = 2;
+// Skip sparse cluster splitting below 256x256 px where a single shared-heap
+// texture is already small.
+const MIN_SPLIT_UNION_PIXELS: i64 = 256 * 256;
+// Limit disjoint textures per stretched run so sparse icon grids never explode
+// into dozens of offscreen render passes.
+const MAX_STRETCHED_CLUSTERS: usize = 4;
+// Merge nearby clusters when their combined box adds at most a 128x128 px
+// block of empty space, keeping neighboring toolbar pills together.
+const CHEAP_MERGE_WASTE_PIXELS: i64 = 128 * 128;
+// Bound per-run element count considered for clustering so huge lists stay linear.
+const MAX_SPLIT_ELEMENTS: usize = 512;
 
 pub(super) fn whole(canvas: &Model) -> Rectangle<f64, Logical> {
     let (width, height) = canvas.tree.size();
@@ -47,6 +63,36 @@ fn scale_mark(mark: &OutputElement, resize: Resize, alpha: f32) -> OutputElement
     scaled
 }
 
+pub(super) fn clamp_stretched_src(element: &mut OutputElement) {
+    let Draw::Texture(sampled) = &mut element.draw else {
+        return;
+    };
+    let (tex_w, tex_h) = sampled.image.size();
+    let (tex_w, tex_h) = (f64::from(tex_w), f64::from(tex_h));
+    let clamp_axis = |loc: f64, src_len: &mut f64, dst_len: i32, tex_len: f64| {
+        let dst = f64::from(dst_len);
+        if loc + *src_len < tex_len && dst > *src_len && *src_len >= 1.0 && dst > 1.0 {
+            // Keep the farthest fragment center at or inside the last active
+            // texel center (`src_len - 0.5`) so linear filtering never samples
+            // transparent padding past the active sub-rect while upscaling.
+            let max_len = (*src_len - 0.5) * dst / (dst - 0.5) - 1e-4;
+            *src_len = (*src_len).min(max_len.max(0.5));
+        }
+    };
+    clamp_axis(
+        sampled.src.loc.x,
+        &mut sampled.src.size.w,
+        element.geometry.size.w,
+        tex_w,
+    );
+    clamp_axis(
+        sampled.src.loc.y,
+        &mut sampled.src.size.h,
+        element.geometry.size.h,
+        tex_h,
+    );
+}
+
 fn emit_stretched_runs(
     runs: &[StretchedRun],
     resize: Resize,
@@ -64,6 +110,7 @@ fn emit_stretched_runs(
         for element in &run.elements {
             let mut scaled = element.clone();
             scaled.geometry = resize.physical(scaled.geometry);
+            clamp_stretched_src(&mut scaled);
             scaled.clip = scaled.clip.map(|clip| resize.physical(clip));
             scaled.alpha *= alpha;
             scaled.opaque = opaque
@@ -97,10 +144,147 @@ fn single_opaque_solid(inner: &[OutputElement]) -> Option<OutputElement> {
     }
 }
 
+struct Cluster {
+    bbox: Rectangle<i32, Physical>,
+    indices: Vec<usize>,
+}
+
+fn rect_pixels(rect: Rectangle<i32, Physical>) -> i64 {
+    i64::from(rect.size.w.max(0)) * i64::from(rect.size.h.max(0))
+}
+
+fn disjoint_components(items: &[(usize, Rectangle<i32, Physical>)]) -> Vec<Cluster> {
+    let mut ordered = items.to_vec();
+    ordered.sort_by_key(|&(_, rect)| (rect.loc.x, rect.loc.y));
+    let mut clusters: Vec<Cluster> = Vec::new();
+    for (index, rect) in ordered {
+        let mut bbox = rect;
+        let mut indices = vec![index];
+        loop {
+            let padded = grown(bbox, CLUSTER_PAD);
+            let mut merged_any = false;
+            let mut i = 0;
+            while i < clusters.len() {
+                if clusters[i].bbox.overlaps(padded) {
+                    let other = clusters.swap_remove(i);
+                    bbox = bbox.merge(other.bbox);
+                    indices.extend(other.indices);
+                    merged_any = true;
+                } else {
+                    i += 1;
+                }
+            }
+            if !merged_any {
+                break;
+            }
+        }
+        clusters.push(Cluster { bbox, indices });
+    }
+    clusters
+}
+
+fn merge_closure(
+    clusters: &[Cluster],
+    first: usize,
+    second: usize,
+) -> (i64, Rectangle<i32, Physical>, Vec<usize>) {
+    let mut bbox = clusters[first].bbox.merge(clusters[second].bbox);
+    let mut absorbed = vec![first, second];
+    loop {
+        let padded = grown(bbox, CLUSTER_PAD);
+        let mut grew = false;
+        for (idx, cluster) in clusters.iter().enumerate() {
+            if !absorbed.contains(&idx) && cluster.bbox.overlaps(padded) {
+                bbox = bbox.merge(cluster.bbox);
+                absorbed.push(idx);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let parts: i64 = absorbed
+        .iter()
+        .map(|&idx| rect_pixels(clusters[idx].bbox))
+        .fold(0, i64::saturating_add);
+    (rect_pixels(bbox).saturating_sub(parts), bbox, absorbed)
+}
+
+fn merge_sparse_clusters(clusters: &mut Vec<Cluster>) {
+    while clusters.len() > 1 {
+        let mut best: Option<(i64, Rectangle<i32, Physical>, Vec<usize>)> = None;
+        for a in 0..clusters.len() {
+            for b in (a + 1)..clusters.len() {
+                let candidate = merge_closure(clusters, a, b);
+                if best.as_ref().is_none_or(|cur| candidate.0 < cur.0) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        let Some((waste, bbox, mut absorbed)) = best else {
+            break;
+        };
+        if clusters.len() <= MAX_STRETCHED_CLUSTERS && waste > CHEAP_MERGE_WASTE_PIXELS {
+            break;
+        }
+        absorbed.sort_unstable();
+        let mut indices = Vec::new();
+        for idx in absorbed.into_iter().rev() {
+            indices.extend(clusters.swap_remove(idx).indices);
+        }
+        clusters.push(Cluster { bbox, indices });
+    }
+}
+
+fn split_sparse_clusters(
+    inner: Vec<OutputElement>,
+    all: Rectangle<i32, Physical>,
+) -> Vec<Vec<OutputElement>> {
+    if inner.len() <= 1 || inner.len() > MAX_SPLIT_ELEMENTS {
+        return vec![inner];
+    }
+    let items: Vec<(usize, Rectangle<i32, Physical>)> = inner
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, el)| Some((idx, el.area()?.intersection(all)?)))
+        .collect();
+    let Some(union_rect) = items.iter().map(|&(_, rect)| rect).reduce(Rectangle::merge) else {
+        return vec![inner];
+    };
+    let union_pixels = rect_pixels(union_rect);
+    if union_pixels < MIN_SPLIT_UNION_PIXELS {
+        return vec![inner];
+    }
+    let mut clusters = disjoint_components(&items);
+    merge_sparse_clusters(&mut clusters);
+    let split_pixels: i64 = clusters
+        .iter()
+        .map(|cluster| rect_pixels(cluster.bbox))
+        .fold(0, i64::saturating_add);
+    if clusters.len() <= 1 || split_pixels.saturating_mul(2) > union_pixels {
+        return vec![inner];
+    }
+    clusters.sort_by_key(|cluster| (cluster.bbox.loc.x, cluster.bbox.loc.y));
+    let mut slots: Vec<Option<OutputElement>> = inner.into_iter().map(Some).collect();
+    clusters
+        .into_iter()
+        .map(|mut cluster| {
+            cluster.indices.sort_unstable();
+            cluster
+                .indices
+                .into_iter()
+                .filter_map(|idx| slots[idx].take())
+                .collect()
+        })
+        .collect()
+}
+
 fn bake_stretched_run(
     renderer: &mut Renderer,
-    (mut inner, marks): (Vec<OutputElement>, Vec<OutputElement>),
-    layer: &mut Layer,
+    (inner, marks): (Vec<OutputElement>, Vec<OutputElement>),
+    layers: &mut Vec<Layer>,
+    layer_index: &mut usize,
     look: &Look,
     all: Rectangle<i32, Physical>,
 ) -> (StretchedRun, bool) {
@@ -108,30 +292,33 @@ fn bake_stretched_run(
         .iter()
         .flat_map(|element| element.opaque.iter().copied())
         .collect();
-    if let Some(solid) = single_opaque_solid(&inner) {
-        *layer = Layer::default();
-        return (
-            StretchedRun {
-                elements: vec![solid],
-                opaque,
-                marks,
-            },
-            false,
-        );
-    }
-    inner.reverse();
-    let (elements, has_held) =
-        match layer.elements(renderer, inner, look, (all, true), "stretched canvas") {
-            Ok(mut elements) => {
-                elements.reverse();
-                let held = elements.iter().any(|element| element.held.is_some());
-                (elements, held)
+    let mut elements = Vec::new();
+    let mut has_held = false;
+    for mut cluster in split_sparse_clusters(inner, all) {
+        if cluster.is_empty() {
+            continue;
+        }
+        if let Some(solid) = single_opaque_solid(&cluster) {
+            elements.push(solid);
+            continue;
+        }
+        if layers.len() <= *layer_index {
+            layers.push(Layer::default());
+        }
+        let layer = &mut layers[*layer_index];
+        *layer_index += 1;
+        cluster.reverse();
+        match layer.elements(renderer, cluster, look, (all, true), "stretched canvas") {
+            Ok(mut baked) => {
+                baked.reverse();
+                has_held |= baked.iter().any(|element| element.held.is_some());
+                elements.extend(baked);
             }
             Err(error) => {
                 tracing::warn!("cannot draw a canvas stretched as one picture: {error}");
-                (Vec::new(), false)
             }
-        };
+        }
+    }
     (
         StretchedRun {
             elements,
@@ -263,17 +450,22 @@ fn build_stretched_runs(
         fade: [0.0; 4],
         opacity: 1.0,
     };
-    canvas
-        .pictures
-        .stretched
-        .resize_with(split.len(), Layer::default);
     let mut cached_runs = Vec::with_capacity(split.len());
     let mut has_held = false;
-    for (run, layer) in split.into_iter().zip(&mut canvas.pictures.stretched) {
-        let (built_run, held) = bake_stretched_run(renderer, run, layer, &look, all);
+    let mut layer_index = 0;
+    for run in split {
+        let (built_run, held) = bake_stretched_run(
+            renderer,
+            run,
+            &mut canvas.pictures.stretched,
+            &mut layer_index,
+            &look,
+            all,
+        );
         has_held |= held;
         cached_runs.push(built_run);
     }
+    canvas.pictures.stretched.truncate(layer_index);
     (cached_runs, has_held)
 }
 
