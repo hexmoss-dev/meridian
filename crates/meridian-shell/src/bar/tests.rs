@@ -81,3 +81,112 @@ fn local_probe_availability_skips_bus_probe_only_when_bluetooth_and_wifi_confirm
         wired_seeded
     );
 }
+
+#[test]
+fn transparent_bar_surface_selects_glass_hover_only_without_underlying_plate() {
+    use super::applets::BarSurface;
+    use crate::edge::Look;
+
+    assert_eq!(
+        BarSurface::resolve(true, Look::Transparent, false),
+        BarSurface::GlassHover
+    );
+    assert_eq!(
+        BarSurface::resolve(true, Look::AppColor, false),
+        BarSurface::GlassHover
+    );
+    assert_eq!(
+        BarSurface::resolve(true, Look::AppColor, true),
+        BarSurface::Plain
+    );
+    assert_eq!(
+        BarSurface::resolve(true, Look::FloatingBar, false),
+        BarSurface::OnGlass
+    );
+    assert_eq!(
+        BarSurface::resolve(true, Look::Floating, false),
+        BarSurface::OnGlass
+    );
+    assert_eq!(
+        BarSurface::resolve(true, Look::Scheme, false),
+        BarSurface::OnGlass
+    );
+    assert_eq!(
+        BarSurface::resolve(false, Look::Transparent, false),
+        BarSurface::Plain
+    );
+}
+
+#[test]
+fn bar_glass_hover_shows_pill_fill_on_hover_and_open_only() {
+    use meridian_toolkit::{
+        Context, Widget, WidgetLayout, WidgetLook, empty,
+        style::{Choices, Style},
+        surface::{Component, Surface, WidgetMaterial, WindowOptions, window},
+        testing::Driver,
+    };
+
+    struct BarPillProbe {
+        open: bool,
+        choices: Choices,
+    }
+
+    impl Component for BarPillProbe {
+        type Message = ();
+        fn choices(&self, _session: Choices) -> Choices {
+            self.choices
+        }
+        fn update(&mut self, (): ()) {}
+        fn view(&self, _cx: &Context) -> Vec<Surface<()>> {
+            let pill = empty()
+                .min_size(40.0, 24.0)
+                .radius(12.0)
+                .bar_glass_hover(self.open)
+                .key("pill");
+            vec![window("bar-pill-probe", WindowOptions::new(), pill)]
+        }
+    }
+
+    let glass_choices = Choices {
+        glass: true,
+        ..Choices::default()
+    };
+    let glass_style = Style::new(glass_choices);
+    let mut closed = Driver::with_size(80.0, 32.0, move |_| BarPillProbe {
+        open: false,
+        choices: glass_choices,
+    });
+    assert!(closed.drawn_background_of_key("pill").is_none());
+
+    closed.pointer_move(20.0, 12.0);
+    let hovered = closed
+        .drawn_background_of_key("pill")
+        .expect("hovered bar pill fill");
+    assert!(hovered.color[3] > 0.0);
+
+    let opened = Driver::with_size(80.0, 32.0, move |_| BarPillProbe {
+        open: true,
+        choices: glass_choices,
+    });
+    let open_bg = opened
+        .drawn_background_of_key("pill")
+        .expect("open bar pill fill");
+    assert!(open_bg.color[3] > 0.0);
+
+    let opaque_choices = Choices {
+        glass: false,
+        ..Choices::default()
+    };
+    let opaque_style = Style::new(opaque_choices);
+    let opaque = Driver::with_size(80.0, 32.0, move |_| BarPillProbe {
+        open: true,
+        choices: opaque_choices,
+    });
+    let opaque_bg = opaque
+        .drawn_background_of_key("pill")
+        .expect("opaque open bar pill fill");
+    assert!(
+        (opaque_bg.color[3] - opaque_style.controls(false).pressed).abs() < 1e-4
+            && (open_bg.color[3] - glass_style.controls(true).pressed).abs() < 1e-4
+    );
+}

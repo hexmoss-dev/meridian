@@ -18,7 +18,7 @@ use super::{
 };
 use crate::bar::{
     Bars, Message, Spot,
-    applets::{FONT, ICON, MENU_GAP},
+    applets::{BarSurface, FONT, ICON, MENU_GAP},
     privacy::is_streamed,
 };
 
@@ -36,7 +36,7 @@ impl Bars {
     pub(in crate::bar) fn center_view(
         &self,
         style: &Style,
-        on_glass: bool,
+        surface: BarSurface,
         spot: &Spot,
         placed: &[Placement],
     ) -> View<Message> {
@@ -87,7 +87,7 @@ impl Bars {
         let output = spot.output.clone();
         let button = self
             .button(
-                on_glass,
+                surface,
                 spot,
                 row(indicators).spacing(INDICATOR_SPACING).into(),
                 SIDES,
