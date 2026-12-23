@@ -23,6 +23,8 @@ pub(crate) const MENU_ROW_SIDES: f32 = crate::menu::ITEM_SIDES;
 /// How tall the list of a combo row with a search is at most.
 pub(crate) const SEARCHED_LIST: f32 = 300.0;
 pub(crate) const CHOICE_ICON: f32 = 24.0;
+const CHEVRON_SIZE: f32 = 16.0;
+const VALUE_SPACING: f32 = 8.0;
 
 /// A row choosing one of its choices, from [`combo_row`]: its title, a
 /// subtitle under it, and the choice made at its end. Pressed, it opens a
@@ -312,7 +314,7 @@ impl<M: 'static> From<ComboRow<M>> for View<M> {
             label(shown.clone())
                 .ellipsize()
                 .align(Align::End, Align::Center),
-            icon("pan-down-symbolic", 16.0).align(Align::Center, Align::Center),
+            icon("pan-down-symbolic", CHEVRON_SIZE).align(Align::Center, Align::Center),
         ]
         .spacing(6.0)
         .align(Align::End, Align::Center);
@@ -397,7 +399,9 @@ pub struct SearchComboRow<M> {
     title: String,
     subtitle: String,
     shown: String,
-    value: Vec<View<M>>,
+    shown_icon: Option<View<M>>,
+    has_shown: bool,
+    value_width: Option<f32>,
     pub(super) menu: Option<View<M>>,
     closed: Option<M>,
     error: Option<String>,
@@ -417,16 +421,9 @@ pub fn search_combo_row<M: 'static>(
 ) -> SearchComboRow<M> {
     let several = choices.len() > 1;
     let shown = chosen.and_then(|at| choices.get(at));
-    let mut value: Vec<View<M>> = Vec::new();
-    if let Some(shown) = shown {
-        value.extend(
-            shown
-                .icon
-                .as_ref()
-                .map(|icon| desktop_icon(icon, CHOICE_ICON)),
-        );
-        value.push(label(shown.name.clone()).ellipsize().into());
-    }
+    let shown_icon = shown
+        .and_then(|choice| choice.icon.as_ref())
+        .map(|icon| desktop_icon(icon, CHOICE_ICON));
     let menu = several.then(|| search_combo_menu(choices, chosen, search, searched, picked));
     SearchComboRow {
         line: if several {
@@ -437,7 +434,9 @@ pub fn search_combo_row<M: 'static>(
         title: title.into(),
         subtitle: String::new(),
         shown: shown.map(|shown| shown.name.clone()).unwrap_or_default(),
-        value,
+        shown_icon,
+        has_shown: shown.is_some(),
+        value_width: None,
         menu,
         closed: None,
         error: None,
@@ -554,6 +553,54 @@ impl<M> SearchComboRow<M> {
         self.error = (!message.is_empty()).then_some(message);
         self
     }
+
+    /// Aligns the chosen icon and label inside a left-aligned column of
+    /// `width` logical pixels before the trailing chevron slot, shrinking
+    /// when the row has less room.
+    pub fn value_width(mut self, width: f32) -> Self {
+        self.value_width = (width.is_finite() && width > 0.0).then_some(width);
+        self
+    }
+}
+
+fn build_search_value<M: 'static>(
+    shown_icon: Option<View<M>>,
+    shown_name: Option<&str>,
+    chevron: View<M>,
+    value_width: Option<f32>,
+) -> View<M> {
+    let mut parts: Vec<View<M>> = Vec::with_capacity(3);
+    if let Some(icon) = shown_icon {
+        parts.push(icon.align(Align::Center, Align::Center));
+    }
+    if let Some(name) = shown_name {
+        let name = label(name).ellipsize().align(Align::Start, Align::Center);
+        parts.push(if value_width.is_some() {
+            name.expand_width().into()
+        } else {
+            name.into()
+        });
+    }
+    let chevron = chevron.align(Align::Center, Align::Center);
+    if let Some(column_width) = value_width {
+        let choice: View<M> = row(parts)
+            .spacing(VALUE_SPACING)
+            .align(Align::Fill, Align::Center)
+            .expand_width()
+            .into();
+        let total_width = column_width + VALUE_SPACING + CHEVRON_SIZE;
+        return crate::row![choice, chevron]
+            .spacing(VALUE_SPACING)
+            .align(Align::Fill, Align::Center)
+            .expand_width()
+            .max_width(total_width)
+            .into();
+    }
+    parts.push(chevron);
+    row(parts)
+        .spacing(VALUE_SPACING)
+        .align(Align::End, Align::Center)
+        .into()
 }
 
 impl<M: 'static> From<SearchComboRow<M>> for View<M> {
@@ -563,30 +610,46 @@ impl<M: 'static> From<SearchComboRow<M>> for View<M> {
             title,
             subtitle,
             shown,
-            mut value,
+            shown_icon,
+            has_shown,
+            value_width,
             menu,
             closed,
             error,
         } = search_combo_row;
         let several = menu.is_some();
-        if let Some(menu) = menu {
-            value.push(View::from(icon("pan-down-symbolic", 16.0)).owned_popover(
+        let chevron: View<M> = match menu {
+            Some(menu) => View::from(icon("pan-down-symbolic", CHEVRON_SIZE)).owned_popover(
                 Side::Bottom,
                 menu,
                 closed,
-            ));
-        }
-        let value: View<M> = row(value
-            .into_iter()
-            .map(|part| part.align(Align::Center, Align::Center)))
-        .spacing(8.0)
-        .align(Align::End, Align::Center)
-        .into();
+            ),
+            // Reserve the chevron slot so single-choice rows align with multi-choice rows.
+            None => crate::empty().min_size(CHEVRON_SIZE, CHEVRON_SIZE),
+        };
+        let value = build_search_value(
+            shown_icon,
+            has_shown.then_some(shown.as_str()),
+            chevron,
+            value_width,
+        );
         let control: View<M> = match error {
-            Some(message) => crate::column![value, error_label(message)]
-                .spacing(4.0)
-                .align(Align::End, Align::Center)
-                .into(),
+            Some(message) => {
+                let mut column = crate::column![value, error_label(message)]
+                    .spacing(4.0)
+                    .align(
+                        if value_width.is_some() {
+                            Align::Fill
+                        } else {
+                            Align::End
+                        },
+                        Align::Center,
+                    );
+                if let Some(column_width) = value_width {
+                    column = column.max_width(column_width + VALUE_SPACING + CHEVRON_SIZE);
+                }
+                column.into()
+            }
             None => value,
         };
         let access = line.handlers_mut().access.get_or_insert_with(Box::default);

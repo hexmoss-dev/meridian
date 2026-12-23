@@ -406,3 +406,268 @@ fn progress_row_and_disabled_expander_expose_accessible_state() {
         "controlled ExpanderRow with enable_switch(true) keeps expanded state"
     );
 }
+
+struct FormRowGeometry {
+    how: crate::tree::How,
+    title_x: f32,
+    title_y: f32,
+    control_x: f32,
+    control_y: f32,
+    control_right: f32,
+    row_right: f32,
+    icon_x: Option<f32>,
+    label_x: Option<f32>,
+    label_width: Option<f32>,
+    label_shaped_width: Option<f32>,
+    trailing_x: Option<f32>,
+    trailing_width: Option<f32>,
+    trailing_is_popover: bool,
+}
+
+fn find_icon_and_label<M>(
+    node: &crate::tree::Node<M>,
+    left: f32,
+    icon_x: &mut Option<f32>,
+    label_info: &mut Option<(f32, f32, f32)>,
+) {
+    let x = left + node.place.x;
+    match &node.shown {
+        crate::tree::Shown::Icon(icon)
+            if (icon.size - super::super::combo::CHOICE_ICON).abs() < 0.5 =>
+        {
+            icon_x.get_or_insert(x);
+        }
+        crate::tree::Shown::Label(text) => {
+            let shaped = text.shown().map_or(0.0, |set| set.width);
+            label_info.get_or_insert((x, node.place.width, shaped));
+        }
+        _ => {}
+    }
+    for child in &node.children {
+        find_icon_and_label(child, x, icon_x, label_info);
+    }
+}
+
+fn collect_form_rows<M>(node: &crate::tree::Node<M>, left: f32, found: &mut Vec<FormRowGeometry>) {
+    let left = left + node.place.x;
+    if let crate::tree::Shown::Form(crate::tree::Fitted::Row { how }) = node.shown {
+        let title = &node.children[0];
+        let control = &node.children[1];
+        let mut icon_x = None;
+        let mut label_info = None;
+        find_icon_and_label(control, left, &mut icon_x, &mut label_info);
+        let control_left = left + control.place.x;
+        let trailing = control.children.last();
+        let (trailing_x, trailing_width, trailing_is_popover) =
+            trailing.map_or((None, None, false), |slot| {
+                (
+                    Some(control_left + slot.place.x),
+                    Some(slot.place.width),
+                    slot.closed_popover.is_some() || slot.popover.is_some(),
+                )
+            });
+        found.push(FormRowGeometry {
+            how,
+            title_x: left + title.place.x,
+            title_y: title.place.y,
+            control_x: control_left,
+            control_y: control.place.y,
+            control_right: control_left + control.place.width,
+            row_right: left + node.place.width,
+            icon_x,
+            label_x: label_info.map(|info| info.0),
+            label_width: label_info.map(|info| info.1),
+            label_shaped_width: label_info.map(|info| info.2),
+            trailing_x,
+            trailing_width,
+            trailing_is_popover,
+        });
+        return;
+    }
+    for child in &node.children {
+        collect_form_rows(child, left, found);
+    }
+}
+
+fn app_choice(name: &str) -> super::super::Choice {
+    super::super::Choice::new(name).icon(meridian_desktop::Icon::Named(
+        "application-x-executable".to_owned(),
+    ))
+}
+
+#[test]
+fn search_combo_row_single_choice_reserves_chevron_slot() {
+    let multi = [app_choice("Reel"), app_choice("Player")];
+    let single = [app_choice("Reel")];
+    let page = crate::preferences::sections([crate::preferences::section("Apps").rows([
+        super::super::search_combo_row("Video", &multi, Some(0), "", |_| (), |_| ()),
+        super::super::search_combo_row("Music", &single, Some(0), "", |_| (), |_| ()),
+    ])]);
+
+    let root = drawn(page, 500.0, 300.0);
+    let mut found = Vec::new();
+    collect_form_rows(&root, 0.0, &mut found);
+    let [multi_row, single_row] = &found[..] else {
+        panic!("two rows: {}", found.len());
+    };
+    assert!(multi_row.trailing_is_popover);
+    assert!(!single_row.trailing_is_popover);
+    assert!(
+        (multi_row.trailing_width.expect("multi chevron") - 16.0).abs() < 0.01
+            && (single_row.trailing_width.expect("single spacer") - 16.0).abs() < 0.01,
+        "both rows must reserve a 16 px trailing chevron slot"
+    );
+    assert!(
+        (multi_row.trailing_x.expect("multi chevron x")
+            - single_row.trailing_x.expect("single spacer x"))
+        .abs()
+            < 0.01
+    );
+    assert!(
+        (multi_row.icon_x.expect("multi icon x") - single_row.icon_x.expect("single icon x")).abs()
+            < 0.01,
+        "single-choice icon must align with multi-choice icon"
+    );
+    assert!(
+        (multi_row.label_x.expect("multi label x") - single_row.label_x.expect("single label x"))
+            .abs()
+            < 0.01,
+        "single-choice label must align with multi-choice label"
+    );
+    let single_label_right =
+        single_row.label_x.expect("label x") + single_row.label_width.expect("label w");
+    assert!(
+        ((single_row.row_right - single_label_right) - 24.0).abs() < 0.01,
+        "single-choice label must keep 24 px right clearance (8 px gap + 16 px chevron slot)"
+    );
+}
+
+#[test]
+fn search_combo_row_value_width_aligns_icons_names_and_chevrons() {
+    let column_width = 180.0;
+    let web = [app_choice("Firefox"), app_choice("Chromium")];
+    let video = [app_choice("Reel")];
+    let editor = [app_choice(
+        "Extremely Long Application Name That Needs Ellipsis",
+    )];
+    let files = [app_choice("Locus"), app_choice("Files")];
+    let make = || {
+        crate::preferences::sections([crate::preferences::section("Default Apps").rows([
+            super::super::search_combo_row("Web", &web, Some(0), "", |_| (), |_| ())
+                .value_width(column_width),
+            super::super::search_combo_row("Video", &video, Some(0), "", |_| (), |_| ())
+                .value_width(column_width),
+            super::super::search_combo_row("Text Editor", &editor, Some(0), "", |_| (), |_| ())
+                .value_width(column_width),
+            super::super::search_combo_row("Files", &files, Some(0), "", |_| (), |_| ())
+                .value_width(column_width),
+        ])])
+    };
+
+    let root = drawn(make(), 640.0, 400.0);
+    let mut found = Vec::new();
+    collect_form_rows(&root, 0.0, &mut found);
+    assert_eq!(found.len(), 4);
+
+    let expected_icon_x = found[0].row_right - (column_width + 24.0);
+    let expected_label_x = expected_icon_x + super::super::combo::CHOICE_ICON + 8.0;
+    for (idx, row) in found.iter().enumerate() {
+        assert_eq!(row.how, crate::tree::How::Trailing);
+        let icon_x = row.icon_x.expect("row icon x");
+        let label_x = row.label_x.expect("row label x");
+        let trailing_x = row.trailing_x.expect("row chevron x");
+        let trailing_w = row.trailing_width.expect("row chevron w");
+        assert!(
+            (icon_x - expected_icon_x).abs() < 0.01,
+            "row {idx} icon x={icon_x} expected {expected_icon_x}"
+        );
+        assert!(
+            (label_x - expected_label_x).abs() < 0.01,
+            "row {idx} label x={label_x} expected {expected_label_x}"
+        );
+        assert!(
+            (trailing_w - 16.0).abs() < 0.01
+                && (trailing_x + trailing_w - row.row_right).abs() < 0.01,
+            "row {idx} trailing slot must be 16 px flush right"
+        );
+    }
+    let long_label_w = found[2].label_width.expect("long label w");
+    let long_shaped_w = found[2].label_shaped_width.expect("long shaped w");
+    assert!(
+        long_label_w <= column_width - super::super::combo::CHOICE_ICON - 8.0 + 0.01,
+        "long label must fit inside shared column width, got {long_label_w}"
+    );
+    assert!(
+        long_shaped_w <= long_label_w + 0.01,
+        "long label must ellipsize within {long_label_w}, shaped {long_shaped_w}"
+    );
+
+    // At 220 px (inner row width 144 px < 204 px), rows shrink without overflow.
+    let narrow_root = drawn(make(), 220.0, 500.0);
+    let mut narrow = Vec::new();
+    collect_form_rows(&narrow_root, 0.0, &mut narrow);
+    assert_eq!(narrow.len(), 4);
+    for (idx, row) in narrow.iter().enumerate() {
+        assert_eq!(row.how, crate::tree::How::Stacked);
+        assert!(
+            row.control_right <= row.row_right + 0.01,
+            "narrow row {idx} control overflowed row edge"
+        );
+        let trailing_x = row.trailing_x.expect("narrow chevron x");
+        let trailing_w = row.trailing_width.expect("narrow chevron w");
+        assert!(
+            (trailing_x + trailing_w - row.row_right).abs() < 0.01,
+            "narrow row {idx} chevron must stay flush right"
+        );
+    }
+}
+
+#[test]
+fn stacked_combo_row_and_search_combo_row_align_right() {
+    let browsers = [app_choice("Firefox"), app_choice("Chromium")];
+    let players = [app_choice("Reel"), app_choice("Player")];
+    let page = crate::preferences::sections([crate::preferences::section("Display").rows([
+        crate::View::from(
+            super::super::combo_row("Blank", ["5 minutes", "Never"], 0, |_| ())
+                .subtitle("Turn off the display automatically after inactivity"),
+        ),
+        super::super::search_combo_row("Browser", &browsers, Some(0), "", |_| (), |_| ())
+            .subtitle("Choose the default application for web links")
+            .into(),
+        super::super::search_combo_row("Video", &players, Some(0), "", |_| (), |_| ())
+            .subtitle("Choose the default application for video files")
+            .value_width(140.0)
+            .into(),
+        super::super::switch_row("Night Light", true, ()).into(),
+    ])]);
+
+    let root = drawn(page, 280.0, 600.0);
+    let mut found = Vec::new();
+    collect_form_rows(&root, 0.0, &mut found);
+    let [combo, search, aligned_search, switch] = &found[..] else {
+        panic!("four rows: {}", found.len());
+    };
+    assert_eq!(switch.how, crate::tree::How::Trailing);
+    for (label, row) in [
+        ("combo_row", combo),
+        ("search_combo_row", search),
+        ("aligned search_combo_row", aligned_search),
+    ] {
+        assert_eq!(row.how, crate::tree::How::Stacked, "{label} must stack");
+        assert!(
+            row.control_y > row.title_y,
+            "{label} control must sit below its title"
+        );
+        assert!(
+            row.control_x > row.title_x,
+            "{label} stacked control must not hang on the left edge"
+        );
+        assert!(
+            (row.control_right - switch.control_right).abs() < 0.01
+                && (row.control_right - row.row_right).abs() < 0.01,
+            "{label} stacked control right edge {} must match row edge {}",
+            row.control_right,
+            row.row_right
+        );
+    }
+}
