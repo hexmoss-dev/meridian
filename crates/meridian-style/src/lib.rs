@@ -18,11 +18,20 @@
 //! Colors are sRGB with straight alpha, each channel from 0 to 1, as the
 //! canvas takes them.
 
+mod density;
+mod glass;
 #[cfg(feature = "settings")]
 mod settings;
+mod shadows;
 
+pub use density::{Density, DensityMetrics};
+#[cfg(test)]
+use glass::within_glass;
+pub use glass::{Glass, Inset, Lens, Tier};
 #[cfg(feature = "settings")]
 pub use settings::{Rendering, Session, choices};
+use shadows::shadow;
+pub use shadows::{Shadow, ShadowLayer, Shadows, WindowShadow};
 
 pub type Color = [f32; 4];
 
@@ -112,117 +121,6 @@ pub enum Scheme {
     #[default]
     Light,
     Dark,
-}
-
-/// Static spacing and control sizing tier across apps and shell surfaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Density {
-    Compact,
-    #[default]
-    Default,
-    Comfortable,
-}
-
-/// Control, toolbar, row, and menu dimensions for one [`Density`] tier.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DensityMetrics {
-    pub regular_button: f32,
-    pub regular_button_radius: f32,
-    pub small_button: f32,
-    pub small_button_radius: f32,
-    pub large_button: f32,
-    pub large_button_radius: f32,
-    pub capsule_height: f32,
-    pub capsule_radius: f32,
-    pub row_height: f32,
-    pub row_ends: f32,
-    pub sidebar_row: f32,
-    pub table_row: f32,
-    pub menu_item: f32,
-    pub switch_width: f32,
-    pub switch_height: f32,
-    pub switch_knob_off: f32,
-    pub switch_knob_on: f32,
-    pub slider_height: f32,
-    pub slider_track: f32,
-    pub slider_knob: f32,
-}
-
-impl Density {
-    pub const ALL: [Self; 3] = [Self::Compact, Self::Default, Self::Comfortable];
-
-    /// Control and row dimensions for this density tier.
-    #[must_use]
-    pub const fn metrics(self) -> DensityMetrics {
-        match self {
-            Self::Compact => DensityMetrics {
-                regular_button: 30.0,
-                regular_button_radius: 8.0,
-                small_button: 24.0,
-                small_button_radius: 6.0,
-                large_button: 40.0,
-                large_button_radius: 11.0,
-                capsule_height: 30.0,
-                capsule_radius: 8.0,
-                row_height: 38.0,
-                row_ends: 5.0,
-                sidebar_row: 36.0,
-                table_row: 30.0,
-                menu_item: 28.0,
-                switch_width: 36.0,
-                switch_height: 22.0,
-                switch_knob_off: 9.0,
-                switch_knob_on: 16.0,
-                slider_height: 28.0,
-                slider_track: 4.0,
-                slider_knob: 18.0,
-            },
-            Self::Default => DensityMetrics {
-                regular_button: 34.0,
-                regular_button_radius: 9.0,
-                small_button: 28.0,
-                small_button_radius: 7.0,
-                large_button: 44.0,
-                large_button_radius: 12.0,
-                capsule_height: 34.0,
-                capsule_radius: 9.0,
-                row_height: 44.0,
-                row_ends: 6.0,
-                sidebar_row: 40.0,
-                table_row: 36.0,
-                menu_item: 32.0,
-                switch_width: 40.0,
-                switch_height: 24.0,
-                switch_knob_off: 10.0,
-                switch_knob_on: 18.0,
-                slider_height: 32.0,
-                slider_track: 4.0,
-                slider_knob: 20.0,
-            },
-            Self::Comfortable => DensityMetrics {
-                regular_button: 38.0,
-                regular_button_radius: 10.0,
-                small_button: 32.0,
-                small_button_radius: 8.0,
-                large_button: 48.0,
-                large_button_radius: 13.0,
-                capsule_height: 38.0,
-                capsule_radius: 10.0,
-                row_height: 50.0,
-                row_ends: 8.0,
-                sidebar_row: 44.0,
-                table_row: 42.0,
-                menu_item: 36.0,
-                switch_width: 44.0,
-                switch_height: 26.0,
-                switch_knob_off: 11.0,
-                switch_knob_on: 20.0,
-                slider_height: 36.0,
-                slider_track: 5.0,
-                slider_knob: 22.0,
-            },
-        }
-    }
 }
 
 /// What the session's settings choose the look by.
@@ -342,26 +240,6 @@ impl Default for Choices {
     }
 }
 
-/// A shadow of a rounded rectangle, as CSS's `box-shadow` has it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Shadow {
-    pub x: f32,
-    pub y: f32,
-    pub blur: f32,
-    pub spread: f32,
-    pub color: Color,
-}
-
-const fn shadow(y: f32, blur: f32, color: Color) -> Shadow {
-    Shadow {
-        x: 0.0,
-        y,
-        blur,
-        spread: 0.0,
-        color,
-    }
-}
-
 /// A card without glass.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Card {
@@ -388,21 +266,6 @@ pub struct Backdrop {
     pub text_shadow: Option<Shadow>,
 }
 
-/// What each tier casts.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Shadows {
-    /// Under a bar, and under what floats as one does: a pill, a menu, a
-    /// popover, a tooltip, a toast.
-    pub bar: Shadow,
-    pub card: Shadow,
-    pub dialog: Shadow,
-}
-
-impl Shadows {
-    /// What a bar casts in every style.
-    pub const BAR: Shadow = shadow(2.0, 8.0, black(0.11));
-}
-
 /// How far along each side a continuous corner bends, as a share of the
 /// radius of the circular corner it stands for, as the renderer draws it.
 pub const CONTINUOUS: f32 = 1.4;
@@ -415,69 +278,6 @@ pub const WINDOW_RADIUS: f32 = 15.0;
 /// span at Large and Largest (or half the shorter side under Simple Corners).
 pub const fn control_radius(side: f32) -> f32 {
     side * 0.265
-}
-
-/// A window's shadow: two blurred copies of its rounded shape, and a sharp
-/// line one pixel wide round it that keeps its edge clear on a light
-/// background. Meridian casts it round the windows it frames, and an app
-/// that frames its own window casts the same.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WindowShadow {
-    pub layers: [ShadowLayer; 2],
-    /// The line's black, from 0 to 1.
-    pub outline: f32,
-}
-
-/// One blurred copy of a window's shape: grown by `spread` on every side,
-/// its radius with it, then blurred by a Gaussian of `deviation`, in black
-/// at `alpha`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ShadowLayer {
-    pub spread: f32,
-    pub deviation: f32,
-    pub alpha: f32,
-}
-
-impl WindowShadow {
-    /// The focused window's: the shadow clients drawing their own frames
-    /// draw, measured and fitted, so that frames drawn by Meridian and by
-    /// clients look alike
-    /// side by side.
-    pub const ACTIVE: Self = Self {
-        layers: [
-            ShadowLayer {
-                spread: 2.0,
-                deviation: 2.2,
-                alpha: 0.094,
-            },
-            ShadowLayer {
-                spread: 7.0,
-                deviation: 5.6,
-                alpha: 0.12,
-            },
-        ],
-        outline: 0.05,
-    };
-    /// Every other window's, fitted alike.
-    pub const INACTIVE: Self = Self {
-        layers: [
-            ShadowLayer {
-                spread: 7.6,
-                deviation: 3.2,
-                alpha: 0.039,
-            },
-            ShadowLayer {
-                spread: -4.7,
-                deviation: 6.6,
-                alpha: 0.129,
-            },
-        ],
-        outline: 0.048,
-    };
-
-    pub const fn of(active: bool) -> Self {
-        if active { Self::ACTIVE } else { Self::INACTIVE }
-    }
 }
 
 /// The window's own buttons, alike in apps' toolbars and on the frames
@@ -608,64 +408,6 @@ pub struct Shades {
     pub fill: f32,
     pub hover: f32,
     pub pressed: f32,
-}
-
-/// What a part of glass is, which sets how far what is behind is blurred
-/// and how the part is tinted and lifted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tier {
-    /// A bar, a dock, a pill.
-    Bar,
-    /// A card of its own.
-    Card,
-    /// A menu's or a tooltip's card, around which the menu casts its
-    /// shadow.
-    Menu,
-    /// A card body text goes over, tinted enough to read it over anything.
-    Dialog,
-    /// All of the screen.
-    Backdrop,
-}
-
-/// How a part of glass is drawn: the compositor blurs what is behind as
-/// far as `frost` says, keeps it apart from what goes over it and draws its
-/// optical rim along free edges; the part lays its fill over that and casts
-/// its depth.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Glass {
-    /// How many times what is behind is halved, from 1 to 6: each time
-    /// about doubles how far the blur reaches.
-    pub frost: u8,
-    /// Whether what goes over it is dark, which what shows through is kept
-    /// light enough for; light otherwise, kept dark enough.
-    pub dark_content: bool,
-    pub fill: Color,
-    pub foreground: Color,
-    pub depth: Option<Shadow>,
-    /// Translucent accent overlay for selected controls so underlying glass shows through.
-    pub accent: Color,
-    pub destructive: Color,
-}
-
-/// Shared optical tokens for a clear refractive interactive drag lens over
-/// controls such as slider thumbs, switch knobs, and draggable segmented tabs.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Lens {
-    /// Always `0`, selecting clear refractive optics with no downsampled blur.
-    pub frost: u8,
-    /// Whether the underlying surface is light, tuning optical rim contrast.
-    pub dark_content: bool,
-    /// Subtle whisper sheen over the clear lens without clouding content under it.
-    pub fill: Color,
-    /// Lifted drop shadow cast by an active drag lens.
-    pub depth: Shadow,
-}
-
-/// A control set into another part's glass, as a tile into a card, which
-/// keeps its own colors, with a rim of its own.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Inset {
-    pub rim: Color,
 }
 
 /// How a tile that is on or a part of it looks: its fill at rest, under the
@@ -979,217 +721,6 @@ impl Style {
     pub fn focus_ring(&self) -> (Color, f32) {
         (self.accent.background, 2.0)
     }
-
-    pub fn glass(&self, tier: Tier) -> Glass {
-        let light = self.scheme == Scheme::Light;
-        let clarity = self.glass_clarity;
-        let u = ((clarity - 0.5) * 2.0).clamp(0.0, 1.0);
-        let crystal = u * u * (3.0 - 2.0 * u);
-        let background = match (tier, light) {
-            (Tier::Dialog, false) => rgb(0x232427, 0.52),
-            (Tier::Dialog, true) => rgb(0xf9fafc, 0.7),
-            (Tier::Backdrop, false) => rgb(0x17181b, 0.22),
-            (Tier::Backdrop, true) => rgb(0xf9fafc, 0.08),
-            (_, false) => rgb(0x0c0d10, 0.16 - 0.12 * clarity - 0.015 * crystal),
-            (_, true) => rgb(0xf9fafc, 0.16 - 0.13 * clarity - 0.01 * crystal),
-        };
-        Glass {
-            frost: match tier {
-                Tier::Bar => 3,
-                Tier::Card | Tier::Menu | Tier::Dialog => 4,
-                Tier::Backdrop => 6,
-            },
-            dark_content: light,
-            fill: mixed(
-                background,
-                within_glass(self.accent.background, light),
-                self.glass_tint,
-            ),
-            foreground: if light { rgb(0x101114, 1.0) } else { WHITE },
-            depth: if self.shadows_enabled {
-                match tier {
-                    Tier::Bar | Tier::Menu => Some(self.shadows.bar),
-                    Tier::Card => Some(self.shadows.card),
-                    Tier::Dialog => Some(self.shadows.dialog),
-                    Tier::Backdrop => None,
-                }
-            } else {
-                None
-            },
-            accent: alpha(self.accent.background, 0.75),
-            destructive: alpha(self.destructive.background, 0.75),
-        }
-    }
-
-    /// Whether glass is enabled inside toolkit apps (floating controls,
-    /// scrolled headers, wide sidebars, drawers, popovers, and interactive
-    /// drag lenses).
-    #[must_use]
-    pub const fn app_glass(&self) -> bool {
-        self.glass_apps
-    }
-
-    /// Frosted glass tokens for floating controls, capsules, menus, popovers,
-    /// tooltips, toasts, banners, and narrow drawers inside toolkit apps.
-    #[must_use]
-    pub fn app_glass_surface(&self, tier: Tier) -> Glass {
-        let mut glass = self.glass(tier);
-        if matches!(tier, Tier::Dialog | Tier::Backdrop) {
-            return glass;
-        }
-        let light = self.scheme == Scheme::Light;
-        let clarity = self.glass_apps_clarity;
-        let background = if light {
-            rgb(0xf9fafc, 0.24 - 0.14 * clarity)
-        } else {
-            rgb(0x4e5055, 0.32 - 0.12 * clarity)
-        };
-        glass.fill = mixed(
-            background,
-            within_glass(self.accent.background, light),
-            self.glass_tint,
-        );
-        glass
-    }
-
-    /// Frosted glass tokens for a docked scrolled app header band: a heavier
-    /// window-matched translucent veil that softens scrolled controls passing
-    /// underneath without pale fog blotches.
-    #[must_use]
-    pub fn app_header_glass(&self) -> Glass {
-        let light = self.scheme == Scheme::Light;
-        let clarity = self.glass_apps_clarity;
-        let opacity = if light {
-            0.68 - 0.16 * clarity
-        } else {
-            0.70 - 0.16 * clarity
-        };
-        Glass {
-            frost: 3,
-            dark_content: light,
-            fill: alpha(self.dialog.background, opacity),
-            foreground: if light { rgb(0x101114, 1.0) } else { WHITE },
-            depth: None,
-            accent: alpha(self.accent.background, 0.75),
-            destructive: alpha(self.destructive.background, 0.75),
-        }
-    }
-
-    /// Subdued behind-window frosted glass tokens for wide docked app sidebars,
-    /// list panels, and info sidebars when app glass is enabled.
-    #[must_use]
-    pub fn app_sidebar_glass(&self) -> Glass {
-        let light = self.scheme == Scheme::Light;
-        let opacity = 0.86 - 0.08 * self.glass_apps_clarity;
-        Glass {
-            frost: 4,
-            dark_content: light,
-            fill: alpha(self.sidebar.background, opacity),
-            foreground: if light { rgb(0x101114, 1.0) } else { WHITE },
-            depth: None,
-            accent: alpha(self.accent.background, 0.75),
-            destructive: alpha(self.destructive.background, 0.75),
-        }
-    }
-
-    /// Luminous tinted `Tier::Bar` glass tokens for confirmation or destructive
-    /// controls when app glass is enabled (`dark_content: false` with white
-    /// foreground so backdrops stay dark enough for WCAG AA contrast across
-    /// `glass_apps_clarity` `0.0..=1.0`).
-    #[must_use]
-    pub fn app_glass_toned(&self, signal: Signal) -> Glass {
-        let opacity = 0.84 - 0.08 * self.glass_apps_clarity;
-        let tone = rgb(
-            meridian_accent::under_white(pack_rgb(signal.button), 6.2),
-            1.0,
-        );
-        Glass {
-            frost: 3,
-            dark_content: false,
-            fill: alpha(tone, opacity),
-            foreground: WHITE,
-            depth: self.shadows_enabled.then_some(self.shadows.bar),
-            accent: alpha(self.accent.background, 0.75),
-            destructive: alpha(self.destructive.background, 0.75),
-        }
-    }
-
-    /// Luminous accent-tinted `Tier::Bar` glass tokens for suggested primary
-    /// actions when app glass is enabled.
-    #[must_use]
-    pub fn app_glass_suggested(&self) -> Glass {
-        self.app_glass_toned(self.accent)
-    }
-
-    /// Luminous red-tinted `Tier::Bar` glass tokens for destructive actions
-    /// when app glass is enabled.
-    #[must_use]
-    pub fn app_glass_destructive(&self) -> Glass {
-        self.app_glass_toned(self.destructive)
-    }
-
-    /// Shared optical tokens for a crystal-clear interactive drag lens.
-    #[must_use]
-    pub fn lens(&self) -> Lens {
-        let light = self.scheme == Scheme::Light;
-        Lens {
-            frost: 0,
-            dark_content: light,
-            fill: if light { white(0.06) } else { white(0.04) },
-            depth: shadow(2.0, 10.0, black(if light { 0.16 } else { 0.28 })),
-        }
-    }
-
-    pub fn inset(&self) -> Inset {
-        Inset {
-            rim: match self.scheme {
-                Scheme::Light => black(0.08),
-                Scheme::Dark => white(0.12),
-            },
-        }
-    }
-}
-
-/// `accent` as it is laid over glass: kept within the encoded luminance bounds
-/// dark and light glass allow so that text reads on tinted glass as it does on
-/// plain glass. Darkened, it keeps its hue; lightened, it takes in white.
-fn within_glass(accent: Color, light: bool) -> Color {
-    const BRIGHTEST_UNDER_DARK: f32 = 0.44;
-    const DARKEST_UNDER_LIGHT: f32 = 0.80;
-    let [red, green, blue, opacity] = accent;
-    let linear = [red, green, blue].map(|channel| channel.max(0.0).powf(2.2));
-    let luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-    let linear = if light {
-        let least = DARKEST_UNDER_LIGHT.powf(2.2);
-        if luminance >= least {
-            return accent;
-        }
-        let white = (least - luminance) / (1.0 - luminance);
-        linear.map(|channel| channel + (1.0 - channel) * white)
-    } else {
-        let most = BRIGHTEST_UNDER_DARK.powf(2.2);
-        if luminance <= most {
-            return accent;
-        }
-        linear.map(|channel| channel * most / luminance)
-    };
-    let [red, green, blue] = linear.map(|channel| channel.powf(1.0 / 2.2));
-    [red, green, blue, opacity]
-}
-
-fn pack_rgb(color: Color) -> u32 {
-    let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u32;
-    byte(color[0]) << 16 | byte(color[1]) << 8 | byte(color[2])
-}
-
-fn mixed(base: Color, over: Color, amount: f32) -> Color {
-    let alpha = base[3] * (1.0 - amount) + over[3] * amount;
-    if alpha <= 0.0 {
-        return [0.0; 4];
-    }
-    let channel =
-        |at: usize| (base[at] * base[3] * (1.0 - amount) + over[at] * over[3] * amount) / alpha;
-    [channel(0), channel(1), channel(2), alpha]
 }
 
 #[cfg(test)]

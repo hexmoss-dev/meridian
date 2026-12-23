@@ -1,0 +1,99 @@
+use crate::{Color, black};
+
+/// A shadow of a rounded rectangle, as CSS's `box-shadow` has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: Color,
+}
+
+pub(crate) const fn shadow(y: f32, blur: f32, color: Color) -> Shadow {
+    Shadow {
+        x: 0.0,
+        y,
+        blur,
+        spread: 0.0,
+        color,
+    }
+}
+
+/// What each tier casts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadows {
+    /// Under a bar, and under what floats as one does: a pill, a menu, a
+    /// popover, a tooltip, a toast.
+    pub bar: Shadow,
+    pub card: Shadow,
+    pub dialog: Shadow,
+}
+
+impl Shadows {
+    /// What a bar casts in every style.
+    pub const BAR: Shadow = shadow(2.0, 8.0, black(0.11));
+}
+
+/// A window's shadow: two blurred copies of its rounded shape, and a sharp
+/// line one pixel wide round it that keeps its edge clear on a light
+/// background. Meridian casts it round the windows it frames, and an app
+/// that frames its own window casts the same.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowShadow {
+    pub layers: [ShadowLayer; 2],
+    /// The line's black, from 0 to 1.
+    pub outline: f32,
+}
+
+/// One blurred copy of a window's shape: grown by `spread` on every side,
+/// its radius with it, then blurred by a Gaussian of `deviation`, in black
+/// at `alpha`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowLayer {
+    pub spread: f32,
+    pub deviation: f32,
+    pub alpha: f32,
+}
+
+impl WindowShadow {
+    /// The focused window's: the shadow clients drawing their own frames
+    /// draw, measured and fitted, so that frames drawn by Meridian and by
+    /// clients look alike
+    /// side by side.
+    pub const ACTIVE: Self = Self {
+        layers: [
+            ShadowLayer {
+                spread: 2.0,
+                deviation: 2.2,
+                alpha: 0.094,
+            },
+            ShadowLayer {
+                spread: 7.0,
+                deviation: 5.6,
+                alpha: 0.12,
+            },
+        ],
+        outline: 0.05,
+    };
+    /// Every other window's, fitted alike.
+    pub const INACTIVE: Self = Self {
+        layers: [
+            ShadowLayer {
+                spread: 7.6,
+                deviation: 3.2,
+                alpha: 0.039,
+            },
+            ShadowLayer {
+                spread: -4.7,
+                deviation: 6.6,
+                alpha: 0.129,
+            },
+        ],
+        outline: 0.048,
+    };
+
+    pub const fn of(active: bool) -> Self {
+        if active { Self::ACTIVE } else { Self::INACTIVE }
+    }
+}
