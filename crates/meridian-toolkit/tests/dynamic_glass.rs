@@ -5,8 +5,8 @@ use meridian_toolkit::{
     Align, Context, Display, Paint, Side, View, WidgetLayout, WidgetLook, column, empty, overlay,
     style::{self, Scheme, Tier},
     surface::{
-        Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
-        WidgetMaterial, layer,
+        Anchor, Component, Glass, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
+        WidgetMaterial, WindowOptions, layer, window,
     },
 };
 
@@ -310,6 +310,79 @@ fn intra_canvas_backdrop_is_gauged_for_shell_glass_overlay() {
         run_until(
             "intra-canvas white backdrop flips shell glass card to dark ink",
             || is_dark_ink(compositor.screenshot().pixel(cx, cy)),
+        );
+    })
+    .unwrap();
+}
+
+struct FloatingAppGlass;
+
+impl Component for FloatingAppGlass {
+    type Message = ();
+
+    fn update(&mut self, (): ()) {}
+
+    fn choices(&self, session: style::Choices) -> style::Choices {
+        style::Choices {
+            scheme: Scheme::Dark,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            ..session
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<()>> {
+        let swatch = empty()
+            .min_size(40.0, 40.0)
+            .background(Paint::styled(|style| {
+                Paint::Color(style.app_glass_surface(Tier::Bar).foreground)
+            }))
+            .align(Align::Center, Align::Center);
+        let pill = overlay![swatch]
+            .min_size(200.0, 80.0)
+            .radius(16.0)
+            .glass(Glass::frosted(
+                3,
+                meridian_toolkit::canvas::Contrast::Adaptive,
+            ))
+            .align(Align::Center, Align::End);
+        let page = overlay![
+            empty()
+                .min_size(360.0, 140.0)
+                .background(WHITE)
+                .align(Align::Center, Align::End),
+            pill,
+        ];
+        vec![window(
+            "app-glass",
+            WindowOptions::new().size(400, 300),
+            page,
+        )]
+    }
+}
+
+#[test]
+fn app_window_floating_glass_adapts_ink_while_keeping_window_theme() {
+    let session = Session::builder().dark().glass().start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).unwrap();
+        let _app = Running::new(&display, |_| FloatingAppGlass);
+        run_until("app window opens", || !compositor.windows().is_empty());
+        let id = compositor.windows()[0].id;
+        compositor.move_window(id, 40, 40);
+        // Window sits at (40, 40), size 400x300:
+        // - top ground at (80, 70) must remain dark-theme window background
+        // - bottom floating pill center at (240, 300) over white media must flip to dark ink
+        run_until(
+            "floating app glass adapts ink dark over white content while window stays dark",
+            || {
+                let shot = compositor.screenshot();
+                let ground = shot.pixel(80, 70);
+                let pill_ink = shot.pixel(240, 300);
+                ground[0] <= 0x38 && ground[1] <= 0x38 && ground[2] <= 0x38 && is_dark_ink(pill_ink)
+            },
         );
     })
     .unwrap();

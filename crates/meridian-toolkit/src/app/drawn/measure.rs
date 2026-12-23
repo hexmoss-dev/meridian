@@ -14,6 +14,10 @@ use crate::{
     tree::Node,
 };
 
+/// Critically damped ~350 ms spring crossfading adaptive glass foreground ink,
+/// symbolic icons, and whisper fills when backdrop polarity shifts live.
+pub(crate) const GLASS_RECOLOR: meridian_motion::Spring = meridian_motion::Spring::new(0.33);
+
 impl Drawn {
     #[expect(
         clippy::too_many_arguments,
@@ -64,12 +68,7 @@ impl Drawn {
             let mut pictures = display.shared().pictures.borrow_mut();
             let mut asking = self.pictures.ask_more(&mut pictures);
             let prev_style = self.style.replace(*style);
-            let scheme_changed = prev_style.is_some_and(|was| was.scheme != style.scheme);
-            let style_changed = prev_style.is_some_and(|was| was != *style);
-            let corner_changed = prev_style
-                .is_some_and(|was| was.corner_scale.to_bits() != style.corner_scale.to_bits());
-            let corner_morph =
-                (corner_changed && !scheme_changed).then_some(meridian_motion::Spring::QUICK);
+            let transition = style_transition(prev_style.as_ref(), style, on.snap_glass_ink);
             let mut drawing = Drawing {
                 typesetter: &mut *typesetter,
                 fonts: &mut *fonts,
@@ -82,20 +81,22 @@ impl Drawn {
                 selection: style.selection(),
                 link: style.accent.color,
                 default_link: style.accent.color,
-                transition: corner_morph.filter(|_| !resized && !snap_reshape),
-                recolor: None,
+                transition: transition
+                    .corner_morph
+                    .filter(|_| !resized && !snap_reshape),
+                recolor: transition.recolor,
                 parent_fade: None,
                 held: false,
                 hover_revealed: false,
                 afresh: prev_style != Some(*style),
-                leaving: frame_leaving(scheme_changed, snap_reshape, resized),
+                leaving: frame_leaving(transition.scheme_changed, snap_reshape, resized),
                 mode: DrawMode {
                     pace: self.fingers.motion_pace(),
                     track_arrivals: on.track_arrivals,
                     snap_layout: on.snap_layout || resized,
                     snap_resize_transitions: snap_reshape,
-                    snap_color: style_changed,
-                    corner_morph,
+                    snap_color: transition.snap_color,
+                    corner_morph: transition.corner_morph,
                 },
                 scale: on.surface.scale(),
                 now: Instant::now(),
@@ -105,7 +106,7 @@ impl Drawn {
             for node in gone.drain(..) {
                 drawing.forget(node);
             }
-            if scheme_changed || snap_reshape {
+            if transition.scheme_changed || snap_reshape {
                 drawing.cancel_transitions(root);
             } else if resized {
                 drawing.cancel_layout_transitions(root);
@@ -168,6 +169,31 @@ impl Drawn {
         if self.text_input.tell(root, &self.focus, typesetter) {
             display.flush();
         }
+    }
+}
+
+struct StyleTransition {
+    scheme_changed: bool,
+    snap_color: bool,
+    recolor: Option<meridian_motion::Spring>,
+    corner_morph: Option<meridian_motion::Spring>,
+}
+
+fn style_transition(prev: Option<&Style>, next: &Style, snap_glass_ink: bool) -> StyleTransition {
+    let scheme_changed = prev.is_some_and(|was| was.scheme != next.scheme);
+    let only_glass_ink_changed = prev.is_some_and(|was| {
+        was.glass_dark_ink() != next.glass_dark_ink()
+            && was.for_glass_polarity(next.glass_dark_ink()) == *next
+    });
+    let style_changed = prev.is_some_and(|was| was != next);
+    let smooth_glass_recolor = only_glass_ink_changed && !snap_glass_ink;
+    let corner_changed =
+        prev.is_some_and(|was| was.corner_scale.to_bits() != next.corner_scale.to_bits());
+    StyleTransition {
+        scheme_changed,
+        snap_color: style_changed && !smooth_glass_recolor,
+        recolor: smooth_glass_recolor.then_some(GLASS_RECOLOR),
+        corner_morph: (corner_changed && !scheme_changed).then_some(meridian_motion::Spring::QUICK),
     }
 }
 

@@ -535,6 +535,7 @@ fn contrast_code(contrast: Contrast) -> f32 {
         Contrast::None => 0.0,
         Contrast::Dark => 1.0,
         Contrast::Light => 2.0,
+        Contrast::Adaptive => 3.0,
     }
 }
 

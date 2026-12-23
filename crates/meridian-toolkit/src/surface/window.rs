@@ -123,6 +123,14 @@ impl Showing for WindowSurface {
     fn set_text_loupe(&self, loupe: Option<(f64, f64, f64)>) {
         self.painted.set_text_loupe(loupe);
     }
+
+    fn gauge_rect(&self, rect: Option<(f64, f64, f64, f64)>) {
+        self.painted.gauge_rect(rect);
+    }
+
+    fn behind(&self) -> Option<u32> {
+        self.painted.told().behind
+    }
 }
 
 impl WindowSurface {

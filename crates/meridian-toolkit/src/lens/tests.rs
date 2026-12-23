@@ -83,9 +83,6 @@ fn held_lens_constructors_respect_app_glass_and_shell_slider_flags() {
     );
     let level_lens = HeldLens::level_pill(&on).expect("level lens when app_glass on");
     assert_eq!(level_lens.glass.frost, 0);
-    let shell_level_lens =
-        HeldLens::shell_level_pill(&shell_on).expect("shell level slider lens when glass enabled");
-    assert_eq!(shell_level_lens.glass.frost, 0);
     assert!(HeldLens::slider_thumb(&shell_on).is_some());
     let switch_lens = HeldLens::switch_thumb(&on, true).expect("switch lens when app_glass on");
     assert_eq!(switch_lens.glass.frost, 0);
@@ -106,7 +103,6 @@ fn held_lens_constructors_respect_app_glass_and_shell_slider_flags() {
     for disabled in [&off, &master_off, &shell_off] {
         assert!(HeldLens::slider_thumb(disabled).is_none());
         assert!(HeldLens::level_pill(disabled).is_none());
-        assert!(HeldLens::shell_level_pill(disabled).is_none());
         assert!(HeldLens::switch_thumb(disabled, true).is_none());
         assert!(HeldLens::toggle_pill(disabled, 1).is_none());
         assert!(HeldLens::tab_capsule(disabled).is_none());

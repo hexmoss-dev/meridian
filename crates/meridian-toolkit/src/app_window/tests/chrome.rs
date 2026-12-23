@@ -1277,7 +1277,7 @@ fn window_buttons_over_under_toolbar_preserve_hover_and_close_destructive() {
                 ..Default::default()
             });
             let (hover_share, pressed_share) =
-                crate::controls::app_glass_interaction_shares(scheme);
+                crate::controls::app_glass_interaction_shares(style.glass_dark_ink());
             let (base_fg, base_fill) = if glass_apps {
                 let bar = style.app_glass_surface(meridian_style::Tier::Bar);
                 (bar.foreground, bar.fill)

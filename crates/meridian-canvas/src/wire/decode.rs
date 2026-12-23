@@ -523,6 +523,7 @@ impl Reader<'_, '_> {
             0 => Contrast::None,
             1 => Contrast::Dark,
             2 => Contrast::Light,
+            3 => Contrast::Adaptive,
             _ => return Err("no contrast has this byte"),
         };
         let frost = self.u8()?;

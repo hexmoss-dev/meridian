@@ -327,7 +327,7 @@ fn drag_control_live_glass(view: View<(f32, bool)>, style: &Style) -> Vec<meridi
 }
 
 #[test]
-fn shell_level_slider_activates_optical_lens_with_glass_while_osd_and_switch_stay_solid() {
+fn shell_knob_slider_activates_optical_lens_while_level_bars_and_switch_stay_solid() {
     use crate::WidgetInput;
 
     for (glass_enabled, glass_apps) in [(true, true), (true, false), (false, true)] {
@@ -337,28 +337,15 @@ fn shell_level_slider_activates_optical_lens_with_glass_while_osd_and_switch_sta
             glass_apps,
             ..Choices::default()
         });
-        let slider_live = drag_control_live_glass(
-            super::super::level_slider(
-                (empty(), "Volume".to_owned()),
-                None,
-                (0.5, 1.0),
-                44.0,
-                |v, held| (v, held),
-            ),
-            &shell_style,
-        );
+        let knob_live =
+            drag_control_live_glass(super::super::slider(0.5, |v, held| (v, held)), &shell_style);
         assert_eq!(
-            slider_live.len(),
+            knob_live.len(),
             usize::from(glass_enabled),
-            "control-center level_slider (glass={glass_enabled}, apps={glass_apps})"
+            "knob slider (glass={glass_enabled}, apps={glass_apps})"
         );
         if glass_enabled {
-            assert_eq!(slider_live[0].frost, 0);
-            assert!(
-                slider_live[0].rect.width > slider_live[0].rect.height,
-                "shell level slider lens must form a horizontal capsule: {:?}",
-                slider_live[0].rect
-            );
+            assert_eq!(knob_live[0].frost, 0);
         }
     }
 
@@ -369,6 +356,16 @@ fn shell_level_slider_activates_optical_lens_with_glass_while_osd_and_switch_sta
         ..Choices::default()
     });
     for (label, view) in [
+        (
+            "control-center level_slider",
+            super::super::level_slider(
+                (empty(), "Volume".to_owned()),
+                None,
+                (0.5, 1.0),
+                44.0,
+                |v, held| (v, held),
+            ),
+        ),
         (
             "osd level",
             super::super::level(

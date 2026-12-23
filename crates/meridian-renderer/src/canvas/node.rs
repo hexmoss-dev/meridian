@@ -60,6 +60,7 @@ pub(super) fn pane(id: Id, glass: &Glass, placing: Placing, spot: Spot) -> Optio
             CanvasContrast::None => Contrast::None,
             CanvasContrast::Dark => Contrast::Dark,
             CanvasContrast::Light => Contrast::Light,
+            CanvasContrast::Adaptive => Contrast::Adaptive,
         },
         frost: u32::from(glass.frost),
         behind_window: glass.behind_window,

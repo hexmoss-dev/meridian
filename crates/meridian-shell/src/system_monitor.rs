@@ -185,13 +185,12 @@ pub fn readout<M: 'static>(
                 let (values, ceiling) = series(resource, history);
                 let (width, height) = SMALL_GRAPH;
                 meridian_toolkit::with_style(move |style| {
-                    graph::view(
-                        &values,
-                        ceiling,
-                        HISTORY,
-                        height,
-                        resource.color(&style.readings),
-                    )
+                    let readings = if style.glass {
+                        style.glass_readings()
+                    } else {
+                        style.readings
+                    };
+                    graph::view(&values, ceiling, HISTORY, height, resource.color(&readings))
                 })
                 .min_size(width, height)
                 .align(Align::Start, Align::Center)
@@ -324,19 +323,29 @@ fn section<M: 'static>(
             .align(Align::Start, Align::Center)
             .into(),
         meridian_toolkit::with_style(move |style| {
+            let readings = if style.glass {
+                style.glass_readings()
+            } else {
+                style.readings
+            };
             graph::view(
                 &values,
                 ceiling,
                 HISTORY,
                 CARD_GRAPH_HEIGHT,
-                resource.color(&style.readings),
+                resource.color(&readings),
             )
         }),
     ];
     if resource == Resource::Cpu && latest.cores.len() > 1 {
         let shares = latest.cores.clone();
         parts.push(meridian_toolkit::with_style(move |style| {
-            cores(&shares, resource.color(&style.readings))
+            let readings = if style.glass {
+                style.glass_readings()
+            } else {
+                style.readings
+            };
+            cores(&shares, resource.color(&readings))
         }));
     }
     column(parts).spacing(4.0).into()

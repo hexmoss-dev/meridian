@@ -159,7 +159,13 @@ impl Bars {
                     bottom: FLOATING_PADDING,
                     left: edge,
                 })
-                .foreground(Paint::styled(|style| Paint::Color(style.dialog.foreground)))
+                .foreground(Paint::styled(|style| {
+                    Paint::Color(if style.glass {
+                        style.glass(meridian_toolkit::style::Tier::Bar).foreground
+                    } else {
+                        style.dialog.foreground
+                    })
+                }))
                 .input_region(),
             Look::FloatingBar => {
                 let lanes = overlay![laid().margin(sides(ISLAND_SIDES))];

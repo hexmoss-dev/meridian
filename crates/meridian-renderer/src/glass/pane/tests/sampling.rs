@@ -547,3 +547,81 @@ fn cross_polarity_frosted_and_default_keep_wcag_aa_while_crystal_opens() {
         "dark glass at 100% clarity should open cleanly above 50%: c50={white_50:?}, c100={white_100:?}"
     );
 }
+
+#[test]
+fn adaptive_glass_transmits_black_white_and_vibrant_color_without_clamping() {
+    const SIZE: u32 = 32;
+    let mut renderer = renderer();
+    for clarity in [0.0_f32, 0.5, 1.0] {
+        let black = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Adaptive, clarity);
+        let white = sample_glass(
+            &mut renderer,
+            [255, 255, 255, 255],
+            Contrast::Adaptive,
+            clarity,
+        );
+        assert!(
+            black[0] <= 2 && black[1] <= 2 && black[2] <= 2,
+            "adaptive glass at clarity={clarity} must not milky-lift black: {black:?}"
+        );
+        assert!(
+            white[0] >= 253 && white[1] >= 253 && white[2] >= 253,
+            "adaptive glass at clarity={clarity} must not ceiling-clamp white: {white:?}"
+        );
+    }
+    let muted_blue = [40u8, 80, 140, 255];
+    let plain = sample_glass(&mut renderer, muted_blue, Contrast::None, 0.5);
+    let out = sample_glass(&mut renderer, muted_blue, Contrast::Adaptive, 0.5);
+    let plain_chroma = i32::from(plain[2]) - i32::from(plain[0]);
+    let out_chroma = i32::from(out[2]) - i32::from(out[0]);
+    assert!(
+        out_chroma > plain_chroma && out[1].abs_diff(plain[1]) <= 2 && out[0] > 0 && out[2] < 255,
+        "adaptive glass should boost vibrancy over Contrast::None without shifting luma or clipping: plain={plain:?} out={out:?}"
+    );
+
+    // Interior fast-path (`glass_inside`) must match `glass` seamlessly at depth >= bezel.
+    let bytes = muted_blue.repeat((SIZE * SIZE) as usize);
+    let behind = renderer
+        .import_memory(
+            &bytes,
+            u32::from_le_bytes(*b"AB24"),
+            (SIZE, SIZE),
+            SIZE as usize * 4,
+            false,
+        )
+        .expect("color uploads");
+    let size = f64::from(SIZE);
+    let params = pane_params(
+        (size, size).into(),
+        (0.0, 0.0),
+        (size, size),
+        ([0.0; 4], 0.0),
+        Contrast::Adaptive,
+        0.5,
+        1.0,
+    );
+    let sample_shader =
+        |renderer: &mut Renderer, shader: &'static meridian_vulkan::Shader| -> [u8; 4] {
+            let target = crate::gpu::texture(renderer, "adaptive_match", (32, 32)).expect("target");
+            crate::scene::pass(renderer, shader, &params, Some(&behind), &target).expect("draws");
+            let px = renderer
+                .read(
+                    &target,
+                    Region {
+                        x: SIZE / 2,
+                        y: SIZE / 2,
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads");
+            [px[0], px[1], px[2], px[3]]
+        };
+    let outer = sample_shader(&mut renderer, &glass::SHADER);
+    let inside = sample_shader(&mut renderer, &glass_inside::SHADER);
+    assert_eq!(
+        outer, inside,
+        "adaptive glass and glass_inside must match seamlessly"
+    );
+}

@@ -81,3 +81,62 @@ fn gauge_rect_drifted_transitions_immediately_and_filters_subpixel_jitter() {
         Some((12.0, 20.0, 100.0, 40.0))
     ));
 }
+
+#[test]
+fn active_glass_bounds_gauges_only_adaptive_floating_panes() {
+    use meridian_canvas::Contrast;
+
+    use crate::view::Glass;
+
+    let app_style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let sidebar = empty()
+        .min_size(240.0, 800.0)
+        .glass(Glass::for_sidebar(&app_style))
+        .align(Align::Start, Align::Fill);
+    let header = empty()
+        .min_size(1000.0, 56.0)
+        .glass(Glass::frosted(3, Contrast::None).at_edge([true; 4]))
+        .align(Align::Fill, Align::Start);
+    let toned = empty()
+        .min_size(120.0, 40.0)
+        .glass(Glass::frosted(3, Contrast::Dark))
+        .align(Align::End, Align::End);
+    let lens = empty()
+        .min_size(32.0, 24.0)
+        .glass(Glass::for_lens(&app_style))
+        .align(Align::Start, Align::End);
+    let floating_pill = empty()
+        .min_size(180.0, 44.0)
+        .glass(Glass::for_tier(&app_style, Tier::Bar))
+        .align(Align::Center, Align::Center);
+
+    // Non-adaptive panes alone produce no gauge rect.
+    let non_adaptive: View<()> = overlay![sidebar, header, toned, lens].into();
+    let root = layout(non_adaptive, &app_style, (1000, 800));
+    assert_eq!(active_glass_bounds(&root, (1000, 800)), None);
+
+    // Adding an adaptive floating pill gauges strictly that pill's rect.
+    let mixed: View<()> = overlay![
+        empty()
+            .min_size(240.0, 800.0)
+            .glass(Glass::for_sidebar(&app_style))
+            .align(Align::Start, Align::Fill),
+        empty()
+            .min_size(1000.0, 56.0)
+            .glass(Glass::frosted(3, Contrast::None).at_edge([true; 4]))
+            .align(Align::Fill, Align::Start),
+        floating_pill,
+    ]
+    .into();
+    let root = layout(mixed, &app_style, (1000, 800));
+    assert_eq!(
+        active_glass_bounds(&root, (1000, 800)),
+        Some((410.0, 378.0, 180.0, 44.0))
+    );
+}

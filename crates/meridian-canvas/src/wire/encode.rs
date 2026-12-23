@@ -382,6 +382,7 @@ impl Writer<'_> {
                     Contrast::None => 0,
                     Contrast::Dark => 1,
                     Contrast::Light => 2,
+                    Contrast::Adaptive => 3,
                 });
                 self.u8(frost);
                 self.length(glass.fade);

@@ -4,7 +4,7 @@ use super::{composite_over, dark, near, untinted};
 #[test]
 fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
     let plain = Style::new(untinted(Scheme::Light)).glass(Tier::Card);
-    assert!(near(plain.fill, rgb(0xf9fafc, 0.045)));
+    assert!(near(plain.fill, rgb(0xf9fafc, 0.075)));
     assert!(plain.dark_content);
     assert_eq!(plain.depth, Some(shadow(4.0, 16.0, black(0.2))));
     let default_card = Style::new(Choices::default()).glass(Tier::Card);
@@ -17,11 +17,11 @@ fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
         ..Choices::default()
     })
     .glass(Tier::Bar);
-    // Half of #0c0d10 at 0.08 and half of red, premultiplied, the red
+    // Half of #0c0d10 at 0.14 and half of red, premultiplied, the red
     // darkened as far as dark glass darkens what is behind it.
-    let alpha = 0.54;
+    let alpha = 0.57;
     let base = rgb(0x0c0d10, 1.0);
-    let dim = |ch: f32| ch * 0.08 * 0.5;
+    let dim = |ch: f32| ch * 0.14 * 0.5;
     let red = (0.44_f32.powf(2.2) / 0.2126).powf(1.0 / 2.2);
     assert!(near(
         tinted.fill,
@@ -125,7 +125,7 @@ fn crystal_clarity_tapers_shell_glass_fill_alpha_smoothly() {
         assert!(
             crystal.fill[3] < balanced.fill[3]
                 && balanced.fill[3] < frosted.fill[3]
-                && (0.005..=0.02).contains(&crystal.fill[3]),
+                && (0.025..=0.045).contains(&crystal.fill[3]),
             "{scheme:?}: crystal fill alpha {} should taper smoothly below {}",
             crystal.fill[3],
             balanced.fill[3]
@@ -227,24 +227,25 @@ fn shell_style_never_enables_app_glass_even_when_glass_apps_on() {
 }
 
 #[test]
-fn app_glass_surface_lifts_dark_controls_above_page_ground() {
+fn app_glass_surface_uses_adaptive_whisper_fills_and_delegates_dialog_backdrop() {
     let dark_untinted = Style::new(Choices {
         scheme: Scheme::Dark,
         app: true,
         glass_apps: true,
+        glass_apps_clarity: 0.25,
         glass_tint: 0.0,
         surface_tint: 0.0,
         ..Choices::default()
     });
-    let page = dark_untinted.dialog.background;
-    let shell_on_page = composite_over(dark_untinted.glass(Tier::Bar).fill, page);
-    let app_on_page = composite_over(dark_untinted.app_glass_surface(Tier::Bar).fill, page);
-    assert!(
-        app_on_page[0] > shell_on_page[0] + 0.04
-            && app_on_page[1] > shell_on_page[1] + 0.04
-            && app_on_page[2] > shell_on_page[2] + 0.04,
-        "dark app glass {app_on_page:?} must lift visibly above shell glass {shell_on_page:?}"
-    );
+    let dark_bar = dark_untinted.app_glass_surface(Tier::Bar);
+    assert!(near(dark_bar.fill, rgb(0x181a20, 0.135)));
+    assert_eq!(dark_bar.foreground, WHITE);
+    assert!(!dark_bar.dark_content);
+    let flipped_light = dark_untinted.for_glass_polarity(true);
+    let light_bar = flipped_light.app_glass_surface(Tier::Bar);
+    assert!(near(light_bar.fill, rgb(0xf9fafc, 0.1175)));
+    assert!(near(light_bar.foreground, rgb(0x121212, 1.0)));
+    assert!(light_bar.dark_content);
     assert_eq!(
         dark_untinted.app_glass_surface(Tier::Dialog),
         dark_untinted.glass(Tier::Dialog)
@@ -267,7 +268,7 @@ fn app_glass_surface_is_neutral_when_untinted_and_header_matches_ground() {
             });
             let pill = style.app_glass_surface(Tier::Bar);
             assert!(pill.fill[2] >= pill.fill[1] && pill.fill[1] >= pill.fill[0]);
-            assert!((pill.fill[2] - pill.fill[0]) * 255.0 <= 7.5);
+            assert!((pill.fill[2] - pill.fill[0]) * 255.0 <= 8.5);
 
             let header = style.app_header_glass();
             assert_eq!(header.fill[0], style.dialog.background[0]);
@@ -478,7 +479,9 @@ fn glass_polarity_hysteresis_holds_midband_and_flips_at_thresholds() {
 }
 
 #[test]
-fn backdrop_polarity_tracks_theme_hysteresis_and_opaque_bypass() {
+fn backdrop_polarity_enforces_hysteresis_and_settle_cooldown() {
+    use std::time::{Duration, Instant};
+
     let dark_glass = Style::new(Choices {
         scheme: Scheme::Dark,
         glass: true,
@@ -486,6 +489,79 @@ fn backdrop_polarity_tracks_theme_hysteresis_and_opaque_bypass() {
     });
     let light_glass = Style::new(Choices {
         scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    });
+
+    let t0 = Instant::now();
+    let mut polarity = BackdropPolarity::new();
+    assert_eq!(polarity.measured(), None);
+    assert_eq!(polarity.next_wake(), None);
+    assert!(!polarity.dark_ink(&dark_glass));
+    assert!(polarity.dark_ink(&light_glass));
+
+    // Mid-band initial reading keeps Dark theme polarity without flash.
+    assert_eq!(
+        polarity.update_at(&dark_glass, 140, t0),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(polarity.measured(), Some(false));
+
+    // Crossing 158 after a same-polarity seed flips smoothly (snap: false).
+    let t1 = t0 + Duration::from_millis(50);
+    assert_eq!(
+        polarity.update_at(&dark_glass, 158, t1),
+        PolarityChange::Changed { snap: false }
+    );
+    assert!(polarity.dark_ink(&dark_glass));
+
+    // Mid-band readings hold dark ink without flicker.
+    assert_eq!(
+        polarity.update_at(&dark_glass, 123, t1 + Duration::from_millis(100)),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(
+        polarity.update_at(&dark_glass, 157, t1 + Duration::from_millis(200)),
+        PolarityChange::Unchanged
+    );
+
+    // Brief excursion past 122 within SWITCH_SETTLE defers via next_wake and
+    // cancels cleanly if the backdrop returns before 500 ms.
+    assert_eq!(
+        polarity.update_at(&dark_glass, 122, t1 + Duration::from_millis(200)),
+        PolarityChange::Unchanged
+    );
+    assert!(polarity.dark_ink(&dark_glass));
+    assert_eq!(polarity.next_wake(), Some(t1 + SWITCH_SETTLE));
+    assert_eq!(
+        polarity.update_at(&dark_glass, 200, t1 + Duration::from_millis(300)),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(polarity.next_wake(), None);
+
+    // Sustained excursion past 122 commits smoothly once SWITCH_SETTLE elapses.
+    assert_eq!(
+        polarity.update_at(&dark_glass, 122, t1 + Duration::from_millis(350)),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(
+        polarity.tick_at(&dark_glass, t1 + Duration::from_millis(499)),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(
+        polarity.tick_at(&dark_glass, t1 + SWITCH_SETTLE),
+        PolarityChange::Changed { snap: false }
+    );
+    assert!(!polarity.dark_ink(&dark_glass));
+    assert_eq!(polarity.next_wake(), None);
+}
+
+#[test]
+fn backdrop_polarity_snaps_on_first_open_supports_app_glass_and_bypasses_opaque() {
+    use std::time::Instant;
+
+    let dark_glass = Style::new(Choices {
+        scheme: Scheme::Dark,
         glass: true,
         ..Choices::default()
     });
@@ -498,43 +574,51 @@ fn backdrop_polarity_tracks_theme_hysteresis_and_opaque_bypass() {
         scheme: Scheme::Light,
         glass: true,
         app: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let app_opaque = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        app: true,
+        glass_apps: false,
         ..Choices::default()
     });
 
-    let mut polarity = BackdropPolarity::new();
-    assert_eq!(polarity.measured(), None);
-    assert!(!polarity.dark_ink(&dark_glass));
-    assert!(polarity.dark_ink(&light_glass));
+    let t0 = Instant::now();
+    let mut fresh = BackdropPolarity::new();
+    assert_eq!(
+        fresh.update_at(&dark_glass, 255, t0),
+        PolarityChange::Changed { snap: true }
+    );
+    assert!(fresh.dark_ink(&dark_glass));
 
-    // Mid-band initial reading keeps Dark theme polarity without flash.
-    assert!(!polarity.update(&dark_glass, 140));
-    assert_eq!(polarity.measured(), Some(false));
-    assert!(!polarity.dark_ink(&dark_glass));
+    let mut app_pol = BackdropPolarity::new();
+    assert_eq!(
+        app_pol.update_at(&app_light, 0, t0),
+        PolarityChange::Changed { snap: true }
+    );
+    assert!(!app_pol.dark_ink(&app_light));
+    let app_adapted = app_pol.style_for(&app_light);
+    assert_eq!(app_adapted.scheme, Scheme::Light);
+    assert!(!app_adapted.glass_dark_ink());
 
-    // Crossing 158 flips to dark ink, and mid-band readings hold it.
-    assert!(polarity.update(&dark_glass, 158));
-    assert!(polarity.dark_ink(&dark_glass));
-    assert!(!polarity.update(&dark_glass, 123));
-    assert!(polarity.dark_ink(&dark_glass));
-    assert!(!polarity.update(&dark_glass, 157));
-    assert!(polarity.dark_ink(&dark_glass));
-
-    // Crossing 122 flips back to white ink.
-    assert!(polarity.update(&dark_glass, 122));
-    assert!(!polarity.dark_ink(&dark_glass));
-
-    // Opaque mode and in-app styles bypass dynamic polarity completely.
-    assert!(!polarity.update(&opaque_dark, 255));
-    assert_eq!(polarity.measured(), None);
-    assert!(!polarity.dark_ink(&opaque_dark));
-    assert_eq!(polarity.style_for(&opaque_dark), opaque_dark);
-    assert!(!polarity.update(&app_light, 0));
-    assert!(polarity.dark_ink(&app_light));
-    assert_eq!(polarity.style_for(&app_light), app_light);
+    assert_eq!(
+        fresh.update_at(&opaque_dark, 255, t0),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(fresh.measured(), None);
+    assert_eq!(fresh.style_for(&opaque_dark), opaque_dark);
+    assert_eq!(
+        app_pol.update_at(&app_opaque, 0, t0),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(app_pol.measured(), None);
+    assert_eq!(app_pol.style_for(&app_opaque), app_opaque);
 }
 
 #[test]
-fn for_glass_polarity_adapts_shell_tokens_and_preserves_tint_and_opaque_fallback() {
+fn for_glass_polarity_adapts_glass_tokens_without_mutating_scheme_or_neutral_fill() {
     let base_dark = Style::new(Choices {
         scheme: Scheme::Dark,
         glass: true,
@@ -544,6 +628,13 @@ fn for_glass_polarity_adapts_shell_tokens_and_preserves_tint_and_opaque_fallback
     });
     let flipped_light = base_dark.for_glass_polarity(true);
     let flipped_dark = flipped_light.for_glass_polarity(false);
+
+    // Scheme and opaque window/card/sidebar tokens stay untouched.
+    assert_eq!(flipped_light.scheme, Scheme::Dark);
+    assert_eq!(flipped_light.card, base_dark.card);
+    assert_eq!(flipped_light.dialog, base_dark.dialog);
+    assert_eq!(flipped_light.sidebar, base_dark.sidebar);
+    assert_eq!(flipped_dark, base_dark);
 
     let light_card = flipped_light.glass(Tier::Card);
     let dark_card = flipped_dark.glass(Tier::Card);
@@ -561,10 +652,26 @@ fn for_glass_polarity_adapts_shell_tokens_and_preserves_tint_and_opaque_fallback
     ));
     assert!(near(flipped_light.inset().rim, black(0.10)));
     assert!(near(flipped_dark.inset().rim, white(0.14)));
-    assert!((light_card.fill[3] - 0.045).abs() < 1e-6);
-    assert!((dark_card.fill[3] - 0.045).abs() < 1e-6);
+    assert!(near(flipped_light.tile_on().rim, black(0.10)));
+    assert!(near(flipped_dark.tile_on().rim, white(0.30)));
+    assert_eq!(flipped_light.lit().1, WHITE);
+    assert_eq!(flipped_dark.lit().1, rgb(0x18191b, 1.0));
+    assert!(flipped_light.lens().dark_content);
+    assert!(!flipped_dark.lens().dark_content);
+    assert!((light_card.fill[3] - 0.075).abs() < 1e-6);
+    assert!((dark_card.fill[3] - 0.09).abs() < 1e-6);
 
-    // Crystal clarity tapers shell neutral fill to 0.01.
+    // Neutral Dock fill stays bit-identical across backdrop polarity flips.
+    assert_eq!(
+        flipped_light.neutral_glass_fill(),
+        flipped_dark.neutral_glass_fill()
+    );
+    assert!(near(
+        flipped_dark.neutral_glass_fill(),
+        rgb(0xf2f4f8, 0.055)
+    ));
+
+    // Crystal clarity tapers shell neutral fill cleanly.
     let crystal = Style::new(Choices {
         scheme: Scheme::Dark,
         glass: true,
@@ -573,7 +680,7 @@ fn for_glass_polarity_adapts_shell_tokens_and_preserves_tint_and_opaque_fallback
         ..Choices::default()
     })
     .for_glass_polarity(true);
-    assert!((crystal.glass(Tier::Bar).fill[3] - 0.01).abs() < 1e-6);
+    assert!((crystal.glass(Tier::Bar).fill[3] - 0.03).abs() < 1e-6);
 
     // Opt-in accent glass tint is preserved across polarity flips.
     let tinted = Style::new(Choices {
@@ -587,18 +694,35 @@ fn for_glass_polarity_adapts_shell_tokens_and_preserves_tint_and_opaque_fallback
     assert!(tinted_light.glass(Tier::Card).fill[3] > 0.35);
     assert_eq!(tinted_light.accent.background, tinted.accent.background);
 
-    // Opaque shell and in-app styles are never altered by for_glass_polarity.
+    // App glass adapts floating controls while keeping theme sidebar/header/toned intact.
+    let app = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        app: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let app_light_ink = app.for_glass_polarity(true);
+    assert_eq!(app_light_ink.scheme, Scheme::Dark);
+    assert!(app_light_ink.glass_dark_ink());
+    assert!(app_light_ink.app_glass_surface(Tier::Bar).dark_content);
+    assert!(!app_light_ink.app_sidebar_glass().dark_content);
+    assert!(!app_light_ink.app_header_glass().dark_content);
+    assert!(!app_light_ink.app_glass_suggested().dark_content);
+
+    // Opaque shell and app-glass-off styles are never altered by for_glass_polarity.
     let opaque = Style::new(Choices {
         scheme: Scheme::Dark,
         glass: false,
         ..Choices::default()
     });
     assert_eq!(opaque.for_glass_polarity(true), opaque);
-    let app = Style::new(Choices {
+    let app_off = Style::new(Choices {
         scheme: Scheme::Dark,
         glass: true,
         app: true,
+        glass_apps: false,
         ..Choices::default()
     });
-    assert_eq!(app.for_glass_polarity(true), app);
+    assert_eq!(app_off.for_glass_polarity(true), app_off);
 }

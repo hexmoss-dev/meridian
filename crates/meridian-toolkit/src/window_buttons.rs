@@ -222,13 +222,13 @@ fn style_neutral_button(
     backdrop: Backdrop,
 ) {
     let app_glass = !matches!(backdrop, Backdrop::Flat(_)) && style.app_glass();
-    let shares = crate::controls::app_glass_interaction_shares(style.scheme);
+    let shares = crate::controls::app_glass_interaction_shares(style.glass_dark_ink());
     let (neutral_hover, neutral_pressed) =
         neutral_button_backdrop(look, style, backdrop, app_glass, shares);
     look.hovered_border = None;
     look.foreground = Some(Paint::Foreground(if active { AT_REST } else { UNFOCUSED }));
     if button == WindowButton::Close {
-        let (hover_fill, hover_fg) = if app_glass && style.scheme == meridian_style::Scheme::Dark {
+        let (hover_fill, hover_fg) = if app_glass && !style.glass_dark_ink() {
             let destructive = style.app_glass_destructive();
             (destructive.fill, destructive.foreground)
         } else {

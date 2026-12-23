@@ -792,3 +792,80 @@ fn clear_lens_draws_dark_outer_cut_and_dual_top_bottom_meniscus_bands() {
         "lens should show dual top and bottom internal meniscus reflection bands: top={top_band}, mid={mid}, bot={bot_band}"
     );
 }
+
+#[test]
+fn adaptive_optical_rim_glows_over_dark_and_sculpts_dark_outer_cut_over_white() {
+    const SIZE: u32 = 128;
+    let mut renderer = renderer();
+    let mut sample_rim = |bg: [u8; 4]| -> ([u8; 4], [u8; 4], [u8; 4]) {
+        let bytes = bg.repeat((SIZE * SIZE) as usize);
+        let behind = renderer
+            .import_memory(
+                &bytes,
+                u32::from_le_bytes(*b"AB24"),
+                (SIZE, SIZE),
+                SIZE as usize * 4,
+                false,
+            )
+            .expect("backdrop uploads");
+        let shown = crate::gpu::texture(
+            &mut renderer,
+            "adaptive_rim",
+            (SIZE.cast_signed(), SIZE.cast_signed()),
+        )
+        .expect("target");
+        let size = f64::from(SIZE);
+        let params = glass::Params {
+            rimmed: 1.0,
+            scale: 1.0,
+            bezel: 14.0,
+            bend: 0.0,
+            refraction: 0.5,
+            ..pane_params(
+                (size, size).into(),
+                (0.0, 0.0),
+                (size, size),
+                ([16.0; 4], 0.0),
+                Contrast::Adaptive,
+                0.5,
+                1.0,
+            )
+        };
+        crate::scene::pass(
+            &mut renderer,
+            &glass::SHADER,
+            &params,
+            Some(&behind),
+            &shown,
+        )
+        .expect("draws");
+        let mut at = |x: u32, y: u32| -> [u8; 4] {
+            let px = renderer
+                .read(
+                    &shown,
+                    Region {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads");
+            [px[0], px[1], px[2], px[3]]
+        };
+        (at(64, 0), at(0, 64), at(64, 64))
+    };
+
+    let (dark_top, _, dark_center) = sample_rim([20, 24, 34, 255]);
+    assert!(
+        dark_top[1] > dark_center[1] + 25,
+        "adaptive glass rim should glow crisply over dark pixels: top={dark_top:?} center={dark_center:?}"
+    );
+
+    let (_, white_outer, white_center) = sample_rim([255, 255, 255, 255]);
+    assert!(
+        white_outer[1] + 30 < white_center[1],
+        "adaptive glass should sculpt a dark outer cut over pure white: outer={white_outer:?} center={white_center:?}"
+    );
+}

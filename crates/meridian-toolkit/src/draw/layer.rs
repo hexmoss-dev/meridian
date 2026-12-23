@@ -215,6 +215,25 @@ impl Drawing<'_> {
         (glass, shadow, background, inset)
     }
 
+    fn glide_color_on_existing(&mut self, slot: &mut Slot, data: &NodeData, recolor: Spring) {
+        if let Some((id, sent)) = slot.as_mut()
+            && std::mem::discriminant(sent) == std::mem::discriminant(data)
+            && let (Some(was), Some(is)) =
+                (sent.channel(Channel::Color), data.channel(Channel::Color))
+            && was.map(f32::to_bits) != is.map(f32::to_bits)
+        {
+            self.push_animate(Animation {
+                node: *id,
+                channel: Channel::Color,
+                target: is,
+                velocity: None,
+                curve: curve(recolor),
+                cookie: 0,
+            });
+            sent.set_channel(Channel::Color, is);
+        }
+    }
+
     fn send_background<M>(
         &mut self,
         node: &mut Node<M>,
@@ -226,6 +245,13 @@ impl Drawing<'_> {
     ) {
         let Some(recolor) = node.look.recolor.filter(|_| !self.mode.snap_color) else {
             node.sent.background_leaving = None;
+            if let Some(recolor) = self.recolor.filter(|_| !self.mode.snap_color)
+                && let Some(background) = background
+            {
+                self.glide_color_on_existing(&mut node.sent.background, &background, recolor);
+                ids.push(self.send_moving(&mut node.sent.background, background, spring));
+                return;
+            }
             self.send_some(&mut node.sent.background, background, spring, ids);
             return;
         };
@@ -241,24 +267,7 @@ impl Drawing<'_> {
                 ids.push(self.send_moving(slot, background, Some(move_spring)));
                 return;
             }
-            if let Some((id, sent)) = slot.as_mut()
-                && std::mem::discriminant(sent) == std::mem::discriminant(&background)
-                && let (Some(was), Some(is)) = (
-                    sent.channel(Channel::Color),
-                    background.channel(Channel::Color),
-                )
-                && was.map(f32::to_bits) != is.map(f32::to_bits)
-            {
-                self.push_animate(Animation {
-                    node: *id,
-                    channel: Channel::Color,
-                    target: is,
-                    velocity: None,
-                    curve: curve(recolor),
-                    cookie: 0,
-                });
-                sent.set_channel(Channel::Color, is);
-            }
+            self.glide_color_on_existing(slot, &background, recolor);
             ids.push(self.send_moving(slot, background, Some(move_spring)));
         } else {
             ids.push(self.send_gliding(slot, background, Some(recolor), &[Channel::Color]));
@@ -374,8 +383,9 @@ impl Drawing<'_> {
         let mut sent = std::mem::take(&mut node.sent.content).into_iter();
         for data in content {
             let mut slot = sent.next();
-            let id = if let (None, Some(recolor)) = (spring, self.recolor) {
-                self.send_gliding(&mut slot, data, Some(recolor), &[Channel::Color])
+            let id = if let Some(recolor) = self.recolor.filter(|_| !self.mode.snap_color) {
+                self.glide_color_on_existing(&mut slot, &data, recolor);
+                self.send_moving(&mut slot, data, spring)
             } else {
                 self.send_moving(&mut slot, data, spring)
             };

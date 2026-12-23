@@ -252,14 +252,7 @@ fn app_glass_lifts_plain_suggested_destructive_and_active_buttons_across_schemes
         let plain = View::from(button::<()>("Cancel")).styled_in(&app_on).look;
         let plain_glass = plain.glass.expect("plain button app glass");
         assert_eq!(plain_glass.frost, bar.frost);
-        assert_eq!(
-            plain_glass.contrast,
-            if bar.dark_content {
-                Contrast::Light
-            } else {
-                Contrast::Dark
-            }
-        );
+        assert_eq!(plain_glass.contrast, Contrast::Adaptive);
         assert_eq!(plain.fill, Some(bar.fill.into()));
         assert!(plain.hovered.is_some() && plain.hovered != plain.fill);
         assert!(plain.pressed.is_some() && plain.pressed != plain.hovered);

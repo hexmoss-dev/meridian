@@ -342,6 +342,9 @@ pub enum Contrast {
     Dark,
     /// Dark content: what shows through is kept light enough.
     Light,
+    /// Continuous optical glass that preserves vibrant backdrop color while
+    /// adapting rim contrast per pixel.
+    Adaptive,
 }
 
 /// Glyphs of one font at one size, placed from a point on their baseline.

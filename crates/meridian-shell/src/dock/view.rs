@@ -230,7 +230,7 @@ impl Row {
             Look::Transparent | Look::AppColor => return Vec::new(),
             Look::Scheme => edge::across(style, on.edge, empty()),
             Look::Solid(color) => edge::solid(empty(), color),
-            Look::FloatingBar => empty().radius(radius).part(Tier::Bar),
+            Look::FloatingBar => dock_plate(style, radius),
             Look::Attached => {
                 // Along the whole edge, it flares only as far as the room
                 // left beside it.
@@ -239,8 +239,14 @@ impl Row {
                 } else {
                     ATTACHED_RADIUS
                 };
-                let plate =
-                    edge::attached_animated(style, on.edge, flare, deep, empty(), self.moving());
+                let plate = edge::attached_animated_neutral(
+                    style,
+                    on.edge,
+                    flare,
+                    deep,
+                    empty(),
+                    self.moving(),
+                );
                 return vec![placed(plate, left - flare, right + flare).key("plate")];
             }
             Look::Floating => {
@@ -249,7 +255,7 @@ impl Row {
                     .into_iter()
                     .enumerate()
                     .map(|(at, (left, right))| {
-                        let island = empty().radius(radius).part(Tier::Bar);
+                        let island = dock_plate(style, radius);
                         placed(island, left, right).key(("plate", at))
                     })
                     .collect();
@@ -551,6 +557,30 @@ impl Row {
     }
 }
 
+const NEUTRAL_PLATE_FILL: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.neutral_glass_fill()
+    } else {
+        style.overlay.background
+    })
+});
+
+fn dock_plate<M>(style: &Style, radius: f32) -> View<M> {
+    if style.glass {
+        let mut plate = empty()
+            .radius(radius)
+            .tier_glass(Tier::Bar)
+            .background(NEUTRAL_PLATE_FILL)
+            .foreground(ON_BAR);
+        if style.shadows_enabled {
+            plate = plate.box_shadow(edge::depth(style));
+        }
+        plate
+    } else {
+        empty().radius(radius).part(Tier::Bar)
+    }
+}
+
 const ON_BAR: Paint = Paint::styled(|style| {
     Paint::Color(if style.glass {
         style.glass(Tier::Bar).foreground
@@ -588,8 +618,8 @@ fn wrap_bounce<M: 'static>(inner: View<M>, bounce: Option<((f32, f32), u32)>) ->
 fn foreground(look: Look) -> Option<Paint> {
     match look {
         Look::Solid(color) => Some(Paint::Color(edge::text_on(color))),
-        Look::Scheme | Look::Attached => Some(ON_BAR),
-        Look::FloatingBar | Look::Floating | Look::Transparent | Look::AppColor => None,
+        Look::Scheme | Look::Attached | Look::FloatingBar | Look::Floating => Some(ON_BAR),
+        Look::Transparent | Look::AppColor => None,
     }
 }
 

@@ -904,7 +904,7 @@ fn clear_optical_lens_keeps_canvas_sharp_with_optical_rim() {
                 rim[1].max(rim_inner[1]) > ground_px[1] + 12,
                 "dark clear lens top rim should catch specular light: rim={rim:?}, inner={rim_inner:?}, ground={ground_px:?}"
             ),
-            Contrast::None => unreachable!(),
+            Contrast::None | Contrast::Adaptive => unreachable!(),
         }
     }
 }
@@ -1002,7 +1002,7 @@ fn cross_polarity_glass_keeps_wcag_aa_through_default_and_opens_above_half() {
                     && luminance(balanced) > luminance(frosted),
                 "{name}: dark glass should open monotonically toward crystal: {frosted:02x?} -> {balanced:02x?} -> {crystal:02x?}"
             ),
-            Contrast::None => unreachable!(),
+            Contrast::None | Contrast::Adaptive => unreachable!(),
         }
     }
 }

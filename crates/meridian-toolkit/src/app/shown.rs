@@ -538,6 +538,7 @@ impl<M: 'static> Shown<M> {
             track_arrivals: false,
             snap_layout,
             snap_on_resize,
+            snap_glass_ink: std::mem::take(&mut self.glass_snap),
         };
         let fade = match (self.fading, self.leaving) {
             (Some(fading), Some(cookie)) => Some(Fade::Out(

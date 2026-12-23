@@ -183,6 +183,7 @@ struct Shown<M> {
     gauged: Option<(u32, u32)>,
     glass_polarity: meridian_style::BackdropPolarity,
     glass_gauged: Option<glass::GaugeRect>,
+    glass_snap: bool,
     told_close: Option<M>,
     told_state: Option<OnState<M>>,
     state: Option<WindowState>,
@@ -399,6 +400,7 @@ struct Popup {
     own_drawn: bool,
     glass_polarity: meridian_style::BackdropPolarity,
     glass_gauged: Option<glass::GaugeRect>,
+    glass_snap: bool,
     // Before the surface: the popups open from it, in here, are destroyed
     // first, as xdg-shell asks.
     drawn: Drawn,
@@ -596,6 +598,7 @@ struct On<'a> {
     track_arrivals: bool,
     snap_layout: bool,
     snap_on_resize: bool,
+    snap_glass_ink: bool,
 }
 
 #[cfg(test)]
