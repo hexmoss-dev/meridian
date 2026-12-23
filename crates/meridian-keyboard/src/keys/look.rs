@@ -256,13 +256,4 @@ pub fn worded(text: &str, message: Message, suggested: bool) -> View<Message> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn toolbar_control_radius_stays_below_circular_half_height() {
-        const {
-            assert!(TOOL_RADIUS < TOOL_HEIGHT / 2.0 - 0.01);
-        }
-    }
-}
+mod tests;
