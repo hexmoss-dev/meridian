@@ -5829,3 +5829,235 @@ fn keep_awake_inhibits_sleep_and_survives_session_lock() {
     );
     locker.unlock();
 }
+
+mod stream_client {
+    use std::{
+        net::Shutdown,
+        os::unix::net::UnixStream,
+        sync::mpsc,
+        thread::{self, JoinHandle},
+    };
+
+    use meridian_protocols::stream_workspace::client::{
+        meridian_stream_workspace_v1::MeridianStreamWorkspaceV1,
+        meridian_stream_workspaces_v1::MeridianStreamWorkspacesV1,
+    };
+    use wayland_client::{
+        Connection, Dispatch, Proxy, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{wl_buffer, wl_compositor, wl_registry, wl_surface},
+    };
+    use wayland_protocols::wp::{
+        single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    };
+    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+    #[derive(Default)]
+    struct State {
+        configured: Option<u32>,
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
+        fn event(
+            _: &mut Self,
+            base: &xdg_wm_base::XdgWmBase,
+            event: xdg_wm_base::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                base.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<xdg_surface::XdgSurface, ()> for State {
+        fn event(
+            state: &mut Self,
+            _: &xdg_surface::XdgSurface,
+            event: xdg_surface::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                state.configured = Some(serial);
+            }
+        }
+    }
+
+    macro_rules! ignore {
+        ($($iface:ty),* $(,)?) => {$(
+            impl Dispatch<$iface, ()> for State {
+                fn event(
+                    _: &mut Self,
+                    _: &$iface,
+                    _: <$iface as Proxy>::Event,
+                    (): &(),
+                    _: &Connection,
+                    _: &QueueHandle<Self>,
+                ) {}
+            }
+        )*};
+    }
+
+    ignore!(
+        wl_compositor::WlCompositor,
+        wl_surface::WlSurface,
+        wl_buffer::WlBuffer,
+        xdg_toplevel::XdgToplevel,
+        WpSinglePixelBufferManagerV1,
+        WpViewporter,
+        WpViewport,
+        MeridianStreamWorkspacesV1,
+        MeridianStreamWorkspaceV1,
+    );
+
+    pub struct StreamGuard {
+        killer: UnixStream,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for StreamGuard {
+        fn drop(&mut self) {
+            let _ = self.killer.shutdown(Shutdown::Both);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    pub fn open(socket: UnixStream, name: &str) -> StreamGuard {
+        let killer = socket.try_clone().expect("cloned stream socket");
+        let name = name.to_owned();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            let connection = Connection::from_socket(socket).expect("wayland connection");
+            let (globals, mut queue) =
+                registry_queue_init::<State>(&connection).expect("wayland globals");
+            let handle = queue.handle();
+            let compositor: wl_compositor::WlCompositor =
+                globals.bind(&handle, 1..=6, ()).expect("wl_compositor");
+            let wm_base: xdg_wm_base::XdgWmBase =
+                globals.bind(&handle, 1..=6, ()).expect("xdg_wm_base");
+            let single_pixel: WpSinglePixelBufferManagerV1 = globals
+                .bind(&handle, 1..=1, ())
+                .expect("wp_single_pixel_buffer_manager_v1");
+            let viewporter: WpViewporter = globals.bind(&handle, 1..=1, ()).expect("wp_viewporter");
+            let streams: MeridianStreamWorkspacesV1 = globals
+                .bind(&handle, 1..=1, ())
+                .expect("meridian_stream_workspaces_v1");
+
+            let surface = compositor.create_surface(&handle, ());
+            let viewport = viewporter.get_viewport(&surface, &handle, ());
+            viewport.set_destination(300, 200);
+            let xdg_surface = wm_base.get_xdg_surface(&surface, &handle, ());
+            let toplevel = xdg_surface.get_toplevel(&handle, ());
+            let _stream = streams.get_stream_workspace(&toplevel, name, &handle, ());
+            toplevel.set_fullscreen(None);
+            surface.commit();
+
+            let mut state = State::default();
+            let buffer = single_pixel.create_u32_rgba_buffer(u32::MAX, 0, 0, u32::MAX, &handle, ());
+            while state.configured.is_none() {
+                if queue.roundtrip(&mut state).is_err() {
+                    return;
+                }
+            }
+            xdg_surface.ack_configure(state.configured.take().expect("configure serial"));
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+            let _ = queue.roundtrip(&mut state);
+            let _ = ready_tx.send(());
+            while queue.blocking_dispatch(&mut state).is_ok() {}
+        });
+        ready_rx.recv().expect("stream mapped");
+        StreamGuard {
+            killer,
+            thread: Some(thread),
+        }
+    }
+}
+
+#[test]
+fn workspace_dots_renders_stream_with_accent_ring_and_separator_gap() {
+    let panel = Panel::with_dots();
+    let (_first, _) = panel.open("first", 1);
+    wait_until("two ordinary dots", || panel.workspace_dots().len() == 2);
+    let before = panel.workspace_dots();
+    let ordinary_gap = before[1].0 - before[0].1;
+
+    let compositor = panel.session.compositor();
+    let _stream = stream_client::open(compositor.connect(), "Desk");
+    wait_until("stream workspace active", || {
+        compositor.shown_workspace() == 3
+    });
+    // Switch back to workspace 1 so both ordinary dots keep their resting layout
+    // and the inactive stream ring is visible after a clear gap.
+    compositor.show_workspace(1);
+    let y = panel.usable_top() / 2;
+    let mut ring_left = None;
+    let mut ordinary_end = 0;
+    wait_until("accented stream ring after separator gap", || {
+        let dots = panel.workspace_dots();
+        if dots.len() < 2 {
+            return false;
+        }
+        ordinary_end = dots[1].1;
+        let image = panel.screenshot();
+        ring_left = (ordinary_end + 1..ordinary_end + 40).find(|&x| accented(image.pixel(x, y)));
+        ring_left.is_some()
+    });
+    let gap = ring_left.expect("stream ring") - ordinary_end;
+    assert!(
+        gap > ordinary_gap + 2,
+        "expected separator gap before stream ring: gap={gap}, ordinary_gap={ordinary_gap}"
+    );
+}
+
+#[test]
+fn switcher_keeps_stable_workspace_activation_after_dynamic_pruning() {
+    let panel = Panel::with_switcher();
+    let compositor = panel.session.compositor();
+    let (_w1, _id1) = panel.open("first", 1);
+    compositor.show_workspace(2);
+    let (w2, _id2) = panel.open("second", 1);
+    compositor.show_workspace(3);
+    let (_w3, id3) = panel.open("third", 1);
+    compositor.show_workspace(1);
+    compositor.settle();
+
+    // Closing the sole window on workspace 2 prunes workspace 2, renumbering
+    // workspace 3 ("third") to position "2" while preserving its stable id.
+    drop(w2);
+    wait_until("workspace 2 pruned", || {
+        compositor.windows().len() == 2 && compositor.window(id3[0]).workspace == 2
+    });
+    compositor.settle();
+
+    let y = panel.usable_top() / 2;
+    let dot = panel.next_dot();
+    compositor.move_pointer(dot - 1, y);
+    compositor.move_pointer(dot, y);
+    wait_until("second workspace opened in switcher", || {
+        panel.accent_span().is_some_and(is_dot)
+    });
+    compositor.click(dot, y);
+    wait_until("surviving workspace activated", || {
+        compositor.shown_workspace() == 2
+    });
+}

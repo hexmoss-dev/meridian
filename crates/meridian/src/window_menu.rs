@@ -27,7 +27,10 @@ impl State {
     /// Shows a window, and its dialogs, on every workspace of its display,
     /// or on the one shown only, where it was last seen.
     pub fn set_sticky(&mut self, id: WindowId, sticky: bool) {
-        let Some(active) = self.row_of_window(id).map(Row::active) else {
+        if self.is_stream_window(id) {
+            return;
+        }
+        let Some(active) = self.row_of_window(id).map(Row::ordinary_active) else {
             return;
         };
         for id in self.family(id) {
@@ -48,7 +51,7 @@ impl State {
     }
 
     pub(crate) fn show_window_menu(&mut self, id: WindowId, point: Point<f64, Logical>) {
-        if self.locked() {
+        if self.locked() || self.is_stream_window(id) {
             return;
         }
         let (Some(window), Some(output)) = (
@@ -63,7 +66,7 @@ impl State {
         let number = u32::try_from(self.workspace_number(window)).unwrap_or_default();
         let count = self
             .row_of_window(id)
-            .map_or(0, |row| u32::try_from(row.count()).unwrap_or_default());
+            .map_or(0, |row| u32::try_from(row.ordinary()).unwrap_or_default());
         let can_maximize = self.can_maximize_window(window, None);
         let menu: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::from([
             ("window", zbus::zvariant::Value::from(id.0)),

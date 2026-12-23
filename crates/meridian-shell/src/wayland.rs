@@ -152,6 +152,7 @@ struct PictureBuffer {
 
 #[derive(Debug, Clone)]
 pub struct Workspace {
+    pub id: String,
     pub name: String,
     /// Where it is in the row, which they are shown in the order of.
     pub position: u32,
@@ -162,6 +163,16 @@ pub struct Workspace {
     pub stream: bool,
     handle: ExtWorkspaceHandleV1,
     group: Option<ExtWorkspaceGroupHandleV1>,
+}
+
+impl Workspace {
+    pub fn key(&self) -> &str {
+        if self.id.is_empty() {
+            &self.name
+        } else {
+            &self.id
+        }
+    }
 }
 
 impl PartialEq for Workspace {

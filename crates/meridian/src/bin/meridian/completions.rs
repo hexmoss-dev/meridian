@@ -217,15 +217,22 @@ pub fn output_words() -> Vec<CompletionCandidate> {
 /// shown.
 pub fn workspaces() -> Vec<CompletionCandidate> {
     let answer = asked(&["workspace"]);
-    let count = answer["workspaces"]
+    let row = answer["workspaces"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|row| row["pointer"] == true)
-        .and_then(|row| row["count"].as_u64())
-        .unwrap_or(0);
+        .find(|row| row["pointer"] == true);
+    let count = row.and_then(|row| row["count"].as_u64()).unwrap_or(0);
+    let streams = row
+        .and_then(|row| row["streams"].as_u64())
+        .unwrap_or(0)
+        .min(count);
+    let ordinary = count - streams;
     (1..=count)
-        .map(|number| candidate(number.to_string(), ""))
+        .map(|number| {
+            let help = if number > ordinary { "streamed" } else { "" };
+            candidate(number.to_string(), help)
+        })
         .chain(
             [
                 ("next", "the one after"),

@@ -6,14 +6,18 @@ opens from one of those, or from a shortcut.
 
 ## The panel
 
-Out of the box the panel holds, from left to right: the Search magnifier, the
-workspaces, the focused window's name; the clock and the privacy indicators in
-the middle; the tray, the keyboard layout and the Control Center at the right.
+Out of the box the panel holds, from left to right: the Search magnifier,
+Workspace Dots, the focused window's name; the clock and the privacy indicators
+in the middle; the tray, the keyboard layout and the Control Center at the right.
 Each of these is an applet that can be moved, removed, placed more than once or
 joined by others; see [the panel and the dock](panel-and-dock.md).
 
-- **Workspaces** shows a dot for each workspace of the display, the one shown
-  lit. A workspace with a window asking for attention is marked.
+- **Workspace Dots** shows a dot for each workspace of the display, the one shown
+  lit, and each streamed computer as a ringed dot after a gap. Clicking opens
+  the overview, scrolling switches workspaces, and dragging over a dot switches
+  to it. A workspace with a window asking for attention is marked. The
+  **Workspaces** applet shows app icons for the active workspace in place of
+  plain dots.
 - **The clock** opens the calendar.
 - **Privacy** shows a microphone while an app records sound, a camera while
   one films, a display while the screen is shared and a remote control icon
@@ -84,14 +88,14 @@ dock, and whether the hot corner opens it.
 
 ## Workspaces
 
-Workspaces come and go with windows by default, as many as are in use; on
-the Multitasking page they can be a fixed number instead. Each display has its
-own row of workspaces, and going to a workspace on one display leaves the
-others as they are.
+Workspaces come and go with windows by default: empty workspaces and workspaces
+with only minimized windows are pruned once you leave them, keeping one empty
+workspace ready at the end. On the Multitasking page they can be a fixed number
+instead. Each display has its own row of workspaces, and going to a workspace on
+one display leaves the others as they are.
 
-- Super+Page Up and Super+Page Down, Super+Alt+Left and Right, or
-  Ctrl+Alt+Left and Right go to the previous and next workspace. Add Shift to
-  take the focused window along.
+- Super+Page Up and Super+Page Down, or Super+Alt+Left and Right go to the
+  previous and next workspace. Add Shift to take the focused window along.
 - Super+1 through Super+9 and Super+0 go directly to workspaces 1 through 10,
   and Super+Home and Super+End go to the first and the last; with Shift, they
   move the window there.

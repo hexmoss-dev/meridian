@@ -34,9 +34,6 @@ use crate::{
 const DOT: f32 = 6.0;
 const LONG: f32 = 22.0;
 const DOT_SIDES: f32 = 4.0;
-const RING_REACH: f32 = 3.0;
-const RING: f32 = 1.5;
-const STREAM_PILL: f32 = 22.0;
 const HOLDING: f32 = 0.6;
 const EMPTY: f32 = 0.25;
 const CAPSULE_HEIGHT: f32 = 20.0;
@@ -56,7 +53,7 @@ pub(super) enum Event {
     Left(String),
     Moved,
     Go(String, String),
-    Focus(u32),
+    Focus(Option<(String, String)>, u32),
     Menu(Spot, String),
     Close(Vec<u32>),
     App(String, AppChoice),
@@ -86,19 +83,19 @@ impl Bars {
         let windows = self.shell.wayland.windows();
         let residents: Vec<Vec<Resident>> = workspaces
             .iter()
-            .map(|workspace| self.residents(&windows, output, &workspace.name))
+            .map(|workspace| self.residents(&windows, output, workspace))
             .collect();
         let looked_into = self
             .switcher
             .looked_into
             .as_ref()
             .filter(|(on, _)| on == output)
-            .and_then(|(_, name)| {
+            .and_then(|(_, id)| {
                 workspaces
                     .iter()
                     .zip(&residents)
                     .find(|(workspace, residents)| {
-                        workspace.name == *name && !workspace.active && !residents.is_empty()
+                        workspace.key() == id && !workspace.active && !residents.is_empty()
                     })
                     .map(|(workspace, _)| workspace)
             });
@@ -110,36 +107,44 @@ impl Bars {
             .find(|(workspace, _)| workspace.active)
             .map_or(0.0, |(_, residents)| capsule_width(residents.len()));
         let tall = Self::button_height();
-        let segments = workspaces
-            .iter()
-            .zip(&residents)
-            .map(|(workspace, residents)| {
-                // An empty workspace is a dot, opened into nothing, and
-                // another machine's display is never opened.
-                let opened = !residents.is_empty()
-                    && !workspace.stream
-                    && match looked_into {
-                        Some(looked_into) => looked_into.name == workspace.name,
-                        None => workspace.active,
+        let first_stream = dots::first_stream_index(&workspaces);
+        let segments =
+            workspaces
+                .iter()
+                .enumerate()
+                .zip(&residents)
+                .map(|((index, workspace), residents)| {
+                    // An empty workspace is a dot, opened into nothing, and
+                    // another machine's display is never opened.
+                    let opened = !residents.is_empty()
+                        && !workspace.stream
+                        && match looked_into {
+                            Some(looked_into) => looked_into.key() == workspace.key(),
+                            None => workspace.active,
+                        };
+                    let body = if workspace.stream {
+                        dots::stream_dot(workspace, Paint::Foreground(HOLDING))
+                    } else if opened {
+                        let least = if workspace.active { 0.0 } else { shown_width };
+                        self.capsule(on_glass, spot, workspace, residents, least)
+                    } else {
+                        let pointed = self
+                            .switcher
+                            .pointed
+                            .as_ref()
+                            .is_some_and(|(on, id)| on == output && id == workspace.key());
+                        let long = residents.is_empty() && (workspace.active || pointed);
+                        dot(workspace, !residents.is_empty(), long)
                     };
-                let body = if workspace.stream {
-                    stream_dot(workspace)
-                } else if opened {
-                    let least = if workspace.active { 0.0 } else { shown_width };
-                    self.capsule(on_glass, spot, workspace, residents, least)
-                } else {
-                    let pointed = self
-                        .switcher
-                        .pointed
-                        .as_ref()
-                        .is_some_and(|(on, name)| on == output && *name == workspace.name);
-                    let long = residents.is_empty() && (workspace.active || pointed);
-                    dot(workspace, !residents.is_empty(), long)
-                };
-                // Pointing at an empty one leaves open what is open.
-                let opens = !workspace.stream && (workspace.active || !residents.is_empty());
-                segment(output, workspace, body, opened, opens, tall)
-            });
+                    // Pointing at an empty one leaves open what is open.
+                    let opens = !workspace.stream && (workspace.active || !residents.is_empty());
+                    let extra_left = if first_stream == Some(index) {
+                        dots::STREAM_GAP
+                    } else {
+                        0.0
+                    };
+                    segment(output, workspace, body, opened, opens, extra_left, tall)
+                });
         let (left, wheeled) = (output.clone(), output.clone());
         let pill = overlay![row(segments).margin(Insets {
             top: 0.0,
@@ -193,8 +198,8 @@ impl Bars {
         if workspace.active {
             return capsule.chosen(on_glass).into();
         }
-        let (on, name) = (output.clone(), workspace.name.clone());
-        let going = Message::Switcher(Event::Go(on, name));
+        let (on, id) = (output.clone(), workspace.key().to_owned());
+        let going = Message::Switcher(Event::Go(on, id));
         let secondary = going.clone();
         capsule
             .background(if on_glass {
@@ -221,7 +226,8 @@ impl Bars {
             || resident.windows[0].title.clone(),
             meridian_desktop::DesktopEntry::name,
         );
-        let focus = Message::Switcher(Event::Focus(resident.windows[0].id));
+        let go = (!workspace.active).then(|| (output.clone(), workspace.key().to_owned()));
+        let focus = Message::Switcher(Event::Focus(go, resident.windows[0].id));
         let icon = overlay![face.align(Align::Center, Align::Center)]
             .min_size(ICON_ROOM, ICON_ROOM)
             .radius(ICON_ROOM / 4.0)
@@ -237,7 +243,7 @@ impl Bars {
             icon
         };
         if !workspace.active {
-            let going = Message::Switcher(Event::Go(output.clone(), workspace.name.clone()));
+            let going = Message::Switcher(Event::Go(output.clone(), workspace.key().to_owned()));
             return icon.on_secondary_press(move |_, _| going.clone()).into();
         }
         let menu_of = Message::Switcher(Event::Menu(spot.clone(), resident.key.clone()));
@@ -253,13 +259,15 @@ impl Bars {
             .into()
     }
 
-    fn residents(&self, windows: &[Window], output: &str, name: &str) -> Vec<Resident> {
+    fn residents(&self, windows: &[Window], output: &str, workspace: &Workspace) -> Vec<Resident> {
+        if workspace.stream {
+            return Vec::new();
+        }
         let mut residents: Vec<Resident> = Vec::new();
         for window in windows {
-            let on = window
-                .workspace
-                .as_ref()
-                .is_some_and(|(on, named)| on == output && named == name);
+            let on = window.workspace.as_ref().is_some_and(|(on, named)| {
+                on == output && (named == &workspace.name || (named == "*" && workspace.active))
+            });
             if !on || window.parent.is_some() {
                 continue;
             }
@@ -326,16 +334,15 @@ impl Bars {
                 return changed;
             }
             Event::Moved => return false,
-            Event::Go(output, name) => {
+            Event::Go(output, id) => {
                 self.switcher.looked_into = None;
-                dots::go_to(wayland, &output, &name);
+                dots::go_to(wayland, &output, &id);
             }
-            Event::Focus(id) => {
+            Event::Focus(go, id) => {
                 self.switcher.looked_into = None;
                 self.menu_closed();
-                if let Some((output, name)) = wayland.window(id).and_then(|window| window.workspace)
-                {
-                    dots::go_to(wayland, &output, &name);
+                if let Some((output, workspace_id)) = go {
+                    dots::go_to(wayland, &output, &workspace_id);
                 }
                 wayland.activate(id);
             }
@@ -372,10 +379,11 @@ fn segment(
     body: View<Message>,
     opened: bool,
     opens: bool,
+    extra_left: f32,
     tall: f32,
 ) -> View<Message> {
-    let (on, name) = (output.to_owned(), workspace.name.clone());
-    let rested = Message::Rested(on.clone(), name.clone());
+    let (on, id) = (output.to_owned(), workspace.key().to_owned());
+    let rested = Message::Rested(on.clone(), id.clone());
     let segment = overlay![
         body.margin(Insets {
             top: 0.0,
@@ -391,22 +399,28 @@ fn segment(
         segment
     } else {
         segment
-            .on_press(Message::Switcher(Event::Go(on.clone(), name.clone())))
+            .on_press(Message::Switcher(Event::Go(on.clone(), id.clone())))
             .on_touch_press(OVERVIEW)
     };
     segment
+        .margin(Insets {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: extra_left,
+        })
         .on_hover(move |hover| {
             Message::Switcher(if hover {
-                Event::Pointed(on.clone(), name.clone(), opens)
+                Event::Pointed(on.clone(), id.clone(), opens)
             } else {
-                Event::Unpointed(on.clone(), name.clone())
+                Event::Unpointed(on.clone(), id.clone())
             })
         })
         .spring_loaded(move |carried| {
             (!matches!(carried, DragData::Text(Some(_)))).then(|| rested.clone())
         })
         .animate(SPRING)
-        .key(&workspace.name)
+        .key(workspace.key())
         .into()
 }
 
@@ -430,29 +444,6 @@ fn dot(workspace: &Workspace, holding: bool, long: bool) -> View<Message> {
         .into()
 }
 
-fn stream_dot(workspace: &Workspace) -> View<Message> {
-    let accent = paint::ACCENT_TEXT;
-    let (width, fill) = if workspace.active {
-        (STREAM_PILL, accent)
-    } else {
-        (DOT, Paint::Foreground(HOLDING))
-    };
-    overlay![
-        overlay(Vec::<View<Message>>::new())
-            .min_size(width, DOT)
-            .radius(DOT / 2.0)
-            .background(fill)
-            .animate(SPRING)
-            .align(Align::Center, Align::Center)
-    ]
-    .min_size(width + 2.0 * RING_REACH, DOT + 2.0 * RING_REACH)
-    .radius(DOT / 2.0 + RING_REACH)
-    .border(RING, accent)
-    .animate(SPRING)
-    .accessible_name(tr!("workspace-number-streamed", number = &workspace.name))
-    .into()
-}
-
 fn capsule_width(apps: usize) -> f32 {
     let apps = apps as f32;
     2.0 * CAPSULE_SIDES + apps * ICON_ROOM + (apps - 1.0) * ICON_SPACING
@@ -468,8 +459,11 @@ fn app_menu(resident: &Resident) -> Vec<Vec<MenuItem<Message>>> {
             } else {
                 &window.title
             };
-            MenuItem::new(title.clone(), Message::Switcher(Event::Focus(window.id)))
-                .cut_short(MENU_ITEM_WIDTH)
+            MenuItem::new(
+                title.clone(),
+                Message::Switcher(Event::Focus(None, window.id)),
+            )
+            .cut_short(MENU_ITEM_WIDTH)
         })
         .collect();
     let quit = if resident.windows.len() > 1 {

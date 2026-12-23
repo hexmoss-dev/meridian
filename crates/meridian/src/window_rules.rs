@@ -70,8 +70,13 @@ impl State {
         if self.shell.desktop.workspaces == WorkspaceCount::Dynamic {
             self.shell.workspaces.grow_to(&output, number);
         }
-        let ids = self.shell.workspaces.row(&output)?.ids();
-        ids.get(number - 1).or(ids.last()).copied()
+        let row = self.shell.workspaces.row(&output)?;
+        let ordinary = &row.ids()[..row.ordinary()];
+        number
+            .checked_sub(1)
+            .and_then(|index| ordinary.get(index))
+            .or(ordinary.last())
+            .copied()
     }
 
     pub(crate) fn apply_window_rule(&mut self, id: WindowId) {
@@ -201,7 +206,9 @@ impl State {
     }
 
     fn follow_rule(&mut self, id: WindowId, was: &WindowRule, rule: &WindowRule) {
-        if rule.workspace != was.workspace
+        let is_stream = self.is_stream_window(id);
+        if !is_stream
+            && rule.workspace != was.workspace
             && let Some(workspace) = rule
                 .workspace
                 .and_then(|number| self.rule_workspace(id, number))
@@ -238,7 +245,7 @@ impl State {
         {
             window.location = area.loc + Point::from((x, y));
         }
-        if rule.sticky != was.sticky {
+        if !is_stream && rule.sticky != was.sticky {
             window.sticky = rule.sticky;
         }
         if rule.opacity != was.opacity {

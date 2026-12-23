@@ -42,7 +42,7 @@ impl State {
     pub(crate) fn add_window(&mut self, toplevel: crate::xdg::Toplevel) {
         let id = self.shell.next_window_id();
         Self::watch_window(id, toplevel.wl_surface());
-        let workspace = self.current_workspace();
+        let workspace = self.ordinary_workspace();
         let prompt = toplevel
             .wl_surface()
             .client()
@@ -157,7 +157,6 @@ impl State {
             self.notify(WindowChange::Close, id);
         }
         let terminal = self.give_terminal_back(id);
-        self.stream_window_unmapped(id);
         self.forget_hidden_window(id);
         let Some(index) = self.shell.windows.iter().position(|window| window.id == id) else {
             return;
@@ -173,10 +172,14 @@ impl State {
         self.overview_forget(id);
         self.switcher_forget(id);
         self.shell.focus_order.retain(|&id| id != window.id);
+        let stream_changed = self.stream_surface_unmapped(surface);
         if was_focused {
             self.focus_back(terminal);
         }
         self.tidy_workspaces();
+        if let Some(output) = stream_changed {
+            self.after_active_workspace_changed(&[output]);
+        }
         self.tty_refresh_policy();
     }
 
@@ -376,7 +379,7 @@ impl State {
         if opening {
             self.float_as_opened(id);
         }
-        let stream = opening && self.place_stream(id);
+        let stream = self.place_stream(id);
         if opening && parent.is_none() && !stream {
             self.apply_window_rule(id);
             self.follow_display(id);
@@ -433,7 +436,8 @@ impl State {
         self.shell.window(id).is_some_and(|window| {
             window.placed
                 && window.workspace != SCRATCHPAD
-                && self.shell.workspaces.row_of(window.workspace).is_none()
+                && (self.shell.workspaces.row_of(window.workspace).is_none()
+                    || self.shell.workspaces.is_stream(window.workspace))
         })
     }
 
@@ -477,16 +481,19 @@ impl State {
         self.forget_hidden_window(id);
         self.overview_forget(id);
         self.switcher_forget(id);
-        self.stream_window_unmapped(id);
         self.shell
             .snapping
             .take_if(|snapping| snapping.window == id);
         self.pressed_button.take_if(|(window, _)| *window == id);
         self.shell.focus_order.retain(|&other| other != id);
+        let stream_changed = self.stream_window_unmapped(id);
         if was_focused {
             self.focus_back(terminal);
         }
         self.tidy_workspaces();
+        if let Some(output) = stream_changed {
+            self.after_active_workspace_changed(&[output]);
+        }
         self.tty_refresh_policy();
     }
 

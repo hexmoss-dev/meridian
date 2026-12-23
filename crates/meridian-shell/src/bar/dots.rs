@@ -4,9 +4,10 @@
 //! through the workspaces, a click opens the overview, and something
 //! dragged from elsewhere held on a dot goes to its workspace.
 
+use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, DragData, Insets, Paint, Spring, View, Widget, WidgetInput, WidgetLayout, WidgetLook,
-    WidgetMotion, empty, overlay, paint, row,
+    Align, DragData, Insets, Paint, Spring, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
+    WidgetLook, WidgetMotion, empty, overlay, paint, row,
 };
 
 use crate::wayland::{Wayland, Workspace};
@@ -14,6 +15,10 @@ use crate::wayland::{Wayland, Workspace};
 const SIZE: f32 = 6.0;
 const GAP: f32 = 2.0;
 const LONG_HEIGHT: f32 = 8.0;
+const RING_REACH: f32 = 3.0;
+const RING: f32 = 1.5;
+const STREAM_PILL: f32 = 22.0;
+pub(super) const STREAM_GAP: f32 = 6.0;
 pub(crate) const FAINT: f32 = 0.5;
 
 pub(crate) fn long_length(dots: usize) -> f32 {
@@ -24,28 +29,84 @@ pub(crate) fn long_length(dots: usize) -> f32 {
     }
 }
 
+pub(super) fn first_stream_index(workspaces: &[Workspace]) -> Option<usize> {
+    workspaces
+        .iter()
+        .position(|workspace| workspace.stream)
+        .filter(|&index| index > 0)
+}
+
+pub(super) fn stream_dot<M: 'static>(workspace: &Workspace, inactive_fill: Paint) -> View<M> {
+    let accent = paint::ACCENT_TEXT;
+    let (width, fill) = if workspace.active {
+        (STREAM_PILL, accent)
+    } else {
+        (SIZE, inactive_fill)
+    };
+    overlay![
+        overlay(Vec::<View<M>>::new())
+            .min_size(width, SIZE)
+            .radius(SIZE / 2.0)
+            .background(fill)
+            .animate(Spring::SWIFT)
+            .align(Align::Center, Align::Center)
+    ]
+    .min_size(width + 2.0 * RING_REACH, SIZE + 2.0 * RING_REACH)
+    .radius(SIZE / 2.0 + RING_REACH)
+    .border(RING, accent)
+    .animate(Spring::SWIFT)
+    .accessible_name(tr!("workspace-number-streamed", number = &workspace.name))
+    .into()
+}
+
 pub(super) fn view<M: Clone + 'static>(
     workspaces: &[Workspace],
     tall: f32,
     rested: impl Fn(&str) -> M,
 ) -> View<M> {
     let length = long_length(workspaces.len());
-    row(workspaces.iter().map(|workspace| {
-        let fill = if workspace.urgent {
-            paint::ACCENT_TEXT
-        } else if workspace.active {
-            Paint::Foreground(1.0)
+    let first_stream = first_stream_index(workspaces);
+    row(workspaces.iter().enumerate().map(|(index, workspace)| {
+        let body = if workspace.stream {
+            stream_dot(workspace, Paint::Foreground(FAINT))
+                .align(Align::Center, Align::Center)
+                .margin(Insets {
+                    top: 0.0,
+                    right: GAP,
+                    bottom: 0.0,
+                    left: GAP,
+                })
         } else {
-            Paint::Foreground(FAINT)
+            let fill = if workspace.urgent {
+                paint::ACCENT_TEXT
+            } else if workspace.active {
+                Paint::Foreground(1.0)
+            } else {
+                Paint::Foreground(FAINT)
+            };
+            dot(workspace.active, length, fill)
+                .accessible_name(tr!("workspace-number", number = &workspace.name))
         };
-        overlay![dot(workspace.active, length, fill)]
+        let extra_left = if first_stream == Some(index) {
+            STREAM_GAP
+        } else {
+            0.0
+        };
+        let key = workspace.key();
+        overlay![body]
             .min_size(0.0, tall)
+            .margin(Insets {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: extra_left,
+            })
             .animate(Spring::SWIFT)
             .spring_loaded({
-                let rested = rested(&workspace.name);
+                let rested = rested(key);
                 move |carried| (!matches!(carried, DragData::Text(Some(_)))).then(|| rested.clone())
             })
-            .key(&workspace.name)
+            .key(key)
     }))
     .align(Align::Center, Align::Center)
     .into()
@@ -71,10 +132,10 @@ pub(crate) fn dot<M>(shown: bool, length: f32, fill: Paint) -> View<M> {
         })
 }
 
-/// Goes to the workspace called `name` on the display named `connector`.
-pub fn go_to(wayland: &Wayland, connector: &str, name: &str) {
+/// Goes to the workspace identified by `id` on the display named `connector`.
+pub fn go_to(wayland: &Wayland, connector: &str, id: &str) {
     let workspaces = wayland.workspaces_on(Some(connector));
-    if let Some(workspace) = workspaces.iter().find(|workspace| workspace.name == name) {
+    if let Some(workspace) = workspaces.iter().find(|workspace| workspace.key() == id) {
         wayland.activate_workspace(workspace);
     }
 }

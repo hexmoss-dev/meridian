@@ -84,7 +84,7 @@ fn windows_of_a_row_stand_on_one_line() {
 #[test]
 fn the_strip_keeps_to_the_middle_and_fits_across() {
     let usable = frame(0, 32, 960, 608);
-    let few = strip(usable, (960, 640).into(), 2);
+    let few = strip(usable, (960, 640).into(), 2, 2);
     assert_eq!(
         few,
         [
@@ -92,12 +92,39 @@ fn the_strip_keeps_to_the_middle_and_fits_across() {
             Rectangle::new((488.0, 56.0).into(), (108.0, 72.0).into()),
         ]
     );
-    let many = strip(usable, (960, 640).into(), 12);
+    let many = strip(usable, (960, 640).into(), 12, 12);
     let across = many[0].merge(many[11]);
     assert!(usable.to_f64().contains_rect(across), "{across:?}");
     for pair in many.windows(2) {
         assert!(!pair[0].overlaps(pair[1]), "{pair:?}");
     }
+}
+
+#[test]
+fn strip_adds_a_wider_separator_gap_before_the_first_stream() {
+    let usable = frame(0, 32, 960, 608);
+    let thumbs = strip(usable, (960, 640).into(), 4, 2);
+    let gap = |left: usize, right: usize| {
+        thumbs[right].loc.x - (thumbs[left].loc.x + thumbs[left].size.w)
+    };
+    let ordinary_gap = gap(0, 1);
+    let boundary_gap = gap(1, 2);
+    let stream_gap = gap(2, 3);
+    assert!(
+        boundary_gap > ordinary_gap + 10.0,
+        "ordinary={ordinary_gap}, boundary={boundary_gap}"
+    );
+    assert!((stream_gap - ordinary_gap).abs() < 1e-6);
+
+    let many = strip(usable, (960, 640).into(), 12, 10);
+    let across = many[0].merge(many[11]);
+    assert!(usable.to_f64().contains_rect(across), "{across:?}");
+    for pair in many.windows(2) {
+        assert!(!pair[0].overlaps(pair[1]), "{pair:?}");
+    }
+    let many_ordinary = many[1].loc.x - (many[0].loc.x + many[0].size.w);
+    let many_boundary = many[10].loc.x - (many[9].loc.x + many[9].size.w);
+    assert!(many_boundary > many_ordinary + 1.0);
 }
 
 #[test]

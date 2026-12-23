@@ -191,11 +191,29 @@ pub(crate) struct Pinch {
 }
 
 impl State {
+    pub(crate) fn clear_swipe_hold_on(&mut self, output: &str) {
+        if let Some(swipe) = self.swipe.as_mut() {
+            swipe.hold.take_if(|hold| hold.output.name() == output);
+        }
+    }
+
     fn swiped(&mut self, gesture: Gesture, time: InputTime) -> bool {
-        let stream = self
-            .current_output()
-            .is_some_and(|output| self.stream_has_input_on(&output));
-        let swipe_fingers = if stream { STREAM_FINGERS as u32 } else { 3 };
+        let output = self.current_output();
+        let stream = output
+            .as_ref()
+            .is_some_and(|output| self.stream_has_input_on(output));
+        let stream_lost = output
+            .as_ref()
+            .is_some_and(|output| self.stream_is_lost_on(output));
+        let matches_swipe = |fingers: u32| {
+            if stream {
+                fingers == STREAM_FINGERS as u32
+            } else if stream_lost {
+                fingers == 3 || fingers == STREAM_FINGERS as u32
+            } else {
+                fingers == 3
+            }
+        };
         match gesture {
             Gesture::PinchBegin { fingers: 3 }
                 if !stream && !self.locked() && !self.desktop_out_of_reach() =>
@@ -205,7 +223,7 @@ impl State {
             Gesture::PinchUpdate { scale, .. } if self.pinch.is_some() => self.pinched(scale),
             Gesture::PinchEnd { .. } if self.pinch.is_some() => self.pinch = None,
             Gesture::SwipeBegin { fingers }
-                if fingers == swipe_fingers && !self.locked() && !self.desktop_out_of_reach() =>
+                if matches_swipe(fingers) && !self.locked() && !self.desktop_out_of_reach() =>
             {
                 self.swipe = Some(Swipe::default());
             }

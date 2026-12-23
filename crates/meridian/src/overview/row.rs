@@ -21,6 +21,7 @@ pub(super) struct View {
     /// another mode or scale, it is laid out again.
     pub area: Rectangle<i32, Logical>,
     pub ids: Vec<WorkspaceId>,
+    pub ordinary: usize,
     /// The workspace the output shows.
     pub active: WorkspaceId,
     /// Where the shown card goes, and where it came from while it moves.
@@ -47,6 +48,7 @@ impl View {
     pub fn new(
         output: Output,
         ids: Vec<WorkspaceId>,
+        ordinary: usize,
         active: WorkspaceId,
         frame: Rectangle<f64, Logical>,
     ) -> Self {
@@ -55,6 +57,7 @@ impl View {
             area: output_area(&output),
             output,
             ids,
+            ordinary,
             active,
             frame,
             from: frame,
@@ -79,13 +82,27 @@ impl View {
 
     /// Takes over from the view this one replaces: its offset carried over
     /// to where the workspaces are now, and going on to the one shown, and
-    /// its card gliding to where this one has it.
-    pub fn follows(&mut self, old: &View, now: Instant, speed: f64) {
+    /// its card gliding to where this one has it. Returns the index shift
+    /// applied to carry offsets into this view's coordinates.
+    pub fn follows(&mut self, old: &View, now: Instant, speed: f64) -> f64 {
         let target = self.active_index() as f64;
         let mut current = old.offset_at(now);
-        if let (Some(was), Some(is)) = (old.index(old.active), self.index(old.active)) {
-            current += is as f64 - was as f64;
-        }
+        let anchor = [old.active, self.active]
+            .into_iter()
+            .find_map(|id| Some((old.index(id)?, self.index(id)?)))
+            .or_else(|| {
+                old.ids
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(was, &id)| Some((was, self.index(id)?)))
+                    .min_by(|&(a, _), &(b, _)| {
+                        (a as f64 - current)
+                            .abs()
+                            .total_cmp(&(b as f64 - current).abs())
+                    })
+            });
+        let shift = anchor.map_or(0.0, |(was, is)| is as f64 - was as f64);
+        current += shift;
         self.offset = if (current - target).abs() < 1e-6 {
             Animated::at(target)
         } else {
@@ -100,6 +117,7 @@ impl View {
             self.from = shown;
             self.glide = Animated::at(0.0).toward(1.0, Spring::SMOOTH.at_speed(speed), now);
         }
+        shift
     }
 
     /// The last place in the row the middle rests on: the last card's.

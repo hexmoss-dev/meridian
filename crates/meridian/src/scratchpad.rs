@@ -105,6 +105,9 @@ impl State {
         let Some(id) = self.focused() else {
             return;
         };
+        if self.is_stream_window(id) {
+            return;
+        }
         let Some(window) = self.shell.window(id) else {
             return;
         };
@@ -114,7 +117,7 @@ impl State {
             output
                 .as_ref()
                 .and_then(|output| self.shell.workspaces.row(&output.name()))
-                .map_or_else(|| self.current_workspace(), Row::active)
+                .map_or_else(|| self.ordinary_workspace(), Row::ordinary_active)
         } else {
             SCRATCHPAD
         };

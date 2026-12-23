@@ -583,3 +583,91 @@ fn a_pager_sees_a_group_for_each_display() {
     assert_eq!(pager.workspaces().len(), 2);
     assert_eq!(pager.groups(), 2);
 }
+
+#[test]
+fn a_workspace_with_only_minimized_windows_is_pruned_in_dynamic_mode() {
+    let session = Session::start();
+    let (_first, first) = open(&session, "first", RED);
+    assert_eq!(workspaces(&session, None), (2, 1));
+
+    // Minimizing the only window on workspace 1 prunes the trailing empty workspace.
+    session.minimize(first.id, Switch::On);
+    wait_until(|| session.window(first.id).minimized, "first minimized");
+    session.settle();
+    assert_eq!(workspaces(&session, None), (1, 1));
+
+    // Unminimizing restores the trailing empty workspace.
+    session.minimize(first.id, Switch::Off);
+    wait_until(|| !session.window(first.id).minimized, "first restored");
+    session.settle();
+    assert_eq!(workspaces(&session, None), (2, 1));
+
+    // Leaving a workspace whose only window is minimized prunes it.
+    workspaces(&session, Some(2));
+    let (_second, second) = open(&session, "second", GREEN);
+    assert_eq!(workspaces(&session, None), (3, 2));
+    session.minimize(second.id, Switch::On);
+    wait_until(|| session.window(second.id).minimized, "second minimized");
+    workspaces(&session, Some(1));
+    session.settle();
+    assert_eq!(workspaces(&session, None), (2, 1));
+
+    // Focusing the minimized window brings it back onto workspace 1.
+    session.focus(second.id);
+    wait_until(|| session.window(second.id).focused, "second back");
+    assert_eq!(session.window(second.id).workspace, 1);
+}
+
+#[test]
+fn empty_workspace_target_ignores_sticky_windows_and_excludes_streams() {
+    let session = Session::configured(|config| {
+        config.desktop.workspaces = WorkspaceCount::Fixed(2);
+    });
+    let (_sticky, sticky) = open(&session, "sticky", RED);
+    session.request(Request::Sticky(sticky.id, Switch::On));
+    workspaces(&session, Some(2));
+    session.settle();
+    assert_eq!(
+        go(&session, None, WorkspaceTarget::Empty),
+        Response::Workspaces {
+            count: 2,
+            active: 1
+        }
+    );
+
+    let session = Session::configured(|config| {
+        config.desktop.workspaces = WorkspaceCount::Fixed(1);
+    });
+    let (_first, _) = open(&session, "first", RED);
+    let (_stream_client, _stream_win) =
+        session.open_window(Solid::new("stream", 0xFF0000).streaming("Desk"));
+    workspaces(&session, Some(1));
+    session.settle();
+    assert!(matches!(
+        go(&session, None, WorkspaceTarget::Empty),
+        Response::Error(_)
+    ));
+}
+
+#[test]
+fn shrinking_fixed_workspaces_refocuses_surviving_workspace() {
+    let session = Session::configured(|config| {
+        config.desktop.workspaces = WorkspaceCount::Fixed(3);
+    });
+    let (_first, _) = open(&session, "first", RED);
+    workspaces(&session, Some(2));
+    let (_second, second) = open(&session, "second", GREEN);
+    workspaces(&session, Some(3));
+    session.settle();
+    assert!(!session.window(second.id).focused);
+
+    session.change_settings(|desktop| desktop.workspaces = WorkspaceCount::Fixed(2));
+    wait_until(
+        || workspaces(&session, None) == (2, 2),
+        "fixed row shrunk to 2",
+    );
+    wait_until(
+        || session.window(second.id).focused,
+        "window on surviving workspace focused after fixed shrink",
+    );
+}

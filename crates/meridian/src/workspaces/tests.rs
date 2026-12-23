@@ -281,3 +281,109 @@ fn the_last_display_leaving_keeps_its_row_for_the_next() {
     assert_eq!(workspaces.row("next").unwrap().order, kept);
     assert_eq!(workspaces.rows().len(), 1);
 }
+
+#[test]
+fn pruning_ordinary_workspaces_while_viewing_a_stream_never_migrates_onto_the_stream() {
+    let mut workspaces = Workspaces::default();
+    let (first, second, third) = three(&mut workspaces);
+    activate(&mut workspaces, 1, None);
+    let stream = workspaces.add_stream("").unwrap();
+    workspaces.activate(stream, None);
+    assert_eq!(row(&workspaces).active(), stream);
+    assert_eq!(row(&workspaces).before, Some(second));
+
+    // Only workspace 1 and the stream have windows: workspace 2 (referenced by
+    // `before`) prunes directly onto workspace 1, never onto the stream or itself.
+    let removed = workspaces.tidy(WorkspaceCount::Dynamic, |id| id == first || id == stream);
+    assert_eq!(removed, [(second, first)]);
+    let row_now = row(&workspaces);
+    assert_eq!(row_now.active(), stream);
+    assert_eq!(row_now.ordinary_active(), first);
+    assert_eq!(row_now.before, None);
+
+    // Pruning all remaining occupied ordinary workspaces chains every migration
+    // onto the surviving ordinary workspace (`third`), never onto `stream`.
+    let removed = workspaces.tidy(WorkspaceCount::Dynamic, |id| id == stream);
+    assert_eq!(removed, [(first, third)]);
+    let row_now = row(&workspaces);
+    for (gone, into) in removed {
+        assert_ne!(gone, into);
+        assert_ne!(into, stream);
+        assert!(!row_now.is_stream(into));
+        assert!(row_now.ids().contains(&into));
+    }
+    assert_eq!(row_now.active(), stream);
+    assert_eq!(row_now.ordinary_active(), third);
+}
+
+#[test]
+fn removing_a_second_stream_falls_back_to_an_ordinary_workspace() {
+    let mut workspaces = Workspaces::default();
+    let first = row(&workspaces).ids()[0];
+    let first_stream = workspaces.add_stream("").unwrap();
+    let second_stream = workspaces.add_stream("").unwrap();
+    workspaces.activate(first_stream, None);
+    workspaces.activate(second_stream, None);
+    assert_eq!(row(&workspaces).before, Some(first_stream));
+
+    let into = workspaces.remove_stream(second_stream);
+    assert_eq!(into, Some(first));
+    assert_eq!(row(&workspaces).active(), first);
+    assert!(!row(&workspaces).is_stream(row(&workspaces).active()));
+}
+
+#[test]
+fn structural_row_removal_clears_before_and_travel() {
+    let mut workspaces = Workspaces::default();
+    workspaces.tidy(WorkspaceCount::Fixed(3), |_| false);
+    activate(&mut workspaces, 2, None);
+    activate(&mut workspaces, 0, None);
+    assert_eq!(row(&workspaces).before_index(), Some(2));
+    let now = Instant::now();
+    workspaces.rows[0].hold(0.5, false);
+    assert!(row(&workspaces).position(now).is_some());
+
+    workspaces.tidy(WorkspaceCount::Fixed(2), |_| false);
+    assert_eq!(row(&workspaces).before_index(), None);
+    assert_eq!(row(&workspaces).position(now), None);
+
+    let stream = workspaces.add_stream("").unwrap();
+    workspaces.activate(stream, None);
+    workspaces.rows[0].hold(1.5, false);
+    assert!(row(&workspaces).position(now).is_some());
+    workspaces.remove_stream(stream);
+    assert_eq!(row(&workspaces).position(now), None);
+}
+
+#[test]
+fn sticky_windows_hide_on_streams_and_stay_pinned_across_ordinary_workspaces() {
+    let mut workspaces = Workspaces::default();
+    workspaces.grow_to("", 2);
+    let now = Instant::now();
+
+    // Without streams, sticky windows remain pinned even while rubber-banding.
+    workspaces.rows[0].hold(-0.2, false);
+    assert_eq!(row(&workspaces).sticky_offset(now, 1000.0), Some(0.0));
+    assert_eq!(row(&workspaces).sticky_opacity(now), 1.0);
+    workspaces.rows[0].hold(0.5, false);
+    assert_eq!(row(&workspaces).sticky_offset(now, 1000.0), Some(0.0));
+    assert_eq!(row(&workspaces).sticky_opacity(now), 1.0);
+
+    let stream = workspaces.add_stream("").unwrap();
+    activate(&mut workspaces, 1, None);
+    assert_eq!(row(&workspaces).sticky_offset(now, 1000.0), Some(0.0));
+    assert_eq!(row(&workspaces).sticky_opacity(now), 1.0);
+
+    workspaces.activate(stream, None);
+    assert_eq!(row(&workspaces).sticky_offset(now, 1000.0), None);
+    assert_eq!(row(&workspaces).sticky_opacity(now), 0.0);
+
+    // Mid-gesture between the last ordinary workspace (1) and the stream (2).
+    workspaces.rows[0].hold(1.5, false);
+    assert_eq!(row(&workspaces).sticky_offset(now, 1000.0), Some(-500.0));
+    assert_eq!(row(&workspaces).sticky_opacity(now), 1.0);
+
+    workspaces.rows[0].hold(1.5, true);
+    assert_eq!(row(&workspaces).sticky_offset(now, 1000.0), Some(0.0));
+    assert!((row(&workspaces).sticky_opacity(now) - 0.5).abs() < 1e-6);
+}

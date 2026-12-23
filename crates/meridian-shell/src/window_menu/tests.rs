@@ -71,6 +71,11 @@ fn moves_are_offered_only_where_there_is_a_workspace_to_go_to() {
             .iter()
             .any(|label| label.starts_with("Move"))
     );
+    assert!(
+        !labels(&sections(&asked(0, false)))
+            .iter()
+            .any(|label| label.starts_with("Move"))
+    );
 }
 
 fn payload(maximized: bool, can_maximize: Option<bool>) -> OwnedValue {

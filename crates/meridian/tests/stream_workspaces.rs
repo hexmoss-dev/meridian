@@ -7,7 +7,11 @@ use std::time::Duration;
 use crate::support;
 use meridian::{
     config::BackendKind,
-    control::{Fake, KeyAction, PointerAction, Request, Response, TouchAction, WindowInfo},
+    control::{
+        Fake, KeyAction, PointerAction, Request, Response, Switch, TouchAction, WindowInfo,
+        WorkspaceTarget,
+    },
+    settings::WorkspaceCount,
 };
 use support::{
     RED, SIZE, Session, Solid, assert_color, close_to,
@@ -921,4 +925,513 @@ fn stream_overview_chip_and_close_button_use_glass_when_enabled() {
         dark_glass_chip != light_glass_chip,
         "stream chip should adapt between dark and light glass: dark={dark_glass_chip:?}, light={light_glass_chip:?}"
     );
+}
+
+#[test]
+fn stream_isolation_for_sticky_scratchpad_and_window_moves() {
+    let session = Session::configured(|config| {
+        config.desktop.workspaces = WorkspaceCount::Fixed(2);
+    });
+    let (_stays, _stays_win) = session.open_window(Solid::new("stays", 0x00FF00).size(300, 200));
+    let (_other, other) = session.open_window(Solid::new("other", 0x0000FF).size(300, 200));
+    let (stream_client, stream_win, stream_ws) = stream(&session);
+    assert_eq!(workspaces(&session), (3, 3));
+    assert_eq!(session.window(stream_win.id).workspace, 3);
+
+    // Direct CLI/control moves onto a stream or out of a stream fail with an error.
+    let ask = |request| session.ask(request).recv().expect("control reply");
+    assert!(matches!(
+        ask(Request::MoveToWorkspace {
+            window: other.id,
+            workspace: WorkspaceTarget::Number(3),
+        }),
+        Response::Error(_)
+    ));
+    assert_eq!(session.window(other.id).workspace, 1);
+    assert!(matches!(
+        ask(Request::MoveToWorkspace {
+            window: stream_win.id,
+            workspace: WorkspaceTarget::Number(1),
+        }),
+        Response::Error(_)
+    ));
+    assert_eq!(session.window(stream_win.id).workspace, 3);
+
+    // Stream windows cannot be made sticky.
+    session.request(Request::Sticky(stream_win.id, Switch::On));
+    session.settle();
+    assert!(!session.window(stream_win.id).sticky);
+
+    // Move shortcuts target ordinary workspaces only and never push onto a stream.
+    session.request(Request::Workspaces(Some(1)));
+    session.focus(other.id);
+    session.settle();
+    session.chord(&["Super_L", "Shift_L", "End"]);
+    session.settle();
+    assert_eq!(session.window(other.id).workspace, 2);
+    assert_eq!(workspaces(&session), (3, 2));
+
+    let mark = stream_client.heard().mark();
+    session.chord(&["Super_L", "Shift_L", "Page_Down"]);
+    session.settle();
+    assert_eq!(session.window(other.id).workspace, 2);
+    assert_eq!(workspaces(&session), (3, 2));
+    assert!(
+        !stream_client.heard().heard()[mark..].contains(&Heard::StreamShown(true)),
+        "moving past the last ordinary workspace switched onto the stream"
+    );
+
+    // Un-sticking an ordinary window while viewing a stream returns it to an ordinary workspace.
+    session.request(Request::Sticky(other.id, Switch::On));
+    session.request(Request::Workspaces(Some(3)));
+    session.settle();
+    session.request(Request::Sticky(other.id, Switch::Off));
+    session.settle();
+    let unstuck = session.window(other.id);
+    assert!(!unstuck.sticky);
+    assert!(
+        unstuck.workspace >= 1 && unstuck.workspace <= 2,
+        "unstuck window landed on stream workspace: {unstuck:?}"
+    );
+
+    // Moving a stream window into the scratchpad is rejected.
+    lost(&session, &stream_ws);
+    session.chord(&["Super_L", "Shift_L", "grave"]);
+    session.settle();
+    assert_eq!(session.window(stream_win.id).workspace, 3);
+}
+
+fn stream_strip_thumb(session: &Session) -> (i32, i32) {
+    let shot = session.screenshot();
+    let ring: Vec<(i32, i32)> = (0..SIZE.0)
+        .flat_map(|x| (0..115).map(move |y| (x, y)))
+        .filter(|&(x, y)| close_to(shot.pixel(x, y), ACCENT))
+        .collect();
+    let left = ring.iter().map(|&(x, _)| x).min().expect("stream thumb");
+    let right = ring.iter().map(|&(x, _)| x).max().expect("stream thumb");
+    let top = ring.iter().map(|&(_, y)| y).min().expect("stream thumb");
+    let bottom = ring.iter().map(|&(_, y)| y).max().expect("stream thumb");
+    (i32::midpoint(left, right), i32::midpoint(top, bottom))
+}
+
+#[test]
+fn sticky_window_hides_on_stream_workspace_and_is_excluded_from_stream_overview_card() {
+    let session = Session::start();
+    // Anchor keeps workspace 1 occupied (and trailing workspace 2 alive) once `blue` becomes sticky.
+    let (_anchor, anchor) = session.open_window(Solid::new("anchor", 0x00FF00).size(100, 100));
+    session.move_window(anchor.id, 600, 400);
+    let (blue_client, blue) = session.open_window(
+        Solid::new("sticky", 0x0000FF)
+            .size(300, 200)
+            .hearing_pointer(),
+    );
+    session.move_window(blue.id, 100, 100);
+    session.request(Request::Sticky(blue.id, Switch::On));
+    session.settle();
+    let blue = session.window(blue.id);
+    let blue_rgb = [0x00, 0x00, 0xFF];
+    assert_color(&session.screenshot(), blue.center(), blue_rgb);
+
+    // Visible on ordinary workspace 2.
+    session.request(Request::Workspaces(Some(2)));
+    session.settle();
+    assert_color(&session.screenshot(), blue.center(), blue_rgb);
+
+    // Hidden while viewing a stream workspace, and clicks pass through to the stream.
+    let (_stream_client, _stream_win, _stream_ws) = stream(&session);
+    assert_color(&session.screenshot(), blue.center(), RED);
+    let mark = blue_client.heard().mark();
+    let (cx, cy) = blue.center();
+    session.click(cx, cy);
+    session.settle();
+    assert!(
+        !blue_client.heard().heard()[mark..]
+            .iter()
+            .any(|heard| matches!(heard, Heard::Pointer(Pointing::Button { .. }))),
+        "hidden sticky window received pointer input on stream workspace"
+    );
+
+    // Excluded from the stream card in Overview.
+    session.chord(&["Super_L", "Insert"]);
+    wait_until(|| overview_active(&session), "overview open");
+    session.settle();
+    let places = match session.request(Request::Overview(None)) {
+        Response::Overview { places, .. } => places,
+        other => panic!("overview: {other:?}"),
+    };
+    assert!(
+        places.iter().all(|place| place.id != blue.id),
+        "sticky window appeared on stream overview card: {places:?}"
+    );
+    session.key("Escape", KeyAction::Tap);
+    wait_until(|| !overview_active(&session), "overview closed");
+
+    // Reappears on ordinary workspaces.
+    session.request(Request::Workspaces(Some(1)));
+    session.settle();
+    assert_color(&session.screenshot(), blue.center(), blue_rgb);
+}
+
+#[test]
+fn selecting_stream_in_overview_defers_stream_shown_until_overview_closes() {
+    let session = Session::start();
+    let (_other, _) = session.open_window(Solid::new("other", 0x0000FF).size(300, 200));
+    let (client, _window, _workspace) = stream(&session);
+    assert_eq!(workspaces(&session), (3, 3));
+
+    session.request(Request::Workspaces(Some(1)));
+    client.heard().wait_for("its workspace hidden", |heard| {
+        *heard == Heard::StreamShown(false)
+    });
+    session.settle();
+
+    let mark = client.heard().mark();
+    session.chord(&["Super_L", "s"]);
+    wait_until(|| overview_active(&session), "overview open");
+    session.settle();
+
+    // Click the stream's accented thumbnail in the overview strip.
+    let thumb = stream_strip_thumb(&session);
+    session.click(thumb.0, thumb.1);
+    wait_until(
+        || workspaces(&session).1 == 3,
+        "stream selected in overview",
+    );
+    session.settle();
+    assert!(overview_active(&session));
+    assert!(
+        !client.heard().heard()[mark..].contains(&Heard::StreamShown(true)),
+        "StreamShown(true) fired while overview was still open"
+    );
+
+    session.key("Escape", KeyAction::Tap);
+    wait_until(|| !overview_active(&session), "overview closed");
+    client
+        .heard()
+        .wait_since(mark, "StreamShown(true) after closing overview", |heard| {
+            *heard == Heard::StreamShown(true)
+        });
+}
+
+#[test]
+fn lost_stream_suspends_shortcut_inhibition_and_accepts_three_and_five_finger_swipes() {
+    let session = Session::start();
+    let (_other, _) = session.open_window(Solid::new("other", 0x0000FF).size(300, 200));
+    let (client, _window, workspace) = stream(&session);
+    client
+        .heard()
+        .wait_for("shortcuts inhibited on live stream", |heard| {
+            *heard == Heard::ShortcutsInhibited(true)
+        });
+
+    let mark = client.heard().mark();
+    lost(&session, &workspace);
+    client
+        .heard()
+        .wait_since(mark, "shortcuts uninhibited while lost", |heard| {
+            *heard == Heard::ShortcutsInhibited(false)
+        });
+
+    // Standard desktop shortcuts work without pressing Super+Escape first.
+    session.chord(&["Super_L", "s"]);
+    wait_until(|| overview_active(&session), "Super+S opens overview");
+    session.key("Escape", KeyAction::Tap);
+    wait_until(|| !overview_active(&session), "Escape closes overview");
+
+    // Three-finger touchpad swipe leaves the lost stream.
+    let (count, shown) = workspaces(&session);
+    session.request(Request::Pointer(PointerAction::Swipe {
+        fingers: 3,
+        dx: 600.0,
+        dy: 0.0,
+    }));
+    wait_until(
+        || workspaces(&session) == (count, shown - 1),
+        "three-finger swipe leaves lost stream",
+    );
+
+    // Five-finger touchpad swipe also works while lost.
+    session.request(Request::Workspaces(Some(shown)));
+    session.settle();
+    session.request(Request::Pointer(PointerAction::Swipe {
+        fingers: 5,
+        dx: 0.0,
+        dy: -240.0,
+    }));
+    wait_until(
+        || overview_active(&session),
+        "five-finger swipe opens overview on lost stream",
+    );
+    session.key("Escape", KeyAction::Tap);
+    wait_until(|| !overview_active(&session), "overview closed");
+
+    // Reconnecting restores shortcut inhibition.
+    let reconnect_mark = client.heard().mark();
+    workspace.set_connected();
+    flush(&workspace);
+    client.heard().wait_since(
+        reconnect_mark,
+        "shortcuts re-inhibited after reconnect",
+        |heard| *heard == Heard::ShortcutsInhibited(true),
+    );
+}
+
+#[test]
+fn overview_drag_of_ordinary_window_cannot_drop_onto_stream_workspace() {
+    let session = Session::start();
+    let (_other, other) = session.open_window(Solid::new("other", 0x0000FF).size(300, 200));
+    let (_stream_client, stream_win, _stream_ws) = stream(&session);
+    session.request(Request::Workspaces(Some(1)));
+    session.settle();
+
+    session.chord(&["Super_L", "s"]);
+    wait_until(|| overview_active(&session), "overview open");
+    session.settle();
+
+    let places = match session.request(Request::Overview(None)) {
+        Response::Overview { places, .. } => places,
+        other => panic!("overview: {other:?}"),
+    };
+    let card = places
+        .iter()
+        .find(|place| place.id == other.id)
+        .expect("ordinary window place");
+    let thumb = stream_strip_thumb(&session);
+
+    session.drag(card.center(), thumb);
+    session.settle();
+    assert_eq!(session.window(other.id).workspace, 1);
+    assert_eq!(session.window(stream_win.id).workspace, 3);
+}
+
+#[test]
+fn two_streams_closing_second_returns_to_ordinary_workspace_and_refocuses() {
+    let session = Session::start();
+    let (_other, other) = session.open_window(Solid::new("other", 0x0000FF).size(300, 200));
+    let (_first_client, _first_win, _first_ws) = stream(&session);
+    let (second_client, _second_win, _second_ws) = stream(&session);
+    assert_eq!(workspaces(&session), (4, 4));
+
+    drop(second_client);
+    wait_until(|| workspaces(&session).0 == 3, "second stream removed");
+    session.settle();
+    assert_eq!(workspaces(&session), (3, 1));
+    wait_until(
+        || session.window(other.id).focused,
+        "ordinary window refocused after closing active stream",
+    );
+}
+
+#[test]
+fn stream_opens_on_fullscreen_target_output_and_restores_on_remap() {
+    let session = Session::configured(|config| {
+        config.backend = BackendKind::Headless { outputs: 2 };
+    });
+    let outputs = session.outputs();
+    let second = outputs[1].name.clone();
+    // Pointer stays on output 0 while the stream requests fullscreen on output 1.
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: f64::from(SIZE.0 / 2),
+        y: f64::from(SIZE.1 / 2),
+    }));
+    session.settle();
+
+    let (client, _win) = session.open_window(
+        Solid::new("stream", 0xFF0000)
+            .streaming("Desk")
+            .fullscreen_on(&second),
+    );
+    client.heard().wait_for("its workspace shown", |heard| {
+        *heard == Heard::StreamShown(true)
+    });
+    session.settle();
+
+    let rows = match session.request(Request::WorkspaceList) {
+        Response::WorkspaceList(rows) => rows,
+        other => panic!("workspace list: {other:?}"),
+    };
+    let first_row = rows
+        .iter()
+        .find(|row| row.output == outputs[0].name)
+        .expect("first output row");
+    let second_row = rows
+        .iter()
+        .find(|row| row.output == second)
+        .expect("second output row");
+    assert_eq!(first_row.streams, 0);
+    assert_eq!((second_row.streams, second_row.active), (1, 2));
+    drop(client);
+    wait_until(
+        || match session.request(Request::WorkspaceList) {
+            Response::WorkspaceList(rows) => rows.iter().all(|row| row.streams == 0),
+            _ => false,
+        },
+        "first stream closed",
+    );
+
+    // Unmapping and remapping an existing stream surface restores its stream workspace.
+    remap_client::verify_unmap_and_remap(&session);
+}
+
+mod remap_client {
+    use wayland_client::{
+        Connection, Dispatch, Proxy, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{wl_buffer, wl_compositor, wl_registry, wl_surface},
+    };
+    use wayland_protocols::wp::{
+        single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1,
+        viewporter::client::{wp_viewport, wp_viewporter},
+    };
+    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+    use super::{MeridianStreamWorkspaceV1, SIZE, Session, support, workspaces};
+
+    #[derive(Default)]
+    struct RemapClient {
+        configured: Option<u32>,
+        shown: Vec<bool>,
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for RemapClient {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<xdg_wm_base::XdgWmBase, ()> for RemapClient {
+        fn event(
+            _: &mut Self,
+            base: &xdg_wm_base::XdgWmBase,
+            event: xdg_wm_base::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                base.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<xdg_surface::XdgSurface, ()> for RemapClient {
+        fn event(
+            state: &mut Self,
+            _: &xdg_surface::XdgSurface,
+            event: xdg_surface::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                state.configured = Some(serial);
+            }
+        }
+    }
+
+    impl Dispatch<MeridianStreamWorkspaceV1, ()> for RemapClient {
+        fn event(
+            state: &mut Self,
+            _: &MeridianStreamWorkspaceV1,
+            event: support::stream_workspace::meridian_stream_workspace_v1::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let support::stream_workspace::meridian_stream_workspace_v1::Event::Shown { shown } =
+                event
+            {
+                state.shown.push(shown != 0);
+            }
+        }
+    }
+
+    macro_rules! ignore_remap {
+        ($($iface:ty),* $(,)?) => {$(
+            impl Dispatch<$iface, ()> for RemapClient {
+                fn event(
+                    _: &mut Self,
+                    _: &$iface,
+                    _: <$iface as Proxy>::Event,
+                    (): &(),
+                    _: &Connection,
+                    _: &QueueHandle<Self>,
+                ) {}
+            }
+        )*};
+    }
+
+    ignore_remap!(
+        wl_compositor::WlCompositor,
+        wl_surface::WlSurface,
+        wl_buffer::WlBuffer,
+        xdg_toplevel::XdgToplevel,
+        wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+        wp_viewporter::WpViewporter,
+        wp_viewport::WpViewport,
+        support::stream_workspace::MeridianStreamWorkspacesV1,
+    );
+
+    pub(super) fn verify_unmap_and_remap(session: &Session) {
+        let connection = Connection::from_socket(session.connect()).expect("wayland connection");
+        let (globals, mut queue) =
+            registry_queue_init::<RemapClient>(&connection).expect("globals");
+        let handle = queue.handle();
+        let compositor: wl_compositor::WlCompositor =
+            globals.bind(&handle, 1..=6, ()).expect("wl_compositor");
+        let wm_base: xdg_wm_base::XdgWmBase =
+            globals.bind(&handle, 1..=6, ()).expect("xdg_wm_base");
+        let single_pixel: wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1 = globals
+            .bind(&handle, 1..=1, ())
+            .expect("wp_single_pixel_buffer_manager_v1");
+        let viewporter: wp_viewporter::WpViewporter =
+            globals.bind(&handle, 1..=1, ()).expect("wp_viewporter");
+        let streams: support::stream_workspace::MeridianStreamWorkspacesV1 = globals
+            .bind(&handle, 1..=1, ())
+            .expect("meridian_stream_workspaces_v1");
+
+        let surface = compositor.create_surface(&handle, ());
+        let viewport = viewporter.get_viewport(&surface, &handle, ());
+        viewport.set_destination(SIZE.0, SIZE.1);
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &handle, ());
+        let toplevel = xdg_surface.get_toplevel(&handle, ());
+        let _stream_ws = streams.get_stream_workspace(&toplevel, "Remap".to_owned(), &handle, ());
+        toplevel.set_fullscreen(None);
+        surface.commit();
+
+        let mut state = RemapClient::default();
+        let buffer = single_pixel.create_u32_rgba_buffer(u32::MAX, 0, 0, u32::MAX, &handle, ());
+        while state.configured.is_none() {
+            queue.roundtrip(&mut state).expect("initial configure");
+        }
+        xdg_surface.ack_configure(state.configured.take().expect("initial serial"));
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut state).expect("initial map roundtrip");
+        assert_eq!(state.shown, [true]);
+
+        // Unmap removes the stream workspace.
+        surface.attach(None, 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut state).expect("unmap roundtrip");
+        assert_eq!(workspaces(session), (1, 1));
+
+        // Remapping the same stream surface restores its stream workspace.
+        surface.commit();
+        while state.configured.is_none() {
+            queue.roundtrip(&mut state).expect("remap configure");
+        }
+        xdg_surface.ack_configure(state.configured.take().expect("remap serial"));
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut state).expect("remap roundtrip");
+        assert_eq!(workspaces(session), (2, 2));
+        assert_eq!(state.shown, [true, true]);
+    }
 }

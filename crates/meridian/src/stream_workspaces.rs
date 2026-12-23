@@ -158,8 +158,12 @@ impl Requests<MeridianStreamWorkspaceV1> for Given {
                     close: shell.typesetter.set(&close, font, None),
                     connect: shell.typesetter.set(&connect, font, None),
                 });
+                state.shortcuts_follow_focus(state.keyboard_focus().as_ref());
             }
-            Request::SetConnected => stream.lost = None,
+            Request::SetConnected => {
+                stream.lost = None;
+                state.shortcuts_follow_focus(state.keyboard_focus().as_ref());
+            }
             Request::SetEndQuestion { text, keep, end } => {
                 let font = &shell.desktop.look.title_font;
                 stream.question = Some(Question {
@@ -412,10 +416,10 @@ impl State {
     }
 
     pub(crate) fn place_stream(&mut self, id: WindowId) -> bool {
-        let Some(surface) = self
+        let Some((surface, filling)) = self
             .shell
             .window(id)
-            .map(|window| window.wl_surface().clone())
+            .map(|window| (window.wl_surface().clone(), window.filling().cloned()))
         else {
             return false;
         };
@@ -427,7 +431,10 @@ impl State {
         {
             return false;
         }
-        let Some(output) = self.current_output().or_else(|| self.panel_output()) else {
+        let Some(output) = filling
+            .or_else(|| self.current_output())
+            .or_else(|| self.panel_output())
+        else {
             return false;
         };
         let Some(workspace) = self.shell.workspaces.add_stream(&output.name()) else {
@@ -448,28 +455,37 @@ impl State {
         true
     }
 
-    pub(crate) fn stream_window_unmapped(&mut self, id: WindowId) {
-        let Some(surface) = self
+    pub(crate) fn stream_window_unmapped(&mut self, id: WindowId) -> Option<String> {
+        let surface = self
             .shell
             .window(id)
-            .map(|window| window.wl_surface().clone())
-        else {
-            return;
-        };
-        let Some(workspace) = self
+            .map(|window| window.wl_surface().clone())?;
+        self.stream_surface_unmapped(&surface)
+    }
+
+    pub(crate) fn stream_surface_unmapped(&mut self, surface: &WlSurface) -> Option<String> {
+        let workspace = self
             .shell
             .streams
             .list
             .iter_mut()
-            .find(|stream| stream.surface == surface)
+            .find(|stream| stream.surface == *surface)
             .and_then(|stream| {
                 stream.shown = None;
                 stream.workspace.take()
-            })
-        else {
-            return;
-        };
+            })?;
+        let output = self
+            .shell
+            .workspaces
+            .output_of(workspace)
+            .map(str::to_owned);
+        let was_active = self.shell.workspaces.is_active(workspace);
         self.shell.workspaces.remove_stream(workspace);
+        if let Some(output) = output.as_deref() {
+            self.clear_swipe_hold_on(output);
+        }
+        self.queue_frame();
+        was_active.then_some(output).flatten()
     }
 
     fn stream_gone(&mut self, resource: &MeridianStreamWorkspaceV1) {
@@ -486,6 +502,12 @@ impl State {
         let Some(workspace) = stream.workspace else {
             return;
         };
+        let output = self
+            .shell
+            .workspaces
+            .output_of(workspace)
+            .map(str::to_owned);
+        let was_active = self.shell.workspaces.is_active(workspace);
         let Some(into) = self.shell.workspaces.remove_stream(workspace) else {
             return;
         };
@@ -494,7 +516,15 @@ impl State {
                 window.workspace = into;
             }
         }
+        if let Some(output) = output.as_deref() {
+            self.clear_swipe_hold_on(output);
+        }
         self.tidy_workspaces();
+        if was_active && let Some(output) = output {
+            self.after_active_workspace_changed(&[output]);
+        } else {
+            self.queue_frame();
+        }
     }
 
     fn show_stream(&mut self, workspace: WorkspaceId) {
@@ -515,12 +545,13 @@ impl State {
     }
 
     pub(crate) fn tell_streams_shown(&mut self) {
+        let overview = self.overview_active();
         let workspaces = &self.shell.workspaces;
         for stream in &mut self.shell.streams.list {
             let Some(workspace) = stream.workspace else {
                 continue;
             };
-            let shown = workspaces.is_active(workspace);
+            let shown = !overview && workspaces.is_active(workspace);
             if stream.shown != Some(shown) {
                 stream.shown = Some(shown);
                 stream.resource.shown(u32::from(shown));
@@ -539,6 +570,11 @@ impl State {
     pub(crate) fn stream_has_input_on(&self, output: &Output) -> bool {
         self.stream_on_output(output)
             .is_some_and(|stream| stream.lost.is_none())
+    }
+
+    pub(crate) fn stream_is_lost_on(&self, output: &Output) -> bool {
+        self.stream_on_output(output)
+            .is_some_and(|stream| stream.lost.is_some())
     }
 
     fn stream_in_front(&self) -> Option<&Stream> {

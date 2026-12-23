@@ -694,6 +694,54 @@ fn the_dock_is_told_which_workspace_each_window_is_on() {
 }
 
 #[test]
+fn the_dock_is_told_when_a_window_enters_scratchpad_or_becomes_sticky() {
+    let Docked {
+        session,
+        right,
+        dock,
+        _clients,
+        ..
+    } = docked();
+    let heard = dock.heard();
+    let on = |name: &'static str| {
+        move |told: &Told| {
+            matches!(
+                told,
+                Told::Workspace { app_id, output, name: told }
+                    if app_id == "right" && !output.is_empty() && told == name
+            )
+        }
+    };
+    heard.wait_for("right on the first", on("1"));
+
+    // Scratchpad clears workspace reporting.
+    let mark = heard.mark();
+    session.chord(&["Super_L", "Shift_L", "grave"]);
+    heard.wait_since(mark, "right workspace cleared in scratchpad", |told| {
+        matches!(
+            told,
+            Told::Workspace { app_id, output, name }
+                if app_id == "right" && output.is_empty() && name.is_empty()
+        )
+    });
+
+    // Leaving scratchpad restores its workspace name.
+    let mark = heard.mark();
+    session.chord(&["Super_L", "grave"]);
+    session.chord(&["Super_L", "Shift_L", "grave"]);
+    heard.wait_since(mark, "right back on workspace 1", on("1"));
+
+    // Sticky reports "*" and unsticking restores the workspace number.
+    let mark = heard.mark();
+    session.request(Request::Sticky(right.id, Switch::On));
+    heard.wait_since(mark, "right sticky marker", on("*"));
+
+    let mark = heard.mark();
+    session.request(Request::Sticky(right.id, Switch::Off));
+    heard.wait_since(mark, "right restored to workspace 1", on("1"));
+}
+
+#[test]
 fn the_dock_is_told_where_windows_are() {
     let Docked {
         session,

@@ -49,16 +49,18 @@ Faster themselves, or say that the computer's encoder has one quality.
 
 Each computer streamed from has a workspace of its own after the client's last, ringed in
 the accent in the overview, with the computer's name and how well the stream arrives under
-it, and a ringed dot in the bar's workspace switcher. While it is shown, everything
-goes to the computer, including three- and four-finger touchpad gestures and
-the top edge of a touch screen, except five fingers on a touchscreen, which
-swipe up to open the overview and across to go to the workspace before without
-pinch-to-fullscreen. Meta+Insert or Meta+Escape open the overview too, and
-Meta+Ctrl with the wheel goes between workspaces. Picking the stream in the overview
-gives the computer the input back. Several computers can stream at once, and only the one
-shown is decoded: the others rest at their last picture, while their computers' displays
-refresh once a second and send no sound. Live Previews in Settings keeps them playing
-in the overview instead, a few pictures a second, at the cost of decoding them.
+it, and shown as a ringed dot after a gap in the panel's Workspace Dots and Workspaces
+applets. Windows pinned to every workspace stay hidden while viewing a stream. While a
+connected stream is shown, everything goes to the computer, including three- and four-finger
+touchpad gestures and the top edge of a touchscreen, except five fingers on a touchpad or
+touchscreen, which swipe up to open the overview and across to go to the workspace before.
+Super+Insert or Super+Escape open the overview too, and Super+Ctrl with the wheel goes
+between workspaces. Picking the stream in the overview and closing the overview gives the
+computer full-rate playback and input back. Several computers can stream at once, and only
+the one shown outside the overview is decoded at full rate: the others rest at their last
+picture, while their computers' displays refresh once a second and send no sound. Live
+Previews in Settings keeps them playing in the overview instead, a few pictures a second, at
+the cost of decoding them.
 
 The X on a stream's small picture in the overview, which shows while the pointer is
 over that picture, ends it once confirmed. Swiping its big picture straight down takes
@@ -66,7 +68,8 @@ the whole card away and asks in its place whether to disconnect; Cancel, or leav
 the overview, brings the card back. Disconnect in the Stream tile's menu ends it at
 once. The computer's apps go on running. A connection lost leaves the last picture darkened
 with a Close button, which ends the stream, and a Connect button, which asks for the
-password again; the same ways lead out of it.
+password again. While lost, shortcut inhibition is suspended so normal desktop shortcuts
+work, and both three-finger and five-finger touchpad or touchscreen swipes leave the stream.
 
 H.265 decoding uses Vulkan Video where the driver has it and otherwise a V4L2
 decoder. H.264 streams decode through V4L2 where available, falling back to

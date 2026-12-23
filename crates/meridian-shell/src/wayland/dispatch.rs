@@ -298,7 +298,8 @@ impl Dispatch<MeridianWindowBoxV1, u32> for State {
                 toplevel.window.identifier = Some(identifier);
             }
             meridian_window_box_v1::Event::Workspace { output, name } => {
-                toplevel.window.workspace = Some((output, name));
+                toplevel.window.workspace =
+                    (!output.is_empty() && !name.is_empty()).then_some((output, name));
                 let complete = toplevel.complete;
                 state.changes.windows |= complete;
                 return;
@@ -428,6 +429,7 @@ impl Dispatch<ExtWorkspaceManagerV1, ()> for State {
             }
             ext_workspace_manager_v1::Event::Workspace { workspace } => {
                 state.workspaces.push(Workspace {
+                    id: String::new(),
                     name: String::new(),
                     position: 0,
                     active: false,
@@ -520,6 +522,7 @@ impl Dispatch<ExtWorkspaceHandleV1, ()> for State {
             ext_workspace_handle_v1::Event::Name { name } => workspace.name = name,
             ext_workspace_handle_v1::Event::Id { id } => {
                 workspace.stream = id.starts_with(STREAM_ID);
+                workspace.id = id;
             }
             ext_workspace_handle_v1::Event::Coordinates { coordinates } => {
                 if let Some(bytes) = coordinates.first_chunk::<4>() {

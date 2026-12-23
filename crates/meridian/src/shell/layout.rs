@@ -90,6 +90,7 @@ impl State {
                 window.minimized = false;
                 window.sync_x11_hidden();
             }
+            self.tidy_workspaces();
             return;
         }
         let now = Instant::now();
@@ -109,6 +110,7 @@ impl State {
             window.lamp = lamp.filter(|_| motion.is_some());
             window.set_out(motion.as_ref());
         }
+        self.tidy_workspaces();
     }
 
     fn lamp(&mut self, id: WindowId) -> Option<Lamp> {
@@ -192,6 +194,7 @@ impl State {
             self.set_activated(id, false);
             self.focus_front();
         }
+        self.tidy_workspaces();
     }
 
     pub(crate) fn reshape(&mut self, id: WindowId) {
