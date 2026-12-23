@@ -160,6 +160,7 @@ fn make_shown<M: 'static>(
         glass_polarity: BackdropPolarity::new(),
         glass_gauged: None,
         glass_snap: false,
+        glass_probe: super::glass::GlassProbe::Idle,
         style_override: described.style_override,
         told_close: described.close,
         told_state: described.state,

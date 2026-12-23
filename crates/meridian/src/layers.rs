@@ -539,6 +539,9 @@ impl State {
     }
 
     pub(crate) fn tell_covered_layers(&self) {
+        let now = Instant::now();
+        let keys_covered =
+            !self.shell.on_screen_keyboard.up() && self.shell.on_screen_keyboard.alpha(now) <= 0.0;
         for output in &self.shell.outputs {
             let covered = !self.shell.layers_above(output).contains(&Layer::Top)
                 && !self
@@ -547,6 +550,11 @@ impl State {
                     .contains(&Layer::Top);
             for surface in stacked(&map_of(output), Layer::Top) {
                 crate::canvas::tell_covered(surface.wl_surface(), covered);
+            }
+            for surface in stacked(&map_of(output), Layer::Overlay) {
+                if surface.namespace() == on_screen_keyboard::NAMESPACE {
+                    crate::canvas::tell_covered(surface.wl_surface(), keys_covered);
+                }
             }
         }
     }

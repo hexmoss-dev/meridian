@@ -262,3 +262,24 @@ fn edge_pull_release_snaps_under_reduced_motion() {
     };
     assert!(x.done(Instant::now()));
 }
+
+#[test]
+fn awaiting_probe_holds_alpha_zero_until_deadline_or_commit() {
+    let now = Instant::now();
+    let deadline = now + PROBE_REVEAL_TIMEOUT;
+    let mut keyboard = OnScreenKeyboard {
+        shown: Animated::at(1.0),
+        awaiting_probe: Some(deadline),
+        ..OnScreenKeyboard::default()
+    };
+    assert!(keyboard.up());
+    assert_eq!(keyboard.alpha(now), 0.0);
+    assert_eq!(keyboard.probe_due(now), Some(deadline));
+
+    keyboard.finish(now + Duration::from_millis(10));
+    assert_eq!(keyboard.alpha(now + Duration::from_millis(10)), 0.0);
+
+    keyboard.finish(deadline);
+    assert_eq!(keyboard.probe_due(deadline), None);
+    assert_eq!(keyboard.alpha(deadline), 1.0);
+}

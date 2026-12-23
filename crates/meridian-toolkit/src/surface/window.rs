@@ -124,6 +124,14 @@ impl Showing for WindowSurface {
         self.painted.set_text_loupe(loupe);
     }
 
+    fn supports_gauge(&self) -> bool {
+        self.painted.supports_gauge()
+    }
+
+    fn stage_gauge_rect(&self, rect: Option<(f64, f64, f64, f64)>) {
+        self.painted.stage_gauge_rect(rect);
+    }
+
     fn gauge_rect(&self, rect: Option<(f64, f64, f64, f64)>) {
         self.painted.gauge_rect(rect);
     }

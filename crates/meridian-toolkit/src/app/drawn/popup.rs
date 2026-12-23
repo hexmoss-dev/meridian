@@ -23,6 +23,7 @@ pub(super) struct DrawContext<'a> {
     pub(super) style: &'a Style,
     pub(super) parent_size: (i32, i32),
     pub(super) scale: f32,
+    pub(super) now: Instant,
 }
 
 impl Drawn {
@@ -316,6 +317,7 @@ impl Drawn {
         parent: Option<Parent<'_>>,
         content: Place,
         scale: f32,
+        now: Instant,
         root: &mut Node<M>,
         display: &Display,
         typesetter: &mut Typesetter,
@@ -354,6 +356,7 @@ impl Drawn {
             style,
             parent_size: (content.width.round() as i32, content.height.round() as i32),
             scale,
+            now,
         };
         for (anchor, rect) in anchors {
             self.draw_popover(parent, root, anchor, rect, &mut ctx);
@@ -465,7 +468,7 @@ impl Drawn {
             popup.surface.shape(around, size, passive);
             popup.shaped = Some((around, size, passive));
         }
-        let on = On {
+        let mut on = On {
             surface: &popup.surface,
             parent: Some(Parent::Popup(&popup.surface)),
             size: (
@@ -483,8 +486,35 @@ impl Drawn {
             track_arrivals: false,
             snap_layout: false,
             snap_on_resize: false,
-            snap_glass_ink: std::mem::take(&mut popup.glass_snap),
+            snap_glass_ink: false,
         };
+        let probe_eligible = (ctx.style.glass || ctx.style.app_glass())
+            && !popup.dismissed
+            && popup.surface.supports_gauge();
+        if popup.glass_probe.needs_check() {
+            if probe_eligible && popup.glass_probe.needs_layout() {
+                popup.drawn.allocate_with_file_pictures(
+                    &on,
+                    &mut popover.root,
+                    ctx.display,
+                    ctx.typesetter,
+                );
+            }
+            if crate::app::glass::probe_step(
+                &mut popup.glass_probe,
+                popup.glass_polarity,
+                &mut popup.glass_gauged,
+                &mut popup.drawn,
+                &popup.surface,
+                &popover.root,
+                on.size,
+                probe_eligible,
+                ctx.now,
+            ) {
+                return;
+            }
+        }
+        on.snap_glass_ink = std::mem::take(&mut popup.glass_snap);
         let popup_style = popup.glass_polarity.style_for(ctx.style);
         popup.drawn.draw_in(
             on,
@@ -544,6 +574,7 @@ impl Popup {
             glass_polarity: meridian_style::BackdropPolarity::new(),
             glass_gauged: None,
             glass_snap: false,
+            glass_probe: crate::app::glass::GlassProbe::Idle,
             drawn,
             surface: PopupSurface::new(display, parent, placement, grabbing, interactive),
         }

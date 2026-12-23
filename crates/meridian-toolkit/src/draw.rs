@@ -89,12 +89,16 @@ impl Ids {
         self.free.append(&mut self.freed);
     }
 
-    fn take(&mut self) -> NodeId {
+    pub(crate) fn take(&mut self) -> NodeId {
         self.revision = self.revision.wrapping_add(1);
         self.free.pop().unwrap_or_else(|| {
             self.last += 1;
             NodeId(NonZeroU32::new(self.last).expect("fewer nodes than ids"))
         })
+    }
+
+    pub(crate) fn release(&mut self, id: NodeId) {
+        self.freed.push(id);
     }
 
     fn fit(&mut self) -> bool {

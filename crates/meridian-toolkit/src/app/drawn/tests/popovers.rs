@@ -470,6 +470,7 @@ fn ensure_popup_inherits_parent_motion_pace_before_first_draw() {
             style: &style,
             parent_size: (400, 300),
             scale: 1.0,
+            now: std::time::Instant::now(),
         };
         let (popup, _) = drawn.ensure_popup(
             Parent::Window(&window),

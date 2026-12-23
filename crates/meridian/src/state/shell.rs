@@ -260,10 +260,8 @@ impl Shell {
             .snap_layouts
             .as_ref()
             .and_then(|layouts| layouts.shows_at(now));
-        match (switcher, layouts) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let keyboard = self.on_screen_keyboard.probe_due(now);
+        [switcher, layouts, keyboard].into_iter().flatten().min()
     }
 
     /// Whether anything is still on its way to rest; not what goes on
