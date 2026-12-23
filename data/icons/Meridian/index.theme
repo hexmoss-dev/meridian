@@ -228,7 +228,7 @@ Type=Scalable
 [scalable/status]
 Context=Status
 Size=64
-MinSize=8
+MinSize=28
 MaxSize=512
 Type=Scalable
 

@@ -71,9 +71,11 @@ const FAR_ARCH: &str = "M27.5 52.2V30A14.5 14.5 0 0 1 56.5 30V52.2A1.8 1.8 0 0 1
 
 fn mark() -> String {
     let far_rim = inner_top_rim("mf", FAR_ARCH, "#ffffff", 0.45, 1.4, None);
+    let far_contour = subtle_contour_stroke("mf", FAR_ARCH, DEEP, 0.12, 0.30, 0.75, None);
     let near_rim = inner_top_rim("mn", NEAR_ARCH, HI, 0.40, 1.4, None);
+    let near_contour = subtle_contour_stroke("mn", NEAR_ARCH, INK, 0.10, 0.30, 0.75, None);
     format!(
-        r#"<defs><linearGradient id="mf" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{PAGE}"/><stop offset="100%" stop-color="{BASE}"/></linearGradient><linearGradient id="mn" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{DEEP}"/><stop offset="100%" stop-color="{MID_DARK}"/></linearGradient><clipPath id="cfar"><path d="{FAR_ARCH}"/></clipPath></defs><g transform="translate(0 -2.75)"><g clip-path="url(#cfar)"><path d="{FAR_ARCH}" fill="url(#mf)"/><path d="{NEAR_ARCH}" fill="{INK}" opacity="0.22" transform="translate(2.0 0.6)"/></g>{far_rim}<path d="{NEAR_ARCH}" fill="url(#mn)"/>{near_rim}</g>"#
+        r#"<defs><linearGradient id="mf" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{PAGE}"/><stop offset="100%" stop-color="{BASE}"/></linearGradient><linearGradient id="mn" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{DEEP}"/><stop offset="100%" stop-color="{MID_DARK}"/></linearGradient><clipPath id="cfar"><path d="{FAR_ARCH}"/></clipPath></defs><g transform="translate(0 -2.75)"><g clip-path="url(#cfar)"><path d="{FAR_ARCH}" fill="url(#mf)"/><path d="{NEAR_ARCH}" fill="{INK}" opacity="0.22" transform="translate(2.0 0.6)"/></g>{far_rim}{far_contour}<path d="{NEAR_ARCH}" fill="url(#mn)"/>{near_rim}{near_contour}</g>"#
     )
 }
 

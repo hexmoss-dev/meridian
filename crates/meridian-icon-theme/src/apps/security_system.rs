@@ -26,13 +26,22 @@ pub const LINKS: &[AliasGroup] = &[
         ],
     ),
     ("org.gnome.PasswordSafe", &["org.gnome.World.Secrets"]),
-    ("1password", &["appimagekit-1password"]),
+    (
+        "1password",
+        &["com.1password.1Password", "appimagekit-1password"],
+    ),
     ("gnome-twofactorauth", &["com.belmoussaoui.Authenticator"]),
     ("proton-vpn-logo", &["com.protonvpn.www", "protonvpn-logo"]),
-    ("mullvad-vpn", &["mullvad-vpn-app"]),
-    ("tailscale", &["tailscale-systray"]),
+    (
+        "mullvad-vpn",
+        &["net.mullvad.MullvadVPN", "mullvad-vpn-app"],
+    ),
+    (
+        "tailscale",
+        &["com.tailscale.Tailscale", "tailscale-systray"],
+    ),
     ("kleopatra", &["org.kde.kleopatra"]),
-    ("veracrypt", &["veracrypt.xpm"]),
+    ("veracrypt", &["org.veracrypt.VeraCrypt", "veracrypt.xpm"]),
     ("yubioath", &["com.yubico.yubioath"]),
     (
         "firewall-config",
@@ -68,11 +77,19 @@ pub const LINKS: &[AliasGroup] = &[
         ],
     ),
     ("deluge", &["org.deluge_torrent.deluge"]),
-    ("filezilla", &["org.filezillaproject.Filezilla"]),
+    (
+        "filezilla",
+        &[
+            "org.filezillaproject.Filezilla",
+            "com.github.filezilla.FileZilla",
+        ],
+    ),
     ("localsend_app", &["org.localsend.localsend_app"]),
     (
         "kdeconnect",
         &[
+            "org.kde.kdeconnect",
+            "org.kde.kdeconnect.app",
             "org.gnome.Shell.Extensions.GSConnect",
             "com.github.bajoja.indicator-kdeconnect",
             "preferences-kde-connect",
@@ -1070,42 +1087,51 @@ fn filezilla(p: &Palette) -> String {
     )
 }
 
-fn localsend(p: &Palette) -> String {
-    let t = &p.teal;
-    let g = &p.green;
-    let mut petals = String::new();
-    for idx in 0..6 {
-        let deg = -90.0 + f64::from(idx) * 60.0;
-        let tip = on_circle(32.0, 32.0, 25.4, deg);
-        let left = on_circle(32.0, 32.0, 15.0, deg - 24.0);
-        let right = on_circle(32.0, 32.0, 15.0, deg + 24.0);
-        let base = on_circle(32.0, 32.0, 7.6, deg);
-        let path = format!(
-            "M{} {}Q{} {} {} {}Q{} {} {} {}Z",
-            f2(base.0),
-            f2(base.1),
-            f2(left.0),
-            f2(left.1),
-            f2(tip.0),
-            f2(tip.1),
-            f2(right.0),
-            f2(right.1),
-            f2(base.0),
-            f2(base.1),
-        );
-        let pid = format!("ls{idx}");
-        let (light_stop, dark_stop) = if idx % 2 == 0 {
-            (&t.light, &t.deep)
-        } else {
-            (&g.light, &t.base)
-        };
-        petals.push_str(&satin_shape(&pid, &path, light_stop, dark_stop, &t.ink));
-    }
-    let defs = radial_grad("lsc", ["#ffffff", &t.pale, &t.light]);
-    let pale = &t.pale;
-    let ink = &t.ink;
+fn localsend_petal(deg: f64, r_in: f64, r_out: f64, spread_mid: f64, spread_tip: f64) -> String {
+    let r_mid = r_in + (r_out - r_in) * 0.52;
+    let p0 = on_circle(32.0, 32.0, r_in, deg);
+    let c1 = on_circle(32.0, 32.0, r_mid, deg - spread_mid);
+    let c2 = on_circle(32.0, 32.0, r_out, deg - spread_tip);
+    let tip = on_circle(32.0, 32.0, r_out, deg);
+    let c3 = on_circle(32.0, 32.0, r_out, deg + spread_tip);
+    let c4 = on_circle(32.0, 32.0, r_mid, deg + spread_mid);
     format!(
-        r#"{defs}{petals}<circle cx="32" cy="32" r="16.4" fill="none" stroke="{pale}" stroke-opacity="0.34" stroke-width="1.1"/><circle cx="32" cy="32" r="6.2" fill="url(#lsc)" stroke="{ink}" stroke-opacity="0.24" stroke-width="0.75"/>"#
+        "M{} {}C{} {} {} {} {} {}C{} {} {} {} {} {}Z",
+        f2(p0.0),
+        f2(p0.1),
+        f2(c1.0),
+        f2(c1.1),
+        f2(c2.0),
+        f2(c2.1),
+        f2(tip.0),
+        f2(tip.1),
+        f2(c3.0),
+        f2(c3.1),
+        f2(c4.0),
+        f2(c4.1),
+        f2(p0.0),
+        f2(p0.1),
+    )
+}
+
+fn localsend(p: &Palette) -> String {
+    let ink = &p.teal.ink;
+    let mut outer_d = String::new();
+    let mut inner_d = String::new();
+    for idx in 0..6 {
+        let base = f64::from(idx) * 60.0;
+        outer_d.push_str(&localsend_petal(-90.0 + base, 12.2, 25.8, 22.5, 13.5));
+        inner_d.push_str(&localsend_petal(-60.0 + base, 8.2, 18.4, 21.5, 11.8));
+    }
+    let hub_d = circ(32.0, 32.0, 5.8);
+    let all_d = format!("{outer_d}{inner_d}{hub_d}");
+    let defs = vgrad3("lso", "#32c4bc", "#149691", "#0c7474")
+        + &vgrad3("lsi", "#60dad0", "#22b2ac", "#118886")
+        + &radial_grad("lsh", ["#7ce4da", "#1da9a3", "#0b6f6f"]);
+    let rim = inner_top_rim("ls", &all_d, "#ffffff", 0.38, 1.4, None);
+    let contour = subtle_contour_stroke("ls", &all_d, ink, 0.10, 0.30, 0.75, None);
+    format!(
+        r#"{defs}<path d="{outer_d}" fill="url(#lso)"/><path d="{inner_d}" fill="{ink}" opacity="0.16" transform="translate(0 1.0)"/><path d="{inner_d}" fill="url(#lsi)"/><path d="{hub_d}" fill="{ink}" opacity="0.20" transform="translate(0 1.0)"/><path d="{hub_d}" fill="url(#lsh)"/>{rim}{contour}"#
     )
 }
 
@@ -1245,7 +1271,7 @@ fn gpu_fan(cx: f64, cy: f64) -> String {
 
 fn lact_defs(p: &Palette, shroud: &str) -> String {
     format!(
-        r##"<defs><linearGradient id="lcsh" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pk_base}"/><stop offset="16%" stop-color="{pk_base}"/><stop offset="76%" stop-color="{pk_deep}"/><stop offset="100%" stop-color="{pk_ink}"/></linearGradient><linearGradient id="lcwm" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{pk_ink}" stop-opacity="0.24"/><stop offset="9%" stop-color="{o_light}" stop-opacity="0.34"/><stop offset="50%" stop-color="{o_base}" stop-opacity="0.28"/><stop offset="90%" stop-color="{o_light}" stop-opacity="0.24"/><stop offset="100%" stop-color="{pk_ink}" stop-opacity="0.34"/></linearGradient><linearGradient id="lcbt" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pk_light}" stop-opacity="0.30"/><stop offset="18%" stop-color="{pk_light}" stop-opacity="0"/><stop offset="82%" stop-color="{pk_ink}" stop-opacity="0"/><stop offset="100%" stop-color="{pk_ink}" stop-opacity="0.54"/></linearGradient><linearGradient id="lcch" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{gr_ink}"/><stop offset="50%" stop-color="{gr_mid}"/><stop offset="100%" stop-color="{gr_ink}"/></linearGradient><linearGradient id="lcbr" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{gr_hi}"/><stop offset="48%" stop-color="{gr_page}"/><stop offset="100%" stop-color="{gr_base}"/></linearGradient><linearGradient id="lcrg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{gr_hi}"/><stop offset="38%" stop-color="{gr_page}"/><stop offset="72%" stop-color="{gr_base}"/><stop offset="100%" stop-color="{gr_deep}"/></linearGradient><linearGradient id="lcrh" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/><stop offset="34%" stop-color="#ffffff" stop-opacity="0"/></linearGradient><radialGradient id="lcwl" cx="50%" cy="46%" r="54%"><stop offset="0%" stop-color="{gr_mid}"/><stop offset="74%" stop-color="{gr_ink}"/><stop offset="100%" stop-color="#000000"/></radialGradient><linearGradient id="lcbl" x1="0.15" y1="0" x2="0.85" y2="1"><stop offset="0%" stop-color="{gr_light}"/><stop offset="46%" stop-color="{gr_deep}"/><stop offset="100%" stop-color="{gr_mid}"/></linearGradient><linearGradient id="lcgl" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{gr_hi}" stop-opacity="0.34"/><stop offset="62%" stop-color="{gr_hi}" stop-opacity="0.10"/><stop offset="100%" stop-color="{gr_hi}" stop-opacity="0.02"/></linearGradient><radialGradient id="lchb" cx="35%" cy="28%" r="72%"><stop offset="0%" stop-color="{gr_light}"/><stop offset="28%" stop-color="{gr_deep}"/><stop offset="66%" stop-color="{gr_mid}"/><stop offset="100%" stop-color="{gr_ink}"/></radialGradient><linearGradient id="lcpc" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{gr_mid}"/><stop offset="100%" stop-color="{gr_ink}"/></linearGradient><linearGradient id="lcau" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{a_pale}"/><stop offset="42%" stop-color="{a_light}"/><stop offset="100%" stop-color="{a_base}"/></linearGradient><clipPath id="lcsc"><path d="{shroud}"/></clipPath></defs>"##,
+        r##"<defs><linearGradient id="lcsh" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pk_base}"/><stop offset="16%" stop-color="{pk_base}"/><stop offset="76%" stop-color="{pk_deep}"/><stop offset="100%" stop-color="{pk_ink}"/></linearGradient><linearGradient id="lcwm" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{pk_ink}" stop-opacity="0.24"/><stop offset="9%" stop-color="{o_light}" stop-opacity="0.34"/><stop offset="50%" stop-color="{o_base}" stop-opacity="0.28"/><stop offset="90%" stop-color="{o_light}" stop-opacity="0.24"/><stop offset="100%" stop-color="{pk_ink}" stop-opacity="0.34"/></linearGradient><linearGradient id="lcbt" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pk_light}" stop-opacity="0.30"/><stop offset="18%" stop-color="{pk_light}" stop-opacity="0"/><stop offset="82%" stop-color="{pk_ink}" stop-opacity="0"/><stop offset="100%" stop-color="{pk_ink}" stop-opacity="0.54"/></linearGradient><linearGradient id="lcch" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{gr_ink}"/><stop offset="50%" stop-color="{gr_mid}"/><stop offset="100%" stop-color="{gr_ink}"/></linearGradient><linearGradient id="lcbr" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="{gr_hi}"/><stop offset="48%" stop-color="{gr_page}"/><stop offset="100%" stop-color="{gr_base}"/></linearGradient><linearGradient id="lcrg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{gr_hi}"/><stop offset="38%" stop-color="{gr_page}"/><stop offset="72%" stop-color="{gr_base}"/><stop offset="100%" stop-color="{gr_deep}"/></linearGradient><linearGradient id="lcrh" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/><stop offset="34%" stop-color="#ffffff" stop-opacity="0"/></linearGradient><radialGradient id="lcwl" cx="50%" cy="46%" r="54%"><stop offset="0%" stop-color="{gr_mid}"/><stop offset="74%" stop-color="{gr_ink}"/><stop offset="100%" stop-color="#14181d"/></radialGradient><linearGradient id="lcbl" x1="0.15" y1="0" x2="0.85" y2="1"><stop offset="0%" stop-color="{gr_light}"/><stop offset="46%" stop-color="{gr_deep}"/><stop offset="100%" stop-color="{gr_mid}"/></linearGradient><linearGradient id="lcgl" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{gr_hi}" stop-opacity="0.34"/><stop offset="62%" stop-color="{gr_hi}" stop-opacity="0.10"/><stop offset="100%" stop-color="{gr_hi}" stop-opacity="0.02"/></linearGradient><radialGradient id="lchb" cx="35%" cy="28%" r="72%"><stop offset="0%" stop-color="{gr_light}"/><stop offset="28%" stop-color="{gr_deep}"/><stop offset="66%" stop-color="{gr_mid}"/><stop offset="100%" stop-color="{gr_ink}"/></radialGradient><linearGradient id="lcpc" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{gr_mid}"/><stop offset="100%" stop-color="{gr_ink}"/></linearGradient><linearGradient id="lcau" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{a_pale}"/><stop offset="42%" stop-color="{a_light}"/><stop offset="100%" stop-color="{a_base}"/></linearGradient><clipPath id="lcsc"><path d="{shroud}"/></clipPath></defs>"##,
         pk_base = p.pink.base,
         pk_deep = p.pink.deep,
         pk_ink = p.pink.ink,

@@ -52,6 +52,9 @@ pub const LINKS: &[AliasGroup] = &[
         "utilities-terminal",
         &[
             "org.gnome.Terminal",
+            "org.gnome.Console",
+            "org.gnome.Ptyxis",
+            "com.raggesilver.BlackBox",
             "gnome-terminal",
             "org.kde.konsole",
             "konsole",
@@ -81,6 +84,9 @@ pub const LINKS: &[AliasGroup] = &[
             "org.gnome.SystemMonitor",
             "gnome-system-monitor",
             "ksysguard",
+            "org.kde.plasma-systemmonitor",
+            "io.missioncenter.MissionCenter",
+            "net.nokyan.Resources",
             "org.xfce.taskmanager",
             "org.kde.resourcesMonitor",
         ],
@@ -117,6 +123,7 @@ pub const LINKS: &[AliasGroup] = &[
         &[
             "org.gnome.Software",
             "gnome-software",
+            "org.kde.discover",
             "plasmadiscover",
             "muondiscover",
             "mintinstall",
@@ -133,6 +140,7 @@ pub const LINKS: &[AliasGroup] = &[
             "org.gnome.TextEditor",
             "gedit",
             "org.gnome.gedit",
+            "org.kde.kate",
             "org.kde.kwrite",
             "kwrite",
             "mousepad",
@@ -320,6 +328,7 @@ pub const LINKS: &[AliasGroup] = &[
     (
         "multimedia-photo-viewer",
         &[
+            "preferences-desktop-wallpaper",
             "org.gnome.Loupe",
             "eog",
             "org.gnome.eog",
@@ -338,6 +347,7 @@ pub const LINKS: &[AliasGroup] = &[
     (
         "disk-usage-analyzer",
         &[
+            "org.gnome.Baobab",
             "org.gnome.baobab",
             "baobab",
             "filelight",
@@ -367,6 +377,7 @@ pub const LINKS: &[AliasGroup] = &[
         "preferences-system-network",
         &["preferences-system-network-proxy", "knemo"],
     ),
+    ("../devices/video-display", &["preferences-desktop-display"]),
 ];
 
 /// Returns the 32 core desktop utility hub icons.

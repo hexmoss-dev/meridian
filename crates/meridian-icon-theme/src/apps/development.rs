@@ -115,7 +115,8 @@ pub const LINKS: &[AliasGroup] = &[
         ],
     ),
     ("Alacritty", &["com.alacritty.Alacritty"]),
-    ("kitty", &["appimagekit-kitty"]),
+    ("kitty", &["net.kovidgoyal.kitty", "appimagekit-kitty"]),
+    ("foot", &["org.codeberg.dnkl.foot"]),
     (
         "org.wezfurlong.wezterm",
         &["appimagekit-org.wezfurlong.wezterm"],
@@ -126,6 +127,7 @@ pub const LINKS: &[AliasGroup] = &[
     ),
     ("gitkraken", &["com.axosoft.GitKraken", "GitKraken"]),
     ("git", &["git-dag", "git-gui"]),
+    ("docker-desktop", &["com.docker.Docker"]),
     ("postman", &["com.getpostman.Postman"]),
     ("dbeaver", &["io.dbeaver.DBeaverCommunity", "dbeaver-ee"]),
     (

@@ -353,4 +353,4 @@ pub fn involute_gear(cx: f64, cy: f64, r_inner: f64, r_outer: f64, teeth: u32) -
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

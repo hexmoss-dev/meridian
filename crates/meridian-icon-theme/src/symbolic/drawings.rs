@@ -218,7 +218,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "mimetypes",
         "application-x-sharedlib",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.25" y="5.25" width="8" height="5.5" rx="2.97" /><rect x="6.75" y="5.25" width="8" height="5.5" rx="2.97" /></g>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.25L6.5 5.25C8.654 5.25 9.25 5.846 9.25 8C9.25 10.154 8.654 10.75 6.5 10.75L4 10.75C1.846 10.75 1.25 10.154 1.25 8C1.25 5.846 1.846 5.25 4 5.25Z" /><path d="M9.5 5.25L12 5.25C14.154 5.25 14.75 5.846 14.75 8C14.75 10.154 14.154 10.75 12 10.75L9.5 10.75C7.346 10.75 6.75 10.154 6.75 8C6.75 5.846 7.346 5.25 9.5 5.25Z" /></g>"##,
     ),
     (
         "mimetypes",
@@ -263,7 +263,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "drive-harddisk-encrypted",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11.25H4.062C2.013 11.25 1.25 10.487 1.25 8.438V5.562C1.25 3.513 2.013 2.75 4.062 2.75H11.938C13.987 2.75 14.75 3.513 14.75 5.562V5.75" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 11V9.65A1.35 1.35 0 0 1 14.1 9.65V11" /></g><rect x="10.25" y="11" width="5" height="4.25" rx="0.9" fill="#2e3436" />"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11.25H4.062C2.013 11.25 1.25 10.487 1.25 8.438V5.562C1.25 3.513 2.013 2.75 4.062 2.75H11.938C13.987 2.75 14.75 3.513 14.75 5.562V5.75" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 11V9.65A1.35 1.35 0 0 1 14.1 9.65V11" /></g><path d="M11.15 11L14.35 11C15.055 11 15.25 11.195 15.25 11.9L15.25 14.35C15.25 15.055 15.055 15.25 14.35 15.25L11.15 15.25C10.445 15.25 10.25 15.055 10.25 14.35L10.25 11.9C10.25 11.195 10.445 11 11.15 11Z" fill="#2e3436" />"##,
     ),
     (
         "devices",
@@ -278,7 +278,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "drive-removable-media-encrypted",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 4.75V1.75H7.75V4.75" /><path d="M8 14.75H4.112C2.132 14.75 1.75 14.386 1.75 12.407V7.215C1.75 5.235 2.132 4.75 4.112 4.75H6.888C8.868 4.75 9.25 5.235 9.25 6.75" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 11V9.65A1.35 1.35 0 0 1 14.1 9.65V11" /></g><rect x="10.25" y="11" width="5" height="4.25" rx="0.9" fill="#2e3436" />"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 4.75V1.75H7.75V4.75" /><path d="M8 14.75H4.112C2.132 14.75 1.75 14.386 1.75 12.407V7.215C1.75 5.235 2.132 4.75 4.112 4.75H6.888C8.868 4.75 9.25 5.235 9.25 6.75" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 11V9.65A1.35 1.35 0 0 1 14.1 9.65V11" /></g><path d="M11.15 11L14.35 11C15.055 11 15.25 11.195 15.25 11.9L15.25 14.35C15.25 15.055 15.055 15.25 14.35 15.25L11.15 15.25C10.445 15.25 10.25 15.055 10.25 14.35L10.25 11.9C10.25 11.195 10.445 11 11.15 11Z" fill="#2e3436" />"##,
     ),
     (
         "devices",
@@ -338,7 +338,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "microphone",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6.25" y="1.25" width="3.5" height="7.5" rx="1.89" /><path d="M3.25 7.5A4.59 4.59 0 0 0 12.75 7.5M8 12.25V14.75" /></g>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.25C9.371 1.25 9.75 1.629 9.75 3L9.75 7C9.75 8.371 9.371 8.75 8 8.75C6.629 8.75 6.25 8.371 6.25 7L6.25 3C6.25 1.629 6.629 1.25 8 1.25Z" /><path d="M3.25 7.5A4.59 4.59 0 0 0 12.75 7.5M8 12.25V14.75" /></g>"##,
     ),
     (
         "devices",
@@ -373,7 +373,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "input-mouse",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.75" y="1.25" width="8.5" height="13.5" rx="4.05" /><path d="M8 3.75V6" /></g>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.8 1.25L8.2 1.25C11.372 1.25 12.25 2.128 12.25 5.3L12.25 10.7C12.25 13.872 11.372 14.75 8.2 14.75L7.8 14.75C4.628 14.75 3.75 13.872 3.75 10.7L3.75 5.3C3.75 2.128 4.628 1.25 7.8 1.25Z" /><path d="M8 3.75V6" /></g>"##,
     ),
     (
         "devices",
@@ -458,7 +458,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "actions",
         "view-app-grid",
-        r##"<rect x="0.875" y="0.875" width="3" height="3" rx=".6" fill="#2e3436" /><rect x="6.5" y="0.875" width="3" height="3" rx=".6" fill="#2e3436" /><rect x="12.125" y="0.875" width="3" height="3" rx=".6" fill="#2e3436" /><rect x="0.875" y="6.5" width="3" height="3" rx=".6" fill="#2e3436" /><rect x="6.5" y="6.5" width="3" height="3" rx=".6" fill="#2e3436" /><rect x="12.125" y="6.5" width="3" height="3" rx=".6" fill="#2e3436" /><rect x="0.875" y="12.125" width="3" height="3" rx=".6" fill="#2e3436" /><rect x="6.5" y="12.125" width="3" height="3" rx=".6" fill="#2e3436" /><rect x="12.125" y="12.125" width="3" height="3" rx=".6" fill="#2e3436" />"##,
+        r##"<path d="M1.475 0.875L3.275 0.875C3.745 0.875 3.875 1.005 3.875 1.475L3.875 3.275C3.875 3.745 3.745 3.875 3.275 3.875L1.475 3.875C1.005 3.875 0.875 3.745 0.875 3.275L0.875 1.475C0.875 1.005 1.005 0.875 1.475 0.875Z" fill="#2e3436" /><path d="M7.1 0.875L8.9 0.875C9.37 0.875 9.5 1.005 9.5 1.475L9.5 3.275C9.5 3.745 9.37 3.875 8.9 3.875L7.1 3.875C6.63 3.875 6.5 3.745 6.5 3.275L6.5 1.475C6.5 1.005 6.63 0.875 7.1 0.875Z" fill="#2e3436" /><path d="M12.725 0.875L14.525 0.875C14.995 0.875 15.125 1.005 15.125 1.475L15.125 3.275C15.125 3.745 14.995 3.875 14.525 3.875L12.725 3.875C12.255 3.875 12.125 3.745 12.125 3.275L12.125 1.475C12.125 1.005 12.255 0.875 12.725 0.875Z" fill="#2e3436" /><path d="M1.475 6.5L3.275 6.5C3.745 6.5 3.875 6.63 3.875 7.1L3.875 8.9C3.875 9.37 3.745 9.5 3.275 9.5L1.475 9.5C1.005 9.5 0.875 9.37 0.875 8.9L0.875 7.1C0.875 6.63 1.005 6.5 1.475 6.5Z" fill="#2e3436" /><path d="M7.1 6.5L8.9 6.5C9.37 6.5 9.5 6.63 9.5 7.1L9.5 8.9C9.5 9.37 9.37 9.5 8.9 9.5L7.1 9.5C6.63 9.5 6.5 9.37 6.5 8.9L6.5 7.1C6.5 6.63 6.63 6.5 7.1 6.5Z" fill="#2e3436" /><path d="M12.725 6.5L14.525 6.5C14.995 6.5 15.125 6.63 15.125 7.1L15.125 8.9C15.125 9.37 14.995 9.5 14.525 9.5L12.725 9.5C12.255 9.5 12.125 9.37 12.125 8.9L12.125 7.1C12.125 6.63 12.255 6.5 12.725 6.5Z" fill="#2e3436" /><path d="M1.475 12.125L3.275 12.125C3.745 12.125 3.875 12.255 3.875 12.725L3.875 14.525C3.875 14.995 3.745 15.125 3.275 15.125L1.475 15.125C1.005 15.125 0.875 14.995 0.875 14.525L0.875 12.725C0.875 12.255 1.005 12.125 1.475 12.125Z" fill="#2e3436" /><path d="M7.1 12.125L8.9 12.125C9.37 12.125 9.5 12.255 9.5 12.725L9.5 14.525C9.5 14.995 9.37 15.125 8.9 15.125L7.1 15.125C6.63 15.125 6.5 14.995 6.5 14.525L6.5 12.725C6.5 12.255 6.63 12.125 7.1 12.125Z" fill="#2e3436" /><path d="M12.725 12.125L14.525 12.125C14.995 12.125 15.125 12.255 15.125 12.725L15.125 14.525C15.125 14.995 14.995 15.125 14.525 15.125L12.725 15.125C12.255 15.125 12.125 14.995 12.125 14.525L12.125 12.725C12.125 12.255 12.255 12.125 12.725 12.125Z" fill="#2e3436" />"##,
     ),
     (
         "actions",
@@ -656,6 +656,66 @@ pub const ICONS: &[(&str, &str, &str)] = &[
         r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.25 3.25H3.5A1.75 1.75 0 0 0 1.75 5V12.5A1.75 1.75 0 0 0 3.5 14.25H11A1.75 1.75 0 0 0 12.75 12.5V8.75" /><path d="M8.25 7.75L14.25 1.75M10.25 1.75H14.25V5.75" /></g>"##,
     ),
     (
+        "actions",
+        "action-unavailable",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.75" /><path d="M3.25 3.25L12.75 12.75" /></g>"##,
+    ),
+    (
+        "actions",
+        "process-stop",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.25 1.25H10.75L14.75 5.25V10.75L10.75 14.75H5.25L1.25 10.75V5.25Z" /><path d="M5.75 5.75L10.25 10.25M10.25 5.75L5.75 10.25" /></g>"##,
+    ),
+    (
+        "actions",
+        "view-restore",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 1.25V4A1.5 1.5 0 0 1 4 5.5H1.25M14.75 5.5H12A1.5 1.5 0 0 1 10.5 4V1.25M10.5 14.75V12A1.5 1.5 0 0 1 12 10.5H14.75M1.25 10.5H4A1.5 1.5 0 0 1 5.5 12V14.75" /></g>"##,
+    ),
+    (
+        "actions",
+        "edit-find-replace",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.25" cy="5.25" r="3.75" /><path d="M7.9 7.9L9.75 9.75" /><path d="M14.5 6.5V11A1.75 1.75 0 0 1 12.75 12.75H6.25M8.25 11L6.25 12.75L8.25 14.5" /></g>"##,
+    ),
+    (
+        "actions",
+        "media-eject",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.75L14.25 9.5H1.75ZM2 13.25H14" /></g>"##,
+    ),
+    (
+        "actions",
+        "document-new",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 14.75H2.25V1.25H8.25L12.25 5.25V8.25M8.25 1.25V5.25H12.25" /><path d="M12.25 10.25V14.75M10 12.5H14.5" /></g>"##,
+    ),
+    (
+        "actions",
+        "edit-cut",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.25" cy="12.25" r="2.25" /><circle cx="11.75" cy="12.25" r="2.25" /><path d="M5.85 10.65L12.25 2M10.15 10.65L3.75 2" /></g>"##,
+    ),
+    (
+        "actions",
+        "folder-new",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4.25A1.5 1.5 0 0 1 3 2.75H6.5L8 4.25H13A1.5 2 0 0 1 14.5 6.25V12.75A1.5 1.5 0 0 1 13 14.25H3A1.5 1.5 0 0 1 1.5 12.75Z" /><path d="M8 7V11.5M5.75 9.25H10.25" /></g>"##,
+    ),
+    (
+        "actions",
+        "go-jump",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13.5V7.25A4.75 4.75 0 0 1 11.5 7.25V12.5M8.5 9.5L11.5 12.5L14.5 9.5" /></g>"##,
+    ),
+    (
+        "actions",
+        "media-view-subtitles",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.188 2.75L12.812 2.75C14.188 2.75 14.75 3.062 14.75 4.438L14.75 11.562C14.75 12.938 14.188 13.25 12.812 13.25L3.188 13.25C1.812 13.25 1.25 12.938 1.25 11.562L1.25 4.438C1.25 3.062 1.812 2.75 3.188 2.75Z" /><path d="M4.25 7.75H11.75M5.25 10.5H10.75" /></g>"##,
+    ),
+    (
+        "actions",
+        "zoom-in",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.75" cy="6.75" r="5.25" /><path d="M10.75 10.75L14.5 14.5M6.75 4.75V8.75M4.75 6.75H8.75" /></g>"##,
+    ),
+    (
+        "actions",
+        "zoom-out",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.75" cy="6.75" r="5.25" /><path d="M10.75 10.75L14.5 14.5M4.75 6.75H8.75" /></g>"##,
+    ),
+    (
         "status",
         "audio-volume-muted",
         r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.25 6.25V9.75H3.5L6 12.25V3.75L3.5 6.25Z" /><path d="M9.75 5.75L14.25 10.25M14.25 5.75L9.75 10.25" /></g>"##,
@@ -678,7 +738,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "status",
         "microphone-disabled",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="1.25" width="3.5" height="7" rx="1.75" /><path d="M2 7.25A4.25 4.25 0 0 0 10.5 7.25M6.25 11.5V14.5" /><path d="M11.25 10.75L14.5 14M14.5 10.75L11.25 14" /></g>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 1.25C7.621 1.25 8 1.629 8 3L8 6.5C8 7.871 7.621 8.25 6.25 8.25C4.879 8.25 4.5 7.871 4.5 6.5L4.5 3C4.5 1.629 4.879 1.25 6.25 1.25Z" /><path d="M2 7.25A4.25 4.25 0 0 0 10.5 7.25M6.25 11.5V14.5" /><path d="M11.25 10.75L14.5 14M14.5 10.75L11.25 14" /></g>"##,
     ),
     (
         "status",
@@ -758,7 +818,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "status",
         "network-wireless-encrypted",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.25 4.05A9.72 9.72 0 0 1 14.75 4.05M3.572 6.65A6.48 6.48 0 0 1 12.428 6.65" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 10.75V9.5A1.4 1.4 0 0 1 9.4 9.5V10.75" /></g><rect x="5.5" y="10.75" width="5" height="4" rx="0.9" fill="#2e3436" />"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.25 4.05A9.72 9.72 0 0 1 14.75 4.05M3.572 6.65A6.48 6.48 0 0 1 12.428 6.65" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 10.75V9.5A1.4 1.4 0 0 1 9.4 9.5V10.75" /></g><path d="M6.4 10.75L9.6 10.75C10.305 10.75 10.5 10.945 10.5 11.65L10.5 13.85C10.5 14.555 10.305 14.75 9.6 14.75L6.4 14.75C5.695 14.75 5.5 14.555 5.5 13.85L5.5 11.65C5.5 10.945 5.695 10.75 6.4 10.75Z" fill="#2e3436" />"##,
     ),
     (
         "status",
@@ -868,7 +928,7 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "status",
         "rotation-locked",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.818 5.991A6.5 6.5 0 0 1 13.512 4.556M14.182 10.009A6.5 6.5 0 0 1 2.488 11.444" /><path d="M13.512 2V4.556H11.25M2.488 14V11.444H4.75" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 7.75V6.55A1.25 1.25 0 0 1 9.25 6.55V7.75" /></g><rect x="5.85" y="7.75" width="4.3" height="3.2" rx="0.75" fill="#2e3436" />"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.818 5.991A6.5 6.5 0 0 1 13.512 4.556M14.182 10.009A6.5 6.5 0 0 1 2.488 11.444" /><path d="M13.512 2V4.556H11.25M2.488 14V11.444H4.75" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 7.75V6.55A1.25 1.25 0 0 1 9.25 6.55V7.75" /></g><path d="M6.6 7.75L9.4 7.75C9.987 7.75 10.15 7.913 10.15 8.5L10.15 10.2C10.15 10.787 9.987 10.95 9.4 10.95L6.6 10.95C6.013 10.95 5.85 10.787 5.85 10.2L5.85 8.5C5.85 7.913 6.013 7.75 6.6 7.75Z" fill="#2e3436" />"##,
     ),
     (
         "status",
@@ -928,27 +988,62 @@ pub const ICONS: &[(&str, &str, &str)] = &[
     (
         "status",
         "battery-empty",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g><path d="M3.5 5.35L10.25 5.35C10.759 5.35 10.9 5.491 10.9 6L10.9 10C10.9 10.509 10.759 10.65 10.25 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436" fill-opacity=".3"/>"##,
     ),
     (
         "status",
         "battery-caution",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g><rect x="2.85" y="5.35" width="1.65" height="5.3" rx="0.65" fill="#2e3436"/>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g><path d="M3.5 5.35L10.25 5.35C10.759 5.35 10.9 5.491 10.9 6L10.9 10C10.9 10.509 10.759 10.65 10.25 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436" fill-opacity=".3"/><path d="M3.5 5.35L3.85 5.35C4.359 5.35 4.5 5.491 4.5 6L4.5 10C4.5 10.509 4.359 10.65 3.85 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436"/>"##,
     ),
     (
         "status",
         "battery-low",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g><rect x="2.85" y="5.35" width="3.2" height="5.3" rx="0.65" fill="#2e3436"/>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g><path d="M3.5 5.35L10.25 5.35C10.759 5.35 10.9 5.491 10.9 6L10.9 10C10.9 10.509 10.759 10.65 10.25 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436" fill-opacity=".3"/><path d="M3.5 5.35L5.4 5.35C5.909 5.35 6.05 5.491 6.05 6L6.05 10C6.05 10.509 5.909 10.65 5.4 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436"/>"##,
     ),
     (
         "status",
         "battery-good",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g><rect x="2.85" y="5.35" width="5.6" height="5.3" rx="0.65" fill="#2e3436"/>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g><path d="M3.5 5.35L10.25 5.35C10.759 5.35 10.9 5.491 10.9 6L10.9 10C10.9 10.509 10.759 10.65 10.25 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436" fill-opacity=".3"/><path d="M3.5 5.35L7.8 5.35C8.309 5.35 8.45 5.491 8.45 6L8.45 10C8.45 10.509 8.309 10.65 7.8 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436"/>"##,
     ),
     (
         "status",
         "battery-full",
-        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g><rect x="2.85" y="5.35" width="8.05" height="5.3" rx="0.65" fill="#2e3436"/>"##,
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.50 3.75L10.25 3.75C12.01 3.75 12.50 4.24 12.50 6.00L12.50 10.00C12.50 11.76 12.01 12.25 10.25 12.25L3.50 12.25C1.74 12.25 1.25 11.76 1.25 10.00L1.25 6.00C1.25 4.24 1.74 3.75 3.50 3.75z"/><path d="M14.75 6.75v2.5"/></g><path d="M3.5 5.35L10.25 5.35C10.759 5.35 10.9 5.491 10.9 6L10.9 10C10.9 10.509 10.759 10.65 10.25 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436"/>"##,
+    ),
+    (
+        "status",
+        "battery-empty-charging",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 3.75L7.5 3.75C9.262 3.75 9.75 4.238 9.75 6L9.75 10C9.75 11.762 9.262 12.25 7.5 12.25L3.5 12.25C1.738 12.25 1.25 11.762 1.25 10L1.25 6C1.25 4.238 1.738 3.75 3.5 3.75Z"/></g><path d="M3.5 5.35L7.5 5.35C8.009 5.35 8.15 5.491 8.15 6L8.15 10C8.15 10.509 8.009 10.65 7.5 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436" fill-opacity=".3"/><path d="M13.85 3.25L11.5 8.35H13.4L12.65 12.75L15.25 7.65H13.35Z" fill="#2e3436"/>"##,
+    ),
+    (
+        "status",
+        "battery-caution-charging",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 3.75L7.5 3.75C9.262 3.75 9.75 4.238 9.75 6L9.75 10C9.75 11.762 9.262 12.25 7.5 12.25L3.5 12.25C1.738 12.25 1.25 11.762 1.25 10L1.25 6C1.25 4.238 1.738 3.75 3.5 3.75Z"/></g><path d="M3.5 5.35L7.5 5.35C8.009 5.35 8.15 5.491 8.15 6L8.15 10C8.15 10.509 8.009 10.65 7.5 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436" fill-opacity=".3"/><path d="M3.5 5.35L3.55 5.35C4.059 5.35 4.2 5.491 4.2 6L4.2 10C4.2 10.509 4.059 10.65 3.55 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436"/><path d="M13.85 3.25L11.5 8.35H13.4L12.65 12.75L15.25 7.65H13.35Z" fill="#2e3436"/>"##,
+    ),
+    (
+        "status",
+        "battery-low-charging",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 3.75L7.5 3.75C9.262 3.75 9.75 4.238 9.75 6L9.75 10C9.75 11.762 9.262 12.25 7.5 12.25L3.5 12.25C1.738 12.25 1.25 11.762 1.25 10L1.25 6C1.25 4.238 1.738 3.75 3.5 3.75Z"/></g><path d="M3.5 5.35L7.5 5.35C8.009 5.35 8.15 5.491 8.15 6L8.15 10C8.15 10.509 8.009 10.65 7.5 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436" fill-opacity=".3"/><path d="M3.5 5.35L4.6 5.35C5.109 5.35 5.25 5.491 5.25 6L5.25 10C5.25 10.509 5.109 10.65 4.6 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436"/><path d="M13.85 3.25L11.5 8.35H13.4L12.65 12.75L15.25 7.65H13.35Z" fill="#2e3436"/>"##,
+    ),
+    (
+        "status",
+        "battery-good-charging",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 3.75L7.5 3.75C9.262 3.75 9.75 4.238 9.75 6L9.75 10C9.75 11.762 9.262 12.25 7.5 12.25L3.5 12.25C1.738 12.25 1.25 11.762 1.25 10L1.25 6C1.25 4.238 1.738 3.75 3.5 3.75Z"/></g><path d="M3.5 5.35L7.5 5.35C8.009 5.35 8.15 5.491 8.15 6L8.15 10C8.15 10.509 8.009 10.65 7.5 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436" fill-opacity=".3"/><path d="M3.5 5.35L6.05 5.35C6.559 5.35 6.7 5.491 6.7 6L6.7 10C6.7 10.509 6.559 10.65 6.05 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436"/><path d="M13.85 3.25L11.5 8.35H13.4L12.65 12.75L15.25 7.65H13.35Z" fill="#2e3436"/>"##,
+    ),
+    (
+        "status",
+        "battery-full-charging",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 3.75L7.5 3.75C9.262 3.75 9.75 4.238 9.75 6L9.75 10C9.75 11.762 9.262 12.25 7.5 12.25L3.5 12.25C1.738 12.25 1.25 11.762 1.25 10L1.25 6C1.25 4.238 1.738 3.75 3.5 3.75Z"/></g><path d="M3.5 5.35L7.5 5.35C8.009 5.35 8.15 5.491 8.15 6L8.15 10C8.15 10.509 8.009 10.65 7.5 10.65L3.5 10.65C2.991 10.65 2.85 10.509 2.85 10L2.85 6C2.85 5.491 2.991 5.35 3.5 5.35Z" fill="#2e3436"/><path d="M13.85 3.25L11.5 8.35H13.4L12.65 12.75L15.25 7.65H13.35Z" fill="#2e3436"/>"##,
+    ),
+    (
+        "status",
+        "dialog-password",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.75" cy="8" r="3.25" /><path d="M8 8H14.5M11.5 8V10.75M14.25 8V10.25" /></g>"##,
+    ),
+    (
+        "status",
+        "starred",
+        r##"<path d="M8 1.25L10.25 5.372L14.75 6.053L11.369 9.35L12.169 14L8 11.763L3.831 14L4.631 9.35L1.25 6.053L5.75 5.372Z" fill="#2e3436" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />"##,
     ),
     (
         "status",
@@ -1029,6 +1124,11 @@ pub const ICONS: &[(&str, &str, &str)] = &[
         "emblems",
         "emblem-system",
         r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.065 6.702L14.719 6.933L14.719 9.067L13.065 9.298L12.5 10.669L13.505 11.998L11.998 13.505L10.669 12.5L9.298 13.065L9.067 14.719L6.933 14.719L6.702 13.065L5.331 12.5L4.002 13.505L2.495 11.998L3.5 10.669L2.935 9.298L1.281 9.067L1.281 6.933L2.935 6.702L3.5 5.331L2.495 4.002L4.002 2.495L5.331 3.5L6.702 2.935L6.933 1.281L9.067 1.281L9.298 2.935L10.669 3.5L11.998 2.495L13.505 4.002L12.5 5.331Z" /><circle cx="8" cy="8" r="2" /></g>"##,
+    ),
+    (
+        "emblems",
+        "emblem-synchronizing",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.75A6.385 6.385 0 0 1 13.595 4.75M14 10.25A6.385 6.385 0 0 1 2.405 11.25" /><path d="M13.595 1.5V4.75H10.25M2.405 14.5V11.25H5.75" /></g>"##,
     ),
     (
         "emotes",
@@ -1154,7 +1254,7 @@ pub const APPS: &[(&str, &str)] = &[
 ];
 
 /// The app grid's squares on the 24 grid, thinner than the 16 grid's grown.
-pub const APP_GRID_24: &str = r##"<rect x="1.188" y="1.188" width="2.375" height="2.375" rx=".5" fill="#2e3436" /><rect x="6.812" y="1.188" width="2.375" height="2.375" rx=".5" fill="#2e3436" /><rect x="12.438" y="1.188" width="2.375" height="2.375" rx=".5" fill="#2e3436" /><rect x="1.188" y="6.812" width="2.375" height="2.375" rx=".5" fill="#2e3436" /><rect x="6.812" y="6.812" width="2.375" height="2.375" rx=".5" fill="#2e3436" /><rect x="12.438" y="6.812" width="2.375" height="2.375" rx=".5" fill="#2e3436" /><rect x="1.188" y="12.438" width="2.375" height="2.375" rx=".5" fill="#2e3436" /><rect x="6.812" y="12.438" width="2.375" height="2.375" rx=".5" fill="#2e3436" /><rect x="12.438" y="12.438" width="2.375" height="2.375" rx=".5" fill="#2e3436" />"##;
+pub const APP_GRID_24: &str = r##"<path d="M1.688 1.188L3.063 1.188C3.455 1.188 3.563 1.296 3.563 1.688L3.563 3.063C3.563 3.455 3.455 3.563 3.063 3.563L1.688 3.563C1.296 3.563 1.188 3.455 1.188 3.063L1.188 1.688C1.188 1.296 1.296 1.188 1.688 1.188Z" fill="#2e3436" /><path d="M7.312 1.188L8.687 1.188C9.079 1.188 9.187 1.296 9.187 1.688L9.187 3.063C9.187 3.455 9.079 3.563 8.687 3.563L7.312 3.563C6.92 3.563 6.812 3.455 6.812 3.063L6.812 1.688C6.812 1.296 6.92 1.188 7.312 1.188Z" fill="#2e3436" /><path d="M12.938 1.188L14.313 1.188C14.705 1.188 14.813 1.296 14.813 1.688L14.813 3.063C14.813 3.455 14.705 3.563 14.313 3.563L12.938 3.563C12.546 3.563 12.438 3.455 12.438 3.063L12.438 1.688C12.438 1.296 12.546 1.188 12.938 1.188Z" fill="#2e3436" /><path d="M1.688 6.812L3.063 6.812C3.455 6.812 3.563 6.92 3.563 7.312L3.563 8.687C3.563 9.079 3.455 9.187 3.063 9.187L1.688 9.187C1.296 9.187 1.188 9.079 1.188 8.687L1.188 7.312C1.188 6.92 1.296 6.812 1.688 6.812Z" fill="#2e3436" /><path d="M7.312 6.812L8.687 6.812C9.079 6.812 9.187 6.92 9.187 7.312L9.187 8.687C9.187 9.079 9.079 9.187 8.687 9.187L7.312 9.187C6.92 9.187 6.812 9.079 6.812 8.687L6.812 7.312C6.812 6.92 6.92 6.812 7.312 6.812Z" fill="#2e3436" /><path d="M12.938 6.812L14.313 6.812C14.705 6.812 14.813 6.92 14.813 7.312L14.813 8.687C14.813 9.079 14.705 9.187 14.313 9.187L12.938 9.187C12.546 9.187 12.438 9.079 12.438 8.687L12.438 7.312C12.438 6.92 12.546 6.812 12.938 6.812Z" fill="#2e3436" /><path d="M1.688 12.438L3.063 12.438C3.455 12.438 3.563 12.546 3.563 12.938L3.563 14.313C3.563 14.705 3.455 14.813 3.063 14.813L1.688 14.813C1.296 14.813 1.188 14.705 1.188 14.313L1.188 12.938C1.188 12.546 1.296 12.438 1.688 12.438Z" fill="#2e3436" /><path d="M7.312 12.438L8.687 12.438C9.079 12.438 9.187 12.546 9.187 12.938L9.187 14.313C9.187 14.705 9.079 14.813 8.687 14.813L7.312 14.813C6.92 14.813 6.812 14.705 6.812 14.313L6.812 12.938C6.812 12.546 6.92 12.438 7.312 12.438Z" fill="#2e3436" /><path d="M12.938 12.438L14.313 12.438C14.705 12.438 14.813 12.546 14.813 12.938L14.813 14.313C14.813 14.705 14.705 14.813 14.313 14.813L12.938 14.813C12.546 14.813 12.438 14.705 12.438 14.313L12.438 12.938C12.438 12.546 12.546 12.438 12.938 12.438Z" fill="#2e3436" />"##;
 
 /// Names drawn as another icon, linked to it: context, name and target.
 pub const LINKS: &[(&str, &str, &str)] = &[
@@ -1164,7 +1264,14 @@ pub const LINKS: &[(&str, &str, &str)] = &[
         "microphone-sensitivity-muted",
         "microphone-disabled",
     ),
+    ("status", "network-offline", "network-wired-disconnected"),
+    ("status", "non-starred", "../places/folder-favorites"),
     ("status", "disk", "../devices/drive-harddisk"),
+    (
+        "categories",
+        "preferences-desktop-display",
+        "../devices/video-display",
+    ),
     (
         "categories",
         "preferences-desktop-font",
@@ -1185,7 +1292,11 @@ pub const LINKS: &[(&str, &str, &str)] = &[
         "utilities-terminal",
         "../mimetypes/application-x-executable",
     ),
+    ("actions", "document-open", "../places/folder-open"),
+    ("actions", "document-open-recent", "../emotes/emoji-recent"),
+    ("actions", "edit-find", "system-search"),
     ("actions", "help-about", "../status/dialog-information"),
+    ("devices", "audio-card", "audio-speakers"),
     ("devices", "media-removable", "drive-removable-media"),
     ("devices", "audio-input-microphone", "microphone"),
     ("devices", "printer-network", "printer"),

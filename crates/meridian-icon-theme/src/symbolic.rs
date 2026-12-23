@@ -91,3 +91,6 @@ pub fn write(theme: &Theme, icons: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
