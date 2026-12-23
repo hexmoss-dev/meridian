@@ -127,7 +127,7 @@ impl BakeKey {
     }
 }
 
-fn emit_cluster_members(
+pub(super) fn emit_cluster_members(
     renderer: &mut Renderer,
     view: &BackdropView<'_>,
     slots: &mut HashMap<Id, PaneSlots>,
@@ -238,7 +238,7 @@ pub(super) fn glaze_cluster(
         return Vec::new();
     };
     let view = glazed.view();
-    let oversized = !whole.contains_rect(view.area);
+    let oversized = !whole.contains_rect(view.content_area);
     let ctx = (
         target,
         whole,
@@ -365,7 +365,7 @@ fn build_glazed_elements(
     )
 }
 
-fn backdrop_fourcc(target: &Target) -> DrmFourcc {
+pub(super) fn backdrop_fourcc(target: &Target) -> DrmFourcc {
     if *target == Target::SDR {
         DrmFourcc::Abgr8888
     } else {

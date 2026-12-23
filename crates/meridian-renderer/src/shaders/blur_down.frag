@@ -7,6 +7,11 @@ uniform vec2 texel;
 // How far out the points around the pixel are, as a share of a texel: less
 // than one blurs less.
 uniform float spread;
+#if defined(ATLAS)
+// Inclusive texel-center UV clamp bounds (min_u, min_v, max_u, max_v) of one
+// packed atlas slot, keeping every tap isolated from neighboring slots.
+uniform vec4 uv_bounds;
+#endif
 
 //_FIRST_
 
@@ -14,7 +19,11 @@ uniform float spread;
 // its edges. The first pass reads what was drawn, encoded, and takes it to
 // light, which the rest of the chain holds.
 vec4 at(vec2 coords) {
+#if defined(ATLAS)
+    vec4 color = texture2D(tex, clamp(coords, uv_bounds.xy, uv_bounds.zw));
+#else
     vec4 color = texture2D(tex, clamp(coords, texel * 0.5, 1.0 - texel * 0.5));
+#endif
 #if defined(FIRST)
     color = to_light(color);
 #endif

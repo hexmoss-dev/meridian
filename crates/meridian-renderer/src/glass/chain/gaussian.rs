@@ -9,7 +9,7 @@ use crate::{
 const MAX_GAUSSIAN_TAPS: usize = 24;
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct GaussianKernel {
+pub(in crate::glass) struct GaussianKernel {
     pub(super) deviation: f32,
     reach: i32,
     center_weight: f32,
@@ -43,8 +43,30 @@ pub(crate) fn gaussian_params(
 }
 
 impl GaussianKernel {
-    pub(super) fn new(deviation: f32) -> Self {
+    pub(in crate::glass) fn new(deviation: f32) -> Self {
         Self::for_deviation(deviation.clamp(0.25, 8.0))
+    }
+
+    pub(in crate::glass) fn atlas_params(
+        &self,
+        texel: [f32; 2],
+        axis: [f32; 2],
+        linear_input: bool,
+        uv_bounds: [f32; 4],
+    ) -> crate::gpu::programs::gaussian_atlas::Params {
+        let (pair_count, taps) = if linear_input {
+            (self.paired_count, self.paired_taps)
+        } else {
+            (self.unpaired_count, self.unpaired_taps)
+        };
+        crate::gpu::programs::gaussian_atlas::Params {
+            texel,
+            axis,
+            center_weight: self.center_weight,
+            pair_count,
+            taps,
+            uv_bounds,
+        }
     }
 
     fn for_deviation(deviation: f32) -> Self {

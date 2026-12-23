@@ -437,6 +437,35 @@ impl Backdrop {
         Ok(true)
     }
 
+    /// Whether `below` within `within` and `clear` match the exact elements
+    /// last rendered into this backdrop, so redraw and reblur can be skipped
+    /// without mutating its damage tracker.
+    pub fn is_unchanged(
+        &self,
+        below: &[OutputElement],
+        within: Rectangle<i32, Physical>,
+        clear: [f32; 4],
+    ) -> bool {
+        let Storage::Full { damage, .. } = &self.storage else {
+            return false;
+        };
+        if !self.drawn || self.last_clear != Some(clear.map(f32::to_bits)) {
+            return false;
+        }
+        let Some(within) = within.intersection(self.area) else {
+            return true;
+        };
+        let offset = Point::from((-self.area.loc.x, -self.area.loc.y));
+        let local_within = Rectangle::new(within.loc + offset, within.size);
+        let valid = self
+            .valid
+            .unwrap_or_else(|| Rectangle::from_size(self.area.size));
+        if !valid.contains_rect(local_within) {
+            return false;
+        }
+        elements_match(damage.elements(), below, within, offset)
+    }
+
     /// What is behind the glass before blurring, in physical pixels over
     /// `self.area`, and its change history.
     pub fn behind(&self) -> (&Texture, &Rc<History>) {
@@ -542,7 +571,48 @@ fn restrict_drawn_to_within(
     skipped_outside
 }
 
-fn buffer_rects(
+/// Whether `below` clipped to `within` and shifted by `offset` matches `prev`
+/// element-for-element (including texture content revisions).
+pub fn elements_match(
+    prev: &[OutputElement],
+    below: &[OutputElement],
+    within: Rectangle<i32, Physical>,
+    offset: Point<i32, Physical>,
+) -> bool {
+    let mut prev_iter = prev.iter();
+    for element in below {
+        if !element.area().is_some_and(|bounds| bounds.overlaps(within)) {
+            continue;
+        }
+        let Some(last) = prev_iter.next() else {
+            return false;
+        };
+        let shifted = element.clone().clipped(within).moved(offset);
+        if shifted.id != last.id
+            || !shifted.same_as(last)
+            || shifted.content_counts() != last.content_counts()
+        {
+            return false;
+        }
+    }
+    prev_iter.next().is_none()
+}
+
+/// Snapshots bare, clipped, area-local copies of `below` overlapping `area`
+/// for subsequent [`elements_match`] checks without holding client buffers.
+pub fn snapshot_below(
+    below: &[OutputElement],
+    area: Rectangle<i32, Physical>,
+) -> Vec<OutputElement> {
+    let offset = Point::from((-area.loc.x, -area.loc.y));
+    below
+        .iter()
+        .filter(|element| element.area().is_some_and(|bounds| bounds.overlaps(area)))
+        .map(|element| element.bare().clipped(area).moved(offset))
+        .collect()
+}
+
+pub(super) fn buffer_rects(
     rects: impl IntoIterator<Item = Rectangle<i32, Physical>>,
 ) -> Vec<Rectangle<i32, Buffer>> {
     rects

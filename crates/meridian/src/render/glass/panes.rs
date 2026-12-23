@@ -3,9 +3,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use foldhash::HashMap;
+use foldhash::{HashMap, HashSet};
 use meridian_kms::drm::buffer::DrmFourcc;
-use meridian_renderer::glass::{SLACK, backdrop::Backdrop, gauge::Gauge};
+use meridian_renderer::glass::{
+    SLACK,
+    atlas::{AtlasLayout, BlurAtlas, PackedSlot, blur_unit as atlas_blur_unit},
+    backdrop::Backdrop,
+    gauge::Gauge,
+};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
 use super::bake::PaneSlots;
@@ -34,6 +39,9 @@ const MAX_SOLID_CACHE: usize = 16;
 // Subpixel rounding slack around an intra-window backdrop so 1-2 px jitter
 // on fractional-scale drags stays inside the populated valid area.
 pub(super) const INTRA_WINDOW_JITTER_SLACK: i32 = 2;
+// Maximum cached multi-region scratch blur atlases retained across frames
+// (one per active blur bucket/format, expiring after SPARE_FOR when unused).
+pub(super) const MAX_BLUR_ATLASES: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SolidKey {
@@ -47,6 +55,8 @@ struct SolidKey {
 #[derive(Debug, Default)]
 pub struct Panes {
     pub(super) surfaces: HashMap<Id, Glazed>,
+    pub(super) atlases: Vec<ScratchAtlas>,
+    pub(super) atlas_surfaces: HashMap<Id, AtlasGlazed>,
     pub(super) slots: HashMap<Id, PaneSlots>,
     pub(super) spare: Vec<(Backdrop, Instant)>,
     solid_cache: HashMap<SolidKey, Texture>,
@@ -67,17 +77,30 @@ impl Panes {
 
     /// When the backdrop of glass gone is let go of, if one is kept.
     pub fn spare_until(&self) -> Option<Instant> {
-        self.spare.iter().map(|(_, since)| *since + SPARE_FOR).min()
+        self.spare
+            .iter()
+            .map(|(_, since)| *since + SPARE_FOR)
+            .chain(
+                self.atlases
+                    .iter()
+                    .filter(|scratch| !scratch.in_use)
+                    .map(|scratch| scratch.last_used + SPARE_FOR),
+            )
+            .min()
     }
 
     /// Lets go of the backdrop of glass gone once it was kept its while.
     pub fn let_go_of_spare(&mut self, now: Instant) {
         self.spare
             .retain(|(_, since)| now.saturating_duration_since(*since) < SPARE_FOR);
+        self.atlases.retain(|scratch| {
+            scratch.in_use || now.saturating_duration_since(scratch.last_used) < SPARE_FOR
+        });
     }
 
     pub fn let_go_of_spare_at_once(&mut self) {
         self.spare.clear();
+        self.atlases.retain(|scratch| scratch.in_use);
     }
 
     /// Drops all cached glass backdrops, gauges, and tints.
@@ -91,9 +114,99 @@ impl Panes {
     /// while keeping luminance gauges and window tint samplers intact.
     pub fn clear_backdrops(&mut self) {
         self.surfaces.clear();
+        self.atlas_surfaces.clear();
+        self.atlases.clear();
         self.slots.clear();
         self.spare.clear();
         self.solid_cache.clear();
+    }
+
+    pub(super) fn refresh_atlas_usage(&mut self, now: Instant) {
+        for scratch in &mut self.atlases {
+            let active = self.atlas_surfaces.values().any(|entry| {
+                entry.atlas_id == scratch.id && entry.generation == scratch.atlas.generation()
+            });
+            if scratch.in_use && !active {
+                scratch.last_used = now;
+            }
+            scratch.in_use = active;
+        }
+        self.let_go_of_spare(now);
+    }
+
+    pub(super) fn acquire_atlas(
+        &mut self,
+        renderer: &mut Renderer,
+        layout: &AtlasLayout,
+        blur: (u32, f32),
+        fourcc: DrmFourcc,
+        protected: &HashSet<Id>,
+        now: Instant,
+    ) -> Result<Option<usize>, VulkanError> {
+        let reusable = self
+            .atlases
+            .iter()
+            .enumerate()
+            .filter(|(_, scratch)| {
+                !protected.contains(&scratch.id)
+                    && scratch.atlas.can_reuse(renderer, layout, blur, fourcc)
+            })
+            .min_by_key(|(_, scratch)| {
+                let sz = scratch.atlas.size();
+                i64::from(sz.w) * i64::from(sz.h)
+            })
+            .map(|(idx, _)| idx);
+        if let Some(idx) = reusable {
+            let scratch = &mut self.atlases[idx];
+            scratch.last_used = now;
+            scratch.in_use = true;
+            return Ok(Some(idx));
+        }
+        if self.atlases.len() < MAX_BLUR_ATLASES {
+            let atlas = BlurAtlas::new(renderer, layout.texture_size, blur, fourcc)?;
+            self.atlases.push(ScratchAtlas {
+                id: Id::new(),
+                atlas,
+                last_used: now,
+                in_use: true,
+            });
+            return Ok(Some(self.atlases.len() - 1));
+        }
+        let Some((evict_idx, _)) = self
+            .atlases
+            .iter()
+            .enumerate()
+            .filter(|(_, scratch)| !protected.contains(&scratch.id))
+            .min_by_key(|(_, scratch)| (scratch.in_use, scratch.last_used))
+        else {
+            return Ok(None);
+        };
+        let atlas = BlurAtlas::new(renderer, layout.texture_size, blur, fourcc)?;
+        self.atlases[evict_idx] = ScratchAtlas {
+            id: Id::new(),
+            atlas,
+            last_used: now,
+            in_use: true,
+        };
+        Ok(Some(evict_idx))
+    }
+
+    pub(super) fn atlas_view_and_slots(
+        &mut self,
+        anchor: Id,
+    ) -> Option<(BackdropView<'_>, &mut HashMap<Id, PaneSlots>)> {
+        let entry = self.atlas_surfaces.get(&anchor)?;
+        let scratch = self
+            .atlases
+            .iter()
+            .find(|s| s.id == entry.atlas_id && s.atlas.generation() == entry.generation)?;
+        let view = BackdropView::from_atlas(
+            scratch.id,
+            &scratch.atlas,
+            entry.display_area.unwrap_or(entry.slot.virtual_area),
+            entry.display_content.unwrap_or(entry.slot.output_area),
+        );
+        Some((view, &mut self.slots))
     }
 
     pub(super) fn keep(&mut self, backdrop: Backdrop, now: Instant) {
@@ -160,6 +273,7 @@ impl Panes {
         (color, stamp): ([f32; 4], Option<u64>),
     ) -> Result<(), VulkanError> {
         let behind = self.solid_texture(renderer, color, fourcc, false)?;
+        self.atlas_surfaces.remove(&key);
         let blurred = if blur.0 == 0 && blur.1 <= 0.0 {
             behind.clone()
         } else {
@@ -285,6 +399,7 @@ impl Panes {
         key: Id,
         ctx: FitContext,
     ) -> Result<(), VulkanError> {
+        self.atlas_surfaces.remove(&key);
         if self.reuse_existing(renderer, key, ctx)? {
             return Ok(());
         }
@@ -443,6 +558,17 @@ fn has_move_slack(
         needed.size.h,
         whole.size.h,
     )
+}
+
+pub(super) fn aligned_capture_area(
+    needed: Rectangle<i32, Physical>,
+    whole: Rectangle<i32, Physical>,
+    blur: (u32, f32),
+) -> Rectangle<i32, Physical> {
+    let unit = atlas_blur_unit(blur.0, blur.1);
+    let (x, w) = aligned_span(needed.loc.x, needed.size.w, whole.loc.x, whole.size.w, unit);
+    let (y, h) = aligned_span(needed.loc.y, needed.size.h, whole.loc.y, whole.size.h, unit);
+    Rectangle::new((x, y).into(), (w, h).into())
 }
 
 fn aligned_span(start: i32, size: i32, low: i32, length: i32, unit: i32) -> (i32, i32) {
@@ -626,9 +752,35 @@ impl Glazed {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct ScratchAtlas {
+    pub(super) id: Id,
+    pub(super) atlas: BlurAtlas,
+    pub(super) last_used: Instant,
+    pub(super) in_use: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct AtlasGlazed {
+    pub(super) atlas_id: Id,
+    pub(super) generation: u64,
+    pub(super) slot: PackedSlot,
+    pub(super) blur: (u32, f32),
+    pub(super) fourcc: DrmFourcc,
+    pub(super) last_elements: Vec<OutputElement>,
+    pub(super) last_clear: [u32; 4],
+    pub(super) base_within: Option<Rectangle<i32, Physical>>,
+    pub(super) display_area: Option<Rectangle<i32, Physical>>,
+    pub(super) display_content: Option<Rectangle<i32, Physical>>,
+    pub(super) last_stamp: Option<u64>,
+    pub(super) last_below_len: usize,
+    pub(super) last_under_glass: Option<u64>,
+}
+
 pub(super) struct BackdropView<'a> {
     pub(super) id: Id,
     pub(super) area: Rectangle<i32, Physical>,
+    pub(super) content_area: Rectangle<i32, Physical>,
     pub(super) blur: Texture,
     pub(super) blur_history: &'a Rc<History>,
     pub(super) blur_count: u64,
@@ -644,10 +796,28 @@ impl<'a> BackdropView<'a> {
         Self {
             id,
             area,
+            content_area: area,
             blur: backdrop.blurred().clone(),
             blur_history: &backdrop.history,
             blur_count: backdrop.history.count(),
             behind: backdrop.behind(),
+        }
+    }
+
+    pub(super) fn from_atlas(
+        id: Id,
+        atlas: &'a BlurAtlas,
+        area: Rectangle<i32, Physical>,
+        content_area: Rectangle<i32, Physical>,
+    ) -> Self {
+        Self {
+            id,
+            area,
+            content_area,
+            blur: atlas.blurred().clone(),
+            blur_history: atlas.history(),
+            blur_count: atlas.history().count(),
+            behind: atlas.behind(),
         }
     }
 }
@@ -661,6 +831,7 @@ pub(super) fn wallpaper_view(
     BackdropView {
         id: wp.id,
         area,
+        content_area: area,
         blur: wp.blur.clone(),
         blur_history: &wp.history,
         blur_count,

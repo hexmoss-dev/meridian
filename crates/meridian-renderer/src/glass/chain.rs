@@ -4,12 +4,13 @@
 
 mod gaussian;
 
+pub(super) use self::gaussian::GaussianKernel;
 pub(crate) use gaussian::gaussian_params;
 
 use drm_fourcc::DrmFourcc;
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
-use self::gaussian::{GaussianKernel, blur_gaussian, blur_half_from_down0, blur_half_gaussian};
+use self::gaussian::{blur_gaussian, blur_half_from_down0, blur_half_gaussian};
 use crate::{
     geometry::{Physical, Rectangle, Size},
     gpu::{
@@ -674,7 +675,7 @@ impl Chain {
     }
 }
 
-fn up_count(active_halvings: usize, whole: bool) -> usize {
+pub(super) fn up_count(active_halvings: usize, whole: bool) -> usize {
     if whole {
         active_halvings
     } else {
@@ -734,7 +735,7 @@ fn reuse_or_alloc_blur(
     Ok(tex)
 }
 
-fn halved(size: Size<i32, Physical>, times: u32) -> Size<i32, Physical> {
+pub(super) fn halved(size: Size<i32, Physical>, times: u32) -> Size<i32, Physical> {
     let (mut w, mut h) = (size.w.max(1), size.h.max(1));
     for _ in 0..times {
         (w, h) = ((w + 1) / 2, (h + 1) / 2);
@@ -795,15 +796,8 @@ fn blur_pyramid(
     Ok(up_rects)
 }
 
-fn pass_down(
-    renderer: &mut Renderer,
-    from: &Texture,
-    into: &Texture,
-    down_spread: f32,
-    rects: &[Rect],
-) -> Result<(), VulkanError> {
-    let (width, height) = from.size();
-    let spread = if down_spread > 0.0
+pub(super) fn down_pass_spread(down_spread: f32, (width, height): (u32, u32)) -> f32 {
+    if down_spread > 0.0
         && (down_spread - 1.0).abs() < 1e-5
         && width.is_multiple_of(2)
         && height.is_multiple_of(2)
@@ -811,7 +805,17 @@ fn pass_down(
         -1.0
     } else {
         down_spread
-    };
+    }
+}
+
+fn pass_down(
+    renderer: &mut Renderer,
+    from: &Texture,
+    into: &Texture,
+    down_spread: f32,
+    rects: &[Rect],
+) -> Result<(), VulkanError> {
+    let spread = down_pass_spread(down_spread, from.size());
     pass_blur(renderer, &blur_down::SHADER, from, into, spread, rects)
 }
 

@@ -1,3 +1,4 @@
+mod atlas;
 mod backdrop;
 mod baking;
 mod clustering;

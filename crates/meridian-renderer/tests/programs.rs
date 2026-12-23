@@ -17,7 +17,7 @@ use std::{
 
 use meridian_glsl::programs::{self, Program, defined, pixel, texture};
 
-const PROGRAMS: [Program; 30] = [
+const PROGRAMS: [Program; 35] = [
     texture("rounded_texture", "rounded_texture.frag"),
     defined(
         texture("rounded_texture_converted", "rounded_texture.frag"),
@@ -46,11 +46,22 @@ const PROGRAMS: [Program; 30] = [
     defined(texture("halved_first", "halved.frag"), &["FIRST"]),
     texture("gaussian", "gaussian.frag"),
     defined(texture("gaussian_first", "gaussian.frag"), &["FIRST"]),
+    defined(texture("gaussian_atlas", "gaussian.frag"), &["ATLAS"]),
+    defined(
+        texture("gaussian_atlas_first", "gaussian.frag"),
+        &["FIRST", "ATLAS"],
+    ),
     texture("filtered", "filtered.frag"),
     defined(texture("filtered_light", "filtered.frag"), &["LIGHT"]),
     defined(texture("blur_first", "blur_down.frag"), &["FIRST"]),
     texture("blur_down", "blur_down.frag"),
     texture("blur_up", "blur_up.frag"),
+    defined(
+        texture("blur_atlas_first", "blur_down.frag"),
+        &["FIRST", "ATLAS"],
+    ),
+    defined(texture("blur_atlas_down", "blur_down.frag"), &["ATLAS"]),
+    defined(texture("blur_atlas_up", "blur_up.frag"), &["ATLAS"]),
     texture("glass", "glass.frag"),
     defined(texture("glass_inside", "glass.frag"), &["INSIDE"]),
     texture("turned", "turned.frag"),
