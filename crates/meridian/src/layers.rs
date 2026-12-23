@@ -163,9 +163,11 @@ impl Shell {
     /// top layer is open, as the Control Center, which brings the bar with
     /// it.
     pub fn layers_above(&self, output: &Output) -> &'static [Layer] {
+        let now = Instant::now();
         let uncovered = self.overview.is_some()
             || top_menu_open(output)
-            || self.bar_lowered(output, Instant::now()).is_some();
+            || self.bar_lowered(output, now).is_some()
+            || crate::touch_gestures::bottom_revealed(output, now);
         if self.fullscreen_in_front(output) && !uncovered || self.scratchpad_over(output) {
             &ABOVE[..1]
         } else {

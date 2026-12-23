@@ -8,9 +8,10 @@ use crate::{
     animation::{Kind, Pose},
     geometry::{Logical, Rectangle},
     layers::{BELOW, KeyboardInteractivity, map_of, stacked},
+    outputs::Output,
     shell::output_area,
     state::State,
-    window::{WindowId, center},
+    window::{Window, WindowId, center},
 };
 
 const REACH: i32 = 48;
@@ -18,29 +19,34 @@ const REACH: i32 = 48;
 impl State {
     pub(crate) fn toggle_show_desktop(&mut self) {
         if !self.end_show_desktop() {
-            self.show_desktop();
+            self.show_desktop_on(None);
         }
     }
 
-    fn show_desktop(&mut self) {
-        // An overview closing, as a finger going home let go of it, gives
-        // way; one open holds the windows itself.
-        let closing = self.shell.overview.take_if(|overview| !overview.active);
-        if self.shell.overview.is_some() {
+    pub(crate) fn show_desktop_on(&mut self, target: Option<&Output>) {
+        if self
+            .shell
+            .overview
+            .as_ref()
+            .is_some_and(|overview| overview.active)
+        {
             return;
         }
         let ids: Vec<WindowId> = self
             .shell
             .windows
             .iter()
-            .filter(|window| self.shell.shows(window))
+            .filter(|window| self.shell.shows(window) && self.window_matches_target(window, target))
             .map(|window| window.id)
             .collect();
         if ids.is_empty() {
             return;
         }
+        // An overview closing, as a finger going home let go of it, gives way
+        // once there are windows to put aside.
+        let closing = self.shell.overview.take_if(|overview| !overview.active);
         let now = Instant::now();
-        for id in ids {
+        for &id in &ids {
             let from = self.shell.window(id).map(|window| {
                 let pose = window.pose(now);
                 closing
@@ -57,8 +63,17 @@ impl State {
                 window.set_out(motion.as_ref());
             }
         }
-        self.focus(None);
-        self.focus_desktop_layer();
+        if target.is_none() || self.focused().is_some_and(|id| ids.contains(&id)) {
+            self.focus(None);
+        }
+        self.focus_desktop_layer_on(target);
+    }
+
+    pub(crate) fn window_matches_target(&self, window: &Window, target: Option<&Output>) -> bool {
+        target.is_none_or(|output| {
+            self.output_at(center(window.frame()))
+                .is_some_and(|home| home == *output)
+        })
     }
 
     pub(crate) fn end_show_desktop(&mut self) -> bool {
@@ -133,7 +148,14 @@ impl State {
     }
 
     pub(crate) fn focus_desktop_layer(&mut self) {
-        let Some(output) = self.output_at(self.shell.pointer) else {
+        self.focus_desktop_layer_on(None);
+    }
+
+    pub(crate) fn focus_desktop_layer_on(&mut self, target: Option<&Output>) {
+        let Some(output) = target
+            .cloned()
+            .or_else(|| self.output_at(self.shell.pointer))
+        else {
             return;
         };
         let desktop = {

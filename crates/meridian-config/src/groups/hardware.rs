@@ -104,9 +104,10 @@ pub struct DeviceSettings {
     /// Two quick taps close together on the dark screen light it; a touch
     /// there otherwise goes to no app and leaves it dark.
     pub double_tap_to_wake: bool,
-    /// A finger up from the bottom edge and held opens the overview, and
-    /// one along the bottom edge goes between workspaces, as three fingers
-    /// do. A short swipe up still only brings out a hidden dock.
+    /// On a touchscreen, flicking up from the bottom edge goes home (Show
+    /// Desktop), pulling up and pausing opens the overview (or closes it while
+    /// open), and swiping along the bottom edge moves between workspaces. With
+    /// a hidden dock, a short swipe up still reveals the dock first.
     pub bottom_edge_gestures: bool,
     /// The keypad types numbers from the start of the session.
     pub num_lock_at_start: bool,

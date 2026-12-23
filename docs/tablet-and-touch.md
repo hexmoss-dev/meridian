@@ -7,16 +7,19 @@ a finger swiping in from either side edge pulls out the on-screen keyboard.
 
 ## Gestures on the touchscreen
 
-A finger landing on the edge the dock is along waits until it is clear whether
-it swipes away from it. If it rests there instead, it reaches what is under
-it, so buttons along the edge still work. Away, a hidden dock comes out with it
-and stays out a few moments; over a window covering the display, as a game or
-a video, the edge is the window's.
+A finger landing on the edge a hidden dock is along waits until it is clear
+whether it swipes away from it. If it rests there instead, it reaches what is
+under it, so buttons along the edge still work. Swiping away brings the hidden
+dock out with the finger and leaves it out for a few moments; pulling back down
+or canceling dismisses it. With One Finger from the Bottom off, the bottom edge
+over a fullscreen window stays the window's; with it on, the bottom edge mirrors
+the top edge, so a first swipe up reveals the dock (or arms the edge briefly)
+and a second swipe acts.
 
 | Gesture | What it does |
 | --- | --- |
-| One finger in from the dock's edge | Brings out a hidden dock for a few moments |
-| One finger down from the top edge | Opens the Control Center |
+| One finger in from a hidden dock's edge | Brings out the hidden dock for a few moments |
+| One finger down from the top edge | Opens the Control Center (over a fullscreen window, brings the panel in first; a second swipe opens the Control Center) |
 | Three or more fingers up or down | Opens or closes the overview, as on a touchpad |
 | Three or more fingers sideways | Moves between workspaces |
 | Three fingers spread apart, or pinched together | Makes the window in use fullscreen, or puts it back |
@@ -25,15 +28,30 @@ One or two fingers anywhere else reach the app, so pinching to zoom a picture or
 map works as the app has it.
 
 A tablet held in one hand cannot make the three-finger swipes, so with One
-Finger from the Bottom on, in Settings > Multitasking, one finger from the bottom
-edge makes them instead. Up past the dock and held, it opens the overview,
-which follows the finger and opens or falls back as three fingers would leave
-it. Let go while still moving up, it goes home instead: the windows on the
-display are put aside as Show Desktop does, and the overview or an app
-opened brings them back. A short swipe still only brings out the dock. Along
-the bottom edge it goes between workspaces, in the overview too. It is off
-by default; nothing stands in for spreading and pinching, which Super+F and
-the window menu do.
+Finger from the Bottom on, in Settings > Multitasking > Touch Gestures (shown
+when a touchscreen or handheld device is present, or while enabled), one finger
+from the bottom edge makes them instead:
+
+- A quick flick up goes home, putting aside the windows on that display as Show
+  Desktop does; opening the overview or an app brings them back.
+- Pulling up and pausing opens the overview, which follows the finger and opens
+  or falls back when lifted. While the overview is open, swiping up from the
+  bottom edge closes it back to the active workspace.
+- Swiping sideways along the bottom edge moves between workspaces, in the
+  overview too.
+- When the dock hides (Auto-hide or Dodge), pulling up reveals the dock first
+  and continuing past it enters the overview; a short swipe still only brings
+  out the dock, and pulling back down or canceling dismisses it. When the dock
+  is always visible or absent on that display, the overview tracks immediately
+  from the bottom bezel strip so dock icons stay tappable and draggable.
+- Over a fullscreen window, a first swipe up reveals the dock (or arms the
+  bottom edge for a few seconds), and a second swipe goes home, opens the
+  overview, or switches workspaces.
+- While Search, the app grid, the Control Center, the calendar, the scratchpad,
+  or any menu is open, bottom-edge and top-edge gestures wait until it closes.
+
+It is off by default; nothing stands in for spreading and pinching, which
+Super+F and the window menu do.
 
 In the overview, a finger dragged across beside the windows moves the row of
 workspaces, which settles on the nearest when let go. A finger on a window

@@ -139,6 +139,7 @@ pub struct Overview {
     riding: Option<Riding>,
     reduced: bool,
     laid: bool,
+    shell_notified: bool,
 }
 
 #[derive(Debug)]
@@ -332,19 +333,21 @@ impl State {
         self.start_overview(false);
     }
 
-    pub(crate) fn open_overview_held(&mut self) {
-        self.start_overview(true);
+    pub(crate) fn open_overview_held(&mut self) -> f64 {
+        self.start_overview(true)
     }
 
-    fn start_overview(&mut self, held: bool) {
-        if self.locked()
-            || self
-                .shell
-                .overview
-                .as_ref()
-                .is_some_and(|overview| overview.active)
+    fn start_overview(&mut self, held: bool) -> f64 {
+        if self.locked() {
+            return 0.0;
+        }
+        if let Some(overview) = self
+            .shell
+            .overview
+            .as_ref()
+            .filter(|overview| overview.active)
         {
-            return;
+            return overview.progress(Instant::now());
         }
         self.end_show_desktop();
         self.hide_scratchpad(true);
@@ -389,15 +392,19 @@ impl State {
             riding: None,
             reduced: self.shell.desktop.animations.reduced,
             laid: false,
+            shell_notified: !held,
         });
         self.lay_out_overview();
         self.select(self.focused());
         self.repoint(InputTime::now());
         self.shortcuts_follow_focus(self.keyboard_focus().as_ref());
         self.tell_streams_shown();
-        self.shell_actions
-            .activate_with("overview", Some(meridian_loop::bus::owned(true)));
+        if !held {
+            self.shell_actions
+                .activate_with("overview", Some(meridian_loop::bus::owned(true)));
+        }
         self.tty_refresh_policy();
+        at
     }
 
     /// Closes it, giving the keyboard to the window chosen, if any; the
@@ -436,14 +443,17 @@ impl State {
             Some((at, velocity)) => Animated::landing(at, velocity, 0.0, spring, now),
             None => overview.shown.toward(0.0, spring, now),
         };
+        let notified = std::mem::replace(&mut overview.shell_notified, false);
         if let Some(chosen) = chosen {
             self.focus(Some(chosen));
         }
         self.repoint(InputTime::now());
         self.shortcuts_follow_focus(self.keyboard_focus().as_ref());
         self.tell_streams_shown();
-        self.shell_actions
-            .activate_with("overview", Some(meridian_loop::bus::owned(false)));
+        if notified {
+            self.shell_actions
+                .activate_with("overview", Some(meridian_loop::bus::owned(false)));
+        }
         self.tty_refresh_policy();
     }
 
@@ -528,6 +538,11 @@ impl State {
         let spring = Spring::SMOOTH.at_speed(speed);
         if open {
             overview.shown = Animated::landing(at, velocity, 1.0, spring, now);
+            let notify = !std::mem::replace(&mut overview.shell_notified, true);
+            if notify {
+                self.shell_actions
+                    .activate_with("overview", Some(meridian_loop::bus::owned(true)));
+            }
         } else {
             self.close_overview_with(None, Some((at, velocity)));
         }
@@ -819,11 +834,16 @@ impl Shell {
     /// window shows at `now`: as far as the overview over the window is
     /// shown, unless it hides it.
     pub fn layer_uncovered(&self, namespace: &str, output: &Output, now: Instant) -> f32 {
-        match &self.overview {
+        let from_overview = match &self.overview {
             Some(overview) if !self.overview_hides(namespace) => {
                 overview.progress(now) as f32 * self.layer_alpha(namespace, output, now)
             }
             _ => 0.0,
+        };
+        if namespace == crate::layers::DOCK && crate::touch_gestures::bottom_revealed(output, now) {
+            from_overview.max(self.layer_alpha(namespace, output, now))
+        } else {
+            from_overview
         }
     }
 }

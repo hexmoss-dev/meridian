@@ -29,4 +29,6 @@ fn fingers_turn_with_the_display() {
     assert_eq!(corner(Transform::_270, (1.0, 0.0)), (0.0, 0.0).into());
     assert_eq!(corner(Transform::_180, (1.0, 1.0)), (0.0, 0.0).into());
     assert_eq!(corner(Transform::Normal, (0.5, 0.5)), (100.0, 150.0).into());
+    assert_eq!(corner(Transform::_270, (-0.1, 0.5)), (100.0, 300.0).into());
+    assert_eq!(corner(Transform::_270, (1.2, 1.2)), (200.0, 0.0).into());
 }

@@ -108,10 +108,47 @@ fn the_dock_hidden_in_the_overview() {
 
 #[test]
 fn one_finger_from_the_bottom_for_three() {
-    let settings = multitasking();
-    settings.click_on(Role::ToggleButton, "One Finger from the Bottom");
+    let settings = Settings::prepared(Session::builder().size(1600, 1100), |session| {
+        session.compositor().fake(Fake::Touchscreen(true));
+    })
+    .tall(1050);
+    settings.open(Page::Multitasking);
+    settings.click_within(
+        &[(Role::Panel, "Touch Gestures")],
+        Role::ToggleButton,
+        "One Finger from the Bottom",
+    );
     wait_until("bottom-edge-gestures on", || {
         device(&settings).bottom_edge_gestures
+    });
+}
+
+#[test]
+fn touch_gestures_section_hides_without_touchscreen_unless_enabled() {
+    let hidden = multitasking();
+    hidden.view(&[], Role::ToggleButton, "Hide Dock");
+    assert!(
+        !hidden
+            .access()
+            .views(APPLICATION)
+            .iter()
+            .any(|view| view.name == "One Finger from the Bottom")
+    );
+
+    let enabled = Settings::start(
+        Session::builder()
+            .size(1600, 1100)
+            .config::<groups::DeviceSettings>(|device| device.bottom_edge_gestures = true),
+    )
+    .tall(1050);
+    enabled.open(Page::Multitasking);
+    enabled.click_within(
+        &[(Role::Panel, "Touch Gestures")],
+        Role::ToggleButton,
+        "One Finger from the Bottom",
+    );
+    wait_until("bottom-edge-gestures off", || {
+        !device(&enabled).bottom_edge_gestures
     });
 }
 

@@ -87,3 +87,40 @@ fn keyboard_origin_tags_bluez_avrcp_devices() {
     );
     assert_eq!(keyboard_origin("AVRCP"), KeyOrigin::Local);
 }
+
+#[test]
+fn rotated_exact_bezel_touches_stay_inside_output_bounds() {
+    use crate::geometry::Transform;
+
+    let (_loop, state, output) = headless_state();
+    for transform in [Transform::_90, Transform::_180, Transform::_270] {
+        output.change_current_state(None, Some(transform), None, None);
+        let area = output_area(&output).to_f64();
+        for across in [(0.0, 0.5), (0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.0)] {
+            let at = state.touched_at(across).expect("touched point");
+            assert!(
+                area.contains(at),
+                "transform {transform:?} at {across:?} landed outside {area:?}: {at:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn output_at_routes_exact_bezel_touches_on_secondary_monitor_to_that_monitor() {
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs: 2 },
+        output_size: Some(Size::from((800, 600))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    let state = State::new(&config, &mut event_loop, false).expect("headless state");
+    let second = state.shell.outputs[1].clone();
+    let area = output_area(&second).to_f64();
+
+    let bottom_bezel = Point::from((area.loc.x + area.size.w / 2.0, area.loc.y + area.size.h));
+    let right_bezel = Point::from((area.loc.x + area.size.w, area.loc.y + area.size.h / 2.0));
+    assert_eq!(state.output_at(bottom_bezel), Some(second.clone()));
+    assert_eq!(state.output_at(right_bezel), Some(second));
+}
