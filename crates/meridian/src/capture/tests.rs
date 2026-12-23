@@ -1,0 +1,638 @@
+use std::{
+    cell::Cell,
+    fs::File,
+    io::Write,
+    os::{
+        fd::AsFd,
+        unix::{fs::FileExt, net::UnixStream},
+    },
+    rc::Rc,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use calloop::EventLoop;
+use wayland_client::{
+    Connection, Dispatch, QueueHandle, event_created_child,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{
+        wl_buffer::WlBuffer as ClientBuffer,
+        wl_compositor::WlCompositor,
+        wl_output::{self, WlOutput},
+        wl_registry::WlRegistry,
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_surface::WlSurface,
+    },
+};
+use wayland_protocols::{
+    ext::{
+        foreign_toplevel_list::v1::client::{
+            ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+            ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+        },
+        image_capture_source::v1::client::{
+            ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+            ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+            ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+        },
+        image_copy_capture::v1::client::{
+            ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
+            ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options},
+            ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
+        },
+    },
+    xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::XdgToplevel,
+        xdg_wm_base::{self, XdgWmBase},
+    },
+};
+
+use super::*;
+use crate::{
+    Config,
+    backend::{Seen, gpu::Frames},
+    config::{BackendKind, SettingsSource},
+    render::{glass::Panes, target::Target as RenderTarget},
+    renderer, scene,
+};
+
+fn projected_buffer_rect(
+    rect: Rectangle<i32, Physical>,
+    buffer_size: Size<i32, Physical>,
+    transform: Transform,
+) -> Rectangle<i32, BufferCoords> {
+    let shown = transform.transform_size(buffer_size);
+    let matrix = scene::projection(shown, transform).to_cols_array();
+    let project = |x: i32, y: i32| -> (i32, i32) {
+        let (x, y) = (x as f32, y as f32);
+        let clip_x = matrix[0] * x + matrix[3] * y + matrix[6];
+        let clip_y = matrix[1] * x + matrix[4] * y + matrix[7];
+        let buf_x = (f32::midpoint(clip_x, 1.0) * buffer_size.w as f32).round() as i32;
+        let buf_y = (f32::midpoint(clip_y, 1.0) * buffer_size.h as f32).round() as i32;
+        (buf_x, buf_y)
+    };
+    let (x0, y0) = project(rect.loc.x, rect.loc.y);
+    let (x1, y1) = project(rect.loc.x + rect.size.w, rect.loc.y + rect.size.h);
+    let left = x0.min(x1);
+    let top = y0.min(y1);
+    Rectangle::new(
+        (left, top).into(),
+        (x0.max(x1) - left, y0.max(y1) - top).into(),
+    )
+}
+
+#[test]
+fn rotated_capture_damage_matches_projection_across_all_transforms() {
+    let buffer_size = Size::from((1800, 2880));
+    let top_left = Rectangle::new((0, 0).into(), (100, 50).into());
+    assert_eq!(
+        buffer_damage(&[top_left], buffer_size, Transform::_270),
+        vec![Rectangle::new((1750, 0).into(), (50, 100).into())]
+    );
+
+    let sample = Rectangle::new((12, 34).into(), (100, 50).into());
+    for transform in Transform::ALL {
+        let expected = projected_buffer_rect(sample, buffer_size, transform);
+        assert_eq!(
+            buffer_damage(&[sample], buffer_size, transform),
+            vec![expected],
+            "damage mismatch for {transform:?}"
+        );
+    }
+}
+
+fn headless_state(size: (i32, i32)) -> (EventLoop<'static, State>, State, Output) {
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let mut config = Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some(Size::from(size)),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    config.desktop.animations.enabled = false;
+    config.desktop.look.wallpaper.primary = [0.0, 0.0, 1.0, 1.0];
+    let state = State::new(&config, &mut event_loop, false).expect("headless state");
+    let output = state.shell.outputs[0].clone();
+    (event_loop, state, output)
+}
+
+#[derive(Default)]
+struct CaptureTestClient {
+    outputs: Vec<WlOutput>,
+    toplevels: Vec<(ExtForeignToplevelHandleV1, String)>,
+    configured: usize,
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for CaptureTestClient {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+macro_rules! noop_client_dispatch {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl Dispatch<$ty, ()> for CaptureTestClient {
+                fn event(
+                    _: &mut Self,
+                    _: &$ty,
+                    _: <$ty as wayland_client::Proxy>::Event,
+                    (): &(),
+                    _: &Connection,
+                    _: &QueueHandle<Self>,
+                ) {
+                }
+            }
+        )+
+    };
+}
+
+noop_client_dispatch!(
+    WlCompositor,
+    WlSurface,
+    WlShm,
+    WlShmPool,
+    ClientBuffer,
+    XdgToplevel,
+    ExtOutputImageCaptureSourceManagerV1,
+    ExtForeignToplevelImageCaptureSourceManagerV1,
+    ExtImageCaptureSourceV1,
+    ExtImageCopyCaptureManagerV1,
+    ExtImageCopyCaptureSessionV1,
+    ExtImageCopyCaptureFrameV1,
+);
+
+impl Dispatch<WlOutput, ()> for CaptureTestClient {
+    fn event(
+        client: &mut Self,
+        output: &WlOutput,
+        event: wl_output::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, wl_output::Event::Done) && !client.outputs.contains(output) {
+            client.outputs.push(output.clone());
+        }
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for CaptureTestClient {
+    fn event(
+        _: &mut Self,
+        wm_base: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm_base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for CaptureTestClient {
+    fn event(
+        client: &mut Self,
+        surface: &XdgSurface,
+        event: xdg_surface::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+            client.configured += 1;
+        }
+    }
+}
+
+impl Dispatch<ExtForeignToplevelListV1, ()> for CaptureTestClient {
+    fn event(
+        _: &mut Self,
+        _: &ExtForeignToplevelListV1,
+        _: ext_foreign_toplevel_list_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    event_created_child!(CaptureTestClient, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for CaptureTestClient {
+    fn event(
+        client: &mut Self,
+        handle: &ExtForeignToplevelHandleV1,
+        event: ext_foreign_toplevel_handle_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_foreign_toplevel_handle_v1::Event::AppId { app_id } = event {
+            client.toplevels.push((handle.clone(), app_id));
+        }
+    }
+}
+
+fn turn_until(
+    state: &mut State,
+    event_loop: &mut EventLoop<'static, State>,
+    mut done: impl FnMut(&State) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(state) {
+        assert!(Instant::now() < deadline, "timed out waiting on state");
+        state
+            .turn(event_loop, Some(Duration::from_millis(5)))
+            .expect("turn");
+    }
+}
+
+fn read_shm_bgra(file: &File, width: usize, height: usize) -> Vec<u8> {
+    let mut bytes = vec![0; width * height * 4];
+    file.read_exact_at(&mut bytes, 0).expect("read shm buffer");
+    bytes
+}
+
+fn non_blue_pixels_around(bgra: &[u8], width: usize, height: usize, cx: i32, cy: i32) -> usize {
+    let width_i32 = i32::try_from(width).expect("width fits i32");
+    let height_i32 = i32::try_from(height).expect("height fits i32");
+    let mut count = 0;
+    for y in (cy - 16).max(0)..(cy + 32).min(height_i32) {
+        for x in (cx - 16).max(0)..(cx + 32).min(width_i32) {
+            let idx = (y as usize * width + x as usize) * 4;
+            let [b, g, r, _] = [bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]];
+            if r > 20 || g > 20 || b < 235 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn spawn_shm_capture_buffer(
+    state: &mut State,
+    event_loop: &mut EventLoop<'static, State>,
+    side: i32,
+) -> (File, WlBuffer, mpsc::Sender<()>, thread::JoinHandle<()>) {
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (file_tx, file_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let client = thread::spawn(move || {
+        let conn = Connection::from_socket(client_end).expect("connection");
+        let (globals, mut queue) =
+            registry_queue_init::<CaptureTestClient>(&conn).expect("registry");
+        let qh = queue.handle();
+        let mut data = CaptureTestClient::default();
+        for global in globals.contents().clone_list() {
+            if global.interface == "wl_output" {
+                let _: WlOutput = globals.registry().bind(global.name, 4, &qh, ());
+            }
+        }
+        queue.roundtrip(&mut data).expect("outputs");
+        let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let sources: ExtOutputImageCaptureSourceManagerV1 =
+            globals.bind(&qh, 1..=1, ()).expect("output capture source");
+        let manager: ExtImageCopyCaptureManagerV1 = globals
+            .bind(&qh, 1..=1, ())
+            .expect("image copy capture manager");
+        let source = sources.create_source(&data.outputs[0], &qh, ());
+        let session = manager.create_session(&source, Options::empty(), &qh, ());
+        queue.roundtrip(&mut data).expect("session");
+
+        let mut file = tempfile::tempfile().expect("shm file");
+        let byte_len = side * side * 4;
+        file.write_all(&vec![
+            0;
+            usize::try_from(byte_len)
+                .expect("non-negative byte length")
+        ])
+        .expect("zero shm");
+        let pool = shm.create_pool(file.as_fd(), byte_len, &qh, ());
+        let buffer = pool.create_buffer(0, side, side, side * 4, wl_shm::Format::Argb8888, &qh, ());
+        let frame = session.create_frame(&qh, ());
+        frame.attach_buffer(&buffer);
+        frame.capture();
+        conn.flush().expect("flush");
+        file_tx.send(file).expect("send shm file");
+        let _ = stop_rx.recv();
+        drop((frame, buffer, pool, session, source, manager, sources, shm));
+    });
+
+    turn_until(state, event_loop, |state| {
+        !state.captures.sessions.is_empty()
+    });
+    state.captures.sessions[0].changed = false;
+    turn_until(state, event_loop, |state| {
+        !state.captures.waiting.borrow().is_empty()
+    });
+    let shm_file = file_rx.recv().expect("shm file");
+    let buffer = state.captures.waiting.borrow()[0].1.buffer.clone();
+    (shm_file, buffer, stop_tx, client)
+}
+
+fn buffer_capture(
+    buffer: &WlBuffer,
+    seen: &Rc<Seen>,
+    cursor: bool,
+    delivered: &Rc<Cell<Option<bool>>>,
+) -> Capture {
+    let slot = Rc::clone(delivered);
+    Capture {
+        cursor,
+        as_shown: false,
+        into: CaptureInto::Buffer(BufferCopy {
+            buffer: buffer.clone(),
+            seen: Rc::clone(seen),
+            done: Box::new(move |res| slot.set(Some(res.expect("capture").is_some()))),
+        }),
+    }
+}
+
+#[test]
+fn cursor_plane_move_without_primary_redraw_delivers_updated_cursor() {
+    const SIDE: i32 = 128;
+    let (mut event_loop, mut state, output) = headless_state((SIDE, SIDE));
+    let (shm_file, buffer, stop_tx, client) =
+        spawn_shm_capture_buffer(&mut state, &mut event_loop, SIDE);
+
+    let now = Instant::now();
+    let mut panes = Panes::default();
+    let mut frames = Frames::default();
+    let primary_tex = renderer::texture(
+        &mut state.backend.gpu_mut().renderer,
+        "primary",
+        (SIDE, SIDE),
+    )
+    .expect("primary texture");
+    frames.drawn(&primary_tex, now, None, Some(false), Transform::Normal);
+    let newest = frames.newest().expect("frame number");
+
+    let seen = Rc::new(Seen::new((SIDE, SIDE).into(), Transform::Normal));
+    state.shell.pointer = (20.0, 20.0).into();
+    let painted_first = state.backend.gpu_mut().output_elements(
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        now,
+        true,
+        &mut panes,
+    );
+    let delivered_first = Rc::new(Cell::new(None));
+    let mut captures = vec![buffer_capture(&buffer, &seen, true, &delivered_first)];
+    state
+        .backend
+        .gpu_mut()
+        .hand_out_drawn(&mut captures, &frames, &RenderTarget::SDR, false);
+    assert_eq!(captures.len(), 1, "frame 0 falls through to hand_out");
+    state.backend.gpu_mut().hand_out(
+        &mut captures,
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        now,
+        &painted_first,
+        Some(newest),
+    );
+    assert_eq!(delivered_first.get(), Some(true));
+    assert_eq!(seen.frame.get(), Some(newest));
+    let first_pixels = read_shm_bgra(&shm_file, SIDE as usize, SIDE as usize);
+    assert!(
+        non_blue_pixels_around(&first_pixels, SIDE as usize, SIDE as usize, 20, 20) > 10,
+        "cursor missing at first position"
+    );
+
+    state.shell.pointer = (80.0, 80.0).into();
+    let painted_moved = state.backend.gpu_mut().output_elements(
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        now,
+        true,
+        &mut panes,
+    );
+    let delivered_moved = Rc::new(Cell::new(None));
+    let mut captures = vec![buffer_capture(&buffer, &seen, true, &delivered_moved)];
+    state
+        .backend
+        .gpu_mut()
+        .hand_out_drawn(&mut captures, &frames, &RenderTarget::SDR, false);
+    assert_eq!(
+        captures.len(),
+        1,
+        "cursor-plane capture must not short-circuit on unchanged primary frame number"
+    );
+    state.backend.gpu_mut().hand_out(
+        &mut captures,
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        now,
+        &painted_moved,
+        Some(newest),
+    );
+    assert_eq!(delivered_moved.get(), Some(true));
+    let second_pixels = read_shm_bgra(&shm_file, SIDE as usize, SIDE as usize);
+    assert!(
+        non_blue_pixels_around(&second_pixels, SIDE as usize, SIDE as usize, 80, 80) > 10,
+        "cursor missing at moved position"
+    );
+    assert_eq!(
+        non_blue_pixels_around(&second_pixels, SIDE as usize, SIDE as usize, 20, 20),
+        0,
+        "stale cursor left at previous position"
+    );
+
+    let seen_bare = Rc::new(Seen::new((SIDE, SIDE).into(), Transform::Normal));
+    seen_bare.frame.set(Some(newest));
+    let bare_result = Rc::new(Cell::new(None));
+    let mut bare_captures = vec![buffer_capture(&buffer, &seen_bare, false, &bare_result)];
+    state
+        .backend
+        .gpu_mut()
+        .hand_out_drawn(&mut bare_captures, &frames, &RenderTarget::SDR, false);
+    assert!(bare_captures.is_empty());
+    assert_eq!(bare_result.get(), Some(false));
+
+    let _ = stop_tx.send(());
+    client.join().expect("client thread");
+}
+
+fn spawn_captured_and_idle_windows(
+    state: &mut State,
+    event_loop: &mut EventLoop<'static, State>,
+) -> (mpsc::Sender<()>, thread::JoinHandle<()>) {
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let client = thread::spawn(move || {
+        let conn = Connection::from_socket(client_end).expect("connection");
+        let (globals, mut queue) =
+            registry_queue_init::<CaptureTestClient>(&conn).expect("registry");
+        let qh = queue.handle();
+        let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+        let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
+        let list: ExtForeignToplevelListV1 =
+            globals.bind(&qh, 1..=1, ()).expect("foreign toplevel list");
+        let sources: ExtForeignToplevelImageCaptureSourceManagerV1 = globals
+            .bind(&qh, 1..=1, ())
+            .expect("toplevel capture source");
+        let manager: ExtImageCopyCaptureManagerV1 = globals
+            .bind(&qh, 1..=1, ())
+            .expect("image copy capture manager");
+
+        let mut data = CaptureTestClient::default();
+        let mut surfaces = Vec::new();
+        for app_id in ["captured", "idle"] {
+            let surface = compositor.create_surface(&qh, ());
+            let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+            let toplevel = xdg_surface.get_toplevel(&qh, ());
+            toplevel.set_app_id(app_id.to_owned());
+            surface.commit();
+            surfaces.push((surface, xdg_surface, toplevel));
+        }
+        while data.configured < 2 {
+            queue.blocking_dispatch(&mut data).expect("configure");
+        }
+        let file = tempfile::tempfile().expect("shm file");
+        file.set_len(32 * 32 * 4).expect("set len");
+        let pool = shm.create_pool(file.as_fd(), 32 * 32 * 4, &qh, ());
+        let buffer = pool.create_buffer(0, 32, 32, 32 * 4, wl_shm::Format::Argb8888, &qh, ());
+        for (surface, _, _) in &surfaces {
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+        }
+        while !data.toplevels.iter().any(|(_, id)| id == "captured") {
+            queue.blocking_dispatch(&mut data).expect("toplevel list");
+        }
+        let handle = data
+            .toplevels
+            .iter()
+            .find(|(_, id)| id == "captured")
+            .expect("captured handle")
+            .0
+            .clone();
+        let source = sources.create_source(&handle, &qh, ());
+        let session = manager.create_session(&source, Options::empty(), &qh, ());
+        queue.roundtrip(&mut data).expect("capture session");
+        ready_tx.send(()).expect("ready");
+        let _ = stop_rx.recv();
+        drop((session, source, list, surfaces, buffer, pool));
+    });
+    turn_until(state, event_loop, |_| ready_rx.try_recv().is_ok());
+    (stop_tx, client)
+}
+
+#[test]
+fn minimized_captured_window_receives_presentation_feedback_with_live_previews() {
+    let (mut event_loop, mut state, _output) = headless_state((800, 600));
+    let (stop_tx, client) = spawn_captured_and_idle_windows(&mut state, &mut event_loop);
+    let captured_id = state
+        .shell
+        .windows
+        .iter()
+        .find(|window| window.app_id() == "captured")
+        .expect("captured window")
+        .id;
+    let idle_id = state
+        .shell
+        .windows
+        .iter()
+        .find(|window| window.app_id() == "idle")
+        .expect("idle window")
+        .id;
+    for window in &mut state.shell.windows {
+        window.minimized = true;
+    }
+
+    let (told, hidden) = state.told_windows(true);
+    assert!(
+        told.iter().any(|(window, _)| window.id == captured_id),
+        "minimized captured window must stay in told_windows when live previews are active"
+    );
+    assert!(!hidden.contains(&captured_id));
+    assert!(!told.iter().any(|(window, _)| window.id == idle_id));
+    assert!(!hidden.contains(&idle_id));
+
+    let _ = stop_tx.send(());
+    client.join().expect("client thread");
+}
+
+#[test]
+fn note_cursor_tracks_plane_moves_and_invalidates_stale_cursorless_drawn_frames() {
+    const SIDE: i32 = 128;
+    let (_event_loop, mut state, output) = headless_state((SIDE, SIDE));
+    let now = Instant::now();
+    let mut panes = Panes::default();
+    let mut frames = Frames::default();
+
+    // Primary frame drawn while cursor is hidden (`drawn.cursor == None`).
+    state.shell.cursor.set(crate::cursor::CursorImage::Hidden);
+    let hidden = state.backend.gpu_mut().output_elements(
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        now,
+        true,
+        &mut panes,
+    );
+    assert!(!frames.note_cursor(&hidden));
+    let serial_hidden = frames.cursor_serial();
+    let primary_tex = renderer::texture(
+        &mut state.backend.gpu_mut().renderer,
+        "primary",
+        (SIDE, SIDE),
+    )
+    .expect("primary texture");
+    frames.drawn(&primary_tex, now, None, None, Transform::Normal);
+
+    // Cursor appears at (24, 24) on its plane without primary redraw.
+    state.shell.cursor.set(crate::cursor::CursorImage::Named(
+        crate::cursor::CursorIcon::Default,
+    ));
+    state.shell.pointer = (24.0, 24.0).into();
+    let shown = state.backend.gpu_mut().output_elements(
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        now,
+        true,
+        &mut panes,
+    );
+    assert!(frames.note_cursor(&shown));
+    let serial_shown = frames.cursor_serial();
+    assert_ne!(serial_shown, serial_hidden);
+    // Repeated paint at the same cursor state does not bump the serial.
+    assert!(!frames.note_cursor(&shown));
+    assert_eq!(frames.cursor_serial(), serial_shown);
+
+    // Moving the cursor bumps the serial again.
+    state.shell.pointer = (64.0, 48.0).into();
+    let moved = state.backend.gpu_mut().output_elements(
+        &output,
+        &RenderTarget::SDR,
+        &mut state.shell,
+        now,
+        true,
+        &mut panes,
+    );
+    assert!(frames.note_cursor(&moved));
+    assert_ne!(frames.cursor_serial(), serial_shown);
+}

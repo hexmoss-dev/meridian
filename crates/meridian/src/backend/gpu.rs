@@ -106,6 +106,30 @@ pub struct BufferCopy {
     pub done: CopyDone,
 }
 
+/// Texture-free fingerprint of a cursor element so outputs and window captures
+/// detect cursor position or image changes without holding GPU textures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CursorPart {
+    id: scene::Id,
+    geometry: Rectangle<i32, Physical>,
+    content: Option<u64>,
+    alpha: u32,
+    clip: Option<Rectangle<i32, Physical>>,
+}
+
+pub(crate) fn cursor_parts(elements: &[OutputElement]) -> Vec<CursorPart> {
+    elements
+        .iter()
+        .map(|element| CursorPart {
+            id: element.id,
+            geometry: element.geometry,
+            content: element.content_count(),
+            alpha: element.alpha.to_bits(),
+            clip: element.clip,
+        })
+        .collect()
+}
+
 /// What a client capturing something was handed so far, and how its
 /// buffers show it: what is drawn `size` large in its pixels, turned by
 /// `transform` into the buffer.
@@ -116,6 +140,8 @@ pub struct Seen {
     pub transform: Transform,
     /// The output's frame it was last handed, by number.
     pub frame: Cell<Option<u64>>,
+    /// The output's cursor serial when this capture last drew with the cursor.
+    pub cursor_serial: Cell<Option<u64>>,
 }
 
 impl Seen {
@@ -125,6 +151,7 @@ impl Seen {
             size,
             transform,
             frame: Cell::new(None),
+            cursor_serial: Cell::new(None),
         }
     }
 }
@@ -141,6 +168,8 @@ pub struct Frames {
     drawn: Option<DrawnFrame>,
     changes: VecDeque<(u64, Changed)>,
     view: Option<[u64; 3]>,
+    cursor: Vec<CursorPart>,
+    cursor_serial: u64,
 }
 
 type Changed = Option<Vec<Rectangle<i32, Physical>>>;
@@ -151,6 +180,7 @@ struct DrawnFrame {
     image: Texture,
     shown: Instant,
     cursor: Option<bool>,
+    cursor_serial: u64,
     transform: Transform,
 }
 
@@ -159,6 +189,27 @@ impl Frames {
     pub fn number() -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The output's current cursor serial, bumped whenever cursor position
+    /// or image changes.
+    pub fn cursor_serial(&self) -> u64 {
+        self.cursor_serial
+    }
+
+    /// Records the cursor elements painted for this frame; returns `true` when
+    /// the cursor position, image, or visibility changed.
+    pub fn note_cursor(&mut self, painted: &Painted) -> bool {
+        static NEXT_CURSOR: AtomicU64 = AtomicU64::new(1);
+        let start = painted.cursor.start.min(painted.elements.len());
+        let end = painted.cursor.end.min(painted.elements.len());
+        let parts = cursor_parts(&painted.elements[start..end]);
+        if self.cursor == parts {
+            return false;
+        }
+        self.cursor = parts;
+        self.cursor_serial = NEXT_CURSOR.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// Takes in a frame drawn whole into `image`, to be shown at `shown`,
@@ -173,11 +224,13 @@ impl Frames {
         transform: Transform,
     ) {
         let number = self.shown(changed);
+        let cursor_serial = self.cursor_serial;
         self.drawn = image.drawable_from().then(|| DrawnFrame {
             number,
             image: image.clone(),
             shown,
             cursor,
+            cursor_serial,
             transform,
         });
     }
@@ -737,14 +790,19 @@ impl Gpu {
     pub fn window_elements(
         &mut self,
         window: &Window,
+        scale: f64,
         area: Option<Rectangle<i32, Physical>>,
     ) -> Vec<OutputElement> {
         let geometry = window.geometry();
+        let scale = Scale::from(scale);
+        let origin =
+            Point::<f64, Logical>::from((-f64::from(geometry.loc.x), -f64::from(geometry.loc.y)))
+                .to_physical(scale);
         scene::surface_elements(
             &mut self.renderer,
             window.wl_surface(),
-            Point::from((-f64::from(geometry.loc.x), -f64::from(geometry.loc.y))),
-            Scale::from(1.0),
+            origin,
+            scale,
             1.0,
             crate::render::canvas::Painting {
                 now: std::time::Instant::now(),
@@ -880,7 +938,9 @@ impl Gpu {
                     continue;
                 }
             };
-            if copy.seen.frame.get() == Some(newest) {
+            let cursor_covered =
+                !cursor || copy.seen.cursor_serial.get() == Some(frames.cursor_serial);
+            if copy.seen.frame.get() == Some(newest) && cursor_covered {
                 (copy.done)(Ok(None));
                 continue;
             }
@@ -890,6 +950,7 @@ impl Gpu {
                     && !blacked
                     && *target == Target::SDR
                     && drawn.cursor.is_none_or(|drawn| drawn == cursor)
+                    && (!cursor || drawn.cursor_serial == frames.cursor_serial)
                     && drawn.transform == copy.seen.transform
                     && image_size(&drawn.image, drawn.transform) == copy.seen.size
             });
@@ -921,6 +982,9 @@ impl Gpu {
             // compared with the next it is drawn from.
             *copy.seen.tracker.borrow_mut() = Tracker::default();
             copy.seen.frame.set(Some(drawn.number));
+            if cursor {
+                copy.seen.cursor_serial.set(Some(drawn.cursor_serial));
+            }
             let end = self.draw_whole(&copy.buffer, &copy.seen, vec![element], [0.0; 4], None);
             (copy.done)(end.map(|end| {
                 Some(Drawn {
@@ -1303,6 +1367,52 @@ impl Gpu {
         painted: &Painted,
         frame: Option<u64>,
     ) {
+        self.hand_out_with_cursor_serial(
+            captures, output, target, shell, now, painted, frame, None,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the output, what it shows and how, and the frame history"
+    )]
+    pub fn hand_out_for_frames(
+        &mut self,
+        captures: &mut Vec<Capture>,
+        output: &Output,
+        target: &Target,
+        shell: &mut Shell,
+        now: Instant,
+        painted: &Painted,
+        frames: &Frames,
+    ) {
+        self.hand_out_with_cursor_serial(
+            captures,
+            output,
+            target,
+            shell,
+            now,
+            painted,
+            frames.newest(),
+            Some(frames.cursor_serial()),
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the output, what it shows and how, and the frame and cursor serials"
+    )]
+    fn hand_out_with_cursor_serial(
+        &mut self,
+        captures: &mut Vec<Capture>,
+        output: &Output,
+        target: &Target,
+        shell: &mut Shell,
+        now: Instant,
+        painted: &Painted,
+        frame: Option<u64>,
+        cursor_serial: Option<u64>,
+    ) {
         if captures.is_empty() {
             return;
         }
@@ -1358,6 +1468,9 @@ impl Gpu {
                 ),
                 CaptureInto::Buffer(copy) => {
                     copy.seen.frame.set(frame);
+                    if capture.cursor {
+                        copy.seen.cursor_serial.set(cursor_serial);
+                    }
                     // Drawn as the output shows it at `now`.
                     let drawn = self
                         .copy_view(&copy.buffer, &copy.seen, elements, clear, view)
@@ -1952,6 +2065,135 @@ mod tests {
         assert!(
             right[0] < 10 && right[2] > 240,
             "right edge must stay blue wallpaper without clear-color bleed, got {right:?}"
+        );
+    }
+
+    struct TestWaylandDisplay;
+
+    impl wayland_server::Dispatch<WlBuffer, ()> for TestWaylandDisplay {
+        fn request(
+            _: &mut Self,
+            _: &wayland_server::Client,
+            _: &WlBuffer,
+            _: wayland_server::protocol::wl_buffer::Request,
+            (): &(),
+            _: &wayland_server::DisplayHandle,
+            _: &mut wayland_server::DataInit<'_, Self>,
+        ) {
+        }
+    }
+
+    fn test_wl_buffer() -> (
+        wayland_server::Display<TestWaylandDisplay>,
+        std::os::unix::net::UnixStream,
+        WlBuffer,
+    ) {
+        use std::{os::unix::net::UnixStream, sync::Arc};
+
+        let display = wayland_server::Display::<TestWaylandDisplay>::new().expect("display");
+        let mut dh = display.handle();
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        let client = dh
+            .insert_client(server_end, Arc::new(crate::state::ClientState::default()))
+            .expect("insert client");
+        let buffer = client
+            .create_resource::<WlBuffer, (), TestWaylandDisplay>(&dh, 1, ())
+            .expect("wl_buffer");
+        (display, client_end, buffer)
+    }
+
+    fn run_hand_out_drawn(
+        gpu: &mut Gpu,
+        frames: &Frames,
+        buffer: &WlBuffer,
+        seen: &Rc<Seen>,
+    ) -> (usize, Option<bool>) {
+        let outcome = Rc::new(Cell::new(None));
+        let slot = Rc::clone(&outcome);
+        let mut captures = vec![Capture {
+            cursor: true,
+            as_shown: false,
+            into: CaptureInto::Buffer(BufferCopy {
+                buffer: buffer.clone(),
+                seen: Rc::clone(seen),
+                done: Box::new(move |res| slot.set(Some(res.expect("capture").is_some()))),
+            }),
+        }];
+        gpu.hand_out_drawn(&mut captures, frames, &Target::SDR, false);
+        (captures.len(), outcome.get())
+    }
+
+    #[test]
+    fn idle_hardware_cursor_plane_capture_short_circuits_until_cursor_moves() {
+        use crate::{
+            cursor::{CursorIcon, CursorImage},
+            settings::Desktop,
+        };
+
+        let (_display, _client_end, buffer) = test_wl_buffer();
+        let mut gpu = Gpu::vulkan(None).expect("software Vulkan GPU");
+        let output = test_output();
+        let now = Instant::now();
+        let mut shell = Shell::new(Desktop::default());
+        shell.cursor.set(CursorImage::Named(CursorIcon::Default));
+        shell.pointer = (20.0, 20.0).into();
+        let mut panes = Panes::default();
+        let mut frames = Frames::default();
+
+        let painted_first =
+            gpu.output_elements(&output, &Target::SDR, &mut shell, now, true, &mut panes);
+        assert!(frames.note_cursor(&painted_first));
+        let serial_first = frames.cursor_serial();
+
+        let primary_tex =
+            renderer::texture(&mut gpu.renderer, "primary", (640, 480)).expect("primary texture");
+        frames.drawn(&primary_tex, now, None, Some(false), Transform::Normal);
+        let newest = frames.newest().expect("frame number");
+
+        // Fresh capture must not reuse a cursorless primary texture.
+        let fresh_seen = Rc::new(Seen::new((640, 480).into(), Transform::Normal));
+        assert_eq!(
+            run_hand_out_drawn(&mut gpu, &frames, &buffer, &fresh_seen),
+            (1, None)
+        );
+
+        // Matching frame and cursor serial short-circuits with Ok(None).
+        let seen = Rc::new(Seen::new((640, 480).into(), Transform::Normal));
+        seen.frame.set(Some(newest));
+        seen.cursor_serial.set(Some(serial_first));
+        assert_eq!(
+            run_hand_out_drawn(&mut gpu, &frames, &buffer, &seen),
+            (0, Some(false))
+        );
+
+        // Advancing cursor_serial on the hardware plane wakes the capture.
+        shell.pointer = (120.0, 90.0).into();
+        let painted_moved =
+            gpu.output_elements(&output, &Target::SDR, &mut shell, now, true, &mut panes);
+        assert!(frames.note_cursor(&painted_moved));
+        let serial_moved = frames.cursor_serial();
+        assert_ne!(serial_moved, serial_first);
+        assert_eq!(
+            run_hand_out_drawn(&mut gpu, &frames, &buffer, &seen),
+            (1, None)
+        );
+
+        // Direct scanout (`frames.drawn == None`) short-circuits while idle and wakes on move.
+        let direct_frame = frames.shown(None);
+        seen.frame.set(Some(direct_frame));
+        seen.cursor_serial.set(Some(serial_moved));
+        assert_eq!(
+            run_hand_out_drawn(&mut gpu, &frames, &buffer, &seen),
+            (0, Some(false))
+        );
+
+        shell.pointer = (220.0, 140.0).into();
+        let painted_again =
+            gpu.output_elements(&output, &Target::SDR, &mut shell, now, true, &mut panes);
+        assert!(frames.note_cursor(&painted_again));
+        assert_eq!(
+            run_hand_out_drawn(&mut gpu, &frames, &buffer, &seen),
+            (1, None)
         );
     }
 }
