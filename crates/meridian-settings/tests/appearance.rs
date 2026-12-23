@@ -784,6 +784,29 @@ fn corners_by_steps_and_simple() {
 #[test]
 fn a_shell_kept_dark() {
     let settings = settings();
+    assert!(!glass(&settings).enabled);
+    assert!(!appearance(&settings).shell_dark);
+
+    settings.click_on(Role::ToggleButton, "Glass");
+    wait_until("glass on", || glass(&settings).enabled);
+    let _ = settings.view(&[], Role::ToggleButton, "App Glass");
+    let always_dark = settings.view(&[], Role::ToggleButton, "Always Dark");
+    let (x, y) = always_dark.middle();
+    settings.click(x, y);
+    assert!(
+        !appearance(&settings).shell_dark,
+        "Always Dark stays disabled while Glass is on"
+    );
+
+    settings.click_on(Role::ToggleButton, "Glass");
+    wait_until("glass off", || !glass(&settings).enabled);
+    wait_until("app glass rows hidden", || {
+        !settings
+            .access()
+            .views(APPLICATION)
+            .iter()
+            .any(|view| view.role == Role::ToggleButton as u32 && view.name == "App Glass")
+    });
     settings.click_on(Role::ToggleButton, "Always Dark");
     wait_until("the shell kept dark", || appearance(&settings).shell_dark);
 }

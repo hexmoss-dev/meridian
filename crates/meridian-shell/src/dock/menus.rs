@@ -4,7 +4,7 @@
 
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Keystroke, Keysym, MenuItem, View, WidgetInput, WidgetLayout, fitted, menu, style::Style,
+    Keystroke, Keysym, MenuItem, View, WidgetInput, WidgetLayout, fitted, menu,
 };
 
 use super::{
@@ -126,7 +126,7 @@ impl Row {
         }
     }
 
-    pub(super) fn menu_of(&self, style: &Style, item: &Item) -> Option<View<Message>> {
+    pub(super) fn menu_of(&self, item: &Item) -> Option<View<Message>> {
         if self.menu.as_ref() != Some(&item.key) {
             return None;
         }
@@ -135,9 +135,7 @@ impl Row {
         };
         match item.kind {
             Kind::Applet => {
-                return self
-                    .applet_card(style, item)
-                    .map(|card| card.on_key(escaped));
+                return self.applet_card(item).map(|card| card.on_key(escaped));
             }
             Kind::Program => {
                 return self.program_popup(item).map(|popup| popup.on_key(escaped));

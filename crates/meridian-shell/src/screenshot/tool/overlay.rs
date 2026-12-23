@@ -2,7 +2,7 @@ use meridian_toolkit::{
     Align, Image, Insets, Side, View, Widget, WidgetInput, WidgetLayout, WidgetLook,
     canvas::Color,
     empty, image, image_part, label, overlay,
-    style::{Style, Tier},
+    style::Tier,
     surface::{Anchor, KeyboardInteractivity, Layer, LayerOptions, Surface, WidgetMaterial, layer},
 };
 
@@ -25,7 +25,7 @@ const HANDLE_RADIUS: f32 = 5.0;
 const WHITE: Color = [1.0; 4];
 
 impl Tool {
-    pub(super) fn surfaces(&self, style: &Style) -> Vec<Surface<Message>> {
+    pub(super) fn surfaces(&self) -> Vec<Surface<Message>> {
         let mut surfaces: Vec<Surface<Message>> = (0..self.displays.len())
             .map(|index| self.display_surface(index))
             .collect();
@@ -38,15 +38,15 @@ impl Tool {
                 .margins([BAR_GAP, 0, 0, 0])
                 .output(&main.name)
                 .namespace("screenshot-bar"),
-            bars::tool_bar(style, self),
+            bars::tool_bar(self),
         ));
-        if let Some(paint) = self.paint_bar(style) {
+        if let Some(paint) = self.paint_bar() {
             surfaces.push(paint);
         }
         surfaces
     }
 
-    fn paint_bar(&self, style: &Style) -> Option<Surface<Message>> {
+    fn paint_bar(&self) -> Option<Surface<Message>> {
         let chosen = self.chosen.as_ref().filter(|_| !self.video)?;
         if matches!(
             self.drag,
@@ -71,7 +71,7 @@ impl Tool {
                 .margins([top, 0, 0, left])
                 .output(&display.output.name)
                 .namespace("screenshot-paint"),
-            bars::paint_bar(style, self),
+            bars::paint_bar(self),
         ))
     }
 

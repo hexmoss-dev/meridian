@@ -440,7 +440,7 @@ fn song(title: &str, artist: &str, cover: &Cover) -> View<Message> {
             overlay![icon(cover::NO_COVER, NO_COVER).align(Align::Center, Align::Center)]
                 .min_size(COVER, COVER)
                 .radius(COVER_RADIUS)
-                .background(paint::CONTROL)
+                .background(paint::GLASS_CONTROL)
                 .into()
         }
         Cover::Waiting => empty().min_size(COVER, COVER),

@@ -821,3 +821,33 @@ fn collect_styled_knobs<M>(node: &crate::tree::Node<M>, found: &mut Vec<([f32; 4
         collect_styled_knobs(child, found);
     }
 }
+
+#[test]
+fn slider_knob_fill_follows_glass_dark_ink_polarity() {
+    let light_on_dark = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(false);
+    let dark_on_light = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(true);
+
+    for style in [&light_on_dark, &dark_on_light] {
+        let edits = drawn_edits(
+            super::super::slider(0.5, |_, _| ()).styled_in(style),
+            200.0,
+            super::super::SLIDER,
+        );
+        let knob = rectangles(&edits)
+            .into_iter()
+            .find(|rect| (rect.rect.width - super::super::SLIDER_KNOB).abs() < 0.5)
+            .expect("slider knob");
+        assert_eq!(knob.color, style.glass_knob());
+        assert_ne!(knob.color, style.knob());
+    }
+}

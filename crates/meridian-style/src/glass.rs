@@ -286,20 +286,40 @@ impl Style {
     /// backdrops) without altering `self.scheme` or opaque window, card,
     /// dialog, and sidebar tokens.
     ///
+    /// On shell glass (`self.glass == true`), semantic accent and status
+    /// signals also match `dark_ink`. On in-app glass (`self.app_glass()`),
+    /// regular page signals stay matched to `self.scheme` while
+    /// [`Self::glass_accent`], [`Self::glass_destructive`], [`Self::lit`], and
+    /// [`Self::tile_on`] follow `dark_ink`.
+    ///
     /// Returns `*self` unchanged when both `self.glass` and `self.app_glass()`
     /// are `false`.
     #[must_use]
-    pub const fn for_glass_polarity(&self, dark_ink: bool) -> Self {
+    pub fn for_glass_polarity(&self, dark_ink: bool) -> Self {
         if !(self.glass || self.glass_apps) {
             return *self;
         }
         let theme_dark_ink = matches!(self.scheme, Scheme::Light);
+        let glass_dark_ink = (dark_ink != theme_dark_ink).then_some(dark_ink);
+        if !self.glass {
+            return Self {
+                glass_dark_ink,
+                ..*self
+            };
+        }
+        let polarity_scheme = if dark_ink {
+            Scheme::Light
+        } else {
+            Scheme::Dark
+        };
+        let (destructive, success, warning) = crate::status_signals(polarity_scheme);
         Self {
-            glass_dark_ink: if dark_ink == theme_dark_ink {
-                None
-            } else {
-                Some(dark_ink)
-            },
+            glass_dark_ink,
+            accent: crate::accent_signal(self.accent_rgb, polarity_scheme),
+            destructive,
+            success,
+            warning,
+            error: destructive,
             ..*self
         }
     }
@@ -311,7 +331,7 @@ impl Style {
         let base = rgb(0xf2f4f8, 0.08 - 0.05 * self.glass_clarity);
         mixed(
             base,
-            within_glass(self.accent.background, self.scheme == Scheme::Light),
+            within_glass(self.accent.background, true),
             self.glass_tint,
         )
     }
@@ -520,11 +540,11 @@ fn pack_rgb(color: Color) -> u32 {
 }
 
 fn mixed(base: Color, over: Color, amount: f32) -> Color {
-    let alpha = base[3] * (1.0 - amount) + over[3] * amount;
+    let amount = amount.clamp(0.0, 1.0);
+    let alpha = base[3];
     if alpha <= 0.0 {
         return [0.0; 4];
     }
-    let channel =
-        |at: usize| (base[at] * base[3] * (1.0 - amount) + over[at] * over[3] * amount) / alpha;
+    let channel = |at: usize| base[at] * (1.0 - amount) + over[at] * amount;
     [channel(0), channel(1), channel(2), alpha]
 }

@@ -16,7 +16,7 @@ use std::{
 
 use meridian_toolkit::{
     Align, Axis, DragPhase, Font, Insets, Spring, Timer, View, Widget, WidgetLayout, WidgetLook,
-    WidgetMotion, column, label, overlay, row, scroll, style::Style,
+    WidgetMotion, column, label, overlay, row, scroll,
 };
 
 use super::Event;
@@ -226,7 +226,7 @@ impl Bars {
         }
     }
 
-    pub(super) fn notices_view(&self, style: &Style) -> Option<View<Message>> {
+    pub(super) fn notices_view(&self) -> Option<View<Message>> {
         let groups = self.shell.notifications.notices();
         if groups.is_empty() {
             return None;
@@ -256,7 +256,7 @@ impl Bars {
                     sideways: true,
                     ..Shown::default()
                 };
-                let mut row = notice::view(style, notice, shown, width, &row_heard);
+                let mut row = notice::view(notice, shown, width, &row_heard);
                 if let Some(spring) = row_spring(dragged) {
                     row = row.animate(spring);
                 }

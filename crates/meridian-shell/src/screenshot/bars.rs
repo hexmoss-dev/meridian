@@ -92,7 +92,7 @@ fn separator(sides: f32) -> View<Message> {
         })
 }
 
-pub(super) fn tool_bar(_style: &Style, tool: &Tool) -> View<Message> {
+pub(super) fn tool_bar(tool: &Tool) -> View<Message> {
     let video = tool.video;
     let mut buttons = vec![
         symbol_button(
@@ -208,7 +208,7 @@ fn capture_button_colors(ready: bool) -> (Paint, Paint) {
     (background, foreground)
 }
 
-pub(super) fn paint_bar(_style: &Style, tool: &Tool) -> View<Message> {
+pub(super) fn paint_bar(tool: &Tool) -> View<Message> {
     let mut buttons: Vec<View<Message>> = Brush::ALL
         .into_iter()
         .map(|brush| {

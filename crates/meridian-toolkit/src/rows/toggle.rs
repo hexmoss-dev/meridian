@@ -2,7 +2,6 @@
 
 use meridian_canvas::Point;
 use meridian_motion::Spring;
-use meridian_style::Scheme;
 
 use crate::{
     IntoView, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
@@ -132,9 +131,10 @@ pub fn toggle_group<M>(
     let items: Vec<Toggle<M>> = toggles.into_iter().collect();
     let count = items.len();
     let raised = Paint::styled(|style| {
-        Paint::Color(match style.scheme {
-            Scheme::Light => [1.0, 1.0, 1.0, 1.0],
-            Scheme::Dark => [1.0, 1.0, 1.0, 0.2],
+        Paint::Color(if style.glass_dark_ink() {
+            [1.0, 1.0, 1.0, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 0.2]
         })
     });
     let track = toggle_track(count, chosen, raised, radius);

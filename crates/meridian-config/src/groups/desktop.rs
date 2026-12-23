@@ -202,7 +202,8 @@ pub enum DockEdge {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Choices)]
 #[serde(rename_all = "kebab-case")]
 pub enum EdgeStyle {
-    /// A bar along the whole edge, following the light or dark style.
+    /// A bar along the whole edge, using adaptive shell glass when glass is on
+    /// and following the light or dark style when glass is off.
     Scheme,
     /// Such a bar in its solid color.
     Solid,

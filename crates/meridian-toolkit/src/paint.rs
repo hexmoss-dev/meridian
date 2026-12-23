@@ -114,7 +114,29 @@ pub const LIST_ROW_PRESSED: Paint =
     Paint::styled(|style| Paint::Foreground(style.list_row().pressed));
 
 /// Knob fill for switches and sliders.
-pub const KNOB: Paint = Paint::styled(|style| Paint::Color(style.knob()));
+pub const KNOB: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass_knob()
+    } else {
+        style.knob()
+    })
+});
+
+pub(crate) const GLASS_ACCENT_TEXT: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass || style.app_glass() {
+        style.glass_accent().color
+    } else {
+        style.accent.color
+    })
+});
+
+pub(crate) const GLASS_DESTRUCTIVE_TEXT: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass || style.app_glass() {
+        style.glass_destructive().color
+    } else {
+        style.destructive.color
+    })
+});
 
 /// Rim color of an inset well.
 pub const INSET_RIM: Paint = Paint::styled(|style| Paint::Color(style.inset().rim));

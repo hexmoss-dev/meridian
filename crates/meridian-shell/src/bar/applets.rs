@@ -399,7 +399,7 @@ impl Bars {
                 toggle(symbol(name).into(), quiet).tooltip(tr!("do-not-disturb"))
             }
             "record" => self.record_view(on_glass, spot),
-            "system-monitor" => self.monitor_view(style, on_glass, spot, &placement.instance)?,
+            "system-monitor" => self.monitor_view(on_glass, spot, &placement.instance)?,
             "now-playing" => {
                 let look = *self.looks.get(&placement.instance)?;
                 let playback = &self.playback;
@@ -454,19 +454,13 @@ impl Bars {
             .on_popover_dismissed(Message::MenuClosed)
     }
 
-    fn monitor_view(
-        &self,
-        style: &Style,
-        on_glass: bool,
-        spot: &Spot,
-        instance: &str,
-    ) -> Option<View<Message>> {
+    fn monitor_view(&self, on_glass: bool, spot: &Spot, instance: &str) -> Option<View<Message>> {
         let choice = self.monitors.get(instance)?;
-        let readout = system_monitor::readout(style, choice, &self.shell.monitor.history(), &FONT);
+        let readout = system_monitor::readout(choice, &self.shell.monitor.history(), &FONT);
         let button = self.button(on_glass, spot, readout, PROGRAM_SIDES);
         let card = || {
             let history = self.shell.monitor.history();
-            program::applet_card(system_monitor::card(style, &history))
+            program::applet_card(system_monitor::card(&history))
         };
         Some(
             self.opening(spot, button, card)

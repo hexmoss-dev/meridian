@@ -371,7 +371,7 @@ pub fn action_pill<M>(actions: impl IntoIterator<Item = PillAction<M>>) -> View<
             .accessible_name(action.name)
             .key(("action", at));
         let item = if action.destructive {
-            item.foreground(paint::DESTRUCTIVE_TEXT)
+            item.foreground(paint::GLASS_DESTRUCTIVE_TEXT)
         } else {
             item
         };

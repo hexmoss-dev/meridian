@@ -328,7 +328,8 @@ impl<M: 'static> Surface<M> {
     }
 
     pub(super) fn in_style(&mut self, style: &Style) {
-        self.apply_style(style, false);
+        let style = self.style_override.as_deref().copied().unwrap_or(*style);
+        self.apply_style(&style, false);
     }
 
     pub(super) fn in_style_defer_popovers(&mut self, style: &Style) {
@@ -336,7 +337,6 @@ impl<M: 'static> Surface<M> {
     }
 
     fn apply_style(&mut self, style: &Style, defer_popovers: bool) {
-        let style = self.style_override.as_deref().unwrap_or(style);
         if defer_popovers {
             self.root.in_style_defer_popovers(style);
         } else {

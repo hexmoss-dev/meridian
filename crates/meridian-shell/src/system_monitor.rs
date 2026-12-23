@@ -8,7 +8,7 @@ use std::{collections::VecDeque, fmt::Write};
 use meridian_applets::settings::AppletValue;
 use meridian_toolkit::{
     Align, Font, Insets, View, WidgetLayout, WidgetLook, column, empty, grid, label, overlay, row,
-    style::{Color, Readings, Style, alpha},
+    style::{Color, Readings, alpha},
 };
 
 use crate::{
@@ -157,12 +157,7 @@ fn detail(resource: Resource, sample: &Sample) -> String {
 /// The readings `choice` switches on, in a row on a bar, each a number in
 /// `font` or a small graph, short names before them where it asks for
 /// them; its icon until there is a reading.
-pub fn readout<M: 'static>(
-    _style: &Style,
-    choice: &Choice,
-    history: &VecDeque<Sample>,
-    font: &Font,
-) -> View<M> {
+pub fn readout<M: 'static>(choice: &Choice, history: &VecDeque<Sample>, font: &Font) -> View<M> {
     let Some(latest) = history.back() else {
         return meridian_toolkit::icon("system-monitor-symbolic", READOUT_ICON).into();
     };
@@ -273,7 +268,7 @@ pub fn tile_name(choice: &Choice, history: &VecDeque<Sample>) -> String {
 
 /// Every reading there is in `history`, each with its graph, two across,
 /// and how busy each core is; nothing until there is a reading.
-pub fn card<M: 'static>(style: &Style, history: &VecDeque<Sample>) -> View<M> {
+pub fn card<M: 'static>(history: &VecDeque<Sample>) -> View<M> {
     let Some(latest) = history.back() else {
         return empty().min_size(CARD_WIDTH, 0.0);
     };
@@ -288,7 +283,7 @@ pub fn card<M: 'static>(style: &Style, history: &VecDeque<Sample>) -> View<M> {
         } else {
             1
         };
-        section(style, resource, history, latest).cell(place % 2, place / 2, across, 1)
+        section(resource, history, latest).cell(place % 2, place / 2, across, 1)
     });
     grid(sections)
         .grid_spacing(CARD_COLUMN_SPACING, CARD_ROW_SPACING)
@@ -298,12 +293,7 @@ pub fn card<M: 'static>(style: &Style, history: &VecDeque<Sample>) -> View<M> {
         .into()
 }
 
-fn section<M: 'static>(
-    _style: &Style,
-    resource: Resource,
-    history: &VecDeque<Sample>,
-    latest: &Sample,
-) -> View<M> {
+fn section<M: 'static>(resource: Resource, history: &VecDeque<Sample>, latest: &Sample) -> View<M> {
     let (values, ceiling) = series(resource, history);
     let heading = row![
         label(resource.name())

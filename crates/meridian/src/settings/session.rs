@@ -331,6 +331,7 @@ impl Store {
 fn read_glass_and_surfaces(desktop: &mut Desktop, config: &meridian_config::Store) {
     let glass = config.get::<meridian_config::groups::Glass>();
     desktop.glass = glass.enabled;
+    desktop.look.glass = glass.enabled;
     desktop.glass_apps = glass.apps;
     desktop.glass_apps_active_only = glass.apps_active_only;
     let bend = Bend::outward_if(glass.refraction_outward);

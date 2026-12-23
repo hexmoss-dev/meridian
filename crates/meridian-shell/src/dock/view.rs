@@ -186,11 +186,11 @@ impl Row {
             if look == Look::Floating && item.kind == Kind::Line {
                 continue;
             }
-            layers.push(self.item_view(style, item, slot, (top, bottom, on), moving));
+            layers.push(self.item_view(item, slot, (top, bottom, on), moving));
         }
         let (dx, dy) = on.shift((0.0, self.sunk));
         let content: View<Message> = overlay(layers).expand().offset(dx, dy).into();
-        let content = wrap_dock_content(content, look, self.shade, self.following);
+        let content = wrap_dock_content(content, look, self.shade.shade(), self.following);
         let (x, y, width, area_height) = self.input_area_of(pieces, laid, height);
         let area = on
             .place(empty(), (x, y), (width, area_height))
@@ -228,7 +228,7 @@ impl Row {
         let radius = plate_radius(laid.rest_height);
         let plate = match look {
             Look::Transparent | Look::AppColor => return Vec::new(),
-            Look::Scheme => edge::across(style, on.edge, empty()),
+            Look::Scheme => edge::across_neutral(style, on.edge, empty()),
             Look::Solid(color) => edge::solid(empty(), color),
             Look::FloatingBar => dock_plate(style, radius),
             Look::Attached => {
@@ -337,7 +337,6 @@ impl Row {
 
     fn item_view(
         &self,
-        style: &Style,
         item: &Item,
         slot: &Slot,
         (top, bottom, on): (f32, f32, OnSurface),
@@ -424,7 +423,7 @@ impl Row {
             inner = inner.enter_scaled(1.0, landing.count);
         }
         inner = self.carrying(item, scale, inner.animate(moving));
-        if let Some(menu) = self.menu_of(style, item) {
+        if let Some(menu) = self.menu_of(item) {
             inner = inner
                 .popover(side, menu)
                 .popover_offset(gap_x, gap_y)

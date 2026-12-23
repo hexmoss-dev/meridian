@@ -11,8 +11,7 @@ use std::{collections::HashMap, rc::Rc};
 use meridian_desktop::DesktopEntry;
 use meridian_toolkit::{
     Align, Axis, Drag, Font, Insets, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
-    WidgetMotion, column, entry, icon, label, overlay, paint, picture, row,
-    style::{Style, Tier},
+    WidgetMotion, column, entry, icon, label, overlay, paint, picture, row, style::Tier,
     surface::WidgetMaterial,
 };
 use zbus::zvariant::Value;
@@ -191,7 +190,6 @@ pub fn thrown(dx: f32, vx: f32, width: f32) -> bool {
 /// `notice` drawn `width` wide as `shown` says, what is done with it
 /// told through `heard`.
 pub fn view<M: 'static>(
-    _style: &Style,
     notice: &Notice,
     shown: Shown<'_>,
     width: f32,

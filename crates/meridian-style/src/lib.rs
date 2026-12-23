@@ -185,12 +185,13 @@ pub struct Choices {
 }
 
 impl Choices {
-    /// The choices the shell's parts are drawn in: these, dark while the
-    /// shell is kept dark.
+    /// The choices the shell's parts are drawn in: dark while `shell_dark` is
+    /// set and glass is off; when glass is on, surfaces adapt to what is
+    /// behind them instead of forcing a dark scheme.
     #[must_use]
     pub fn for_shell(self) -> Self {
         Self {
-            scheme: if self.shell_dark {
+            scheme: if self.shell_dark && !self.glass {
                 Scheme::Dark
             } else {
                 self.scheme
@@ -470,11 +471,37 @@ pub struct Style {
     pub colored_window_buttons: bool,
     /// Whether app glass renders only on the focused window.
     pub glass_apps_active_only: bool,
+    accent_rgb: u32,
     glass_apps: bool,
     glass_dark_ink: Option<bool>,
     glass_clarity: f32,
     glass_apps_clarity: f32,
     glass_tint: f32,
+}
+
+// How light a color standing alone is at most in the light style,
+// and how light in the dark one: the accent's a little darker, to
+// read on its own soft tint and on the sidebar.
+const ACCENT_INK: (f32, f32) = (0.45, 0.85);
+const SIGNAL_INK: (f32, f32) = (0.5, 0.78);
+
+pub(crate) fn accent_signal(accent: u32, scheme: Scheme) -> Signal {
+    Signal {
+        foreground: meridian_accent::foreground_rgba(accent),
+        ..Signal::new(accent, WHITE, scheme, ACCENT_INK)
+    }
+}
+
+pub(crate) fn status_signals(scheme: Scheme) -> (Signal, Signal, Signal) {
+    let (danger, green, yellow) = match scheme {
+        Scheme::Dark => (0xd73431, 0x26a269, 0xcd9309),
+        Scheme::Light => (0xd6362f, 0x2ec27e, 0xe5a50a),
+    };
+    (
+        Signal::new(danger, WHITE, scheme, SIGNAL_INK),
+        Signal::new(green, WHITE, scheme, SIGNAL_INK),
+        Signal::new(yellow, black(0.8), scheme, SIGNAL_INK),
+    )
 }
 
 const NEUTRAL_SURFACE_HUE: f64 = 263.0;
@@ -555,20 +582,12 @@ impl Style {
             foreground: ink,
             rim: alpha(ink, LINE),
         };
-        let (danger, green, yellow) = if dark {
-            (0xd73431, 0x26a269, 0xcd9309)
-        } else {
-            (0xd6362f, 0x2ec27e, 0xe5a50a)
-        };
-        // How light a color standing alone is at most in the light style,
-        // and how light in the dark one: the accent's a little darker, to
-        // read on its own soft tint and on the sidebar.
-        let (accent_ink, signal_ink) = ((0.45, 0.85), (0.5, 0.78));
-        let destructive = Signal::new(danger, WHITE, scheme, signal_ink);
+        let (destructive, success, warning) = status_signals(scheme);
         let app_glass = choices.app && choices.glass && choices.glass_apps;
         Self {
             scheme,
             glass: choices.glass && !choices.app,
+            accent_rgb: accent,
             glass_apps: app_glass,
             glass_dark_ink: None,
             floating: surface(overlay),
@@ -599,13 +618,10 @@ impl Style {
                 card: shadow(4.0, 16.0, black(0.2)),
                 dialog: shadow(16.0, 48.0, black(0.3)),
             },
-            accent: Signal {
-                foreground: meridian_accent::foreground_rgba(accent),
-                ..Signal::new(accent, WHITE, scheme, accent_ink)
-            },
+            accent: accent_signal(accent, scheme),
             destructive,
-            success: Signal::new(green, WHITE, scheme, signal_ink),
-            warning: Signal::new(yellow, black(0.8), scheme, signal_ink),
+            success,
+            warning,
             error: destructive,
             readings: if dark {
                 Readings::DARK
@@ -679,6 +695,68 @@ impl Style {
         }
     }
 
+    const fn glass_polarity_scheme(&self) -> Scheme {
+        if self.glass_dark_ink() {
+            Scheme::Light
+        } else {
+            Scheme::Dark
+        }
+    }
+
+    /// Accent signal tuned for the resolved glass ink polarity.
+    #[must_use]
+    pub fn glass_accent(&self) -> Signal {
+        let scheme = self.glass_polarity_scheme();
+        if self.glass || scheme == self.scheme {
+            self.accent
+        } else {
+            accent_signal(self.accent_rgb, scheme)
+        }
+    }
+
+    /// Destructive and error signal tuned for the resolved glass ink polarity.
+    #[must_use]
+    pub fn glass_destructive(&self) -> Signal {
+        let scheme = self.glass_polarity_scheme();
+        if self.glass || scheme == self.scheme {
+            self.destructive
+        } else {
+            status_signals(scheme).0
+        }
+    }
+
+    /// Success signal tuned for the resolved glass ink polarity.
+    #[must_use]
+    pub fn glass_success(&self) -> Signal {
+        let scheme = self.glass_polarity_scheme();
+        if self.glass || scheme == self.scheme {
+            self.success
+        } else {
+            status_signals(scheme).1
+        }
+    }
+
+    /// Warning signal tuned for the resolved glass ink polarity.
+    #[must_use]
+    pub fn glass_warning(&self) -> Signal {
+        let scheme = self.glass_polarity_scheme();
+        if self.glass || scheme == self.scheme {
+            self.warning
+        } else {
+            status_signals(scheme).2
+        }
+    }
+
+    /// Switch or slider knob fill tuned for the resolved glass ink polarity.
+    #[must_use]
+    pub const fn glass_knob(&self) -> Color {
+        if self.glass_dark_ink() {
+            WHITE
+        } else {
+            rgb(0xd1d2d4, 1.0)
+        }
+    }
+
     /// System Monitor reading colors tuned for the resolved glass ink polarity.
     #[must_use]
     pub const fn glass_readings(&self) -> Readings {
@@ -698,7 +776,8 @@ impl Style {
         } else {
             (0.42, white(0.3))
         };
-        let shade = |more: f32| alpha(self.accent.color, rest + more);
+        let accent = self.glass_accent().color;
+        let shade = |more: f32| alpha(accent, rest + more);
         TileOn {
             fill: shade(0.0),
             hover: shade(0.08),
@@ -716,7 +795,8 @@ impl Style {
         } else {
             rgb(0x18191b, 1.0)
         };
-        let shade = |shown: f32| alpha(self.accent.color, shown);
+        let accent = self.glass_accent().color;
+        let shade = |shown: f32| alpha(accent, shown);
         (
             TileOn {
                 fill: shade(0.85),

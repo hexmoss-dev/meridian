@@ -4,12 +4,17 @@
 //! a whole bar floating clear of the edge, or hung from the edge with its
 //! ends flaring into it.
 
+use std::{
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+
 use meridian_toolkit::{
     Align, BoxShadow, Insets, Paint, Segment, Spring, Trace, View, Widget, WidgetInput,
     WidgetLayout, WidgetLook, WidgetMotion,
     canvas::{Color, Point},
     empty, overlay, path, stack,
-    style::{Style, Tier},
+    style::{BackdropPolarity, Choices, Scheme, Style, Tier},
     surface::WidgetMaterial,
 };
 
@@ -57,20 +62,59 @@ pub enum Shade {
     Light,
 }
 
-impl Shade {
-    /// What `light`, from 0 to 1, makes of what was `self`: it goes over
-    /// only past a margin either side of the middle, so that what is
-    /// behind hovering about it does not flicker.
-    pub fn after(self, light: f32) -> Self {
-        let reading = (light.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let dark_ink = matches!(self, Self::Light);
-        if meridian_toolkit::style::glass_polarity(Some(dark_ink), reading, dark_ink) {
-            Self::Light
-        } else {
-            Self::Dark
+static PLATELESS_STYLE: LazyLock<Style> = LazyLock::new(|| {
+    Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    })
+});
+
+/// Hysteresis and 500 ms settle-cooldown tracker for plateless bars
+/// (`Look::Transparent`, `Look::AppColor`), backed by [`BackdropPolarity`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShadeTracker {
+    polarity: BackdropPolarity,
+}
+
+impl ShadeTracker {
+    pub const fn new() -> Self {
+        Self {
+            polarity: BackdropPolarity::new(),
         }
     }
 
+    pub const fn shade(self) -> Shade {
+        match self.polarity.measured() {
+            Some(true) => Shade::Light,
+            Some(false) | None => Shade::Dark,
+        }
+    }
+
+    pub fn update_at(&mut self, light: f32, now: Instant) -> (bool, Option<Duration>) {
+        let reading = (light.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let changed = self
+            .polarity
+            .update_at(&PLATELESS_STYLE, reading, now)
+            .changed();
+        let wake = self
+            .polarity
+            .next_wake()
+            .map(|at| at.saturating_duration_since(now));
+        (changed, wake)
+    }
+
+    pub fn tick_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
+        let changed = self.polarity.tick_at(&PLATELESS_STYLE, now).changed();
+        let wake = self
+            .polarity
+            .next_wake()
+            .map(|at| at.saturating_duration_since(now));
+        (changed, wake)
+    }
+}
+
+impl Shade {
     /// What `color` reads as, by whichever of white and black shows more
     /// on it.
     pub fn of(color: Color) -> Self {
@@ -142,6 +186,24 @@ pub fn across<M>(style: &Style, edge: Edge, part: View<M>) -> View<M> {
     part.background(window.background)
         .foreground(window.foreground)
         .box_shadow(line_inside(edge, alpha(window.foreground, SCHEME_LINE)))
+}
+
+/// Like [`across`], using the polarity-invariant neutral whisper fill when
+/// glass is active so icon-only edge bars such as the Dock stay visually steady
+/// across backdrop polarity flips.
+pub fn across_neutral<M>(style: &Style, edge: Edge, part: View<M>) -> View<M> {
+    if style.glass {
+        let mut bar = part
+            .tier_glass(Tier::Bar)
+            .background(ATTACHED_NEUTRAL_FILL)
+            .foreground(ATTACHED_FOREGROUND)
+            .radius(0.0);
+        if style.shadows_enabled {
+            bar = bar.box_shadow(depth(style));
+        }
+        return bar;
+    }
+    across(style, edge, part)
 }
 
 /// `part` across the display in `color`, its text whichever of white and
@@ -274,13 +336,11 @@ fn attached_body<M: 'static>(
             spring,
         ));
     }
-    body.push(animate_if(
-        empty()
-            .background(fill)
-            .radii(radii)
-            .box_shadow(depth(style)),
-        spring,
-    ));
+    let mut plate = empty().background(fill).radii(radii);
+    if style.shadows_enabled {
+        plate = plate.box_shadow(depth(style));
+    }
+    body.push(animate_if(plate, spring));
     body.push(content);
     let along = matches!(edge, Edge::Top | Edge::Bottom);
     // Over each other, the flares at the ends: in a row the body would be

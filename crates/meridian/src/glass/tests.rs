@@ -58,7 +58,7 @@ fn the_accent_is_laid_over_glass_s_tint_but_not_its_rims() {
     look.glass_tint = meridian_accent::glass_tint(1.0);
     let tinted = CardGlass::for_look(&look);
     for (plain, tinted) in [(plain.tint, tinted.tint), (plain.backdrop, tinted.backdrop)] {
-        assert!(tinted[3] > plain[3] && tinted[3] < plain[3] + 0.2);
+        assert_eq!(tinted[3].to_bits(), plain[3].to_bits());
         assert!(tinted[1] > tinted[0] && tinted[1] > plain[1]);
     }
     assert_eq!(
@@ -150,6 +150,13 @@ fn card_glass_uses_dark_style_when_shell_dark_is_set_in_light_mode() {
     let light_shell_dark = Look {
         dark: false,
         shell_dark: true,
+        glass: false,
+        ..Look::default()
+    };
+    let light_shell_dark_glass = Look {
+        dark: false,
+        shell_dark: true,
+        glass: true,
         ..Look::default()
     };
     let dark = Look {
@@ -160,5 +167,9 @@ fn card_glass_uses_dark_style_when_shell_dark_is_set_in_light_mode() {
 
     assert_eq!(CardGlass::for_look(&light), CardGlass::of(false));
     assert_eq!(CardGlass::for_look(&light_shell_dark), CardGlass::of(true));
+    assert_eq!(
+        CardGlass::for_look(&light_shell_dark_glass),
+        CardGlass::of(false)
+    );
     assert_eq!(CardGlass::for_look(&dark), CardGlass::of(true));
 }

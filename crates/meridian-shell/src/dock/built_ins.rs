@@ -6,7 +6,7 @@ use meridian_locale::tr;
 use std::collections::HashMap;
 
 use meridian_config::groups;
-use meridian_toolkit::{View, WidgetLayout, empty, style::Style};
+use meridian_toolkit::{View, WidgetLayout, empty};
 
 use super::{
     APPLET_KEY, Message, Row,
@@ -246,10 +246,10 @@ impl Row {
         self.shell.transfers.open(key, &token);
     }
 
-    pub(super) fn applet_card(&self, style: &Style, item: &Item) -> Option<View<Message>> {
+    pub(super) fn applet_card(&self, item: &Item) -> Option<View<Message>> {
         let instance = instance_of(&item.key);
         let card = if self.monitors.contains_key(instance) {
-            system_monitor::card(style, &self.shell.monitor.history())
+            system_monitor::card(&self.shell.monitor.history())
         } else if self.looks.contains_key(instance) {
             self.playback.as_ref()?.card()
         } else if BuiltIn::of(instance) == Some(BuiltIn::Transfers) {

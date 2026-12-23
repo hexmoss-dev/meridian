@@ -81,6 +81,13 @@ fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
     let light_shell_dark = Look {
         dark: false,
         shell_dark: true,
+        glass: false,
+        ..Look::default()
+    };
+    let light_shell_dark_glass = Look {
+        dark: false,
+        shell_dark: true,
+        glass: true,
         ..Look::default()
     };
     let dark = Look {
@@ -109,6 +116,15 @@ fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
     assert_eq!(
         bits(highlight_color(light_shell_dark.shell_is_dark())),
         bits(HIGHLIGHT_COLOR)
+    );
+
+    assert_eq!(
+        bits(backdrop_color(light_shell_dark_glass.shell_is_dark(), true)),
+        bits(LIGHT_DIM_COLOR)
+    );
+    assert_eq!(
+        bits(highlight_color(light_shell_dark_glass.shell_is_dark())),
+        bits(LIGHT_HIGHLIGHT_COLOR)
     );
 
     assert_eq!(

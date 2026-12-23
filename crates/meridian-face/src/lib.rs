@@ -35,7 +35,7 @@ use meridian_toolkit::{
 use crate::{
     battery::Battery,
     keypad::{KeySound, SWITCH},
-    look::{BACKDROP, DIM, WHITE, menu, menu_row},
+    look::{BACKDROP, DIM, FOREGROUND, menu, menu_row},
 };
 pub use crate::{battery::Level, keypad::PadKey};
 
@@ -546,7 +546,7 @@ impl Face {
         }
         let output = output.name.clone();
         overlay(layers)
-            .foreground(WHITE)
+            .foreground(FOREGROUND)
             .on_key(move |struck| {
                 (struck.keysym == Keysym::Escape && !struck.repeat).then(|| {
                     wrap(Said::Escape {

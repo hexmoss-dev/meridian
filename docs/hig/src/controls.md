@@ -86,11 +86,10 @@ a faint track {{#include values.txt:slider-track}} thick with a knob
 on it, {{#include values.txt:slider-knob}} across and ringed so that it
 shows on a light page, in a slider {{#include values.txt:slider}} tall. The
 accent fills the track from its start to the knob, whose edge reaches the
-slider's ends at either end of the range. The knob stays solid at rest; while
-held or dragged it grows {{#include values.txt:slider-held}}, lifts into a
-clear refractive optical lens when App Glass is on so the track shows through
-it, and follows the finger or the pointer at once so it never trails behind its
-fill. A finger or the pointer landing anywhere on the slider sets it there, and
+slider's ends at either end of the range. The knob stays solid at rest; while held or dragged it grows
+{{#include values.txt:slider-held}}, lifts into a clear refractive optical lens
+when Glass is on so the track shows through it, and follows the finger or the
+pointer at once so it never trails behind its fill. A finger or the pointer landing anywhere on the slider sets it there, and
 moving slides it.
 
 Three sliders are made for their purpose:

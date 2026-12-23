@@ -77,6 +77,7 @@ impl State {
         if !self.shortcuts {
             desktop.input.shortcuts.clear();
         }
+        desktop.look.glass = desktop.glass;
         self.fade_restyle(&desktop.look);
         let previous = std::mem::replace(&mut self.shell.desktop, desktop);
         self.apply_desktop_look(&previous);

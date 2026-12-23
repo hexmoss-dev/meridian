@@ -8,7 +8,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use meridian_motion::Spring;
-use meridian_style::{Color, DIM, Scheme, Shadows};
+use meridian_style::{Color, DIM, Shadows};
 use meridian_text::Font;
 
 use crate::{
@@ -579,13 +579,19 @@ fn tab_face<M: Clone + 'static>(spec: TabFaceSpec<'_, M>) -> View<M> {
     let leading = spec
         .leading
         .map(|view| view.align(Align::Center, Align::Center));
+    let allow_glass = spec.allow_glass;
     let modified_dot = spec.modified.then(|| {
+        let dot_color = if allow_glass {
+            paint::GLASS_ACCENT_TEXT
+        } else {
+            paint::ACCENT_TEXT
+        };
         empty()
             .min_size(MODIFIED_DOT, MODIFIED_DOT)
             .max_width(MODIFIED_DOT)
             .max_height(MODIFIED_DOT)
             .radius(MODIFIED_DOT / 2.0)
-            .background(paint::ACCENT_TEXT)
+            .background(dot_color)
             .align(Align::Center, Align::Center)
             .key("modified-dot")
     });
@@ -611,7 +617,6 @@ fn tab_face<M: Clone + 'static>(spec: TabFaceSpec<'_, M>) -> View<M> {
         .max_width(TAB_MOST)
         .radius_within(capsule_radius(), CAPSULE_ROOM);
     let chosen = spec.chosen;
-    let allow_glass = spec.allow_glass;
     View::from(tab).styled(move |look, style| style_tab_face(look, style, chosen, allow_glass))
 }
 
@@ -619,9 +624,10 @@ fn style_tab_face(look: &mut Look, style: &meridian_style::Style, chosen: bool, 
     let on_glass = allow_glass && app_glass_active(style);
     if chosen {
         let (fill, hover, pressed) = if on_glass {
-            match style.scheme {
-                Scheme::Light => (0.12, 0.16, 0.20),
-                Scheme::Dark => (0.14, 0.18, 0.22),
+            if style.glass_dark_ink() {
+                (0.12, 0.16, 0.20)
+            } else {
+                (0.14, 0.18, 0.22)
             }
         } else {
             (0.10, 0.14, 0.18)

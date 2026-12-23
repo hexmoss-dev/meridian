@@ -133,12 +133,16 @@ impl Appearance {
             rows.extend(Self::app_glass_rows(ui, glass));
         }
         rows.extend(Self::shell_glass_rows(ui, glass));
-        rows.push(config::switch::<groups::Appearance>(
+        let mut always_dark = config::switch::<groups::Appearance>(
             |appearance| &mut appearance.shell_dark,
             "shell-dark",
             tr!("always-dark"),
             tr!("the-dock-the-top-bar-and"),
-        ));
+        );
+        if glass.enabled {
+            always_dark = always_dark.enabled(false);
+        }
+        rows.push(always_dark);
         section(tr!("shell")).rows(rows).key("shell").into()
     }
 

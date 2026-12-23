@@ -263,7 +263,7 @@ impl<M> Button<M> {
                 if lifted_app_glass && kind == Kind::Plain && style.app_glass() {
                     controls::app_glass_active_toggle(look, style);
                 } else {
-                    controls::active(look, style, on_glass);
+                    controls::active(look, style, on_glass, on_toolbar && style.app_glass());
                 }
                 return;
             }

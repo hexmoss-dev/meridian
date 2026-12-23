@@ -96,6 +96,7 @@ impl Drawn {
                     snap_layout: on.snap_layout || resized,
                     snap_resize_transitions: snap_reshape,
                     snap_color: transition.snap_color,
+                    recolor_all: transition.recolor.is_some(),
                     corner_morph: transition.corner_morph,
                 },
                 scale: on.surface.scale(),

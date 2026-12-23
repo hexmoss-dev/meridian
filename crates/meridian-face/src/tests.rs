@@ -414,3 +414,92 @@ fn face_glass_tracks_light_scheme_tokens_without_hardcoded_white_fills() {
     assert!(close_color(layouts_bg.color, menu_glass));
     assert!(layouts_bg.border.is_none());
 }
+
+#[test]
+fn face_root_foreground_adapts_to_glass_polarity_and_stays_white_when_opaque() {
+    use meridian_toolkit::Paint;
+
+    struct ForegroundProbe {
+        face: Face,
+        output: Output,
+        choices: Choices,
+    }
+
+    impl Component for ForegroundProbe {
+        type Message = Said;
+
+        fn choices(&self, _session: Choices) -> Choices {
+            self.choices
+        }
+
+        fn update(&mut self, message: Said) {
+            let _ = self.face.update(message);
+        }
+
+        fn view(&self, _cx: &Context) -> Vec<Surface<Said>> {
+            let probe = empty()
+                .min_size(16.0, 16.0)
+                .background(Paint::Foreground(1.0))
+                .key("face-fg-probe");
+            let parts = Parts {
+                cards: vec![probe],
+                ..Parts::default()
+            };
+            vec![window(
+                "face-fg",
+                WindowOptions::new(),
+                self.face.view(&self.output, |said| said, parts),
+            )]
+        }
+    }
+
+    let measure_fg = |choices: Choices| {
+        let driver = Driver::with_size(1280.0, 800.0, move |sender| {
+            let base = FaceProbe::new(&sender, choices, None, None);
+            ForegroundProbe {
+                face: base.face,
+                output: base.output,
+                choices,
+            }
+        });
+        driver
+            .drawn_background_of_key("face-fg-probe")
+            .expect("foreground probe")
+            .color
+    };
+
+    let light_glass = Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    };
+    let dark_glass = Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    };
+    let opaque_light = Choices {
+        scheme: Scheme::Light,
+        glass: false,
+        ..Choices::default()
+    };
+
+    assert!(close_color(
+        measure_fg(light_glass),
+        Style::new(light_glass).glass(Tier::Card).foreground
+    ));
+    assert!(close_color(
+        measure_fg(dark_glass),
+        Style::new(dark_glass).glass(Tier::Card).foreground
+    ));
+    assert!(close_color(measure_fg(opaque_light), look::WHITE));
+
+    // When a dark-scheme lock surface flips to bright-backdrop glass polarity,
+    // both glass foreground and error text stay legible against white.
+    let flipped = Style::new(dark_glass).for_glass_polarity(true);
+    assert!(close_color(
+        flipped.glass(Tier::Card).foreground,
+        Style::new(light_glass).glass(Tier::Card).foreground
+    ));
+    assert!(meridian_toolkit::style::contrast_ratio(flipped.error.color, look::WHITE) >= 4.5);
+}

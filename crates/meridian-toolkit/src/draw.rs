@@ -292,6 +292,7 @@ pub(crate) struct DrawMode {
     pub(crate) snap_layout: bool,
     pub(crate) snap_resize_transitions: bool,
     pub(crate) snap_color: bool,
+    pub(crate) recolor_all: bool,
     pub(crate) corner_morph: Option<Spring>,
 }
 
@@ -348,7 +349,11 @@ impl Drawing<'_> {
             saved.link,
             self.default_link,
         );
-        self.recolor = node.look.recolor.or(saved.recolor);
+        self.recolor = if self.mode.recolor_all {
+            saved.recolor.or(node.look.recolor)
+        } else {
+            node.look.recolor.or(saved.recolor)
+        };
         self.held = saved.held || node.touched.held;
         self.hover_revealed = if node.look.hover_scope {
             node.touched.hovered

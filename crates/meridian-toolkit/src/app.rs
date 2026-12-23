@@ -184,6 +184,7 @@ struct Shown<M> {
     glass_polarity: meridian_style::BackdropPolarity,
     glass_gauged: Option<glass::GaugeRect>,
     glass_snap: bool,
+    style_override: Option<Rc<Style>>,
     told_close: Option<M>,
     told_state: Option<OnState<M>>,
     state: Option<WindowState>,

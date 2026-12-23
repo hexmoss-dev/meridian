@@ -181,15 +181,8 @@ impl<C: Component + 'static> Runtime<C> {
         let style = self.style.get();
         let unfocused = super::unfocused_app_style(self.applied_choices.get());
         for shown in &mut state.shown {
-            let base = match (&shown.surface, unfocused.as_deref()) {
-                (Shell::Window { .. }, Some(unfocused_style))
-                    if shown.window_active() == Some(false) =>
-                {
-                    unfocused_style
-                }
-                _ => &style,
-            };
-            let (redescribe, glass_wake) = super::glass::poll_shown_glass(shown, base, now);
+            let base = shown.effective_base_style(&style, unfocused.as_deref());
+            let (redescribe, glass_wake) = super::glass::poll_shown_glass(shown, &base, now);
             if redescribe {
                 state.described = false;
             }
@@ -420,26 +413,26 @@ impl<C: Component + 'static> Runtime<C> {
             let existing = shown
                 .iter()
                 .find(|entry| entry.key == surface.key && entry.leaving.is_none());
-            let use_unfocused = surface.style_override.is_none()
-                && matches!(surface.role, super::Role::Window(_))
-                && existing.and_then(super::Shown::window_active) == Some(false);
-            let base = if use_unfocused {
-                unfocused.unwrap_or(style)
+            let base = if let Some(overridden) = surface.style_override.as_deref() {
+                *overridden
+            } else if matches!(surface.role, super::Role::Window(_))
+                && existing.and_then(super::Shown::window_active) == Some(false)
+            {
+                *unfocused.unwrap_or(style)
             } else {
-                style
+                *style
             };
-            let dynamic = surface.style_override.is_none()
-                && match surface.role {
-                    super::Role::Layer(_) | super::Role::Lock(..) => base.glass,
-                    super::Role::Window(_) => base.app_glass(),
-                    super::Role::Copy(..) => false,
-                };
+            let dynamic = match surface.role {
+                super::Role::Layer(_) | super::Role::Lock(..) => base.glass,
+                super::Role::Window(_) => base.app_glass(),
+                super::Role::Copy(..) => false,
+            };
             if dynamic {
                 let effective =
-                    existing.map_or(*base, |entry| entry.glass_polarity.style_for(base));
+                    existing.map_or(base, |entry| entry.glass_polarity.style_for(&base));
                 surface.in_style_defer_popovers(&effective);
             } else {
-                surface.in_style(base);
+                surface.in_style(&base);
             }
         }
     }
@@ -659,25 +652,18 @@ impl<C: Component + 'static> Runtime<C> {
         for shown in &mut state.shown {
             let held = shown.drawn.keys_held();
             let draws = shown.take_due();
-            let base_for_shown = match (&shown.surface, unfocused.as_deref()) {
-                (Shell::Window { .. }, Some(unfocused_style))
-                    if shown.window_active() == Some(false) =>
-                {
-                    unfocused_style
-                }
-                _ => style,
-            };
+            let base_for_shown = shown.effective_base_style(style, unfocused.as_deref());
             if draws {
                 let shown_style =
-                    if super::glass::surface_uses_dynamic_glass(&shown.surface, base_for_shown) {
-                        shown.glass_polarity.style_for(base_for_shown)
+                    if super::glass::surface_uses_dynamic_glass(&shown.surface, &base_for_shown) {
+                        shown.glass_polarity.style_for(&base_for_shown)
                     } else {
-                        *base_for_shown
+                        base_for_shown
                     };
                 shown.draw(
                     &self.display,
                     &mut state.typesetter,
-                    base_for_shown,
+                    &base_for_shown,
                     &shown_style,
                 );
                 again |= held && !shown.drawn.keys_held();
@@ -689,7 +675,7 @@ impl<C: Component + 'static> Runtime<C> {
             told.extend(shown.copied(&self.display));
             let (surface_again, surface_flush) =
                 self.tell_shown_after_draw(shown, &mut state.typesetter, draws, told);
-            super::glass::sync_shown_glass_gauge(shown, base_for_shown);
+            super::glass::sync_shown_glass_gauge(shown, &base_for_shown);
             again |= surface_again;
             needs_flush |= surface_flush;
         }

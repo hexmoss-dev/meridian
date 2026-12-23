@@ -10,8 +10,9 @@ Style is also a control in the Control Center, Super+Ctrl+T switches between the
 two, and `meridian style` sets it and the rest of this page from a script, as
 [command-line.md](command-line.md#the-look) tells.
 
-**Always Dark**, under Desktop Surfaces, keeps the panel, the dock and their
-menus dark in the light style too.
+**Always Dark**, under Desktop Surfaces, keeps the panel, the dock, and their
+menus dark in the light style when Glass is off. While Glass is on, Always Dark
+is disabled because shell glass adapts automatically to what is behind it.
 
 ## Accent color
 
@@ -89,12 +90,17 @@ screens, the screenshot tool (including its selection dimension badge), the
 compositor's own surfaces (Alt+Tab, snap layouts, the scratchpad, Overview
 window labels, close buttons, and hollow selection rings, and the color picker
 loupe's optical rim), and floating controls, docked sidebars, and overlays
-inside toolkit apps use glass: frosted, tinted, with an optical rim. Under
-Desktop Surfaces on the Appearance page:
+inside toolkit apps use continuous adaptive glass: frosted, with a
+backdrop-tinted optical rim, and per-surface ink and control tones that adapt
+to the real brightness behind each surface. Under Desktop Surfaces on the
+Appearance page:
 
-- Glass on or off. Off, every surface takes an opaque look that follows
-  the style and immediately releases glass GPU memory. Glass is also a control
-  for the Control Center.
+- Glass on or off. On, shell glass and floating app glass adapt continuously to
+  what lies behind each surface, crossfading text, icons, and inset fills over
+  about 350 ms with a 500 ms settle cooldown between flips, while knob sliders
+  lift into a clear refractive lens while held or dragged. Off, every surface
+  takes an opaque look that follows the style and immediately releases glass
+  GPU memory. Glass is also a control for the Control Center.
 - App Glass, on by default while Glass is enabled. Enables glass for floating
   controls, scrolled headers, docked sidebars, narrow drawers, popovers,
   sidebar search pills, floating tabs, standalone buttons (including tinted
@@ -104,17 +110,22 @@ Desktop Surfaces on the Appearance page:
   work on slower devices, and **App Clarity** (default 25%) and **App
   Refraction** (default 50%) sit directly under App Glass so app glass can be
   tuned independently of shell glass.
-- Clarity and Refraction, for shell glass, from frosted (0%) through a WCAG AA
-  balanced default (50%) to crystal clear (100%), with Bend Outward shared
-  between shell and app glass.
+- Clarity and Refraction, for shell glass, from frosted (0%) through a 50%
+  default to clear (100%), stepping smoothly from Dual Kawase blur through
+  half-resolution and full-resolution Gaussian blur as clarity rises, with Bend
+  Outward shared between shell and app glass.
 - Tint with Accent, off by default (opt-in, at 50% strength when enabled) and
   shared between shell and app glass so glass stays neutral by default. The
-  tint stays slight even at full strength, and rims and text stay neutral.
+  tint stays slight even at full strength while preserving clarity-scaled
+  transparency; text stays neutral and optical rims tint from the backdrop.
+- Always Dark, enabled when Glass is off and disabled while Glass is on, keeps
+  solid shell surfaces dark in the light style.
 
-Under Surfaces on the Appearance page, opaque surfaces (windows, sidebars,
-cards and menus) are tinted slightly with the accent by default at 50%
-strength using perceptual Oklab toning so cards stay crisp and elevation stays
-uniform across accents, and soft surface shadows are off by default.
+Under Style on the Appearance page, **Tint Surfaces with Accent** tints opaque
+surfaces (windows, sidebars, cards, and menus) slightly with the accent by
+default at 50% strength using perceptual Oklab toning so cards stay crisp and
+elevation stays uniform across accents, and **Shadows** (soft shadows on cards,
+bars, and menus) is off by default.
 
 ## Windows
 

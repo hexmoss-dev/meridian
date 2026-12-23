@@ -455,8 +455,7 @@ impl Component for Shots {
         }
     }
 
-    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
-        let style = cx.style();
+    fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
         let recording = self
             .screenshots
             .upgrade()
@@ -467,7 +466,7 @@ impl Component for Shots {
             .as_ref()
             .map(|tool| {
                 tool.set_recording(recording);
-                tool.surfaces(style)
+                tool.surfaces()
             })
             .unwrap_or_default();
         surfaces.extend(self.copies());

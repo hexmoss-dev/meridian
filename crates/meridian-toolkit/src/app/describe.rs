@@ -42,7 +42,8 @@ pub(super) fn describe<M: 'static>(
         });
         if let Some(mut kept) = found.and_then(Option::take) {
             let hidden = described.hidden;
-            let popup_styles = PopupStyles::from_drawn(base_style, &kept.drawn);
+            let effective_base = described.style_override.as_deref().unwrap_or(base_style);
+            let popup_styles = PopupStyles::from_drawn(effective_base, &kept.drawn);
             kept.update(described, &popup_styles);
             kept.hide(hidden, told);
             shown.push(kept);
@@ -57,7 +58,8 @@ pub(super) fn describe<M: 'static>(
             let mut going = leaving.swap_remove(at);
             if described.fading.is_some_and(|fading| fading.coming) {
                 going.come_back();
-                let popup_styles = PopupStyles::from_drawn(base_style, &going.drawn);
+                let effective_base = described.style_override.as_deref().unwrap_or(base_style);
+                let popup_styles = PopupStyles::from_drawn(effective_base, &going.drawn);
                 going.update(described, &popup_styles);
                 shown.push(going);
                 continue;
@@ -158,6 +160,7 @@ fn make_shown<M: 'static>(
         glass_polarity: BackdropPolarity::new(),
         glass_gauged: None,
         glass_snap: false,
+        style_override: described.style_override,
         told_close: described.close,
         told_state: described.state,
         state: None,

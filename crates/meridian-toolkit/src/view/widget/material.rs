@@ -150,7 +150,8 @@ pub trait WidgetMaterial: Widget {
     fn bar_control(self, on_glass: bool, open: bool) -> Self {
         self.with_view(move |view| {
             view.styled(move |look, style| {
-                let shades = style.controls(false);
+                let on_glass = on_glass && style.glass;
+                let shades = style.controls(on_glass);
                 controls::shaded(
                     look,
                     open.then_some(shades.pressed),
@@ -158,7 +159,7 @@ pub trait WidgetMaterial: Widget {
                     shades.pressed,
                 );
                 look.ringless = true;
-                if on_glass && style.glass {
+                if on_glass {
                     look.touched_only = !open;
                     controls::inset(look, style);
                 }

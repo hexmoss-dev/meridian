@@ -169,6 +169,20 @@ impl<M: 'static> Shown<M> {
         self.told_scale.as_ref().map(|tell| tell(scale))
     }
 
+    pub(super) fn effective_base_style(&self, style: &Style, unfocused: Option<&Style>) -> Style {
+        if let Some(overridden) = self.style_override.as_deref() {
+            return *overridden;
+        }
+        match (&self.surface, unfocused) {
+            (Shell::Window { .. }, Some(unfocused_style))
+                if self.window_active() == Some(false) =>
+            {
+                *unfocused_style
+            }
+            _ => *style,
+        }
+    }
+
     pub(super) fn window_active(&self) -> Option<bool> {
         let Shell::Window { surface, .. } = &self.surface else {
             return None;
@@ -263,6 +277,7 @@ impl<M: 'static> Shown<M> {
         };
         self.root
             .update_with_popover_styler(described.root, &mut self.gone, Some(&style_popover));
+        self.style_override = described.style_override;
         self.fading = described.fading;
         if !self.drawn_once {
             self.told_shown = described.shown;

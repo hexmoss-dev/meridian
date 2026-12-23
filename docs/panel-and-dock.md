@@ -11,8 +11,9 @@ once, each with settings of its own, such as a second clock for another city.
 Settings > Panel has these looks; Floating Bar is the one a panel starts
 with:
 
-- Full Bar sits flush along the top screen edge, edge to edge, following the
-  light or dark style and using shell glass when Glass is enabled.
+- Full Bar sits flush along the top screen edge, edge to edge, using adaptive
+  shell glass when Glass is enabled and following the light or dark style when
+  Glass is off.
 - Solid is one color, black to begin with, picked with the color button
   shown while Solid is chosen; its text is white or black, whichever reads.
   It is the one style that never takes glass.
@@ -24,7 +25,7 @@ with:
 - Transparent has no bar: the applets sit on whatever is under them,
   their text and icons white over what is dark and near black over what is
   light. Over something about as light as it is dark they stay as they were,
-  so they do not flicker.
+  with a 500 ms settle cooldown so they do not flicker.
 - App Color fills the bar with the color along the top of the window
   right under it, so that the app's header runs on up to the top of the
   display, its text white or near black by that color. Over the desktop,
@@ -85,11 +86,14 @@ open beside it, and it fits between the panel and the bottom.
 
 The dock takes the panel's styles but App Color, set on its own, with its own
 color for Solid. Floating Islands is the dock's default. Full Bar and Solid run
-along the whole edge; the floating styles and
-Attached can too, with Along the Whole Edge, and otherwise are as long as what
-is on them, in the middle of the edge. Along the whole edge, the floating
-styles end as far in from the display's ends, and from the panel, as tiled
-windows do.
+along the whole edge; the floating styles and Attached can too, with Along the
+Whole Edge, and otherwise are as long as what is on them, in the middle of the
+edge. Along the whole edge, the floating styles end as far in from the
+display's ends, and from the panel, as tiled windows do. When Glass is enabled,
+the dock's glass plate (Full Bar, Floating Bar, Floating Islands, and Attached)
+uses a constant neutral fill that does not shift as bright or dark windows pass
+behind it, while running-app indicators and separators crossfade smoothly to
+match what lies underneath.
 
 ### When it shows
 

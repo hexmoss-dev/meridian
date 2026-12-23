@@ -630,3 +630,115 @@ fn glass_polarity_live_flip_glides_fill_and_text_while_first_open_snaps() {
     drop((drawn, showing, display));
     server.join().expect("server thread");
 }
+
+#[test]
+fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
+    use meridian_canvas::{Channel, Curve, Edit};
+    use meridian_motion::Spring;
+    use meridian_style::{Choices, Scheme, Style, Tier};
+    use meridian_text::Typesetter;
+
+    use crate::{
+        Widget, WidgetLayout, WidgetLook, WidgetMotion,
+        app::{Drawn, On},
+        display::Display,
+        focus::touch_tests::spawn_loupe_stub_server,
+        paint,
+        surface::WidgetMaterial,
+        tree::{Node, Place},
+    };
+
+    let build_view = || -> crate::View<()> {
+        let quick_child = crate::overlay![crate::label("Live")]
+            .min_size(120.0, 32.0)
+            .background(paint::ACCENT_TEXT)
+            .color_transition(Spring::QUICK)
+            .key("quick-child");
+        crate::overlay![quick_child]
+            .min_size(180.0, 44.0)
+            .part(Tier::Card)
+            .key("card")
+            .into()
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+    let display = Display::from_socket(client).expect("display");
+    let dark = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let dark_ink = dark.for_glass_polarity(true);
+
+    let mut typesetter = Typesetter::default();
+    let showing = RecordingShowing::new(&display);
+    let mut drawn = Drawn::default();
+    let mut gone = Vec::new();
+    let mut root = Node::new(build_view().styled_in(&dark));
+    let on = On {
+        surface: &showing,
+        parent: None,
+        size: (240, 80),
+        content: Place {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 80.0,
+        },
+        solid: None,
+        shows: true,
+        track_arrivals: false,
+        snap_layout: false,
+        snap_on_resize: false,
+        snap_glass_ink: false,
+    };
+
+    let _ = drawn.draw(
+        on,
+        &mut root,
+        &mut gone,
+        None,
+        &display,
+        &mut typesetter,
+        &dark,
+    );
+
+    root.update(build_view().styled_in(&dark_ink), &mut gone);
+    showing.edits.borrow_mut().clear();
+    let _ = drawn.draw(
+        on,
+        &mut root,
+        &mut gone,
+        None,
+        &display,
+        &mut typesetter,
+        &dark_ink,
+    );
+    let live_edits = std::mem::take(&mut *showing.edits.borrow_mut());
+
+    let expected = crate::app::drawn::measure::GLASS_RECOLOR.response as f32;
+    let color_anims: Vec<f32> = live_edits
+        .iter()
+        .filter_map(|edit| match edit {
+            Edit::Animate(anim) if anim.channel == Channel::Color => match anim.curve {
+                Curve::Spring { response } => Some(response),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert!(
+        color_anims.len() >= 3,
+        "expected card fill, quick child background, and child text to animate: {live_edits:?}"
+    );
+    assert!(
+        color_anims
+            .iter()
+            .all(|&response| (response - expected).abs() < 1e-4),
+        "live polarity flip must use GLASS_RECOLOR ({expected}) everywhere, not Spring::QUICK: {color_anims:?}"
+    );
+
+    drop((drawn, showing, display));
+    server.join().expect("server thread");
+}

@@ -476,9 +476,7 @@ fn a_list_on_glass_parts_its_rows_with_lines_and_rounds_only_its_ends() {
     );
     let lines = nodes(&edits)
         .into_iter()
-        .filter(
-            |node| matches!(node, NodeData::Rectangle(line) if line.color == glass.list.separator),
-        )
+        .filter(|node| matches!(node, NodeData::Rectangle(line) if line.color == glass.inset().rim))
         .count();
     assert_eq!(lines, 2);
     let node = crate::draw::drawn(
@@ -663,4 +661,45 @@ fn app_glass_surfaces_preserve_custom_foreground_and_destructive_dialog_ink() {
             );
         }
     }
+}
+
+#[test]
+fn card_list_on_glass_separator_and_bar_control_follow_glass_tokens() {
+    let light_on_dark = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(false);
+    let dark_on_light = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(true);
+
+    for style in [&light_on_dark, &dark_on_light] {
+        let list = super::super::card_list([
+            empty::<()>().min_size(120.0, 24.0),
+            empty::<()>().min_size(120.0, 24.0),
+        ])
+        .on_glass();
+        let edits = drawn_edits(View::from(list).styled_in(style), 140.0, 60.0);
+        let sep = rectangles(&edits)
+            .into_iter()
+            .find(|rect| (rect.rect.height - 1.0).abs() < 0.01)
+            .expect("card_list row separator");
+        assert_eq!(sep.color, style.inset().rim);
+    }
+
+    let dark_glass = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let bar_open = empty::<()>().bar_control(true, true).styled_in(&dark_glass);
+    assert_eq!(
+        bar_open.look.fill,
+        Some(crate::view::Paint::Foreground(dark_glass.controls(true).pressed).into())
+    );
 }
