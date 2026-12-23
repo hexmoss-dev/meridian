@@ -12,23 +12,25 @@ fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
     let tinted = Style::new(Choices {
         scheme: Scheme::Dark,
         accent: 0xff0000,
-        glass_tint: 0.5,
+        glass_tint: 0.10,
         glass_clarity: 0.0,
         ..Choices::default()
     })
     .glass(Tier::Bar);
-    // Half of #0c0d10 and half of darkened red while preserving base's
-    // clarity-scaled alpha so glass.tint never inflates fill opacity.
-    let alpha = 0.14;
+    // Source-over wash of darkened red at 1.5x glass_tint over #0c0d10 @ 0.14.
+    let base_alpha = 0.14_f32;
+    let wash = 0.15_f32;
+    let out_alpha = wash + base_alpha * (1.0 - wash);
     let base = rgb(0x0c0d10, 1.0);
     let red = (0.44_f32.powf(2.2) / 0.2126).powf(1.0 / 2.2);
+    let base_weight = base_alpha * (1.0 - wash);
     assert!(near(
         tinted.fill,
         [
-            0.5 * base[0] + 0.5 * red,
-            0.5 * base[1],
-            0.5 * base[2],
-            alpha,
+            (red * wash + base[0] * base_weight) / out_alpha,
+            (base[1] * base_weight) / out_alpha,
+            (base[2] * base_weight) / out_alpha,
+            out_alpha,
         ]
     ));
     assert_eq!(tinted.frost, 3);
@@ -688,26 +690,34 @@ fn for_glass_polarity_adapts_glass_tokens_without_mutating_scheme_or_neutral_fil
     .for_glass_polarity(true);
     assert!((crystal.glass(Tier::Bar).fill[3] - 0.03).abs() < 1e-6);
 
-    // Opt-in accent glass tint shifts hue across polarity flips without
-    // inflating clarity-scaled fill alpha.
+    // Opt-in accent glass tint adds a visible wash across polarity flips.
     let tinted = Style::new(Choices {
         scheme: Scheme::Dark,
         accent: 0x3584e4,
         glass: true,
         glass_clarity: 0.5,
-        glass_tint: 0.4,
+        glass_tint: meridian_accent::glass_tint(1.0),
         ..Choices::default()
     });
     let tinted_light = tinted.for_glass_polarity(true);
-    assert!((tinted_light.glass(Tier::Card).fill[3] - 0.075).abs() < 1e-6);
+    assert!(tinted_light.glass(Tier::Card).fill[3] > flipped_light.glass(Tier::Card).fill[3]);
     assert_ne!(
         tinted_light.glass(Tier::Card).fill[..3],
         flipped_light.glass(Tier::Card).fill[..3]
     );
     assert_eq!(tinted_light.accent.background, tinted.accent.background);
+}
 
-    // Shell glass polarity flips recompute semantic accent and status signals
-    // without mutating self.scheme or opaque surface tokens.
+#[test]
+fn for_glass_polarity_updates_shell_and_app_signals_and_ignores_opaque() {
+    let base_dark = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        glass_clarity: 0.5,
+        glass_tint: 0.0,
+        ..Choices::default()
+    });
+    let flipped_light = base_dark.for_glass_polarity(true);
     let light_reference = Style::new(Choices {
         scheme: Scheme::Light,
         glass: true,
@@ -822,7 +832,13 @@ fn lit_tile_on_and_glass_signals_keep_aa_contrast_across_cross_scheme_flips() {
 }
 
 #[test]
-fn glass_tint_preserves_clarity_scaled_alpha_and_neutral_dock_fill_invariance() {
+fn glass_tint_applies_visible_accent_wash_and_neutral_dock_fill_invariance() {
+    let premul_delta = |a: [f32; 4], b: [f32; 4]| {
+        let dr = a[0] * a[3] - b[0] * b[3];
+        let dg = a[1] * a[3] - b[1] * b[3];
+        let db = a[2] * a[3] - b[2] * b[3];
+        (dr * dr + dg * dg + db * db).sqrt()
+    };
     for scheme in [Scheme::Light, Scheme::Dark] {
         for clarity in [0.0_f32, 0.5, 1.0] {
             let untinted = Style::new(Choices {
@@ -834,6 +850,9 @@ fn glass_tint_preserves_clarity_scaled_alpha_and_neutral_dock_fill_invariance() 
                 glass_tint: 0.0,
                 ..Choices::default()
             });
+            let mut prev_card = 0.0_f32;
+            let mut prev_app = 0.0_f32;
+            let mut prev_dock = 0.0_f32;
             for strength in [0.0, 0.5, 1.0] {
                 let tinted = Style::new(Choices {
                     scheme,
@@ -844,30 +863,54 @@ fn glass_tint_preserves_clarity_scaled_alpha_and_neutral_dock_fill_invariance() 
                     glass_tint: meridian_accent::glass_tint(strength),
                     ..Choices::default()
                 });
+                let card_delta = premul_delta(
+                    tinted.glass(Tier::Card).fill,
+                    untinted.glass(Tier::Card).fill,
+                );
+                let app_delta = premul_delta(
+                    tinted.app_glass_surface(Tier::Bar).fill,
+                    untinted.app_glass_surface(Tier::Bar).fill,
+                );
+                let dock_delta =
+                    premul_delta(tinted.neutral_glass_fill(), untinted.neutral_glass_fill());
                 assert!(
-                    (tinted.glass(Tier::Card).fill[3] - untinted.glass(Tier::Card).fill[3]).abs()
-                        < 1e-6,
-                    "{scheme:?} cl={clarity} strength={strength}: shell glass alpha inflated from {} to {}",
-                    untinted.glass(Tier::Card).fill[3],
-                    tinted.glass(Tier::Card).fill[3]
+                    card_delta > prev_card + 0.01,
+                    "{scheme:?} cl={clarity} strength={strength}: shell tint wash too weak ({card_delta} <= {prev_card})"
                 );
                 assert!(
-                    (tinted.app_glass_surface(Tier::Bar).fill[3]
-                        - untinted.app_glass_surface(Tier::Bar).fill[3])
-                        .abs()
-                        < 1e-6,
-                    "{scheme:?} cl={clarity} strength={strength}: app glass alpha inflated"
+                    app_delta > prev_app + 0.01,
+                    "{scheme:?} cl={clarity} strength={strength}: app tint wash too weak ({app_delta} <= {prev_app})"
                 );
                 assert!(
-                    (tinted.neutral_glass_fill()[3] - untinted.neutral_glass_fill()[3]).abs()
-                        < 1e-6,
-                    "{scheme:?} cl={clarity} strength={strength}: neutral fill alpha inflated"
+                    dock_delta > prev_dock + 0.01,
+                    "{scheme:?} cl={clarity} strength={strength}: dock tint wash too weak ({dock_delta} <= {prev_dock})"
                 );
-                // Neutral dock fill stays identical across polarity flips and schemes even when tinted.
+                prev_card = card_delta;
+                prev_app = app_delta;
+                prev_dock = dock_delta;
+                // Neutral dock fill stays identical across polarity flips even when tinted.
                 let flipped = tinted.for_glass_polarity(!tinted.glass_dark_ink());
                 assert_eq!(tinted.neutral_glass_fill(), flipped.neutral_glass_fill());
             }
         }
+        // Clarity still tapers tinted glass alpha smoothly from frosted to clear.
+        let frosted = Style::new(Choices {
+            scheme,
+            accent: 0x2f6fed,
+            glass: true,
+            glass_clarity: 0.0,
+            glass_tint: meridian_accent::glass_tint(0.5),
+            ..Choices::default()
+        });
+        let clear = Style::new(Choices {
+            scheme,
+            accent: 0x2f6fed,
+            glass: true,
+            glass_clarity: 1.0,
+            glass_tint: meridian_accent::glass_tint(0.5),
+            ..Choices::default()
+        });
+        assert!(clear.glass(Tier::Card).fill[3] < frosted.glass(Tier::Card).fill[3]);
     }
     let light_tinted = Style::new(Choices {
         scheme: Scheme::Light,

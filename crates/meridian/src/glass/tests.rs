@@ -58,7 +58,7 @@ fn the_accent_is_laid_over_glass_s_tint_but_not_its_rims() {
     look.glass_tint = meridian_accent::glass_tint(1.0);
     let tinted = CardGlass::for_look(&look);
     for (plain, tinted) in [(plain.tint, tinted.tint), (plain.backdrop, tinted.backdrop)] {
-        assert_eq!(tinted[3].to_bits(), plain[3].to_bits());
+        assert!(tinted[3] > plain[3]);
         assert!(tinted[1] > tinted[0] && tinted[1] > plain[1]);
     }
     assert_eq!(

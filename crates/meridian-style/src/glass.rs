@@ -329,11 +329,7 @@ impl Style {
     #[must_use]
     pub fn neutral_glass_fill(&self) -> Color {
         let base = rgb(0xf2f4f8, 0.08 - 0.05 * self.glass_clarity);
-        mixed(
-            base,
-            within_glass(self.accent.background, true),
-            self.glass_tint,
-        )
+        tinted(base, rgb(self.accent_rgb, 1.0), self.glass_tint * 1.25)
     }
 
     pub fn glass(&self, tier: Tier) -> Glass {
@@ -347,6 +343,12 @@ impl Style {
             (_, false) => rgb(0x0c0d10, 0.14 - 0.10 * clarity),
             (_, true) => rgb(0xf9fafc, 0.12 - 0.09 * clarity),
         };
+        let tint_color = within_glass(self.accent.background, light);
+        let fill = if matches!(tier, Tier::Dialog) {
+            mixed(background, tint_color, self.glass_tint)
+        } else {
+            tinted(background, tint_color, self.glass_tint * 1.5)
+        };
         Glass {
             frost: match tier {
                 Tier::Bar => 3,
@@ -354,11 +356,7 @@ impl Style {
                 Tier::Backdrop => 6,
             },
             dark_content: light,
-            fill: mixed(
-                background,
-                within_glass(self.accent.background, light),
-                self.glass_tint,
-            ),
+            fill,
             foreground: if light { LIGHT_GLASS_INK } else { WHITE },
             depth: if self.shadows_enabled {
                 match tier {
@@ -400,10 +398,10 @@ impl Style {
         };
         glass.dark_content = light;
         glass.foreground = if light { LIGHT_GLASS_INK } else { WHITE };
-        glass.fill = mixed(
+        glass.fill = tinted(
             background,
             within_glass(self.accent.background, light),
-            self.glass_tint,
+            self.glass_tint * 1.5,
         );
         glass
     }
@@ -547,4 +545,19 @@ fn mixed(base: Color, over: Color, amount: f32) -> Color {
     }
     let channel = |at: usize| base[at] * (1.0 - amount) + over[at] * amount;
     [channel(0), channel(1), channel(2), alpha]
+}
+
+fn tinted(base: Color, tint: Color, wash: f32) -> Color {
+    let wash = wash.clamp(0.0, 1.0);
+    if wash <= 0.0 {
+        return base;
+    }
+    let base_alpha = base[3].clamp(0.0, 1.0);
+    let out_alpha = wash + base_alpha * (1.0 - wash);
+    if out_alpha <= 0.0 {
+        return [0.0; 4];
+    }
+    let base_weight = base_alpha * (1.0 - wash);
+    let channel = |at: usize| (tint[at] * wash + base[at] * base_weight) / out_alpha;
+    [channel(0), channel(1), channel(2), out_alpha]
 }
