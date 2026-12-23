@@ -7,19 +7,24 @@
 mod copy;
 pub mod screencopy;
 mod sources;
+#[cfg(test)]
+mod tests;
 
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use self::copy::{Asked, Kind};
 use crate::{
-    backend::{BufferCopy, Capture, CaptureInto, Drawn, Gpu, Seen},
+    backend::{
+        BufferCopy, Capture, CaptureInto, Drawn, Gpu, Seen,
+        gpu::{CursorPart, cursor_parts},
+    },
     clock,
     control::Image,
     dmabuf::dmabuf_of,
     geometry::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Size, Transform},
     outputs::{Output, WeakOutput},
     render::{self, CursorImage},
-    state::State,
+    state::{Shell, State},
     window::{Window, WindowId},
 };
 use calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
@@ -72,6 +77,7 @@ struct Session {
     told: Constraints,
     changed: bool,
     commits: u64,
+    cursor: Vec<CursorPart>,
     seen: Option<(Geometry, Rc<Seen>)>,
 }
 
@@ -216,13 +222,46 @@ impl Captures {
     }
 }
 
-fn window_geometry(window: &Window) -> Geometry {
-    let size = window.geometry().size;
+fn window_geometry(window: &Window, scale: f64) -> Geometry {
+    let size = window
+        .geometry()
+        .size
+        .to_f64()
+        .to_physical(scale)
+        .to_i32_round();
     Geometry {
         size: (size.w.max(1), size.h.max(1)).into(),
-        scale: 1.0,
+        scale,
         transform: Transform::Normal,
     }
+}
+
+fn window_cursor_elements(
+    gpu: &mut Gpu,
+    shell: &Shell,
+    window: &Window,
+    scale: f64,
+) -> Vec<render::OutputElement> {
+    if !shell.shows(window) {
+        return Vec::new();
+    }
+    let content = Rectangle::new(window.content_origin(), window.geometry().size).to_f64();
+    if !content.contains(shell.pointer) {
+        return Vec::new();
+    }
+    let relative = (shell.pointer - window.content_origin().to_f64())
+        .to_physical(scale)
+        .to_i32_round();
+    let Some(CursorImage { elements, area }) =
+        render::cursor_image(&mut gpu.renderer, &gpu.assets, shell, scale, Instant::now())
+    else {
+        return Vec::new();
+    };
+    let offset = relative + area.loc;
+    elements
+        .into_iter()
+        .map(|element| element.moved(offset))
+        .collect()
 }
 
 fn output_geometry(output: &Output) -> Geometry {
@@ -327,25 +366,28 @@ pub fn write_into(buffer: &WlBuffer, image: &Image) -> bool {
         .is_ok()
 }
 
-fn deliver(asked: Asked, drawn: Drawn, geometry: Geometry, handle: &LoopHandle<'static, State>) {
-    let shown = clock::of(drawn.shown);
-    let area = geometry
-        .transform
-        .transform_size(Size::<i32, Logical>::from((
-            geometry.size.w,
-            geometry.size.h,
-        )));
-    let damage: Vec<Rectangle<i32, BufferCoords>> = drawn
-        .damage
+fn buffer_damage(
+    damage: &[Rectangle<i32, Physical>],
+    size: Size<i32, Physical>,
+    transform: Transform,
+) -> Vec<Rectangle<i32, BufferCoords>> {
+    let area = transform.transform_size(Size::<i32, Logical>::from((size.w, size.h)));
+    let undo = transform.invert();
+    damage
         .iter()
         .map(|rect| {
             Rectangle::<i32, Logical>::new(
                 (rect.loc.x, rect.loc.y).into(),
                 (rect.size.w, rect.size.h).into(),
             )
-            .to_buffer(1, geometry.transform, &area)
+            .to_buffer(1, undo, &area)
         })
-        .collect();
+        .collect()
+}
+
+fn deliver(asked: Asked, drawn: Drawn, geometry: Geometry, handle: &LoopHandle<'static, State>) {
+    let shown = clock::of(drawn.shown);
+    let damage = buffer_damage(&drawn.damage, geometry.size, geometry.transform);
     when_reached(drawn.end, handle, move || {
         asked.ready(geometry.transform, &damage, shown);
     });
@@ -413,6 +455,7 @@ impl State {
             told,
             changed: true,
             commits: 0,
+            cursor: Vec::new(),
             seen: None,
         });
     }
@@ -478,10 +521,17 @@ impl State {
         }
     }
 
+    fn window_capture_geometry(&self, window: &Window) -> Geometry {
+        let scale = self
+            .home_of(window)
+            .map_or(1.0, |output| output.current_scale());
+        window_geometry(window, scale)
+    }
+
     fn picture_geometry(&self, target: &Target) -> Option<Geometry> {
         match target {
             Target::Output(output) => Some(output_geometry(&output.upgrade()?)),
-            Target::Window(id) => Some(window_geometry(self.shell.window(*id)?)),
+            Target::Window(id) => Some(self.window_capture_geometry(self.shell.window(*id)?)),
         }
     }
 
@@ -538,86 +588,117 @@ impl State {
         match (kind, target) {
             (Kind::Cursor(_), target) => self.fill_cursor_frame(index, session, &target, asked),
             (Kind::Picture { cursor }, Target::Output(output)) => {
-                let Some(output) = output.upgrade() else {
-                    self.captures.stop(|kept| kept.resource == session);
-                    asked.fail(FailureReason::Stopped);
-                    return None;
-                };
-                // A dark output has nothing new to show until it lights
-                // again.
-                if !self.lit(&output) || !self.backend.showing() {
-                    return Some((session, asked));
-                }
-                let geometry = output_geometry(&output);
-                let kept = &mut self.captures.sessions[index];
-                kept.resize(buffer_size(geometry.size));
-                if !fits(&asked.buffer, &kept.told) {
-                    asked.fail(FailureReason::BufferConstraints);
-                    return None;
-                }
-                if !std::mem::take(&mut kept.changed) {
-                    return Some((session, asked));
-                }
-                let seen = kept.seen(geometry);
-                let buffer = asked.buffer.clone();
-                let (waiting, handle) = (self.captures.waiting.clone(), self.loop_handle.clone());
-                let done = Box::new(move |drawn: Result<Option<Drawn>, &str>| match drawn {
-                    Ok(Some(drawn)) => deliver(asked, drawn, geometry, &handle),
-                    Ok(None) => waiting.borrow_mut().push((session, asked)),
-                    Err(_) => asked.fail(FailureReason::Unknown),
-                });
-                self.capture_output(
-                    &output,
-                    Capture {
-                        cursor,
-                        as_shown: false,
-                        into: CaptureInto::Buffer(BufferCopy { buffer, seen, done }),
-                    },
-                );
-                None
+                self.fill_output_frame(index, session, &output, cursor, asked)
             }
             // Nothing of a window leaves the session while it is locked.
             (Kind::Picture { .. }, Target::Window(_)) if self.locked() => Some((session, asked)),
-            (Kind::Picture { .. }, Target::Window(id)) => {
-                let Some(window) = self.shell.window(id).filter(|window| window.mapped) else {
-                    // Ended at once, not only at the next frame, so the
-                    // client hears the window is gone.
-                    self.captures.stop(|kept| kept.resource == session);
-                    asked.fail(FailureReason::Stopped);
-                    return None;
-                };
-                let geometry = window_geometry(window);
-                let kept = &mut self.captures.sessions[index];
-                kept.resize(buffer_size(geometry.size));
-                if !fits(&asked.buffer, &kept.told) {
-                    asked.fail(FailureReason::BufferConstraints);
-                    return None;
-                }
-                let first = std::mem::take(&mut kept.changed);
-                if !first && kept.commits == window.commits {
-                    return Some((session, asked));
-                }
-                kept.commits = window.commits;
-                let seen = kept.seen(geometry);
-                // Kept out of captures, it comes black.
-                let kept_out = self.shell.kept_out().contains(&id);
-                let gpu = self.backend.gpu_mut();
-                let (elements, clear) = if kept_out {
-                    (Vec::new(), [0.0, 0.0, 0.0, 1.0])
-                } else {
-                    (gpu.window_elements(window, None), [0.0; 4])
-                };
-                match gpu.copy(&asked.buffer, &seen, elements, clear) {
-                    Ok(Some(drawn)) => {
-                        deliver(asked, drawn, geometry, &self.loop_handle);
-                        None
-                    }
-                    Ok(None) => Some((session, asked)),
-                    Err(_) => {
-                        asked.fail(FailureReason::Unknown);
-                        None
-                    }
-                }
+            (Kind::Picture { cursor }, Target::Window(id)) => {
+                self.fill_window_frame(index, session, id, cursor, asked)
+            }
+        }
+    }
+
+    fn fill_output_frame(
+        &mut self,
+        index: usize,
+        session: ExtImageCopyCaptureSessionV1,
+        output: &WeakOutput,
+        cursor: bool,
+        asked: Asked,
+    ) -> Option<(ExtImageCopyCaptureSessionV1, Asked)> {
+        let Some(output) = output.upgrade() else {
+            self.captures.stop(|kept| kept.resource == session);
+            asked.fail(FailureReason::Stopped);
+            return None;
+        };
+        // A dark output has nothing new to show until it lights again.
+        if !self.lit(&output) || !self.backend.showing() {
+            return Some((session, asked));
+        }
+        let geometry = output_geometry(&output);
+        let kept = &mut self.captures.sessions[index];
+        kept.resize(buffer_size(geometry.size));
+        if !fits(&asked.buffer, &kept.told) {
+            asked.fail(FailureReason::BufferConstraints);
+            return None;
+        }
+        if !std::mem::take(&mut kept.changed) {
+            return Some((session, asked));
+        }
+        let seen = kept.seen(geometry);
+        let buffer = asked.buffer.clone();
+        let (waiting, handle) = (self.captures.waiting.clone(), self.loop_handle.clone());
+        let done = Box::new(move |drawn: Result<Option<Drawn>, &str>| match drawn {
+            Ok(Some(drawn)) => deliver(asked, drawn, geometry, &handle),
+            Ok(None) => waiting.borrow_mut().push((session, asked)),
+            Err(_) => asked.fail(FailureReason::Unknown),
+        });
+        self.capture_output(
+            &output,
+            Capture {
+                cursor,
+                as_shown: false,
+                into: CaptureInto::Buffer(BufferCopy { buffer, seen, done }),
+            },
+        );
+        None
+    }
+
+    fn fill_window_frame(
+        &mut self,
+        index: usize,
+        session: ExtImageCopyCaptureSessionV1,
+        id: WindowId,
+        cursor: bool,
+        asked: Asked,
+    ) -> Option<(ExtImageCopyCaptureSessionV1, Asked)> {
+        let Some(window) = self.shell.window(id).filter(|window| window.mapped) else {
+            // Ended at once, not only at the next frame, so the client hears
+            // the window is gone.
+            self.captures.stop(|kept| kept.resource == session);
+            asked.fail(FailureReason::Stopped);
+            return None;
+        };
+        let geometry = self.window_capture_geometry(window);
+        let kept_out = self.shell.kept_out().contains(&id);
+        let kept = &mut self.captures.sessions[index];
+        kept.resize(buffer_size(geometry.size));
+        if !fits(&asked.buffer, &kept.told) {
+            asked.fail(FailureReason::BufferConstraints);
+            return None;
+        }
+        let first = std::mem::take(&mut kept.changed);
+        let cursor_elements = if cursor && !kept_out {
+            window_cursor_elements(self.backend.gpu_mut(), &self.shell, window, geometry.scale)
+        } else {
+            Vec::new()
+        };
+        let cursor_state = cursor_parts(&cursor_elements);
+        let cursor_changed = cursor && kept.cursor != cursor_state;
+        if !first && kept.commits == window.commits && !cursor_changed {
+            return Some((session, asked));
+        }
+        kept.commits = window.commits;
+        kept.cursor = cursor_state;
+        let seen = kept.seen(geometry);
+        // Kept out of captures, it comes black.
+        let gpu = self.backend.gpu_mut();
+        let (elements, clear) = if kept_out {
+            (Vec::new(), [0.0, 0.0, 0.0, 1.0])
+        } else {
+            let mut elements = cursor_elements;
+            elements.extend(gpu.window_elements(window, geometry.scale, None));
+            (elements, [0.0; 4])
+        };
+        match gpu.copy(&asked.buffer, &seen, elements, clear) {
+            Ok(Some(drawn)) => {
+                deliver(asked, drawn, geometry, &self.loop_handle);
+                None
+            }
+            Ok(None) => Some((session, asked)),
+            Err(_) => {
+                asked.fail(FailureReason::Unknown);
+                None
             }
         }
     }
@@ -688,10 +769,11 @@ impl State {
             }
             Target::Window(id) => {
                 let window = self.shell.window(*id)?;
+                let geometry = self.window_capture_geometry(window);
                 Some(SourcePlace {
                     origin: window.content_origin().to_f64(),
-                    scale: 1.0,
-                    area: window_geometry(window).size,
+                    scale: geometry.scale,
+                    area: geometry.size,
                 })
             }
         }

@@ -617,7 +617,10 @@ impl State {
         }
     }
 
-    fn told_windows(&self, live: bool) -> (Vec<(&Window, Option<Output>)>, Vec<WindowId>) {
+    pub(crate) fn told_windows(
+        &self,
+        live: bool,
+    ) -> (Vec<(&Window, Option<Output>)>, Vec<WindowId>) {
         let pictured = self
             .shell
             .overview
@@ -627,7 +630,9 @@ impl State {
             .shell
             .windows
             .iter()
-            .filter(|window| window.mapped && !(live && window.minimized))
+            .filter(|window| {
+                window.mapped && !(live && window.minimized && !self.captured(window.id))
+            })
             .partition(|window| {
                 self.shell.shows(window) && !self.shell.covered(window) && self.on_lit(window)
                     || pictured && window.shown()

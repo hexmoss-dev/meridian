@@ -399,57 +399,63 @@ impl Tty {
                 &screen.next_picture.changes(&screen.picture),
             );
             FrameAction::Held
-        } else if let Some(queued) = queue_screen_frame(
-            screen,
-            &self.device,
-            &mut self.gpu,
-            shell,
-            &mut frame.painted,
-            QueuePlan {
-                clear: frame.clear,
-                at: frame.at,
-                logging: ctx.logging,
-                has_ahead: frame.ahead,
-                free,
-                unchanged,
-            },
-        ) {
-            if screen.submitted.is_some() {
-                self.wake.handed();
-                outcome.handed = true;
-                if let Some(ticket) = screen.ticket {
-                    self.last_ticket = Some(self.last_ticket.map_or(ticket, |k| k.max(ticket)));
-                }
-            } else if !queued.direct {
-                outcome.moved_on_planes = Some(frame.period);
-            }
-            let flip = build_screen_flip(
-                screen,
-                FlipInputs {
-                    ctx,
-                    started: frame.started,
-                    listed: frame.listed,
-                    at: frame.at,
-                    following,
-                    lead: frame.lead,
-                    queued,
-                    drew,
-                    committed,
-                    scene_changed: frame.scene_changed,
-                },
-            );
-            record_screen_flip(
-                screen,
-                flip,
-                game,
-                frame.ahead,
-                ctx.now,
-                frame.scene_changed,
-            );
-            changed.push(screen.output.clone());
-            FrameAction::Queued
         } else {
-            FrameAction::Skipped
+            let cursor_changed = screen.frames.note_cursor(&frame.painted);
+            if let Some(queued) = queue_screen_frame(
+                screen,
+                &self.device,
+                &mut self.gpu,
+                shell,
+                &mut frame.painted,
+                QueuePlan {
+                    clear: frame.clear,
+                    at: frame.at,
+                    logging: ctx.logging,
+                    has_ahead: frame.ahead,
+                    free,
+                    unchanged,
+                },
+            ) {
+                if screen.submitted.is_some() {
+                    self.wake.handed();
+                    outcome.handed = true;
+                    if let Some(ticket) = screen.ticket {
+                        self.last_ticket = Some(self.last_ticket.map_or(ticket, |k| k.max(ticket)));
+                    }
+                } else if !queued.direct {
+                    outcome.moved_on_planes = Some(frame.period);
+                }
+                let flip = build_screen_flip(
+                    screen,
+                    FlipInputs {
+                        ctx,
+                        started: frame.started,
+                        listed: frame.listed,
+                        at: frame.at,
+                        following,
+                        lead: frame.lead,
+                        queued,
+                        drew,
+                        committed,
+                        scene_changed: frame.scene_changed,
+                    },
+                );
+                record_screen_flip(
+                    screen,
+                    flip,
+                    game,
+                    frame.ahead,
+                    ctx.now,
+                    frame.scene_changed,
+                );
+                changed.push(screen.output.clone());
+                FrameAction::Queued
+            } else {
+                if cursor_changed {
+                    changed.push(screen.output.clone());
+                }
+                FrameAction::Skipped
+            }
         };
         screen.next_picture.clear();
         if record_drawn_for(&mut screen.drawn_for, frame.at, free, frame.ahead, action) {
@@ -919,14 +925,14 @@ fn hand_out_screen_captures(
             shell.blacks_out(&screen.output),
         );
     }
-    gpu.hand_out(
+    gpu.hand_out_for_frames(
         &mut screen.captures,
         &screen.output,
         &screen.target,
         shell,
         at,
         painted,
-        screen.frames.newest(),
+        &screen.frames,
     );
 }
 

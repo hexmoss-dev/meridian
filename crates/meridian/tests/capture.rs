@@ -7,7 +7,7 @@ use meridian::geometry::Size;
 use meridian::{
     WindowId,
     config::BackendKind,
-    control::{Image, Request, Shot, Switch},
+    control::{Image, PointerAction, Request, Shot, Switch},
     settings::WindowRule,
 };
 
@@ -466,4 +466,79 @@ fn a_locked_session_is_black_in_captures() {
         session.screenshot().pixel(10, 10),
         [0xC0, 0x80, 0x20]
     ));
+}
+
+#[test]
+fn a_hidpi_window_is_captured_at_output_scale_with_cursor() {
+    let session = Session::start();
+    let ask = displays::Ask {
+        scale: Some(2.0),
+        ..displays::Ask::default()
+    };
+    displays::configure(session.connect(), "HEADLESS-1", &ask, false);
+    let (_client, window) = session.open_window(Solid::new("red", 0xCC0000).size(300, 200));
+    session.move_window(window.id, 50, 50);
+    session.settle();
+    let frame = session.window(window.id);
+    let titlebar = frame.height - 200;
+    let content = (frame.x, frame.y + titlebar);
+
+    let with_cursor = Capture::with_cursor(session.connect(), &Source::Window("red"));
+    let without_cursor = Capture::new(session.connect(), &Source::Window("red"));
+    assert_eq!(with_cursor.size(), (600, 400));
+    assert_eq!(without_cursor.size(), (600, 400));
+
+    let point = |dx: i32, dy: i32| {
+        session.request(Request::Pointer(PointerAction::MoveTo {
+            x: f64::from(content.0 + dx),
+            y: f64::from(content.1 + dy),
+        }));
+        session.settle();
+    };
+    let cursor_pixels = |image: &Image, px: i32, py: i32| {
+        let mut count = 0;
+        for y in (py - 24).max(0)..(py + 48).min(image.height.cast_signed()) {
+            for x in (px - 24).max(0)..(px + 48).min(image.width.cast_signed()) {
+                if !close_to(image.pixel(x, y), RED) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+
+    point(80, 60);
+    let first = with_cursor.take().image();
+    assert_eq!((first.width, first.height), (600, 400));
+    assert!(
+        cursor_pixels(&first, 160, 120) > 20,
+        "cursor missing at 2x physical window coordinates"
+    );
+    let bare = without_cursor.take().image();
+    assert_eq!((bare.width, bare.height), (600, 400));
+    assert_eq!(
+        cursor_pixels(&bare, 160, 120),
+        0,
+        "cursor painted when PaintCursors was not requested"
+    );
+
+    let mark = with_cursor.heard().mark();
+    let second_shot = with_cursor.shoot();
+    let second_id = second_shot.id();
+    point(180, 110);
+    with_cursor
+        .heard()
+        .wait_since(mark, "window frame after pointer move", |heard| {
+            *heard == Captured::Ready(second_id.clone())
+        });
+    let second = second_shot.image();
+    assert!(
+        cursor_pixels(&second, 360, 220) > 20,
+        "moved cursor missing at updated 2x physical window coordinates"
+    );
+    assert_eq!(
+        cursor_pixels(&second, 160, 120),
+        0,
+        "stale cursor left at previous window coordinates"
+    );
 }
