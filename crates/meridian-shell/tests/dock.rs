@@ -3497,9 +3497,11 @@ fn the_plate_takes_the_accent_when_glass_is_tinted() {
         .expect("the glass settings written");
     wait_until("the plate tinted green", || {
         let [tinted_red, tinted_green, tinted_blue] = at(&dock.screenshot());
-        tinted_green > green.saturating_add(2)
-            && tinted_red <= red.saturating_add(1)
-            && tinted_blue.abs_diff(blue) < 20
+        let green_vs_red = i16::from(green) - i16::from(red);
+        let green_vs_blue = i16::from(green) - i16::from(blue);
+        let tinted_vs_red = i16::from(tinted_green) - i16::from(tinted_red);
+        let tinted_vs_blue = i16::from(tinted_green) - i16::from(tinted_blue);
+        tinted_vs_red >= green_vs_red + 6 && tinted_vs_blue >= green_vs_blue + 6
     });
 }
 
