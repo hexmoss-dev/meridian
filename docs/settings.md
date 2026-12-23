@@ -62,7 +62,7 @@ system reports the wrong kind, `meridian settings set device device-type tablet`
 | Streaming | `streaming` | Enable incoming remote streaming, pair client devices, connect to paired computers, and toggle live overview previews. See [streaming](streaming.md). |
 | Date & Time | `date-time` | Automatic or manual clock, time zone, 12/24-hour time format, calendar week numbers, and world clocks shown in the calendar. |
 | Screen Time | `screen-time` | Off by default. Tracks daily screen-on time and per-app foreground time over the Last 7 Days while a display is lit and unlocked, keeping four weeks and deleting all recorded data when turned off. |
-| Privacy & Security | `privacy` | Screen Lock (automatic lock, delay, and Lock When Switching Away), Clipboard History, Remembered Permissions (screen sharing, remote control, and shortcut-inhibition grants that can each be forgotten), keyrings, saved passwords, and SSH keys. See [keyring](keyring.md). |
+| Privacy & Security | `privacy` | Screen Lock (automatic lock, delay, and Lock When Switching Away), opt-in Clipboard History (off by default), Remembered Permissions (screen sharing, remote control, and shortcut-inhibition grants that can each be forgotten), keyrings, saved passwords, and SSH keys. See [keyring](keyring.md). |
 | Users | `users` | Account picture, name, password, and lock-screen PIN (changing either requires your password). Administrators also add or remove accounts and toggle administrator privileges. See [lock and login](lock-and-login.md). |
 | About | `about` | Device name, hardware details, OS and kernel versions, and Meridian version information. |
 
@@ -139,8 +139,8 @@ frame rate overlay, and the CPU and VRAM kept for the app in use), `power`
 on battery and plugged in, the low and critical battery levels, Power Saver
 on a low battery, what the power button does, and opt-in idle
 refresh-rate step-down), `privacy` (the automatic
-screen lock and its delay, locking when switching away, screen time and the
-clipboard history), `screenshots` (where screenshots and
+screen lock and its delay, locking when switching away, and opt-in screen time
+and clipboard history), `screenshots` (where screenshots and
 recordings are saved, how they are compressed and how good recordings
 look, and whether they take in the pointer, the computer's sound and the
 microphone), `search` (calculator, open windows, Settings pages, and opt-in sorting of apps by launch frequency), `shortcuts` (each action's shortcuts where they

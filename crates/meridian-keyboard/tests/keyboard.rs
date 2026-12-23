@@ -1223,12 +1223,11 @@ fn the_emoji_page_types_an_emoji() {
     });
 }
 
-#[test]
-fn the_clipboard_page_types_what_the_shell_s_history_holds() {
-    let keyboard = Keyboard::start();
-    let held = std::sync::Arc::new(std::sync::Mutex::new(vec!["copied last", "copied first"]));
-    let holding = std::sync::Arc::clone(&held);
-    let shell = Service::builder("org.hexmoss.meridian.Shell")
+fn mock_clipboard_history(
+    session: &Session,
+    held: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+) -> Service {
+    Service::builder("org.hexmoss.meridian.Shell")
         .object(
             HISTORY_PATH,
             r#"<node><interface name="org.hexmoss.meridian.ClipboardHistory">
@@ -1237,13 +1236,33 @@ fn the_clipboard_page_types_what_the_shell_s_history_holds() {
                 <signal name="Changed"/>
             </interface></node>"#,
             move |call| match call.method.as_str() {
-                "Entries" => Ok(Reply::with(
-                    (holding.lock().expect("history lock").clone(),),
-                )),
+                "Entries" => Ok(Reply::with((held.lock().expect("history lock").clone(),))),
                 _ => Ok(Reply::empty()),
             },
         )
-        .start(keyboard.session.session_bus().address());
+        .start(session.session_bus().address())
+}
+
+fn tool_patch_differs(
+    before: &meridian_testing::Image,
+    after: &meridian_testing::Image,
+    (cx, cy): (i32, i32),
+) -> bool {
+    (cy - 10..=cy + 10).step_by(2).any(|y| {
+        (cx - 10..=cx + 10)
+            .step_by(2)
+            .any(|x| before.pixel(x, y) != after.pixel(x, y))
+    })
+}
+
+#[test]
+fn the_clipboard_page_types_what_the_shell_s_history_holds() {
+    let keyboard =
+        Keyboard::start_docked_with(Session::builder().config::<groups::Privacy>(|privacy| {
+            privacy.clipboard_history = true;
+        }));
+    let held = std::sync::Arc::new(std::sync::Mutex::new(vec!["copied last", "copied first"]));
+    let shell = mock_clipboard_history(&keyboard.session, std::sync::Arc::clone(&held));
     let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
     keyboard.bring_up();
     keyboard.tap_at(keyboard.tool(CLIPBOARD));
@@ -1267,6 +1286,84 @@ fn the_clipboard_page_types_what_the_shell_s_history_holds() {
     editor.wait_typed("copied last and now");
     keyboard.tap((3, 10.5));
     wait_until("the history cleared", || shell.calls_to("Clear").len() == 1);
+}
+
+#[test]
+fn clipboard_history_hides_by_default_and_toggles_live_with_privacy_setting() {
+    let keyboard = Keyboard::start();
+    assert!(
+        !keyboard
+            .session
+            .config()
+            .get::<groups::Privacy>()
+            .clipboard_history,
+        "clipboard history must default to off"
+    );
+    let held = std::sync::Arc::new(std::sync::Mutex::new(vec!["copied entry"]));
+    let shell = mock_clipboard_history(&keyboard.session, std::sync::Arc::clone(&held));
+    let editor = Window::open_with_text_field(keyboard.session.compositor(), "editor");
+    keyboard.bring_up();
+
+    let compositor = keyboard.session.compositor();
+    let slot = keyboard.tool(CLIPBOARD);
+    let hidden_toolbar = compositor.screenshot();
+
+    keyboard.tap_at(slot);
+    std::thread::sleep(Duration::from_millis(300));
+    compositor.settle();
+    assert!(
+        shell.calls_to("Entries").is_empty(),
+        "clipboard entries were requested while disabled by default"
+    );
+    keyboard.tap(Q);
+    editor.wait_typed("q");
+
+    keyboard
+        .session
+        .config()
+        .update(|privacy: &mut groups::Privacy| privacy.clipboard_history = true)
+        .expect("privacy setting written");
+    wait_until("clipboard toolbar button shown after enabling", || {
+        tool_patch_differs(&hidden_toolbar, &compositor.screenshot(), slot)
+    });
+
+    keyboard.tap_at(slot);
+    wait_until("clipboard entries requested after enabling", || {
+        !shell.calls_to("Entries").is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    compositor.settle();
+    let (x, y, width, _) = keyboard.keys(Mode::Docked);
+    keyboard.tap_at((x + width / 2, y + 24));
+    editor.wait_typed("qcopied entry");
+
+    let entries_before_disable = shell.calls_to("Entries").len();
+    keyboard
+        .session
+        .config()
+        .update(|privacy: &mut groups::Privacy| privacy.clipboard_history = false)
+        .expect("privacy setting written");
+    wait_until("clipboard toolbar button hidden after disabling", || {
+        !tool_patch_differs(&hidden_toolbar, &compositor.screenshot(), slot)
+    });
+
+    keyboard.tap(Q);
+    editor.wait_typed("qcopied entryq");
+
+    shell.emit(
+        HISTORY_PATH,
+        "org.hexmoss.meridian.ClipboardHistory",
+        "Changed",
+        &(),
+    );
+    keyboard.tap_at(slot);
+    std::thread::sleep(Duration::from_millis(300));
+    compositor.settle();
+    assert_eq!(
+        shell.calls_to("Entries").len(),
+        entries_before_disable,
+        "clipboard entries were requested after disabling"
+    );
 }
 
 #[test]
@@ -1594,7 +1691,9 @@ fn docked_keys_reaching_the_display_s_edges_are_square() {
 
 #[test]
 fn the_pages_leave_the_floating_keys_their_size_and_they_resize_after_them() {
-    let keyboard = Keyboard::start_default();
+    let keyboard = Keyboard::start_with(Session::builder().config::<groups::Privacy>(|privacy| {
+        privacy.clipboard_history = true;
+    }));
     keyboard.bring_up();
     let pages_shown = || {
         let size = (keyboard.width(), keyboard.height());

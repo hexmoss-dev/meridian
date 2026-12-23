@@ -26,7 +26,7 @@ types in your layout.
 | Super+D | Show the desktop, or bring the windows back |
 | Super+` | Call the scratchpad up, or send it away |
 | Super+Shift+` | Send the window into the scratchpad, or back out |
-| Super+V | Clipboard history |
+| Super+V | Clipboard history (when enabled in Settings > Privacy & Security) |
 | Super+. | Emoji picker |
 | Super+Shift+C | Pick a color on the screen |
 | Super+L | Lock the screen |

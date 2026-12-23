@@ -195,17 +195,20 @@ passwords, PINs, URLs, emails, and while Ctrl, Alt, or Super is held.
 
 ### The top bar
 
-Along the top of the plate sit Modes, Emoji, Clipboard, a center lane (the
-floating drag handle, or word candidates when word assistance is enabled and
-active), and Hide.
+Along the top of the plate sit Modes, Emoji, Clipboard (when Clipboard History
+is enabled in Settings > Privacy & Security), a center lane (the floating drag
+handle, or word candidates when word assistance is enabled and active), and
+Hide.
 
 - Modes opens the menu of layout modes, floating width presets (Compact,
   Default, Wide), the Extra Keys toggle (`~`, `|`, `\`, `_`, Home, End, Page
   Up, Page Down, Delete, Super, also shown automatically in terminals), and
   Resize.
 - Emoji opens the emoji page, newest picked first, grouped along the bottom.
-- Clipboard opens the shell's clipboard history, newest first; tapping an entry
-  types it and Clear All clears history. While locked the page stays empty.
+- Clipboard, shown when Clipboard History is enabled in Settings > Privacy &
+  Security, opens the shell's clipboard history, newest first; tapping an entry
+  types it and Clear All clears history. While locked or disabled, the button
+  is hidden.
 
 ### Swipes on the keys
 

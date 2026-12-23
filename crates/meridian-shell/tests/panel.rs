@@ -5337,9 +5337,15 @@ fn do_not_disturb_on_the_bar_mutes_banners_and_shows_so() {
 
 #[test]
 fn clipboard_on_the_bar_opens_the_history() {
-    let panel = Panel::start_in(Panel::builder().config::<groups::Panel>(|panel| {
-        panel.layouts = groups::Panel::laid_out(&[("end", "clipboard")]);
-    }));
+    let panel = Panel::start_in(
+        Panel::builder()
+            .config::<groups::Panel>(|panel| {
+                panel.layouts = groups::Panel::laid_out(&[("end", "clipboard")]);
+            })
+            .config::<groups::Privacy>(|privacy| {
+                privacy.clipboard_history = true;
+            }),
+    );
     let compositor = panel.session.compositor();
     let width = compositor.outputs()[0].width;
     let x = (width - 100..width)

@@ -882,7 +882,7 @@ impl Default for Privacy {
             automatic_screen_lock: true,
             lock_delay: 0,
             screen_time: false,
-            clipboard_history: true,
+            clipboard_history: false,
             lock_on_switch_away: true,
         }
     }

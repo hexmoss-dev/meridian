@@ -17,6 +17,7 @@
 
 mod glide;
 mod look;
+mod pages;
 mod place;
 mod press;
 mod strip;
@@ -33,8 +34,8 @@ use std::{
 
 use meridian_control::{Follower, Layouts};
 use meridian_toolkit::{
-    Context, Display, Drag, Haptic, Placed as PopoverPlaced, Sender, Spring, Timer, Touch, View,
-    Widget, WidgetInput, WidgetLayout, grid, overlay, row, stack,
+    Context, Display, Drag, Haptic, Placed as PopoverPlaced, Sender, Timer, Touch, View, Widget,
+    WidgetInput, WidgetLayout, grid, overlay, row,
     style::{Choices, Scheme, Style},
     surface::{Component, Output, Surface, layer},
 };
@@ -53,7 +54,7 @@ use self::{
     place::{Dragging, Frame, Grip, Resize},
     press::{Offered, Press},
     strip::Strip,
-    toolbar::Tool,
+    toolbar::{ClipboardGate, Tool},
     typed::{OfferQueue, Replaced},
 };
 
@@ -214,6 +215,7 @@ pub struct Keys {
     emoji: Option<EmojiPage>,
     recent_writer: meridian_emoji::RecentWriter,
     clipboard: Option<ClipboardPage>,
+    clipboard_gate: ClipboardGate,
     login_screen: bool,
     locked: bool,
 }
@@ -247,6 +249,7 @@ impl Keys {
         );
         let mut emoji = EmojiPage::new(sender.clone());
         emoji.preload(!login_screen);
+        let clipboard_gate = ClipboardGate::new(kept.clipboard_history());
         let mut keys = Self {
             display: display.clone(),
             sender,
@@ -296,6 +299,7 @@ impl Keys {
             emoji: Some(emoji),
             recent_writer: meridian_emoji::RecentWriter::new(),
             clipboard: None,
+            clipboard_gate,
             login_screen,
             locked: false,
         };
@@ -305,6 +309,10 @@ impl Keys {
 
     pub(super) fn restricted(&self) -> bool {
         self.login_screen || self.locked
+    }
+
+    pub(super) fn clipboard_enabled(&self) -> bool {
+        self.clipboard_gate.active(self.restricted())
     }
 
     fn follow_field(&mut self) -> bool {
@@ -575,48 +583,6 @@ impl Keys {
         }
     }
 
-    fn turn_to(&mut self, shown: Shown) {
-        if self.restricted() && shown == Shown::Clipboard {
-            return;
-        }
-        self.let_go_of_presses();
-        if self.shown == shown {
-            self.shown = Shown::Keys;
-            return;
-        }
-        self.shown = shown;
-        match shown {
-            Shown::Emoji => {
-                let keep_recents = !self.restricted();
-                let sender = self.sender.clone();
-                self.emoji
-                    .get_or_insert_with(|| EmojiPage::new(sender))
-                    .show(keep_recents);
-            }
-            Shown::Clipboard => {
-                let sender = self.sender.clone();
-                self.clipboard
-                    .get_or_insert_with(|| ClipboardPage::new(sender))
-                    .show();
-            }
-            Shown::Keys => {}
-        }
-    }
-
-    fn pick_emoji(&mut self, emoji: &str) -> bool {
-        let before_shift = self.shift;
-        let had_strip = self.strip.is_some();
-        self.type_text(emoji);
-        let mut changed = self.shift != before_shift || had_strip != self.strip.is_some();
-        if !self.restricted() {
-            self.recent_writer.keep(emoji);
-            if let Some(page) = &mut self.emoji {
-                changed |= page.pick(emoji) && self.shown == Shown::Emoji;
-            }
-        }
-        changed
-    }
-
     fn on_repeating(&mut self, start_repeat: bool) -> bool {
         let Some(action) = self.repeating_action.clone() else {
             return false;
@@ -695,61 +661,6 @@ impl Keys {
         true
     }
 
-    fn update_pages(&mut self, message: Message) -> bool {
-        match message {
-            Message::Emoji(emoji) => self.pick_emoji(&emoji),
-            Message::EmojiGroup(start) => {
-                if let Some(page) = &mut self.emoji {
-                    page.scroll_to(start);
-                    self.shown == Shown::Emoji
-                } else {
-                    false
-                }
-            }
-            Message::EmojiLoaded(groups, recent) => {
-                if let Some(page) = &mut self.emoji {
-                    page.set_loaded(groups, recent);
-                    self.shown == Shown::Emoji
-                } else {
-                    false
-                }
-            }
-            Message::EmojiRecent(recent) => self
-                .emoji
-                .as_mut()
-                .is_some_and(|page| page.set_recent(recent) && self.shown == Shown::Emoji),
-            Message::Paste(text) => {
-                let before_shift = self.shift;
-                let had_strip = self.strip.is_some();
-                self.type_text(&text);
-                self.shift != before_shift || had_strip != self.strip.is_some()
-            }
-            Message::Entries(entries) => {
-                if let Some(page) = &mut self.clipboard {
-                    page.entries = entries;
-                    self.shown == Shown::Clipboard
-                } else {
-                    false
-                }
-            }
-            Message::ClipboardChanged => {
-                if let Some(page) = self
-                    .clipboard
-                    .as_ref()
-                    .filter(|_| self.shown == Shown::Clipboard)
-                {
-                    page.show();
-                }
-                false
-            }
-            Message::ClearClipboard => {
-                crate::clipboard::clear_history();
-                false
-            }
-            _ => false,
-        }
-    }
-
     fn update_input(&mut self, message: Message) -> Result<bool, Message> {
         match message {
             Message::Finger(touch) => Ok(self.finger(touch)),
@@ -803,17 +714,16 @@ impl Keys {
         }
     }
 
-    fn update_controls(&mut self, message: Message) -> bool {
+    fn update_controls(&mut self, message: Message) -> Result<bool, Message> {
         match message {
             Message::Tool(tool) => {
                 if tool == Tool::Hide {
                     self.let_go_of_presses();
                 }
                 self.use_tool(tool);
+                Ok(true)
             }
-            Message::ModesDismissed => {
-                return std::mem::take(&mut self.modes_open);
-            }
+            Message::ModesDismissed => Ok(std::mem::take(&mut self.modes_open)),
             Message::Mode(_)
             | Message::FloatingWidth(_)
             | Message::SwapSides
@@ -821,40 +731,56 @@ impl Keys {
             | Message::ClearClipboard
                 if self.restricted() =>
             {
-                return std::mem::take(&mut self.modes_open);
+                Ok(std::mem::take(&mut self.modes_open))
             }
             Message::Mode(mode) => {
                 self.modes_open = false;
                 self.set_mode(mode);
+                Ok(true)
             }
             Message::FloatingWidth(width) => {
                 self.modes_open = false;
                 self.set_floating_width(width);
+                Ok(true)
             }
-            Message::SwapSides => self.swap_sides(),
+            Message::SwapSides => {
+                self.swap_sides();
+                Ok(true)
+            }
             Message::Resize(step) => {
                 self.modes_open = false;
                 self.resize(step);
+                Ok(true)
             }
-            msg @ (Message::Emoji(_)
-            | Message::EmojiGroup(_)
-            | Message::EmojiLoaded(_, _)
-            | Message::EmojiRecent(_)
-            | Message::Paste(_)
-            | Message::Entries(_)
-            | Message::ClipboardChanged
-            | Message::ClearClipboard) => return self.update_pages(msg),
-            Message::Kept => {
-                if !self.resizing && self.dragging.is_none() {
-                    self.take_up_kept();
-                }
-                self.follow_own_words();
-            }
-            Message::Field => return self.follow_field(),
+            other => Err(other),
+        }
+    }
+
+    fn apply_kept(&mut self) -> bool {
+        let clipboard_changed = self.clipboard_gate.set_enabled(
+            self.kept.clipboard_history(),
+            &mut self.shown,
+            &mut self.clipboard,
+        );
+        if !self.resizing && self.dragging.is_none() {
+            self.take_up_kept();
+        } else if !clipboard_changed {
+            self.follow_own_words();
+            return false;
+        }
+        self.follow_own_words();
+        true
+    }
+
+    fn update_session(&mut self, message: Message) -> bool {
+        match message {
+            Message::Kept => self.apply_kept(),
+            Message::Field => self.follow_field(),
             Message::Layouts(layouts) => {
                 self.layouts = layouts;
                 let _ = self.show_page();
                 self.read_words();
+                true
             }
             Message::Outputs(outputs) => {
                 if self.outputs == outputs {
@@ -862,12 +788,18 @@ impl Keys {
                 }
                 self.outputs = outputs;
                 self.take_up_kept();
+                true
             }
-            Message::Pick(index) => self.pick(index),
-            Message::Keep(index) => self.keep(index),
-            _ => return false,
+            Message::Pick(index) => {
+                self.pick(index);
+                true
+            }
+            Message::Keep(index) => {
+                self.keep(index);
+                true
+            }
+            _ => false,
         }
-        true
     }
 
     fn on_delete(&mut self, down: bool) {
@@ -889,10 +821,10 @@ impl Component for Keys {
     }
 
     fn update_changed(&mut self, message: Message) -> bool {
-        match self.update_input(message) {
-            Ok(changed) => changed,
-            Err(rest) => self.update_controls(rest),
-        }
+        self.update_input(message)
+            .or_else(|rest| self.update_controls(rest))
+            .or_else(|rest| self.update_pages(rest))
+            .unwrap_or_else(|rest| self.update_session(rest))
     }
 
     fn choices(&self, session: Choices) -> Choices {
@@ -923,30 +855,6 @@ impl Component for Keys {
 }
 
 impl Keys {
-    fn pages(&self, style: &Style, row_height: f32) -> View<Message> {
-        let (_, _, short) = self.group();
-        let letters = || look::working_key(&Key::new(Action::Page(Page::Letters), 0), &short);
-        let backspace = || look::working_key(&Key::new(Action::Backspace, 0), &short);
-        let active = match self.shown {
-            Shown::Keys => self.grid_view(style).key(Shown::Keys),
-            Shown::Emoji => self.emoji.as_ref().map_or_else(
-                || self.grid_view(style).key(Shown::Keys),
-                |page| {
-                    page.view(row_height, letters(), backspace())
-                        .key(Shown::Emoji)
-                },
-            ),
-            Shown::Clipboard => self.clipboard.as_ref().map_or_else(
-                || self.grid_view(style).key(Shown::Keys),
-                |page| {
-                    page.view(row_height, letters(), backspace())
-                        .key(Shown::Clipboard)
-                },
-            ),
-        };
-        stack(self.shown, [active]).crossfade(Spring::QUICK).into()
-    }
-
     fn grid_view(&self, style: &Style) -> View<Message> {
         let (_, _, short) = self.group();
         let upper = self.upper();

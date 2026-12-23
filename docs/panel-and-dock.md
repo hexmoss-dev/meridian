@@ -62,7 +62,7 @@ default order, for the display shown, after asking. Applets' own settings stay.
 | System Monitor | Processor, memory, graphics, video memory, temperature and network | As numbers or graphs, with or without labels, which readings show |
 | Now Playing | The song playing, with its cover and moving bars | The bars, colors from the cover, shown while nothing plays |
 | Record | Starts and stops a screen recording | |
-| Clipboard | Opens the clipboard history | |
+| Clipboard | Opens the clipboard history when enabled in Settings > Privacy & Security | |
 | Keep Awake | Keeps the screen from blanking | |
 | On-Screen Keyboard | Brings the on-screen keyboard up and sends it down, shown while it is running | |
 | Do Not Disturb | Holds notifications back | |
