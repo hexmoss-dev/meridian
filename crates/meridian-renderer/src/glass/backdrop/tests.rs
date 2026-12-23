@@ -393,12 +393,26 @@ fn set_blur_updates_pyramid_and_gaussian_in_place_without_reallocating_behind() 
     );
     assert!(pyramid.behind().0.same(&behind_before));
     assert_eq!(pyramid.behind().1.count(), behind_count_before);
+    assert!(
+        pyramid
+            .set_blur(&mut gpu.renderer, (0, 7.0))
+            .expect("pyramid switches to half-res gaussian in place")
+    );
+    assert!(pyramid.behind().0.same(&behind_before));
+    assert_eq!(pyramid.behind().1.count(), behind_count_before);
+    assert!(
+        pyramid
+            .set_blur(&mut gpu.renderer, (3, 0.8))
+            .expect("pyramid switches back from half-res gaussian in place")
+    );
+    assert!(pyramid.behind().0.same(&behind_before));
+    assert_eq!(pyramid.behind().1.count(), behind_count_before);
     assert!(!pyramid.can_serve_blur((0, 2.0)));
 
     let mut gauss = Backdrop::new(&mut gpu.renderer, area, (0, 1.5)).expect("gaussian");
     assert!(
         gauss
-            .update(&mut gpu.renderer, &[bg], area, [0.0; 4])
+            .update(&mut gpu.renderer, std::slice::from_ref(&bg), area, [0.0; 4])
             .expect("initial gaussian")
     );
     let g_behind = gauss.behind().0.clone();
@@ -410,4 +424,24 @@ fn set_blur_updates_pyramid_and_gaussian_in_place_without_reallocating_behind() 
     );
     assert!(gauss.behind().0.same(&g_behind));
     assert!(gauss.history.count() > g_count);
+    assert!(!gauss.can_serve_blur((0, 6.0)));
+
+    let mut half_gauss = Backdrop::new(&mut gpu.renderer, area, (0, 6.0)).expect("half gaussian");
+    assert!(
+        half_gauss
+            .update(&mut gpu.renderer, &[bg], area, [0.0; 4])
+            .expect("initial half gaussian")
+    );
+    assert_eq!(half_gauss.blurred().size(), (64, 64));
+    let hg_behind = half_gauss.behind().0.clone();
+    let hg_count = half_gauss.history.count();
+    assert!(
+        half_gauss
+            .set_blur(&mut gpu.renderer, (0, 9.0))
+            .expect("update half gaussian in place")
+    );
+    assert!(half_gauss.behind().0.same(&hg_behind));
+    assert!(half_gauss.history.count() > hg_count);
+    assert!(!half_gauss.can_serve_blur((0, 3.0)));
+    assert!(!half_gauss.can_serve_blur((3, 1.0)));
 }

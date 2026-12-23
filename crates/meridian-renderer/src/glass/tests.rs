@@ -14,17 +14,25 @@ fn evened_areas_halve_evenly_and_stay_on_the_output() {
 #[test]
 fn clearer_glass_is_halved_fewer_times_and_spreads_less() {
     let near = |(halvings, spread): (u32, f32), wanted: (u32, f32)| {
-        halvings == wanted.0 && (spread - wanted.1).abs() < 1e-5
+        halvings == wanted.0 && (spread - wanted.1).abs() < 1e-4
     };
     assert!(near(thinned(4, 0.0, 1.0), (4, 1.0)));
-    let mid_drop = CLEAREST * 0.5 * (0.165 + 0.835 * 0.25);
-    let mid_spread = 2f64.powf(-mid_drop) as f32;
-    assert!(near(thinned(4, 0.5, 1.0), (4, mid_spread)));
-    assert!(near(thinned(3, 0.5, 1.0), (3, mid_spread)));
-    // At clarity = 1.0, both frost = 3 and frost = 4 hand off cleanly to
-    // light silky full-resolution Gaussian blur across 1x and HiDPI scales.
+    assert!(near(thinned(3, 0.0, 1.0), (3, 1.0)));
+    let mid_drop = CLEAREST * 0.5 * (0.42 + 0.58 * 0.5);
+    let mid_bar_sigma = (GAUSSIAN_AT_ONE * 2f64.powf(3.0 - mid_drop - 1.0)) as f32;
+    let mid_card_sigma = (GAUSSIAN_AT_ONE * 2f64.powf(4.0 - mid_drop - 1.0)) as f32;
+    assert!((3.2..=4.0).contains(&mid_bar_sigma));
+    assert!((6.0..=7.5).contains(&mid_card_sigma));
+    assert!(near(thinned(3, 0.5, 1.0), (0, mid_bar_sigma)));
+    assert!(near(thinned(4, 0.5, 1.0), (0, mid_card_sigma)));
+    // At 2x scale and clarity = 0.5, Bar hands off to half-res Gaussian while
+    // Card stays on Dual Kawase above the 12 px physical Gaussian cap.
+    assert!(near(thinned(3, 0.5, 2.0), (0, mid_bar_sigma * 2.0)));
+    assert_eq!(thinned(4, 0.5, 2.0).0, 4);
+    // At clarity = 1.0, both frost = 3 and frost = 4 reach crystal Gaussian
+    // blur across 1x and HiDPI scales.
     let clear_card_logical = GAUSSIAN_AT_ONE * 2f64.powf(4.0 - CLEAREST - 1.0);
-    assert!((1.5..=2.2).contains(&clear_card_logical));
+    assert!((1.1..=1.6).contains(&clear_card_logical));
     for scale in [1.0, 1.75, 2.0] {
         let card = thinned(4, 1.0, scale);
         let bar = thinned(3, 1.0, scale);
@@ -43,6 +51,8 @@ fn clearer_glass_is_halved_fewer_times_and_spreads_less() {
     // HiDPI scales add log2(scale) halvings so logical blur stays matched.
     assert!(near(thinned(3, 0.0, 2.0), (4, 1.0)));
     assert!(reach(0, 2.5) >= 8);
+    assert!(reach(0, 7.0) > reach(0, 4.0));
+    assert!(reach(0, 12.0) < reach(4, 0.7));
     assert!(reach(3, 1.0) >= 32);
     assert!(reach(4, 1.0) >= 68);
     assert!(reach(5, 1.0) >= 140);
@@ -56,12 +66,12 @@ fn clearer_glass_is_halved_fewer_times_and_spreads_less() {
 #[test]
 fn kawase_to_gaussian_handoff_stays_monotonic_across_scales() {
     // Approximate physical sigma: Kawase doubles per halving around
-    // ~2.14 px at (2, 0.5); verify reach and logical blur never jump up.
+    // ~2.15 px at (2, 0.5); verify reach and logical blur never jump up
+    // across Dual Kawase -> half-res Gaussian -> full-res Gaussian.
     let approx_logical_sigma = |(halvings, spread): (u32, f32), scale: f64| -> f64 {
         if halvings == 0 {
             f64::from(spread) / scale
         } else {
-            // Continuous log-linear proxy anchored at (2, 0.5) ~= 2.15 px.
             let eff_h = f64::from(halvings) + f64::from(spread).log2();
             (2.15 * 2f64.powf(eff_h - 1.0)) / scale
         }
@@ -71,12 +81,14 @@ fn kawase_to_gaussian_handoff_stays_monotonic_across_scales() {
             let mut prev_sigma = f64::INFINITY;
             let mut prev_reach = i32::MAX;
             let mut saw_kawase = false;
-            let mut saw_gaussian = false;
+            let mut saw_half_gaussian = false;
+            let mut saw_full_gaussian = false;
             for step in 0..=100 {
                 let clarity = f64::from(step) / 100.0;
                 let (halvings, spread) = thinned(frost, clarity, scale);
                 saw_kawase |= halvings > 0;
-                saw_gaussian |= halvings == 0;
+                saw_half_gaussian |= halvings == 0 && spread > FULL_RES_GAUSSIAN_MAX_SIGMA;
+                saw_full_gaussian |= halvings == 0 && spread <= FULL_RES_GAUSSIAN_MAX_SIGMA;
                 let sigma = approx_logical_sigma((halvings, spread), scale);
                 let r = reach(halvings, spread);
                 assert!(
@@ -90,7 +102,10 @@ fn kawase_to_gaussian_handoff_stays_monotonic_across_scales() {
                 prev_sigma = sigma;
                 prev_reach = r;
             }
-            assert!(saw_kawase && saw_gaussian);
+            assert!(
+                saw_kawase && saw_half_gaussian && saw_full_gaussian,
+                "frost={frost} scale={scale}: kawase={saw_kawase} half_g={saw_half_gaussian} full_g={saw_full_gaussian}"
+            );
         }
     }
 }

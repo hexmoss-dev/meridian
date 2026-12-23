@@ -4,7 +4,7 @@ use super::{composite_over, dark, near, untinted};
 #[test]
 fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
     let plain = Style::new(untinted(Scheme::Light)).glass(Tier::Card);
-    assert!(near(plain.fill, rgb(0xf9fafc, 0.095)));
+    assert!(near(plain.fill, rgb(0xf9fafc, 0.06)));
     assert!(plain.dark_content);
     assert_eq!(plain.depth, Some(shadow(4.0, 16.0, black(0.2))));
     let default_card = Style::new(Choices::default()).glass(Tier::Card);
@@ -17,11 +17,11 @@ fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
         ..Choices::default()
     })
     .glass(Tier::Bar);
-    // Half of #0c0d10 at 0.16 and half of red, premultiplied, the red
+    // Half of #0c0d10 at 0.10 and half of red, premultiplied, the red
     // darkened as far as dark glass darkens what is behind it.
-    let alpha = 0.58;
+    let alpha = 0.55;
     let base = rgb(0x0c0d10, 1.0);
-    let dim = |ch: f32| ch * 0.16 * 0.5;
+    let dim = |ch: f32| ch * 0.10 * 0.5;
     let red = (0.44_f32.powf(2.2) / 0.2126).powf(1.0 / 2.2);
     assert!(near(
         tinted.fill,
@@ -65,64 +65,41 @@ fn cross_polarity_glass_keeps_primary_text_readable_across_clarity_range() {
         ]
     };
     // Worst-case shader outputs over #ffffff / #000000 at 0% (frosted)
-    // and 50% (balanced default) keep primary text >= 4.5:1 (and muted
-    // >= 4.5:1 at 0% frosted).
-    for (clarity, dark_sh, light_sh, check_muted) in [
-        (0.0_f32, 0.320_f32, 0.800_f32, true),
-        (0.5, 0.388, 0.665, false),
+    // and 50% (balanced default) keep primary text >= 4.5:1 and
+    // Glass::dimmed_foreground() >= 4.5:1 at 0% / >= 3.5:1 at 50%.
+    assert_eq!(Glass::DIM_OPACITY, 0.72);
+    for (clarity, dark_sh, light_sh, min_dim) in [
+        (0.0_f32, 0.320_f32, 0.800_f32, 4.5_f32),
+        (0.5, 0.450, 0.520, 3.5),
     ] {
         for glass_tint in [0.0, meridian_accent::glass_tint(0.5)] {
-            let dark = Style::new(Choices {
-                scheme: Scheme::Dark,
-                glass_clarity: clarity,
-                glass_tint,
-                ..Choices::default()
-            })
-            .glass(Tier::Card);
-            let dark_bg = over(dark.fill, dark.fill[3], [dark_sh, dark_sh, dark_sh, 1.0]);
-            let dark_muted = over(dark.foreground, DIM, dark_bg);
-            assert!(
-                contrast_ratio(dark.foreground, dark_bg) >= 4.5,
-                "dark cl={clarity} tint={glass_tint}: primary contrast {}",
-                contrast_ratio(dark.foreground, dark_bg)
-            );
-            if check_muted {
+            for (scheme, shade) in [(Scheme::Dark, dark_sh), (Scheme::Light, light_sh)] {
+                let glass = Style::new(Choices {
+                    scheme,
+                    glass_clarity: clarity,
+                    glass_tint,
+                    ..Choices::default()
+                })
+                .glass(Tier::Card);
+                let bg = over(glass.fill, glass.fill[3], [shade, shade, shade, 1.0]);
+                let dim = composite_over(glass.dimmed_foreground(), bg);
                 assert!(
-                    contrast_ratio(dark_muted, dark_bg) >= 4.5,
-                    "dark cl={clarity} tint={glass_tint}: muted contrast {}",
-                    contrast_ratio(dark_muted, dark_bg)
+                    contrast_ratio(glass.foreground, bg) >= 4.5,
+                    "{scheme:?} cl={clarity} tint={glass_tint}: primary contrast {}",
+                    contrast_ratio(glass.foreground, bg)
                 );
-            }
-
-            let light = Style::new(Choices {
-                scheme: Scheme::Light,
-                glass_clarity: clarity,
-                glass_tint,
-                ..Choices::default()
-            })
-            .glass(Tier::Card);
-            let light_bg = over(
-                light.fill,
-                light.fill[3],
-                [light_sh, light_sh, light_sh, 1.0],
-            );
-            let light_muted = over(light.foreground, DIM, light_bg);
-            assert!(
-                contrast_ratio(light.foreground, light_bg) >= 4.5,
-                "light cl={clarity} tint={glass_tint}: primary contrast {}",
-                contrast_ratio(light.foreground, light_bg)
-            );
-            if check_muted {
                 assert!(
-                    contrast_ratio(light_muted, light_bg) >= 4.5,
-                    "light cl={clarity} tint={glass_tint}: muted contrast {}",
-                    contrast_ratio(light_muted, light_bg)
+                    contrast_ratio(dim, bg) >= min_dim,
+                    "{scheme:?} cl={clarity} tint={glass_tint}: glass dimmed contrast {}",
+                    contrast_ratio(dim, bg)
                 );
             }
         }
     }
-    // Clarity 1.0 tapers shell glass fill alpha into 0.02..=0.04 so crystal
-    // glass stays clear while 0% and 50% stay balanced.
+}
+
+#[test]
+fn crystal_clarity_tapers_shell_glass_fill_alpha_smoothly() {
     for scheme in [Scheme::Light, Scheme::Dark] {
         let frosted = Style::new(Choices {
             scheme,
@@ -148,7 +125,7 @@ fn cross_polarity_glass_keeps_primary_text_readable_across_clarity_range() {
         assert!(
             crystal.fill[3] < balanced.fill[3]
                 && balanced.fill[3] < frosted.fill[3]
-                && (0.02..=0.04).contains(&crystal.fill[3]),
+                && (0.005..=0.02).contains(&crystal.fill[3]),
             "{scheme:?}: crystal fill alpha {} should taper smoothly below {}",
             crystal.fill[3],
             balanced.fill[3]
@@ -312,13 +289,13 @@ fn app_glass_surface_and_header_keep_aa_contrast_across_clarity_and_tint() {
         (
             Scheme::Dark,
             0.53_f32..=0.71_f32,
-            [0.320_f32, 0.354, 0.388],
+            [0.320_f32, 0.385, 0.450],
             [1.0; 4],
         ),
         (
             Scheme::Light,
             0.51..=0.69,
-            [0.800, 0.732, 0.665],
+            [0.800, 0.660, 0.520],
             [0.0, 0.0, 0.0, 1.0],
         ),
     ];
@@ -441,7 +418,7 @@ fn app_glass_toned_keeps_aa_contrast_for_all_accents_and_destructive() {
         assert_eq!(glass.frost, 3);
         assert!(!glass.dark_content);
         assert_eq!(glass.foreground, WHITE);
-        assert!((glass.fill[3] - (0.84 - 0.08 * clarity)).abs() < 1e-6);
+        assert!((glass.fill[3] - (0.84 - 0.04 * clarity)).abs() < 1e-6);
         for backdrop in [[0.0, 0.0, 0.0, 1.0], [ceiling, ceiling, ceiling, 1.0]] {
             let composited = composite_over(glass.fill, backdrop);
             assert!(
@@ -452,7 +429,7 @@ fn app_glass_toned_keeps_aa_contrast_for_all_accents_and_destructive() {
         }
     };
     for scheme in [Scheme::Dark, Scheme::Light] {
-        for (clarity, ceiling) in [(0.0_f32, 0.320_f32), (0.5, 0.388), (1.0, 0.680)] {
+        for (clarity, ceiling) in [(0.0_f32, 0.320_f32), (0.5, 0.450), (1.0, 0.780)] {
             for named in meridian_accent::NAMED {
                 let style = Style::new(Choices {
                     scheme,

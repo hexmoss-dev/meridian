@@ -137,16 +137,20 @@ impl Backdrop {
         }
     }
 
-    /// Whether this backdrop can serve `blur` in place (same mode: lens,
-    /// full-resolution Gaussian, or down-pyramid) without reallocating `behind`.
+    /// Whether this backdrop can serve `blur` in place without reallocating
+    /// `behind` (down-pyramids also serve half-resolution Gaussian via `down[0]`).
     #[must_use]
     pub fn can_serve_blur(&self, (halvings, spread): (u32, f32)) -> bool {
-        if self.halvings == 0 && self.spread <= 0.0 {
-            halvings == 0 && spread <= 0.0
-        } else if self.halvings == 0 {
-            halvings == 0 && spread > 0.0
-        } else {
-            halvings > 0
+        match &self.storage {
+            Storage::Full {
+                chain: Some(chain), ..
+            } => chain.can_serve_blur((halvings, spread)),
+            Storage::Full { chain: None, .. } => halvings == 0 && spread <= 0.0,
+            Storage::Solid { .. } => {
+                let was_lens = self.halvings == 0 && self.spread <= 0.0;
+                let wants_lens = halvings == 0 && spread <= 0.0;
+                was_lens == wants_lens
+            }
         }
     }
 
@@ -184,6 +188,18 @@ impl Backdrop {
                 return Ok(false);
             }
             self.halvings = halvings;
+            self.spread = spread;
+            if self.drawn {
+                let changed = chain.reblur_up(renderer)?;
+                self.history.changed(buffer_rects(changed));
+            }
+            return Ok(true);
+        }
+        if super::is_half_gaussian(halvings, spread) && chain.levels() > 0 {
+            if !chain.prepare_half_gaussian(renderer, spread)? {
+                return Ok(false);
+            }
+            self.halvings = 0;
             self.spread = spread;
             if self.drawn {
                 let changed = chain.reblur_up(renderer)?;

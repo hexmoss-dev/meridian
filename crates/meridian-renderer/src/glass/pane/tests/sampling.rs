@@ -159,8 +159,8 @@ fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
     let white_dark_clear = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
     assert!(
         white_dark_frosted[0] <= 86
-            && white_dark_default[0] <= 104
-            && (164..=184).contains(&white_dark_clear[0])
+            && (108..=118).contains(&white_dark_default[0])
+            && (186..=204).contains(&white_dark_clear[0])
             && white_dark_frosted[0] < white_dark_default[0]
             && white_dark_default[0] < white_dark_three_quarter[0]
             && white_dark_three_quarter[0] < white_dark_clear[0],
@@ -185,12 +185,12 @@ fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
         "frosted light glass over black should read luminous frost: {black_light_frosted:?}"
     );
     assert!(
-        (162..=182).contains(&black_light_default[0])
+        (126..=142).contains(&black_light_default[0])
             && black_light_default[0] < black_light_frosted[0],
         "balanced light glass over black should read airy translucent: {black_light_default:?} vs {black_light_frosted:?}"
     );
     assert!(
-        (80..=98).contains(&black_light_clear[0])
+        (56..=72).contains(&black_light_clear[0])
             && black_light_clear[0] < black_light_three_quarter[0]
             && black_light_three_quarter[0] < black_light_default[0],
         "clear light glass over black should open monotonically into crystal: {black_light_clear:?} < {black_light_three_quarter:?} < {black_light_default:?}"
@@ -215,7 +215,7 @@ fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
 fn light_glass_stays_monotonic_across_backdrop_luminances() {
     let mut renderer = renderer();
     let levels = [0.0f32, 0.15, 0.30, 0.42, 0.50, 0.65, 0.80, 1.0];
-    let cases = [(0.0f32, 196u8, 232u8), (0.5, 162, 224), (1.0, 76, 210)];
+    let cases = [(0.0f32, 196u8, 232u8), (0.5, 128, 218), (1.0, 56, 210)];
     for (clarity, min_floor, max_bright) in cases {
         let samples: Vec<(f32, [u8; 4])> = levels
             .iter()
@@ -411,7 +411,7 @@ fn expected_light_glass_with_luma(
     let u = ((c - 0.5) * 2.0).clamp(0.0, 1.0);
     let hi_c = u * u * (3.0 - 2.0 * u);
     let bright_curve_t = c * (0.28 + 0.72 * c);
-    let floor_l = 0.80 + (0.53 - 0.80) * c + (0.35 - 0.53) * hi_c;
+    let floor_l = 0.80 + (0.24 - 0.80) * c;
     let bright_veil = 0.10 + (0.01 - 0.10) * bright_curve_t + (0.005 - 0.01) * hi_c;
     let floor_curve = floor_l + 0.10 * el;
     let bright_curve = el + (1.0 - el) * bright_veil;

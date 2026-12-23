@@ -42,14 +42,15 @@ pub(crate) struct HeldLens {
 }
 
 impl HeldLens {
-    fn from_style(
+    fn from_style_when(
+        enabled: bool,
         style: &Style,
         lift_scale: (f32, f32),
         max_stretch_x: f32,
         max_squeeze_y: f32,
         flight_key: Option<u64>,
     ) -> Option<Self> {
-        if !style.app_glass() {
+        if !enabled {
             return None;
         }
         let token = style.lens();
@@ -65,9 +66,10 @@ impl HeldLens {
     }
 
     pub(crate) fn slider_thumb(style: &Style) -> Option<Self> {
-        Self::from_style(
+        Self::from_style_when(
+            style.app_glass() || style.glass,
             style,
-            (controls::HELD_KNOB, controls::HELD_KNOB),
+            (1.60, 1.25),
             0.24,
             0.11,
             None,
@@ -75,15 +77,40 @@ impl HeldLens {
     }
 
     pub(crate) fn level_pill(style: &Style) -> Option<Self> {
-        Self::from_style(style, (1.08, 1.06), 0.22, 0.08, None)
+        Self::from_style_when(style.app_glass(), style, (1.12, 1.04), 0.22, 0.08, None)
+    }
+
+    pub(crate) fn shell_level_pill(style: &Style) -> Option<Self> {
+        Self::from_style_when(
+            style.app_glass() || style.glass,
+            style,
+            (1.12, 1.04),
+            0.22,
+            0.08,
+            None,
+        )
     }
 
     pub(crate) fn switch_thumb(style: &Style, on: bool) -> Option<Self> {
-        Self::from_style(style, (1.16, 1.08), 0.20, 0.08, Some(u64::from(on)))
+        Self::from_style_when(
+            style.app_glass(),
+            style,
+            (1.16, 1.08),
+            0.20,
+            0.08,
+            Some(u64::from(on)),
+        )
     }
 
     pub(crate) fn toggle_pill(style: &Style, chosen: usize) -> Option<Self> {
-        Self::from_style(style, (1.04, 1.04), 0.12, 0.05, Some(chosen as u64))
+        Self::from_style_when(
+            style.app_glass(),
+            style,
+            (1.04, 1.04),
+            0.12,
+            0.05,
+            Some(chosen as u64),
+        )
     }
 
     pub(crate) fn tab_capsule(style: &Style) -> Option<Self> {

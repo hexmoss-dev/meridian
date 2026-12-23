@@ -17,7 +17,7 @@ use std::{
 
 use meridian_glsl::programs::{self, Program, defined, pixel, texture};
 
-const PROGRAMS: [Program; 31] = [
+const PROGRAMS: [Program; 30] = [
     texture("rounded_texture", "rounded_texture.frag"),
     defined(
         texture("rounded_texture_converted", "rounded_texture.frag"),
@@ -52,7 +52,6 @@ const PROGRAMS: [Program; 31] = [
     texture("blur_down", "blur_down.frag"),
     texture("blur_up", "blur_up.frag"),
     texture("glass", "glass.frag"),
-    defined(texture("glass_sharp", "glass.frag"), &["SHARP"]),
     defined(texture("glass_inside", "glass.frag"), &["INSIDE"]),
     texture("turned", "turned.frag"),
 ];
@@ -64,17 +63,27 @@ fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_files(root, &path, out);
+        } else {
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            out.push((name, fs::read(&path).unwrap()));
+        }
+    }
+}
+
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files: Vec<_> = fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            (name, fs::read(&path).unwrap())
-        })
-        .collect();
-    files.sort();
-    files
+    let mut collected = Vec::new();
+    collect_files(dir, dir, &mut collected);
+    collected.sort();
+    collected
 }
 
 fn fingerprint() -> u64 {

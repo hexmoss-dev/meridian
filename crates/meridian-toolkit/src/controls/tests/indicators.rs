@@ -269,12 +269,10 @@ fn level_bar_exposes_progress_indicator_role_and_value() {
     assert_eq!(nan_bar.max_numeric_value(), Some(1.0));
 }
 
-#[test]
-fn shell_level_slider_and_osd_level_emit_zero_optical_lenses_when_glass_apps_on() {
+fn drag_control_live_glass(view: View<(f32, bool)>, style: &Style) -> Vec<meridian_canvas::Glass> {
     use std::time::{Duration, Instant};
 
     use crate::{
-        WidgetInput,
         draw::{Ids, drawn_with},
         input::Fingers,
         seat::Input,
@@ -282,21 +280,64 @@ fn shell_level_slider_and_osd_level_emit_zero_optical_lenses_when_glass_apps_on(
         view::{Finger, Modifiers},
     };
 
-    let shell_style = Style::new(Choices {
-        app: false,
-        glass: true,
-        glass_apps: true,
-        ..Choices::default()
-    });
     let area = Place {
         x: 0.0,
         y: 0.0,
         width: 240.0,
         height: 44.0,
     };
-    let cases: [(&str, View<(f32, bool)>); 3] = [
-        (
-            "control-center level_slider",
+    let mut root = Node::new(view.styled_in(style));
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = Ids::default();
+    let mut edits = Vec::new();
+    root.allocate(area, &mut typesetter);
+    drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+    assert!(live_glass_of(&root).is_empty(), "rest must emit zero glass");
+
+    let mut fingers = Fingers::default();
+    let t0 = Instant::now();
+    let mut told = Vec::new();
+    feed_input(
+        &mut fingers,
+        &mut root,
+        &Input::Down {
+            by: Finger::Pointer,
+            x: 100.0,
+            y: 22.0,
+            keys: Modifiers::default(),
+        },
+        t0,
+        &mut told,
+    );
+    feed_input(
+        &mut fingers,
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 165.0,
+            y: 22.0,
+        },
+        t0 + Duration::from_millis(16),
+        &mut told,
+    );
+    fingers.mark(&mut root);
+    edits.clear();
+    drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+    live_glass_of(&root)
+}
+
+#[test]
+fn shell_level_slider_activates_optical_lens_with_glass_while_osd_and_switch_stay_solid() {
+    use crate::WidgetInput;
+
+    for (glass_enabled, glass_apps) in [(true, true), (true, false), (false, true)] {
+        let shell_style = Style::new(Choices {
+            app: false,
+            glass: glass_enabled,
+            glass_apps,
+            ..Choices::default()
+        });
+        let slider_live = drag_control_live_glass(
             super::super::level_slider(
                 (empty(), "Volume".to_owned()),
                 None,
@@ -304,7 +345,30 @@ fn shell_level_slider_and_osd_level_emit_zero_optical_lenses_when_glass_apps_on(
                 44.0,
                 |v, held| (v, held),
             ),
-        ),
+            &shell_style,
+        );
+        assert_eq!(
+            slider_live.len(),
+            usize::from(glass_enabled),
+            "control-center level_slider (glass={glass_enabled}, apps={glass_apps})"
+        );
+        if glass_enabled {
+            assert_eq!(slider_live[0].frost, 0);
+            assert!(
+                slider_live[0].rect.width > slider_live[0].rect.height,
+                "shell level slider lens must form a horizontal capsule: {:?}",
+                slider_live[0].rect
+            );
+        }
+    }
+
+    let shell_on = Style::new(Choices {
+        app: false,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    for (label, view) in [
         (
             "osd level",
             super::super::level(
@@ -318,51 +382,9 @@ fn shell_level_slider_and_osd_level_emit_zero_optical_lenses_when_glass_apps_on(
             "control-center switch",
             super::super::switch(false).on_press((0.0, false)),
         ),
-    ];
-
-    for (label, view) in cases {
-        let mut root = Node::new(view.styled_in(&shell_style));
-        let mut typesetter = meridian_text::Typesetter::default();
-        let mut ids = Ids::default();
-        let mut edits = Vec::new();
-        root.allocate(area, &mut typesetter);
-        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+    ] {
         assert!(
-            live_glass_of(&root).is_empty(),
-            "{label} at rest must emit zero glass nodes"
-        );
-
-        let mut fingers = Fingers::default();
-        let t0 = Instant::now();
-        let mut told = Vec::new();
-        feed_input(
-            &mut fingers,
-            &mut root,
-            &Input::Down {
-                by: Finger::Pointer,
-                x: 100.0,
-                y: 22.0,
-                keys: Modifiers::default(),
-            },
-            t0,
-            &mut told,
-        );
-        feed_input(
-            &mut fingers,
-            &mut root,
-            &Input::Moved {
-                by: Finger::Pointer,
-                x: 165.0,
-                y: 22.0,
-            },
-            t0 + Duration::from_millis(16),
-            &mut told,
-        );
-        fingers.mark(&mut root);
-        edits.clear();
-        drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
-        assert!(
-            live_glass_of(&root).is_empty(),
+            drag_control_live_glass(view, &shell_on).is_empty(),
             "{label} dragged in shell style must emit zero optical glass lenses"
         );
     }

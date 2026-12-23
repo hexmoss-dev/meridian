@@ -26,7 +26,7 @@ const HEADING_PADDING: Insets = Insets {
     left: 10.0,
 };
 const HEADING_FONT: Font = Font::HEADING.size(10.0);
-const HEADING_OPACITY: f32 = 0.6;
+const HEADING_OPACITY: f32 = meridian_toolkit::style::Glass::DIM_OPACITY;
 const CHOICE: f32 = 38.0;
 const CHOICE_SIDES: f32 = 16.0;
 const CHOICE_SPACING: f32 = 9.0;

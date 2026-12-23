@@ -23,7 +23,7 @@ use crate::{
     geometry::{Logical, Physical, Point, Rectangle, Transform},
     outputs::Output,
     render::{OutputElement, target::Target, wallpaper},
-    renderer::programs::{glass, glass_inside, glass_sharp, rounded_texture},
+    renderer::programs::{glass, glass_inside, rounded_texture},
     scene::{Draw, Input, Sampled},
 };
 
@@ -265,9 +265,7 @@ fn map_rect(
 }
 
 fn is_glass_shader(name: &str) -> bool {
-    name == glass::SHADER.name
-        || name == glass_sharp::SHADER.name
-        || name == glass_inside::SHADER.name
+    name == glass::SHADER.name || name == glass_inside::SHADER.name
 }
 
 fn hash_sampled_under_glass(sampled: &Sampled<Texture>, hasher: &mut impl Hasher) {
@@ -560,7 +558,8 @@ fn wallpaper_scale_blur(
     tex_size: (u32, u32),
     (halvings, spread): (u32, f32),
 ) -> Option<(u32, f32)> {
-    if halvings == 0
+    let half_gaussian = meridian_renderer::glass::is_half_gaussian(halvings, spread);
+    if (halvings == 0 && !half_gaussian)
         || spread <= 0.0
         || geometry.size.w <= 0
         || geometry.size.h <= 0
@@ -575,6 +574,9 @@ fn wallpaper_scale_blur(
         return None;
     }
     let scale = (sx * sy).sqrt();
+    if half_gaussian {
+        return meridian_renderer::glass::scale_half_gaussian_blur(spread, scale);
+    }
     let eff = f64::from(halvings) + f64::from(spread).log2();
     let mut wp_eff = eff - scale.log2();
     if !wp_eff.is_finite() {
@@ -608,7 +610,8 @@ fn wallpaper_only_below(
     cluster: &Cluster,
     info: &wallpaper::PaintedInfo,
 ) -> Option<(Rectangle<i32, Physical>, (u32, f32))> {
-    if info.fading || cluster.blur.0 == 0 {
+    let half_gaussian = meridian_renderer::glass::is_half_gaussian(cluster.blur.0, cluster.blur.1);
+    if info.fading || (cluster.blur.0 == 0 && !half_gaussian) {
         return None;
     }
     let tex_size = info.texture.size();

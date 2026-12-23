@@ -47,7 +47,6 @@ pub(super) struct BakeKey {
     backdrop_id: Id,
     backdrop_area: Rectangle<i32, Physical>,
     blur_count: u64,
-    behind_count: u64,
     fourcc: u32,
     rect: [u64; 4],
     radii: [u64; 4],
@@ -75,12 +74,7 @@ impl BakeKey {
     )]
     pub(super) fn of(
         area: Rectangle<i32, Physical>,
-        (backdrop_id, backdrop_area, blur_count, behind_count): (
-            Id,
-            Rectangle<i32, Physical>,
-            u64,
-            u64,
-        ),
+        (backdrop_id, backdrop_area, blur_count): (Id, Rectangle<i32, Physical>, u64),
         fourcc: DrmFourcc,
         shape: &Placed,
         glass: &Glass,
@@ -96,7 +90,6 @@ impl BakeKey {
             backdrop_id,
             backdrop_area,
             blur_count,
-            behind_count,
             fourcc: fourcc as u32,
             rect: [
                 shape.rect.loc.x.to_bits(),
@@ -380,13 +373,6 @@ fn backdrop_fourcc(target: &Target) -> DrmFourcc {
     }
 }
 
-pub(super) fn sharp_backdrop(
-    view: &BackdropView<'_>,
-    frost: u32,
-) -> Option<(Texture, Rc<History>)> {
-    (!view.is_solid && frost > 0).then(|| (view.behind.0.clone(), view.behind.1.clone()))
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "constructs one Pane with backdrop, optics, and optional window clip"
@@ -448,7 +434,7 @@ fn pane_elements(
                 target.white(),
                 sharp_behind,
             )
-            .elements_for_sharp(target, sharp_backdrop(view, glass.frost))
+            .elements_for(target)
         })
         .collect()
 }
@@ -472,7 +458,6 @@ fn baked_pane_elements(
 ) -> Option<Vec<OutputElement>> {
     let fourcc = backdrop_fourcc(target);
     let blur_count = view.blur_count;
-    let behind_count = view.behind.1.count();
     let backdrop_area = view.area;
     let simple_corners = renderer.simple_corners;
     slots.baked.resize_with(placed.len(), || None);
@@ -487,7 +472,7 @@ fn baked_pane_elements(
         };
         let key = BakeKey::of(
             area,
-            (view.id, backdrop_area, blur_count, behind_count),
+            (view.id, backdrop_area, blur_count),
             fourcc,
             shape,
             glass,
@@ -552,7 +537,7 @@ fn bake_pane_slot(
         target.white(),
         None,
     )
-    .elements_for_sharp(target, sharp_backdrop(view, glass.frost));
+    .elements_for(target);
     let opaque: Vec<Rectangle<i32, Physical>> = if shape.opacity >= 1.0 {
         raw.iter()
             .flat_map(|element| element.opaque.iter().copied())

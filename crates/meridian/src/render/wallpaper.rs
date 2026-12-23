@@ -134,6 +134,27 @@ fn upsample_stop_level(halvings: u32) -> u32 {
 }
 
 impl WallpaperPyramid {
+    fn produce_blur(
+        &mut self,
+        renderer: &mut Renderer,
+        (halvings, q_spread, stop_level): (u32, f32, u32),
+        dst: &mut Option<Texture>,
+    ) -> Result<Texture, VulkanError> {
+        if halvings == 0 {
+            self.chain
+                .blur_half_gaussian_into(renderer, q_spread, dst, &mut self.scratch)
+        } else {
+            self.chain.upsample_into(
+                renderer,
+                halvings,
+                q_spread,
+                stop_level,
+                dst,
+                &mut self.scratch,
+            )
+        }
+    }
+
     fn reuse_in_place(
         &mut self,
         renderer: &mut Renderer,
@@ -145,14 +166,7 @@ impl WallpaperPyramid {
             return Err(VulkanError::Misuse("invalid upsample slot index"));
         };
         let mut dst = Some(entry.texture);
-        let texture = self.chain.upsample_into(
-            renderer,
-            halvings,
-            q_spread,
-            key.2,
-            &mut dst,
-            &mut self.scratch,
-        )?;
+        let texture = self.produce_blur(renderer, (halvings, q_spread, key.2), &mut dst)?;
         self.scratch_used = Some(now);
         let (w, h) = texture.size();
         entry.history.changed(vec![Rectangle::from_size(
@@ -196,28 +210,15 @@ impl WallpaperPyramid {
                 .iter()
                 .position(|entry| entry.last_used < now)
             else {
-                let texture = self.chain.upsample_into(
-                    renderer,
-                    halvings,
-                    q_spread,
-                    stop_level,
-                    &mut None,
-                    &mut self.scratch,
-                )?;
+                let texture =
+                    self.produce_blur(renderer, (halvings, q_spread, stop_level), &mut None)?;
                 self.scratch_used = Some(now);
                 return Ok((texture, Rc::new(History::default())));
             };
             self.upsampled.remove(evict);
         }
         let mut dst = None;
-        let texture = self.chain.upsample_into(
-            renderer,
-            halvings,
-            q_spread,
-            stop_level,
-            &mut dst,
-            &mut self.scratch,
-        )?;
+        let texture = self.produce_blur(renderer, (halvings, q_spread, stop_level), &mut dst)?;
         self.scratch_used = Some(now);
         let history = Rc::new(History::default());
         self.upsampled.push_back(CachedUpsample {
@@ -267,6 +268,29 @@ impl WallpaperPyramid {
             return self.reuse_in_place(renderer, pos, (halvings, q_spread, key), now);
         }
         self.insert_upsampled(renderer, (halvings, q_spread, key), now)
+    }
+
+    fn get_or_half_gaussian(
+        &mut self,
+        renderer: &mut Renderer,
+        spread: f32,
+        now: Instant,
+    ) -> Result<(Texture, Rc<History>), VulkanError> {
+        let sigma_bin = (spread.clamp(4.0, 12.0) * SPREAD_STEPS).round() as u32;
+        let key = (0, sigma_bin, 1);
+        if let Some(hit) = self.hit_upsampled(renderer, key, now) {
+            return Ok(hit);
+        }
+        let q_sigma = sigma_bin as f32 / SPREAD_STEPS;
+        let wanted = self.chain.upsample_size(1);
+        if let Some(pos) = self.upsampled.iter().position(|entry| {
+            entry.last_used < now
+                && Some(entry.texture.size()) == wanted
+                && entry.texture.on(renderer.device())
+        }) {
+            return self.reuse_in_place(renderer, pos, (0, q_sigma, key), now);
+        }
+        self.insert_upsampled(renderer, (0, q_sigma, key), now)
     }
 }
 
@@ -572,7 +596,8 @@ pub fn sample_blur(
     (halvings, spread): (u32, f32),
     now: Instant,
 ) -> Result<Option<BlurredWallpaper>, VulkanError> {
-    if halvings == 0 {
+    let half_gaussian = meridian_renderer::glass::is_half_gaussian(halvings, spread);
+    if halvings == 0 && !half_gaussian {
         return Ok(None);
     }
     let Some(cell) = output.user_data().get::<ThreadBound<RefCell<Drawn>>>() else {
@@ -590,10 +615,14 @@ pub fn sample_blur(
     else {
         return Ok(None);
     };
-    let Some(py) = ensure_pyramid(renderer, &mut drawn, halvings)? else {
+    let Some(py) = ensure_pyramid(renderer, &mut drawn, halvings.max(1))? else {
         return Ok(None);
     };
-    let (blur, history) = py.get_or_upsample(renderer, halvings, spread, now)?;
+    let (blur, history) = if half_gaussian {
+        py.get_or_half_gaussian(renderer, spread, now)?
+    } else {
+        py.get_or_upsample(renderer, halvings, spread, now)?
+    };
     Ok(Some(BlurredWallpaper {
         id: py.id,
         sharp,
