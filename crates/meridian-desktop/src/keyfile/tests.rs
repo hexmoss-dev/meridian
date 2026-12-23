@@ -1,0 +1,151 @@
+use std::os::unix::fs::MetadataExt;
+
+use super::*;
+
+#[test]
+fn a_file_saved_is_as_readable_as_one_written_plainly() {
+    let directory = tempfile::tempdir().unwrap();
+    let plain = directory.path().join("plain");
+    fs::write(&plain, "").unwrap();
+    let saved = directory.path().join("saved.desktop");
+    KeyFile::parse("[Desktop Entry]\nName=Files\n")
+        .save(&saved)
+        .unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
+    assert_eq!(mode(&saved), mode(&plain));
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+const ENTRY: &str = "# An app\n\
+        [Desktop Entry]\n\
+        Name=Files\n\
+        Name[de]=Dateien\n\
+        Name[sr@latin]=Datoteke\n\
+        Name[pt_BR]=Arquivos\n\
+        Comment = \\sLeading,\\tTabbed\\nand\\\\more\n\
+        Keywords=one;two\\;three;four;\n\
+        Terminal=true\n\
+        Broken\n\
+        \n\
+        [Desktop Action new]\n\
+        Name=New\n";
+
+#[test]
+fn values_are_read_as_written_and_unescaped() {
+    let file = KeyFile::parse(ENTRY);
+    let group = "Desktop Entry";
+    assert_eq!(file.string(group, "Name").as_deref(), Some("Files"));
+    assert_eq!(
+        file.string(group, "Comment").as_deref(),
+        Some(" Leading,\tTabbed\nand\\more")
+    );
+    assert_eq!(
+        file.strings(group, "Keywords"),
+        Some(vec![
+            "one".to_owned(),
+            "two;three".to_owned(),
+            "four".to_owned()
+        ])
+    );
+    assert_eq!(file.boolean(group, "Terminal"), Some(true));
+    assert_eq!(file.boolean(group, "Name"), None);
+    assert_eq!(
+        file.string("Desktop Action new", "Name").as_deref(),
+        Some("New")
+    );
+    assert_eq!(
+        file.groups().collect::<Vec<_>>(),
+        [group, "Desktop Action new"]
+    );
+    assert_eq!(
+        file.keys(group),
+        ["Name", "Comment", "Keywords", "Terminal"]
+    );
+}
+
+#[test]
+fn a_localized_key_falls_back_as_the_spec_orders() {
+    let file = KeyFile::parse(ENTRY);
+    let name = |variable: &str| {
+        file.locale_string_in("Desktop Entry", "Name", &locales_of(variable))
+            .unwrap()
+    };
+    assert_eq!(name("de_AT.UTF-8"), "Dateien");
+    assert_eq!(name("sr_RS@latin"), "Datoteke");
+    assert_eq!(name("pt_BR.UTF-8"), "Arquivos");
+    assert_eq!(name("pt_PT"), "Files");
+    assert_eq!(name("fr_FR:de_DE"), "Dateien");
+    assert_eq!(name("C.UTF-8"), "Files");
+    assert_eq!(
+        locales_of("sr_RS.UTF-8@latin"),
+        ["sr_RS@latin", "sr_RS", "sr@latin", "sr"]
+    );
+}
+
+#[test]
+fn a_change_keeps_every_other_line() {
+    let mut file = KeyFile::parse(ENTRY);
+    file.set_boolean("Desktop Entry", "Terminal", false);
+    file.set_string("Desktop Entry", "Hidden", "true");
+    file.set_strings(
+        "Added Associations",
+        "text/plain",
+        &["a.desktop", "b;c.desktop"],
+    );
+    file.remove("Desktop Entry", "Name");
+    let written = file.to_string();
+    let expected = "# An app\n\
+            [Desktop Entry]\n\
+            Comment = \\sLeading,\\tTabbed\\nand\\\\more\n\
+            Keywords=one;two\\;three;four;\n\
+            Terminal=false\n\
+            Broken\n\
+            Hidden=true\n\
+            \n\
+            [Desktop Action new]\n\
+            Name=New\n\
+            \n\
+            [Added Associations]\n\
+            text/plain=a.desktop;b\\;c.desktop;\n";
+    assert_eq!(written, expected);
+    let read = KeyFile::parse(&written);
+    assert_eq!(
+        read.strings("Added Associations", "text/plain"),
+        Some(vec!["a.desktop".to_owned(), "b;c.desktop".to_owned()])
+    );
+}
+
+#[test]
+fn a_saved_file_replaces_the_old_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("deep/mimeapps.list");
+    let mut file = KeyFile::new();
+    file.set_string("Default Applications", "text/plain", "editor.desktop");
+    file.save(&path).unwrap();
+    let read = KeyFile::load(&path).unwrap();
+    assert_eq!(
+        read.string("Default Applications", "text/plain").as_deref(),
+        Some("editor.desktop")
+    );
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn integers_and_trailing_spaces_round_trip() {
+    let mut file = KeyFile::new();
+    file.set_integer("org.example.App", "width", 1280);
+    file.set_integer("org.example.App", "offset", -42);
+    file.set_uint64("2026-09-27", "total", u64::from(u32::MAX) + 7);
+    file.set_string("org.example.App", "note", " leading and trailing ");
+    let parsed = KeyFile::parse(&file.to_string());
+    assert_eq!(parsed.integer("org.example.App", "width"), Some(1280));
+    assert_eq!(parsed.integer("org.example.App", "offset"), Some(-42));
+    assert_eq!(
+        parsed.uint64("2026-09-27", "total"),
+        Some(u64::from(u32::MAX) + 7)
+    );
+    assert_eq!(
+        parsed.string("org.example.App", "note").as_deref(),
+        Some(" leading and trailing ")
+    );
+}
