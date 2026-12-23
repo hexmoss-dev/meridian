@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.8.0
+Version:        0.8.1
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -691,6 +691,9 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.8.1-1
+- Position hidden side panels through layout coordinates in meridian-toolkit so closed info panels keep their off-edge position across non-layout updates and relayouts
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.8.0-1
 - Migrate D-Bus services, desktop application IDs, portal names, and project URLs to org.hexmoss
 - Introduce continuous backdrop-adaptive Liquid Glass with directional bevel refraction, specular rims, smooth ink crossfades, polarity-invariant dock plates, pre-show backdrop polarity probing for overlays and the on-screen keyboard, floating glass hover pills on transparent panels, source-over opt-in glass tinting, live blurred backdrops in Magic Lamp warps, and a multi-region dynamic blur scratch atlas
