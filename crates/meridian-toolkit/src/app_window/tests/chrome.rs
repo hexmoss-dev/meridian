@@ -4477,3 +4477,193 @@ fn under_toolbar_scrolled_past_top_drives_header_band_and_survives_map() {
         "scrolled_past_top(false) must override stored PageScrolled(true)"
     );
 }
+
+fn drain_page_scrolled(
+    seen: &RefCell<Vec<AppWindowMessage>>,
+    win: &mut AppWindow,
+) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for msg in seen.borrow_mut().drain(..) {
+        if let AppWindowMessage::PageScrolled(title, past_top) = &msg {
+            out.push((title.clone(), *past_top));
+        }
+        win.update(msg);
+    }
+    out
+}
+
+#[test]
+fn under_toolbar_table_top_clearance_uses_unified_header_band_without_middle_hairline() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| sink.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(700.0, 500.0));
+    let style = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let clearance = toolbar_height(style.corner_scale);
+
+    let draw_page = |win: &AppWindow| {
+        let content = crate::table(
+            [
+                crate::TableColumn::<()>::new("Process"),
+                crate::TableColumn::new("CPU").width(90.0).align(Align::End),
+            ],
+            40,
+            |row, col| {
+                label(if col == 0 {
+                    format!("proc-{row}")
+                } else {
+                    format!("{row}%")
+                })
+            },
+        )
+        .top_clearance(clearance);
+        let page = Page::new(content).title("Processes").under_toolbar();
+        let surface = win.managed_window(
+            Key::of("table-under-toolbar"),
+            WindowOptions::default(),
+            Body::page(page),
+            Rc::clone(&run),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        crate::draw::drawn_in_style(surface.into_root(), &style, 700.0, 500.0)
+    };
+
+    let mut at_top = draw_page(&win);
+    assert!(find_key(&at_top, Key::of("scrolled-header-band")).is_none());
+    assert!(find_key(&at_top, Key::of("table-header-backdrop")).is_none());
+
+    find_scroll_mut(&mut at_top).expect("table scroll").offset = 64.0;
+    at_top.tell_laid_out(&mut Vec::new());
+    let past_top = drain_page_scrolled(&seen, &mut win);
+    assert!(past_top.contains(&("Processes".to_owned(), true)));
+
+    let mut scrolled = draw_page(&win);
+    assert!(
+        find_key(&scrolled, Key::of("scrolled-header-band")).is_none(),
+        "scrolled table with top_clearance must suppress toolbar scrolled-header-band at y={clearance}"
+    );
+    let (backdrop, _, backdrop_y) = find_key(&scrolled, Key::of("table-header-backdrop"))
+        .expect("scrolled table page must mount unified table-header-backdrop");
+    assert!(backdrop_y.abs() < 0.5 && backdrop.look.glass.is_some());
+    assert!((backdrop.place.height - (clearance + 36.0)).abs() < 0.5);
+    let (hairline, _, hairline_y) = find_key(&scrolled, Key::of("table-header-hairline"))
+        .expect("single bottom hairline under column headers");
+    assert!((hairline.place.height - 1.0).abs() < 0.05);
+    assert!((hairline_y - (clearance + 36.0 - 1.0)).abs() < 0.5);
+
+    find_scroll_mut(&mut scrolled).expect("table scroll").offset = 0.0;
+    scrolled.tell_scroll_past_top(&mut Vec::new());
+    let _ = drain_page_scrolled(&seen, &mut win);
+    let back_at_top = draw_page(&win);
+    assert!(find_key(&back_at_top, Key::of("table-header-backdrop")).is_none());
+}
+
+#[test]
+fn under_toolbar_code_editor_scroll_mounts_scrolled_header_band() {
+    use meridian_style::{Choices, Style};
+
+    fn find_editor_mut<M>(
+        node: &mut crate::tree::Node<M>,
+    ) -> Option<(
+        &mut crate::code_editor::CodeEditorNode<M>,
+        crate::tree::Place,
+    )> {
+        let place = node.place;
+        if let crate::tree::Shown::CodeEditor(editor) = &mut node.shown {
+            return Some((editor, place));
+        }
+        node.children.iter_mut().find_map(find_editor_mut)
+    }
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| sink.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(700.0, 500.0));
+
+    let style = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let clearance = toolbar_height(style.corner_scale);
+    let text = (0..80)
+        .map(|i| format!("let line_{i} = {i};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = crate::CodeEditorHandle::from_str(&text);
+
+    let draw_page = |win: &AppWindow| {
+        let page = Page::new(
+            crate::code_editor::<()>(&handle)
+                .scroll_insets(clearance, 0.0)
+                .expand(),
+        )
+        .title("Editor")
+        .under_toolbar();
+        let surface = win.managed_window(
+            Key::of("editor-under-toolbar"),
+            WindowOptions::default(),
+            Body::page(page),
+            Rc::clone(&run),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        crate::draw::drawn_in_style(surface.into_root(), &style, 700.0, 500.0)
+    };
+
+    let mut at_top = draw_page(&win);
+    assert!(
+        find_key(&at_top, Key::of("scrolled-header-band")).is_none(),
+        "unscrolled code editor must not mount scrolled-header-band"
+    );
+
+    let (editor, place) = find_editor_mut(&mut at_top).expect("code editor node");
+    assert!(editor.scroll_by_y(48.0, place, &mut Vec::new()));
+    at_top.tell_scroll_past_top(&mut Vec::new());
+
+    let msgs: Vec<_> = seen
+        .borrow_mut()
+        .drain(..)
+        .filter(|msg| matches!(msg, AppWindowMessage::PageScrolled(..)))
+        .collect();
+    assert!(
+        msgs.iter().any(
+            |msg| matches!(msg, AppWindowMessage::PageScrolled(title, true) if title == "Editor")
+        ),
+        "scrolling CodeEditor past 0.5 must report PageScrolled(true): {msgs:?}"
+    );
+    for msg in msgs {
+        win.update(msg);
+    }
+
+    let mut scrolled = draw_page(&win);
+    assert!(
+        find_key(&scrolled, Key::of("scrolled-header-band")).is_some(),
+        "scrolled CodeEditor under_toolbar must mount scrolled-header-band"
+    );
+
+    let (editor, place) = find_editor_mut(&mut scrolled).expect("code editor node");
+    assert!(editor.set_scroll_xy((0.0, 0.0), place, &mut Vec::new()));
+    scrolled.tell_scroll_past_top(&mut Vec::new());
+    for msg in seen.borrow_mut().drain(..) {
+        win.update(msg);
+    }
+    let back_at_top = draw_page(&win);
+    assert!(
+        find_key(&back_at_top, Key::of("scrolled-header-band")).is_none(),
+        "scrolling CodeEditor back to top must unmount scrolled-header-band"
+    );
+}

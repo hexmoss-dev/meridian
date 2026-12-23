@@ -17,6 +17,7 @@ mod toolbar;
 
 #[cfg(any(test, all(feature = "testing", feature = "own-drawing")))]
 pub(crate) use self::relocation::RELOCATION_HYSTERESIS;
+pub(crate) use self::toolbar::header_band_backdrop;
 pub use self::{
     body::{Body, WindowGeometry},
     page::Page,

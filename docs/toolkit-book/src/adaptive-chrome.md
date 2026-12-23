@@ -106,6 +106,100 @@ fn body(&self, cx: &Context) -> Body<Msg> {
 
 When no bottom controls are shown, `cx.bottom_clearance()` returns `0.0`.
 
+## Scrolling pages under the toolbar
+
+Every vertically scrollable page belongs in `Page::scrolled` or
+`Page::under_toolbar()` so content flows behind the floating toolbar pills and
+activates the docked frosted header band once scrolled past the top. Plain
+`Page::new` without `under_toolbar()` is for fixed, non-scrolling views that
+sit statically below the toolbar.
+
+Compute the active top toolbar height from the window style with
+`toolbar_height(cx.style().corner_scale)` and pair it with
+`cx.bottom_clearance()` for bottom controls.
+
+### Standard vertical page (`Page::scrolled`)
+
+Use `Page::scrolled` when the page owns one vertical body. It adds top toolbar
+clearance, bottom clearance for `Page::bottom_bar`, `Page::action_pill`, and
+relocated controls, and the docked scrolled header band automatically:
+
+```rust,ignore
+let page = Page::scrolled(self.sections())
+    .title("Library")
+    .pinned(self.filter_bar());
+```
+
+Attach `Page::pinned(...)` for a persistent search bar or banner that stays
+visible directly beneath the toolbar while content starts and clips below it.
+
+### Own `Scroll` container (`Page::under_toolbar()` + `Scroll::scroll_insets`)
+
+When a page manages its own `scroll(Axis::Down, ...)` (for example a
+virtualized `lazy_list`, `lazy_grid`, or split content column), mount it inside
+`Page::under_toolbar()` and pass toolbar and bottom clearance into
+`Scroll::scroll_insets`:
+
+```rust,ignore
+let top = toolbar_height(cx.style().corner_scale);
+let bottom = cx.bottom_clearance();
+let list = scroll(Axis::Down, self.lazy_rows())
+    .scroll_insets(top, bottom)
+    .expand();
+let page = Page::new(list).title("Files").under_toolbar();
+```
+
+`Page::under_toolbar()` watches nested vertical `Scroll` views and mounts the
+frosted scrolled header band automatically once the offset crosses `0.5` px.
+
+### Tables with sticky headers (`Table::top_clearance`)
+
+A `Table` scrolling under a floating toolbar overlays its sticky column header
+row at `y = clearance` via `Table::top_clearance`, offsetting row 0 to
+`clearance + header_height`. Once scrolled past the top, `AppWindow` suppresses
+the separate toolbar hairline at `y = clearance` and renders one unified
+frosted backdrop covering `0 .. clearance + header_height` with a single
+1 px bottom hairline beneath the column headers:
+
+```rust,ignore
+let top = toolbar_height(cx.style().corner_scale);
+let view = table(columns, self.rows.len(), |row, col| self.cell(row, col))
+    .top_clearance(top)
+    .scroll_insets(0.0, cx.bottom_clearance())
+    .expand();
+let page = Page::new(view).title("Processes").under_toolbar();
+```
+
+### Code editors (`CodeEditor::scroll_insets`)
+
+A `CodeEditor` on a `Page::under_toolbar()` page takes toolbar and bottom
+clearance through `CodeEditor::scroll_insets`. Line 1 starts at `y = top` when
+unscrolled, lines and the line-number gutter scroll behind the floating
+toolbar, pointer hit-testing, caret reveal, and overlay scrollbars respect both
+insets, and `Page::under_toolbar()` mounts the scrolled header band
+automatically once `scroll_y > 0.5`:
+
+```rust,ignore
+let top = toolbar_height(cx.style().corner_scale);
+let editor = code_editor(&self.editor)
+    .scroll_insets(top, cx.bottom_clearance())
+    .expand();
+let page = Page::new(editor).title("main.rs").under_toolbar();
+```
+
+### Custom viewports (`Page::scrolled_past_top`)
+
+Custom-rendered viewports without a toolkit `Scroll` or `CodeEditor` (such as a
+terminal grid or custom canvas) use `Page::under_toolbar()` and drive the
+scrolled header band explicitly through `Page::scrolled_past_top(bool)`:
+
+```rust,ignore
+let page = Page::new(self.custom_viewport().expand())
+    .title("Console")
+    .under_toolbar()
+    .scrolled_past_top(self.scroll_y > 0.5);
+```
+
 ## Sizing navigation sidebars and list panels
 
 `Body::sidebar` and `Body::list` target different panel shapes on wide windows

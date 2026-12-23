@@ -2212,3 +2212,179 @@ fn update_spec_reports_unchanged_look_for_identical_rebuild() {
         "changing a visual option must mark look dirty"
     );
 }
+
+fn assert_editor_scroll_insets_for_wrap(word_wrap: bool) {
+    let style = Style::new(Choices::default());
+    let (top_inset, bottom_inset) = (44.0, 28.0);
+    let (width, height) = (360.0, 240.0);
+    let place = Place {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+    };
+    let mut text = String::new();
+    for idx in 0..60 {
+        if idx > 0 {
+            text.push('\n');
+        }
+        if !word_wrap && idx == 0 {
+            let _ = write!(text, "line-0-{}", "abcdefghij".repeat(12));
+        } else {
+            let _ = write!(text, "line-{idx}-content");
+        }
+    }
+    let handle = CodeEditorHandle::from_str(&text);
+    let mut view: View<()> = code_editor(&handle)
+        .word_wrap(word_wrap)
+        .show_line_numbers(true)
+        .scroll_insets(top_inset, bottom_inset)
+        .into();
+    view.in_style(&style);
+    let mut root = Node::new(view);
+    let mut typesetter = Typesetter::default();
+    let nodes = render_editor_nodes(&mut root, &style, width, height, &mut typesetter, true);
+
+    let crate::tree::Shown::CodeEditor(editor) = &mut root.shown else {
+        panic!("expected CodeEditor");
+    };
+    let metrics = editor.sync_viewport(width, height, true, &mut typesetter);
+    let line_h = metrics.line_height;
+    let expected_line0_y = layout::PAD_Y + top_inset;
+
+    let ((_, line0_y, _), text_x) =
+        editor.pos_local_geometry(CodePos::new(0, 0), width, height, &mut typesetter);
+    assert!(
+        (line0_y - expected_line0_y).abs() < 0.5,
+        "wrap={word_wrap}: line 0 must start at {expected_line0_y}, got {line0_y}"
+    );
+    if !word_wrap {
+        let expected_total = layout::PAD_Y * 2.0 + top_inset + bottom_inset + 60.0 * line_h;
+        assert!(
+            (metrics.total_height - expected_total).abs() < 0.5,
+            "unwrapped total_height must include top+bottom insets ({expected_total}), got {}",
+            metrics.total_height
+        );
+    }
+
+    editor.handle_pointer_press(
+        (text_x + 4.0, expected_line0_y + line_h * 0.5),
+        place,
+        1,
+        false,
+        &mut typesetter,
+    );
+    assert_eq!(handle.cursor().line, 0, "wrap={word_wrap}: click on line 0");
+    editor.handle_pointer_press(
+        (text_x + 4.0, expected_line0_y + line_h * 2.5),
+        place,
+        1,
+        false,
+        &mut typesetter,
+    );
+    assert_eq!(
+        handle.cursor().line,
+        2,
+        "wrap={word_wrap}: click on line 2 must account for top_inset"
+    );
+
+    assert!(editor.set_scroll_xy((0.0, line_h * 2.0), place, &mut Vec::new()));
+    let ((_, line2_y, _), _) =
+        editor.pos_local_geometry(CodePos::new(2, 0), width, height, &mut typesetter);
+    assert!((line2_y - expected_line0_y).abs() < 0.5);
+    editor.handle_pointer_press(
+        (text_x + 4.0, expected_line0_y + line_h * 0.5),
+        place,
+        1,
+        false,
+        &mut typesetter,
+    );
+    assert_eq!(handle.cursor().line, 2);
+
+    assert_editor_inset_reveal_and_scrollbars(
+        editor,
+        &handle,
+        &nodes,
+        place,
+        (top_inset, bottom_inset, word_wrap),
+        &mut typesetter,
+    );
+}
+
+fn assert_editor_inset_reveal_and_scrollbars(
+    editor: &mut CodeEditorNode<()>,
+    handle: &CodeEditorHandle,
+    nodes: &[NodeData],
+    place: Place,
+    (top_inset, bottom_inset, word_wrap): (f32, f32, bool),
+    typesetter: &mut Typesetter,
+) {
+    let (width, height) = (place.width, place.height);
+    let expected_line0_y = layout::PAD_Y + top_inset;
+
+    handle.scroll_to_line(10);
+    let _ = editor.sync_viewport(width, height, true, typesetter);
+    let ((_, line10_y, _), _) =
+        editor.pos_local_geometry(CodePos::new(10, 0), width, height, typesetter);
+    assert!((line10_y - expected_line0_y).abs() < 0.5);
+
+    handle.set_cursor(50, 0);
+    let _ = editor.sync_viewport(width, height, true, typesetter);
+    let ((_, c50_y, c50_h), _) =
+        editor.pos_local_geometry(CodePos::new(50, 0), width, height, typesetter);
+    assert!(
+        c50_y + c50_h <= height - bottom_inset - layout::PAD_Y + 0.5,
+        "wrap={word_wrap}: revealed bottom caret ({c50_y} + {c50_h}) must clear bottom_inset ({bottom_inset})"
+    );
+
+    handle.set_cursor(3, 0);
+    let _ = editor.sync_viewport(width, height, true, typesetter);
+    let ((_, c3_y, _), _) =
+        editor.pos_local_geometry(CodePos::new(3, 0), width, height, typesetter);
+    assert!(
+        c3_y >= expected_line0_y - 0.5,
+        "wrap={word_wrap}: revealed top caret ({c3_y}) must clear top_inset ({expected_line0_y})"
+    );
+
+    let vbar = editor
+        .scrollbar_track(place, crate::view::Axis::Down)
+        .expect("vertical scrollbar track");
+    assert!((vbar.track_start - (top_inset + crate::tree::BAR_ROOM)).abs() < 0.5);
+    assert!(
+        vbar.track_start + vbar.track_len <= height - bottom_inset - crate::tree::BAR_ROOM + 0.5
+    );
+    assert!(
+        editor
+            .scrollbar_at(place, (width - 2.0, top_inset * 0.5))
+            .is_none(),
+        "wrap={word_wrap}: clicks inside top_inset must not hit vertical scrollbar"
+    );
+
+    if !word_wrap {
+        let hbar_rect = nodes
+            .iter()
+            .find_map(|node| match node {
+                NodeData::Rectangle(Rectangle { rect, .. })
+                    if (rect.height - crate::tree::BAR_SLIM).abs() < 0.5
+                        && rect.width >= crate::tree::BAR_SHORTEST =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("unwrapped horizontal scrollbar rect");
+        let expected_hbar_y = height - bottom_inset - crate::tree::BAR_ROOM - crate::tree::BAR_SLIM;
+        assert!(
+            (hbar_rect.y - expected_hbar_y).abs() < 0.5,
+            "horizontal scrollbar y must clear bottom_inset ({expected_hbar_y}), got {}",
+            hbar_rect.y
+        );
+    }
+}
+
+#[test]
+fn code_editor_scroll_insets_offsets_lines_gutter_hit_testing_reveal_and_scrollbars() {
+    for word_wrap in [false, true] {
+        assert_editor_scroll_insets_for_wrap(word_wrap);
+    }
+}

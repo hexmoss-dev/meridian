@@ -1649,7 +1649,7 @@ fn scrollbar_nodes(
         solid_rect(
             Rect {
                 x: track.thumb_start,
-                y: (metrics.height - BAR_ROOM - thick).max(0.0),
+                y: (metrics.height - metrics.bottom_inset - BAR_ROOM - thick).max(0.0),
                 width: track.thumb_len,
                 height: thick,
             },

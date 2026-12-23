@@ -488,3 +488,230 @@ fn tree_table_chevrons_expose_accessible_name_and_expanded_state() {
     assert_eq!(chevrons[0].is_expanded(), Some(false));
     assert_eq!(chevrons[1].is_expanded(), Some(true));
 }
+
+fn find_key_pos<M>(
+    node: &Node<M>,
+    target: crate::view::Key,
+    ox: f32,
+    oy: f32,
+) -> Option<(&Node<M>, f32, f32)> {
+    let x = ox + node.place.x;
+    let y = oy + node.place.y;
+    if node.key == Some(target) {
+        return Some((node, x, y));
+    }
+    node.children
+        .iter()
+        .find_map(|child| find_key_pos(child, target, x, y))
+}
+
+fn find_scroll_node<M>(node: &Node<M>) -> Option<&Node<M>> {
+    if matches!(node.shown, crate::tree::Shown::Scroll(_)) {
+        return Some(node);
+    }
+    node.children.iter().find_map(find_scroll_node)
+}
+
+fn find_scroll_node_mut<M>(node: &mut Node<M>) -> Option<&mut Node<M>> {
+    if matches!(node.shown, crate::tree::Shown::Scroll(_)) {
+        return Some(node);
+    }
+    node.children.iter_mut().find_map(find_scroll_node_mut)
+}
+
+fn assert_top_clearance_band_geometry(
+    root: &Node<Option<Sorted>>,
+    style: &meridian_style::Style,
+    clearance: f32,
+    bottom_inset: f32,
+) {
+    let header_h = super::row_height();
+    let expected_band_h = clearance + header_h;
+
+    let (band, band_x, band_y) =
+        find_key_pos(root, crate::view::Key::of("table-header-band"), 0.0, 0.0)
+            .expect("table with top_clearance must mount table-header-band");
+    assert!(band_x.abs() < 0.5 && band_y.abs() < 0.5);
+    assert!((band.place.width - 360.0).abs() < 0.5);
+    assert!(
+        (band.place.height - expected_band_h).abs() < 0.5,
+        "header band height must cover 0..clearance+header_h ({expected_band_h}), got {}",
+        band.place.height
+    );
+
+    let (backdrop, _, backdrop_y) = find_key_pos(
+        root,
+        crate::view::Key::of("table-header-backdrop"),
+        0.0,
+        0.0,
+    )
+    .expect("table-header-backdrop covering 0..clearance+header_h");
+    assert!(backdrop_y.abs() < 0.5);
+    assert!((backdrop.place.height - expected_band_h).abs() < 0.5);
+    assert!(backdrop.look.glass.is_some());
+    assert_eq!(
+        backdrop.look.fill,
+        Some(style.app_header_glass().fill.into())
+    );
+
+    let (hairline, _, hairline_y) = find_key_pos(
+        root,
+        crate::view::Key::of("table-header-hairline"),
+        0.0,
+        0.0,
+    )
+    .expect("single bottom hairline under column headers");
+    assert!((hairline.place.height - 1.0).abs() < 0.05);
+    assert!(
+        (hairline_y - (expected_band_h - 1.0)).abs() < 0.5,
+        "hairline must sit at bottom of header band ({}), got {hairline_y}",
+        expected_band_h - 1.0
+    );
+
+    let (col0_header, _, col0_y) =
+        find_key_pos(root, crate::view::Key::of(0usize), 0.0, 0.0).expect("column 0 header");
+    assert!(
+        (col0_y - clearance).abs() < 0.5,
+        "column header must sit at y={clearance}, got {col0_y}"
+    );
+    assert!((col0_header.place.height - header_h).abs() < 0.5);
+
+    let scroll_node = find_scroll_node(root).expect("table scroll node");
+    let crate::tree::Shown::Scroll(scrolled) = &scroll_node.shown else {
+        unreachable!();
+    };
+    assert!((scrolled.covered - expected_band_h).abs() < 0.5);
+    assert!((scrolled.covered_bottom - bottom_inset).abs() < 0.5);
+    assert!((scrolled.bar_ends.0 - expected_band_h).abs() < 0.5);
+    assert!(scrolled.bar_ends.1 >= bottom_inset - 0.5);
+    assert!(
+        !scrolled.clip_top,
+        "under App Glass scrolled rows flow behind header band"
+    );
+
+    let first_row = &scroll_node.children[0].children[0];
+    let row0_y = scroll_node.place.y + scroll_node.children[0].place.y + first_row.place.y;
+    assert!(
+        (row0_y - expected_band_h).abs() < 0.5,
+        "row 0 must start at top_clearance + header_height ({expected_band_h}), got {row0_y}"
+    );
+}
+
+fn assert_top_clearance_glass_off(
+    root_off: &Node<Option<Sorted>>,
+    glass_off: &meridian_style::Style,
+) {
+    let (backdrop_off, _, _) = find_key_pos(
+        root_off,
+        crate::view::Key::of("table-header-backdrop"),
+        0.0,
+        0.0,
+    )
+    .expect("solid backdrop");
+    assert!(backdrop_off.look.glass.is_none());
+    assert_eq!(
+        backdrop_off.look.fill,
+        Some(glass_off.dialog.background.into())
+    );
+    let scroll_off = find_scroll_node(root_off).expect("scroll off");
+    let crate::tree::Shown::Scroll(scrolled_off) = &scroll_off.shown else {
+        unreachable!();
+    };
+    assert!(
+        scrolled_off.clip_top,
+        "with App Glass off, scroll must clip at header bottom"
+    );
+}
+
+#[test]
+fn table_top_clearance_overlays_sticky_header_and_flows_scrolled_rows_under_backdrop() {
+    use meridian_style::{Choices, Style};
+
+    let (clearance, bottom_inset) = (44.0, 24.0);
+    let header_h = super::row_height();
+    let expected_band_h = clearance + header_h;
+    let style_for = |glass_apps| {
+        Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps,
+            ..Choices::default()
+        })
+    };
+    let (glass_on, glass_off) = (style_for(true), style_for(false));
+    let make = || {
+        table(
+            [
+                TableColumn::new("Name"),
+                TableColumn::new("Size").width(100.0).align(Align::End),
+            ],
+            20,
+            |row, col| {
+                label(if col == 0 {
+                    format!("row-{row}")
+                } else {
+                    format!("{row} KiB")
+                })
+            },
+        )
+        .sorted(None, Some)
+        .top_clearance(clearance)
+        .scroll_insets(0.0, bottom_inset)
+    };
+
+    let mut root = crate::draw::drawn_in_style(make(), &glass_on, 360.0, 260.0);
+    assert_top_clearance_band_geometry(&root, &glass_on, clearance, bottom_inset);
+
+    if let Some(scroll_mut) = find_scroll_node_mut(&mut root)
+        && let crate::tree::Shown::Scroll(scrolled) = &mut scroll_mut.shown
+    {
+        scrolled.offset = 72.0;
+    }
+    let mut typesetter = Typesetter::default();
+    root.allocate_root(
+        crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 260.0,
+        },
+        &mut typesetter,
+    );
+    let scroll_after = find_scroll_node(&root).expect("scroll after");
+    let row0_after = &scroll_after.children[0].children[0];
+    let row0_after_y = scroll_after.place.y + scroll_after.children[0].place.y + row0_after.place.y;
+    assert!(
+        row0_after_y < expected_band_h - 60.0,
+        "scrolled rows must flow upward behind 0..{expected_band_h}, got row0 y={row0_after_y}"
+    );
+
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+    let told = run_finger_inputs(
+        &mut fingers,
+        &mut root,
+        now,
+        &[
+            Input::Down {
+                by: Finger::Pointer,
+                x: 300.0,
+                y: clearance + header_h * 0.5,
+                keys: Modifiers::default(),
+            },
+            Input::Up {
+                by: Finger::Pointer,
+            },
+        ],
+    );
+    assert_eq!(
+        told.into_iter().flatten().collect::<Vec<_>>(),
+        [Sorted {
+            column: 1,
+            ascending: true,
+        }],
+        "sticky column header at y=clearance must remain clickable after scrolling"
+    );
+
+    let root_off = crate::draw::drawn_in_style(make(), &glass_off, 360.0, 260.0);
+    assert_top_clearance_glass_off(&root_off, &glass_off);
+}
