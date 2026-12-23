@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use meridian_renderer::{
     canvas::{self, Painting, Spot, model::Pace},
     geometry::{Physical, Rectangle, Scale},
-    glass::{SLACK, backdrop::Backdrop, evened, grown, pane::Pane, reach, thinned},
+    glass::{SLACK, backdrop::Backdrop, blur_unit, evened, grown, pane::Pane, reach, thinned},
     rounded::{Radii, RoundedRect},
     scene::Id,
 };
@@ -72,7 +72,11 @@ impl OwnCanvas {
             });
             if !fits {
                 let area = grown(needed, SLACK).intersection(window).unwrap_or(needed);
-                match Backdrop::new(renderer, evened(area, 1 << blur.0, window), blur) {
+                match Backdrop::new(
+                    renderer,
+                    evened(area, blur_unit(blur.0, blur.1), window),
+                    blur,
+                ) {
                     Ok(backdrop) => {
                         let inside = frosted
                             .remove(&pane.id)

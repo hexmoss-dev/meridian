@@ -213,6 +213,9 @@ impl Placed {
     /// sampled by primary refracted rays under [`Bend::Inward`].
     #[must_use]
     pub fn inward_sample_margin(&self, refraction: f32) -> [i32; 4] {
+        if self.opacity < 1.0 {
+            return [0; 4];
+        }
         let (bezel, bend) = self.bevel(refraction, Bend::Inward);
         if bend <= 0.0 || bezel <= 0.0 {
             return [0; 4];
@@ -515,12 +518,11 @@ impl Pane {
     }
 
     fn magnification_reach(&self) -> i32 {
+        if !self.lens {
+            return 0;
+        }
         let r = self.refraction.clamp(0.0, 1.0);
-        let mag_k = if self.lens {
-            0.20 * r.max(0.5)
-        } else {
-            0.045 * r
-        };
+        let mag_k = 0.20 * r.max(0.5);
         if mag_k <= 0.0 {
             return 0;
         }

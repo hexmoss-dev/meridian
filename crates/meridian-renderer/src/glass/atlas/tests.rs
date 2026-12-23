@@ -5,6 +5,7 @@ use super::*;
 use crate::{
     glass::{
         backdrop::Backdrop,
+        blur_unit,
         pane::{Bend, Contrast, Pane, Placed},
         reach,
     },

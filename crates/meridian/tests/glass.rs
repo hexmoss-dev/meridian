@@ -240,7 +240,7 @@ fn clearer_glass_blurs_less_but_still_blurs() {
         },
         "less of the blue beside it blurred into the red",
     );
-    let edge = behind.session.screenshot().pixel(398, 250);
+    let edge = behind.session.screenshot().pixel(399, 250);
     assert!(mixed(edge), "clearest glass does not blur: {edge:02x?}");
 }
 

@@ -221,6 +221,12 @@ fn inward_sample_margin_tracks_rounded_sides_and_clamps_square_free_corners() {
         at_edge: [true, true, false, true],
     };
     assert_eq!(attached_top.inward_sample_margin(0.5), [0, 0, 6, 0]);
+
+    let fading = Placed {
+        opacity: 0.5,
+        ..dock
+    };
+    assert_eq!(fading.inward_sample_margin(0.5), [0, 0, 0, 0]);
 }
 
 #[test]
@@ -805,4 +811,168 @@ fn steep_meniscus_and_slab_magnification_match_inside_seamlessly_across_optics()
             );
         }
     }
+}
+
+fn render_step_inside(
+    renderer: &mut Renderer,
+    behind: &Texture,
+    shown: &Texture,
+    size: u32,
+    lens: bool,
+    refraction: f32,
+) -> Vec<u8> {
+    let dim = f64::from(size);
+    let params = glass::Params {
+        lens: if lens { 1.0 } else { 0.0 },
+        refraction,
+        ..pane_params(
+            (dim, dim).into(),
+            (0.0, 0.0),
+            (dim, dim),
+            ([0.0; 4], 0.0),
+            Contrast::None,
+            0.5,
+            1.0,
+        )
+    };
+    crate::scene::pass(
+        renderer,
+        &glass_inside::SHADER,
+        &params,
+        Some(behind),
+        shown,
+    )
+    .expect("inside draws");
+    let region = Region {
+        x: 0,
+        y: size / 2,
+        width: size,
+        height: 1,
+    };
+    renderer
+        .read(shown, region)
+        .and_then(|r| r.rgba())
+        .expect("reads row")
+}
+
+#[test]
+fn frosted_interior_stays_unmagnified_while_clear_lens_magnifies() {
+    const SIZE: u32 = 200;
+    const STEP_X: u32 = 40;
+    let mut renderer = renderer();
+    let bytes: Vec<u8> = (0..SIZE)
+        .flat_map(|_| {
+            (0..SIZE).flat_map(|x| {
+                let v = if x < STEP_X { 0u8 } else { 255u8 };
+                [v, v, v, 255]
+            })
+        })
+        .collect();
+    let behind = renderer
+        .import_memory(
+            &bytes,
+            u32::from_le_bytes(*b"AB24"),
+            (SIZE, SIZE),
+            SIZE as usize * 4,
+            false,
+        )
+        .expect("step uploads");
+    let shown = crate::gpu::texture(
+        &mut renderer,
+        "interior_mag",
+        (SIZE.cast_signed(), SIZE.cast_signed()),
+    )
+    .expect("target");
+    let frosted = render_step_inside(&mut renderer, &behind, &shown, SIZE, false, 1.0);
+    assert!(
+        frosted[(STEP_X as usize - 2) * 4] < 20 && frosted[(STEP_X as usize + 2) * 4] > 235,
+        "frosted glass interior must keep backdrop locked 1:1 without magnifying"
+    );
+    let lens_row = render_step_inside(&mut renderer, &behind, &shown, SIZE, true, 0.5);
+    assert!(
+        lens_row[(STEP_X as usize - 4) * 4] > 200,
+        "clear convex lens must still magnify interior pixels inward"
+    );
+}
+
+fn fading_pane_edge_luma(
+    renderer: &mut Renderer,
+    behind: &Texture,
+    shown: &Texture,
+    size: u32,
+    opacity: f32,
+) -> f32 {
+    let extent = crate::geometry::Size::from((size.cast_signed(), size.cast_signed()));
+    let elements = Pane {
+        id: Id::new(),
+        inside_id: Id::new(),
+        blur: behind.clone(),
+        history: Rc::new(History::default()),
+        area: Rectangle::from_size(extent),
+        shape: Placed {
+            opacity,
+            ..placed(f64::from(size), 0.0, 1.0)
+        },
+        contrast: Contrast::None,
+        clarity: 0.5,
+        refraction: 1.0,
+        bend: Bend::Inward,
+        white: 1.0,
+        rimmed: false,
+        lens: false,
+        clip: None,
+        normalize_alpha: false,
+        behind: None,
+    }
+    .elements();
+    crate::scene::draw_into(
+        renderer,
+        shown,
+        elements,
+        extent,
+        Transform::Normal,
+        [0.0; 4],
+    )
+    .expect("draws fading pane");
+    let region = Region {
+        x: 1,
+        y: size / 2,
+        width: 1,
+        height: 1,
+    };
+    let px = renderer
+        .read(shown, region)
+        .and_then(|r| r.rgba())
+        .expect("reads edge pixel");
+    f32::from(px[1]) / opacity
+}
+
+#[test]
+fn fading_frosted_bevel_relaxes_refraction_with_alpha() {
+    const SIZE: u32 = 128;
+    let mut renderer = renderer();
+    let bytes: Vec<u8> = (0..SIZE)
+        .flat_map(|_| (0..SIZE).flat_map(|x| [(x * 2) as u8, (x * 2) as u8, (x * 2) as u8, 255]))
+        .collect();
+    let behind = renderer
+        .import_memory(
+            &bytes,
+            u32::from_le_bytes(*b"AB24"),
+            (SIZE, SIZE),
+            SIZE as usize * 4,
+            false,
+        )
+        .expect("ramp uploads");
+    let shown = crate::gpu::texture(
+        &mut renderer,
+        "fade_bevel",
+        (SIZE.cast_signed(), SIZE.cast_signed()),
+    )
+    .expect("target");
+    let settled = fading_pane_edge_luma(&mut renderer, &behind, &shown, SIZE, 1.0);
+    let fading = fading_pane_edge_luma(&mut renderer, &behind, &shown, SIZE, 0.25);
+    assert!(
+        settled > 180.0 && fading < 90.0,
+        "fading frosted bevel must relax inward refraction at low opacity: settled={settled:.1}, fading={fading:.1}"
+    );
 }
