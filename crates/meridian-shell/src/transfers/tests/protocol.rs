@@ -1,3 +1,4 @@
+use meridian_locale::tr;
 use zbus::zvariant::Value;
 
 use super::super::*;
