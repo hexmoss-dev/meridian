@@ -1949,8 +1949,8 @@ fn heap_caps_emptied_blocks_across_resizes_and_skips_oversized_reuse() {
     }
     let (_, spare_after_resize) = renderer.gpu_memory();
     assert!(
-        spare_after_resize <= 24 << 20,
-        "emptied resize blocks should stay capped at 24 MiB, got {spare_after_resize}"
+        spare_after_resize <= 64 << 20,
+        "emptied resize blocks should stay capped at 64 MiB, got {spare_after_resize}"
     );
 
     // Freeing a 16 MiB image then allocating a 4.5 MiB image must not bind the
@@ -1978,4 +1978,74 @@ fn heap_caps_emptied_blocks_across_resizes_and_skips_oversized_reuse() {
         "smaller image pinned oversized block with {trapped_tail} unused bytes (before={unused})"
     );
     drop(smaller);
+}
+
+#[test]
+fn large_spare_blocks_survive_warm_reserve_reuse_across_sizes_and_expire_after_ttl() {
+    let gpu = gpu();
+    let mut renderer = Renderer::new(&gpu.vulkan).expect("a renderer");
+
+    // Warm the compositor's 20 MiB shared reserve first.
+    let reserve = 20 << 20;
+    while renderer
+        .warm_shared_block(reserve)
+        .expect("warm shared block")
+    {}
+
+    // Allocate and drop two large maximize-class textures (~14.1 MiB each -> 16 MiB buckets).
+    let run = renderer
+        .create_texture(ABGR, (2560, 1440), "stretched-run")
+        .expect("stretched run");
+    let snapshot = renderer
+        .create_texture(ABGR, (2560, 1440), "reshape-snapshot")
+        .expect("snapshot");
+    drop(run);
+    drop(snapshot);
+
+    let (_, unused_after_drop) = renderer.gpu_memory();
+    assert!(
+        ((52 << 20)..=(64 << 20)).contains(&unused_after_drop),
+        "both large blocks must stay warm alongside the 20 MiB reserve under 64 MiB cap, got {unused_after_drop}"
+    );
+
+    // Re-allocating within the same 4 MiB bucket (including +1 px growth) reuses warm blocks.
+    let run_grown = renderer
+        .create_texture(ABGR, (2561, 1440), "stretched-run-grown")
+        .expect("grown run");
+    let snap_again = renderer
+        .create_texture(ABGR, (2560, 1400), "reshape-snapshot-again")
+        .expect("second snapshot");
+    let (held, unused_in_use) = renderer.gpu_memory();
+    let total_in_use = held.iter().map(|entry| entry.bytes).sum::<u64>() + unused_in_use;
+    assert_eq!(
+        total_in_use, unused_after_drop,
+        "re-allocating within the warm 16 MiB bucket must not allocate new device memory"
+    );
+    drop(run_grown);
+    drop(snap_again);
+
+    // Freeing more than 64 MiB of large blocks trims emptied spares down to the 64 MiB cap.
+    let burst: Vec<_> = (0..5)
+        .map(|_| {
+            renderer
+                .create_texture(ABGR, (2560, 1440), "burst-large")
+                .expect("burst large texture")
+        })
+        .collect();
+    drop(burst);
+    let (_, unused_after_burst) = renderer.gpu_memory();
+    assert!(
+        unused_after_burst <= (64 << 20),
+        "emptied spares must trim back to the 64 MiB cap after burst, got {unused_after_burst}"
+    );
+
+    // Advancing past the 30 s idle TTL frees both large blocks while keeping the 20 MiB reserve.
+    while let Some(until) = renderer.spares_until() {
+        renderer.let_go_of_spares(until);
+    }
+    let (_, unused_after_ttl) = renderer.gpu_memory();
+    assert_eq!(
+        unused_after_ttl, reserve,
+        "idle TTL must reclaim large spare blocks back to the 20 MiB reserve"
+    );
 }

@@ -17,17 +17,18 @@ use ash::vk;
 
 use crate::{Device, VulkanError, image::SPARE_FOR};
 
-/// The least a block is made, for small images to share one. A block is
-/// never made larger than the image it is made for needs: the kernel clears
-/// all of it at once, and room made ahead of need is cleared before it is
-/// needed, if it ever is (a 64 MB block took 27 ms on the tablet).
+/// The least a block is made, for small images to share one, and the
+/// granularity large non-dedicated blocks round up to so nearby texture sizes
+/// reuse warm blocks without allocating giant upfront pools (a 64 MB block took
+/// 27 ms to clear on the tablet).
 const SMALLEST_BLOCK: u64 = 4 << 20;
 // Keep at most 1/128 of device-local memory in reserved spare blocks so
 // low-VRAM GPUs stay lean.
 const MAX_RESERVE_SHARE: u64 = 128;
-// Keeps headroom above the compositor's 20 MiB warm shared reserve while
-// capping emptied blocks accumulated across resizes and route transitions.
-const MAX_SPARE_HEAP_BYTES: u64 = 24 << 20;
+// Holds the compositor's 20 MiB warm shared reserve plus two full-window
+// maximize snapshot / stretched-run blocks (~20 MiB each) across reshape
+// cycles while capping transient emptied VRAM before the 30 s idle TTL.
+const MAX_SPARE_HEAP_BYTES: u64 = 64 << 20;
 
 pub(crate) struct Heap {
     device: Arc<Device>,
@@ -104,7 +105,7 @@ impl Heap {
                 .filter(|block| block.kind == kind && !block.dedicated && block.shared == shared)
                 .filter_map(|block| {
                     let (offset, room) = block.free.fit(size, align)?;
-                    if !shared && room > size.saturating_mul(2) {
+                    if !shared && block.size > size.saturating_mul(2) {
                         return None;
                     }
                     Some(((offset, room), block))
@@ -118,7 +119,10 @@ impl Heap {
         }
         let made = match dedicated {
             Some(_) => size,
-            None => size.max(SMALLEST_BLOCK),
+            None if shared => SMALLEST_BLOCK,
+            None => size
+                .checked_next_multiple_of(SMALLEST_BLOCK)
+                .unwrap_or(size),
         };
         let memory =
             self.allocate_block_memory(made, kind, dedicated, "allocating image memory")?;
