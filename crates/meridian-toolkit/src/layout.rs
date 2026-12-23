@@ -648,22 +648,17 @@ impl<M> Node<M> {
                     height: whole.height,
                 }
             } else if index + 1 == len {
-                let target_offset_x = if panel.shown {
+                let shown_x = if panel.start {
                     0.0
-                } else if panel.start {
-                    -panel_w
                 } else {
-                    panel_w
+                    (whole.width - panel_w).max(0.0)
                 };
-                if (child.look.offset.x - target_offset_x).abs() > 1e-3 {
-                    child.look.offset.x = target_offset_x;
-                    child.sent.subtree_clean = false;
-                }
+                let hidden_shift = if panel.start { -panel_w } else { panel_w };
                 Place {
-                    x: if panel.start {
-                        0.0
+                    x: if panel.shown {
+                        shown_x
                     } else {
-                        (whole.width - panel_w).max(0.0)
+                        shown_x + hidden_shift
                     },
                     y: 0.0,
                     width: panel_w,
