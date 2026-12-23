@@ -161,6 +161,7 @@ impl<M: 'static> Carrying<M> {
             track_arrivals: !self.lifting.settled,
             snap_layout: std::mem::take(&mut self.snap_next_draw),
             snap_on_resize: true,
+            snap_glass_ink: false,
         };
         self.drawn.draw(
             on,

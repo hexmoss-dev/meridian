@@ -102,6 +102,7 @@ impl ResizeDrawHarness {
             track_arrivals: false,
             snap_layout: false,
             snap_on_resize: true,
+            snap_glass_ink: false,
         };
         let _ = self.drawn.draw(
             on,

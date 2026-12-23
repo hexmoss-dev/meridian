@@ -1,17 +1,44 @@
-use crate::{
-    Choices, Color, Scheme, Shadow, Signal, Style, WHITE, alpha, black, rgb, shadow, white,
-};
+use std::time::{Duration, Instant};
 
-/// Backdrop lightness (`0..=255`, ~0.62) at or above which dynamic shell glass
+use crate::{Color, Scheme, Shadow, Signal, Style, WHITE, alpha, black, rgb, shadow, white};
+
+/// Backdrop lightness (`0..=255`, ~0.62) at or above which dynamic glass
 /// flips to dark ink (`#121212`) over bright backdrops.
 pub const GLASS_DARK_INK_THRESHOLD: u8 = 158;
-/// Backdrop lightness (`0..=255`, ~0.48) at or below which dynamic shell glass
+/// Backdrop lightness (`0..=255`, ~0.48) at or below which dynamic glass
 /// flips to white ink (`#ffffff`) over dark, mid, or vivid backdrops.
 pub const GLASS_LIGHT_INK_THRESHOLD: u8 = 122;
+/// Minimum settle interval after a polarity switch before another live flip
+/// commits, preventing rapid back-and-forth flicker when scrolling or dragging
+/// windows behind glass.
+pub const SWITCH_SETTLE: Duration = Duration::from_millis(500);
 
 const LIGHT_GLASS_INK: Color = rgb(0x121212, 1.0);
 
-/// Resolves whether a dynamic shell glass surface uses dark ink (`true`) or
+/// Result of updating [`BackdropPolarity`] with a new backdrop sample or timer tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolarityChange {
+    /// Resolved glass ink polarity did not change.
+    Unchanged,
+    /// Resolved glass ink polarity changed; `snap` is `true` for a surface's
+    /// initial reading (apply immediately without flashing) and `false` for
+    /// live transitions (smoothly crossfade).
+    Changed { snap: bool },
+}
+
+impl PolarityChange {
+    #[must_use]
+    pub const fn changed(self) -> bool {
+        matches!(self, Self::Changed { .. })
+    }
+
+    #[must_use]
+    pub const fn snaps(self) -> bool {
+        matches!(self, Self::Changed { snap: true })
+    }
+}
+
+/// Resolves whether a dynamic glass surface uses dark ink (`true`) or
 /// white ink (`false`) for a measured backdrop `light` (`0..=255`).
 ///
 /// Inside `123..=157`, `previous` is held so moving windows or animations do
@@ -31,26 +58,37 @@ pub const fn glass_polarity(previous: Option<bool>, light: u8, default_dark_ink:
     }
 }
 
-/// Per-surface hysteresis tracker for dynamic shell glass ink polarity.
+/// Per-surface hysteresis and settle-cooldown tracker for dynamic glass ink
+/// polarity across shell surfaces and floating app glass.
 ///
 /// Before the first backdrop reading arrives, surfaces follow their active
-/// theme polarity so opening never flashes. When `style.glass` is `false`
-/// (opaque mode or in-app chrome), dynamic polarity is bypassed.
+/// theme polarity; the first reading applies immediately (`snap: true`) so
+/// opening never flashes, and subsequent live flips enforce [`SWITCH_SETTLE`]
+/// and request a smooth crossfade (`snap: false`). When both `style.glass` and
+/// `style.app_glass()` are `false`, dynamic polarity is bypassed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BackdropPolarity {
     dark_ink: Option<bool>,
+    last_flip: Option<Instant>,
+    pending: Option<bool>,
 }
 
 impl BackdropPolarity {
     #[must_use]
     pub const fn new() -> Self {
-        Self { dark_ink: None }
+        Self {
+            dark_ink: None,
+            last_flip: None,
+            pending: None,
+        }
     }
 
-    /// Clears the last measured polarity so the surface falls back to the
-    /// static theme until a fresh reading arrives.
+    /// Clears the last measured polarity and any pending settle flip so the
+    /// surface falls back to the static theme until a fresh reading arrives.
     pub fn reset(&mut self) {
         self.dark_ink = None;
+        self.last_flip = None;
+        self.pending = None;
     }
 
     /// Last measured ink polarity, if any reading has arrived while glass was on.
@@ -59,12 +97,20 @@ impl BackdropPolarity {
         self.dark_ink
     }
 
+    /// Deadline when a deferred polarity flip finishes its [`SWITCH_SETTLE`]
+    /// cooldown, or `None` when settled at idle.
+    #[must_use]
+    pub fn next_wake(self) -> Option<Instant> {
+        self.pending
+            .and_then(|_| self.last_flip.map(|at| at + SWITCH_SETTLE))
+    }
+
     /// Resolved ink polarity for `style` (`true` for dark `#121212` ink,
     /// `false` for white ink).
     #[must_use]
     pub const fn dark_ink(self, style: &Style) -> bool {
         let theme_dark_ink = matches!(style.scheme, Scheme::Light);
-        if !style.glass {
+        if !(style.glass || style.app_glass()) {
             return theme_dark_ink;
         }
         match self.dark_ink {
@@ -73,26 +119,84 @@ impl BackdropPolarity {
         }
     }
 
+    /// Feeds a compositor `behind(light)` reading (`0..=255`) at `now`.
+    pub fn update_at(&mut self, style: &Style, light: u8, now: Instant) -> PolarityChange {
+        if !(style.glass || style.app_glass()) {
+            self.reset();
+            return PolarityChange::Unchanged;
+        }
+        let theme_dark_ink = matches!(style.scheme, Scheme::Light);
+        let Some(current) = self.dark_ink else {
+            let next = glass_polarity(None, light, theme_dark_ink);
+            self.dark_ink = Some(next);
+            self.pending = None;
+            if next != theme_dark_ink {
+                self.last_flip = Some(now);
+                return PolarityChange::Changed { snap: true };
+            }
+            self.last_flip = None;
+            return PolarityChange::Unchanged;
+        };
+        let wanted = glass_polarity(Some(current), light, theme_dark_ink);
+        if wanted == current {
+            self.pending = None;
+            return PolarityChange::Unchanged;
+        }
+        if self
+            .last_flip
+            .is_some_and(|at| now.saturating_duration_since(at) < SWITCH_SETTLE)
+        {
+            self.pending = Some(wanted);
+            return PolarityChange::Unchanged;
+        }
+        self.dark_ink = Some(wanted);
+        self.last_flip = Some(now);
+        self.pending = None;
+        PolarityChange::Changed { snap: false }
+    }
+
+    /// Commits a deferred polarity flip once [`SWITCH_SETTLE`] has elapsed at
+    /// `now`, returning [`PolarityChange::Unchanged`] while still cooling down
+    /// or idle.
+    pub fn tick_at(&mut self, style: &Style, now: Instant) -> PolarityChange {
+        if !(style.glass || style.app_glass()) {
+            self.reset();
+            return PolarityChange::Unchanged;
+        }
+        let Some(wanted) = self.pending else {
+            return PolarityChange::Unchanged;
+        };
+        if self
+            .last_flip
+            .is_some_and(|at| now.saturating_duration_since(at) < SWITCH_SETTLE)
+        {
+            return PolarityChange::Unchanged;
+        }
+        self.pending = None;
+        if self.dark_ink == Some(wanted) {
+            return PolarityChange::Unchanged;
+        }
+        self.dark_ink = Some(wanted);
+        self.last_flip = Some(now);
+        PolarityChange::Changed { snap: false }
+    }
+
     /// Feeds a compositor `behind(light)` reading (`0..=255`), returning `true`
     /// when the resolved ink polarity for `style` changed.
     pub fn update(&mut self, style: &Style, light: u8) -> bool {
-        if !style.glass {
-            self.dark_ink = None;
-            return false;
-        }
-        let before = self.dark_ink(style);
-        let next = glass_polarity(self.dark_ink, light, matches!(style.scheme, Scheme::Light));
-        self.dark_ink = Some(next);
-        before != next
+        self.update_at(style, light, Instant::now()).changed()
     }
 
     /// Returns `style` adapted to this surface's resolved backdrop polarity.
     #[must_use]
     pub fn style_for(self, style: &Style) -> Style {
-        if !style.glass {
+        if !(style.glass || style.app_glass()) {
             return *style;
         }
-        style.for_glass_polarity(self.dark_ink(style))
+        match self.dark_ink {
+            Some(dark_ink) => style.for_glass_polarity(dark_ink),
+            None => *style,
+        }
     }
 }
 
@@ -166,58 +270,62 @@ pub struct Inset {
 }
 
 impl Style {
-    /// Adapts a shell glass style to `dark_ink` (`true` for dark `#121212` ink
-    /// over bright backdrops, `false` for white ink over dark/mid/vivid
-    /// backdrops), updating foreground text, dimmed ink, inset rims, controls,
-    /// and glass backdrop contrast together.
-    ///
-    /// Returns `*self` unchanged when `self.glass` is `false` (opaque mode or
-    /// in-app chrome).
+    /// Whether floating and shell glass surfaces resolve dark `#121212` ink
+    /// (`true`) or white ink (`false`), falling back to the active scheme when
+    /// no backdrop override is set.
     #[must_use]
-    pub fn for_glass_polarity(&self, dark_ink: bool) -> Self {
-        if !self.glass {
+    pub const fn glass_dark_ink(&self) -> bool {
+        match self.glass_dark_ink {
+            Some(dark_ink) => dark_ink,
+            None => matches!(self.scheme, Scheme::Light),
+        }
+    }
+
+    /// Adapts glass ink polarity to `dark_ink` (`true` for dark `#121212` ink
+    /// over bright backdrops, `false` for white ink over dark/mid/vivid
+    /// backdrops) without altering `self.scheme` or opaque window, card,
+    /// dialog, and sidebar tokens.
+    ///
+    /// Returns `*self` unchanged when both `self.glass` and `self.app_glass()`
+    /// are `false`.
+    #[must_use]
+    pub const fn for_glass_polarity(&self, dark_ink: bool) -> Self {
+        if !(self.glass || self.glass_apps) {
             return *self;
         }
-        let scheme = if dark_ink {
-            Scheme::Light
-        } else {
-            Scheme::Dark
-        };
-        if self.scheme == scheme {
-            return *self;
+        let theme_dark_ink = matches!(self.scheme, Scheme::Light);
+        Self {
+            glass_dark_ink: if dark_ink == theme_dark_ink {
+                None
+            } else {
+                Some(dark_ink)
+            },
+            ..*self
         }
-        Self::new(Choices {
-            scheme,
-            accent: self.accent_rgb,
-            glass: self.glass,
-            glass_apps: self.glass_apps,
-            glass_apps_active_only: self.glass_apps_active_only,
-            app: false,
-            glass_tint: self.glass_tint,
-            surface_tint: self.surface_tint,
-            glass_clarity: self.glass_clarity,
-            glass_apps_clarity: self.glass_apps_clarity,
-            corner_scale: self.corner_scale,
-            simple_corners: self.simple_corners,
-            shadows: self.shadows_enabled,
-            density: self.density,
-            inline_submenus: self.inline_submenus,
-            colored_window_buttons: self.colored_window_buttons,
-            ..Choices::default()
-        })
+    }
+
+    /// Constant neutral whisper glass fill independent of backdrop ink
+    /// polarity, for icon-only plates such as the Dock.
+    #[must_use]
+    pub fn neutral_glass_fill(&self) -> Color {
+        let base = rgb(0xf2f4f8, 0.08 - 0.05 * self.glass_clarity);
+        mixed(
+            base,
+            within_glass(self.accent.background, self.scheme == Scheme::Light),
+            self.glass_tint,
+        )
     }
 
     pub fn glass(&self, tier: Tier) -> Glass {
-        let light = self.scheme == Scheme::Light;
+        let light = self.glass_dark_ink();
         let clarity = self.glass_clarity;
-        let neutral_alpha = 0.08 - 0.07 * clarity;
         let background = match (tier, light) {
             (Tier::Dialog, false) => rgb(0x232427, 0.52),
             (Tier::Dialog, true) => rgb(0xf9fafc, 0.7),
             (Tier::Backdrop, false) => rgb(0x17181b, 0.22),
             (Tier::Backdrop, true) => rgb(0xf9fafc, 0.08),
-            (_, false) => rgb(0x0c0d10, neutral_alpha),
-            (_, true) => rgb(0xf9fafc, neutral_alpha),
+            (_, false) => rgb(0x0c0d10, 0.14 - 0.10 * clarity),
+            (_, true) => rgb(0xf9fafc, 0.12 - 0.09 * clarity),
         };
         Glass {
             frost: match tier {
@@ -263,13 +371,15 @@ impl Style {
         if matches!(tier, Tier::Dialog | Tier::Backdrop) {
             return glass;
         }
-        let light = self.scheme == Scheme::Light;
+        let light = self.glass_dark_ink();
         let clarity = self.glass_apps_clarity;
         let background = if light {
-            rgb(0xf9fafc, 0.16 - 0.10 * clarity)
+            rgb(0xf9fafc, 0.14 - 0.09 * clarity)
         } else {
-            rgb(0x4e5055, 0.22 - 0.12 * clarity)
+            rgb(0x181a20, 0.16 - 0.10 * clarity)
         };
+        glass.dark_content = light;
+        glass.foreground = if light { LIGHT_GLASS_INK } else { WHITE };
         glass.fill = mixed(
             background,
             within_glass(self.accent.background, light),
@@ -357,7 +467,7 @@ impl Style {
     /// Shared optical tokens for a crystal-clear interactive drag lens.
     #[must_use]
     pub fn lens(&self) -> Lens {
-        let light = self.scheme == Scheme::Light;
+        let light = self.glass_dark_ink();
         Lens {
             frost: 0,
             dark_content: light,
@@ -368,9 +478,10 @@ impl Style {
 
     pub fn inset(&self) -> Inset {
         Inset {
-            rim: match self.scheme {
-                Scheme::Light => black(0.10),
-                Scheme::Dark => white(0.14),
+            rim: if self.glass_dark_ink() {
+                black(0.10)
+            } else {
+                white(0.14)
             },
         }
     }

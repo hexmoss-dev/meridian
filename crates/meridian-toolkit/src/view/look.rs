@@ -169,26 +169,14 @@ impl Glass {
     /// Frosted glass for `tier` using the session's shared `style` tokens.
     #[must_use]
     pub fn for_tier(style: &Style, tier: Tier) -> Self {
-        let token = style.glass(tier);
-        let contrast = if token.dark_content {
-            Contrast::Light
-        } else {
-            Contrast::Dark
-        };
-        Self::frosted(token.frost, contrast)
+        Self::frosted(style.glass(tier).frost, Contrast::Adaptive)
     }
 
     /// Clear refractive optical drag lens using the session's shared `style`
     /// lens tokens.
     #[must_use]
     pub fn for_lens(style: &Style) -> Self {
-        let token = style.lens();
-        let contrast = if token.dark_content {
-            Contrast::Light
-        } else {
-            Contrast::Dark
-        };
-        Self::lens(contrast)
+        Self::frosted(style.lens().frost, Contrast::Adaptive)
     }
 
     /// Subdued docked sidebar glass sampling what lies behind the window using

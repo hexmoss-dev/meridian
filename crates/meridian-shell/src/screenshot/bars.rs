@@ -150,15 +150,7 @@ pub(super) fn tool_bar(_style: &Style, tool: &Tool) -> View<Message> {
     };
     // The colors of the bar's, the other way round.
     let ready = tool.capturable();
-    let background = if ready {
-        Paint::styled(|style| Paint::Color(style.card.foreground))
-    } else {
-        Paint::styled(|style| {
-            let fg = style.card.foreground;
-            Paint::Color([fg[0], fg[1], fg[2], fg[3] * 0.3])
-        })
-    };
-    let foreground = Paint::styled(|style| Paint::Color(style.card.background));
+    let (background, foreground) = capture_button_colors(ready);
     buttons.push(
         overlay![icon(name, SYMBOL).align(Align::Center, Align::Center)]
             .min_size(BUTTON, BUTTON)
@@ -180,6 +172,42 @@ pub(super) fn tool_bar(_style: &Style, tool: &Tool) -> View<Message> {
     bar(buttons, TOOL_SPACING)
 }
 
+fn bar_foreground(style: &Style) -> [f32; 4] {
+    if style.glass {
+        style.glass(Tier::Bar).foreground
+    } else {
+        style.card.foreground
+    }
+}
+
+fn capture_button_colors(ready: bool) -> (Paint, Paint) {
+    let background = if ready {
+        Paint::styled(|style| Paint::Color(bar_foreground(style)))
+    } else {
+        Paint::styled(|style| {
+            let fg = bar_foreground(style);
+            Paint::Color([fg[0], fg[1], fg[2], fg[3] * 0.3])
+        })
+    };
+    let foreground = Paint::styled(|style| {
+        Paint::Color(if style.glass {
+            if style.glass_dark_ink() {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                [
+                    0x12 as f32 / 255.0,
+                    0x12 as f32 / 255.0,
+                    0x12 as f32 / 255.0,
+                    1.0,
+                ]
+            }
+        } else {
+            style.card.background
+        })
+    });
+    (background, foreground)
+}
+
 pub(super) fn paint_bar(_style: &Style, tool: &Tool) -> View<Message> {
     let mut buttons: Vec<View<Message>> = Brush::ALL
         .into_iter()
@@ -195,7 +223,7 @@ pub(super) fn paint_bar(_style: &Style, tool: &Tool) -> View<Message> {
             };
             button(
                 meridian_toolkit::with_style(move |style| {
-                    marks::icon(brush, style.card.foreground)
+                    marks::icon(brush, bar_foreground(style))
                 }),
                 0.0,
                 tool.brush == Some(brush),

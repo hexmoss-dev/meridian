@@ -73,6 +73,7 @@ fn lazy_list_builder_can_borrow_display_pictures_and_resolves_file_aspect_fit_in
         track_arrivals: false,
         snap_layout: false,
         snap_on_resize: true,
+        snap_glass_ink: false,
     };
     let _ = drawn.draw(
         on,
@@ -159,6 +160,7 @@ fn lazy_list_multi_row_file_aspect_fit_converges_without_evicting_top_rows() {
         track_arrivals: false,
         snap_layout: false,
         snap_on_resize: true,
+        snap_glass_ink: false,
     };
     let _ = drawn.draw(
         on,
@@ -264,6 +266,7 @@ fn narrow_responsive_does_not_pin_or_decode_hidden_wide_file_picture() {
         track_arrivals: false,
         snap_layout: false,
         snap_on_resize: true,
+        snap_glass_ink: false,
     };
     let _ = drawn.draw(
         on,
@@ -349,6 +352,7 @@ fn content_sized_surface_growth_keeps_animated_sibling_translations() {
         track_arrivals: false,
         snap_layout: false,
         snap_on_resize: false,
+        snap_glass_ink: false,
     };
     let _ = drawn.draw(
         first_on,
@@ -465,6 +469,7 @@ fn style_tone_change_snaps_recolor_fills_borders_and_text_atomically() {
         track_arrivals: false,
         snap_layout: false,
         snap_on_resize: false,
+        snap_glass_ink: false,
     };
     let _ = drawn.draw(
         on,
@@ -510,5 +515,118 @@ fn style_tone_change_snaps_recolor_fills_borders_and_text_atomically() {
     drop(drawn);
     drop(showing);
     drop(display);
+    server.join().expect("server thread");
+}
+
+fn glass_card_view() -> crate::View<()> {
+    use crate::{Widget, WidgetLayout, surface::WidgetMaterial};
+    crate::overlay![crate::label("Status")]
+        .min_size(180.0, 44.0)
+        .part(meridian_style::Tier::Card)
+        .key("card")
+        .into()
+}
+
+fn glass_recolor_count(edits: &[meridian_canvas::Edit]) -> usize {
+    let expected = crate::app::drawn::measure::GLASS_RECOLOR.response as f32;
+    edits
+        .iter()
+        .filter(|edit| {
+            matches!(
+                edit,
+                meridian_canvas::Edit::Animate(anim)
+                    if anim.channel == meridian_canvas::Channel::Color
+                        && matches!(
+                            anim.curve,
+                            meridian_canvas::Curve::Spring { response }
+                                if (response - expected).abs() < 1e-4
+                        )
+            )
+        })
+        .count()
+}
+
+#[test]
+fn glass_polarity_live_flip_glides_fill_and_text_while_first_open_snaps() {
+    use meridian_canvas::{Channel, Edit};
+    use meridian_style::{Choices, Scheme, Style};
+    use meridian_text::Typesetter;
+
+    use crate::{
+        app::{Drawn, On},
+        display::Display,
+        focus::touch_tests::spawn_loupe_stub_server,
+        tree::{Node, Place},
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+    let display = Display::from_socket(client).expect("display");
+    let dark = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let dark_ink = dark.for_glass_polarity(true);
+
+    let mut typesetter = Typesetter::default();
+    let showing = RecordingShowing::new(&display);
+    let mut drawn = Drawn::default();
+    let mut gone = Vec::new();
+    let mut root = Node::new(glass_card_view().styled_in(&dark));
+    let base_on = On {
+        surface: &showing,
+        parent: None,
+        size: (240, 80),
+        content: Place {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 80.0,
+        },
+        solid: None,
+        shows: true,
+        track_arrivals: false,
+        snap_layout: false,
+        snap_on_resize: false,
+        snap_glass_ink: false,
+    };
+    let mut redraw = |on: On<'_>, style: &Style| {
+        root.update(glass_card_view().styled_in(style), &mut gone);
+        showing.edits.borrow_mut().clear();
+        let _ = drawn.draw(
+            on,
+            &mut root,
+            &mut gone,
+            None,
+            &display,
+            &mut typesetter,
+            style,
+        );
+        std::mem::take(&mut *showing.edits.borrow_mut())
+    };
+    let _ = redraw(base_on, &dark);
+
+    let live_edits = redraw(base_on, &dark_ink);
+    assert!(
+        glass_recolor_count(&live_edits) >= 2,
+        "live flip must glide card fill and label text via GLASS_RECOLOR: {live_edits:?}"
+    );
+
+    let snap_edits = redraw(
+        On {
+            snap_glass_ink: true,
+            ..base_on
+        },
+        &dark,
+    );
+    assert!(
+        !snap_edits
+            .iter()
+            .any(|edit| matches!(edit, Edit::Animate(anim) if anim.channel == Channel::Color)),
+        "first-open snap must not emit Channel::Color animations: {snap_edits:?}"
+    );
+
+    drop((drawn, showing, display));
     server.join().expect("server thread");
 }

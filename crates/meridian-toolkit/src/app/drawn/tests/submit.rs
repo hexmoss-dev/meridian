@@ -433,6 +433,7 @@ fn make_test_shown(
         gauged: None,
         glass_polarity: meridian_style::BackdropPolarity::new(),
         glass_gauged: None,
+        glass_snap: false,
         behind: None,
         told_behind: None,
         tinting: None,
@@ -548,6 +549,7 @@ fn hiding_surface_clears_text_loupe_and_touch_selection_state() {
             track_arrivals: false,
             snap_layout: false,
             snap_on_resize: true,
+            snap_glass_ink: false,
         };
         let _ = drawn.draw(
             on,

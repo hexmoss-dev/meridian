@@ -17,7 +17,7 @@ uniform vec2 shape_size;
 uniform vec4 radii;
 // How far up from its bottom edge it fades out; 0 for a sharp edge.
 uniform float fade;
-// 0 for none, 1 for dark, 2 for light.
+// 0 for none, 1 for dark, 2 for light, 3 for adaptive.
 uniform float contrast;
 // How clear the glass is, from 0 for frosted to 1 for as clear as it gets.
 uniform float clarity;
@@ -135,6 +135,21 @@ vec2 magnify_pixel(vec2 pixel) {
     );
     vec2 local = (pixel - shape_origin) - shape_size * 0.5;
     return pixel - local * (mag_k * free_axes);
+}
+
+// Continuous vibrant optical transmission without luminance ceiling clamping
+// or milky white floor lifting; restores color vibrancy across the slab and
+// along the curved bevel lip.
+vec3 through_adaptive_glass(vec3 color, float bevel_edge, vec3 luma) {
+    color = max(color, 0.0);
+    float c = clamp(clarity, 0.0, 1.0);
+    float grey = dot(color, luma);
+    float saturation = mix(mix(1.12, 1.18, c), BEVEL_SATURATION, bevel_edge);
+    float least = min(min(color.r, color.g), color.b);
+    if (least < grey)
+        saturation = min(saturation, max(1.0, (grey - 0.5 * least) / (grey - least)));
+    color = max(grey + saturation * (color - grey), 0.0);
+    return pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
 }
 
 // Perceptual adaptive pearl frost for light glass: returns gamma-2.2 encoded
@@ -420,6 +435,7 @@ vec3 optical_rim(
     vec2 rel,
     float p_y,
     bool light,
+    bool adaptive,
     float bg_lum,
     bool is_lens
 ) {
@@ -441,7 +457,10 @@ vec3 optical_rim(
     float br_dist = length(rel - vec2(1.0, 1.0));
     float corner_taper = max(exp(-tl_dist / 0.85), 0.72 * exp(-br_dist / 0.85));
     float horiz_catch = 0.35 + 0.65 * abs(normal.y);
-    float rim_base = (light ? 0.08 : 0.07) + 0.04 * crystal_rim;
+    float bright_bg = smoothstep(0.24, 0.82, bg_lum);
+    float very_bright = smoothstep(0.72, 0.96, bg_lum);
+    float rim_base = (adaptive ? mix(0.07, 0.08, bright_bg) : (light ? 0.08 : 0.07))
+        + 0.04 * crystal_rim;
     float flat_lit = (0.46 + 0.34 * directional) * mix(0.75, 1.0, horiz_catch);
     float curved_lit = clamp(
         (rim_base + (1.0 - rim_base)
@@ -453,8 +472,6 @@ vec3 optical_rim(
     );
     float lit = mix(flat_lit, curved_lit, r);
 
-    float bright_bg = smoothstep(0.24, 0.82, bg_lum);
-    float very_bright = smoothstep(0.72, 0.96, bg_lum);
     float size_cut = mix(0.88, 1.08, size_t);
     float shade_w = is_lens
         ? 1.3 * px
@@ -462,7 +479,9 @@ vec3 optical_rim(
     float outer_mask = 1.0 - smoothstep(shade_w - 0.35, shade_w + 0.4, depth);
     float dark_k = is_lens
         ? mix(0.35, 0.45, bright_bg)
-        : (light ? mix(0.12, 0.26, bright_bg) : mix(0.10, 0.24, bright_bg))
+        : (adaptive
+            ? mix(0.10, 0.28, bright_bg)
+            : (light ? mix(0.12, 0.26, bright_bg) : mix(0.10, 0.24, bright_bg)))
             * size_cut
             * (1.0 - 0.55 * directional)
             + 0.03 * bright_bg * crystal_rim;
@@ -472,14 +491,19 @@ vec3 optical_rim(
         float ao_t = clamp(depth / (5.0 * px), 0.0, 1.0);
         float ao_mask = (1.0 - ao_t) * (1.0 - ao_t);
         float ao_k = ao_mask * mix(0.08, 0.16, r) * (1.0 - 0.70 * directional);
+        if (adaptive)
+            ao_k *= mix(1.0, 1.35, bright_bg);
         rgb *= 1.0 - ao_k;
     }
 
+    float bright_lit_start = max(shade_w * 0.85, mix(0.78, 1.05, size_t) * px);
     float lit_start = is_lens
         ? 1.0 * px
-        : (light
-            ? max(shade_w * 0.85, mix(0.78, 1.05, size_t) * px)
-            : mix(0.18, 0.62, very_bright) * px);
+        : (adaptive
+            ? mix(0.22 * px, bright_lit_start, bright_bg)
+            : (light
+                ? bright_lit_start
+                : mix(0.18, 0.62, very_bright) * px));
     float base_w = mix(0.85, 1.25, size_t);
     float taper_w = mix(base_w, mix(1.45, 2.55, size_t), corner_taper * (0.45 + 0.55 * r));
     float lit_w = clamp(taper_w * px, 0.85, 3.0 * px);
@@ -517,9 +541,13 @@ vec3 optical_rim(
     float clarity_mod = mix(0.48, 1.72, c) + 0.20 * hi_c;
     float refract_mod = mix(0.68, 1.24, r) + 0.18 * hi_r;
     float spec_strength = is_lens
-        ? (light ? mix(0.52, 0.42, bright_bg) : mix(0.48, 0.54, bright_bg))
+        ? (adaptive
+            ? mix(0.48, 0.42, bright_bg)
+            : (light ? mix(0.52, 0.42, bright_bg) : mix(0.48, 0.54, bright_bg)))
             * mix(0.68, 1.12, r)
-        : (light ? mix(0.45, 0.37, bright_bg) : mix(0.41, 0.47, bright_bg))
+        : (adaptive
+            ? mix(0.45, 0.37, bright_bg)
+            : (light ? mix(0.45, 0.37, bright_bg) : mix(0.41, 0.47, bright_bg)))
             * mix(0.92, 1.06, size_t)
             * clarity_mod
             * refract_mod;
@@ -577,7 +605,11 @@ void main() {
     } else {
         color = at(sample_px);
         float out_a = normalize_alpha > 0.5 ? (color.a > 1e-4 ? 1.0 : 0.0) : color.a;
-        if (contrast > 1.5 && color.a > 0.0) {
+        if (contrast > 2.5 && color.a > 0.0) {
+            vec3 sdr = through_adaptive_glass(color.rgb / (color.a * sdr_white), 0.0, luma);
+            float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
+            color = vec4(sdr * white_enc * out_a, out_a) * alpha;
+        } else if (contrast > 1.5 && color.a > 0.0) {
             vec3 sdr = through_light_glass(color.rgb / (color.a * sdr_white), 0.0, luma);
             float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
             color = vec4(sdr * white_enc * out_a, out_a) * alpha;
@@ -641,8 +673,19 @@ void main() {
         if (draw_rim) {
             float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
             vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
-            bool is_light = contrast > 1.5;
-            sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, p.y, is_light, dot(sdr, luma), true);
+            bool is_adaptive = contrast > 2.5;
+            bool is_light = !is_adaptive && contrast > 1.5;
+            sdr = optical_rim(
+                sdr,
+                max(depth, 0.0),
+                normal,
+                rel,
+                p.y,
+                is_light,
+                is_adaptive,
+                dot(sdr, luma),
+                true
+            );
             color = vec4(sdr * white_enc * out_a, out_a) * weight;
         } else {
             vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4
@@ -654,21 +697,44 @@ void main() {
         float bevel_edge = (bend > 0.0 && bezel > 0.0 && depth >= -1.0 && depth < bezel)
             ? pow(1.0 - clamp(depth / bezel, 0.0, 1.0), 3.5)
             : 0.0;
-        bool is_light = contrast > 1.5;
+        bool is_adaptive = contrast > 2.5;
+        bool is_light = !is_adaptive && contrast > 1.5;
         vec3 raw_linear = color.rgb / (color.a * sdr_white);
-        vec3 sdr = is_light
-            ? through_light_glass(raw_linear, bevel_edge, luma)
-            : pow(through_dark_glass(raw_linear, bevel_edge, luma), vec3(1.0 / 2.2));
+        vec3 sdr = is_adaptive
+            ? through_adaptive_glass(raw_linear, bevel_edge, luma)
+            : (is_light
+                ? through_light_glass(raw_linear, bevel_edge, luma)
+                : pow(through_dark_glass(raw_linear, bevel_edge, luma), vec3(1.0 / 2.2)));
         if (draw_rim) {
             float bg_lum = dot(pow(clamp(raw_linear, 0.0, 1.0), vec3(1.0 / 2.2)), luma);
-            sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, p.y, is_light, bg_lum, false);
+            sdr = optical_rim(
+                sdr,
+                max(depth, 0.0),
+                normal,
+                rel,
+                p.y,
+                is_light,
+                is_adaptive,
+                bg_lum,
+                false
+            );
         }
         float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
         color = vec4(sdr * white_enc * out_a, out_a) * weight;
     } else if (draw_rim) {
         float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
         vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
-        sdr = optical_rim(sdr, max(depth, 0.0), normal, rel, p.y, false, dot(sdr, luma), false);
+        sdr = optical_rim(
+            sdr,
+            max(depth, 0.0),
+            normal,
+            rel,
+            p.y,
+            false,
+            false,
+            dot(sdr, luma),
+            false
+        );
         color = vec4(sdr * white_enc * out_a, out_a) * weight;
     } else {
         vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4

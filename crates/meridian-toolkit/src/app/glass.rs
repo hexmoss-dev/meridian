@@ -1,11 +1,12 @@
-//! Per-surface dynamic shell glass: measures active glass bounds on shell
-//! layers, lock surfaces, and popups via `meridian-canvas-v1` `gauge`/`behind`
-//! and resolves hysteresis-held ink polarity per surface.
+//! Per-surface dynamic adaptive glass: measures active floating/shell glass
+//! bounds on shell layers, lock surfaces, app windows, and popups via
+//! `meridian-canvas-v1` `gauge`/`behind` and resolves hysteresis- and
+//! settle-guarded ink polarity per surface.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
-use meridian_canvas::NodeId;
-use meridian_style::Style;
+use meridian_canvas::{Contrast, NodeId};
+use meridian_style::{PolarityChange, Style};
 
 use super::{Drawn, Popup, Shell, Shown, drawn::popover_ref};
 use crate::{input::Frame, surface::Showing, tree::Node};
@@ -24,6 +25,22 @@ pub(crate) struct PopupStyles {
     overrides: HashMap<NodeId, Style>,
 }
 
+pub(crate) fn surface_uses_dynamic_glass<M>(surface: &Shell<M>, style: &Style) -> bool {
+    match surface {
+        Shell::Layer { .. } | Shell::Lock { .. } => style.glass,
+        Shell::Window { .. } => style.app_glass(),
+        Shell::Copy { .. } => false,
+    }
+}
+
+fn merge_wake(current: Option<Instant>, next: Option<Instant>) -> Option<Instant> {
+    match (current, next) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, b) => b,
+    }
+}
+
 impl PopupStyles {
     pub(crate) fn base(base: &Style) -> Self {
         Self {
@@ -34,7 +51,7 @@ impl PopupStyles {
 
     pub(crate) fn from_drawn(base: &Style, drawn: &Drawn) -> Self {
         let mut overrides = HashMap::new();
-        if base.glass {
+        if base.glass || base.app_glass() {
             collect_popup_styles(base, &drawn.popups, &mut overrides);
         }
         Self {
@@ -100,6 +117,7 @@ fn collect_glass_bounds<M>(
         && let Some(glass) = node.look.glass
         && !glass.behind_window
         && glass.frost > 0
+        && glass.contrast == Contrast::Adaptive
     {
         let visible = !node.look.touched_only
             || node.touched.hovered
@@ -148,44 +166,62 @@ pub(crate) fn gauge_rect_drifted(current: Option<GaugeRect>, wanted: Option<Gaug
     }
 }
 
-/// Polls incoming `behind(light)` readings on `shown` and all open popups,
-/// updating per-surface hysteresis polarity. Returns `true` when `shown` or
-/// any declarative popup flipped polarity and requires a fresh describe pass.
+/// Polls incoming `behind(light)` readings and pending settle timers on `shown`
+/// and all open popups, updating per-surface ink polarity. Returns whether a
+/// fresh describe pass is needed plus the next settle deadline if any surface
+/// is cooling down.
 pub(crate) fn poll_shown_glass<M: Clone + 'static>(
     shown: &mut Shown<M>,
     base_style: &Style,
-) -> bool {
-    let eligible = base_style.glass
+    now: Instant,
+) -> (bool, Option<Instant>) {
+    let inactive = match &shown.surface {
+        Shell::Layer { surface, .. } => surface.covered(),
+        Shell::Window { surface, .. } => surface.state().suspended,
+        Shell::Lock { .. } | Shell::Copy { .. } => false,
+    };
+    let eligible = surface_uses_dynamic_glass(&shown.surface, base_style)
         && !shown.hidden
         && shown.leaving.is_none()
-        && !shown.surface.closed()
-        && matches!(shown.surface, Shell::Layer { .. } | Shell::Lock { .. });
+        && !inactive
+        && !shown.surface.closed();
     if !eligible {
         shown.glass_polarity.reset();
+        shown.glass_snap = false;
         reset_popup_polarities(&mut shown.drawn.popups);
-        return false;
+        return (false, None);
     }
     let mut redescribe = false;
-    if shown.told_behind.is_none()
-        && shown.glass_gauged.is_some()
-        && let Some(light) = shown.surface.showing().behind()
-    {
-        redescribe |= shown
-            .glass_polarity
-            .update(base_style, light.min(255) as u8);
+    let mut wake_at = None;
+    if shown.told_behind.is_none() && shown.glass_gauged.is_some() {
+        let change = match shown.surface.showing().behind() {
+            Some(light) => shown
+                .glass_polarity
+                .update_at(base_style, light.min(255) as u8, now),
+            None => shown.glass_polarity.tick_at(base_style, now),
+        };
+        if change.changed() {
+            shown.glass_snap |= change.snaps();
+            redescribe = true;
+        }
+        wake_at = merge_wake(wake_at, shown.glass_polarity.next_wake());
     }
-    redescribe |= poll_popup_glass(
+    let (popup_redescribe, popup_wake) = poll_popup_glass(
         &mut shown.drawn.popups,
         &mut shown.root,
         &shown.drawn.text_actions,
         base_style,
+        now,
     );
-    redescribe
+    redescribe |= popup_redescribe;
+    wake_at = merge_wake(wake_at, popup_wake);
+    (redescribe, wake_at)
 }
 
 fn reset_popup_polarities(popups: &mut [Popup]) {
     for popup in popups {
         popup.glass_polarity.reset();
+        popup.glass_snap = false;
         reset_popup_polarities(&mut popup.drawn.popups);
     }
 }
@@ -195,20 +231,31 @@ fn poll_popup_glass<M: Clone + 'static>(
     root: &mut Node<M>,
     text_actions: &std::rc::Rc<std::cell::RefCell<Vec<(NodeId, crate::focus::TextAction)>>>,
     base_style: &Style,
-) -> bool {
+    now: Instant,
+) -> (bool, Option<Instant>) {
     let mut redescribe = false;
+    let mut wake_at = None;
     for popup in popups {
         if popup.dismissed || popup.surface.closed() {
             popup.glass_polarity.reset();
+            popup.glass_snap = false;
             continue;
         }
         let anchor = popup.anchor;
-        if popup.glass_gauged.is_some()
-            && let Some(light) = popup.surface.behind()
-            && popup
-                .glass_polarity
-                .update(base_style, light.min(255) as u8)
-        {
+        let change = if popup.glass_gauged.is_some() {
+            match popup.surface.behind() {
+                Some(light) => {
+                    popup
+                        .glass_polarity
+                        .update_at(base_style, light.min(255) as u8, now)
+                }
+                None => popup.glass_polarity.tick_at(base_style, now),
+            }
+        } else {
+            PolarityChange::Unchanged
+        };
+        if change.changed() {
+            popup.glass_snap |= change.snaps();
             let next_style = popup.glass_polarity.style_for(base_style);
             if !root.restyle_lazy_popover(anchor, &next_style, text_actions)
                 && !super::drawn::is_tooltip_anchor(root, anchor)
@@ -216,31 +263,42 @@ fn poll_popup_glass<M: Clone + 'static>(
                 redescribe = true;
             }
         }
+        wake_at = merge_wake(wake_at, popup.glass_polarity.next_wake());
         if let Some(popover) = super::drawn::popover_mut(root, anchor) {
-            redescribe |= poll_popup_glass(
+            let (child_redescribe, child_wake) = poll_popup_glass(
                 &mut popup.drawn.popups,
                 &mut popover.root,
                 &popup.drawn.text_actions,
                 base_style,
+                now,
             );
+            redescribe |= child_redescribe;
+            wake_at = merge_wake(wake_at, child_wake);
         }
     }
-    redescribe
+    (redescribe, wake_at)
 }
 
 /// Synchronizes `meridian-canvas-v1` `gauge` rectangles for `shown` and all of
 /// its open popups, cancelling gauges whenever glass is disabled, hidden,
-/// leaving, covered, or has no active glass panes.
+/// leaving, covered, suspended, or has no active adaptive glass panes.
 pub(crate) fn sync_shown_glass_gauge<M>(shown: &mut Shown<M>, base_style: &Style) {
-    let supports_glass = matches!(shown.surface, Shell::Layer { .. } | Shell::Lock { .. });
+    let supports_glass = matches!(
+        shown.surface,
+        Shell::Layer { .. } | Shell::Lock { .. } | Shell::Window { .. }
+    );
     if !supports_glass {
         return;
     }
-    let covered = matches!(&shown.surface, Shell::Layer { surface, .. } if surface.covered());
-    let active = base_style.glass
+    let inactive = match &shown.surface {
+        Shell::Layer { surface, .. } => surface.covered(),
+        Shell::Window { surface, .. } => surface.state().suspended,
+        Shell::Lock { .. } | Shell::Copy { .. } => false,
+    };
+    let active = surface_uses_dynamic_glass(&shown.surface, base_style)
         && !shown.hidden
         && shown.leaving.is_none()
-        && !covered
+        && !inactive
         && !shown.surface.closed();
     if shown.told_behind.is_none() {
         let wanted = active
@@ -256,10 +314,12 @@ pub(crate) fn sync_shown_glass_gauge<M>(shown: &mut Shown<M>, base_style: &Style
             shown.glass_gauged = wanted;
             if wanted.is_none() {
                 shown.glass_polarity.reset();
+                shown.glass_snap = false;
             }
         }
     } else if shown.glass_gauged.take().is_some() {
         shown.glass_polarity.reset();
+        shown.glass_snap = false;
     }
     sync_popup_glass_gauges(&mut shown.drawn.popups, &shown.root, active);
 }
@@ -281,6 +341,7 @@ fn sync_popup_glass_gauges<M>(popups: &mut [Popup], root: &Node<M>, parent_activ
             popup.glass_gauged = wanted;
             if wanted.is_none() {
                 popup.glass_polarity.reset();
+                popup.glass_snap = false;
             }
         }
         if let Some(popover) = popover_ref(root, popup.anchor) {
@@ -295,6 +356,7 @@ pub(crate) fn clear_shown_glass_gauge<M>(shown: &mut Shown<M>) {
         shown.surface.showing().gauge_rect(None);
     }
     shown.glass_polarity.reset();
+    shown.glass_snap = false;
     clear_popup_glass_gauges(&mut shown.drawn.popups);
 }
 
@@ -309,6 +371,7 @@ pub(crate) fn clear_single_popup_gauge(popup: &mut Popup) {
         popup.surface.gauge_rect(None);
     }
     popup.glass_polarity.reset();
+    popup.glass_snap = false;
     clear_popup_glass_gauges(&mut popup.drawn.popups);
 }
 
@@ -317,7 +380,7 @@ pub(crate) fn popup_style_for(
     anchor: Option<NodeId>,
     base_style: &Style,
 ) -> Style {
-    if !base_style.glass {
+    if !(base_style.glass || base_style.app_glass()) {
         return *base_style;
     }
     let Some(anchor) = anchor else {

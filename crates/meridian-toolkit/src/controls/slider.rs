@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use meridian_canvas::{Color, Point};
 use meridian_motion::Spring;
-use meridian_style::Scheme;
 use meridian_text::Font;
 
 use super::WHITE;
@@ -97,7 +96,7 @@ pub fn level_slider<M: 'static>(
 ) -> View<M> {
     let top = top.max(f32::EPSILON);
     let share = (value / top).clamp(0.0, 1.0);
-    let bar = level_fill(share, value > 1.0, height, true).control(true);
+    let bar = level_fill(share, value > 1.0, height).control(true);
     crate::overlay![
         sliding(bar, name.clone(), (share, top), slid),
         level_inside(symbol, Some(name), value, end),
@@ -117,7 +116,7 @@ pub fn level<M: 'static>(
 ) -> View<M> {
     let top = top.max(f32::EPSILON);
     let share = (value / top).clamp(0.0, 1.0);
-    let bar = level_fill(share, value > 1.0, height, false);
+    let bar = level_fill(share, value > 1.0, height);
     crate::overlay![
         sliding(bar, name, (share, top), slid),
         level_inside(symbol, None, value, None),
@@ -153,7 +152,7 @@ fn sliding<M: 'static>(
     adjusted(bar, share, move |share| set(share * top, false))
 }
 
-fn level_fill<M: 'static>(share: f32, louder: bool, height: f32, shell_lens: bool) -> View<M> {
+fn level_fill<M: 'static>(share: f32, louder: bool, height: f32) -> View<M> {
     let soft = if louder {
         paint::DESTRUCTIVE_SOFT
     } else {
@@ -170,13 +169,9 @@ fn level_fill<M: 'static>(share: f32, louder: bool, height: f32, shell_lens: boo
     let mut lens = empty()
         .min_size(lens_w, lens_h)
         .radius(meridian_style::control_radius(lens_h))
-        .styled(move |look, style| {
+        .styled(|look, style| {
             look.lens_only = true;
-            look.held_lens = if shell_lens {
-                crate::lens::HeldLens::shell_level_pill(style)
-            } else {
-                crate::lens::HeldLens::level_pill(style)
-            };
+            look.held_lens = crate::lens::HeldLens::level_pill(style);
         })
         .animate(Spring::QUICK)
         .align(Align::Fraction(share), Align::Center);
@@ -310,9 +305,10 @@ fn track_and_knob<M: 'static>(
         .hover_background(Paint::Color(WHITE))
         .color_transition(Spring::QUICK)
         .styled(|look, style| {
-            let (ring, drop) = match style.scheme {
-                Scheme::Light => (KNOB_RING.0, 0.14),
-                Scheme::Dark => (KNOB_RING.1, 0.3),
+            let (ring, drop) = if style.glass_dark_ink() {
+                (KNOB_RING.0, 0.14)
+            } else {
+                (KNOB_RING.1, 0.3)
             };
             look.border = Some((1.0, [0.0, 0.0, 0.0, ring].into()));
             look.held_lens = crate::lens::HeldLens::slider_thumb(style);

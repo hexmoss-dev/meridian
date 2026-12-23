@@ -80,17 +80,6 @@ impl HeldLens {
         Self::from_style_when(style.app_glass(), style, (1.12, 1.04), 0.22, 0.08, None)
     }
 
-    pub(crate) fn shell_level_pill(style: &Style) -> Option<Self> {
-        Self::from_style_when(
-            style.app_glass() || style.glass,
-            style,
-            (1.12, 1.04),
-            0.22,
-            0.08,
-            None,
-        )
-    }
-
     pub(crate) fn switch_thumb(style: &Style, on: bool) -> Option<Self> {
         Self::from_style_when(
             style.app_glass(),

@@ -29,7 +29,7 @@ pub use density::{Density, DensityMetrics};
 use glass::within_glass;
 pub use glass::{
     BackdropPolarity, GLASS_DARK_INK_THRESHOLD, GLASS_LIGHT_INK_THRESHOLD, Glass, Inset, Lens,
-    Tier, glass_polarity,
+    PolarityChange, SWITCH_SETTLE, Tier, glass_polarity,
 };
 #[cfg(feature = "settings")]
 pub use settings::{Rendering, Session, choices};
@@ -385,7 +385,7 @@ pub struct Readings {
 }
 
 impl Readings {
-    const LIGHT: Self = Self {
+    pub const LIGHT: Self = Self {
         cpu: rgb(0x1c71d8, 1.0),
         memory: rgb(0x9141ac, 1.0),
         gpu: rgb(0x26a269, 1.0),
@@ -471,11 +471,10 @@ pub struct Style {
     /// Whether app glass renders only on the focused window.
     pub glass_apps_active_only: bool,
     glass_apps: bool,
+    glass_dark_ink: Option<bool>,
     glass_clarity: f32,
     glass_apps_clarity: f32,
     glass_tint: f32,
-    accent_rgb: u32,
-    surface_tint: f32,
 }
 
 const NEUTRAL_SURFACE_HUE: f64 = 263.0;
@@ -571,6 +570,7 @@ impl Style {
             scheme,
             glass: choices.glass && !choices.app,
             glass_apps: app_glass,
+            glass_dark_ink: None,
             floating: surface(overlay),
             card: surface(raised),
             dialog: surface(ground),
@@ -615,8 +615,6 @@ impl Style {
             glass_clarity: choices.glass_clarity.clamp(0.0, 1.0),
             glass_apps_clarity: choices.glass_apps_clarity.clamp(0.0, 1.0),
             glass_tint: choices.glass_tint,
-            accent_rgb: accent,
-            surface_tint: choices.surface_tint,
             corner_scale: choices.corner_scale,
             simple_corners: choices.simple_corners,
             shadows_enabled: choices.shadows,
@@ -681,13 +679,24 @@ impl Style {
         }
     }
 
+    /// System Monitor reading colors tuned for the resolved glass ink polarity.
+    #[must_use]
+    pub const fn glass_readings(&self) -> Readings {
+        if self.glass_dark_ink() {
+            Readings::LIGHT
+        } else {
+            Readings::DARK
+        }
+    }
+
     /// How a tile that is on is tinted, in the accent as it reads alone: an
     /// accent's own color can be as dark as the glass, which is tinted with
     /// it too.
     pub fn tile_on(&self) -> TileOn {
-        let (rest, rim) = match self.scheme {
-            Scheme::Light => (0.32, black(0.1)),
-            Scheme::Dark => (0.42, white(0.3)),
+        let (rest, rim) = if self.glass_dark_ink() {
+            (0.32, black(0.1))
+        } else {
+            (0.42, white(0.3))
         };
         let shade = |more: f32| alpha(self.accent.color, rest + more);
         TileOn {
@@ -702,9 +711,10 @@ impl Style {
     /// glass shows through, little enough for what is on it to read over
     /// any backdrop.
     pub fn lit(&self) -> (TileOn, Color) {
-        let on = match self.scheme {
-            Scheme::Light => WHITE,
-            Scheme::Dark => rgb(0x18191b, 1.0),
+        let on = if self.glass_dark_ink() {
+            WHITE
+        } else {
+            rgb(0x18191b, 1.0)
         };
         let shade = |shown: f32| alpha(self.accent.color, shown);
         (

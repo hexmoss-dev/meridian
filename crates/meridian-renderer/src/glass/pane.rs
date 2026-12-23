@@ -23,6 +23,9 @@ pub enum Contrast {
     Dark,
     /// Dark content goes over it: what shows through is kept light enough.
     Light,
+    /// Continuous optical glass that preserves vibrant backdrop color while
+    /// adapting rim contrast per pixel.
+    Adaptive,
 }
 
 impl Contrast {
@@ -35,7 +38,7 @@ impl Contrast {
     /// backdrops, which measures what it darkens or lightens.
     pub fn veil(self) -> Option<[f32; 4]> {
         match self {
-            Self::None => None,
+            Self::None | Self::Adaptive => None,
             Self::Dark => Some([0.0, 0.0, 0.0, 0.6]),
             Self::Light => Some([0.6, 0.6, 0.6, 0.6]),
         }
@@ -640,6 +643,7 @@ pub fn pane_params_in(
         Contrast::None => 0.0,
         Contrast::Dark => 1.0,
         Contrast::Light => 2.0,
+        Contrast::Adaptive => 3.0,
     };
     let white = if bt2020 { -white.abs() } else { white };
     glass::Params {

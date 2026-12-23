@@ -157,6 +157,7 @@ fn make_shown<M: 'static>(
         gauged: None,
         glass_polarity: BackdropPolarity::new(),
         glass_gauged: None,
+        glass_snap: false,
         told_close: described.close,
         told_state: described.state,
         state: None,

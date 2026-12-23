@@ -144,6 +144,18 @@ vec3 contrast_dark(vec3 lin, vec3 luma) {
     return clamp(lin, 0.0, 1.0);
 }
 
+vec3 contrast_adaptive(vec3 lin, vec3 luma) {
+    float c = clamp(backdrop_clarity, 0.0, 1.0);
+    float grey = dot(lin, luma);
+    float sat = mix(1.12, 1.18, c);
+    float least = min(min(lin.r, lin.g), lin.b);
+    if (least < grey) {
+        sat = min(sat, max(1.0, (grey - 0.5 * least) / (grey - least)));
+    }
+    vec3 saturated = max(grey + sat * (lin - grey), 0.0);
+    return pow(clamp(saturated, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
 vec4 backdrop_color(vec4 raw_bg, float contrast) {
     if (raw_bg.a <= 0.0) {
         return vec4(0.0);
@@ -156,6 +168,10 @@ vec4 backdrop_color(vec4 raw_bg, float contrast) {
         : vec3(0.2126, 0.7152, 0.0722);
     float sdr_white = max(abs(backdrop_white), 1e-6);
     vec3 lin = max(raw_bg.rgb / (raw_bg.a * sdr_white), 0.0);
+    if (contrast > 2.5) {
+        float white_enc = abs(backdrop_white) == 1.0 ? 1.0 : pow(sdr_white, 1.0 / 2.2);
+        return vec4(contrast_adaptive(lin, luma) * white_enc * raw_bg.a, raw_bg.a);
+    }
     if (contrast > 1.5) {
         float white_enc = abs(backdrop_white) == 1.0 ? 1.0 : pow(sdr_white, 1.0 / 2.2);
         return vec4(contrast_light(lin, luma) * white_enc * raw_bg.a, raw_bg.a);

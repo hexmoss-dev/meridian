@@ -818,13 +818,13 @@ fn glass_builders_forward_clear_lens_at_edge_and_behind_window_to_canvas_edits()
 
     let light_lens = glass_node(empty().glass(Glass::for_lens(&light)));
     assert_eq!(light_lens.frost, 0);
-    assert_eq!(light_lens.contrast, Contrast::Light);
+    assert_eq!(light_lens.contrast, Contrast::Adaptive);
     assert_eq!(light_lens.at_edge, [false; 4]);
     assert!(!light_lens.behind_window);
 
     let dark_lens = glass_node(empty().glass(Glass::for_lens(&dark)));
     assert_eq!(dark_lens.frost, 0);
-    assert_eq!(dark_lens.contrast, Contrast::Dark);
+    assert_eq!(dark_lens.contrast, Contrast::Adaptive);
 
     let docked = glass_node(empty().glass(Glass::for_sidebar(&dark)));
     assert_eq!(docked.frost, dark.app_sidebar_glass().frost);
@@ -842,7 +842,7 @@ fn glass_builders_forward_clear_lens_at_edge_and_behind_window_to_canvas_edits()
         ),
     );
     assert_eq!(floating.frost, light.glass(Tier::Card).frost);
-    assert_eq!(floating.contrast, Contrast::Light);
+    assert_eq!(floating.contrast, Contrast::Adaptive);
     assert_eq!(floating.at_edge, [false; 4]);
     assert!(floating.behind_window);
     assert!((floating.opacity - 0.85).abs() < 1e-6);

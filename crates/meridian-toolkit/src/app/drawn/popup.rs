@@ -483,6 +483,7 @@ impl Drawn {
             track_arrivals: false,
             snap_layout: false,
             snap_on_resize: false,
+            snap_glass_ink: std::mem::take(&mut popup.glass_snap),
         };
         let popup_style = popup.glass_polarity.style_for(ctx.style);
         popup.drawn.draw_in(
@@ -542,6 +543,7 @@ impl Popup {
             own_drawn: display.draws_itself(),
             glass_polarity: meridian_style::BackdropPolarity::new(),
             glass_gauged: None,
+            glass_snap: false,
             drawn,
             surface: PopupSurface::new(display, parent, placement, grabbing, interactive),
         }

@@ -496,3 +496,64 @@ fn input_area_is_empty_while_under_popup_with_no_edge_reveal_strip() {
     let active_under_popup = compute_input_area(true, true, span, ends, height, plate_top, 0.0);
     assert_eq!(bits(active_under_popup), bits((0.0, 0.0, 0.0, 0.0)));
 }
+
+#[test]
+fn dock_plates_keep_neutral_fill_across_polarity_flips_while_dots_follow_ink() {
+    use meridian_toolkit::{
+        Context,
+        style::{Choices, Scheme, Style},
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    struct PlateProbe;
+    impl Component for PlateProbe {
+        type Message = ();
+        fn update(&mut self, (): ()) {}
+        fn view(&self, cx: &Context) -> Vec<Surface<()>> {
+            let floating = dock_plate(cx.style(), 17.0).min_size(220.0, 64.0);
+            let attached = edge::attached_animated_neutral(
+                cx.style(),
+                Edge::Bottom,
+                ATTACHED_RADIUS,
+                64.0,
+                empty(),
+                Spring::SWIFT,
+            );
+            vec![window(
+                "dock-plates",
+                WindowOptions::new(),
+                overlay![floating, attached],
+            )]
+        }
+    }
+
+    let base_dark = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        glass_clarity: 0.5,
+        glass_tint: 0.0,
+        ..Choices::default()
+    });
+    let flipped_light = base_dark.for_glass_polarity(true);
+
+    // Neutral whisper plate fill is strictly invariant across backdrop polarity flips.
+    assert_eq!(
+        base_dark.neutral_glass_fill(),
+        flipped_light.neutral_glass_fill(),
+        "dock plate fill must not shift when backdrop polarity flips"
+    );
+    assert_ne!(
+        base_dark.glass(Tier::Bar).foreground,
+        flipped_light.glass(Tier::Bar).foreground,
+        "dock running-app dots and separators must follow adaptive ink polarity"
+    );
+
+    // FloatingBar, Floating, and Attached dock looks propagate ON_BAR to sibling icons/dots.
+    assert_eq!(foreground(Look::FloatingBar), Some(ON_BAR));
+    assert_eq!(foreground(Look::Floating), Some(ON_BAR));
+    assert_eq!(foreground(Look::Attached), Some(ON_BAR));
+
+    // Verify floating and attached neutral dock plates lay out cleanly with glass on.
+    let _driver = Driver::with_size(320.0, 120.0, |_| PlateProbe);
+}

@@ -26,7 +26,7 @@ pub use slider::{balance_slider, level, level_slider, slider, volume_slider};
 
 use meridian_canvas::{Color, Point};
 use meridian_motion::Spring;
-use meridian_style::{Card, Scheme, Shadow, Style, Tier};
+use meridian_style::{Card, Shadow, Style, Tier};
 
 use crate::Widget;
 use crate::access::Role;
@@ -400,15 +400,6 @@ pub(crate) fn active(look: &mut Look, style: &Style, on_glass: bool) {
     }
 }
 
-fn glass_for_token(token: meridian_style::Glass) -> Glass {
-    let contrast = if token.dark_content {
-        meridian_canvas::Contrast::Light
-    } else {
-        meridian_canvas::Contrast::Dark
-    };
-    Glass::frosted(token.frost, contrast)
-}
-
 pub(crate) fn over_glass_fill(base: Color, ink: Color, share: f32) -> Color {
     let alpha = share + base[3] * (1.0 - share);
     if alpha <= 0.0 {
@@ -423,16 +414,16 @@ pub(crate) fn over_glass_fill(base: Color, ink: Color, share: f32) -> Color {
     ]
 }
 
-pub(crate) fn app_glass_interaction_shares(scheme: Scheme) -> (f32, f32) {
-    match scheme {
-        Scheme::Dark => (0.08, 0.15),
-        Scheme::Light => (0.06, 0.12),
-    }
+pub(crate) fn app_glass_interaction_shares(dark_ink: bool) -> (f32, f32) {
+    if dark_ink { (0.06, 0.12) } else { (0.08, 0.15) }
 }
 
 pub(crate) fn app_glass_plate(look: &mut Look, style: &Style) {
     let glass = style.app_glass_surface(Tier::Bar);
-    look.glass = Some(glass_for_token(glass));
+    look.glass = Some(Glass::frosted(
+        glass.frost,
+        meridian_canvas::Contrast::Adaptive,
+    ));
     look.fill = Some(glass.fill.into());
     look.foreground
         .get_or_insert_with(|| glass.foreground.into());
@@ -442,8 +433,11 @@ pub(crate) fn app_glass_plate(look: &mut Look, style: &Style) {
 
 pub(crate) fn app_glass_interactive(look: &mut Look, style: &Style) {
     let glass = style.app_glass_surface(Tier::Bar);
-    let (hover, pressed) = app_glass_interaction_shares(style.scheme);
-    look.glass = Some(glass_for_token(glass));
+    let (hover, pressed) = app_glass_interaction_shares(style.glass_dark_ink());
+    look.glass = Some(Glass::frosted(
+        glass.frost,
+        meridian_canvas::Contrast::Adaptive,
+    ));
     look.fill = Some(glass.fill.into());
     look.hovered = Some(over_glass_fill(glass.fill, glass.foreground, hover).into());
     look.pressed = Some(over_glass_fill(glass.fill, glass.foreground, pressed).into());
@@ -454,7 +448,7 @@ pub(crate) fn app_glass_interactive(look: &mut Look, style: &Style) {
 }
 
 pub(crate) fn app_glass_toned(look: &mut Look, token: meridian_style::Glass) {
-    look.glass = Some(glass_for_token(token));
+    look.glass = Some(Glass::frosted(token.frost, meridian_canvas::Contrast::Dark));
     signal(look, token.fill, token.foreground);
     look.border = None;
     look.box_shadow = token.depth.map(cast);
@@ -466,7 +460,10 @@ pub(crate) fn app_glass_active_toggle(look: &mut Look, style: &Style) {
     let fill = over_glass_fill(glass.fill, soft, soft[3]);
     let hover = over_glass_fill(glass.fill, soft, (soft[3] * WASH_CHOSEN_HOVER).min(0.6));
     let pressed = over_glass_fill(glass.fill, soft, (soft[3] * ACTIVE_PRESSED).min(0.75));
-    look.glass = Some(glass_for_token(glass));
+    look.glass = Some(Glass::frosted(
+        glass.frost,
+        meridian_canvas::Contrast::Adaptive,
+    ));
     look.fill = Some(fill.into());
     look.hovered = Some(hover.into());
     look.pressed = Some(pressed.into());

@@ -192,12 +192,13 @@ pub fn attached<M: 'static>(
     deep: f32,
     content: View<M>,
 ) -> View<M> {
-    attached_with(style, edge, flare, deep, content, None)
+    attached_with(style, edge, flare, deep, content, None, ATTACHED_FILL)
 }
 
 /// Like [`attached`], animating its inner plate layers and end flares on
-/// `spring` so width changes glide instead of snapping ahead of the outer box.
-pub fn attached_animated<M: 'static>(
+/// `spring` with a polarity-invariant neutral whisper glass fill when glass is
+/// active so width changes glide instead of snapping ahead of the outer box.
+pub fn attached_animated_neutral<M: 'static>(
     style: &Style,
     edge: Edge,
     flare: f32,
@@ -205,7 +206,15 @@ pub fn attached_animated<M: 'static>(
     content: View<M>,
     spring: Spring,
 ) -> View<M> {
-    attached_with(style, edge, flare, deep, content, Some(spring))
+    attached_with(
+        style,
+        edge,
+        flare,
+        deep,
+        content,
+        Some(spring),
+        ATTACHED_NEUTRAL_FILL,
+    )
 }
 
 fn animate_if<M>(view: View<M>, spring: Option<Spring>) -> View<M> {
@@ -218,6 +227,14 @@ fn animate_if<M>(view: View<M>, spring: Option<Spring>) -> View<M> {
 const ATTACHED_FILL: Paint = Paint::styled(|style| {
     Paint::Color(if style.glass {
         style.glass(Tier::Bar).fill
+    } else {
+        style.dialog.background
+    })
+});
+
+const ATTACHED_NEUTRAL_FILL: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.neutral_glass_fill()
     } else {
         style.dialog.background
     })
@@ -238,6 +255,7 @@ fn attached_body<M: 'static>(
     deep: f32,
     content: View<M>,
     spring: Option<Spring>,
+    fill: Paint,
 ) -> View<M> {
     // Top left, top right, bottom right, bottom left: which meet the edge.
     let at_edge = match edge {
@@ -258,7 +276,7 @@ fn attached_body<M: 'static>(
     }
     body.push(animate_if(
         empty()
-            .background(ATTACHED_FILL)
+            .background(fill)
             .radii(radii)
             .box_shadow(depth(style)),
         spring,
@@ -292,8 +310,9 @@ fn attached_with<M: 'static>(
     deep: f32,
     content: View<M>,
     spring: Option<Spring>,
+    fill: Paint,
 ) -> View<M> {
-    let body = attached_body(style, edge, flare, deep, content, spring);
+    let body = attached_body(style, edge, flare, deep, content, spring, fill);
     let (start, end) = match edge {
         Edge::Top => ((Align::Start, Align::Start), (Align::End, Align::Start)),
         Edge::Bottom => ((Align::Start, Align::End), (Align::End, Align::End)),
@@ -305,16 +324,19 @@ fn attached_with<M: 'static>(
     overlay![
         body,
         animate_if(
-            flare_view(flare, edge, true).align(start.0, start.1),
+            flare_view(flare, edge, true, fill).align(start.0, start.1),
             spring
         ),
-        animate_if(flare_view(flare, edge, false).align(end.0, end.1), spring),
+        animate_if(
+            flare_view(flare, edge, false, fill).align(end.0, end.1),
+            spring
+        ),
     ]
     .foreground(ATTACHED_FOREGROUND)
     .into()
 }
 
-fn flare_view<M>(width: f32, edge: Edge, start: bool) -> View<M> {
+fn flare_view<M>(width: f32, edge: Edge, start: bool, fill: Paint) -> View<M> {
     if width <= 0.0 {
         return empty();
     }
@@ -343,7 +365,7 @@ fn flare_view<M>(width: f32, edge: Edge, start: bool) -> View<M> {
         segments.push(Segment::Line(x, y));
     }
     segments.push(Segment::Close);
-    path(segments, Trace::Fill(ATTACHED_FILL))
+    path(segments, Trace::Fill(fill))
         .min_size(width, width)
         .into()
 }

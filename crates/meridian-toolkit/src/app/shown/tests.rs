@@ -149,6 +149,7 @@ fn paint_view(
         track_arrivals: false,
         snap_layout,
         snap_on_resize: true,
+        snap_glass_ink: false,
     };
     let _ = drawn.draw(on, root, gone, None, display, typesetter, style);
     std::mem::take(&mut *showing.edits.borrow_mut())
