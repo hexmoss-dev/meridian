@@ -1,4 +1,7 @@
-use crate::compositor::{RectangleKind, RegionAttributes};
+use crate::{
+    compositor::{RectangleKind, RegionAttributes},
+    geometry::Physical,
+};
 
 use super::*;
 

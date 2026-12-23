@@ -1,14 +1,11 @@
 //! The keyboard: its keymap, the keys and modifiers the surface with the
 //! keyboard hears of, and which surface that is.
 
-use std::{
-    ffi::CString,
-    io,
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
-    sync::atomic::{AtomicU64, Ordering},
-};
+mod keymap;
+mod virtual_keyboard;
 
-use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+use std::{io, sync::atomic::AtomicU64};
+
 use wayland_protocols_misc::{
     zwp_input_method_v2::server::zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
     zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
@@ -24,6 +21,10 @@ use wayland_server::{
 
 pub use xkbcommon::xkb::{self, Keycode, Keysym};
 
+pub use self::keymap::{
+    Changed, KeySyms, KeymapFile, LedState, ModifiersState, SerializedModifiers, XkbConfig,
+};
+use self::virtual_keyboard::Virtual;
 use super::{
     events::{InputTime, KeyState},
     serials,
@@ -31,207 +32,9 @@ use super::{
 };
 use crate::{dispatch::Requests, serial::Serial, state::State};
 
-static KEYMAPS: AtomicU64 = AtomicU64::new(1);
-
-// Exceeds physical key rollover while bounding per-device held virtual keys.
-const MAX_HELD_VIRTUAL_KEYS: usize = 64;
-
-/// The keymap compiled to text in a sealed file, one for every client: a
-/// client maps it but cannot change it under the others.
-#[derive(Debug)]
-pub struct KeymapFile {
-    file: OwnedFd,
-    size: u32,
-    id: u64,
-}
-
-impl KeymapFile {
-    pub fn new(keymap: &xkb::Keymap) -> io::Result<Self> {
-        let text = CString::new(keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1))
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let bytes = text.as_bytes_with_nul();
-        let file = memfd_create(
-            c"meridian-keymap",
-            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-        )?;
-        let mut written = 0;
-        while written < bytes.len() {
-            written += rustix::io::write(&file, &bytes[written..])?;
-        }
-        fcntl_add_seals(
-            &file,
-            SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
-        )?;
-        let size = u32::try_from(bytes.len())
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        Ok(Self {
-            file,
-            size,
-            id: KEYMAPS.fetch_add(1, Ordering::Relaxed),
-        })
-    }
-
-    pub fn fd(&self) -> BorrowedFd<'_> {
-        self.file.as_fd()
-    }
-
-    pub fn size(&self) -> u32 {
-        self.size
-    }
-
-    fn send(&self, keyboard: &WlKeyboard) {
-        keyboard.keymap(KeymapFormat::XkbV1, self.fd(), self.size);
-        if let Some(data) = keyboard.data::<KeyboardData>() {
-            data.keymap.store(self.id, Ordering::Relaxed);
-        }
-    }
-
-    fn ready(&self, keyboard: &WlKeyboard) {
-        let has = keyboard
-            .data::<KeyboardData>()
-            .is_some_and(|data| data.keymap.load(Ordering::Relaxed) == self.id);
-        if !has {
-            self.send(keyboard);
-        }
-    }
-}
-
-/// The modifiers in effect, and serialized as clients are told them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ModifiersState {
-    pub ctrl: bool,
-    pub alt: bool,
-    pub shift: bool,
-    pub caps_lock: bool,
-    pub logo: bool,
-    pub num_lock: bool,
-    pub serialized: SerializedModifiers,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SerializedModifiers {
-    pub depressed: u32,
-    pub latched: u32,
-    pub locked: u32,
-    pub layout: u32,
-}
-
-impl SerializedModifiers {
-    fn of(state: &xkb::State) -> Self {
-        Self {
-            depressed: state.serialize_mods(xkb::STATE_MODS_DEPRESSED),
-            latched: state.serialize_mods(xkb::STATE_MODS_LATCHED),
-            locked: state.serialize_mods(xkb::STATE_MODS_LOCKED),
-            layout: state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE),
-        }
-    }
-
-    fn send(self, keyboard: &WlKeyboard, serial: Serial) {
-        keyboard.modifiers(
-            serial.into(),
-            self.depressed,
-            self.latched,
-            self.locked,
-            self.layout,
-        );
-    }
-}
-
-impl ModifiersState {
-    fn of(state: &xkb::State) -> Self {
-        let active = |name| state.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE);
-        Self {
-            ctrl: active(xkb::MOD_NAME_CTRL),
-            alt: active(xkb::MOD_NAME_ALT),
-            shift: active(xkb::MOD_NAME_SHIFT),
-            caps_lock: active(xkb::MOD_NAME_CAPS),
-            logo: active(xkb::MOD_NAME_LOGO),
-            num_lock: active(xkb::MOD_NAME_NUM),
-            serialized: SerializedModifiers::of(state),
-        }
-    }
-}
-
-/// The keyboards' lights.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LedState {
-    pub num: bool,
-    pub caps: bool,
-    pub scroll: bool,
-}
-
-impl LedState {
-    fn of(state: &xkb::State) -> Self {
-        Self {
-            num: state.led_name_is_active(xkb::LED_NAME_NUM),
-            caps: state.led_name_is_active(xkb::LED_NAME_CAPS),
-            scroll: state.led_name_is_active(xkb::LED_NAME_SCROLL),
-        }
-    }
-}
-
-/// The layouts, variants and options a keymap is made from.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct XkbConfig<'a> {
-    pub layout: &'a str,
-    pub variant: &'a str,
-    pub options: Option<&'a str>,
-}
-
-impl XkbConfig<'_> {
-    fn compile(&self, context: &xkb::Context) -> io::Result<xkb::Keymap> {
-        xkb::Keymap::new_from_names(
-            context,
-            "",
-            "",
-            self.layout,
-            self.variant,
-            self.options.map(str::to_owned),
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        )
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "xkbcommon compiled no keymap"))
-    }
-}
-
-/// The symbols a key gives, read as it went down or up.
-#[derive(Debug, Clone)]
-pub struct KeySyms {
-    /// With the modifiers and layout in effect.
-    pub modified: Vec<Keysym>,
-    /// On the first level of the layout in effect, as if no modifier were
-    /// held.
-    pub raw: Vec<Keysym>,
-    /// The first raw one when it is Latin or no character, else the first
-    /// Latin letter of another layout: what a shortcut naming a letter is
-    /// matched against on a layout without Latin letters.
-    pub latin: Option<Keysym>,
-    /// The level-1 ASCII digit on layouts where top-row digits require Shift
-    /// (such as AZERTY or Czech), used as a fallback for digit shortcuts.
-    pub shifted_digit: Option<Keysym>,
-}
-
-impl KeySyms {
-    /// The one symbol the key gives, as when it types.
-    pub fn modified_sym(&self) -> Keysym {
-        self.modified.first().copied().unwrap_or(Keysym::NoSymbol)
-    }
-}
-
 #[derive(Debug)]
 enum Grab {
     Method(ZwpInputMethodKeyboardGrabV2),
-}
-
-struct Virtual {
-    object: ZwpVirtualKeyboardV1,
-    typed: Option<Typed>,
-}
-
-struct Typed {
-    file: KeymapFile,
-    state: xkb::State,
-    held: Vec<u32>,
-    modifiers: SerializedModifiers,
 }
 
 /// Keys told to a surface apart from the one with the keyboard, with modifiers
@@ -459,24 +262,6 @@ impl Keyboard {
         Changed { modifiers, leds }
     }
 
-    fn typed(&self, object: &ZwpVirtualKeyboardV1) -> Option<&Typed> {
-        self.virtuals
-            .iter()
-            .find(|keyboard| keyboard.object == *object)
-            .and_then(|keyboard| keyboard.typed.as_ref())
-    }
-
-    fn typed_mut(&mut self, object: &ZwpVirtualKeyboardV1) -> Option<&mut Typed> {
-        self.virtuals
-            .iter_mut()
-            .find(|keyboard| keyboard.object == *object)
-            .and_then(|keyboard| keyboard.typed.as_mut())
-    }
-
-    fn typing(&self) -> Option<&Typed> {
-        self.typed_by.as_ref().and_then(|object| self.typed(object))
-    }
-
     fn source_file(&self) -> &KeymapFile {
         self.typing().map_or(&self.file, |typed| &typed.file)
     }
@@ -697,13 +482,6 @@ impl Keyboard {
             .update_mask(depressed, latched, locked, 0, 0, layout);
         self.state_changed(components)
     }
-}
-
-/// What a key or a change to the state changed.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Changed {
-    pub modifiers: bool,
-    pub leds: bool,
 }
 
 impl State {
@@ -933,228 +711,6 @@ impl State {
             self.backend.update_leds(self.seat.keyboard.leds);
         }
         self.tell_modifiers(changed);
-    }
-
-    pub(super) fn virtual_keyboard_added(&mut self, object: ZwpVirtualKeyboardV1) {
-        self.seat.keyboard.virtuals.push(Virtual {
-            object,
-            typed: None,
-        });
-    }
-
-    pub(super) fn virtual_keymap(
-        &mut self,
-        object: &ZwpVirtualKeyboardV1,
-        keymap: &xkb::Keymap,
-    ) -> io::Result<()> {
-        let locked = self.locked();
-        let file = KeymapFile::new(keymap)?;
-        let keyboard = &mut self.seat.keyboard;
-        let Some(entry) = keyboard
-            .virtuals
-            .iter_mut()
-            .find(|keyboard| keyboard.object == *object)
-        else {
-            return Ok(());
-        };
-        let state = xkb::State::new(keymap);
-        let held = entry
-            .typed
-            .take()
-            .map(|typed| typed.held)
-            .unwrap_or_default();
-        entry.typed = Some(Typed {
-            file,
-            modifiers: SerializedModifiers::of(&state),
-            state,
-            held,
-        });
-        if keyboard.typed_by.as_ref() == Some(object) && (locked || keyboard.grab.is_none()) {
-            keyboard.send_focus_modifiers(Serial::next());
-        }
-        Ok(())
-    }
-
-    pub(super) fn virtual_keyboard_ready(&self, object: &ZwpVirtualKeyboardV1) -> bool {
-        self.seat.keyboard.typed(object).is_some()
-    }
-
-    pub(super) fn virtual_key(
-        &mut self,
-        object: &ZwpVirtualKeyboardV1,
-        time: u32,
-        code: u32,
-        pressed: bool,
-    ) {
-        self.seat_used();
-        self.backend.log_event(
-            "input",
-            format_args!("virtual key={code} pressed={pressed}"),
-        );
-        let serial = Serial::next();
-        let keyboard = &mut self.seat.keyboard;
-        let Some(keycode) = code
-            .checked_add(8)
-            .filter(|&keycode| keycode < u32::MAX)
-            .map(Keycode::new)
-        else {
-            return;
-        };
-        let Some(typed) = keyboard.typed_mut(object) else {
-            return;
-        };
-        match (pressed, typed.held.iter().position(|&held| held == code)) {
-            (true, None) if typed.held.len() < MAX_HELD_VIRTUAL_KEYS => typed.held.push(code),
-            (false, Some(at)) => {
-                typed.held.swap_remove(at);
-            }
-            _ => return,
-        }
-        let direction = if pressed {
-            xkb::KeyDirection::Down
-        } else {
-            xkb::KeyDirection::Up
-        };
-        typed.state.update_key(keycode, direction);
-        let modifiers = SerializedModifiers::of(&typed.state);
-        let modifiers_changed = std::mem::replace(&mut typed.modifiers, modifiers) != modifiers;
-        let text_typed = std::mem::take(&mut keyboard.text_typed);
-        if keyboard.typed_by.as_ref() != Some(object) || text_typed {
-            keyboard.typed_by = Some(object.clone());
-            keyboard.send_focus_modifiers(serial);
-        }
-        let Some(focus) = &keyboard.focus else {
-            return;
-        };
-        let state = if pressed {
-            wl_keyboard::KeyState::Pressed
-        } else {
-            wl_keyboard::KeyState::Released
-        };
-        for wl_keyboard in keyboard.ready_keyboards_of(focus) {
-            stamp(wl_keyboard, InputTime::from_millis(time));
-            wl_keyboard.key(serial.into(), time, code, state);
-        }
-        serials::note(focus, serial);
-        if pressed {
-            keyboard.last_press = Some((serial, focus.clone()));
-        }
-        if modifiers_changed {
-            keyboard.send_focus_modifiers(serial);
-        }
-    }
-
-    pub(super) fn virtual_modifiers(
-        &mut self,
-        object: &ZwpVirtualKeyboardV1,
-        modifiers: SerializedModifiers,
-    ) {
-        let keyboard = &mut self.seat.keyboard;
-        let Some(typed) = keyboard.typed_mut(object) else {
-            return;
-        };
-        typed.state.update_mask(
-            modifiers.depressed,
-            modifiers.latched,
-            modifiers.locked,
-            0,
-            0,
-            modifiers.layout,
-        );
-        typed.modifiers = SerializedModifiers::of(&typed.state);
-        keyboard.typed_by = Some(object.clone());
-        keyboard.send_focus_modifiers(Serial::next());
-    }
-
-    pub(super) fn virtual_keyboard_gone(&mut self, object: &ZwpVirtualKeyboardV1) {
-        let keyboard = &mut self.seat.keyboard;
-        let Some(at) = keyboard
-            .virtuals
-            .iter()
-            .position(|keyboard| keyboard.object == *object)
-        else {
-            return;
-        };
-        let typing = keyboard.typed_by.as_ref() == Some(object);
-        let held = keyboard.virtuals[at]
-            .typed
-            .as_ref()
-            .map(|typed| typed.held.clone())
-            .unwrap_or_default();
-        if typing && let Some(focus) = &keyboard.focus {
-            let time = InputTime::now();
-            for code in held {
-                let serial = Serial::next();
-                for wl_keyboard in keyboard.ready_keyboards_of(focus) {
-                    stamp(wl_keyboard, time);
-                    wl_keyboard.key(
-                        serial.into(),
-                        time.millis(),
-                        code,
-                        wl_keyboard::KeyState::Released,
-                    );
-                }
-                serials::note(focus, serial);
-            }
-        }
-        keyboard.virtuals.swap_remove(at);
-        if typing {
-            keyboard.typed_by = None;
-            keyboard.send_focus_modifiers(Serial::next());
-        }
-    }
-
-    pub(crate) fn type_in_own_keymaps(&mut self, text: &str) -> io::Result<()> {
-        self.seat_used();
-        let time = InputTime::now();
-        let keyboard = &mut self.seat.keyboard;
-        let Some(focus) = keyboard.focus.clone().filter(WlSurface::is_alive) else {
-            return Err(io::Error::other("nothing has the keyboard"));
-        };
-        for stretch in keyboard.text_keys.stretches(text) {
-            if let Some(keymap) = stretch.keymap {
-                let keymap = xkb::Keymap::new_from_string(
-                    &keyboard.context,
-                    keymap,
-                    xkb::KEYMAP_FORMAT_TEXT_V1,
-                    xkb::KEYMAP_COMPILE_NO_FLAGS,
-                )
-                .ok_or_else(|| io::Error::other("xkbcommon compiled no keymap"))?;
-                keyboard.text_keymap = Some(KeymapFile::new(&keymap)?);
-            }
-            let Some(file) = &keyboard.text_keymap else {
-                continue;
-            };
-            let client_keyboards = keyboard
-                .resources
-                .iter()
-                .filter(|wl_keyboard| wl_keyboard.id().same_client_as(&focus.id()))
-                .collect::<Vec<_>>();
-            let serial = Serial::next();
-            for wl_keyboard in &client_keyboards {
-                file.ready(wl_keyboard);
-                SerializedModifiers::default().send(wl_keyboard, serial);
-            }
-            serials::note(&focus, serial);
-            for code in stretch.codes {
-                for key_state in [
-                    wl_keyboard::KeyState::Pressed,
-                    wl_keyboard::KeyState::Released,
-                ] {
-                    let serial = Serial::next();
-                    for wl_keyboard in &client_keyboards {
-                        stamp(wl_keyboard, time);
-                        wl_keyboard.key(serial.into(), time.millis(), code, key_state);
-                    }
-                    serials::note(&focus, serial);
-                    if key_state == wl_keyboard::KeyState::Pressed {
-                        keyboard.last_press = Some((serial, focus.clone()));
-                    }
-                }
-            }
-        }
-        keyboard.text_typed = true;
-        Ok(())
     }
 
     pub(super) fn keyboard_bound(&mut self, wl_keyboard: WlKeyboard) {

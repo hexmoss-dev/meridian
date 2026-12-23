@@ -26,7 +26,9 @@ use super::*;
 use crate::{
     config::{BackendKind, Config, SettingsSource},
     geometry::Size,
+    grabs::MoveGrab,
     layers::usable_area,
+    tiling::Snap,
 };
 
 #[derive(Default)]

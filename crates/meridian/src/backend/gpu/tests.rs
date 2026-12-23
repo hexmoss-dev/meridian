@@ -1,4 +1,9 @@
+use std::{cell::Cell, rc::Rc};
+
+use wayland_server::protocol::wl_buffer::WlBuffer;
+
 use super::*;
+use crate::geometry::{Rectangle, Transform};
 
 #[test]
 fn recovery_applies_backoff_then_falls_back_to_software_then_stops() {

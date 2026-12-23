@@ -1,0 +1,397 @@
+use anyhow::Context;
+use gbm::BufferObjectFlags;
+use meridian_kms::{Format, MOD_LINEAR, drm::buffer::DrmFourcc};
+use meridian_vulkan::Texture;
+use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
+
+use super::{Gpu, glass_surfaces, warn_gpu};
+use crate::{
+    control::Image,
+    dmabuf::Dmabuf,
+    geometry::{Logical, Physical, Point, Rectangle, Scale, Size},
+    outputs::Output,
+    render::{
+        OutputElement,
+        snapshot::{self, Snapshot},
+    },
+    renderer, scene,
+    shell::output_area,
+    state::Shell,
+    window::{Window, WindowId},
+    workspaces::WorkspaceId,
+};
+
+impl Gpu {
+    /// A window drawn as it is, at the largest scale it can be shown at.
+    pub fn snapshot(&mut self, shell: &mut Shell, id: WindowId) -> Option<Snapshot> {
+        let blocked = shell.modal_child(id).is_some();
+        let scale = largest_scale(shell);
+        let window = shell.windows.iter_mut().find(|window| window.id == id)?;
+        Snapshot::take(
+            &mut self.renderer,
+            &self.assets,
+            (&shell.desktop.look, &shell.typesetter),
+            window,
+            blocked,
+            scale,
+        )
+        .inspect_err(|error| warn_gpu("could not take a snapshot of a window", error))
+        .ok()
+    }
+
+    /// As [`Gpu::snapshot`], its glass showing real blurred desktop behind
+    /// `behind_window` panes and internal content behind intra-window panes,
+    /// for a picture shown bent where no live glass can run under it.
+    pub fn glazed_snapshot(&mut self, shell: &mut Shell, id: WindowId) -> Option<Snapshot> {
+        if !shell.desktop.glass {
+            return self.snapshot(shell, id);
+        }
+        let blocked = shell.modal_child(id).is_some();
+        let output = window_output(shell, id);
+        let (backdrop, clear, scale) = match output {
+            Some(ref output) => {
+                snapshot::desktop_backdrop(&mut self.renderer, &self.assets, shell, id, output)
+            }
+            None => (Vec::new(), [0.0; 4], largest_scale(shell)),
+        };
+        let (glazed, canvases) = {
+            let (glazed, canvases) = glass_surfaces(shell);
+            (glazed.into_owned(), canvases.into_owned())
+        };
+        let optics = shell.desktop.app_optics;
+        let window = shell.windows.iter_mut().find(|window| window.id == id)?;
+        let built = if output.is_some() {
+            Snapshot::with_backdrop(
+                &mut self.renderer,
+                &self.assets,
+                (&shell.desktop.look, &shell.typesetter),
+                window,
+                blocked,
+                scale,
+                (&glazed, &canvases, optics),
+                (backdrop, clear),
+            )
+        } else {
+            Snapshot::alone(
+                &mut self.renderer,
+                &self.assets,
+                (&shell.desktop.look, &shell.typesetter),
+                window,
+                blocked,
+                scale,
+                (&glazed, &canvases, optics),
+            )
+        };
+        built
+            .inspect_err(|error| warn_gpu("could not take a snapshot of a window", error))
+            .ok()
+    }
+
+    /// A picture of a surface and what is on it, the surface at `origin` in
+    /// the layout.
+    pub fn surface_snapshot(
+        &mut self,
+        shell: &Shell,
+        surface: &WlSurface,
+        origin: Point<i32, Logical>,
+    ) -> Option<Snapshot> {
+        let scale = largest_scale(shell);
+        Snapshot::of_surface(&mut self.renderer, &self.assets, surface, origin, scale)
+            .inspect_err(|error| warn_gpu("could not take a snapshot of a surface", error))
+            .ok()
+    }
+
+    /// A picture of a window as it is, titlebar and all, this size.
+    pub fn picture(
+        &mut self,
+        shell: &mut Shell,
+        id: WindowId,
+        size: Size<i32, Logical>,
+    ) -> Option<Image> {
+        let texture =
+            renderer::texture(&mut self.renderer, "window picture", (size.w, size.h)).ok()?;
+        self.draw_picture(shell, id, size, &texture)?;
+        renderer::read(
+            &mut self.renderer,
+            &texture,
+            Rectangle::from_size((size.w, size.h).into()),
+        )
+        .ok()
+    }
+
+    /// A buffer `size` large for pictures of windows a client shows: one
+    /// plane of argb8888, in rows as they come, which any GPU can read.
+    pub fn picture_buffer(&mut self, size: Size<i32, Logical>) -> Option<Dmabuf> {
+        let width = u32::try_from(size.w).ok()?;
+        let height = u32::try_from(size.h).ok()?;
+        Dmabuf::allocate(
+            self.allocator.as_ref()?,
+            (width, height),
+            DrmFourcc::Argb8888 as u32,
+            &[MOD_LINEAR],
+            BufferObjectFlags::RENDERING,
+        )
+        .inspect_err(|error| tracing::warn!("no buffer for a picture of a window: {error}"))
+        .ok()
+    }
+
+    /// A buffer `size` large in xrgb8888, in a layout this GPU both draws
+    /// into and reads from, for a client on it to take in, and the image
+    /// drawing into it.
+    pub fn shared_target(
+        &mut self,
+        (width, height): (i32, i32),
+    ) -> anyhow::Result<(Dmabuf, Texture)> {
+        const XRGB8888: u32 = DrmFourcc::Xrgb8888 as u32;
+        let allocator = self
+            .allocator
+            .as_ref()
+            .context("nothing allocates on this GPU")?;
+        let of = |formats: Vec<Format>| -> Vec<u64> {
+            formats
+                .into_iter()
+                .filter(|format| format.fourcc == XRGB8888)
+                .map(|format| format.modifier)
+                .collect()
+        };
+        let drawn = of(renderer::dmabuf_formats(&self.renderer, true));
+        let read = of(renderer::dmabuf_formats(&self.renderer, false));
+        let modifiers: Vec<u64> = drawn
+            .into_iter()
+            .filter(|modifier| read.contains(modifier))
+            .collect();
+        let dmabuf = Dmabuf::allocate(
+            allocator,
+            (width.cast_unsigned(), height.cast_unsigned()),
+            XRGB8888,
+            &modifiers,
+            BufferObjectFlags::RENDERING,
+        )
+        .context("allocating a shared image")?;
+        let texture = renderer::import_dmabuf(&mut self.renderer, &dmabuf, true)
+            .context("taking in a shared image")?;
+        Ok((dmabuf, texture))
+    }
+
+    /// Draws a window as it is, titlebar and all, `size` large into
+    /// `target`. The GPU may still be drawing when this returns; a client
+    /// reading the buffer waits for it.
+    pub fn draw_picture(
+        &mut self,
+        shell: &mut Shell,
+        id: WindowId,
+        size: Size<i32, Logical>,
+        target: &Texture,
+    ) -> Option<()> {
+        let blocked = shell.modal_child(id).is_some();
+        let window = shell.windows.iter_mut().find(|window| window.id == id)?;
+        snapshot::picture(
+            &mut self.renderer,
+            &self.assets,
+            (&shell.desktop.look, &shell.typesetter),
+            window,
+            blocked,
+            size,
+            target,
+        )
+        .inspect_err(|error| warn_gpu("could not draw a picture of a window", error))
+        .ok()
+    }
+
+    /// Draws a window as it is, titlebar and all, into a client's buffer.
+    pub fn draw_picture_into(
+        &mut self,
+        shell: &mut Shell,
+        id: WindowId,
+        size: Size<i32, Logical>,
+        dmabuf: &Dmabuf,
+    ) -> Option<()> {
+        let target = self
+            .target(dmabuf)
+            .inspect_err(|error| warn_gpu("a picture's buffer cannot be drawn into", error))
+            .ok()?;
+        self.draw_picture(shell, id, size, &target)
+    }
+
+    fn sized(
+        &mut self,
+        texture: &mut Option<Texture>,
+        size: (i32, i32),
+        what: &'static str,
+    ) -> Option<Texture> {
+        let wanted = (size.0.max(1).cast_unsigned(), size.1.max(1).cast_unsigned());
+        if texture
+            .as_ref()
+            .is_none_or(|texture| texture.size() != wanted || !texture.on(self.renderer.device()))
+        {
+            *texture = renderer::texture(&mut self.renderer, what, size)
+                .inspect_err(|error| warn_gpu("no texture for a picture", error))
+                .ok();
+        }
+        texture.clone()
+    }
+
+    /// Draws a window as it is, titlebar and all, into `texture`, made
+    /// anew when it is not `size` large. Whether it was drawn.
+    pub fn draw_picture_texture(
+        &mut self,
+        shell: &mut Shell,
+        id: WindowId,
+        size: Size<i32, Logical>,
+        texture: &mut Option<Texture>,
+    ) -> bool {
+        self.sized(texture, (size.w, size.h), "window picture")
+            .is_some_and(|texture| self.draw_picture(shell, id, size, &texture).is_some())
+    }
+
+    /// Draws a workspace as an output shows it, its windows at rest, into
+    /// `texture`, made anew when it is not `size` large. Whether it was
+    /// drawn.
+    pub fn draw_workspace_texture(
+        &mut self,
+        shell: &mut Shell,
+        output: &Output,
+        workspace: WorkspaceId,
+        hidden: &[WindowId],
+        size: Size<i32, Physical>,
+        texture: &mut Option<Texture>,
+    ) -> bool {
+        let Some(texture) = self.sized(texture, (size.w, size.h), "workspace picture") else {
+            return false;
+        };
+        snapshot::workspace(
+            &mut self.renderer,
+            &self.assets,
+            shell,
+            output,
+            workspace,
+            hidden,
+            &texture,
+        )
+        .inspect_err(|error| warn_gpu("could not draw a workspace", error))
+        .is_ok()
+    }
+
+    /// A window drawn alone, with its shadow, on nothing: its pixels, not
+    /// premultiplied.
+    pub fn window_image(
+        &mut self,
+        shell: &mut Shell,
+        id: WindowId,
+    ) -> Option<(Image, Rectangle<i32, Physical>)> {
+        let scale = largest_scale(shell);
+        let window = shell.windows.iter_mut().find(|window| window.id == id)?;
+        let snapshot = Snapshot::alone(
+            &mut self.renderer,
+            &self.assets,
+            (&shell.desktop.look, &shell.typesetter),
+            window,
+            false,
+            scale,
+            (&shell.glazed, &shell.canvases, shell.desktop.app_optics),
+        )
+        .inspect_err(|error| warn_gpu("could not picture a window", error))
+        .ok()?;
+        let frame = Rectangle::new(
+            Point::<i32, Logical>::from((0, 0)) - snapshot.area().loc,
+            window.frame().size,
+        )
+        .to_f64()
+        .to_physical(scale)
+        .to_i32_round();
+        let texture = snapshot.texture().clone();
+        let (width, height) = texture.size();
+        let mut image = renderer::read(
+            &mut self.renderer,
+            &texture,
+            Rectangle::from_size((width.cast_signed(), height.cast_signed()).into()),
+        )
+        .ok()?;
+        for pixel in image.pixels.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                if let Some(straight) = (u16::from(*channel) * 255).checked_div(alpha) {
+                    *channel = u8::try_from(straight).unwrap_or(u8::MAX);
+                }
+            }
+        }
+        Some((image, frame))
+    }
+
+    /// The pixels of a client's shared memory buffer.
+    pub fn buffer_image(&mut self, buffer: &WlBuffer) -> Option<Image> {
+        let shm = crate::shm::buffer_of(buffer)?;
+        let size = shm.size();
+        let texture = self
+            .renderer
+            .import_pixels(
+                &mut shm.pixels(),
+                shm.fourcc(),
+                (size.w.unsigned_abs(), size.h.unsigned_abs()),
+                shm.stride(),
+                false,
+            )
+            .inspect_err(|error| tracing::debug!("an unreadable buffer: {error}"))
+            .ok()?;
+        let (width, height) = texture.size();
+        renderer::read(
+            &mut self.renderer,
+            &texture,
+            Rectangle::from_size((width.cast_signed(), height.cast_signed()).into()),
+        )
+        .ok()
+    }
+
+    /// What a window's client drew, without what Meridian draws around it,
+    /// minimized or covered as it may be: all of it, or only what shows
+    /// within `area` of it.
+    pub fn window_elements(
+        &mut self,
+        window: &Window,
+        scale: f64,
+        area: Option<Rectangle<i32, Physical>>,
+    ) -> Vec<OutputElement> {
+        let geometry = window.geometry();
+        let scale = Scale::from(scale);
+        let origin =
+            Point::<f64, Logical>::from((-f64::from(geometry.loc.x), -f64::from(geometry.loc.y)))
+                .to_physical(scale);
+        scene::surface_elements(
+            &mut self.renderer,
+            window.wl_surface(),
+            origin,
+            scale,
+            1.0,
+            crate::render::canvas::Painting {
+                now: std::time::Instant::now(),
+                target: &crate::render::target::Target::SDR,
+                area,
+                glyphs: &self.assets.glyphs,
+                icons: &self.assets.theme_icons,
+                raster: &self.assets.raster,
+                shape: None,
+                stretch: Scale::from(1.0),
+                display: false,
+            },
+        )
+    }
+}
+
+fn window_output(shell: &Shell, id: WindowId) -> Option<Output> {
+    let window = shell.window(id)?;
+    let center = crate::window::center(window.frame());
+    shell
+        .outputs
+        .iter()
+        .find(|output| output_area(output).to_f64().contains(center))
+        .or_else(|| shell.outputs.first())
+        .cloned()
+}
+
+fn largest_scale(shell: &Shell) -> f64 {
+    shell
+        .outputs
+        .iter()
+        .map(Output::current_scale)
+        .fold(1.0, f64::max)
+}
