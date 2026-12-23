@@ -12,8 +12,10 @@
 //! What `NetworkManager` says is read in the background, once for any
 //! number of changes close together.
 
+mod bus;
 mod mobile;
 mod sim_lock;
+mod view;
 
 use meridian_locale::tr;
 use std::{
@@ -24,33 +26,28 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use meridian_loop::bus::{Properties, get, object_path, owned, path_of, paths_of};
-use meridian_modem::{Modem, State, Technology};
+use meridian_loop::bus::{object_path, owned};
+use meridian_modem::{Modem, State};
 use meridian_services::nm::{
-    self, ACCESS_POINT, ACTIVE, AccessPoint, CONNECTION, DEVICE, Link, LinkKind, MANAGER, PATH,
-    SERVICE, SETTINGS, SETTINGS_PATH, SIGNAL_ICONS, UNAVAILABLE, VPN_TYPES, WIRELESS, coming_up,
-    signal_bars, signal_bars_from, state_rank, strongest_access_points,
+    self, AccessPoint, CONNECTION, DEVICE, Link, LinkKind, MANAGER, PATH, SERVICE, SETTINGS,
+    SETTINGS_PATH, UNAVAILABLE, WIRELESS, signal_bars, signal_bars_from, state_rank,
+    strongest_access_points,
 };
 use meridian_tailscale::Tailnet;
-use meridian_toolkit::{
-    Align, Font, Sender, Task, Timer, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetMotion,
-    label, row, style::Style, switch, symbol,
-};
+use meridian_toolkit::{Sender, Task, Timer};
 use serde::Serialize;
 use zbus::{
-    Connection, Message as BusMessage,
+    Connection,
     zvariant::{DynamicType, OwnedObjectPath, OwnedValue},
 };
 
-use super::{
-    Event, Page,
-    controls::{Switchable, switch_tile},
-    parts::{choice, heading, page},
-};
+#[cfg(test)]
+use self::bus::should_forward_strength;
+use self::bus::{call, said, saved_connection, snapshot};
+use super::{Event, Page};
 use crate::{
     apps,
-    bar::{Bars, Message, applets::ICON},
-    control_center::layout::Size,
+    bar::{Bars, Message},
     question::{Answer, Question, Typed},
 };
 
@@ -59,17 +56,6 @@ const MOBILE_TYPES: [&str; 2] = ["gsm", "cdma"];
 const CONNECTION_ACTIVATING: u32 = 1;
 const CONNECTION_ACTIVATED: u32 = 2;
 const SETTLE_MSEC: u64 = 100;
-const MOBILE_SIGNAL_ICONS: [&str; 5] = [
-    "network-cellular-signal-none-symbolic",
-    "network-cellular-signal-weak-symbolic",
-    "network-cellular-signal-ok-symbolic",
-    "network-cellular-signal-good-symbolic",
-    "network-cellular-signal-excellent-symbolic",
-];
-/// The letters before a modem's bars, small so that they take little of
-/// the bar, and how far they are from the bars.
-const LETTERS_FONT: Font = Font::HEADING.size(7.0);
-const LETTERS_SPACING: f32 = 1.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::bar) struct Mobile {
@@ -685,260 +671,6 @@ impl Bars {
             nm::add_and_activate(&connection, &device, &point.path, point.security, None);
         }
     }
-
-    pub(super) fn network_view(&self, size: Size) -> View<Message> {
-        let network = &self.center.network;
-        let snapshot = &network.snapshot;
-        let link_shown = link_shown(snapshot);
-        let subtitle = if let Some(link) = link_shown {
-            link.status()
-        } else if !snapshot.wifi_on {
-            tr!("off")
-        } else {
-            network
-                .active_point()
-                .map_or_else(|| tr!("not-connected"), |point| point.ssid.clone())
-        };
-        let subtitle = if snapshot.tunnel_up {
-            format!("{subtitle} · VPN")
-        } else if snapshot.tailnet.as_ref().is_some_and(Tailnet::exiting) {
-            format!("{subtitle} · Tailscale")
-        } else {
-            subtitle
-        };
-        let icon = if let Some(link) = link_shown {
-            link.icon()
-        } else if snapshot.wifi_on {
-            "network-wireless-symbolic"
-        } else {
-            "network-wireless-disabled-symbolic"
-        };
-        switch_tile(
-            super::controls::CARD_TILES,
-            &Switchable {
-                tinted: super::Center::tints(),
-                icon,
-                title: link_shown.map_or_else(|| tr!("wi-fi"), Link::title),
-                subtitle,
-                on: network.on(),
-                waiting: link_shown.map_or(snapshot.wifi_coming_up, Link::coming_up),
-            },
-            size,
-            heard(NetworkEvent::Switch),
-            heard(NetworkEvent::Open),
-        )
-    }
-
-    pub(super) fn network_page(&self, style: &Style) -> View<Message> {
-        let network = &self.center.network;
-        let snapshot = &network.snapshot;
-        let mut list = Vec::new();
-        let (wired, mobile): (Vec<&Link>, Vec<&Link>) =
-            snapshot.links.iter().partition(|link| link.wired());
-        for (title, links) in [(tr!("wired"), wired), (tr!("mobile"), mobile)] {
-            if links.is_empty() {
-                continue;
-            }
-            list.push(heading(&title, None));
-            list.extend(links.into_iter().map(|link| {
-                let text = if link.on() {
-                    link.status()
-                } else {
-                    link.title()
-                };
-                choice(
-                    style,
-                    Some(link.icon()),
-                    &text,
-                    link.on(),
-                    heard(NetworkEvent::Link(link.path.clone())),
-                )
-            }));
-        }
-        self.vpn_choices(style, &mut list);
-        if snapshot.wifi_device.is_some() {
-            let switch = link_shown(snapshot).is_some().then(|| {
-                switch(snapshot.wifi_on)
-                    .tooltip(tr!("wi-fi"))
-                    .on_press(heard(NetworkEvent::WifiSwitch))
-                    .align(Align::End, Align::Center)
-            });
-            list.push(heading(&tr!("wi-fi"), switch));
-            if snapshot.wifi_on {
-                list.extend(snapshot.points.iter().map(|point| {
-                    choice(
-                        style,
-                        Some(SIGNAL_ICONS[point.bars]),
-                        &point.ssid,
-                        point.path == snapshot.active_point,
-                        heard(NetworkEvent::Join(point.path.clone())),
-                    )
-                }));
-            }
-        }
-        page(
-            &tr!("network"),
-            Some(
-                switch(network.on())
-                    .on_press(heard(NetworkEvent::Switch))
-                    .align(Align::End, Align::Center),
-            ),
-            Message::Center(Event::Back),
-            list,
-        )
-    }
-
-    fn vpn_choices(&self, style: &Style, list: &mut Vec<View<Message>>) {
-        let snapshot = &self.center.network.snapshot;
-        if !snapshot.vpns.is_empty() || snapshot.tailnet.is_some() {
-            list.push(heading(&tr!("vpn"), None));
-        }
-        list.extend(snapshot.vpns.iter().map(|vpn| {
-            choice(
-                style,
-                Some("network-vpn-symbolic"),
-                &vpn.name,
-                vpn.active.is_some(),
-                heard(NetworkEvent::Vpn(vpn.path.clone())),
-            )
-        }));
-        let Some(tailnet) = &snapshot.tailnet else {
-            return;
-        };
-        let running = tailnet.running();
-        list.push(choice(
-            style,
-            Some("network-mesh-symbolic"),
-            "Tailscale",
-            running,
-            heard(NetworkEvent::Tailscale),
-        ));
-        if !running {
-            return;
-        }
-        let offered: Vec<_> = tailnet
-            .exit_nodes
-            .iter()
-            .filter(|node| node.online || tailnet.exit_node.as_ref() == Some(&node.id))
-            .collect();
-        if offered.is_empty() {
-            return;
-        }
-        list.push(heading(&tr!("exit-node"), None));
-        let choices = std::iter::once((None, tr!("none"))).chain(
-            offered
-                .iter()
-                .map(|node| (Some(node.id.clone()), node.name.clone())),
-        );
-        list.extend(choices.map(|(id, name)| {
-            let chosen = tailnet.exit_node == id;
-            choice(
-                style,
-                None,
-                &name,
-                chosen,
-                heard(NetworkEvent::ExitNode(id)),
-            )
-        }));
-    }
-
-    pub(super) fn network_indicators(&self) -> Vec<View<Message>> {
-        let network = &self.center.network;
-        let snapshot = &network.snapshot;
-        let active = network.active_point();
-        let wifi_in_use = snapshot.primary == "802-11-wireless";
-        let mut indicators = Vec::new();
-        let modem = self.modem_indicator();
-        // A modem's own signal stands for the connection over it.
-        let primary = primary_icon(&snapshot.primary)
-            .filter(|_| modem.is_none() || !MOBILE_TYPES.contains(&snapshot.primary.as_str()));
-        let shown = primary.or_else(|| {
-            if let (true, Some(active)) = (wifi_in_use, active) {
-                Some(SIGNAL_ICONS[active.bars])
-            } else if snapshot.wifi_on && snapshot.wifi_device.is_some() {
-                Some("network-wireless-offline-symbolic")
-            } else if !snapshot.links.is_empty() {
-                Some("network-wired-disconnected-symbolic")
-            } else {
-                None
-            }
-        });
-        if let Some(shown) = shown {
-            let up = primary.is_some() || (wifi_in_use && active.is_some());
-            let coming_up = snapshot.wifi_coming_up || snapshot.links.iter().any(Link::coming_up);
-            indicators.push(
-                symbol(shown, ICON)
-                    .pulses(!up && coming_up)
-                    .align(Align::Center, Align::Center),
-            );
-        }
-        indicators.extend(modem);
-        let through = if snapshot.tunnel_up {
-            Some("network-vpn-symbolic")
-        } else if snapshot.tailnet.as_ref().is_some_and(Tailnet::exiting) {
-            Some("network-mesh-symbolic")
-        } else {
-            None
-        };
-        indicators.extend(
-            through.map(|through| symbol(through, ICON).align(Align::Center, Align::Center)),
-        );
-        indicators
-    }
-
-    fn modem_indicator(&self) -> Option<View<Message>> {
-        let network = &self.center.network;
-        let (shown, carries) = modem_shown(&network.modems, &network.snapshot.modem_links)?;
-        let modem = &shown.modem;
-        let registered = modem.state == State::Registered;
-        let letters = match (registered, modem.roaming, carries) {
-            (false, _, _) | (true, false, false) => None,
-            (true, true, _) => Some("R"),
-            (true, false, true) => modem.technology.map(Technology::letters),
-        };
-        let bars = symbol(
-            MOBILE_SIGNAL_ICONS[if registered { shown.bars } else { 0 }],
-            ICON,
-        )
-        .pulses(!registered)
-        .align(Align::Center, Align::Center);
-        let letters = letters.map(|letters| {
-            label(letters)
-                .font(LETTERS_FONT)
-                .align(Align::Start, Align::Start)
-        });
-        Some(
-            row![..letters, bars]
-                .spacing(LETTERS_SPACING)
-                .align(Align::Center, Align::Center)
-                .into(),
-        )
-    }
-}
-
-fn call(
-    connection: &Connection,
-    path: &str,
-    interface: &str,
-    method: &str,
-    body: impl Serialize + DynamicType + 'static,
-) {
-    let connection = connection.clone();
-    let (path, interface, method) = (path.to_owned(), interface.to_owned(), method.to_owned());
-    meridian_loop::spawn(async move {
-        if let Err(error) = connection
-            .call_method(
-                Some(SERVICE),
-                path.as_str(),
-                Some(interface.as_str()),
-                method.as_str(),
-                &body,
-            )
-            .await
-        {
-            tracing::warn!("NetworkManager refused: {error}");
-        }
-    });
 }
 
 fn modem_shown<'a>(modems: &'a [Mobile], links: &[Link]) -> Option<(&'a Mobile, bool)> {
@@ -972,10 +704,6 @@ fn primary_icon(primary: &str) -> Option<&'static str> {
     }
 }
 
-async fn properties(connection: &Connection, path: &str, interface: &str) -> Properties {
-    meridian_loop::bus::properties(connection, SERVICE, path, interface).await
-}
-
 fn apply_closed_strength(
     snapshot: &mut Snapshot,
     path: &str,
@@ -991,156 +719,6 @@ fn apply_closed_strength(
         shown.bars = new_bars;
     }
     snapshot.primary == "802-11-wireless"
-}
-
-fn should_forward_strength(path: &str, watch_all: bool, active_point: &str) -> bool {
-    watch_all || path == active_point
-}
-async fn said(
-    connection: &Connection,
-    watch_all: Rc<Cell<bool>>,
-    active_point: Rc<RefCell<String>>,
-) -> zbus::Result<impl futures_util::Stream<Item = NetworkEvent> + use<>> {
-    let said = meridian_loop::bus::signals_of(connection, SERVICE).await?;
-    Ok(said.filter_map(move |signal| {
-        let told = (|| {
-            let header = signal.header();
-            let path = header.path()?.as_str();
-            if path != PATH
-                && !path
-                    .strip_prefix(PATH)
-                    .is_some_and(|rest| rest.starts_with('/'))
-            {
-                return None;
-            }
-            match header.member()?.as_str() {
-                "PropertiesChanged" => {
-                    match properties_changed(path, header.interface()?.as_str(), &signal) {
-                        Some(NetworkEvent::Strength(ap, _))
-                            if !should_forward_strength(
-                                &ap,
-                                watch_all.get(),
-                                &active_point.borrow(),
-                            ) =>
-                        {
-                            None
-                        }
-                        other => other,
-                    }
-                }
-                "DeviceAdded" | "DeviceRemoved" | "AccessPointAdded" | "AccessPointRemoved"
-                | "StateChanged" | "NewConnection" | "ConnectionRemoved" | "Updated" => {
-                    Some(NetworkEvent::Changed)
-                }
-                _ => None,
-            }
-        })();
-        std::future::ready(told)
-    }))
-}
-
-fn properties_changed(path: &str, interface: &str, signal: &BusMessage) -> Option<NetworkEvent> {
-    let body = signal.body();
-    let (interface, changed) = match body.deserialize::<(String, Properties, Vec<String>)>() {
-        Ok((interface, changed, invalidated)) if invalidated.is_empty() => (interface, changed),
-        Ok(_) => return Some(NetworkEvent::Changed),
-        Err(_) => (
-            interface.to_owned(),
-            body.deserialize::<(Properties,)>().ok()?.0,
-        ),
-    };
-    if interface == WIRELESS
-        && !changed
-            .keys()
-            .any(|key| key == "AccessPoints" || key == "ActiveAccessPoint")
-    {
-        return None;
-    }
-    if interface != ACCESS_POINT
-        || changed
-            .keys()
-            .any(|key| key != "Strength" && key != "LastSeen")
-    {
-        return Some(NetworkEvent::Changed);
-    }
-    let strength = get::<u8>(&changed, "Strength")?;
-    Some(NetworkEvent::Strength(path.to_owned(), strength))
-}
-
-async fn snapshot(connection: &Connection) -> Snapshot {
-    let manager = properties(connection, PATH, MANAGER).await;
-    let devices = nm::read_devices(connection, &paths_of(&manager, "Devices")).await;
-    let mut snapshot = Snapshot {
-        read: true,
-        wifi_on: get(&manager, "WirelessEnabled").unwrap_or(false),
-        primary: get(&manager, "PrimaryConnectionType").unwrap_or_default(),
-        links: devices.links,
-        ..Snapshot::default()
-    };
-    if let Some((path, state)) = devices.wifi_device {
-        snapshot.wifi_coming_up = coming_up(state);
-        let (active_point, in_reach) = nm::read_access_points(connection, &path).await;
-        snapshot.active_point = active_point;
-        snapshot.in_reach = in_reach;
-        snapshot.wifi_device = Some(path);
-    }
-    snapshot.points = strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
-    let saved = nm::saved_connections(connection).await;
-    snapshot.gsm = meridian_modem::Gsm::among(&saved);
-    (snapshot.vpns, snapshot.tunnel_up) =
-        vpns(connection, &paths_of(&manager, "ActiveConnections"), saved).await;
-    snapshot
-}
-
-async fn vpns(
-    connection: &Connection,
-    actives: &[String],
-    saved: Vec<(String, HashMap<String, Properties>)>,
-) -> (Vec<Vpn>, bool) {
-    let mut up = HashMap::new();
-    let mut tunnel_up = false;
-    for active in actives {
-        let properties = properties(connection, active, ACTIVE).await;
-        let kind: String = get(&properties, "Type").unwrap_or_default();
-        tunnel_up |= get::<u32>(&properties, "State") == Some(CONNECTION_ACTIVATED)
-            && (get(&properties, "Vpn").unwrap_or(false) || VPN_TYPES.contains(&kind.as_str()));
-        up.insert(
-            path_of(&properties, "Connection"),
-            (
-                active.clone(),
-                get::<u32>(&properties, "State").unwrap_or(0),
-            ),
-        );
-    }
-    let mut vpns: Vec<Vpn> = saved
-        .into_iter()
-        .filter_map(|(path, settings)| {
-            let about = settings.get("connection")?;
-            let kind: String = get(about, "type")?;
-            VPN_TYPES.contains(&kind.as_str()).then(|| Vpn {
-                name: get(about, "id").unwrap_or_else(|| tr!("vpn")),
-                active: up.remove(&path),
-                path,
-            })
-        })
-        .collect();
-    vpns.sort_by(|a, b| a.name.cmp(&b.name));
-    tunnel_up |= vpns.iter().any(Vpn::up);
-    (vpns, tunnel_up)
-}
-
-async fn saved_connection(connection: &Connection, ssid: &str) -> Option<String> {
-    nm::saved_connections(connection)
-        .await
-        .into_iter()
-        .find(|(_, settings)| {
-            settings
-                .get("802-11-wireless")
-                .and_then(|wireless| get::<Vec<u8>>(wireless, "ssid"))
-                .as_deref()
-                == Some(ssid.as_bytes())
-        })
-        .map(|(path, _)| path)
 }
 
 #[cfg(test)]

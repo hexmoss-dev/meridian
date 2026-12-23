@@ -6,28 +6,40 @@
 //! its app, found from the process that owns it, as some apps give their
 //! icon another id each time they run.
 
-use meridian_locale::tr;
-use std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
-    rc::Rc,
-    time::Duration,
-};
+mod item;
+mod watcher;
 
-use futures_util::StreamExt;
+use meridian_locale::tr;
+use std::{cell::RefCell, rc::Rc};
+
 use meridian_config::groups;
-use meridian_loop::bus::{self, Outbox, Properties, Return, get};
+use meridian_loop::bus::{self, Properties};
 use meridian_toolkit::{
-    Align, MENU_PADDING, Sender, Side, Task, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    icon, menu_card, row,
+    Align, MENU_PADDING, Sender, Side, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, icon,
+    menu_card, row,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use zbus::{
-    Connection, MessageStream,
-    zvariant::{self, DynamicType, OwnedObjectPath, OwnedValue},
+    Connection,
+    zvariant::{self, DynamicType},
 };
 
+use self::{
+    item::{Caller, DBUSMENU, Described, Icon, Item, Owner, describe, key, menu_items},
+    watcher::{
+        ITEM, ITEM_PATH, MAX_ITEMS, MAX_ITEMS_PER_SENDER, Served, WATCHER, WATCHER_PATH, caller_of,
+        follow_item, send_token, serve, tell_tray_add, tell_tray_remove,
+    },
+};
+#[cfg(test)]
+use self::{
+    item::{
+        LARGEST_PIXMAP, MAX_MENU_DEPTH, MAX_MENU_ITEMS, MAX_TEXT_BYTES, described_items, icon_of,
+        pixels_of, tooltip_of, without_mnemonics,
+    },
+    watcher::refusal,
+};
 use super::{
     Bars, Message, Spot,
     applets::{ICON, MENU_GAP, bar_button},
@@ -35,59 +47,15 @@ use super::{
 use crate::{
     apps::Face,
     config,
-    notifications::cut,
     program::{Picked, described_menu},
 };
 
-const WATCHER: &str = "org.kde.StatusNotifierWatcher";
-const WATCHER_PATH: &str = "/StatusNotifierWatcher";
-const ITEM: &str = "org.kde.StatusNotifierItem";
-const ITEM_PATH: &str = "/StatusNotifierItem";
-const DBUSMENU: &str = "com.canonical.dbusmenu";
-const INTROSPECTION: &str = r#"<node>
-  <interface name="org.kde.StatusNotifierWatcher">
-    <method name="RegisterStatusNotifierItem">
-      <arg name="service" type="s" direction="in"/>
-    </method>
-    <method name="RegisterStatusNotifierHost">
-      <arg name="service" type="s" direction="in"/>
-    </method>
-    <property name="RegisteredStatusNotifierItems" type="as" access="read"/>
-    <property name="IsStatusNotifierHostRegistered" type="b" access="read"/>
-    <property name="ProtocolVersion" type="i" access="read"/>
-    <signal name="StatusNotifierItemRegistered"><arg type="s"/></signal>
-    <signal name="StatusNotifierItemUnregistered"><arg type="s"/></signal>
-    <signal name="StatusNotifierHostRegistered"/>
-    <signal name="StatusNotifierHostUnregistered"/>
-  </interface>
-</node>"#;
-const TIMEOUT: Duration = Duration::from_secs(2);
 /// The widest an icon's menu gets before long labels are cut short.
 const MENU_WIDTH: f32 = 260.0;
 const CHEVRON_ITEM: &str = "chevron";
-/// How large icons are looked for: large enough for a display at twice the
-/// scale.
-const LOOKED_UP: u32 = 32;
-const LARGEST_PIXMAP: i32 = 512;
-const MAX_MENU_ITEMS: usize = 500;
-/// How many levels of submenus an app's menu may nest before deeper items
-/// are left out.
-const MAX_MENU_DEPTH: usize = 8;
-/// The largest dbusmenu `GetLayout` reply body deserialized; a real menu is a
-/// few kilobytes, whereas deeply nested variants expand far past wire size.
-const MAX_MENU_BYTES: usize = 1024 * 1024;
-const MAX_ITEMS: usize = 64;
-/// Caps tray icons per D-Bus sender so one app cannot occupy every slot in the
-/// tray.
-const MAX_ITEMS_PER_SENDER: usize = 8;
-/// The most of a tooltip or a label shown, past which it is cut: a label
-/// is shaped whole before it is laid out.
-const MAX_TEXT_BYTES: usize = 1024;
 const SIDES: f32 = 6.0;
 const BEHIND_SPACING: f32 = 2.0;
 const BEHIND_BUTTON: f32 = 24.0;
-
-type Pixmap = (i32, i32, Vec<u8>);
 
 #[derive(Debug, Clone)]
 pub(super) enum Event {
@@ -104,104 +72,10 @@ pub(super) enum Event {
     MenuClosed,
 }
 
-#[derive(Debug, Clone, Default)]
-pub(super) struct Described {
-    id: String,
-    passive: bool,
-    menu: Option<String>,
-    is_menu: bool,
-    icon: Icon,
-    tooltip: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-enum Icon {
-    #[default]
-    None,
-    Named(String),
-    File(PathBuf),
-    Pixels(u32, u32, Vec<u8>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Caller {
-    pid: Option<u32>,
-    app: Option<String>,
-    scope: Option<String>,
-    allow_host_paths: bool,
-}
-
-#[derive(Clone)]
-enum Owner {
-    Unasked,
-    Asked(Caller),
-}
-
-struct Item {
-    sender: String,
-    service: String,
-    path: String,
-    owner: Option<String>,
-    owner_generation: u64,
-    app: Owner,
-    described: Described,
-    face: Option<Face>,
-    _following: Task,
-}
-
-impl Item {
-    fn key(&self) -> String {
-        key(&self.service, &self.path)
-    }
-
-    fn kept_as(&self) -> String {
-        match &self.app {
-            Owner::Asked(Caller { app: Some(app), .. }) => app.clone(),
-            Owner::Unasked | Owner::Asked(Caller { app: None, .. }) => self.described.id.clone(),
-        }
-    }
-
-    fn set_owner(&mut self, owner: String) -> bool {
-        if self.owner.as_deref() == Some(owner.as_str()) {
-            return false;
-        }
-        self.owner = Some(owner);
-        self.owner_generation = self.owner_generation.wrapping_add(1);
-        self.app = Owner::Unasked;
-        true
-    }
-
-    fn apply_read(
-        &mut self,
-        generation: u64,
-        caller: Caller,
-        described: Described,
-        face: Option<Face>,
-    ) -> bool {
-        if generation != self.owner_generation {
-            return false;
-        }
-        self.app = Owner::Asked(caller);
-        self.described = described;
-        self.face = face;
-        true
-    }
-}
-
-fn key(service: &str, path: &str) -> String {
-    format!("{service}{path}")
-}
-
 struct OpenMenu {
     key: String,
     items: Vec<Value>,
     shown: Vec<usize>,
-}
-
-struct Served {
-    connection: Connection,
-    outbox: Outbox,
-    dbus: zbus::fdo::DBusProxy<'static>,
 }
 
 pub(super) struct Tray {
@@ -778,497 +652,6 @@ impl Bars {
             .popover_offset(0.0, below)
             .on_popover_dismissed(Message::Tray(Event::MenuClosed))
     }
-}
-
-/// Hands an icon's app the activation token before the click or menu event
-/// that triggered it, so the app sees the token before handling the event.
-async fn send_token(connection: &Connection, service: &str, path: &str, token: Option<String>) {
-    if let Some(token) = token {
-        let _ = connection
-            .call_method(
-                Some(service),
-                path,
-                Some(ITEM),
-                "ProvideXdgActivationToken",
-                &(token,),
-            )
-            .await;
-    }
-}
-
-async fn serve(
-    sender: &Sender<Message>,
-    registered: &Rc<RefCell<Vec<(String, String)>>>,
-    served: &Rc<RefCell<Option<Served>>>,
-) -> zbus::Result<()> {
-    let connection = zbus::connection::Builder::session()?
-        .method_timeout(TIMEOUT)
-        .build()
-        .await?;
-    // Read from now on, so that no app registering once the name is taken
-    // is missed.
-    let mut calls = MessageStream::from(&connection);
-    // Ends once the tray lets go of the outbox.
-    let (outbox, sending) = Outbox::sending(&connection);
-    meridian_loop::spawn(sending);
-    // Asked of the bus itself: the connection's own asking expects an
-    // object server, and the calls here are read without one.
-    let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
-    served.replace(Some(Served {
-        connection: connection.clone(),
-        outbox: outbox.clone(),
-        dbus: dbus.clone(),
-    }));
-    #[expect(
-        clippy::default_trait_access,
-        reason = "zbus does not export the type of no flags"
-    )]
-    let reply = dbus
-        .request_name(
-            zbus::names::WellKnownName::try_from(WATCHER)?,
-            // Queued while another tray has it, as it may leave.
-            Default::default(),
-        )
-        .await?;
-    if reply == zbus::fdo::RequestNameReply::InQueue {
-        tracing::warn!("another tray has {WATCHER}; no tray icons are shown");
-    } else {
-        tell_tray_clear();
-    }
-    while let Some(call) = calls.next().await {
-        let Ok(call) = call else {
-            continue;
-        };
-        if call.message_type() == zbus::message::Type::MethodCall {
-            let answer = watcher_answer(&call, sender, &registered.borrow());
-            outbox.reply(&call, answer);
-        }
-    }
-    Ok(())
-}
-
-fn watcher_answer(
-    call: &zbus::Message,
-    sender: &Sender<Message>,
-    registered: &[(String, String)],
-) -> Result<Return, bus::Refusal> {
-    let header = call.header();
-    let member = header.member().map_or("", |member| member.as_str());
-    let interface = header.interface().map_or("", |name| name.as_str());
-    let at_watcher = header
-        .path()
-        .is_some_and(|path| path.as_str() == WATCHER_PATH);
-    if at_watcher && interface == bus::PROPERTIES {
-        let property = |name: &str| match name {
-            "RegisteredStatusNotifierItems" => {
-                let keys: Vec<String> = registered.iter().map(|(key, _)| key.clone()).collect();
-                Some(zvariant::Value::from(keys))
-            }
-            "IsStatusNotifierHostRegistered" => Some(zvariant::Value::from(true)),
-            "ProtocolVersion" => Some(zvariant::Value::from(0i32)),
-            _ => None,
-        };
-        return match member {
-            "Get" => {
-                let (_, name) = bus::args::<(String, String)>(call)?;
-                property(&name)
-                    .map(|value| Return::with((value,)))
-                    .ok_or((bus::error::UNKNOWN_PROPERTY, format!("no property {name}")))
-            }
-            "GetAll" => Ok(Return::with((std::collections::HashMap::from(
-                [
-                    "RegisteredStatusNotifierItems",
-                    "IsStatusNotifierHostRegistered",
-                    "ProtocolVersion",
-                ]
-                .map(|name| (name, property(name).expect("a property of the watcher"))),
-            ),))),
-            _ => Err((
-                bus::error::ACCESS_DENIED,
-                "the watcher's properties are read only".to_owned(),
-            )),
-        };
-    }
-    if let Some(answer) = bus::standard(call, WATCHER_PATH, INTROSPECTION) {
-        return answer;
-    }
-    match member {
-        "RegisterStatusNotifierItem" => {
-            let (item,) = bus::args::<(String,)>(call)?;
-            let caller = header.sender().map_or("", |caller| caller.as_str());
-            if let Some(refused) = refusal(registered, caller, &item) {
-                return Err(refused);
-            }
-            if !caller.is_empty() {
-                sender.send(Message::Tray(Event::Registered(caller.to_owned(), item)));
-            }
-            Ok(Return::empty())
-        }
-        "RegisterStatusNotifierHost" => Ok(Return::empty()),
-        member => Err((bus::error::UNKNOWN_METHOD, format!("no method {member}"))),
-    }
-}
-
-fn refusal(registered: &[(String, String)], caller: &str, item: &str) -> Option<bus::Refusal> {
-    let key = if item.starts_with('/') {
-        key(caller, item)
-    } else {
-        key(item, ITEM_PATH)
-    };
-    if registered.iter().any(|(existing, _)| existing == &key) {
-        return None;
-    }
-    if registered.len() >= MAX_ITEMS {
-        return Some((
-            bus::error::FAILED,
-            format!("the tray holds {MAX_ITEMS} icons already"),
-        ));
-    }
-    if !caller.is_empty()
-        && registered
-            .iter()
-            .filter(|(_, owner)| owner == caller)
-            .count()
-            >= MAX_ITEMS_PER_SENDER
-    {
-        return Some((
-            bus::error::LIMITS_EXCEEDED,
-            format!("one sender may register at most {MAX_ITEMS_PER_SENDER} tray icons"),
-        ));
-    }
-    None
-}
-
-async fn follow_item(
-    connection: &Connection,
-    (service, path): (String, String),
-    sender: &Sender<Message>,
-    key: &str,
-) {
-    enum ItemEvent {
-        Owner(Option<String>),
-        Said(zbus::Message),
-    }
-    // The app can say as much as it likes while who owns its name is asked;
-    // the icon is read again if it said anything then.
-    let mut missed = false;
-    let followed = async {
-        let mut said = Box::pin(
-            bus::signals_of(connection, &service)
-                .await?
-                .map(ItemEvent::Said),
-        );
-        let owners = bus::draining(bus::owners(connection, &service), &mut said, |_| {
-            missed = true;
-        });
-        let owners = owners.await?.map(ItemEvent::Owner);
-        zbus::Result::Ok(futures_util::stream::select(owners, said))
-    };
-    let Ok(told) = followed.await else {
-        return;
-    };
-    if missed {
-        sender.send(Message::Tray(Event::Changed(key.to_owned())));
-    }
-    let mut last_owner: Option<String> = None;
-    let mut told = std::pin::pin!(told);
-    while let Some(told) = told.next().await {
-        match told {
-            ItemEvent::Owner(None) => return,
-            ItemEvent::Owner(Some(owner)) => {
-                if last_owner.as_deref() != Some(owner.as_str()) {
-                    last_owner = Some(owner.clone());
-                    sender.send(Message::Tray(Event::OwnerChanged(key.to_owned(), owner)));
-                }
-            }
-            ItemEvent::Said(signal) => {
-                let header = signal.header();
-                let news = header.path().is_some_and(|said| said.as_str() == path)
-                    && header
-                        .interface()
-                        .is_some_and(|interface| interface.as_str() == ITEM)
-                    && header
-                        .member()
-                        .is_some_and(|member| member.as_str().starts_with("New"));
-                if news {
-                    sender.send(Message::Tray(Event::Changed(key.to_owned())));
-                }
-            }
-        }
-    }
-}
-
-async fn caller_of(proxy: &zbus::fdo::DBusProxy<'_>, service: &str) -> Caller {
-    let denied = Caller {
-        pid: None,
-        app: None,
-        scope: None,
-        allow_host_paths: false,
-    };
-    let Ok(name) = zbus::names::BusName::try_from(service) else {
-        return denied;
-    };
-    let Ok(pid) = proxy.get_connection_unix_process_id(name).await else {
-        return denied;
-    };
-    meridian_loop::off_thread(move || Caller {
-        pid: Some(pid),
-        app: crate::apps::app_of(pid),
-        scope: meridian_desktop::access::scope_unit(pid),
-        allow_host_paths: !meridian_desktop::access::sandboxed(pid),
-    })
-    .await
-    .unwrap_or(denied)
-}
-
-fn tell_compositor(words: &[&str]) {
-    if std::env::var_os("MERIDIAN_SOCKET").is_some() {
-        meridian_control::tell(&words.join("\u{1f}"));
-    }
-}
-
-fn tell_tray_add(key: &str, caller: &Caller) {
-    let pid = caller.pid.unwrap_or(0).to_string();
-    let app = caller
-        .app
-        .as_deref()
-        .filter(|app| !app.is_empty())
-        .unwrap_or("-");
-    let scope = caller
-        .scope
-        .as_deref()
-        .filter(|scope| !scope.is_empty())
-        .unwrap_or("-");
-    tell_compositor(&["tray-item", "add", key, &pid, app, scope]);
-}
-
-fn tell_tray_remove(key: &str) {
-    tell_compositor(&["tray-item", "remove", key]);
-}
-
-fn tell_tray_clear() {
-    tell_compositor(&["tray-item", "clear"]);
-}
-
-fn tooltip_of(properties: &Properties) -> String {
-    let tooltip = get::<(String, Vec<Pixmap>, String, String)>(properties, "ToolTip")
-        .map(|(_, _, title, _)| title)
-        .filter(|title| !title.is_empty())
-        .or_else(|| get::<String>(properties, "Title"))
-        .unwrap_or_default();
-    cut(tooltip, MAX_TEXT_BYTES)
-}
-
-async fn describe(properties: &Properties, theme: String, allow_host_paths: bool) -> Described {
-    let text = |name: &str| get::<String>(properties, name).unwrap_or_default();
-    let status = text("Status");
-    let attention = status == "NeedsAttention";
-    let name = Some(text("AttentionIconName"))
-        .filter(|name| attention && !name.is_empty())
-        .unwrap_or_else(|| text("IconName"));
-    let pixmaps = |name: &str| get::<Vec<Pixmap>>(properties, name).unwrap_or_default();
-    let pixmaps = Some(pixmaps("AttentionIconPixmap"))
-        .filter(|pixmaps| attention && !pixmaps.is_empty())
-        .unwrap_or_else(|| pixmaps("IconPixmap"));
-    let folder = text("IconThemePath");
-    let icon = meridian_loop::off_thread(move || {
-        icon_of(&name, &folder, &theme, &pixmaps, allow_host_paths)
-    })
-    .await
-    .unwrap_or_default();
-    let tooltip = tooltip_of(properties);
-    Described {
-        id: text("Id"),
-        passive: status == "Passive",
-        menu: get::<OwnedObjectPath>(properties, "Menu")
-            .map(|path| path.to_string())
-            .filter(|path| path != "/"),
-        is_menu: get::<bool>(properties, "ItemIsMenu").unwrap_or(false),
-        icon,
-        tooltip,
-    }
-}
-
-fn icon_of(
-    name: &str,
-    folder: &str,
-    theme: &str,
-    pixmaps: &[Pixmap],
-    allow_host_paths: bool,
-) -> Icon {
-    let size = LOOKED_UP;
-    if name.starts_with('/') {
-        if allow_host_paths {
-            return Icon::File(PathBuf::from(name));
-        }
-        tracing::debug!("dropped tray icon path from sandboxed sender: {name}");
-        return pixels_of(pixmaps, size).unwrap_or(Icon::None);
-    }
-    let themed_name = if allow_host_paths || crate::sounds::is_valid_name(name) {
-        name
-    } else {
-        if !name.is_empty() {
-            tracing::debug!("dropped invalid tray icon name from sandboxed sender: {name}");
-        }
-        ""
-    };
-    if !themed_name.is_empty() {
-        if meridian_icons::IconTheme::cached(theme)
-            .find(themed_name, size, 1)
-            .is_some()
-        {
-            return Icon::Named(themed_name.to_owned());
-        }
-        if allow_host_paths
-            && !folder.is_empty()
-            && let Some(file) = meridian_icons::in_folder(Path::new(folder), themed_name, size, 1)
-        {
-            return Icon::File(file);
-        }
-    }
-    pixels_of(pixmaps, size).unwrap_or_else(|| {
-        if themed_name.is_empty() {
-            Icon::None
-        } else {
-            Icon::Named(themed_name.to_owned())
-        }
-    })
-}
-
-fn pixels_of(pixmaps: &[Pixmap], size: u32) -> Option<Icon> {
-    let size = i32::try_from(size).ok()?;
-    let (width, height, pixels) = pixmaps
-        .iter()
-        .filter(|(width, height, pixels)| {
-            (1..=LARGEST_PIXMAP).contains(width)
-                && (1..=LARGEST_PIXMAP).contains(height)
-                && usize::try_from(width * height * 4).is_ok_and(|needed| pixels.len() >= needed)
-        })
-        .min_by_key(|(width, _, _)| {
-            if *width >= size {
-                *width - size
-            } else {
-                // Scaling up blurs more than scaling down.
-                (size - *width) * 4
-            }
-        })?;
-    let count = usize::try_from(width * height).ok()?;
-    let premultiplied = pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .take(count)
-        .flat_map(|argb| {
-            let [alpha, red, green, blue] = [argb[0], argb[1], argb[2], argb[3]];
-            let times = |channel: u8| {
-                u8::try_from(u16::from(channel) * u16::from(alpha) / 255).unwrap_or(u8::MAX)
-            };
-            [times(blue), times(green), times(red), alpha]
-        })
-        .collect();
-    Some(Icon::Pixels(
-        width.unsigned_abs(),
-        height.unsigned_abs(),
-        premultiplied,
-    ))
-}
-
-async fn menu_items(connection: &Connection, service: &str, path: &str) -> Vec<Value> {
-    let _ = connection
-        .call_method(Some(service), path, Some(DBUSMENU), "AboutToShow", &(0i32,))
-        .await;
-    let layout = (0i32, -1i32, Vec::<&str>::new());
-    let Ok(reply) = connection
-        .call_method(Some(service), path, Some(DBUSMENU), "GetLayout", &layout)
-        .await
-    else {
-        return Vec::new();
-    };
-    let body = reply.body();
-    if body.len() > MAX_MENU_BYTES {
-        tracing::debug!(
-            "tray menu from {service} is {} bytes, past the {MAX_MENU_BYTES}-byte limit",
-            body.len()
-        );
-        return Vec::new();
-    }
-    body.deserialize::<(u32, (i32, Properties, Vec<OwnedValue>))>()
-        .map(|(_, (_, _, children))| described_items(&children))
-        .unwrap_or_default()
-}
-
-fn menu_item(child: &OwnedValue) -> Option<(i32, Properties, Vec<OwnedValue>)> {
-    let child = child.try_clone().ok()?;
-    let child = match zvariant::Value::from(child) {
-        zvariant::Value::Value(inner) => OwnedValue::try_from(*inner).ok()?,
-        value => OwnedValue::try_from(value).ok()?,
-    };
-    child.try_into().ok()
-}
-
-fn described_items(children: &[OwnedValue]) -> Vec<Value> {
-    let mut remaining = MAX_MENU_ITEMS;
-    described_items_within(children, &mut remaining, 0)
-}
-
-fn described_items_within(
-    children: &[OwnedValue],
-    remaining: &mut usize,
-    depth: usize,
-) -> Vec<Value> {
-    if depth >= MAX_MENU_DEPTH || *remaining == 0 {
-        return Vec::new();
-    }
-    let mut items = Vec::new();
-    for child in children {
-        if *remaining == 0 {
-            break;
-        }
-        let Some((id, properties, grandchildren)) = menu_item(child) else {
-            continue;
-        };
-        let flag = |name: &str, fallback: bool| get::<bool>(&properties, name).unwrap_or(fallback);
-        let text = |name: &str| get::<String>(&properties, name).unwrap_or_default();
-        if !flag("visible", true) {
-            continue;
-        }
-        *remaining -= 1;
-        if text("type") == "separator" {
-            items.push(json!({"separator": true}));
-            continue;
-        }
-        let label = without_mnemonics(&cut(text("label"), MAX_TEXT_BYTES));
-        let mut item = if text("children-display") == "submenu" || !grandchildren.is_empty() {
-            let submenu = described_items_within(&grandchildren, remaining, depth + 1);
-            json!({"label": label, "submenu": submenu})
-        } else {
-            json!({"id": id.to_string(), "label": label})
-        };
-        if !text("toggle-type").is_empty() {
-            item["checked"] = json!(get::<i32>(&properties, "toggle-state") == Some(1));
-        }
-        if !flag("enabled", true) {
-            item["enabled"] = json!(false);
-        }
-        items.push(item);
-    }
-    items
-}
-
-fn without_mnemonics(label: &str) -> String {
-    let mut plain = String::with_capacity(label.len());
-    let mut characters = label.chars().peekable();
-    while let Some(character) = characters.next() {
-        if character == '_' {
-            if characters.peek() == Some(&'_') {
-                characters.next();
-                plain.push('_');
-            }
-            continue;
-        }
-        plain.push(character);
-    }
-    plain
 }
 
 #[cfg(test)]
