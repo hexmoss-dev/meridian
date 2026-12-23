@@ -139,8 +139,16 @@ impl Painter<'_> {
         }
         let bent = window.motion.and_then(|motion| motion.bent(self.now));
         if let (Some(lamp), Some(along)) = (&window.lamp, bent) {
+            let start = self.elements.len();
             let bands = lamp.elements(self.place, along, self.now, self.target.sdr);
             self.elements.extend(bands);
+            if lamp.has_backdrop() {
+                self.pending_lamps.push(super::PendingLamp {
+                    window: window.id,
+                    range: start..self.elements.len(),
+                    along,
+                });
+            }
             return;
         }
         let reshaping = window.motion.and_then(|motion| motion.reshaping(self.now));

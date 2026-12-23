@@ -614,3 +614,195 @@ fn re_minimizing_during_unbend_glass_tail_still_bends_with_magic_lamp() {
         "re-minimizing during the unbend glass-fade tail must still bend with Magic Lamp"
     );
 }
+
+fn find_warped_green_row(shot: &Image, width: i32) -> Option<(i32, i32, i32)> {
+    let is_green = |px: [u8; 3]| px[1] > 180 && px[0] < 60 && px[2] < 80;
+    for y in (60..420).step_by(4) {
+        let mut first = None;
+        let mut last = 0;
+        let mut count = 0;
+        for x in 0..width {
+            if is_green(shot.pixel(x, y)) {
+                first.get_or_insert(x);
+                last = x;
+                count += 1;
+            }
+        }
+        if let Some(start) = first
+            && count >= 60
+            && last - start + 1 >= 60
+            && count * 10 >= (last - start + 1) * 8
+        {
+            return Some((y, start, last));
+        }
+    }
+    None
+}
+
+fn open_live_sidebar_window(
+    session: &Session,
+) -> (support::canvas::Painted, meridian::control::WindowInfo) {
+    use std::num::NonZeroU32;
+
+    use meridian_canvas::{Contrast, Edit, Glass, Group, NodeData, NodeId, Rect, Rectangle};
+
+    let node_id = |n: u32| NodeId(NonZeroU32::new(n).expect("non-zero node id"));
+    let rect_node = |x: f32, y: f32, width: f32, height: f32, color: [f32; 4]| {
+        NodeData::Rectangle(Rectangle {
+            rect: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            radii: [0.0; 4],
+            color,
+            bottom: None,
+            border: None,
+        })
+    };
+    let mut win = support::canvas::Painted::window(session.connect(), "lamp-live-sidebar", 0);
+    win.edit(&[
+        Edit::Size {
+            width: 480,
+            height: 280,
+        },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: rect_node(0.0, 0.0, 480.0, 280.0, [0.10, 0.12, 0.16, 1.0]),
+        },
+        Edit::Node {
+            id: node_id(3),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 240.0,
+                    height: 280.0,
+                },
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [true; 4],
+                behind_window: true,
+            }),
+        },
+        Edit::Node {
+            id: node_id(4),
+            node: rect_node(0.0, 0.0, 240.0, 280.0, [0.12, 0.14, 0.18, 0.25]),
+        },
+        Edit::Node {
+            id: node_id(5),
+            node: rect_node(240.0, 0.0, 240.0, 280.0, [0.10, 0.85, 0.20, 1.0]),
+        },
+        Edit::Children {
+            group: node_id(1),
+            children: vec![node_id(2), node_id(3), node_id(4), node_id(5)],
+        },
+        Edit::Root(Some(node_id(1))),
+    ]);
+    let info = session.wait_window("lamp-live-sidebar");
+    (win, info)
+}
+
+fn capture_warped_sidebar_and_page(
+    session: &Session,
+    label: &str,
+    outside_ok: impl Fn([u8; 3]) -> bool,
+) -> ([u8; 3], [u8; 3]) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        assert!(Instant::now() < deadline, "never captured {label}");
+        let shot = session.screenshot();
+        if let Some((y, gx0, gx1)) = find_warped_green_row(&shot, session.size.0) {
+            let width = gx1 - gx0 + 1;
+            let sx = gx0 - width / 2;
+            let px = gx0 + width / 2;
+            if sx >= 0 && outside_ok(shot.pixel(40, y)) {
+                return (shot.pixel(sx, y), shot.pixel(px, y));
+            }
+        }
+    }
+}
+
+#[test]
+fn magic_lamp_behind_window_sidebar_reflects_live_backdrop_changes_mid_animation() {
+    use meridian::geometry::Size;
+    use support::toplevels::Dock;
+
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+        config.desktop.animations = Animations {
+            enabled: true,
+            speed: 0.12,
+            minimize: MinimizeEffect::MagicLamp,
+            reduced: false,
+        };
+    });
+    let (_blue_c, blue_w) = session.open_window(
+        Solid::new("bg-blue", 0x20_40E0)
+            .decorations(Decorations::Client)
+            .size(800, 500),
+    );
+    session.move_window(blue_w.id, 0, 0);
+    let (_red_c, red_w) = session.open_window(
+        Solid::new("bg-red", 0xE0_2020)
+            .decorations(Decorations::Client)
+            .size(800, 500),
+    );
+    session.move_window(red_w.id, 0, 0);
+
+    let dock = Dock::with_bar(session.connect());
+    let (_win, info) = open_live_sidebar_window(&session);
+    session.move_window(info.id, 260, 40);
+    wait_until(
+        || dock.knows("lamp-live-sidebar"),
+        "dock told of lamp-live-sidebar",
+    );
+    dock.show_icon("lamp-live-sidebar", (100, 4, 40, 40));
+    wait_until(
+        || session.window(info.id).icon.is_some(),
+        "dock icon placed",
+    );
+    session.settle();
+
+    let rest_sidebar = session.screenshot().pixel(360, 120);
+    assert!(
+        rest_sidebar[0] > rest_sidebar[2] + 60,
+        "resting behind_window sidebar over red backdrop must be reddish: {rest_sidebar:?}"
+    );
+
+    session.minimize(info.id, Switch::On);
+    let (red_sidebar, red_page) =
+        capture_warped_sidebar_and_page(&session, "initial mid-bend frame", |px| px[0] > 160);
+    assert!(
+        red_sidebar[0] > red_sidebar[2] + 60,
+        "warped sidebar before swap must reflect live red backdrop: {red_sidebar:?}"
+    );
+    assert!(
+        red_page[1] > 180 && red_page[0] < 60 && red_page[2] < 80,
+        "warped opaque green page must remain green: {red_page:?}"
+    );
+
+    session.focus(blue_w.id);
+    let (blue_sidebar, blue_page) = capture_warped_sidebar_and_page(
+        &session,
+        "post-swap mid-bend frame over blue backdrop",
+        |px| px[2] > px[0] + 80,
+    );
+    assert!(
+        blue_sidebar[2] > blue_sidebar[0] + 60,
+        "warped behind_window sidebar must reflect live blue backdrop mid-animation instead of stale start-frame red: {blue_sidebar:?}"
+    );
+    assert!(
+        blue_page[1] > 180 && blue_page[0] < 60 && blue_page[2] < 80,
+        "warped opaque green page must stay unchanged after backdrop swap: {blue_page:?}"
+    );
+}

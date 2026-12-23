@@ -39,26 +39,67 @@ impl Gpu {
         .ok()
     }
 
-    /// As [`Gpu::snapshot`], its glass showing real blurred desktop behind
-    /// `behind_window` panes and internal content behind intra-window panes,
-    /// for a picture shown bent where no live glass can run under it.
+    /// As [`Gpu::snapshot`], glazing intra-window glass into the snapshot and
+    /// punching out `behind_window` panes for live screen-space backdrop
+    /// sampling during Magic Lamp animations (falling back to start-frame
+    /// desktop baking when a pane cannot use live sampling).
     pub fn glazed_snapshot(&mut self, shell: &mut Shell, id: WindowId) -> Option<Snapshot> {
         if !shell.desktop.glass {
             return self.snapshot(shell, id);
         }
         let blocked = shell.modal_child(id).is_some();
         let output = window_output(shell, id);
-        let (backdrop, clear, scale) = match output {
-            Some(ref output) => {
-                snapshot::desktop_backdrop(&mut self.renderer, &self.assets, shell, id, output)
-            }
-            None => (Vec::new(), [0.0; 4], largest_scale(shell)),
-        };
+        let scale = output
+            .as_ref()
+            .map_or_else(|| largest_scale(shell), Output::current_scale);
         let (glazed, canvases) = {
             let (glazed, canvases) = glass_surfaces(shell);
             (glazed.into_owned(), canvases.into_owned())
         };
         let optics = shell.desktop.app_optics;
+        let window = shell.windows.iter_mut().find(|window| window.id == id)?;
+        match Snapshot::for_lamp(
+            &mut self.renderer,
+            &self.assets,
+            (&shell.desktop.look, &shell.typesetter),
+            window,
+            blocked,
+            scale,
+            (&glazed, &canvases, optics),
+        ) {
+            Ok(Some(snapshot)) => Some(snapshot),
+            Ok(None) => self.glazed_snapshot_fallback(
+                shell,
+                id,
+                output.as_ref(),
+                (blocked, scale),
+                (&glazed, &canvases, optics),
+            ),
+            Err(error) => {
+                warn_gpu("could not take a snapshot of a window", &error);
+                None
+            }
+        }
+    }
+
+    fn glazed_snapshot_fallback(
+        &mut self,
+        shell: &mut Shell,
+        id: WindowId,
+        output: Option<&Output>,
+        (blocked, scale): (bool, f64),
+        glass: (
+            &[WlSurface],
+            &[WlSurface],
+            meridian_renderer::glass::pane::Optics,
+        ),
+    ) -> Option<Snapshot> {
+        let (backdrop, clear, scale) = match output {
+            Some(output) => {
+                snapshot::desktop_backdrop(&mut self.renderer, &self.assets, shell, id, output)
+            }
+            None => (Vec::new(), [0.0; 4], scale),
+        };
         let window = shell.windows.iter_mut().find(|window| window.id == id)?;
         let built = if output.is_some() {
             Snapshot::with_backdrop(
@@ -68,7 +109,7 @@ impl Gpu {
                 window,
                 blocked,
                 scale,
-                (&glazed, &canvases, optics),
+                glass,
                 (backdrop, clear),
             )
         } else {
@@ -79,7 +120,7 @@ impl Gpu {
                 window,
                 blocked,
                 scale,
-                (&glazed, &canvases, optics),
+                glass,
             )
         };
         built

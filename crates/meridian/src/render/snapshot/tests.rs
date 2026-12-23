@@ -143,3 +143,94 @@ fn workspace_thumbnail_paints_at_native_output_scale_and_downscales_on_rotated_o
         pixel(80, 77)
     );
 }
+
+#[test]
+fn punch_out_backdrops_carves_floor_under_sidebar_while_keeping_foreground_and_corners() {
+    let win_rect = Rectangle::<f64, Physical>::new((20.0, 20.0).into(), (480.0, 280.0).into());
+    let hole = Rectangle::<i32, Physical>::new((20, 20).into(), (240, 280).into());
+    let inner_holes: Vec<_> = straight_interior_rects(win_rect, [16.0; 4], false)
+        .into_iter()
+        .filter_map(|strip| strip.intersection(hole))
+        .collect();
+    let collected = vec![CollectedPane {
+        marker: 1,
+        content_floor: 3,
+        hole,
+        inner_holes,
+        pane: BackdropPane {
+            rect: Rectangle::new((0.0, 0.0).into(), (240.0, 280.0).into()),
+            radii: [0.0; 4],
+            opacity: 1.0,
+            contrast: Contrast::None,
+            frost: 4,
+        },
+        clip: Some((
+            Rectangle::new((0.0, 0.0).into(), (480.0, 280.0).into()),
+            [16.0; 4],
+        )),
+    }];
+
+    let fg_id = Id::new();
+    let marker_id = Id::new();
+    let floor_id = Id::new();
+    let content_floor_id = Id::new();
+    let corner_border_id = Id::new();
+
+    let mut floor = Element::new(
+        floor_id,
+        Rectangle::new((20, 20).into(), (480, 280).into()),
+        Draw::Solid([0.1, 0.1, 0.1, 1.0]),
+    );
+    floor.opaque = vec![floor.geometry];
+
+    let elements = vec![
+        Element::new(fg_id, hole, Draw::Solid([0.1, 0.1, 0.1, 0.25])),
+        Element::new(
+            marker_id,
+            Rectangle::new((20, 20).into(), (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        floor,
+        Element::new(
+            content_floor_id,
+            Rectangle::new((20, 20).into(), (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        Element::new(
+            corner_border_id,
+            Rectangle::new((18, 18).into(), (20, 20).into()),
+            Draw::Solid([0.0, 0.0, 0.0, 0.5]),
+        ),
+    ];
+
+    let punched = punch_out_backdrops(elements, &collected);
+    let fg = punched.iter().find(|el| el.id == fg_id).expect("fg kept");
+    assert_eq!(fg.area(), Some(hole));
+    assert!(punched.iter().any(|el| el.id == marker_id));
+    assert!(punched.iter().any(|el| el.id == content_floor_id));
+
+    let floor_pieces: Vec<_> = punched
+        .iter()
+        .filter(|el| el.id == floor_id)
+        .filter_map(Element::area)
+        .collect();
+    assert_eq!(
+        floor_pieces,
+        vec![Rectangle::new((260, 20).into(), (240, 280).into())],
+        "floor under behind_window sidebar must be removed while keeping right page intact"
+    );
+    let floor_el = punched.iter().find(|el| el.id == floor_id).unwrap();
+    assert_eq!(
+        floor_el.opaque,
+        vec![Rectangle::new((260, 20).into(), (240, 280).into())]
+    );
+
+    let corner = punched
+        .iter()
+        .find(|el| el.id == corner_border_id)
+        .expect("curved corner border/shadow must not be clipped out");
+    assert_eq!(
+        corner.area(),
+        Some(Rectangle::new((18, 18).into(), (20, 20).into()))
+    );
+}

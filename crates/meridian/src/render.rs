@@ -257,6 +257,12 @@ fn cursor_for_output(shell: &Shell, output: &Output) -> (cursor::CursorImage, Po
     (shell.cursor.shown(), shell.pointer)
 }
 
+struct PendingLamp {
+    window: WindowId,
+    range: Range<usize>,
+    along: f64,
+}
+
 struct Painter<'a> {
     renderer: &'a mut Renderer,
     assets: &'a Assets,
@@ -266,6 +272,7 @@ struct Painter<'a> {
     target: &'a Target,
     now: Instant,
     elements: Vec<OutputElement>,
+    pending_lamps: Vec<PendingLamp>,
     blackout: Option<&'a [WindowId]>,
     rounded: Option<f64>,
     corner_scale: f32,
@@ -318,6 +325,7 @@ impl<'a> Painter<'a> {
             target,
             now,
             elements: Vec::new(),
+            pending_lamps: Vec::new(),
             blackout: None,
             rounded: None,
             corner_scale: look.corner_scale,

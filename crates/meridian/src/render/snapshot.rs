@@ -3,13 +3,16 @@
 
 use std::time::Instant;
 
-use meridian_renderer::glass::pane::Optics;
+use foldhash::HashMap;
+use meridian_renderer::glass::pane::{Contrast, Optics};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
-use wayland_server::protocol::wl_surface::WlSurface;
+use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 use super::{Assets, OutputElement, Painter, Place, edges, shadow::Shadows, target::Target, whole};
 use crate::{
     animation::Pose,
+    canvas::with_canvas,
+    compositor::with_states,
     geometry::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     outputs::Output,
     renderer,
@@ -23,6 +26,23 @@ use crate::{
 };
 
 const CLEAR: [f32; 4] = [0.0; 4];
+// Real app windows carry at most two docked sidebars (navigation and info).
+pub(crate) const MAX_LAMP_BACKDROPS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BackdropPane {
+    pub(crate) rect: Rectangle<f64, Logical>,
+    pub(crate) radii: [f64; 4],
+    pub(crate) opacity: f32,
+    pub(crate) contrast: Contrast,
+    pub(crate) frost: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct LampBackdrop {
+    pub(crate) panes: Vec<BackdropPane>,
+    pub(crate) clip: Option<(Rectangle<f64, Logical>, [f64; 4])>,
+}
 
 #[derive(Debug)]
 pub struct Snapshot {
@@ -30,6 +50,7 @@ pub struct Snapshot {
     texture: Texture,
     pose: Pose,
     area: Rectangle<i32, Logical>,
+    backdrop: LampBackdrop,
 }
 
 impl Snapshot {
@@ -135,6 +156,70 @@ impl Snapshot {
         )
     }
 
+    /// Draws a window for Magic Lamp minimize/unminimize: glazes intra-window
+    /// glass panes into the snapshot while punching out full-opacity
+    /// `behind_window` panes so `lamp_backdrop` can sample the live
+    /// screen-space blurred backdrop every frame.
+    ///
+    /// Returns `Ok(None)` when a `behind_window` pane cannot use live sampling
+    /// (more than `MAX_LAMP_BACKDROPS` panes, partial opacity, fade, or clear
+    /// lens), letting the caller fall back to [`Snapshot::with_backdrop`].
+    ///
+    /// # Errors
+    /// When the renderer cannot make or draw into the texture.
+    pub fn for_lamp(
+        renderer: &mut Renderer,
+        assets: &Assets,
+        look: (&Look, &Typesetter),
+        window: &mut Window,
+        blocked: bool,
+        scale: f64,
+        glass: (&[WlSurface], &[WlSurface], Optics),
+    ) -> Result<Option<Self>, VulkanError> {
+        let (glazed, canvases, optics) = glass;
+        let PaintedWindow {
+            pose,
+            frame,
+            area,
+            size,
+            place,
+            elements,
+        } = paint_window_snapshot(renderer, assets, look, window, blocked, scale);
+        let frame_origin_px = place.physical(frame.loc.to_f64());
+        let (mut elements, backdrop) = match collect_lamp_backdrops(
+            &elements,
+            canvases,
+            frame_origin_px,
+            scale,
+            look.0.simple_corners,
+        ) {
+            LampBackdropPlan::Fallback => return Ok(None),
+            LampBackdropPlan::None => (elements, LampBackdrop::default()),
+            LampBackdropPlan::Live(collected) => {
+                let clip = collected.iter().find_map(|item| item.clip);
+                let panes = collected.iter().map(|item| item.pane).collect();
+                let punched = punch_out_backdrops(elements, &collected);
+                (punched, LampBackdrop { panes, clip })
+            }
+        };
+        super::glass::frost_alone(
+            renderer,
+            &Target::SDR,
+            size,
+            scale,
+            (glazed, canvases),
+            optics,
+            &mut elements,
+        );
+        Ok(Some(Self {
+            id: Id::new(),
+            texture: draw(renderer, size, elements)?,
+            pose,
+            area: Rectangle::new(area.loc - frame.loc, area.size),
+            backdrop,
+        }))
+    }
+
     fn glazed(
         renderer: &mut Renderer,
         assets: &Assets,
@@ -144,24 +229,21 @@ impl Snapshot {
         scale: f64,
         glaze: impl FnOnce(&mut Renderer, Size<i32, Physical>, &mut Vec<OutputElement>),
     ) -> Result<Self, VulkanError> {
-        let pose = window.rest_pose();
-        let frame = window.frame();
-        let area = drawn_area(window);
-        let size: Size<i32, Physical> = area.size.to_f64().to_physical(scale).to_i32_ceil();
-        let place = Place {
-            origin: area.loc,
-            scale: Scale::from(scale),
-            area: Some(Rectangle::from_size(size)),
-        };
-        let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
-        painter.window(window, pose, f32::from(u8::from(blocked)));
-        let mut elements = painter.finished();
+        let PaintedWindow {
+            pose,
+            frame,
+            area,
+            size,
+            mut elements,
+            ..
+        } = paint_window_snapshot(renderer, assets, look, window, blocked, scale);
         glaze(renderer, size, &mut elements);
         Ok(Self {
             id: Id::new(),
             texture: draw(renderer, size, elements)?,
             pose,
             area: Rectangle::new(area.loc - frame.loc, area.size),
+            backdrop: LampBackdrop::default(),
         })
     }
 
@@ -202,7 +284,24 @@ impl Snapshot {
             texture: draw(renderer, size, elements)?,
             pose: Pose::at(area, false),
             area: Rectangle::from_size(area.size),
+            backdrop: LampBackdrop::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        texture: Texture,
+        pose: Pose,
+        area: Rectangle<i32, Logical>,
+        backdrop: LampBackdrop,
+    ) -> Self {
+        Self {
+            id: Id::new(),
+            texture,
+            pose,
+            area,
+            backdrop,
+        }
     }
 
     /// How the window showed when it was taken.
@@ -221,6 +320,10 @@ impl Snapshot {
 
     pub(crate) fn texture(&self) -> &Texture {
         &self.texture
+    }
+
+    pub(crate) fn backdrop(&self) -> &LampBackdrop {
+        &self.backdrop
     }
 
     pub(super) fn element(&self, place: Place, pose: Pose) -> OutputElement {
@@ -271,6 +374,44 @@ impl Reshaped {
         );
         element.alpha = pose.alpha * share;
         element
+    }
+}
+
+struct PaintedWindow {
+    pose: Pose,
+    frame: Rectangle<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+    size: Size<i32, Physical>,
+    place: Place,
+    elements: Vec<OutputElement>,
+}
+
+fn paint_window_snapshot(
+    renderer: &mut Renderer,
+    assets: &Assets,
+    look: (&Look, &Typesetter),
+    window: &mut Window,
+    blocked: bool,
+    scale: f64,
+) -> PaintedWindow {
+    let pose = window.rest_pose();
+    let frame = window.frame();
+    let area = drawn_area(window);
+    let size: Size<i32, Physical> = area.size.to_f64().to_physical(scale).to_i32_ceil();
+    let place = Place {
+        origin: area.loc,
+        scale: Scale::from(scale),
+        area: Some(Rectangle::from_size(size)),
+    };
+    let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
+    painter.window(window, pose, f32::from(u8::from(blocked)));
+    PaintedWindow {
+        pose,
+        frame,
+        area,
+        size,
+        place,
+        elements: painter.finished(),
     }
 }
 
@@ -485,6 +626,247 @@ fn drawn_area(window: &Window) -> Rectangle<i32, Logical> {
         frame
     };
     framed.merge(surfaces)
+}
+
+struct CollectedPane {
+    marker: usize,
+    content_floor: usize,
+    hole: Rectangle<i32, Physical>,
+    inner_holes: Vec<Rectangle<i32, Physical>>,
+    pane: BackdropPane,
+    clip: Option<(Rectangle<f64, Logical>, [f64; 4])>,
+}
+
+enum LampBackdropPlan {
+    None,
+    Live(Vec<CollectedPane>),
+    Fallback,
+}
+
+fn frame_relative_logical(
+    rect: Rectangle<f64, Physical>,
+    frame_origin_px: Point<f64, Physical>,
+    scale: f64,
+) -> Rectangle<f64, Logical> {
+    Rectangle::new(
+        Point::from((
+            (rect.loc.x - frame_origin_px.x) / scale,
+            (rect.loc.y - frame_origin_px.y) / scale,
+        )),
+        Size::from((rect.size.w / scale, rect.size.h / scale)),
+    )
+}
+
+fn straight_interior_rects(
+    rect: Rectangle<f64, Physical>,
+    radii: [f64; 4],
+    simple_corners: bool,
+) -> Vec<Rectangle<i32, Physical>> {
+    let left = rect.loc.x;
+    let top = rect.loc.y;
+    let right = rect.loc.x + rect.size.w;
+    let bottom = rect.loc.y + rect.size.h;
+    let half = rect.size.w.min(rect.size.h) / 2.0;
+    let span_of = |radius: f64| {
+        let r = radius.clamp(0.0, half);
+        if r <= 0.0 {
+            0.0
+        } else if simple_corners || r >= half - 0.01 {
+            r.ceil()
+        } else {
+            (r * f64::from(meridian_style::CONTINUOUS)).min(half).ceil()
+        }
+    };
+    let top_span = span_of(radii[0].max(radii[1]));
+    let bottom_span = span_of(radii[2].max(radii[3]));
+    let left_span = span_of(radii[0].max(radii[3]));
+    let right_span = span_of(radii[1].max(radii[2]));
+    let box_i32 = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let (x0, y0, x1, y1) = (
+            x0.round() as i32,
+            y0.round() as i32,
+            x1.round() as i32,
+            y1.round() as i32,
+        );
+        (x1 > x0 && y1 > y0).then(|| Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()))
+    };
+    [
+        box_i32(left, top + top_span, right, bottom - bottom_span),
+        box_i32(left + left_span, top, right - right_span, bottom),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+enum CollectedStatus {
+    Skip,
+    Pane(Box<CollectedPane>),
+    Fallback,
+}
+
+fn build_collected_pane(
+    pane: &crate::render::canvas::GlassPane,
+    (marker, content_floor): (usize, usize),
+    element: &OutputElement,
+    (frame_origin_px, scale, simple_corners): (Point<f64, Physical>, f64, bool),
+) -> CollectedStatus {
+    let opacity = pane.placed.opacity * element.alpha;
+    if opacity <= 0.0 || pane.placed.rect.size.w <= 0.0 || pane.placed.rect.size.h <= 0.0 {
+        return CollectedStatus::Skip;
+    }
+    if pane.frost == 0 || opacity < 0.999 || pane.placed.fade > 0.0 {
+        return CollectedStatus::Fallback;
+    }
+    let Some(clipped) = element
+        .clip
+        .map_or(Some(pane.placed.rect), |clip| {
+            pane.placed.rect.intersection(clip.to_f64())
+        })
+        .filter(|rect| rect.size.w > 0.0 && rect.size.h > 0.0)
+    else {
+        return CollectedStatus::Skip;
+    };
+    let hole = edges(clipped);
+    let inner_holes = match pane.clip {
+        Some((win_rect, win_radii)) => straight_interior_rects(win_rect, win_radii, simple_corners)
+            .into_iter()
+            .filter_map(|strip| strip.intersection(hole))
+            .collect(),
+        None => vec![hole],
+    };
+    let clip = pane.clip.map(|(clip_rect, clip_radii)| {
+        (
+            frame_relative_logical(clip_rect, frame_origin_px, scale),
+            clip_radii.map(|radius| radius / scale),
+        )
+    });
+    CollectedStatus::Pane(Box::new(CollectedPane {
+        marker,
+        content_floor,
+        hole,
+        inner_holes,
+        pane: BackdropPane {
+            rect: frame_relative_logical(clipped, frame_origin_px, scale),
+            radii: pane.placed.radii.map(|radius| radius / scale),
+            opacity,
+            contrast: pane.contrast,
+            frost: pane.frost,
+        },
+        clip,
+    }))
+}
+
+fn collect_surface_backdrops(
+    surface: &WlSurface,
+    elements: &[OutputElement],
+    index_by_id: &HashMap<Id, usize>,
+    ctx: (Point<f64, Physical>, f64, bool),
+    collected: &mut Vec<CollectedPane>,
+) -> bool {
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| {
+            let content_floor = index_by_id
+                .get(&canvas.model.content_floor)
+                .or_else(|| index_by_id.get(&canvas.model.floor))
+                .copied()
+                .unwrap_or(elements.len());
+            for pane in canvas.model.glass.iter().filter(|pane| pane.behind_window) {
+                let Some(&marker) = index_by_id.get(&pane.id) else {
+                    continue;
+                };
+                match build_collected_pane(pane, (marker, content_floor), &elements[marker], ctx) {
+                    CollectedStatus::Pane(built) => {
+                        collected.push(*built);
+                        if collected.len() > MAX_LAMP_BACKDROPS {
+                            return false;
+                        }
+                    }
+                    CollectedStatus::Fallback => return false,
+                    CollectedStatus::Skip => {}
+                }
+            }
+            true
+        })
+        .unwrap_or(true)
+    })
+}
+
+fn collect_lamp_backdrops(
+    elements: &[OutputElement],
+    canvases: &[WlSurface],
+    frame_origin_px: Point<f64, Physical>,
+    scale: f64,
+    simple_corners: bool,
+) -> LampBackdropPlan {
+    let mut index_by_id =
+        HashMap::with_capacity_and_hasher(elements.len(), foldhash::fast::RandomState::default());
+    for (index, element) in elements.iter().enumerate() {
+        index_by_id.entry(element.id).or_insert(index);
+    }
+    let mut collected = Vec::new();
+    for surface in canvases.iter().filter(|surface| surface.is_alive()) {
+        if !collect_surface_backdrops(
+            surface,
+            elements,
+            &index_by_id,
+            (frame_origin_px, scale, simple_corners),
+            &mut collected,
+        ) {
+            return LampBackdropPlan::Fallback;
+        }
+    }
+    if collected.is_empty() {
+        LampBackdropPlan::None
+    } else {
+        LampBackdropPlan::Live(collected)
+    }
+}
+
+fn punch_out_backdrops(
+    elements: Vec<OutputElement>,
+    panes: &[CollectedPane],
+) -> Vec<OutputElement> {
+    let mut out = Vec::with_capacity(elements.len());
+    let mut holes = Vec::new();
+    for (index, element) in elements.into_iter().enumerate() {
+        let Some(area) = element.area() else {
+            out.push(element);
+            continue;
+        };
+        holes.clear();
+        for pane in panes {
+            if index <= pane.marker {
+                continue;
+            }
+            if index < pane.content_floor {
+                if pane.hole.overlaps(area) {
+                    holes.push(pane.hole);
+                }
+            } else {
+                holes.extend(
+                    pane.inner_holes
+                        .iter()
+                        .copied()
+                        .filter(|hole| hole.overlaps(area)),
+                );
+            }
+        }
+        if holes.is_empty() {
+            out.push(element);
+            continue;
+        }
+        for piece in Rectangle::subtract_rects_many([area], holes.iter().copied()) {
+            let mut clipped = element.clone().clipped(piece);
+            clipped.opaque = clipped
+                .opaque
+                .into_iter()
+                .filter_map(|opaque| opaque.intersection(piece))
+                .collect();
+            out.push(clipped);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
