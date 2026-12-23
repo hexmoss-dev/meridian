@@ -19,6 +19,7 @@ use meridian_locale::tr;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
+    time::Instant,
 };
 
 use meridian_applets::{BuiltIn, Lane, Placement};
@@ -209,6 +210,7 @@ enum Message {
     Shown,
     Covered(String, bool),
     Behind(String, f32),
+    ShadeSettle(String),
     Tint(String, Option<Color>),
     Keyboard(bool, bool),
     Layouts(Layouts),
@@ -252,6 +254,12 @@ impl Spot {
     }
 }
 
+#[derive(Default)]
+struct OutputShade {
+    tracker: crate::edge::ShadeTracker,
+    timer: Option<Timer>,
+}
+
 struct Bars {
     sender: Sender<Message>,
     shell: Rc<Shell>,
@@ -260,7 +268,7 @@ struct Bars {
     outputs: Vec<Output>,
     placed: HashMap<String, Vec<Placement>>,
     covered: HashSet<String>,
-    shades: HashMap<String, crate::edge::Shade>,
+    shades: HashMap<String, OutputShade>,
     tints: HashMap<String, Color>,
     kept_on: Option<String>,
     surfaces: HashMap<String, WlSurface>,
@@ -606,6 +614,8 @@ impl Bars {
         self.playback.set_outputs(&self.outputs);
         self.surfaces
             .retain(|name, _| self.outputs.iter().any(|shown| shown.name == *name));
+        self.shades
+            .retain(|name, _| self.outputs.iter().any(|shown| shown.name == *name));
         self.sync_awake_surface();
         self.place();
     }
@@ -773,6 +783,34 @@ impl Bars {
             }
         }
     }
+    fn behind(&mut self, output: String, light: f32) -> bool {
+        let entry = self.shades.entry(output.clone()).or_default();
+        let (changed, wake) = entry.tracker.update_at(light, Instant::now());
+        match wake {
+            Some(wait) => {
+                if entry.timer.is_none() {
+                    entry.timer = Some(self.sender.after(wait, Message::ShadeSettle(output)));
+                }
+            }
+            None => entry.timer = None,
+        }
+        changed
+    }
+
+    fn shade_settle(&mut self, output: &str) -> bool {
+        let Some(entry) = self.shades.get_mut(output) else {
+            return false;
+        };
+        entry.timer = None;
+        let (changed, wake) = entry.tracker.tick_at(Instant::now());
+        if let Some(wait) = wake {
+            entry.timer = Some(
+                self.sender
+                    .after(wait, Message::ShadeSettle(output.to_owned())),
+            );
+        }
+        changed
+    }
 }
 
 impl Component for Bars {
@@ -794,6 +832,8 @@ impl Component for Bars {
         match message {
             Message::Switcher(event) => return self.switcher_heard(event),
             Message::Center(event) => return self.center_heard(event),
+            Message::Behind(output, light) => return self.behind(output, light),
+            Message::ShadeSettle(output) => return self.shade_settle(&output),
             other => self.update(other),
         }
         true
@@ -825,8 +865,10 @@ impl Component for Bars {
             Message::Made(output, surface) => self.made(output, &surface),
             Message::Shown => program::shell_shown(),
             Message::Behind(output, light) => {
-                let shade = self.shades.entry(output).or_default();
-                *shade = shade.after(light);
+                let _ = self.behind(output, light);
+            }
+            Message::ShadeSettle(output) => {
+                let _ = self.shade_settle(&output);
             }
             Message::Tint(output, Some(color)) => {
                 self.tints.insert(output, color);

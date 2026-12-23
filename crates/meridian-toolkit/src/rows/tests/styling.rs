@@ -497,3 +497,53 @@ fn toolbar_search_bar_suffix_and_combo_filter_avoid_nested_app_glass() {
     let filter = keyed(&popup_node, Key::of("search")).expect("combo search filter");
     assert!(filter.look.glass.is_none() && filter.look.box_shadow.is_none());
 }
+
+#[test]
+fn toggle_group_selected_thumb_follows_glass_polarity() {
+    use meridian_style::{Choices, Scheme, Style};
+
+    use crate::view::{Fill, Paint};
+
+    let light_on_dark = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(false);
+    let dark_on_light = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(true);
+
+    let thumb_fill = |style: &Style| {
+        let root = crate::draw::drawn_in_style(
+            super::super::toggle_group(
+                [
+                    super::super::Toggle::text("One", 0),
+                    super::super::Toggle::text("Two", 1),
+                ],
+                Some(0),
+            ),
+            style,
+            240.0,
+            60.0,
+        );
+        keyed(&root, Key::of("thumb"))
+            .expect("selected thumb")
+            .look
+            .fill
+    };
+
+    assert_eq!(
+        thumb_fill(&light_on_dark),
+        Some(Fill::Paint(Paint::Color([1.0, 1.0, 1.0, 0.2]))),
+        "Light Mode over dark glass must not paint a solid white thumb under white ink"
+    );
+    assert_eq!(
+        thumb_fill(&dark_on_light),
+        Some(Fill::Paint(Paint::Color([1.0, 1.0, 1.0, 1.0]))),
+        "Dark Mode over bright glass must paint a solid white thumb under dark ink"
+    );
+}

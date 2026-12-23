@@ -311,8 +311,8 @@ pub enum MinimizeEffect {
     MagicLamp,
 }
 
-/// The glass of the dock, the top bar's islands, the menus, the shell's
-/// cards, and toolkit apps.
+/// The glass of the dock, the top bar, the menus, the shell's cards, and
+/// toolkit apps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Keys)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Glass {
@@ -326,16 +326,16 @@ pub struct Glass {
     /// Renders app glass only on the focused window to reduce GPU and memory
     /// usage on slower devices.
     pub apps_active_only: bool,
-    /// From 0, frosted, to 1, as clear as keeps text over app glass readable:
-    /// app glass blurs what is behind less and darkens it less.
+    /// From 0, frosted, to 1, clear: app glass blurs what is behind less and
+    /// tapers its fill so more shows through.
     #[key(range = 0.0..=1.0)]
     pub apps_clarity: f64,
     /// From 0, straight through, to 1: how far app glass bends what is behind
     /// it along its edges, 0.5 as far as a convex glass edge would.
     #[key(range = 0.0..=1.0)]
     pub apps_refraction: f64,
-    /// From 0, frosted, to 1, as clear as keeps text over glass readable:
-    /// what is behind is blurred less, and dark glass darkens it less.
+    /// From 0, frosted, to 1, clear: shell glass blurs what is behind less and
+    /// tapers its fill so more shows through.
     #[key(range = 0.0..=1.0)]
     pub clarity: f64,
     /// From 0, straight through, to 1: how far glass bends what is behind
@@ -343,11 +343,10 @@ pub struct Glass {
     #[key(range = 0.0..=1.0)]
     pub refraction: f64,
     /// The edges show what lies just outside the glass, compressed into
-    /// them; otherwise what lies further in, folded along the bevel.
+    /// them; otherwise what lies further in, pulled smoothly across the bevel.
     pub refraction_outward: bool,
-    /// The tint of glass, the shell's and what the compositor draws, is
-    /// mixed slightly with the accent color; rims and text are left as
-    /// they are.
+    /// Mixes the accent color slightly into shell, compositor, and app glass
+    /// fills; text stays neutral while optical rims tint from the backdrop.
     pub tint: bool,
     /// From 0, just seen, to 1, the most glass is tinted, which is still
     /// slight.
@@ -424,8 +423,9 @@ pub struct Appearance {
     /// The accent is taken from the wallpaper, a color for each style,
     /// in place of `accent`.
     pub accent_from_wallpaper: bool,
-    /// The dock, the top bar and its menus stay dark in the light style
-    /// too.
+    /// Keeps solid shell surfaces (the dock, the top bar, and their menus)
+    /// dark in the light style when glass is off; with glass on, shell glass
+    /// adapts to what is behind it.
     pub shell_dark: bool,
     /// How round corners are: windows, every part in them and the shell's.
     pub corners: Corners,

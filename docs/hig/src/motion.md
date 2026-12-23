@@ -38,4 +38,8 @@ go, it goes on with the finger's speed to wherever it was headed.
 A wrong password shakes its field for {{#include values.txt:shake}}. Something
 dragged over a place that can open, such as an app's icon over a folder or a
 workspace, rests there {{#include values.txt:spring-loading}} before the
-place opens to take it.
+place opens to take it. When the backdrop behind an adaptive glass surface
+crosses between bright and dark, its text, symbolic icons, spinners, and inset
+fills crossfade together over about 350 ms on a dedicated spring while layout
+animations keep running, with a 500 ms settle cooldown between consecutive
+flips and an immediate snap on first open or under reduced motion.

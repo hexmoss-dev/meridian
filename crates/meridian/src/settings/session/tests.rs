@@ -47,8 +47,8 @@ fn the_accent_is_a_named_one_or_the_wallpaper_s() {
 
 #[test]
 fn shell_dark_keeps_shell_dark_without_changing_app_style() {
-    use meridian_config::groups::{Appearance, Style};
-    let read = |style: Style, shell_dark: bool| {
+    use meridian_config::groups::{Appearance, Glass, Style};
+    let read = |style: Style, shell_dark: bool, glass_enabled: bool| {
         let desktop = read_configured(|config| {
             config
                 .update(|appearance: &mut Appearance| {
@@ -56,6 +56,11 @@ fn shell_dark_keeps_shell_dark_without_changing_app_style() {
                     appearance.shell_dark = shell_dark;
                 })
                 .expect("appearance written");
+            config
+                .update(|glass: &mut Glass| {
+                    glass.enabled = glass_enabled;
+                })
+                .expect("glass written");
         });
         (
             desktop.look.dark,
@@ -63,9 +68,11 @@ fn shell_dark_keeps_shell_dark_without_changing_app_style() {
             desktop.look.shell_is_dark(),
         )
     };
-    assert_eq!(read(Style::Light, false), (false, false, false));
-    assert_eq!(read(Style::Light, true), (false, true, true));
-    assert_eq!(read(Style::Dark, false), (true, false, true));
+    assert_eq!(read(Style::Light, false, false), (false, false, false));
+    assert_eq!(read(Style::Light, true, false), (false, true, true));
+    assert_eq!(read(Style::Light, true, true), (false, true, false));
+    assert_eq!(read(Style::Dark, false, false), (true, false, true));
+    assert_eq!(read(Style::Dark, false, true), (true, false, true));
 }
 
 #[test]

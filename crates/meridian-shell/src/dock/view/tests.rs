@@ -511,6 +511,9 @@ fn dock_plates_keep_neutral_fill_across_polarity_flips_while_dots_follow_ink() {
         type Message = ();
         fn update(&mut self, (): ()) {}
         fn view(&self, cx: &Context) -> Vec<Surface<()>> {
+            let scheme = edge::across_neutral(cx.style(), Edge::Bottom, empty())
+                .min_size(220.0, 64.0)
+                .key("scheme-plate");
             let floating = dock_plate(cx.style(), 17.0).min_size(220.0, 64.0);
             let attached = edge::attached_animated_neutral(
                 cx.style(),
@@ -523,7 +526,7 @@ fn dock_plates_keep_neutral_fill_across_polarity_flips_while_dots_follow_ink() {
             vec![window(
                 "dock-plates",
                 WindowOptions::new(),
-                overlay![floating, attached],
+                overlay![scheme, floating, attached],
             )]
         }
     }
@@ -549,11 +552,19 @@ fn dock_plates_keep_neutral_fill_across_polarity_flips_while_dots_follow_ink() {
         "dock running-app dots and separators must follow adaptive ink polarity"
     );
 
-    // FloatingBar, Floating, and Attached dock looks propagate ON_BAR to sibling icons/dots.
+    // Scheme, FloatingBar, Floating, and Attached dock looks propagate ON_BAR to sibling icons/dots.
+    assert_eq!(foreground(Look::Scheme), Some(ON_BAR));
     assert_eq!(foreground(Look::FloatingBar), Some(ON_BAR));
     assert_eq!(foreground(Look::Floating), Some(ON_BAR));
     assert_eq!(foreground(Look::Attached), Some(ON_BAR));
 
-    // Verify floating and attached neutral dock plates lay out cleanly with glass on.
-    let _driver = Driver::with_size(320.0, 120.0, |_| PlateProbe);
+    // Verify Scheme, floating, and attached neutral dock plates lay out cleanly with glass on.
+    let driver = Driver::with_size(320.0, 120.0, |_| PlateProbe);
+    let scheme_bg = driver
+        .drawn_background_of_key("scheme-plate")
+        .expect("scheme dock plate");
+    assert_eq!(
+        scheme_bg.color,
+        Style::new(Choices::default()).neutral_glass_fill()
+    );
 }

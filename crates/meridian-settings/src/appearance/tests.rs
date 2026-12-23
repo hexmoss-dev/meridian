@@ -208,6 +208,38 @@ fn active_window_only_switch_disables_when_app_glass_is_off() {
 }
 
 #[test]
+fn always_dark_stays_shown_and_disables_while_glass_is_on() {
+    use meridian_config::groups;
+
+    let mut app = AppDriver::new(|_| GlassHarness {
+        glass: groups::Glass {
+            enabled: true,
+            ..groups::Glass::default()
+        },
+        ui: crate::window::Ui::default(),
+    });
+    assert!(app.shows("Always Dark"));
+    assert!(
+        !focusable_names(&mut app)
+            .iter()
+            .any(|name| name == "Always Dark"),
+        "Always Dark must be disabled while Glass is on"
+    );
+
+    app.send(groups::Glass {
+        enabled: false,
+        ..groups::Glass::default()
+    });
+    assert!(app.shows("Always Dark"));
+    assert!(
+        focusable_names(&mut app)
+            .iter()
+            .any(|name| name == "Always Dark"),
+        "Always Dark must enable when Glass is off"
+    );
+}
+
+#[test]
 fn corner_size_slider_tracks_continuous_share_while_dragging_and_snaps_on_release() {
     use meridian_config::groups::Corners;
     use meridian_toolkit::{App, Body, Context, Page};

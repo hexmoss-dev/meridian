@@ -301,7 +301,7 @@ fn track_and_knob<M: 'static>(
     let mut knob = empty()
         .min_size(knob_size, knob_size)
         .radius(meridian_style::control_radius(knob_size))
-        .background(paint::KNOB)
+        .background(Paint::styled(|style| Paint::Color(style.glass_knob())))
         .hover_background(Paint::Color(WHITE))
         .color_transition(Spring::QUICK)
         .styled(|look, style| {

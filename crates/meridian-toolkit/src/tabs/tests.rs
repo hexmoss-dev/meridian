@@ -154,3 +154,41 @@ fn assert_tab_bar_glass_count<M>(
         }
     }
 }
+
+#[test]
+fn style_tab_face_on_glass_reads_glass_dark_ink_not_scheme() {
+    use meridian_style::{Choices, Scheme, Style};
+
+    use crate::view::{Fill, Look, Paint};
+
+    let light_on_dark = Style::new(Choices {
+        scheme: Scheme::Light,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(false);
+    let dark_on_light = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(true);
+
+    let mut dark_backdrop_look = Look::default();
+    super::style_tab_face(&mut dark_backdrop_look, &light_on_dark, true, true);
+    assert_eq!(
+        dark_backdrop_look.fill,
+        Some(Fill::Paint(Paint::Foreground(0.14)))
+    );
+
+    let mut bright_backdrop_look = Look::default();
+    super::style_tab_face(&mut bright_backdrop_look, &dark_on_light, true, true);
+    assert_eq!(
+        bright_backdrop_look.fill,
+        Some(Fill::Paint(Paint::Foreground(0.12)))
+    );
+}

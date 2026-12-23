@@ -227,6 +227,7 @@ enum Message {
     Shown,
     Covered(bool),
     Behind(f32),
+    ShadeSettle,
     /// What came onto the dock since it was last told is to show.
     Arrived,
     Pointer(Option<f32>),
@@ -279,7 +280,8 @@ struct Row {
     told_clear: Option<(Edge, i32)>,
     shown: bool,
     covered: bool,
-    shade: crate::edge::Shade,
+    shade: crate::edge::ShadeTracker,
+    shade_timer: Option<Timer>,
     arriving: bool,
     fit: f32,
     grown: f32,
@@ -352,7 +354,8 @@ impl Row {
             told_clear: None,
             shown: false,
             covered: false,
-            shade: crate::edge::Shade::default(),
+            shade: crate::edge::ShadeTracker::new(),
+            shade_timer: None,
             arriving: false,
             fit: 1.0,
             grown: 1.0,
@@ -703,6 +706,28 @@ impl Row {
         self.shell.screenshots.dock_shows(plate);
         self.send_rectangles(&pieces, &laid, bottom);
     }
+
+    fn behind(&mut self, light: f32) -> bool {
+        let (changed, wake) = self.shade.update_at(light, Instant::now());
+        match wake {
+            Some(wait) => {
+                if self.shade_timer.is_none() {
+                    self.shade_timer = Some(self.sender.after(wait, Message::ShadeSettle));
+                }
+            }
+            None => self.shade_timer = None,
+        }
+        changed
+    }
+
+    fn shade_settle(&mut self) -> bool {
+        self.shade_timer = None;
+        let (changed, wake) = self.shade.tick_at(Instant::now());
+        if let Some(wait) = wake {
+            self.shade_timer = Some(self.sender.after(wait, Message::ShadeSettle));
+        }
+        changed
+    }
 }
 
 impl Component for Row {
@@ -718,6 +743,8 @@ impl Component for Row {
             Message::Pointer(at) => self.pointed(at),
             Message::Zoomed => (self.zoomed(), false),
             Message::Hovered(key, over) => (self.hovered(key, over), false),
+            Message::Behind(light) => (self.behind(light), false),
+            Message::ShadeSettle => (self.shade_settle(), false),
             Message::FileDragged(phase) if phase != meridian_toolkit::DragPhase::Began => {
                 return false;
             }
@@ -792,7 +819,12 @@ impl Component for Row {
                 self.shown = true;
                 crate::program::shell_shown();
             }
-            Message::Behind(light) => self.shade = self.shade.after(light),
+            Message::Behind(light) => {
+                let _ = self.behind(light);
+            }
+            Message::ShadeSettle => {
+                let _ = self.shade_settle();
+            }
             Message::Covered(covered) => {
                 self.covered = covered;
                 for applet in self.programs.values() {

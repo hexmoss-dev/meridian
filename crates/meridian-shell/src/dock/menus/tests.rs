@@ -1,5 +1,6 @@
 use meridian_toolkit::{
     Align, Context, MenuItem, Placed, View, WidgetLayout,
+    style::Style,
     surface::{Component, Surface, WindowOptions, window},
     testing::Driver,
 };

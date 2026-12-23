@@ -2,13 +2,20 @@
 //! and the cards and menus on it, on the shell's glass when glass is on.
 
 use meridian_toolkit::{
-    Align, Insets, Spring, View, WidgetLayout, WidgetLook, WidgetMotion, canvas::Color, column,
-    overlay, style::Tier, surface::WidgetMaterial,
+    Align, Insets, Paint, Spring, View, WidgetLayout, WidgetLook, WidgetMotion, canvas::Color,
+    column, overlay, style::Tier, surface::WidgetMaterial,
 };
 
 pub use meridian_toolkit::style::LOGIN_BACKDROP as BACKDROP;
 
 pub const WHITE: Color = [1.0; 4];
+pub const FOREGROUND: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass(Tier::Card).foreground
+    } else {
+        WHITE
+    })
+});
 /// How much of its color text that matters less is drawn in.
 pub const DIM: f32 = 0.55;
 const CARD_RADIUS: f32 = 18.0;

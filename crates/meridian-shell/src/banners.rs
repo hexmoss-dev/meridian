@@ -271,8 +271,7 @@ impl Component for Showing {
         true
     }
 
-    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
-        let style = cx.style();
+    fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
         if self.hidden || self.shown.is_empty() {
             return Vec::new();
         }
@@ -292,7 +291,7 @@ impl Component for Showing {
                 answer: shown.answer.as_deref(),
                 ..Shown::default()
             };
-            let mut view = notice::view(style, &shown.notice, drawn, WIDTH, &heard)
+            let mut view = notice::view(&shown.notice, drawn, WIDTH, &heard)
                 .min_size(WIDTH, 0.0)
                 .max_width(WIDTH)
                 .on_hover(move |on| Message::Pointed(id, on))

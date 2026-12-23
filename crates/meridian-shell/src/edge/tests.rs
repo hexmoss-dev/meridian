@@ -1,4 +1,13 @@
-use super::{Shade, text_on};
+use std::time::{Duration, Instant};
+
+use meridian_toolkit::{
+    Context, Widget, WidgetLayout, empty,
+    style::{Choices, SWITCH_SETTLE, Scheme, Style},
+    surface::{Component, Surface, WindowOptions, window},
+    testing::Driver,
+};
+
+use super::{ATTACHED_RADIUS, Edge, Shade, ShadeTracker, across_neutral, attached, text_on};
 
 #[test]
 fn a_colour_chosen_has_the_text_most_seen_on_it() {
@@ -12,9 +21,98 @@ fn a_colour_chosen_has_the_text_most_seen_on_it() {
 }
 
 #[test]
-fn plateless_shade_reuses_shared_glass_hysteresis_thresholds() {
-    assert_eq!(Shade::Dark.after(157.0 / 255.0), Shade::Dark);
-    assert_eq!(Shade::Dark.after(158.0 / 255.0), Shade::Light);
-    assert_eq!(Shade::Light.after(123.0 / 255.0), Shade::Light);
-    assert_eq!(Shade::Light.after(122.0 / 255.0), Shade::Dark);
+fn plateless_shade_tracker_enforces_hysteresis_and_settle_cooldown() {
+    let t0 = Instant::now();
+    let mut tracker = ShadeTracker::new();
+    assert_eq!(tracker.shade(), Shade::Dark);
+
+    // Mid-band below threshold stays dark and seeds the hysteresis band.
+    assert_eq!(tracker.update_at(157.0 / 255.0, t0), (false, None));
+    assert_eq!(tracker.shade(), Shade::Dark);
+
+    // Crossing 158 flips to light immediately with no pending wake.
+    let t1 = t0 + Duration::from_millis(50);
+    assert_eq!(tracker.update_at(158.0 / 255.0, t1), (true, None));
+    assert_eq!(tracker.shade(), Shade::Light);
+
+    // Inside hysteresis band (123..=157) holds light without flicker.
+    assert_eq!(
+        tracker.update_at(123.0 / 255.0, t1 + Duration::from_millis(100)),
+        (false, None)
+    );
+    assert_eq!(tracker.shade(), Shade::Light);
+
+    // Reversal within SWITCH_SETTLE is deferred with a wake duration and
+    // cancels if the backdrop returns bright before 500 ms.
+    let (changed, wake) = tracker.update_at(122.0 / 255.0, t1 + Duration::from_millis(100));
+    assert!(!changed);
+    assert_eq!(wake, Some(Duration::from_millis(400)));
+    assert_eq!(tracker.shade(), Shade::Light);
+    assert_eq!(
+        tracker.update_at(200.0 / 255.0, t1 + Duration::from_millis(200)),
+        (false, None)
+    );
+
+    // Sustained reversal commits via tick_at once SWITCH_SETTLE elapses.
+    let (changed, wake) = tracker.update_at(122.0 / 255.0, t1 + Duration::from_millis(250));
+    assert!(!changed);
+    assert_eq!(wake, Some(Duration::from_millis(250)));
+    assert_eq!(
+        tracker.tick_at(t1 + Duration::from_millis(499)),
+        (false, Some(Duration::from_millis(1)))
+    );
+    assert_eq!(tracker.shade(), Shade::Light);
+    assert_eq!(tracker.tick_at(t1 + SWITCH_SETTLE), (true, None));
+    assert_eq!(tracker.shade(), Shade::Dark);
+}
+
+#[test]
+fn across_neutral_uses_neutral_glass_fill_and_attached_respects_shadows() {
+    struct EdgeProbe(Choices);
+    impl Component for EdgeProbe {
+        type Message = ();
+        fn choices(&self, _session: Choices) -> Choices {
+            self.0
+        }
+        fn update(&mut self, (): ()) {}
+        fn view(&self, cx: &Context) -> Vec<Surface<()>> {
+            let neutral = across_neutral(cx.style(), Edge::Bottom, empty())
+                .min_size(200.0, 48.0)
+                .key("neutral-across");
+            let hung = attached(cx.style(), Edge::Top, ATTACHED_RADIUS, 36.0, empty())
+                .min_size(200.0, 36.0)
+                .key("attached-bar");
+            vec![window(
+                "edge-probe",
+                WindowOptions::new(),
+                meridian_toolkit::column![neutral, hung],
+            )]
+        }
+    }
+
+    let glass_choices = Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        shadows: false,
+        ..Choices::default()
+    };
+    let glass_style = Style::new(glass_choices);
+    let driver = Driver::with_size(320.0, 160.0, move |_| EdgeProbe(glass_choices));
+    let bg = driver
+        .drawn_background_of_key("neutral-across")
+        .expect("neutral across fill");
+    assert_eq!(bg.color, glass_style.neutral_glass_fill());
+
+    let opaque_choices = Choices {
+        scheme: Scheme::Dark,
+        glass: false,
+        shadows: true,
+        ..Choices::default()
+    };
+    let opaque_style = Style::new(opaque_choices);
+    let opaque_driver = Driver::with_size(320.0, 160.0, move |_| EdgeProbe(opaque_choices));
+    let opaque_bg = opaque_driver
+        .drawn_background_of_key("neutral-across")
+        .expect("opaque across fill");
+    assert_eq!(opaque_bg.color, opaque_style.dialog.background);
 }

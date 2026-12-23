@@ -97,6 +97,15 @@ fn indexed_rows_resolve_to_their_pages_and_keys() {
         ("behaviour", "num lock", "num-lock-at-start"),
         ("displays", "variable refresh", "variable-refresh-rate"),
         ("displays", "hdr", "hdr"),
+        ("appearance", "clarity", "glass-clarity"),
+        ("appearance", "refraction", "glass-refraction"),
+        ("appearance", "bend outward", "glass-refraction-outward"),
+        ("appearance", "tint strength", "glass-tint-strength"),
+        (
+            "appearance",
+            "surface tint strength",
+            "surface-tint-strength",
+        ),
     ];
     for (page_name, query, expected_key) in cases {
         assert!(

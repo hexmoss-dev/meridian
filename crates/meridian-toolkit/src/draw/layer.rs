@@ -243,7 +243,18 @@ impl Drawing<'_> {
         drawn: bool,
         ids: &mut Vec<NodeId>,
     ) {
-        let Some(recolor) = node.look.recolor.filter(|_| !self.mode.snap_color) else {
+        let own_recolor = node
+            .look
+            .recolor
+            .map(|own| {
+                if self.mode.recolor_all {
+                    self.recolor.unwrap_or(own)
+                } else {
+                    own
+                }
+            })
+            .filter(|_| !self.mode.snap_color);
+        let Some(recolor) = own_recolor else {
             node.sent.background_leaving = None;
             if let Some(recolor) = self.recolor.filter(|_| !self.mode.snap_color)
                 && let Some(background) = background

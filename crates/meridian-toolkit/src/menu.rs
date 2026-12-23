@@ -422,7 +422,7 @@ fn submenu_trigger_row<M: Clone + 'static>(
     let name = item.label.clone();
     let text = label(item.label);
     let text = if item.destructive {
-        text.color(crate::paint::DESTRUCTIVE_TEXT)
+        text.color(crate::paint::GLASS_DESTRUCTIVE_TEXT)
     } else {
         text
     };
@@ -758,7 +758,7 @@ fn submenu_popup_row<M: Clone + 'static>(
     let name = item.label.clone();
     let text = label(item.label);
     let text = if item.destructive {
-        text.color(crate::paint::DESTRUCTIVE_TEXT)
+        text.color(crate::paint::GLASS_DESTRUCTIVE_TEXT)
     } else {
         text
     };
@@ -814,7 +814,7 @@ fn item_row<M: Clone + 'static>(
     let name = item.label.clone();
     let text = label(item.label);
     let text = if item.destructive {
-        text.color(crate::paint::DESTRUCTIVE_TEXT)
+        text.color(crate::paint::GLASS_DESTRUCTIVE_TEXT)
     } else {
         text
     };
@@ -948,7 +948,7 @@ fn strip_row<M: Clone + 'static>(
         } else {
             let text = label(item.label.clone());
             let text = if item.destructive {
-                text.color(crate::paint::DESTRUCTIVE_TEXT)
+                text.color(crate::paint::GLASS_DESTRUCTIVE_TEXT)
             } else {
                 text
             };

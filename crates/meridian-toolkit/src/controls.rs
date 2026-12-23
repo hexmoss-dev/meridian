@@ -389,12 +389,17 @@ pub(crate) const WASH_HOVER: f32 = 0.5;
 pub(crate) const WASH_CHOSEN_HOVER: f32 = 1.4;
 pub(crate) const ACTIVE_PRESSED: f32 = 1.8;
 
-pub(crate) fn active(look: &mut Look, style: &Style, on_glass: bool) {
-    let soft = style.accent.soft;
+pub(crate) fn active(look: &mut Look, style: &Style, on_glass: bool, on_app_glass: bool) {
+    let accent = if (on_glass && style.glass) || on_app_glass {
+        style.glass_accent()
+    } else {
+        style.accent
+    };
+    let soft = accent.soft;
     look.fill = Some(soft.into());
     look.hovered = Some(meridian_style::alpha(soft, WASH_CHOSEN_HOVER).into());
     look.pressed = Some(meridian_style::alpha(soft, ACTIVE_PRESSED).into());
-    look.foreground = Some(style.accent.color.into());
+    look.foreground = Some(accent.color.into());
     if on_glass {
         inset(look, style);
     }
@@ -456,7 +461,8 @@ pub(crate) fn app_glass_toned(look: &mut Look, token: meridian_style::Glass) {
 
 pub(crate) fn app_glass_active_toggle(look: &mut Look, style: &Style) {
     let glass = style.app_glass_surface(Tier::Bar);
-    let soft = style.accent.soft;
+    let accent = style.glass_accent();
+    let soft = accent.soft;
     let fill = over_glass_fill(glass.fill, soft, soft[3]);
     let hover = over_glass_fill(glass.fill, soft, (soft[3] * WASH_CHOSEN_HOVER).min(0.6));
     let pressed = over_glass_fill(glass.fill, soft, (soft[3] * ACTIVE_PRESSED).min(0.75));
@@ -467,7 +473,7 @@ pub(crate) fn app_glass_active_toggle(look: &mut Look, style: &Style) {
     look.fill = Some(fill.into());
     look.hovered = Some(hover.into());
     look.pressed = Some(pressed.into());
-    look.foreground = Some(style.accent.color.into());
+    look.foreground = Some(accent.color.into());
     look.border = None;
     look.box_shadow = glass.depth.map(cast);
 }

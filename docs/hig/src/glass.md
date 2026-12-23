@@ -1,12 +1,15 @@
 # Glass and depth
 
-Glass is Meridian's shared material for the shell (the panel, the dock, the
-Control Center, Search, notifications, system menus, the lock and login
-screens, the screenshot tool and its dimension badge, Overview window title
-pills, close buttons, and hollow selection rings, and the color picker loupe's
-optical rim) and for floating controls, docked sidebars, and overlays inside
-apps. It blurs what is behind it, lays a thin tint over that and draws an
-optical rim along every free edge.
+Glass is Meridian's shared continuous adaptive material (`Contrast::Adaptive`)
+for the shell (the panel, the dock, the Control Center, Search, notifications,
+system menus, the lock and login screens, the screenshot tool and its dimension
+badge, Overview window title pills, close buttons, and hollow selection rings,
+and the color picker loupe's optical rim) and for floating controls, docked
+sidebars, and overlays inside apps. It blurs what is behind it without binary
+dark or light luminance clamping, lays a thin whisper fill over that, draws a
+backdrop-tinted optical rim along every free edge, and adapts each surface's
+foreground ink, icons, and inset controls to the real backdrop luminance behind
+it.
 
 Inside apps, glass is controlled by **App Glass** under Appearance (on by
 default, gated by the master Glass switch). When enabled, App Glass puts
@@ -21,19 +24,21 @@ all windows by default, or on the focused window alone when Active Window Only
 is enabled), and standalone buttons, search fields, dropdowns, and spin buttons. Suggested and destructive buttons use luminous
 accent-tinted and red-tinted glass tones that keep white text at 4.5:1 or
 better in both light and dark styles (including action buttons inside alerts
-and dialogs, while the dialog sheets stay solid). Flat buttons and controls
-placed inside toolbar capsules, tab strips, or search bars stay flat without
-nested glass. In the dark style, floating app glass uses a lifted neutral
-dark-graphite translucent fill so pills and menus stand visibly lighter than
-the dark page canvas without tinting warm surfaces blue; docked scrolled header
-bands derive their translucent frost directly from the calibrated window ground
-behind lifted glass toolbar pills so scrolled content glows softly underneath
-without double-blurring or hue seams; wide docked sidebars use a subdued
-window-backed frost derived from the sidebar surface tint (`frost` 4, opacity
-86% to 78% across clarity) that keeps text at 4.5:1 or better over any
-wallpaper or window behind it. While actively pressed or dragged, sliders,
-switches, segmented toggle groups, tab indicators and the touch text loupe lift
-into a clear refractive optical lens with zero blur cost at rest.
+and dialogs, while the dialog sheets stay solid). Flat buttons and controls placed inside toolbar capsules, tab strips, or search
+bars stay flat without nested glass. Floating app glass (menus, popovers,
+toolbar capsules, floating tabs, floating window buttons, toasts, tooltips,
+banners, and narrow drawers) shares continuous adaptive glass, gauging the
+backdrop behind the surface's floating glass bounds and switching between dark
+`#121212` ink over bright backdrops and white ink over dark backdrops. Docked
+scrolled header bands derive their flat translucent frost directly from the
+calibrated window ground behind lifted glass toolbar pills so scrolled content
+glows softly underneath without double-blurring or hue seams; wide docked
+sidebars use a subdued window-backed frost derived from the sidebar surface
+tint (`frost` 4, opacity 86% to 78% across clarity) that keeps text at 4.5:1 or
+better over any wallpaper or window behind it. While actively pressed or
+dragged, knob sliders lift into a clear refractive optical lens whenever master
+Glass is on, and switches, segmented toggle groups, tab indicators, and the
+touch text loupe lift when App Glass is on, all with zero blur cost at rest.
 
 Static content inside an app stays opaque: page backgrounds, cards and card
 lists, form lists, drag-and-drop preview pills, and modal dialogs. A question
@@ -66,61 +71,78 @@ about doubling the blur's reach) and how strongly it is tinted:
 {{#include values.txt:glass-tiers}}
 
 A dialog's glass is tinted strongly enough for body text to read over
-anything behind it. The others stay clear, as their words are short and sit
-on controls of their own.
+anything behind it. The others use whisper fills that adapt with each surface's
+active ink polarity (dark ink over bright backdrops, white ink over dark
+backdrops). Icon-only Dock plates (Full Bar, Floating Bar, Floating Islands,
+and Attached when Glass is on) use one polarity-invariant neutral whisper fill
+so sliding light or dark windows behind the Dock never shift the plate while
+running-app indicators and separators crossfade smoothly.
 
-Every free edge of glass carries an optical rim drawn by the glass shader: a
-delicate outer grazing edge scaled to the brightness behind it, and a thin
-directional specular highlight brightest along the top edge with a softer
-bounce opposite. Edges that meet the edge of the display, a flare or a fade
-omit the rim.
+Every free edge of glass carries a shader-drawn optical rim: a crisp outer
+refractive cut scaled to the local backdrop luminance, subtle directional inner
+ambient occlusion, a tapered specular highlight widest at opposing curved
+corners with horizontal top and bottom catchlights, and Oklab backdrop chroma
+preservation so rims carry the color of what lies behind them. Edges that meet
+the edge of the display, a flare, or a fade omit the rim.
 
-## Clarity, refraction and tint
+## Adaptive ink, clarity, refraction and tint
+
+Each mapped surface carrying adaptive glass asks the compositor to gauge the
+real backdrop luminance behind its active adaptive glass bounds (at up to 10 Hz
+while changing, with zero idle GPU work once settled, and normalized to SDR
+white on HDR displays). Readings pass through shared hysteresis: bright
+backdrops select dark `#121212` ink and light whisper fills, dark backdrops
+select white ink and dark whisper fills, and the middle band holds the prior
+polarity. A surface's first reading snaps immediately so opening never flashes;
+live transitions enforce a 500 ms settle cooldown between consecutive flips and
+crossfade text, symbolic icons, spinners, and inset fills together over about
+350 ms. When Glass is off, **Always Dark** keeps solid shell surfaces dark in
+the light style; while Glass is on, Always Dark is disabled because shell glass
+adapts automatically.
 
 Settings tunes shell glass and app glass independently: Clarity (default 50%)
 and Refraction (default 50%) apply to the shell, while App Clarity (default
 25%) and App Refraction (default 50%) under App Glass apply to app windows and
-popovers. Bend Outward and Tint with Accent apply to both. Clarity, from
-frosted (0%) through 50% to crystal clear (100%), thins the blur and lets more
-of what lies behind through. From frosted through the 50% default,
-primary text stays at 4.5:1 or better even over pure white or pure black on
-dark and light glass alike (and dimmed secondary text stays at 4.5:1 or better
-when frosted). Pushing clarity past 50% opens the upper half smoothly into a
-light full-resolution Gaussian blur with minimal tint fill and wider optical
-transmission so shapes, widgets, and bright colors shine clearly through the
-glass.
+popovers. Bend Outward and Tint with Accent apply to both. Clarity runs
+continuously from frosted (0%) to clear (100%), thinning the blur and tapering
+the whisper fill alpha without dark or light luminance clamping. Blur steps
+smoothly across three tiers: Dual Kawase when heavily frosted (above 12
+physical px sigma), half-resolution linear FP16 separable Gaussian through
+medium clarity (`4 < sigma <= 12` physical px), and full-resolution linear FP16
+separable Gaussian at high clarity (`sigma <= 4` physical px), backed by a
+9-tap tent downsample prefilter that keeps thin strokes free of shimmer.
 
 Refraction bends what is behind along the edges of glass, each color bent
 a little apart from the others, and intensifies the directional top-left and
 bottom-right specular crystal catchlights along curved edges. By default the
-edge shows what lies further in across a band a quarter of the glass's shorter
-side deep (from 4 to 20 logical pixels through 50% refraction), widening
-smoothly past 50% up to 32% of the shorter side (28 logical pixels max) with
-deeper optical magnification and sharper prism dispersion at full refraction.
-With Bend Outward the edge compresses what lies just outside into a band a
-quarter of the shorter side deep (4 to 18 logical pixels through 50%, widening
-to 30% / 24 logical pixels max at full refraction), reaching 1.8x to 2.25x the
-band's depth past the edge. At no refraction, glass is seen straight through
-with a quiet hairline edge. An edge that meets the edge of the display, a
-flare or a fade runs on into it and bends nothing, and neither does a region
-an app asks to have blurred.
+edge pulls what lies further in smoothly across a steep meniscus band a
+quarter of the glass's shorter side deep (from 4 to 20 logical pixels through
+50% refraction), widening smoothly past 50% up to 32% of the shorter side (28
+logical pixels max) with deeper optical magnification and sharper prism
+dispersion at full refraction. With Bend Outward the edge compresses what lies
+just outside into a band a quarter of the shorter side deep (4 to 18 logical
+pixels through 50%, widening to 30% / 24 logical pixels max at full
+refraction), reaching 1.8x to 2.25x the band's depth past the edge. At no
+refraction, glass is seen straight through with a quiet hairline edge. An edge
+that meets the edge of the display, a flare or a fade runs on into it and bends
+nothing, and neither does a region an app asks to have blurred.
 
-Tint with Accent (off by default, opt-in at 50% strength when enabled) lays a
-little of the accent over the glass's tint, slight even at full strength; when
-off, shell and app glass stay neutral. Over dark glass the accent
-is darkened, and over light glass lightened, as far as the glass keeps what is
-behind it, so text reads on tinted glass as it does on plain glass. Rims and
-text stay neutral.
+Tint with Accent (off by default, opt-in at 50% strength when enabled) mixes a
+little of the accent into shell, compositor, and app glass fills while
+preserving clarity-scaled transparency; when off, glass stays neutral. Text
+stays neutral while optical rims tint from the backdrop in Oklab.
 
 ## What is on
 
 A chosen control set into glass is tinted with
 {{#include values.txt:glass-chosen}} of the accent, so the glass still shows
-through it. A tile that is on, as in the Control Center, is tinted with
-{{#include values.txt:tile-on-light}} of the accent in the light style and
-{{#include values.txt:tile-on-dark}} in the dark one. A round symbol lit on
-glass takes {{#include values.txt:lit}} of the accent, enough to read over
-any backdrop.
+through it. A tile that is on, as in the Control Center, adapts to the glass
+surface's active backdrop polarity: {{#include values.txt:tile-on-light}} of
+the accent when dark ink is active over bright backdrops, and
+{{#include values.txt:tile-on-dark}} when white ink is active over dark
+backdrops. A round symbol lit on glass takes {{#include values.txt:lit}} of the
+accent, with its accent and foreground tones matched to the surface's active
+ink polarity so contrast stays at 4.5:1 or better over any backdrop.
 
 ## Shadows
 

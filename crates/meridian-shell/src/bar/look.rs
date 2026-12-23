@@ -209,7 +209,10 @@ impl Bars {
             (Look::Scheme, _) => edge::across(style, Edge::Top, lanes),
             (Look::Solid(color), _) => edge::solid(lanes, color),
             _ => {
-                let shade = self.shades.get(&output.name).copied().unwrap_or_default();
+                let shade = self
+                    .shades
+                    .get(&output.name)
+                    .map_or_else(edge::Shade::default, |entry| entry.tracker.shade());
                 edge::plateless(lanes, shade)
             }
         };

@@ -191,7 +191,7 @@ impl Bars {
             Page::Card => {
                 let mut parts = vec![self.top_row()];
                 parts.push(self.controls_view());
-                parts.extend(self.notices_view(style));
+                parts.extend(self.notices_view());
                 column(parts).spacing(SPACING).into()
             }
             Page::Gallery => self.gallery_page(style),

@@ -434,6 +434,7 @@ fn make_test_shown(
         glass_polarity: meridian_style::BackdropPolarity::new(),
         glass_gauged: None,
         glass_snap: false,
+        style_override: None,
         behind: None,
         told_behind: None,
         tinting: None,

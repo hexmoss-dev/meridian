@@ -262,8 +262,11 @@ pub enum WorkspaceCount {
 pub struct Look {
     pub wallpaper: Wallpaper,
     pub dark: bool,
-    /// Whether shell surfaces stay in the dark style while apps follow `dark`.
+    /// Whether shell surfaces stay in the dark style while apps follow `dark`
+    /// and glass is disabled.
     pub shell_dark: bool,
+    /// Whether desktop glass is enabled (disables `shell_dark` while true).
+    pub glass: bool,
     pub buttons: ButtonLayout,
     /// Titlebar buttons use red, yellow, and green fills for close, minimize,
     /// and maximize; off keeps neutral circles.
@@ -323,6 +326,7 @@ impl Default for Look {
             wallpaper: Wallpaper::default(),
             dark: false,
             shell_dark: false,
+            glass: false,
             buttons: ButtonLayout::default(),
             colored_window_buttons: false,
             title_font: Font::HEADING,
@@ -344,10 +348,11 @@ impl Default for Look {
 }
 
 impl Look {
-    /// Whether shell surfaces (overview, switcher, compositor cards) use the dark style.
+    /// Whether shell surfaces (overview, switcher, compositor cards) use the
+    /// dark style. `shell_dark` applies only while glass is disabled.
     #[must_use]
     pub const fn shell_is_dark(&self) -> bool {
-        self.dark || self.shell_dark
+        self.dark || (self.shell_dark && !self.glass)
     }
 
     /// `radius` as corners are rounded: scaled by the corner size.

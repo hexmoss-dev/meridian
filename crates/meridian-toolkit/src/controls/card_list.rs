@@ -2,7 +2,9 @@ use meridian_motion::Spring;
 
 use super::{cast, set_in};
 use crate::paint;
-use crate::view::{Length, View, WidgetAccess, WidgetLayout, WidgetLook, WidgetMotion, empty};
+use crate::view::{
+    Length, Paint, View, WidgetAccess, WidgetLayout, WidgetLook, WidgetMotion, empty,
+};
 use crate::{IntoView, Widget};
 
 pub(crate) const LIST_RADIUS: f32 = 12.0;
@@ -94,6 +96,17 @@ impl<M> From<CardList<M>> for View<M> {
         let boxed = !unboxed;
         let has_rows = !rows.is_empty();
         let bottom_row = rows.len().saturating_sub(1);
+        let separator = if on_glass {
+            Paint::styled(|style| {
+                Paint::Color(if style.glass {
+                    style.inset().rim
+                } else {
+                    style.list.separator
+                })
+            })
+        } else {
+            paint::LIST_SEPARATOR
+        };
         let mut lined = Vec::new();
         for (at, mut row) in rows.into_iter().enumerate() {
             if !boxed && !on_glass {
@@ -113,7 +126,7 @@ impl<M> From<CardList<M>> for View<M> {
                     parts.push(
                         empty()
                             .min_size(0.0, 1.0)
-                            .background(paint::LIST_SEPARATOR)
+                            .background(separator)
                             .hidden_from_access()
                             .key("sep"),
                     );
@@ -132,7 +145,7 @@ impl<M> From<CardList<M>> for View<M> {
                 lined.push(
                     empty()
                         .min_size(0.0, 1.0)
-                        .background(paint::LIST_SEPARATOR)
+                        .background(separator)
                         .hidden_from_access(),
                 );
             }
