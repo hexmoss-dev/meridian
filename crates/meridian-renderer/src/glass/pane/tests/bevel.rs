@@ -498,7 +498,7 @@ fn sharp_bevel_preserves_stripe_contrast_and_matches_inside_at_split_boundary() 
         height: 2,
     };
 
-    for (clarity, min_ratio, min_gain) in [(0.5_f32, 1u32, 100u32), (0.85, 3, 300)] {
+    for (clarity, min_ratio, min_gain) in [(0.80_f32, 1u32, 80u32), (1.0, 2, 200)] {
         let params = glass::Params {
             bezel: bezel as f32,
             bend: bend as f32,
@@ -591,7 +591,7 @@ fn sharp_bevel_glides_smoothly_over_thin_scrolling_strokes_without_lip_jumps() {
             (dim, dim),
             ([0.0; 4], 0.0),
             Contrast::Dark,
-            0.5,
+            0.85,
             1.0,
         )
     };
@@ -686,7 +686,7 @@ fn frosted_clarity_emits_single_texture_glass_and_clear_emits_sharp_bevel() {
         .elements_with_sharp(Some((sharp.clone(), Rc::new(History::default()))))
     };
 
-    for clarity in [0.0_f32, 0.25, 0.30] {
+    for clarity in [0.0_f32, 0.25, 0.50, 0.60] {
         let els = make_pane(clarity);
         assert!(
             matches!(
@@ -700,7 +700,7 @@ fn frosted_clarity_emits_single_texture_glass_and_clear_emits_sharp_bevel() {
             "clarity={clarity} must emit single-texture glass without glass_sharp"
         );
     }
-    for clarity in [0.50_f32, 1.0] {
+    for clarity in [0.61_f32, 0.80, 1.0] {
         let els = make_pane(clarity);
         assert!(
             matches!(
@@ -784,11 +784,13 @@ fn frosted_clarity_shader_has_zero_sharp_bevel_leak_and_clear_stays_seamless() {
         width: 100,
         height: bezel.ceil() as u32,
     };
-    let leak = compare(&mut renderer, 0.25, &glass::SHADER, bevel_band);
-    assert!(
-        leak <= 1,
-        "clarity=0.25 leaked sharp stripes into bevel (max diff {leak})"
-    );
+    for clarity in [0.25_f32, 0.50, 0.60] {
+        let leak = compare(&mut renderer, clarity, &glass::SHADER, bevel_band);
+        assert!(
+            leak <= 1,
+            "clarity={clarity} leaked sharp stripes into bevel (max diff {leak})"
+        );
+    }
 
     let seam_region = Region {
         x: 30,
@@ -796,7 +798,7 @@ fn frosted_clarity_shader_has_zero_sharp_bevel_leak_and_clear_stays_seamless() {
         width: 100,
         height: 2,
     };
-    for clarity in [0.50_f32, 1.0] {
+    for clarity in [0.61_f32, 0.80, 1.0] {
         let seam_diff = compare(&mut renderer, clarity, &glass_inside::SHADER, seam_region);
         assert!(
             seam_diff <= 1,

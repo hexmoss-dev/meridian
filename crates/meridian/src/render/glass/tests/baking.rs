@@ -207,74 +207,57 @@ fn build_pane_attaches_sharp_backdrop_for_frosted_glass_and_tracks_behind_in_bak
 
     let frosted_view =
         BackdropView::from_backdrop(Id::new(), &frosted_backdrop, frosted_backdrop.area);
-    assert!(sharp_backdrop(&frosted_view, frosted_glass.frost).is_some());
-    let frosted_els = build_pane(
-        &frosted_view,
-        (Id::new(), Id::new()),
-        shape,
-        &frosted_glass,
-        (optics, 0.5, true),
-        window_clip,
-        1.0,
-        None,
-    )
-    .elements_for_sharp(
-        &Target::SDR,
-        sharp_backdrop(&frosted_view, frosted_glass.frost),
-    );
-    assert!(matches!(
-        frosted_els[0].draw,
-        Draw::Effect {
-            input: crate::scene::Input::DualTexture { .. },
-            ..
-        }
-    ));
     let lens_view = BackdropView::from_backdrop(Id::new(), &lens_backdrop, lens_backdrop.area);
-    assert!(sharp_backdrop(&lens_view, lens_glass.frost).is_none());
-    let lens_els = build_pane(
-        &lens_view,
-        (Id::new(), Id::new()),
-        shape,
-        &lens_glass,
-        (optics, 0.5, true),
-        window_clip,
-        1.0,
-        None,
-    )
-    .elements_for_sharp(&Target::SDR, sharp_backdrop(&lens_view, lens_glass.frost));
-    assert!(matches!(
-        lens_els[0].draw,
-        Draw::Effect {
-            input: crate::scene::Input::Texture(_),
-            ..
-        }
+    let is_dual = |view: &BackdropView<'_>, glass: &Glass, with_optics: Optics| {
+        let els = build_pane(
+            view,
+            (Id::new(), Id::new()),
+            shape,
+            glass,
+            (with_optics, 0.5, true),
+            window_clip,
+            1.0,
+            None,
+        )
+        .elements_for_sharp(&Target::SDR, sharp_backdrop(view, glass.frost));
+        matches!(
+            els[0].draw,
+            Draw::Effect {
+                input: crate::scene::Input::DualTexture { .. },
+                ..
+            }
+        )
+    };
+    assert!(sharp_backdrop(&frosted_view, frosted_glass.frost).is_some());
+    assert!(!is_dual(&frosted_view, &frosted_glass, optics));
+    assert!(is_dual(
+        &frosted_view,
+        &frosted_glass,
+        Optics {
+            clarity: 0.8,
+            ..optics
+        },
     ));
+    assert!(sharp_backdrop(&lens_view, lens_glass.frost).is_none());
+    assert!(!is_dual(&lens_view, &lens_glass, optics));
 
     let backdrop_id = Id::new();
-    let key_a = BakeKey::of(
-        area,
-        (backdrop_id, area, 1, 1),
-        DrmFourcc::Abgr8888,
-        &shape,
-        &frosted_glass,
-        (optics, 0.5, true),
-        window_clip,
-        &Target::SDR,
-        false,
-    );
-    let key_b = BakeKey::of(
-        area,
-        (backdrop_id, area, 1, 2),
-        DrmFourcc::Abgr8888,
-        &shape,
-        &frosted_glass,
-        (optics, 0.5, true),
-        window_clip,
-        &Target::SDR,
-        false,
-    );
+    let key_for = |behind_rev| {
+        BakeKey::of(
+            area,
+            (backdrop_id, area, 1, behind_rev),
+            DrmFourcc::Abgr8888,
+            &shape,
+            &frosted_glass,
+            (optics, 0.5, true),
+            window_clip,
+            &Target::SDR,
+            false,
+        )
+    };
     assert_ne!(
-        key_a, key_b,
+        key_for(1),
+        key_for(2),
         "baked pane cache key must invalidate when behind_history advances"
     );
 }
