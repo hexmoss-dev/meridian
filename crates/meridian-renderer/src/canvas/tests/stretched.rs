@@ -1,0 +1,444 @@
+use std::{cell::RefCell, time::Instant};
+
+use meridian_canvas::{Contrast, Edit, Glass, Group, NodeData, Rect, Rectangle as Filled};
+use meridian_vulkan::Texture;
+
+use super::{DISPLAY, Model, Painting, Resources, Spot, elements, node_id, painting_at, shown};
+use crate::{
+    OutputElement,
+    canvas::layer::{Layer, Look},
+    geometry::{Point, Rectangle, Scale, Size, Transform},
+    gpu::{self, testing::Gpu},
+    icon::Icons,
+    rounded::Radii,
+    scene::{self, Draw, Element, Id},
+    text::Glyphs,
+};
+
+fn plain_look() -> Look {
+    Look {
+        clip: None,
+        blur: (0.0, 0.0),
+        brightness: 1.0,
+        saturation: 1.0,
+        shadows: Vec::new(),
+        fade: [0.0; 4],
+        opacity: 1.0,
+    }
+}
+
+fn texture_of(element: &OutputElement) -> (&Texture, Rectangle<f64, crate::geometry::Buffer>) {
+    match &element.draw {
+        Draw::Texture(sampled)
+        | Draw::Effect {
+            input: scene::Input::Texture(sampled),
+            ..
+        } => (&sampled.image, sampled.src),
+        other => panic!("expected textured element, got {other:?}"),
+    }
+}
+
+fn apply_edits(model: &mut Model, edits: &[Edit]) {
+    for edit in edits {
+        model
+            .tree
+            .apply(edit.clone(), &mut Vec::new())
+            .expect("applied");
+    }
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn fill_node(bounds: Rect, color: [f32; 4]) -> NodeData {
+    NodeData::Rectangle(Filled {
+        rect: bounds,
+        radii: [0.0; 4],
+        color,
+        bottom: None,
+        border: None,
+    })
+}
+
+fn glass_node(bounds: Rect, radii: [f32; 4], frost: u8) -> NodeData {
+    NodeData::Glass(Glass {
+        rect: bounds,
+        radii,
+        opacity: 1.0,
+        contrast: Contrast::Dark,
+        frost,
+        fade: 0.0,
+        at_edge: [false; 4],
+        behind_window: false,
+    })
+}
+
+fn pixel(pixels: &[u8], width: i32, x: i32, y: i32) -> [u8; 4] {
+    let offset = (y as usize * width as usize + x as usize) * 4;
+    pixels[offset..offset + 4].try_into().expect("rgba")
+}
+
+fn step_growth_elements(id_a: Id, id_b: Id, width: i32) -> Vec<OutputElement> {
+    vec![
+        Element::new(
+            id_b,
+            Rectangle::new((width - 40, 0).into(), (40, 400).into()),
+            Draw::Solid([1.0, 0.0, 0.0, 1.0]),
+        ),
+        Element::new(
+            id_a,
+            Rectangle::new((0, 0).into(), (80, 400).into()),
+            Draw::Solid([0.0, 0.5, 1.0, 1.0]),
+        ),
+    ]
+}
+
+#[test]
+fn stretched_whole_layer_reuses_backing_texture_across_one_pixel_growth_and_clears_shrink() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let look = plain_look();
+    let bounds = Rectangle::from_size(Size::from((1000, 600)));
+    let (id_a, id_b) = (Id::new(), Id::new());
+    let mut layer = Layer::default();
+
+    let mut prev_texture: Option<Texture> = None;
+    let mut reallocs = 0usize;
+    for width in 280..=295 {
+        let drawn = layer
+            .elements(
+                &mut gpu.renderer,
+                step_growth_elements(id_a, id_b, width),
+                &look,
+                (bounds, true),
+                "stretched canvas",
+            )
+            .expect("stretched layer");
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].geometry.size, Size::from((width, 400)));
+        let (texture, src) = texture_of(&drawn[0]);
+        assert_eq!(src.size, Size::from((f64::from(width), 400.0)));
+        if let Some(prev) = &prev_texture
+            && !Texture::same(prev, texture)
+        {
+            reallocs += 1;
+        }
+        prev_texture = Some(texture.clone());
+    }
+    assert!(
+        reallocs <= 1,
+        "1 px bounding-box growth over 16 frames must reuse backing texture (got {reallocs} reallocs)"
+    );
+
+    let shrunk = layer
+        .elements(
+            &mut gpu.renderer,
+            vec![
+                Element::new(
+                    id_b,
+                    Rectangle::new((160, 0).into(), (40, 400).into()),
+                    Draw::Solid([0.0, 1.0, 0.0, 1.0]),
+                ),
+                Element::new(
+                    id_a,
+                    Rectangle::new((0, 0).into(), (160, 400).into()),
+                    Draw::Solid([0.0, 0.0, 1.0, 1.0]),
+                ),
+            ],
+            &look,
+            (bounds, true),
+            "stretched canvas",
+        )
+        .expect("shrunk layer");
+    let (shrunk_tex, shrunk_src) = texture_of(&shrunk[0]);
+    assert!(Texture::same(
+        prev_texture.as_ref().expect("prev"),
+        shrunk_tex
+    ));
+    assert_eq!(shrunk_src.size, Size::from((200.0, 400.0)));
+    let (tex_w, tex_h) = shrunk_tex.size();
+    let backing_pixels = crate::gpu::testing::read(
+        &mut gpu.renderer,
+        shrunk_tex,
+        Rectangle::from_size(Size::from((tex_w.cast_signed(), tex_h.cast_signed()))),
+    )
+    .expect("read backing")
+    .pixels;
+    assert_eq!(
+        pixel(&backing_pixels, tex_w.cast_signed(), 220, 100),
+        [0, 0, 0, 0],
+        "stale pixels past shrunk sub-rect must be cleared"
+    );
+
+    let tiny = layer
+        .elements(
+            &mut gpu.renderer,
+            vec![Element::new(
+                id_a,
+                Rectangle::new((0, 0).into(), (40, 40).into()),
+                Draw::Solid([1.0, 1.0, 1.0, 1.0]),
+            )],
+            &look,
+            (bounds, true),
+            "stretched canvas",
+        )
+        .expect("tiny layer");
+    let (tiny_tex, _) = texture_of(&tiny[0]);
+    assert!(
+        tiny_tex.size().0 < 280 && tiny_tex.size().1 < 400,
+        "dramatic shrink must release oversized backing texture, got {:?}",
+        tiny_tex.size()
+    );
+}
+
+#[test]
+fn upscaled_stretched_sub_rect_clamps_transparent_backing_padding() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = Model::default();
+    apply_edits(
+        &mut model,
+        &[
+            Edit::Size {
+                width: 400,
+                height: 300,
+            },
+            Edit::Node {
+                id: node_id(1),
+                node: NodeData::Group(Group::default()),
+            },
+            Edit::Node {
+                id: node_id(2),
+                node: fill_node(rect(0.0, 0.0, 150.0, 150.0), [1.0, 0.0, 0.0, 1.0]),
+            },
+            Edit::Node {
+                id: node_id(3),
+                node: fill_node(rect(50.0, 50.0, 100.0, 100.0), [1.0, 0.0, 0.0, 1.0]),
+            },
+            Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2), node_id(3)],
+            },
+            Edit::Root(Some(node_id(1))),
+        ],
+    );
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(2.0),
+        alpha: 1.0,
+    };
+    let painting = Painting {
+        stretch: Scale::from(2.0),
+        ..painting_at(now, &drawing)
+    };
+    let upscaled = elements(&mut model, &resources, &mut gpu.renderer, spot, painting);
+    let target = gpu::texture(&mut gpu.renderer, "upscale-test", (400, 400)).expect("target");
+    scene::draw_into(
+        &mut gpu.renderer,
+        &target,
+        upscaled,
+        Size::from((400, 400)),
+        Transform::Normal,
+        [0.0; 4],
+    )
+    .expect("drawn");
+    let pixels = crate::gpu::testing::read(
+        &mut gpu.renderer,
+        &target,
+        Rectangle::from_size(Size::from((400, 400))),
+    )
+    .expect("read")
+    .pixels;
+    assert_eq!(
+        pixel(&pixels, 400, 299, 150),
+        [255, 0, 0, 255],
+        "upscaled sub-rect right edge must not bleed transparent backing padding"
+    );
+    assert_eq!(
+        pixel(&pixels, 400, 150, 299),
+        [255, 0, 0, 255],
+        "upscaled sub-rect bottom edge must not bleed transparent backing padding"
+    );
+}
+
+fn sparse_above_glass_model() -> Model {
+    let mut model = Model::default();
+    apply_edits(
+        &mut model,
+        &[
+            Edit::Size {
+                width: 1000,
+                height: 800,
+            },
+            Edit::Node {
+                id: node_id(1),
+                node: NodeData::Group(Group::default()),
+            },
+            Edit::Node {
+                id: node_id(2),
+                node: fill_node(rect(0.0, 0.0, 1000.0, 800.0), [0.1, 0.12, 0.16, 1.0]),
+            },
+            Edit::Node {
+                id: node_id(3),
+                node: glass_node(rect(12.0, 12.0, 180.0, 776.0), [8.0; 4], 3),
+            },
+            Edit::Node {
+                id: node_id(4),
+                node: glass_node(rect(760.0, 12.0, 228.0, 48.0), [8.0; 4], 3),
+            },
+            Edit::Node {
+                id: node_id(5),
+                node: fill_node(rect(20.0, 20.0, 164.0, 760.0), [0.9, 0.2, 0.2, 1.0]),
+            },
+            Edit::Node {
+                id: node_id(6),
+                node: fill_node(rect(768.0, 20.0, 96.0, 32.0), [0.2, 0.8, 0.3, 1.0]),
+            },
+            Edit::Node {
+                id: node_id(7),
+                node: fill_node(rect(880.0, 20.0, 96.0, 32.0), [0.2, 0.4, 0.9, 1.0]),
+            },
+            Edit::Children {
+                group: node_id(1),
+                children: (2..=7).map(node_id).collect(),
+            },
+            Edit::Root(Some(node_id(1))),
+        ],
+    );
+    model
+}
+
+#[test]
+fn sparse_above_glass_elements_split_into_disjoint_stretched_textures() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = sparse_above_glass_model();
+
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(0.75),
+        alpha: 0.8,
+    };
+    let shape = (
+        Rectangle::new((0.0, 0.0).into(), (750.0, 600.0).into()),
+        Radii::all(16.0),
+    );
+    let painting = Painting {
+        stretch: Scale::from(0.75),
+        shape: Some(shape),
+        ..painting_at(now, &drawing)
+    };
+    let drawn = elements(&mut model, &resources, &mut gpu.renderer, spot, painting);
+    let total_stretched_bytes: u64 = model.pictures.stretched.iter().map(Layer::bytes).sum();
+    let unsplit_union_bytes = 956_u64 * 760 * 4;
+    assert!(
+        total_stretched_bytes < unsplit_union_bytes / 2,
+        "sparse sidebar + toolbar above glass must split instead of baking one full-window texture: got {total_stretched_bytes} bytes vs unsplit {unsplit_union_bytes}"
+    );
+    assert_eq!(model.glass.len(), 2);
+
+    let pixels = shown(&mut gpu, drawn);
+    let sidebar_px = pixel(&pixels, DISPLAY.0, 60, 200);
+    let left_button_px = pixel(&pixels, DISPLAY.0, 600, 26);
+    let right_button_px = pixel(&pixels, DISPLAY.0, 690, 26);
+    assert!(
+        sidebar_px[0] > sidebar_px[1] && sidebar_px[0] > 150,
+        "{sidebar_px:?}"
+    );
+    assert!(
+        left_button_px[1] > left_button_px[0] && left_button_px[1] > 120,
+        "{left_button_px:?}"
+    );
+    assert!(
+        right_button_px[2] > right_button_px[0] && right_button_px[2] > 140,
+        "{right_button_px:?}"
+    );
+}
+
+fn overlapping_above_glass_model() -> Model {
+    let mut model = Model::default();
+    apply_edits(
+        &mut model,
+        &[
+            Edit::Size {
+                width: 600,
+                height: 600,
+            },
+            Edit::Node {
+                id: node_id(1),
+                node: NodeData::Group(Group::default()),
+            },
+            Edit::Node {
+                id: node_id(2),
+                node: fill_node(rect(0.0, 0.0, 600.0, 600.0), [0.1, 0.1, 0.1, 1.0]),
+            },
+            Edit::Node {
+                id: node_id(3),
+                node: glass_node(rect(20.0, 20.0, 560.0, 560.0), [0.0; 4], 2),
+            },
+            Edit::Node {
+                id: node_id(4),
+                node: fill_node(rect(40.0, 40.0, 400.0, 400.0), [1.0, 0.0, 0.0, 0.5]),
+            },
+            Edit::Node {
+                id: node_id(5),
+                node: fill_node(rect(160.0, 160.0, 400.0, 400.0), [0.0, 0.0, 1.0, 0.5]),
+            },
+            Edit::Children {
+                group: node_id(1),
+                children: (2..=5).map(node_id).collect(),
+            },
+            Edit::Root(Some(node_id(1))),
+        ],
+    );
+    model
+}
+
+#[test]
+fn overlapping_above_glass_elements_stay_merged_and_preserve_blend_order() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = overlapping_above_glass_model();
+
+    let spot = Spot {
+        origin: Point::from((0.0, 0.0)),
+        scale: Scale::from(1.0),
+        alpha: 1.0,
+    };
+    let painting = Painting {
+        stretch: Scale::from(0.5),
+        ..painting_at(now, &drawing)
+    };
+    let drawn = elements(&mut model, &resources, &mut gpu.renderer, spot, painting);
+    let textured_layers = model
+        .pictures
+        .stretched
+        .iter()
+        .filter(|layer| layer.bytes() > 0)
+        .count();
+    assert_eq!(
+        textured_layers, 1,
+        "overlapping above-glass elements must stay merged in one layer"
+    );
+    let pixels = shown(&mut gpu, drawn);
+    let red_only = pixel(&pixels, DISPLAY.0, 100, 100);
+    let overlap = pixel(&pixels, DISPLAY.0, 300, 300);
+    let blue_only = pixel(&pixels, DISPLAY.0, 500, 500);
+    assert!(red_only[0] > red_only[2], "red region: {red_only:?}");
+    assert!(
+        overlap[2] > overlap[0],
+        "upper translucent blue must blend over lower red at overlap center: {overlap:?}"
+    );
+    assert!(blue_only[2] > blue_only[0], "blue region: {blue_only:?}");
+}

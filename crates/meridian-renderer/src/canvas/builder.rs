@@ -1109,6 +1109,7 @@ impl Building<'_, '_> {
                 if let Some(resize) = resize {
                     for element in &mut elements {
                         element.geometry = resize.physical(element.geometry);
+                        super::surface::clamp_stretched_src(element);
                     }
                 }
                 match turn {

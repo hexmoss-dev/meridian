@@ -50,6 +50,13 @@ const TILE_STEP: i32 = 128;
 // Half-tile overdraw margin avoids thrashing on short scroll reversals while
 // evicting off-viewport tiles promptly during sustained scrolling.
 const TILE_MARGIN: i32 = TILE / 2;
+// Quantizes plain whole-picture layers to 128 px steps so bounding-box growth
+// during stretched canvas animations reuses GPU memory without per-pixel churn.
+const WHOLE_STEP: i32 = 128;
+// Reclaims an oversized whole-picture backing texture once the active area
+// shrinks below a quarter of its pixels (outside a small floor).
+const WHOLE_MAX_OVERSIZE: i64 = 4;
+const WHOLE_REUSE_FLOOR_PIXELS: i64 = 256 * 256;
 // Caps inactive group layers kept per canvas so scrolling past nested clipped
 // cards or hidden views bounds VRAM instead of growing until the idle TTL.
 pub(super) const MAX_INACTIVE_LAYER_BYTES: u64 = 8 << 20;
@@ -581,17 +588,73 @@ impl Blur {
     }
 }
 
-fn sampled(texture: &Texture, history: &Rc<History>, shift: (f64, f64)) -> Sampled<Texture> {
-    let (width, height) = texture.size();
+fn sampled_area(
+    texture: &Texture,
+    history: &Rc<History>,
+    size: Size<i32, Physical>,
+    shift: (f64, f64),
+) -> Sampled<Texture> {
     Sampled {
         image: texture.clone(),
         src: Rectangle::new(
             (-shift.0, -shift.1).into(),
-            (f64::from(width), f64::from(height)).into(),
+            (f64::from(size.w), f64::from(size.h)).into(),
         ),
         transform: Transform::Normal,
         content: Some(Content::of(history)),
     }
+}
+
+fn sampled(texture: &Texture, history: &Rc<History>, shift: (f64, f64)) -> Sampled<Texture> {
+    let (width, height) = texture.size();
+    sampled_area(
+        texture,
+        history,
+        Size::from((width.cast_signed(), height.cast_signed())),
+        shift,
+    )
+}
+
+fn fits_whole_backing(
+    current: Size<i32, Physical>,
+    needed: Size<i32, Physical>,
+    bounds: Size<i32, Physical>,
+) -> bool {
+    if current.w < needed.w || current.h < needed.h {
+        return false;
+    }
+    if current.w > bounds.w.max(needed.w) || current.h > bounds.h.max(needed.h) {
+        return false;
+    }
+    let current_px = i64::from(current.w) * i64::from(current.h);
+    let needed_px = i64::from(needed.w) * i64::from(needed.h);
+    current_px
+        <= needed_px
+            .saturating_mul(WHOLE_MAX_OVERSIZE)
+            .max(WHOLE_REUSE_FLOOR_PIXELS)
+}
+
+fn whole_backing_size(
+    needed: Size<i32, Physical>,
+    previous: Option<Size<i32, Physical>>,
+    bounds: Size<i32, Physical>,
+) -> Size<i32, Physical> {
+    let grow = |side: i32, prev: Option<i32>, limit: i32| {
+        let rounded = side.saturating_add(WHOLE_STEP - 1) / WHOLE_STEP * WHOLE_STEP;
+        let target = match prev {
+            Some(was) if side > was => was.saturating_mul(2).max(rounded),
+            _ => rounded,
+        };
+        if limit >= side {
+            target.min(limit)
+        } else {
+            target
+        }
+    };
+    Size::from((
+        grow(needed.w, previous.map(|size| size.w), bounds.w),
+        grow(needed.h, previous.map(|size| size.h), bounds.h),
+    ))
 }
 
 impl Layer {
@@ -636,9 +699,23 @@ impl Layer {
             };
             return Ok(Vec::new());
         };
+        let reuse_whole = whole && look.plain();
         let drawn = match &mut self.drawn {
-            Some(drawn) if drawn.size() == area.size => drawn,
-            unfit => unfit.insert(Drawn::new(renderer, area.size, what)?),
+            Some(drawn)
+                if drawn.size() == area.size
+                    || (reuse_whole
+                        && fits_whole_backing(drawn.size(), area.size, bounds.size)) =>
+            {
+                drawn
+            }
+            unfit => {
+                let target_size = if reuse_whole {
+                    whole_backing_size(area.size, unfit.as_ref().map(Drawn::size), bounds.size)
+                } else {
+                    area.size
+                };
+                unfit.insert(Drawn::new(renderer, target_size, what)?)
+            }
         };
         let offset = Point::from((-area.loc.x, -area.loc.y));
         let moved = inner
@@ -1091,7 +1168,7 @@ fn picture(
             }
         }
         _ => {
-            let sampled = sampled(&drawn.texture, &drawn.history, (0.0, 0.0));
+            let sampled = sampled_area(&drawn.texture, &drawn.history, area.size, (0.0, 0.0));
             match look.clip {
                 _ if look.colored() => colors(false, sampled),
                 Some(clip) => faded(sampled, area, Some(clip), look.fade, None),
