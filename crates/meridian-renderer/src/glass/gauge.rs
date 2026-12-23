@@ -6,12 +6,15 @@
 
 use std::time::{Duration, Instant};
 
+use drm_fourcc::DrmFourcc;
 use meridian_vulkan::{Readback, Region, Renderer, VulkanError};
 
 use super::backdrop::Backdrop;
 use crate::{
     OutputElement,
+    color::NamedPrimaries,
     geometry::{Physical, Rectangle, Size},
+    target::Target,
 };
 
 /// What is behind is read at most this often while it keeps changing; the
@@ -40,6 +43,8 @@ pub enum Measure {
 #[derive(Debug)]
 pub struct Gauge {
     measure: Measure,
+    sdr_white: f32,
+    bt2020: bool,
     backdrop: Backdrop,
     reading: Option<Readback>,
     read_at: Option<Instant>,
@@ -48,8 +53,15 @@ pub struct Gauge {
     told: Option<[u8; 3]>,
 }
 
+fn target_color_space(target: &Target) -> (f32, bool) {
+    let sdr_white = target.white().abs().max(1e-6);
+    let bt2020 = target.description.named == Some(NamedPrimaries::Bt2020)
+        || target.description.primaries == NamedPrimaries::Bt2020.primaries();
+    (sdr_white, bt2020)
+}
+
 impl Gauge {
-    /// A gauge taking `measure` of what is behind `area`.
+    /// A gauge taking `measure` of what is behind `area` on an SDR display.
     ///
     /// # Errors
     /// When the GPU has no memory for its pictures.
@@ -58,10 +70,33 @@ impl Gauge {
         area: Rectangle<i32, Physical>,
         measure: Measure,
     ) -> Result<Self, VulkanError> {
+        Self::for_target(renderer, area, measure, &Target::SDR)
+    }
+
+    /// A gauge taking `measure` of what is behind `area` on a display drawn
+    /// in `target`, normalizing HDR linear values by SDR white.
+    ///
+    /// # Errors
+    /// When the GPU has no memory for its pictures.
+    pub fn for_target(
+        renderer: &mut Renderer,
+        area: Rectangle<i32, Physical>,
+        measure: Measure,
+        target: &Target,
+    ) -> Result<Self, VulkanError> {
+        let (sdr_white, bt2020) = target_color_space(target);
+        let hdr = (sdr_white - 1.0).abs() > 1e-4 || bt2020;
+        let fourcc = if hdr {
+            DrmFourcc::Abgr16161616f
+        } else {
+            DrmFourcc::Abgr8888
+        };
         let size = backdrop_size(area.size);
         Ok(Self {
             measure,
-            backdrop: Backdrop::halved(renderer, area, size, halvings(size))?,
+            sdr_white,
+            bt2020,
+            backdrop: Backdrop::halved_with_format(renderer, area, size, halvings(size), fourcc)?,
             reading: None,
             read_at: None,
             stale: true,
@@ -73,9 +108,99 @@ impl Gauge {
         self.backdrop.area
     }
 
-    /// Draws what changed of what is `below`, takes up a reading the GPU
-    /// is done with, and starts another once what is there changed and
-    /// none ran lately: what to tell, when it moved far enough.
+    /// Whether this gauge's color space and SDR white match `target`.
+    #[must_use]
+    pub fn matches_target(&self, target: &Target) -> bool {
+        let (sdr_white, bt2020) = target_color_space(target);
+        self.sdr_white.to_bits() == sdr_white.to_bits() && self.bt2020 == bt2020
+    }
+
+    /// Retargets this gauge to `area` in place when the downscaled backdrop
+    /// dimensions stay unchanged, preserving cadence throttling and last told
+    /// value. Returns `false` when reallocation is required.
+    pub fn set_area(&mut self, area: Rectangle<i32, Physical>) -> bool {
+        if self.backdrop.area == area {
+            return true;
+        }
+        let wanted = backdrop_size(area.size);
+        let (bw, bh) = self.backdrop.behind().0.size();
+        if (bw.cast_signed(), bh.cast_signed()) != (wanted.w, wanted.h) {
+            return false;
+        }
+        self.backdrop.retarget_area(area);
+        self.stale = true;
+        true
+    }
+
+    /// Preserves cadence throttling and the last reported value across a
+    /// backdrop reallocation when measure and target color space match.
+    pub fn carry_state_from(&mut self, prior: &Self) {
+        if self.measure == prior.measure
+            && self.sdr_white.to_bits() == prior.sdr_white.to_bits()
+            && self.bt2020 == prior.bt2020
+        {
+            self.read_at = prior.read_at;
+            self.told = prior.told;
+        }
+    }
+
+    fn take_ready_reading(&mut self) -> Result<Option<[u8; 3]>, ()> {
+        let Some(reading) = self
+            .reading
+            .take_if(|reading| reading.ready().unwrap_or(true))
+        else {
+            return Ok(None);
+        };
+        match reading.halves() {
+            Ok(texels) => {
+                let (read, step) = match self.measure {
+                    Measure::Light => ([lightness(&texels, self.sdr_white, self.bt2020); 3], STEP),
+                    Measure::Tint => (tint(&texels, self.sdr_white, self.bt2020), 1),
+                };
+                let moved = |was: [u8; 3]| {
+                    was.iter()
+                        .zip(read)
+                        .any(|(was, read)| was.abs_diff(read) >= step)
+                };
+                if self.told.is_none_or(moved) {
+                    self.told = Some(read);
+                    return Ok(Some(read));
+                }
+                Ok(None)
+            }
+            Err(error) if !error.is_device_lost() => {
+                tracing::warn!("cannot read what is behind a gauge: {error}");
+                Ok(None)
+            }
+            Err(_) => Err(()),
+        }
+    }
+
+    fn start_readback(&mut self, renderer: &mut Renderer, now: Instant) {
+        let smallest = self.backdrop.smallest();
+        let (width, height) = smallest.size();
+        let region = Region {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        match renderer.read_halves(smallest, region) {
+            Ok(reading) => {
+                self.reading = Some(reading);
+                self.read_at = Some(now);
+                self.stale = false;
+            }
+            Err(error) if !error.is_device_lost() => {
+                tracing::warn!("cannot read what is behind a gauge: {error}");
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Takes up a reading the GPU is done with, marks changes cheaply while
+    /// throttled within `EVERY`, and only draws and reads back what is
+    /// `below` once `EVERY` has elapsed after a change.
     pub fn measure(
         &mut self,
         renderer: &mut Renderer,
@@ -87,63 +212,30 @@ impl Gauge {
             self.reading = None;
             return None;
         }
+        let Ok(told) = self.take_ready_reading() else {
+            return None;
+        };
         let area = self.backdrop.area;
+        if self.reading.is_some() || self.read_at.is_some_and(|at| now < at + EVERY) {
+            if !self.stale && !self.backdrop.is_unchanged(below, area, clear) {
+                self.stale = true;
+            }
+            return told;
+        }
+        if !self.stale && self.backdrop.is_unchanged(below, area, clear) {
+            return told;
+        }
         match self.backdrop.update(renderer, below, area, clear) {
             Ok(changed) => self.stale |= changed,
             Err(error) => {
                 if !error.is_device_lost() {
                     tracing::warn!("cannot draw what is behind a gauge: {error}");
                 }
-                return None;
+                return told;
             }
         }
-        let mut told = None;
-        if let Some(reading) = self
-            .reading
-            .take_if(|reading| reading.ready().unwrap_or(true))
-        {
-            match reading.halves() {
-                Ok(texels) => {
-                    let (read, step) = match self.measure {
-                        Measure::Light => ([lightness(&texels); 3], STEP),
-                        Measure::Tint => (tint(&texels), 1),
-                    };
-                    let moved = |was: [u8; 3]| {
-                        was.iter()
-                            .zip(read)
-                            .any(|(was, read)| was.abs_diff(read) >= step)
-                    };
-                    if self.told.is_none_or(moved) {
-                        self.told = Some(read);
-                        told = Some(read);
-                    }
-                }
-                Err(error) if !error.is_device_lost() => {
-                    tracing::warn!("cannot read what is behind a gauge: {error}");
-                }
-                Err(_) => return None,
-            }
-        }
-        if self.stale && self.reading.is_none() && self.read_at.is_none_or(|at| now >= at + EVERY) {
-            let smallest = self.backdrop.smallest();
-            let (width, height) = smallest.size();
-            let region = Region {
-                x: 0,
-                y: 0,
-                width,
-                height,
-            };
-            match renderer.read_halves(smallest, region) {
-                Ok(reading) => {
-                    self.reading = Some(reading);
-                    self.read_at = Some(now);
-                    self.stale = false;
-                }
-                Err(error) if !error.is_device_lost() => {
-                    tracing::warn!("cannot read what is behind a gauge: {error}");
-                }
-                Err(_) => {}
-            }
+        if self.stale {
+            self.start_readback(renderer, now);
         }
         told
     }
@@ -184,33 +276,42 @@ fn halvings(size: Size<i32, Physical>) -> u32 {
     times.max(1)
 }
 
-fn luminance([red, green, blue, _]: [f32; 4]) -> f32 {
-    0.2126 * red + 0.7152 * green + 0.0722 * blue
+fn luminance([red, green, blue, _]: [f32; 4], bt2020: bool) -> f32 {
+    if bt2020 {
+        0.2627 * red + 0.6780 * green + 0.0593 * blue
+    } else {
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    }
 }
 
-/// The mean lightness of `texels`, RGBA in light, as the eye judges it:
-/// each one's luminance taken back to the curve displays encode with, and
-/// those averaged, so that a thin bright edge does not outweigh the dark
-/// most of it is.
-fn lightness(texels: &[[f32; 4]]) -> u8 {
+/// The mean lightness of `texels`, RGBA in light, normalized by `sdr_white`
+/// and judged on the display encoding curve so a thin bright edge does not
+/// outweigh the dark most of it is.
+fn lightness(texels: &[[f32; 4]], sdr_white: f32, bt2020: bool) -> u8 {
     if texels.is_empty() {
         return 0;
     }
+    let inv_white = 1.0 / sdr_white.max(1e-6);
     let sum: f32 = texels
         .iter()
-        .map(|&texel| luminance(texel).clamp(0.0, 1.0).powf(1.0 / 2.2))
+        .map(|&texel| {
+            (luminance(texel, bt2020) * inv_white)
+                .clamp(0.0, 1.0)
+                .powf(1.0 / 2.2)
+        })
         .sum();
     let mean = sum / texels.len() as f32;
     (mean * 255.0).round() as u8
 }
 
-fn tint(texels: &[[f32; 4]]) -> [u8; 3] {
+fn tint(texels: &[[f32; 4]], sdr_white: f32, bt2020: bool) -> [u8; 3] {
     let mut sorted = texels.to_vec();
-    sorted.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b)));
+    sorted.sort_by(|a, b| luminance(*a, bt2020).total_cmp(&luminance(*b, bt2020)));
     let Some(&[red, green, blue, _]) = sorted.get(sorted.len() / 2) else {
         return [0; 3];
     };
-    [red, green, blue].map(encoded)
+    let inv_white = 1.0 / sdr_white.max(1e-6);
+    [red, green, blue].map(|channel| encoded(channel * inv_white))
 }
 
 fn encoded(light: f32) -> u8 {

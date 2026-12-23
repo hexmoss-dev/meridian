@@ -869,3 +869,162 @@ fn adaptive_optical_rim_glows_over_dark_and_sculpts_dark_outer_cut_over_white() 
         "adaptive glass should sculpt a dark outer cut over pure white: outer={white_outer:?} center={white_center:?}"
     );
 }
+
+#[test]
+fn hdr_lens_rim_preserves_headroom_without_seam_at_band_edge() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 64;
+    let mut renderer = renderer();
+    // Linear 0.64 (~2.56x above SDR white 0.25) gamma-2.2 encoded as 0.64^(1/2.2) ~= 0.8165 -> f16 0x3a88.
+    let encoded_hdr: u16 = 0x3a88;
+    let hdr_texel: Vec<u8> = [encoded_hdr, encoded_hdr, encoded_hdr, 0x3c00]
+        .iter()
+        .flat_map(|h| h.to_le_bytes())
+        .collect();
+    let behind = renderer
+        .import_memory(
+            &hdr_texel.repeat((WIDTH * HEIGHT) as usize),
+            u32::from_le_bytes(*b"AB4H"),
+            (WIDTH, HEIGHT),
+            WIDTH as usize * 8,
+            false,
+        )
+        .expect("hdr lens backdrop uploads");
+    let shown = crate::gpu::texture_of(
+        &mut renderer,
+        "hdr_lens_rim",
+        drm_fourcc::DrmFourcc::Abgr16161616f,
+        (WIDTH.cast_signed(), HEIGHT.cast_signed()),
+    )
+    .expect("fp16 target");
+    let size = (f64::from(WIDTH), f64::from(HEIGHT));
+    let shape = Placed {
+        rect: Rectangle::new((0.0, 0.0).into(), size.into()),
+        radii: [f64::from(HEIGHT) * 0.5; 4],
+        opacity: 1.0,
+        fade: 0.0,
+        scale: 1.0,
+        at_edge: [false; 4],
+    };
+    let (bezel, bend) = shape.bevel(0.5, Bend::Inward);
+    let params = glass::Params {
+        bezel: bezel as f32,
+        bend: bend as f32,
+        scale: 1.0,
+        rimmed: 1.0,
+        lens: 1.0,
+        refraction: 0.5,
+        ..pane_params_in(
+            size.into(),
+            (0.0, 0.0),
+            size,
+            (shape.radii, 0.0),
+            Contrast::Adaptive,
+            0.5,
+            0.25,
+            true,
+        )
+    };
+    crate::scene::pass(
+        &mut renderer,
+        &glass::SHADER,
+        &params,
+        Some(&behind),
+        &shown,
+    )
+    .expect("hdr lens draws");
+    let col = renderer
+        .read_halves(
+            &shown,
+            Region {
+                x: WIDTH / 2,
+                y: 0,
+                width: 1,
+                height: HEIGHT,
+            },
+        )
+        .and_then(|r| r.halves())
+        .expect("reads fp16 lens column");
+    let rim_edge = (f64::from(HEIGHT) * 0.18).min(bezel).max(5.0).floor() as usize;
+    let inside_rim = col[rim_edge.saturating_sub(1)][1];
+    let outside_rim = col[rim_edge + 1][1];
+    let center = col[HEIGHT as usize / 2][1];
+    assert!(
+        center > 0.78,
+        "HDR center must retain above-SDR-white brightness, got {center}"
+    );
+    assert!(
+        inside_rim >= outside_rim - 0.03 && (inside_rim - outside_rim).abs() < 0.06,
+        "HDR lens rim must meet interior smoothly without darkening cliff at y={rim_edge}: inside={inside_rim}, outside={outside_rim}, center={center}"
+    );
+}
+
+#[test]
+fn bt2020_oklab_rim_preserves_blue_and_amber_hue() {
+    const SIZE: u32 = 128;
+    let mut renderer = renderer();
+    let sample_rim = |renderer: &mut Renderer, bg: [u8; 4]| -> ([u8; 4], [u8; 4]) {
+        let behind = renderer
+            .import_memory(
+                &bg.repeat((SIZE * SIZE) as usize),
+                u32::from_le_bytes(*b"AB24"),
+                (SIZE, SIZE),
+                SIZE as usize * 4,
+                false,
+            )
+            .expect("backdrop uploads");
+        let shown = crate::gpu::texture(
+            renderer,
+            "bt2020_oklab_rim",
+            (SIZE.cast_signed(), SIZE.cast_signed()),
+        )
+        .expect("target");
+        let sz = f64::from(SIZE);
+        let params = glass::Params {
+            rimmed: 1.0,
+            scale: 1.0,
+            bezel: 14.0,
+            bend: 0.0,
+            refraction: 0.7,
+            ..pane_params_in(
+                (sz, sz).into(),
+                (0.0, 0.0),
+                (sz, sz),
+                ([20.0; 4], 0.0),
+                Contrast::Dark,
+                0.7,
+                1.0,
+                true,
+            )
+        };
+        crate::scene::pass(renderer, &glass::SHADER, &params, Some(&behind), &shown)
+            .expect("draws");
+        let mut at = |x: u32, y: u32| -> [u8; 4] {
+            let px = renderer
+                .read(
+                    &shown,
+                    Region {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads");
+            [px[0], px[1], px[2], px[3]]
+        };
+        (at(SIZE / 2, 0), at(SIZE / 2, SIZE / 2))
+    };
+
+    let (sky_rim, sky_mid) = sample_rim(&mut renderer, [26, 72, 152, 255]);
+    assert!(
+        sky_rim[2] > sky_mid[2] + 15 && sky_rim[2] > sky_rim[0].saturating_add(35),
+        "BT.2020 blue rim should glow cool blue: rim={sky_rim:?} mid={sky_mid:?}"
+    );
+    let (amber_rim, amber_mid) = sample_rim(&mut renderer, [152, 24, 4, 255]);
+    assert!(
+        amber_rim[0] > amber_mid[0] + 15 && amber_rim[0] > amber_rim[2].saturating_add(35),
+        "BT.2020 amber rim should glow warm gold: rim={amber_rim:?} mid={amber_mid:?}"
+    );
+}

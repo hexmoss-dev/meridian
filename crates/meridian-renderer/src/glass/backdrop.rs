@@ -298,8 +298,22 @@ impl Backdrop {
         size: Size<i32, Physical>,
         halvings: u32,
     ) -> Result<Self, VulkanError> {
+        Self::halved_with_format(renderer, area, size, halvings, DrmFourcc::Abgr8888)
+    }
+
+    /// As [`Self::halved`], allocating the downscaled backdrop in `fourcc`.
+    ///
+    /// # Errors
+    /// When the GPU has no memory for its pictures.
+    pub fn halved_with_format(
+        renderer: &mut Renderer,
+        area: Rectangle<i32, Physical>,
+        size: Size<i32, Physical>,
+        halvings: u32,
+        fourcc: DrmFourcc,
+    ) -> Result<Self, VulkanError> {
         let size = Size::from((size.w.max(1), size.h.max(1)));
-        let behind = gpu::texture(renderer, "gauge backdrop", (size.w, size.h))?;
+        let behind = gpu::texture_of(renderer, "gauge backdrop", fourcc, (size.w, size.h))?;
         let chain = Some(Chain::halving(renderer, size, halvings)?);
         Ok(Self {
             area,
@@ -324,6 +338,12 @@ impl Backdrop {
     /// blurred again whole at the next update, into the textures it has.
     pub fn move_to(&mut self, area: Rectangle<i32, Physical>) {
         debug_assert_eq!(area.size, self.area.size, "a backdrop keeps its size");
+        self.retarget_area(area);
+    }
+
+    /// Retargets a downscaled backdrop to a new output `area` while keeping
+    /// its existing textures and resetting damage for the next update.
+    pub fn retarget_area(&mut self, area: Rectangle<i32, Physical>) {
         self.area = area;
         if let Storage::Full { damage, .. } = &mut self.storage {
             **damage = Tracker::default();

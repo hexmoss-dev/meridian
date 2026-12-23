@@ -18,6 +18,8 @@ const CLEAREST: f64 = 3.60;
 const GAUSSIAN_AT_ONE: f64 = 2.15;
 const MIN_SIGMA: f64 = 0.75;
 pub(crate) const FULL_RES_GAUSSIAN_MAX_SIGMA: f32 = 4.0;
+// 2.5 standard deviations captures 98.8% of Gaussian mass (< 0.6% tail per side).
+pub(crate) const GAUSSIAN_REACH_SIGMAS: f32 = 2.5;
 const MAX_GAUSSIAN_SIGMA: f64 = 12.0;
 
 /// Whether `(halvings, spread)` selects the half-resolution separable
@@ -61,9 +63,11 @@ pub fn reach(halvings: u32, spread: f32) -> i32 {
         if spread <= 0.0 {
             0
         } else if spread <= FULL_RES_GAUSSIAN_MAX_SIGMA {
-            (spread * 3.0).ceil() as i32 + 1
+            (spread * GAUSSIAN_REACH_SIGMAS).ceil() as i32 + 1
         } else {
-            let reach_half = (half_gaussian_sigma(spread) * 3.0).ceil().min(24.0) as i32;
+            let reach_half = (half_gaussian_sigma(spread) * GAUSSIAN_REACH_SIGMAS)
+                .ceil()
+                .min(24.0) as i32;
             reach_half * 2 + 4
         }
     } else {

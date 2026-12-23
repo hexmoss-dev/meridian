@@ -53,7 +53,7 @@ impl Gpu {
             .as_ref()
             .map_or_else(|| largest_scale(shell), Output::current_scale);
         let (glazed, canvases) = {
-            let (glazed, canvases) = glass_surfaces(shell);
+            let (glazed, canvases) = glass_surfaces(shell, None);
             (glazed.into_owned(), canvases.into_owned())
         };
         let optics = shell.desktop.app_optics;

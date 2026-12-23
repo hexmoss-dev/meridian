@@ -144,11 +144,7 @@ impl Painter<'_> {
             let Some(offset) = shell.workspaces.window_offset(window, output, self.now) else {
                 continue;
             };
-            let bent = window.lamp.is_some()
-                && window
-                    .motion
-                    .and_then(|motion| motion.bent(self.now))
-                    .is_some();
+            let bent = window.lamp_warping(self.now);
             let eligible = offset == 0.0
                 && shell.workspaces.window_opacity(window, self.now) >= 1.0
                 && self.blackout.is_none_or(|out| !out.contains(&window.id))

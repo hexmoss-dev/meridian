@@ -386,9 +386,11 @@ pub fn panels<'a>(shell: &'a crate::state::Shell, output: &Output, now: Instant)
     {
         let size = crate::shell::output_area(output).size;
         let card = *card.get_or_insert_with(|| CardGlass::for_look(look));
+        let mut glass = card.across(size);
+        glass.contrast = Contrast::Adaptive;
         panels.push(Panel {
             id: &shell.scratchpad.pane,
-            glass: card.across(size),
+            glass,
             size: size.to_f64(),
             room: None,
             min_backdrop: None,
@@ -405,14 +407,16 @@ pub fn panels<'a>(shell: &'a crate::state::Shell, output: &Output, now: Instant)
             scale: Scale::from(output.current_scale()),
             area: None,
         };
-        panels.push(card_panel(
+        let mut panel = card_panel(
             &mut card,
             look,
             &snapping.id,
             size,
             rounded(f64::from(crate::window::CORNER_RADIUS)),
             Some(place.physical_rect(snapping.room()).to_i32_up()),
-        ));
+        );
+        panel.glass.contrast = Contrast::Adaptive;
+        panels.push(panel);
     }
     if let Some(panel) = &shell.performance.panel {
         panels.push(card_panel(

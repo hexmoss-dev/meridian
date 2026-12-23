@@ -82,7 +82,9 @@ impl GaussianKernel {
                 paired_taps: [[0.0; 4]; 12],
             };
         }
-        let reach = (deviation * 3.0).ceil().min(MAX_GAUSSIAN_TAPS as f32) as u8;
+        let reach = (deviation * crate::glass::GAUSSIAN_REACH_SIGMAS)
+            .ceil()
+            .min(MAX_GAUSSIAN_TAPS as f32) as u8;
         let reach_usize = usize::from(reach);
         let weights = gaussian_weights(f64::from(deviation), reach_usize);
         let (unpaired_taps, unpaired_count) = pack_unpaired(&weights, reach_usize);

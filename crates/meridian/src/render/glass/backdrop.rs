@@ -9,10 +9,12 @@ use std::{
     time::Instant,
 };
 
+use foldhash::HashMap;
 use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::{
     gauge::{Gauge, Measure},
     grown,
+    pane::Contrast,
 };
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
@@ -41,16 +43,55 @@ const MAX_SOLID_LAYERS: usize = 8;
 pub(super) fn gauge_behind_index(
     elements: &[OutputElement],
     floor: usize,
-    glass_ids: impl Iterator<Item = crate::scene::Id>,
+    glass_panes: impl Iterator<Item = (crate::scene::Id, Contrast)>,
 ) -> usize {
-    glass_ids
-        .filter_map(|id| {
-            elements[..floor]
-                .iter()
-                .position(|element| element.id == id)
-        })
-        .max()
+    let mut adaptive_lowest = None;
+    let mut any_lowest = None;
+    for (id, contrast) in glass_panes {
+        let Some(index) = elements[..floor]
+            .iter()
+            .position(|element| element.id == id)
+        else {
+            continue;
+        };
+        any_lowest = Some(any_lowest.map_or(index, |lowest: usize| lowest.max(index)));
+        if contrast == Contrast::Adaptive {
+            adaptive_lowest =
+                Some(adaptive_lowest.map_or(index, |lowest: usize| lowest.max(index)));
+        }
+    }
+    adaptive_lowest
+        .or(any_lowest)
         .map_or(floor + 1, |lowest_glass| lowest_glass + 1)
+}
+
+fn ensure_gauge<'a>(
+    gauges: &'a mut HashMap<crate::scene::Id, Gauge>,
+    renderer: &mut Renderer,
+    key: crate::scene::Id,
+    area: Rectangle<i32, Physical>,
+    (measure, target, what): (Measure, &Target, &str),
+) -> Option<&'a mut Gauge> {
+    let needs_new = match gauges.get_mut(&key) {
+        Some(existing) if existing.matches_target(target) => !existing.set_area(area),
+        _ => true,
+    };
+    if needs_new {
+        let mut gauge = match Gauge::for_target(renderer, area, measure, target) {
+            Ok(gauge) => gauge,
+            Err(error) => {
+                if !error.is_device_lost() {
+                    tracing::warn!("cannot {what}: {error}");
+                }
+                return None;
+            }
+        };
+        if let Some(prior) = gauges.get(&key) {
+            gauge.carry_state_from(prior);
+        }
+        gauges.insert(key, gauge);
+    }
+    gauges.get_mut(&key)
 }
 
 /// Measures what is behind each canvas with a gauge on `output`, among
@@ -58,7 +99,7 @@ pub(super) fn gauge_behind_index(
 /// lightness to tell each.
 pub fn gauge(
     renderer: &mut Renderer,
-    output: &Output,
+    (output, target): (&Output, &Target),
     canvases: &[WlSurface],
     clear: [f32; 4],
     panes: &mut Panes,
@@ -89,7 +130,7 @@ pub fn gauge(
                         .glass
                         .iter()
                         .filter(|pane| !pane.behind_window)
-                        .map(|pane| pane.id),
+                        .map(|pane| (pane.id, pane.contrast)),
                 );
                 Some((canvas.model.floor, behind, placed))
             })
@@ -102,24 +143,13 @@ pub fn gauge(
             continue;
         };
         seen.push(key);
-        if panes
-            .gauges
-            .get(&key)
-            .is_none_or(|gauge| gauge.area() != area)
-        {
-            match Gauge::new(renderer, area, Measure::Light) {
-                Ok(gauge) => {
-                    panes.gauges.insert(key, gauge);
-                }
-                Err(error) => {
-                    if !error.is_device_lost() {
-                        tracing::warn!("cannot measure what is behind a canvas: {error}");
-                    }
-                    continue;
-                }
-            }
-        }
-        let Some(gauge) = panes.gauges.get_mut(&key) else {
+        let Some(gauge) = ensure_gauge(
+            &mut panes.gauges,
+            renderer,
+            key,
+            area,
+            (Measure::Light, target, "measure what is behind a canvas"),
+        ) else {
             continue;
         };
         if let Some([light, ..]) = gauge.measure(renderer, &elements[behind..], clear, now) {
@@ -136,7 +166,7 @@ pub fn gauge(
 /// layout is over: the canvases to tell, and what to tell each.
 pub fn tint(
     renderer: &mut Renderer,
-    output: &Output,
+    (output, target): (&Output, &Target),
     canvases: &[WlSurface],
     (clear, elements): ([f32; 4], &[OutputElement]),
     panes: &mut Panes,
@@ -179,24 +209,13 @@ pub fn tint(
             continue;
         };
         seen.push(key);
-        if panes
-            .tints
-            .get(&key)
-            .is_none_or(|gauge| gauge.area() != area)
-        {
-            match Gauge::new(renderer, area, Measure::Tint) {
-                Ok(gauge) => {
-                    panes.tints.insert(key, gauge);
-                }
-                Err(error) => {
-                    if !error.is_device_lost() {
-                        tracing::warn!("cannot read the colour of a window: {error}");
-                    }
-                    continue;
-                }
-            }
-        }
-        let Some(gauge) = panes.tints.get_mut(&key) else {
+        let Some(gauge) = ensure_gauge(
+            &mut panes.tints,
+            renderer,
+            key,
+            area,
+            (Measure::Tint, target, "read the color of a window"),
+        ) else {
             continue;
         };
         if let Some(color) = gauge.measure(renderer, &elements[floor + 1..], clear, now) {

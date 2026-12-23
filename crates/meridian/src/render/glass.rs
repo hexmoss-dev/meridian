@@ -56,7 +56,7 @@ use meridian_renderer::glass::{
     backdrop::Backdrop,
     gauge::{Gauge, Measure},
     pane::Pane,
-    thinned,
+    reach, thinned,
 };
 
 #[cfg(test)]
@@ -490,6 +490,31 @@ fn outward_sample(shape: &Placed, refraction: f32, bend: Bend) -> [i32; 4] {
         .map(|runs_on| if runs_on { 0 } else { extra })
 }
 
+fn side_capture_pad(shape: &Placed, blur_reach: i32, (refraction, bend): (f32, Bend)) -> [i32; 4] {
+    let outward = outward_sample(shape, refraction, bend);
+    if blur_reach <= 0 || bend != Bend::Inward {
+        return outward.map(|extra| extra + blur_reach);
+    }
+    let inward = shape.inward_sample_margin(refraction);
+    let bend_reach = shape.bend_reach(refraction, Bend::Inward);
+    let overshoot_y = (bend_reach - shape.rect.size.h.floor() as i32).max(0);
+    let overshoot_x = (bend_reach - shape.rect.size.w.floor() as i32).max(0);
+    let overshoots = [overshoot_y, overshoot_x, overshoot_y, overshoot_x];
+    let runs_on = shape.runs_on();
+    std::array::from_fn(|side| {
+        if runs_on[side] || inward[side] <= 0 {
+            outward[side] + blur_reach
+        } else if overshoots[side] > 0 {
+            overshoots[side].max(outward[side]) + blur_reach
+        } else {
+            // Primary inward bevel rays sample at least `inward[side]` inside the edge,
+            // so only the outer `blur_reach - inward[side]` blur tail or the edge spill
+            // footprint extends past `shape.extent()`.
+            (blur_reach - inward[side]).max(outward[side])
+        }
+    })
+}
+
 fn needed_area_clipped(
     placed: &[Placed],
     clip: Option<Rectangle<i32, Physical>>,
@@ -498,26 +523,22 @@ fn needed_area_clipped(
     (refraction, bend): (f32, Bend),
     whole: Rectangle<i32, Physical>,
 ) -> Option<Rectangle<i32, Physical>> {
-    let mut max_outward = 0;
+    let mut max_pad = blur_reach;
     let mut merged: Option<Rectangle<i32, Physical>> = None;
     for shape in placed {
-        let [top, right, bottom, left] = outward_sample(shape, refraction, bend);
-        max_outward = max_outward.max(top).max(right).max(bottom).max(left);
+        let [top, right, bottom, left] = side_capture_pad(shape, blur_reach, (refraction, bend));
+        max_pad = max_pad.max(top).max(right).max(bottom).max(left);
         let Some(ext) = clipped_extent(shape.extent().to_i32_up(), clip) else {
             continue;
         };
         let rect = Rectangle::new(
-            (ext.loc.x - left - blur_reach, ext.loc.y - top - blur_reach).into(),
-            (
-                ext.size.w + left + right + 2 * blur_reach,
-                ext.size.h + top + bottom + 2 * blur_reach,
-            )
-                .into(),
+            (ext.loc.x - left, ext.loc.y - top).into(),
+            (ext.size.w + left + right, ext.size.h + top + bottom).into(),
         );
         merged = Some(merged.map_or(rect, |acc| acc.merge(rect)));
     }
     if let Some(room) = room {
-        let rect = grown(room, blur_reach + max_outward);
+        let rect = grown(room, max_pad);
         merged = Some(merged.map_or(rect, |acc| acc.merge(rect)));
     }
     merged?.intersection(whole)

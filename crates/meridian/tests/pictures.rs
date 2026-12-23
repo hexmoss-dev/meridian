@@ -165,9 +165,10 @@ fn glass(session: &Session) -> Panes {
     }
     let mut panes = Vec::new();
     for (contrast, x, y) in [
-        (GlassContrast::None, 60.0, 40.0),
-        (GlassContrast::Dark, 300.0, 160.0),
-        (GlassContrast::Light, 460.0, 300.0),
+        (GlassContrast::None, 40.0, 30.0),
+        (GlassContrast::Dark, 260.0, 110.0),
+        (GlassContrast::Light, 460.0, 190.0),
+        (GlassContrast::Adaptive, 240.0, 310.0),
     ] {
         let mut painted = Painted::at_top_left(session.connect(), (800, 500));
         let id = NodeId(NonZeroU32::new(1).expect("a node"));

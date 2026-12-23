@@ -78,7 +78,6 @@ const float BRIGHTEST_UNDER_MID_DARK = 0.58;
 const float BRIGHTEST_UNDER_CLEAR_DARK = 0.78;
 const float DARK_GAIN = 1.04;
 const float DARK_MID_GAIN = 1.14;
-const float DARK_CLEAR_GAIN = 1.14;
 const float DARKEST_UNDER_DARK = 0.050;
 const float DARKEST_UNDER_MID_DARK = 0.010;
 const float DARKEST_UNDER_CLEAR_DARK = 0.005;
@@ -88,7 +87,6 @@ const float DARKEST_UNDER_CLEAR_DARK = 0.005;
 // clear crystal glass while staying virtually clear on bright backdrops.
 const float LIGHT_DARK_VEIL = 0.80;
 const float LIGHT_DARK_MID_VEIL = 0.225;
-const float LIGHT_DARK_CLEAR_VEIL = 0.225;
 const float LIGHT_BRIGHT_VEIL = 0.06;
 const float LIGHT_BRIGHT_MID_VEIL = 0.01;
 const float LIGHT_BRIGHT_CLEAR_VEIL = 0.005;
@@ -160,8 +158,7 @@ vec3 through_light_glass(vec3 color, float bevel_edge, vec3 luma) {
     float c = clamp(clarity, 0.0, 1.0);
     float hi_c = smoothstep(0.5, 1.0, c);
     float bright_curve_t = c * (0.28 + 0.72 * c);
-    float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_MID_VEIL, c)
-        + (LIGHT_DARK_CLEAR_VEIL - LIGHT_DARK_MID_VEIL) * hi_c;
+    float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_MID_VEIL, c);
     float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_MID_VEIL, bright_curve_t)
         + (LIGHT_BRIGHT_CLEAR_VEIL - LIGHT_BRIGHT_MID_VEIL) * hi_c;
     float floor_curve = floor_l + LIGHT_FLOOR_SLOPE * el;
@@ -206,7 +203,7 @@ vec3 through_dark_glass(vec3 color, float bevel_edge, vec3 luma) {
     float ceil_enc = mix(BRIGHTEST_UNDER_DARK, BRIGHTEST_UNDER_MID_DARK, c)
         + (BRIGHTEST_UNDER_CLEAR_DARK - BRIGHTEST_UNDER_MID_DARK) * hi_c;
     float ceil_lin = pow(ceil_enc, 2.2);
-    float gain = mix(DARK_GAIN, DARK_MID_GAIN, c) + (DARK_CLEAR_GAIN - DARK_MID_GAIN) * hi_c;
+    float gain = mix(DARK_GAIN, DARK_MID_GAIN, c);
     float floor_enc = mix(DARKEST_UNDER_DARK, DARKEST_UNDER_MID_DARK, c)
         + (DARKEST_UNDER_CLEAR_DARK - DARKEST_UNDER_MID_DARK) * hi_c;
     float floor_lin = pow(floor_enc, 2.2);
@@ -352,9 +349,18 @@ float cbrt_pos(float v) {
 
 vec3 srgb_to_oklab(vec3 srgb) {
     vec3 lin = pow(clamp(srgb, 0.0, 1.0), vec3(2.2));
-    float l = 0.4122214708 * lin.r + 0.5363325363 * lin.g + 0.0514459929 * lin.b;
-    float m = 0.2119034982 * lin.r + 0.6806995451 * lin.g + 0.1073969566 * lin.b;
-    float s = 0.0883024619 * lin.r + 0.2817188376 * lin.g + 0.6299787005 * lin.b;
+    float l;
+    float m;
+    float s;
+    if (white < 0.0) {
+        l = 0.6167557872 * lin.r + 0.3601983994 * lin.g + 0.0230458134 * lin.b;
+        m = 0.2651330640 * lin.r + 0.6358393641 * lin.g + 0.0990275718 * lin.b;
+        s = 0.1001026342 * lin.r + 0.2039065194 * lin.g + 0.6959908464 * lin.b;
+    } else {
+        l = 0.4122214708 * lin.r + 0.5363325363 * lin.g + 0.0514459929 * lin.b;
+        m = 0.2119034982 * lin.r + 0.6806995451 * lin.g + 0.1073969566 * lin.b;
+        s = 0.0883024619 * lin.r + 0.2817188376 * lin.g + 0.6299787005 * lin.b;
+    }
     float l_ = cbrt_pos(l);
     float m_ = cbrt_pos(m);
     float s_ = cbrt_pos(s);
@@ -372,6 +378,13 @@ vec3 oklab_to_linear(vec3 lab) {
     float l = l_ * l_ * l_;
     float m = m_ * m_ * m_;
     float s = s_ * s_ * s_;
+    if (white < 0.0) {
+        return vec3(
+             2.1399067357 * l - 1.2463895088 * m + 0.1064827730 * s,
+            -0.8847358625 * l + 2.1632309821 * m - 0.2784951194 * s,
+            -0.0485737580 * l - 0.4545031429 * m + 1.5030769009 * s
+        );
+    }
     return vec3(
          4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
         -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
@@ -635,8 +648,8 @@ void main() {
     }
     float px = max(scale, 1.0);
     float rim_band = 5.0 * px;
-    float lens_rim_band = lens > 0.5 && bend > 0.0 && bezel > 0.0
-        ? max(rim_band, min(shape_size.y * 0.18, bezel))
+    float lens_rim_band = lens > 0.5
+        ? max(rim_band, bezel > 0.0 ? min(shape_size.y * 0.18, bezel) : shape_size.y * 0.18)
         : rim_band;
     float band = max(bend > 0.0 ? bezel : 0.0, rimmed > 0.5 ? lens_rim_band : 0.0);
     float beyond = max(bezel, lens_rim_band) + max(0.0, -min(min(radii.x, radii.y), min(radii.z, radii.w))) + 1.0;
@@ -673,20 +686,22 @@ void main() {
         if (draw_rim) {
             float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
             vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
+            vec3 base_sdr = clamp(sdr, 0.0, 1.0);
+            vec3 headroom = max(sdr - 1.0, 0.0);
             bool is_adaptive = contrast > 2.5;
             bool is_light = !is_adaptive && contrast > 1.5;
-            sdr = optical_rim(
-                sdr,
+            vec3 rimmed_sdr = optical_rim(
+                base_sdr,
                 max(depth, 0.0),
                 normal,
                 rel,
                 p.y,
                 is_light,
                 is_adaptive,
-                dot(sdr, luma),
+                dot(base_sdr, luma),
                 true
             );
-            color = vec4(sdr * white_enc * out_a, out_a) * weight;
+            color = vec4((rimmed_sdr + headroom) * white_enc * out_a, out_a) * weight;
         } else {
             vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4
                 ? vec4(color.rgb / color.a, 1.0)
@@ -720,21 +735,6 @@ void main() {
             );
         }
         float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
-        color = vec4(sdr * white_enc * out_a, out_a) * weight;
-    } else if (draw_rim) {
-        float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
-        vec3 sdr = pow(max(color.rgb / (color.a * sdr_white), 0.0), vec3(1.0 / 2.2));
-        sdr = optical_rim(
-            sdr,
-            max(depth, 0.0),
-            normal,
-            rel,
-            p.y,
-            false,
-            false,
-            dot(sdr, luma),
-            false
-        );
         color = vec4(sdr * white_enc * out_a, out_a) * weight;
     } else {
         vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4
