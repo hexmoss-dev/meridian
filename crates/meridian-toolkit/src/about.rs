@@ -1,21 +1,140 @@
 //! What an app tells of itself: its about dialog.
 
+use meridian_motion::Spring;
+use meridian_text::Font;
+
 use crate::{
-    WidgetLayout, WidgetLook,
-    controls::card_list,
-    dialog::dialog_sink,
+    WidgetInput, WidgetLayout, WidgetLook,
+    access::Role,
+    button::icon_button,
+    controls::{BadgeKind, badge, card_list},
+    dialog::{DIALOG_HEADER, SHEET_RADIUS, modal_sheet, wrap_scrim},
     i18n::tr,
     rows::list_row,
     style::DIM,
-    view::{Align, Axis, Insets, Sink, View, Widget, icon, label, scroll, themed_icon},
+    view::{
+        Align, Axis, Insets, Key, Keysym, Kind, Sink, View, Widget, icon, label, owned_tabs_stack,
+        scroll, themed_icon,
+    },
 };
-use meridian_text::Font;
 
 const ABOUT_WIDTH: f32 = 400.0;
 const APP_ICON: f32 = 96.0;
 const LINK_ICON: f32 = 16.0;
+const HEADER_TITLE_SIDES: f32 = 48.0;
 /// How tall the dialog grows before its content scrolls.
 const DIALOG_MOST: f32 = 560.0;
+const ABOUT_MAIN_PAGE: &str = "main";
+const ABOUT_LEGAL_PAGE: &str = "legal";
+
+struct SpdxLicense {
+    id: &'static str,
+    title: &'static str,
+    url: &'static str,
+}
+
+const SPDX_LICENSES: &[SpdxLicense] = &[
+    SpdxLicense {
+        id: "GPL-3.0-or-later",
+        title: "GNU General Public License 3.0 or later",
+        url: "https://www.gnu.org/licenses/gpl-3.0.html",
+    },
+    SpdxLicense {
+        id: "GPL-3.0-only",
+        title: "GNU General Public License 3.0",
+        url: "https://www.gnu.org/licenses/gpl-3.0.html",
+    },
+    SpdxLicense {
+        id: "GPL-2.0-or-later",
+        title: "GNU General Public License 2.0 or later",
+        url: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+    },
+    SpdxLicense {
+        id: "GPL-2.0-only",
+        title: "GNU General Public License 2.0",
+        url: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+    },
+    SpdxLicense {
+        id: "LGPL-3.0-or-later",
+        title: "GNU Lesser General Public License 3.0 or later",
+        url: "https://www.gnu.org/licenses/lgpl-3.0.html",
+    },
+    SpdxLicense {
+        id: "LGPL-3.0-only",
+        title: "GNU Lesser General Public License 3.0",
+        url: "https://www.gnu.org/licenses/lgpl-3.0.html",
+    },
+    SpdxLicense {
+        id: "LGPL-2.1-or-later",
+        title: "GNU Lesser General Public License 2.1 or later",
+        url: "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
+    },
+    SpdxLicense {
+        id: "LGPL-2.1-only",
+        title: "GNU Lesser General Public License 2.1",
+        url: "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
+    },
+    SpdxLicense {
+        id: "AGPL-3.0-or-later",
+        title: "GNU Affero General Public License 3.0 or later",
+        url: "https://www.gnu.org/licenses/agpl-3.0.html",
+    },
+    SpdxLicense {
+        id: "AGPL-3.0-only",
+        title: "GNU Affero General Public License 3.0",
+        url: "https://www.gnu.org/licenses/agpl-3.0.html",
+    },
+    SpdxLicense {
+        id: "MIT",
+        title: "MIT License",
+        url: "https://opensource.org/license/mit",
+    },
+    SpdxLicense {
+        id: "Apache-2.0",
+        title: "Apache License 2.0",
+        url: "https://www.apache.org/licenses/LICENSE-2.0",
+    },
+    SpdxLicense {
+        id: "MPL-2.0",
+        title: "Mozilla Public License 2.0",
+        url: "https://www.mozilla.org/en-US/MPL/2.0/",
+    },
+    SpdxLicense {
+        id: "BSD-3-Clause",
+        title: "BSD 3-Clause License",
+        url: "https://opensource.org/license/bsd-3-clause",
+    },
+    SpdxLicense {
+        id: "BSD-2-Clause",
+        title: "BSD 2-Clause License",
+        url: "https://opensource.org/license/bsd-2-clause",
+    },
+    SpdxLicense {
+        id: "ISC",
+        title: "ISC License",
+        url: "https://opensource.org/license/isc-license-txt",
+    },
+    SpdxLicense {
+        id: "0BSD",
+        title: "BSD Zero Clause License",
+        url: "https://opensource.org/license/0bsd",
+    },
+    SpdxLicense {
+        id: "Zlib",
+        title: "zlib License",
+        url: "https://opensource.org/license/zlib",
+    },
+    SpdxLicense {
+        id: "CC0-1.0",
+        title: "Creative Commons Zero 1.0",
+        url: "https://creativecommons.org/publicdomain/zero/1.0/",
+    },
+    SpdxLicense {
+        id: "Unlicense",
+        title: "The Unlicense",
+        url: "https://unlicense.org/",
+    },
+];
 
 /// The app an about dialog tells of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +145,7 @@ pub struct About {
     pub icon: String,
     pub name: String,
     pub version: String,
+    /// Optional author or developer metadata (not shown on the about sheet).
     pub developer: String,
     pub website: Option<String>,
     pub issues: Option<String>,
@@ -57,7 +177,7 @@ impl About {
         self
     }
 
-    /// Sets the author or developer name.
+    /// Sets the author or developer metadata.
     pub fn developer(mut self, developer: impl Into<String>) -> Self {
         self.developer = developer.into();
         self
@@ -81,7 +201,7 @@ impl About {
         self
     }
 
-    /// Sets the copyright line shown in the about dialog.
+    /// Sets the copyright line shown in the Legal subpage of the about dialog.
     pub fn copyright(mut self, copyright: impl Into<String>) -> Self {
         self.copyright = copyright.into();
         self
@@ -134,9 +254,9 @@ macro_rules! about {
     }};
 }
 
-/// A dialog telling of `about`'s app: its icon, name, version and who made
-/// it, links that tell `open` what to open, and its license; a button
-/// closing it telling `close`.
+/// A dialog telling of `about`'s app: its icon, name, version pill, links that
+/// tell `open` what to open, and a Legal subpage for copyright and license
+/// links; a button closing it tells `close`.
 #[track_caller]
 pub fn about_dialog<M: Clone + 'static>(
     about: &About,
@@ -152,11 +272,95 @@ pub(crate) fn about_dialog_sink<M: Clone + 'static>(
     close: Sink<M>,
     open: impl Fn(String) -> Sink<M>,
 ) -> View<M> {
+    let has_legal = !about.copyright.trim().is_empty() || !about.license.trim().is_empty();
+    let main_page = about_main_page(about, close.clone(), &open, has_legal);
+    let body = if has_legal {
+        let legal_page = about_legal_page(about, close.clone(), &open);
+        owned_tabs_stack(ABOUT_MAIN_PAGE, [main_page, legal_page])
+            .slide(Spring::QUICK, Axis::Across)
+            .into()
+    } else {
+        main_page
+    };
+    about_sheet(body, close)
+}
+
+#[track_caller]
+fn about_header<M: Clone>(
+    title: String,
+    back_target: Option<&'static str>,
+    close: Sink<M>,
+) -> View<M> {
+    let close_inset = ((DIALOG_HEADER - crate::window_buttons::CIRCLE) / 2.0).floor();
+    let close_btn = crate::window_buttons::close_button_sink(close)
+        .align(Align::End, Align::Center)
+        .margin(Insets {
+            right: close_inset,
+            ..Insets::default()
+        })
+        .key("close");
+    let back_btn = back_target.map(|target| {
+        let back_inset = ((DIALOG_HEADER - crate::density::density_metrics().small_button) / 2.0)
+            .floor()
+            .max(0.0);
+        let mut button: View<M> = icon_button("go-previous-symbolic", tr!("back"))
+            .flat()
+            .small()
+            .align(Align::Start, Align::Center)
+            .margin(Insets {
+                left: back_inset,
+                ..Insets::default()
+            })
+            .focus_on_show()
+            .key("back")
+            .into();
+        button.handlers_mut().switch_page = Some(Key::of(target));
+        button
+    });
+    let heading = label(title)
+        .font(Font::HEADING)
+        .ellipsize()
+        .align(Align::Center, Align::Center)
+        .margin(Insets::x(HEADER_TITLE_SIDES));
+    crate::overlay![..back_btn, heading, close_btn]
+        .min_size(0.0, DIALOG_HEADER)
+        .window_handle()
+        .key("header")
+        .into()
+}
+
+#[track_caller]
+fn about_scroll<M>(content: View<M>) -> View<M> {
+    scroll(Axis::Down, content)
+        .bar_ends_with_corners(
+            (0.0, crate::view::CornerClearance::None),
+            (0.0, crate::view::CornerClearance::Scaled(SHEET_RADIUS)),
+        )
+        .max_content_size(DIALOG_MOST)
+        .into()
+}
+
+#[track_caller]
+fn about_sheet<M: Clone + 'static>(body: View<M>, close: Sink<M>) -> View<M> {
+    let mut sheet = modal_sheet(ABOUT_WIDTH);
+    sheet.kind = Kind::Overlay(vec![body]);
+    let access = sheet.handlers.access_mut();
+    access.role.get_or_insert(Role::Dialog);
+    access.name.get_or_insert_with(|| tr!("about"));
+    let sheet = close.attach_shortcut(sheet, "Escape");
+    wrap_scrim(sheet, true, None)
+}
+
+#[track_caller]
+fn about_links<M: Clone + 'static>(
+    about: &About,
+    open: &impl Fn(String) -> Sink<M>,
+) -> Option<View<M>> {
     let link = |title: String, uri: &Option<String>| {
         uri.as_ref().map(|uri| {
             View::from(
                 list_row(title)
-                    .suffix(icon("go-next-symbolic", LINK_ICON))
+                    .suffix(icon("external-link-symbolic", LINK_ICON))
                     .key(uri.clone())
                     .with_view(|view| open(uri.clone()).attach_press(view)),
             )
@@ -169,15 +373,77 @@ pub(crate) fn about_dialog_sink<M: Clone + 'static>(
     .into_iter()
     .flatten()
     .collect();
-    let dim = |text: &str| {
-        (!text.is_empty()).then(|| {
-            label(text)
+    (!links.is_empty()).then(|| {
+        card_list(links)
+            .margin(Insets {
+                top: 12.0,
+                ..Insets::default()
+            })
+            .into()
+    })
+}
+
+#[track_caller]
+fn about_translators<M>(translators: &str) -> Option<View<M>> {
+    (!translators.is_empty()).then(|| {
+        crate::column![
+            label(tr!("translators"))
+                .font(Font::HEADING)
+                .align(Align::Center, Align::Start),
+            label(translators.to_owned())
                 .opacity(DIM)
                 .wrap()
                 .centered()
-                .align(Align::Center, Align::Start)
+                .align(Align::Center, Align::Start),
+        ]
+        .spacing(4.0)
+        .margin(Insets {
+            top: 12.0,
+            ..Insets::default()
         })
-    };
+        .into()
+    })
+}
+
+#[track_caller]
+fn about_legal_row<M: Clone + 'static>(has_legal: bool) -> Option<View<M>> {
+    has_legal.then(|| {
+        let row: View<M> = list_row(tr!("legal"))
+            .suffix(icon("go-next-symbolic", LINK_ICON))
+            .key("legal-row")
+            .with_view(|mut view| {
+                view.handlers_mut().switch_page = Some(Key::of(ABOUT_LEGAL_PAGE));
+                view
+            })
+            .into();
+        card_list([row])
+            .margin(Insets {
+                top: 12.0,
+                ..Insets::default()
+            })
+            .into()
+    })
+}
+
+#[track_caller]
+fn about_main_page<M: Clone + 'static>(
+    about: &About,
+    close: Sink<M>,
+    open: &impl Fn(String) -> Sink<M>,
+    has_legal: bool,
+) -> View<M> {
+    let version = (!about.version.is_empty()).then(|| {
+        badge(about.version.clone(), BadgeKind::Accent)
+            .align(Align::Center, Align::Start)
+            .key("version")
+    });
+    let comments = (!about.comments.is_empty()).then(|| {
+        label(about.comments.clone())
+            .opacity(DIM)
+            .wrap()
+            .centered()
+            .align(Align::Center, Align::Start)
+    });
     let content = crate::column![
         themed_icon(
             [
@@ -192,86 +458,145 @@ pub(crate) fn about_dialog_sink<M: Clone + 'static>(
             .wrap()
             .centered()
             .align(Align::Center, Align::Start),
-        ..dim(&about.developer),
-        ..dim(&about.version),
-        ..dim(&about.comments),
-        ..(!links.is_empty()).then(|| card_list(links).margin(Insets {
-            top: 12.0,
-            ..Insets::default()
-        })),
-        ..(!about.translators.is_empty()).then(|| {
-            crate::column![
-                label(tr!("translators"))
-                    .font(Font::HEADING)
-                    .align(Align::Center, Align::Start),
-                label(about.translators.clone())
-                    .opacity(DIM)
-                    .wrap()
-                    .centered()
-                    .align(Align::Center, Align::Start),
-            ]
-            .spacing(4.0)
-            .margin(Insets {
-                top: 12.0,
-                ..Insets::default()
-            })
-        }),
-        ..dim(&about.copyright),
-        ..dim(&about.license),
+        ..version,
+        ..comments,
+        ..about_links(about, open),
+        ..about_translators(&about.translators),
+        ..about_legal_row(has_legal),
     ]
     .spacing(6.0)
     .margin(Insets::all(24.0));
-    dialog_sink(
-        tr!("about"),
-        close,
-        scroll(Axis::Down, content)
-            .bar_ends_with_corners(
-                (0.0, crate::view::CornerClearance::None),
-                (
-                    0.0,
-                    crate::view::CornerClearance::Scaled(crate::dialog::SHEET_RADIUS),
-                ),
-            )
-            .max_content_size(DIALOG_MOST),
-    )
-    .width(ABOUT_WIDTH)
+    crate::column![
+        about_header(tr!("about"), None, close),
+        about_scroll(content.into()).expand().key("content"),
+    ]
+    .key(ABOUT_MAIN_PAGE)
     .into()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::access::{self, Role};
-    use crate::tree::{Node, Place};
-    use meridian_text::Typesetter;
-
-    #[test]
-    fn about_dialog_renders_comments_and_translators_when_present() {
-        let info = About::default()
-            .name("Demo")
-            .version("2.0")
-            .comments("A concise description of the app.")
-            .translators("Ada Lovelace\nGrace Hopper");
-        let mut view = about_dialog(&info, (), |_| ());
-        view.in_style(&meridian_style::Style::new(
-            meridian_style::Choices::default(),
-        ));
-        let mut node = Node::new(view);
-        let mut typesetter = Typesetter::default();
-        node.allocate_root(
-            Place {
-                x: 0.0,
-                y: 0.0,
-                width: 480.0,
-                height: 600.0,
-            },
-            &mut typesetter,
-        );
-        crate::draw::unseen(&mut node, &mut typesetter, &mut crate::draw::Ids::default());
-        let update = access::tree(&node, (Role::Window, ""), None, &[]);
-        let texts: Vec<_> = update.nodes.iter().filter_map(|(_, n)| n.value()).collect();
-        assert!(texts.contains(&"A concise description of the app."));
-        assert!(texts.contains(&"Translators"));
-        assert!(texts.contains(&"Ada Lovelace\nGrace Hopper"));
-    }
+#[track_caller]
+fn about_legal_page<M: Clone + 'static>(
+    about: &About,
+    close: Sink<M>,
+    open: &impl Fn(String) -> Sink<M>,
+) -> View<M> {
+    let copyright = about.copyright.trim();
+    let copyright = (!copyright.is_empty()).then(|| {
+        label(copyright.to_owned())
+            .wrap()
+            .align(Align::Start, Align::Start)
+    });
+    let warranty = label(tr!("legal-no-warranty"))
+        .opacity(DIM)
+        .wrap()
+        .align(Align::Start, Align::Start);
+    let license = legal_license_section(&about.license, open);
+    let content = crate::column![..copyright, warranty, ..license]
+        .spacing(12.0)
+        .margin(Insets::all(24.0));
+    let mut page: View<M> = crate::column![
+        about_header(tr!("legal"), Some(ABOUT_MAIN_PAGE), close),
+        about_scroll(content.into()).expand().key("content"),
+    ]
+    .key(ABOUT_LEGAL_PAGE)
+    .into();
+    page.handlers_mut()
+        .key_switch
+        .push((Keysym::Escape, Key::of(ABOUT_MAIN_PAGE)));
+    page
 }
+
+fn lookup_spdx(token: &str) -> Option<&'static SpdxLicense> {
+    let trimmed = token.trim().trim_matches(|c| c == '(' || c == ')').trim();
+    let canonical = match trimmed {
+        "GPL-3.0+" => "GPL-3.0-or-later",
+        "GPL-3.0" => "GPL-3.0-only",
+        "GPL-2.0+" => "GPL-2.0-or-later",
+        "GPL-2.0" => "GPL-2.0-only",
+        "LGPL-3.0+" => "LGPL-3.0-or-later",
+        "LGPL-3.0" => "LGPL-3.0-only",
+        other => other,
+    };
+    SPDX_LICENSES
+        .iter()
+        .find(|entry| entry.id.eq_ignore_ascii_case(canonical))
+}
+
+fn resolve_spdx_expression(expression: &str) -> (Vec<&'static SpdxLicense>, Vec<&str>) {
+    let mut resolved = Vec::new();
+    let mut unknown = Vec::new();
+    for or_part in expression.split(" OR ") {
+        for token in or_part.split(" AND ") {
+            let trimmed = token.trim().trim_matches(|c| c == '(' || c == ')').trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(license) = lookup_spdx(trimmed) {
+                if !resolved
+                    .iter()
+                    .any(|seen: &&SpdxLicense| seen.id == license.id)
+                {
+                    resolved.push(license);
+                }
+            } else {
+                unknown.push(trimmed);
+            }
+        }
+    }
+    (resolved, unknown)
+}
+
+#[track_caller]
+fn legal_license_section<M: Clone + 'static>(
+    raw_license: &str,
+    open: &impl Fn(String) -> Sink<M>,
+) -> Option<View<M>> {
+    let trimmed = raw_license.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (resolved, unknown) = resolve_spdx_expression(trimmed);
+    let rows: Vec<View<M>> = resolved
+        .into_iter()
+        .map(|entry| {
+            View::from(
+                list_row(entry.title)
+                    .subtitle(entry.id)
+                    .suffix(icon("external-link-symbolic", LINK_ICON))
+                    .key(("license", entry.id))
+                    .with_view(|view| open(entry.url.to_owned()).attach_press(view)),
+            )
+        })
+        .collect();
+    let fallback_text = if rows.is_empty() {
+        Some(trimmed.to_owned())
+    } else if !unknown.is_empty() {
+        Some(unknown.join(", "))
+    } else {
+        None
+    };
+    let fallback = fallback_text.map(|text| {
+        label(text)
+            .opacity(DIM)
+            .wrap()
+            .align(Align::Start, Align::Start)
+    });
+    Some(
+        crate::column![
+            label(tr!("license"))
+                .font(Font::HEADING)
+                .align(Align::Start, Align::Start),
+            ..(!rows.is_empty()).then(|| card_list(rows)),
+            ..fallback,
+        ]
+        .spacing(8.0)
+        .margin(Insets {
+            top: 4.0,
+            ..Insets::default()
+        })
+        .into(),
+    )
+}
+
+#[cfg(test)]
+mod tests;

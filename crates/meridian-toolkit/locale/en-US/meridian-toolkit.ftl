@@ -57,3 +57,6 @@ copy = Copy
 paste = Paste
 select-all = Select All
 apply = Apply
+legal = Legal
+legal-no-warranty = This application comes with absolutely no warranty.
+license = License
