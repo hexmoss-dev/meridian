@@ -23,8 +23,9 @@ use meridian_toolkit::{
 };
 
 use crate::{
+    app_catalog::AppCatalog,
     rows::row_button,
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
 const GROUP: &str = "Desktop Entry";
@@ -78,30 +79,33 @@ struct EditForm {
 
 struct Autostart {
     sender: Sender<Shown>,
+    apps: Rc<AppCatalog>,
     generation: u64,
+    loaded: bool,
+    refresh_on_show: bool,
     entries: Vec<Entry>,
     adding: Option<(Vec<DesktopEntry>, String)>,
     editing: Option<EditForm>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    let generation = 1;
-    let reply = sender.clone();
-    meridian_loop::spawn(async move {
-        if let Ok(listed) = meridian_loop::off_thread(entries).await {
-            reply.send(Shown::Autostart(Message::Entries(
-                generation,
-                listed.into(),
-            )));
-        }
-    });
-    Box::new(Autostart {
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let preloaded = preload.autostart();
+    let loaded = preloaded.is_some();
+    let listed = preloaded.map_or_else(Vec::new, |entries| entries.to_vec());
+    let mut page = Autostart {
         sender: sender.clone(),
-        generation,
-        entries: Vec::new(),
+        apps: preload.apps(),
+        generation: 1,
+        loaded,
+        refresh_on_show: loaded,
+        entries: listed,
         adding: None,
         editing: None,
-    })
+    };
+    if !loaded && !preload.local_fs_pending() {
+        page.reload();
+    }
+    Box::new(page)
 }
 
 fn user_directory() -> PathBuf {
@@ -137,7 +141,7 @@ fn listed(directory: &Path) -> Vec<OsString> {
 
 /// Every entry the session would start here, or starts no more because
 /// the user hid it; not those that show on no menu, the system's helpers.
-fn entries() -> Vec<Entry> {
+pub(crate) fn entries() -> Vec<Entry> {
     let user = user_directory();
     let systems = system_directories();
     let mut names: Vec<OsString> = std::iter::once(&user)
@@ -168,6 +172,10 @@ fn entries() -> Vec<Entry> {
 }
 
 impl Autostart {
+    fn reload(&mut self) {
+        self.update_entries(|| {});
+    }
+
     fn update_entries(&mut self, write: impl FnOnce() + Send + 'static) {
         self.generation += 1;
         let generation = self.generation;
@@ -234,24 +242,31 @@ impl Autostart {
         self.editing = None;
         self.adding = Some((Vec::new(), String::new()));
         let reply = self.sender.clone();
-        meridian_loop::spawn(async move {
-            if let Ok(apps) = meridian_loop::off_thread(|| {
-                let mut apps: Vec<DesktopEntry> = meridian_desktop::apps::all()
-                    .into_iter()
-                    .filter(DesktopEntry::shows)
-                    .collect();
-                apps.sort_by_cached_key(|app| app.name().to_lowercase());
-                apps
-            })
-            .await
-            {
-                reply.send(Shown::Autostart(Message::Apps(apps.into())));
-            }
+        self.apps.get(move |installed| {
+            let mut apps: Vec<DesktopEntry> = installed
+                .iter()
+                .filter(|app| app.shows())
+                .cloned()
+                .collect();
+            apps.sort_by_cached_key(|app| app.name().to_lowercase());
+            reply.send(Shown::Autostart(Message::Apps(apps.into())));
         });
     }
 }
 
 impl Page for Autostart {
+    fn showing(&mut self, shown: bool) {
+        if !shown {
+            self.refresh_on_show = true;
+            return;
+        }
+        if !self.refresh_on_show {
+            return;
+        }
+        self.refresh_on_show = false;
+        self.reload();
+    }
+
     fn update(&mut self, _: &Ui, message: &Shown) {
         let message = match message {
             Shown::Autostart(message) => message,
@@ -260,6 +275,7 @@ impl Page for Autostart {
         };
         match message {
             Message::Entries(generation, listed) if *generation == self.generation => {
+                self.loaded = true;
                 self.entries = listed.to_vec();
             }
             Message::Entries(..) => {}
@@ -305,13 +321,17 @@ impl Page for Autostart {
             Shown::Autostart(Message::Adding),
         )
         .key("add");
-        let description = if added.is_empty() {
+        let description = if !self.loaded {
+            String::new()
+        } else if added.is_empty() {
             tr!("nothing-of-yours-starts-at-login")
         } else {
             tr!("apps-started-each-time-you-log")
         };
         let rows = |entries: Vec<&Entry>| {
-            (!entries.is_empty()).then(|| card_list(entries.into_iter().map(autostart_row)))
+            (!entries.is_empty()).then(|| {
+                card_list(entries.into_iter().map(autostart_row)).fade_transition(Spring::QUICK)
+            })
         };
         let mut groups = vec![
             section(tr!("added-by-you"))
@@ -662,133 +682,4 @@ fn save(keyfile: &KeyFile, path: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
-    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
-
-    use super::*;
-
-    struct AutostartHarness {
-        page: Autostart,
-        ui: Ui,
-    }
-
-    impl App for AutostartHarness {
-        type Message = Shown;
-
-        fn update(&mut self, message: Self::Message) {
-            self.page.update(&self.ui, &message);
-        }
-
-        fn body(&self, _cx: &Context) -> Body<Self::Message> {
-            Body::page(ToolkitPage::new(self.page.view(&self.ui))).over(self.page.dialog(&self.ui))
-        }
-    }
-
-    fn sample_entry(dir: &Path, name: &str, extra: &str) -> Entry {
-        let path = dir.join(name);
-        std::fs::write(
-            &path,
-            format!(
-                "[Desktop Entry]\nType=Application\nName=Notes\nComment=Notes to self\nExec=notes %U\n{extra}"
-            ),
-        )
-        .expect("entry written");
-        let info = DesktopEntry::load(name, &path).expect("entry loaded");
-        Entry {
-            name: OsString::from(name),
-            info,
-            system: false,
-        }
-    }
-
-    #[test]
-    fn edit_dialog_shows_caution_only_for_hidden_and_validates_launch_args() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let entry = sample_entry(dir.path(), "notes.desktop", "");
-        let mut driver = AppDriver::new(|sender| AutostartHarness {
-            page: Autostart {
-                sender,
-                generation: 1,
-                entries: vec![entry],
-                adding: None,
-                editing: None,
-            },
-            ui: Ui::default(),
-        });
-
-        driver.send(Shown::Autostart(Message::Edit(EditMessage::Open(
-            OsString::from("notes.desktop"),
-        ))));
-        assert!(driver.shows("Startup Window"));
-        assert!(driver.shows("Launch Arguments"));
-        assert!(driver.shows("Extra arguments passed when started at login"));
-        assert!(!driver.shows("Requires a tray icon"));
-
-        driver.type_into("Launch Arguments", "--tray");
-        assert_eq!(
-            driver.with(|h| h.page.editing.as_ref().expect("form").launch_args.clone()),
-            "--tray"
-        );
-
-        driver.send(Shown::Autostart(Message::Edit(EditMessage::Mode(
-            StartupWindowMode::Hidden,
-        ))));
-        assert!(driver.shows("Requires a tray icon"));
-        assert!(driver.shows(
-            "Intended for apps with a tray icon. If none appears at login, the window falls back to minimized."
-        ));
-
-        driver.send(Shown::Autostart(Message::Edit(EditMessage::Mode(
-            StartupWindowMode::Minimized,
-        ))));
-        assert!(!driver.shows("Requires a tray icon"));
-
-        driver.send(Shown::Autostart(Message::Edit(EditMessage::Args(
-            "--unclosed \"quote".to_owned(),
-        ))));
-        assert!(driver.with(|h| !can_save_edit(h.page.editing.as_ref().expect("form"))));
-
-        driver.send(Shown::Autostart(Message::Edit(EditMessage::Args(
-            "--tray \"with space\"".to_owned(),
-        ))));
-        assert!(driver.with(|h| can_save_edit(h.page.editing.as_ref().expect("form"))));
-    }
-
-    #[test]
-    fn save_entry_options_persists_mode_args_and_updates_subtitle() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let system = root.path().join("system");
-        let user = root.path().join("user");
-        std::fs::create_dir_all(&system).expect("system dir");
-        let source_entry = sample_entry(&system, "chat.desktop", "");
-        let name = OsString::from("chat.desktop");
-
-        save_entry_options_in(
-            &user,
-            &name,
-            source_entry.info.path(),
-            StartupWindowMode::Hidden,
-            "--start-minimized",
-        );
-        let saved_path = user.join("chat.desktop");
-        let saved = DesktopEntry::load("chat.desktop", &saved_path).expect("saved entry");
-        assert_eq!(saved.startup_window_mode(), StartupWindowMode::Hidden);
-        assert_eq!(saved.launch_args().as_deref(), Some("--start-minimized"));
-        assert_eq!(saved.exec().as_deref(), Some("notes %U"));
-        assert_eq!(
-            entry_subtitle(&saved),
-            "Starts hidden · Custom arguments · Notes to self"
-        );
-
-        save_entry_options_in(&user, &name, &saved_path, StartupWindowMode::Minimized, "");
-        let updated = DesktopEntry::load("chat.desktop", &saved_path).expect("updated entry");
-        assert_eq!(updated.startup_window_mode(), StartupWindowMode::Minimized);
-        assert_eq!(updated.launch_args(), None);
-        assert_eq!(entry_subtitle(&updated), "Starts minimized · Notes to self");
-
-        save_entry_options_in(&user, &name, &saved_path, StartupWindowMode::Normal, "");
-        let raw = std::fs::read_to_string(&saved_path).expect("raw desktop");
-        assert!(!raw.contains("X-Meridian-Start-In-Background"));
-        assert!(!raw.contains("X-Meridian-Launch-Args"));
-    }
-}
+mod tests;

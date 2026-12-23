@@ -77,10 +77,11 @@ fn trashing_wallpaper_stays_hidden_until_relisting_completes() {
     super::Page::update(
         &mut appearance,
         &ui,
-        &Shown::Appearance(Message::Listed(
-            2,
-            std::rc::Rc::from([super::Wallpaper::single("file:///tmp/b.png", true)]),
-        )),
+        &Shown::Appearance(Message::Listed {
+            listing: 2,
+            listed: std::rc::Rc::from([super::Wallpaper::single("file:///tmp/b.png", true)]),
+            thumbnails: std::rc::Rc::from([]),
+        }),
     );
     assert!(appearance.trashing.is_empty());
     app.settle();

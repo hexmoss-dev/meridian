@@ -1,7 +1,11 @@
 //! A sidebar of pages beside the one that is open; on a narrow window the
 //! sidebar floats over the page when it is shown.
 
-use meridian_locale::{tr, tr_noop};
+mod catalog;
+mod preload;
+mod question;
+
+use meridian_locale::tr;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -10,19 +14,32 @@ use std::{
 };
 
 use meridian_modem::Modem;
-use meridian_pages::{Availability, Needs, Probe};
+use meridian_pages::{Availability, Probe};
 use meridian_toolkit::{
-    Align, Answer, App, Axis, Body, Context, Display, Insets, Keystroke, Keysym, Modifiers, Placed,
-    Role, Scroll, Secret, Sender, Timer, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    WidgetLook, alert, column, empty, empty_state, label, overlay, paint, password_entry, scroll,
-    search_entry, sidebar, sidebar_item, sidebar_title, surface::Output, toast,
+    Align, App, Body, Context, Display, Insets, Keystroke, Keysym, Modifiers, Placed, Role, Scroll,
+    Secret, Sender, Timer, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
+    empty, empty_state, label, overlay, paint, search_entry, sidebar, sidebar_item, sidebar_title,
+    surface::Output, toast,
 };
 
+#[cfg(test)]
+pub(crate) use self::preload::Message as PreloadMessage;
+#[cfg(test)]
+use self::question::{asked_answer_enabled, asked_has_text};
+use self::{
+    catalog::{SECTIONS, in_order, unavailable_copy},
+    preload::{follow_modems, probe_availability},
+    question::{ASKED_FIELD, question_view},
+};
+pub use self::{
+    preload::Preload,
+    question::{Asked, Reply},
+};
 use crate::{
     about, appearance, applet_sources, applets, autostart, behaviour, bluetooth, config,
-    connection_details, control_center, date_time, default_apps, displays, dock, edge_style, fonts,
-    keyboard, mobile_network, mouse, multitasking, network, notifications, panel, power, privacy,
-    screen_time, search, shortcuts, sound, streaming, themes, users, wifi, window_rules,
+    connection_details, control_center, date_time, default_apps, displays, edge_style, fonts,
+    keyboard, mobile_network, network, notifications, power, privacy, screen_time, shortcuts,
+    sound, streaming, themes, users, wifi, window_rules,
 };
 
 /// A page of settings, made the first time it is shown.
@@ -50,7 +67,7 @@ pub trait Page {
         None
     }
 
-    /// Hears that it is shown, or no longer is.
+    /// Notified whenever this page becomes active or inactive.
     fn showing(&mut self, _shown: bool) {}
 
     /// True while grabbing every keystroke (including Escape and compositor
@@ -70,81 +87,10 @@ pub trait Page {
     }
 }
 
-/// A question over the window and every dialog, asked by a page: its
-/// heading and body, lines listed under them as written, a field to type
-/// in with its placeholder, and the answers.
-pub struct Asked {
-    pub heading: String,
-    pub body: String,
-    pub listing: Option<String>,
-    /// A button under what it lists, telling its message and leaving the
-    /// question open.
-    pub aside: Option<(String, Message)>,
-    pub field: Option<String>,
-    /// Its field holds a password, shown as dots and wiped as it goes.
-    pub secret: bool,
-    pub answers: Vec<Reply>,
-}
-
-/// An answer to a question, telling what `told` makes of the text typed;
-/// one `needing_text` is pressed only once there is some.
-pub struct Reply {
-    pub label: String,
-    pub look: Answer,
-    pub told: Rc<dyn Fn(&str) -> Message>,
-    pub needing_text: bool,
-}
-
-impl Reply {
-    pub fn new(label: impl Into<String>, look: Answer, told: Message) -> Self {
-        Self {
-            label: label.into(),
-            look,
-            told: Rc::new(move |_| told.clone()),
-            needing_text: false,
-        }
-    }
-
-    /// One pressed only once some text is typed, which it tells.
-    pub fn with_text(
-        label: impl Into<String>,
-        look: Answer,
-        told: impl Fn(&str) -> Message + 'static,
-    ) -> Self {
-        Self {
-            label: label.into(),
-            look,
-            told: Rc::new(told),
-            needing_text: true,
-        }
-    }
-
-    /// One that only closes the question.
-    pub fn close(label: impl Into<String>) -> Self {
-        Self::new(label, Answer::Plain, Message::Refresh)
-    }
-}
-
-impl Asked {
-    pub fn new(heading: impl Into<String>, body: impl Into<String>, answers: Vec<Reply>) -> Self {
-        Self {
-            heading: heading.into(),
-            body: body.into(),
-            listing: None,
-            aside: None,
-            field: None,
-            secret: false,
-            answers,
-        }
-    }
-
-    /// Tells that what `heading` names failed, and why.
-    pub fn failure(heading: impl Into<String>, error: impl Into<String>) -> Self {
-        Self::new(heading, error, vec![Reply::close(tr!("close"))])
-    }
-}
-
-const ASKED_FIELD: &str = "asked";
+const SIDEBAR_SIDES: f32 = 6.0;
+const SEARCH_SIDES: f32 = 9.0;
+const SEARCH_SYMBOL_OPACITY: f32 = 0.55;
+const FOUND_INDENT: f32 = 42.0;
 
 const DIALOG_HEADER: f32 = 47.0;
 const DIALOG_CLEAR: f32 = 20.0;
@@ -152,316 +98,19 @@ const DIALOG_CLEAR_FROM: f32 = 680.0;
 const DIALOG_CLEAR_GROWTH: f32 = 25.0 / 220.0;
 
 const TOAST_FOR: Duration = Duration::from_secs(5);
-
-type Make = fn(&Sender<Message>) -> Box<dyn Page>;
-type MakeNetwork = fn(&Sender<Message>, Rc<network::Nm>) -> Box<dyn Page>;
-
-#[derive(Clone, Copy)]
-enum Maker {
-    Page(Make),
-    Network(MakeNetwork),
-}
-
-struct Entry {
-    name: &'static str,
-    title: &'static str,
-    icon: &'static str,
-    make: Option<Maker>,
-}
-
-const fn entry(
-    name: &'static str,
-    title: &'static str,
-    icon: &'static str,
-    make: Option<Make>,
-) -> Entry {
-    Entry {
-        name,
-        title,
-        icon,
-        make: match make {
-            Some(make) => Some(Maker::Page(make)),
-            None => None,
-        },
-    }
-}
-
-const fn network_entry(
-    name: &'static str,
-    title: &'static str,
-    icon: &'static str,
-    make: MakeNetwork,
-) -> Entry {
-    Entry {
-        name,
-        title,
-        icon,
-        make: Some(Maker::Network(make)),
-    }
-}
-
-const SECTIONS: [(&str, &[Entry]); 5] = [
-    (
-        tr_noop!("devices"),
-        &[
-            entry(
-                "displays",
-                tr_noop!("displays"),
-                "video-display-symbolic",
-                Some(displays::page),
-            ),
-            network_entry(
-                "wifi",
-                tr_noop!("wi-fi"),
-                "network-wireless-symbolic",
-                wifi::page,
-            ),
-            network_entry(
-                mobile_network::NAME,
-                tr_noop!("mobile-network"),
-                "network-cellular-signal-excellent-symbolic",
-                mobile_network::page,
-            ),
-            network_entry(
-                "network",
-                tr_noop!("network"),
-                "network-wired-symbolic",
-                network::page,
-            ),
-            entry(
-                "bluetooth",
-                tr_noop!("bluetooth"),
-                "bluetooth-symbolic",
-                Some(bluetooth::page),
-            ),
-            entry(
-                "sound",
-                tr_noop!("sound"),
-                "audio-speakers-symbolic",
-                Some(sound::page),
-            ),
-            entry(
-                "power",
-                tr_noop!("power"),
-                "power-profile-balanced-symbolic",
-                Some(power::page),
-            ),
-            entry(
-                "keyboard",
-                tr_noop!("keyboard"),
-                "input-keyboard-symbolic",
-                Some(keyboard::page),
-            ),
-            entry(
-                "shortcuts",
-                tr_noop!("keyboard-shortcuts"),
-                "preferences-desktop-keyboard-shortcuts-symbolic",
-                Some(shortcuts::page),
-            ),
-            entry(
-                "mouse",
-                tr_noop!("mouse-touchpad"),
-                "input-mouse-symbolic",
-                Some(mouse::page),
-            ),
-        ],
-    ),
-    (
-        tr_noop!("look"),
-        &[
-            entry(
-                "appearance",
-                tr_noop!("appearance"),
-                "preferences-desktop-appearance-symbolic",
-                Some(appearance::page),
-            ),
-            entry(
-                "themes",
-                tr_noop!("themes"),
-                "applications-graphics-symbolic",
-                Some(themes::page),
-            ),
-            entry(
-                "fonts",
-                tr_noop!("fonts"),
-                "preferences-desktop-font-symbolic",
-                Some(fonts::page),
-            ),
-        ],
-    ),
-    (
-        tr_noop!("desktop"),
-        &[
-            entry(
-                "panel",
-                tr_noop!("panel"),
-                "go-top-symbolic",
-                Some(panel::page),
-            ),
-            entry(
-                "control-center",
-                tr_noop!("control-center"),
-                "view-grid-symbolic",
-                Some(control_center::page),
-            ),
-            entry(
-                "dock",
-                tr_noop!("dock"),
-                "user-bookmarks-symbolic",
-                Some(dock::page),
-            ),
-            entry(
-                "notifications",
-                tr_noop!("notifications"),
-                "preferences-system-notifications-symbolic",
-                Some(notifications::page),
-            ),
-            entry(
-                "behaviour",
-                tr_noop!("behaviour"),
-                "preferences-system-symbolic",
-                Some(behaviour::page),
-            ),
-            entry(
-                "multitasking",
-                tr_noop!("multitasking"),
-                "preferences-desktop-multitasking-symbolic",
-                Some(multitasking::page),
-            ),
-            entry(
-                "window-rules",
-                tr_noop!("window-rules"),
-                "focus-windows-symbolic",
-                Some(window_rules::page),
-            ),
-        ],
-    ),
-    (
-        tr_noop!("apps"),
-        &[
-            entry(
-                "search",
-                tr_noop!("search"),
-                "system-search-symbolic",
-                Some(search::page),
-            ),
-            entry(
-                "default-apps",
-                tr_noop!("default-apps"),
-                "application-x-addon-symbolic",
-                Some(default_apps::page),
-            ),
-            entry(
-                "autostart",
-                tr_noop!("autostart"),
-                "system-run-symbolic",
-                Some(autostart::page),
-            ),
-        ],
-    ),
-    (
-        tr_noop!("system"),
-        &[
-            entry(
-                "streaming",
-                tr_noop!("streaming"),
-                "network-transmit-symbolic",
-                Some(streaming::page),
-            ),
-            entry(
-                "date-time",
-                tr_noop!("date-time"),
-                "preferences-system-time-symbolic",
-                Some(date_time::page),
-            ),
-            entry(
-                "screen-time",
-                tr_noop!("screen-time"),
-                "screen-time-symbolic",
-                Some(screen_time::page),
-            ),
-            entry(
-                "privacy",
-                tr_noop!("privacy-security"),
-                "preferences-system-privacy-symbolic",
-                Some(privacy::page),
-            ),
-            entry(
-                "users",
-                tr_noop!("users"),
-                "system-users-symbolic",
-                Some(users::page),
-            ),
-            entry(
-                "about",
-                tr_noop!("about"),
-                "help-about-symbolic",
-                Some(about::page),
-            ),
-        ],
-    ),
-];
-
-/// Names pages went by before they were merged into others.
-const FORMER_NAMES: [(&str, &str); 1] = [("passwords", "privacy")];
-
-const SIDEBAR_SIDES: f32 = 6.0;
-const SEARCH_SIDES: f32 = 9.0;
-const SEARCH_SYMBOL_OPACITY: f32 = 0.55;
 const SEARCH_FIELD: &str = "search-field";
-const FOUND_INDENT: f32 = 42.0;
-
-fn follow_modems(sender: &Sender<Message>) {
-    let sender = sender.clone();
-    // Followed for as long as Settings runs.
-    meridian_loop::spawn(async move {
-        let modems = match meridian_loop::bus::system().await {
-            Ok(connection) => meridian_modem::follow(&connection).await,
-            Err(error) => Err(error),
-        };
-        let mut modems = match modems {
-            Ok(modems) => modems,
-            Err(error) => {
-                tracing::warn!("the modems are not followed: {error}");
-                return;
-            }
-        };
-        while let Some(modems) = modems.next().await {
-            sender.send(Message::Modems(modems.into()));
-        }
-    });
-}
-
-fn probe_availability(sender: &Sender<Message>, local: Probe) {
-    let initial = Availability::from_probe(&local);
-    if !initial.needs_bus_probe() {
-        return;
-    }
-    let sender = sender.clone();
-    meridian_loop::spawn(async move {
-        let bus = meridian_loop::bus::system().await.ok();
-        let detected = Availability::detect_with(local, bus.as_ref()).await;
-        if detected != initial {
-            sender.send(Message::Availability(detected));
-        }
-    });
-}
-
-fn in_order() -> impl Iterator<Item = &'static Entry> {
-    SECTIONS.iter().flat_map(|(_, pages)| pages.iter())
-}
 
 /// What is shown for a moment over the pages, which only one at a time
 /// is: a combo row's menu, by the row's id.
 #[derive(Default)]
 pub struct Ui {
-    open: Option<String>,
+    pub(super) open: Option<String>,
     drafts: HashMap<String, String>,
     editing: Option<String>,
     sliding: Option<(&'static str, f64)>,
     expanded: HashSet<String>,
     outputs: Rc<[Output]>,
-    modems: Rc<[Modem]>,
+    pub(super) modems: Rc<[Modem]>,
     height: Cell<f32>,
     display: Option<Display>,
     motor: bool,
@@ -595,6 +244,7 @@ pub enum Message {
     Motor(bool),
     Modems(Rc<[Modem]>),
     Availability(Availability),
+    Preload(preload::Message),
     Applets(applets::Owner, applets::Message),
     Sources(applet_sources::Message),
     Panel(edge_style::Message),
@@ -648,6 +298,7 @@ impl Message {
             Self::Panel(_) => Some("panel"),
             Self::ControlCenter(_) => Some("control-center"),
             Self::Dock(_) => Some("dock"),
+            Self::Notifications(_) => Some("notifications"),
             Self::Behaviour(_) => Some("behaviour"),
             Self::Multitasking(_) => Some("multitasking"),
             Self::WindowRules(_) => Some("window-rules"),
@@ -665,22 +316,23 @@ impl Message {
 }
 
 pub struct Settings {
-    sender: Sender<Message>,
-    pages: Vec<Option<Box<dyn Page>>>,
-    nm: Option<Rc<network::Nm>>,
-    shown: usize,
-    ui: Ui,
+    pub(super) sender: Sender<Message>,
+    pub(super) pages: Vec<Option<Box<dyn Page>>>,
+    pub(super) nm: Option<Rc<network::Nm>>,
+    pub(super) preload: Preload,
+    pub(super) shown: usize,
+    pub(super) ui: Ui,
     asked: Option<Rc<Asked>>,
     asked_secret: Secret,
     toast: Option<(u64, Rc<Toast>)>,
     toasts: u64,
     live_sliders: config::LiveSliders,
     live_flush: Option<Timer>,
-    search: String,
+    pub(super) search: String,
     search_focused: bool,
     narrow: Cell<bool>,
     narrow_sidebar_open: Cell<bool>,
-    availability: Availability,
+    pub(super) availability: Availability,
 }
 
 impl Settings {
@@ -708,6 +360,7 @@ impl Settings {
         Self {
             pages: in_order().map(|_| None).collect(),
             nm: None,
+            preload: Preload::inert(),
             sender,
             shown: 0,
             ui: Ui {
@@ -728,90 +381,25 @@ impl Settings {
         }
     }
 
-    fn with_local_probe(sender: Sender<Message>, display: Option<Display>, local: Probe) -> Self {
-        let initial = Availability::from_probe(&local);
+    fn with_local_probe(sender: Sender<Message>, display: Option<Display>, local: &Probe) -> Self {
+        let initial = Availability::from_probe(local);
         let mut settings = Self::without_watchers(sender, display, initial);
         settings.show(0);
         follow_modems(&settings.sender);
-        probe_availability(&settings.sender, local);
+        probe_availability(&settings.sender, local.clone());
         crate::config::follow(&settings.sender);
+        let sender = settings.sender.clone();
+        let nm = &mut settings.nm;
+        settings.preload.start(&sender, local, initial, || {
+            let _ = nm.get_or_insert_with(|| network::Nm::follow(&sender));
+        });
         settings
     }
 
     /// The settings, the pictures they show handed to the compositor on
     /// `display`, where there is one.
     pub fn new(sender: Sender<Message>, display: Option<Display>) -> Self {
-        Self::with_local_probe(sender, display, Probe::local())
-    }
-
-    fn component_available(&self, name: &str) -> bool {
-        match meridian_pages::page(name).map_or(Needs::Nothing, meridian_pages::Page::needs) {
-            Needs::Streaming => self.availability.streaming,
-            Needs::Bluetooth => self.availability.bluetooth,
-            Needs::Wifi => self.availability.wifi,
-            Needs::Nothing | Needs::Modem => true,
-        }
-    }
-
-    fn shown_available(&self) -> bool {
-        self.active_page_name()
-            .is_none_or(|name| self.component_available(name))
-    }
-
-    fn apply_availability(&mut self, availability: Availability) {
-        let was_available = self.shown_available();
-        self.availability = availability;
-        if self.shown_available() && !was_available {
-            self.show(self.shown);
-        } else if !self.shown_available()
-            && was_available
-            && let Some(page) = self.pages[self.shown].as_mut()
-        {
-            page.showing(false);
-        }
-    }
-
-    fn lists(&self, entry: &Entry, place: usize) -> bool {
-        let wanted = self
-            .availability
-            .lists_name(entry.name, !self.ui.modems.is_empty());
-        wanted || place == self.shown
-    }
-
-    fn shared_nm(&mut self) -> Rc<network::Nm> {
-        Rc::clone(
-            self.nm
-                .get_or_insert_with(|| network::Nm::follow(&self.sender)),
-        )
-    }
-
-    fn show(&mut self, at: usize) {
-        if let Some(page) = self.pages[self.shown].as_mut()
-            && self.shown != at
-        {
-            page.showing(false);
-        }
-        self.shown = at;
-        self.ui.open = None;
-        if self.pages[at].is_none()
-            && let Some(entry) = in_order().nth(at)
-            && let Some(make) = entry.make
-            && self.component_available(entry.name)
-        {
-            let page = match make {
-                Maker::Page(make) => make(&self.sender),
-                Maker::Network(make) => {
-                    let nm = self.shared_nm();
-                    make(&self.sender, nm)
-                }
-            };
-            self.pages[at] = Some(page);
-        }
-        if self.shown_available()
-            && let Some(page) = self.pages[at].as_mut()
-        {
-            page.showing(true);
-        }
+        Self::with_local_probe(sender, display, &Probe::local())
     }
 
     fn sidebar(&self) -> View<Message> {
@@ -820,42 +408,6 @@ impl Settings {
         } else {
             self.found_list().key("found").into()
         }
-    }
-
-    fn sidebar_search(&self) -> View<Message> {
-        search_entry(&self.search, tr!("search-settings"), Message::Search)
-            .on_focus(Message::SearchFocused)
-            .key(SEARCH_FIELD)
-            .into()
-    }
-
-    fn start_search(&mut self) {
-        if self.narrow.get() {
-            self.narrow_sidebar_open.set(true);
-        }
-        self.sender.focus_typing(SEARCH_FIELD);
-    }
-
-    fn escape(&mut self) {
-        if self.asked.is_some() {
-            self.asked = None;
-            self.asked_secret = Secret::default();
-            return;
-        }
-        if self.search_focused {
-            self.search.clear();
-            return;
-        }
-        let page_dialog = self
-            .shown_available()
-            .then(|| self.pages[self.shown].as_ref())
-            .flatten()
-            .is_some_and(|page| page.dialog(&self.ui).is_some());
-        if !page_dialog && !self.search.is_empty() {
-            self.search.clear();
-            return;
-        }
-        let _ = self.forward_to_pages(&Message::Escape);
     }
 
     fn pages_list(&self) -> Scroll<Message> {
@@ -926,6 +478,42 @@ impl Settings {
         sidebar([(empty(), items)])
     }
 
+    fn sidebar_search(&self) -> View<Message> {
+        search_entry(&self.search, tr!("search-settings"), Message::Search)
+            .on_focus(Message::SearchFocused)
+            .key(SEARCH_FIELD)
+            .into()
+    }
+
+    fn start_search(&mut self) {
+        if self.narrow.get() {
+            self.narrow_sidebar_open.set(true);
+        }
+        self.sender.focus_typing(SEARCH_FIELD);
+    }
+
+    fn escape(&mut self) {
+        if self.asked.is_some() {
+            self.asked = None;
+            self.asked_secret = Secret::default();
+            return;
+        }
+        if self.search_focused {
+            self.search.clear();
+            return;
+        }
+        let page_dialog = self
+            .shown_available()
+            .then(|| self.pages[self.shown].as_ref())
+            .flatten()
+            .is_some_and(|page| page.dialog(&self.ui).is_some());
+        if !page_dialog && !self.search.is_empty() {
+            self.search.clear();
+            return;
+        }
+        let _ = self.forward_to_pages(&Message::Escape);
+    }
+
     fn page(&self, corner_scale: f32) -> meridian_toolkit::Page<Message> {
         let entry = in_order().nth(self.shown).expect("a page shown");
         let title = tr!(entry.title);
@@ -952,175 +540,6 @@ impl Settings {
         match shown.and_then(|page| page.on_placed()) {
             Some(placed) => page.on_placed(placed),
             None => page,
-        }
-    }
-}
-
-impl Settings {
-    fn question(&self, asked: &Asked) -> View<Message> {
-        let text = self.ui.draft(ASKED_FIELD).unwrap_or_default();
-        let mut extra: Vec<View<_>> = Vec::new();
-        if let Some(listing) = &asked.listing {
-            extra.push(
-                scroll(
-                    Axis::Down,
-                    label(listing.clone())
-                        .font(meridian_toolkit::Font::MONOSPACE.size(9.0))
-                        .wrap()
-                        .align(Align::Start, Align::Start),
-                )
-                .max_content_size(LISTING_HEIGHT)
-                .key("listing")
-                .into(),
-            );
-        }
-        if let Some((text, told)) = &asked.aside {
-            extra.push(
-                applets::flat_button(None, Some(text.clone()), text, told.clone())
-                    .align(Align::Center, Align::Start)
-                    .key("aside"),
-            );
-        }
-        if let Some(placeholder) = &asked.field {
-            let submitted = asked.answers.len().checked_sub(1).map(Message::Answer);
-            let field = if asked.secret {
-                password_entry(&self.asked_secret).on_password_input(Message::AskedSecret)
-            } else {
-                meridian_toolkit::entry(text)
-                    .on_input(|text| Message::Draft(ASKED_FIELD.to_owned(), text))
-            };
-            let field = field
-                .placeholder(placeholder.clone())
-                .focus_on_show()
-                .align(Align::Fill, Align::Center)
-                .margin(Insets {
-                    left: 9.0,
-                    right: 9.0,
-                    ..Insets::default()
-                });
-            let field = match submitted {
-                Some(submitted) => field.on_submit(submitted),
-                None => field,
-            };
-            let metrics = meridian_toolkit::density_metrics();
-            extra.push(
-                overlay![field]
-                    .min_size(0.0, metrics.regular_button)
-                    .radius(metrics.regular_button_radius)
-                    .background(meridian_toolkit::Paint::Foreground(0.1))
-                    .focus_within()
-                    .key("field")
-                    .into(),
-            );
-        }
-        let has_text = asked_has_text(
-            asked,
-            self.ui.drafts.get(ASKED_FIELD).map(String::as_str),
-            self.asked_secret.as_str(),
-        );
-        let answers = asked
-            .answers
-            .iter()
-            .enumerate()
-            .map(|(at, reply)| (reply.label.clone(), reply.look, Message::Answer(at)));
-        let mut alert = alert(asked.heading.clone())
-            .body(asked.body.clone())
-            .answers(answers);
-        for (at, reply) in asked.answers.iter().enumerate() {
-            if !asked_answer_enabled(reply, has_text) {
-                alert = alert.answer_enabled(at, false);
-            }
-        }
-        if extra.is_empty() {
-            alert.into()
-        } else {
-            alert.content(column(extra).spacing(12.0)).into()
-        }
-    }
-}
-
-/// How tall what a question lists is at most before it scrolls.
-const LISTING_HEIGHT: f32 = 240.0;
-
-fn asked_has_text(asked: &Asked, draft: Option<&str>, secret: &str) -> bool {
-    if asked.secret {
-        !secret.trim().is_empty()
-    } else {
-        draft.is_some_and(|text| !text.trim().is_empty())
-    }
-}
-
-fn asked_answer_enabled(reply: &Reply, has_text: bool) -> bool {
-    !reply.needing_text || has_text
-}
-
-fn typed(keystroke: &Keystroke) -> Option<String> {
-    let held = keystroke.modifiers;
-    let plain = !held.control && !held.alt && !held.logo;
-    (keystroke.pressed && plain && !keystroke.text.chars().any(char::is_control))
-        .then(|| keystroke.text.clone())
-        .filter(|text| !text.is_empty())
-}
-
-fn unavailable_copy(needs: Needs) -> Option<(String, String)> {
-    match needs {
-        Needs::Streaming => Some((
-            tr!("streaming-not-installed"),
-            tr!("install-streaming-to-use"),
-        )),
-        Needs::Bluetooth => Some((
-            tr!("bluetooth-unavailable"),
-            tr!("bluetooth-service-or-adapter-missing"),
-        )),
-        Needs::Wifi => Some((
-            tr!("wifi-unavailable"),
-            tr!("wifi-service-or-adapter-missing"),
-        )),
-        Needs::Nothing | Needs::Modem => None,
-    }
-}
-
-fn found_row(page: &'static str, found: &meridian_pages::Row) -> View<Message> {
-    let title = tr!(found.title);
-    let metrics = meridian_toolkit::density_metrics();
-    overlay![
-        label(title.clone())
-            .ellipsize()
-            .align(Align::Start, Align::Center)
-            .margin(Insets {
-                top: 0.0,
-                right: SEARCH_SIDES,
-                bottom: 0.0,
-                left: FOUND_INDENT,
-            })
-    ]
-    .min_size(0.0, metrics.regular_button)
-    .radius(metrics.regular_button_radius)
-    .hover_background(paint::LIST_ROW_HOVER)
-    .pressed_background(paint::LIST_ROW_PRESSED)
-    .on_press(Message::Found(page, found.key))
-    .role(Role::Tab)
-    .accessible_name(title)
-    .key((page, found.key))
-    .into()
-}
-
-impl Settings {
-    fn show_named(&mut self, name: &str, reveal_sidebar: bool) {
-        let name = FORMER_NAMES
-            .iter()
-            .find_map(|&(former, now)| (former == name).then_some(now))
-            .unwrap_or(name);
-        if let Some(at) = in_order().position(|entry| entry.name == name) {
-            self.show(at);
-            if reveal_sidebar
-                && self.search.trim().is_empty()
-                && let Some(entry) = in_order().nth(at)
-            {
-                self.sender.reveal(("sidebar", entry.name));
-            }
-        } else {
-            tracing::warn!("no page {name}");
         }
     }
 
@@ -1196,10 +615,6 @@ impl Settings {
         }
     }
 
-    fn active_page_name(&self) -> Option<&'static str> {
-        in_order().nth(self.shown).map(|entry| entry.name)
-    }
-
     fn forward_to_pages(&mut self, message: &Message) -> bool {
         let targets_shown = message
             .page_name()
@@ -1216,6 +631,39 @@ impl Settings {
         }
         targets_shown && shown_changed
     }
+}
+
+fn found_row(page: &'static str, found: &meridian_pages::Row) -> View<Message> {
+    let title = tr!(found.title);
+    let metrics = meridian_toolkit::density_metrics();
+    overlay![
+        label(title.clone())
+            .ellipsize()
+            .align(Align::Start, Align::Center)
+            .margin(Insets {
+                top: 0.0,
+                right: SEARCH_SIDES,
+                bottom: 0.0,
+                left: FOUND_INDENT,
+            })
+    ]
+    .min_size(0.0, metrics.regular_button)
+    .radius(metrics.regular_button_radius)
+    .hover_background(paint::LIST_ROW_HOVER)
+    .pressed_background(paint::LIST_ROW_PRESSED)
+    .on_press(Message::Found(page, found.key))
+    .role(Role::Tab)
+    .accessible_name(title)
+    .key((page, found.key))
+    .into()
+}
+
+fn typed(keystroke: &Keystroke) -> Option<String> {
+    let held = keystroke.modifiers;
+    let plain = !held.control && !held.alt && !held.logo;
+    (keystroke.pressed && plain && !keystroke.text.chars().any(char::is_control))
+        .then(|| keystroke.text.clone())
+        .filter(|text| !text.is_empty())
 }
 
 impl App for Settings {
@@ -1264,6 +712,7 @@ impl App for Settings {
                 self.update(Message::Availability(availability));
                 true
             }
+            Message::Preload(message) => self.apply_preload(&message),
             Message::Sliding(key, value) => self.set_sliding(key, value),
             Message::LiveSlide {
                 key,
@@ -1373,6 +822,9 @@ impl App for Settings {
                 let _ = self.forward_to_pages(&Message::Modems(modems));
             }
             Message::Availability(availability) => self.apply_availability(availability),
+            Message::Preload(message) => {
+                let _ = self.apply_preload(&message);
+            }
             Message::Ask(asked) => {
                 self.ui.drafts.remove(ASKED_FIELD);
                 self.asked_secret = Secret::default();
@@ -1402,7 +854,7 @@ impl App for Settings {
             over.push(dialog.key("dialog"));
         }
         if let Some(asked) = &self.asked {
-            over.push(self.question(asked).key("asked"));
+            over.push(question_view(&self.ui, asked, &self.asked_secret).key("asked"));
         }
         if let Some((count, shown)) = &self.toast {
             let toast = toast(shown.text.clone(), Message::ToastGone(*count)).timeout(TOAST_FOR);

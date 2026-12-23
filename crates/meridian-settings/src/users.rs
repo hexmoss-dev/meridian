@@ -5,17 +5,22 @@
 //! is changed through passwd, and the PIN through mdm, each taking the
 //! password.
 
+mod forms;
+
 use meridian_locale::tr;
 use std::{path::PathBuf, rc::Rc};
 
 use meridian_dm::pin;
 use meridian_toolkit::{
-    Align, Answer, Secret, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, alert,
-    avatar, entry, entry_row, form_dialog, list_row, password_entry, section, sections, switch,
-    switch_row,
+    Answer, Secret, Sender, Spring, View, Widget, WidgetAccess, WidgetInput, WidgetMotion, alert,
+    avatar, list_row, section, sections, switch,
 };
 use zeroize::Zeroizing;
 
+pub use self::forms::Asked;
+use self::forms::{
+    AccountForm, Asking, Open, PasswordForm, PinForm, account_form, password_form, pin_form,
+};
 use crate::{
     accounts::{self, Account, AccountError},
     bus,
@@ -27,11 +32,16 @@ use meridian_toolkit::files::{self, Asked as Choose};
 
 const AVATAR: f32 = 48.0;
 const SMALL_AVATAR: f32 = 32.0;
-const DIALOG_WIDTH: f32 = 420.0;
 const NAME: &str = "users:name";
 
 #[derive(Clone)]
 pub enum Message {
+    /// Atomic initial snapshot combining `AccountsService` accounts and mdm PIN state.
+    Loaded {
+        connection: Option<zbus::Connection>,
+        accounts: Rc<Vec<Account>>,
+        pin: Option<pin::Reply>,
+    },
     /// What mdm said of the PIN, none when it could not be asked.
     Known(Option<pin::Reply>),
     Read(zbus::Connection, Rc<Vec<Account>>),
@@ -72,125 +82,10 @@ pub enum Message {
     Done(Result<String, AccountError>),
 }
 
-/// What the PIN form asks for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Asked {
-    /// A PIN, the first or in place of the one kept.
-    Set,
-    Remove,
-}
-
 enum Kept {
     Reading,
     Unkept,
     Known { length: Option<u8>, left: u8 },
-}
-
-#[derive(Default)]
-struct Asking {
-    waiting: bool,
-    refused: Option<String>,
-}
-
-struct PinForm {
-    asked: Asked,
-    password: Secret,
-    pin: Secret,
-    again: Secret,
-    asking: Asking,
-}
-
-impl PinForm {
-    fn ready(&self) -> bool {
-        !self.asking.waiting
-            && !self.password.is_empty()
-            && (self.asked == Asked::Remove
-                || pin::valid(self.pin.as_str()) && self.pin.as_str() == self.again.as_str())
-    }
-
-    fn trouble(&self) -> String {
-        if let Some(refused) = &self.asking.refused {
-            return refused.clone();
-        }
-        let (typed, again) = (self.pin.as_str(), self.again.as_str());
-        // Too short is only not done yet.
-        let wrong = typed.len() > pin::LONGEST || !typed.bytes().all(|byte| byte.is_ascii_digit());
-        if self.asked == Asked::Set && wrong {
-            tr!("a-pin-is-4-to-12")
-        } else if self.asked == Asked::Set && !again.is_empty() && typed != again {
-            tr!("the-pins-differ")
-        } else {
-            String::new()
-        }
-    }
-}
-
-#[derive(Default)]
-struct PasswordForm {
-    current: Secret,
-    new: Secret,
-    again: Secret,
-    asking: Asking,
-}
-
-impl PasswordForm {
-    fn ready(&self) -> bool {
-        !self.asking.waiting
-            && !self.current.is_empty()
-            && !self.new.is_empty()
-            && self.new.as_str() == self.again.as_str()
-    }
-}
-
-#[derive(Default)]
-struct AccountForm {
-    name: String,
-    login: Option<String>,
-    administrator: bool,
-    password: Secret,
-    again: Secret,
-    asking: Asking,
-}
-
-impl AccountForm {
-    fn login(&self) -> String {
-        self.login
-            .clone()
-            .unwrap_or_else(|| accounts::login_for(&self.name))
-    }
-
-    fn ready(&self, taken: &[Account]) -> bool {
-        let login = self.login();
-        !self.asking.waiting
-            && !self.name.trim().is_empty()
-            && accounts::valid_login(&login)
-            && !taken.iter().any(|account| account.login == login)
-            && !self.password.is_empty()
-            && self.password.as_str() == self.again.as_str()
-    }
-
-    fn trouble(&self, taken: &[Account]) -> String {
-        if let Some(refused) = &self.asking.refused {
-            return refused.clone();
-        }
-        let login = self.login();
-        if !login.is_empty() && !accounts::valid_login(&login) {
-            tr!("a-login-is-lower-case-letters")
-        } else if taken.iter().any(|account| account.login == login) {
-            tr!("an-account-has-that-login")
-        } else if !self.again.is_empty() && self.password.as_str() != self.again.as_str() {
-            tr!("the-passwords-differ")
-        } else {
-            String::new()
-        }
-    }
-}
-
-enum Open {
-    Pin(PinForm),
-    Password(PasswordForm),
-    Account(AccountForm),
-    Removing(Account),
 }
 
 struct Users {
@@ -198,7 +93,7 @@ struct Users {
     user: String,
     connection: Option<zbus::Connection>,
     accounts: Rc<Vec<Account>>,
-    accounts_checked: bool,
+    loaded: bool,
     picture: Option<PathBuf>,
     kept: Kept,
     open: Option<Open>,
@@ -214,7 +109,7 @@ impl Drop for Users {
     }
 }
 
-fn told(message: Message) -> Shown {
+pub(super) fn told(message: Message) -> Shown {
     Shown::Users(message)
 }
 
@@ -222,29 +117,76 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     let user = meridian_desktop::system::user_name();
     let told_read = sender.clone();
     let own = user.clone();
-    bus::follow_activatable(accounts::SERVICE, move |connection, running| {
-        let (connection, told_read, own) = (connection.clone(), told_read.clone(), own.clone());
-        meridian_loop::spawn(async move {
+    meridian_loop::spawn(async move {
+        let accounts_fut = async {
+            let connection = meridian_loop::bus::system().await?;
+            let (running, events) = bus::start_follow(&connection, accounts::SERVICE, true).await?;
             let read = if running {
                 accounts::read(&connection, &own).await
             } else {
                 Vec::new()
             };
-            told_read.send(told(Message::Read(connection, Rc::new(read))));
-        });
+            zbus::Result::Ok((connection, running, events, read))
+        };
+        let pin_fut = async {
+            meridian_loop::off_thread(|| pin::ask(&pin::Request::State))
+                .await
+                .ok()
+                .and_then(|res| {
+                    res.inspect_err(|error| tracing::debug!("mdm keeps no PIN here: {error}"))
+                        .ok()
+                })
+        };
+        let (accounts_res, pin_reply) = futures_util::future::join(accounts_fut, pin_fut).await;
+        match accounts_res {
+            Ok((connection, running, events, read)) => {
+                told_read.send(told(Message::Loaded {
+                    connection: Some(connection.clone()),
+                    accounts: Rc::new(read),
+                    pin: pin_reply,
+                }));
+                let sender_next = told_read.clone();
+                let own_next = own.clone();
+                bus::follow_settled(
+                    &connection,
+                    running,
+                    events,
+                    bus::SETTLE,
+                    &move |conn, up| {
+                        let (conn, sender_next, own_next) =
+                            (conn.clone(), sender_next.clone(), own_next.clone());
+                        meridian_loop::spawn(async move {
+                            let read = if up {
+                                accounts::read(&conn, &own_next).await
+                            } else {
+                                Vec::new()
+                            };
+                            sender_next.send(told(Message::Read(conn, Rc::new(read))));
+                        });
+                    },
+                )
+                .await;
+            }
+            Err(error) => {
+                tracing::warn!("{} is not followed: {error}", accounts::SERVICE);
+                told_read.send(told(Message::Loaded {
+                    connection: None,
+                    accounts: Rc::default(),
+                    pin: pin_reply,
+                }));
+            }
+        }
     });
-    let users = Users {
+    Box::new(Users {
         sender: sender.clone(),
         user,
         connection: None,
         accounts: Rc::default(),
-        accounts_checked: false,
+        loaded: false,
         picture: None,
         kept: Kept::Reading,
         open: None,
-    };
-    users.read_pin();
-    Box::new(users)
+    })
 }
 
 impl Users {
@@ -256,6 +198,16 @@ impl Users {
 
     fn administrator(&self) -> bool {
         self.own().is_some_and(|own| own.administrator)
+    }
+
+    fn apply_pin_state(&mut self, reply: Option<&pin::Reply>) {
+        self.kept = match reply {
+            Some(pin::Reply::State { length, left }) => Kept::Known {
+                length: *length,
+                left: *left,
+            },
+            _ => Kept::Unkept,
+        };
     }
 
     fn read_pin(&self) {
@@ -708,188 +660,10 @@ impl Users {
                 .key("add"),
             )
             .rows(rows)
+            .fade_transition(Spring::QUICK)
             .key("others")
             .into()
     }
-
-    fn pin_form(ui: &Ui, form: &PinForm, changing: bool) -> View<Shown> {
-        let mut rows = vec![secret_field(
-            ("password", tr!("password")),
-            &form.password,
-            Message::Password,
-            (false, true, form.asking.waiting),
-        )];
-        if form.asked == Asked::Set {
-            rows.push(secret_field(
-                ("pin", tr!("new-pin")),
-                &form.pin,
-                Message::Pin,
-                (true, false, form.asking.waiting),
-            ));
-            rows.push(secret_field(
-                ("again", tr!("new-pin-again")),
-                &form.again,
-                Message::Again,
-                (true, false, form.asking.waiting),
-            ));
-        }
-        let trouble = form.trouble();
-        let about = if !trouble.is_empty() {
-            trouble
-        } else if form.asked == Asked::Remove {
-            tr!("only-the-password-will-unlock-the")
-        } else {
-            tr!("n-4-to-12-digits-which-unlock")
-        };
-        let (title, confirm) = match form.asked {
-            Asked::Set if changing => (tr!("change-pin-2"), tr!("change")),
-            Asked::Set => (tr!("set-up-pin-2"), tr!("set-up")),
-            Asked::Remove => (tr!("remove-pin"), tr!("remove")),
-        };
-        form_view(ui, (title, confirm), about, rows, form.ready())
-    }
-
-    fn password_form(ui: &Ui, form: &PasswordForm) -> View<Shown> {
-        let waiting = form.asking.waiting;
-        let rows = vec![
-            secret_field(
-                ("current", tr!("current-password")),
-                &form.current,
-                Message::Current,
-                (false, true, waiting),
-            ),
-            secret_field(
-                ("new", tr!("new-password")),
-                &form.new,
-                Message::New,
-                (false, false, waiting),
-            ),
-            secret_field(
-                ("new-again", tr!("new-password-again")),
-                &form.again,
-                Message::NewAgain,
-                (false, false, waiting),
-            ),
-        ];
-        let about = form.asking.refused.clone().unwrap_or_else(|| {
-            if !form.again.is_empty() && form.new.as_str() != form.again.as_str() {
-                tr!("the-passwords-differ")
-            } else {
-                tr!("the-password-logs-in-and-unlocks")
-            }
-        });
-        form_view(
-            ui,
-            (tr!("change-password"), tr!("change")),
-            about,
-            rows,
-            form.ready(),
-        )
-    }
-
-    fn account_form(&self, ui: &Ui, form: &AccountForm) -> View<Shown> {
-        let waiting = form.asking.waiting;
-        let field =
-            |id: &'static str, title: String, text: String, edited: fn(String) -> Message| {
-                let draft = format!("users:{id}");
-                let entry = entry(&text)
-                    .on_input(move |text| told(edited(text)))
-                    .on_submit(told(Message::Confirm))
-                    .on_focus(move |focus| {
-                        if focus {
-                            Shown::Draft(draft.clone(), String::new())
-                        } else {
-                            Shown::Undraft(draft.clone())
-                        }
-                    })
-                    .enabled(!waiting)
-                    .align(Align::Fill, Align::Center);
-                View::from(entry_row(title, entry).key(id))
-            };
-        let rows = vec![
-            field(
-                "full-name",
-                tr!("full-name"),
-                form.name.clone(),
-                Message::FullName,
-            ),
-            field("login", tr!("login"), form.login(), Message::Login),
-            switch_row(
-                tr!("administrator"),
-                form.administrator,
-                told(Message::MadeAdministrator(!form.administrator)),
-            )
-            .subtitle(tr!("can-add-and-remove-accounts-and"))
-            .key("administrator")
-            .into(),
-            secret_field(
-                ("account-password", tr!("password")),
-                &form.password,
-                Message::AccountPassword,
-                (false, false, waiting),
-            ),
-            secret_field(
-                ("account-again", tr!("password-again")),
-                &form.again,
-                Message::AccountAgain,
-                (false, false, waiting),
-            ),
-        ];
-        let trouble = form.trouble(&self.accounts);
-        let about = if trouble.is_empty() {
-            tr!("the-account-can-log-in-once")
-        } else {
-            trouble
-        };
-        form_view(
-            ui,
-            (tr!("add-account"), tr!("add")),
-            about,
-            rows,
-            form.ready(&self.accounts),
-        )
-    }
-}
-
-fn secret_field(
-    (id, title): (&'static str, String),
-    typed: &Secret,
-    edited: fn(Secret) -> Message,
-    (digits, first, waiting): (bool, bool, bool),
-) -> View<Shown> {
-    let draft = format!("users:{id}");
-    let entry = password_entry(typed)
-        .on_password_input(move |text| told(edited(text)))
-        .on_submit(told(Message::Confirm))
-        .on_focus(move |focus| {
-            if focus {
-                Shown::Draft(draft.clone(), String::new())
-            } else {
-                Shown::Undraft(draft.clone())
-            }
-        })
-        .enabled(!waiting)
-        .align(Align::Fill, Align::Center);
-    let entry = if digits { entry.numeric() } else { entry };
-    let entry = if first { entry.focus_on_show() } else { entry };
-    entry_row(title, entry).key(("field", id)).into()
-}
-
-fn form_view(
-    ui: &Ui,
-    (title, confirm): (String, String),
-    about: String,
-    rows: Vec<View<Shown>>,
-    ready: bool,
-) -> View<Shown> {
-    let content = sections([section("").description(about).rows(rows)])
-        .scrolled()
-        .max_content_size(ui.dialog_room());
-    form_dialog(title, content)
-        .width(DIALOG_WIDTH)
-        .cancel(tr!("cancel"), told(Message::Close))
-        .confirm(confirm, ready.then(|| told(Message::Confirm)))
-        .into()
 }
 
 impl Page for Users {
@@ -900,19 +674,21 @@ impl Page for Users {
             _ => return,
         };
         match message {
-            Message::Known(reply) => {
-                self.kept = match reply {
-                    Some(pin::Reply::State { length, left }) => Kept::Known {
-                        length: *length,
-                        left: *left,
-                    },
-                    _ => Kept::Unkept,
-                };
+            Message::Loaded {
+                connection,
+                accounts,
+                pin,
+            } => {
+                self.connection.clone_from(connection);
+                self.accounts = Rc::clone(accounts);
+                self.loaded = true;
+                self.apply_pin_state(pin.as_ref());
             }
+            Message::Known(reply) => self.apply_pin_state(reply.as_ref()),
             Message::Read(connection, accounts) => {
                 self.connection = Some(connection.clone());
                 self.accounts = Rc::clone(accounts);
-                self.accounts_checked = true;
+                self.loaded = true;
             }
             Message::Ask(asked) => {
                 self.open = Some(Open::Pin(PinForm {
@@ -973,7 +749,7 @@ impl Page for Users {
     }
 
     fn view(&self, ui: &Ui) -> View<Shown> {
-        let account_note = if self.accounts_checked && self.own().is_none() {
+        let account_note = if self.loaded && self.own().is_none() {
             tr!("account-service-unavailable")
         } else {
             String::new()
@@ -991,6 +767,7 @@ impl Page for Users {
                 section(tr!("pin"))
                     .description(tr!("unlocks-the-screen-in-place-of"))
                     .rows(pins)
+                    .fade_transition(Spring::QUICK)
                     .key("pin")
                     .into(),
             );
@@ -1011,10 +788,10 @@ impl Page for Users {
                         ..
                     }
                 );
-                Self::pin_form(ui, form, changing)
+                pin_form(ui, form, changing)
             }
-            Open::Password(form) => Self::password_form(ui, form),
-            Open::Account(form) => self.account_form(ui, form),
+            Open::Password(form) => password_form(ui, form),
+            Open::Account(form) => account_form(ui, form, &self.accounts),
             Open::Removing(account) => alert(tr!("remove-name", name = &account.name))
                 .body(tr!("their-files-can-be-kept-or"))
                 .answer(tr!("cancel"), Answer::Plain, told(Message::Close))
@@ -1042,39 +819,4 @@ fn account_error(error: &AccountError) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use meridian_toolkit::surface::{Component, Surface};
-    use meridian_toolkit::testing::Driver;
-
-    use super::*;
-
-    struct Empty;
-    impl Component for Empty {
-        type Message = Shown;
-        fn update(&mut self, _: Shown) {}
-        fn view(&self, _: &meridian_toolkit::Context) -> Vec<Surface<Shown>> {
-            Vec::new()
-        }
-    }
-
-    #[test]
-    fn dropping_users_removes_temp_picture_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let picture = dir.path().join("meridian-settings-picture-test.png");
-        std::fs::write(&picture, b"png").expect("write temp picture");
-        let driver = Driver::new(|_| Empty);
-        let users = Users {
-            sender: driver.sender(),
-            user: String::new(),
-            connection: None,
-            accounts: Rc::default(),
-            accounts_checked: false,
-            picture: Some(picture.clone()),
-            kept: Kept::Unkept,
-            open: None,
-        };
-        assert!(picture.exists());
-        drop(users);
-        assert!(!picture.exists());
-    }
-}
+mod tests;

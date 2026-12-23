@@ -6,8 +6,13 @@
 //! too.
 
 use meridian_locale::tr;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
+use futures_util::future::{join_all, join3};
 use meridian_loop::bus::object_path;
 use meridian_modem::Gsm;
 use meridian_services::nm::{
@@ -32,7 +37,7 @@ use crate::{
     rows::{SUFFIX_SPACING, row_button},
     tailscale::Tailscale,
     virtual_networks::VirtualNetworks,
-    window::{Asked, Message as Shown, Page, Ui},
+    window::{Asked, Message as Shown, Page, Preload, Ui},
 };
 use meridian_config::groups;
 use meridian_toolkit::files;
@@ -81,6 +86,7 @@ impl Snapshot {
 pub struct Nm {
     connection: RefCell<Option<Connection>>,
     pub snapshot: RefCell<Snapshot>,
+    pub loaded: Cell<bool>,
 }
 
 impl Nm {
@@ -89,6 +95,7 @@ impl Nm {
         let nm = Rc::new(Self {
             connection: RefCell::default(),
             snapshot: RefCell::default(),
+            loaded: Cell::new(false),
         });
         let (weak, sender) = (Rc::downgrade(&nm), sender.clone());
         bus::follow(SERVICE, move |connection, running| {
@@ -106,6 +113,7 @@ impl Nm {
                 };
                 if let Some(nm) = weak.upgrade() {
                     nm.snapshot.replace(snapshot);
+                    nm.loaded.set(true);
                     sender.send(Shown::Refresh);
                 }
             });
@@ -115,6 +123,15 @@ impl Nm {
 
     pub fn connection(&self) -> Option<Connection> {
         self.connection.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unloaded() -> Rc<Self> {
+        Rc::new(Self {
+            connection: RefCell::default(),
+            snapshot: RefCell::default(),
+            loaded: Cell::new(false),
+        })
     }
 
     pub fn call(
@@ -138,6 +155,8 @@ impl Nm {
 
 #[derive(Clone)]
 pub enum Message {
+    /// Whether `nmcli` is installed for VPN configuration imports.
+    CanImport(bool),
     /// A link brought up, or taken down, by its device.
     Link(String, bool),
     /// A VPN brought up by its saved connection, or taken down by its
@@ -160,11 +179,23 @@ struct Network {
     virtual_networks: VirtualNetworks,
 }
 
-pub fn page(sender: &Sender<Shown>, nm: Rc<Nm>) -> Box<dyn Page> {
+pub(crate) fn has_nmcli() -> bool {
+    meridian_desktop::entry::find_program("nmcli").is_some()
+}
+
+pub fn page(sender: &Sender<Shown>, nm: Rc<Nm>, preload: &Preload) -> Box<dyn Page> {
+    let imports = preload.nmcli().unwrap_or(false);
+    if preload.nmcli().is_none() && !preload.local_fs_pending() {
+        let told = sender.clone();
+        meridian_loop::spawn(async move {
+            let available = meridian_loop::off_thread(has_nmcli).await.unwrap_or(false);
+            told.send(Shown::Network(Message::CanImport(available)));
+        });
+    }
     Box::new(Network {
         sender: sender.clone(),
         nm,
-        imports: meridian_desktop::entry::find_program("nmcli").is_some(),
+        imports,
         details: None,
         shown: false,
         tailscale: Tailscale::follow(sender),
@@ -258,6 +289,7 @@ impl Page for Network {
 impl Network {
     fn network(&mut self, message: &Message) {
         match message {
+            &Message::CanImport(imports) => self.imports = imports,
             Message::Link(device, on) => self.set_link_on(device, *on),
             Message::Vpn(saved, None) => self.nm.call(
                 PATH,
@@ -365,10 +397,20 @@ async fn properties(connection: &Connection, path: &str, interface: &str) -> Pro
 
 async fn snapshot(connection: &Connection) -> Snapshot {
     let manager = properties(connection, PATH, MANAGER).await;
-    let devices = nm::read_devices(connection, &paths_of(&manager, "Devices")).await;
+    let device_paths = paths_of(&manager, "Devices");
+    let active_paths = paths_of(&manager, "ActiveConnections");
+    let (devices, saved, active_connections) = join3(
+        nm::read_devices(connection, &device_paths),
+        nm::saved_connections(connection),
+        read_active_connections(connection, &active_paths),
+    )
+    .await;
     let mut snapshot = Snapshot {
         wifi_on: get(&manager, "WirelessEnabled").unwrap_or(false),
         links: devices.links,
+        known: known(&saved),
+        gsm: Gsm::among(&saved),
+        vpns: vpns(&saved, active_connections),
         ..Snapshot::default()
     };
     if let Some((path, _)) = devices.wifi_device {
@@ -377,10 +419,6 @@ async fn snapshot(connection: &Connection) -> Snapshot {
         snapshot.points = nm::strongest_access_points(&in_reach, &snapshot.active_point);
         snapshot.wifi_device = Some(path);
     }
-    let saved = nm::saved_connections(connection).await;
-    snapshot.known = known(&saved);
-    snapshot.gsm = Gsm::among(&saved);
-    snapshot.vpns = vpns(connection, &saved, &paths_of(&manager, "ActiveConnections")).await;
     snapshot
 }
 
@@ -429,16 +467,23 @@ fn import_vpn(sender: &Sender<Shown>) {
     });
 }
 
-async fn vpns(
+async fn read_active_connections(
     connection: &Connection,
-    saved: &[(String, HashMap<String, Properties>)],
     actives: &[String],
+) -> HashMap<String, String> {
+    join_all(actives.iter().map(|active| async move {
+        let props = properties(connection, active, ACTIVE).await;
+        (path_of(&props, "Connection"), active.clone())
+    }))
+    .await
+    .into_iter()
+    .collect()
+}
+
+fn vpns(
+    saved: &[(String, HashMap<String, Properties>)],
+    mut up: HashMap<String, String>,
 ) -> Vec<Vpn> {
-    let mut up = HashMap::new();
-    for active in actives {
-        let properties = properties(connection, active, ACTIVE).await;
-        up.insert(path_of(&properties, "Connection"), active.clone());
-    }
     let mut vpns: Vec<Vpn> = saved
         .iter()
         .filter_map(|(path, settings)| {

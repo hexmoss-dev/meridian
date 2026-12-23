@@ -8,7 +8,7 @@ use meridian_config::groups;
 use meridian_toolkit::{
     Align, Axis, Insets, Keysym, Paint, Sender, Timer, View, Widget, WidgetInput, WidgetLayout,
     WidgetLook, button, column, dialog, grid, label, list_row, overlay, paint, row, scroll,
-    search_entry, section, sections, switch_row,
+    search_entry, section, sections, switch, switch_row,
 };
 
 use crate::{
@@ -149,12 +149,35 @@ impl DateTime {
     }
 
     fn system_time_group(&self) -> View<Shown> {
-        if self.service != ServiceState::Available {
-            let description = if self.service == ServiceState::Unavailable {
-                tr!("time-service-unavailable")
-            } else {
-                String::new()
-            };
+        if self.service == ServiceState::Checking {
+            // Reserve the Set Automatically row slot while timedated initializes
+            // without exposing a ToggleButton role before timedated answers.
+            let rows: [View<Shown>; 3] = [
+                list_row(tr!("set-automatically"))
+                    .in_form()
+                    .subtitle(tr!("from-time-servers-on-the-network"))
+                    .suffix(
+                        switch(false)
+                            .enabled(false)
+                            .align(Align::Center, Align::Center),
+                    )
+                    .enabled(false)
+                    .key("automatic")
+                    .into(),
+                list_row(tr!("date-time"))
+                    .subtitle(now())
+                    .enabled(false)
+                    .key("now")
+                    .into(),
+                list_row(tr!("time-zone"))
+                    .subtitle(system_zone_label())
+                    .enabled(false)
+                    .key("zone")
+                    .into(),
+            ];
+            return group("", "", rows).key("time");
+        }
+        if self.service == ServiceState::Unavailable {
             let rows: [View<Shown>; 2] = [
                 list_row(tr!("date-time")).subtitle(now()).key("now").into(),
                 list_row(tr!("time-zone"))
@@ -162,7 +185,7 @@ impl DateTime {
                     .key("zone")
                     .into(),
             ];
-            return group("", description, rows).key("time");
+            return group("", tr!("time-service-unavailable"), rows).key("time");
         }
         let ntp = self.flag("NTP");
         let mut rows: Vec<View<Shown>> = Vec::new();
@@ -770,5 +793,38 @@ mod tests {
     fn legacy_kiev_timezone_displays_as_kyiv() {
         assert!(describe_zone("Europe/Kiev").starts_with("Kyiv, Europe"));
         assert!(describe_zone("Europe/Kyiv").starts_with("Kyiv, Europe"));
+    }
+
+    #[test]
+    fn checking_date_time_reserves_set_automatically_row_slot() {
+        use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
+
+        struct DateTimeHarness {
+            page: DateTime,
+            ui: Ui,
+        }
+
+        impl App for DateTimeHarness {
+            type Message = Shown;
+            fn update(&mut self, message: Self::Message) {
+                self.page.update(&self.ui, &message);
+            }
+            fn body(&self, _cx: &Context) -> Body<Self::Message> {
+                Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+            }
+        }
+
+        let app = AppDriver::new(|sender| DateTimeHarness {
+            page: DateTime {
+                sender,
+                service: ServiceState::Checking,
+                timedated: Properties::new(),
+                zones: None,
+                open: None,
+                clock: None,
+            },
+            ui: Ui::default(),
+        });
+        assert!(app.shows("Set Automatically"));
     }
 }

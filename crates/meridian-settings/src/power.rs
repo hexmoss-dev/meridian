@@ -3,29 +3,35 @@
 //! bar and what happens as it runs low; when the computer suspends, when
 //! the screen blanks and what the power button does.
 
+mod bus;
 mod graph;
 
-use std::{fs, path::Path};
+use std::rc::Rc;
 
 use meridian_locale::{tr, tr_noop};
-use meridian_toolkit::{Placed, Widget, WidgetInput};
+use meridian_toolkit::{Placed, Spring, Widget, WidgetInput, WidgetMotion};
 
 use meridian_config::groups;
 use meridian_toolkit::{Sender, View, list_row, radio, section, sections, switch_row};
-use zbus::zvariant::OwnedObjectPath;
 
-use self::graph::{History, HistoryRange};
+pub(crate) use self::bus::{
+    Snapshot, UpowerSnapshot, detect_lid_switch_value, follow as follow_power,
+};
+#[cfg(test)]
+use self::bus::{has_sw_lid_capability, sysfs_has_lid_switch_in};
+use self::{
+    bus::{fetch_history, follow_profiles, follow_upower, limit_charging, set_mode},
+    graph::{History, HistoryRange},
+};
 
 use crate::{
-    bus::{self, Properties, get, owned},
     config,
     rows::{describe_seconds, property_row},
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
-use meridian_services::upower::{
-    DEVICE, PATH as UPOWER_PATH, PROFILES, PROFILES_PATH, SERVICE as UPOWER,
-};
+#[cfg(test)]
+use meridian_services::upower::{PROFILES, PROFILES_PATH, SERVICE as UPOWER};
 
 const MODES: [(&str, &str, &str); 3] = [
     (
@@ -69,6 +75,19 @@ pub struct Charge {
     energy_rate: f64,
 }
 
+#[cfg(test)]
+impl Charge {
+    pub(crate) fn for_test(percentage: f64, state: u32) -> Self {
+        Self {
+            percentage,
+            state,
+            to_empty: 0,
+            to_full: 0,
+            energy_rate: 0.0,
+        }
+    }
+}
+
 /// What the battery itself tells: how much it holds against when it was
 /// new, how many times it was charged, and the limit to its charge where
 /// it has one.
@@ -82,6 +101,8 @@ pub struct Health {
 
 #[derive(Clone)]
 pub enum Message {
+    Snapshot(Rc<Snapshot>),
+    Upower(Rc<UpowerSnapshot>),
     Modes {
         offered: Vec<String>,
         active: Option<String>,
@@ -115,7 +136,11 @@ pub enum Message {
 struct Power {
     sender: Sender<Shown>,
     bus: Option<zbus::Connection>,
+    loaded: bool,
+    profiles_started: bool,
+    upower_started: bool,
     showing: bool,
+    was_hidden: bool,
     offered: Vec<String>,
     active: Option<String>,
     confirmed_active: Option<String>,
@@ -141,7 +166,11 @@ impl Power {
         Self {
             sender: sender.clone(),
             bus,
+            loaded: false,
+            profiles_started: false,
+            upower_started: false,
             showing: false,
+            was_hidden: false,
             offered: Vec::new(),
             active: None,
             confirmed_active: None,
@@ -161,23 +190,79 @@ impl Power {
             graph_pointer: None,
         }
     }
+
+    fn apply_upower_state(
+        &mut self,
+        on_battery: bool,
+        battery: Option<&Charge>,
+        device: Option<&(String, Health)>,
+        history: Option<&History>,
+    ) {
+        self.on_battery = on_battery;
+        self.battery = battery.cloned();
+        self.last_charge_key =
+            battery.map(|charge| (charge.percentage.round() as i32, charge.state));
+        self.limit_request += 1;
+        self.confirmed_limit = device.and_then(|(_, health)| health.limit.map(|(on, ..)| on));
+        self.device = device.cloned();
+        if let Some(history) = history {
+            self.history = history.clone();
+            self.history_loaded = true;
+        }
+    }
+
+    fn apply_snapshot(&mut self, snapshot: &Snapshot) {
+        self.loaded = true;
+        self.mode_request += 1;
+        self.offered.clone_from(&snapshot.offered);
+        self.active.clone_from(&snapshot.active);
+        self.confirmed_active.clone_from(&snapshot.active);
+        self.has_lid = snapshot.has_lid;
+        self.apply_upower_state(
+            snapshot.on_battery,
+            snapshot.battery.as_ref(),
+            snapshot.device.as_ref(),
+            snapshot.history.as_ref(),
+        );
+        if snapshot.profiles_watched {
+            self.profiles_started = true;
+        } else if !self.profiles_started {
+            self.profiles_started = true;
+            follow_profiles(self.bus.clone(), &self.sender);
+        }
+        if snapshot.upower_watched {
+            self.upower_started = true;
+        } else if !self.upower_started {
+            self.upower_started = true;
+            follow_upower(self.bus.clone(), &self.sender);
+        }
+    }
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    follow_power_mode(sender);
-    follow_battery(sender);
-    follow_on_battery(sender);
-    follow_device(sender);
-    detect_lid_switch(sender);
-    Box::new(Power::new(sender, None))
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let mut page = Power::new(sender, None);
+    if let Some(lid) = preload.lid_switch() {
+        page.has_lid = lid;
+    }
+    if let Some(snapshot) = preload.power() {
+        page.apply_snapshot(&snapshot);
+    } else if !preload.power_following() {
+        page.profiles_started = true;
+        page.upower_started = true;
+        follow_power(sender, false, preload.lid_switch(), Shown::Power, None);
+    }
+    Box::new(page)
 }
 
 impl Page for Power {
     fn showing(&mut self, shown: bool) {
         self.showing = shown;
         if shown {
-            self.refresh_history();
+            if !self.history_loaded || self.was_hidden {
+                self.refresh_history();
+            }
         } else {
+            self.was_hidden = true;
             self.graph_pointer = None;
             self.history_request += 1;
         }
@@ -207,7 +292,18 @@ impl Page for Power {
             return;
         };
         match message {
+            Message::Snapshot(snapshot) => self.apply_snapshot(snapshot),
+            Message::Upower(upower) => {
+                self.loaded = true;
+                self.apply_upower_state(
+                    upower.on_battery,
+                    upower.battery.as_ref(),
+                    upower.device.as_ref(),
+                    upower.history.as_ref(),
+                );
+            }
             Message::Modes { offered, active } => {
+                self.loaded = true;
                 self.mode_request += 1;
                 self.offered.clone_from(offered);
                 self.active.clone_from(active);
@@ -248,27 +344,32 @@ impl Power {
     fn view_for(&self, handheld: bool) -> View<Shown> {
         let mut groups = Vec::new();
         if !self.offered.is_empty() {
-            groups.push(self.power_mode_section());
+            groups.push(self.power_mode_section().fade_transition(Spring::QUICK));
         }
         if let Some(charge) = &self.battery {
             groups.push(
                 section(tr!("battery"))
                     .rows(self.battery_rows(charge))
+                    .fade_transition(Spring::QUICK)
                     .key("battery")
                     .into(),
             );
             groups.push(
                 section(tr!("battery-history"))
-                    .content(graph::view(
-                        &self.history,
-                        self.history_range,
-                        self.graph_placed,
-                        self.graph_pointer,
-                    ))
+                    .content(
+                        graph::view(
+                            &self.history,
+                            self.history_range,
+                            self.graph_placed,
+                            self.graph_pointer,
+                        )
+                        .fade_transition(Spring::QUICK),
+                    )
+                    .fade_transition(Spring::QUICK)
                     .key("battery-history")
                     .into(),
             );
-            groups.push(self.low_battery_section());
+            groups.push(self.low_battery_section().fade_transition(Spring::QUICK));
         }
         groups.push(Self::screen_section(handheld));
         if !handheld {
@@ -695,309 +796,6 @@ fn delay(seconds: u32) -> String {
     } else {
         describe_seconds(seconds)
     }
-}
-
-fn follow_power_mode(sender: &Sender<Shown>) {
-    let sender = sender.clone();
-    bus::watch((PROFILES, PROFILES_PATH, PROFILES), true, move |profiles| {
-        let offered: Vec<String> = get::<Vec<Properties>>(profiles, "Profiles")
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|profile| get(profile, "Profile"))
-            .collect();
-        let active = get(profiles, "ActiveProfile");
-        sender.send(Shown::Power(Message::Modes { offered, active }));
-    });
-}
-
-async fn connection_or_system(bus: Option<zbus::Connection>) -> zbus::Result<zbus::Connection> {
-    match bus {
-        Some(connection) => Ok(connection),
-        None => meridian_loop::bus::system().await,
-    }
-}
-
-fn set_mode(
-    bus: Option<zbus::Connection>,
-    sender: Sender<Shown>,
-    request: u64,
-    mode: &'static str,
-) {
-    meridian_loop::spawn(async move {
-        let applied = apply_mode(bus, mode).await;
-        sender.send(Shown::Power(Message::ModeResult { request, applied }));
-    });
-}
-
-async fn apply_mode(
-    bus: Option<zbus::Connection>,
-    mode: &'static str,
-) -> Result<String, Option<String>> {
-    let connection = match connection_or_system(bus).await {
-        Ok(connection) => connection,
-        Err(error) => {
-            tracing::warn!("the power mode was not set to {mode}: {error}");
-            return Err(None);
-        }
-    };
-    let set = connection
-        .call_method(
-            Some(PROFILES),
-            PROFILES_PATH,
-            Some("org.freedesktop.DBus.Properties"),
-            "Set",
-            &(PROFILES, "ActiveProfile", owned(mode)),
-        )
-        .await;
-    if let Err(error) = set {
-        tracing::warn!("the power mode was not set to {mode}: {error}");
-        let properties = bus::properties(&connection, PROFILES, PROFILES_PATH, PROFILES).await;
-        return Err(get::<String>(&properties, "ActiveProfile"));
-    }
-    Ok(mode.to_owned())
-}
-
-fn limit_charging(
-    bus: Option<zbus::Connection>,
-    sender: Sender<Shown>,
-    request: u64,
-    device: &str,
-    on: bool,
-) {
-    let device = device.to_owned();
-    meridian_loop::spawn(async move {
-        let applied = apply_limit(bus, &device, on).await;
-        sender.send(Shown::Power(Message::LimitResult { request, applied }));
-    });
-}
-
-async fn apply_limit(
-    bus: Option<zbus::Connection>,
-    device: &str,
-    on: bool,
-) -> Result<bool, Option<bool>> {
-    let connection = match connection_or_system(bus).await {
-        Ok(connection) => connection,
-        Err(error) => {
-            tracing::warn!("the battery's charge limit was not turned {on}: {error}");
-            return Err(None);
-        }
-    };
-    if let Err(error) = ask_limit(&connection, device, on).await {
-        tracing::warn!("the battery's charge limit was not turned {on}: {error}");
-        let properties = bus::properties(&connection, UPOWER, device, DEVICE).await;
-        return Err(get::<bool>(&properties, "ChargeThresholdEnabled"));
-    }
-    Ok(on)
-}
-
-async fn ask_limit(connection: &zbus::Connection, device: &str, on: bool) -> zbus::Result<()> {
-    let names = (UPOWER, device, DEVICE);
-    meridian_loop::bus::ask_authorized(connection, names, "EnableChargeThreshold", &(on,)).await
-}
-
-fn follow_device(sender: &Sender<Shown>) {
-    let sender = sender.clone();
-    meridian_loop::spawn(async move {
-        let Ok(connection) = meridian_loop::bus::system().await else {
-            return;
-        };
-        // Not started for the asking: without it there is no battery.
-        if !connection
-            .call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "NameHasOwner",
-                &(UPOWER,),
-            )
-            .await
-            .and_then(|reply| reply.body().deserialize::<(bool,)>())
-            .is_ok_and(|(owned,)| owned)
-        {
-            return;
-        }
-        let Ok((paths,)) = connection
-            .call_method(
-                Some(UPOWER),
-                UPOWER_PATH,
-                Some(UPOWER),
-                "EnumerateDevices",
-                &(),
-            )
-            .await
-            .and_then(|reply| reply.body().deserialize::<(Vec<OwnedObjectPath>,)>())
-        else {
-            return;
-        };
-        for path in paths {
-            let device = bus::properties(&connection, UPOWER, path.as_str(), DEVICE).await;
-            let battery = get::<u32>(&device, "Type") == Some(BATTERY)
-                && get::<bool>(&device, "PowerSupply") == Some(true);
-            if !battery {
-                continue;
-            }
-            let (sender, path) = (sender.clone(), path.to_string());
-            let at = path.clone();
-            bus::watch((UPOWER, &at, DEVICE), false, move |device| {
-                if device.is_empty() {
-                    return;
-                }
-                let percent = |name| get::<u32>(device, name).unwrap_or_default();
-                let limit = get::<bool>(device, "ChargeThresholdSupported")
-                    .filter(|&supported| supported)
-                    .map(|_| {
-                        (
-                            get(device, "ChargeThresholdEnabled").unwrap_or(false),
-                            percent("ChargeStartThreshold"),
-                            percent("ChargeEndThreshold"),
-                        )
-                    });
-                let health = Health {
-                    capacity: get(device, "Capacity").unwrap_or_default(),
-                    cycles: get(device, "ChargeCycles").unwrap_or_default(),
-                    energy_rate: get(device, "EnergyRate").unwrap_or_default(),
-                    limit,
-                };
-                sender.send(Shown::Power(Message::Device(path.clone(), health)));
-            });
-            return;
-        }
-    });
-}
-
-fn follow_battery(sender: &Sender<Shown>) {
-    let sender = sender.clone();
-    bus::watch(
-        (
-            UPOWER,
-            "/org/freedesktop/UPower/devices/DisplayDevice",
-            DEVICE,
-        ),
-        false,
-        move |battery| {
-            let present = get(battery, "IsPresent").unwrap_or(false);
-            let charge = present.then(|| Charge {
-                percentage: get(battery, "Percentage").unwrap_or_default(),
-                state: get(battery, "State").unwrap_or_default(),
-                to_empty: get(battery, "TimeToEmpty").unwrap_or_default(),
-                to_full: get(battery, "TimeToFull").unwrap_or_default(),
-                energy_rate: get(battery, "EnergyRate").unwrap_or_default(),
-            });
-            sender.send(Shown::Power(Message::Battery(charge)));
-        },
-    );
-}
-
-fn fetch_history(
-    bus: Option<zbus::Connection>,
-    sender: Sender<Shown>,
-    request: u64,
-    device: &str,
-    range: HistoryRange,
-    live: Option<(f64, u32)>,
-) {
-    let device = device.to_owned();
-    meridian_loop::spawn(async move {
-        let raw = query_history(bus, &device, range).await;
-        let now = graph::now_unix();
-        let history = match raw {
-            Some(samples) => graph::sanitize(samples, range, now, live),
-            None => History::empty(range, now),
-        };
-        sender.send(Shown::Power(Message::HistoryLoaded {
-            request,
-            range,
-            history,
-        }));
-    });
-}
-
-async fn query_history(
-    bus: Option<zbus::Connection>,
-    device: &str,
-    range: HistoryRange,
-) -> Option<Vec<(u32, f64, u32)>> {
-    let connection = connection_or_system(bus).await.ok()?;
-    let timespan = u32::try_from(range.query_timespan_secs()).unwrap_or(u32::MAX);
-    let reply = connection
-        .call_method(
-            Some(UPOWER),
-            device,
-            Some(DEVICE),
-            "GetHistory",
-            &("charge", timespan, range.query_resolution()),
-        )
-        .await
-        .inspect_err(|error| tracing::debug!("battery history unavailable for {device}: {error}"))
-        .ok()?;
-    reply
-        .body()
-        .deserialize::<(Vec<(u32, f64, u32)>,)>()
-        .inspect_err(|error| tracing::debug!("invalid battery history from {device}: {error}"))
-        .ok()
-        .map(|(samples,)| samples)
-}
-
-fn follow_on_battery(sender: &Sender<Shown>) {
-    let sender = sender.clone();
-    bus::watch((UPOWER, UPOWER_PATH, UPOWER), false, move |upower| {
-        let on_battery = get(upower, "OnBattery").unwrap_or(false);
-        sender.send(Shown::Power(Message::OnBattery(on_battery)));
-    });
-}
-
-#[derive(serde::Deserialize)]
-struct InputDevices {
-    devices: Vec<InputDevice>,
-}
-
-#[derive(serde::Deserialize)]
-struct InputDevice {
-    kinds: Vec<String>,
-}
-
-fn detect_lid_switch(sender: &Sender<Shown>) {
-    let sender = sender.clone();
-    meridian_loop::spawn(async move {
-        let has_lid = match meridian_control::ask_json::<InputDevices>(&["input"]).await {
-            Ok(listed) => listed
-                .devices
-                .iter()
-                .any(|device| device.kinds.iter().any(|kind| kind == "lid")),
-            Err(_) => {
-                meridian_loop::off_thread(|| sysfs_has_lid_switch_in(Path::new("/sys/class/input")))
-                    .await
-                    .unwrap_or(false)
-            }
-        };
-        sender.send(Shown::Power(Message::LidSwitch(has_lid)));
-    });
-}
-
-fn sysfs_has_lid_switch_in(input_dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(input_dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            return false;
-        };
-        if !name.starts_with("event") {
-            return false;
-        }
-        fs::read_to_string(entry.path().join("device/capabilities/sw"))
-            .is_ok_and(|caps| has_sw_lid_capability(&caps))
-    })
-}
-
-fn has_sw_lid_capability(capabilities_sw: &str) -> bool {
-    capabilities_sw
-        .split_whitespace()
-        .last()
-        .and_then(|word| u64::from_str_radix(word, 16).ok())
-        .is_some_and(|bits| bits & 1 != 0)
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use meridian_files::user;
 use crate::{
     autostart, config,
     rows::{group, row_button},
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 use meridian_toolkit::files::{self, Asked};
 
@@ -70,33 +70,110 @@ impl Folder {
 pub enum Message {
     Choose(Folder),
     DesktopIcons(bool),
-    Supported { cpu: bool, vram: bool },
+    DesktopIconsState {
+        available: bool,
+        enabled: bool,
+    },
+    Supported {
+        cpu: bool,
+        vram: bool,
+    },
+    Ready {
+        cpu: bool,
+        vram: bool,
+        desktop_icons_available: bool,
+        desktop_icons_on: bool,
+    },
 }
 
 struct Behaviour {
+    sender: Sender<Shown>,
     desktop_icons_available: bool,
     desktop_icons_on: bool,
     cpu: bool,
     vram: bool,
+    refresh_on_show: bool,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
-    let told = sender.clone();
-    meridian_loop::spawn(async move {
-        match meridian_control::ask_json::<Answer>(&["priority"]).await {
-            Ok(answer) => told.send(Shown::Behaviour(Message::Supported {
-                cpu: answer.priority.cpu.supported,
-                vram: answer.priority.vram.supported,
-            })),
-            Err(error) => tracing::warn!("whether apps can be prioritized is not known: {error}"),
+pub(crate) async fn query_priority() -> Option<(bool, bool)> {
+    match meridian_control::ask_json::<Answer>(&["priority"]).await {
+        Ok(answer) => Some((
+            answer.priority.cpu.supported,
+            answer.priority.vram.supported,
+        )),
+        Err(error) => {
+            tracing::warn!("whether apps can be prioritized is not known: {error}");
+            None
         }
-    });
+    }
+}
+
+pub(crate) fn read_desktop_icons() -> (bool, bool) {
+    let available = meridian_desktop::entry::find_program(DESKTOP_ICONS_PROGRAM).is_some();
+    let enabled = if available {
+        autostart::is_enabled(DESKTOP_ICONS_ENTRY)
+    } else {
+        false
+    };
+    (available, enabled)
+}
+
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let priority = preload.priority();
+    let desktop_icons = preload.desktop_icons();
+    let need_priority = priority.is_none() && !preload.control_pending();
+    let need_icons = desktop_icons.is_none() && !preload.local_fs_pending();
+    if need_priority || need_icons {
+        let told = sender.clone();
+        meridian_loop::spawn(async move {
+            let (priority_read, icons_read) = futures_util::future::join(
+                async {
+                    if need_priority {
+                        query_priority().await
+                    } else {
+                        None
+                    }
+                },
+                async {
+                    if need_icons {
+                        meridian_loop::off_thread(read_desktop_icons).await.ok()
+                    } else {
+                        None
+                    }
+                },
+            )
+            .await;
+            if let (Some((cpu, vram)), Some((desktop_icons_available, desktop_icons_on))) =
+                (priority_read, icons_read)
+            {
+                told.send(Shown::Behaviour(Message::Ready {
+                    cpu,
+                    vram,
+                    desktop_icons_available,
+                    desktop_icons_on,
+                }));
+            } else {
+                if let Some((cpu, vram)) = priority_read {
+                    told.send(Shown::Behaviour(Message::Supported { cpu, vram }));
+                }
+                if let Some((available, enabled)) = icons_read {
+                    told.send(Shown::Behaviour(Message::DesktopIconsState {
+                        available,
+                        enabled,
+                    }));
+                }
+            }
+        });
+    }
+    let (cpu, vram) = priority.unwrap_or((false, false));
+    let (desktop_icons_available, desktop_icons_on) = desktop_icons.unwrap_or((false, false));
     Box::new(Behaviour {
-        desktop_icons_available: meridian_desktop::entry::find_program(DESKTOP_ICONS_PROGRAM)
-            .is_some(),
-        desktop_icons_on: autostart::is_enabled(DESKTOP_ICONS_ENTRY),
-        cpu: false,
-        vram: false,
+        sender: sender.clone(),
+        desktop_icons_available,
+        desktop_icons_on,
+        cpu,
+        vram,
+        refresh_on_show: desktop_icons.is_some(),
     })
 }
 
@@ -118,11 +195,23 @@ struct Prioritized {
 
 impl Page for Behaviour {
     fn showing(&mut self, shown: bool) {
-        if shown {
-            self.desktop_icons_available =
-                meridian_desktop::entry::find_program(DESKTOP_ICONS_PROGRAM).is_some();
-            self.desktop_icons_on = autostart::is_enabled(DESKTOP_ICONS_ENTRY);
+        if !shown {
+            self.refresh_on_show = true;
+            return;
         }
+        if !self.refresh_on_show {
+            return;
+        }
+        self.refresh_on_show = false;
+        let told = self.sender.clone();
+        meridian_loop::spawn(async move {
+            if let Ok((available, enabled)) = meridian_loop::off_thread(read_desktop_icons).await {
+                told.send(Shown::Behaviour(Message::DesktopIconsState {
+                    available,
+                    enabled,
+                }));
+            }
+        });
     }
 
     fn update(&mut self, _: &Ui, message: &Shown) {
@@ -132,13 +221,45 @@ impl Page for Behaviour {
         match *message {
             Message::Choose(folder) => choose_folder(folder),
             Message::DesktopIcons(on) => {
-                autostart::set_entry_enabled(DESKTOP_ICONS_ENTRY, on, DESKTOP_ICONS_FALLBACK);
-                self.desktop_icons_on = autostart::is_enabled(DESKTOP_ICONS_ENTRY);
+                self.desktop_icons_on = on;
+                let told = self.sender.clone();
+                meridian_loop::spawn(async move {
+                    if let Ok((available, enabled)) = meridian_loop::off_thread(move || {
+                        autostart::set_entry_enabled(
+                            DESKTOP_ICONS_ENTRY,
+                            on,
+                            DESKTOP_ICONS_FALLBACK,
+                        );
+                        read_desktop_icons()
+                    })
+                    .await
+                    {
+                        told.send(Shown::Behaviour(Message::DesktopIconsState {
+                            available,
+                            enabled,
+                        }));
+                    }
+                });
                 apply_desktop_icons(on);
+            }
+            Message::DesktopIconsState { available, enabled } => {
+                self.desktop_icons_available = available;
+                self.desktop_icons_on = enabled;
             }
             Message::Supported { cpu, vram } => {
                 self.cpu = cpu;
                 self.vram = vram;
+            }
+            Message::Ready {
+                cpu,
+                vram,
+                desktop_icons_available,
+                desktop_icons_on,
+            } => {
+                self.cpu = cpu;
+                self.vram = vram;
+                self.desktop_icons_available = desktop_icons_available;
+                self.desktop_icons_on = desktop_icons_on;
             }
         }
     }
@@ -402,7 +523,36 @@ fn shown_folder(chosen: &str, folder: Folder) -> String {
 
 #[cfg(test)]
 mod tests {
+    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
+
     use super::*;
+    use crate::window::PreloadMessage;
+
+    struct BehaviourHarness {
+        page: Box<dyn Page>,
+        ui: Ui,
+        refreshes: usize,
+    }
+
+    impl App for BehaviourHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            if let Shown::Show(ref name) = message {
+                self.page.showing(name == "behaviour");
+                return;
+            }
+            if matches!(message, Shown::Behaviour(Message::DesktopIconsState { .. })) {
+                self.refreshes += 1;
+                return;
+            }
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+        }
+    }
 
     #[test]
     fn a_folder_in_home_is_shown_from_it() {
@@ -412,5 +562,29 @@ mod tests {
             "~/Clips"
         );
         assert_eq!(shown_folder("/srv/clips", Folder::Recordings), "/srv/clips");
+    }
+
+    #[test]
+    fn first_show_after_preload_refreshes_desktop_icons_silently() {
+        let mut preload = Preload::for_test();
+        preload.apply_test(&PreloadMessage::DesktopIcons(true, true));
+        let mut app = AppDriver::new(|sender| BehaviourHarness {
+            page: page(&sender, &preload),
+            ui: Ui::default(),
+            refreshes: 0,
+        });
+        assert!(app.shows("Icons on the Desktop"));
+
+        app.send(Shown::Show("behaviour".to_owned()));
+        assert!(app.shows("Icons on the Desktop"));
+        app.run_until("silent desktop icons refresh", |driver| {
+            driver.with(|h| h.refreshes == 1)
+        });
+
+        app.send(Shown::Show("other".to_owned()));
+        app.send(Shown::Show("behaviour".to_owned()));
+        app.run_until("re-show desktop icons refresh", |driver| {
+            driver.with(|h| h.refreshes == 2)
+        });
     }
 }

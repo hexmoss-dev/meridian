@@ -5,34 +5,38 @@
 //! alerts come from and how loud they are; and how far the volume keys turn
 //! the volume.
 
+mod bus;
+mod dialogs;
+
 use meridian_locale::{tr, tr_noop};
 use std::{
     cell::RefCell,
     collections::HashMap,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use futures_util::StreamExt;
 use meridian_config::groups;
 use meridian_desktop::{DesktopEntry, Icon};
 use meridian_services::audio::{
-    self, CallQueue, DAEMON, INTERFACE as AUDIO, PATH as AUDIO_PATH, PaceAction, SliderHolds,
-    SliderPace, Stream as Playing,
+    self, CallQueue, PaceAction, SliderHolds, SliderPace, Stream as Playing,
 };
-use meridian_themes::{Theme, folders, sound_themes};
+use meridian_themes::Theme;
 use meridian_toolkit::{
-    Align, Insets, MenuItem, Paint, Sender, Side, Steps, Timer, View, Widget, WidgetAccess,
-    WidgetInput, WidgetLayout, WidgetLook, balance_slider, column, combo_row, desktop_icon, dialog,
-    empty, icon, label, list_row, menu, overlay, row, section, sections, slider, style::DIM,
-    volume_slider,
+    Align, Sender, Spring, Steps, Timer, View, Widget, WidgetInput, WidgetLayout, WidgetLook,
+    WidgetMotion, balance_slider, column, combo_row, label, list_row, overlay, row, section,
+    sections, slider, style::DIM, volume_slider,
 };
 
+pub(crate) use self::bus::{Initial, follow as follow_sound};
+use self::dialogs::{SPEAKERS, mute_button};
 use crate::{
+    app_catalog::AppCatalog,
     bus::{Properties, get},
     config,
     rows::{SUFFIX_SPACING, group},
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
 /// How long after the alert volume or the theme last changed an alert is
@@ -41,33 +45,27 @@ use crate::{
 const PREVIEW_AFTER: Duration = Duration::from_millis(300);
 const PREVIEW_SOUND: &str = "message-new-instant";
 const ALERT_VOLUME: &str = "alert-volume";
-const APP_VOLUME: f32 = 180.0;
-const APP_DEVICE: f32 = 160.0;
-const APPS_WIDTH: f32 = 640.0;
-const APPS_HEIGHT: f32 = 473.0;
-const TEST_WIDTH: f32 = 476.0;
-const UNMUTED: f32 = 0.4;
 
-struct Kind {
-    output: bool,
-    there: &'static str,
-    list: &'static str,
-    default: &'static str,
-    volume: &'static str,
-    muted: &'static str,
-    profiles: &'static str,
-    profile: &'static str,
-    streams: &'static str,
-    set_default: &'static str,
-    set_volume: &'static str,
-    set_muted: &'static str,
-    set_profile: &'static str,
-    title: &'static str,
-    device: &'static str,
-    mute_icon: &'static str,
+pub(super) struct Kind {
+    pub(super) output: bool,
+    pub(super) there: &'static str,
+    pub(super) list: &'static str,
+    pub(super) default: &'static str,
+    pub(super) volume: &'static str,
+    pub(super) muted: &'static str,
+    pub(super) profiles: &'static str,
+    pub(super) profile: &'static str,
+    pub(super) streams: &'static str,
+    pub(super) set_default: &'static str,
+    pub(super) set_volume: &'static str,
+    pub(super) set_muted: &'static str,
+    pub(super) set_profile: &'static str,
+    pub(super) title: &'static str,
+    pub(super) device: &'static str,
+    pub(super) mute_icon: &'static str,
 }
 
-const OUTPUT: Kind = Kind {
+pub(super) const OUTPUT: Kind = Kind {
     output: true,
     there: "Available",
     list: "Outputs",
@@ -86,7 +84,7 @@ const OUTPUT: Kind = Kind {
     mute_icon: "audio-volume-muted-symbolic",
 };
 
-const INPUT: Kind = Kind {
+pub(super) const INPUT: Kind = Kind {
     output: false,
     there: "HasInput",
     list: "Inputs",
@@ -105,32 +103,6 @@ const INPUT: Kind = Kind {
     mute_icon: "microphone-disabled-symbolic",
 };
 
-const SPEAKERS: [(&str, usize, usize); 9] = [
-    ("FL", 0, 0),
-    ("FC", 1, 0),
-    ("FR", 2, 0),
-    ("SL", 0, 1),
-    ("LFE", 1, 1),
-    ("SR", 2, 1),
-    ("RL", 0, 2),
-    ("RC", 1, 2),
-    ("RR", 2, 2),
-];
-
-fn speaker_name(speaker: &str) -> String {
-    match speaker {
-        "FL" => tr!("front-left"),
-        "FC" => tr!("front-centre"),
-        "FR" => tr!("front-right"),
-        "SL" => tr!("side-left"),
-        "LFE" => tr!("subwoofer"),
-        "SR" => tr!("side-right"),
-        "RL" => tr!("rear-left"),
-        "RC" => tr!("rear-centre"),
-        _ => tr!("rear-right"),
-    }
-}
-
 /// What a slider the user moves stands for, to keep showing where they
 /// moved it until the daemon catches up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -142,6 +114,8 @@ pub enum Slid {
 
 #[derive(Clone)]
 pub enum Message {
+    /// Atomic initial snapshot combining daemon owner, audio properties, and sound themes.
+    Ready(Rc<Initial>),
     /// What the daemon tells of the sound, none while it is not running.
     Audio(Properties),
     /// The daemon's unique name, while it runs.
@@ -157,17 +131,18 @@ pub enum Message {
     Testing(bool),
     TestChannel(&'static str),
     Apps(bool),
-    InstalledApps(Rc<[DesktopEntry]>),
+    InstalledApps(Arc<[DesktopEntry]>),
     /// The alert volume let go at.
     AlertVolume(f64),
     Preview,
 }
 
-struct Sound {
+pub(super) struct Sound {
     sender: Sender<Shown>,
+    catalog: Rc<AppCatalog>,
     audio: Properties,
     owner: Option<String>,
-    owner_checked: bool,
+    loaded: bool,
     themes: Vec<Theme>,
     theme: String,
     shown: bool,
@@ -178,18 +153,31 @@ struct Sound {
     audio_queue: CallQueue,
     testing: bool,
     apps: bool,
-    installed: Option<Rc<[DesktopEntry]>>,
+    pub(super) installed: Option<Arc<[DesktopEntry]>>,
     preview: Option<Timer>,
-    icons: RefCell<HashMap<(String, String, String), Icon>>,
+    pub(super) icons: RefCell<HashMap<(String, String, String), Icon>>,
 }
 
-pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let preloaded = preload.sound();
+    let loaded = preloaded.is_some();
+    let (owner, audio, themes) = match preloaded {
+        Some(initial) => (
+            initial.owner.clone(),
+            initial.audio.clone(),
+            initial.themes.clone(),
+        ),
+        None => (None, Properties::new(), Vec::new()),
+    };
+    let catalog = preload.apps();
+    let installed = catalog.cached();
     let page = Sound {
         sender: sender.clone(),
-        audio: Properties::new(),
-        owner: None,
-        owner_checked: false,
-        themes: sound_themes(&folders("sounds")),
+        catalog,
+        audio,
+        owner,
+        loaded,
+        themes,
         theme: config::get::<groups::Sound>().theme,
         shown: false,
         levels: (0.0, 0.0),
@@ -199,26 +187,18 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         audio_queue: CallQueue::new(),
         testing: false,
         apps: false,
-        installed: None,
+        installed,
         preview: None,
         icons: RefCell::default(),
     };
-    page.connect();
+    if !loaded && !preload.sound_following() {
+        follow_sound(sender, false, Shown::Sound, None);
+    }
     Box::new(page)
 }
 
 impl Sound {
-    fn connect(&self) {
-        let sender = self.sender.clone();
-        meridian_loop::spawn(async move {
-            if let Err(error) = follow(&sender).await {
-                tracing::warn!("the sound is not followed: {error}");
-                sender.send(Shown::Sound(Message::Owner(None)));
-            }
-        });
-    }
-
-    fn cached<T: TryFrom<zbus::zvariant::OwnedValue>>(&self, name: &str) -> Option<T> {
+    pub(super) fn cached<T: TryFrom<zbus::zvariant::OwnedValue>>(&self, name: &str) -> Option<T> {
         get(&self.audio, name)
     }
 
@@ -226,11 +206,11 @@ impl Sound {
         self.owner.is_some()
     }
 
-    fn slid(&self, slid: Slid, told: f64) -> f64 {
+    pub(super) fn slid(&self, slid: Slid, told: f64) -> f64 {
         self.moved.shown(&slid, told, Instant::now())
     }
 
-    fn top() -> f64 {
+    pub(super) fn top() -> f64 {
         audio::max_volume(config::get::<groups::Sound>().louder)
     }
 
@@ -287,7 +267,7 @@ impl Sound {
         );
     }
 
-    fn devices(&self, kind: &Kind) -> Vec<(String, String)> {
+    pub(super) fn devices(&self, kind: &Kind) -> Vec<(String, String)> {
         self.cached(kind.list).unwrap_or_default()
     }
 
@@ -383,7 +363,13 @@ impl Sound {
                 tr!("the-volume-goes-up-to-150"),
             ));
         }
-        Some(section(tr!(kind.title)).rows(rows).key(kind.title).into())
+        Some(
+            section(tr!(kind.title))
+                .rows(rows)
+                .fade_transition(Spring::QUICK)
+                .key(kind.title)
+                .into(),
+        )
     }
 
     fn balance_and_test(&self) -> Vec<View<Shown>> {
@@ -392,8 +378,6 @@ impl Sound {
         let mut rows: Vec<View<Shown>> = Vec::new();
         if sided(["FL", "SL", "RL"]) && sided(["FR", "SR", "RR"]) {
             let balance = self.slid(Slid::Balance, self.cached("Balance").unwrap_or(0.0));
-            // The ends' names under the track's ends, so that the slider
-            // lines up with the volume's over it.
             let side = |text: String, end: Align| {
                 label(text)
                     .font(meridian_toolkit::Font::SMALL)
@@ -471,6 +455,7 @@ impl Sound {
                     .on_press(Shown::Sound(Message::Apps(true)))
                     .key("apps")],
             )
+            .fade_transition(Spring::QUICK)
             .key("apps"),
         )
     }
@@ -576,192 +561,6 @@ impl Sound {
         section(tr!("alerts")).rows(rows).key("alerts").into()
     }
 
-    fn app_icon(&self, icon: &str, app_id: &str, name: &str) -> Icon {
-        let entries = self.installed.as_deref().unwrap_or(&[]);
-        self.icons
-            .borrow_mut()
-            .entry((icon.to_owned(), app_id.to_owned(), name.to_owned()))
-            .or_insert_with(|| find_app_icon(icon, app_id, name, entries))
-            .clone()
-    }
-
-    fn app_row(
-        &self,
-        ui: &Ui,
-        kind: &'static Kind,
-        playing: &Playing,
-        app_icon: &Icon,
-        devices: &[(String, String)],
-    ) -> View<Shown> {
-        let (id, name, _, _, volume, muted, target) = playing;
-        let id = *id;
-        let top = if kind.output { Self::top() } else { 1.0 };
-        let volume = self.slid(Slid::App(id), *volume);
-        let menu_id = format!("app-target:{id}");
-        let device = devices
-            .iter()
-            .find(|(name, _)| name == target)
-            .map_or_else(|| tr!("default"), |(_, description)| description.clone());
-        let metrics = meridian_toolkit::density_metrics();
-        let mut chooser = overlay![
-            row![
-                label(device)
-                    .ellipsize()
-                    .align(Align::Start, Align::Center)
-                    .expand_width(),
-                icon("pan-down-symbolic", 16.0).align(Align::Center, Align::Center),
-            ]
-            .spacing(6.0)
-            .margin(Insets {
-                left: 10.0,
-                right: 10.0,
-                ..Insets::default()
-            })
-        ]
-        .min_size(APP_DEVICE, metrics.regular_button)
-        .max_width(APP_DEVICE)
-        .radius(metrics.regular_button_radius)
-        .hover_background(Paint::Foreground(0.07))
-        .pressed_background(Paint::Foreground(0.16))
-        .tooltip(if kind.output {
-            tr!("output")
-        } else {
-            tr!("input")
-        })
-        .on_press(Shown::Open(menu_id.clone()));
-        if ui.is_open(&menu_id) {
-            let items = std::iter::once((tr!("default"), String::new()))
-                .chain(
-                    devices
-                        .iter()
-                        .map(|(name, description)| (description.clone(), name.clone())),
-                )
-                .map(|(text, name)| {
-                    MenuItem::new(
-                        text,
-                        Shown::Both(Rc::from([
-                            Shown::Dismiss,
-                            Shown::Sound(Message::AppTarget(id, name)),
-                        ])),
-                    )
-                });
-            chooser = chooser
-                .popover(Side::Bottom, menu([items]))
-                .on_popover_dismissed(Shown::Dismiss);
-        }
-        let slider = volume_slider(volume as f32, top as f32, 0.0, move |value, held| {
-            Shown::Sound(Message::Slide(Slid::App(id), f64::from(value), held))
-        })
-        .min_size(APP_VOLUME, 0.0)
-        .align(Align::Fill, Align::Center);
-        list_row(name.clone())
-            .prefix(desktop_icon(app_icon, 32.0))
-            .suffix(
-                row![
-                    mute_button(
-                        kind.mute_icon,
-                        *muted,
-                        Shown::Sound(Message::AppMute(id, !muted)),
-                    ),
-                    slider,
-                    chooser.key("device"),
-                ]
-                .spacing(SUFFIX_SPACING),
-            )
-            .key(("app", id))
-            .into()
-    }
-
-    fn apps_dialog(&self, ui: &Ui) -> View<Shown> {
-        let mut groups = Vec::new();
-        for (kind, title) in [(&OUTPUT, tr!("playing")), (&INPUT, tr!("recording"))] {
-            let playing: Vec<Playing> = self.cached(kind.streams).unwrap_or_default();
-            if playing.is_empty() {
-                continue;
-            }
-            let devices = self.devices(kind);
-            let icons: Vec<Icon> = playing
-                .iter()
-                .map(|(_, name, icon, app_id, ..)| self.app_icon(icon, app_id, name))
-                .collect();
-            let rows: Vec<View<Shown>> = playing
-                .iter()
-                .zip(&icons)
-                .map(|(playing, icon)| self.app_row(ui, kind, playing, icon, &devices))
-                .collect();
-            groups.push(section(title).rows(rows).key(kind.streams));
-        }
-        let content: View<Shown> = if groups.is_empty() {
-            overlay![
-                column![
-                    icon("audio-x-generic-symbolic", 128.0)
-                        .opacity(0.5)
-                        .align(Align::Center, Align::Center),
-                    label(tr!("no-apps-playing-or-recording"))
-                        .font(meridian_toolkit::Font::TITLE)
-                        .wrap()
-                        .centered(),
-                ]
-                .spacing(24.0)
-                .align(Align::Center, Align::Center)
-            ]
-            .min_size(0.0, APPS_HEIGHT)
-            .into()
-        } else {
-            sections(groups)
-                .scrolled()
-                .min_size(0.0, APPS_HEIGHT)
-                .max_content_size(APPS_HEIGHT)
-                .into()
-        };
-        dialog(tr!("apps"), Shown::Sound(Message::Apps(false)), content)
-            .width(APPS_WIDTH)
-            .into()
-    }
-
-    fn test_dialog(&self) -> View<Shown> {
-        let channels: Vec<String> = self.cached("Channels").unwrap_or_default();
-        let present: Vec<(&'static str, usize, usize)> = SPEAKERS
-            .iter()
-            .copied()
-            .filter(|(speaker, ..)| channels.iter().any(|channel| channel == speaker))
-            .collect();
-        let used = |along: fn(&(&'static str, usize, usize)) -> usize| {
-            let mut used: Vec<usize> = present.iter().map(along).collect();
-            used.sort_unstable();
-            used.dedup();
-            used
-        };
-        let (columns, rows) = (used(|speaker| speaker.1), used(|speaker| speaker.2));
-        let lines = rows.iter().map(|&at_row| {
-            row(columns.iter().map(|&at_column| {
-                present
-                    .iter()
-                    .find(|(_, column, row)| (*column, *row) == (at_column, at_row))
-                    .map_or_else(empty, |&(speaker, ..)| {
-                        View::from(meridian_toolkit::button(speaker_name(speaker)).large())
-                            .on_press(Shown::Sound(Message::TestChannel(speaker)))
-                            .key(speaker)
-                    })
-            }))
-            .homogeneous()
-            .spacing(12.0)
-            .key(at_row)
-        });
-        let content = column(lines).spacing(12.0).margin(Insets {
-            top: 12.0,
-            right: 24.0,
-            bottom: 24.0,
-            left: 24.0,
-        });
-        dialog(
-            tr!("test-speakers"),
-            Shown::Sound(Message::Testing(false)),
-            content,
-        )
-        .width(TEST_WIDTH)
-        .into()
-    }
     fn apply_levels(&mut self, output: f64, input: f64) -> bool {
         if !self.shown {
             return false;
@@ -800,9 +599,19 @@ impl Page for Sound {
             _ => return,
         };
         match message {
+            Message::Ready(initial) => {
+                self.loaded = true;
+                self.audio.clone_from(&initial.audio);
+                self.themes.clone_from(&initial.themes);
+                let owner_changed = initial.owner != self.owner;
+                self.owner.clone_from(&initial.owner);
+                if owner_changed && self.owner.is_some() && self.shown {
+                    self.watch_levels(true);
+                }
+            }
             Message::Audio(audio) => self.audio.clone_from(audio),
             Message::Owner(owner) => {
-                self.owner_checked = true;
+                self.loaded = true;
                 // A daemon started again has forgotten who watched.
                 if *owner != self.owner {
                     self.owner.clone_from(owner);
@@ -850,17 +659,13 @@ impl Page for Sound {
                 self.apps = apps;
                 if apps && self.installed.is_none() {
                     let reply = self.sender.clone();
-                    meridian_loop::spawn(async move {
-                        if let Ok(entries) =
-                            meridian_loop::off_thread(meridian_desktop::apps::all).await
-                        {
-                            reply.send(Shown::Sound(Message::InstalledApps(entries.into())));
-                        }
+                    self.catalog.get(move |entries| {
+                        reply.send(Shown::Sound(Message::InstalledApps(entries)));
                     });
                 }
             }
             Message::InstalledApps(entries) => {
-                self.installed = Some(Rc::clone(entries));
+                self.installed = Some(Arc::clone(entries));
                 self.icons.borrow_mut().clear();
             }
             &Message::AlertVolume(volume) => {
@@ -879,7 +684,7 @@ impl Page for Sound {
             .into_iter()
             .filter_map(|kind| self.endpoint(kind))
             .collect();
-        if groups.is_empty() && self.owner_checked {
+        if groups.is_empty() && self.loaded {
             let description = if self.there() {
                 tr!("no-audio-devices")
             } else {
@@ -917,94 +722,90 @@ impl Page for Sound {
     fn showing(&mut self, shown: bool) {
         if self.shown != shown {
             self.shown = shown;
-            self.watch_levels(shown);
+            if shown {
+                if self.owner.is_some() {
+                    self.watch_levels(true);
+                }
+            } else {
+                self.watch_levels(false);
+            }
         }
     }
 }
 
-fn mute_button(name: &str, muted: bool, pressed: Shown) -> View<Shown> {
-    let metrics = meridian_toolkit::density_metrics();
-    overlay![
-        icon(name, 16.0)
-            .opacity(if muted { 1.0 } else { UNMUTED })
-            .align(Align::Center, Align::Center)
-    ]
-    .min_size(metrics.regular_button, metrics.regular_button)
-    .radius(metrics.regular_button_radius)
-    .hover_background(Paint::Foreground(0.07))
-    .pressed_background(Paint::Foreground(0.16))
-    .tooltip(if muted { tr!("unmute") } else { tr!("mute") })
-    .on_press(pressed)
-    .key("mute")
-    .into()
-}
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
 
-fn find_app_icon(icon: &str, app_id: &str, name: &str, entries: &[DesktopEntry]) -> Icon {
-    let theme = config::get::<groups::Themes>().icons;
-    if !icon.is_empty()
-        && meridian_icons::IconTheme::cached(&theme)
-            .find(icon, 32, 1)
-            .is_some()
-    {
-        return Icon::Named(icon.to_owned());
-    }
-    let app_id = app_id.to_lowercase();
-    let named = |matches: &dyn Fn(&DesktopEntry) -> bool| {
-        entries
-            .iter()
-            .filter(|entry| matches(entry))
-            .find_map(DesktopEntry::icon)
-    };
-    let by_app_id = (!app_id.is_empty())
-        .then(|| {
-            named(&|entry| {
-                let id = entry.app_id().to_lowercase();
-                id == app_id || id.ends_with(&format!(".{app_id}"))
-            })
-            .or_else(|| {
-                named(&|entry| {
-                    entry
-                        .program()
-                        .as_deref()
-                        .and_then(|program| program.rsplit('/').next())
-                        .is_some_and(|program| program.eq_ignore_ascii_case(&app_id))
-                })
-            })
-        })
-        .flatten();
-    by_app_id
-        .or_else(|| named(&|entry| entry.name().eq_ignore_ascii_case(name)))
-        .unwrap_or_else(|| Icon::Named("audio-x-generic-symbolic".to_owned()))
-}
+    use super::*;
+    use crate::bus::owned;
 
-async fn follow(sender: &Sender<Shown>) -> zbus::Result<()> {
-    enum Event {
-        Audio(Properties),
-        Owner(Option<String>),
-        Said(zbus::Message),
+    struct SoundHarness {
+        page: Sound,
+        ui: Ui,
     }
-    let bus = meridian_loop::bus::session().await?;
-    let audio = meridian_loop::bus::watch_properties(&bus, (DAEMON, AUDIO_PATH, AUDIO), true)
-        .await?
-        .map(Event::Audio);
-    let owners = meridian_loop::bus::owners(&bus, DAEMON)
-        .await?
-        .map(Event::Owner);
-    let said = meridian_loop::bus::signals_of(&bus, DAEMON)
-        .await?
-        .map(Event::Said);
-    let told = futures_util::stream::select(futures_util::stream::select(audio, owners), said);
-    let mut told = std::pin::pin!(told);
-    while let Some(told) = told.next().await {
-        let message = match told {
-            Event::Audio(audio) => Message::Audio(audio),
-            Event::Owner(owner) => Message::Owner(owner),
-            Event::Said(signal) => match audio::levels_from_signal(&signal) {
-                Some((output, input)) => Message::Levels(output, input),
-                None => continue,
+
+    impl App for SoundHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+        }
+    }
+
+    #[test]
+    fn sound_ready_applies_owner_audio_and_themes_atomically() {
+        let mut app = AppDriver::new(|sender| SoundHarness {
+            page: Sound {
+                sender,
+                catalog: AppCatalog::new(),
+                audio: Properties::new(),
+                owner: None,
+                loaded: false,
+                themes: Vec::new(),
+                theme: String::new(),
+                shown: false,
+                levels: (0.0, 0.0),
+                moved: SliderHolds::default(),
+                slider_pace: SliderPace::default(),
+                slider_flush: None,
+                audio_queue: CallQueue::new(),
+                testing: false,
+                apps: false,
+                installed: None,
+                preview: None,
+                icons: RefCell::default(),
             },
-        };
-        sender.send(Shown::Sound(message));
+            ui: Ui::default(),
+        });
+        assert!(!app.shows(&tr!("no-audio-devices")));
+        assert!(!app.shows(&tr!("sound-service-unavailable")));
+
+        let mut audio = Properties::new();
+        audio.insert("Available".to_owned(), owned(true));
+        audio.insert(
+            "Outputs".to_owned(),
+            owned(vec![("desk".to_owned(), "Desk Speakers".to_owned())]),
+        );
+        audio.insert("DefaultOutput".to_owned(), owned("desk"));
+        audio.insert("Volume".to_owned(), owned(0.5_f64));
+        audio.insert("Muted".to_owned(), owned(false));
+        app.send(Shown::Sound(Message::Ready(Rc::new(Initial {
+            owner: Some(":1.42".to_owned()),
+            audio,
+            themes: vec![Theme {
+                id: "ocean".to_owned(),
+                name: "Ocean".to_owned(),
+            }],
+        }))));
+
+        assert!(app.with(|h| h.page.loaded && h.page.themes.len() == 1));
+        assert!(app.shows("Output"));
+        assert!(app.shows("Desk Speakers"));
+        assert!(app.shows("Apps"));
     }
-    Ok(())
 }

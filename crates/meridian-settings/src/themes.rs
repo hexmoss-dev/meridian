@@ -6,8 +6,9 @@ use std::rc::Rc;
 use meridian_config::groups::Themes as Kept;
 use meridian_themes::{Theme, cursor_themes, folders, gtk_themes, icon_themes};
 use meridian_toolkit::{
-    Align, Image, Insets, Paint, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    WidgetLook, column, image, label, lazy_grid, overlay, paint, row, section, sections,
+    Align, Image, Insets, Paint, Sender, Spring, View, Widget, WidgetAccess, WidgetInput,
+    WidgetLayout, WidgetLook, WidgetMotion, column, image, label, lazy_grid, overlay, paint, row,
+    section, sections, spinner,
 };
 
 use crate::{
@@ -209,6 +210,25 @@ impl Themes {
     }
 
     fn cursor_section(&self, differ: bool, chosen: String) -> View<Shown> {
+        let cursor = section(tr!("cursor"));
+        let cursor = match self.dark.styles(
+            differ,
+            [
+                tr!("the-cursor-of-the-light-style"),
+                tr!("the-cursor-of-the-dark-style"),
+            ],
+            |dark| Shown::Themes(Message::Shown(dark)),
+        ) {
+            Some(styles) => cursor.suffix(styles),
+            None => cursor,
+        };
+        if self.found.is_none() {
+            // Reserve two cursor rows so the Cursor Size section below stays still while bitmaps load.
+            let loading = overlay![spinner().align(Align::Center, Align::Center)]
+                .min_size(0.0, TILE.1 * 2.0 + TILE_SPACING)
+                .key("cursors-loading");
+            return cursor.content(loading).key("cursor").into();
+        }
         let tiles = Rc::clone(&self.tiles);
         let preview_fill = Paint::Foreground(0.06);
         let grid = lazy_grid(1, tiles.len(), TILE, move |at| -> View<Shown> {
@@ -247,19 +267,10 @@ impl Themes {
         .fit_columns(2, 8)
         .spacing(TILE_SPACING)
         .arrow_navigation();
-        let cursor = section(tr!("cursor"));
-        let cursor = match self.dark.styles(
-            differ,
-            [
-                tr!("the-cursor-of-the-light-style"),
-                tr!("the-cursor-of-the-dark-style"),
-            ],
-            |dark| Shown::Themes(Message::Shown(dark)),
-        ) {
-            Some(styles) => cursor.suffix(styles),
-            None => cursor,
-        };
-        cursor.content(grid.key("cursors")).key("cursor").into()
+        cursor
+            .content(grid.fade_transition(Spring::QUICK).key("cursors"))
+            .key("cursor")
+            .into()
     }
 
     fn cursor_size_section(&self, kept: &Kept, differ: bool) -> View<Shown> {
@@ -292,5 +303,56 @@ impl Themes {
             ),
         ];
         section("").rows(size_rows).key("size").into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
+
+    use super::*;
+
+    struct ThemesHarness {
+        page: Themes,
+        ui: Ui,
+    }
+
+    impl App for ThemesHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+        }
+    }
+
+    #[test]
+    fn themes_reserves_cursor_section_height_before_found_arrives() {
+        let mut app = AppDriver::with_size(800.0, 900.0, |_| ThemesHarness {
+            page: Themes {
+                found: None,
+                tiles: Rc::from([]),
+                dark: DarkChoice::default(),
+            },
+            ui: Ui::default(),
+        });
+        assert!(app.shows("Cursor"));
+        assert!(app.shows("Cursor Size"));
+
+        app.send(Shown::Themes(Message::Found(Rc::new(Found {
+            icons: Vec::new(),
+            gtk: Vec::new(),
+            cursors: vec![(
+                Theme {
+                    id: "default".to_owned(),
+                    name: "Default Cursor".to_owned(),
+                },
+                Vec::new(),
+            )],
+        }))));
+        assert!(app.shows("Default Cursor"));
     }
 }

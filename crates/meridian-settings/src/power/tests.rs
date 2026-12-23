@@ -1,3 +1,5 @@
+use std::fs;
+
 use meridian_toolkit::{App, Body, Context, Page as ToolkitPage, testing::AppDriver};
 
 use super::*;
@@ -761,4 +763,219 @@ fn power_omits_daemon_backed_controls_when_ppd_and_upower_are_absent() {
     }));
     assert!(app.shows("Power Mode"));
     assert!(app.shows("Power Saver When Low"));
+}
+
+#[test]
+fn atomic_snapshot_populates_power_mode_battery_health_history_and_lid_together() {
+    let now = graph::now_unix();
+    let history = graph::sanitize(
+        vec![
+            (u32::try_from(now - 3_600).unwrap_or(100), 70.0, 2),
+            (u32::try_from(now - 1_800).unwrap_or(200), 82.0, 1),
+        ],
+        HistoryRange::Day,
+        now,
+        Some((82.0, 1)),
+    );
+    let mut app = AppDriver::with_size(800.0, 1200.0, |sender| DevicePowerHarness {
+        page: Power::new(&sender, None),
+        ui: Ui::default(),
+        handheld: false,
+    });
+    assert!(app.with(|harness| !harness.page.loaded));
+
+    app.send(Shown::Power(Message::Snapshot(Rc::new(Snapshot {
+        offered: vec!["power-saver".to_owned(), "balanced".to_owned()],
+        active: Some("balanced".to_owned()),
+        battery: Some(Charge {
+            percentage: 82.0,
+            state: 1,
+            to_empty: 0,
+            to_full: 1_800,
+            energy_rate: 15.0,
+        }),
+        on_battery: false,
+        device: Some((
+            "/org/freedesktop/UPower/devices/battery_BAT0".to_owned(),
+            Health {
+                capacity: 97.0,
+                cycles: 42,
+                energy_rate: 15.0,
+                limit: Some((true, 75, 80)),
+            },
+        )),
+        history: Some(history),
+        has_lid: true,
+        profiles_watched: true,
+        upower_watched: true,
+    }))));
+
+    assert!(app.with(|harness| harness.page.loaded && harness.page.history_loaded));
+    assert!(app.shows("Power Mode"));
+    assert!(app.shows("Battery"));
+    assert!(app.shows("Battery History"));
+    assert!(app.shows("+15.0 W"));
+    assert!(app.shows("Limit Charging"));
+    assert!(app.shows(&tr!("lid-close")));
+}
+
+const PARTIAL_PROFILES_XML: &str = r#"<node><interface name="org.freedesktop.UPower.PowerProfiles">
+  <property name="ActiveProfile" type="s" access="readwrite"/>
+  <property name="Profiles" type="aa{sv}" access="read"/>
+</interface></node>"#;
+const PARTIAL_DISPLAY_XML: &str = r#"<node><interface name="org.freedesktop.UPower.Device">
+  <property name="IsPresent" type="b" access="read"/>
+  <property name="Percentage" type="d" access="read"/>
+  <property name="State" type="u" access="read"/>
+  <property name="TimeToEmpty" type="x" access="read"/>
+  <property name="TimeToFull" type="x" access="read"/>
+</interface></node>"#;
+const PARTIAL_UPOWER_XML: &str = r#"<node><interface name="org.freedesktop.UPower">
+  <method name="EnumerateDevices"><arg type="ao" direction="out"/></method>
+  <property name="OnBattery" type="b" access="read"/>
+</interface></node>"#;
+const PARTIAL_CELL_XML: &str = r#"<node><interface name="org.freedesktop.UPower.Device">
+  <method name="GetHistory">
+    <arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="u" direction="in"/>
+    <arg type="a(udu)" direction="out"/>
+  </method>
+  <property name="Type" type="u" access="read"/>
+  <property name="PowerSupply" type="b" access="read"/>
+  <property name="Capacity" type="d" access="read"/>
+  <property name="ChargeCycles" type="i" access="read"/>
+  <property name="ChargeThresholdSupported" type="b" access="read"/>
+  <property name="ChargeThresholdEnabled" type="b" access="read"/>
+  <property name="ChargeStartThreshold" type="u" access="read"/>
+  <property name="ChargeEndThreshold" type="u" access="read"/>
+</interface></node>"#;
+
+fn start_partial_profiles(address: &str) -> meridian_testing::Service {
+    use std::collections::HashMap;
+    use zbus::zvariant::Value;
+
+    let profiles = ["power-saver", "balanced", "performance"]
+        .iter()
+        .map(|profile| HashMap::from([("Profile", Value::from(*profile))]))
+        .collect::<Vec<_>>();
+    meridian_testing::Service::builder(PROFILES)
+        .properties(
+            PROFILES_PATH,
+            PARTIAL_PROFILES_XML,
+            [
+                ("ActiveProfile", meridian_testing::value("balanced")),
+                ("Profiles", meridian_testing::value(profiles)),
+            ],
+        )
+        .start(address)
+}
+
+fn start_partial_upower(address: &str) -> meridian_testing::Service {
+    use meridian_services::upower::PATH as UPOWER_PATH;
+    use meridian_testing::{Reply, Service, value};
+    use zbus::zvariant::OwnedObjectPath;
+
+    let cell = "/org/freedesktop/UPower/devices/battery_BAT0";
+    Service::builder(UPOWER)
+        .properties(
+            "/org/freedesktop/UPower/devices/DisplayDevice",
+            PARTIAL_DISPLAY_XML,
+            [
+                ("IsPresent", value(true)),
+                ("Percentage", value(77.0_f64)),
+                ("State", value(2_u32)),
+                ("TimeToEmpty", value(12_000_i64)),
+                ("TimeToFull", value(0_i64)),
+            ],
+        )
+        .object_with_properties(
+            UPOWER_PATH,
+            PARTIAL_UPOWER_XML,
+            [("OnBattery", value(true))],
+            move |_, _| {
+                let paths = vec![OwnedObjectPath::try_from(cell).expect("cell path")];
+                Ok(Reply::with((paths,)))
+            },
+        )
+        .object_with_properties(
+            cell,
+            PARTIAL_CELL_XML,
+            [
+                ("Type", value(2_u32)),
+                ("PowerSupply", value(true)),
+                ("Capacity", value(96.0_f64)),
+                ("ChargeCycles", value(145_i32)),
+                ("ChargeThresholdSupported", value(true)),
+                ("ChargeThresholdEnabled", value(false)),
+                ("ChargeStartThreshold", value(75_u32)),
+                ("ChargeEndThreshold", value(80_u32)),
+            ],
+            |_, _| Ok(Reply::with((Vec::<(u32, f64, u32)>::new(),))),
+        )
+        .start(address)
+}
+
+fn preload_partial_power(address: &str) -> (zbus::Connection, Snapshot) {
+    let client = zbus::block_on(async {
+        zbus::connection::Builder::address(address)
+            .expect("client address")
+            .build()
+            .await
+            .expect("client connection")
+    });
+    let (snapshot, _streams) =
+        zbus::block_on(bus::read_initial_snapshot(&client, true, Some(false)))
+            .expect("partial preload snapshot");
+    (client, snapshot)
+}
+
+#[test]
+fn partial_ownership_upower_only_still_loads_power_mode_on_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let test_bus = meridian_testing::Bus::start(dir.path());
+    let upower = start_partial_upower(test_bus.address());
+    let (client, snapshot) = preload_partial_power(test_bus.address());
+    assert!(snapshot.upower_watched && !snapshot.profiles_watched);
+    assert!(snapshot.battery.is_some() && snapshot.offered.is_empty());
+
+    let profiles = start_partial_profiles(test_bus.address());
+    let mut app = AppDriver::with_size(800.0, 1200.0, |sender| PowerHarness {
+        page: Power::new(&sender, Some(client)),
+        ui: Ui::default(),
+        ignore_results: false,
+    });
+    app.send(Shown::Power(Message::Snapshot(Rc::new(snapshot))));
+    assert!(app.shows("Battery"));
+    app.run_until("unwatched profiles loaded on open", |driver| {
+        driver.shows("Power Mode") && driver.shows("Balanced")
+    });
+    drop((profiles, upower, test_bus, dir));
+}
+
+#[test]
+fn partial_ownership_profiles_only_still_loads_battery_on_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let test_bus = meridian_testing::Bus::start(dir.path());
+    let profiles = start_partial_profiles(test_bus.address());
+    let (client, snapshot) = preload_partial_power(test_bus.address());
+    assert!(snapshot.profiles_watched && !snapshot.upower_watched);
+    assert!(!snapshot.offered.is_empty() && snapshot.battery.is_none());
+
+    let upower = start_partial_upower(test_bus.address());
+    let mut app = AppDriver::with_size(800.0, 1200.0, |sender| PowerHarness {
+        page: Power::new(&sender, Some(client)),
+        ui: Ui::default(),
+        ignore_results: false,
+    });
+    app.send(Shown::Power(Message::Snapshot(Rc::new(snapshot))));
+    assert!(app.shows("Power Mode"));
+    app.run_until("unwatched upower loaded on open", |driver| {
+        driver.shows("Battery") && driver.shows("Limit Charging")
+    });
+    assert!(app.with(|h| {
+        h.page
+            .battery
+            .as_ref()
+            .is_some_and(|charge| (charge.percentage - 77.0).abs() < f64::EPSILON)
+    }));
+    drop((upower, profiles, test_bus, dir));
 }
