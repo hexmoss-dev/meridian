@@ -195,7 +195,7 @@ pub fn text_elements(
             &texture,
             (pill, dst, radius),
             (scale, view.alpha),
-            (target, look, optics),
+            (target, optics),
         ));
     } else {
         let radii = Radii::all(radius);
@@ -236,7 +236,7 @@ fn optical_pill(
     texture: &Texture,
     (pill, dst, radius): (Rectangle<f64, Logical>, Rectangle<i32, Physical>, f64),
     (scale, alpha): (Scale<f64>, f32),
-    (target, look, optics): (&Target, &Look, Optics),
+    (target, optics): (&Target, Optics),
 ) -> OutputElement {
     let pill_phys = pill.to_physical(scale);
     let radii = [radius * scale.x; 4];
@@ -250,11 +250,6 @@ fn optical_pill(
     };
     let (bezel, bend) = placed.bevel(optics.refraction as f32, optics.bend);
     let origin = pill_phys.loc - dst.loc.to_f64();
-    let contrast = if look.dark {
-        Contrast::Dark
-    } else {
-        Contrast::Light
-    };
     let bt2020 = target.description.named == Some(NamedPrimaries::Bt2020)
         || target.description.primaries == NamedPrimaries::Bt2020.primaries();
     let params = glass::Params {
@@ -276,7 +271,7 @@ fn optical_pill(
             (origin.x, origin.y),
             (pill_phys.size.w, pill_phys.size.h),
             (radii, 0.0),
-            contrast,
+            Contrast::Adaptive,
             optics.clarity as f32,
             target.white(),
             bt2020,

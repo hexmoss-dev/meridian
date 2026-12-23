@@ -810,6 +810,12 @@ impl Window {
         }
     }
 
+    /// Whether this window is actively warped by a Magic Lamp transition at `now`.
+    #[must_use]
+    pub fn lamp_warping(&self, now: Instant) -> bool {
+        self.lamp.is_some() && self.motion.and_then(|motion| motion.bent(now)).is_some()
+    }
+
     /// A dialog its parent cannot be used past: one that says so, or one
     /// another app made the parent of, as a portal's dialog is, which can
     /// only have been through xdg-foreign.

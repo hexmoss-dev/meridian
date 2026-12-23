@@ -273,15 +273,17 @@ impl Gpu {
 
     fn measure_for_canvases(
         &mut self,
-        output: &Output,
+        (output, target): (&Output, &Target),
         shell: &mut Shell,
+        now: Instant,
         (clear, elements): ([f32; 4], &[OutputElement]),
         panes: &mut Panes,
     ) {
+        let canvases = active_gauge_canvases(shell, now);
         for (surface, light) in glass::gauge(
             &mut self.renderer,
-            output,
-            &shell.canvases,
+            (output, target),
+            &canvases,
             clear,
             panes,
             elements,
@@ -291,8 +293,8 @@ impl Gpu {
         let rows = |canvas: &WlSurface, at| shell.tinting_rows(output, at, canvas);
         for (surface, tint) in glass::tint(
             &mut self.renderer,
-            output,
-            &shell.canvases,
+            (output, target),
+            &canvases,
             (clear, elements),
             panes,
             rows,
@@ -348,7 +350,13 @@ impl Gpu {
         );
         let clear = target.color(shell.desktop.look.wallpaper.primary);
         if measure {
-            self.measure_for_canvases(output, shell, (clear, &painted.elements), panes);
+            self.measure_for_canvases(
+                (output, target),
+                shell,
+                now,
+                (clear, &painted.elements),
+                panes,
+            );
         }
         if !shell.desktop.glass {
             panes.clear_backdrops();
@@ -383,7 +391,7 @@ impl Gpu {
             .is_none()
             .then(|| shell.loupe_view(output, now))
             .flatten();
-        let (glazed, canvases) = glass_surfaces(shell);
+        let (glazed, canvases) = glass_surfaces(shell, Some(now));
         let before = painted.elements.len();
         glass::frost(
             &mut self.renderer,
@@ -491,15 +499,55 @@ impl Gpu {
     }
 }
 
-fn glass_surfaces(shell: &Shell) -> (Cow<'_, [WlSurface]>, Cow<'_, [WlSurface]>) {
-    if !shell.desktop.glass_apps_active_only {
+fn surface_root(surface: &WlSurface) -> WlSurface {
+    let mut root = surface.clone();
+    for _ in 0..64 {
+        let Some(parent) = crate::xdg::popup_of(&root).and_then(|popup| popup.parent()) else {
+            break;
+        };
+        root = parent;
+    }
+    root
+}
+
+fn surface_lamp_warped(shell: &Shell, surface: &WlSurface, now: Instant) -> bool {
+    let root = surface_root(surface);
+    shell
+        .window_by_surface(&root)
+        .is_some_and(|window| window.lamp_warping(now))
+}
+
+pub(crate) fn active_gauge_canvases(shell: &Shell, now: Instant) -> Cow<'_, [WlSurface]> {
+    if !shell.windows.iter().any(|window| window.lamp_warping(now)) {
+        return Cow::Borrowed(&shell.canvases);
+    }
+    Cow::Owned(
+        shell
+            .canvases
+            .iter()
+            .filter(|surface| !surface_lamp_warped(shell, surface, now))
+            .cloned()
+            .collect(),
+    )
+}
+
+pub(crate) fn glass_surfaces(
+    shell: &Shell,
+    warped_at: Option<Instant>,
+) -> (Cow<'_, [WlSurface]>, Cow<'_, [WlSurface]>) {
+    let any_warped =
+        warped_at.is_some_and(|now| shell.windows.iter().any(|window| window.lamp_warping(now)));
+    if !shell.desktop.glass_apps_active_only && !any_warped {
         return (Cow::Borrowed(&shell.glazed), Cow::Borrowed(&shell.canvases));
     }
     let keep = |surfaces: &[WlSurface]| {
         Cow::Owned(
             surfaces
                 .iter()
-                .filter(|surface| !app_glass_suppressed(shell, surface))
+                .filter(|surface| {
+                    !app_glass_suppressed(shell, surface)
+                        && !warped_at.is_some_and(|now| surface_lamp_warped(shell, surface, now))
+                })
                 .cloned()
                 .collect(),
         )
@@ -511,13 +559,7 @@ fn app_glass_suppressed(shell: &Shell, surface: &WlSurface) -> bool {
     if !shell.desktop.glass_apps_active_only {
         return false;
     }
-    let mut root = surface.clone();
-    for _ in 0..64 {
-        let Some(parent) = crate::xdg::popup_of(&root).and_then(|popup| popup.parent()) else {
-            break;
-        };
-        root = parent;
-    }
+    let root = surface_root(surface);
     shell
         .window_by_surface(&root)
         .is_some_and(|window| !window.activated)

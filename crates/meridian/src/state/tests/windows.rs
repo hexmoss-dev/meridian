@@ -447,3 +447,74 @@ fn corner_scale_springs_smoothly_without_theme_fade_and_snaps_when_animations_of
     assert!(state.shell.corner_scale.is_none());
     assert_eq!(state.shell.corner_scale(Instant::now()), 0.0);
 }
+
+#[test]
+fn magic_lamp_warp_skips_live_window_glass_and_gauges_until_done() {
+    use crate::{
+        animation::{Kind, Motion, Pose},
+        backend::gpu::{active_gauge_canvases, glass_surfaces},
+        geometry::Rectangle,
+        render::{
+            lamp::Lamp,
+            snapshot::{LampBackdrop, Snapshot},
+        },
+    };
+
+    let (mut event_loop, mut state, _output) = headless_state_sized((800, 600));
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    let client_thread = spawn_refresh_window_client(client_end, cmd_rx, ack_tx);
+    wait_client_ack(&mut state, &mut event_loop, &ack_rx);
+
+    let surface = state.shell.windows[0].wl_surface().clone();
+    state.shell.glazed.push(surface.clone());
+    state.shell.canvases.push(surface.clone());
+
+    let start = Instant::now();
+    assert!(!state.shell.windows[0].lamp_warping(start));
+    assert!(active_gauge_canvases(&state.shell, start).contains(&surface));
+    let (glazed, canvases) = glass_surfaces(&state.shell, Some(start));
+    assert!(glazed.contains(&surface) && canvases.contains(&surface));
+
+    let tex = crate::renderer::texture(&mut state.backend.gpu_mut().renderer, "lamp", (64, 64))
+        .expect("lamp texture");
+    let frame = Rectangle::new((100, 80).into(), (400, 300).into());
+    let icon = Rectangle::new((260.0, 540.0).into(), (48.0, 48.0).into());
+    let from = Pose::at(frame, true);
+    let to = from.iconified(Rectangle::new((260, 540).into(), (48, 48).into()));
+    let snap = Snapshot::for_test(
+        tex,
+        from,
+        Rectangle::from_size(frame.size),
+        LampBackdrop::default(),
+    );
+    state.shell.windows[0].lamp = Some(Lamp::new(snap, icon));
+    state.shell.windows[0].motion = Some(Motion::new(Kind::Bend, from, Some(to), start, 1.0));
+
+    let mid = start + Duration::from_millis(50);
+    assert!(state.shell.windows[0].lamp_warping(mid));
+    assert!(!active_gauge_canvases(&state.shell, mid).contains(&surface));
+    let (glazed, canvases) = glass_surfaces(&state.shell, Some(mid));
+    assert!(!glazed.contains(&surface) && !canvases.contains(&surface));
+    // Snapshot capture (`warped_at: None`) still sees the surface to glaze its snapshot.
+    let (snap_glazed, snap_canvases) = glass_surfaces(&state.shell, None);
+    assert!(snap_glazed.contains(&surface) && snap_canvases.contains(&surface));
+
+    state.shell.windows[0].motion = Some(Motion::new(Kind::Unbend, to, None, start, 1.0));
+    assert!(state.shell.windows[0].lamp_warping(mid));
+    assert!(!active_gauge_canvases(&state.shell, mid).contains(&surface));
+    let (glazed, canvases) = glass_surfaces(&state.shell, Some(mid));
+    assert!(!glazed.contains(&surface) && !canvases.contains(&surface));
+
+    let done = start + Duration::from_secs(10);
+    assert!(!state.shell.windows[0].lamp_warping(done));
+    assert!(active_gauge_canvases(&state.shell, done).contains(&surface));
+    let (glazed, canvases) = glass_surfaces(&state.shell, Some(done));
+    assert!(glazed.contains(&surface) && canvases.contains(&surface));
+
+    drop(cmd_tx);
+    client_thread.join().expect("client thread");
+}

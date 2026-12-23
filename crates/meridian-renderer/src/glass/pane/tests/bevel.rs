@@ -32,7 +32,9 @@ fn the_inside_keeps_clear_of_the_corners_at_the_ends_of_each_side() {
         scale: 1.0,
         at_edge: [false; 4],
     };
-    let inside = shape.inside(0.5, Bend::Inward, false).expect("an inside");
+    let inside = shape
+        .inside(0.5, Bend::Inward, false, false)
+        .expect("an inside");
     // Rounded at the top, square below: in by the top corners at the
     // top and both sides, and by the band that bends, 20 deep, at the
     // bottom.
@@ -43,7 +45,7 @@ fn the_inside_keeps_clear_of_the_corners_at_the_ends_of_each_side() {
     );
     // Bent outward, the band is 18 deep.
     assert_eq!(
-        shape.inside(0.5, Bend::Outward, false),
+        shape.inside(0.5, Bend::Outward, false, false),
         Some(Rectangle::new((36, 45).into(), (349, 256).into()))
     );
     let bar = Placed {
@@ -57,32 +59,46 @@ fn the_inside_keeps_clear_of_the_corners_at_the_ends_of_each_side() {
     // Flared at the top, its top corners are square, and its top edge
     // runs on into what is above and bends nothing.
     assert_eq!(
-        bar.inside(0.5, Bend::Outward, false),
+        bar.inside(0.5, Bend::Outward, false, false),
         Some(Rectangle::new((113, 1).into(), (374, 18).into()))
     );
     let small = placed(20.0, 16.0, 1.0);
-    assert_eq!(small.inside(0.5, Bend::Inward, false), None);
+    assert_eq!(small.inside(0.5, Bend::Inward, false, false), None);
     // Square corners still keep the band that bends out of the inside.
     assert_eq!(
-        placed(400.0, 0.0, 1.0).inside(0.5, Bend::Inward, false),
+        placed(400.0, 0.0, 1.0).inside(0.5, Bend::Inward, false, false),
         Some(Rectangle::new((21, 21).into(), (358, 358).into()))
     );
     // Glass that bends nothing and has no rim is all inside but the blended pixel.
     assert_eq!(
-        placed(400.0, 0.0, 1.0).inside(0.0, Bend::Inward, false),
+        placed(400.0, 0.0, 1.0).inside(0.0, Bend::Inward, false, false),
         Some(Rectangle::new((1, 1).into(), (398, 398).into()))
     );
     // Rimmed glass with no refraction keeps only the 5px optical rim band out of the inside.
     assert_eq!(
-        placed(400.0, 0.0, 1.0).inside(0.0, Bend::Inward, true),
+        placed(400.0, 0.0, 1.0).inside(0.0, Bend::Inward, true, false),
         Some(Rectangle::new((6, 6).into(), (388, 388).into()))
+    );
+    // A tall rimmed clear lens with refraction == 0 keeps the meniscus band out of the inside.
+    let tall_lens = Placed {
+        rect: Rectangle::new((0.0, 0.0).into(), (400.0, 100.0).into()),
+        radii: [0.0; 4],
+        opacity: 1.0,
+        fade: 0.0,
+        scale: 1.0,
+        at_edge: [false; 4],
+    };
+    // bezel = 20.0, h * 0.18 = 18.0 -> inset = max(5.0, 18.0) = 18.0 (+ 1 px AA = 19).
+    assert_eq!(
+        tall_lens.inside(0.0, Bend::Inward, true, true),
+        Some(Rectangle::new((19, 19).into(), (362, 62).into()))
     );
     let scaled = Placed {
         scale: 2.0,
         ..placed(400.0, 0.0, 1.0)
     };
     assert_eq!(
-        scaled.inside(0.0, Bend::Inward, true),
+        scaled.inside(0.0, Bend::Inward, true, false),
         Some(Rectangle::new((11, 11).into(), (378, 378).into()))
     );
 }
@@ -159,7 +175,7 @@ fn a_side_at_the_edge_of_the_display_or_by_a_flare_bends_nothing() {
     };
     assert_eq!(across.runs_on(), [true; 4]);
     assert_eq!(
-        across.inside(0.5, Bend::Inward, true),
+        across.inside(0.5, Bend::Inward, true, false),
         Some(Rectangle::new((1, 1).into(), (398, 398).into()))
     );
     // Fading out at its bottom, it runs on there.
@@ -168,6 +184,43 @@ fn a_side_at_the_edge_of_the_display_or_by_a_flare_bends_nothing() {
         ..placed(400.0, 0.0, 1.0)
     };
     assert_eq!(fading.runs_on(), [false, false, true, false]);
+}
+
+#[test]
+fn inward_sample_margin_tracks_rounded_sides_and_clamps_square_free_corners() {
+    let top_bar = Placed {
+        rect: Rectangle::new((14.0, 7.0).into(), (2852.0, 74.0).into()),
+        radii: [37.0; 4],
+        opacity: 1.0,
+        fade: 0.0,
+        scale: 1.75,
+        at_edge: [false; 4],
+    };
+    assert_eq!(top_bar.inward_sample_margin(0.5), [6, 6, 6, 6]);
+    assert_eq!(top_bar.inward_sample_margin(0.0), [0, 0, 0, 0]);
+
+    let dock = Placed {
+        rect: Rectangle::new((640.0, 1615.0).into(), (1600.0, 172.0).into()),
+        radii: [42.0; 4],
+        opacity: 1.0,
+        fade: 0.0,
+        scale: 1.75,
+        at_edge: [false; 4],
+    };
+    assert_eq!(dock.inward_sample_margin(0.5), [13, 13, 13, 13]);
+
+    let square_free = placed(400.0, 0.0, 1.0);
+    assert_eq!(square_free.inward_sample_margin(0.5), [0, 0, 0, 0]);
+
+    let attached_top = Placed {
+        rect: Rectangle::new((0.0, 0.0).into(), (2880.0, 74.0).into()),
+        radii: [0.0; 4],
+        opacity: 1.0,
+        fade: 0.0,
+        scale: 1.75,
+        at_edge: [true, true, false, true],
+    };
+    assert_eq!(attached_top.inward_sample_margin(0.5), [0, 0, 6, 0]);
 }
 
 #[test]

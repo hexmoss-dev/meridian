@@ -209,15 +209,67 @@ impl Placed {
         }
     }
 
+    /// Minimum inward pixel distance from each free side (`[top, right, bottom, left]`)
+    /// sampled by primary refracted rays under [`Bend::Inward`].
+    #[must_use]
+    pub fn inward_sample_margin(&self, refraction: f32) -> [i32; 4] {
+        let (bezel, bend) = self.bevel(refraction, Bend::Inward);
+        if bend <= 0.0 || bezel <= 0.0 {
+            return [0; 4];
+        }
+        let amount = f64::from(refraction.clamp(0.0, 1.0));
+        let u = ((amount - 0.5) * 2.0).clamp(0.0, 1.0);
+        let hi = u * u * (3.0 - 2.0 * u);
+        let dispersion = 0.10 + (0.18 - 0.10) * hi;
+        let k = (bend * (1.0 - dispersion)) / bezel;
+        // 0.5 px reserve covers the 4-tap radial AA offset along the edge normal.
+        let base = (bezel * (0.55 * k / (k + 0.6)) - 0.5).floor().max(0.0) as i32;
+        if base == 0 {
+            return [0; 4];
+        }
+        let runs_on = self.runs_on();
+        let side_margin = |side: usize, (r_a, adj_a): (f64, usize), (r_b, adj_b): (f64, usize)| {
+            if runs_on[side] {
+                return 0;
+            }
+            let mut margin = base;
+            if !runs_on[adj_a] {
+                margin = margin.min(r_a.max(0.0).floor() as i32);
+            }
+            if !runs_on[adj_b] {
+                margin = margin.min(r_b.max(0.0).floor() as i32);
+            }
+            margin
+        };
+        [
+            side_margin(0, (self.radii[0], 3), (self.radii[1], 1)),
+            side_margin(1, (self.radii[1], 0), (self.radii[2], 2)),
+            side_margin(2, (self.radii[2], 1), (self.radii[3], 3)),
+            side_margin(3, (self.radii[3], 2), (self.radii[0], 0)),
+        ]
+    }
+
     fn inside(
         &self,
         refraction: f32,
         bend: Bend,
         rimmed: bool,
+        lens: bool,
     ) -> Option<Rectangle<i32, Physical>> {
         let (bezel, bend) = self.bevel(refraction, bend);
         let rim = if rimmed {
-            5.0 * self.scale.max(1.0)
+            let base = 5.0 * self.scale.max(1.0);
+            if lens {
+                let meniscus_cap = self.rect.size.h * 0.18;
+                let meniscus = if bezel > 0.0 {
+                    meniscus_cap.min(bezel)
+                } else {
+                    meniscus_cap
+                };
+                base.max(meniscus)
+            } else {
+                base
+            }
         } else {
             0.0
         };
@@ -248,9 +300,10 @@ impl Placed {
         refraction: f32,
         bend: Bend,
         rimmed: bool,
+        lens: bool,
         clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
     ) -> Option<Rectangle<i32, Physical>> {
-        let inside = self.inside(refraction, bend, rimmed)?;
+        let inside = self.inside(refraction, bend, rimmed, lens)?;
         match clip {
             Some(clip) => trim_inside_for_clip(inside, clip),
             None => Some(inside),
@@ -547,7 +600,13 @@ impl Pane {
         let (params, bezel, bend) = self.params_for(bt2020);
         let inside = self
             .shape
-            .inside_with_clip(self.refraction, self.bend, self.rimmed, self.clip)
+            .inside_with_clip(
+                self.refraction,
+                self.bend,
+                self.rimmed,
+                self.lens,
+                self.clip,
+            )
             .filter(|inside| geometry.contains_rect(*inside));
         let rimmed = self.rimmed_element(geometry, inside, (&params, bezel, bend));
         let inside = inside.map(|rect| self.inside_element(rect, &params));

@@ -1223,38 +1223,251 @@ fn gauge_behind_index_includes_intra_canvas_backdrops_and_falls_back_to_floor() 
     let area = Rectangle::from_size((200, 100).into());
     let text_id = Id::new();
     let glass_top = Id::new();
+    let header_band_id = Id::new();
     let glass_bottom = Id::new();
     let scrim_id = Id::new();
     let wallpaper_id = Id::new();
     let floor_id = Id::new();
     let desktop_id = Id::new();
     let solid = |id| OutputElement::new(id, area, Draw::Solid([0.0; 4]));
-    // Front-to-back order: foreground text, glass panes, intra-canvas scrim +
-    // frosted wallpaper, canvas floor marker, and desktop behind the canvas.
+    // Front-to-back order: foreground text, toolbar pill glass, app header fill
+    // band, lower scrolled header glass, scrim + wallpaper, floor, desktop.
     let elements = vec![
         solid(text_id),
         solid(glass_top),
+        solid(header_band_id),
         solid(glass_bottom),
         solid(scrim_id),
         solid(wallpaper_id),
         solid(floor_id),
         solid(desktop_id),
     ];
-    let floor = 5;
+    let floor = 6;
     // Plateless canvas with no glass panes measures strictly behind the floor.
     assert_eq!(
         gauge_behind_index(&elements, floor, std::iter::empty()),
         floor + 1
     );
-    // Glazed canvas starts right below its lowest glass pane so intra-canvas
-    // wallpaper/dim scrims are included while foreground fills/text are excluded.
+    // Without Adaptive panes, starts right below the lowest non-behind_window glass pane.
     assert_eq!(
-        gauge_behind_index(&elements, floor, [glass_top, glass_bottom].into_iter()),
-        3
+        gauge_behind_index(
+            &elements,
+            floor,
+            [(glass_top, Contrast::Dark), (glass_bottom, Contrast::None)].into_iter(),
+        ),
+        4
+    );
+    // When an Adaptive toolbar pill sits above a lower scrolled header pane,
+    // prefer the Adaptive pane so the gauge includes the header fill band behind it.
+    assert_eq!(
+        gauge_behind_index(
+            &elements,
+            floor,
+            [
+                (glass_top, Contrast::Adaptive),
+                (glass_bottom, Contrast::None),
+            ]
+            .into_iter(),
+        ),
+        2
     );
     // Glass ids absent from the scene above `floor` fall back to `floor + 1`.
     assert_eq!(
-        gauge_behind_index(&elements, floor, [Id::new()].into_iter()),
+        gauge_behind_index(
+            &elements,
+            floor,
+            [(Id::new(), Contrast::Adaptive)].into_iter()
+        ),
         floor + 1
+    );
+}
+
+fn assert_shell_bars_clear_maximized_window(
+    scale: f64,
+    whole_size: (i32, i32),
+    (bar_rect, win_rect, dock_rect): (
+        Rectangle<i32, Physical>,
+        Rectangle<i32, Physical>,
+        Rectangle<i32, Physical>,
+    ),
+    optics: Optics,
+) {
+    let whole = Rectangle::from_size(whole_size.into());
+    let blur = thinned(3, optics.clarity, scale);
+    let blur_reach = reach(blur.0, blur.1);
+    let bar_placed = Placed {
+        rect: bar_rect.to_f64(),
+        radii: [f64::from(bar_rect.size.h) * 0.5; 4],
+        opacity: 1.0,
+        fade: 0.0,
+        scale,
+        at_edge: [false; 4],
+    };
+    let dock_placed = Placed {
+        rect: dock_rect.to_f64(),
+        radii: [f64::from(dock_rect.size.h) * 0.24; 4],
+        opacity: 1.0,
+        fade: 0.0,
+        scale,
+        at_edge: [false; 4],
+    };
+    let refraction = optics.refraction as f32;
+    let bar_needed = needed_area_clipped(
+        &[bar_placed],
+        None,
+        None,
+        blur_reach,
+        (refraction, Bend::Inward),
+        whole,
+    )
+    .expect("bar needed");
+    let dock_needed = needed_area_clipped(
+        &[dock_placed],
+        None,
+        None,
+        blur_reach,
+        (refraction, Bend::Inward),
+        whole,
+    )
+    .expect("dock needed");
+    assert!(
+        !bar_needed.overlaps(win_rect),
+        "scale={scale}: Top Bar needed {bar_needed:?} must clear maximized window {win_rect:?}"
+    );
+    assert!(
+        !dock_needed.overlaps(win_rect),
+        "scale={scale}: Dock needed {dock_needed:?} must clear maximized window {win_rect:?}"
+    );
+    let bar_outward = needed_area_clipped(
+        &[bar_placed],
+        None,
+        None,
+        blur_reach,
+        (refraction, Bend::Outward),
+        whole,
+    )
+    .expect("bar outward needed");
+    assert!(
+        bar_outward.size.h > bar_needed.size.h,
+        "scale={scale}: Bend::Outward must retain full outward reach"
+    );
+}
+
+fn shell_bar_found(index: usize, rect: Rectangle<i32, Physical>, radius: f64) -> Found {
+    Found {
+        index,
+        behind: 2,
+        behind_end: None,
+        behind_window: false,
+        glass: Glass {
+            shapes: Vec::new(),
+            contrast: Contrast::Adaptive,
+            frost: 3,
+            bends: true,
+        },
+        placed: vec![Placed {
+            rect: rect.to_f64(),
+            radii: [radius; 4],
+            opacity: 1.0,
+            fade: 0.0,
+            scale: 1.75,
+            at_edge: [false; 4],
+        }],
+        room: None,
+        within: None,
+        clip: None,
+        app: false,
+        content_stamp: None,
+        stretched: false,
+        min_backdrop: None,
+    }
+}
+
+#[test]
+fn top_bar_and_dock_skip_reblur_during_maximized_window_scroll() {
+    let mut renderer = renderer::open_test_software();
+    let optics = GlassOptics::default();
+
+    for (scale, whole_size, rects) in [
+        (
+            1.75_f64,
+            (2880, 1800),
+            (
+                Rectangle::new((14, 7).into(), (2852, 74).into()),
+                Rectangle::new((16, 96).into(), (2848, 1503).into()),
+                Rectangle::new((513, 1615).into(), (1854, 172).into()),
+            ),
+        ),
+        (
+            1.0_f64,
+            (1646, 1029),
+            (
+                Rectangle::new((8, 4).into(), (1630, 42).into()),
+                Rectangle::new((9, 55).into(), (1628, 859).into()),
+                Rectangle::new((293, 923).into(), (1060, 98).into()),
+            ),
+        ),
+        (
+            2.0_f64,
+            (3292, 2058),
+            (
+                Rectangle::new((16, 8).into(), (3260, 84).into()),
+                Rectangle::new((18, 110).into(), (3256, 1718).into()),
+                Rectangle::new((586, 1846).into(), (2120, 196).into()),
+            ),
+        ),
+    ] {
+        assert_shell_bars_clear_maximized_window(scale, whole_size, rects, optics.shell);
+    }
+
+    let whole = Rectangle::from_size((2880, 1800).into());
+    let bar_rect = Rectangle::new((14, 7).into(), (2852, 74).into());
+    let win_rect = Rectangle::new((16, 96).into(), (2848, 1503).into());
+    let dock_rect = Rectangle::new((513, 1615).into(), (1854, 172).into());
+    let (bar_id, dock_id, row_id, win_id, wp_id) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    let mut panes = Panes::default();
+    let run_scroll_frame = |renderer: &mut Renderer, panes: &mut Panes, scroll_y: i32| {
+        let mut elements = vec![
+            OutputElement::new(bar_id, bar_rect, Draw::Solid([0.0; 4])),
+            OutputElement::new(dock_id, dock_rect, Draw::Solid([0.0; 4])),
+            OutputElement::new(
+                row_id,
+                Rectangle::new((40, 96 + scroll_y).into(), (2800, 1400).into()),
+                Draw::Solid([0.2, 0.4, 0.7, 1.0]),
+            ),
+            OutputElement::new(win_id, win_rect, Draw::Solid([0.95, 0.95, 0.96, 1.0])),
+            OutputElement::new(wp_id, whole, Draw::Solid([0.05, 0.34, 0.38, 1.0])),
+        ];
+        glaze_all(
+            renderer,
+            (&Target::SDR, whole, 1.75),
+            vec![
+                shell_bar_found(0, bar_rect, 37.0),
+                shell_bar_found(1, dock_rect, 42.0),
+            ],
+            ([0.0, 0.0, 0.0, 1.0], optics),
+            (None, None),
+            panes,
+            &mut elements,
+        );
+    };
+
+    run_scroll_frame(&mut renderer, &mut panes, 0);
+    let bar_gen0 = panes.surfaces[&bar_id].backdrop.history.count();
+    let dock_gen0 = panes.surfaces[&dock_id].backdrop.history.count();
+
+    for scroll_y in [20, 48, 80] {
+        run_scroll_frame(&mut renderer, &mut panes, scroll_y);
+    }
+    assert_eq!(
+        panes.surfaces[&bar_id].backdrop.history.count(),
+        bar_gen0,
+        "Top Bar must not re-blur when maximized window scrolls"
+    );
+    assert_eq!(
+        panes.surfaces[&dock_id].backdrop.history.count(),
+        dock_gen0,
+        "Dock must not re-blur when maximized window scrolls"
     );
 }

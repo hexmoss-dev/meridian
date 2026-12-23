@@ -79,24 +79,56 @@ vec2 sides_at(float row, float funnel) {
 }
 
 #if defined(BACKDROP)
+// Keep contrast constants synced with crates/meridian-renderer/src/shaders/glass.frag.
+const vec3 REC709_LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
+const vec3 BT2020_LUMINANCE = vec3(0.2627, 0.6780, 0.0593);
+const float DARK_SATURATION = 1.28;
+const float DARK_CLEAR_SATURATION = 1.12;
+const float LIGHT_SATURATION = 1.16;
+const float LIGHT_CLEAR_SATURATION = 1.08;
+const float LIGHT_CHROMA_FROSTED = 1.14;
+const float LIGHT_CHROMA_CLEAR = 1.24;
+const float ADAPTIVE_SATURATION = 1.12;
+const float ADAPTIVE_CLEAR_SATURATION = 1.18;
+const float BRIGHTEST_UNDER_DARK = 0.32;
+const float BRIGHTEST_UNDER_MID_DARK = 0.58;
+const float BRIGHTEST_UNDER_CLEAR_DARK = 0.78;
+const float DARK_GAIN = 1.04;
+const float DARK_MID_GAIN = 1.14;
+const float DARKEST_UNDER_DARK = 0.050;
+const float DARKEST_UNDER_MID_DARK = 0.010;
+const float DARKEST_UNDER_CLEAR_DARK = 0.005;
+const float LIGHT_DARK_VEIL = 0.80;
+const float LIGHT_DARK_MID_VEIL = 0.225;
+const float LIGHT_BRIGHT_VEIL = 0.06;
+const float LIGHT_BRIGHT_MID_VEIL = 0.01;
+const float LIGHT_BRIGHT_CLEAR_VEIL = 0.005;
+const float LIGHT_FLOOR_SLOPE = 0.10;
+const float LIGHT_KNEE = 0.10;
+
 vec3 contrast_light(vec3 lin, vec3 luma) {
     vec3 enc = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
     float el = dot(enc, luma);
     float c = clamp(backdrop_clarity, 0.0, 1.0);
     float hi_c = smoothstep(0.5, 1.0, c);
-    float floor_l = mix(0.80, 0.225, c);
-    float bright_veil = mix(0.06, 0.01, c * (0.28 + 0.72 * c)) + (0.005 - 0.01) * hi_c;
-    float floor_curve = floor_l + 0.10 * el;
+    float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_MID_VEIL, c);
+    float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_MID_VEIL, c * (0.28 + 0.72 * c))
+        + (LIGHT_BRIGHT_CLEAR_VEIL - LIGHT_BRIGHT_MID_VEIL) * hi_c;
+    float floor_curve = floor_l + LIGHT_FLOOR_SLOPE * el;
     float bright_curve = mix(el, 1.0, bright_veil);
-    float h = max(0.10 - abs(floor_curve - bright_curve), 0.0) / 0.10;
-    float target_l = min(max(floor_curve, bright_curve) + 0.025 * h * h, 1.0);
+    float h = max(LIGHT_KNEE - abs(floor_curve - bright_curve), 0.0) / LIGHT_KNEE;
+    float target_l = min(max(floor_curve, bright_curve) + 0.25 * LIGHT_KNEE * h * h, 1.0);
     float veil = el < 0.9999
         ? clamp((target_l - el) / (1.0 - el), bright_veil, 1.0)
         : bright_veil;
     float lift = clamp((veil - bright_veil) / max(floor_l - bright_veil, 1e-4), 0.0, 1.0);
     vec3 pearl = vec3(0.992, 0.996, 1.0) / dot(vec3(0.992, 0.996, 1.0), luma);
     vec3 base = mix(vec3(target_l), min(vec3(target_l) * pearl, 1.0), veil);
-    float gain = mix(mix(1.16, 1.08, c) * (1.0 - bright_veil), mix(1.14, 1.24, c), lift);
+    float gain = mix(
+        mix(LIGHT_SATURATION, LIGHT_CLEAR_SATURATION, c) * (1.0 - bright_veil),
+        mix(LIGHT_CHROMA_FROSTED, LIGHT_CHROMA_CLEAR, c),
+        lift
+    );
     float least = min(min(enc.r, enc.g), enc.b);
     if (least < el) {
         gain = min(gain, max(1.0, (el - 0.5 * least) / (el - least)));
@@ -110,17 +142,21 @@ vec3 contrast_dark(vec3 lin, vec3 luma) {
     float c = clamp(backdrop_clarity, 0.0, 1.0);
     float hi_c = smoothstep(0.5, 1.0, c);
     float grey = dot(lin, luma);
-    float sat = mix(1.28, 1.12, c);
+    float sat = mix(DARK_SATURATION, DARK_CLEAR_SATURATION, c);
     float least = min(min(lin.r, lin.g), lin.b);
     if (least < grey) {
         sat = min(sat, max(1.0, (grey - 0.5 * least) / (grey - least)));
     }
     lin = max(grey + sat * (lin - grey), 0.0);
     float lum = max(dot(lin, luma), 0.0);
-    float ceil_lin = pow(mix(0.32, 0.58, c) + 0.20 * hi_c, 2.2);
-    float floor_lin = pow(mix(0.050, 0.010, c) - 0.005 * hi_c, 2.2);
+    float ceil_enc = mix(BRIGHTEST_UNDER_DARK, BRIGHTEST_UNDER_MID_DARK, c)
+        + (BRIGHTEST_UNDER_CLEAR_DARK - BRIGHTEST_UNDER_MID_DARK) * hi_c;
+    float ceil_lin = pow(ceil_enc, 2.2);
+    float floor_enc = mix(DARKEST_UNDER_DARK, DARKEST_UNDER_MID_DARK, c)
+        + (DARKEST_UNDER_CLEAR_DARK - DARKEST_UNDER_MID_DARK) * hi_c;
+    float floor_lin = pow(floor_enc, 2.2);
     float clamped_lum = min(lum, 1.0);
-    float scaled = clamped_lum * mix(1.04, 1.14, c);
+    float scaled = clamped_lum * mix(DARK_GAIN, DARK_MID_GAIN, c);
     float ratio = scaled / max(ceil_lin, 1e-4);
     float toned = scaled * pow(1.0 + ratio * ratio * ratio, -1.0 / 3.0);
     float target = floor_lin + toned * (1.0 - floor_lin / max(ceil_lin, 1e-4));
@@ -147,7 +183,7 @@ vec3 contrast_dark(vec3 lin, vec3 luma) {
 vec3 contrast_adaptive(vec3 lin, vec3 luma) {
     float c = clamp(backdrop_clarity, 0.0, 1.0);
     float grey = dot(lin, luma);
-    float sat = mix(1.12, 1.18, c);
+    float sat = mix(ADAPTIVE_SATURATION, ADAPTIVE_CLEAR_SATURATION, c);
     float least = min(min(lin.r, lin.g), lin.b);
     if (least < grey) {
         sat = min(sat, max(1.0, (grey - 0.5 * least) / (grey - least)));
@@ -163,9 +199,7 @@ vec4 backdrop_color(vec4 raw_bg, float contrast) {
     if (contrast < 0.5) {
         return to_encoded(raw_bg);
     }
-    vec3 luma = backdrop_white < 0.0
-        ? vec3(0.2627, 0.6780, 0.0593)
-        : vec3(0.2126, 0.7152, 0.0722);
+    vec3 luma = backdrop_white < 0.0 ? BT2020_LUMINANCE : REC709_LUMINANCE;
     float sdr_white = max(abs(backdrop_white), 1e-6);
     vec3 lin = max(raw_bg.rgb / (raw_bg.a * sdr_white), 0.0);
     if (contrast > 2.5) {

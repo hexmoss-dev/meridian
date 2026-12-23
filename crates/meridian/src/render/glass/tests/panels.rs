@@ -949,3 +949,92 @@ fn main_header_pill_reuses_across_overview_while_sidebar_pill_tracks_live_glass(
         );
     }
 }
+
+#[test]
+fn ink_free_scratchpad_and_snap_preview_use_adaptive_contrast_while_cards_keep_theme_contrast() {
+    use crate::{
+        glass::CardGlass,
+        outputs::{Mode, Output, PhysicalProperties, Subpixel},
+        performance::Session,
+        settings::{Animations, Desktop, TileGaps},
+        state::Shell,
+        tiling::{Snap, Snapping, Tile},
+        window::WindowId,
+    };
+
+    let output = Output::new(
+        "PANELS-TEST-1".to_owned(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: String::new(),
+            model: String::new(),
+            serial_number: String::new(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (1280, 720).into(),
+            refresh: 60_000,
+        }),
+        Some(Transform::Normal),
+        Some(1.0),
+        Some((0, 0).into()),
+    );
+
+    let now = Instant::now();
+    let mut shell = Shell::new(Desktop {
+        glass: true,
+        ..Desktop::default()
+    });
+    shell.workspaces.call_scratchpad_up(output.name());
+    let snapping = Snapping::new(
+        WindowId(1),
+        output.clone(),
+        Snap::Tile(Tile::LEFT),
+        TileGaps::default(),
+        Rectangle::new((100, 100).into(), (400, 300).into()),
+        now,
+        Animations::default(),
+    );
+    let snap_id = snapping.id;
+    shell.snapping = Some(snapping);
+    shell.performance.shown = true;
+    shell
+        .performance
+        .write(&shell.typesetter, now, true, || Session {
+            renderer: "test".to_owned(),
+            up: Duration::ZERO,
+            windows: 0,
+            clients: 0,
+        });
+    let perf_id = shell
+        .performance
+        .panel
+        .as_ref()
+        .expect("performance panel")
+        .ids
+        .tint;
+
+    let drawn = panels(&shell, &output, now);
+    let scratchpad = drawn
+        .iter()
+        .find(|panel| *panel.id == shell.scratchpad.pane)
+        .expect("scratchpad backdrop panel");
+    let snap = drawn
+        .iter()
+        .find(|panel| *panel.id == snap_id)
+        .expect("snap preview panel");
+    let perf = drawn
+        .iter()
+        .find(|panel| *panel.id == perf_id)
+        .expect("performance card panel");
+
+    assert_eq!(scratchpad.glass.contrast, Contrast::Adaptive);
+    assert_eq!(snap.glass.contrast, Contrast::Adaptive);
+    assert_eq!(
+        perf.glass.contrast,
+        CardGlass::for_look(&shell.desktop.look).contrast
+    );
+    assert_ne!(perf.glass.contrast, Contrast::Adaptive);
+}

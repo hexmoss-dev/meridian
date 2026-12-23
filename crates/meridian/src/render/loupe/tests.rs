@@ -105,7 +105,6 @@ fn text_loupe_optical_pill_passes_refraction_uniform() {
         Draw::Solid([0.85, 0.85, 0.85, 1.0]),
     )];
     let ids = CardIds::default();
-    let look = Look::default();
     let view = View {
         source: Rectangle::new((100.0, 100.0).into(), (80.0, 24.0).into()),
         pill: Rectangle::new((80.0, 40.0).into(), (120.0, 36.0).into()),
@@ -115,21 +114,6 @@ fn text_loupe_optical_pill_passes_refraction_uniform() {
         clarity: 0.6,
         refraction: 0.75,
         bend: Bend::Inward,
-    };
-    let els = text_elements(
-        &mut renderer,
-        &assets,
-        &source,
-        view,
-        &ids,
-        (Point::default(), Scale::from(1.0)),
-        &Target::SDR,
-        &look,
-        Some(optics),
-    )
-    .expect("optical text loupe");
-    let Draw::Effect { params, .. } = &els[0].draw else {
-        panic!("expected glass effect on optical pill");
     };
     let pill_phys = view.pill.to_physical(Scale::from(1.0));
     let radius = view.pill.size.h / 2.0;
@@ -157,7 +141,7 @@ fn text_loupe_optical_pill_passes_refraction_uniform() {
             (0.0, 0.0),
             (120.0, 36.0),
             ([radius; 4], 0.0),
-            Contrast::Light,
+            Contrast::Adaptive,
             0.6,
             1.0,
             false,
@@ -165,9 +149,30 @@ fn text_loupe_optical_pill_passes_refraction_uniform() {
     };
     let mut expected_bytes = vec![0u8; glass::Params::SIZE];
     expected.write(&mut expected_bytes);
-    assert_eq!(
-        &params[..],
-        &expected_bytes[..],
-        "optical_pill must populate glass::Params::refraction from optics"
-    );
+    for dark in [false, true] {
+        let look = Look {
+            dark,
+            ..Look::default()
+        };
+        let els = text_elements(
+            &mut renderer,
+            &assets,
+            &source,
+            view,
+            &ids,
+            (Point::default(), Scale::from(1.0)),
+            &Target::SDR,
+            &look,
+            Some(optics),
+        )
+        .expect("optical text loupe");
+        let Draw::Effect { params, .. } = &els[0].draw else {
+            panic!("expected glass effect on optical pill");
+        };
+        assert_eq!(
+            &params[..],
+            &expected_bytes[..],
+            "optical_pill (dark={dark}) must emit Contrast::Adaptive with optics refraction"
+        );
+    }
 }
