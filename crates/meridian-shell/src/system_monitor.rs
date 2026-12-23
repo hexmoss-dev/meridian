@@ -158,7 +158,7 @@ fn detail(resource: Resource, sample: &Sample) -> String {
 /// `font` or a small graph, short names before them where it asks for
 /// them; its icon until there is a reading.
 pub fn readout<M: 'static>(
-    style: &Style,
+    _style: &Style,
     choice: &Choice,
     history: &VecDeque<Sample>,
     font: &Font,
@@ -184,13 +184,15 @@ pub fn readout<M: 'static>(
             part.push(if choice.graphs {
                 let (values, ceiling) = series(resource, history);
                 let (width, height) = SMALL_GRAPH;
-                graph::view(
-                    &values,
-                    ceiling,
-                    HISTORY,
-                    height,
-                    resource.color(&style.readings),
-                )
+                meridian_toolkit::with_style(move |style| {
+                    graph::view(
+                        &values,
+                        ceiling,
+                        HISTORY,
+                        height,
+                        resource.color(&style.readings),
+                    )
+                })
                 .min_size(width, height)
                 .align(Align::Start, Align::Center)
             } else {
@@ -298,12 +300,11 @@ pub fn card<M: 'static>(style: &Style, history: &VecDeque<Sample>) -> View<M> {
 }
 
 fn section<M: 'static>(
-    style: &Style,
+    _style: &Style,
     resource: Resource,
     history: &VecDeque<Sample>,
     latest: &Sample,
 ) -> View<M> {
-    let color = resource.color(&style.readings);
     let (values, ceiling) = series(resource, history);
     let heading = row![
         label(resource.name())
@@ -322,10 +323,21 @@ fn section<M: 'static>(
             .opacity(DETAIL_OPACITY)
             .align(Align::Start, Align::Center)
             .into(),
-        graph::view(&values, ceiling, HISTORY, CARD_GRAPH_HEIGHT, color),
+        meridian_toolkit::with_style(move |style| {
+            graph::view(
+                &values,
+                ceiling,
+                HISTORY,
+                CARD_GRAPH_HEIGHT,
+                resource.color(&style.readings),
+            )
+        }),
     ];
     if resource == Resource::Cpu && latest.cores.len() > 1 {
-        parts.push(cores(&latest.cores, color));
+        let shares = latest.cores.clone();
+        parts.push(meridian_toolkit::with_style(move |style| {
+            cores(&shares, resource.color(&style.readings))
+        }));
     }
     column(parts).spacing(4.0).into()
 }

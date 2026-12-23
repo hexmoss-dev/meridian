@@ -62,7 +62,7 @@ use meridian_renderer::glass::{
 
 #[cfg(test)]
 use self::{
-    backdrop::uniform_solid_below,
+    backdrop::{gauge_behind_index, uniform_solid_below},
     bake::{BakeKey, WindowClip, build_pane},
     panels::title_pill_min_backdrop,
     panes::{

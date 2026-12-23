@@ -34,6 +34,21 @@ const SCALED_VALID_SLACK: i32 = 2;
 // strict uniform-solid backdrop fast path.
 const MAX_SOLID_LAYERS: usize = 8;
 
+pub(super) fn gauge_behind_index(
+    elements: &[OutputElement],
+    floor: usize,
+    glass_ids: impl Iterator<Item = crate::scene::Id>,
+) -> usize {
+    glass_ids
+        .filter_map(|id| {
+            elements[..floor]
+                .iter()
+                .position(|element| element.id == id)
+        })
+        .max()
+        .map_or(floor + 1, |lowest_glass| lowest_glass + 1)
+}
+
 /// Measures what is behind each canvas with a gauge on `output`, among
 /// its `elements` before any glass goes in: the canvases to tell, and the
 /// lightness to tell each.
@@ -62,11 +77,21 @@ pub fn gauge(
                 let floor = elements
                     .iter()
                     .position(|element| element.id == canvas.model.floor)?;
-                Some((canvas.model.floor, floor, placed))
+                let behind = gauge_behind_index(
+                    elements,
+                    floor,
+                    canvas
+                        .model
+                        .glass
+                        .iter()
+                        .filter(|pane| !pane.behind_window)
+                        .map(|pane| pane.id),
+                );
+                Some((canvas.model.floor, behind, placed))
             })
             .flatten()
         });
-        let Some((key, floor, placed)) = found else {
+        let Some((key, behind, placed)) = found else {
             continue;
         };
         let Some(area) = placed.to_i32_up().intersection(whole) else {
@@ -93,7 +118,7 @@ pub fn gauge(
         let Some(gauge) = panes.gauges.get_mut(&key) else {
             continue;
         };
-        if let Some([light, ..]) = gauge.measure(renderer, &elements[floor + 1..], clear, now) {
+        if let Some([light, ..]) = gauge.measure(renderer, &elements[behind..], clear, now) {
             told.push((surface.clone(), light));
         }
     }

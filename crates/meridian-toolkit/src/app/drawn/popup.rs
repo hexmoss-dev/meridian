@@ -112,6 +112,7 @@ impl Drawn {
     }
 
     fn retire_popup(&mut self, mut popup: Popup) {
+        crate::app::glass::clear_single_popup_gauge(&mut popup);
         popup.surface.unregister_menu();
         // Grabbing xdg_popups hold a Wayland seat grab until destroyed; keeping
         // one alive while fading swallows parent input and breaks grab stacking
@@ -302,7 +303,7 @@ impl Drawn {
     pub(super) fn tooltips<M: 'static>(&mut self, root: &mut Node<M>, style: &Style) {
         self.fingers.prune_tooltips(root);
         if self.fingers.rests() {
-            tooltips(root, style);
+            tooltips_with(root, style, &self.popups);
         }
     }
 
@@ -483,13 +484,15 @@ impl Drawn {
             snap_layout: false,
             snap_on_resize: false,
         };
-        popup.drawn.draw(
+        let popup_style = popup.glass_polarity.style_for(ctx.style);
+        popup.drawn.draw_in(
             on,
             &mut popover.root,
             &mut popover.gone,
             None,
             ctx.display,
             ctx.typesetter,
+            &popup_style,
             ctx.style,
         );
     }
@@ -537,6 +540,8 @@ impl Popup {
             deferred_touch,
             touch_placed,
             own_drawn: display.draws_itself(),
+            glass_polarity: meridian_style::BackdropPolarity::new(),
+            glass_gauged: None,
             drawn,
             surface: PopupSurface::new(display, parent, placement, grabbing, interactive),
         }
@@ -557,9 +562,55 @@ fn shadow_room<M>(node: &Node<M>) -> Room {
     }
 }
 
-pub(super) fn popover<M>(node: &mut Node<M>, anchor: NodeId) -> Option<&mut Popover<M>> {
+pub(in crate::app) fn popover<M>(node: &mut Node<M>, anchor: NodeId) -> Option<&mut Popover<M>> {
     let node = anchor_of(node, anchor)?;
     node.popover.as_deref_mut().or(node.tooltip.as_deref_mut())
+}
+
+pub(in crate::app) fn popover_ref<M>(node: &Node<M>, anchor: NodeId) -> Option<&Popover<M>> {
+    let node = anchor_of_ref(node, anchor)?;
+    node.popover.as_deref().or(node.tooltip.as_deref())
+}
+
+pub(in crate::app) fn is_tooltip_anchor<M>(node: &Node<M>, anchor: NodeId) -> bool {
+    anchor_of_ref(node, anchor).is_some_and(|node| node.popover.is_none() && node.tooltip.is_some())
+}
+
+fn anchor_of_ref<M>(node: &Node<M>, anchor: NodeId) -> Option<&Node<M>> {
+    if let Some(steps) = node
+        .sent
+        .index
+        .as_deref()
+        .filter(|index| index.valid)
+        .and_then(|index| index.path(anchor))
+        && steps.len() <= 32
+    {
+        let mut cursor = node;
+        for &step in steps {
+            cursor = cursor.children.get(step)?;
+        }
+        return cursor
+            .sent
+            .group
+            .as_ref()
+            .is_some_and(|(id, _)| *id == anchor)
+            .then_some(cursor);
+    }
+    anchor_of_scan_ref(node, anchor)
+}
+
+fn anchor_of_scan_ref<M>(node: &Node<M>, anchor: NodeId) -> Option<&Node<M>> {
+    if node
+        .sent
+        .group
+        .as_ref()
+        .is_some_and(|(id, _)| *id == anchor)
+    {
+        return Some(node);
+    }
+    node.children
+        .iter()
+        .find_map(|child| anchor_of_scan_ref(child, anchor))
 }
 
 pub(crate) fn anchor_of<M>(node: &mut Node<M>, anchor: NodeId) -> Option<&mut Node<M>> {
@@ -602,10 +653,17 @@ fn anchor_of_scan<M>(node: &mut Node<M>, anchor: NodeId) -> Option<&mut Node<M>>
         .find_map(|child| anchor_of_scan(child, anchor))
 }
 
+#[cfg(test)]
 pub(super) fn tooltips<M: 'static>(node: &mut Node<M>, style: &Style) -> bool {
+    tooltips_with(node, style, &[])
+}
+
+fn tooltips_with<M: 'static>(node: &mut Node<M>, style: &Style, popups: &[Popup]) -> bool {
     if !node.holds.tooltip && node.tooltip.is_none() {
         return false;
     }
+    let anchor = node.sent.group.as_ref().map(|(id, _)| *id);
+    let tip_style = crate::app::glass::popup_style_for(popups, anchor, style);
     let tip = |text: &str| {
         let mut tip = controls::tooltip(text).styled(|look, style| {
             crate::view::widget::material::app_part(
@@ -615,7 +673,7 @@ pub(super) fn tooltips<M: 'static>(node: &mut Node<M>, style: &Style) -> bool {
                 style.floating,
             );
         });
-        tip.in_style(style);
+        tip.in_style(&tip_style);
         tip
     };
     let had_tooltip = node.tooltip.is_some();
@@ -634,7 +692,7 @@ pub(super) fn tooltips<M: 'static>(node: &mut Node<M>, style: &Style) -> bool {
     }
     let mut changed = node.tooltip.is_some() != had_tooltip;
     for child in &mut node.children {
-        changed |= tooltips(child, style);
+        changed |= tooltips_with(child, style, popups);
     }
     if changed {
         node.sum();

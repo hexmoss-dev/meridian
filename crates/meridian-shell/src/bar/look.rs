@@ -6,8 +6,8 @@
 use meridian_applets::{Lane, Placement};
 use meridian_toolkit::meridian::LayerEvents;
 use meridian_toolkit::{
-    Align, Insets, Spring, View, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, centered_row,
-    empty, overlay,
+    Align, Insets, Paint, Spring, View, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
+    centered_row, empty, overlay,
     style::Style,
     surface::{Anchor, KeyboardInteractivity, Layer, LayerOptions, Output, Surface, layer},
 };
@@ -119,7 +119,6 @@ impl Bars {
         lanes: [Option<View<Message>>; 3],
     ) -> View<Message> {
         let [start, center, end] = lanes;
-        let window = style.dialog;
         let laid = || {
             let place = |lane: Option<View<Message>>, across: Align| {
                 lane.map_or_else(empty, |lane| {
@@ -160,7 +159,7 @@ impl Bars {
                     bottom: FLOATING_PADDING,
                     left: edge,
                 })
-                .foreground(window.foreground)
+                .foreground(Paint::styled(|style| Paint::Color(style.dialog.foreground)))
                 .input_region(),
             Look::FloatingBar => {
                 let lanes = overlay![laid().margin(sides(ISLAND_SIDES))];

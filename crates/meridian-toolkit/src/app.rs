@@ -9,6 +9,7 @@ mod carry;
 mod context;
 mod describe;
 mod drawn;
+mod glass;
 mod runtime;
 mod shown;
 mod surface;
@@ -180,6 +181,8 @@ struct Shown<M> {
     tint: Option<Tint>,
     tinting: Option<(u32, u32, u32)>,
     gauged: Option<(u32, u32)>,
+    glass_polarity: meridian_style::BackdropPolarity,
+    glass_gauged: Option<glass::GaugeRect>,
     told_close: Option<M>,
     told_state: Option<OnState<M>>,
     state: Option<WindowState>,
@@ -394,6 +397,8 @@ struct Popup {
     deferred_touch: Option<crate::view::Finger>,
     touch_placed: bool,
     own_drawn: bool,
+    glass_polarity: meridian_style::BackdropPolarity,
+    glass_gauged: Option<glass::GaugeRect>,
     // Before the surface: the popups open from it, in here, are destroyed
     // first, as xdg-shell asks.
     drawn: Drawn,

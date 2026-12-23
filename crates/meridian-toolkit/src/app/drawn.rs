@@ -12,6 +12,7 @@ pub(crate) use popup::anchor_of;
 use popup::popover;
 #[cfg(test)]
 use popup::{DrawContext, anchored, tooltips};
+pub(super) use popup::{is_tooltip_anchor, popover as popover_mut, popover_ref};
 #[cfg(test)]
 use submit::in_safe_triangle;
 

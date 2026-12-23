@@ -25,7 +25,7 @@ const TEXELS: i32 = 32;
 /// halving down to `TEXELS`.
 const MAX_BACKDROP: i32 = 128;
 /// How far the lightness moves, of 255, before it is told again.
-const STEP: u8 = 13;
+const STEP: u8 = 6;
 
 /// What a gauge makes of what it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

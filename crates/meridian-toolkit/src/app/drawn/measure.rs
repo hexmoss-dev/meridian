@@ -29,6 +29,24 @@ impl Drawn {
         typesetter: &mut Typesetter,
         style: &Style,
     ) -> bool {
+        self.draw_in(on, root, gone, fade, display, typesetter, style, style)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what is drawn, where, and with what"
+    )]
+    pub(in crate::app) fn draw_in<M: 'static>(
+        &mut self,
+        on: On<'_>,
+        root: &mut Node<M>,
+        gone: &mut Vec<Node<M>>,
+        fade: Option<Fade>,
+        display: &Display,
+        typesetter: &mut Typesetter,
+        style: &Style,
+        base_style: &Style,
+    ) -> bool {
         let (width, height) = on.size;
         if self.keys == KeysHeld::ForDrawing {
             self.keys = KeysHeld::Drawn;
@@ -121,7 +139,7 @@ impl Drawn {
             root,
             display,
             typesetter,
-            style,
+            base_style,
         );
         faded
     }

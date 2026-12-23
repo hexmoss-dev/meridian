@@ -1,8 +1,12 @@
 //! Surfaces described by a component, matched with those shown, and their sizes and places.
 
+use meridian_style::{BackdropPolarity, Style};
 use meridian_text::Typesetter;
 
-use super::{Drawn, Shell, Shown, Surface};
+use super::{
+    Drawn, Shell, Shown, Surface,
+    glass::{PopupStyles, clear_shown_glass_gauge},
+};
 use crate::{
     access,
     access::Request,
@@ -17,6 +21,7 @@ pub(super) fn describe<M: 'static>(
     asked: &async_channel::Sender<(Key, Request)>,
     shown: &mut Vec<Shown<M>>,
     surfaces: Vec<Surface<M>>,
+    base_style: &Style,
     typesetter: &mut Typesetter,
     told: &mut Vec<M>,
 ) -> bool {
@@ -37,7 +42,8 @@ pub(super) fn describe<M: 'static>(
         });
         if let Some(mut kept) = found.and_then(Option::take) {
             let hidden = described.hidden;
-            kept.update(described);
+            let popup_styles = PopupStyles::from_drawn(base_style, &kept.drawn);
+            kept.update(described, &popup_styles);
             kept.hide(hidden, told);
             shown.push(kept);
             continue;
@@ -51,13 +57,16 @@ pub(super) fn describe<M: 'static>(
             let mut going = leaving.swap_remove(at);
             if described.fading.is_some_and(|fading| fading.coming) {
                 going.come_back();
-                going.update(described);
+                let popup_styles = PopupStyles::from_drawn(base_style, &going.drawn);
+                going.update(described, &popup_styles);
                 shown.push(going);
                 continue;
             }
             told.extend(going.told_gone.take());
         }
-        if let Some(built) = make_shown(display, asked, described, shown, &kept, typesetter, told) {
+        if let Some(built) = make_shown(
+            display, asked, described, base_style, shown, &kept, typesetter, told,
+        ) {
             made = true;
             shown.push(built);
         }
@@ -73,10 +82,15 @@ pub(super) fn describe<M: 'static>(
     made
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "initial surface creation needs display, access channel, base style, sibling surfaces, typesetter, and output queue"
+)]
 fn make_shown<M: 'static>(
     display: &Display,
     asked: &async_channel::Sender<(Key, Request)>,
     described: Surface<M>,
+    base_style: &Style,
     shown: &[Shown<M>],
     kept: &[Option<Shown<M>>],
     typesetter: &mut Typesetter,
@@ -95,7 +109,11 @@ fn make_shown<M: 'static>(
         }),
         _ => None,
     };
-    let mut root = Node::new(described.root);
+    let popup_styles = PopupStyles::base(described.style_override.as_deref().unwrap_or(base_style));
+    let style_popover = |anchor, root: &mut crate::view::View<M>| {
+        root.in_style_defer_popovers(&popup_styles.style_for(anchor));
+    };
+    let mut root = Node::new_with_popover_styler(described.root, Some(&style_popover));
     let surface = Shell::make(
         display,
         described.role,
@@ -137,6 +155,8 @@ fn make_shown<M: 'static>(
         tint: None,
         tinting: None,
         gauged: None,
+        glass_polarity: BackdropPolarity::new(),
+        glass_gauged: None,
         told_close: described.close,
         told_state: described.state,
         state: None,
@@ -162,6 +182,7 @@ fn retire_removed<M: 'static>(
     told: &mut Vec<M>,
 ) {
     for mut going in kept.into_iter().flatten() {
+        clear_shown_glass_gauge(&mut going);
         let drawn = going.drawn.root.is_some() && !going.surface.closed();
         // Hidden, it was told gone as it hid, or never showed.
         let hidden = std::mem::take(&mut going.hidden);

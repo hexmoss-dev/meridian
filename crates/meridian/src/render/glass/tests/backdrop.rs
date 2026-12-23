@@ -1217,3 +1217,44 @@ fn spare_for_reuses_oversized_shrinking_app_spare_and_buckets_stretched_growth()
         }
     }
 }
+
+#[test]
+fn gauge_behind_index_includes_intra_canvas_backdrops_and_falls_back_to_floor() {
+    let area = Rectangle::from_size((200, 100).into());
+    let text_id = Id::new();
+    let glass_top = Id::new();
+    let glass_bottom = Id::new();
+    let scrim_id = Id::new();
+    let wallpaper_id = Id::new();
+    let floor_id = Id::new();
+    let desktop_id = Id::new();
+    let solid = |id| OutputElement::new(id, area, Draw::Solid([0.0; 4]));
+    // Front-to-back order: foreground text, glass panes, intra-canvas scrim +
+    // frosted wallpaper, canvas floor marker, and desktop behind the canvas.
+    let elements = vec![
+        solid(text_id),
+        solid(glass_top),
+        solid(glass_bottom),
+        solid(scrim_id),
+        solid(wallpaper_id),
+        solid(floor_id),
+        solid(desktop_id),
+    ];
+    let floor = 5;
+    // Plateless canvas with no glass panes measures strictly behind the floor.
+    assert_eq!(
+        gauge_behind_index(&elements, floor, std::iter::empty()),
+        floor + 1
+    );
+    // Glazed canvas starts right below its lowest glass pane so intra-canvas
+    // wallpaper/dim scrims are included while foreground fills/text are excluded.
+    assert_eq!(
+        gauge_behind_index(&elements, floor, [glass_top, glass_bottom].into_iter()),
+        3
+    );
+    // Glass ids absent from the scene above `floor` fall back to `floor + 1`.
+    assert_eq!(
+        gauge_behind_index(&elements, floor, [Id::new()].into_iter()),
+        floor + 1
+    );
+}

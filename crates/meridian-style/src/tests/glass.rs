@@ -4,7 +4,7 @@ use super::{composite_over, dark, near, untinted};
 #[test]
 fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
     let plain = Style::new(untinted(Scheme::Light)).glass(Tier::Card);
-    assert!(near(plain.fill, rgb(0xf9fafc, 0.06)));
+    assert!(near(plain.fill, rgb(0xf9fafc, 0.045)));
     assert!(plain.dark_content);
     assert_eq!(plain.depth, Some(shadow(4.0, 16.0, black(0.2))));
     let default_card = Style::new(Choices::default()).glass(Tier::Card);
@@ -17,11 +17,11 @@ fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
         ..Choices::default()
     })
     .glass(Tier::Bar);
-    // Half of #0c0d10 at 0.10 and half of red, premultiplied, the red
+    // Half of #0c0d10 at 0.08 and half of red, premultiplied, the red
     // darkened as far as dark glass darkens what is behind it.
-    let alpha = 0.55;
+    let alpha = 0.54;
     let base = rgb(0x0c0d10, 1.0);
-    let dim = |ch: f32| ch * 0.10 * 0.5;
+    let dim = |ch: f32| ch * 0.08 * 0.5;
     let red = (0.44_f32.powf(2.2) / 0.2126).powf(1.0 / 2.2);
     assert!(near(
         tinted.fill,
@@ -70,7 +70,7 @@ fn cross_polarity_glass_keeps_primary_text_readable_across_clarity_range() {
     assert_eq!(Glass::DIM_OPACITY, 0.72);
     for (clarity, dark_sh, light_sh, min_dim) in [
         (0.0_f32, 0.320_f32, 0.800_f32, 4.5_f32),
-        (0.5, 0.450, 0.520, 3.5),
+        (0.5, 0.450, 0.5125, 3.5),
     ] {
         for glass_tint in [0.0, meridian_accent::glass_tint(0.5)] {
             for (scheme, shade) in [(Scheme::Dark, dark_sh), (Scheme::Light, light_sh)] {
@@ -452,4 +452,153 @@ fn app_glass_toned_keeps_aa_contrast_for_all_accents_and_destructive() {
             }
         }
     }
+}
+
+#[test]
+fn glass_polarity_hysteresis_holds_midband_and_flips_at_thresholds() {
+    assert_eq!(GLASS_LIGHT_INK_THRESHOLD, 122);
+    assert_eq!(GLASS_DARK_INK_THRESHOLD, 158);
+    // Initial readings seed the hysteresis band from the active theme polarity.
+    for light in (GLASS_LIGHT_INK_THRESHOLD + 1)..GLASS_DARK_INK_THRESHOLD {
+        assert!(!glass_polarity(None, light, false));
+        assert!(glass_polarity(None, light, true));
+    }
+    // Threshold boundaries flip regardless of previous or theme default.
+    assert!(glass_polarity(None, GLASS_DARK_INK_THRESHOLD, false));
+    assert!(glass_polarity(Some(false), GLASS_DARK_INK_THRESHOLD, false));
+    assert!(glass_polarity(Some(false), 255, false));
+    assert!(!glass_polarity(None, GLASS_LIGHT_INK_THRESHOLD, true));
+    assert!(!glass_polarity(Some(true), GLASS_LIGHT_INK_THRESHOLD, true));
+    assert!(!glass_polarity(Some(true), 0, true));
+    // Hysteresis band holds the prior polarity without flicker.
+    for light in (GLASS_LIGHT_INK_THRESHOLD + 1)..GLASS_DARK_INK_THRESHOLD {
+        assert!(glass_polarity(Some(true), light, false));
+        assert!(!glass_polarity(Some(false), light, true));
+    }
+}
+
+#[test]
+fn backdrop_polarity_tracks_theme_hysteresis_and_opaque_bypass() {
+    let dark_glass = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let light_glass = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    });
+    let opaque_dark = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: false,
+        ..Choices::default()
+    });
+    let app_light = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        app: true,
+        ..Choices::default()
+    });
+
+    let mut polarity = BackdropPolarity::new();
+    assert_eq!(polarity.measured(), None);
+    assert!(!polarity.dark_ink(&dark_glass));
+    assert!(polarity.dark_ink(&light_glass));
+
+    // Mid-band initial reading keeps Dark theme polarity without flash.
+    assert!(!polarity.update(&dark_glass, 140));
+    assert_eq!(polarity.measured(), Some(false));
+    assert!(!polarity.dark_ink(&dark_glass));
+
+    // Crossing 158 flips to dark ink, and mid-band readings hold it.
+    assert!(polarity.update(&dark_glass, 158));
+    assert!(polarity.dark_ink(&dark_glass));
+    assert!(!polarity.update(&dark_glass, 123));
+    assert!(polarity.dark_ink(&dark_glass));
+    assert!(!polarity.update(&dark_glass, 157));
+    assert!(polarity.dark_ink(&dark_glass));
+
+    // Crossing 122 flips back to white ink.
+    assert!(polarity.update(&dark_glass, 122));
+    assert!(!polarity.dark_ink(&dark_glass));
+
+    // Opaque mode and in-app styles bypass dynamic polarity completely.
+    assert!(!polarity.update(&opaque_dark, 255));
+    assert_eq!(polarity.measured(), None);
+    assert!(!polarity.dark_ink(&opaque_dark));
+    assert_eq!(polarity.style_for(&opaque_dark), opaque_dark);
+    assert!(!polarity.update(&app_light, 0));
+    assert!(polarity.dark_ink(&app_light));
+    assert_eq!(polarity.style_for(&app_light), app_light);
+}
+
+#[test]
+fn for_glass_polarity_adapts_shell_tokens_and_preserves_tint_and_opaque_fallback() {
+    let base_dark = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        glass_clarity: 0.5,
+        glass_tint: 0.0,
+        ..Choices::default()
+    });
+    let flipped_light = base_dark.for_glass_polarity(true);
+    let flipped_dark = flipped_light.for_glass_polarity(false);
+
+    let light_card = flipped_light.glass(Tier::Card);
+    let dark_card = flipped_dark.glass(Tier::Card);
+    assert!(light_card.dark_content);
+    assert!(!dark_card.dark_content);
+    assert!(near(light_card.foreground, rgb(0x121212, 1.0)));
+    assert_eq!(dark_card.foreground, WHITE);
+    assert!(near(
+        light_card.dimmed_foreground(),
+        alpha(rgb(0x121212, 1.0), Glass::DIM_OPACITY)
+    ));
+    assert!(near(
+        dark_card.dimmed_foreground(),
+        alpha(WHITE, Glass::DIM_OPACITY)
+    ));
+    assert!(near(flipped_light.inset().rim, black(0.10)));
+    assert!(near(flipped_dark.inset().rim, white(0.14)));
+    assert!((light_card.fill[3] - 0.045).abs() < 1e-6);
+    assert!((dark_card.fill[3] - 0.045).abs() < 1e-6);
+
+    // Crystal clarity tapers shell neutral fill to 0.01.
+    let crystal = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        glass_clarity: 1.0,
+        glass_tint: 0.0,
+        ..Choices::default()
+    })
+    .for_glass_polarity(true);
+    assert!((crystal.glass(Tier::Bar).fill[3] - 0.01).abs() < 1e-6);
+
+    // Opt-in accent glass tint is preserved across polarity flips.
+    let tinted = Style::new(Choices {
+        scheme: Scheme::Dark,
+        accent: 0x3584e4,
+        glass: true,
+        glass_tint: 0.4,
+        ..Choices::default()
+    });
+    let tinted_light = tinted.for_glass_polarity(true);
+    assert!(tinted_light.glass(Tier::Card).fill[3] > 0.35);
+    assert_eq!(tinted_light.accent.background, tinted.accent.background);
+
+    // Opaque shell and in-app styles are never altered by for_glass_polarity.
+    let opaque = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: false,
+        ..Choices::default()
+    });
+    assert_eq!(opaque.for_glass_polarity(true), opaque);
+    let app = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        app: true,
+        ..Choices::default()
+    });
+    assert_eq!(app.for_glass_polarity(true), app);
 }

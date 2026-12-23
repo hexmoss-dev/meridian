@@ -301,6 +301,7 @@ pub trait WidgetLayout: Widget {
             view.popover = Some(Popover {
                 side,
                 root: Box::new(content),
+                styled: false,
             });
             view
         })
@@ -336,8 +337,8 @@ pub trait WidgetLayout: Widget {
     where
         Self::Message: 'static,
     {
-        let build: std::rc::Rc<dyn Fn() -> crate::View<Self::Message>> =
-            std::rc::Rc::new(move || build().into());
+        let build: crate::view::handlers::LazyViewBuilder<Self::Message> =
+            std::rc::Rc::new(move |_| build().into());
         self.with_view(move |mut view| {
             let handlers = view.handlers_mut();
             handlers.opens_popover = true;

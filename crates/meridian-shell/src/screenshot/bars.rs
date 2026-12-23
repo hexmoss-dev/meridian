@@ -92,7 +92,7 @@ fn separator(sides: f32) -> View<Message> {
         })
 }
 
-pub(super) fn tool_bar(style: &Style, tool: &Tool) -> View<Message> {
+pub(super) fn tool_bar(_style: &Style, tool: &Tool) -> View<Message> {
     let video = tool.video;
     let mut buttons = vec![
         symbol_button(
@@ -150,21 +150,20 @@ pub(super) fn tool_bar(style: &Style, tool: &Tool) -> View<Message> {
     };
     // The colors of the bar's, the other way round.
     let ready = tool.capturable();
-    let (background, foreground) = (style.card.foreground, style.card.background);
+    let background = if ready {
+        Paint::styled(|style| Paint::Color(style.card.foreground))
+    } else {
+        Paint::styled(|style| {
+            let fg = style.card.foreground;
+            Paint::Color([fg[0], fg[1], fg[2], fg[3] * 0.3])
+        })
+    };
+    let foreground = Paint::styled(|style| Paint::Color(style.card.background));
     buttons.push(
         overlay![icon(name, SYMBOL).align(Align::Center, Align::Center)]
             .min_size(BUTTON, BUTTON)
             .radius_within(meridian_toolkit::style::control_radius(HEIGHT), PADDING)
-            .background(if ready {
-                background
-            } else {
-                [
-                    background[0],
-                    background[1],
-                    background[2],
-                    background[3] * 0.3,
-                ]
-            })
+            .background(background)
             .foreground(foreground)
             .focusable(false)
             .enabled(ready)
@@ -181,8 +180,7 @@ pub(super) fn tool_bar(style: &Style, tool: &Tool) -> View<Message> {
     bar(buttons, TOOL_SPACING)
 }
 
-pub(super) fn paint_bar(style: &Style, tool: &Tool) -> View<Message> {
-    let foreground = style.card.foreground;
+pub(super) fn paint_bar(_style: &Style, tool: &Tool) -> View<Message> {
     let mut buttons: Vec<View<Message>> = Brush::ALL
         .into_iter()
         .map(|brush| {
@@ -196,7 +194,9 @@ pub(super) fn paint_bar(style: &Style, tool: &Tool) -> View<Message> {
                 Brush::Step => (tr!("numbered-step"), "N"),
             };
             button(
-                marks::icon(brush, foreground),
+                meridian_toolkit::with_style(move |style| {
+                    marks::icon(brush, style.card.foreground)
+                }),
                 0.0,
                 tool.brush == Some(brush),
                 Message::Brush(brush),
@@ -210,7 +210,7 @@ pub(super) fn paint_bar(style: &Style, tool: &Tool) -> View<Message> {
             .min_size(SWATCH, SWATCH)
             .radius(meridian_toolkit::style::control_radius(SWATCH))
             .background(color)
-            .border(1.0, [foreground[0], foreground[1], foreground[2], 0.3]);
+            .border(1.0, Paint::Foreground(0.3));
         buttons.push(
             button(swatch, 0.0, tool.color == index, Message::Color(index)).tooltip(tr!(name)),
         );

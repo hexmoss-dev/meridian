@@ -328,8 +328,20 @@ impl<M: 'static> Surface<M> {
     }
 
     pub(super) fn in_style(&mut self, style: &Style) {
+        self.apply_style(style, false);
+    }
+
+    pub(super) fn in_style_defer_popovers(&mut self, style: &Style) {
+        self.apply_style(style, true);
+    }
+
+    fn apply_style(&mut self, style: &Style, defer_popovers: bool) {
         let style = self.style_override.as_deref().unwrap_or(style);
-        self.root.in_style(style);
+        if defer_popovers {
+            self.root.in_style_defer_popovers(style);
+        } else {
+            self.root.in_style(style);
+        }
         if let Role::Window(_) = self.role {
             let look = self.root.look_mut();
             if look.fill.is_none() && look.glass.is_none() {

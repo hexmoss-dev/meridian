@@ -431,6 +431,8 @@ fn make_test_shown(
         covered: false,
         told_covered: None,
         gauged: None,
+        glass_polarity: meridian_style::BackdropPolarity::new(),
+        glass_gauged: None,
         behind: None,
         told_behind: None,
         tinting: None,

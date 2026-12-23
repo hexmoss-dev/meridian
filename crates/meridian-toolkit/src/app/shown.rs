@@ -6,6 +6,7 @@ use meridian_text::Typesetter;
 use super::{
     On, Popup, Role, Shell, Shown, Surface,
     describe::{chosen, limits, resolve_window_size, sized},
+    glass::{PopupStyles, clear_shown_glass_gauge},
 };
 use crate::{
     access,
@@ -69,7 +70,7 @@ impl<M: 'static> Shown<M> {
         };
         let wanted = self.told_behind.as_ref().and_then(|_| surface.size());
         if wanted != self.gauged {
-            surface.gauge(wanted);
+            surface.gauge_rect(wanted.map(|(w, h)| (0.0, 0.0, f64::from(w), f64::from(h))));
             self.gauged = wanted;
             self.behind = None;
         }
@@ -256,8 +257,12 @@ impl<M: 'static> Shown<M> {
         copied.take().map(|copied| copied(result))
     }
 
-    pub(super) fn update(&mut self, described: Surface<M>) {
-        self.root.update(described.root, &mut self.gone);
+    pub(super) fn update(&mut self, described: Surface<M>, popup_styles: &PopupStyles) {
+        let style_popover = |anchor, root: &mut crate::view::View<M>| {
+            root.in_style_defer_popovers(&popup_styles.style_for(anchor));
+        };
+        self.root
+            .update_with_popover_styler(described.root, &mut self.gone, Some(&style_popover));
         self.fading = described.fading;
         if !self.drawn_once {
             self.told_shown = described.shown;
@@ -301,6 +306,7 @@ impl<M: 'static> Shown<M> {
             self.come_back();
             return;
         }
+        clear_shown_glass_gauge(self);
         self.drawn.focus.touch_cancelled();
         self.drawn.focus.dismiss_touch();
         self.surface.showing().set_text_loupe(None);
@@ -471,7 +477,13 @@ impl<M: 'static> Shown<M> {
         self.root.tell_laid_out(told);
     }
 
-    pub(super) fn draw(&mut self, display: &Display, typesetter: &mut Typesetter, style: &Style) {
+    pub(super) fn draw(
+        &mut self,
+        display: &Display,
+        typesetter: &mut Typesetter,
+        base_style: &Style,
+        style: &Style,
+    ) {
         if self.surface.closed() {
             return;
         }
@@ -542,7 +554,7 @@ impl<M: 'static> Shown<M> {
             )),
             (None, _) => None,
         };
-        let faded = self.drawn.draw(
+        let faded = self.drawn.draw_in(
             on,
             &mut self.root,
             &mut self.gone,
@@ -550,6 +562,7 @@ impl<M: 'static> Shown<M> {
             display,
             typesetter,
             style,
+            base_style,
         );
         if self.leaving.is_some() && !self.fading_out {
             self.fading_out = true;

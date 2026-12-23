@@ -27,7 +27,10 @@ mod shadows;
 pub use density::{Density, DensityMetrics};
 #[cfg(test)]
 use glass::within_glass;
-pub use glass::{Glass, Inset, Lens, Tier};
+pub use glass::{
+    BackdropPolarity, GLASS_DARK_INK_THRESHOLD, GLASS_LIGHT_INK_THRESHOLD, Glass, Inset, Lens,
+    Tier, glass_polarity,
+};
 #[cfg(feature = "settings")]
 pub use settings::{Rendering, Session, choices};
 use shadows::shadow;
@@ -471,6 +474,8 @@ pub struct Style {
     glass_clarity: f32,
     glass_apps_clarity: f32,
     glass_tint: f32,
+    accent_rgb: u32,
+    surface_tint: f32,
 }
 
 const NEUTRAL_SURFACE_HUE: f64 = 263.0;
@@ -610,6 +615,8 @@ impl Style {
             glass_clarity: choices.glass_clarity.clamp(0.0, 1.0),
             glass_apps_clarity: choices.glass_apps_clarity.clamp(0.0, 1.0),
             glass_tint: choices.glass_tint,
+            accent_rgb: accent,
+            surface_tint: choices.surface_tint,
             corner_scale: choices.corner_scale,
             simple_corners: choices.simple_corners,
             shadows_enabled: choices.shadows,

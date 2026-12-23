@@ -19,7 +19,9 @@ use self::{
         update_scroll, update_stack,
     },
 };
-use super::{Departing, Expiry, Holds, Node, Place, Sent, Shapes, Shown, Touched};
+use super::{
+    Departing, Expiry, Holds, Node, Place, Sent, Shapes, Shown, Touched, popover::PopoverStyler,
+};
 use crate::view::{Alternate, Kind, Layout, Look, Pictured, View};
 
 impl<M> Node<M> {
@@ -52,7 +54,14 @@ impl<M> Node<M> {
     }
 
     pub(crate) fn new(view: View<M>) -> Self {
-        let (root, children) = Self::new_shell(view);
+        Self::new_with_popover_styler(view, None)
+    }
+
+    pub(crate) fn new_with_popover_styler(
+        view: View<M>,
+        styler: Option<PopoverStyler<'_, M>>,
+    ) -> Self {
+        let (root, children) = Self::new_shell(view, styler);
         if children.is_empty() {
             return root;
         }
@@ -62,7 +71,7 @@ impl<M> Node<M> {
                 unreachable!("non-empty build stack");
             };
             if let Some(child_view) = iter.next() {
-                let (child, grandchildren) = Self::new_shell(child_view);
+                let (child, grandchildren) = Self::new_shell(child_view, styler);
                 if grandchildren.is_empty() {
                     parent.children.push(child);
                     stack.push((parent, iter));
@@ -81,7 +90,7 @@ impl<M> Node<M> {
         }
     }
 
-    fn new_shell(view: View<M>) -> (Self, Vec<View<M>>) {
+    fn new_shell(view: View<M>, styler: Option<PopoverStyler<'_, M>>) -> (Self, Vec<View<M>>) {
         let (kind, kept) = match view.kind {
             Kind::Kept(making) => {
                 let (made, kept) = making.make();
@@ -147,7 +156,7 @@ impl<M> Node<M> {
             owned_open,
             tab_drag_snapshot: None,
         };
-        node.repopover(view.popover, view.popover_options);
+        node.repopover(view.popover, view.popover_options, styler);
         node.expiry = node
             .handlers
             .expires_after()
@@ -369,7 +378,16 @@ impl<M> Node<M> {
     }
 
     pub(crate) fn update(&mut self, view: View<M>, gone: &mut Vec<Self>) -> bool {
-        let (changed, structure_changed) = self.update_with(view, gone, false);
+        self.update_with_popover_styler(view, gone, None)
+    }
+
+    pub(crate) fn update_with_popover_styler(
+        &mut self,
+        view: View<M>,
+        gone: &mut Vec<Self>,
+        styler: Option<PopoverStyler<'_, M>>,
+    ) -> bool {
+        let (changed, structure_changed) = self.update_with(view, gone, false, styler);
         if structure_changed {
             self.sent.invalidate_index();
         }
@@ -381,15 +399,16 @@ impl<M> Node<M> {
         view: View<M>,
         gone: &mut Vec<Self>,
         slide_out: bool,
+        styler: Option<PopoverStyler<'_, M>>,
     ) -> (bool, bool) {
         let was_scroll = matches!(self.shown, Shown::Scroll(_));
-        let (mut changed, children) = self.update_self(view, gone);
+        let (mut changed, children) = self.update_self(view, gone, styler);
         let mut structure_changed = was_scroll != matches!(self.shown, Shown::Scroll(_));
         let child_slide_out =
             matches!(&self.shown, Shown::Scroll(scrolled) if scrolled.paged.is_some());
         if let Some(children) = children {
             let (children_changed, children_restructured) =
-                self.update_children(children, gone, slide_out, child_slide_out);
+                self.update_children(children, gone, slide_out, child_slide_out, styler);
             changed |= children_changed;
             structure_changed |= children_restructured;
         }
@@ -407,7 +426,12 @@ impl<M> Node<M> {
         (changed, structure_changed)
     }
 
-    fn update_self(&mut self, view: View<M>, gone: &mut Vec<Self>) -> (bool, Option<Vec<View<M>>>) {
+    fn update_self(
+        &mut self,
+        view: View<M>,
+        gone: &mut Vec<Self>,
+        styler: Option<PopoverStyler<'_, M>>,
+    ) -> (bool, Option<Vec<View<M>>>) {
         self.site = view.site;
         let (kind, as_it_was) = self.unkept(view.kind);
         let old_flight = self.look.held_lens.and_then(|lens| lens.flight_key);
@@ -453,7 +477,7 @@ impl<M> Node<M> {
             false
         };
         self.handlers = view.handlers;
-        self.repopover(view.popover, view.popover_options);
+        self.repopover(view.popover, view.popover_options, styler);
         let mut draw_dirty = changed
             || look_changed
             || flight_dirty
@@ -563,6 +587,7 @@ impl<M> Node<M> {
         gone: &mut Vec<Self>,
         slide_out: bool,
         child_slide_out: bool,
+        styler: Option<PopoverStyler<'_, M>>,
     ) -> (bool, bool) {
         #[cfg(debug_assertions)]
         warn_duplicate_sibling_keys(&views);
@@ -579,14 +604,14 @@ impl<M> Node<M> {
             let mut changed = false;
             let mut structure_changed = false;
             for (node, view) in self.children.iter_mut().zip(views) {
-                let (c, s) = node.update_with(view, gone, child_slide_out);
+                let (c, s) = node.update_with(view, gone, child_slide_out, styler);
                 changed |= c;
                 structure_changed |= s;
             }
             return (changed, structure_changed);
         }
         (
-            self.update_children_reordered(views, gone, slide_out, child_slide_out),
+            self.update_children_reordered(views, gone, slide_out, child_slide_out, styler),
             true,
         )
     }
@@ -597,6 +622,7 @@ impl<M> Node<M> {
         gone: &mut Vec<Self>,
         slide_out: bool,
         child_slide_out: bool,
+        styler: Option<PopoverStyler<'_, M>>,
     ) -> bool {
         self.sent.drawn_from = None;
         self.sent.subtree_clean = false;
@@ -613,11 +639,11 @@ impl<M> Node<M> {
                 kept[found].take()
             });
             let child = if let Some(mut node) = found {
-                changed |= node.update_with(view, gone, child_slide_out).0;
+                changed |= node.update_with(view, gone, child_slide_out, styler).0;
                 node
             } else {
                 changed = true;
-                let mut node = Self::new(view);
+                let mut node = Self::new_with_popover_styler(view, styler);
                 node.arrived();
                 if !self.departing.is_empty()
                     && let Some(key) = node.key

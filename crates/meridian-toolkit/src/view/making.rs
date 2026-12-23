@@ -97,7 +97,7 @@ impl<M: 'static> Making<M> for InStyle<M> {
             under_glass_header,
         } = *self;
         let (mut made, inner) = crate::density::with_style(&style, || making.make());
-        made.in_style_with(&style, under_glass_header);
+        made.in_style_with(&style, under_glass_header, false);
         (
             made,
             Box::new(KeptInStyle {
@@ -117,10 +117,14 @@ impl<M: 'static> View<M> {
     }
 
     pub(crate) fn in_style(&mut self, style: &Style) {
-        self.in_style_with(style, false);
+        self.in_style_with(style, false, false);
     }
 
-    fn in_style_with(&mut self, style: &Style, under_glass_header: bool) {
+    pub(crate) fn in_style_defer_popovers(&mut self, style: &Style) {
+        self.in_style_with(style, false, true);
+    }
+
+    fn in_style_with(&mut self, style: &Style, under_glass_header: bool, defer_popovers: bool) {
         let under_glass_header = under_glass_header
             || (!matches!(self.kind, Kind::Scroll(_))
                 && self.handlers.get().is_some_and(|h| {
@@ -146,15 +150,15 @@ impl<M: 'static> View<M> {
             }
             alternate.look.in_style(style);
         }
-        self.in_style_kind(style, under_glass_header);
-        self.in_style_handlers(style);
+        self.in_style_kind(style, under_glass_header, defer_popovers);
+        self.in_style_handlers(style, defer_popovers);
     }
 
-    fn in_style_kind(&mut self, style: &Style, under_glass_header: bool) {
+    fn in_style_kind(&mut self, style: &Style, under_glass_header: bool, defer_popovers: bool) {
         let style = *style;
         if let Some(children) = self.kind.children_mut() {
             for child in children {
-                child.in_style_with(&style, under_glass_header);
+                child.in_style_with(&style, under_glass_header, defer_popovers);
             }
             return;
         }
@@ -168,12 +172,16 @@ impl<M: 'static> View<M> {
                 scroll.clip_top = !(scroll.full_bleed_top
                     || (scroll.glass_header
                         && crate::view::widget::material::app_glass_active(&style)));
-                scroll.content.in_style_with(&style, under_glass_header);
+                scroll
+                    .content
+                    .in_style_with(&style, under_glass_header, defer_popovers);
                 if let Some(pinned) = &mut scroll.pinned {
-                    pinned.in_style(&style);
+                    pinned.in_style_with(&style, false, defer_popovers);
                 }
             }
-            Kind::Marquee(content, _) => content.in_style_with(&style, under_glass_header),
+            Kind::Marquee(content, _) => {
+                content.in_style_with(&style, under_glass_header, defer_popovers);
+            }
             Kind::LazyGrid(grid) => {
                 let build = Rc::clone(&grid.build);
                 grid.build = Rc::new(move |at| {
@@ -240,10 +248,14 @@ impl<M: 'static> View<M> {
         }
     }
 
-    fn in_style_handlers(&mut self, style: &Style) {
+    fn in_style_handlers(&mut self, style: &Style, defer_popovers: bool) {
         let style = *style;
-        if let Some(popover) = &mut self.popover {
+        if !defer_popovers
+            && let Some(popover) = &mut self.popover
+            && !popover.styled
+        {
             popover.root.in_style(&style);
+            popover.styled = true;
         }
         if let Some(carries) = self.handlers.get_mut().and_then(|h| h.carries.as_mut()) {
             let icon = Rc::clone(&carries.icon);
@@ -259,9 +271,9 @@ impl<M: 'static> View<M> {
             .and_then(|h| h.context_menu.as_mut())
         {
             let build = Rc::clone(menu);
-            *menu = Rc::new(move || {
-                let mut view = build();
-                view.in_style(&style);
+            *menu = Rc::new(move |override_style| {
+                let mut view = build(None);
+                view.in_style(override_style.unwrap_or(&style));
                 view
             });
         }
@@ -271,9 +283,9 @@ impl<M: 'static> View<M> {
             .and_then(|h| h.lazy_popover.as_mut())
         {
             let build = Rc::clone(&lazy.build);
-            lazy.build = Rc::new(move || {
-                let mut view = build();
-                view.in_style(&style);
+            lazy.build = Rc::new(move |override_style| {
+                let mut view = build(None);
+                view.in_style(override_style.unwrap_or(&style));
                 view
             });
         }
