@@ -6,22 +6,37 @@ use meridian_canvas::NodeId;
 
 use super::{
     DOUBLE_CLICK, Fingers, Frame, NEAR,
-    hit::{deepest, find},
+    hit::{deepest, find, occludes_pointer, unoccluded_deepest},
 };
 use crate::{
-    tree::Node,
-    view::{Modifiers, PointerButton, PointerEvent},
+    tree::{Node, Shown},
+    view::{Modifiers, PointerButton, PointerEvent, ScrollDelta, ScrollSource},
 };
+
+fn takes_scroll<M>(node: &Node<M>) -> bool {
+    matches!(node.shown, Shown::Scroll(_) | Shown::CodeEditor(_))
+        || node.handlers.get().is_some_and(|h| {
+            h.scroll.is_some()
+                || h.wheel.is_some()
+                || h.zoom.is_some()
+                || h.direct.as_deref().is_some_and(|d| d.scroll.is_some())
+        })
+}
 
 impl Fingers {
     fn direct_pointer_target<M>(root: &Node<M>, at: (f32, f32)) -> Option<NodeId> {
-        deepest(root, Frame::SURFACE, at, &|node| {
-            node.handlers
-                .get()
-                .and_then(|h| h.direct.as_deref())
-                .and_then(|d| d.pointer.as_ref())
-                .is_some()
-        })
+        unoccluded_deepest(
+            root,
+            at,
+            &|node| {
+                node.handlers
+                    .get()
+                    .and_then(|h| h.direct.as_deref())
+                    .and_then(|d| d.pointer.as_ref())
+                    .is_some()
+            },
+            &occludes_pointer,
+        )
     }
 
     fn send_direct_pointer<M>(
@@ -98,7 +113,7 @@ impl Fingers {
         }
     }
 
-    pub(super) fn direct_pointer_button<M>(
+    fn direct_pointer_button<M>(
         &mut self,
         root: &Node<M>,
         at: (f32, f32),
@@ -170,11 +185,13 @@ impl Fingers {
         button: PointerButton,
         pressed: bool,
         happened: Instant,
-    ) {
+    ) -> bool {
         let keys = self.modifiers;
-        if self.direct_pointer_button(root, at, button, pressed, keys, happened) {
+        let consumed = self.direct_pointer_button(root, at, button, pressed, keys, happened);
+        if consumed {
             self.direct_consumed = true;
         }
+        consumed
     }
 
     pub(super) fn notify_touch_activity<M>(root: &Node<M>, at: (f32, f32)) {
@@ -201,14 +218,64 @@ impl Fingers {
         }
     }
 
+    pub(super) fn direct_scroll<M>(
+        root: &Node<M>,
+        pointer: (f32, f32),
+        (dx, dy): (f32, f32),
+        notches: bool,
+        keys: Modifiers,
+        source: ScrollSource,
+    ) -> bool {
+        let Some(target) = unoccluded_deepest(
+            root,
+            pointer,
+            &|node| {
+                node.handlers
+                    .get()
+                    .and_then(|h| h.direct.as_deref())
+                    .and_then(|d| d.scroll.as_ref())
+                    .is_some()
+            },
+            &takes_scroll,
+        ) else {
+            return false;
+        };
+        let Some((node, frame)) = find(root, target, Frame::SURFACE) else {
+            return false;
+        };
+        let Some(direct) = node
+            .handlers
+            .get()
+            .and_then(|h| h.direct.as_deref())
+            .and_then(|d| d.scroll.as_ref())
+        else {
+            return false;
+        };
+        let (lx, ly) = frame.local(pointer).unwrap_or(pointer);
+        direct(ScrollDelta {
+            dx,
+            dy,
+            notches,
+            keys,
+            x: lx,
+            y: ly,
+            source,
+        })
+    }
+
     pub(super) fn direct_scroll_end<M>(&self, root: &Node<M>, pointer: (f32, f32)) {
-        let Some(target) = deepest(root, Frame::SURFACE, pointer, &|node| {
-            node.handlers
-                .get()
-                .and_then(|h| h.direct.as_deref())
-                .and_then(|d| d.scroll_end.as_ref())
-                .is_some()
-        }) else {
+        let Some(target) = unoccluded_deepest(
+            root,
+            pointer,
+            &|node| {
+                node.handlers
+                    .get()
+                    .and_then(|h| h.direct.as_deref())
+                    .and_then(|d| d.scroll_end.as_ref())
+                    .is_some()
+            },
+            &takes_scroll,
+        ) else {
             return;
         };
         let _ = self;

@@ -1,0 +1,457 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Instant,
+};
+
+use super::{Surface, Told, clicked, down_pointer, pointer_to};
+use crate::{
+    Widget, WidgetInput, WidgetLayout, WidgetLook,
+    draw::drawn,
+    input::{Fingers, Frame, WindowAsk},
+    rows::search_bar,
+    seat::Input,
+    tree::{Node, Shown},
+    view::{
+        Align, Axis, Cursor, CursorHandle, Finger, Key, Modifiers, PointerEvent, ScrollSource,
+        View, WindowControl, empty, entry, label, scroll,
+    },
+};
+
+fn surface_of(view: View<Told>, width: f32, height: f32) -> Surface {
+    Surface {
+        root: drawn(view, width, height),
+        fingers: Fingers::default(),
+        now: Instant::now(),
+    }
+}
+
+fn keyed_center<M>(node: &Node<M>, parent: Frame, target: Key) -> Option<(f32, f32)> {
+    let frame = parent.of(node);
+    if node.key == Some(target) {
+        return Some((
+            frame.x + node.place.width * frame.scale / 2.0,
+            frame.y + node.place.height * frame.scale / 2.0,
+        ));
+    }
+    node.children
+        .iter()
+        .enumerate()
+        .filter(|(_, child)| node.shown.shows(child))
+        .find_map(|(idx, child)| keyed_center(child, frame.within_child(node, idx), target))
+}
+
+fn scroll_offset_for(node: &Node<Told>, target: Key) -> Option<f32> {
+    if node.key == Some(target)
+        && let Shown::Scroll(scrolled) = &node.shown
+    {
+        return Some(scrolled.offset);
+    }
+    node.children
+        .iter()
+        .find_map(|child| scroll_offset_for(child, target))
+}
+
+fn direct_under_toolbar_surface() -> (Surface, Rc<RefCell<Vec<PointerEvent>>>) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&events);
+    let body = empty()
+        .expand()
+        .dynamic_cursor(CursorHandle::new(Cursor::Text))
+        .on_pointer_direct(move |event| {
+            recorded.borrow_mut().push(event);
+            true
+        });
+    let bar = crate::row![
+        empty()
+            .min_size(40.0, 36.0)
+            .on_press(Told::Pressed(1))
+            .on_hover(Told::Hovered),
+        empty()
+            .min_size(40.0, 36.0)
+            .on_press_window(WindowControl::Maximize),
+        empty()
+            .min_size(40.0, 36.0)
+            .on_press(Told::Pressed(2))
+            .on_secondary_press(Told::Menu)
+            .on_middle_press(Told::Pressed(3)),
+        empty().min_size(80.0, 36.0),
+    ]
+    .align(Align::Fill, Align::Start)
+    .window_handle();
+    (
+        surface_of(crate::overlay![body, bar].expand().into(), 200.0, 160.0),
+        events,
+    )
+}
+
+#[test]
+fn non_solid_overlay_chrome_occludes_direct_pointer_clicks_hover_and_cursor() {
+    let (mut surface, events) = direct_under_toolbar_surface();
+
+    assert_eq!(surface.take(&pointer_to(20.0, 18.0)), [Told::Hovered(true)]);
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(Cursor::Default));
+    assert!(events.borrow().is_empty());
+
+    assert_eq!(clicked(&mut surface, 20.0, 18.0), [Told::Pressed(1)]);
+    assert!(!surface.fingers.direct_consumed);
+    assert!(events.borrow().is_empty());
+
+    assert_eq!(
+        surface.take(&pointer_to(60.0, 18.0)),
+        [Told::Hovered(false)]
+    );
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(Cursor::Default));
+    assert_eq!(clicked(&mut surface, 60.0, 18.0), []);
+    assert_eq!(
+        surface.fingers.asks,
+        [WindowAsk::Control(WindowControl::Maximize)]
+    );
+    surface.fingers.asks.clear();
+
+    assert_eq!(surface.take(&Input::Secondary { x: 100.0, y: 18.0 }), []);
+    assert!(!surface.fingers.direct_consumed);
+    assert_eq!(surface.take(&Input::Middle { x: 100.0, y: 18.0 }), []);
+    assert!(!surface.fingers.direct_consumed);
+    assert!(events.borrow().is_empty());
+
+    assert_eq!(surface.take(&pointer_to(160.0, 18.0)), []);
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(Cursor::Default));
+    assert_eq!(surface.take(&down_pointer(160.0, 18.0)), []);
+    assert_eq!(surface.take(&pointer_to(160.0, 80.0)), []);
+    assert_eq!(surface.fingers.asks, [WindowAsk::Move]);
+    assert_eq!(
+        surface.take(&Input::Up {
+            by: Finger::Pointer,
+        }),
+        []
+    );
+    assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn moving_between_overlay_and_direct_body_clears_stale_hover_and_restores_cursor() {
+    let (mut surface, events) = direct_under_toolbar_surface();
+
+    assert_eq!(surface.take(&pointer_to(20.0, 18.0)), [Told::Hovered(true)]);
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(Cursor::Default));
+
+    assert_eq!(
+        surface.take(&pointer_to(100.0, 100.0)),
+        [Told::Hovered(false)]
+    );
+    assert!(surface.fingers.direct_consumed);
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(Cursor::Text));
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [PointerEvent::Enter { .. }]
+    ));
+
+    assert_eq!(surface.take(&pointer_to(110.0, 100.0)), []);
+    assert!(surface.fingers.direct_consumed);
+    assert!(matches!(
+        events.borrow().last(),
+        Some(PointerEvent::Motion { .. })
+    ));
+
+    assert_eq!(surface.take(&down_pointer(110.0, 100.0)), []);
+    assert!(surface.fingers.direct_consumed);
+    assert_eq!(
+        surface.take(&Input::Up {
+            by: Finger::Pointer,
+        }),
+        []
+    );
+    assert!(surface.fingers.direct_consumed);
+
+    assert_eq!(surface.take(&pointer_to(20.0, 18.0)), [Told::Hovered(true)]);
+    assert!(!surface.fingers.direct_consumed);
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(Cursor::Default));
+    assert!(matches!(events.borrow().last(), Some(PointerEvent::Leave)));
+}
+
+#[test]
+fn upper_wheel_and_scroll_views_occlude_direct_scroll_and_scroll_end() {
+    let direct_scrolls = Rc::new(Cell::new(0_usize));
+    let direct_ends = Rc::new(Cell::new(0_usize));
+    let count_scroll = Rc::clone(&direct_scrolls);
+    let count_end = Rc::clone(&direct_ends);
+
+    let body = empty()
+        .expand()
+        .on_scroll_direct(move |_| {
+            count_scroll.set(count_scroll.get() + 1);
+            true
+        })
+        .on_scroll_end_direct(move || {
+            count_end.set(count_end.get() + 1);
+        });
+    let bar = crate::row![
+        empty().min_size(100.0, 40.0).on_wheel(Told::Turned),
+        scroll(Axis::Down, empty().min_size(100.0, 240.0))
+            .min_size(100.0, 40.0)
+            .key("upper-scroll"),
+    ]
+    .align(Align::Fill, Align::Start);
+    let mut surface = surface_of(crate::overlay![body, bar].expand().into(), 200.0, 140.0);
+
+    let wheel_input = Input::Scroll {
+        dx: 0.0,
+        dy: -15.0,
+        notches: true,
+        keys: Modifiers::default(),
+        source: ScrollSource::Wheel,
+    };
+    surface.take(&pointer_to(50.0, 20.0));
+    assert_eq!(surface.take(&wheel_input), [Told::Turned(0.0, -15.0)]);
+    surface.take(&Input::ScrollEnded);
+    assert_eq!(direct_scrolls.get(), 0);
+    assert_eq!(direct_ends.get(), 0);
+
+    let smooth_scroll = Input::Scroll {
+        dx: 0.0,
+        dy: 30.0,
+        notches: false,
+        keys: Modifiers::default(),
+        source: ScrollSource::Finger,
+    };
+    surface.take(&pointer_to(150.0, 20.0));
+    assert_eq!(surface.take(&smooth_scroll), []);
+    surface.take(&Input::ScrollEnded);
+    assert!(
+        scroll_offset_for(&surface.root, Key::of("upper-scroll")).is_some_and(|off| off > 0.0),
+        "upper scroll view must scroll when pointer is over it"
+    );
+    assert_eq!(direct_scrolls.get(), 0);
+    assert_eq!(direct_ends.get(), 0);
+
+    surface.take(&pointer_to(100.0, 100.0));
+    assert_eq!(surface.take(&smooth_scroll), []);
+    surface.take(&Input::ScrollEnded);
+    assert_eq!(direct_scrolls.get(), 1);
+    assert_eq!(direct_ends.get(), 1);
+}
+
+fn search_bar_overlay_surface(revealed: bool) -> (Surface, Rc<Cell<usize>>, Rc<Cell<usize>>) {
+    let direct_hits = Rc::new(Cell::new(0_usize));
+    let direct_scrolls = Rc::new(Cell::new(0_usize));
+    let count_hit = Rc::clone(&direct_hits);
+    let count_scroll = Rc::clone(&direct_scrolls);
+
+    let body = empty()
+        .expand()
+        .dynamic_cursor(CursorHandle::new(Cursor::Text))
+        .on_pointer_direct(move |event| {
+            if matches!(event, PointerEvent::Down { .. }) {
+                count_hit.set(count_hit.get() + 1);
+            }
+            true
+        })
+        .on_scroll_direct(move |_| {
+            count_scroll.set(count_scroll.get() + 1);
+            true
+        });
+    let find_content = crate::row![
+        entry("needle").min_size(200.0, 32.0).key("find-entry"),
+        label("Not found").min_size(120.0, 32.0).key("find-status"),
+        empty().expand_width().min_size(60.0, 32.0).key("find-pad"),
+    ]
+    .min_size(0.0, 40.0);
+    let find_bar = search_bar(revealed, find_content).align(Align::Fill, Align::Start);
+    (
+        surface_of(
+            crate::overlay![body, find_bar].expand().into(),
+            900.0,
+            200.0,
+        ),
+        direct_hits,
+        direct_scrolls,
+    )
+}
+
+fn probe_direct_point(
+    surface: &mut Surface,
+    pt: (f32, f32),
+    expected_cursor: Cursor,
+    label_name: &str,
+) {
+    let scroll_input = Input::Scroll {
+        dx: 0.0,
+        dy: -15.0,
+        notches: true,
+        keys: Modifiers::default(),
+        source: ScrollSource::Wheel,
+    };
+    surface.take(&pointer_to(pt.0, pt.1));
+    assert_eq!(
+        surface.fingers.cursor(&surface.root),
+        Some(expected_cursor),
+        "unexpected cursor over {label_name}"
+    );
+    clicked(surface, pt.0, pt.1);
+    surface.take(&scroll_input);
+}
+
+#[test]
+fn open_search_bar_pill_blocks_direct_pointer_scroll_and_cursor() {
+    let (mut surface, direct_hits, direct_scrolls) = search_bar_overlay_surface(true);
+    let entry_pt = keyed_center(&surface.root, Frame::SURFACE, Key::of("find-entry"))
+        .expect("find entry placed");
+    let status_pt = keyed_center(&surface.root, Frame::SURFACE, Key::of("find-status"))
+        .expect("find status placed");
+    let pad_pt = keyed_center(&surface.root, Frame::SURFACE, Key::of("find-pad"))
+        .expect("find padding placed");
+    assert!(
+        entry_pt.0 > 100.0,
+        "clamped search bar pill must leave outer side margins"
+    );
+
+    probe_direct_point(&mut surface, entry_pt, Cursor::Text, "find entry");
+    probe_direct_point(&mut surface, status_pt, Cursor::Default, "find status");
+    probe_direct_point(&mut surface, pad_pt, Cursor::Default, "find padding");
+    assert_eq!(direct_hits.get(), 0);
+    assert_eq!(direct_scrolls.get(), 0);
+
+    probe_direct_point(
+        &mut surface,
+        (20.0, status_pt.1),
+        Cursor::Text,
+        "outer margin",
+    );
+    assert_eq!(direct_hits.get(), 1);
+    assert_eq!(direct_scrolls.get(), 1);
+
+    let (mut closed, closed_hits, closed_scrolls) = search_bar_overlay_surface(false);
+    probe_direct_point(&mut closed, status_pt, Cursor::Text, "closed search bar");
+    assert_eq!(closed_hits.get(), 1);
+    assert_eq!(closed_scrolls.get(), 1);
+}
+
+fn video_controls_surface(
+    show_controls: bool,
+    controls_hovered: &Rc<Cell<bool>>,
+    player_activity: &Rc<Cell<usize>>,
+) -> Surface {
+    let track_hover = Rc::clone(controls_hovered);
+    let track_activity = Rc::clone(player_activity);
+    let controls = show_controls.then(|| {
+        crate::overlay![crate::row![
+            empty()
+                .min_size(60.0, 36.0)
+                .on_press(Told::Pressed(2))
+                .on_hover(Told::Hovered)
+                .key("play"),
+            empty()
+                .min_size(80.0, 36.0)
+                .on_touch(|touch| Some(Told::Touched(touch)))
+                .key("seek"),
+        ]]
+        .align(Align::Center, Align::End)
+        .input_region()
+        .on_pointer_direct(move |event| {
+            track_hover.set(!matches!(event, PointerEvent::Leave));
+            false
+        })
+    });
+    let player = crate::overlay![empty().expand(), ..controls]
+        .expand()
+        .on_pointer_direct(move |event| {
+            if !matches!(event, PointerEvent::Leave) {
+                track_activity.set(track_activity.get() + 1);
+            }
+            false
+        });
+    surface_of(
+        crate::overlay![empty().expand().on_press(Told::Pressed(1)), player]
+            .expand()
+            .into(),
+        240.0,
+        160.0,
+    )
+}
+
+#[test]
+fn direct_pointer_parent_keeps_receiving_events_over_inner_controls() {
+    let controls_hovered = Rc::new(Cell::new(false));
+    let player_activity = Rc::new(Cell::new(0_usize));
+    let mut surface = video_controls_surface(true, &controls_hovered, &player_activity);
+    let play_pt = keyed_center(&surface.root, Frame::SURFACE, Key::of("play")).expect("play");
+    let seek_pt = keyed_center(&surface.root, Frame::SURFACE, Key::of("seek")).expect("seek");
+
+    assert_eq!(
+        surface.take(&pointer_to(play_pt.0, play_pt.1)),
+        [Told::Hovered(true)]
+    );
+    assert!(controls_hovered.get());
+    assert_eq!(
+        clicked(&mut surface, play_pt.0, play_pt.1),
+        [Told::Pressed(2)]
+    );
+
+    assert_eq!(
+        surface.take(&pointer_to(seek_pt.0, seek_pt.1)),
+        [Told::Hovered(false)]
+    );
+    assert!(controls_hovered.get());
+    assert!(matches!(
+        surface.take(&down_pointer(seek_pt.0, seek_pt.1)).as_slice(),
+        [Told::Touched(_)]
+    ));
+    surface.take(&Input::Up {
+        by: Finger::Pointer,
+    });
+
+    surface.take(&pointer_to(40.0, 40.0));
+    assert!(!controls_hovered.get());
+    assert!(player_activity.get() > 0);
+
+    let before = player_activity.get();
+    let mut hidden = video_controls_surface(false, &controls_hovered, &player_activity);
+    assert_eq!(clicked(&mut hidden, 40.0, 40.0), [Told::Pressed(1)]);
+    assert!(player_activity.get() > before);
+}
+
+#[test]
+fn upper_touch_control_and_ancestor_cursor_inheritance_respect_occlusion() {
+    let direct_hits = Rc::new(Cell::new(0_usize));
+    let count_hit = Rc::clone(&direct_hits);
+    let slider_overlay: View<Told> = crate::overlay![
+        empty()
+            .expand()
+            .dynamic_cursor(CursorHandle::new(Cursor::Text))
+            .on_pointer_direct(move |_| {
+                count_hit.set(count_hit.get() + 1);
+                true
+            }),
+        empty()
+            .min_size(120.0, 32.0)
+            .align(Align::Start, Align::Start)
+            .on_touch(|touch| Some(Told::Touched(touch))),
+    ]
+    .expand()
+    .into();
+    let mut surface = surface_of(slider_overlay, 200.0, 120.0);
+    surface.take(&pointer_to(40.0, 16.0));
+    assert_eq!(surface.fingers.cursor(&surface.root), Some(Cursor::Default));
+    assert!(matches!(
+        surface.take(&down_pointer(40.0, 16.0)).as_slice(),
+        [Told::Touched(_)]
+    ));
+    assert_eq!(direct_hits.get(), 0);
+
+    let inherited: View<Told> = crate::overlay![
+        empty()
+            .min_size(80.0, 40.0)
+            .align(Align::Start, Align::Start)
+            .on_press(Told::Pressed(1)),
+    ]
+    .min_size(120.0, 80.0)
+    .cursor(Cursor::Pointer)
+    .into();
+    let mut inherited_surface = surface_of(inherited, 120.0, 80.0);
+    inherited_surface.take(&pointer_to(20.0, 20.0));
+    assert_eq!(
+        inherited_surface.fingers.cursor(&inherited_surface.root),
+        Some(Cursor::Pointer)
+    );
+}

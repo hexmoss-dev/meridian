@@ -214,16 +214,11 @@ impl Fingers {
             Input::Down { by, x, y, keys } => {
                 self.modifiers = keys;
                 if by == Finger::Pointer
-                    && self.direct_pointer_button(
-                        root,
-                        (x, y),
-                        PointerButton::Primary,
-                        true,
-                        keys,
-                        at,
-                    )
+                    && self.respond_direct_button(root, (x, y), PointerButton::Primary, true, at)
                 {
-                    self.direct_consumed = true;
+                    if self.direct_hover.is_none() {
+                        pointed(root, Frame::SURFACE, None, told);
+                    }
                     return None;
                 }
                 if by != Finger::Pointer {
@@ -232,18 +227,10 @@ impl Fingers {
                 return self.put_down(root, by, (x, y), keys, (at, now), told);
             }
             Input::Up { by } => {
-                let keys = self.modifiers;
+                let at_pos = self.pointer.unwrap_or((0.0, 0.0));
                 if by == Finger::Pointer
-                    && self.direct_pointer_button(
-                        root,
-                        self.pointer.unwrap_or((0.0, 0.0)),
-                        PointerButton::Primary,
-                        false,
-                        keys,
-                        at,
-                    )
+                    && self.respond_direct_button(root, at_pos, PointerButton::Primary, false, at)
                 {
-                    self.direct_consumed = true;
                     return None;
                 }
                 self.let_go(root, by, at, now, told);
@@ -265,7 +252,9 @@ impl Fingers {
                 pressed,
                 x,
                 y,
-            } => self.respond_direct_button(root, (x, y), button, pressed, at),
+            } => {
+                self.respond_direct_button(root, (x, y), button, pressed, at);
+            }
             Input::Cancelled => self.respond_cancelled(root, (at, now), told),
             Input::Pinched { scale } => {
                 if let Some(pointer) = self.pointer {
@@ -336,9 +325,16 @@ impl Fingers {
         if by == Finger::Pointer {
             self.pointer = Some((x, y));
             let keys = self.modifiers;
-            if self.direct_pointer_move(root, (x, y), keys) {
-                self.direct_consumed = true;
-                return;
+            let pointer_pressed = self.presses.iter().any(|press| press.by == Finger::Pointer);
+            if !pointer_pressed {
+                let prev_hover = self.direct_hover;
+                if self.direct_pointer_move(root, (x, y), keys) {
+                    self.direct_consumed = true;
+                    if prev_hover != self.direct_hover {
+                        pointed(root, Frame::SURFACE, None, told);
+                    }
+                    return;
+                }
             }
             pointed_with(root, Frame::SURFACE, self.pointer, path, told);
         }
@@ -743,31 +739,8 @@ impl Fingers {
         let Some(pointer) = self.pointer else {
             return;
         };
-        if let Some(target) = deepest(root, Frame::SURFACE, pointer, &|node| {
-            node.handlers
-                .get()
-                .and_then(|h| h.direct.as_deref())
-                .and_then(|d| d.scroll.as_ref())
-                .is_some()
-        }) && let Some((node, frame)) = find(root, target, Frame::SURFACE)
-            && let Some(direct) = node
-                .handlers
-                .get()
-                .and_then(|h| h.direct.as_deref())
-                .and_then(|d| d.scroll.as_ref())
-        {
-            let (lx, ly) = frame.local(pointer).unwrap_or(pointer);
-            if direct(ScrollDelta {
-                dx,
-                dy,
-                notches,
-                keys,
-                x: lx,
-                y: ly,
-                source,
-            }) {
-                return;
-            }
+        if Self::direct_scroll(root, pointer, (dx, dy), notches, keys, source) {
+            return;
         }
         if let Some(scrolled) = scroll_taker(root, pointer) {
             told.push(scrolled(ScrollDelta {
