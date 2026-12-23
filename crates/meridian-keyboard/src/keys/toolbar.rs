@@ -1,8 +1,9 @@
 //! Along the top of the plate: Modes (opening layout modes, floating width
-//! presets, Extra Keys, and Resize), Emoji, Clipboard, a center lane (the
-//! floating drag handle, or word candidates when word assistance is enabled
-//! and active), and Hide. While resizing, Reset and Done replace the bar.
-//! Beside one-handed keys, buttons return to full width or swap sides.
+//! presets, Extra Keys, and Resize), Emoji, Clipboard (when clipboard history
+//! is enabled), a center lane (the floating drag handle, or word candidates
+//! when word assistance is enabled and active), and Hide. While resizing,
+//! Reset and Done replace the bar. Beside one-handed keys, buttons return to
+//! full width or swap sides.
 
 use meridian_locale::tr;
 use meridian_toolkit::{
@@ -16,7 +17,10 @@ use super::{
     look::{self, TOOL_SPACING, TOOL_WIDTH, tool, worded},
     place::{FLOATING_COMPACT, FLOATING_WIDE, FLOATING_WIDTH, Grip, Resize},
 };
-use crate::kept::{Mode, Side};
+use crate::{
+    clipboard::ClipboardPage,
+    kept::{Mode, Side},
+};
 
 /// How tall the toolbar is, and the room under it and at its ends.
 pub const TOOLBAR_HEIGHT: f32 = 36.0;
@@ -25,12 +29,73 @@ const TOOLBAR_ENDS: f32 = 3.0;
 /// How many buttons it has, and so how wide it is at least.
 const TOOLS: f32 = 4.0;
 pub const TOOLBAR_WIDTH: f32 = TOOLS * TOOL_WIDTH + TOOLS * TOOL_SPACING + 2.0 * TOOLBAR_ENDS;
-/// Horizontal inset from the inner plate left edge to the floating drag handle
-/// (`TOOLBAR_ENDS` plus Modes, Emoji, and Clipboard).
-pub(super) const HANDLE_LEFT_INSET: f32 = TOOLBAR_ENDS + 3.0 * (TOOL_WIDTH + TOOL_SPACING);
 const SWIPE_DOWN: f32 = 60.0;
 const MODE_HEIGHT: f32 = 32.0;
 const MENU_PADDING: f32 = 4.0;
+
+pub(super) fn handle_left_inset(clipboard_shown: bool) -> f32 {
+    let left_tools = if clipboard_shown { 3.0 } else { 2.0 };
+    TOOLBAR_ENDS + left_tools * (TOOL_WIDTH + TOOL_SPACING)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ClipboardGate {
+    enabled: bool,
+}
+
+impl ClipboardGate {
+    pub(super) const fn new(enabled: bool) -> Self {
+        Self { enabled }
+    }
+
+    pub(super) const fn active(self, restricted: bool) -> bool {
+        !restricted && self.enabled
+    }
+
+    pub(super) const fn allows_tool(self, tool: Tool, restricted: bool) -> bool {
+        match tool {
+            Tool::Emoji | Tool::Hide => true,
+            Tool::Clipboard => self.active(restricted),
+            Tool::Modes | Tool::ExtraKeys => !restricted,
+        }
+    }
+
+    pub(super) fn toggle_page(
+        self,
+        shown: &mut Shown,
+        target: Shown,
+        restricted: bool,
+    ) -> Option<Shown> {
+        if target == Shown::Clipboard && !self.active(restricted) {
+            return None;
+        }
+        *shown = if *shown == target {
+            Shown::Keys
+        } else {
+            target
+        };
+        Some(*shown)
+    }
+
+    pub(super) fn set_enabled(
+        &mut self,
+        enabled: bool,
+        shown: &mut Shown,
+        clipboard: &mut Option<ClipboardPage>,
+    ) -> bool {
+        if self.enabled == enabled {
+            return false;
+        }
+        self.enabled = enabled;
+        if !enabled {
+            if *shown == Shown::Clipboard {
+                *shown = Shown::Keys;
+            }
+            *clipboard = None;
+        }
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Bar {
@@ -49,7 +114,7 @@ pub enum Tool {
 
 impl Keys {
     pub(super) fn use_tool(&mut self, tool: Tool) {
-        if self.restricted() && !matches!(tool, Tool::Emoji | Tool::Hide) {
+        if !self.clipboard_gate.allows_tool(tool, self.restricted()) {
             return;
         }
         match tool {
@@ -96,41 +161,7 @@ impl Keys {
     }
 
     fn tools_row(&self) -> View<Message> {
-        let emoji = tool(
-            "face-smile-symbolic",
-            tr!("emoji"),
-            Message::Tool(Tool::Emoji),
-            self.shown == Shown::Emoji,
-        );
-        let hide = tool(
-            "go-down-symbolic",
-            tr!("hide"),
-            Message::Tool(Tool::Hide),
-            false,
-        );
-        if self.restricted() {
-            return row([emoji, empty().expand_width(), hide])
-                .spacing(TOOL_SPACING)
-                .key(Bar::Tools)
-                .into();
-        }
-        let mut modes = tool(
-            "input-keyboard-symbolic",
-            tr!("keyboard-mode"),
-            Message::Tool(Tool::Modes),
-            self.modes_open,
-        );
-        if self.modes_open {
-            modes = modes
-                .popover(PopoverSide::Top, self.modes_menu())
-                .on_popover_dismissed(Message::ModesDismissed);
-        }
-        let clipboard = tool(
-            "edit-paste-symbolic",
-            tr!("clipboard-history"),
-            Message::Tool(Tool::Clipboard),
-            self.shown == Shown::Clipboard,
-        );
+        let modes_menu = self.modes_open.then(|| self.modes_menu());
         let center: View<Message> = if let Some(strip) = &self.strip {
             strip.view().expand_width()
         } else if self.mode == Mode::Floating {
@@ -138,10 +169,14 @@ impl Keys {
         } else {
             empty().expand_width()
         };
-        row([modes, emoji, clipboard, center, hide])
-            .spacing(TOOL_SPACING)
-            .key(Bar::Tools)
-            .into()
+        build_tools_row(
+            self.restricted(),
+            self.clipboard_enabled(),
+            self.shown,
+            self.modes_open,
+            modes_menu,
+            center,
+        )
     }
 
     fn modes_menu(&self) -> View<Message> {
@@ -276,3 +311,59 @@ pub(super) fn dragged(drag: Drag) {
         meridian_control::tell("on-screen-keyboard off");
     }
 }
+
+fn build_tools_row(
+    restricted: bool,
+    clipboard_enabled: bool,
+    shown: Shown,
+    modes_open: bool,
+    modes_menu: Option<View<Message>>,
+    center: View<Message>,
+) -> View<Message> {
+    let emoji = tool(
+        "face-smile-symbolic",
+        tr!("emoji"),
+        Message::Tool(Tool::Emoji),
+        shown == Shown::Emoji,
+    );
+    let hide = tool(
+        "go-down-symbolic",
+        tr!("hide"),
+        Message::Tool(Tool::Hide),
+        false,
+    );
+    if restricted {
+        return row([emoji, empty().expand_width(), hide])
+            .spacing(TOOL_SPACING)
+            .key(Bar::Tools)
+            .into();
+    }
+    let mut modes = tool(
+        "input-keyboard-symbolic",
+        tr!("keyboard-mode"),
+        Message::Tool(Tool::Modes),
+        modes_open,
+    );
+    if let Some(menu) = modes_menu {
+        modes = modes
+            .popover(PopoverSide::Top, menu)
+            .on_popover_dismissed(Message::ModesDismissed);
+    }
+    let mut items = Vec::with_capacity(5);
+    items.push(modes);
+    items.push(emoji);
+    if clipboard_enabled {
+        items.push(tool(
+            "edit-paste-symbolic",
+            tr!("clipboard-history"),
+            Message::Tool(Tool::Clipboard),
+            shown == Shown::Clipboard,
+        ));
+    }
+    items.push(center);
+    items.push(hide);
+    row(items).spacing(TOOL_SPACING).key(Bar::Tools).into()
+}
+
+#[cfg(test)]
+mod tests;

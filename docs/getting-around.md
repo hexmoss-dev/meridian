@@ -174,11 +174,12 @@ offset.
 
 ## Clipboard history and emoji
 
-- Super+V opens the clipboard history at the pointer: the text copied since
-  the shell started, newest first, kept in memory only and without what
-  password managers copy. Enter or a click puts an entry back on the
-  clipboard, Delete forgets it. Entries that are a color show it. Settings >
-  Privacy & Security turns the history off.
+- Clipboard history is off by default; enable it in Settings > Privacy &
+  Security. When enabled, Super+V opens the clipboard history at the pointer:
+  the text copied while enabled, newest first, kept in memory only and without
+  what password managers copy. Enter or a click puts an entry back on the
+  clipboard, Delete forgets it. Entries that are a color show it. Turning it
+  off forgets what was kept and stops reading copies.
 - Super+. opens the emoji picker at the pointer. A click or Enter types the
   emoji into the window in use.
 

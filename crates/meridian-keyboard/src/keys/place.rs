@@ -17,7 +17,7 @@ use meridian_toolkit::{
 use super::{
     Keys, Message,
     look::CARD_RADIUS,
-    toolbar::{HANDLE_LEFT_INSET, TOOLBAR_BELOW, TOOLBAR_HEIGHT, TOOLBAR_WIDTH},
+    toolbar::{TOOLBAR_BELOW, TOOLBAR_HEIGHT, TOOLBAR_WIDTH, handle_left_inset},
 };
 use crate::kept::{Floating, Mode, Orientation};
 
@@ -416,7 +416,11 @@ impl Keys {
             at.0 += (display.width as f32 - touch.width) / 2.0;
         } else if self.mode == Mode::Floating {
             at.0 += match grip {
-                Grip::Handle => FLOATING_MARGIN.left + PADDING.left + HANDLE_LEFT_INSET,
+                Grip::Handle => {
+                    FLOATING_MARGIN.left
+                        + PADDING.left
+                        + handle_left_inset(self.clipboard_enabled())
+                }
                 Grip::Frame => FLOATING_MARGIN.left + PADDING.left,
             };
         }

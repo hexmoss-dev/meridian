@@ -17,8 +17,20 @@ struct History {
 }
 
 impl History {
+    fn start_default() -> Self {
+        Self::start_with(Session::builder().dark())
+    }
+
     fn start() -> Self {
-        let session = Session::builder().dark().start();
+        Self::start_with(
+            Session::builder()
+                .dark()
+                .config::<Privacy>(|privacy| privacy.clipboard_history = true),
+        )
+    }
+
+    fn start_with(builder: meridian_testing::SessionBuilder) -> Self {
+        let session = builder.start();
         let mut command = session.command(SHELL);
         command.env(
             "MERIDIAN_KEYBOARD_EXE",
@@ -76,6 +88,17 @@ impl History {
         (self.session.config())
             .update(|privacy: &mut Privacy| privacy.clipboard_history = on)
             .expect("the privacy settings written");
+    }
+
+    #[track_caller]
+    fn assert_stays_closed_after_copy(&self, text: &str, message: &str) {
+        self.copier.copy(text);
+        let compositor = self.session.compositor();
+        compositor.move_pointer(POINTER.0, POINTER.1);
+        compositor.chord(&["Super_L", "v"]);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        compositor.settle();
+        assert!(!self.shown(), "{message}");
     }
 
     #[track_caller]
@@ -352,13 +375,7 @@ fn with_the_history_off_nothing_copied_is_read_or_kept() {
     wait_until("what was kept forgotten", || {
         entries(&history.session).is_empty()
     });
-    history.copier.copy("while off");
-    let compositor = history.session.compositor();
-    compositor.move_pointer(POINTER.0, POINTER.1);
-    compositor.chord(&["Super_L", "v"]);
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    compositor.settle();
-    assert!(!history.shown(), "opened while off");
+    history.assert_stays_closed_after_copy("while off", "opened while off");
 
     history.set_history(true);
     history.open();
@@ -367,4 +384,14 @@ fn with_the_history_off_nothing_copied_is_read_or_kept() {
     history.copy("after");
     assert_eq!(entries(&history.session), ["after"]);
     assert!(!history.copier.read().iter().any(|read| read == "while off"));
+}
+
+#[test]
+fn off_by_default_copies_are_neither_read_nor_kept_and_shortcut_does_nothing() {
+    assert!(!Privacy::default().clipboard_history);
+    let history = History::start_default();
+    assert!(!history.session.config().get::<Privacy>().clipboard_history);
+    history.assert_stays_closed_after_copy("untouched", "opened while off by default");
+    assert_eq!(entries(&history.session), Vec::<String>::new());
+    assert!(!history.copier.read().iter().any(|read| read == "untouched"));
 }

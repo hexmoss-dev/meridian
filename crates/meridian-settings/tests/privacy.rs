@@ -52,9 +52,10 @@ fn locking_on_switching_away() {
 #[test]
 fn clipboard_history() {
     let settings = settings();
+    assert!(!privacy(&settings).clipboard_history);
     settings.click_on(Role::ToggleButton, "Clipboard History");
-    wait_until("the clipboard history off", || {
-        !privacy(&settings).clipboard_history
+    wait_until("the clipboard history on", || {
+        privacy(&settings).clipboard_history
     });
 }
 

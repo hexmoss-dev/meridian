@@ -68,13 +68,14 @@ volume. Settings > Sound lists the apps recording.
 
 ## The clipboard
 
-The clipboard history keeps text only, in memory only, and leaves out what
+Clipboard history is off by default in Settings > Privacy & Security; while
+off, the shell reads nothing that is copied, and copying and pasting work as
+usual. When enabled, it keeps text only, in memory only, and leaves out what
 password managers copy. Besides the shell's own card, only the on-screen
 keyboard is told what it holds; other programs asking over D-Bus are refused.
-Turned off in Settings > Privacy & Security, the shell
-reads nothing that is copied and forgets what it kept; copying and pasting work
-as before. Clients that may manage the clipboard for everyone (clipboard
-managers) reach it only when unsandboxed.
+Turning it off again forgets what was kept and stops reading copies. Clients
+that may manage the clipboard for everyone (clipboard managers) reach it only
+when unsandboxed.
 
 X11 apps read what Wayland apps copied only while an X11 window is in front, so
 that one in the background cannot read the clipboard unseen.

@@ -2576,7 +2576,11 @@ fn a_card_faded_in_has_all_of_its_glass() {
     // Omit the playing media player so the dock's animated now-playing
     // visualizer does not advance between the two full-screen captures.
     let center = Center::started(&[PLAYER_NAME], false, None, SIZE, |builder| {
-        (builder.animated(1.0).glass()).dark()
+        builder
+            .animated(1.0)
+            .glass()
+            .dark()
+            .config::<groups::Privacy>(|privacy| privacy.clipboard_history = true)
     });
     let compositor = center.session.compositor();
     // Up to a little way in from the left of where the card comes.

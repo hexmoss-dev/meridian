@@ -978,6 +978,21 @@ fn a_handheld_locks_later() {
 }
 
 #[test]
+fn privacy_clipboard_history_defaults_off() {
+    use crate::groups::Privacy;
+    assert!(!Privacy::default().clipboard_history);
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::at(folder.path());
+    for device in [
+        super::Device::Desktop,
+        super::Device::Laptop,
+        super::Device::Tablet,
+    ] {
+        assert!(!store.clone().on(device).get::<Privacy>().clipboard_history);
+    }
+}
+
+#[test]
 fn panel_and_appearance_defaults_match_across_devices() {
     use crate::groups::{Appearance, Density, Panel as PanelGroup, Submenus};
     let folder = tempfile::tempdir().unwrap();

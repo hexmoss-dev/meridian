@@ -85,6 +85,7 @@ type Notify = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 pub struct Kept {
     keyboard: Rc<RefCell<Option<groups::Keyboard>>>,
     windows: Rc<RefCell<Option<groups::Windows>>>,
+    privacy: Rc<RefCell<Option<groups::Privacy>>>,
     writer: Rc<RefCell<Option<SettingsWriter>>>,
     changed: Notify,
     read_only: bool,
@@ -145,6 +146,7 @@ impl Kept {
         Self {
             keyboard: Rc::default(),
             windows: Rc::default(),
+            privacy: Rc::default(),
             writer: Rc::default(),
             changed: Rc::default(),
             read_only,
@@ -349,13 +351,21 @@ impl Kept {
         self.change(move |keyboard| keyboard.extra_keys = shown);
     }
 
+    pub fn clipboard_history(&self) -> bool {
+        self.privacy
+            .borrow_mut()
+            .get_or_insert_with(|| Store::desktop().get())
+            .clipboard_history
+    }
+
     /// Runs `changed` as any of it changes, here or elsewhere.
     pub fn connect_changed(&self, changed: impl Fn() + 'static) {
         let changed: Rc<dyn Fn()> = Rc::new(changed);
         self.changed.replace(Some(Rc::clone(&changed)));
-        let (keyboard, windows, writer) = (
+        let (keyboard, windows, privacy, writer) = (
             Rc::clone(&self.keyboard),
             Rc::clone(&self.windows),
+            Rc::clone(&self.privacy),
             Rc::clone(&self.writer),
         );
         let following = meridian_loop::follow(
@@ -363,6 +373,7 @@ impl Kept {
             &[
                 groups::DeviceSettings::NAME,
                 groups::Keyboard::NAME,
+                groups::Privacy::NAME,
                 groups::Windows::NAME,
             ],
             move |written| {
@@ -381,6 +392,9 @@ impl Kept {
                     && !pending(groups::Keyboard::NAME)
                 {
                     keyboard.take();
+                }
+                if any(groups::Privacy::NAME) {
+                    privacy.take();
                 }
                 if any(groups::Windows::NAME) {
                     windows.take();
