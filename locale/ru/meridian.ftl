@@ -1650,6 +1650,7 @@ black = Чёрный
 screencast-from-y-m-d-h = Запись экрана %Y-%m-%d %H-%M-%S.mp4
 screencast-mp4 = Запись экрана.mp4
 screen-recorded = Экран записан
+recording-failed = Ошибка записи экрана
 enter-copies-it = Enter копирует результат
 application = Приложение
 action = Действие

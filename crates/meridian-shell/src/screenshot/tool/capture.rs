@@ -38,12 +38,39 @@ pub(in super::super) enum Then {
     Record(Source),
 }
 
+#[derive(Clone, Copy)]
+enum PointerAction {
+    Keep(Keep),
+    RecordDisplay,
+}
+
+impl PointerAction {
+    fn into_then(self, connector: String) -> Then {
+        match self {
+            Self::Keep(keep) => Then::Keep(keep),
+            Self::RecordDisplay => Then::Record(Source::Display {
+                connector,
+                area: None,
+            }),
+        }
+    }
+
+    fn failure_message(self) -> Option<Message> {
+        match self {
+            Self::Keep(_) => None,
+            Self::RecordDisplay => Some(Message::RecordFailed),
+        }
+    }
+}
+
 pub(in super::super) struct Shots {
     screenshots: Weak<Screenshots>,
     connection: Connection,
     sender: Sender<Message>,
     tool: Option<Tool>,
     opening: bool,
+    starting_record: bool,
+    cancel_record: bool,
     copying: Vec<Copying>,
     next_copy: u64,
 }
@@ -60,6 +87,8 @@ impl Shots {
             sender,
             tool: None,
             opening: false,
+            starting_record: false,
+            cancel_record: false,
             copying: Vec::new(),
             next_copy: 0,
         }
@@ -141,39 +170,43 @@ impl Shots {
             return;
         }
         let pointer = Screenshots::shows_pointer();
-        self.picture_pointer_output(pointer, |_| Then::Keep(Keep::Both));
+        self.picture_pointer_output(pointer, PointerAction::Keep(Keep::Both));
     }
 
-    fn record_screen(&self) {
+    fn record_screen(&mut self) {
         let Some(screenshots) = self.screenshots.upgrade() else {
             return;
         };
-        if screenshots.recording() {
+        if self.starting_record {
+            self.cancel_record = true;
+            return;
+        }
+        if screenshots.recording_active() {
             screenshots.stop_recording();
             return;
         }
         if self.tool.is_some() || self.opening {
             return;
         }
-        self.picture_pointer_output(true, |connector| {
-            Then::Record(Source::Display {
-                connector,
-                area: None,
-            })
-        });
+        self.starting_record = true;
+        self.cancel_record = false;
+        self.picture_pointer_output(true, PointerAction::RecordDisplay);
     }
 
-    fn picture_pointer_output(&self, pointer: bool, then: impl FnOnce(String) -> Then + 'static) {
+    fn picture_pointer_output(&self, pointer: bool, action: PointerAction) {
         let (sender, connection) = (self.sender.clone(), self.connection.clone());
         meridian_loop::spawn(async move {
             let connector = match crate::session::pointer_output().await {
                 Ok(connector) => connector,
                 Err(error) => {
                     tracing::warn!("no picture of the display: {error}");
+                    if let Some(message) = action.failure_message() {
+                        sender.send(message);
+                    }
                     return;
                 }
             };
-            let then = then(connector.clone());
+            let then = action.into_then(connector.clone());
             connection.picture_output(&connector, pointer, move |picture| {
                 sender.send(Message::Pictured(picture, then));
             });
@@ -181,10 +214,16 @@ impl Shots {
     }
 
     fn pictured(&mut self, picture: Option<Image>, then: Then) {
+        if matches!(then, Then::Record(_)) && self.cancel_record {
+            self.starting_record = false;
+            self.cancel_record = false;
+            return;
+        }
         match (picture, then) {
             (Some(picture), then) => self.copy_whole(picture, then),
             (None, Then::Keep(_)) => tracing::warn!("no screenshot: {}", ShotError::NoPictures),
             (None, Then::Record(source)) => {
+                self.starting_record = false;
                 if let Some(screenshots) = self.screenshots.upgrade() {
                     screenshots.record(source, None);
                 }
@@ -204,6 +243,10 @@ impl Shots {
             (Ok(pixels), Then::Keep(keep)) => screenshots.keep(pixels, keep),
             (Err(error), Then::Keep(_)) => tracing::warn!("the screenshot was not drawn: {error}"),
             (pixels, Then::Record(source)) => {
+                self.starting_record = false;
+                if std::mem::take(&mut self.cancel_record) {
+                    return;
+                }
                 let thumbnail = pixels
                     .inspect_err(|error| tracing::warn!("no picture of the recording: {error}"))
                     .ok()
@@ -235,8 +278,16 @@ impl Shots {
         let Some(chosen) = tool.chosen.as_ref() else {
             return;
         };
+        tool.set_recording(screenshots.recording_active() || self.starting_record);
         if tool.video {
-            let (source, picture, cut) = tool.recorded();
+            if !tool.capturable() {
+                return;
+            }
+            let Some((source, picture, cut)) = tool.recorded() else {
+                return;
+            };
+            self.starting_record = true;
+            self.cancel_record = false;
             self.close();
             let (width, height) = picture.size();
             let place = [0.0, 0.0, f64::from(width), f64::from(height)];
@@ -352,6 +403,7 @@ impl Component for Shots {
                             | Message::Opened { .. }
                             | Message::Shoot { .. }
                             | Message::RecordScreen
+                            | Message::RecordFailed
                             | Message::Pictured(..)
                             | Message::Copied(..)
                             | Message::Take(_)
@@ -376,6 +428,10 @@ impl Component for Shots {
             Message::OpenFailed => self.opening = false,
             Message::Shoot { window } => self.shoot(window),
             Message::RecordScreen => self.record_screen(),
+            Message::RecordFailed => {
+                self.starting_record = false;
+                self.cancel_record = false;
+            }
             Message::Pictured(picture, then) => self.pictured(picture, then),
             Message::Copied(id, pixels) => self.copied(id, pixels),
             Message::Close => self.close(),
@@ -401,10 +457,18 @@ impl Component for Shots {
 
     fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         let style = cx.style();
+        let recording = self
+            .screenshots
+            .upgrade()
+            .is_some_and(|screenshots| screenshots.recording_active())
+            || self.starting_record;
         let mut surfaces: Vec<Surface<Message>> = self
             .tool
             .as_ref()
-            .map(|tool| tool.surfaces(style))
+            .map(|tool| {
+                tool.set_recording(recording);
+                tool.surfaces(style)
+            })
             .unwrap_or_default();
         surfaces.extend(self.copies());
         surfaces
@@ -465,4 +529,31 @@ fn freeze(connection: &Connection, connector: String, video: bool, sender: &Send
 
 fn thumbnail_scale(cut: [f64; 4]) -> f64 {
     (THUMBNAIL / cut[2].max(cut[3]).max(1.0)).min(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointer_output_failure_only_emits_record_failed_for_recordings() {
+        assert!(PointerAction::Keep(Keep::Both).failure_message().is_none());
+        assert!(PointerAction::Keep(Keep::Copy).failure_message().is_none());
+        assert!(PointerAction::Keep(Keep::Save).failure_message().is_none());
+        assert!(matches!(
+            PointerAction::RecordDisplay.failure_message(),
+            Some(Message::RecordFailed)
+        ));
+        assert!(matches!(
+            PointerAction::RecordDisplay.into_then("DP-1".to_owned()),
+            Then::Record(Source::Display {
+                connector,
+                area: None,
+            }) if connector == "DP-1"
+        ));
+        assert!(matches!(
+            PointerAction::Keep(Keep::Both).into_then("DP-1".to_owned()),
+            Then::Keep(Keep::Both)
+        ));
+    }
 }

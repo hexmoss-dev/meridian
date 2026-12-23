@@ -3,9 +3,12 @@
 //! has a stand-in recorder make.
 
 use std::{
+    collections::HashMap,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use meridian_config::groups;
@@ -33,12 +36,30 @@ const FILE_MANAGER_XML: &str = r#"<node><interface name="org.freedesktop.FileMan
 const AUDIO_XML: &str = r#"<node><interface name="org.hexmoss.meridian.Audio">
   <method name="Play"><arg type="s" direction="in"/></method>
 </interface></node>"#;
+const NOTIFICATIONS_XML: &str = r#"<node><interface name="org.freedesktop.Notifications">
+  <method name="Notify">
+    <arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
+    <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
+    <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/>
+    <arg type="u" direction="out"/>
+  </method>
+</interface></node>"#;
+type NotifyArgs = (
+    String,
+    u32,
+    String,
+    String,
+    String,
+    Vec<String>,
+    HashMap<String, zbus::zvariant::OwnedValue>,
+    i32,
+);
 
 struct Shots {
     session: Session,
     window: Window,
     id: WindowId,
-    _shell: Client,
+    shell: Client,
 }
 
 impl Shots {
@@ -51,6 +72,23 @@ impl Shots {
     }
 
     fn start_with_state(builder: SessionBuilder, screenshot_state: Option<&str>) -> Self {
+        Self::start_with_options(builder, screenshot_state, STAND_IN_RECORDER, false).0
+    }
+
+    fn start_with_recorder(
+        builder: SessionBuilder,
+        recorder_script: &str,
+        intercept_notifications: bool,
+    ) -> (Self, Option<Service>) {
+        Self::start_with_options(builder, None, recorder_script, intercept_notifications)
+    }
+
+    fn start_with_options(
+        builder: SessionBuilder,
+        screenshot_state: Option<&str>,
+        recorder_script: &str,
+        intercept_notifications: bool,
+    ) -> (Self, Option<Service>) {
         // A bar along the whole top edge, which where these tests look is
         // measured from.
         let session = builder
@@ -72,10 +110,19 @@ impl Shots {
         )
         .expect("the user's folders");
         let recorder = session.directory().join("bin/meridian-recorder");
-        fs::write(&recorder, STAND_IN_RECORDER).expect("a stand-in recorder");
+        fs::write(&recorder, recorder_script).expect("a stand-in recorder");
         fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755))
             .expect("the stand-in recorder runs");
-        let shell = session.client(session.command(SHELL));
+        let notifications = intercept_notifications.then(|| {
+            Service::builder("org.freedesktop.Notifications")
+                .object("/org/freedesktop/Notifications", NOTIFICATIONS_XML, |_| {
+                    Ok(Reply::with(1_u32))
+                })
+                .start(session.session_bus().address())
+        });
+        let mut shell_cmd = session.command(SHELL);
+        shell_cmd.env("MERIDIAN_RECORDER", &recorder);
+        let shell = session.client(shell_cmd);
         let bus = session.session_bus();
         let connection = bus.connect();
         wait_until("the shell on the bus", || {
@@ -85,12 +132,19 @@ impl Shots {
         window.paint(GREEN);
         let id = session.compositor().wait_window("Green").id;
         session.compositor().settle();
-        Self {
-            session,
-            window,
-            id,
-            _shell: shell,
-        }
+        (
+            Self {
+                session,
+                window,
+                id,
+                shell,
+            },
+            notifications,
+        )
+    }
+
+    fn shell_output(&self) -> Vec<String> {
+        self.shell.heard()
     }
 
     fn screenshot(&self) -> Image {
@@ -554,7 +608,13 @@ fn a_part_hidden_is_in_blocks_of_five() {
 
 #[test]
 fn the_paint_bar_keeps_off_the_dock() {
-    const BAR: [u8; 3] = [0x2b, 0x32, 0x32];
+    let overlay = meridian_toolkit::style::Style::new(meridian_toolkit::style::Choices {
+        scheme: meridian_toolkit::style::Scheme::Dark,
+        ..meridian_toolkit::style::Choices::default()
+    })
+    .overlay
+    .background;
+    let bar = [overlay[0], overlay[1], overlay[2]].map(|channel| (channel * 255.0).round() as u8);
     let shots = Shots::start();
     shots.open();
     let compositor = shots.session.compositor();
@@ -566,7 +626,7 @@ fn the_paint_bar_keeps_off_the_dock() {
     compositor.settle();
     let image = shots.screenshot();
     let middle = screen.width / 2;
-    let bar_at = |from: i32, to: i32| (from..to).any(|y| image.pixel(middle, y) == BAR);
+    let bar_at = |from: i32, to: i32| (from..to).any(|y| image.pixel(middle, y) == bar);
     assert!(!bar_at(bottom, screen.height), "the bar over the dock");
     assert!(bar_at(top - 80, top), "no bar over the selection");
 }
@@ -1216,5 +1276,133 @@ fn print_always_opens_in_screenshot_mode_even_after_recording() {
             .join("recorder-arguments")
             .exists(),
         "legacy video:true state must not open Print in Video mode"
+    );
+}
+
+#[test]
+fn a_failing_recorder_posts_a_failure_notification_and_cleans_up_part() {
+    const FAILING_RECORDER: &str = r#"#!/bin/sh
+for last; do :; done
+printf 'partial' > "$last"
+printf 'encoder unavailable: test failure\n' >&2
+exit 1
+"#;
+    let (shots, notifications) =
+        Shots::start_with_recorder(Session::builder(), FAILING_RECORDER, true);
+    let notifications = notifications.expect("notifications service");
+    shots
+        .session
+        .compositor()
+        .chord(&["Control_L", "Shift_L", "Print"]);
+    wait_until("recording failure notification", || {
+        notifications.calls_to("Notify").iter().any(|call| {
+            call.try_args::<NotifyArgs>()
+                .is_ok_and(|(_, _, _, summary, body, _, _, _)| {
+                    summary == "Recording Failed"
+                        && body.contains("encoder unavailable: test failure")
+                })
+        })
+    });
+    let folder = shots.session.directory().join("videos/Screencasts");
+    wait_until("partial recording removed", || {
+        fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none())
+    });
+    assert_eq!(shots.pill_columns(), [] as [i32; 0]);
+}
+
+#[test]
+fn an_early_stopped_recorder_without_output_cancels_cleanly() {
+    const EARLY_STOP_RECORDER: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$(dirname "$0")/../recorder-arguments"
+cat > /dev/null
+exit 0
+"#;
+    let (shots, notifications) =
+        Shots::start_with_recorder(Session::builder(), EARLY_STOP_RECORDER, true);
+    let notifications = notifications.expect("notifications service");
+    let compositor = shots.session.compositor();
+    compositor.chord(&["Control_L", "Shift_L", "Print"]);
+    shots.recorder_arguments();
+    wait_until("recording indicator visible", || {
+        !shots.pill_columns().is_empty()
+    });
+    compositor.chord(&["Control_L", "Shift_L", "Print"]);
+    wait_until("recording indicator cleared", || {
+        shots.pill_columns().is_empty()
+    });
+    thread::sleep(Duration::from_millis(200));
+    compositor.settle();
+    assert!(
+        notifications.calls_to("Notify").is_empty(),
+        "early stop must not post a notification: {:?}",
+        notifications.calls_to("Notify")
+    );
+    let logged = shots.shell_output();
+    assert!(
+        !logged.iter().any(|line| line.contains("was not saved")),
+        "early stop must not log ShotError::Unsaved: {logged:?}"
+    );
+    let folder = shots.session.directory().join("videos/Screencasts");
+    assert!(
+        fs::read_dir(&folder)
+            .ok()
+            .is_none_or(|mut entries| entries.next().is_none()),
+        "early stop must leave no files behind"
+    );
+}
+
+#[test]
+fn stopping_a_recording_during_startup_does_not_leak_a_recorder() {
+    const TRACKED_RECORDER: &str = r#"#!/bin/sh
+printf '%s\n' "$$" > "$(dirname "$0")/../recorder-pid"
+printf '%s\n' "$@" > "$(dirname "$0")/../recorder-arguments"
+cat > /dev/null
+exit 0
+"#;
+    let (shots, _) = Shots::start_with_recorder(Session::builder(), TRACKED_RECORDER, false);
+    let compositor = shots.session.compositor();
+    compositor.chord(&["Control_L", "Shift_L", "Print"]);
+    compositor.chord(&["Control_L", "Shift_L", "Print"]);
+    thread::sleep(Duration::from_millis(400));
+    compositor.settle();
+    assert!(
+        shots.pill_columns().is_empty(),
+        "recording must not stay active after stop during startup"
+    );
+    let pid_path = shots.session.directory().join("recorder-pid");
+    if let Ok(pid_text) = fs::read_to_string(&pid_path)
+        && let Ok(raw_pid) = pid_text.trim().parse::<i32>()
+        && let Some(pid) = rustix::process::Pid::from_raw(raw_pid)
+    {
+        wait_until("recorder child exited", || {
+            rustix::process::test_kill_process(pid).is_err()
+        });
+    }
+}
+
+#[test]
+fn a_zero_height_video_drag_keeps_record_disabled_and_ignores_return() {
+    let shots = Shots::start();
+    shots.open();
+    shots.choose_video();
+    let (x, y) = shots.middle();
+    let compositor = shots.session.compositor();
+    compositor.drag((x - 40, y), (x + 40, y));
+    compositor.settle();
+    compositor.tap("Return");
+    thread::sleep(Duration::from_millis(200));
+    compositor.settle();
+    assert!(
+        !shots
+            .session
+            .directory()
+            .join("recorder-arguments")
+            .exists(),
+        "zero-height video drag must not start meridian-recorder"
+    );
+    let [red, green, blue] = shots.screenshot().pixel(x, y - 40);
+    assert!(
+        red < 20 && blue < 20 && (100..200).contains(&green),
+        "tool must remain open after Return on zero-height video drag"
     );
 }

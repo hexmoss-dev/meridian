@@ -229,13 +229,16 @@ impl Tool {
 
     fn dragged(&mut self, index: usize, from: (f64, f64), (dx, dy): (f64, f64)) {
         let (width, height) = self.displays[index].size();
+        let min_side = self.min_selection_side(index);
         let area = match self.drag {
             Some(Drag::New { display, from }) if dx.hypot(dy) >= MIN_DRAG => {
                 let to = (
                     (from.0 + dx).clamp(0.0, width),
                     (from.1 + dy).clamp(0.0, height),
                 );
-                self.chosen = Some(Chosen::new(display, Area::between(from, to)));
+                let dragged = Area::between(from, to);
+                self.chosen = (dragged.width >= 1.0 && dragged.height >= 1.0)
+                    .then(|| Chosen::new(display, dragged));
                 None
             }
             Some(Drag::Move { start }) => Some(Area {
@@ -244,7 +247,7 @@ impl Tool {
                 ..start
             }),
             Some(Drag::Resize { handle, start }) => {
-                Some(resized(start, handle, (dx, dy), width, height))
+                Some(resized(start, handle, (dx, dy), (width, height), min_side))
             }
             Some(Drag::Paint) => {
                 if let Some(mark) = self.drawing.as_mut() {
@@ -439,9 +442,11 @@ fn resized(
     start: Area,
     (sideways, upways): (i8, i8),
     (dx, dy): (f64, f64),
-    width: f64,
-    height: f64,
+    (width, height): (f64, f64),
+    min_side: f64,
 ) -> Area {
+    let min_w = min_side.min(width);
+    let min_h = min_side.min(height);
     let (mut left, mut top) = (start.x, start.y);
     let (mut right, mut bottom) = (start.x + start.width, start.y + start.height);
     match sideways {
@@ -455,9 +460,13 @@ fn resized(
         _ => {}
     }
     let area = Area::between((left, top), (right, bottom));
+    let clamped_w = area.width.max(min_w);
+    let clamped_h = area.height.max(min_h);
     Area {
-        width: area.width.max(1.0),
-        height: area.height.max(1.0),
+        x: area.x.min((width - clamped_w).max(0.0)),
+        y: area.y.min((height - clamped_h).max(0.0)),
+        width: clamped_w,
+        height: clamped_h,
         ..area
     }
 }
