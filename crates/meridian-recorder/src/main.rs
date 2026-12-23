@@ -6,6 +6,7 @@
 mod capture;
 mod mp4;
 mod record;
+mod signal;
 mod sound;
 
 use std::{path::PathBuf, process::ExitCode};
@@ -103,6 +104,9 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
+    if let Err(error) = signal::install() {
+        tracing::warn!("cannot install signal handlers: {error}");
+    }
     let source = match (cli.output, cli.window) {
         (Some(output), _) => Source::Output(output),
         (None, Some(window)) => Source::Window(window),

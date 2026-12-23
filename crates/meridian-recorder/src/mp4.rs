@@ -4,11 +4,12 @@
 //! its last fragment.
 
 use std::{
-    io::{self, Write},
+    collections::VecDeque,
+    io::{self, Cursor, Seek, SeekFrom, Write},
     time::Duration,
 };
 
-use meridian_media::nal::Codec;
+use meridian_media::container::VideoCodec;
 
 const VIDEO_TRACK: u32 = 1;
 const AUDIO_TRACK: u32 = 2;
@@ -18,15 +19,51 @@ pub const AUDIO_TIMESCALE: u32 = 48_000;
 /// A fragment ends at the next picture decoded on its own, or after this
 /// long when the screen stays still.
 const LONGEST_FRAGMENT: u64 = 2;
+/// Maximum audio gap (40 ms at 48 kHz = 2 Opus packets) absorbed as `PipeWire`
+/// callback jitter before advancing `tfdt` to the real monotonic timestamp.
+const AUDIO_GAP_TOLERANCE_TICKS: u64 = AUDIO_TIMESCALE as u64 * 40 / 1000;
 
 const SYNC_SAMPLE: u32 = 0x0200_0000;
 const DEPENDENT_SAMPLE: u32 = 0x0101_0000;
 
+/// A byte sink that can patch header fields in place once the final duration
+/// is known.
+pub trait PatchWrite: Write {
+    /// Overwrites `bytes` starting at byte `offset` from the start of the file.
+    ///
+    /// # Errors
+    /// When the underlying sink cannot be flushed or written at `offset`.
+    fn patch_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()>;
+}
+
+impl PatchWrite for Vec<u8> {
+    fn patch_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        let start = usize::try_from(offset)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "patch offset overflow"))?;
+        let end = start
+            .checked_add(bytes.len())
+            .filter(|&end| end <= self.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "patch past end"))?;
+        self[start..end].copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+impl PatchWrite for Cursor<Vec<u8>> {
+    fn patch_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        let pos = self.stream_position()?;
+        self.seek(SeekFrom::Start(offset))?;
+        self.write_all(bytes)?;
+        self.seek(SeekFrom::Start(pos))?;
+        Ok(())
+    }
+}
+
 pub struct Video {
-    pub codec: Codec,
+    pub codec: VideoCodec,
     pub width: u32,
     pub height: u32,
-    /// The body of `avcC` or `hvcC`.
+    /// The body of `avcC`, `hvcC`, or `vpcC`.
     pub config: Vec<u8>,
 }
 
@@ -63,30 +100,40 @@ struct Held {
     key: bool,
 }
 
-pub struct Mp4<W: Write> {
+pub struct Mp4<W: PatchWrite> {
     out: W,
     video: Option<Video>,
     audio: Option<Audio>,
     header_written: bool,
+    movie_duration_offset: usize,
+    fragment_duration_offset: usize,
     sequence: u32,
     held: Option<Held>,
     video_run: Run,
     audio_run: Run,
+    pending_audio_runs: VecDeque<Run>,
     audio_next: Option<u64>,
+    video_span: Option<(u64, u64)>,
+    audio_span: Option<(u64, u64)>,
 }
 
-impl<W: Write> Mp4<W> {
+impl<W: PatchWrite> Mp4<W> {
     pub fn new(out: W, audio: Option<Audio>) -> Self {
         Self {
             out,
             video: None,
             audio,
             header_written: false,
+            movie_duration_offset: 0,
+            fragment_duration_offset: 0,
             sequence: 0,
             held: None,
             video_run: Run::default(),
             audio_run: Run::default(),
+            pending_audio_runs: VecDeque::new(),
             audio_next: None,
+            video_span: None,
+            audio_span: None,
         }
     }
 
@@ -106,9 +153,9 @@ impl<W: Write> Mp4<W> {
     /// # Errors
     /// When the file cannot be written.
     pub fn add_video(&mut self, at: Duration, data: Vec<u8>, key: bool) -> io::Result<()> {
-        let at = ticks(at, VIDEO_TIMESCALE);
+        let mut at = ticks(at, VIDEO_TIMESCALE);
         if let Some(held) = self.held.take() {
-            let at = at.max(held.at + 1);
+            at = at.max(held.at.saturating_add(1));
             self.push_video(held, at);
             if key {
                 self.flush()?;
@@ -118,16 +165,29 @@ impl<W: Write> Mp4<W> {
         self.flush_if_long()
     }
 
-    /// An Opus packet of `samples` at 48 kHz; the first starts `at` the
-    /// time since the recording started, the others right after the one
-    /// before.
+    /// An Opus packet of `samples` at 48 kHz; gaps larger than
+    /// `AUDIO_GAP_TOLERANCE_TICKS` start a fresh fragment at `at` so `PipeWire`
+    /// sink suspension does not shift later audio earlier in the timeline.
     ///
     /// # Errors
     /// When the file cannot be written.
     pub fn add_audio(&mut self, at: Duration, data: Vec<u8>, samples: u32) -> io::Result<()> {
-        let next = *self
-            .audio_next
-            .get_or_insert_with(|| ticks(at, AUDIO_TIMESCALE));
+        let at_ticks = ticks(at, AUDIO_TIMESCALE);
+        let next = match self.audio_next {
+            Some(expected) if at_ticks.saturating_sub(expected) > AUDIO_GAP_TOLERANCE_TICKS => {
+                if !self.audio_run.samples.is_empty() {
+                    if self.has_video() {
+                        self.flush()?;
+                    } else {
+                        self.pending_audio_runs
+                            .push_back(std::mem::take(&mut self.audio_run));
+                    }
+                }
+                at_ticks
+            }
+            Some(expected) => expected,
+            None => at_ticks,
+        };
         if self.audio_run.samples.is_empty() {
             self.audio_run.start = next;
         }
@@ -136,28 +196,67 @@ impl<W: Write> Mp4<W> {
             duration: samples,
             flags: SYNC_SAMPLE,
         });
-        self.audio_next = Some(next + u64::from(samples));
+        let end = next.saturating_add(u64::from(samples));
+        record_span(&mut self.audio_span, next, end);
+        self.audio_next = Some(end);
         self.flush_if_long()
     }
 
-    /// Writes what is left, the last picture lasting until `at`.
+    /// Writes what is left, the last picture lasting until `at`, and patches
+    /// `mvhd` and `mehd` duration on seekable files.
     ///
     /// # Errors
     /// When the file cannot be written.
     pub fn finish(mut self, at: Duration) -> io::Result<W> {
         if let Some(held) = self.held.take() {
-            let end = ticks(at, VIDEO_TIMESCALE).max(held.at + 1);
+            let end = ticks(at, VIDEO_TIMESCALE).max(held.at.saturating_add(1));
             self.push_video(held, end);
         }
         self.flush()?;
         self.out.flush()?;
+        if self.header_written {
+            let duration_ms = self.total_duration_ms();
+            let movie_ms = u32::try_from(duration_ms).unwrap_or(u32::MAX);
+            self.out
+                .patch_at(self.movie_duration_offset as u64, &movie_ms.to_be_bytes())?;
+            self.out.patch_at(
+                self.fragment_duration_offset as u64,
+                &duration_ms.to_be_bytes(),
+            )?;
+            self.out.flush()?;
+        }
         Ok(self.out)
+    }
+
+    fn total_duration_ms(&self) -> u64 {
+        let to_nanos = |span: (u64, u64), timescale: u32| -> (u128, u128) {
+            let scale = u128::from(timescale);
+            (
+                u128::from(span.0) * 1_000_000_000 / scale,
+                u128::from(span.1) * 1_000_000_000 / scale,
+            )
+        };
+        let spans = [
+            self.video_span.map(|span| to_nanos(span, VIDEO_TIMESCALE)),
+            self.audio_span.map(|span| to_nanos(span, AUDIO_TIMESCALE)),
+        ];
+        let min_start = spans.into_iter().flatten().map(|(s, _)| s).min();
+        let max_end = spans.into_iter().flatten().map(|(_, e)| e).max();
+        let Some((start, end)) = min_start.zip(max_end) else {
+            return 0;
+        };
+        let diff = end.saturating_sub(start);
+        if diff == 0 {
+            return 0;
+        }
+        u64::try_from((diff / 1_000_000).max(1)).unwrap_or(u64::MAX)
     }
 
     fn push_video(&mut self, held: Held, until: u64) {
         if self.video_run.samples.is_empty() {
             self.video_run.start = held.at;
         }
+        record_span(&mut self.video_span, held.at, until);
         self.video_run.samples.push(Sample {
             data: held.data,
             duration: u32::try_from(until - held.at).unwrap_or(u32::MAX),
@@ -176,7 +275,10 @@ impl<W: Write> Mp4<W> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if self.video_run.samples.is_empty() && self.audio_run.samples.is_empty() {
+        if self.video_run.samples.is_empty()
+            && self.audio_run.samples.is_empty()
+            && self.pending_audio_runs.is_empty()
+        {
             return Ok(());
         }
         if !self.header_written {
@@ -185,20 +287,32 @@ impl<W: Write> Mp4<W> {
                 return Ok(());
             };
             let header = header(video, self.audio.as_ref());
-            self.out.write_all(&header)?;
+            self.movie_duration_offset = header.movie_duration_offset;
+            self.fragment_duration_offset = header.fragment_duration_offset;
+            self.out.write_all(&header.bytes)?;
             self.header_written = true;
         }
-        self.sequence += 1;
-        let runs = [
+        while let Some(audio_run) = self.pending_audio_runs.pop_front() {
+            if !audio_run.samples.is_empty() {
+                self.write_fragment(&[(AUDIO_TRACK, audio_run)])?;
+            }
+        }
+        let runs: Vec<_> = [
             (VIDEO_TRACK, std::mem::take(&mut self.video_run)),
             (AUDIO_TRACK, std::mem::take(&mut self.audio_run)),
-        ];
-        let runs: Vec<_> = runs
-            .into_iter()
-            .filter(|(_, run)| !run.samples.is_empty())
-            .collect();
-        let (fragment, offsets) = fragment(self.sequence, &runs);
-        let mut fragment = fragment;
+        ]
+        .into_iter()
+        .filter(|(_, run)| !run.samples.is_empty())
+        .collect();
+        if runs.is_empty() {
+            return Ok(());
+        }
+        self.write_fragment(&runs)
+    }
+
+    fn write_fragment(&mut self, runs: &[(u32, Run)]) -> io::Result<()> {
+        self.sequence += 1;
+        let (mut fragment, offsets) = fragment(self.sequence, runs);
         // Each run's data offset counts from the start of the fragment
         // box, past the media data box's header.
         let mut data_at = fragment.len() + 8;
@@ -214,7 +328,7 @@ impl<W: Write> Mp4<W> {
         let data_length = data_at - fragment.len();
         let mut data = Vec::with_capacity(data_length);
         open_box(&mut data, *b"mdat");
-        for (_, run) in &runs {
+        for (_, run) in runs {
             for sample in &run.samples {
                 data.extend_from_slice(&sample.data);
             }
@@ -223,6 +337,16 @@ impl<W: Write> Mp4<W> {
         self.out.write_all(&fragment)?;
         self.out.write_all(&data)?;
         self.out.flush()
+    }
+}
+
+fn record_span(span: &mut Option<(u64, u64)>, start: u64, end: u64) {
+    match span {
+        Some((min_start, max_end)) => {
+            *min_start = (*min_start).min(start);
+            *max_end = (*max_end).max(end);
+        }
+        None => *span = Some((start, end)),
     }
 }
 
@@ -258,7 +382,13 @@ fn push_u32(out: &mut Vec<u8>, value: u32) {
 
 const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 
-fn header(video: &Video, audio: Option<&Audio>) -> Vec<u8> {
+struct Header {
+    bytes: Vec<u8>,
+    movie_duration_offset: usize,
+    fragment_duration_offset: usize,
+}
+
+fn header(video: &Video, audio: Option<&Audio>) -> Header {
     let mut out = Vec::new();
     let ftyp = open_box(&mut out, *b"ftyp");
     out.extend_from_slice(b"iso5");
@@ -269,12 +399,13 @@ fn header(video: &Video, audio: Option<&Audio>) -> Vec<u8> {
     close_box(&mut out, ftyp);
 
     let moov = open_box(&mut out, *b"moov");
-    let mvhd = open_full_box(&mut out, *b"mvhd", 0, 0);
-    // Created and modified at no time in particular, a millisecond
-    // timescale and no length, as the fragments carry it.
+    let movie_header = open_full_box(&mut out, *b"mvhd", 0, 0);
+    // Created and modified at no time in particular, millisecond timescale;
+    // duration starts at zero while streaming and is patched on clean finish.
     push_u32(&mut out, 0);
     push_u32(&mut out, 0);
     push_u32(&mut out, 1000);
+    let movie_duration_offset = out.len();
     push_u32(&mut out, 0);
     push_u32(&mut out, 0x0001_0000);
     push_u16(&mut out, 0x0100);
@@ -284,7 +415,7 @@ fn header(video: &Video, audio: Option<&Audio>) -> Vec<u8> {
     }
     out.extend_from_slice(&[0; 24]);
     push_u32(&mut out, if audio.is_some() { 3 } else { 2 });
-    close_box(&mut out, mvhd);
+    close_box(&mut out, movie_header);
 
     track(&mut out, VIDEO_TRACK, &Media::Video(video));
     if let Some(audio) = audio {
@@ -292,6 +423,10 @@ fn header(video: &Video, audio: Option<&Audio>) -> Vec<u8> {
     }
 
     let mvex = open_box(&mut out, *b"mvex");
+    let extends_header = open_full_box(&mut out, *b"mehd", 1, 0);
+    let fragment_duration_offset = out.len();
+    out.extend_from_slice(&0u64.to_be_bytes());
+    close_box(&mut out, extends_header);
     let tracks: &[(u32, u32)] = if audio.is_some() {
         &[(VIDEO_TRACK, DEPENDENT_SAMPLE), (AUDIO_TRACK, SYNC_SAMPLE)]
     } else {
@@ -308,7 +443,11 @@ fn header(video: &Video, audio: Option<&Audio>) -> Vec<u8> {
     }
     close_box(&mut out, mvex);
     close_box(&mut out, moov);
-    out
+    Header {
+        bytes: out,
+        movie_duration_offset,
+        fragment_duration_offset,
+    }
 }
 
 enum Media<'a> {
@@ -424,8 +563,11 @@ fn track(out: &mut Vec<u8>, id: u32, media: &Media<'_>) {
 
 fn video_entry(out: &mut Vec<u8>, video: &Video) {
     let (entry, config) = match video.codec {
-        Codec::H264 => (*b"avc1", *b"avcC"),
-        Codec::H265 => (*b"hvc1", *b"hvcC"),
+        VideoCodec::H264 => (*b"avc1", *b"avcC"),
+        VideoCodec::H265 => (*b"hvc1", *b"hvcC"),
+        VideoCodec::Vp9 => (*b"vp09", *b"vpcC"),
+        VideoCodec::Vp8 => (*b"vp08", *b"vpcC"),
+        VideoCodec::Av1 => (*b"av01", *b"av1C"),
     };
     let start = open_box(out, entry);
     out.extend_from_slice(&[0; 6]);
@@ -515,131 +657,4 @@ fn fragment(sequence: u32, runs: &[(u32, Run)]) -> (Vec<u8>, Vec<usize>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn boxes(bytes: &[u8]) -> Vec<([u8; 4], &[u8])> {
-        let mut found = Vec::new();
-        let mut at = 0;
-        while at + 8 <= bytes.len() {
-            let size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
-            let kind = bytes[at + 4..at + 8].try_into().unwrap();
-            found.push((kind, &bytes[at + 8..at + size]));
-            at += size;
-        }
-        assert_eq!(at, bytes.len(), "the boxes fill the file exactly");
-        found
-    }
-
-    fn kinds(bytes: &[u8]) -> Vec<String> {
-        boxes(bytes)
-            .iter()
-            .map(|(kind, _)| String::from_utf8_lossy(kind).into_owned())
-            .collect()
-    }
-
-    fn video() -> Video {
-        Video {
-            codec: Codec::H264,
-            width: 320,
-            height: 240,
-            config: vec![1, 66, 0, 30, 0xff, 0xe1, 0, 1, 0x67, 1, 0, 1, 0x68],
-        }
-    }
-
-    fn picture(byte: u8) -> Vec<u8> {
-        vec![0, 0, 0, 2, 0x65, byte]
-    }
-
-    fn at_ms(ms: u64) -> Duration {
-        Duration::from_millis(ms)
-    }
-
-    #[test]
-    fn nothing_is_written_before_the_video_is_described() {
-        let mut mp4 = Mp4::new(Vec::new(), None);
-        mp4.add_video(at_ms(0), picture(1), true).unwrap();
-        mp4.add_video(at_ms(3000), picture(2), true).unwrap();
-        assert_eq!(mp4.out, b"");
-    }
-
-    #[test]
-    fn each_key_picture_starts_a_fragment() {
-        let mut mp4 = Mp4::new(Vec::new(), None);
-        mp4.describe_video(video());
-        mp4.add_video(at_ms(0), picture(1), true).unwrap();
-        mp4.add_video(at_ms(16), picture(2), false).unwrap();
-        mp4.add_video(at_ms(500), picture(3), true).unwrap();
-        let file = mp4.finish(at_ms(600)).unwrap();
-        assert_eq!(
-            kinds(&file),
-            ["ftyp", "moov", "moof", "mdat", "moof", "mdat"]
-        );
-    }
-
-    #[test]
-    fn a_picture_lasts_until_the_next_and_the_last_until_the_end() {
-        let mut mp4 = Mp4::new(Vec::new(), None);
-        mp4.describe_video(video());
-        mp4.add_video(at_ms(10), picture(1), true).unwrap();
-        mp4.add_video(at_ms(110), picture(2), false).unwrap();
-        let file = mp4.finish(at_ms(1010)).unwrap();
-        let found = boxes(&file);
-        let moof = boxes(found[2].1);
-        let traf = boxes(moof[1].1);
-        let tfdt = traf[1].1;
-        assert_eq!(u64::from_be_bytes(tfdt[4..12].try_into().unwrap()), 900);
-        let trun = traf[2].1;
-        let duration = |index: usize| {
-            let at = 12 + index * 12;
-            u32::from_be_bytes(trun[at..at + 4].try_into().unwrap())
-        };
-        assert_eq!((duration(0), duration(1)), (9000, 81000));
-    }
-
-    #[test]
-    fn data_offsets_point_at_each_tracks_samples() {
-        let mut mp4 = Mp4::new(
-            Vec::new(),
-            Some(Audio {
-                channels: 2,
-                pre_skip: 312,
-            }),
-        );
-        mp4.describe_video(video());
-        mp4.add_video(at_ms(0), picture(7), true).unwrap();
-        mp4.add_audio(at_ms(0), vec![0xa1, 0xa2, 0xa3], 960)
-            .unwrap();
-        let file = mp4.finish(at_ms(20)).unwrap();
-        let header_length: usize = boxes(&file)[..2]
-            .iter()
-            .map(|(_, body)| body.len() + 8)
-            .sum();
-        let fragment = &file[header_length..];
-        let moof = boxes(fragment)[0].1;
-        let offset = |traf: usize| {
-            let traf = boxes(boxes(moof)[traf].1);
-            let trun = traf[2].1;
-            u32::from_be_bytes(trun[8..12].try_into().unwrap()) as usize
-        };
-        assert_eq!(fragment[offset(1)..offset(1) + 6], picture(7));
-        assert_eq!(fragment[offset(2)..offset(2) + 3], [0xa1, 0xa2, 0xa3]);
-    }
-
-    #[test]
-    fn a_still_screen_still_gets_its_sound_written() {
-        let mut mp4 = Mp4::new(
-            Vec::new(),
-            Some(Audio {
-                channels: 2,
-                pre_skip: 312,
-            }),
-        );
-        mp4.describe_video(video());
-        mp4.add_video(at_ms(0), picture(1), true).unwrap();
-        for packet in 0..101 {
-            mp4.add_audio(at_ms(packet * 20), vec![0], 960).unwrap();
-        }
-        assert_eq!(kinds(&mp4.out), ["ftyp", "moov", "moof", "mdat"]);
-    }
-}
+mod tests;

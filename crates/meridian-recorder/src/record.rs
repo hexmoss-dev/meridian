@@ -17,17 +17,17 @@ use wayland_client::protocol::{wl_buffer::WlBuffer, wl_output::Transform, wl_shm
 
 use meridian_media::{
     Encoded, Quality,
+    container::VideoCodec,
     convert::Converter,
-    cpu::{self, CpuError, Openh264},
+    cpu::{self, CpuEncoder, CpuError},
     gpu::{Commands, Gpu, GpuError, Imported, Planes, Readable, Timeline},
-    nal::Codec,
     place::{self, Area, Depth, Matrix, Place, Range},
     video::{self, VideoEncoder},
 };
 
 use crate::{
     capture::{Capture, CaptureError, CaptureEvent, Constraints, Source, shared_buffer_layout},
-    mp4::{Audio, Mp4, Video},
+    mp4::{Audio, Mp4, PatchWrite, Video},
     sound::{self, Sound, SoundError},
 };
 
@@ -110,17 +110,21 @@ enum Encoding {
         converter: Converter,
         commands: Commands,
         readable: Readable,
-        encoder: Openh264,
+        encoder: CpuEncoder,
     },
     Cpu {
-        encoder: Openh264,
+        encoder: CpuEncoder,
         nv12: Vec<u8>,
     },
 }
 
 impl Encoding {
-    fn requires_gpu(&self) -> bool {
-        matches!(self, Self::Gpu { .. } | Self::ReadBack { .. })
+    fn kind(&self) -> EncodingKind {
+        match self {
+            Self::Gpu { .. } => EncodingKind::Gpu,
+            Self::ReadBack { .. } => EncodingKind::ReadBack,
+            Self::Cpu { .. } => EncodingKind::Cpu,
+        }
     }
 }
 
@@ -172,6 +176,16 @@ impl io::Write for LazyFile {
     }
 }
 
+impl PatchWrite for LazyFile {
+    fn patch_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        let Some(writer) = &mut self.writer else {
+            return Ok(());
+        };
+        io::Write::flush(writer)?;
+        std::os::unix::fs::FileExt::write_all_at(writer.get_ref(), bytes, offset)
+    }
+}
+
 impl Drop for LazyFile {
     fn drop(&mut self) {
         if let Some(writer) = self.writer.take() {
@@ -193,26 +207,67 @@ fn buffers_use_gpu(buffers: &[Buffer]) -> bool {
             .all(|buffer| matches!(buffer.memory, Memory::Gpu(_)))
 }
 
-fn take_incompatible_state<T>(
-    encoding: &mut Option<T>,
-    last_key: &mut Option<Duration>,
-    requires_gpu: impl FnOnce(&T) -> bool,
-    buffers_are_gpu: bool,
+fn try_modifiers<T>(
+    mut remaining: Vec<u64>,
+    mut try_allocate: impl FnMut(&[u64]) -> Result<T, Option<u64>>,
 ) -> Option<T> {
-    let current = encoding.as_ref()?;
-    if requires_gpu(current) == buffers_are_gpu {
-        return None;
+    while !remaining.is_empty() {
+        match try_allocate(&remaining) {
+            Ok(value) => return Some(value),
+            Err(Some(rejected_modifier)) => {
+                let before = remaining.len();
+                remaining.retain(|&modifier| modifier != rejected_modifier);
+                if remaining.len() == before {
+                    return None;
+                }
+            }
+            Err(None) => return None,
+        }
     }
-    *last_key = None;
-    encoding.take()
+    None
 }
 
-fn take_incompatible_encoding(
-    encoding: &mut Option<Encoding>,
-    last_key: &mut Option<Duration>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EncodingKind {
+    Gpu,
+    ReadBack,
+    Cpu,
+}
+
+impl EncodingKind {
+    const fn requires_gpu(self) -> bool {
+        matches!(self, Self::Gpu | Self::ReadBack)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConstraintsAction {
+    Keep,
+    Reset,
+    SwitchReadBackToCpu,
+    Finalize,
+}
+
+fn plan_constraints_action(
+    current: Option<EncodingKind>,
     buffers_are_gpu: bool,
-) -> Option<Encoding> {
-    take_incompatible_state(encoding, last_key, Encoding::requires_gpu, buffers_are_gpu)
+    mp4_has_video: bool,
+) -> ConstraintsAction {
+    let Some(current) = current else {
+        return ConstraintsAction::Keep;
+    };
+    if current.requires_gpu() == buffers_are_gpu {
+        return ConstraintsAction::Keep;
+    }
+    if !mp4_has_video {
+        return ConstraintsAction::Reset;
+    }
+    match current {
+        EncodingKind::ReadBack if !buffers_are_gpu => ConstraintsAction::SwitchReadBackToCpu,
+        EncodingKind::Gpu | EncodingKind::Cpu | EncodingKind::ReadBack => {
+            ConstraintsAction::Finalize
+        }
+    }
 }
 
 fn rgba_byte_len(width: u32, height: u32) -> Option<usize> {
@@ -358,10 +413,12 @@ impl Recording {
                     copying = None;
                     self.buffers.clear();
                     self.buffers = self.buffers_for(&constraints)?;
-                    self.reset_encoding_if_incompatible()?;
+                    if self.reset_encoding_if_incompatible()? {
+                        break;
+                    }
                     next = 0;
                 }
-                CaptureEvent::Stopped => break,
+                CaptureEvent::Stopped | CaptureEvent::Signal => break,
                 CaptureEvent::Input => {
                     if told_to_stop() {
                         break;
@@ -567,45 +624,62 @@ impl Recording {
         let path = drm::node::dev_path(device, drm::node::NodeType::Render).ok()?;
         let card = File::options().read(true).write(true).open(path).ok()?;
         let allocator = gbm::Device::new(card).ok()?;
-        (0..2)
-            .map(|_| {
-                let object = allocator
-                    .create_buffer_object_with_modifiers2::<()>(
-                        constraints.width,
-                        constraints.height,
-                        gbm::Format::try_from(fourcc).ok()?,
-                        modifiers.iter().copied().map(gbm::Modifier::from),
-                        gbm::BufferObjectFlags::RENDERING,
-                    )
-                    .inspect_err(|error| tracing::warn!("cannot allocate a frame buffer: {error}"))
-                    .ok()?;
-                let planes = (0..i32::try_from(object.plane_count()).ok()?)
-                    .map(|plane| {
-                        Some((
-                            object.fd_for_plane(plane).ok()?,
-                            object.offset(plane),
-                            object.stride_for_plane(plane),
-                        ))
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                let planes = Planes {
-                    fourcc,
-                    modifier: u64::from(object.modifier()),
-                    width: constraints.width,
-                    height: constraints.height,
-                    planes,
-                };
-                let imported = Imported::new(gpu, &planes)
-                    .inspect_err(|error| tracing::warn!("{error}"))
-                    .ok()?;
-                let proxy = self.capture.gpu_buffer(&planes)?;
-                Some(Buffer {
-                    proxy,
-                    size: (constraints.width, constraints.height),
-                    memory: Memory::Gpu(imported),
+        let format = gbm::Format::try_from(fourcc).ok()?;
+        try_modifiers(modifiers, |remaining| {
+            self.allocate_gpu_buffer_pair(gpu, &allocator, constraints, (fourcc, format), remaining)
+        })
+    }
+
+    fn allocate_gpu_buffer_pair(
+        &self,
+        gpu: &Rc<Gpu>,
+        allocator: &gbm::Device<File>,
+        constraints: &Constraints,
+        (fourcc, format): (u32, gbm::Format),
+        modifiers: &[u64],
+    ) -> Result<Vec<Buffer>, Option<u64>> {
+        let mut buffers = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let object = allocator
+                .create_buffer_object_with_modifiers2::<()>(
+                    constraints.width,
+                    constraints.height,
+                    format,
+                    modifiers.iter().copied().map(gbm::Modifier::from),
+                    gbm::BufferObjectFlags::RENDERING,
+                )
+                .inspect_err(|error| tracing::warn!("cannot allocate a frame buffer: {error}"))
+                .map_err(|_| None)?;
+            let chosen = u64::from(object.modifier());
+            let plane_count = i32::try_from(object.plane_count()).map_err(|_| Some(chosen))?;
+            let planes = (0..plane_count)
+                .map(|plane| {
+                    Some((
+                        object.fd_for_plane(plane).ok()?,
+                        object.offset(plane),
+                        object.stride_for_plane(plane),
+                    ))
                 })
-            })
-            .collect()
+                .collect::<Option<Vec<_>>>()
+                .ok_or(Some(chosen))?;
+            let planes = Planes {
+                fourcc,
+                modifier: chosen,
+                width: constraints.width,
+                height: constraints.height,
+                planes,
+            };
+            let imported = Imported::new(gpu, &planes)
+                .inspect_err(|error| tracing::warn!("{error}"))
+                .map_err(|_| Some(chosen))?;
+            let proxy = self.capture.gpu_buffer(&planes).ok_or(None)?;
+            buffers.push(Buffer {
+                proxy,
+                size: (constraints.width, constraints.height),
+                memory: Memory::Gpu(imported),
+            });
+        }
+        Ok(buffers)
     }
 
     fn picture_for(
@@ -630,33 +704,66 @@ impl Recording {
         (even(width), even(height))
     }
 
-    fn reset_encoding_if_incompatible(&mut self) -> Result<(), RecordError> {
-        let Some(taken) = take_incompatible_encoding(
-            &mut self.encoding,
-            &mut self.last_key,
+    fn reset_encoding_if_incompatible(&mut self) -> Result<bool, RecordError> {
+        let action = plan_constraints_action(
+            self.encoding.as_ref().map(Encoding::kind),
             buffers_use_gpu(&self.buffers),
-        ) else {
+            self.mp4.has_video(),
+        );
+        match action {
+            ConstraintsAction::Keep => Ok(false),
+            ConstraintsAction::SwitchReadBackToCpu => {
+                let Some(Encoding::ReadBack { encoder, .. }) = self.encoding.take() else {
+                    return Ok(true);
+                };
+                let Some(picture) = self.picture else {
+                    return Ok(true);
+                };
+                let Some((_, nv12_len)) = nv12_coded_layout(picture) else {
+                    return Ok(true);
+                };
+                self.encoding = Some(Encoding::Cpu {
+                    encoder,
+                    nv12: vec![0; nv12_len],
+                });
+                Ok(false)
+            }
+            ConstraintsAction::Reset => {
+                self.last_key = None;
+                self.flush_taken_gpu_encoding()?;
+                if !self.mp4.has_video() {
+                    self.picture = None;
+                }
+                Ok(false)
+            }
+            ConstraintsAction::Finalize => {
+                tracing::warn!(
+                    "constraints changed buffer memory kind with an incompatible codec track open; finalizing recording"
+                );
+                self.last_key = None;
+                self.flush_taken_gpu_encoding()?;
+                Ok(true)
+            }
+        }
+    }
+
+    fn flush_taken_gpu_encoding(&mut self) -> Result<(), RecordError> {
+        let Some(Encoding::Gpu { mut encoder, .. }) = self.encoding.take() else {
             return Ok(());
         };
-        if let Encoding::Gpu { mut encoder, .. } = taken {
-            if !self.mp4.has_video()
-                && let Some(picture) = self.picture
-                && let Some(config) = encoder.config()
-            {
-                self.mp4.describe_video(Video {
-                    codec: encoder.codec,
-                    width: picture.0,
-                    height: picture.1,
-                    config,
-                });
-            }
-            let left = encoder.finish()?;
-            self.write_video(left)?;
+        if !self.mp4.has_video()
+            && let Some(picture) = self.picture
+            && let Some(config) = encoder.config()
+        {
+            self.mp4.describe_video(Video {
+                codec: VideoCodec::from(encoder.codec),
+                width: picture.0,
+                height: picture.1,
+                config,
+            });
         }
-        if !self.mp4.has_video() {
-            self.picture = None;
-        }
-        Ok(())
+        let left = encoder.finish()?;
+        self.write_video(left)
     }
 
     fn encoding_for(
@@ -701,7 +808,7 @@ impl Recording {
         }
         let picture =
             existing_picture.unwrap_or_else(|| self.picture_for(transform, buffer, cpu::LARGEST));
-        let encoder = Openh264::new(picture, self.options.quality, self.options.rate)?;
+        let encoder = CpuEncoder::new(picture, self.options.quality, self.options.rate)?;
         let (coded, nv12_len) = nv12_coded_layout(picture).ok_or(RecordError::Unreadable)?;
         if let Some(gpu) = gpu {
             let converter = Converter::new(gpu, coded, Depth::Eight)?;
@@ -756,11 +863,11 @@ impl Recording {
         let encoded = self.encode(index, &place, picture, at, key)?;
         if !self.mp4.has_video()
             && let Some((codec, config)) = match &self.encoding {
-                Some(Encoding::Gpu { encoder, .. }) => {
-                    encoder.config().map(|config| (encoder.codec, config))
-                }
+                Some(Encoding::Gpu { encoder, .. }) => encoder
+                    .config()
+                    .map(|config| (VideoCodec::from(encoder.codec), config)),
                 Some(Encoding::ReadBack { encoder, .. } | Encoding::Cpu { encoder, .. }) => {
-                    encoder.config().map(|config| (Codec::H264, config))
+                    encoder.config().map(|config| (encoder.codec(), config))
                 }
                 None => None,
             }
@@ -789,134 +896,4 @@ impl Recording {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{io::Write, os::unix::fs::MetadataExt};
-
-    use super::*;
-
-    fn temp_mp4_path(label: &str) -> PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system time")
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "meridian-recorder-{label}-{}-{unique}.mp4",
-            std::process::id()
-        ))
-    }
-
-    #[test]
-    fn take_incompatible_encoding_resets_on_memory_transition() {
-        let mut gpu_slot = Some(true);
-        let mut last_key = Some(Duration::from_secs(1));
-        assert!(take_incompatible_state(&mut gpu_slot, &mut last_key, |&gpu| gpu, true).is_none());
-        assert_eq!(gpu_slot, Some(true));
-        assert_eq!(last_key, Some(Duration::from_secs(1)));
-
-        assert_eq!(
-            take_incompatible_state(&mut gpu_slot, &mut last_key, |&gpu| gpu, false),
-            Some(true)
-        );
-        assert_eq!(gpu_slot, None);
-        assert_eq!(last_key, None);
-
-        if !meridian_media::cpu::available() {
-            return;
-        }
-        let encoder = Openh264::new((64, 64), Quality::Standard, 30).expect("openh264 encoder");
-        let (_, nv12_len) = nv12_coded_layout((64, 64)).expect("valid 64x64 layout");
-        let mut encoding = Some(Encoding::Cpu {
-            encoder,
-            nv12: vec![0; nv12_len],
-        });
-        let mut last_key = Some(Duration::from_secs(1));
-
-        assert!(take_incompatible_encoding(&mut encoding, &mut last_key, false).is_none());
-        assert!(encoding.is_some());
-        assert_eq!(last_key, Some(Duration::from_secs(1)));
-
-        let taken = take_incompatible_encoding(&mut encoding, &mut last_key, true);
-        assert!(taken.is_some());
-        assert!(encoding.is_none());
-        assert_eq!(last_key, None);
-    }
-
-    #[test]
-    fn checked_frame_sizing_rejects_zero_and_overflow() {
-        assert_eq!(rgba_byte_len(0, 1080), None);
-        assert_eq!(rgba_byte_len(1920, 0), None);
-        assert_eq!(rgba_byte_len(u32::MAX, u32::MAX), None);
-        assert_eq!(rgba_byte_len(1920, 1080), Some(8_294_400));
-
-        assert_eq!(nv12_coded_layout((0, 1080)), None);
-        assert_eq!(nv12_coded_layout((1920, 0)), None);
-        assert_eq!(nv12_coded_layout((u32::MAX, 16)), None);
-        assert_eq!(nv12_coded_layout((16, u32::MAX)), None);
-        assert_eq!(
-            nv12_coded_layout((1920, 1080)),
-            Some(((1920, 1088), 3_133_440))
-        );
-        assert_eq!(
-            nv12_coded_layout((65_536, 65_536)),
-            Some(((65_536, 65_536), 6_442_450_944))
-        );
-    }
-
-    #[test]
-    fn lazy_mp4_leaves_no_file_when_stopped_without_video() {
-        let path = temp_mp4_path("empty-stop");
-        let mut mp4 = Mp4::new(
-            LazyFile::new(path.clone()),
-            Some(Audio {
-                channels: 2,
-                pre_skip: 312,
-            }),
-        );
-        mp4.add_audio(Duration::from_millis(20), vec![1, 2, 3], 960)
-            .expect("audio queued");
-        mp4.finish(Duration::from_secs(1))
-            .expect("finish empty mp4");
-        assert!(
-            !path.exists(),
-            "stopping before any video frame must not leave a 0-byte MP4"
-        );
-    }
-
-    #[test]
-    fn lazy_mp4_writes_private_file_once_video_is_ready() {
-        let path = temp_mp4_path("with-video");
-        let mut mp4 = Mp4::new(LazyFile::new(path.clone()), None);
-        mp4.describe_video(Video {
-            codec: Codec::H264,
-            width: 64,
-            height: 64,
-            config: vec![1, 0x42, 0, 0x1e, 0xff, 0xe1, 0, 1, 0x67, 1, 0, 1, 0x68],
-        });
-        assert!(
-            !path.exists(),
-            "describing video alone must not create an empty file"
-        );
-        mp4.add_video(Duration::ZERO, vec![0, 0, 0, 1, 0x65], true)
-            .expect("add video");
-        mp4.finish(Duration::from_millis(33)).expect("finish mp4");
-
-        let metadata = std::fs::metadata(&path).expect("output mp4 written");
-        assert_eq!(metadata.mode() & 0o777, 0o600);
-        assert!(metadata.len() > 0);
-        std::fs::remove_file(&path).expect("remove temp mp4");
-    }
-
-    #[test]
-    fn lazy_file_unlinks_unflushed_file_on_drop() {
-        let path = temp_mp4_path("unflushed");
-        {
-            let mut file = LazyFile::new(path.clone());
-            file.write_all(b"partial").expect("buffer partial bytes");
-            assert!(path.exists());
-        }
-        assert!(
-            !path.exists(),
-            "dropping an unflushed LazyFile must remove the partial file"
-        );
-    }
-}
+mod tests;

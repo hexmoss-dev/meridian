@@ -16,17 +16,24 @@ use pipewire::{
     core::{CoreRc, Listener, PW_ID_CORE},
     keys,
     main_loop::MainLoopRc,
+    properties::properties,
     spa::{pod::Pod, sys as spa_sys, utils::Direction},
     stream::{StreamFlags, StreamListener, StreamRc, StreamState},
 };
 
 use crate::record::monotonic;
 
+const APP_NAME: &str = "Screen Recording";
 const RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 /// 20 ms, which Opus encodes best.
 pub const PACKET_SAMPLES: usize = 960;
+const PACKET_DURATION: Duration = Duration::from_millis(20);
 const MAX_AHEAD: usize = RATE as usize / 10;
+/// `PipeWire` callback jitter allowance (2 Opus packets = 40 ms) before treating
+/// a paused stream as a suspension gap or flushing an active dual-source stream
+/// whose peer is silent.
+const SILENCE_GAP: Duration = Duration::from_millis(40);
 const BITRATE: i32 = 160_000;
 
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +123,8 @@ impl Drop for Sound {
 
 struct Mixer {
     queues: Vec<VecDeque<f32>>,
+    last_heard: Vec<Option<Duration>>,
+    started_at: Option<Duration>,
     encoder: opus::Encoder,
     packets: mpsc::Sender<Packet>,
     next_at: Option<Duration>,
@@ -123,9 +132,19 @@ struct Mixer {
 
 impl Mixer {
     fn heard(&mut self, source: usize, samples: impl Iterator<Item = f32>) {
-        if self.next_at.is_none() {
-            self.next_at = Some(monotonic());
+        self.heard_at(source, monotonic(), samples);
+    }
+
+    fn heard_at(&mut self, source: usize, now: Duration, samples: impl Iterator<Item = f32>) {
+        if let Some(expected_end) = self.expected_timeline_end()
+            && now.saturating_sub(expected_end) > SILENCE_GAP
+        {
+            self.finish();
+            self.next_at = Some(self.next_at.map_or(now, |next_at| next_at.max(now)));
         }
+        self.started_at.get_or_insert(now);
+        self.next_at.get_or_insert(now);
+        self.last_heard[source] = Some(now);
         self.queues[source].extend(samples);
         let packet = PACKET_SAMPLES * CHANNELS;
         loop {
@@ -133,13 +152,28 @@ impl Mixer {
             if longest < packet {
                 return;
             }
-            if self.queues.iter().any(|queue| queue.len() < packet)
-                && longest < MAX_AHEAD * CHANNELS
-            {
+            if self.waiting_for_active_peer(now, packet) && longest < MAX_AHEAD * CHANNELS {
                 return;
             }
             self.mix_one_packet();
         }
+    }
+
+    fn expected_timeline_end(&self) -> Option<Duration> {
+        let next_at = self.next_at?;
+        let queued_frames = self.queues.iter().map(VecDeque::len).max().unwrap_or(0) / CHANNELS;
+        Some(next_at + frames_duration(queued_frames))
+    }
+
+    fn waiting_for_active_peer(&self, now: Duration, packet: usize) -> bool {
+        let origin = self.started_at.unwrap_or(now);
+        self.queues.iter().enumerate().any(|(index, queue)| {
+            if queue.len() >= packet {
+                return false;
+            }
+            let reference = self.last_heard[index].unwrap_or(origin);
+            now.saturating_sub(reference) <= SILENCE_GAP
+        })
     }
 
     fn finish(&mut self) {
@@ -149,6 +183,11 @@ impl Mixer {
     }
 
     fn mix_one_packet(&mut self) {
+        let mixed = self.mix_packet_samples();
+        self.encode(&mixed);
+    }
+
+    fn mix_packet_samples(&mut self) -> Vec<f32> {
         let packet = PACKET_SAMPLES * CHANNELS;
         let mut mixed = vec![0.0f32; packet];
         for queue in &mut self.queues {
@@ -157,7 +196,10 @@ impl Mixer {
                 *sum += sample;
             }
         }
-        self.encode(&mixed);
+        for sample in &mut mixed {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+        mixed
     }
 
     fn encode(&mut self, mixed: &[f32]) {
@@ -166,12 +208,17 @@ impl Mixer {
             Ok(length) => {
                 data.truncate(length);
                 let at = self.next_at.unwrap_or_else(monotonic);
-                self.next_at = Some(at + Duration::from_millis(20));
+                self.next_at = Some(at + PACKET_DURATION);
                 let _ = self.packets.send(Packet { at, data });
             }
             Err(error) => tracing::warn!("cannot encode sound: {error}"),
         }
     }
+}
+
+fn frames_duration(frames: usize) -> Duration {
+    let nanos = (frames as u128).saturating_mul(1_000_000_000) / u128::from(RATE);
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
 fn run(
@@ -184,7 +231,11 @@ fn run(
     let failed = |error: pipewire::Error| SoundError::PipeWire(error.to_string());
     pipewire::init();
     let main_loop = MainLoopRc::new(None).map_err(failed)?;
-    let context = ContextRc::new(&main_loop, None).map_err(failed)?;
+    let context = ContextRc::new(
+        &main_loop,
+        Some(properties! { *keys::APP_NAME => APP_NAME }),
+    )
+    .map_err(failed)?;
     let core = context.connect_rc(None).map_err(failed)?;
     let _core_listener = attach_core_error_listener(&core, &main_loop);
     let mut encoder = opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio)
@@ -202,6 +253,8 @@ fn run(
     let active_streams = Rc::new(Cell::new(sources.len()));
     let mixer = Rc::new(RefCell::new(Mixer {
         queues: vec![VecDeque::new(); sources.len()],
+        last_heard: vec![None; sources.len()],
+        started_at: None,
         encoder,
         packets: packets.clone(),
         next_at: None,
@@ -243,6 +296,19 @@ fn stream_error_exhausted(errored: &mut bool, active_streams: &Cell<usize>) -> b
     remaining == 0
 }
 
+fn stream_properties(output: bool) -> pipewire::properties::PropertiesBox {
+    let media_name = if output {
+        "Screen recording sound"
+    } else {
+        "Screen recording microphone"
+    };
+    let mut properties =
+        meridian_pipewire::capture_properties("meridian-recorder", media_name, "960/48000", output);
+    properties.insert(*keys::APP_NAME, APP_NAME);
+    properties.insert(*keys::MEDIA_ROLE, "Screen");
+    properties
+}
+
 fn stream(
     core: &CoreRc,
     main_loop: &MainLoopRc,
@@ -251,15 +317,8 @@ fn stream(
     index: usize,
     mixer: &Rc<RefCell<Mixer>>,
 ) -> Result<(StreamRc, StreamListener<()>), pipewire::Error> {
-    let media_name = if output {
-        "Screen recording sound"
-    } else {
-        "Screen recording microphone"
-    };
-    let mut properties =
-        meridian_pipewire::capture_properties("meridian-recorder", media_name, "960/48000", output);
-    properties.insert(*keys::MEDIA_ROLE, "Screen");
-    let stream = StreamRc::new(core.clone(), "meridian-recorder", properties)?;
+    let properties = stream_properties(output);
+    let stream = StreamRc::new(core.clone(), APP_NAME, properties)?;
     let mixer = Rc::clone(mixer);
     let quitting = main_loop.clone();
     let active = Rc::clone(active_streams);
@@ -306,119 +365,4 @@ fn stream(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finish_drains_all_queued_tail_packets_without_truncating() {
-        let packet_samples = PACKET_SAMPLES * CHANNELS;
-        let (tx, rx) = mpsc::channel();
-        let encoder = opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio)
-            .expect("opus encoder");
-        let mut mixer = Mixer {
-            queues: vec![VecDeque::new(); 2],
-            encoder,
-            packets: tx,
-            next_at: Some(Duration::from_secs(1)),
-        };
-
-        // 70 ms on source 0 (< MAX_AHEAD = 100 ms) and 10 ms on source 1:
-        // heard() holds until both sources have a full packet or MAX_AHEAD is reached.
-        let tail_samples = packet_samples * 3 + PACKET_SAMPLES;
-        let tone = (0..tail_samples).map(|i| {
-            let frame = (i / CHANNELS) as f32;
-            (frame * 2.0 * std::f32::consts::PI * 440.0 / RATE as f32).sin() * 0.4
-        });
-        mixer.heard(0, tone);
-        mixer.heard(1, std::iter::repeat_n(0.1f32, PACKET_SAMPLES));
-        assert_eq!(rx.try_iter().count(), 0);
-
-        mixer.finish();
-        let packets: Vec<Packet> = rx.try_iter().collect();
-        assert_eq!(
-            packets.len(),
-            4,
-            "70 ms of queued audio must drain into 4 x 20 ms packets"
-        );
-        for (index, packet) in packets.iter().enumerate() {
-            assert_eq!(
-                packet.at,
-                Duration::from_secs(1) + Duration::from_millis(20 * index as u64)
-            );
-            assert_ne!(packet.data, b"");
-        }
-        assert!(mixer.queues.iter().all(VecDeque::is_empty));
-
-        let mut decoder = opus::Decoder::new(RATE, opus::Channels::Stereo).expect("opus decoder");
-        let mut pcm = vec![0.0f32; packet_samples];
-        for (index, packet) in packets.iter().enumerate() {
-            let frames = decoder
-                .decode_float(&packet.data, &mut pcm, false)
-                .expect("decode packet");
-            assert_eq!(frames, PACKET_SAMPLES);
-            let peak = pcm.iter().map(|sample| sample.abs()).fold(0.0f32, f32::max);
-            assert!(
-                peak > 0.05,
-                "trailing packet {index} must carry audible signal, peak was {peak}"
-            );
-        }
-
-        mixer.finish();
-        assert_eq!(rx.try_iter().count(), 0);
-    }
-
-    #[test]
-    fn dropping_sound_without_stop_signals_and_joins_thread() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-
-        let (_tx, rx) = mpsc::channel();
-        let (stop, stopping) = pipewire::channel::channel();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let exited = Arc::new(AtomicBool::new(false));
-        let exited_worker = Arc::clone(&exited);
-
-        let thread = thread::spawn(move || {
-            pipewire::init();
-            let main_loop = MainLoopRc::new(None).expect("main loop");
-            let quitting = main_loop.clone();
-            let _stopping = stopping.attach(main_loop.loop_(), move |()| quitting.quit());
-            ready_tx.send(()).expect("notify sound loop started");
-            main_loop.run();
-            exited_worker.store(true, Ordering::Release);
-        });
-
-        ready_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("sound loop started");
-
-        let sound = Sound {
-            packets: rx,
-            stop,
-            thread: Some(thread),
-            pre_skip: 0,
-        };
-        drop(sound);
-
-        assert!(
-            exited.load(Ordering::Acquire),
-            "dropping Sound must quit the PipeWire loop and join its thread"
-        );
-    }
-
-    #[test]
-    fn stream_error_exhausted_quits_only_when_last_stream_fails() {
-        let active = Cell::new(2);
-        let mut first = false;
-        let mut second = false;
-
-        assert!(!stream_error_exhausted(&mut first, &active));
-        assert_eq!(active.get(), 1);
-        assert!(!stream_error_exhausted(&mut first, &active));
-        assert_eq!(active.get(), 1);
-        assert!(stream_error_exhausted(&mut second, &active));
-        assert_eq!(active.get(), 0);
-    }
-}
+mod tests;

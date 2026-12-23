@@ -14,12 +14,17 @@ use std::{
         unix::{fs::MetadataExt, net::UnixStream},
     },
     path::{Path, PathBuf},
-    process::{Child, Stdio},
+    process::{Child, Command, Stdio},
     sync::mpsc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
+use meridian_media::{
+    container::VideoCodec,
+    mp4::Mp4Index,
+    vpx::{VpxCodec, VpxDecoder},
+};
 use meridian_testing::{Session, Window};
 use openh264::{OpenH264API, decoder::Decoder, formats::YUVSource};
 use rustix::{
@@ -684,4 +689,111 @@ fn stopping_before_any_frame_leaves_no_empty_mp4() {
             "an early stop must never leave a 0-byte MP4"
         );
     }
+}
+
+#[test]
+fn sigterm_finalizes_a_decodable_mp4() {
+    let (session, _window) = session_with_red_window();
+    let path = session.directory().join("sigterm.mp4");
+    let mut child = session
+        .command(env!("CARGO_BIN_EXE_meridian-recorder"))
+        .args(["--output", "HEADLESS-1", "--cpu"])
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the recorder runs");
+    thread::sleep(Duration::from_secs(1));
+
+    let pid = child.id().to_string();
+    let sent = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("kill command runs");
+    assert!(sent.success(), "sending SIGTERM failed: {sent}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll child") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("recorder did not finalize on SIGTERM within 10s");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        status.success(),
+        "recorder exited abnormally on SIGTERM: {status}"
+    );
+
+    let (index, mut file) = Mp4Index::open(&path).expect("SIGTERM leaves a valid MP4");
+    assert_ne!(
+        index.video.samples,
+        [],
+        "SIGTERM recording must contain flushed video frames"
+    );
+    let mut sample = Vec::new();
+    index
+        .read_video_annex_b(&mut file, 0, true, &mut sample)
+        .expect("read first video sample");
+    assert_ne!(sample, b"");
+}
+
+#[test]
+fn missing_openh264_falls_back_to_software_vp9_mp4() {
+    let (session, _window) = session_with_red_window();
+    let path = session.directory().join("vp9-fallback.mp4");
+    let blocked_dir = session.directory().join("no-openh264");
+    fs::create_dir_all(&blocked_dir).expect("create blocked lib dir");
+    for name in ["libopenh264.so.8", "libopenh264.so.7", "libopenh264.so"] {
+        fs::write(blocked_dir.join(name), b"").expect("write invalid openh264 stub");
+    }
+    let ld_library_path = match std::env::var("LD_LIBRARY_PATH") {
+        Ok(existing) if !existing.is_empty() => format!("{}:{existing}", blocked_dir.display()),
+        _ => blocked_dir.display().to_string(),
+    };
+
+    let child = session
+        .command(env!("CARGO_BIN_EXE_meridian-recorder"))
+        .env("LD_LIBRARY_PATH", ld_library_path)
+        .args(["--output", "HEADLESS-1", "--cpu"])
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the recorder runs");
+    let recorder = Recorder {
+        child,
+        path: path.clone(),
+    };
+    thread::sleep(Duration::from_secs(1));
+    let _bytes = recorder.stop();
+
+    let (index, mut file) = Mp4Index::open(&path).expect("fallback recording parses as MP4");
+    assert_eq!(index.video.codec, VideoCodec::Vp9);
+    assert_eq!((index.video.width, index.video.height), (960, 640));
+    assert_ne!(index.video.samples, []);
+
+    let mut packet = Vec::new();
+    index
+        .read_video_annex_b(&mut file, 0, true, &mut packet)
+        .expect("read first VP9 sample");
+    let mut decoder = VpxDecoder::new(VpxCodec::Vp9).expect("VP9 decoder");
+    let mut saw_red = false;
+    decoder
+        .decode_each(&packet, |planes| {
+            let (x, y) = (480usize, 320usize);
+            let luma = planes.luma.samples[y * planes.luma.stride + x];
+            let chroma = planes.chroma.expect("4:2:0 chroma");
+            let blue = chroma[0].samples[(y / 2) * chroma[0].stride + (x / 2)];
+            let red = chroma[1].samples[(y / 2) * chroma[1].stride + (x / 2)];
+            assert!(luma.abs_diff(63) <= 10, "VP9 luma {luma}");
+            assert!(blue.abs_diff(102) <= 10, "VP9 blue difference {blue}");
+            assert!(red.abs_diff(240) <= 10, "VP9 red difference {red}");
+            saw_red = true;
+            Ok(())
+        })
+        .expect("VP9 sample decodes cleanly");
+    assert!(saw_red, "VP9 decoder produced a picture");
 }
