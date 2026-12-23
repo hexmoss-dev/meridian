@@ -910,6 +910,7 @@ impl<M> Shell<M> {
 struct Drawn {
     ids: Ids,
     size: Option<(u32, u32)>,
+    window_shape: Option<(bool, bool, bool)>,
     root: Option<NodeId>,
     fingers: Fingers,
     focus: Focus,

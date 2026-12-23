@@ -35,6 +35,7 @@ impl Drawn {
         }
         self.prepare_frame(&on, root, display, typesetter);
         let resized = on.snap_on_resize && self.size.is_some_and(|was| was != on.size);
+        let snap_reshape = on.snap_layout && !on.track_arrivals;
         let mut edits = Vec::new();
         if self.size != Some(on.size) {
             edits.push(Edit::Size { width, height });
@@ -63,23 +64,18 @@ impl Drawn {
                 selection: style.selection(),
                 link: style.accent.color,
                 default_link: style.accent.color,
-                transition: corner_morph.filter(|_| !resized),
+                transition: corner_morph.filter(|_| !resized && !snap_reshape),
                 recolor: None,
                 parent_fade: None,
                 held: false,
                 hover_revealed: false,
                 afresh: prev_style != Some(*style),
-                leaving: if scheme_changed {
-                    crate::draw::Leaving::Canceled
-                } else if resized {
-                    crate::draw::Leaving::Resize
-                } else {
-                    crate::draw::Leaving::Allowed
-                },
+                leaving: frame_leaving(scheme_changed, snap_reshape, resized),
                 mode: DrawMode {
                     pace: self.fingers.motion_pace(),
                     track_arrivals: on.track_arrivals,
                     snap_layout: on.snap_layout || resized,
+                    snap_resize_transitions: snap_reshape,
                     snap_color: style_changed,
                     corner_morph,
                 },
@@ -91,7 +87,7 @@ impl Drawn {
             for node in gone.drain(..) {
                 drawing.forget(node);
             }
-            if scheme_changed {
+            if scheme_changed || snap_reshape {
                 drawing.cancel_transitions(root);
             } else if resized {
                 drawing.cancel_layout_transitions(root);
@@ -154,6 +150,16 @@ impl Drawn {
         if self.text_input.tell(root, &self.focus, typesetter) {
             display.flush();
         }
+    }
+}
+
+fn frame_leaving(scheme_changed: bool, snap_reshape: bool, resized: bool) -> crate::draw::Leaving {
+    if scheme_changed || snap_reshape {
+        crate::draw::Leaving::Canceled
+    } else if resized {
+        crate::draw::Leaving::Resize
+    } else {
+        crate::draw::Leaving::Allowed
     }
 }
 

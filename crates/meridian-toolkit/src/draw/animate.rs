@@ -334,7 +334,9 @@ impl Drawing<'_> {
             .transition
             .or_else(|| implicit_resize_transition(node))
             .or_else(|| implicit_panel_transition(node));
-        if self.mode.snap_layout && resize_transition_spec(node).is_none() {
+        if self.mode.snap_layout
+            && (self.mode.snap_resize_transitions || resize_transition_spec(node).is_none())
+        {
             node.sent.transition = spec.map(|(_, key)| (key, None));
             node.sent.fold_transition = None;
             return inherited;
