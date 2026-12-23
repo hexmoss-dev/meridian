@@ -1,11 +1,14 @@
 //! Popover, context menu, and tooltip attachment lifecycle on [`Node`].
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use meridian_canvas::NodeId;
+use meridian_style::Style;
 
 use super::Node;
 use crate::view::{PopoverOptions, Side, View};
+
+pub(crate) type PopoverStyler<'a, M> = &'a dyn Fn(Option<NodeId>, &mut View<M>);
 
 const TOOLTIP_GAP: f32 = 4.0;
 
@@ -24,8 +27,12 @@ pub(crate) struct Popover<M> {
 }
 
 impl<M> Popover<M> {
-    fn new(popover: crate::view::Popover<M>, options: PopoverOptions<M>) -> Box<Self> {
-        let mut root = Node::new(*popover.root);
+    fn new(
+        popover: crate::view::Popover<M>,
+        options: PopoverOptions<M>,
+        styler: Option<PopoverStyler<'_, M>>,
+    ) -> Box<Self> {
+        let mut root = Node::new_with_popover_styler(*popover.root, styler);
         root.arrived();
         Box::new(Self {
             side: popover.side,
@@ -114,8 +121,9 @@ impl<M> Node<M> {
         &mut self,
         popover: Option<crate::view::Popover<M>>,
         options: Option<Box<PopoverOptions<M>>>,
+        styler: Option<PopoverStyler<'_, M>>,
     ) {
-        let Some(new) = popover else {
+        let Some(mut new) = popover else {
             let keep_lazy = self.popover.as_ref().is_some_and(|open| {
                 open.lazy
                     && (open.builtin_text
@@ -130,6 +138,13 @@ impl<M> Node<M> {
             self.closed_popover = None;
             return;
         };
+        if !new.styled
+            && let Some(style_popover) = styler
+        {
+            let anchor = self.sent.group.as_ref().map(|(id, _)| *id);
+            style_popover(anchor, &mut new.root);
+            new.styled = true;
+        }
         let options = options.map_or_else(PopoverOptions::default, |options| *options);
         if !options.owned {
             self.closed_popover = None;
@@ -149,10 +164,70 @@ impl<M> Node<M> {
             Some(popover) => {
                 popover.side = new.side;
                 popover.options = options;
-                popover.root.update(*new.root, &mut popover.gone);
+                popover
+                    .root
+                    .update_with_popover_styler(*new.root, &mut popover.gone, styler);
             }
-            None => *slot = Some(Popover::new(new, options)),
+            None => *slot = Some(Popover::new(new, options, styler)),
         }
+    }
+
+    /// Rebuilds an already-open lazy popover or context menu at `anchor` in
+    /// `style` (used when dynamic shell glass polarity flips while open).
+    pub(crate) fn restyle_lazy_popover(
+        &mut self,
+        anchor: NodeId,
+        style: &Style,
+        text_actions: &Rc<RefCell<Vec<(NodeId, crate::focus::TextAction)>>>,
+    ) -> bool
+    where
+        M: Clone + 'static,
+    {
+        if crate::input::id_of(self) == Some(anchor) {
+            let Some(builtin_text) = self
+                .popover
+                .as_ref()
+                .filter(|open| open.lazy)
+                .map(|open| open.builtin_text)
+            else {
+                return false;
+            };
+            let rebuilt = crate::density::with_style(style, || {
+                if builtin_text {
+                    crate::focus::text_capabilities(self, anchor).map(|caps| {
+                        let mut view =
+                            crate::focus::build_text_context_menu(caps, anchor, text_actions);
+                        view.in_style(style);
+                        view
+                    })
+                } else if let Some(build) = self
+                    .handlers
+                    .get()
+                    .and_then(|h| h.context_menu.as_ref())
+                    .cloned()
+                {
+                    Some(build(Some(style)))
+                } else {
+                    self.handlers
+                        .get()
+                        .and_then(|h| h.lazy_popover.as_ref())
+                        .map(|lazy| (lazy.build)(Some(style)))
+                }
+            });
+            let Some(view) = rebuilt else {
+                return false;
+            };
+            if let Some(popover) = &mut self.popover {
+                popover.root.update(view, &mut popover.gone);
+                self.sent.subtree_clean = false;
+                self.sum();
+                return true;
+            }
+            return false;
+        }
+        self.children
+            .iter_mut()
+            .any(|child| child.restyle_lazy_popover(anchor, style, text_actions))
     }
 
     pub(crate) fn open_context_menu(&mut self, menu: crate::input::ContextMenuOpen) -> bool {
@@ -163,7 +238,7 @@ impl<M> Node<M> {
                 .and_then(|h| h.context_menu.as_ref())
                 .cloned()
             {
-                let view = make();
+                let view = make(None);
                 self.popover = Some(Popover::context_menu(
                     view, menu.local, menu.keyed, menu.touch, false,
                 ));
@@ -265,7 +340,7 @@ impl<M> Node<M> {
                     .and_then(|h| h.lazy_popover.as_ref())
                     .map(|lazy| (lazy.side, Rc::clone(&lazy.build), lazy.dismissed.clone()))
             {
-                self.popover = Some(Popover::lazy_owned(side, build(), dismissed, keyed));
+                self.popover = Some(Popover::lazy_owned(side, build(None), dismissed, keyed));
                 self.sent.subtree_clean = false;
                 self.sum();
                 return true;

@@ -52,6 +52,7 @@ impl<M: 'static> View<M> {
             popover: self.popover.map(|popover| Popover {
                 side: popover.side,
                 root: Box::new(popover.root.mapped_meta(told, meta)),
+                styled: popover.styled,
             }),
             popover_options: self
                 .popover_options
@@ -326,7 +327,8 @@ fn handlers<M: 'static, N: 'static>(
         hover: handlers.hover.map(|hover| owned(hover, told)),
         context_menu: handlers.context_menu.map(|menu| {
             let told = Rc::clone(told);
-            let mapped: Rc<dyn Fn() -> View<N>> = Rc::new(move || menu().mapped_meta(&told, meta));
+            let mapped: crate::view::handlers::LazyViewBuilder<N> =
+                Rc::new(move |style| menu(style).mapped_meta(&told, meta));
             mapped
         }),
         lazy_popover: handlers.lazy_popover.map(|lazy| {
@@ -334,7 +336,7 @@ fn handlers<M: 'static, N: 'static>(
             let build = lazy.build;
             crate::view::LazyPopover {
                 side: lazy.side,
-                build: Rc::new(move || build().mapped_meta(&told_build, meta)),
+                build: Rc::new(move |style| build(style).mapped_meta(&told_build, meta)),
                 dismissed: lazy.dismissed.map(|m| told(m)),
             }
         }),

@@ -411,8 +411,8 @@ fn expected_light_glass_with_luma(
     let u = ((c - 0.5) * 2.0).clamp(0.0, 1.0);
     let hi_c = u * u * (3.0 - 2.0 * u);
     let bright_curve_t = c * (0.28 + 0.72 * c);
-    let floor_l = 0.80 + (0.24 - 0.80) * c;
-    let bright_veil = 0.10 + (0.01 - 0.10) * bright_curve_t + (0.005 - 0.01) * hi_c;
+    let floor_l = 0.80 + (0.225 - 0.80) * c;
+    let bright_veil = 0.06 + (0.01 - 0.06) * bright_curve_t + (0.005 - 0.01) * hi_c;
     let floor_curve = floor_l + 0.10 * el;
     let bright_curve = el + (1.0 - el) * bright_veil;
     let h = (0.10 - (floor_curve - bright_curve).abs()).max(0.0) / 0.10;

@@ -4,6 +4,7 @@ mod button_layout;
 mod desktop_settings;
 mod dialogs;
 mod driving;
+mod dynamic_glass;
 mod entry;
 mod files;
 mod hig;

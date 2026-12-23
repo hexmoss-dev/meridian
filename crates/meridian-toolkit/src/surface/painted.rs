@@ -96,15 +96,18 @@ impl Painted {
         }
     }
 
-    /// Has what is behind all of it, `size` large, measured from now on,
-    /// or no longer with none; committed at once, there being nothing else
-    /// to commit with it.
-    pub(super) fn gauge(&self, size: Option<(u32, u32)>) {
+    /// Measures backdrop lightness over `rect` (`x, y, width, height` in
+    /// surface-local logical pixels), or stops measuring when `None`;
+    /// committed at once, there being nothing else to commit with it.
+    pub(super) fn gauge_rect(&self, rect: Option<(f64, f64, f64, f64)>) {
         let Some(canvas) = self.compositor(6) else {
             return;
         };
-        let (width, height) = size.unwrap_or_default();
-        canvas.gauge(0.0, 0.0, f64::from(width), f64::from(height));
+        let (x, y, width, height) = rect.unwrap_or((0.0, 0.0, 0.0, 0.0));
+        canvas.gauge(x, y, width, height);
+        if rect.is_none() {
+            self.told().behind = None;
+        }
         self.surface.commit();
         self.display.flush();
     }

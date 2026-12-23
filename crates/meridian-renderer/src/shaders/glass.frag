@@ -87,9 +87,9 @@ const float DARKEST_UNDER_CLEAR_DARK = 0.005;
 // WCAG AA >= 4.5:1 over pure black) and opens smoothly from 50% -> 100% into
 // clear crystal glass while staying virtually clear on bright backdrops.
 const float LIGHT_DARK_VEIL = 0.80;
-const float LIGHT_DARK_MID_VEIL = 0.24;
-const float LIGHT_DARK_CLEAR_VEIL = 0.24;
-const float LIGHT_BRIGHT_VEIL = 0.10;
+const float LIGHT_DARK_MID_VEIL = 0.225;
+const float LIGHT_DARK_CLEAR_VEIL = 0.225;
+const float LIGHT_BRIGHT_VEIL = 0.06;
 const float LIGHT_BRIGHT_MID_VEIL = 0.01;
 const float LIGHT_BRIGHT_CLEAR_VEIL = 0.005;
 const float LIGHT_FLOOR_SLOPE = 0.10;

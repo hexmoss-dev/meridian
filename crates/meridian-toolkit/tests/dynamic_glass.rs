@@ -1,0 +1,316 @@
+use std::time::{Duration, Instant};
+
+use meridian_testing::{Session, wait_until};
+use meridian_toolkit::{
+    Align, Context, Display, Paint, Side, View, WidgetLayout, WidgetLook, column, empty, overlay,
+    style::{self, Scheme, Tier},
+    surface::{
+        Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
+        WidgetMaterial, layer,
+    },
+};
+
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+const MID_GRAY: [f32; 4] = [0.55, 0.55, 0.55, 1.0];
+
+fn run_until(what: &str, mut done: impl FnMut() -> bool) {
+    wait_until(what, || {
+        crate::looping::turn();
+        done()
+    });
+}
+
+fn turn_for(duration: Duration) {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        crate::looping::turn();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn is_dark_ink([r, g, b]: [u8; 3]) -> bool {
+    r <= 0x24 && g <= 0x24 && b <= 0x24
+}
+
+fn is_white_ink([r, g, b]: [u8; 3]) -> bool {
+    r >= 0xF0 && g >= 0xF0 && b >= 0xF0
+}
+
+fn is_light_opaque_ink([r, g, b]: [u8; 3]) -> bool {
+    r >= 0xD0 && g >= 0xD0 && b >= 0xD0
+}
+
+#[derive(Clone)]
+enum CardMsg {
+    Backdrop([f32; 4]),
+    Glass(bool),
+}
+
+struct DynamicCard {
+    backdrop: [f32; 4],
+    glass: bool,
+}
+
+impl Component for DynamicCard {
+    type Message = CardMsg;
+
+    fn update(&mut self, message: CardMsg) {
+        match message {
+            CardMsg::Backdrop(color) => self.backdrop = color,
+            CardMsg::Glass(glass) => self.glass = glass,
+        }
+    }
+
+    fn choices(&self, session: style::Choices) -> style::Choices {
+        style::Choices {
+            scheme: Scheme::Dark,
+            glass: self.glass,
+            ..session
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<CardMsg>> {
+        let swatch = empty()
+            .min_size(40.0, 40.0)
+            .background(Paint::Foreground(1.0))
+            .align(Align::Center, Align::Center);
+        let card = overlay![swatch]
+            .min_size(240.0, 160.0)
+            .radius(20.0)
+            .part(Tier::Card);
+        vec![
+            layer(
+                "backdrop",
+                LayerOptions::new()
+                    .layer(Layer::Background)
+                    .anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right)
+                    .exclusive_zone(-1)
+                    .namespace("test-backdrop"),
+                empty().background(self.backdrop),
+            ),
+            layer(
+                "card",
+                LayerOptions::new()
+                    .layer(Layer::Overlay)
+                    .anchor(Anchor::Top | Anchor::Left)
+                    .margins([40, 0, 0, 40])
+                    .keyboard(KeyboardInteractivity::None)
+                    .namespace("test-card"),
+                card,
+            ),
+        ]
+    }
+}
+
+#[test]
+fn dynamic_shell_glass_adapts_ink_to_backdrop_and_reverts_when_glass_disabled() {
+    let session = Session::builder().dark().glass().start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).unwrap();
+        let app = Running::new(&display, |_| DynamicCard {
+            backdrop: WHITE,
+            glass: true,
+        });
+        let sender = app.sender();
+        // Swatch center inside the 240x160 card at (40, 40).
+        let swatch = || compositor.screenshot().pixel(160, 120);
+
+        run_until(
+            "dark theme glass flips ink dark over bright white backdrop",
+            || is_dark_ink(swatch()),
+        );
+
+        // Mid-gray (~140/255) sits inside the 123..=157 hysteresis band and must
+        // hold dark ink without flickering back to white.
+        sender.send(CardMsg::Backdrop(MID_GRAY));
+        turn_for(Duration::from_millis(250));
+        compositor.settle();
+        assert!(
+            is_dark_ink(swatch()),
+            "hysteresis must hold dark ink inside 123..=157, got {:02x?}",
+            swatch()
+        );
+
+        // Switching to a pure black backdrop flips ink back to white.
+        sender.send(CardMsg::Backdrop(BLACK));
+        run_until("glass flips ink white over dark backdrop", || {
+            is_white_ink(swatch())
+        });
+
+        // Mid-gray from white ink must hold white ink without flickering.
+        sender.send(CardMsg::Backdrop(MID_GRAY));
+        turn_for(Duration::from_millis(250));
+        compositor.settle();
+        assert!(
+            is_white_ink(swatch()),
+            "hysteresis must hold white ink inside 123..=157, got {:02x?}",
+            swatch()
+        );
+
+        // Flip dark again over white, then turn glass off: opaque Dark theme
+        // must immediately restore light foreground ink.
+        sender.send(CardMsg::Backdrop(WHITE));
+        run_until(
+            "glass flips ink dark over white before disabling glass",
+            || is_dark_ink(swatch()),
+        );
+        sender.send(CardMsg::Glass(false));
+        run_until("disabling glass reverts to static dark opaque ink", || {
+            is_light_opaque_ink(swatch())
+        });
+    })
+    .unwrap();
+}
+
+struct SplitBarAndPopup;
+
+impl Component for SplitBarAndPopup {
+    type Message = ();
+
+    fn update(&mut self, (): ()) {}
+
+    fn choices(&self, session: style::Choices) -> style::Choices {
+        style::Choices {
+            scheme: Scheme::Dark,
+            glass: true,
+            ..session
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<()>> {
+        let backdrop: View<()> = column![
+            empty().min_size(0.0, 80.0).expand_width().background(BLACK),
+            empty().expand().background(WHITE),
+        ]
+        .into();
+        let popup_swatch = empty()
+            .min_size(40.0, 40.0)
+            .background(Paint::Foreground(1.0))
+            .align(Align::Center, Align::Center);
+        let popup_card = overlay![popup_swatch]
+            .min_size(240.0, 140.0)
+            .radius(20.0)
+            .part(Tier::Card);
+        let bar_swatch = empty()
+            .min_size(32.0, 24.0)
+            .background(Paint::Foreground(1.0))
+            .align(Align::Center, Align::Center);
+        let anchor = overlay![bar_swatch]
+            .min_size(240.0, 40.0)
+            .part(Tier::Bar)
+            .popover(Side::Bottom, popup_card)
+            .popover_offset(0.0, 60.0);
+        vec![
+            layer(
+                "split-backdrop",
+                LayerOptions::new()
+                    .layer(Layer::Background)
+                    .anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right)
+                    .exclusive_zone(-1)
+                    .namespace("test-split"),
+                backdrop,
+            ),
+            layer(
+                "top-bar",
+                LayerOptions::new()
+                    .layer(Layer::Top)
+                    .anchor(Anchor::Top | Anchor::Left)
+                    .margins([10, 0, 0, 120])
+                    .keyboard(KeyboardInteractivity::None)
+                    .namespace("test-bar"),
+                anchor,
+            ),
+        ]
+    }
+}
+
+#[test]
+fn shell_popup_adapts_glass_polarity_independently_of_parent_bar() {
+    let session = Session::builder().dark().glass().start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).unwrap();
+        let _app = Running::new(&display, |_| SplitBarAndPopup);
+        // Bar sits at x=120..360, y=10..50 (over black top band); swatch center at (240, 30).
+        // Popup drops 60 px below bar bottom -> y=110..250 (over white band); swatch center at (240, 180).
+        run_until(
+            "parent bar keeps white ink while popup over white backdrop flips to dark ink",
+            || {
+                let shot = compositor.screenshot();
+                is_white_ink(shot.pixel(240, 30)) && is_dark_ink(shot.pixel(240, 180))
+            },
+        );
+    })
+    .unwrap();
+}
+
+struct IntraCanvasGlass;
+
+impl Component for IntraCanvasGlass {
+    type Message = ();
+
+    fn update(&mut self, (): ()) {}
+
+    fn choices(&self, session: style::Choices) -> style::Choices {
+        style::Choices {
+            scheme: Scheme::Dark,
+            glass: true,
+            ..session
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<()>> {
+        let swatch = empty()
+            .min_size(40.0, 40.0)
+            .background(Paint::Foreground(1.0))
+            .align(Align::Center, Align::Center);
+        let card = overlay![swatch]
+            .min_size(240.0, 160.0)
+            .radius(20.0)
+            .part(Tier::Card)
+            .align(Align::Center, Align::Center);
+        // Bright intra-canvas backdrop drawn under the glass card (matching Lock
+        // Screen wallpaper / Screenshot frozen image / Polkit scrim structure).
+        let canvas = overlay![empty().background(WHITE), card];
+        vec![
+            layer(
+                "dark-under",
+                LayerOptions::new()
+                    .layer(Layer::Background)
+                    .anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right)
+                    .exclusive_zone(-1)
+                    .namespace("test-dark-under"),
+                empty().background(BLACK),
+            ),
+            layer(
+                "intra-canvas",
+                LayerOptions::new()
+                    .layer(Layer::Overlay)
+                    .anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right)
+                    .exclusive_zone(-1)
+                    .keyboard(KeyboardInteractivity::None)
+                    .namespace("test-intra-canvas"),
+                canvas,
+            ),
+        ]
+    }
+}
+
+#[test]
+fn intra_canvas_backdrop_is_gauged_for_shell_glass_overlay() {
+    let session = Session::builder().dark().glass().start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).unwrap();
+        let _app = Running::new(&display, |_| IntraCanvasGlass);
+        let output = &compositor.outputs()[0];
+        let (cx, cy) = (output.width / 2, output.height / 2);
+        run_until(
+            "intra-canvas white backdrop flips shell glass card to dark ink",
+            || is_dark_ink(compositor.screenshot().pixel(cx, cy)),
+        );
+    })
+    .unwrap();
+}

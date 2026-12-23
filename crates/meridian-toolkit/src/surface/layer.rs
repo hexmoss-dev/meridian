@@ -29,14 +29,6 @@ impl LayerSurface {
         self.painted.told().covered
     }
 
-    pub(crate) fn gauge(&self, size: Option<(u32, u32)>) {
-        self.painted.gauge(size);
-    }
-
-    pub(crate) fn behind(&self) -> Option<u32> {
-        self.painted.told().behind
-    }
-
     pub(crate) fn tint(&self, asked: Option<(u32, u32, u32)>) {
         self.painted.tint(asked);
     }

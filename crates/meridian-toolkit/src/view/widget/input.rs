@@ -573,7 +573,7 @@ pub trait WidgetInput: Widget {
         menu: impl Fn() -> W + 'static,
     ) -> Self {
         self.with_view(move |mut view| {
-            view.handlers_mut().context_menu = Some(Rc::new(move || menu().into()));
+            view.handlers_mut().context_menu = Some(Rc::new(move |_| menu().into()));
             view
         })
     }

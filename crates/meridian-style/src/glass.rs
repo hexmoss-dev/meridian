@@ -1,4 +1,100 @@
-use crate::{Color, Scheme, Shadow, Signal, Style, WHITE, alpha, black, rgb, shadow, white};
+use crate::{
+    Choices, Color, Scheme, Shadow, Signal, Style, WHITE, alpha, black, rgb, shadow, white,
+};
+
+/// Backdrop lightness (`0..=255`, ~0.62) at or above which dynamic shell glass
+/// flips to dark ink (`#121212`) over bright backdrops.
+pub const GLASS_DARK_INK_THRESHOLD: u8 = 158;
+/// Backdrop lightness (`0..=255`, ~0.48) at or below which dynamic shell glass
+/// flips to white ink (`#ffffff`) over dark, mid, or vivid backdrops.
+pub const GLASS_LIGHT_INK_THRESHOLD: u8 = 122;
+
+const LIGHT_GLASS_INK: Color = rgb(0x121212, 1.0);
+
+/// Resolves whether a dynamic shell glass surface uses dark ink (`true`) or
+/// white ink (`false`) for a measured backdrop `light` (`0..=255`).
+///
+/// Inside `123..=157`, `previous` is held so moving windows or animations do
+/// not flicker across the midpoint; before any reading (`previous == None`),
+/// `default_dark_ink` seeds the band.
+#[must_use]
+pub const fn glass_polarity(previous: Option<bool>, light: u8, default_dark_ink: bool) -> bool {
+    if light >= GLASS_DARK_INK_THRESHOLD {
+        true
+    } else if light <= GLASS_LIGHT_INK_THRESHOLD {
+        false
+    } else {
+        match previous {
+            Some(dark_ink) => dark_ink,
+            None => default_dark_ink,
+        }
+    }
+}
+
+/// Per-surface hysteresis tracker for dynamic shell glass ink polarity.
+///
+/// Before the first backdrop reading arrives, surfaces follow their active
+/// theme polarity so opening never flashes. When `style.glass` is `false`
+/// (opaque mode or in-app chrome), dynamic polarity is bypassed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BackdropPolarity {
+    dark_ink: Option<bool>,
+}
+
+impl BackdropPolarity {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { dark_ink: None }
+    }
+
+    /// Clears the last measured polarity so the surface falls back to the
+    /// static theme until a fresh reading arrives.
+    pub fn reset(&mut self) {
+        self.dark_ink = None;
+    }
+
+    /// Last measured ink polarity, if any reading has arrived while glass was on.
+    #[must_use]
+    pub const fn measured(self) -> Option<bool> {
+        self.dark_ink
+    }
+
+    /// Resolved ink polarity for `style` (`true` for dark `#121212` ink,
+    /// `false` for white ink).
+    #[must_use]
+    pub const fn dark_ink(self, style: &Style) -> bool {
+        let theme_dark_ink = matches!(style.scheme, Scheme::Light);
+        if !style.glass {
+            return theme_dark_ink;
+        }
+        match self.dark_ink {
+            Some(dark_ink) => dark_ink,
+            None => theme_dark_ink,
+        }
+    }
+
+    /// Feeds a compositor `behind(light)` reading (`0..=255`), returning `true`
+    /// when the resolved ink polarity for `style` changed.
+    pub fn update(&mut self, style: &Style, light: u8) -> bool {
+        if !style.glass {
+            self.dark_ink = None;
+            return false;
+        }
+        let before = self.dark_ink(style);
+        let next = glass_polarity(self.dark_ink, light, matches!(style.scheme, Scheme::Light));
+        self.dark_ink = Some(next);
+        before != next
+    }
+
+    /// Returns `style` adapted to this surface's resolved backdrop polarity.
+    #[must_use]
+    pub fn style_for(self, style: &Style) -> Style {
+        if !style.glass {
+            return *style;
+        }
+        style.for_glass_polarity(self.dark_ink(style))
+    }
+}
 
 /// What a part of glass is, which sets how far what is behind is blurred
 /// and how the part is tinted and lifted.
@@ -70,18 +166,58 @@ pub struct Inset {
 }
 
 impl Style {
+    /// Adapts a shell glass style to `dark_ink` (`true` for dark `#121212` ink
+    /// over bright backdrops, `false` for white ink over dark/mid/vivid
+    /// backdrops), updating foreground text, dimmed ink, inset rims, controls,
+    /// and glass backdrop contrast together.
+    ///
+    /// Returns `*self` unchanged when `self.glass` is `false` (opaque mode or
+    /// in-app chrome).
+    #[must_use]
+    pub fn for_glass_polarity(&self, dark_ink: bool) -> Self {
+        if !self.glass {
+            return *self;
+        }
+        let scheme = if dark_ink {
+            Scheme::Light
+        } else {
+            Scheme::Dark
+        };
+        if self.scheme == scheme {
+            return *self;
+        }
+        Self::new(Choices {
+            scheme,
+            accent: self.accent_rgb,
+            glass: self.glass,
+            glass_apps: self.glass_apps,
+            glass_apps_active_only: self.glass_apps_active_only,
+            app: false,
+            glass_tint: self.glass_tint,
+            surface_tint: self.surface_tint,
+            glass_clarity: self.glass_clarity,
+            glass_apps_clarity: self.glass_apps_clarity,
+            corner_scale: self.corner_scale,
+            simple_corners: self.simple_corners,
+            shadows: self.shadows_enabled,
+            density: self.density,
+            inline_submenus: self.inline_submenus,
+            colored_window_buttons: self.colored_window_buttons,
+            ..Choices::default()
+        })
+    }
+
     pub fn glass(&self, tier: Tier) -> Glass {
         let light = self.scheme == Scheme::Light;
         let clarity = self.glass_clarity;
-        let u = ((clarity - 0.5) * 2.0).clamp(0.0, 1.0);
-        let crystal = u * u * (3.0 - 2.0 * u);
+        let neutral_alpha = 0.08 - 0.07 * clarity;
         let background = match (tier, light) {
             (Tier::Dialog, false) => rgb(0x232427, 0.52),
             (Tier::Dialog, true) => rgb(0xf9fafc, 0.7),
             (Tier::Backdrop, false) => rgb(0x17181b, 0.22),
             (Tier::Backdrop, true) => rgb(0xf9fafc, 0.08),
-            (_, false) => rgb(0x0c0d10, 0.10 - 0.08 * clarity - 0.01 * crystal),
-            (_, true) => rgb(0xf9fafc, 0.10 - 0.08 * clarity - 0.01 * crystal),
+            (_, false) => rgb(0x0c0d10, neutral_alpha),
+            (_, true) => rgb(0xf9fafc, neutral_alpha),
         };
         Glass {
             frost: match tier {
@@ -95,7 +231,7 @@ impl Style {
                 within_glass(self.accent.background, light),
                 self.glass_tint,
             ),
-            foreground: if light { rgb(0x101114, 1.0) } else { WHITE },
+            foreground: if light { LIGHT_GLASS_INK } else { WHITE },
             depth: if self.shadows_enabled {
                 match tier {
                     Tier::Bar | Tier::Menu => Some(self.shadows.bar),
@@ -158,7 +294,7 @@ impl Style {
             frost: 3,
             dark_content: light,
             fill: alpha(self.dialog.background, opacity),
-            foreground: if light { rgb(0x101114, 1.0) } else { WHITE },
+            foreground: if light { LIGHT_GLASS_INK } else { WHITE },
             depth: None,
             accent: alpha(self.accent.background, 0.75),
             destructive: alpha(self.destructive.background, 0.75),
@@ -175,7 +311,7 @@ impl Style {
             frost: 4,
             dark_content: light,
             fill: alpha(self.sidebar.background, opacity),
-            foreground: if light { rgb(0x101114, 1.0) } else { WHITE },
+            foreground: if light { LIGHT_GLASS_INK } else { WHITE },
             depth: None,
             accent: alpha(self.accent.background, 0.75),
             destructive: alpha(self.destructive.background, 0.75),
@@ -233,8 +369,8 @@ impl Style {
     pub fn inset(&self) -> Inset {
         Inset {
             rim: match self.scheme {
-                Scheme::Light => black(0.08),
-                Scheme::Dark => white(0.12),
+                Scheme::Light => black(0.10),
+                Scheme::Dark => white(0.14),
             },
         }
     }

@@ -155,3 +155,37 @@ fn tint_gauge_measures_thin_strip_without_crushing_height() {
         );
     }
 }
+
+#[test]
+fn gauge_idle_due_is_none_once_backdrop_settles() {
+    use crate::scene::{Draw, Element, Id};
+
+    let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+    let area = Rectangle::from_size((256, 128).into());
+    let mut gauge = Gauge::new(&mut gpu.renderer, area, Measure::Light).expect("gauge");
+    let bg = Element::new(Id::new(), area, Draw::Solid([0.8, 0.8, 0.8, 1.0]));
+    let start = Instant::now();
+    let light = read_gauge(
+        &mut gpu.renderer,
+        &mut gauge,
+        std::slice::from_ref(&bg),
+        [0.0; 4],
+        start,
+    )[0];
+    assert!(light >= 200, "expected bright reading, got {light}");
+    assert_eq!(
+        gauge.due(),
+        None,
+        "settled gauge must not schedule idle frames when backdrop is unchanged"
+    );
+    assert_eq!(
+        gauge.measure(
+            &mut gpu.renderer,
+            std::slice::from_ref(&bg),
+            [0.0; 4],
+            start + Duration::from_millis(500),
+        ),
+        None
+    );
+    assert_eq!(gauge.due(), None);
+}

@@ -48,6 +48,7 @@ pub enum Side {
 pub(crate) struct Popover<M> {
     pub(crate) side: Side,
     pub(crate) root: Box<View<M>>,
+    pub(crate) styled: bool,
 }
 
 /// Where a popover went, its top left from its view's, or where a view is
@@ -118,9 +119,11 @@ pub(crate) struct RunHandlers {
     pub(crate) touch_activity: Option<Rc<dyn Fn()>>,
 }
 
+pub(crate) type LazyViewBuilder<M> = Rc<dyn Fn(Option<&meridian_style::Style>) -> View<M>>;
+
 pub(crate) struct LazyPopover<M> {
     pub(crate) side: Side,
-    pub(crate) build: Rc<dyn Fn() -> View<M>>,
+    pub(crate) build: LazyViewBuilder<M>,
     pub(crate) dismissed: Option<M>,
 }
 
@@ -272,7 +275,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) touch_feel: Option<FeltTouch>,
     pub(crate) pointer: Option<Pointed<M>>,
     pub(crate) hover: Option<Rc<dyn Fn(bool) -> M>>,
-    pub(crate) context_menu: Option<Rc<dyn Fn() -> View<M>>>,
+    pub(crate) context_menu: Option<LazyViewBuilder<M>>,
     pub(crate) lazy_popover: Option<LazyPopover<M>>,
     pub(crate) switch_page: Option<Key>,
     pub(crate) key_switch: Vec<(Keysym, Key)>,

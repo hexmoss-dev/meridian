@@ -62,12 +62,12 @@ impl Shade {
     /// only past a margin either side of the middle, so that what is
     /// behind hovering about it does not flicker.
     pub fn after(self, light: f32) -> Self {
-        if light >= 0.55 {
+        let reading = (light.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let dark_ink = matches!(self, Self::Light);
+        if meridian_toolkit::style::glass_polarity(Some(dark_ink), reading, dark_ink) {
             Self::Light
-        } else if light <= 0.45 {
-            Self::Dark
         } else {
-            self
+            Self::Dark
         }
     }
 
@@ -85,7 +85,12 @@ impl Shade {
     pub fn foreground(self) -> Color {
         match self {
             Self::Dark => [1.0, 1.0, 1.0, 1.0],
-            Self::Light => [0.11, 0.11, 0.11, 1.0],
+            Self::Light => [
+                0x12 as f32 / 255.0,
+                0x12 as f32 / 255.0,
+                0x12 as f32 / 255.0,
+                1.0,
+            ],
         }
     }
 }
@@ -210,12 +215,27 @@ fn animate_if<M>(view: View<M>, spring: Option<Spring>) -> View<M> {
     }
 }
 
+const ATTACHED_FILL: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass(Tier::Bar).fill
+    } else {
+        style.dialog.background
+    })
+});
+
+const ATTACHED_FOREGROUND: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass(Tier::Bar).foreground
+    } else {
+        style.dialog.foreground
+    })
+});
+
 fn attached_body<M: 'static>(
     style: &Style,
     edge: Edge,
     flare: f32,
     deep: f32,
-    fill: Color,
     content: View<M>,
     spring: Option<Spring>,
 ) -> View<M> {
@@ -238,7 +258,7 @@ fn attached_body<M: 'static>(
     }
     body.push(animate_if(
         empty()
-            .background(fill)
+            .background(ATTACHED_FILL)
             .radii(radii)
             .box_shadow(depth(style)),
         spring,
@@ -273,13 +293,7 @@ fn attached_with<M: 'static>(
     content: View<M>,
     spring: Option<Spring>,
 ) -> View<M> {
-    let (fill, foreground) = if style.glass {
-        let glass = style.glass(Tier::Bar);
-        (glass.fill, glass.foreground)
-    } else {
-        (style.dialog.background, style.dialog.foreground)
-    };
-    let body = attached_body(style, edge, flare, deep, fill, content, spring);
+    let body = attached_body(style, edge, flare, deep, content, spring);
     let (start, end) = match edge {
         Edge::Top => ((Align::Start, Align::Start), (Align::End, Align::Start)),
         Edge::Bottom => ((Align::Start, Align::End), (Align::End, Align::End)),
@@ -291,19 +305,16 @@ fn attached_with<M: 'static>(
     overlay![
         body,
         animate_if(
-            flare_view(flare, fill, edge, true).align(start.0, start.1),
+            flare_view(flare, edge, true).align(start.0, start.1),
             spring
         ),
-        animate_if(
-            flare_view(flare, fill, edge, false).align(end.0, end.1),
-            spring
-        ),
+        animate_if(flare_view(flare, edge, false).align(end.0, end.1), spring),
     ]
-    .foreground(foreground)
+    .foreground(ATTACHED_FOREGROUND)
     .into()
 }
 
-fn flare_view<M>(width: f32, fill: Color, edge: Edge, start: bool) -> View<M> {
+fn flare_view<M>(width: f32, edge: Edge, start: bool) -> View<M> {
     if width <= 0.0 {
         return empty();
     }
@@ -332,7 +343,7 @@ fn flare_view<M>(width: f32, fill: Color, edge: Edge, start: bool) -> View<M> {
         segments.push(Segment::Line(x, y));
     }
     segments.push(Segment::Close);
-    path(segments, Trace::Fill(Paint::Color(fill)))
+    path(segments, Trace::Fill(ATTACHED_FILL))
         .min_size(width, width)
         .into()
 }
