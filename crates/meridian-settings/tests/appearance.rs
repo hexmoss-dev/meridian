@@ -586,22 +586,54 @@ fn the_background_header_stays_over_the_grid_scrolled() {
     .at(Page::Appearance);
     let (_, night, _) = wallpapers.get().unwrap();
     let compositor = settings.session.compositor();
+    let window = compositor.window(settings.window);
     let scroll = |steps| {
         compositor.move_pointer(600, 588);
         compositor.scroll(0.0, steps);
         compositor.settle();
     };
-    scroll(5.0);
+    let scroll_into_view = |role, name| {
+        for _ in 0..20 {
+            let (_, y) = settings.place(role, name);
+            if y >= window.y + 120 && y <= window.y + window.height - 24 {
+                return;
+            }
+            scroll(if y > window.y + window.height - 24 {
+                2.0
+            } else {
+                -2.0
+            });
+        }
+        panic!("{name} never scrolled into view");
+    };
+    scroll_into_view(Role::Button, "Show All");
     settings.click_on(Role::Button, "Show All");
-    scroll(3.0);
+    wait_until("all wallpapers shown", || {
+        !settings.views(&[], Role::Button, "Show Fewer").is_empty()
+    });
+    scroll_into_view(Role::Button, "Pair");
+    for _ in 0..10 {
+        if settings
+            .views(&[], Role::RadioButton, "The picture of the dark style")
+            .len()
+            >= 2
+        {
+            break;
+        }
+        scroll(2.0);
+    }
     // The pinned header's, under the toolbar, over its own header
     // scrolled under it.
-    let pinned = (settings.views(&[], Role::RadioButton, "The picture of the dark style"))
-        .into_iter()
-        .max_by_key(|toggle| toggle.y)
-        .unwrap();
+    let toggles = settings.views(&[], Role::RadioButton, "The picture of the dark style");
+    assert!(
+        toggles.len() >= 2,
+        "expected pinned and scrolled background headers, found {}",
+        toggles.len()
+    );
+    let pinned = toggles.into_iter().max_by_key(|toggle| toggle.y).unwrap();
     let (x, y) = pinned.middle();
     settings.click(x, y);
+    scroll_into_view(Role::Button, "Pair");
     settings.click_on(Role::Button, "Pair");
     let day = set.get().unwrap();
     wait_pictures(&settings, "the pair's night", |(light, dark)| {
