@@ -6,7 +6,7 @@
     reason = "openh264 is loaded from a library of the system's"
 )]
 
-use std::{sync::OnceLock, time::Duration};
+use std::{ffi::c_void, sync::OnceLock, time::Duration};
 
 use openh264::{
     OpenH264API, Timestamp,
@@ -20,35 +20,98 @@ use openh264::{
 
 use crate::{
     Encoded, Quality,
+    container::VideoCodec,
     nal::{self, Codec, ParameterSets},
     place::Place,
     planes::{Chroma, Colour, Plane, Planes, Siting},
+    vpx::{VpxCodec, VpxEncoder},
 };
 
 /// The largest picture openh264 encodes, either way round.
 pub const LARGEST: (u32, u32) = (3840, 2160);
-const LIBRARY: &str = "libopenh264.so.8";
+const LIBRARIES: [&str; 3] = ["libopenh264.so.8", "libopenh264.so.7", "libopenh264.so"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum CpuError {
-    #[error("cannot load {LIBRARY}: {0}")]
+    #[error("cannot load libopenh264: {0}")]
     Load(String),
-    #[error("openh264 failed: {0}")]
+    #[error("software encoder failed: {0}")]
     Encode(String),
 }
 
-/// Whether `libopenh264.so.8` can be loaded on this machine.
+/// Whether a compatible `libopenh264` shared library can be loaded on this machine.
 pub fn available() -> bool {
     static FOUND: OnceLock<bool> = OnceLock::new();
     *FOUND.get_or_init(|| load_api().is_ok())
 }
 
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Openh264Version {
+    major: u32,
+    minor: u32,
+    revision: u32,
+    reserved: u32,
+}
+
+fn is_supported_openh264_version(major: u32, minor: u32) -> bool {
+    // OpenH264 2.3..=2.6 (`libopenh264.so.7` and `libopenh264.so.8`) share the
+    // `SEncParamExt` and vtable ABI expected by `openh264-sys2`.
+    major == 2 && (3..=6).contains(&minor)
+}
+
+fn validate_openh264_library(path: &str) -> Result<(), String> {
+    // SAFETY: loading `libopenh264` has no unsafe static initialization side effects.
+    let library = unsafe { libloading::Library::new(path) }.map_err(|err| err.to_string())?;
+    for symbol in [
+        b"WelsCreateSVCEncoder\0".as_slice(),
+        b"WelsDestroySVCEncoder\0",
+        b"WelsCreateDecoder\0",
+        b"WelsDestroyDecoder\0",
+        b"WelsGetDecoderCapability\0",
+        b"WelsGetCodecVersionEx\0",
+    ] {
+        // SAFETY: resolving a C symbol address without calling it.
+        unsafe { library.get::<*const c_void>(symbol) }.map_err(|err| err.to_string())?;
+    }
+    // SAFETY: `WelsGetCodecVersionEx` fills a 4-`u32` `Openh264Version` struct.
+    let version = unsafe {
+        let get_version: libloading::Symbol<'_, unsafe extern "C" fn(*mut Openh264Version)> =
+            library
+                .get(b"WelsGetCodecVersionEx\0")
+                .map_err(|err| err.to_string())?;
+        let mut version = Openh264Version::default();
+        get_version(&raw mut version);
+        version
+    };
+    if !is_supported_openh264_version(version.major, version.minor) {
+        return Err(format!(
+            "unsupported OpenH264 ABI version {}.{}",
+            version.major, version.minor
+        ));
+    }
+    Ok(())
+}
+
+fn load_api_from(candidates: &[&str]) -> Result<OpenH264API, CpuError> {
+    let mut tried = Vec::new();
+    for &name in candidates {
+        if let Err(reason) = validate_openh264_library(name) {
+            tried.push(format!("{name}: {reason}"));
+            continue;
+        }
+        // SAFETY: `validate_openh264_library` confirmed every required symbol
+        // and verified a compatible OpenH264 2.3..=2.6 ABI version on `name`.
+        match unsafe { OpenH264API::from_blob_path_unchecked(name) } {
+            Ok(api) => return Ok(api),
+            Err(error) => tried.push(format!("{name}: {error}")),
+        }
+    }
+    Err(CpuError::Load(tried.join("; ")))
+}
+
 fn load_api() -> Result<OpenH264API, CpuError> {
-    // SAFETY: the library is openh264 2.6, whose interface the bindings
-    // were made from; distributions build it for Cisco to sign, so its hash
-    // is none of those the crate knows.
-    unsafe { OpenH264API::from_blob_path_unchecked(LIBRARY) }
-        .map_err(|error| CpuError::Load(error.to_string()))
+    load_api_from(&LIBRARIES)
 }
 
 pub struct Openh264 {
@@ -226,6 +289,136 @@ impl Openh264 {
     }
 }
 
+/// Software video encoder preferring `OpenH264` H.264 and falling back to
+/// runtime-loaded `libvpx` VP9 when `libopenh264` is absent.
+pub enum CpuEncoder {
+    H264(Box<Openh264>),
+    Vp9 {
+        encoder: Box<VpxEncoder>,
+        frame_index: i64,
+        config: Vec<u8>,
+    },
+}
+
+impl CpuEncoder {
+    /// Opens a software encoder for `size`, trying `OpenH264` first and falling
+    /// back to `libvpx` VP9 when no compatible `libopenh264` library is present.
+    ///
+    /// # Errors
+    /// When neither `OpenH264` nor `libvpx` VP9 can be opened for `size`.
+    pub fn new(size: (u32, u32), quality: Quality, rate: u32) -> Result<Self, CpuError> {
+        match Openh264::new(size, quality, rate) {
+            Ok(encoder) => Ok(Self::H264(Box::new(encoder))),
+            Err(CpuError::Load(h264_error)) => {
+                tracing::warn!(
+                    "openh264 unavailable ({h264_error}); falling back to VP9 software encoding"
+                );
+                Self::new_vp9(size, quality, rate).map_err(|vpx_error| {
+                    CpuError::Load(format!("openh264: {h264_error}; libvpx: {vpx_error}"))
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Opens a `libvpx` VP9 software encoder for `size`.
+    ///
+    /// # Errors
+    /// When `libvpx` cannot be loaded or rejects `size`.
+    pub fn new_vp9(size: (u32, u32), quality: Quality, rate: u32) -> Result<Self, CpuError> {
+        let bitrate = vp9_bitrate(size, quality, rate);
+        let encoder = VpxEncoder::new(VpxCodec::Vp9, size.0, size.1, rate, bitrate)
+            .map_err(|error| CpuError::Encode(error.to_string()))?;
+        Ok(Self::Vp9 {
+            encoder: Box::new(encoder),
+            frame_index: 0,
+            config: vp9_codec_config(size, rate),
+        })
+    }
+
+    #[must_use]
+    pub fn codec(&self) -> VideoCodec {
+        match self {
+            Self::H264(_) => VideoCodec::H264,
+            Self::Vp9 { .. } => VideoCodec::Vp9,
+        }
+    }
+
+    /// Encodes NV12 into an MP4 sample (`avc1` length-prefixed NALs or raw VP9 frame).
+    ///
+    /// # Errors
+    /// When the software encoder fails.
+    pub fn encode(
+        &mut self,
+        nv12: &[u8],
+        stride: usize,
+        coded_height: usize,
+        at: Duration,
+        key: bool,
+    ) -> Result<Encoded, CpuError> {
+        match self {
+            Self::H264(encoder) => encoder.encode(nv12, stride, coded_height, at, key),
+            Self::Vp9 {
+                encoder,
+                frame_index,
+                ..
+            } => {
+                let pts = *frame_index;
+                *frame_index = frame_index.saturating_add(1);
+                let (sample, key) = encoder
+                    .encode_nv12(nv12, stride, coded_height, pts, key)
+                    .map_err(|error| CpuError::Encode(error.to_string()))?;
+                Ok(Encoded { sample, key })
+            }
+        }
+    }
+
+    /// The `avcC` or `vpcC` box payload for the MP4 sample entry.
+    #[must_use]
+    pub fn config(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::H264(encoder) => encoder.config(),
+            Self::Vp9 { config, .. } => Some(config.clone()),
+        }
+    }
+}
+
+fn vp9_bitrate((width, height): (u32, u32), quality: Quality, rate: u32) -> u32 {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    let fps = u64::from(rate.clamp(1, 60));
+    let (divisor, min_bps, max_bps) = match quality {
+        Quality::High => (8, 1_000_000u64, 50_000_000u64),
+        Quality::Standard => (16, 500_000u64, 25_000_000u64),
+    };
+    let bits = pixels.saturating_mul(fps) / divisor;
+    u32::try_from(bits.clamp(min_bps, max_bps)).unwrap_or(u32::MAX)
+}
+
+fn vp9_level((width, height): (u32, u32), rate: u32) -> u8 {
+    const LEVELS: [(u64, u64, u8); 9] = [
+        (36_864, 829_440, 10),
+        (73_728, 2_764_800, 11),
+        (122_880, 4_608_000, 20),
+        (245_760, 9_216_000, 21),
+        (552_960, 20_736_000, 30),
+        (983_040, 36_864_000, 31),
+        (2_228_224, 83_558_400, 40),
+        (2_228_224, 160_432_128, 41),
+        (8_912_896, 311_951_360, 50),
+    ];
+    let luma_size = u64::from(width).saturating_mul(u64::from(height));
+    let luma_rate = luma_size.saturating_mul(u64::from(rate.max(1)));
+    LEVELS
+        .iter()
+        .find(|&&(max_size, max_rate, _)| luma_size <= max_size && luma_rate <= max_rate)
+        .map_or(51, |&(_, _, level)| level)
+}
+
+/// ISO BMFF `vpcC` full-box body (version 1, profile 0, 8-bit 4:2:0, BT.709 limited range).
+fn vp9_codec_config(size: (u32, u32), rate: u32) -> Vec<u8> {
+    vec![1, 0, 0, 0, 0, vp9_level(size, rate), 0x80, 1, 1, 1, 0, 0]
+}
+
 fn make_bitrate_encoder(bits: u64, rate: u32) -> Result<Encoder, CpuError> {
     let api = load_api()?;
     let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
@@ -391,5 +584,57 @@ mod tests {
                 .expect("callback ok");
             assert_eq!(dims, (width, height, 8));
         }
+    }
+
+    #[test]
+    fn openh264_abi_and_soname_probe_validate_candidates() {
+        assert!(!is_supported_openh264_version(1, 8));
+        assert!(!is_supported_openh264_version(2, 2));
+        assert!(is_supported_openh264_version(2, 3));
+        assert!(is_supported_openh264_version(2, 6));
+        assert!(!is_supported_openh264_version(2, 7));
+        assert!(!is_supported_openh264_version(3, 0));
+        assert_eq!(
+            LIBRARIES,
+            ["libopenh264.so.8", "libopenh264.so.7", "libopenh264.so"]
+        );
+        assert!(load_api_from(&["libopenh264-does-not-exist.so.99"]).is_err());
+        if available() {
+            assert!(
+                load_api_from(&["libopenh264-does-not-exist.so.99", "libopenh264.so.8"]).is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn vp9_software_fallback_encodes_and_emits_vpcc_config() {
+        if !crate::vpx::available() {
+            return;
+        }
+        let mut encoder =
+            CpuEncoder::new_vp9((64, 48), Quality::Standard, 30).expect("vp9 encoder");
+        assert_eq!(encoder.codec(), VideoCodec::Vp9);
+        let config = encoder.config().expect("vpcC payload");
+        assert_eq!(config.len(), 12);
+        assert_eq!(&config[..5], &[1, 0, 0, 0, 0]);
+        assert_eq!(config[6], 0x80);
+
+        let nv12 = vec![128u8; 64 * 48 * 3 / 2];
+        let frame = encoder
+            .encode(&nv12, 64, 48, Duration::ZERO, true)
+            .expect("vp9 encode");
+        assert!(frame.key);
+        assert_ne!(frame.sample, b"");
+
+        let mut decoder = crate::vpx::VpxDecoder::new(VpxCodec::Vp9).expect("vp9 decoder");
+        let mut saw_picture = false;
+        decoder
+            .decode_each(&frame.sample, |planes| {
+                assert_eq!((planes.luma.width, planes.luma.height), (64, 48));
+                saw_picture = true;
+                Ok(())
+            })
+            .expect("vp9 decode");
+        assert!(saw_picture);
     }
 }

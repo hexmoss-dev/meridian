@@ -8,7 +8,7 @@ use super::{
         Capabilities, aligned_extent, capabilities, delta_maps, format, h265_profile, level,
         with_profile, zeroed,
     },
-    rate::{FINEST_QP, initial_qp, select_rate_mode},
+    rate::{effective_rate_and_floor, initial_qp, select_rate_mode},
 };
 use crate::{
     gpu::{Called, Commands, Gpu, GpuError, Image, Readable},
@@ -46,6 +46,8 @@ impl VideoEncoder {
         let rate_mode = select_rate_mode(&capabilities, rate)?;
         let extent = aligned_extent(picture, &capabilities)?;
         let qp = initial_qp(codec, quality, &capabilities);
+        let (effective_rate, finest_qp) =
+            effective_rate_and_floor(rate, rate_mode, qp, &capabilities);
         let maps = delta_maps(gpu, codec, depth, extent, &capabilities);
         let source_format = format(
             gpu,
@@ -100,14 +102,14 @@ impl VideoEncoder {
             keys: 0,
             started: false,
             pictures,
-            rate,
+            rate: effective_rate,
             told_rate: Rate::Constant,
             rate_mode,
             max_bitrate: capabilities.max_bitrate,
             maps,
             quality_level: quality_level.min(capabilities.quality_levels.saturating_sub(1)),
             quality_levels: capabilities.quality_levels.max(1),
-            finest_qp: FINEST_QP.clamp(capabilities.qp.0, capabilities.qp.1),
+            finest_qp,
             adaptive_offsets: codec == Codec::H265
                 && capabilities.h265_syntax.contains(
                     vk::VideoEncodeH265StdFlagsKHR::SAMPLE_ADAPTIVE_OFFSET_ENABLED_FLAG_SET,
@@ -447,8 +449,7 @@ fn make_flight(
     let bitstream = with_profile(codec, depth, |profile| {
         let profiles = std::slice::from_ref(profile);
         let mut list = vk::VideoProfileListInfoKHR::default().profiles(profiles);
-        let size = u64::from(extent.0 * extent.1 * 3 / 2 * depth.bytes())
-            .next_multiple_of(capabilities.alignment.max(1));
+        let size = bitstream_buffer_size(extent, depth, capabilities.alignment);
         // SAFETY: `info` and `list` remain valid for `vkCreateBuffer`.
         unsafe {
             Readable::made(
@@ -704,5 +705,35 @@ impl Drop for VideoEncoder {
                 device.free_memory(memory, None);
             }
         }
+    }
+}
+
+/// Minimum bitstream allocation (256 KiB) so small coded extents down to 16x16
+/// still fit IDR parameter headers and dense screen text without hitting
+/// `VK_QUERY_RESULT_STATUS_INSUFFICIENT_BITSTREAM_BUFFER_RANGE_KHR`.
+const MIN_BITSTREAM_BYTES: u64 = 256 * 1024;
+
+fn bitstream_buffer_size(extent: (u32, u32), depth: Depth, alignment: u64) -> u64 {
+    let raw = u64::from(extent.0)
+        .saturating_mul(u64::from(extent.1))
+        .saturating_mul(3)
+        / 2;
+    raw.saturating_mul(u64::from(depth.bytes()))
+        .max(MIN_BITSTREAM_BYTES)
+        .next_multiple_of(alignment.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitstream_buffer_size_enforces_256_kib_floor_for_small_extents() {
+        assert!(bitstream_buffer_size((16, 16), Depth::Eight, 4096) >= 256 * 1024);
+        assert!(bitstream_buffer_size((64, 64), Depth::Eight, 4096) >= 256 * 1024);
+        assert_eq!(
+            bitstream_buffer_size((1920, 1088), Depth::Eight, 4096),
+            3_133_440
+        );
     }
 }
