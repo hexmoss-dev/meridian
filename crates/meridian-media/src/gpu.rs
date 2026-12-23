@@ -3,6 +3,10 @@
 
 #![expect(unsafe_code, reason = "Vulkan is called through raw function pointers")]
 
+mod dmabuf;
+
+pub use self::dmabuf::{Imported, Planes};
+
 use std::{
     cell::Cell,
     os::fd::{AsRawFd, IntoRawFd, OwnedFd},
@@ -11,7 +15,9 @@ use std::{
 };
 
 use ash::{khr, vk};
-use meridian_vulkan::{Device, Priority, VulkanError};
+use meridian_vulkan::{Device, Priority, VulkanError, importable, modifiers};
+
+use self::dmabuf::is_sampled_modifier_importable;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GpuError {
@@ -181,72 +187,22 @@ impl Gpu {
             return Vec::new();
         }
         let format = vk::Format::B8G8R8A8_UNORM;
-        let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
-        let mut properties = vk::FormatProperties2::default().push_next(&mut list);
-        // SAFETY: the chain is valid for the call; the first asks the count.
-        unsafe {
-            self.instance.get_physical_device_format_properties2(
-                self.physical,
-                format,
-                &mut properties,
-            );
-        }
-        let mut modifiers = vec![
-            vk::DrmFormatModifierPropertiesEXT::default();
-            list.drm_format_modifier_count as usize
-        ];
-        let mut list = vk::DrmFormatModifierPropertiesListEXT::default()
-            .drm_format_modifier_properties(&mut modifiers);
-        let mut properties = vk::FormatProperties2::default().push_next(&mut list);
-        // SAFETY: as above, with room for every modifier.
-        unsafe {
-            self.instance.get_physical_device_format_properties2(
-                self.physical,
-                format,
-                &mut properties,
-            );
-        }
-        modifiers
+        modifiers(&self.shared, format)
             .iter()
             .filter(|modifier| {
-                modifier
-                    .drm_format_modifier_tiling_features
-                    .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
-                    && self.imports(format, modifier.drm_format_modifier)
+                is_sampled_modifier_importable(modifier, |disjoint| {
+                    importable(
+                        &self.shared,
+                        format,
+                        modifier.drm_format_modifier,
+                        vk::ImageUsageFlags::SAMPLED,
+                        disjoint,
+                        (1, 1),
+                    )
+                })
             })
             .map(|modifier| modifier.drm_format_modifier)
             .collect()
-    }
-
-    fn imports(&self, format: vk::Format, modifier: u64) -> bool {
-        let mut drm = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
-            .drm_format_modifier(modifier)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default()
-            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-        let info = vk::PhysicalDeviceImageFormatInfo2::default()
-            .format(format)
-            .ty(vk::ImageType::TYPE_2D)
-            .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
-            .usage(vk::ImageUsageFlags::SAMPLED)
-            .push_next(&mut drm)
-            .push_next(&mut external);
-        let mut external_properties = vk::ExternalImageFormatProperties::default();
-        let mut properties =
-            vk::ImageFormatProperties2::default().push_next(&mut external_properties);
-        // SAFETY: the chains are valid for the call.
-        let supported = unsafe {
-            self.instance.get_physical_device_image_format_properties2(
-                self.physical,
-                &info,
-                &mut properties,
-            )
-        };
-        supported.is_ok()
-            && external_properties
-                .external_memory_properties
-                .external_memory_features
-                .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
     }
 
     pub fn memory_type(&self, bits: u32, flags: vk::MemoryPropertyFlags) -> Option<u32> {
@@ -393,130 +349,6 @@ pub fn color_range() -> vk::ImageSubresourceRange {
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .level_count(1)
         .layer_count(1)
-}
-
-/// A buffer on the GPU, as the compositor takes it.
-pub struct Planes {
-    pub fourcc: u32,
-    pub modifier: u64,
-    pub width: u32,
-    pub height: u32,
-    /// Each plane's memory, with its offset and stride.
-    pub planes: Vec<(OwnedFd, u32, u32)>,
-}
-
-/// A dmabuf the compositor copies frames into, as an image to sample.
-pub struct Imported(Image);
-
-impl Imported {
-    /// # Errors
-    /// When Vulkan does not take the buffer.
-    pub fn new(gpu: &Rc<Gpu>, planes: &Planes) -> Result<Self, GpuError> {
-        let device = &gpu.device;
-        let format = vk::Format::B8G8R8A8_UNORM;
-        let layouts: Vec<_> = planes
-            .planes
-            .iter()
-            .map(|(_, offset, stride)| vk::SubresourceLayout {
-                offset: u64::from(*offset),
-                row_pitch: u64::from(*stride),
-                ..Default::default()
-            })
-            .collect();
-        let mut explicit = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default()
-            .drm_format_modifier(planes.modifier)
-            .plane_layouts(&layouts);
-        let mut external = vk::ExternalMemoryImageCreateInfo::default()
-            .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-        let info = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(format)
-            .extent(vk::Extent3D {
-                width: planes.width,
-                height: planes.height,
-                depth: 1,
-            })
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
-            .usage(vk::ImageUsageFlags::SAMPLED)
-            .initial_layout(vk::ImageLayout::UNDEFINED)
-            .push_next(&mut explicit)
-            .push_next(&mut external);
-        // SAFETY: the info and its chain are valid for the call.
-        let image =
-            unsafe { device.create_image(&info, None) }.called("taking in a frame buffer")?;
-        let destroy = |error| {
-            // SAFETY: the image is not used.
-            unsafe { device.destroy_image(image, None) };
-            error
-        };
-        let (fd, _, _) = planes.planes.first().ok_or_else(|| {
-            destroy(GpuError::Call(
-                "taking in a frame buffer",
-                vk::Result::ERROR_INVALID_EXTERNAL_HANDLE,
-            ))
-        })?;
-        let fd = fd.try_clone().map_err(|_| {
-            destroy(GpuError::Call(
-                "taking in a frame buffer",
-                vk::Result::ERROR_TOO_MANY_OBJECTS,
-            ))
-        })?;
-        let mut fd_properties = vk::MemoryFdPropertiesKHR::default();
-        // SAFETY: the descriptor is a dmabuf, open through the call.
-        unsafe {
-            gpu.memory_fd.get_memory_fd_properties(
-                vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
-                fd.as_raw_fd(),
-                &mut fd_properties,
-            )
-        }
-        .called("taking in a frame buffer")
-        .map_err(destroy)?;
-        // SAFETY: the image was just made.
-        let requirements = unsafe { device.get_image_memory_requirements(image) };
-        let index = gpu
-            .memory_type(
-                requirements.memory_type_bits & fd_properties.memory_type_bits,
-                vk::MemoryPropertyFlags::empty(),
-            )
-            .ok_or_else(|| destroy(GpuError::NoMemory("a frame buffer")))?;
-        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
-        let mut import = vk::ImportMemoryFdInfoKHR::default()
-            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
-            .fd(fd.as_raw_fd());
-        let allocate = vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(index)
-            .push_next(&mut import)
-            .push_next(&mut dedicated);
-        // SAFETY: the chain is valid for the call. Vulkan owns the
-        // descriptor once the import succeeds, and only then.
-        let memory = unsafe { device.allocate_memory(&allocate, None) }
-            .called("taking in a frame buffer")
-            .map_err(destroy)?;
-        let _ = fd.into_raw_fd();
-        let mut imported = Image {
-            gpu: Rc::clone(gpu),
-            image,
-            memory,
-            view: vk::ImageView::null(),
-        };
-        // SAFETY: the memory was imported for this image.
-        unsafe { device.bind_image_memory(image, memory, 0) }.called("taking in a frame buffer")?;
-        imported.view = view(device, image, format, "taking in a frame buffer")?;
-        Ok(Self(imported))
-    }
-
-    pub fn image(&self) -> vk::Image {
-        self.0.image
-    }
-
-    pub fn view(&self) -> vk::ImageView {
-        self.0.view
-    }
 }
 
 /// A buffer the CPU reads what the GPU wrote into.
@@ -872,3 +704,6 @@ impl Drop for Timeline {
         unsafe { self.gpu.device.destroy_semaphore(self.semaphore, None) };
     }
 }
+
+#[cfg(test)]
+mod tests;
