@@ -502,6 +502,15 @@ impl State {
             .outputs
             .iter()
             .find(|output| output_area(output).to_f64().contains(point))
+            .or_else(|| {
+                self.shell.outputs.iter().find(|output| {
+                    let area = output_area(output).to_f64();
+                    point.x >= area.loc.x
+                        && point.x <= area.loc.x + area.size.w
+                        && point.y >= area.loc.y
+                        && point.y <= area.loc.y + area.size.h
+                })
+            })
             .or_else(|| self.shell.outputs.first())
             .cloned()
     }

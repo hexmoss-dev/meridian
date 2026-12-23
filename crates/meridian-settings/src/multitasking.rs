@@ -40,7 +40,10 @@ impl Page for Multitasking {
     }
 
     fn view(&self, ui: &Ui) -> View<Shown> {
-        sections([workspaces_section(), overview_section(), tiling_section(ui)]).into()
+        let mut groups = vec![workspaces_section(), overview_section()];
+        groups.extend(touch_gestures_section(ui));
+        groups.push(tiling_section(ui));
+        sections(groups).into()
     }
 }
 
@@ -110,15 +113,37 @@ fn overview_section() -> View<Shown> {
                 tr!("hide-dock"),
                 tr!("while-the-overview-is-open"),
             ),
-            config::switch::<groups::DeviceSettings>(
+        ],
+    )
+    .key("overview")
+}
+
+fn show_touch_gestures(touchscreen: bool, handheld: bool, enabled: bool) -> bool {
+    touchscreen || handheld || enabled
+}
+
+fn touch_gestures_section(ui: &Ui) -> Option<View<Shown>> {
+    let touchscreen = ui
+        .display()
+        .is_some_and(meridian_toolkit::Display::touchscreen);
+    let handheld = meridian_device::current().handheld();
+    let enabled = config::get::<groups::DeviceSettings>().bottom_edge_gestures;
+    if !show_touch_gestures(touchscreen, handheld, enabled) {
+        return None;
+    }
+    Some(
+        group(
+            tr!("touch-gestures"),
+            "",
+            [config::switch::<groups::DeviceSettings>(
                 |device| &mut device.bottom_edge_gestures,
                 "bottom-edge-gestures",
                 tr!("one-finger-from-the-bottom"),
                 tr!("one-finger-from-the-bottom-subtitle"),
-            ),
-        ],
+            )],
+        )
+        .key("touch-gestures"),
     )
-    .key("overview")
 }
 
 fn tiling_section(ui: &Ui) -> View<Shown> {
@@ -180,3 +205,6 @@ fn gaps_row(ui: &Ui) -> View<Shown> {
     .key(GAPS)
     .into()
 }
+
+#[cfg(test)]
+mod tests;

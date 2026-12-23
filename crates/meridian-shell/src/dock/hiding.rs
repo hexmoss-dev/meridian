@@ -60,6 +60,12 @@ impl Row {
         self.following = true;
     }
 
+    pub(super) fn dismiss_rise(&mut self) {
+        if self.following {
+            self.reveal(false);
+        }
+    }
+
     pub(super) fn keep_clear(&mut self) {
         self.give_way_to_card();
         self.give_way_to_popup();

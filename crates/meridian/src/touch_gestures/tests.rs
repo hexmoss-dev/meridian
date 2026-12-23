@@ -1,4 +1,5 @@
 use super::*;
+use crate::geometry::Rectangle;
 
 #[test]
 fn a_finger_is_on_the_top_edge_within_its_band() {
@@ -12,8 +13,25 @@ fn a_finger_is_on_the_top_edge_within_its_band() {
 fn a_finger_is_on_the_bottom_edge_within_its_band() {
     let area = Rectangle::new((0.0, 0.0).into(), (800.0, 600.0).into());
     assert!(on_edge(area, Edge::Bottom, (400.0, 595.0).into()));
+    assert!(on_edge(area, Edge::Bottom, (400.0, 600.0).into()));
     assert!(!on_edge(area, Edge::Bottom, (400.0, 560.0).into()));
     assert!(!on_edge(area, Edge::Bottom, (400.0, 5.0).into()));
+    // Perpendicular bounds reject touches on neighboring outputs.
+    assert!(!on_edge(area, Edge::Bottom, (900.0, 595.0).into()));
+    assert!(!on_edge(area, Edge::Bottom, (-10.0, 595.0).into()));
+    // Bezel strip excludes touches up inside an always-visible dock's icons.
+    assert!(on_edge_within(
+        area,
+        Edge::Bottom,
+        (400.0, 595.0).into(),
+        BEZEL_BAND
+    ));
+    assert!(!on_edge_within(
+        area,
+        Edge::Bottom,
+        (400.0, 585.0).into(),
+        BEZEL_BAND
+    ));
 }
 
 #[test]
@@ -52,5 +70,82 @@ fn classify_fingers_blocks_pinch_when_disallowed_and_ignores_settling_spread() {
     assert_eq!(
         classify_fingers(18.0, 30.0, 0.65, 0.75, true),
         Some(Doing::Pinch)
+    );
+}
+
+#[test]
+fn mid_close_overview_reopen_preserves_progress_and_empty_home_keeps_close_animation() {
+    use calloop::EventLoop;
+
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+        gestures::Along,
+        settings::Animations,
+    };
+
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some(Size::from((800, 600))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+    state.shell.desktop.animations = Animations {
+        enabled: true,
+        speed: 0.25,
+        ..Animations::default()
+    };
+    let output = state.shell.outputs[0].clone();
+
+    // Open overview, begin closing it, then catch it mid-close with an upward swipe.
+    state.open_overview();
+    state.overview_hold(1.0);
+    state.overview_let_go(false, 0.0);
+    std::thread::sleep(Duration::from_millis(60));
+    let mid = state
+        .shell
+        .overview
+        .as_ref()
+        .expect("closing overview")
+        .progress(Instant::now());
+    assert!(
+        mid > 0.2 && mid < 1.0,
+        "expected mid-close progress, got {mid}"
+    );
+
+    let now = InputTime::now();
+    assert!(state.swipe_begin_on_screen_along(Some(output.clone()), Along::Opening));
+    state.swipe_update_on_screen(Point::from((0.0, -3.0)), now);
+    let caught = state
+        .shell
+        .overview
+        .as_ref()
+        .expect("reopened held overview")
+        .progress(Instant::now());
+    assert!(
+        caught >= mid - 0.05,
+        "mid-close reopen snapped overview progress from {mid} to {caught}"
+    );
+
+    // Letting go on an empty workspace and going Home must keep the closing animation intact.
+    state.swipe_end_on_screen(true, now);
+    state.overview_let_go(false, 0.0);
+    assert!(
+        state
+            .shell
+            .overview
+            .as_ref()
+            .is_some_and(|overview| !overview.active)
+    );
+    state.go_home_on(Some(&output));
+    assert!(
+        state
+            .shell
+            .overview
+            .as_ref()
+            .is_some_and(|overview| !overview.active),
+        "empty-workspace go_home dropped closing overview animation"
     );
 }

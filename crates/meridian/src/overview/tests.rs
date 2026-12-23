@@ -292,6 +292,7 @@ fn blank_overview() -> Overview {
         riding: None,
         reduced: false,
         laid: true,
+        shell_notified: false,
     }
 }
 

@@ -34,6 +34,12 @@ const PINCHED: f64 = 0.8;
 const RUBBER: f64 = 0.3;
 pub(crate) const COAST: Duration = Duration::from_millis(150);
 const LATELY: Duration = Duration::from_millis(100);
+/// Stillness past this before lifting zeroes flick velocity so pausing to
+/// open the overview never trips Home.
+const STILL: Duration = Duration::from_millis(50);
+/// Minimum upward release speed (logical px/s) treated as a deliberate flick
+/// to go Home instead of opening the overview.
+const HOME_FLICK_SPEED: f64 = 800.0;
 /// How much of what the fingers did last their speed is taken over: a
 /// 24th of a second, five reports of a touchscreen at 120 Hz.
 const LATEST: Duration = Duration::from_micros(41_667);
@@ -63,19 +69,21 @@ impl Tracker {
         let Some(&(last, to)) = self.samples.back() else {
             return 0.0;
         };
-        // The earliest sample within that time of the last, or the one
-        // before the last where it has none.
+        if now.saturating_duration_since(last) > STILL {
+            return 0.0;
+        }
+        let cutoff = now.checked_sub(LATEST).unwrap_or(last);
         let within = self
             .samples
             .iter()
-            .find(|&&(when, _)| last.duration_since(when) <= LATEST)
+            .find(|&&(when, _)| when >= cutoff)
             .filter(|&&(when, _)| when < last)
             .or_else(|| self.samples.iter().rev().nth(1));
         let Some(&(first, from)) = within else {
             return 0.0;
         };
-        let span = last.duration_since(first).as_secs_f64();
-        if span < 0.005 || now.duration_since(last) > LATELY {
+        let span = now.saturating_duration_since(first).as_secs_f64();
+        if span < 0.005 {
             return 0.0;
         }
         (to - from) / span
@@ -170,23 +178,27 @@ pub(crate) struct Swipe {
     decided: Point<f64, Logical>,
     along: Option<Along>,
     travel: f64,
+    base: Option<f64>,
     progress: Tracker,
     hold: Option<Hold>,
     on_screen: bool,
+    felt: bool,
     output: Option<Output>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Along {
+pub(crate) enum Along {
     Workspaces,
     Opening,
     Closing,
+    ClosingUp,
     Nothing,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Pinch {
     done: bool,
+    on_screen: bool,
     output: Option<Output>,
 }
 
@@ -246,12 +258,13 @@ impl State {
         } else {
             return;
         };
-        let output = if let Some(pinch) = self.pinch.as_mut().filter(|pinch| !pinch.done) {
-            pinch.done = true;
-            pinch.output.clone()
-        } else {
-            return;
-        };
+        let (output, on_screen) =
+            if let Some(pinch) = self.pinch.as_mut().filter(|pinch| !pinch.done) {
+                pinch.done = true;
+                (pinch.output.clone(), pinch.on_screen)
+            } else {
+                return;
+            };
         let target = match output.as_ref() {
             Some(output) => self.front_on(&output.name()),
             None => self.focused(),
@@ -264,6 +277,9 @@ impl State {
                 .is_some_and(|window| window.fullscreen() != fullscreen)
         {
             self.set_fullscreen(id, fullscreen);
+            if on_screen {
+                self.feel(crate::haptics::Feel::Edge);
+            }
         }
     }
 
@@ -312,28 +328,57 @@ impl State {
         match along {
             Along::Workspaces if overview => self.overview_row_move(swipe_output, -by),
             Along::Workspaces => self.swipe_desktop_row(-by, seen),
-            Along::Opening | Along::Closing => self.swipe_overview(along, total, seen),
+            Along::Opening | Along::Closing | Along::ClosingUp => {
+                self.swipe_overview(along, total, seen);
+            }
             Along::Nothing => {}
         }
     }
 
     fn swipe_overview(&mut self, along: Along, total: Point<f64, Logical>, seen: Instant) {
-        if along == Along::Opening && !self.overview_active() {
-            self.open_overview_held();
-        }
+        let base = if let Some(base) = self.swipe.as_ref().and_then(|swipe| swipe.base) {
+            base
+        } else {
+            let at = if along == Along::Opening && !self.overview_active() {
+                self.open_overview_held()
+            } else {
+                let fallback = if along == Along::Opening { 0.0 } else { 1.0 };
+                self.shell
+                    .overview
+                    .as_ref()
+                    .map_or(fallback, |overview| overview.progress(Instant::now()))
+            };
+            if let Some(swipe) = self.swipe.as_mut() {
+                swipe.base = Some(at);
+            }
+            at
+        };
         let Some(swipe) = self.swipe.as_mut() else {
             return;
         };
         let travel = swipe.travel;
-        let progress = if along == Along::Opening {
-            -total.y / travel
-        } else {
-            1.0 - total.y / travel
+        let progress = match along {
+            Along::Opening | Along::Closing => base - total.y / travel,
+            Along::ClosingUp => base + total.y / travel,
+            _ => return,
         };
         // Followed past the ends too, so that fingers still moving
         // there are seen to be.
         swipe.progress.seen(progress, seen);
+        let crossed = swipe.on_screen
+            && !swipe.felt
+            && match along {
+                Along::Opening => progress >= 0.5,
+                Along::Closing | Along::ClosingUp => progress <= 0.5,
+                _ => false,
+            };
+        if crossed {
+            swipe.felt = true;
+        }
         self.overview_hold(progress.clamp(0.0, 1.0));
+        if crossed {
+            self.feel(crate::haptics::Feel::Edge);
+        }
     }
 
     fn swipe_desktop_row(&mut self, by: f64, seen: Instant) {
@@ -348,31 +393,45 @@ impl State {
             return;
         };
         let width = f64::from(output_area(&output).size.w.max(1));
-        let Some(row) = self.shell.workspaces.row_mut(&output.name()) else {
-            return;
+        let crossed = {
+            let Some(row) = self.shell.workspaces.row_mut(&output.name()) else {
+                return;
+            };
+            let (last, active) = (row.count().saturating_sub(1), row.active_index());
+            let Some(swipe) = self.swipe.as_mut() else {
+                return;
+            };
+            let hold = swipe.hold.get_or_insert_with(|| {
+                Hold::new(output, row.position(now).unwrap_or(active as f64), active)
+            });
+            hold.moved(by / width, seen);
+            let raw = hold.raw;
+            let crossed = swipe.on_screen && !swipe.felt && (raw - hold.start as f64).abs() >= 0.5;
+            if crossed {
+                swipe.felt = true;
+            }
+            row.hold(rubber(raw, last), reduced);
+            crossed
         };
-        let (last, active) = (row.count().saturating_sub(1), row.active_index());
-        let Some(swipe) = self.swipe.as_mut() else {
-            return;
-        };
-        let hold = swipe.hold.get_or_insert_with(|| {
-            Hold::new(output, row.position(now).unwrap_or(active as f64), active)
-        });
-        hold.moved(by / width, seen);
-        row.hold(rubber(hold.raw, last), reduced);
+        if crossed {
+            self.feel(crate::haptics::Feel::Edge);
+        }
     }
 
     pub(crate) fn swipe_home(&mut self, seen: Instant) -> bool {
-        let moving = self.swipe.as_ref().is_some_and(|swipe| {
+        let Some((output, felt)) = self.swipe.as_ref().and_then(|swipe| {
             let speed = swipe.progress.speed(seen) * swipe.travel;
-            swipe.along == Some(Along::Opening) && speed * LATELY.as_secs_f64() > crate::touch::NEAR
-        });
-        if !moving {
+            (swipe.along == Some(Along::Opening) && speed >= HOME_FLICK_SPEED)
+                .then(|| (swipe.output.clone(), swipe.felt))
+        }) else {
             return false;
-        }
+        };
         self.swipe = None;
         self.overview_let_go(false, 0.0);
-        self.go_home();
+        if !felt {
+            self.feel(crate::haptics::Feel::Edge);
+        }
+        self.go_home_on(output.as_ref());
         true
     }
 
@@ -390,7 +449,7 @@ impl State {
                     self.swipe_desktop_let_go(&hold, cancelled, seen);
                 }
             }
-            Some(Along::Opening | Along::Closing) => {
+            Some(Along::Opening | Along::Closing | Along::ClosingUp) => {
                 let speed = if cancelled {
                     0.0
                 } else {
@@ -430,16 +489,36 @@ impl State {
         self.repoint(InputTime::now());
     }
 
-    pub(crate) fn swipe_begin_on_screen(&mut self, output: Option<Output>) {
+    pub(crate) fn swipe_begin_on_screen(&mut self, output: Option<Output>) -> bool {
         self.seat_used();
         if self.locked() || self.desktop_out_of_reach() {
-            return;
+            return false;
         }
         self.swipe = Some(Swipe {
             on_screen: true,
             output,
             ..Swipe::default()
         });
+        true
+    }
+
+    pub(crate) fn swipe_begin_on_screen_along(
+        &mut self,
+        output: Option<Output>,
+        along: Along,
+    ) -> bool {
+        self.seat_used();
+        if self.locked() || self.desktop_out_of_reach() {
+            return false;
+        }
+        self.swipe = Some(Swipe {
+            along: Some(along),
+            travel: OVERVIEW_TRAVEL,
+            on_screen: true,
+            output,
+            ..Swipe::default()
+        });
+        true
     }
 
     pub(crate) fn swipe_update_on_screen(&mut self, delta: Point<f64, Logical>, time: InputTime) {
@@ -469,6 +548,7 @@ impl State {
         }
         self.pinch = Some(Pinch {
             done: false,
+            on_screen: true,
             output,
         });
     }

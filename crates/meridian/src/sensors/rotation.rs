@@ -66,6 +66,7 @@ pub fn touched_on(
     (x, y): (f64, f64),
     size: Size<i32, Logical>,
 ) -> Point<f64, Logical> {
+    let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
     let (x, y) = match transform {
         Transform::Normal => (x, y),
         Transform::_90 => (1.0 - y, x),

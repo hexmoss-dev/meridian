@@ -90,6 +90,8 @@ fn main() -> ExitCode {
             sender.send(Message::Motor(display.motor()));
             let told = sender.clone();
             display.on_motor(move |motor| told.send(Message::Motor(motor)));
+            let told = sender.clone();
+            display.on_touchscreen(move |_| told.send(Message::Refresh));
             Settings::new(sender, Some(display.clone()))
         });
     // As the window closes, Bluetooth is told to stop looking around.

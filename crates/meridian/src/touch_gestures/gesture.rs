@@ -11,7 +11,10 @@ use crate::{
     seat::events::InputTime,
 };
 
-const BAND: f64 = 20.0;
+pub(super) const BAND: f64 = 20.0;
+/// Bottom bezel capture strip used while an Always-visible bottom dock is shown
+/// so touches and drags on dock icons are not intercepted.
+pub(super) const BEZEL_BAND: f64 = 8.0;
 /// How far a finger on the edge goes before it is known what it does:
 /// past how far a tap may stray.
 pub(crate) const DECIDING: f64 = 12.0;
@@ -33,18 +36,58 @@ const MULTI_SINGLE_FLUSH: f64 = 36.0;
 /// Caps queued touch events during an edge rest or multi-finger grace window
 /// (at 240 Hz over 300 ms, 128 entries hold full motion without unbounded growth).
 const MAX_BUFFERED_EVENTS: usize = 128;
-/// How far from its edge a finger brings the dock before the dock comes
-/// out on its own.
-pub(super) const DOCK_ZONE: f64 = 120.0;
+/// Bounds for the hidden-dock pull zone scaled to actual dock reach.
+pub(super) const DOCK_ZONE_MIN: f64 = 48.0;
+pub(super) const DOCK_ZONE_MAX: f64 = 120.0;
+pub(super) const DOCK_ZONE_FALLBACK: f64 = 80.0;
+/// Minimum share of the dock pull zone required at release to commit a dock reveal.
+pub(super) const DOCK_REVEAL_SHARE: f64 = 0.35;
+/// Minimum share of the top bar height required for edge haptic feedback.
+pub(super) const BAR_REVEAL_SHARE: f64 = 0.35;
+/// How long a first bottom-edge swipe over a fullscreen window stays armed
+/// for a second swipe to act, matching the top bar's reveal window.
+pub(super) const FULLSCREEN_BOTTOM_REVEALED: Duration = Duration::from_secs(3);
 
 pub(super) fn on_edge(area: Rectangle<f64, Logical>, edge: Edge, at: Point<f64, Logical>) -> bool {
-    let from_edge = match edge {
-        Edge::Bottom => area.loc.y + area.size.h - at.y,
-        Edge::Top => at.y - area.loc.y,
-        Edge::Left => at.x - area.loc.x,
-        Edge::Right => area.loc.x + area.size.w - at.x,
+    on_edge_within(area, edge, at, BAND)
+}
+
+pub(super) fn on_edge_within(
+    area: Rectangle<f64, Logical>,
+    edge: Edge,
+    at: Point<f64, Logical>,
+    band: f64,
+) -> bool {
+    let (from_edge, along, start, span) = match edge {
+        Edge::Bottom => (
+            area.loc.y + area.size.h - at.y,
+            at.x,
+            area.loc.x,
+            area.size.w,
+        ),
+        Edge::Top => (at.y - area.loc.y, at.x, area.loc.x, area.size.w),
+        Edge::Left => (at.x - area.loc.x, at.y, area.loc.y, area.size.h),
+        Edge::Right => (
+            area.loc.x + area.size.w - at.x,
+            at.y,
+            area.loc.y,
+            area.size.h,
+        ),
     };
-    (0.0..BAND).contains(&from_edge)
+    (0.0..band).contains(&from_edge) && (start..=start + span).contains(&along)
+}
+
+pub(super) fn decided_origin(
+    start: Point<f64, Logical>,
+    at: Point<f64, Logical>,
+) -> Point<f64, Logical> {
+    let moved = at - start;
+    let dist = moved.x.hypot(moved.y);
+    if dist <= 0.0 {
+        return start;
+    }
+    let share = (DECIDING / dist).min(1.0);
+    Point::from((start.x + moved.x * share, start.y + moved.y * share))
 }
 
 pub(super) fn away_from(
@@ -273,18 +316,24 @@ pub(crate) enum TouchGesture {
         finger: u32,
         edge: Edge,
         start: Point<f64, Logical>,
+        output: Output,
+        zone: f64,
+        rise: f64,
         dock: bool,
+        fullscreen_guard: bool,
     },
     Lowering {
         finger: u32,
         start: Point<f64, Logical>,
         output: Output,
         height: f64,
+        felt: bool,
     },
     Spent,
     Standing {
         finger: u32,
         at: Point<f64, Logical>,
+        dock_risen: bool,
     },
     Fingers(FingersGesture),
 }

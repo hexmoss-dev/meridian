@@ -269,7 +269,15 @@ impl State {
         let area = output_area(&output);
         let at =
             crate::sensors::rotation::touched_on(output.current_transform(), across, area.size);
-        Some(at + area.loc.to_f64())
+        let clamp = |coord: f64, side: i32| {
+            if side > 0 {
+                coord.clamp(0.0, f64::from(side).next_down())
+            } else {
+                0.0
+            }
+        };
+        let clamped = Point::from((clamp(at.x, area.size.w), clamp(at.y, area.size.h)));
+        Some(clamped + area.loc.to_f64())
     }
 }
 

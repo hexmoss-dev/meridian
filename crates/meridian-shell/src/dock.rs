@@ -144,6 +144,10 @@ fn add_actions(application: &crate::actions::Actions, sender: &Sender<Message>) 
         told.send(Message::RevealAWhile);
     });
     let told = sender.clone();
+    application.add("dismiss-dock", None, move |_| {
+        told.send(Message::DismissDock);
+    });
+    let told = sender.clone();
     application.add("dock-risen", Some("d"), move |rise| {
         if let Some(rise) = rise.and_then(|rise| f64::try_from(rise).ok()) {
             told.send(Message::Risen(rise as f32));
@@ -240,6 +244,7 @@ enum Message {
     Chose(String, Choice),
     Overview(bool),
     RevealAWhile,
+    DismissDock,
     Risen(f32),
     OverApps(bool),
     HideNow,

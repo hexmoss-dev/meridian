@@ -263,7 +263,13 @@ impl Row {
     fn overview(&mut self, open: bool) {
         self.in_overview = open;
         if open {
-            self.reveal(true);
+            if config::get::<meridian_config::groups::Windows>().overview_hides_dock {
+                if self.following {
+                    self.reveal(false);
+                }
+            } else {
+                self.reveal(true);
+            }
         } else {
             self.hide_now();
         }
@@ -320,6 +326,7 @@ impl Row {
             Message::Chose(key, choice) => self.chose(&key, choice),
             Message::Overview(open) => self.overview(open),
             Message::RevealAWhile => self.reveal_a_while(),
+            Message::DismissDock => self.dismiss_rise(),
             Message::Risen(rise) => self.follow_finger(rise),
             Message::OverApps(shown) => self.show_over_apps(shown),
             Message::CardMoved => self.give_way_to_card(),

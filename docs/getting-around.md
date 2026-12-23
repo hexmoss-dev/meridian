@@ -76,7 +76,10 @@ glass stays unaffected), a glass close button, and a glass window title pill,
 with a matching hollow glass ring on the workspace strip (and solid fallbacks
 when Glass is off). Click a window to go to it, drag
 it onto another workspace to move it there, or start typing to search. Three
-fingers down, Super+S again or Escape leaves it.
+fingers down, Super+S again or Escape leaves it; with One Finger from the
+Bottom enabled on a touchscreen, pulling up from the bottom edge and pausing
+opens the overview, and swiping up from the bottom edge while it is open leaves
+it.
 
 A window dragged down shrinks as it goes, and near the bottom of the display
 its border turns red: let go there, or flick it down from anywhere, and it is
@@ -195,7 +198,7 @@ to 8x) and pan as the pointer moves. Press Super+Ctrl+0 to reset the zoom.
 ## What holds the desktop
 
 While Search, the Control Center, the calendar or any menu is
-open, it holds the desktop: other shortcuts, the hot corner and touchpad
-gestures wait until it closes. Its own shortcut, Escape or a click outside
+open, it holds the desktop: other shortcuts, the hot corner, touchpad gestures,
+and screen-edge gestures wait until it closes. Its own shortcut, Escape or a click outside
 closes it, and that click does nothing else. The volume and brightness keys,
 screenshots and locking still work.

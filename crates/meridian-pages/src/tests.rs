@@ -94,6 +94,14 @@ fn indexed_rows_resolve_to_their_pages_and_keys() {
         ("panel", "weekday", "clock-show-weekday"),
         ("multitasking", "snap", "snap-layouts"),
         ("multitasking", "hot corner", "hot-corner"),
+        ("multitasking", "hide panel", "overview-hides-top-bar"),
+        ("multitasking", "hide dock", "overview-hides-dock"),
+        ("multitasking", "touch gestures", "touch-gestures"),
+        (
+            "multitasking",
+            "one finger from the bottom",
+            "bottom-edge-gestures",
+        ),
         ("behaviour", "num lock", "num-lock-at-start"),
         ("displays", "variable refresh", "variable-refresh-rate"),
         ("displays", "hdr", "hdr"),
@@ -115,4 +123,5 @@ fn indexed_rows_resolve_to_their_pages_and_keys() {
     }
     assert!(pages("vrr").contains(&"displays"));
     assert!(pages("force quit").contains(&"dock"));
+    assert!(pages("bottom edge").contains(&"multitasking"));
 }

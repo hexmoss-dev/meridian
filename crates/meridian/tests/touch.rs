@@ -7,7 +7,9 @@ use zbus::zvariant::OwnedValue;
 use meridian::{
     Config,
     config::BackendKind,
-    control::{Fake, KeyAction, PenAction, PointerAction, Request, Response, Switch, TouchAction},
+    control::{
+        Fake, KeyAction, PenAction, PointerAction, Request, Response, Shot, Switch, TouchAction,
+    },
     settings::WorkspaceCount,
 };
 
@@ -18,7 +20,8 @@ use support::{
     wait_until,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor,
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
 };
 
 const WIDTH: i32 = 400;
@@ -670,10 +673,51 @@ impl WithShell {
     }
 }
 
+fn hidden_dock_of(session: &Session, height: i32) -> Running {
+    let dock = session.open(
+        Solid::new("dock", 0x202020)
+            .size(0, height)
+            .hearing_pointer()
+            .layered(Layered {
+                anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+                zone: 0,
+                ..Layered::default()
+            }),
+    );
+    dock.heard()
+        .wait_for("hidden dock drawn", |heard| *heard == Heard::Drawn);
+    session.request(Request::DockReach(height));
+    session.settle();
+    dock
+}
+
+fn hidden_dock(session: &Session) -> Running {
+    hidden_dock_of(session, 80)
+}
+
+fn always_dock(session: &Session, color: u32, height: i32) -> Running {
+    let dock = session.open(
+        Solid::new("dock", color)
+            .size(0, height)
+            .hearing_pointer()
+            .layered(Layered {
+                anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+                zone: height,
+                ..Layered::default()
+            }),
+    );
+    dock.heard()
+        .wait_for("always dock drawn", |heard| *heard == Heard::Drawn);
+    session.request(Request::DockReach(height));
+    session.settle();
+    dock
+}
+
 #[test]
 fn a_short_finger_up_from_the_bottom_raises_the_dock_and_lets_it_out_once_lifted() {
     let with = WithShell::start();
     let probe = &with.probe;
+    let _dock = hidden_dock(&probe.session);
     rise(probe, 60.0);
     wait_until(
         || {
@@ -802,6 +846,7 @@ fn the_bar_brought_in_stays_while_its_menu_is_open() {
 fn a_finger_up_from_the_bottom_only_brings_the_dock_out() {
     let with = WithShell::start();
     let probe = &with.probe;
+    let _dock = hidden_dock(&probe.session);
     let mark = probe.client.heard().mark();
     rise(probe, 250.0);
     with.wait_told("reveal-dock");
@@ -833,17 +878,26 @@ fn standing_in_for_three_fingers_a_finger_let_go_on_its_way_up_goes_home() {
 fn standing_in_for_three_fingers_a_finger_up_past_the_dock_opens_the_overview() {
     let with = WithShell::configured(standing_in);
     let probe = &with.probe;
+    let _dock = hidden_dock(&probe.session);
     rise(probe, 450.0);
-    with.wait_told("reveal-dock");
+    wait_until(
+        || {
+            with.last_told("dock-risen")
+                .is_some_and(|rise| (rise - 80.0).abs() < 1.0)
+        },
+        "the hidden dock reached full rise",
+    );
     std::thread::sleep(Duration::from_millis(150));
     probe.up(1);
     wait_until(|| overview_active(&probe.session), "the overview open");
+    with.wait_told("overview");
 }
 
 #[test]
 fn standing_in_for_three_fingers_a_short_finger_up_still_only_brings_the_dock_out() {
     let with = WithShell::configured(standing_in);
     let probe = &with.probe;
+    let _dock = hidden_dock(&probe.session);
     rise(probe, 60.0);
     probe.up(1);
     with.wait_told("reveal-dock");
@@ -1628,5 +1682,462 @@ fn pending_finger_drifting_onto_on_screen_keyboard_blocks_three_finger_gesture()
     assert!(
         !overview_active(session),
         "three-finger gesture activated after pending finger 1 drifted onto the on-screen keyboard"
+    );
+}
+
+#[test]
+fn diagonal_upward_swipe_past_hidden_dock_opens_overview_not_workspace() {
+    let probe = Probe::configured(|config| {
+        standing_in(config);
+        config.desktop.workspaces = WorkspaceCount::Fixed(2);
+    });
+    let _dock = hidden_dock_of(&probe.session, 72);
+    probe.down(1, (480.0, BOTTOM));
+    // ~10 degree diagonal upward swipe past the hidden dock zone.
+    probe.slide(&HashMap::from([(1, (480.0, BOTTOM))]), (64.0, -360.0));
+    std::thread::sleep(Duration::from_millis(120));
+    probe.up(1);
+    wait_until(|| overview_active(&probe.session), "overview did not open");
+    assert_eq!(
+        workspaces(&probe.session),
+        (2, 1),
+        "diagonal upward swipe flipped into workspace switching"
+    );
+}
+
+#[test]
+fn always_visible_dock_bypasses_dock_zone_and_keeps_icons_tappable() {
+    let probe = Probe::configured(standing_in);
+    let dock = always_dock(&probe.session, 0x202020, 64);
+
+    // Touching 14 px above the bottom edge hits the Always dock instead of
+    // being captured as a bottom-edge gesture.
+    let dock_mark = dock.heard().mark();
+    let icon_y = f64::from(SIZE.1) - 14.0;
+    probe.down(1, (480.0, icon_y));
+    probe.slide(&HashMap::from([(1, (480.0, icon_y))]), (0.0, -40.0));
+    probe.up(1);
+    probe.session.settle();
+    let dock_touches = client_touches_since(&dock, dock_mark);
+    assert!(
+        dock_touches
+            .iter()
+            .any(|touch| matches!(touch, Touching::Down { .. })),
+        "touch on always-visible dock was stolen: {dock_touches:?}"
+    );
+    assert!(!overview_active(&probe.session));
+
+    // Starting inside the bottom bezel strip bypasses DOCK_ZONE and tracks
+    // Overview immediately after 12 px, opening well under the old 270 px bar.
+    rise(&probe, 190.0);
+    std::thread::sleep(Duration::from_millis(120));
+    probe.up(1);
+    wait_until(
+        || overview_active(&probe.session),
+        "overview did not open from always-visible dock bezel",
+    );
+}
+
+#[test]
+fn hidden_dock_scales_pull_zone_to_actual_dock_reach() {
+    let probe = Probe::configured(standing_in);
+    let _dock = hidden_dock_of(&probe.session, 52);
+    // 215 px clears 52 + 150 = 202 px, while falling short of the old 120 + 150 = 270 px.
+    rise(&probe, 215.0);
+    std::thread::sleep(Duration::from_millis(120));
+    probe.up(1);
+    wait_until(
+        || overview_active(&probe.session),
+        "overview did not scale dock zone to actual dock reach",
+    );
+}
+
+#[test]
+fn gentle_upward_drag_and_brief_pause_open_overview_while_fast_flick_goes_home() {
+    let probe = Probe::configured(standing_in);
+
+    // Fast upward drag followed by a brief 70 ms pause (shorter than 100 ms)
+    // must open Overview rather than triggering Home.
+    rise(&probe, 260.0);
+    std::thread::sleep(Duration::from_millis(70));
+    probe.up(1);
+    wait_until(
+        || overview_active(&probe.session),
+        "brief pause before lift triggered Home instead of Overview",
+    );
+    probe.session.request(Request::Overview(Some(Switch::Off)));
+    wait_until(|| !overview_active(&probe.session), "overview closed");
+
+    // Gentle upward drag (~350 px/s) lifted without pausing opens Overview.
+    probe.down(1, (480.0, BOTTOM));
+    for step in 1..=16 {
+        probe.to(1, (480.0, BOTTOM - 12.5 * f64::from(step)));
+        std::thread::sleep(Duration::from_millis(35));
+    }
+    probe.up(1);
+    wait_until(
+        || overview_active(&probe.session),
+        "gentle upward drag triggered Home instead of Overview",
+    );
+    probe.session.request(Request::Overview(Some(Switch::Off)));
+    wait_until(|| !overview_active(&probe.session), "overview closed");
+
+    // Deliberate fast upward flick lifted in motion goes Home.
+    rise(&probe, 300.0);
+    probe.up(1);
+    wait_until(|| !probe.shows_window(), "fast flick did not go Home");
+    assert!(!overview_active(&probe.session));
+}
+
+#[test]
+fn upward_bottom_edge_swipe_closes_overview() {
+    let probe = Probe::configured(standing_in);
+    probe.session.request(Request::Overview(Some(Switch::On)));
+    wait_until(|| overview_active(&probe.session), "overview open");
+    probe.session.settle();
+
+    rise(&probe, 240.0);
+    std::thread::sleep(Duration::from_millis(100));
+    probe.up(1);
+    wait_until(
+        || !overview_active(&probe.session),
+        "upward bottom-edge swipe did not close overview",
+    );
+    assert!(
+        probe.shows_window(),
+        "closing overview from bottom edge triggered Show Desktop"
+    );
+}
+
+#[test]
+fn exclusive_layer_scratchpad_and_menus_suppress_edge_gestures() {
+    let with = WithShell::configured(standing_in);
+    let probe = &with.probe;
+    let _dock = hidden_dock(&probe.session);
+
+    // Exclusive overlay (Search / App Grid / Power Menu) suppresses bottom and top edges.
+    let overlay = probe.session.open(
+        Solid::new("search", 0x101010)
+            .size(0, 0)
+            .hearing_pointer()
+            .layered(Layered {
+                layer: Layer::Overlay,
+                anchor: Anchor::all(),
+                keyboard: KeyboardInteractivity::Exclusive,
+                ..Layered::default()
+            }),
+    );
+    overlay
+        .heard()
+        .wait_for("exclusive overlay drawn", |heard| *heard == Heard::Drawn);
+    let mark = overlay.heard().mark();
+    rise(probe, 250.0);
+    std::thread::sleep(Duration::from_millis(120));
+    probe.up(1);
+    swipe_down(probe);
+    probe.session.settle();
+    assert!(!overview_active(&probe.session));
+    assert!(
+        with.told().is_empty(),
+        "edge actions fired over exclusive layer: {:?}",
+        with.told()
+    );
+    assert!(
+        client_touches_since(&overlay, mark)
+            .iter()
+            .any(|touch| matches!(touch, Touching::Down { .. })),
+        "touch over exclusive overlay was swallowed"
+    );
+    drop(overlay);
+    probe.session.settle();
+
+    // Open scratchpad suppresses bottom and top edge gestures.
+    probe.session.chord(&["Super_L", "Shift_L", "grave"]);
+    probe.session.settle();
+    probe.session.chord(&["Super_L", "grave"]);
+    probe.session.settle();
+    rise(probe, 250.0);
+    std::thread::sleep(Duration::from_millis(120));
+    probe.up(1);
+    swipe_down(probe);
+    probe.session.settle();
+    assert!(!overview_active(&probe.session));
+    assert!(
+        with.told().is_empty(),
+        "edge actions fired over scratchpad: {:?}",
+        with.told()
+    );
+    probe.session.chord(&["Super_L", "grave"]);
+    probe.session.settle();
+
+    // Open menu suppresses bottom-edge gesture instead of force-opening Overview.
+    let (menu_client, menu_win) = probe
+        .session
+        .open_window(Solid::new("menu-app", 0x408040).size(300, 200).with_menu());
+    probe.session.move_window(menu_win.id, 200, 200);
+    probe.session.settle();
+    let (cx, cy) = probe.session.window(menu_win.id).center();
+    probe.session.click(cx, cy);
+    menu_client
+        .heard()
+        .wait_for("menu shown", |heard| *heard == Heard::PopupShown);
+    rise(probe, 250.0);
+    std::thread::sleep(Duration::from_millis(120));
+    probe.up(1);
+    probe.session.settle();
+    assert!(!overview_active(&probe.session));
+    assert!(
+        with.told().is_empty(),
+        "edge actions fired over open menu: {:?}",
+        with.told()
+    );
+}
+
+#[test]
+fn exact_bezel_touch_does_not_bypass_docked_on_screen_keyboard() {
+    let probe = Probe::configured(standing_in);
+    let session = &probe.session;
+    let keys = session.open(
+        Solid::new("keyboard", 0x30_A040)
+            .size(0, 200)
+            .hearing_pointer()
+            .layered(Layered {
+                layer: Layer::Overlay,
+                anchor: Anchor::Left | Anchor::Right | Anchor::Bottom,
+                ..Layered::default()
+            }),
+    );
+    keys.heard()
+        .wait_for("keys drawn", |heard| *heard == Heard::Drawn);
+    session.request(Request::OnScreenKeyboard(Some(Switch::On)));
+    wait_until(
+        || {
+            matches!(
+                session.request(Request::OnScreenKeyboard(None)),
+                Response::OnScreenKeyboard { shown: true }
+            )
+        },
+        "on-screen keyboard shown",
+    );
+    session.settle();
+
+    // Exact bottom bezel coordinate y == size.h (as rotated _270 panels emit).
+    let exact_bottom = f64::from(SIZE.1);
+    probe.down(1, (480.0, exact_bottom));
+    probe.slide(&HashMap::from([(1, (480.0, exact_bottom))]), (0.0, -260.0));
+    std::thread::sleep(Duration::from_millis(120));
+    probe.up(1);
+    session.settle();
+    assert!(
+        !overview_active(session),
+        "exact bottom-bezel touch bypassed docked on-screen keyboard"
+    );
+}
+
+#[test]
+fn canceled_or_pulled_back_dock_rise_dismisses_instead_of_revealing() {
+    let with = WithShell::start();
+    let probe = &with.probe;
+    let _dock = hidden_dock(&probe.session);
+
+    // Pulled up 50 px then pulled back down to 10 px before lifting -> dismiss-dock.
+    probe.down(1, (480.0, BOTTOM));
+    probe.slide(&HashMap::from([(1, (480.0, BOTTOM))]), (0.0, -50.0));
+    wait_until(
+        || with.last_told("dock-risen").is_some_and(|r| r >= 45.0),
+        "dock rose with finger",
+    );
+    probe.to(1, (480.0, BOTTOM - 10.0));
+    probe.up(1);
+    with.wait_told("dismiss-dock");
+    assert!(
+        !with.told().iter().any(|action| action == "reveal-dock"),
+        "pulled-back dock rise fired reveal-dock: {:?}",
+        with.told()
+    );
+
+    // Canceled mid-rise -> dismiss-dock, never reveal-dock.
+    let before = with
+        .told()
+        .iter()
+        .filter(|action| *action == "dismiss-dock")
+        .count();
+    probe.down(1, (480.0, BOTTOM));
+    probe.slide(&HashMap::from([(1, (480.0, BOTTOM))]), (0.0, -50.0));
+    probe.touch(TouchAction::Cancel { finger: 1 });
+    wait_until(
+        || {
+            with.told()
+                .iter()
+                .filter(|action| *action == "dismiss-dock")
+                .count()
+                > before
+        },
+        "canceled dock rise dismissed",
+    );
+    assert!(
+        !with.told().iter().any(|action| action == "reveal-dock"),
+        "canceled dock rise fired reveal-dock: {:?}",
+        with.told()
+    );
+}
+
+#[test]
+fn swipe_home_targets_touched_output_on_multi_monitor() {
+    let session = Session::configured(|config| {
+        config.backend = BackendKind::Headless { outputs: 2 };
+        standing_in(config);
+    });
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let (_left_client, left) = session.open_window(Solid::new("left", 0xC03030).size(300, 200));
+    session.move_window(left.id, 100, 120);
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: f64::from(SIZE.0 + 200),
+        y: 200.0,
+    }));
+    let (_right_client, right) = session.open_window(Solid::new("right", 0x30A040).size(300, 200));
+    session.move_window(right.id, SIZE.0 + 100, 120);
+    session.settle();
+
+    let outputs = session.outputs();
+    let (left_out, right_out) = (outputs[0].clone(), outputs[1].clone());
+    let (lx, ly) = session.window(left.id).center();
+    let (rx, ry) = session.window(right.id).center();
+    let left_local = (lx - left_out.x, ly - left_out.y);
+    let right_local = (rx - right_out.x, ry - right_out.y);
+    let left_pixel = || {
+        session
+            .shot(Shot::Output(left_out.name.clone()))
+            .pixel(left_local.0, left_local.1)
+    };
+    let right_pixel = || {
+        session
+            .shot(Shot::Output(right_out.name.clone()))
+            .pixel(right_local.0, right_local.1)
+    };
+    assert!(close_to(left_pixel(), [0xC0, 0x30, 0x30]));
+    assert!(close_to(right_pixel(), [0x30, 0xA0, 0x40]));
+
+    // Fast upward flick on output 0 puts aside only output 0's window.
+    session.request(Request::Touch(TouchAction::Down {
+        finger: 1,
+        x: 400.0,
+        y: BOTTOM,
+    }));
+    for step in 1..=8 {
+        session.request(Request::Touch(TouchAction::Move {
+            finger: 1,
+            x: 400.0,
+            y: BOTTOM - 45.0 * f64::from(step),
+        }));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.request(Request::Touch(TouchAction::Up { finger: 1 }));
+    wait_until(
+        || !close_to(left_pixel(), [0xC0, 0x30, 0x30]),
+        "left output window put aside",
+    );
+    assert!(
+        close_to(right_pixel(), [0x30, 0xA0, 0x40]),
+        "swipe home hid window on untouched second monitor"
+    );
+}
+
+#[test]
+fn fullscreen_bottom_edge_requires_two_swipes_when_standing_in() {
+    const DOCK_COLOR: u32 = 0x208040;
+    let with = WithShell::configured(standing_in);
+    let probe = &with.probe;
+    let _dock = always_dock(&probe.session, DOCK_COLOR, 48);
+    let id = probe.session.windows()[0].id;
+    probe.session.fullscreen(id, Switch::On);
+    let dock_visible = || {
+        probe.session.settle();
+        let [_, r, g, b] = DOCK_COLOR.to_be_bytes();
+        close_to(
+            probe.session.screenshot().pixel(480, SIZE.1 - 24),
+            [r, g, b],
+        )
+    };
+    wait_until(|| !dock_visible(), "dock covered by fullscreen window");
+
+    // Horizontal first drag along the bottom reaches the fullscreen window.
+    let mark = probe.client.heard().mark();
+    probe.down(1, (300.0, BOTTOM));
+    probe.slide(&HashMap::from([(1, (300.0, BOTTOM))]), (180.0, 0.0));
+    probe.up(1);
+    assert!(
+        probe
+            .touches_since(mark)
+            .iter()
+            .any(|touch| matches!(touch, Touching::Down { .. })),
+        "horizontal scrub over fullscreen window did not reach app"
+    );
+
+    // First upward swipe uncovers dock and arms the edge without opening Overview.
+    rise(probe, 200.0);
+    probe.up(1);
+    with.wait_told("reveal-dock");
+    wait_until(dock_visible, "dock uncovered over fullscreen window");
+    assert!(!overview_active(&probe.session));
+
+    // Second upward swipe within the reveal window opens Overview.
+    rise(probe, 220.0);
+    std::thread::sleep(Duration::from_millis(120));
+    probe.up(1);
+    wait_until(
+        || overview_active(&probe.session),
+        "second bottom-edge swipe over fullscreen did not open overview",
+    );
+}
+
+#[test]
+fn swipe_home_does_not_flash_overview_or_reveal_dock_to_shell() {
+    let with = WithShell::configured(standing_in);
+    let probe = &with.probe;
+    let _dock = hidden_dock(&probe.session);
+    rise(probe, 450.0);
+    probe.up(1);
+    wait_until(|| !probe.shows_window(), "window put aside");
+    with.wait_told("dismiss-dock");
+    let told = with.told();
+    assert!(
+        !told.iter().any(|action| action == "overview"),
+        "swipe_home flashed overview to shell: {told:?}"
+    );
+    assert!(
+        !told.iter().any(|action| action == "reveal-dock"),
+        "swipe_home flashed reveal-dock to shell: {told:?}"
+    );
+}
+
+#[test]
+fn edge_gestures_pulse_edge_haptics_when_crossing_thresholds() {
+    let with = WithShell::configured(standing_in);
+    let probe = &with.probe;
+    probe.session.request(Request::Fake(Fake::Motor(true)));
+    let drain_felt = || match probe.session.request(Request::Felt) {
+        Response::Felt(felt) => felt,
+        other => panic!("felt: {other:?}"),
+    };
+    let _ = drain_felt();
+
+    rise(probe, 240.0);
+    std::thread::sleep(Duration::from_millis(120));
+    probe.up(1);
+    wait_until(|| overview_active(&probe.session), "overview open");
+    assert!(
+        drain_felt().iter().any(|feel| feel == "edge"),
+        "opening overview from bottom edge did not pulse edge haptics"
+    );
+
+    probe.session.request(Request::Overview(Some(Switch::Off)));
+    wait_until(|| !overview_active(&probe.session), "overview closed");
+    let _ = drain_felt();
+    swipe_down(probe);
+    with.wait_told("control-center");
+    assert!(
+        drain_felt().iter().any(|feel| feel == "edge"),
+        "top-edge Control Center swipe did not pulse edge haptics"
     );
 }

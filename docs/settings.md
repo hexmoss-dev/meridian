@@ -37,7 +37,7 @@ at the top of the sidebar finds pages and settings too.
 | Control Center | `control-center` | Card layout options and Custom Tiles (buttons running a command, or toggles with on, off, and status commands where exit status 0 marks the tile active and the first output line shows under the title). Arrange tiles directly in the Control Center with Edit Controls. |
 | Notifications | `notifications` | Do Not Disturb (manual and scheduled), lock screen visibility, and per-app notification controls. |
 | Behavior | `behaviour` | Window cascading, Super button bindings, terminal swallowing, Num Lock at start, Performance Overlay, focused-app CPU/VRAM priority, desktop icons, and screenshot/recording folders and encoding options. |
-| Multitasking | `multitasking` | Dynamic workspaces or a fixed count, overview visibility and hot corner, single-finger bottom-edge gestures, edge tiling, window gaps, and snap layouts. |
+| Multitasking | `multitasking` | Dynamic workspaces or a fixed count, overview visibility and hot corner, one-finger bottom-edge touch gestures (shown on touchscreen or handheld devices, or while enabled), edge tiling, window gaps, and snap layouts. |
 | Window Rules | `window-rules` | Per-app, per-title, and per-tag window rules. See [windows](windows.md#window-rules). |
 
 The kind of machine reported by the system picks defaults that differ between a

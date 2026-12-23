@@ -57,6 +57,30 @@ fn a_finger_slowing_before_it_lifts_is_as_fast_as_it_goes_at_the_end() {
 }
 
 #[test]
+fn pausing_still_before_lifting_decays_and_zeroes_speed_for_swipe_home() {
+    let (tracker, last) = tracked(|_| 1500.0);
+    assert!(tracker.speed(last) >= HOME_FLICK_SPEED);
+
+    // Pausing 40 ms decays speed well below the Home flick threshold.
+    let brief_pause = tracker.speed(last + Duration::from_millis(40));
+    assert!(
+        brief_pause < HOME_FLICK_SPEED,
+        "40 ms stillness still looked like a flick: {brief_pause}"
+    );
+
+    // Pausing past STILL zeroes speed completely.
+    assert_eq!(tracker.speed(last + STILL + Duration::from_millis(10)), 0.0);
+
+    // A gentle drag stays well below the Home flick threshold even without pausing.
+    let (gentle, gentle_now) = tracked(|_| 400.0);
+    assert!(
+        gentle.speed(gentle_now) < HOME_FLICK_SPEED,
+        "gentle drag exceeded HOME_FLICK_SPEED: {}",
+        gentle.speed(gentle_now)
+    );
+}
+
+#[test]
 fn past_the_ends_the_row_gives_less_and_less() {
     assert!((rubber(1.5, 3) - 1.5).abs() < 1e-9);
     let (near, far) = (rubber(-0.1, 3), rubber(-5.0, 3));
