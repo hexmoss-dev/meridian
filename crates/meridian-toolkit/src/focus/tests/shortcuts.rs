@@ -1,0 +1,338 @@
+use super::super::Focus;
+use super::Told;
+use super::buttons;
+use super::struck;
+use super::tap;
+use crate::WidgetInput;
+use crate::WidgetLayout;
+use crate::draw::drawn;
+use crate::input::id_of;
+use crate::view::Keystroke;
+use crate::view::Keysym;
+use crate::view::Modifiers;
+use crate::view::View;
+use crate::view::empty;
+use crate::view::entry;
+use meridian_text::Typesetter;
+
+#[test]
+fn a_shortcut_is_taken_with_nothing_focused_but_not_from_under_a_modal_view() {
+    let page = |modal: bool| -> View<Told> {
+        let deep = crate::column![
+            empty()
+                .min_size(10.0, 10.0)
+                .shortcut("Escape", Told::Pressed(1))
+        ];
+        let over = modal.then(|| {
+            empty()
+                .min_size(10.0, 10.0)
+                .on_press(Told::Pressed(2))
+                .modal()
+        });
+        crate::overlay![deep, ..over].into()
+    };
+    for modal in [false, true] {
+        let mut root = drawn(page(modal), 10.0, 30.0);
+        let mut focus = Focus::default();
+        let told = tap(&mut focus, &mut root, Keysym::Escape, false);
+        let expected = if modal {
+            vec![]
+        } else {
+            vec![Told::Pressed(1)]
+        };
+        assert_eq!(told, expected, "modal: {modal}");
+    }
+}
+
+#[test]
+fn a_shortcut_of_a_view_holding_the_focus_is_told_past_a_text_field() {
+    let view: View<Told> = crate::column![
+        entry("").on_input(Told::Typed),
+        empty().min_size(10.0, 10.0).on_press(Told::Pressed(0)),
+    ]
+    .shortcut("<Control>q", Told::Pressed(9))
+    .into();
+    let mut root = drawn(view, 10.0, 30.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    let control_q = |pressed| Keystroke {
+        modifiers: Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+        ..struck(Keysym::q, pressed, false)
+    };
+    let mut typesetter = Typesetter::default();
+    for focused in [false, true] {
+        if focused {
+            tap(&mut focus, &mut root, Keysym::Tab, false);
+        }
+        let mut told = Vec::new();
+        for pressed in [true, false] {
+            focus.key(&mut root, &control_q(pressed), &mut typesetter, &mut told);
+        }
+        assert_eq!(told, [Told::Pressed(9)], "focused: {focused}");
+    }
+    assert_eq!(tap(&mut focus, &mut root, Keysym::w, false), []);
+}
+
+#[test]
+fn enter_and_space_held_with_alt_or_control_strike_shortcuts_not_the_focused_view() {
+    let view: View<Told> = crate::column![empty().min_size(10.0, 10.0).on_press(Told::Pressed(0)),]
+        .shortcut("<Alt>Return", Told::Pressed(8))
+        .shortcut("<Control>space", Told::Pressed(9))
+        .into();
+    let mut root = drawn(view, 10.0, 30.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    let mut typesetter = Typesetter::default();
+    let mut held = |keysym, modifiers| {
+        let mut told = Vec::new();
+        for pressed in [true, false] {
+            let keystroke = Keystroke {
+                modifiers,
+                ..struck(keysym, pressed, false)
+            };
+            focus.key(&mut root, &keystroke, &mut typesetter, &mut told);
+        }
+        told
+    };
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    assert_eq!(held(Keysym::Return, alt), [Told::Pressed(8)]);
+    assert_eq!(held(Keysym::space, control), [Told::Pressed(9)]);
+    assert_eq!(
+        held(Keysym::Return, Modifiers::default()),
+        [Told::Pressed(0)]
+    );
+}
+
+#[test]
+fn keys_go_to_the_focused_view_then_out_through_what_it_is_in() {
+    let view = crate::column![
+        empty()
+            .min_size(10.0, 10.0)
+            .autofocus()
+            .on_key(|keystroke| {
+                (keystroke.pressed && keystroke.keysym == Keysym::a)
+                    .then(|| Told::Typed("a".to_owned()))
+            }),
+        empty().min_size(10.0, 10.0).on_press(Told::Pressed(0)),
+    ]
+    .on_key(|keystroke| {
+        (keystroke.pressed && keystroke.keysym == Keysym::Escape)
+            .then(|| Told::Typed("escape".to_owned()))
+    });
+    let mut root = drawn(view, 10.0, 20.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::a, false),
+        [Told::Typed("a".to_owned())]
+    );
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Escape, false),
+        [Told::Typed("escape".to_owned())]
+    );
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    assert_eq!(tap(&mut focus, &mut root, Keysym::a, false), []);
+    assert_eq!(
+        focus.node,
+        id_of(&root.children[1]),
+        "Tab went on from the view that took the focus by itself"
+    );
+}
+
+#[test]
+fn space_on_a_view_it_does_not_press_goes_on_to_the_shortcuts() {
+    let view: View<Told> = crate::column![
+        crate::lazy_grid(2, 4, (10.0, 10.0), |_| empty())
+            .on_step(None, |to, keys| Told::Stepped(to, keys.shift)),
+    ]
+    .shortcut("space", Told::Pressed(7))
+    .shortcut("<Control>space", Told::Pressed(8))
+    .into();
+    let mut root = drawn(view, 20.0, 40.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    assert_eq!(focus.node, id_of(&root.children[0]));
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::space, false),
+        [Told::Pressed(7)]
+    );
+    let mut typesetter = Typesetter::default();
+    let mut told = Vec::new();
+    for pressed in [true, false] {
+        let control_space = Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            ..struck(Keysym::space, pressed, false)
+        };
+        focus.key(&mut root, &control_space, &mut typesetter, &mut told);
+    }
+    assert_eq!(told, [Told::Pressed(8)]);
+}
+
+#[test]
+fn on_key_direct_consumes_keystrokes_before_on_key_and_shortcuts() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(u32, Option<Keysym>)>::new()));
+    let seen_cb = std::rc::Rc::clone(&seen);
+    let view: View<Told> = empty()
+        .min_size(10.0, 10.0)
+        .focusable(true)
+        .on_key_direct(move |k| {
+            seen_cb.borrow_mut().push((k.keycode, k.latin_keysym));
+            k.keysym != Keysym::F1
+        })
+        .on_key(|_| Some(Told::Pressed(1)))
+        .shortcut("<Control>q", Told::Pressed(2));
+    let mut root = drawn(view, 10.0, 10.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    seen.borrow_mut().clear();
+    let mut typesetter = Typesetter::default();
+    let mut told = Vec::new();
+    let ks = Keystroke {
+        keysym: Keysym::q,
+        plain: Keysym::q,
+        text: "q".to_owned(),
+        modifiers: Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+        pressed: true,
+        repeat: false,
+        keycode: 16,
+        latin_keysym: Some(Keysym::q),
+    };
+    focus.key(&mut root, &ks, &mut typesetter, &mut told);
+    assert!(
+        told.is_empty(),
+        "direct key handler must suppress message emission"
+    );
+    assert_eq!(*seen.borrow(), vec![(16, Some(Keysym::q))]);
+}
+
+#[test]
+fn modal_blocks_unhandled_keys_from_reaching_background_handlers() {
+    let modal: View<Told> =
+        crate::column![empty().min_size(20.0, 20.0).on_press(Told::Pressed(1)),]
+            .modal()
+            .into();
+    let page: View<Told> = crate::overlay![
+        empty().min_size(100.0, 100.0).on_press(Told::Pressed(0)),
+        modal,
+    ]
+    .on_key(|keystroke| keystroke.pressed.then_some(Told::Pressed(99)))
+    .into();
+    let mut root = drawn(page, 200.0, 200.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    let told = tap(&mut focus, &mut root, Keysym::a, false);
+    assert!(
+        told.is_empty(),
+        "unhandled keys must not leak past modal into background on_key: {told:?}"
+    );
+}
+
+#[test]
+fn unhandled_navigation_keys_fall_through_to_shortcuts_outside_arrow_containers() {
+    let with_shortcuts = |view: View<Told>| {
+        view.shortcut("Home", Told::Pressed(10))
+            .shortcut("End", Told::Pressed(11))
+            .shortcut("Up", Told::Pressed(12))
+            .shortcut("Down", Told::Pressed(13))
+    };
+
+    // No arrowable container: shortcuts fire whether focus is absent or on a plain button.
+    let mut root = drawn(with_shortcuts(buttons()), 10.0, 30.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Home, false),
+        [Told::Pressed(10)]
+    );
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::End, false),
+        [Told::Pressed(11)]
+    );
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Up, false),
+        [Told::Pressed(12)]
+    );
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Down, false),
+        [Told::Pressed(13)]
+    );
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Home, false),
+        [Told::Pressed(10)]
+    );
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::End, false),
+        [Told::Pressed(11)]
+    );
+
+    // Focus outside an arrowable list still triggers shortcuts; focus inside keeps arrow nav.
+    let mixed: View<Told> = crate::column![
+        empty().min_size(10.0, 10.0).on_press(Told::Pressed(99)),
+        buttons().arrow_navigation(),
+    ]
+    .into();
+    let mut root = drawn(with_shortcuts(mixed), 10.0, 50.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Home, false),
+        [Told::Pressed(10)]
+    );
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Down, false),
+        [Told::Pressed(13)]
+    );
+
+    // Tab into the arrowable list: arrow/Home/End stay owned by the list.
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    assert_eq!(tap(&mut focus, &mut root, Keysym::Home, false), []);
+    assert_eq!(tap(&mut focus, &mut root, Keysym::End, false), []);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Return, false),
+        [Told::Pressed(1)]
+    );
+    assert_eq!(tap(&mut focus, &mut root, Keysym::Up, false), []);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Return, false),
+        [Told::Pressed(0)]
+    );
+
+    // Hidden stack page with arrow navigation must not capture shortcuts on the visible page.
+    let stacked: View<Told> = crate::stack(
+        0,
+        [empty().min_size(10.0, 10.0), buttons().arrow_navigation()],
+    )
+    .into();
+    let mut root = drawn(with_shortcuts(stacked), 10.0, 40.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Home, false),
+        [Told::Pressed(10)]
+    );
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::End, false),
+        [Told::Pressed(11)]
+    );
+}
