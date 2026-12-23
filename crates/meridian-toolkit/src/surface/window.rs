@@ -366,6 +366,10 @@ impl WindowSurface {
         state
     }
 
+    pub(crate) fn tiled(&self) -> bool {
+        self.painted.told().tiled
+    }
+
     pub(crate) fn take_close_asked(&self) -> bool {
         let mut told = self.painted.told();
         std::mem::take(&mut told.close_asked) | std::mem::take(&mut told.orphaned)

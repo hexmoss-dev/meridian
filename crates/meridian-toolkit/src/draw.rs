@@ -290,6 +290,7 @@ pub(crate) struct DrawMode {
     pub(crate) pace: Pace,
     pub(crate) track_arrivals: bool,
     pub(crate) snap_layout: bool,
+    pub(crate) snap_resize_transitions: bool,
     pub(crate) snap_color: bool,
     pub(crate) corner_morph: Option<Spring>,
 }

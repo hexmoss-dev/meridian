@@ -1,0 +1,260 @@
+use std::cell::RefCell;
+
+use meridian_canvas::{Channel, Edit};
+use meridian_motion::Spring;
+use meridian_style::{Choices, Style};
+use meridian_text::Typesetter;
+use wayland_client::protocol::wl_surface::WlSurface;
+
+use super::{layer_snaps_on_resize, window_shape_changed};
+use crate::{
+    Widget, WidgetLayout, WidgetMotion,
+    app::{Drawn, On},
+    column,
+    display::Display,
+    empty,
+    focus::touch_tests::spawn_loupe_stub_server,
+    label,
+    surface::{Anchor, LayerOptions, Showing, Told},
+    tree::{Node, Place},
+    view::{Axis, View, lazy_grid, scroll},
+};
+
+struct TestShowing {
+    surface: WlSurface,
+    edits: RefCell<Vec<Edit>>,
+}
+
+impl TestShowing {
+    fn new(display: &Display) -> Self {
+        let shared = display.shared();
+        let surface = shared.globals.compositor.create_surface(
+            &shared.handle,
+            std::sync::Arc::new(std::sync::Mutex::new(Told::default())),
+        );
+        Self {
+            surface,
+            edits: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl Showing for TestShowing {
+    fn size(&self) -> Option<(u32, u32)> {
+        None
+    }
+    fn closed(&self) -> bool {
+        false
+    }
+    fn pending(&self) -> bool {
+        false
+    }
+    fn take_settled(&self) -> Vec<u32> {
+        Vec::new()
+    }
+    fn take_input(&self) -> Vec<(crate::seat::Input, std::time::Instant)> {
+        Vec::new()
+    }
+    fn put_back(&self, _: Vec<(crate::seat::Input, std::time::Instant)>) {}
+    fn edit(&self, edits: &[Edit]) {
+        self.edits.borrow_mut().extend_from_slice(edits);
+    }
+    fn take_frame(&self) -> bool {
+        true
+    }
+    fn await_frame(&self) {}
+    fn wl_surface(&self) -> &WlSurface {
+        &self.surface
+    }
+    fn want_cursor(&self, _: Option<crate::view::Cursor>) {}
+}
+
+#[test]
+fn layer_snaps_on_resize_distinguishes_content_sized_and_stretched_axes() {
+    let banners = LayerOptions::new().anchor(Anchor::Top | Anchor::Right);
+    assert!(!layer_snaps_on_resize(&banners, None, (408, 165)));
+    assert!(!layer_snaps_on_resize(
+        &banners,
+        Some((408, 165)),
+        (408, 292)
+    ));
+
+    let dock = LayerOptions::new()
+        .anchor(Anchor::Bottom | Anchor::Left | Anchor::Right)
+        .size(0, 100);
+    assert!(layer_snaps_on_resize(&dock, Some((1280, 100)), (1920, 100)));
+    assert!(layer_snaps_on_resize(&dock, Some((1280, 100)), (1280, 120)));
+    assert!(!layer_snaps_on_resize(
+        &dock,
+        Some((1280, 100)),
+        (1280, 100)
+    ));
+}
+
+fn snap_test_view(wide: bool) -> View<()> {
+    let grid: View<()> = lazy_grid(2, 8, (140.0, 40.0), |i| {
+        empty().min_size(120.0, 32.0).key(i)
+    })
+    .into();
+    let grid = grid.fit_columns(1, 6);
+    column![
+        ..wide.then(|| label("Sidebar")
+            .min_size(120.0, 32.0)
+            .fade_transition(Spring::QUICK)
+            .key("side")),
+        scroll(Axis::Down, grid).expand(),
+    ]
+    .transition_on_resize(Spring::QUICK, wide)
+    .expand()
+    .into()
+}
+
+fn has_layout_anim(edits: &[Edit]) -> bool {
+    edits.iter().any(|edit| {
+        matches!(
+            edit,
+            Edit::Animate(anim)
+                if matches!(
+                    anim.channel,
+                    Channel::Translation | Channel::Bounds | Channel::Opacity
+                )
+        )
+    })
+}
+
+fn paint_view(
+    drawn: &mut Drawn,
+    root: &mut Node<()>,
+    gone: &mut Vec<Node<()>>,
+    showing: &TestShowing,
+    (display, typesetter, style): (&Display, &mut Typesetter, &Style),
+    (view, size, snap_layout): (Option<View<()>>, (u32, u32), bool),
+) -> Vec<Edit> {
+    if let Some(view) = view {
+        root.update(view.styled_in(style), gone);
+    }
+    showing.edits.borrow_mut().clear();
+    let on = On {
+        surface: showing,
+        parent: None,
+        size,
+        content: Place {
+            x: 0.0,
+            y: 0.0,
+            width: size.0 as f32,
+            height: size.1 as f32,
+        },
+        solid: None,
+        shows: true,
+        track_arrivals: false,
+        snap_layout,
+        snap_on_resize: true,
+    };
+    let _ = drawn.draw(on, root, gone, None, display, typesetter, style);
+    std::mem::take(&mut *showing.edits.borrow_mut())
+}
+
+#[test]
+fn state_snap_suppresses_resize_and_lazy_grid_transitions_while_drag_resize_keeps_them() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+    let display = Display::from_socket(client).expect("display");
+    let showing = TestShowing::new(&display);
+    let style = Style::new(Choices::default());
+    let mut typesetter = Typesetter::default();
+
+    let mut root = Node::new(snap_test_view(false).styled_in(&style));
+    let mut drawn = Drawn::default();
+    let mut gone = Vec::new();
+    let _ = paint_view(
+        &mut drawn,
+        &mut root,
+        &mut gone,
+        &showing,
+        (&display, &mut typesetter, &style),
+        (None, (320, 300), false),
+    );
+
+    let snapped = paint_view(
+        &mut drawn,
+        &mut root,
+        &mut gone,
+        &showing,
+        (&display, &mut typesetter, &style),
+        (Some(snap_test_view(true)), (960, 300), true),
+    );
+    assert!(
+        !has_layout_anim(&snapped),
+        "compositor state snap must suppress resize and LazyGrid transitions: {snapped:?}"
+    );
+
+    let settled = paint_view(
+        &mut drawn,
+        &mut root,
+        &mut gone,
+        &showing,
+        (&display, &mut typesetter, &style),
+        (Some(snap_test_view(true)), (960, 300), false),
+    );
+    assert!(
+        !has_layout_anim(&settled),
+        "snapped transition keys must stay consumed on the next settled frame: {settled:?}"
+    );
+
+    let dragged = paint_view(
+        &mut drawn,
+        &mut root,
+        &mut gone,
+        &showing,
+        (&display, &mut typesetter, &style),
+        (Some(snap_test_view(false)), (320, 300), false),
+    );
+    assert!(
+        dragged.iter().any(|edit| matches!(
+            edit,
+            Edit::Animate(anim) if anim.channel == Channel::Translation
+        )),
+        "interactive drag-resize must keep transition_on_resize active: {dragged:?}"
+    );
+
+    let toggled = paint_view(
+        &mut drawn,
+        &mut root,
+        &mut gone,
+        &showing,
+        (&display, &mut typesetter, &style),
+        (Some(snap_test_view(true)), (320, 300), false),
+    );
+    assert!(
+        toggled.iter().any(|edit| matches!(
+            edit,
+            Edit::Animate(anim) if anim.channel == Channel::Translation
+        )),
+        "user toggle at fixed size must keep transition smooth: {toggled:?}"
+    );
+
+    drop(drawn);
+    drop(root);
+    drop(showing);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn window_shape_changed_detects_maximized_fullscreen_and_tiled_snaps_only() {
+    let mut tracked = None;
+    // Initial floating draw records baseline without snapping.
+    assert!(!window_shape_changed(&mut tracked, (false, false, false)));
+    // Interactive drag resize keeps the same shape tuple.
+    assert!(!window_shape_changed(&mut tracked, (false, false, false)));
+    // Maximize and unmaximize snap.
+    assert!(window_shape_changed(&mut tracked, (true, false, false)));
+    assert!(!window_shape_changed(&mut tracked, (true, false, false)));
+    assert!(window_shape_changed(&mut tracked, (false, false, false)));
+    // Fullscreen enter and exit snap.
+    assert!(window_shape_changed(&mut tracked, (false, true, false)));
+    assert!(window_shape_changed(&mut tracked, (false, false, false)));
+    // Tiled enter and exit snap.
+    assert!(window_shape_changed(&mut tracked, (false, false, true)));
+    assert!(window_shape_changed(&mut tracked, (false, false, false)));
+}

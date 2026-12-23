@@ -499,6 +499,14 @@ impl<M: 'static> Shown<M> {
             Shell::Window { surface, .. } => surface.frame_room(),
             _ => 0,
         };
+        let snap_layout = match &self.surface {
+            Shell::Window { surface, .. } => {
+                let state = surface.state();
+                let current = (state.maximized, state.fullscreen, surface.tiled());
+                window_shape_changed(&mut self.drawn.window_shape, current)
+            }
+            _ => false,
+        };
         let snap_on_resize = match &self.surface {
             Shell::Layer { options, .. } => layer_snaps_on_resize(options, self.drawn.size, size),
             _ => true,
@@ -516,7 +524,7 @@ impl<M: 'static> Shown<M> {
             solid,
             shows,
             track_arrivals: false,
-            snap_layout: false,
+            snap_layout,
             snap_on_resize,
         };
         let fade = match (self.fading, self.leaving) {
@@ -548,6 +556,12 @@ impl<M: 'static> Shown<M> {
             self.left = !faded;
         }
     }
+}
+
+type WindowShape = (bool, bool, bool);
+
+fn window_shape_changed(previous: &mut Option<WindowShape>, current: WindowShape) -> bool {
+    previous.replace(current).is_some_and(|was| was != current)
 }
 
 fn layer_snaps_on_resize(
@@ -588,29 +602,4 @@ fn popup_origins(
 }
 
 #[cfg(test)]
-mod resize_tests {
-    use super::layer_snaps_on_resize;
-    use crate::surface::{Anchor, LayerOptions};
-
-    #[test]
-    fn layer_snaps_on_resize_distinguishes_content_sized_and_stretched_axes() {
-        let banners = LayerOptions::new().anchor(Anchor::Top | Anchor::Right);
-        assert!(!layer_snaps_on_resize(&banners, None, (408, 165)));
-        assert!(!layer_snaps_on_resize(
-            &banners,
-            Some((408, 165)),
-            (408, 292)
-        ));
-
-        let dock = LayerOptions::new()
-            .anchor(Anchor::Bottom | Anchor::Left | Anchor::Right)
-            .size(0, 100);
-        assert!(layer_snaps_on_resize(&dock, Some((1280, 100)), (1920, 100)));
-        assert!(layer_snaps_on_resize(&dock, Some((1280, 100)), (1280, 120)));
-        assert!(!layer_snaps_on_resize(
-            &dock,
-            Some((1280, 100)),
-            (1280, 100)
-        ));
-    }
-}
+mod tests;
