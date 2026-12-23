@@ -96,10 +96,14 @@ impl Painted {
         }
     }
 
-    /// Measures backdrop lightness over `rect` (`x, y, width, height` in
-    /// surface-local logical pixels), or stops measuring when `None`;
-    /// committed at once, there being nothing else to commit with it.
-    pub(super) fn gauge_rect(&self, rect: Option<(f64, f64, f64, f64)>) {
+    pub(super) fn supports_gauge(&self) -> bool {
+        self.compositor(6).is_some()
+    }
+
+    /// Stages a `meridian-canvas-v1` `gauge` rectangle (`x, y, width, height`
+    /// in surface-local logical pixels) onto the pending surface state without
+    /// committing, so it travels atomically with the next `edit()` commit.
+    pub(super) fn stage_gauge_rect(&self, rect: Option<(f64, f64, f64, f64)>) {
         let Some(canvas) = self.compositor(6) else {
             return;
         };
@@ -108,6 +112,16 @@ impl Painted {
         if rect.is_none() {
             self.told().behind = None;
         }
+    }
+
+    /// Measures backdrop lightness over `rect` (`x, y, width, height` in
+    /// surface-local logical pixels), or stops measuring when `None`;
+    /// committed at once, there being nothing else to commit with it.
+    pub(super) fn gauge_rect(&self, rect: Option<(f64, f64, f64, f64)>) {
+        if !self.supports_gauge() {
+            return;
+        }
+        self.stage_gauge_rect(rect);
         self.surface.commit();
         self.display.flush();
     }

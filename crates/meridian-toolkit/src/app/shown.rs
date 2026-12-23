@@ -421,6 +421,8 @@ impl<M: 'static> Shown<M> {
         let showing = self.surface.showing();
         if showing.take_frame()
             || !self.drawn_once
+            || self.glass_probe.is_ready()
+            || self.drawn.has_ready_popup_probe()
             || showing.closed()
             || showing.pending()
             || self.drawn.keys_held()
@@ -498,6 +500,7 @@ impl<M: 'static> Shown<M> {
         typesetter: &mut Typesetter,
         base_style: &Style,
         style: &Style,
+        now: std::time::Instant,
     ) {
         if self.surface.closed() {
             return;
@@ -506,6 +509,21 @@ impl<M: 'static> Shown<M> {
             return;
         };
         let shows = !self.hidden || self.leaving.is_some();
+        // A window framed by the toolkit itself shows its view inside the
+        // room for its shadow.
+        let room = match &self.surface {
+            Shell::Window { surface, .. } => surface.frame_room(),
+            _ => 0,
+        };
+        let content = Place {
+            x: room as f32,
+            y: room as f32,
+            width: size.0.saturating_sub(2 * room) as f32,
+            height: size.1.saturating_sub(2 * room) as f32,
+        };
+        if self.try_glass_probe(size, content, base_style, shows, display, typesetter, now) {
+            return;
+        }
         let parent = match &self.surface {
             _ if !shows => None,
             Shell::Layer { surface, .. } => Some(Parent::Layer(surface)),
@@ -520,12 +538,6 @@ impl<M: 'static> Shown<M> {
             }
             _ => None,
         };
-        // A window framed by the toolkit itself shows its view inside the
-        // room for its shadow.
-        let room = match &self.surface {
-            Shell::Window { surface, .. } => surface.frame_room(),
-            _ => 0,
-        };
         let snap_layout = match &self.surface {
             Shell::Window { surface, .. } => {
                 let state = surface.state();
@@ -538,22 +550,18 @@ impl<M: 'static> Shown<M> {
             Shell::Layer { options, .. } => layer_snaps_on_resize(options, self.drawn.size, size),
             _ => true,
         };
+        let snap_glass_ink = std::mem::take(&mut self.glass_snap);
         let on = On {
             surface: self.surface.showing(),
             parent,
             size,
-            content: Place {
-                x: room as f32,
-                y: room as f32,
-                width: size.0.saturating_sub(2 * room) as f32,
-                height: size.1.saturating_sub(2 * room) as f32,
-            },
+            content,
             solid,
             shows,
             track_arrivals: false,
             snap_layout,
             snap_on_resize,
-            snap_glass_ink: std::mem::take(&mut self.glass_snap),
+            snap_glass_ink,
         };
         let fade = match (self.fading, self.leaving) {
             (Some(fading), Some(cookie)) => Some(Fade::Out(
@@ -584,6 +592,58 @@ impl<M: 'static> Shown<M> {
             self.fading_out = true;
             self.left = !faded;
         }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "probe needs configured bounds, style, visibility, display, typesetter, and timestamp"
+    )]
+    fn try_glass_probe(
+        &mut self,
+        size: (u32, u32),
+        content: Place,
+        base_style: &Style,
+        shows: bool,
+        display: &Display,
+        typesetter: &mut Typesetter,
+        now: std::time::Instant,
+    ) -> bool {
+        if !self.glass_probe.needs_check() {
+            return false;
+        }
+        let eligible = matches!(&self.surface, Shell::Layer { surface, .. } if !surface.covered())
+            && super::glass::surface_uses_dynamic_glass(&self.surface, base_style)
+            && self.told_behind.is_none()
+            && shows
+            && self.leaving.is_none()
+            && self.surface.showing().supports_gauge();
+        if eligible && self.glass_probe.needs_layout() {
+            let probe_on = On {
+                surface: self.surface.showing(),
+                parent: None,
+                size,
+                content,
+                solid: None,
+                shows,
+                track_arrivals: false,
+                snap_layout: false,
+                snap_on_resize: false,
+                snap_glass_ink: false,
+            };
+            self.drawn
+                .allocate_with_file_pictures(&probe_on, &mut self.root, display, typesetter);
+        }
+        super::glass::probe_step(
+            &mut self.glass_probe,
+            self.glass_polarity,
+            &mut self.glass_gauged,
+            &mut self.drawn,
+            self.surface.showing(),
+            &self.root,
+            size,
+            eligible,
+            now,
+        )
     }
 }
 

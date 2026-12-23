@@ -542,6 +542,10 @@ pub(crate) trait Showing {
     }
     fn want_cursor(&self, cursor: Option<Cursor>);
     fn set_text_loupe(&self, _loupe: Option<(f64, f64, f64)>) {}
+    fn supports_gauge(&self) -> bool {
+        false
+    }
+    fn stage_gauge_rect(&self, _rect: Option<(f64, f64, f64, f64)>) {}
     fn gauge_rect(&self, _rect: Option<(f64, f64, f64, f64)>) {}
     fn behind(&self) -> Option<u32> {
         None
@@ -601,6 +605,14 @@ macro_rules! showing {
 
             fn set_text_loupe(&self, loupe: Option<(f64, f64, f64)>) {
                 self.painted.set_text_loupe(loupe);
+            }
+
+            fn supports_gauge(&self) -> bool {
+                self.painted.supports_gauge()
+            }
+
+            fn stage_gauge_rect(&self, rect: Option<(f64, f64, f64, f64)>) {
+                self.painted.stage_gauge_rect(rect);
             }
 
             fn gauge_rect(&self, rect: Option<(f64, f64, f64, f64)>) {

@@ -52,6 +52,7 @@ impl Drawn {
         base_style: &Style,
     ) -> bool {
         let (width, height) = on.size;
+        let now = Instant::now();
         if self.keys == KeysHeld::ForDrawing {
             self.keys = KeysHeld::Drawn;
         }
@@ -100,7 +101,7 @@ impl Drawn {
                     corner_morph: transition.corner_morph,
                 },
                 scale: on.surface.scale(),
-                now: Instant::now(),
+                now,
                 blinks_until: None,
                 surface: Some(on.surface.wl_surface().id()),
             };
@@ -121,6 +122,7 @@ impl Drawn {
                 (drawn, on.shows, pre_draw_scroll),
                 style,
             );
+            retire_probe_node(&mut self.pending_probe_destroy, &mut drawing, on.shows);
             self.blinks_until = drawing.blinks_until;
             asking.finish(display);
             faded
@@ -138,6 +140,7 @@ impl Drawn {
             on.parent,
             on.content,
             on.surface.scale(),
+            now,
             root,
             display,
             typesetter,
@@ -247,4 +250,15 @@ fn finish_touch_overlay<M: 'static>(
         drawing.edits.push(Edit::Root(target_root));
         *current_root = target_root;
     }
+}
+
+fn retire_probe_node(pending: &mut Option<NodeId>, drawing: &mut Drawing<'_>, shows: bool) {
+    let Some(probe_node) = pending.take() else {
+        return;
+    };
+    if !shows {
+        drawing.edits.push(Edit::Root(None));
+    }
+    drawing.edits.push(Edit::Destroy(probe_node));
+    drawing.ids.release(probe_node);
 }

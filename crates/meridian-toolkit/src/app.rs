@@ -184,6 +184,7 @@ struct Shown<M> {
     glass_polarity: meridian_style::BackdropPolarity,
     glass_gauged: Option<glass::GaugeRect>,
     glass_snap: bool,
+    glass_probe: glass::GlassProbe,
     style_override: Option<Rc<Style>>,
     told_close: Option<M>,
     told_state: Option<OnState<M>>,
@@ -350,6 +351,7 @@ struct Drawn {
     size: Option<(u32, u32)>,
     window_shape: Option<(bool, bool, bool)>,
     root: Option<NodeId>,
+    pending_probe_destroy: Option<NodeId>,
     fingers: Fingers,
     focus: Focus,
     text_input: TextInput,
@@ -402,6 +404,7 @@ struct Popup {
     glass_polarity: meridian_style::BackdropPolarity,
     glass_gauged: Option<glass::GaugeRect>,
     glass_snap: bool,
+    glass_probe: glass::GlassProbe,
     // Before the surface: the popups open from it, in here, are destroyed
     // first, as xdg-shell asks.
     drawn: Drawn,

@@ -3,10 +3,13 @@
 //! `meridian-canvas-v1` `gauge`/`behind` and resolves hysteresis- and
 //! settle-guarded ink polarity per surface.
 
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
-use meridian_canvas::{Contrast, NodeId};
-use meridian_style::{PolarityChange, Style};
+use meridian_canvas::{Contrast, Edit, Group, NodeData, NodeId};
+use meridian_style::{BackdropPolarity, PolarityChange, Style};
 
 use super::{Drawn, Popup, Shell, Shown, drawn::popover_ref};
 use crate::{input::Frame, surface::Showing, tree::Node};
@@ -16,7 +19,228 @@ use crate::{input::Frame, surface::Showing, tree::Node};
 /// compositor readback targets every frame.
 const GAUGE_DRIFT_EPSILON: f64 = 2.0;
 
+/// Maximum wait for the compositor's initial `behind(light)` reading before a
+/// probing glass surface reveals itself in the default theme polarity anyway.
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_millis(50);
+
 pub(crate) type GaugeRect = (f64, f64, f64, f64);
+
+/// Pre-show backdrop probe lifecycle for transient adaptive glass surfaces.
+///
+/// Before committing its first visible root, an eligible surface commits an
+/// empty `Group` root paired with its glass `gauge` rect so the compositor
+/// measures what is behind it without displaying a wrong-polarity frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum GlassProbe {
+    /// No probe started for the current visibility cycle yet.
+    #[default]
+    Idle,
+    /// Invisible empty root and gauge committed; waiting for `behind(light)` or `deadline`.
+    Pending { node: NodeId, deadline: Instant },
+    /// Probe resolved (reading arrived or timed out); `node` is destroyed when
+    /// the real visible root commits.
+    Ready { node: NodeId },
+    /// Visibility settled for this cycle; do not re-probe until hidden or covered.
+    Done,
+}
+
+impl GlassProbe {
+    pub(crate) const fn is_pending(self) -> bool {
+        matches!(self, Self::Pending { .. })
+    }
+
+    pub(crate) const fn is_ready(self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+
+    pub(crate) const fn needs_check(self) -> bool {
+        !matches!(self, Self::Done)
+    }
+
+    pub(crate) const fn needs_layout(self) -> bool {
+        matches!(self, Self::Idle | Self::Pending { .. })
+    }
+
+    pub(crate) const fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::Pending { deadline, .. } => Some(deadline),
+            Self::Idle | Self::Ready { .. } | Self::Done => None,
+        }
+    }
+
+    pub(crate) fn resolve_if_pending(&mut self) -> bool {
+        if let Self::Pending { node, .. } = *self {
+            *self = Self::Ready { node };
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn reset_for_inactive(&mut self) {
+        match *self {
+            Self::Pending { node, .. } => *self = Self::Ready { node },
+            Self::Ready { .. } => {}
+            Self::Idle | Self::Done => *self = Self::Idle,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) -> Option<NodeId> {
+        let node = match *self {
+            Self::Pending { node, .. } | Self::Ready { node } => Some(node),
+            Self::Idle | Self::Done => None,
+        };
+        *self = Self::Idle;
+        node
+    }
+
+    pub(crate) fn poll_deadline(&mut self, now: Instant) -> Option<Instant> {
+        let Self::Pending { deadline, .. } = *self else {
+            return None;
+        };
+        if now >= deadline {
+            self.resolve_if_pending();
+            None
+        } else {
+            Some(deadline)
+        }
+    }
+}
+
+/// Runs the pre-show backdrop probe state machine before a visible draw.
+/// Returns `true` while an invisible empty-root probe is active and the caller
+/// must defer drawing real content until `behind(light)` arrives or times out.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "probe coordinates polarity, gauge, layout, and canvas surface state"
+)]
+pub(crate) fn probe_step<M>(
+    probe: &mut GlassProbe,
+    polarity: BackdropPolarity,
+    gauged: &mut Option<GaugeRect>,
+    drawn: &mut Drawn,
+    surface: &dyn Showing,
+    root: &Node<M>,
+    size: (u32, u32),
+    eligible: bool,
+    now: Instant,
+) -> bool {
+    match *probe {
+        GlassProbe::Done => false,
+        GlassProbe::Ready { node } => {
+            finish_probe(probe, drawn, node, eligible);
+            false
+        }
+        GlassProbe::Pending { node, deadline } => {
+            if !eligible || polarity.measured().is_some() || now >= deadline {
+                finish_probe(probe, drawn, node, eligible);
+                return false;
+            }
+            let Some(wanted) = active_glass_bounds(root, size) else {
+                finish_probe(probe, drawn, node, true);
+                return false;
+            };
+            refresh_pending_probe(gauged, drawn, surface, size, wanted);
+            true
+        }
+        GlassProbe::Idle => {
+            if !eligible {
+                return false;
+            }
+            if polarity.measured().is_some() {
+                *probe = GlassProbe::Done;
+                return false;
+            }
+            let Some(rect) = active_glass_bounds(root, size) else {
+                *probe = GlassProbe::Done;
+                return false;
+            };
+            start_probe(probe, gauged, drawn, surface, size, rect, now);
+            true
+        }
+    }
+}
+
+fn finish_probe(probe: &mut GlassProbe, drawn: &mut Drawn, node: NodeId, mark_done: bool) {
+    drawn.pending_probe_destroy = Some(node);
+    *probe = if mark_done {
+        GlassProbe::Done
+    } else {
+        GlassProbe::Idle
+    };
+}
+
+fn refresh_pending_probe(
+    gauged: &mut Option<GaugeRect>,
+    drawn: &mut Drawn,
+    surface: &dyn Showing,
+    size: (u32, u32),
+    wanted: GaugeRect,
+) {
+    let size_changed = drawn.size != Some(size);
+    let gauge_changed = gauge_rect_drifted(*gauged, Some(wanted));
+    if gauge_changed {
+        surface.stage_gauge_rect(Some(wanted));
+        *gauged = Some(wanted);
+    }
+    if size_changed {
+        drawn.size = Some(size);
+        surface.edit(&[Edit::Size {
+            width: size.0,
+            height: size.1,
+        }]);
+    } else if gauge_changed || surface.pending() {
+        surface.edit(&[]);
+    }
+}
+
+fn start_probe(
+    probe: &mut GlassProbe,
+    gauged: &mut Option<GaugeRect>,
+    drawn: &mut Drawn,
+    surface: &dyn Showing,
+    size: (u32, u32),
+    rect: GaugeRect,
+    now: Instant,
+) {
+    let node = drawn.ids.take();
+    drawn.root = None;
+    drawn.size = Some(size);
+    surface.stage_gauge_rect(Some(rect));
+    *gauged = Some(rect);
+    surface.edit(&[
+        Edit::Size {
+            width: size.0,
+            height: size.1,
+        },
+        Edit::Node {
+            id: node,
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Root(Some(node)),
+    ]);
+    *probe = GlassProbe::Pending {
+        node,
+        deadline: now + PROBE_TIMEOUT,
+    };
+}
+
+pub(crate) fn next_probe_wake<M>(shown: &[Shown<M>]) -> Option<Instant> {
+    let mut wake = None;
+    for entry in shown {
+        wake = merge_wake(wake, entry.glass_probe.deadline());
+        wake = merge_wake(wake, next_popup_probe_wake(&entry.drawn.popups));
+    }
+    wake
+}
+
+fn next_popup_probe_wake(popups: &[Popup]) -> Option<Instant> {
+    let mut wake = None;
+    for popup in popups {
+        wake = merge_wake(wake, popup.glass_probe.deadline());
+        wake = merge_wake(wake, next_popup_probe_wake(&popup.drawn.popups));
+    }
+    wake
+}
 
 /// Resolved dynamic styles for open popups belonging to a surface, keyed by
 /// each popup's anchor `NodeId`.
@@ -188,23 +412,37 @@ pub(crate) fn poll_shown_glass<M: Clone + 'static>(
     if !eligible {
         shown.glass_polarity.reset();
         shown.glass_snap = false;
+        shown.glass_probe.reset_for_inactive();
         reset_popup_polarities(&mut shown.drawn.popups);
         return (false, None);
     }
     let mut redescribe = false;
     let mut wake_at = None;
     if shown.told_behind.is_none() && shown.glass_gauged.is_some() {
+        let was_pending = shown.glass_probe.is_pending();
         let change = match shown.surface.showing().behind() {
             Some(light) => shown
                 .glass_polarity
                 .update_at(base_style, light.min(255) as u8, now),
             None => shown.glass_polarity.tick_at(base_style, now),
         };
+        if was_pending && shown.glass_polarity.measured().is_some() {
+            shown.glass_probe.resolve_if_pending();
+            let resolved = shown.glass_polarity.style_for(base_style);
+            if shown.drawn.style.is_some_and(|was| was != resolved) {
+                shown.glass_snap = true;
+                redescribe = true;
+            }
+        } else {
+            wake_at = merge_wake(wake_at, shown.glass_probe.poll_deadline(now));
+        }
         if change.changed() {
             shown.glass_snap |= change.snaps();
             redescribe = true;
         }
         wake_at = merge_wake(wake_at, shown.glass_polarity.next_wake());
+    } else {
+        wake_at = merge_wake(wake_at, shown.glass_probe.poll_deadline(now));
     }
     let (popup_redescribe, popup_wake) = poll_popup_glass(
         &mut shown.drawn.popups,
@@ -222,6 +460,7 @@ fn reset_popup_polarities(popups: &mut [Popup]) {
     for popup in popups {
         popup.glass_polarity.reset();
         popup.glass_snap = false;
+        popup.glass_probe.reset_for_inactive();
         reset_popup_polarities(&mut popup.drawn.popups);
     }
 }
@@ -239,9 +478,11 @@ fn poll_popup_glass<M: Clone + 'static>(
         if popup.dismissed || popup.surface.closed() {
             popup.glass_polarity.reset();
             popup.glass_snap = false;
+            popup.glass_probe.reset_for_inactive();
             continue;
         }
         let anchor = popup.anchor;
+        let was_pending = popup.glass_probe.is_pending();
         let change = if popup.glass_gauged.is_some() {
             match popup.surface.behind() {
                 Some(light) => {
@@ -254,6 +495,11 @@ fn poll_popup_glass<M: Clone + 'static>(
         } else {
             PolarityChange::Unchanged
         };
+        if was_pending && popup.glass_polarity.measured().is_some() {
+            popup.glass_probe.resolve_if_pending();
+        } else {
+            wake_at = merge_wake(wake_at, popup.glass_probe.poll_deadline(now));
+        }
         if change.changed() {
             popup.glass_snap |= change.snaps();
             let next_style = popup.glass_polarity.style_for(base_style);
@@ -352,7 +598,20 @@ fn sync_popup_glass_gauges<M>(popups: &mut [Popup], root: &Node<M>, parent_activ
 
 /// Immediately clears any active glass gauges on `shown` and its popups.
 pub(crate) fn clear_shown_glass_gauge<M>(shown: &mut Shown<M>) {
-    if shown.told_behind.is_none() && shown.glass_gauged.take().is_some() {
+    let probe_node = shown.glass_probe.reset();
+    if let Some(node) = probe_node
+        && !shown.surface.closed()
+    {
+        if shown.told_behind.is_none() && shown.glass_gauged.take().is_some() {
+            shown.surface.showing().stage_gauge_rect(None);
+        }
+        shown
+            .surface
+            .showing()
+            .edit(&[Edit::Root(None), Edit::Destroy(node)]);
+        shown.drawn.ids.release(node);
+        shown.drawn.ids.sent();
+    } else if shown.told_behind.is_none() && shown.glass_gauged.take().is_some() {
         shown.surface.showing().gauge_rect(None);
     }
     shown.glass_polarity.reset();
@@ -367,6 +626,7 @@ pub(crate) fn clear_popup_glass_gauges(popups: &mut [Popup]) {
 }
 
 pub(crate) fn clear_single_popup_gauge(popup: &mut Popup) {
+    let _ = popup.glass_probe.reset();
     if popup.glass_gauged.take().is_some() {
         popup.surface.gauge_rect(None);
     }

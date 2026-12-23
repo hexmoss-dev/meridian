@@ -38,6 +38,12 @@ impl Drawn {
         self.keys == KeysHeld::ForDrawing || self.popups.iter().any(|popup| popup.drawn.keys_held())
     }
 
+    pub(super) fn has_ready_popup_probe(&self) -> bool {
+        self.popups
+            .iter()
+            .any(|popup| popup.glass_probe.is_ready() || popup.drawn.has_ready_popup_probe())
+    }
+
     pub(super) fn take_sent(&mut self) -> bool {
         let mut sent = std::mem::take(&mut self.sent);
         for popup in &mut self.popups {

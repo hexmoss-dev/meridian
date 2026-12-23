@@ -235,12 +235,13 @@ impl<C: Component + 'static> Runtime<C> {
             carrying.follow(&mut state.typesetter);
             carrying.draw(&self.display, &mut state.typesetter, style);
         }
-        let (again, draw_flush) = self.draw_due(state, style, &mut told);
+        let (again, draw_flush) = self.draw_due(state, style, now, &mut told);
         needs_flush |= draw_flush;
         // After drawing, which marks what the pointer is on, and with the
         // views as the component last described them.
         let expiry = expire(state, now, &mut told);
-        let wake_at = wakes.into_iter().chain(expiry).min();
+        let probe_wake = super::glass::next_probe_wake(&state.shown);
+        let wake_at = wakes.into_iter().chain(expiry).chain(probe_wake).min();
         let hid = leave(&mut state.shown, &mut told);
         let (activate_surface, showing) = drawn_snapshot(&state.shown);
         let telling = !told.is_empty();
@@ -644,6 +645,7 @@ impl<C: Component + 'static> Runtime<C> {
         &self,
         state: &mut State<C>,
         style: &Style,
+        now: Instant,
         told: &mut Vec<C::Message>,
     ) -> (bool, bool) {
         let mut again = false;
@@ -665,6 +667,7 @@ impl<C: Component + 'static> Runtime<C> {
                     &mut state.typesetter,
                     &base_for_shown,
                     &shown_style,
+                    now,
                 );
                 again |= held && !shown.drawn.keys_held();
                 if !shown.drawn_once && shown.drawn.root.is_some() {

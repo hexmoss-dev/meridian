@@ -11,7 +11,7 @@ use crate::{
 const MAX_ASPECT_SYNC_PASSES: usize = 4;
 
 impl Drawn {
-    pub(super) fn allocate_with_file_pictures<M>(
+    pub(in crate::app) fn allocate_with_file_pictures<M>(
         &mut self,
         on: &On<'_>,
         root: &mut Node<M>,

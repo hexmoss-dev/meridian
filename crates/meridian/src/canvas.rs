@@ -338,6 +338,34 @@ pub fn tell_covered(surface: &WlSurface, covered: bool) {
     });
 }
 
+/// Whether `surface` is a canvas capable of `covered`/`gauge` coordination
+/// whose tree currently contains a visible adaptive frosted glass pane.
+pub fn has_adaptive_glass(surface: &WlSurface) -> bool {
+    let min_version = meridian_canvas_v1::EVT_COVERED_SINCE.max(6);
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| {
+            canvas.object.version() >= min_version
+                && canvas.model.tree.nodes().any(|(_, node)| {
+                    matches!(
+                        node.data,
+                        meridian_canvas::NodeData::Glass(glass)
+                            if glass.frost > 0
+                                && !glass.behind_window
+                                && glass.contrast == meridian_canvas::Contrast::Adaptive
+                    )
+                })
+        })
+        .unwrap_or(false)
+    })
+}
+
+/// Whether `surface` currently has an active canvas backdrop gauge.
+pub fn has_gauge(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| canvas.model.gauge.is_some()).unwrap_or(false)
+    })
+}
+
 fn let_go_of_canvas(state: &mut State, surface: &WlSurface) {
     state.clear_text_loupe_for(surface);
     with_states(surface, |states| *kept(states).borrow_mut() = None);

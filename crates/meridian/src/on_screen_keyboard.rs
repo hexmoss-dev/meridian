@@ -47,6 +47,9 @@ const ROOM_SETTLES: Duration = Duration::from_millis(250);
 // Bounds how long PullPhase::Settling waits for meridian-keyboard to commit
 // dropped margins after the settling spring finishes.
 const PULL_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
+// Bounds how long an instant OSK reveal holds alpha at 0.0 waiting for
+// meridian-keyboard to commit its invisible backdrop probe after uncover.
+const PROBE_REVEAL_TIMEOUT: Duration = Duration::from_millis(60);
 // Matches FLOATING_MARGIN.top (12) + PADDING.top (4) + TOOLBAR_HEIGHT / 2 (18)
 // in meridian-keyboard so the top drag handle lands directly under the finger.
 const FLOATING_HANDLE_Y: f64 = 34.0;
@@ -66,6 +69,7 @@ pub fn keyboard_room(output: &Output) -> i32 {
 #[derive(Debug)]
 pub struct OnScreenKeyboard {
     shown: Animated,
+    awaiting_probe: Option<Instant>,
     moved: Option<(WindowId, i32)>,
     roomed: Option<Output>,
     settling: Option<(RegistrationToken, i32)>,
@@ -268,6 +272,7 @@ impl Default for OnScreenKeyboard {
     fn default() -> Self {
         Self {
             shown: Animated::at(0.0),
+            awaiting_probe: None,
             moved: None,
             roomed: None,
             settling: None,
@@ -345,9 +350,17 @@ impl OnScreenKeyboard {
         }
     }
 
+    /// Earliest fallback wakeup while holding reveal for an OSK backdrop probe.
+    pub fn probe_due(&self, now: Instant) -> Option<Instant> {
+        self.awaiting_probe.filter(|&until| until > now)
+    }
+
     /// Lets go of keys pulled in once they are gone, or settles placed keys
     /// once their surface has committed the dropped margins.
     pub fn finish(&mut self, now: Instant) {
+        if self.awaiting_probe.is_some_and(|until| now >= until) {
+            self.awaiting_probe = None;
+        }
         let Some(pull) = &mut self.pull else {
             return;
         };
@@ -374,6 +387,9 @@ impl OnScreenKeyboard {
 
     /// How far it shows at `now`, fading out as it goes down.
     pub fn alpha(&self, now: Instant) -> f32 {
+        if self.awaiting_probe.is_some_and(|until| now < until) {
+            return 0.0;
+        }
         self.shown.value(now).clamp(0.0, 1.0) as f32
     }
 
@@ -442,15 +458,32 @@ impl State {
             return;
         }
         if up {
+            let now = Instant::now();
+            let was_hidden = self.shell.on_screen_keyboard.alpha(now) <= 0.0;
+            self.shell
+                .on_screen_keyboard
+                .pull
+                .take_if(|pull| pull.sliding_out());
+            let probe_reveal = was_hidden
+                && self.shell.desktop.glass
+                && self.shell.on_screen_keyboard.pull.is_none()
+                && self
+                    .keyboard_layer()
+                    .is_some_and(|layer| crate::canvas::has_adaptive_glass(layer.wl_surface()));
             let keyboard = &mut self.shell.on_screen_keyboard;
-            keyboard.pull.take_if(|pull| pull.sliding_out());
             keyboard.shown = Animated::at(1.0);
+            keyboard.awaiting_probe = probe_reveal.then_some(now + PROBE_REVEAL_TIMEOUT);
             self.move_out_of_the_way();
             let place = self.keys_place();
             self.make_room(place);
+            if probe_reveal {
+                self.tell_covered_layers();
+                self.flush();
+            }
         } else {
             let spring = self.shell.desktop.animations.spring(Spring::SWIFT);
             let keyboard = &mut self.shell.on_screen_keyboard;
+            keyboard.awaiting_probe = None;
             keyboard.shown = keyboard.shown.toward(0.0, spring, Instant::now());
             self.make_room(None);
             self.move_back();
@@ -583,6 +616,14 @@ impl State {
         let is_docked = layer.as_ref().is_some_and(docked);
         let geometry = layer.as_ref().and_then(layer_geometry);
         let now = Instant::now();
+        if self.shell.on_screen_keyboard.awaiting_probe.is_some()
+            && layer
+                .as_ref()
+                .is_some_and(|layer| crate::canvas::has_gauge(layer.wl_surface()))
+        {
+            self.shell.on_screen_keyboard.awaiting_probe = None;
+            self.queue_frame();
+        }
         self.shell
             .on_screen_keyboard
             .reconcile_pull(is_docked, geometry, now);
@@ -764,6 +805,7 @@ impl State {
 
     pub(crate) fn keyboard_gone(&mut self) {
         self.shell.on_screen_keyboard.shown = Animated::at(0.0);
+        self.shell.on_screen_keyboard.awaiting_probe = None;
         self.shell.on_screen_keyboard.pull = None;
         self.make_room(None);
         self.move_back();
