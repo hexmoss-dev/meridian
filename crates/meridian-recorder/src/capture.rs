@@ -91,10 +91,23 @@ pub enum CaptureEvent {
     Constraints(Constraints),
     /// The source is gone: the display unplugged, the window closed.
     Stopped,
+    /// Termination requested via `SIGTERM` or `SIGINT`.
+    Signal,
     /// Standard input can be read, or is closed.
     Input,
     /// Nothing before the time was up.
     Nothing,
+}
+
+enum QueuedEvent {
+    Frame { serial: u64, event: FrameOutcome },
+    Constraints(Constraints),
+    Stopped,
+}
+
+enum FrameOutcome {
+    Ready(Transform, Option<Duration>),
+    Failed,
 }
 
 pub struct Capture {
@@ -104,7 +117,8 @@ pub struct Capture {
     shm: WlShm,
     dmabuf: Option<ZwpLinuxDmabufV1>,
     session: ExtImageCopyCaptureSessionV1,
-    frame: Option<ExtImageCopyCaptureFrameV1>,
+    frame: Option<(u64, ExtImageCopyCaptureFrameV1)>,
+    next_serial: u64,
 }
 
 #[derive(Default)]
@@ -113,9 +127,79 @@ struct State {
     toplevels: Vec<(ExtForeignToplevelHandleV1, String)>,
     listed: bool,
     pending: Constraints,
-    heard: VecDeque<CaptureEvent>,
-    transform: Option<Transform>,
-    shown: Option<Duration>,
+    heard: VecDeque<QueuedEvent>,
+    frame_meta: Option<(u64, Option<Transform>, Option<Duration>)>,
+}
+
+impl State {
+    fn set_frame_transform(&mut self, serial: u64, transform: Transform) {
+        match &mut self.frame_meta {
+            Some((current, stored, _)) if *current == serial => *stored = Some(transform),
+            meta => *meta = Some((serial, Some(transform), None)),
+        }
+    }
+
+    fn set_frame_shown(&mut self, serial: u64, shown: Duration) {
+        match &mut self.frame_meta {
+            Some((current, _, stored)) if *current == serial => *stored = Some(shown),
+            meta => *meta = Some((serial, None, Some(shown))),
+        }
+    }
+
+    fn take_frame_meta(&mut self, serial: u64) -> (Transform, Option<Duration>) {
+        match self.frame_meta.take() {
+            Some((current, transform, shown)) if current == serial => {
+                (transform.unwrap_or(Transform::Normal), shown)
+            }
+            other => {
+                self.frame_meta = other;
+                (Transform::Normal, None)
+            }
+        }
+    }
+
+    fn push_frame_ready(&mut self, serial: u64, transform: Transform, shown: Option<Duration>) {
+        self.heard.push_back(QueuedEvent::Frame {
+            serial,
+            event: FrameOutcome::Ready(transform, shown),
+        });
+    }
+
+    fn push_frame_failed(&mut self, serial: u64, stopped: bool) {
+        if stopped {
+            self.heard.push_back(QueuedEvent::Stopped);
+        } else {
+            self.heard.push_back(QueuedEvent::Frame {
+                serial,
+                event: FrameOutcome::Failed,
+            });
+        }
+    }
+
+    fn pop_heard(&mut self, active_serial: &mut Option<u64>) -> Option<CaptureEvent> {
+        while let Some(queued) = self.heard.pop_front() {
+            match queued {
+                QueuedEvent::Constraints(constraints) => {
+                    *active_serial = None;
+                    return Some(CaptureEvent::Constraints(constraints));
+                }
+                QueuedEvent::Stopped => return Some(CaptureEvent::Stopped),
+                QueuedEvent::Frame { serial, event } => {
+                    if *active_serial != Some(serial) {
+                        continue;
+                    }
+                    *active_serial = None;
+                    return Some(match event {
+                        FrameOutcome::Ready(transform, shown) => {
+                            CaptureEvent::Ready(transform, shown)
+                        }
+                        FrameOutcome::Failed => CaptureEvent::Failed,
+                    });
+                }
+            }
+        }
+        None
+    }
 }
 
 impl Capture {
@@ -201,10 +285,12 @@ impl Capture {
             dmabuf,
             session,
             frame: None,
+            next_serial: 0,
         };
         loop {
             match capture.wait(None)? {
                 CaptureEvent::Constraints(constraints) => return Ok(Some((capture, constraints))),
+                CaptureEvent::Signal => return Ok(None),
                 CaptureEvent::Input if crate::record::told_to_stop() => return Ok(None),
                 CaptureEvent::Stopped => return Err(CaptureError::NoBuffer),
                 _ => {}
@@ -264,17 +350,19 @@ impl Capture {
     /// Asks for the next frame into `buffer`, which comes once the source
     /// changes.
     pub fn capture(&mut self, buffer: &WlBuffer) {
-        if let Some(frame) = self.frame.take() {
+        if let Some((_, frame)) = self.frame.take() {
             frame.destroy();
         }
-        let frame = self.session.create_frame(&self.queue.handle(), ());
+        self.next_serial = self.next_serial.wrapping_add(1);
+        let serial = self.next_serial;
+        let frame = self.session.create_frame(&self.queue.handle(), serial);
         frame.attach_buffer(buffer);
         frame.damage_buffer(0, 0, i32::MAX, i32::MAX);
         frame.capture();
         // Sent now, not at the next wait, which comes after the frame
         // before is encoded: the compositor copies at its next refresh.
         let _ = self.connection.flush();
-        self.frame = Some(frame);
+        self.frame = Some((serial, frame));
     }
 
     /// The next thing heard, waiting at most `timeout`, or for ever.
@@ -283,14 +371,18 @@ impl Capture {
     /// When the compositor is gone.
     pub fn wait(&mut self, timeout: Option<Duration>) -> Result<CaptureEvent, CaptureError> {
         loop {
+            if crate::signal::requested() {
+                return Ok(CaptureEvent::Signal);
+            }
             // Before frames already heard, which keep coming while the
             // source changes faster than they are encoded.
             if input_waiting() {
                 return Ok(CaptureEvent::Input);
             }
-            if let Some(heard) = self.state.heard.pop_front() {
-                if matches!(heard, CaptureEvent::Ready(..) | CaptureEvent::Failed)
-                    && let Some(frame) = self.frame.take()
+            let mut active = self.frame.as_ref().map(|(serial, _)| *serial);
+            if let Some(heard) = self.state.pop_heard(&mut active) {
+                if active.is_none()
+                    && let Some((_, frame)) = self.frame.take()
                 {
                     frame.destroy();
                 }
@@ -307,19 +399,29 @@ impl Capture {
                 tv_sec: i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
                 tv_nsec: i64::from(timeout.subsec_nanos()),
             });
-            let (wayland, input) = {
+            let (wayland, input, signaled) = {
                 let connection = guard.connection_fd();
                 let stdin = rustix::stdio::stdin();
-                let mut fds = [
-                    PollFd::new(&connection, PollFlags::IN),
-                    PollFd::new(&stdin, PollFlags::IN),
-                ];
-                match rustix::event::poll(&mut fds, timeout.as_ref()) {
-                    Ok(_) | Err(rustix::io::Errno::INTR) => {}
-                    Err(_) => return Err(CaptureError::Lost),
+                let wake = crate::signal::wake_fd();
+                if let Some(wake) = wake.as_ref() {
+                    let mut fds = [
+                        PollFd::new(&connection, PollFlags::IN),
+                        PollFd::new(&stdin, PollFlags::IN),
+                        PollFd::new(wake, PollFlags::IN),
+                    ];
+                    poll_capture_fds(&mut fds, timeout.as_ref())?
+                } else {
+                    let mut fds = [
+                        PollFd::new(&connection, PollFlags::IN),
+                        PollFd::new(&stdin, PollFlags::IN),
+                    ];
+                    poll_capture_fds(&mut fds, timeout.as_ref())?
                 }
-                (!fds[0].revents().is_empty(), !fds[1].revents().is_empty())
             };
+            if signaled || crate::signal::requested() {
+                drop(guard);
+                return Ok(CaptureEvent::Signal);
+            }
             if wayland {
                 match guard.read() {
                     Ok(_) => {}
@@ -356,6 +458,21 @@ pub(crate) fn shared_buffer_layout(width: u32, height: u32) -> Option<(i32, i32,
     Some((width, height, stride, size))
 }
 
+fn poll_capture_fds(
+    fds: &mut [PollFd<'_>],
+    timeout: Option<&Timespec>,
+) -> Result<(bool, bool, bool), CaptureError> {
+    match rustix::event::poll(fds, timeout) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+        Err(_) => return Err(CaptureError::Lost),
+    }
+    Ok((
+        !fds[0].revents().is_empty(),
+        !fds[1].revents().is_empty(),
+        fds.get(2).is_some_and(|fd| !fd.revents().is_empty()),
+    ))
+}
+
 fn input_waiting() -> bool {
     let stdin = rustix::stdio::stdin();
     let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
@@ -364,7 +481,7 @@ fn input_waiting() -> bool {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        if let Some(frame) = self.frame.take() {
+        if let Some((_, frame)) = self.frame.take() {
             frame.destroy();
         }
         self.session.destroy();
@@ -477,22 +594,20 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
             }
             Event::Done => {
                 let constraints = std::mem::take(pending);
-                state
-                    .heard
-                    .push_back(CaptureEvent::Constraints(constraints));
+                state.heard.push_back(QueuedEvent::Constraints(constraints));
             }
-            Event::Stopped => state.heard.push_back(CaptureEvent::Stopped),
+            Event::Stopped => state.heard.push_back(QueuedEvent::Stopped),
             _ => {}
         }
     }
 }
 
-impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for State {
+impl Dispatch<ExtImageCopyCaptureFrameV1, u64> for State {
     fn event(
         state: &mut Self,
         _: &ExtImageCopyCaptureFrameV1,
         event: ext_image_copy_capture_frame_v1::Event,
-        (): &(),
+        &serial: &u64,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -500,31 +615,27 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for State {
         match event {
             Event::Transform {
                 transform: WEnum::Value(transform),
-            } => state.transform = Some(transform),
+            } => state.set_frame_transform(serial, transform),
             Event::PresentationTime {
                 tv_sec_hi,
                 tv_sec_lo,
                 tv_nsec,
             } => {
                 let seconds = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
-                state.shown = Some(Duration::new(seconds, tv_nsec));
+                state.set_frame_shown(serial, Duration::new(seconds, tv_nsec));
             }
             Event::Ready => {
-                let transform = state.transform.take().unwrap_or(Transform::Normal);
-                state
-                    .heard
-                    .push_back(CaptureEvent::Ready(transform, state.shown.take()));
+                let (transform, shown) = state.take_frame_meta(serial);
+                state.push_frame_ready(serial, transform, shown);
             }
             Event::Failed { reason } => {
-                state.transform = None;
-                state.shown = None;
+                let _ = state.take_frame_meta(serial);
                 // New constraints come on their own and the frame is asked
                 // again with them.
-                let heard = match reason {
-                    WEnum::Value(FailureReason::Stopped) => CaptureEvent::Stopped,
-                    _ => CaptureEvent::Failed,
-                };
-                state.heard.push_back(heard);
+                state.push_frame_failed(
+                    serial,
+                    matches!(reason, WEnum::Value(FailureReason::Stopped)),
+                );
             }
             _ => {}
         }
@@ -556,5 +667,58 @@ mod tests {
             shared_buffer_layout(1920, 1080),
             Some((1920, 1080, 7_680, 8_294_400))
         );
+    }
+
+    #[test]
+    fn stale_ready_and_failed_after_constraints_are_ignored() {
+        let mut state = State::default();
+        let mut active = Some(1);
+        state
+            .heard
+            .push_back(QueuedEvent::Constraints(Constraints::default()));
+        state.push_frame_ready(1, Transform::Normal, Some(Duration::from_millis(16)));
+
+        assert!(matches!(
+            state.pop_heard(&mut active),
+            Some(CaptureEvent::Constraints(_))
+        ));
+        assert_eq!(active, None);
+        active = Some(2);
+        assert!(
+            state.pop_heard(&mut active).is_none(),
+            "stale Ready from frame 1 must be dropped after Constraints"
+        );
+        assert_eq!(
+            active,
+            Some(2),
+            "stale Ready must not destroy newly requested frame 2"
+        );
+
+        state
+            .heard
+            .push_back(QueuedEvent::Constraints(Constraints::default()));
+        state.push_frame_failed(2, false);
+        assert!(matches!(
+            state.pop_heard(&mut active),
+            Some(CaptureEvent::Constraints(_))
+        ));
+        active = Some(3);
+        assert!(
+            state.pop_heard(&mut active).is_none(),
+            "stale Failed from frame 2 must be dropped after Constraints"
+        );
+        assert_eq!(
+            active,
+            Some(3),
+            "stale Failed must not destroy newly requested frame 3"
+        );
+
+        state.push_frame_ready(3, Transform::_90, Some(Duration::from_millis(32)));
+        assert!(matches!(
+            state.pop_heard(&mut active),
+            Some(CaptureEvent::Ready(Transform::_90, Some(at)))
+                if at == Duration::from_millis(32)
+        ));
+        assert_eq!(active, None);
     }
 }
