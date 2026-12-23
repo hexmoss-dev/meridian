@@ -13,6 +13,7 @@ use crate::{
 };
 
 mod band;
+mod direct;
 mod pages;
 mod press;
 mod scroll;

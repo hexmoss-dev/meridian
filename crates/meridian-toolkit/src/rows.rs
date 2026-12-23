@@ -2269,6 +2269,7 @@ pub fn search_bar<M>(revealed: bool, entry: impl IntoView<M>) -> View<M> {
         View::from(crate::overlay![inner].radius(radius))
             .styled(glass_surface)
             .focus_within()
+            .input_region()
             .clamp(content_most, content_most)
             .align(Align::Fill, Align::Center)
             .margin(Insets::xy(PAGE_SIDES, 6.0))

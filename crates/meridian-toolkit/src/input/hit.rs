@@ -681,14 +681,51 @@ pub(super) fn link_under<M>(node: &Node<M>, frame: Frame, at: (f32, f32)) -> Opt
     text.link_at((x - left, y - top))
 }
 
+pub(super) fn unoccluded_deepest<M>(
+    root: &Node<M>,
+    at: (f32, f32),
+    wanted: &dyn Fn(&Node<M>) -> bool,
+    occludes: &dyn Fn(&Node<M>) -> bool,
+) -> Option<NodeId> {
+    let target = deepest(root, Frame::SURFACE, at, wanted)?;
+    let topmost = deepest(root, Frame::SURFACE, at, &|node| {
+        wanted(node) || occludes(node)
+    })?;
+    (target == topmost
+        || find(root, target, Frame::SURFACE)
+            .is_some_and(|(node, frame)| find(node, topmost, frame).is_some()))
+    .then_some(target)
+}
+
+pub(super) fn occludes_pointer<M>(node: &Node<M>) -> bool {
+    takes_text_pointer(node)
+        || node.handlers.get().is_some_and(|h| {
+            h.gestures()
+                || h.touch.is_some()
+                || h.secondary.is_some()
+                || h.context_menu.is_some()
+                || h.middle.is_some()
+                || h.pointer.is_some()
+                || h.hover.is_some()
+                || h.link.is_some()
+                || h.run.as_deref().is_some_and(|r| r.link.is_some())
+        })
+        || matches!(&node.shown, Shown::RichText(rich) if rich.has_link_handler())
+}
+
 pub(super) fn cursor<M>(root: &Node<M>, at: (f32, f32)) -> Cursor {
-    let Some(id) = deepest(root, Frame::SURFACE, at, &|node| {
-        node.handlers
-            .get()
-            .is_some_and(|h| h.cursor.is_some() || h.dynamic_cursor.is_some())
-            || matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
-            || matches!(&node.shown, Shown::RichText(rich) if rich.spec.selectable || rich.has_links())
-    }) else {
+    let Some(id) = unoccluded_deepest(
+        root,
+        at,
+        &|node| {
+            node.handlers
+                .get()
+                .is_some_and(|h| h.cursor.is_some() || h.dynamic_cursor.is_some())
+                || matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
+                || matches!(&node.shown, Shown::RichText(rich) if rich.spec.selectable || rich.has_links())
+        },
+        &occludes_pointer,
+    ) else {
         return Cursor::Default;
     };
     find(root, id, Frame::SURFACE)
