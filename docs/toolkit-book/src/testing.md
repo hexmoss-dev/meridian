@@ -19,7 +19,7 @@ tempfile = "3"
 messages, resize the window, and assert visible text:
 
 ```rust,ignore
-{{#include ../../../crates/meridian-toolkit-book/src/bin/timer.rs:tests}}
+{{#include ../../../crates/meridian-toolkit-book/src/timer_tests.rs}}
 ```
 
 ## Testing async storage in Notes
@@ -28,7 +28,7 @@ messages, resize the window, and assert visible text:
 `tempfile::TempDir` so tests never touch your home directory:
 
 ```rust,ignore
-{{#include ../../../crates/meridian-toolkit-book/src/bin/notes-3.rs:tests}}
+{{#include ../../../crates/meridian-toolkit-book/src/notes_3_tests.rs}}
 ```
 
 Run the crate's tests:
