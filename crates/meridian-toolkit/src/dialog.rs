@@ -140,7 +140,11 @@ fn apply_width<M>(mut sheet: View<M>, width: f32) -> View<M> {
     sheet
 }
 
-fn wrap_scrim<M: Clone>(mut sheet: View<M>, with_scrim: bool, dismiss: Option<Sink<M>>) -> View<M> {
+pub(crate) fn wrap_scrim<M: Clone>(
+    mut sheet: View<M>,
+    with_scrim: bool,
+    dismiss: Option<Sink<M>>,
+) -> View<M> {
     if sheet.handlers.whole_window() {
         return sheet;
     }
