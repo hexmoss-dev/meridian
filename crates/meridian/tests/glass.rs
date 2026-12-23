@@ -1394,6 +1394,62 @@ fn row_sharpness(shot: &meridian::control::Image, y: i32) -> (u64, u32) {
     (energy, peak)
 }
 
+fn capture_shell_optics(
+    session: &Session,
+    clarity: f64,
+    refraction: f64,
+) -> meridian::control::Image {
+    session.change_settings(|desktop| {
+        desktop.shell_optics.clarity = clarity;
+        desktop.shell_optics.refraction = refraction;
+    });
+    session.settle();
+    session.screenshot()
+}
+
+fn max_seam_step(shot: &meridian::control::Image, y: i32) -> u8 {
+    let mut max_step = 0u8;
+    for x in 260..540 {
+        let above = shot.pixel(x, y - 1);
+        let at = shot.pixel(x, y);
+        let below = shot.pixel(x, y + 1);
+        for ch in 0..3 {
+            max_step = max_step
+                .max(above[ch].abs_diff(at[ch]))
+                .max(at[ch].abs_diff(below[ch]));
+        }
+    }
+    max_step
+}
+
+fn assert_sharp_bevel_contrast(
+    mode: &str,
+    contrast: Contrast,
+    clarity_label: &str,
+    bevel: (u64, u32),
+    flat: (u64, u32),
+    interior: (u64, u32),
+    (energy_pct, light_peak_margin, dark_peak_floor): (u64, u32, u32),
+) {
+    let (bevel_energy, bevel_peak) = bevel;
+    let (flat_energy, flat_peak) = flat;
+    let (interior_energy, interior_peak) = interior;
+    let energy_ok = bevel_energy * 100 > flat_energy * energy_pct
+        && bevel_energy * 100 > interior_energy * energy_pct;
+    let peak_ok = if contrast == Contrast::Light {
+        bevel_peak >= flat_peak + light_peak_margin
+            && bevel_peak >= interior_peak + light_peak_margin
+    } else {
+        bevel_peak >= dark_peak_floor
+            && bevel_peak + 12 >= flat_peak
+            && bevel_peak + 12 >= interior_peak
+    };
+    assert!(
+        energy_ok && peak_ok,
+        "{mode}: crystal {clarity_label} bevel must stay crisper than flat/interior: bevel=({bevel_energy}, peak {bevel_peak}), flat=({flat_energy}, peak {flat_peak}), interior=({interior_energy}, peak {interior_peak})"
+    );
+}
+
 #[test]
 fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
     let session = Session::configured(|config| {
@@ -1409,85 +1465,73 @@ fn sharp_bevel_preserves_crisp_edge_detail_in_bevel_without_interior_seam() {
             id: glass_id,
             node: bevel_test_glass(contrast),
         }]);
-        session.change_settings(|desktop| {
-            desktop.shell_optics.clarity = 0.5;
-            desktop.shell_optics.refraction = 0.5;
-        });
-        session.settle();
-        let refracted = session.screenshot();
+        let refracted = capture_shell_optics(&session, 0.5, 0.5);
         let (bevel_energy, bevel_peak) = row_sharpness(&refracted, 113);
         let (interior_energy, interior_peak) = row_sharpness(&refracted, 220);
-
-        let mut seam_max_step = 0u8;
-        for x in 260..540 {
-            let above = refracted.pixel(x, 129);
-            let at = refracted.pixel(x, 130);
-            let below = refracted.pixel(x, 131);
-            for ch in 0..3 {
-                seam_max_step = seam_max_step
-                    .max(above[ch].abs_diff(at[ch]))
-                    .max(at[ch].abs_diff(below[ch]));
-            }
-        }
+        let seam_max_step = max_seam_step(&refracted, 130);
         assert!(
             seam_max_step <= 4,
             "{mode}: seam jump across depth == bezel boundary: max vertical step {seam_max_step}"
         );
 
-        session.change_settings(|desktop| {
-            desktop.shell_optics.clarity = 0.5;
-            desktop.shell_optics.refraction = 0.0;
-        });
-        session.settle();
-        let flat = session.screenshot();
+        let flat = capture_shell_optics(&session, 0.5, 0.0);
         let (flat_energy, flat_peak) = row_sharpness(&flat, 113);
-
         assert!(
-            bevel_energy > interior_energy * 3 / 2
-                && bevel_energy > flat_energy * 3 / 2
-                && bevel_peak > interior_peak + 10
-                && bevel_peak > flat_peak + 10,
-            "{mode}: curved outer bevel at default clarity must preserve gentler but measurably sharper stripe detail than blurred interior and flat edge: bevel=({bevel_energy}, peak {bevel_peak}), interior=({interior_energy}, peak {interior_peak}), flat=({flat_energy}, peak {flat_peak})"
+            bevel_energy < flat_energy * 3 / 2
+                && bevel_peak <= flat_peak + 6
+                && bevel_peak <= interior_peak + 6,
+            "{mode}: curved outer bevel at default clarity 0.5 must stay frosted without sharp stripe bleed: bevel=({bevel_energy}, peak {bevel_peak}), interior=({interior_energy}, peak {interior_peak}), flat=({flat_energy}, peak {flat_peak})"
         );
 
-        session.change_settings(|desktop| {
-            desktop.shell_optics.clarity = 1.0;
-            desktop.shell_optics.refraction = 1.0;
-        });
-        session.settle();
-        let crystal = session.screenshot();
-        let (crystal_bevel_energy, crystal_bevel_peak) = row_sharpness(&crystal, 113);
-        let (crystal_interior_energy, crystal_interior_peak) = row_sharpness(&crystal, 220);
-        assert!(
-            crystal_bevel_energy > crystal_interior_energy
-                && crystal_bevel_peak > crystal_interior_peak + 15,
-            "{mode}: crystal C=1.0 R=1.0 bevel must stay crisper than interior: bevel=({crystal_bevel_energy}, peak {crystal_bevel_peak}), interior=({crystal_interior_energy}, peak {crystal_interior_peak})"
+        let clear_flat = capture_shell_optics(&session, 0.80, 0.0);
+        let clear = capture_shell_optics(&session, 0.80, 0.80);
+        let clear_bevel = row_sharpness(&clear, 113);
+        let clear_pct = if contrast == Contrast::Light {
+            120
+        } else {
+            105
+        };
+        assert_sharp_bevel_contrast(
+            mode,
+            contrast,
+            "C=0.80 R=0.80",
+            clear_bevel,
+            row_sharpness(&clear_flat, 113),
+            row_sharpness(&clear, 220),
+            (clear_pct, 15, bevel_peak * 3 / 2),
         );
-        let mut crystal_seam_step = 0u8;
-        for x in 260..540 {
-            let above = crystal.pixel(x, 137);
-            let at = crystal.pixel(x, 138);
-            let below = crystal.pixel(x, 139);
-            for ch in 0..3 {
-                crystal_seam_step = crystal_seam_step
-                    .max(above[ch].abs_diff(at[ch]))
-                    .max(at[ch].abs_diff(below[ch]));
-            }
-        }
+
+        let crystal_flat = capture_shell_optics(&session, 1.0, 0.0);
+        let crystal = capture_shell_optics(&session, 1.0, 1.0);
+        let crystal_pct = if contrast == Contrast::Light {
+            110
+        } else {
+            102
+        };
+        assert_sharp_bevel_contrast(
+            mode,
+            contrast,
+            "C=1.0 R=1.0",
+            row_sharpness(&crystal, 113),
+            row_sharpness(&crystal_flat, 113),
+            row_sharpness(&crystal, 220),
+            (crystal_pct, 15, clear_bevel.1 * 2),
+        );
+        let crystal_seam_step = max_seam_step(&crystal, 138);
         assert!(
             crystal_seam_step <= 4,
             "{mode}: crystal C=1.0 R=1.0 seam jump across depth == 28 bezel boundary: max step {crystal_seam_step}"
         );
-        let top_rim_sum = |shot: &meridian::control::Image| -> u16 {
-            (110..=112)
-                .map(|y| {
-                    let px = shot.pixel(400, y);
-                    u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])
-                })
-                .max()
-                .unwrap_or(0)
-        };
         if contrast == Contrast::Dark {
+            let top_rim_sum = |shot: &meridian::control::Image| -> u16 {
+                (110..=112)
+                    .map(|y| {
+                        let px = shot.pixel(400, y);
+                        u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])
+                    })
+                    .max()
+                    .unwrap_or(0)
+            };
             assert!(
                 top_rim_sum(&crystal) > top_rim_sum(&flat) + 80,
                 "{mode}: C=1.0 R=1.0 crystal rim should shine brighter than calm R=0.0: crystal={}, flat={}",

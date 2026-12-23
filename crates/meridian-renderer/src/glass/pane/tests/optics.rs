@@ -569,7 +569,7 @@ fn pane_uses_dual_texture_only_for_refracted_frosted_rim() {
     let mut renderer = renderer();
     let blur = crate::gpu::texture(&mut renderer, "blur", (200, 200)).expect("blur");
     let sharp = crate::gpu::texture(&mut renderer, "sharp", (200, 200)).expect("sharp");
-    let make_pane = |refraction: f32, lens: bool| {
+    let make_pane = |clarity: f32, refraction: f32, lens: bool| {
         Pane {
             id: Id::new(),
             inside_id: Id::new(),
@@ -578,7 +578,7 @@ fn pane_uses_dual_texture_only_for_refracted_frosted_rim() {
             area: Rectangle::from_size((200, 200).into()),
             shape: placed(200.0, 16.0, 1.0),
             contrast: Contrast::Dark,
-            clarity: 0.5,
+            clarity,
             refraction,
             bend: Bend::Inward,
             white: 1.0,
@@ -591,7 +591,7 @@ fn pane_uses_dual_texture_only_for_refracted_frosted_rim() {
         .elements_with_sharp(Some((sharp.clone(), Rc::new(History::default()))))
     };
 
-    let dual = make_pane(0.5, false);
+    let dual = make_pane(0.8, 0.5, false);
     assert_eq!(dual.len(), 2);
     assert!(matches!(
         dual[0].draw,
@@ -610,7 +610,17 @@ fn pane_uses_dual_texture_only_for_refracted_frosted_rim() {
         } if shader.name == glass_inside::SHADER.name
     ));
 
-    let clear_lens = make_pane(0.5, true);
+    let frosted_default = make_pane(0.5, 0.5, false);
+    assert!(matches!(
+        frosted_default[0].draw,
+        Draw::Effect {
+            shader,
+            input: Input::Texture(_),
+            ..
+        } if shader.name == glass::SHADER.name
+    ));
+
+    let clear_lens = make_pane(0.8, 0.5, true);
     assert!(matches!(
         clear_lens[0].draw,
         Draw::Effect {
@@ -620,7 +630,7 @@ fn pane_uses_dual_texture_only_for_refracted_frosted_rim() {
         } if shader.name == glass::SHADER.name
     ));
 
-    let calm = make_pane(0.0, false);
+    let calm = make_pane(0.8, 0.0, false);
     assert!(matches!(
         calm[0].draw,
         Draw::Effect {

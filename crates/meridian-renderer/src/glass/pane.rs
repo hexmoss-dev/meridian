@@ -481,8 +481,8 @@ impl Pane {
         (params, bezel, bend): (&glass::Params, f64, f64),
         sharp: Option<(Texture, Rc<History>)>,
     ) -> OutputElement {
-        // Matches `smoothstep(0.30, 1.0, c)` in `glass.frag`'s `bevel_sharp_weight`.
-        const SHARP_CLARITY_START: f32 = 0.30;
+        // Matches `smoothstep(0.60, 1.0, c)` in `glass.frag`'s `bevel_sharp_weight`.
+        const SHARP_CLARITY_START: f32 = 0.60;
         let rim_draw = match sharp.filter(|_| {
             !self.lens
                 && bend > 0.0
