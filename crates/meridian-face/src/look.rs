@@ -11,7 +11,7 @@ pub use meridian_toolkit::style::LOGIN_BACKDROP as BACKDROP;
 pub const WHITE: Color = [1.0; 4];
 /// How much of its color text that matters less is drawn in.
 pub const DIM: f32 = 0.55;
-pub(crate) const CARD_RADIUS: f32 = 18.0;
+const CARD_RADIUS: f32 = 18.0;
 const CARD_WIDTH: f32 = 320.0;
 const ROW_RADIUS: f32 = 12.0;
 

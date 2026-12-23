@@ -296,7 +296,7 @@ impl Keys {
         let named = if delta > 0 { Named::Right } else { Named::Left };
         for _ in 0..delta.abs() {
             self.seat.press(Pressed::Named(named), Modifiers::NONE);
-            self.feedback(Haptic::Key, crate::sound::PRESS);
+            self.feedback(Haptic::Key, meridian_services::audio::KEY_PRESS);
         }
         self.presses[idx].moved += delta;
         let had_glided = self.strip.as_ref().is_some_and(super::strip::Strip::glided);
@@ -322,7 +322,7 @@ impl Keys {
         while self.presses[idx].moved < words {
             self.seat
                 .press(Pressed::Named(Named::BackSpace), Modifiers::CONTROL);
-            self.feedback(Haptic::Key, crate::sound::ACTION);
+            self.feedback(Haptic::Key, meridian_services::audio::KEY_ACTION);
             self.presses[idx].moved += 1;
         }
         let had_glided = self.strip.as_ref().is_some_and(super::strip::Strip::glided);
@@ -507,7 +507,7 @@ impl Keys {
             return false;
         };
         self.let_go_of_key(key);
-        self.feedback(Haptic::Press, crate::sound::PRESS);
+        self.feedback(Haptic::Press, meridian_services::audio::KEY_PRESS);
         let Some(placed) = self.grid.keys.get(key).map(|placed| &placed.key) else {
             return false;
         };
