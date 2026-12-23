@@ -1,4 +1,4 @@
-// Compiled from src/shaders by tests/programs.rs, fingerprint efbcfbe3034c84c3.
+// Compiled from src/shaders by tests/programs.rs, fingerprint 2d07a5d18e3283e0.
 
 pub mod rounded_texture {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
@@ -683,6 +683,63 @@ pub mod gaussian_first {
 
 }
 
+pub mod gaussian_atlas {
+    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
+        name: "gaussian_atlas",
+        spirv: include_bytes!("gaussian_atlas.frag.spv"),
+        sampled: true,
+        second: false,
+        params: 240,
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Params {
+        pub texel: [f32; 2],
+        pub axis: [f32; 2],
+        pub center_weight: f32,
+        pub pair_count: f32,
+        pub taps: [[f32; 4]; 12],
+        pub uv_bounds: [f32; 4],
+    }
+
+    impl Default for Params {
+        fn default() -> Self {
+            Self {
+                texel: [0.0; 2],
+                axis: [0.0; 2],
+                center_weight: 0.0,
+                pair_count: 0.0,
+                taps: [[0.0; 4]; 12],
+                uv_bounds: [0.0; 4],
+            }
+        }
+    }
+
+    impl meridian_vulkan::Params for Params {
+        const SIZE: usize = 240;
+
+        fn write(&self, block: &mut [u8]) {
+            meridian_vulkan::put(block, 0, &self.texel);
+            meridian_vulkan::put(block, 8, &self.axis);
+            meridian_vulkan::put(block, 16, &[self.center_weight]);
+            meridian_vulkan::put(block, 20, &[self.pair_count]);
+            for (at, value) in self.taps.iter().enumerate() { meridian_vulkan::put(block, 32 + at * 16, value); }
+            meridian_vulkan::put(block, 224, &self.uv_bounds);
+        }
+    }
+}
+
+pub mod gaussian_atlas_first {
+    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
+        name: "gaussian_atlas_first",
+        spirv: include_bytes!("gaussian_atlas_first.frag.spv"),
+        sampled: true,
+        second: false,
+        params: 240,
+    };
+
+}
+
 pub mod filtered {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
         name: "filtered",
@@ -762,6 +819,55 @@ pub mod blur_up {
         sampled: true,
         second: false,
         params: 16,
+    };
+
+}
+
+pub mod blur_atlas_first {
+    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
+        name: "blur_atlas_first",
+        spirv: include_bytes!("blur_atlas_first.frag.spv"),
+        sampled: true,
+        second: false,
+        params: 32,
+    };
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct Params {
+        pub texel: [f32; 2],
+        pub spread: f32,
+        pub uv_bounds: [f32; 4],
+    }
+
+    impl meridian_vulkan::Params for Params {
+        const SIZE: usize = 32;
+
+        fn write(&self, block: &mut [u8]) {
+            meridian_vulkan::put(block, 0, &self.texel);
+            meridian_vulkan::put(block, 8, &[self.spread]);
+            meridian_vulkan::put(block, 16, &self.uv_bounds);
+        }
+    }
+}
+
+pub mod blur_atlas_down {
+    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
+        name: "blur_atlas_down",
+        spirv: include_bytes!("blur_atlas_down.frag.spv"),
+        sampled: true,
+        second: false,
+        params: 32,
+    };
+
+}
+
+pub mod blur_atlas_up {
+    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
+        name: "blur_atlas_up",
+        spirv: include_bytes!("blur_atlas_up.frag.spv"),
+        sampled: true,
+        second: false,
+        params: 32,
     };
 
 }
@@ -868,4 +974,4 @@ pub mod turned {
 }
 
 /// Every shader, to make known to the renderer.
-pub const ALL: [&meridian_vulkan::Shader; 30] = [&rounded_texture::SHADER, &rounded_texture_converted::SHADER, &rounded_rect::SHADER, &box_shadow::SHADER, &premultiply::SHADER, &symbolic::SHADER, &spinner::SHADER, &raster_16::SHADER, &raster_64::SHADER, &raster_256::SHADER, &covered::SHADER, &covered_even_odd::SHADER, &glyphs::SHADER, &colr_fill::SHADER, &colr_merge::SHADER, &masked::SHADER, &palette::SHADER, &blocks::SHADER, &halved::SHADER, &halved_first::SHADER, &gaussian::SHADER, &gaussian_first::SHADER, &filtered::SHADER, &filtered_light::SHADER, &blur_first::SHADER, &blur_down::SHADER, &blur_up::SHADER, &glass::SHADER, &glass_inside::SHADER, &turned::SHADER];
+pub const ALL: [&meridian_vulkan::Shader; 35] = [&rounded_texture::SHADER, &rounded_texture_converted::SHADER, &rounded_rect::SHADER, &box_shadow::SHADER, &premultiply::SHADER, &symbolic::SHADER, &spinner::SHADER, &raster_16::SHADER, &raster_64::SHADER, &raster_256::SHADER, &covered::SHADER, &covered_even_odd::SHADER, &glyphs::SHADER, &colr_fill::SHADER, &colr_merge::SHADER, &masked::SHADER, &palette::SHADER, &blocks::SHADER, &halved::SHADER, &halved_first::SHADER, &gaussian::SHADER, &gaussian_first::SHADER, &gaussian_atlas::SHADER, &gaussian_atlas_first::SHADER, &filtered::SHADER, &filtered_light::SHADER, &blur_first::SHADER, &blur_down::SHADER, &blur_up::SHADER, &blur_atlas_first::SHADER, &blur_atlas_down::SHADER, &blur_atlas_up::SHADER, &glass::SHADER, &glass_inside::SHADER, &turned::SHADER];

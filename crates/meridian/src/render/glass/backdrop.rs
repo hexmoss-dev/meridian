@@ -1,3 +1,7 @@
+mod waves;
+
+pub(super) use self::waves::glaze_waves;
+
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -704,6 +708,7 @@ pub(super) fn try_wallpaper_backdrop(
     if let Some(stale) = panes.surfaces.remove(&cluster.anchor) {
         panes.keep(stale.backdrop, now);
     }
+    panes.atlas_surfaces.remove(&cluster.anchor);
     Some(WallpaperBackdrop {
         sampled,
         area,

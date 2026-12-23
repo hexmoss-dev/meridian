@@ -9,7 +9,7 @@ mod cluster;
 mod panels;
 mod panes;
 
-use std::{collections::VecDeque, time::Instant};
+use std::time::Instant;
 
 use foldhash::{HashMap, HashSet};
 use meridian_renderer::glass::{
@@ -28,11 +28,10 @@ pub use self::{
 };
 
 use self::{
-    backdrop::WallpaperCtx,
-    bake::glaze_cluster,
+    backdrop::{WallpaperCtx, glaze_waves},
     cluster::{
         Prepared, build_clusters, mark_intra_overlaps_behind_window, prepare_found,
-        resolve_behind_window_spatial, shift_clusters,
+        resolve_behind_window_spatial,
     },
     panes::pixels,
 };
@@ -442,6 +441,9 @@ fn glaze_all(
             panes.keep(glazed.backdrop, now);
         }
     }
+    panes
+        .atlas_surfaces
+        .retain(|key, _| active_backdrops.contains(key));
     panes.slots.retain(|key, _| active_panes.contains(key));
     panes.let_go_of_spare(now);
     let visible_source = loupe_view.and_then(|view| view.to_source_rect(whole, whole.size));
@@ -450,21 +452,15 @@ fn glaze_all(
         .zip(wallpaper_info.as_ref())
         .map(|(output, info)| WallpaperCtx { output, info });
 
-    let mut clusters = VecDeque::from(clusters);
-    while let Some(cluster) = clusters.pop_front() {
-        let spliced = glaze_cluster(
-            renderer,
-            (target, whole, now, wallpaper_ctx),
-            clear,
-            visible_source,
-            panes,
-            elements,
-            &cluster,
-        );
-        if !spliced.is_empty() {
-            shift_clusters(&mut clusters, &spliced);
-        }
-    }
+    glaze_waves(
+        renderer,
+        (target, whole, now, wallpaper_ctx),
+        clear,
+        visible_source,
+        panes,
+        elements,
+        clusters,
+    );
 }
 
 fn clipped_extent(
