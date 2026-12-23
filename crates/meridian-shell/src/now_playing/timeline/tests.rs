@@ -1,0 +1,104 @@
+use super::*;
+
+fn track(title: &str, length: i64, can_seek: bool) -> Playing {
+    Playing {
+        player: "org.mpris.MediaPlayer2.firefox".to_owned(),
+        identity: "Firefox".to_owned(),
+        desktop_entry: "org.mozilla.firefox".to_owned(),
+        track_id: format!("/track/{title}"),
+        title: title.to_owned(),
+        artist: "Artist".to_owned(),
+        playing: true,
+        can_play_pause: true,
+        can_seek,
+        length,
+        rate_millis: 1000,
+        ..Playing::default()
+    }
+}
+
+#[test]
+fn scrubbing_updates_display_without_flooding_dbus_or_jumping_back() {
+    let t0 = Instant::now();
+    let mut timeline = Timeline::new(t0);
+    let song = track("Song A", 200_000_000, true);
+    assert!(timeline.on_player_changed(Some(&song), 0, None, true, t0));
+    let pre_seek_gen = timeline.position_gen();
+    assert!(timeline.on_position_reply(pre_seek_gen, 20_000_000, t0));
+
+    // Dragging updates displayed time live without committing D-Bus seeks.
+    let t1 = t0 + Duration::from_millis(50);
+    assert_eq!(timeline.on_seek(0.25, true, true, t1), None);
+    assert_eq!(timeline.displayed(t1), (50_000_000, 200_000_000, 0.25));
+    assert_eq!(timeline.on_seek(0.75, true, true, t1), None);
+    assert_eq!(timeline.displayed(t1), (150_000_000, 200_000_000, 0.75));
+
+    // Stale position replies during drag are ignored.
+    assert!(!timeline.on_position_reply(pre_seek_gen, 21_000_000, t1));
+    assert_eq!(timeline.displayed(t1).0, 150_000_000);
+
+    // Releasing commits once and ignores stale pre-seek replies and grace-window polls.
+    let t2 = t1 + Duration::from_millis(20);
+    assert_eq!(timeline.on_seek(0.75, false, true, t2), Some(150_000_000));
+    assert!(!timeline.on_position_reply(pre_seek_gen, 22_000_000, t2));
+    assert!(!timeline.on_position_reply(timeline.position_gen(), 22_000_000, t2));
+    assert_eq!(timeline.displayed(t2).0, 150_000_000);
+
+    // After the settle grace passes, fresh replies are accepted again.
+    let t3 = t2 + SEEK_SETTLE_GRACE + Duration::from_millis(10);
+    assert!(timeline.on_position_reply(timeline.position_gen(), 151_000_000, t3));
+    assert_eq!(timeline.displayed(t3).0, 151_000_000);
+}
+
+#[test]
+fn seek_respects_can_seek_and_zero_length() {
+    let t0 = Instant::now();
+    let mut timeline = Timeline::new(t0);
+    let unseekable = track("Live", 200_000_000, false);
+    timeline.on_player_changed(Some(&unseekable), 0, None, true, t0);
+    assert_eq!(timeline.on_seek(0.5, false, false, t0), None);
+    assert_eq!(timeline.displayed(t0).0, 0);
+
+    let unknown_len = track("Stream", 0, true);
+    timeline.on_player_changed(Some(&unknown_len), 0, None, true, t0);
+    assert_eq!(timeline.on_seek(0.5, false, true, t0), None);
+    assert_eq!(timeline.displayed(t0), (0, 0, 0.0));
+}
+
+#[test]
+fn track_change_resets_position_and_rate_scales_progression() {
+    let t0 = Instant::now();
+    let mut timeline = Timeline::new(t0);
+    let mut fast = track("Fast", 200_000_000, true);
+    fast.rate_millis = 2000;
+    timeline.on_player_changed(Some(&fast), 0, None, true, t0);
+    let rev = timeline.position_gen();
+    timeline.on_position_reply(rev, 10_000_000, t0);
+
+    // 5 seconds elapsed at 2.0x rate => +10 seconds => 20s.
+    let t1 = t0 + Duration::from_secs(5);
+    assert_eq!(timeline.displayed(t1).0, 20_000_000);
+
+    // Switching to a new track with the same length resets to 0 and invalidates stale replies.
+    let next = track("Next", 200_000_000, true);
+    assert!(timeline.on_player_changed(Some(&next), 0, None, true, t1));
+    assert_eq!(timeline.displayed(t1).0, 0);
+    assert!(!timeline.on_position_reply(rev, 20_000_000, t1));
+}
+
+#[test]
+fn seeked_signal_updates_position_and_ends_grace_immediately() {
+    let t0 = Instant::now();
+    let mut timeline = Timeline::new(t0);
+    let song = track("Song", 200_000_000, true);
+    timeline.on_player_changed(Some(&song), 0, None, true, t0);
+    assert_eq!(timeline.on_seek(0.5, false, true, t0), Some(100_000_000));
+
+    let t1 = t0 + Duration::from_millis(80);
+    let should_poll = timeline.on_player_changed(Some(&song), 1, Some((99_500_000, t1)), true, t1);
+    assert!(
+        !should_poll,
+        "Seeked signal already supplied exact position"
+    );
+    assert_eq!(timeline.displayed(t1).0, 99_500_000);
+}
