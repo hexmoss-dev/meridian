@@ -1,6 +1,28 @@
 use std::collections::HashSet;
 
+use resvg::usvg;
+
+use crate::draw::tests::{assert_gpu_paintable, assert_no_unused_defs};
+
 use super::*;
+
+const ACCENT_ITEMS: [&str; 15] = [
+    "battery",
+    "computer",
+    "input-dialpad",
+    "input-keyboard",
+    "multimedia-player",
+    "network-vpn",
+    "network-wireless",
+    "network-workgroup",
+    "pda",
+    "phone",
+    "scanner",
+    "tablet",
+    "uninterruptible-power-supply",
+    "video-display",
+    "video-television",
+];
 
 fn test_pen() -> Pen {
     Pen {
@@ -52,8 +74,9 @@ fn devices_have_matching_64_and_24_names_including_encrypted_drives() {
 }
 
 #[test]
-fn generated_device_svgs_parse_with_unique_ids_and_no_css_vars_or_rounded_rects() {
+fn generated_device_svgs_have_no_unused_defs_or_phantom_accents() {
     let pen = test_pen();
+    let accent_set: HashSet<&str> = ACCENT_ITEMS.into_iter().collect();
     for (size, items) in [
         (64, pen.devices64()),
         (64, pen.places64()),
@@ -61,29 +84,30 @@ fn generated_device_svgs_parse_with_unique_ids_and_no_css_vars_or_rounded_rects(
         (24, pen.places24()),
     ] {
         for (name, body) in items {
+            let label = format!("{name}@{size}");
             let doc = svg(&body, size);
             assert!(
                 !doc.contains("var(--"),
-                "{name}@{size} must not use CSS custom properties"
+                "{label} must not use CSS custom properties"
             );
             assert!(
                 !doc.contains("<rect"),
-                "{name}@{size} must use path primitives instead of <rect>"
+                "{label} must use path primitives instead of <rect>"
             );
             assert!(
                 !doc.contains("ground-shadow"),
-                "{name}@{size} must not include a grounding shadow"
+                "{label} must not include a grounding shadow"
             );
-            let mut ids = HashSet::new();
-            for part in doc.split(" id=\"").skip(1) {
-                let id = part
-                    .split('"')
-                    .next()
-                    .expect("id attribute has a closing quote");
-                assert!(ids.insert(id), "{name}@{size} has duplicate defs id `{id}`");
-            }
-            resvg::usvg::Tree::from_data(doc.as_bytes(), &resvg::usvg::Options::default())
-                .unwrap_or_else(|err| panic!("{name}@{size} failed usvg parse: {err}"));
+            assert_no_unused_defs(&label, &doc);
+            let expects_accent = accent_set.contains(name);
+            let has_accent = doc.contains(r#"class="accent"#);
+            assert_eq!(
+                has_accent, expects_accent,
+                "{label} accent class mismatch (expected {expects_accent}, got {has_accent})"
+            );
+            let tree = usvg::Tree::from_data(doc.as_bytes(), &usvg::Options::default())
+                .unwrap_or_else(|err| panic!("{label} failed usvg parse: {err}"));
+            assert_gpu_paintable(&label, &tree);
         }
     }
 }

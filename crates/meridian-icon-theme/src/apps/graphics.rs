@@ -28,7 +28,11 @@ pub const LINKS: &[AliasGroup] = &[
     ),
     (
         "figma",
-        &["io.github.Figma_Linux.figma_linux", "figma-linux"],
+        &[
+            "com.figma.Figma",
+            "io.github.Figma_Linux.figma_linux",
+            "figma-linux",
+        ],
     ),
     (
         "freecad",
@@ -43,6 +47,7 @@ pub const LINKS: &[AliasGroup] = &[
     ("openscad", &["org.openscad.OpenSCAD"]),
     ("PrusaSlicer", &["com.prusa3d.PrusaSlicer", "prusa-slicer"]),
     ("orcaslicer", &["io.github.softfever.OrcaSlicer"]),
+    ("bambustudio", &["com.bambulab.BambuStudio"]),
     (
         "cura-icon",
         &["com.ultimaker.cura", "appimagekit-cura-icon"],

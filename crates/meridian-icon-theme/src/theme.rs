@@ -101,3 +101,6 @@ impl Theme {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests;

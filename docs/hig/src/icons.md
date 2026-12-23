@@ -54,8 +54,10 @@ level changes.
 
 Full-color icons are drawn on a grid of
 {{#include icon-values.txt:colour-grid}} with a 4-unit safe margin around the
-edges, keeping every path (including clipped highlights) inside coordinates 6
-to 58 so nothing clips against the canvas. Rounded shapes use continuous
+edges, keeping every path (including clipped highlights and outer contour
+strokes) inside coordinates 4 to 60 so nothing clips against the canvas, with
+the optical shape guides centered inside that box (reaching coordinates 5 to
+59 on the wide guide). Rounded shapes use continuous
 superellipse corners (`|x|^3 + |y|^3 = 1`) matching Meridian's window and
 control curves. SVGs contain pure vector paths and gradients only: no
 circular `<rect rx>` corners, no `<text>`, no `<filter>` primitives, and no

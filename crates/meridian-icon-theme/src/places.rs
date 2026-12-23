@@ -24,9 +24,9 @@ const BACK_CLOSED: &str = "M11.5 10H22.2C25.4 10 26.8 14.8 30.4 14.8H52.5\
                            H12.5C7.8 54 5 51.2 5 46.5V16.5C5 12.5 7.6 10 11.5 10Z";
 const BACK_OPEN: &str = "M13.5 10H23.2C26.2 10 27.6 14.5 31 14.5H50\
                          C53.5 14.5 56 17 56 20.5V45H8V16C8 12.5 10.5 10 13.5 10Z";
-const FRONT_OPEN: &str = "M9.5 26.5H54.5C58.2 26.5 60.1 28.4 59.5 32.1\
-                          L57.1 47.6C56.5 51.5 54.1 54 50.2 54H13.8\
-                          C9.9 54 7.5 51.5 6.9 47.6L4.5 32.1C3.9 28.4 5.8 26.5 9.5 26.5Z";
+const FRONT_OPEN: &str = "M10.0 26.5H54.0C57.6 26.5 59.3 28.4 58.8 32.1\
+                          L56.6 47.6C56.0 51.5 53.7 54 49.9 54H14.1\
+                          C10.3 54 8.0 51.5 7.4 47.6L5.2 32.1C4.7 28.4 6.4 26.5 10.0 26.5Z";
 
 const BACK24_CLOSED: &str = "M4.5 4H8.4C9.6 4 10.2 5.8 11.5 5.8H19.5\
                              C21 5.8 22 6.8 22 8.2V17.7C22 19.4 20.9 20.5 19.2 20.5\
@@ -67,7 +67,7 @@ const OPEN_VARIANTS: [(&str, &str); 9] = [
 ];
 
 /// Symlink aliases linked across `scalable`, `24x24`, and `16x16`.
-const LINKS: [(&str, &[&str]); 12] = [
+const LINKS: [(&str, &[&str]); 14] = [
     ("folder-pictures", &["folder-photo", "folder-images"]),
     ("folder-videos", &["folder-video", "folder-movies"]),
     ("folder-download", &["folder-downloads"]),
@@ -78,6 +78,8 @@ const LINKS: [(&str, &[&str]); 12] = [
     ("folder-locked", &["folder-encrypted"]),
     ("folder-tar", &["folder-archive"]),
     ("folder-temp", &["folder-tmp"]),
+    ("folder-cloud", &["folder-dropbox", "folder-nextcloud"]),
+    ("folder-sync", &["folder-syncthing"]),
     ("user-trash", &["emptytrash", "trashcan_empty"]),
     ("user-trash-full", &["trashcan_full"]),
 ];

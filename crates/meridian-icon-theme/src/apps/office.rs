@@ -44,6 +44,7 @@ pub const LINKS: &[AliasGroup] = &[
     (
         "libreoffice-main",
         &[
+            "org.libreoffice.LibreOffice",
             "org.libreoffice.LibreOffice.startcenter",
             "libreoffice",
             "libreoffice-startcenter",
@@ -106,7 +107,7 @@ pub const LINKS: &[AliasGroup] = &[
             "appimagekit-joplin",
         ],
     ),
-    ("notion", &["Notion"]),
+    ("notion", &["com.notion.Notion", "Notion"]),
     (
         "Notesnook",
         &["com.notesnook.Notesnook", "appimagekit-notesnook"],
@@ -124,7 +125,11 @@ pub const LINKS: &[AliasGroup] = &[
     ("pdfarranger", &["com.github.jeromerobert.pdfarranger"]),
     (
         "nextcloud",
-        &["com.nextcloud.desktopclient.nextcloud", "Nextcloud"],
+        &[
+            "org.nextcloud.Nextcloud",
+            "com.nextcloud.desktopclient.nextcloud",
+            "Nextcloud",
+        ],
     ),
     ("dropbox", &["com.dropbox.Client", "caja-dropbox"]),
     ("mega", &["nz.mega.MEGAsync"]),
@@ -667,7 +672,7 @@ fn rnote(p: &Palette) -> String {
     }
     let ink_wave = "M12.2 44.6C16.8 35.8 21.6 46.2 27.0 39.2C29.8 35.6 32.0 35.8 34.4 34.6";
     let wave_el = line(ink_wave, &t.base, 3.0, "round");
-    let barrel = rr(40.4, 18.9, 21.8, 7.6, 3.6);
+    let barrel = rr(40.4, 18.9, 20.2, 7.6, 3.6);
     let collar = rect(37.0, 18.9, 3.4, 7.6);
     let nib = "M29.5 22.7L37.0 19.2V26.2Z";
     let barrel_shape = satin_shape("rnb", &barrel, &t.light, &t.deep, &t.ink);

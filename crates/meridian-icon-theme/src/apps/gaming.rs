@@ -58,7 +58,7 @@ pub const LINKS: &[AliasGroup] = &[
     ("cemu", &["info.cemu.Cemu", "Cemu"]),
     ("ppsspp", &["org.ppsspp.PPSSPP"]),
     ("mgba", &["io.mgba.mGBA"]),
-    ("snes9x", &["com.snes9x.Snes9x"]),
+    ("snes9x", &["org.snes9x.Snes9x", "com.snes9x.Snes9x"]),
     (
         "dosbox",
         &[
@@ -90,6 +90,7 @@ pub const LINKS: &[AliasGroup] = &[
         ],
     ),
     ("winetricks", &["bottles_winetricks"]),
+    ("itch", &["io.itch.itch"]),
     (
         "openrgb",
         &["org.openrgb.OpenRGB", "OpenRGB", "appimagekit-OpenRGB"],

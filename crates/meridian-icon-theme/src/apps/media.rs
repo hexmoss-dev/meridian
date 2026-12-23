@@ -33,6 +33,7 @@ pub const LINKS: &[AliasGroup] = &[
     (
         "jellyfin",
         &[
+            "org.jellyfin.JellyfinMediaPlayer",
             "com.github.iwalton3.jellyfin-media-player",
             "com.github.iwalton3.jellyfin-mpv-shim",
             "jellyfin-desktop",
@@ -58,6 +59,7 @@ pub const LINKS: &[AliasGroup] = &[
     (
         "youtube-music",
         &[
+            "com.github.th_ch.youtube_music",
             "appimagekit-youtube-music",
             "youtube-music-desktop-app",
             "app.ytmdesktop.ytmdesktop",

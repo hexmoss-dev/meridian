@@ -16,21 +16,39 @@ use crate::{
     tones::{Tones, class, graphite as gr},
 };
 
-const LINKS: [(&str, &str); 23] = [
+const LINKS: [(&str, &str); 41] = [
     ("computer", "computer-laptop"),
     ("computer", "laptop"),
     ("computer", "blueman-laptop"),
     ("drive-harddisk", "drive-harddisk-solidstate"),
+    ("drive-harddisk", "drive-harddisk-system"),
     ("drive-harddisk", "drive-harddisk-usb"),
+    ("drive-removable-media", "drive-removable-media-usb"),
+    ("drive-removable-media", "drive-removable-media-ieee1394"),
     ("drive-removable-media", "media-removable"),
+    ("drive-removable-media", "usb-receiver"),
     ("media-flash", "media-memory"),
     ("media-flash", "media-flash-memory-stick"),
     ("media-flash", "media-flash-sd-mmc"),
+    ("media-flash", "media-flash-sd"),
+    ("media-flash", "media-flash-cf"),
+    ("media-flash", "media-flash-ms"),
+    ("media-flash", "media-flash-smartmedia"),
+    ("media-optical", "media-optical-bd"),
+    ("media-optical", "media-optical-cd-audio"),
+    ("media-optical", "media-optical-data"),
+    ("media-optical", "media-optical-dvd"),
     ("microphone", "audio-input-microphone"),
+    ("audio-speakers", "audio-subwoofer"),
     ("printer", "printer-network"),
     ("printer", "gnome-dev-printer-new"),
     ("modem", "network-modem"),
+    ("modem", "network-cellular"),
     ("battery", "gnome-dev-battery"),
+    ("battery", "ac-adapter"),
+    ("tablet", "computer-apple-ipad"),
+    ("phone", "phone-apple-iphone"),
+    ("video-display", "video-projector"),
     ("cpu", "device_cpu"),
     ("gnome-dev-memory", "memory"),
     ("gnome-dev-memory", "device_mem"),
@@ -60,19 +78,82 @@ const GLASS_BEZEL: &str = "#1d2228";
 const LENS_DEEP: &str = "#191d22";
 const LENS_PUPIL: &str = "#12161b";
 
-struct Metal {
-    defs: String,
+fn emit_metal_defs(
+    prefix: &str,
+    accent: &Tones,
+    silver_mid: Option<&str>,
+    include_glint: bool,
+    body: String,
+) -> String {
+    let mut defs = String::new();
+    if body.contains(&format!("url(#{prefix}d)")) {
+        let _ = write!(
+            defs,
+            r#"<linearGradient id="{prefix}d" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{deep}"/><stop offset="100%" stop-color="{mid_dark}"/></linearGradient>"#,
+            deep = gr::DEEP,
+            mid_dark = gr::MID_DARK,
+        );
+    }
+    if body.contains(&format!("url(#{prefix}s)")) {
+        let mid = silver_mid
+            .map(|color| format!(r#"<stop offset="50%" stop-color="{color}"/>"#))
+            .unwrap_or_default();
+        let _ = write!(
+            defs,
+            r#"<linearGradient id="{prefix}s" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{hi}"/>{mid}<stop offset="100%" stop-color="{light}"/></linearGradient>"#,
+            hi = gr::HI,
+            light = gr::LIGHT,
+        );
+    }
+    if body.contains(&format!("url(#{prefix}a)")) {
+        let light_stop = stop_color(&accent.light, Some(class::LIGHT));
+        let base_stop = stop_color(&accent.base, Some(class::BASE));
+        let deep_stop = stop_color(&accent.deep, Some(class::DEEP));
+        let _ = write!(
+            defs,
+            r#"<linearGradient id="{prefix}a" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" {light_stop}/><stop offset="55%" {base_stop}/><stop offset="100%" {deep_stop}/></linearGradient>"#,
+        );
+    }
+    if include_glint && body.contains(&format!("url(#{prefix}g)")) {
+        let _ = write!(
+            defs,
+            r##"<linearGradient id="{prefix}g" x1="0" y1="0" x2="0.8" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.14"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0"/></linearGradient>"##,
+        );
+    }
+    if defs.is_empty() {
+        body
+    } else {
+        format!("<defs>{defs}</defs>{body}")
+    }
+}
+
+struct Metal<'a> {
+    prefix: &'a str,
+    accent: &'a Tones,
     dark: String,
     silver: String,
     screen: String,
     glint: String,
 }
 
-struct Metal24 {
-    defs: String,
+impl Metal<'_> {
+    fn finish(&self, body: String) -> String {
+        emit_metal_defs(self.prefix, self.accent, Some(gr::PAGE), true, body)
+    }
+}
+
+struct Metal24<'a> {
+    prefix: &'a str,
+    accent: &'a Tones,
     dark: String,
     silver: String,
     screen: String,
+}
+
+impl Metal24<'_> {
+    fn finish(&self, body: String) -> String {
+        emit_metal_defs(self.prefix, self.accent, None, false, body)
+    }
 }
 
 struct LensSpec {
@@ -95,90 +176,24 @@ struct Pen {
 }
 
 impl Pen {
-    fn metal_defs(&self, prefix: &str) -> Metal {
-        let dark_id = format!("{prefix}d");
-        let silver_id = format!("{prefix}s");
-        let screen_id = format!("{prefix}a");
-        let glint_id = format!("{prefix}g");
-        let light_stop = stop_color(&self.accent.light, Some(class::LIGHT));
-        let base_stop = stop_color(&self.accent.base, Some(class::BASE));
-        let deep_stop = stop_color(&self.accent.deep, Some(class::DEEP));
-        let defs = format!(
-            concat!(
-                "<defs>",
-                r#"<linearGradient id="{dark_id}" x1="0" y1="0" x2="0" y2="1">"#,
-                r#"<stop offset="0%" stop-color="{deep}"/><stop offset="100%" stop-color="{mid_dark}"/>"#,
-                "</linearGradient>",
-                r#"<linearGradient id="{silver_id}" x1="0" y1="0" x2="0" y2="1">"#,
-                r#"<stop offset="0%" stop-color="{hi}"/><stop offset="50%" stop-color="{page}"/><stop offset="100%" stop-color="{light}"/>"#,
-                "</linearGradient>",
-                r#"<linearGradient id="{screen_id}" x1="0" y1="0" x2="1" y2="1">"#,
-                r#"<stop offset="0%" {light_stop}/><stop offset="55%" {base_stop}/><stop offset="100%" {deep_stop}/>"#,
-                "</linearGradient>",
-                r#"<linearGradient id="{glint_id}" x1="0" y1="0" x2="0.8" y2="1">"#,
-                r##"<stop offset="0%" stop-color="#ffffff" stop-opacity="0.14"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>"##,
-                "</linearGradient>",
-                "</defs>",
-            ),
-            dark_id = dark_id,
-            silver_id = silver_id,
-            screen_id = screen_id,
-            glint_id = glint_id,
-            light_stop = light_stop,
-            base_stop = base_stop,
-            deep_stop = deep_stop,
-            deep = gr::DEEP,
-            mid_dark = gr::MID_DARK,
-            hi = gr::HI,
-            page = gr::PAGE,
-            light = gr::LIGHT,
-        );
+    fn metal_defs<'a>(&'a self, prefix: &'a str) -> Metal<'a> {
         Metal {
-            defs,
-            dark: format!("url(#{dark_id})"),
-            silver: format!("url(#{silver_id})"),
-            screen: format!("url(#{screen_id})"),
-            glint: format!("url(#{glint_id})"),
+            prefix,
+            accent: &self.accent,
+            dark: format!("url(#{prefix}d)"),
+            silver: format!("url(#{prefix}s)"),
+            screen: format!("url(#{prefix}a)"),
+            glint: format!("url(#{prefix}g)"),
         }
     }
 
-    fn metal_defs24(&self, prefix: &str) -> Metal24 {
-        let dark_id = format!("{prefix}d");
-        let silver_id = format!("{prefix}s");
-        let screen_id = format!("{prefix}a");
-        let light_stop = stop_color(&self.accent.light, Some(class::LIGHT));
-        let base_stop = stop_color(&self.accent.base, Some(class::BASE));
-        let deep_stop = stop_color(&self.accent.deep, Some(class::DEEP));
-        let defs = format!(
-            concat!(
-                "<defs>",
-                r#"<linearGradient id="{dark_id}" x1="0" y1="0" x2="0" y2="1">"#,
-                r#"<stop offset="0%" stop-color="{deep}"/><stop offset="100%" stop-color="{mid_dark}"/>"#,
-                "</linearGradient>",
-                r#"<linearGradient id="{silver_id}" x1="0" y1="0" x2="0" y2="1">"#,
-                r#"<stop offset="0%" stop-color="{hi}"/><stop offset="100%" stop-color="{light}"/>"#,
-                "</linearGradient>",
-                r#"<linearGradient id="{screen_id}" x1="0" y1="0" x2="1" y2="1">"#,
-                r#"<stop offset="0%" {light_stop}/><stop offset="55%" {base_stop}/><stop offset="100%" {deep_stop}/>"#,
-                "</linearGradient>",
-                "</defs>",
-            ),
-            dark_id = dark_id,
-            silver_id = silver_id,
-            screen_id = screen_id,
-            light_stop = light_stop,
-            base_stop = base_stop,
-            deep_stop = deep_stop,
-            deep = gr::DEEP,
-            mid_dark = gr::MID_DARK,
-            hi = gr::HI,
-            light = gr::LIGHT,
-        );
+    fn metal_defs24<'a>(&'a self, prefix: &'a str) -> Metal24<'a> {
         Metal24 {
-            defs,
-            dark: format!("url(#{dark_id})"),
-            silver: format!("url(#{silver_id})"),
-            screen: format!("url(#{screen_id})"),
+            prefix,
+            accent: &self.accent,
+            dark: format!("url(#{prefix}d)"),
+            silver: format!("url(#{prefix}s)"),
+            screen: format!("url(#{prefix}a)"),
         }
     }
 
@@ -318,16 +333,17 @@ impl Pen {
             }
             fingers.push_str(&fill(&rr(x, 45.2, 2.2, 4.4, 0.6), "url(#gold)"));
         }
-        let body = m.defs
-            + &Self::tone_grad("gold", &self.amber)
-            + &fill(&edge_tab, &m.dark)
-            + &fingers
-            + &fill(&pcb, &m.dark)
-            + &inner_top_rim("2", &pcb, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("2", &pcb, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill(bracket, &m.silver)
-            + &inner_top_rim("1", bracket, "#ffffff", 0.58, 1.3, None)
-            + &subtle_contour_stroke("1", bracket, gr::DEEP, 0.14, 0.34, 0.7, None);
+        let body = m.finish(
+            Self::tone_grad("gold", &self.amber)
+                + &fill(&edge_tab, &m.dark)
+                + &fingers
+                + &fill(&pcb, &m.dark)
+                + &inner_top_rim("2", &pcb, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("2", &pcb, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill(bracket, &m.silver)
+                + &inner_top_rim("1", bracket, "#ffffff", 0.58, 1.3, None)
+                + &subtle_contour_stroke("1", bracket, gr::DEEP, 0.14, 0.34, 0.7, None),
+        );
         (m.silver, body)
     }
 
@@ -340,12 +356,13 @@ impl Pen {
         } else {
             fill(&rr(8.2, 17.2, 10.6, 2.0, 0.6), &self.amber.base)
         };
-        let body = m.defs
-            + &fingers
-            + &fill(&pcb, &m.dark)
-            + &inner_top_rim("1", &pcb, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(2.0, 4.5, 3.0, 1.8, 0.6), &m.silver)
-            + &fill(&rr(3.2, 4.5, 1.8, 15.0, 0.7), &m.silver);
+        let body = m.finish(
+            fingers
+                + &fill(&pcb, &m.dark)
+                + &inner_top_rim("1", &pcb, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(2.0, 4.5, 3.0, 1.8, 0.6), &m.silver)
+                + &fill(&rr(3.2, 4.5, 1.8, 15.0, 0.7), &m.silver),
+        );
         (m.silver, body)
     }
 
@@ -421,19 +438,20 @@ impl Pen {
         let scr = rr(13.0, 17.0, 38.0, 24.5, 2.2);
         let screen_body = fill(&rect(13.0, 17.0, 38.0, 24.5), &m.screen)
             + &fill("M13 17H35L23 41.5H13Z", &m.glint);
-        m.defs
-            + &fill(&lid, &m.dark)
-            + &inner_top_rim("1", &lid, gr::HI, 0.34, 1.4, None)
-            + &subtle_contour_stroke("1", &lid, gr::INK, 0.10, 0.28, 0.75, None)
-            + &fill(&rr(11.4, 15.4, 41.2, 27.7, 3.2), GLASS_BEZEL)
-            + &Self::clip("c1", &scr, &screen_body)
-            + &fill(deck, &m.silver)
-            + &inner_top_rim("2", deck, "#ffffff", 0.65, 1.4, None)
-            + &subtle_contour_stroke("2", deck, gr::DEEP, 0.12, 0.30, 0.75, None)
-            + &fill(
-                "M26 43.5H38V44.9C38 45.7 37.3 46.3 36.5 46.3H27.5C26.7 46.3 26 45.7 26 44.9Z",
-                gr::BASE,
-            )
+        m.finish(
+            fill(&lid, &m.dark)
+                + &inner_top_rim("1", &lid, gr::HI, 0.34, 1.4, None)
+                + &subtle_contour_stroke("1", &lid, gr::INK, 0.10, 0.28, 0.75, None)
+                + &fill(&rr(11.4, 15.4, 41.2, 27.7, 3.2), GLASS_BEZEL)
+                + &Self::clip("c1", &scr, &screen_body)
+                + &fill(deck, &m.silver)
+                + &inner_top_rim("2", deck, "#ffffff", 0.65, 1.4, None)
+                + &subtle_contour_stroke("2", deck, gr::DEEP, 0.12, 0.30, 0.75, None)
+                + &fill(
+                    "M26 43.5H38V44.9C38 45.7 37.3 46.3 36.5 46.3H27.5C26.7 46.3 26 45.7 26 44.9Z",
+                    gr::BASE,
+                ),
+        )
     }
 
     fn display64(&self) -> String {
@@ -443,18 +461,19 @@ impl Pen {
         let scr = rr(8.0, 13.0, 48.0, 28.5, 2.4);
         let screen_body =
             fill(&rect(8.0, 13.0, 48.0, 28.5), &m.screen) + &fill("M8 13H35L21 41.5H8Z", &m.glint);
-        m.defs
-            + &Self::chin_grad("g1", 0.28)
-            + &fill(&foot, &m.silver)
-            + &inner_top_rim("1", &foot, "#ffffff", 0.55, 1.3, None)
-            + &subtle_contour_stroke("1", &foot, gr::DEEP, 0.12, 0.30, 0.7, None)
-            + &fill("M27.5 44H36.5L37.8 51.4H26.2Z", &m.silver)
-            + &fill("M27.5 44.4H36.5L37 47.6H27Z", "url(#g1)")
-            + &fill(&bezel, &m.dark)
-            + &inner_top_rim("2", &bezel, gr::HI, 0.34, 1.4, None)
-            + &subtle_contour_stroke("2", &bezel, gr::INK, 0.10, 0.28, 0.75, None)
-            + &fill(&rr(6.5, 11.5, 51.0, 31.5, 3.5), GLASS_BEZEL)
-            + &Self::clip("c1", &scr, &screen_body)
+        m.finish(
+            Self::chin_grad("g1", 0.28)
+                + &fill(&foot, &m.silver)
+                + &inner_top_rim("1", &foot, "#ffffff", 0.55, 1.3, None)
+                + &subtle_contour_stroke("1", &foot, gr::DEEP, 0.12, 0.30, 0.7, None)
+                + &fill("M27.5 44H36.5L37.8 51.4H26.2Z", &m.silver)
+                + &fill("M27.5 44.4H36.5L37 47.6H27Z", "url(#g1)")
+                + &fill(&bezel, &m.dark)
+                + &inner_top_rim("2", &bezel, gr::HI, 0.34, 1.4, None)
+                + &subtle_contour_stroke("2", &bezel, gr::INK, 0.10, 0.28, 0.75, None)
+                + &fill(&rr(6.5, 11.5, 51.0, 31.5, 3.5), GLASS_BEZEL)
+                + &Self::clip("c1", &scr, &screen_body),
+        )
     }
 
     fn phone64(&self) -> String {
@@ -468,18 +487,19 @@ impl Pen {
             rr(27.0, 51.6, 10.0, 1.8, 0.9),
             self.accent.pale,
         );
-        m.defs
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill(&rr(20.5, 7.6, 23.0, 48.8, 6.0), GLASS_BEZEL)
-            + &Self::clip("c1", &scr, &screen_body)
-            + &fill_with(
-                &rr(28.5, 10.5, 7.0, 1.8, 0.9),
-                GLASS_BEZEL,
-                r#" opacity="0.72""#,
-            )
-            + &pill
+        m.finish(
+            fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill(&rr(20.5, 7.6, 23.0, 48.8, 6.0), GLASS_BEZEL)
+                + &Self::clip("c1", &scr, &screen_body)
+                + &fill_with(
+                    &rr(28.5, 10.5, 7.0, 1.8, 0.9),
+                    GLASS_BEZEL,
+                    r#" opacity="0.72""#,
+                )
+                + &pill,
+        )
     }
 
     fn tablet64(&self) -> String {
@@ -493,14 +513,15 @@ impl Pen {
             rr(26.5, 51.6, 11.0, 1.8, 0.9),
             self.accent.pale,
         );
-        m.defs
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill(&rr(11.8, 7.8, 40.4, 48.4, 5.4), GLASS_BEZEL)
-            + &Self::clip("c1", &scr, &screen_body)
-            + &Self::circle_op(32.0, 11.2, 0.9, GLASS_BEZEL, 0.65)
-            + &pill
+        m.finish(
+            fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill(&rr(11.8, 7.8, 40.4, 48.4, 5.4), GLASS_BEZEL)
+                + &Self::clip("c1", &scr, &screen_body)
+                + &Self::circle_op(32.0, 11.2, 0.9, GLASS_BEZEL, 0.65)
+                + &pill,
+        )
     }
 
     fn harddisk_body64(&self, prefix: &str, with_led: bool) -> String {
@@ -514,13 +535,14 @@ impl Pen {
         if with_led {
             inside.push_str(&Self::status_led(49.0, 37.0, 1.8, &self.lit));
         }
-        m.defs
-            + &Self::clip("c1", &outer, &inside)
-            + &inner_top_rim("1", &outer, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &outer, gr::INK, 0.12, 0.32, 0.75, None)
+        m.finish(
+            Self::clip("c1", &outer, &inside)
+                + &inner_top_rim("1", &outer, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &outer, gr::INK, 0.12, 0.32, 0.75, None),
+        )
     }
 
-    fn multidisk_unit64(&self, m: &Metal, id: &str, top: f64) -> String {
+    fn multidisk_unit64(&self, m: &Metal<'_>, id: &str, top: f64) -> String {
         let outer = rr(5.0, top, 54.0, 20.0, 5.5);
         let split = top + 8.5;
         let seam = format!("M5 {}H59", f2(split - 0.2));
@@ -540,24 +562,25 @@ impl Pen {
         let m = self.metal_defs("mds");
         let top = self.multidisk_unit64(&m, "1", 10.0);
         let bottom = self.multidisk_unit64(&m, "2", 34.0);
-        m.defs + &top + &bottom
+        m.finish(top + &bottom)
     }
 
     fn removable_body64(&self, prefix: &str, led_y: f64) -> String {
         let m = self.metal_defs(prefix);
         let plug = rr(24.0, 6.0, 16.0, 12.5, 2.2);
         let body = rr(19.0, 16.5, 26.0, 41.5, 7.2);
-        m.defs
-            + &fill(&plug, &m.silver)
-            + &inner_top_rim("1", &plug, "#ffffff", 0.50, 1.2, None)
-            + &subtle_contour_stroke("1", &plug, gr::DEEP, 0.18, 0.34, 0.7, None)
-            + &fill(&rr(27.2, 9.0, 3.2, 3.2, 0.6), gr::INK)
-            + &fill(&rr(33.6, 9.0, 3.2, 3.2, 0.6), gr::INK)
-            + &fill_with("M24 15.6H40V16.8H24Z", gr::INK, r#" opacity="0.22""#)
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("2", &body, gr::HI, 0.34, 1.5, None)
-            + &subtle_contour_stroke("2", &body, gr::INK, 0.10, 0.30, 0.75, None)
-            + &Self::status_led(32.0, led_y, 1.8, &self.lit)
+        m.finish(
+            fill(&plug, &m.silver)
+                + &inner_top_rim("1", &plug, "#ffffff", 0.50, 1.2, None)
+                + &subtle_contour_stroke("1", &plug, gr::DEEP, 0.18, 0.34, 0.7, None)
+                + &fill(&rr(27.2, 9.0, 3.2, 3.2, 0.6), gr::INK)
+                + &fill(&rr(33.6, 9.0, 3.2, 3.2, 0.6), gr::INK)
+                + &fill_with("M24 15.6H40V16.8H24Z", gr::INK, r#" opacity="0.22""#)
+                + &fill(&body, &m.dark)
+                + &inner_top_rim("2", &body, gr::HI, 0.34, 1.5, None)
+                + &subtle_contour_stroke("2", &body, gr::INK, 0.10, 0.30, 0.75, None)
+                + &Self::status_led(32.0, led_y, 1.8, &self.lit),
+        )
     }
 
     fn drive_optical64(&self) -> String {
@@ -574,10 +597,11 @@ impl Pen {
             + &fill(&rr(11.0, 34.3, 28.0, 3.4, 1.7), gr::INK)
             + &fill("M45.8 36.6L49.5 32.4L53.2 36.6Z", gr::MID_DARK)
             + &fill(&rr(45.8, 38.0, 7.4, 1.8, 0.9), gr::MID_DARK);
-        m.defs
-            + &Self::clip("c1", &outer, &inside)
-            + &inner_top_rim("1", &outer, "#ffffff", 0.55, 1.5, None)
-            + &subtle_contour_stroke("1", &outer, gr::DEEP, 0.14, 0.34, 0.75, None)
+        m.finish(
+            Self::clip("c1", &outer, &inside)
+                + &inner_top_rim("1", &outer, "#ffffff", 0.55, 1.5, None)
+                + &subtle_contour_stroke("1", &outer, gr::DEEP, 0.14, 0.34, 0.75, None),
+        )
     }
 
     fn media_optical64(&self) -> String {
@@ -593,13 +617,14 @@ impl Pen {
         let disc_body = fill_with(&disc, &m.silver, r#" fill-rule="evenodd""#)
             + &fill_with(wedges, "#ffffff", r#" opacity="0.38""#)
             + &Self::circle_stroke(32.0, 32.0, 18.5, gr::DEEP, 0.16, 0.8);
-        m.defs
-            + &Self::clip("c1", &outer, &disc_body)
-            + &fill_with(&hub, &m.dark, r#" fill-rule="evenodd""#)
-            + &Self::circle_stroke(32.0, 32.0, 10.5, gr::INK, 0.28, 0.75)
-            + &Self::circle_stroke(32.0, 32.0, 4.8, gr::HI, 0.45, 0.75)
-            + &inner_top_rim("1", &outer, "#ffffff", 0.55, 1.5, None)
-            + &subtle_contour_stroke("1", &outer, gr::DEEP, 0.14, 0.34, 0.75, None)
+        m.finish(
+            Self::clip("c1", &outer, &disc_body)
+                + &fill_with(&hub, &m.dark, r#" fill-rule="evenodd""#)
+                + &Self::circle_stroke(32.0, 32.0, 10.5, gr::INK, 0.28, 0.75)
+                + &Self::circle_stroke(32.0, 32.0, 4.8, gr::HI, 0.45, 0.75)
+                + &inner_top_rim("1", &outer, "#ffffff", 0.55, 1.5, None)
+                + &subtle_contour_stroke("1", &outer, gr::DEEP, 0.14, 0.34, 0.75, None),
+        )
     }
 
     fn media_flash64(&self) -> String {
@@ -619,24 +644,25 @@ impl Pen {
             ));
             pins.push_str(&fill(&rr(x, 10.2, 3.6, 9.8, 1.0), &m.silver));
         }
-        m.defs
-            + &fill(card, &m.dark)
-            + &inner_top_rim("1", card, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", card, gr::INK, 0.10, 0.30, 0.75, None)
-            + &pins
-            + &fill(&label, &m.silver)
-            + &inner_top_rim("2", &label, "#ffffff", 0.50, 1.2, None)
-            + &subtle_contour_stroke("2", &label, gr::INK, 0.10, 0.28, 0.7, None)
-            + &fill_with(
-                &rr(21.5, 36.5, 21.0, 2.2, 1.1),
-                gr::DEEP,
-                r#" opacity="0.55""#,
-            )
-            + &fill_with(
-                &rr(21.5, 42.0, 14.0, 2.2, 1.1),
-                gr::DEEP,
-                r#" opacity="0.45""#,
-            )
+        m.finish(
+            fill(card, &m.dark)
+                + &inner_top_rim("1", card, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", card, gr::INK, 0.10, 0.30, 0.75, None)
+                + &pins
+                + &fill(&label, &m.silver)
+                + &inner_top_rim("2", &label, "#ffffff", 0.50, 1.2, None)
+                + &subtle_contour_stroke("2", &label, gr::INK, 0.10, 0.28, 0.7, None)
+                + &fill_with(
+                    &rr(21.5, 36.5, 21.0, 2.2, 1.1),
+                    gr::DEEP,
+                    r#" opacity="0.55""#,
+                )
+                + &fill_with(
+                    &rr(21.5, 42.0, 14.0, 2.2, 1.1),
+                    gr::DEEP,
+                    r#" opacity="0.45""#,
+                ),
+        )
     }
 
     fn media_floppy64(&self) -> String {
@@ -664,10 +690,11 @@ impl Pen {
                 gr::DEEP,
                 r#" opacity="0.45""#,
             );
-        m.defs
-            + &Self::clip("c1", shell, &inside)
-            + &inner_top_rim("1", shell, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", shell, gr::INK, 0.10, 0.30, 0.75, None)
+        m.finish(
+            Self::clip("c1", shell, &inside)
+                + &inner_top_rim("1", shell, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", shell, gr::INK, 0.10, 0.30, 0.75, None),
+        )
     }
 
     fn printer64(&self) -> String {
@@ -691,16 +718,17 @@ impl Pen {
                 gr::BASE,
                 r#" opacity="0.5""#,
             );
-        m.defs
-            + &Self::chin_grad("g1", 0.22)
-            + &fill(&top_sheet, gr::HI)
-            + &inner_top_rim("1", &top_sheet, "#ffffff", 0.55, 1.2, None)
-            + &subtle_contour_stroke("1", &top_sheet, gr::DEEP, 0.14, 0.28, 0.7, None)
-            + &Self::clip("c1", &body, &inside_body)
-            + &inner_top_rim("2", &body, "#ffffff", 0.55, 1.5, None)
-            + &subtle_contour_stroke("2", &body, gr::DEEP, 0.12, 0.32, 0.75, None)
-            + &Self::clip("c2", &out_sheet, &inside_out)
-            + &subtle_contour_stroke("3", &out_sheet, gr::DEEP, 0.14, 0.30, 0.7, None)
+        m.finish(
+            Self::chin_grad("g1", 0.22)
+                + &fill(&top_sheet, gr::HI)
+                + &inner_top_rim("1", &top_sheet, "#ffffff", 0.55, 1.2, None)
+                + &subtle_contour_stroke("1", &top_sheet, gr::DEEP, 0.14, 0.28, 0.7, None)
+                + &Self::clip("c1", &body, &inside_body)
+                + &inner_top_rim("2", &body, "#ffffff", 0.55, 1.5, None)
+                + &subtle_contour_stroke("2", &body, gr::DEEP, 0.12, 0.32, 0.75, None)
+                + &Self::clip("c2", &out_sheet, &inside_out)
+                + &subtle_contour_stroke("3", &out_sheet, gr::DEEP, 0.14, 0.30, 0.7, None),
+        )
     }
 
     fn scanner64(&self) -> String {
@@ -713,18 +741,19 @@ impl Pen {
             rr(10.0, 27.5, 44.0, 3.8, 1.9),
             self.accent.light,
         );
-        m.defs
-            + &fill(&base, &m.silver)
-            + &inner_top_rim("1", &base, "#ffffff", 0.50, 1.4, None)
-            + &subtle_contour_stroke("1", &base, gr::DEEP, 0.12, 0.32, 0.75, None)
-            + &fill(&rr(9.0, 26.8, 46.0, 5.2, 2.4), gr::INK)
-            + &glow
-            + &fill(&rr(11.0, 28.1, 42.0, 2.6, 1.3), &m.screen)
-            + &fill(&rr(11.5, 39.2, 16.0, 2.6, 1.3), gr::DEEP)
-            + &Self::status_led(50.5, 40.5, 1.7, &self.lit)
-            + &fill(&lid, &m.dark)
-            + &inner_top_rim("2", &lid, gr::HI, 0.36, 1.4, None)
-            + &subtle_contour_stroke("2", &lid, gr::INK, 0.10, 0.30, 0.75, None)
+        m.finish(
+            fill(&base, &m.silver)
+                + &inner_top_rim("1", &base, "#ffffff", 0.50, 1.4, None)
+                + &subtle_contour_stroke("1", &base, gr::DEEP, 0.12, 0.32, 0.75, None)
+                + &fill(&rr(9.0, 26.8, 46.0, 5.2, 2.4), gr::INK)
+                + &glow
+                + &fill(&rr(11.0, 28.1, 42.0, 2.6, 1.3), &m.screen)
+                + &fill(&rr(11.5, 39.2, 16.0, 2.6, 1.3), gr::DEEP)
+                + &Self::status_led(50.5, 40.5, 1.7, &self.lit)
+                + &fill(&lid, &m.dark)
+                + &inner_top_rim("2", &lid, gr::HI, 0.36, 1.4, None)
+                + &subtle_contour_stroke("2", &lid, gr::INK, 0.10, 0.30, 0.75, None),
+        )
     }
 
     fn keyboard64(&self) -> String {
@@ -751,17 +780,18 @@ impl Pen {
                 }
             }
         }
-        m.defs
-            + &fill(&chassis, &m.dark)
-            + &inner_top_rim("1", &chassis, gr::HI, 0.34, 1.5, None)
-            + &subtle_contour_stroke("1", &chassis, gr::INK, 0.10, 0.30, 0.75, None)
-            + &keys
-            + &fill_with(
-                &rr(20.5, 39.8, 23.0, 3.8, 1.3),
-                gr::INK,
-                r#" opacity="0.45""#,
-            )
-            + &fill(&rr(20.5, 39.2, 23.0, 3.8, 1.3), gr::HI)
+        m.finish(
+            fill(&chassis, &m.dark)
+                + &inner_top_rim("1", &chassis, gr::HI, 0.34, 1.5, None)
+                + &subtle_contour_stroke("1", &chassis, gr::INK, 0.10, 0.30, 0.75, None)
+                + &keys
+                + &fill_with(
+                    &rr(20.5, 39.8, 23.0, 3.8, 1.3),
+                    gr::INK,
+                    r#" opacity="0.45""#,
+                )
+                + &fill(&rr(20.5, 39.2, 23.0, 3.8, 1.3), gr::HI),
+        )
     }
 
     fn mouse64(&self) -> String {
@@ -778,10 +808,11 @@ impl Pen {
                 0.55,
                 0.7,
             );
-        m.defs
-            + &Self::clip("c1", &body, &inside)
-            + &inner_top_rim("1", &body, gr::HI, 0.38, 1.5, None)
-            + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
+        m.finish(
+            Self::clip("c1", &body, &inside)
+                + &inner_top_rim("1", &body, gr::HI, 0.38, 1.5, None)
+                + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None),
+        )
     }
 
     fn gaming64(&self) -> String {
@@ -828,23 +859,24 @@ impl Pen {
             buttons.push_str(&Self::circle(bx, by, 1.85, tint));
             buttons.push_str(&Self::circle_op(bx - 0.5, by - 0.5, 0.45, "#ffffff", 0.45));
         }
-        m.defs
-            + &fill(left_bumper, &m.silver)
-            + &subtle_contour_stroke("3", left_bumper, gr::DEEP, 0.14, 0.32, 0.7, None)
-            + &fill(right_bumper, &m.silver)
-            + &subtle_contour_stroke("4", right_bumper, gr::DEEP, 0.14, 0.32, 0.7, None)
-            + &fill(body, &m.dark)
-            + &inner_top_rim("1", body, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", body, gr::INK, 0.10, 0.30, 0.75, None)
-            + &Self::circle_op(18.0, 27.6, 6.2, gr::INK, 0.36)
-            + &fill(dpad, &m.silver)
-            + &inner_top_rim("2", dpad, "#ffffff", 0.45, 0.85, None)
-            + &Self::circle_op(18.0, 27.6, 1.1, gr::DEEP, 0.45)
-            + &sticks
-            + &fill(&rr(25.8, 22.0, 2.6, 1.3, 0.65), gr::BASE)
-            + &fill(&rr(35.6, 22.0, 2.6, 1.3, 0.65), gr::BASE)
-            + &Self::status_led(32.0, 24.4, 1.35, &self.lit)
-            + &buttons
+        m.finish(
+            fill(left_bumper, &m.silver)
+                + &subtle_contour_stroke("3", left_bumper, gr::DEEP, 0.14, 0.32, 0.7, None)
+                + &fill(right_bumper, &m.silver)
+                + &subtle_contour_stroke("4", right_bumper, gr::DEEP, 0.14, 0.32, 0.7, None)
+                + &fill(body, &m.dark)
+                + &inner_top_rim("1", body, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", body, gr::INK, 0.10, 0.30, 0.75, None)
+                + &Self::circle_op(18.0, 27.6, 6.2, gr::INK, 0.36)
+                + &fill(dpad, &m.silver)
+                + &inner_top_rim("2", dpad, "#ffffff", 0.45, 0.85, None)
+                + &Self::circle_op(18.0, 27.6, 1.1, gr::DEEP, 0.45)
+                + &sticks
+                + &fill(&rr(25.8, 22.0, 2.6, 1.3, 0.65), gr::BASE)
+                + &fill(&rr(35.6, 22.0, 2.6, 1.3, 0.65), gr::BASE)
+                + &Self::status_led(32.0, 24.4, 1.35, &self.lit)
+                + &buttons,
+        )
     }
 
     fn input_tablet64(&self) -> String {
@@ -867,18 +899,19 @@ impl Pen {
                 + &fill("M38.7 42.2H41.3L40 46Z", gr::INK)
                 + &subtle_contour_stroke("2", pen_shape, gr::INK, 0.14, 0.30, 0.65, None),
         );
-        m.defs
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.34, 1.5, None)
-            + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
-            + &keys
-            + &fill(&rr(13.5, 17.5, 41.5, 29.0, 3.2), gr::INK)
-            + &fill_with(
-                &rr(14.5, 18.5, 39.5, 27.0, 2.4),
-                gr::MID_DARK,
-                r#" opacity="0.65""#,
-            )
-            + &stylus
+        m.finish(
+            fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.34, 1.5, None)
+                + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
+                + &keys
+                + &fill(&rr(13.5, 17.5, 41.5, 29.0, 3.2), gr::INK)
+                + &fill_with(
+                    &rr(14.5, 18.5, 39.5, 27.0, 2.4),
+                    gr::MID_DARK,
+                    r#" opacity="0.65""#,
+                )
+                + &stylus,
+        )
     }
 
     fn ebook64(&self) -> String {
@@ -898,14 +931,15 @@ impl Pen {
                 r#" opacity="0.62""#,
             ));
         }
-        m.defs
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill(&rr(15.2, 9.5, 33.6, 39.2, 3.0), gr::INK)
-            + &fill(&rr(16.2, 10.5, 31.6, 37.2, 2.2), &m.silver)
-            + &lines
-            + &fill(&rr(27.0, 52.4, 10.0, 2.2, 1.1), gr::BASE)
+        m.finish(
+            fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &body, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill(&rr(15.2, 9.5, 33.6, 39.2, 3.0), gr::INK)
+                + &fill(&rr(16.2, 10.5, 31.6, 37.2, 2.2), &m.silver)
+                + &lines
+                + &fill(&rr(27.0, 52.4, 10.0, 2.2, 1.1), gr::BASE),
+        )
     }
 
     fn multimedia_player64(&self) -> String {
@@ -914,44 +948,44 @@ impl Pen {
         let scr = rr(19.6, 10.9, 24.8, 17.4, 2.4);
         let wheel = circ(32.0, 43.2, 9.4);
         let screen_body = fill(&scr, &m.screen) + &fill("M19.6 10.9H34L25 28.3H19.6Z", &m.glint);
-        m.defs
-            + &fill(&body, &m.silver)
-            + &inner_top_rim("1", &body, "#ffffff", 0.55, 1.5, None)
-            + &subtle_contour_stroke("1", &body, gr::DEEP, 0.14, 0.34, 0.75, None)
-            + &fill(&rr(18.5, 9.8, 27.0, 19.6, 3.4), GLASS_BEZEL)
-            + &Self::clip("c1", &scr, &screen_body)
-            + &Self::circle_op(32.0, 43.2, 10.0, gr::INK, 0.24)
-            + &fill(&wheel, &m.dark)
-            + &inner_top_rim("2", &wheel, gr::HI, 0.30, 1.1, None)
-            + &Self::circle(32.0, 43.2, 3.8, &m.silver)
-            + &Self::circle_stroke(32.0, 43.2, 3.8, gr::INK, 0.25, 0.6)
+        m.finish(
+            fill(&body, &m.silver)
+                + &inner_top_rim("1", &body, "#ffffff", 0.55, 1.5, None)
+                + &subtle_contour_stroke("1", &body, gr::DEEP, 0.14, 0.34, 0.75, None)
+                + &fill(&rr(18.5, 9.8, 27.0, 19.6, 3.4), GLASS_BEZEL)
+                + &Self::clip("c1", &scr, &screen_body)
+                + &Self::circle_op(32.0, 43.2, 10.0, gr::INK, 0.24)
+                + &fill(&wheel, &m.dark)
+                + &inner_top_rim("2", &wheel, gr::HI, 0.30, 1.1, None)
+                + &Self::circle(32.0, 43.2, 3.8, &m.silver)
+                + &Self::circle_stroke(32.0, 43.2, 3.8, gr::INK, 0.25, 0.6),
+        )
     }
 
     fn headphones64(&self) -> String {
         let m = self.metal_defs("hp");
         let left_cup = rr(6.5, 33.5, 9.5, 22.0, 4.75);
         let right_cup = rr(48.0, 33.5, 9.5, 22.0, 4.75);
-        m.defs
-            + &line(
+        m.finish(
+            line(
                 "M10.5 37.5V31C10.5 19.2 19.8 10.5 32 10.5C44.2 10.5 53.5 19.2 53.5 31V37.5",
                 &m.dark,
                 5.2,
                 "round",
-            )
-            + &Self::stroke_cap(
+            ) + &Self::stroke_cap(
                 "M16.8 17.4C20.7 13.3 26.1 10.9 32 10.9C37.9 10.9 43.3 13.3 47.2 17.4",
                 gr::HI,
                 0.34,
                 1.2,
-            )
-            + &fill(&rr(12.2, 35.0, 6.5, 19.0, 3.2), gr::INK)
-            + &fill(&rr(45.3, 35.0, 6.5, 19.0, 3.2), gr::INK)
-            + &fill(&left_cup, &m.silver)
-            + &fill(&right_cup, &m.silver)
-            + &inner_top_rim("1", &left_cup, "#ffffff", 0.55, 1.4, None)
-            + &inner_top_rim("2", &right_cup, "#ffffff", 0.55, 1.4, None)
-            + &subtle_contour_stroke("1", &left_cup, gr::DEEP, 0.14, 0.34, 0.7, None)
-            + &subtle_contour_stroke("2", &right_cup, gr::DEEP, 0.14, 0.34, 0.7, None)
+            ) + &fill(&rr(12.2, 35.0, 6.5, 19.0, 3.2), gr::INK)
+                + &fill(&rr(45.3, 35.0, 6.5, 19.0, 3.2), gr::INK)
+                + &fill(&left_cup, &m.silver)
+                + &fill(&right_cup, &m.silver)
+                + &inner_top_rim("1", &left_cup, "#ffffff", 0.55, 1.4, None)
+                + &inner_top_rim("2", &right_cup, "#ffffff", 0.55, 1.4, None)
+                + &subtle_contour_stroke("1", &left_cup, gr::DEEP, 0.14, 0.34, 0.7, None)
+                + &subtle_contour_stroke("2", &right_cup, gr::DEEP, 0.14, 0.34, 0.7, None),
+        )
     }
 
     fn headset64(&self) -> String {
@@ -959,52 +993,52 @@ impl Pen {
         let left_cup = rr(6.5, 30.5, 9.5, 21.5, 4.75);
         let right_cup = rr(48.0, 30.5, 9.5, 21.5, 4.75);
         let mic = rr(25.5, 52.8, 7.6, 5.2, 2.6);
-        m.defs
-            + &line(
+        m.finish(
+            line(
                 "M10.5 34.5V28.5C10.5 17.5 19.8 9.2 32 9.2C44.2 9.2 53.5 17.5 53.5 28.5V34.5",
                 &m.dark,
                 5.2,
                 "round",
-            )
-            + &Self::stroke_cap(
+            ) + &Self::stroke_cap(
                 "M16.8 15.8C20.7 11.9 26.1 9.6 32 9.6C37.9 9.6 43.3 11.9 47.2 15.8",
                 gr::HI,
                 0.34,
                 1.2,
-            )
-            + &fill(&rr(12.2, 32.0, 6.5, 18.5, 3.2), gr::INK)
-            + &fill(&rr(45.3, 32.0, 6.5, 18.5, 3.2), gr::INK)
-            + &line(
-                "M11.5 51C11.5 54.4 14.8 55.4 19.5 55.4H27.5",
-                &m.dark,
-                3.0,
-                "round",
-            )
-            + &fill(&left_cup, &m.silver)
-            + &fill(&right_cup, &m.silver)
-            + &inner_top_rim("1", &left_cup, "#ffffff", 0.55, 1.4, None)
-            + &inner_top_rim("2", &right_cup, "#ffffff", 0.55, 1.4, None)
-            + &subtle_contour_stroke("1", &left_cup, gr::DEEP, 0.14, 0.34, 0.7, None)
-            + &subtle_contour_stroke("2", &right_cup, gr::DEEP, 0.14, 0.34, 0.7, None)
-            + &fill(&mic, &m.dark)
-            + &inner_top_rim("3", &mic, gr::HI, 0.36, 1.1, None)
-            + &subtle_contour_stroke("3", &mic, gr::INK, 0.12, 0.30, 0.7, None)
+            ) + &fill(&rr(12.2, 32.0, 6.5, 18.5, 3.2), gr::INK)
+                + &fill(&rr(45.3, 32.0, 6.5, 18.5, 3.2), gr::INK)
+                + &line(
+                    "M11.5 51C11.5 54.4 14.8 55.4 19.5 55.4H27.5",
+                    &m.dark,
+                    3.0,
+                    "round",
+                )
+                + &fill(&left_cup, &m.silver)
+                + &fill(&right_cup, &m.silver)
+                + &inner_top_rim("1", &left_cup, "#ffffff", 0.55, 1.4, None)
+                + &inner_top_rim("2", &right_cup, "#ffffff", 0.55, 1.4, None)
+                + &subtle_contour_stroke("1", &left_cup, gr::DEEP, 0.14, 0.34, 0.7, None)
+                + &subtle_contour_stroke("2", &right_cup, gr::DEEP, 0.14, 0.34, 0.7, None)
+                + &fill(&mic, &m.dark)
+                + &inner_top_rim("3", &mic, gr::HI, 0.36, 1.1, None)
+                + &subtle_contour_stroke("3", &mic, gr::INK, 0.12, 0.30, 0.7, None),
+        )
     }
 
     fn speakers64(&self) -> String {
         let m = self.metal_defs("spk");
         let cabinet = rr(14.0, 6.0, 36.0, 52.0, 7.2);
-        m.defs
-            + &fill(&cabinet, &m.dark)
-            + &inner_top_rim("1", &cabinet, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &cabinet, gr::INK, 0.10, 0.30, 0.75, None)
-            + &Self::circle(32.0, 18.2, 6.2, gr::INK)
-            + &Self::circle_op(32.0, 18.2, 4.2, &m.silver, 0.85)
-            + &Self::circle(32.0, 18.2, 2.1, gr::INK)
-            + &Self::circle(32.0, 40.8, 12.2, gr::INK)
-            + &Self::circle_op(32.0, 40.8, 9.6, &m.silver, 0.90)
-            + &Self::circle(32.0, 40.8, 6.6, gr::DEEP)
-            + &Self::circle(32.0, 40.8, 3.2, gr::INK)
+        m.finish(
+            fill(&cabinet, &m.dark)
+                + &inner_top_rim("1", &cabinet, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &cabinet, gr::INK, 0.10, 0.30, 0.75, None)
+                + &Self::circle(32.0, 18.2, 6.2, gr::INK)
+                + &Self::circle_op(32.0, 18.2, 4.2, &m.silver, 0.85)
+                + &Self::circle(32.0, 18.2, 2.1, gr::INK)
+                + &Self::circle(32.0, 40.8, 12.2, gr::INK)
+                + &Self::circle_op(32.0, 40.8, 9.6, &m.silver, 0.90)
+                + &Self::circle(32.0, 40.8, 6.6, gr::DEEP)
+                + &Self::circle(32.0, 40.8, 3.2, gr::INK),
+        )
     }
 
     fn microphone64(&self) -> String {
@@ -1023,19 +1057,19 @@ impl Pen {
             + &fill(&rect(23.2, 24.2, 17.6, 11.6), &m.dark)
             + &Self::stroke_op("M23.2 24.2H40.8", gr::INK, 0.35, 0.8)
             + &slots;
-        m.defs
-            + &line(
+        m.finish(
+            line(
                 "M18.5 27.5A13.5 13.5 0 0 0 45.5 27.5M32 41V53.5",
                 &m.dark,
                 3.6,
                 "round",
-            )
-            + &fill(&foot, &m.silver)
-            + &inner_top_rim("1", &foot, "#ffffff", 0.55, 1.2, None)
-            + &subtle_contour_stroke("1", &foot, gr::DEEP, 0.14, 0.34, 0.7, None)
-            + &Self::clip("c1", &capsule, &inside)
-            + &inner_top_rim("2", &capsule, "#ffffff", 0.50, 1.4, None)
-            + &subtle_contour_stroke("2", &capsule, gr::INK, 0.12, 0.32, 0.75, None)
+            ) + &fill(&foot, &m.silver)
+                + &inner_top_rim("1", &foot, "#ffffff", 0.55, 1.2, None)
+                + &subtle_contour_stroke("1", &foot, gr::DEEP, 0.14, 0.34, 0.7, None)
+                + &Self::clip("c1", &capsule, &inside)
+                + &inner_top_rim("2", &capsule, "#ffffff", 0.50, 1.4, None)
+                + &subtle_contour_stroke("2", &capsule, gr::INK, 0.12, 0.32, 0.75, None),
+        )
     }
 
     fn camera_photo64(&self) -> String {
@@ -1067,37 +1101,39 @@ impl Pen {
             glint_off: 2.7,
             glint_r: 1.7,
         };
-        m.defs
-            + &top_deck_grad
-            + &self.lens_grad("cln")
-            + &fill(&rr(11.5, 13.0, 6.5, 3.5, 1.2), "url(#ctd)")
-            + &Self::clip("c1", &body, &inside)
-            + &inner_top_rim("1", &body, "#ffffff", 0.48, 1.4, None)
-            + &subtle_contour_stroke("1", &body, gr::INK, 0.12, 0.30, 0.75, None)
-            + &fill(prism, "url(#ctd)")
-            + &inner_top_rim("2", prism, "#ffffff", 0.56, 1.3, None)
-            + &fill(&rr(46.5, 18.6, 6.8, 3.4, 1.3), gr::MID_DARK)
-            + &Self::coated_lens(&lens, &m.silver, "cln")
+        m.finish(
+            top_deck_grad
+                + &self.lens_grad("cln")
+                + &fill(&rr(11.5, 13.0, 6.5, 3.5, 1.2), "url(#ctd)")
+                + &Self::clip("c1", &body, &inside)
+                + &inner_top_rim("1", &body, "#ffffff", 0.48, 1.4, None)
+                + &subtle_contour_stroke("1", &body, gr::INK, 0.12, 0.30, 0.75, None)
+                + &fill(prism, "url(#ctd)")
+                + &inner_top_rim("2", prism, "#ffffff", 0.56, 1.3, None)
+                + &fill(&rr(46.5, 18.6, 6.8, 3.4, 1.3), gr::MID_DARK)
+                + &Self::coated_lens(&lens, &m.silver, "cln"),
+        )
     }
 
     fn camera_video64(&self) -> String {
         let m = self.metal_defs("cvd");
         let body = rr(5.0, 18.0, 39.0, 28.0, 6.5);
         let cone = "M43.5 26.2L56.6 19.8C57.8 19.2 59 20.1 59 21.4V42.6C59 43.9 57.8 44.8 56.6 44.2L43.5 37.8Z";
-        m.defs
-            + &fill(cone, &m.silver)
-            + &inner_top_rim("1", cone, "#ffffff", 0.50, 1.3, None)
-            + &subtle_contour_stroke("1", cone, gr::DEEP, 0.12, 0.32, 0.75, None)
-            + &fill_with(&rect(43.2, 25.5, 1.6, 13.0), gr::INK, r#" opacity="0.25""#)
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("2", &body, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("2", &body, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill_with(
-                &rr(11.5, 29.8, 22.0, 10.2, 2.4),
-                gr::INK,
-                r#" opacity="0.65""#,
-            )
-            + &Self::status_led(13.5, 24.5, 1.8, &self.recording)
+        m.finish(
+            fill(cone, &m.silver)
+                + &inner_top_rim("1", cone, "#ffffff", 0.50, 1.3, None)
+                + &subtle_contour_stroke("1", cone, gr::DEEP, 0.12, 0.32, 0.75, None)
+                + &fill_with(&rect(43.2, 25.5, 1.6, 13.0), gr::INK, r#" opacity="0.25""#)
+                + &fill(&body, &m.dark)
+                + &inner_top_rim("2", &body, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("2", &body, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill_with(
+                    &rr(11.5, 29.8, 22.0, 10.2, 2.4),
+                    gr::INK,
+                    r#" opacity="0.65""#,
+                )
+                + &Self::status_led(13.5, 24.5, 1.8, &self.recording),
+        )
     }
 
     fn camera_web64(&self) -> String {
@@ -1114,19 +1150,20 @@ impl Pen {
             glint_off: 2.2,
             glint_r: 1.4,
         };
-        m.defs
-            + &Self::chin_grad("g1", 0.26)
-            + &self.lens_grad("wln")
-            + &fill(&foot, &m.silver)
-            + &inner_top_rim("1", &foot, "#ffffff", 0.55, 1.3, None)
-            + &subtle_contour_stroke("1", &foot, gr::DEEP, 0.14, 0.34, 0.7, None)
-            + &fill("M27.8 42.5H36.2L37.4 51.5H26.6Z", &m.silver)
-            + &fill("M27.8 43H36.2L36.8 47H27.2Z", "url(#g1)")
-            + &fill(&head, &m.dark)
-            + &inner_top_rim("2", &head, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("2", &head, gr::INK, 0.10, 0.32, 0.75, None)
-            + &Self::coated_lens(&lens, &m.silver, "wln")
-            + &Self::status_led(32.0, 11.2, 1.4, &self.lit)
+        m.finish(
+            Self::chin_grad("g1", 0.26)
+                + &self.lens_grad("wln")
+                + &fill(&foot, &m.silver)
+                + &inner_top_rim("1", &foot, "#ffffff", 0.55, 1.3, None)
+                + &subtle_contour_stroke("1", &foot, gr::DEEP, 0.14, 0.34, 0.7, None)
+                + &fill("M27.8 42.5H36.2L37.4 51.5H26.6Z", &m.silver)
+                + &fill("M27.8 43H36.2L36.8 47H27.2Z", "url(#g1)")
+                + &fill(&head, &m.dark)
+                + &inner_top_rim("2", &head, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("2", &head, gr::INK, 0.10, 0.32, 0.75, None)
+                + &Self::coated_lens(&lens, &m.silver, "wln")
+                + &Self::status_led(32.0, 11.2, 1.4, &self.lit),
+        )
     }
 
     fn modem64(&self) -> String {
@@ -1141,18 +1178,18 @@ impl Pen {
             + &Self::status_led(21.5, 45.0, 1.5, &self.lit)
             + &Self::status_led(28.2, 45.0, 1.5, &self.lit)
             + &fill(&rr(37.5, 43.7, 15.0, 2.6, 1.3), gr::DEEP);
-        m.defs
-            + &line(
+        m.finish(
+            line(
                 "M17.5 34.5L13.8 14M46.5 34.5L50.2 14",
                 &m.dark,
                 3.6,
                 "round",
-            )
-            + &fill(&rr(15.2, 30.8, 4.6, 3.5, 1.2), gr::INK)
-            + &fill(&rr(44.2, 30.8, 4.6, 3.5, 1.2), gr::INK)
-            + &Self::clip("c1", &body, &inside)
-            + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &body, gr::INK, 0.12, 0.32, 0.75, None)
+            ) + &fill(&rr(15.2, 30.8, 4.6, 3.5, 1.2), gr::INK)
+                + &fill(&rr(44.2, 30.8, 4.6, 3.5, 1.2), gr::INK)
+                + &Self::clip("c1", &body, &inside)
+                + &inner_top_rim("1", &body, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &body, gr::INK, 0.12, 0.32, 0.75, None),
+        )
     }
 
     fn server64(&self) -> String {
@@ -1168,24 +1205,25 @@ impl Pen {
             ));
             sleds.push_str(&Self::status_led(41.5, y + 4.0, 1.5, &self.lit));
         }
-        m.defs
-            + &fill(&tower, &m.dark)
-            + &inner_top_rim("1", &tower, gr::HI, 0.34, 1.5, None)
-            + &subtle_contour_stroke("1", &tower, gr::INK, 0.10, 0.30, 0.75, None)
-            + &sleds
-            + &fill_with(
-                &rr(20.0, 45.4, 24.0, 2.2, 1.1),
-                gr::INK,
-                r#" opacity="0.85""#,
-            )
-            + &fill_with(
-                &rr(20.0, 50.4, 24.0, 2.2, 1.1),
-                gr::INK,
-                r#" opacity="0.85""#,
-            )
+        m.finish(
+            fill(&tower, &m.dark)
+                + &inner_top_rim("1", &tower, gr::HI, 0.34, 1.5, None)
+                + &subtle_contour_stroke("1", &tower, gr::INK, 0.10, 0.30, 0.75, None)
+                + &sleds
+                + &fill_with(
+                    &rr(20.0, 45.4, 24.0, 2.2, 1.1),
+                    gr::INK,
+                    r#" opacity="0.85""#,
+                )
+                + &fill_with(
+                    &rr(20.0, 50.4, 24.0, 2.2, 1.1),
+                    gr::INK,
+                    r#" opacity="0.85""#,
+                ),
+        )
     }
 
-    fn mini_display64(m: &Metal, id: &str, cx: f64, top_y: f64) -> String {
+    fn mini_display64(m: &Metal<'_>, id: &str, cx: f64, top_y: f64) -> String {
         let x = cx - 11.0;
         let bezel = rr(x, top_y, 22.0, 15.0, 2.4);
         let foot = rr(cx - 5.0, top_y + 16.0, 10.0, 2.0, 1.0);
@@ -1224,13 +1262,14 @@ impl Pen {
         let top = Self::mini_display64(&m, "1", 32.0, 7.0);
         let left = Self::mini_display64(&m, "2", 17.0, 39.0);
         let right = Self::mini_display64(&m, "3", 47.0, 39.0);
-        m.defs
-            + &line("M32 24.5V31.5M17 39.5V31.5H47V39.5", gr::DEEP, 2.6, "round")
-            + &Self::circle(32.0, 31.5, 2.4, &m.silver)
-            + &Self::circle_stroke(32.0, 31.5, 2.4, gr::INK, 0.30, 0.7)
-            + &top
-            + &left
-            + &right
+        m.finish(
+            line("M32 24.5V31.5M17 39.5V31.5H47V39.5", gr::DEEP, 2.6, "round")
+                + &Self::circle(32.0, 31.5, 2.4, &m.silver)
+                + &Self::circle_stroke(32.0, 31.5, 2.4, gr::INK, 0.30, 0.7)
+                + &top
+                + &left
+                + &right,
+        )
     }
 
     fn battery64(&self) -> String {
@@ -1240,25 +1279,26 @@ impl Pen {
         let charge = rr(22.5, 24.5, 19.0, 21.5, 2.2);
         let charge_body = fill(&rect(22.5, 24.5, 19.0, 21.5), &m.screen)
             + &fill("M22.5 24.5H34L27.5 46H22.5Z", &m.glint);
-        m.defs
-            + &fill(&cap, &m.silver)
-            + &inner_top_rim("1", &cap, "#ffffff", 0.55, 1.2, None)
-            + &subtle_contour_stroke("1", &cap, gr::DEEP, 0.16, 0.34, 0.7, None)
-            + &fill_with(&rect(25.0, 10.6, 14.0, 1.6), gr::INK, r#" opacity="0.24""#)
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("2", &body, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("2", &body, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill(&rr(21.0, 16.5, 22.0, 31.0, 3.4), gr::INK)
-            + &Self::clip("c1", &charge, &charge_body)
-            + &inner_top_rim(
-                "3",
-                &charge,
-                &self.accent.pale,
-                0.35,
-                1.1,
-                Some(class::PALE),
-            )
-            + &Self::status_led(32.0, 52.8, 1.7, &self.lit)
+        m.finish(
+            fill(&cap, &m.silver)
+                + &inner_top_rim("1", &cap, "#ffffff", 0.55, 1.2, None)
+                + &subtle_contour_stroke("1", &cap, gr::DEEP, 0.16, 0.34, 0.7, None)
+                + &fill_with(&rect(25.0, 10.6, 14.0, 1.6), gr::INK, r#" opacity="0.24""#)
+                + &fill(&body, &m.dark)
+                + &inner_top_rim("2", &body, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("2", &body, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill(&rr(21.0, 16.5, 22.0, 31.0, 3.4), gr::INK)
+                + &Self::clip("c1", &charge, &charge_body)
+                + &inner_top_rim(
+                    "3",
+                    &charge,
+                    &self.accent.pale,
+                    0.35,
+                    1.1,
+                    Some(class::PALE),
+                )
+                + &Self::status_led(32.0, 52.8, 1.7, &self.lit),
+        )
     }
 
     fn ups64(&self) -> String {
@@ -1282,16 +1322,17 @@ impl Pen {
             outlets.push_str(&fill(&rr(36.4, y + 2.5, 2.4, 5.2, 1.1), gr::INK));
             outlets.push_str(&Self::circle(32.0, y + 6.4, 1.4, gr::INK));
         }
-        m.defs
-            + &fill(&tower, &m.dark)
-            + &inner_top_rim("1", &tower, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &tower, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill(&rr(18.0, 11.0, 28.0, 11.0, 2.8), gr::INK)
-            + &fill(&rr(20.5, 14.7, 16.0, 3.6, 1.8), &m.screen)
-            + &Self::status_led(41.8, 16.5, 1.5, &self.lit)
-            + &Self::stroke_op("M18 25.5H46", gr::INK, 0.35, 0.8)
-            + &Self::stroke_op("M18 26.3H46", "#ffffff", 0.12, 0.7)
-            + &outlets
+        m.finish(
+            fill(&tower, &m.dark)
+                + &inner_top_rim("1", &tower, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &tower, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill(&rr(18.0, 11.0, 28.0, 11.0, 2.8), gr::INK)
+                + &fill(&rr(20.5, 14.7, 16.0, 3.6, 1.8), &m.screen)
+                + &Self::status_led(41.8, 16.5, 1.5, &self.lit)
+                + &Self::stroke_op("M18 25.5H46", gr::INK, 0.35, 0.8)
+                + &Self::stroke_op("M18 26.3H46", "#ffffff", 0.12, 0.7)
+                + &outlets,
+        )
     }
 
     fn cpu64(&self) -> String {
@@ -1305,31 +1346,32 @@ impl Pen {
             pins.push_str(&fill(&rr(6.0, pos, 6.5, 2.8, 1.1), "url(#gold)"));
             pins.push_str(&fill(&rr(51.5, pos, 6.5, 2.8, 1.1), "url(#gold)"));
         }
-        m.defs
-            + &Self::tone_grad("gold", &self.amber)
-            + &pins
-            + &fill(&substrate, &m.dark)
-            + &inner_top_rim("1", &substrate, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &substrate, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill_with(
-                &rr(15.2, 15.2, 33.6, 33.6, 4.4),
-                gr::INK,
-                r#" opacity="0.65""#,
-            )
-            + &fill(&ihs, &m.silver)
-            + &inner_top_rim("2", &ihs, "#ffffff", 0.58, 1.4, None)
-            + &subtle_contour_stroke("2", &ihs, gr::DEEP, 0.14, 0.34, 0.75, None)
-            + &fill_with(
-                &rr(23.5, 28.8, 17.0, 2.2, 1.1),
-                gr::DEEP,
-                r#" opacity="0.45""#,
-            )
-            + &fill_with(
-                &rr(23.5, 33.2, 11.0, 2.2, 1.1),
-                gr::DEEP,
-                r#" opacity="0.38""#,
-            )
-            + &fill("M13.2 50.2L17.2 50.2L13.2 46.2Z", &self.amber.light)
+        m.finish(
+            Self::tone_grad("gold", &self.amber)
+                + &pins
+                + &fill(&substrate, &m.dark)
+                + &inner_top_rim("1", &substrate, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &substrate, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill_with(
+                    &rr(15.2, 15.2, 33.6, 33.6, 4.4),
+                    gr::INK,
+                    r#" opacity="0.65""#,
+                )
+                + &fill(&ihs, &m.silver)
+                + &inner_top_rim("2", &ihs, "#ffffff", 0.58, 1.4, None)
+                + &subtle_contour_stroke("2", &ihs, gr::DEEP, 0.14, 0.34, 0.75, None)
+                + &fill_with(
+                    &rr(23.5, 28.8, 17.0, 2.2, 1.1),
+                    gr::DEEP,
+                    r#" opacity="0.45""#,
+                )
+                + &fill_with(
+                    &rr(23.5, 33.2, 11.0, 2.2, 1.1),
+                    gr::DEEP,
+                    r#" opacity="0.38""#,
+                )
+                + &fill("M13.2 50.2L17.2 50.2L13.2 46.2Z", &self.amber.light),
+        )
     }
 
     fn memory64(&self) -> String {
@@ -1353,11 +1395,12 @@ impl Pen {
         for x in [9.0, 13.0, 17.0, 21.0, 25.0, 29.0, 40.6, 44.6, 48.6, 52.6] {
             inside.push_str(&fill(&rr(x, 41.8, 2.4, 6.2, 0.7), "url(#gold)"));
         }
-        m.defs
-            + &Self::tone_grad("gold", &self.amber)
-            + &Self::clip("c1", pcb, &inside)
-            + &inner_top_rim("1", pcb, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", pcb, gr::INK, 0.10, 0.32, 0.75, None)
+        m.finish(
+            Self::tone_grad("gold", &self.amber)
+                + &Self::clip("c1", pcb, &inside)
+                + &inner_top_rim("1", pcb, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", pcb, gr::INK, 0.10, 0.32, 0.75, None),
+        )
     }
 
     fn audio_card64(&self) -> String {
@@ -1394,12 +1437,13 @@ impl Pen {
             + &Self::stroke_op("M9.5 43.2H54.5M32 43.2V54.5", gr::INK, 0.45, 1.1)
             + &Self::stroke_op("M9.5 44.1H54.5", "#ffffff", 0.14, 0.7)
             + &Self::stroke_op("M32.9 43.8V54.5", "#ffffff", 0.12, 0.7);
-        m.defs
-            + &fill(&frame, &m.silver)
-            + &inner_top_rim("1", &frame, "#ffffff", 0.62, 1.5, None)
-            + &subtle_contour_stroke("1", &frame, gr::DEEP, 0.14, 0.34, 0.75, None)
-            + &Self::clip("c1", &pad, &pad_body)
-            + &subtle_contour_stroke("2", &pad, gr::INK, 0.38, 0.14, 0.8, None)
+        m.finish(
+            fill(&frame, &m.silver)
+                + &inner_top_rim("1", &frame, "#ffffff", 0.62, 1.5, None)
+                + &subtle_contour_stroke("1", &frame, gr::DEEP, 0.14, 0.34, 0.75, None)
+                + &Self::clip("c1", &pad, &pad_body)
+                + &subtle_contour_stroke("2", &pad, gr::INK, 0.38, 0.14, 0.8, None),
+        )
     }
 
     fn dialpad64(&self) -> String {
@@ -1438,11 +1482,12 @@ impl Pen {
                 }
             }
         }
-        m.defs
-            + &fill(&chassis, &m.dark)
-            + &inner_top_rim("1", &chassis, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &chassis, gr::INK, 0.10, 0.30, 0.75, None)
-            + &keys
+        m.finish(
+            fill(&chassis, &m.dark)
+                + &inner_top_rim("1", &chassis, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &chassis, gr::INK, 0.10, 0.30, 0.75, None)
+                + &keys,
+        )
     }
 
     fn television64(&self) -> String {
@@ -1459,17 +1504,18 @@ impl Pen {
         let screen_body = fill(&rect(7.0, 13.0, 50.0, 30.2), &m.screen)
             + &wave
             + &fill("M7 13H34L19 43.2H7Z", &m.glint);
-        m.defs
-            + &fill(&left_foot, &m.silver)
-            + &subtle_contour_stroke("1", &left_foot, gr::DEEP, 0.14, 0.34, 0.7, None)
-            + &fill(&right_foot, &m.silver)
-            + &subtle_contour_stroke("2", &right_foot, gr::DEEP, 0.14, 0.34, 0.7, None)
-            + &fill(&bezel, &m.dark)
-            + &inner_top_rim("3", &bezel, gr::HI, 0.34, 1.4, None)
-            + &subtle_contour_stroke("3", &bezel, gr::INK, 0.10, 0.28, 0.75, None)
-            + &fill(&rr(6.2, 12.2, 51.6, 33.1, 3.0), GLASS_BEZEL)
-            + &Self::clip("c1", &scr, &screen_body)
-            + &fill_with(&rr(29.5, 44.3, 5.0, 1.0, 0.5), gr::HI, r#" opacity="0.55""#)
+        m.finish(
+            fill(&left_foot, &m.silver)
+                + &subtle_contour_stroke("1", &left_foot, gr::DEEP, 0.14, 0.34, 0.7, None)
+                + &fill(&right_foot, &m.silver)
+                + &subtle_contour_stroke("2", &right_foot, gr::DEEP, 0.14, 0.34, 0.7, None)
+                + &fill(&bezel, &m.dark)
+                + &inner_top_rim("3", &bezel, gr::HI, 0.34, 1.4, None)
+                + &subtle_contour_stroke("3", &bezel, gr::INK, 0.10, 0.28, 0.75, None)
+                + &fill(&rr(6.2, 12.2, 51.6, 33.1, 3.0), GLASS_BEZEL)
+                + &Self::clip("c1", &scr, &screen_body)
+                + &fill_with(&rr(29.5, 44.3, 5.0, 1.0, 0.5), gr::HI, r#" opacity="0.55""#),
+        )
     }
 
     fn pda64(&self) -> String {
@@ -1480,24 +1526,25 @@ impl Pen {
         let nav = circ(30.8, 48.2, 5.2);
         let screen_body = fill(&rect(18.6, 14.0, 24.4, 24.0), &m.screen)
             + &fill("M18.6 14H33L24 38H18.6Z", &m.glint);
-        m.defs
-            + &fill(&stylus, &m.silver)
-            + &subtle_contour_stroke("1", &stylus, gr::DEEP, 0.14, 0.32, 0.7, None)
-            + &fill(&rr(46.8, 16.0, 3.8, 1.6, 0.5), gr::DEEP)
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("2", &body, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("2", &body, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill(&rr(26.8, 9.2, 8.0, 1.6, 0.8), gr::INK)
-            + &fill(&rr(17.2, 12.6, 27.2, 26.8, 3.4), GLASS_BEZEL)
-            + &Self::clip("c1", &scr, &screen_body)
-            + &fill(&nav, &m.silver)
-            + &inner_top_rim("3", &nav, "#ffffff", 0.55, 1.1, None)
-            + &subtle_contour_stroke("3", &nav, gr::INK, 0.14, 0.32, 0.7, None)
-            + &Self::circle(30.8, 48.2, 2.2, &m.dark)
-            + &fill(&rr(17.8, 44.6, 5.2, 2.6, 1.3), &m.silver)
-            + &fill(&rr(17.8, 49.4, 5.2, 2.6, 1.3), &m.silver)
-            + &fill(&rr(38.6, 44.6, 5.2, 2.6, 1.3), &m.silver)
-            + &fill(&rr(38.6, 49.4, 5.2, 2.6, 1.3), &m.silver)
+        m.finish(
+            fill(&stylus, &m.silver)
+                + &subtle_contour_stroke("1", &stylus, gr::DEEP, 0.14, 0.32, 0.7, None)
+                + &fill(&rr(46.8, 16.0, 3.8, 1.6, 0.5), gr::DEEP)
+                + &fill(&body, &m.dark)
+                + &inner_top_rim("2", &body, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("2", &body, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill(&rr(26.8, 9.2, 8.0, 1.6, 0.8), gr::INK)
+                + &fill(&rr(17.2, 12.6, 27.2, 26.8, 3.4), GLASS_BEZEL)
+                + &Self::clip("c1", &scr, &screen_body)
+                + &fill(&nav, &m.silver)
+                + &inner_top_rim("3", &nav, "#ffffff", 0.55, 1.1, None)
+                + &subtle_contour_stroke("3", &nav, gr::INK, 0.14, 0.32, 0.7, None)
+                + &Self::circle(30.8, 48.2, 2.2, &m.dark)
+                + &fill(&rr(17.8, 44.6, 5.2, 2.6, 1.3), &m.silver)
+                + &fill(&rr(17.8, 49.4, 5.2, 2.6, 1.3), &m.silver)
+                + &fill(&rr(38.6, 44.6, 5.2, 2.6, 1.3), &m.silver)
+                + &fill(&rr(38.6, 49.4, 5.2, 2.6, 1.3), &m.silver),
+        )
     }
 
     fn network_wired64(&self) -> String {
@@ -1515,18 +1562,19 @@ impl Pen {
             let x = 19.6 + f64::from(idx) * 3.28;
             pins.push_str(&fill(&rr(x, 17.0, 1.8, 9.0, 0.7), "url(#gold)"));
         }
-        m.defs
-            + &Self::tone_grad("gold", &self.amber)
-            + &fill(&plate, &m.dark)
-            + &inner_top_rim("1", &plate, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &plate, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill(&bezel, &m.silver)
-            + &inner_top_rim("2", &bezel, "#ffffff", 0.55, 1.3, None)
-            + &subtle_contour_stroke("2", &bezel, gr::INK, 0.14, 0.34, 0.75, None)
-            + &fill(socket, gr::INK)
-            + &pins
-            + &Self::status_led(17.5, 46.5, 1.8, &self.lit)
-            + &Self::circle_op(46.5, 46.5, 1.8, gr::DEEP, 0.65)
+        m.finish(
+            Self::tone_grad("gold", &self.amber)
+                + &fill(&plate, &m.dark)
+                + &inner_top_rim("1", &plate, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &plate, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill(&bezel, &m.silver)
+                + &inner_top_rim("2", &bezel, "#ffffff", 0.55, 1.3, None)
+                + &subtle_contour_stroke("2", &bezel, gr::INK, 0.14, 0.34, 0.75, None)
+                + &fill(socket, gr::INK)
+                + &pins
+                + &Self::status_led(17.5, 46.5, 1.8, &self.lit)
+                + &Self::circle_op(46.5, 46.5, 1.8, gr::DEEP, 0.65),
+        )
     }
 
     fn network_wireless64(&self) -> String {
@@ -1547,16 +1595,17 @@ impl Pen {
             class::LIGHT,
             self.accent.light,
         );
-        m.defs
-            + &fill(&disc, &m.dark)
-            + &inner_top_rim("1", &disc, gr::HI, 0.38, 1.5, None)
-            + &subtle_contour_stroke("1", &disc, gr::INK, 0.10, 0.32, 0.75, None)
-            + &Self::circle_stroke(32.0, 32.0, 22.8, gr::HI, 0.14, 1.0)
-            + &waves
-            + &glow
-            + &Self::circle_op(32.0, 44.0, 3.4, gr::INK, 0.45)
-            + &fill(&circ(32.0, 43.2, 3.4), &m.screen)
-            + &Self::circle_op(31.0, 42.2, 1.0, "#ffffff", 0.55)
+        m.finish(
+            fill(&disc, &m.dark)
+                + &inner_top_rim("1", &disc, gr::HI, 0.38, 1.5, None)
+                + &subtle_contour_stroke("1", &disc, gr::INK, 0.10, 0.32, 0.75, None)
+                + &Self::circle_stroke(32.0, 32.0, 22.8, gr::HI, 0.14, 1.0)
+                + &waves
+                + &glow
+                + &Self::circle_op(32.0, 44.0, 3.4, gr::INK, 0.45)
+                + &fill(&circ(32.0, 43.2, 3.4), &m.screen)
+                + &Self::circle_op(31.0, 42.2, 1.0, "#ffffff", 0.55),
+        )
     }
 
     fn network_vpn64(&self) -> String {
@@ -1580,31 +1629,32 @@ impl Pen {
             "C30.4 13.6 31.2 13.4 32 13.4Z",
         );
         let lock_body = rr(23.5, 29.8, 17.0, 13.2, 2.8);
-        m.defs
-            + &fill(shield, &m.dark)
-            + &inner_top_rim("1", shield, gr::HI, 0.38, 1.5, None)
-            + &subtle_contour_stroke("1", shield, gr::INK, 0.10, 0.32, 0.75, None)
-            + &fill(inner, &m.silver)
-            + &inner_top_rim("2", inner, "#ffffff", 0.55, 1.2, None)
-            + &subtle_contour_stroke("2", inner, gr::INK, 0.16, 0.30, 0.75, None)
-            + &fill(core, gr::INK)
-            + &line(
-                "M26.5 30.5V26.2A5.5 5.5 0 0 1 37.5 26.2V30.5",
-                &m.silver,
-                3.0,
-                "round",
-            )
-            + &fill(&lock_body, &m.screen)
-            + &inner_top_rim(
-                "3",
-                &lock_body,
-                &self.accent.pale,
-                0.38,
-                1.0,
-                Some(class::PALE),
-            )
-            + &Self::circle(32.0, 35.0, 1.9, gr::INK)
-            + &fill(&rr(31.0, 35.8, 2.0, 4.0, 1.0), gr::INK)
+        m.finish(
+            fill(shield, &m.dark)
+                + &inner_top_rim("1", shield, gr::HI, 0.38, 1.5, None)
+                + &subtle_contour_stroke("1", shield, gr::INK, 0.10, 0.32, 0.75, None)
+                + &fill(inner, &m.silver)
+                + &inner_top_rim("2", inner, "#ffffff", 0.55, 1.2, None)
+                + &subtle_contour_stroke("2", inner, gr::INK, 0.16, 0.30, 0.75, None)
+                + &fill(core, gr::INK)
+                + &line(
+                    "M26.5 30.5V26.2A5.5 5.5 0 0 1 37.5 26.2V30.5",
+                    &m.silver,
+                    3.0,
+                    "round",
+                )
+                + &fill(&lock_body, &m.screen)
+                + &inner_top_rim(
+                    "3",
+                    &lock_body,
+                    &self.accent.pale,
+                    0.38,
+                    1.0,
+                    Some(class::PALE),
+                )
+                + &Self::circle(32.0, 35.0, 1.9, gr::INK)
+                + &fill(&rr(31.0, 35.8, 2.0, 4.0, 1.0), gr::INK),
+        )
     }
 
     fn network_card64(&self) -> String {
@@ -1669,20 +1719,21 @@ impl Pen {
             + &Self::circle(28.0, 38.8, 1.1, gr::LIGHT)
             + &Self::circle(36.0, 38.8, 1.1, gr::LIGHT)
             + &fill("M10.5 24.2H32L23 41.8H10.5Z", &m.glint);
-        m.defs
-            + &fill(&shell, &m.dark)
-            + &inner_top_rim("1", &shell, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &shell, gr::INK, 0.10, 0.30, 0.75, None)
-            + &fill(&rr(11.0, 17.5, 42.0, 4.4, 1.8), &m.silver)
-            + &Self::clip("c1", &win, &win_body)
-            + &subtle_contour_stroke("2", &win, gr::HI, 0.08, 0.24, 0.8, None)
-            + &fill_with(
-                "M16.5 44.5H47.5L49.5 50H14.5Z",
-                gr::INK,
-                r#" opacity="0.48""#,
-            )
-            + &Self::circle(23.5, 47.2, 1.4, gr::INK)
-            + &Self::circle(40.5, 47.2, 1.4, gr::INK)
+        m.finish(
+            fill(&shell, &m.dark)
+                + &inner_top_rim("1", &shell, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &shell, gr::INK, 0.10, 0.30, 0.75, None)
+                + &fill(&rr(11.0, 17.5, 42.0, 4.4, 1.8), &m.silver)
+                + &Self::clip("c1", &win, &win_body)
+                + &subtle_contour_stroke("2", &win, gr::HI, 0.08, 0.24, 0.8, None)
+                + &fill_with(
+                    "M16.5 44.5H47.5L49.5 50H14.5Z",
+                    gr::INK,
+                    r#" opacity="0.48""#,
+                )
+                + &Self::circle(23.5, 47.2, 1.4, gr::INK)
+                + &Self::circle(40.5, 47.2, 1.4, gr::INK),
+        )
     }
 
     fn harddisk_ieee1394_64(&self) -> String {
@@ -1703,10 +1754,11 @@ impl Pen {
             )
             + &fill("M31.2 27.6L34.2 30.6L31.2 33.6L28.2 30.6Z", gr::MID_DARK)
             + &Self::status_led(49.0, 36.5, 1.9, &self.lit);
-        m.defs
-            + &Self::clip("c1", &outer, &inside)
-            + &inner_top_rim("1", &outer, gr::HI, 0.36, 1.5, None)
-            + &subtle_contour_stroke("1", &outer, gr::INK, 0.12, 0.32, 0.75, None)
+        m.finish(
+            Self::clip("c1", &outer, &inside)
+                + &inner_top_rim("1", &outer, gr::HI, 0.36, 1.5, None)
+                + &subtle_contour_stroke("1", &outer, gr::INK, 0.12, 0.32, 0.75, None),
+        )
     }
 
     fn devices64(&self) -> Vec<(&'static str, String)> {
@@ -1778,53 +1830,57 @@ impl Pen {
         let m = self.metal_defs24("c2");
         let lid = rr(4.0, 5.0, 16.0, 11.5, 2.0);
         let deck = "M2 16.2H22V17.4C22 18.4 21.1 19 20 19H4C2.9 19 2 18.4 2 17.4Z";
-        m.defs
-            + &fill(&lid, &m.dark)
-            + &inner_top_rim("1", &lid, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(5.5, 6.5, 13.0, 8.2, 1.0), &m.screen)
-            + &fill(deck, &m.silver)
-            + &inner_top_rim("2", deck, "#ffffff", 0.50, 0.9, None)
-            + &fill(&rr(9.5, 16.2, 5.0, 1.2, 0.6), gr::BASE)
+        m.finish(
+            fill(&lid, &m.dark)
+                + &inner_top_rim("1", &lid, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(5.5, 6.5, 13.0, 8.2, 1.0), &m.screen)
+                + &fill(deck, &m.silver)
+                + &inner_top_rim("2", deck, "#ffffff", 0.50, 0.9, None)
+                + &fill(&rr(9.5, 16.2, 5.0, 1.2, 0.6), gr::BASE),
+        )
     }
 
     fn display24(&self) -> String {
         let m = self.metal_defs24("d2");
         let bezel = rr(2.0, 3.5, 20.0, 13.5, 2.0);
         let foot = rr(7.2, 19.2, 9.6, 1.8, 0.9);
-        m.defs
-            + &fill(&foot, &m.silver)
-            + &fill("M10.2 16.5H13.8L14.4 19.6H9.6Z", &m.silver)
-            + &fill(&bezel, &m.dark)
-            + &inner_top_rim("1", &bezel, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(3.5, 5.0, 17.0, 10.5, 1.0), &m.screen)
+        m.finish(
+            fill(&foot, &m.silver)
+                + &fill("M10.2 16.5H13.8L14.4 19.6H9.6Z", &m.silver)
+                + &fill(&bezel, &m.dark)
+                + &inner_top_rim("1", &bezel, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(3.5, 5.0, 17.0, 10.5, 1.0), &m.screen),
+        )
     }
 
     fn phone24(&self) -> String {
         let m = self.metal_defs24("p2");
         let body = rr(7.0, 2.0, 10.0, 20.0, 3.0);
-        m.defs
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(8.3, 3.4, 7.4, 17.2, 1.8), &m.screen)
-            + &fill_class(
-                &rr(10.0, 18.8, 4.0, 0.9, 0.45),
-                &self.accent.pale,
-                class::PALE,
-            )
+        m.finish(
+            fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(8.3, 3.4, 7.4, 17.2, 1.8), &m.screen)
+                + &fill_class(
+                    &rr(10.0, 18.8, 4.0, 0.9, 0.45),
+                    &self.accent.pale,
+                    class::PALE,
+                ),
+        )
     }
 
     fn tablet24(&self) -> String {
         let m = self.metal_defs24("t2");
         let body = rr(4.0, 2.0, 16.0, 20.0, 2.6);
-        m.defs
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(5.4, 3.4, 13.2, 17.2, 1.5), &m.screen)
-            + &fill_class(
-                &rr(10.0, 18.8, 4.0, 0.9, 0.45),
-                &self.accent.pale,
-                class::PALE,
-            )
+        m.finish(
+            fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(5.4, 3.4, 13.2, 17.2, 1.5), &m.screen)
+                + &fill_class(
+                    &rr(10.0, 18.8, 4.0, 0.9, 0.45),
+                    &self.accent.pale,
+                    class::PALE,
+                ),
+        )
     }
 
     fn harddisk_body24(&self, prefix: &str, with_led: bool) -> String {
@@ -1837,9 +1893,10 @@ impl Pen {
         if with_led {
             inside.push_str(&Self::circle(18.2, 14.0, 1.0, &self.lit));
         }
-        m.defs
-            + &Self::clip("c1", &outer, &inside)
-            + &inner_top_rim("1", &outer, gr::HI, 0.34, 0.9, None)
+        m.finish(
+            Self::clip("c1", &outer, &inside)
+                + &inner_top_rim("1", &outer, gr::HI, 0.34, 0.9, None),
+        )
     }
 
     fn multidisk24(&self) -> String {
@@ -1856,32 +1913,34 @@ impl Pen {
             units.push_str(&Self::clip(&format!("c{id}"), &outer, &inside));
             units.push_str(&inner_top_rim(&id, &outer, gr::HI, 0.34, 0.85, None));
         }
-        m.defs + &units
+        m.finish(units)
     }
 
     fn removable_body24(&self, prefix: &str, led_y: f64) -> String {
         let m = self.metal_defs24(prefix);
         let plug = rr(9.0, 2.0, 6.0, 5.2, 1.0);
         let body = rr(7.0, 6.5, 10.0, 15.5, 2.6);
-        m.defs
-            + &fill(&plug, &m.silver)
-            + &inner_top_rim("1", &plug, "#ffffff", 0.45, 0.8, None)
-            + &fill(&rr(10.2, 3.2, 1.3, 1.3, 0.3), gr::INK)
-            + &fill(&rr(12.5, 3.2, 1.3, 1.3, 0.3), gr::INK)
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("2", &body, gr::HI, 0.34, 0.9, None)
-            + &Self::circle(12.0, led_y, 0.95, &self.lit)
+        m.finish(
+            fill(&plug, &m.silver)
+                + &inner_top_rim("1", &plug, "#ffffff", 0.45, 0.8, None)
+                + &fill(&rr(10.2, 3.2, 1.3, 1.3, 0.3), gr::INK)
+                + &fill(&rr(12.5, 3.2, 1.3, 1.3, 0.3), gr::INK)
+                + &fill(&body, &m.dark)
+                + &inner_top_rim("2", &body, gr::HI, 0.34, 0.9, None)
+                + &Self::circle(12.0, led_y, 0.95, &self.lit),
+        )
     }
 
     fn drive_optical24(&self) -> String {
         let m = self.metal_defs24("op2");
         let outer = rr(2.0, 7.0, 20.0, 10.0, 2.5);
-        m.defs
-            + &fill(&outer, &m.silver)
-            + &inner_top_rim("1", &outer, "#ffffff", 0.50, 0.9, None)
-            + &fill(&rr(4.5, 11.2, 10.0, 1.5, 0.75), gr::INK)
-            + &fill("M16.8 12.6L18.4 10.6L20 12.6Z", gr::MID_DARK)
-            + &fill(&rr(16.8, 13.4, 3.2, 0.8, 0.4), gr::MID_DARK)
+        m.finish(
+            fill(&outer, &m.silver)
+                + &inner_top_rim("1", &outer, "#ffffff", 0.50, 0.9, None)
+                + &fill(&rr(4.5, 11.2, 10.0, 1.5, 0.75), gr::INK)
+                + &fill("M16.8 12.6L18.4 10.6L20 12.6Z", gr::MID_DARK)
+                + &fill(&rr(16.8, 13.4, 3.2, 0.8, 0.4), gr::MID_DARK),
+        )
     }
 
     fn media_optical24(&self) -> String {
@@ -1890,10 +1949,11 @@ impl Pen {
         let hole = circ(12.0, 12.0, 2.0);
         let disc = format!("{outer}{hole}");
         let hub = format!("{}{hole}", circ(12.0, 12.0, 4.2));
-        m.defs
-            + &fill_with(&disc, &m.silver, r#" fill-rule="evenodd""#)
-            + &fill_with(&hub, &m.dark, r#" fill-rule="evenodd""#)
-            + &inner_top_rim("1", &outer, "#ffffff", 0.50, 0.9, None)
+        m.finish(
+            fill_with(&disc, &m.silver, r#" fill-rule="evenodd""#)
+                + &fill_with(&hub, &m.dark, r#" fill-rule="evenodd""#)
+                + &inner_top_rim("1", &outer, "#ffffff", 0.50, 0.9, None),
+        )
     }
 
     fn media_flash24(&self) -> String {
@@ -1903,68 +1963,72 @@ impl Pen {
         for x in [6.5, 9.0, 11.5] {
             pins.push_str(&fill(&rr(x, 3.8, 1.4, 3.6, 0.4), &m.silver));
         }
-        m.defs
-            + &fill(card, &m.dark)
-            + &inner_top_rim("1", card, gr::HI, 0.34, 0.9, None)
-            + &pins
-            + &fill(&rr(6.5, 11.5, 11.0, 8.5, 1.2), &m.silver)
+        m.finish(
+            fill(card, &m.dark)
+                + &inner_top_rim("1", card, gr::HI, 0.34, 0.9, None)
+                + &pins
+                + &fill(&rr(6.5, 11.5, 11.0, 8.5, 1.2), &m.silver),
+        )
     }
 
     fn media_floppy24(&self) -> String {
         let m = self.metal_defs24("fl2");
         let shell = "M4 2.5h13.5l4 4V20a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 20V4A1.5 1.5 0 0 1 4 2.5Z";
-        m.defs
-            + &fill(shell, &m.dark)
-            + &inner_top_rim("1", shell, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(6.8, 2.5, 9.6, 6.8, 0.8), &m.silver)
-            + &fill(&rr(12.8, 4.0, 2.0, 3.6, 0.4), gr::INK)
-            + &fill(&rr(5.2, 12.0, 13.6, 9.5, 1.2), &m.silver)
-            + &fill_with(
-                &rr(7.5, 15.0, 9.0, 1.0, 0.5),
-                gr::DEEP,
-                r#" opacity="0.55""#,
-            )
-            + &fill_with(
-                &rr(7.5, 17.4, 6.2, 1.0, 0.5),
-                gr::DEEP,
-                r#" opacity="0.45""#,
-            )
+        m.finish(
+            fill(shell, &m.dark)
+                + &inner_top_rim("1", shell, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(6.8, 2.5, 9.6, 6.8, 0.8), &m.silver)
+                + &fill(&rr(12.8, 4.0, 2.0, 3.6, 0.4), gr::INK)
+                + &fill(&rr(5.2, 12.0, 13.6, 9.5, 1.2), &m.silver)
+                + &fill_with(
+                    &rr(7.5, 15.0, 9.0, 1.0, 0.5),
+                    gr::DEEP,
+                    r#" opacity="0.55""#,
+                )
+                + &fill_with(
+                    &rr(7.5, 17.4, 6.2, 1.0, 0.5),
+                    gr::DEEP,
+                    r#" opacity="0.45""#,
+                ),
+        )
     }
 
     fn printer24(&self) -> String {
         let m = self.metal_defs24("pr2");
         let body = rr(2.5, 7.0, 19.0, 9.5, 2.2);
-        m.defs
-            + &fill(&rr(6.8, 2.0, 10.4, 6.0, 1.0), gr::HI)
-            + &fill(&body, &m.silver)
-            + &inner_top_rim("1", &body, "#ffffff", 0.50, 0.9, None)
-            + &fill(&rr(4.8, 13.2, 14.4, 2.2, 1.0), gr::INK)
-            + &Self::circle(18.5, 10.0, 0.9, &self.lit)
-            + &fill(&rr(6.0, 14.5, 12.0, 7.5, 1.0), gr::HI)
-            + &fill_with(
-                &rr(8.0, 17.2, 8.0, 0.9, 0.45),
-                gr::BASE,
-                r#" opacity="0.65""#,
-            )
-            + &fill_with(
-                &rr(8.0, 19.2, 5.5, 0.9, 0.45),
-                gr::BASE,
-                r#" opacity="0.5""#,
-            )
+        m.finish(
+            fill(&rr(6.8, 2.0, 10.4, 6.0, 1.0), gr::HI)
+                + &fill(&body, &m.silver)
+                + &inner_top_rim("1", &body, "#ffffff", 0.50, 0.9, None)
+                + &fill(&rr(4.8, 13.2, 14.4, 2.2, 1.0), gr::INK)
+                + &Self::circle(18.5, 10.0, 0.9, &self.lit)
+                + &fill(&rr(6.0, 14.5, 12.0, 7.5, 1.0), gr::HI)
+                + &fill_with(
+                    &rr(8.0, 17.2, 8.0, 0.9, 0.45),
+                    gr::BASE,
+                    r#" opacity="0.65""#,
+                )
+                + &fill_with(
+                    &rr(8.0, 19.2, 5.5, 0.9, 0.45),
+                    gr::BASE,
+                    r#" opacity="0.5""#,
+                ),
+        )
     }
 
     fn scanner24(&self) -> String {
         let m = self.metal_defs24("sc2");
         let base = rr(2.0, 9.5, 20.0, 8.5, 2.2);
         let lid = rr(2.0, 6.0, 20.0, 3.8, 1.8);
-        m.defs
-            + &fill(&base, &m.silver)
-            + &inner_top_rim("1", &base, "#ffffff", 0.50, 0.9, None)
-            + &fill(&rr(3.8, 10.5, 16.4, 2.2, 1.0), gr::INK)
-            + &fill(&rr(4.5, 11.0, 15.0, 1.2, 0.6), &m.screen)
-            + &Self::circle(18.5, 15.2, 0.9, &self.lit)
-            + &fill(&lid, &m.dark)
-            + &inner_top_rim("2", &lid, gr::HI, 0.34, 0.85, None)
+        m.finish(
+            fill(&base, &m.silver)
+                + &inner_top_rim("1", &base, "#ffffff", 0.50, 0.9, None)
+                + &fill(&rr(3.8, 10.5, 16.4, 2.2, 1.0), gr::INK)
+                + &fill(&rr(4.5, 11.0, 15.0, 1.2, 0.6), &m.screen)
+                + &Self::circle(18.5, 15.2, 0.9, &self.lit)
+                + &fill(&lid, &m.dark)
+                + &inner_top_rim("2", &lid, gr::HI, 0.34, 0.85, None),
+        )
     }
 
     fn keyboard24(&self) -> String {
@@ -1981,21 +2045,23 @@ impl Pen {
                 }
             }
         }
-        m.defs
-            + &fill(&chassis, &m.dark)
-            + &inner_top_rim("1", &chassis, gr::HI, 0.34, 0.9, None)
-            + &keys
-            + &fill(&rr(7.5, 14.2, 9.0, 1.6, 0.6), gr::HI)
+        m.finish(
+            fill(&chassis, &m.dark)
+                + &inner_top_rim("1", &chassis, gr::HI, 0.34, 0.9, None)
+                + &keys
+                + &fill(&rr(7.5, 14.2, 9.0, 1.6, 0.6), gr::HI),
+        )
     }
 
     fn mouse24(&self) -> String {
         let m = self.metal_defs24("ms2");
         let body = rr(7.0, 2.5, 10.0, 19.0, 5.0);
-        m.defs
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
-            + &Self::stroke_op("M12 2.5V9M7 9H17", gr::INK, 0.45, 0.9)
-            + &fill(&rr(11.1, 4.3, 1.8, 3.4, 0.9), &m.silver)
+        m.finish(
+            fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
+                + &Self::stroke_op("M12 2.5V9M7 9H17", gr::INK, 0.45, 0.9)
+                + &fill(&rr(11.1, 4.3, 1.8, 3.4, 0.9), &m.silver),
+        )
     }
 
     fn gaming24(&self) -> String {
@@ -2026,29 +2092,31 @@ impl Pen {
         ] {
             buttons.push_str(&Self::circle(bx, by, 0.78, tint));
         }
-        m.defs
-            + &fill(left_bumper, &m.silver)
-            + &fill(right_bumper, &m.silver)
-            + &fill(body, &m.dark)
-            + &inner_top_rim("1", body, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(5.0, 9.95, 3.6, 1.3, 0.45), &m.silver)
-            + &fill(&rr(6.15, 8.8, 1.3, 3.6, 0.45), &m.silver)
-            + &Self::circle(9.6, 13.5, 1.5, gr::INK)
-            + &Self::circle(9.6, 13.5, 0.9, gr::BASE)
-            + &Self::circle(14.4, 13.5, 1.5, gr::INK)
-            + &Self::circle(14.4, 13.5, 0.9, gr::BASE)
-            + &Self::circle(12.0, 9.4, 0.72, &self.lit)
-            + &buttons
+        m.finish(
+            fill(left_bumper, &m.silver)
+                + &fill(right_bumper, &m.silver)
+                + &fill(body, &m.dark)
+                + &inner_top_rim("1", body, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(5.0, 9.95, 3.6, 1.3, 0.45), &m.silver)
+                + &fill(&rr(6.15, 8.8, 1.3, 3.6, 0.45), &m.silver)
+                + &Self::circle(9.6, 13.5, 1.5, gr::INK)
+                + &Self::circle(9.6, 13.5, 0.9, gr::BASE)
+                + &Self::circle(14.4, 13.5, 1.5, gr::INK)
+                + &Self::circle(14.4, 13.5, 0.9, gr::BASE)
+                + &Self::circle(12.0, 9.4, 0.72, &self.lit)
+                + &buttons,
+        )
     }
 
     fn input_tablet24(&self) -> String {
         let m = self.metal_defs24("pt2");
         let body = rr(2.0, 5.0, 20.0, 14.0, 2.4);
-        m.defs
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(5.0, 7.2, 14.5, 9.6, 1.2), gr::INK)
-            + &line("M11.5 15.2L17.5 9.2", &m.silver, 2.0, "round")
+        m.finish(
+            fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(5.0, 7.2, 14.5, 9.6, 1.2), gr::INK)
+                + &line("M11.5 15.2L17.5 9.2", &m.silver, 2.0, "round"),
+        )
     }
 
     fn ebook24(&self) -> String {
@@ -2062,72 +2130,76 @@ impl Pen {
                 r#" opacity="0.6""#,
             ));
         }
-        m.defs
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(6.3, 3.8, 11.4, 14.2, 1.1), &m.silver)
-            + &lines
-            + &fill(&rr(10.0, 19.4, 4.0, 0.9, 0.45), gr::BASE)
+        m.finish(
+            fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(6.3, 3.8, 11.4, 14.2, 1.1), &m.silver)
+                + &lines
+                + &fill(&rr(10.0, 19.4, 4.0, 0.9, 0.45), gr::BASE),
+        )
     }
 
     fn multimedia_player24(&self) -> String {
         let m = self.metal_defs24("mm2");
         let body = rr(6.0, 2.0, 12.0, 20.0, 2.8);
-        m.defs
-            + &fill(&body, &m.silver)
-            + &inner_top_rim("1", &body, "#ffffff", 0.50, 0.9, None)
-            + &fill(&rr(7.5, 3.5, 9.0, 7.0, 1.2), &m.screen)
-            + &Self::circle(12.0, 16.0, 3.8, &m.dark)
-            + &Self::circle(12.0, 16.0, 1.5, &m.silver)
+        m.finish(
+            fill(&body, &m.silver)
+                + &inner_top_rim("1", &body, "#ffffff", 0.50, 0.9, None)
+                + &fill(&rr(7.5, 3.5, 9.0, 7.0, 1.2), &m.screen)
+                + &Self::circle(12.0, 16.0, 3.8, &m.dark)
+                + &Self::circle(12.0, 16.0, 1.5, &m.silver),
+        )
     }
 
     fn headphones24(&self) -> String {
         let m = self.metal_defs24("hp2");
         let left_cup = rr(2.5, 12.5, 4.2, 8.5, 2.1);
         let right_cup = rr(17.3, 12.5, 4.2, 8.5, 2.1);
-        m.defs
-            + &line("M4.2 14V11a7.8 7.8 0 0 1 15.6 0v3", &m.dark, 2.2, "round")
-            + &fill(&rr(4.8, 13.2, 2.8, 7.1, 1.2), gr::INK)
-            + &fill(&rr(16.4, 13.2, 2.8, 7.1, 1.2), gr::INK)
-            + &fill(&left_cup, &m.silver)
-            + &fill(&right_cup, &m.silver)
-            + &inner_top_rim("1", &left_cup, "#ffffff", 0.50, 0.85, None)
-            + &inner_top_rim("2", &right_cup, "#ffffff", 0.50, 0.85, None)
+        m.finish(
+            line("M4.2 14V11a7.8 7.8 0 0 1 15.6 0v3", &m.dark, 2.2, "round")
+                + &fill(&rr(4.8, 13.2, 2.8, 7.1, 1.2), gr::INK)
+                + &fill(&rr(16.4, 13.2, 2.8, 7.1, 1.2), gr::INK)
+                + &fill(&left_cup, &m.silver)
+                + &fill(&right_cup, &m.silver)
+                + &inner_top_rim("1", &left_cup, "#ffffff", 0.50, 0.85, None)
+                + &inner_top_rim("2", &right_cup, "#ffffff", 0.50, 0.85, None),
+        )
     }
 
     fn headset24(&self) -> String {
         let m = self.metal_defs24("hs2");
         let left_cup = rr(2.5, 11.2, 4.2, 8.2, 2.1);
         let right_cup = rr(17.3, 11.2, 4.2, 8.2, 2.1);
-        m.defs
-            + &line(
+        m.finish(
+            line(
                 "M4.2 12.8V9.8a7.8 7.8 0 0 1 15.6 0v3",
                 &m.dark,
                 2.2,
                 "round",
-            )
-            + &fill(&rr(4.8, 12.0, 2.8, 6.8, 1.2), gr::INK)
-            + &fill(&rr(16.4, 12.0, 2.8, 6.8, 1.2), gr::INK)
-            + &line("M4.8 19.2c0 1.2 1.2 1.8 2.8 1.8h2.6", &m.dark, 1.4, "round")
-            + &fill(&left_cup, &m.silver)
-            + &fill(&right_cup, &m.silver)
-            + &inner_top_rim("1", &left_cup, "#ffffff", 0.50, 0.85, None)
-            + &inner_top_rim("2", &right_cup, "#ffffff", 0.50, 0.85, None)
-            + &fill(&rr(9.5, 19.8, 3.2, 2.2, 1.1), &m.dark)
+            ) + &fill(&rr(4.8, 12.0, 2.8, 6.8, 1.2), gr::INK)
+                + &fill(&rr(16.4, 12.0, 2.8, 6.8, 1.2), gr::INK)
+                + &line("M4.8 19.2c0 1.2 1.2 1.8 2.8 1.8h2.6", &m.dark, 1.4, "round")
+                + &fill(&left_cup, &m.silver)
+                + &fill(&right_cup, &m.silver)
+                + &inner_top_rim("1", &left_cup, "#ffffff", 0.50, 0.85, None)
+                + &inner_top_rim("2", &right_cup, "#ffffff", 0.50, 0.85, None)
+                + &fill(&rr(9.5, 19.8, 3.2, 2.2, 1.1), &m.dark),
+        )
     }
 
     fn speakers24(&self) -> String {
         let m = self.metal_defs24("sp2");
         let cabinet = rr(5.5, 2.0, 13.0, 20.0, 2.8);
-        m.defs
-            + &fill(&cabinet, &m.dark)
-            + &inner_top_rim("1", &cabinet, gr::HI, 0.34, 0.9, None)
-            + &Self::circle(12.0, 7.0, 2.4, gr::INK)
-            + &Self::circle(12.0, 7.0, 1.5, &m.silver)
-            + &Self::circle(12.0, 7.0, 0.8, gr::INK)
-            + &Self::circle(12.0, 15.2, 4.6, gr::INK)
-            + &Self::circle(12.0, 15.2, 3.5, &m.silver)
-            + &Self::circle(12.0, 15.2, 1.6, gr::INK)
+        m.finish(
+            fill(&cabinet, &m.dark)
+                + &inner_top_rim("1", &cabinet, gr::HI, 0.34, 0.9, None)
+                + &Self::circle(12.0, 7.0, 2.4, gr::INK)
+                + &Self::circle(12.0, 7.0, 1.5, &m.silver)
+                + &Self::circle(12.0, 7.0, 0.8, gr::INK)
+                + &Self::circle(12.0, 15.2, 4.6, gr::INK)
+                + &Self::circle(12.0, 15.2, 3.5, &m.silver)
+                + &Self::circle(12.0, 15.2, 1.6, gr::INK),
+        )
     }
 
     fn microphone24(&self) -> String {
@@ -2137,16 +2209,16 @@ impl Pen {
             + &fill(&rect(8.5, 9.0, 7.0, 4.5), &m.dark)
             + &fill(&rr(10.2, 4.2, 3.6, 0.9, 0.45), gr::DEEP)
             + &fill(&rr(10.2, 6.2, 3.6, 0.9, 0.45), gr::DEEP);
-        m.defs
-            + &line(
+        m.finish(
+            line(
                 "M6.5 10.5a5.5 5.5 0 0 0 11 0M12 16v4.5",
                 &m.dark,
                 1.6,
                 "round",
-            )
-            + &fill(&rr(8.2, 20.0, 7.6, 2.0, 1.0), &m.silver)
-            + &Self::clip("c1", &capsule, &inside)
-            + &inner_top_rim("1", &capsule, "#ffffff", 0.45, 0.85, None)
+            ) + &fill(&rr(8.2, 20.0, 7.6, 2.0, 1.0), &m.silver)
+                + &Self::clip("c1", &capsule, &inside)
+                + &inner_top_rim("1", &capsule, "#ffffff", 0.45, 0.85, None),
+        )
     }
 
     fn camera_photo24(&self) -> String {
@@ -2165,40 +2237,43 @@ impl Pen {
             light = gr::LIGHT,
         );
         let inside = fill(&body, &m.dark) + &fill(&rect(2.0, 6.2, 20.0, 3.2), "url(#cd2)");
-        m.defs
-            + &top_deck
-            + &Self::clip("c1", &body, &inside)
-            + &inner_top_rim("1", &body, "#ffffff", 0.45, 0.85, None)
-            + &fill(prism, "url(#cd2)")
-            + &Self::circle(12.0, 13.4, 4.8, &m.silver)
-            + &Self::circle(12.0, 13.4, 3.2, gr::INK)
-            + &Self::circle_op(10.8, 12.2, 0.85, "#ffffff", 0.72)
+        m.finish(
+            top_deck
+                + &Self::clip("c1", &body, &inside)
+                + &inner_top_rim("1", &body, "#ffffff", 0.45, 0.85, None)
+                + &fill(prism, "url(#cd2)")
+                + &Self::circle(12.0, 13.4, 4.8, &m.silver)
+                + &Self::circle(12.0, 13.4, 3.2, gr::INK)
+                + &Self::circle_op(10.8, 12.2, 0.85, "#ffffff", 0.72),
+        )
     }
 
     fn camera_video24(&self) -> String {
         let m = self.metal_defs24("cv2");
         let body = rr(2.0, 7.0, 14.5, 10.0, 2.6);
         let cone = "M16.5 10l5-2.5a.7.7 0 0 1 1 .6v7.8a.7.7 0 0 1-1 .6L16.5 14Z";
-        m.defs
-            + &fill(cone, &m.silver)
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
-            + &Self::circle(5.2, 10.0, 1.0, &self.recording)
+        m.finish(
+            fill(cone, &m.silver)
+                + &fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
+                + &Self::circle(5.2, 10.0, 1.0, &self.recording),
+        )
     }
 
     fn camera_web24(&self) -> String {
         let m = self.metal_defs24("wb2");
         let head = circ(12.0, 9.8, 7.2);
         let foot = rr(6.5, 18.8, 11.0, 2.8, 1.4);
-        m.defs
-            + &fill(&foot, &m.silver)
-            + &fill("M10.5 15.5h3v3.5h-3Z", &m.silver)
-            + &fill(&head, &m.dark)
-            + &inner_top_rim("1", &head, gr::HI, 0.34, 0.9, None)
-            + &Self::circle(12.0, 9.8, 3.6, &m.silver)
-            + &Self::circle(12.0, 9.8, 2.2, gr::INK)
-            + &Self::circle_op(11.1, 8.9, 0.65, "#ffffff", 0.72)
-            + &Self::circle(12.0, 4.6, 0.7, &self.lit)
+        m.finish(
+            fill(&foot, &m.silver)
+                + &fill("M10.5 15.5h3v3.5h-3Z", &m.silver)
+                + &fill(&head, &m.dark)
+                + &inner_top_rim("1", &head, gr::HI, 0.34, 0.9, None)
+                + &Self::circle(12.0, 9.8, 3.6, &m.silver)
+                + &Self::circle(12.0, 9.8, 2.2, gr::INK)
+                + &Self::circle_op(11.1, 8.9, 0.65, "#ffffff", 0.72)
+                + &Self::circle(12.0, 4.6, 0.7, &self.lit),
+        )
     }
 
     fn modem24(&self) -> String {
@@ -2209,10 +2284,11 @@ impl Pen {
             + &Self::circle(6.0, 17.2, 0.9, &self.lit)
             + &Self::circle(9.2, 17.2, 0.9, &self.lit)
             + &Self::circle(12.4, 17.2, 0.9, &self.lit);
-        m.defs
-            + &line("M7 13L5.5 5M17 13l1.5-8", &m.dark, 1.6, "round")
-            + &Self::clip("c1", &body, &inside)
-            + &inner_top_rim("1", &body, gr::HI, 0.34, 0.85, None)
+        m.finish(
+            line("M7 13L5.5 5M17 13l1.5-8", &m.dark, 1.6, "round")
+                + &Self::clip("c1", &body, &inside)
+                + &inner_top_rim("1", &body, gr::HI, 0.34, 0.85, None),
+        )
     }
 
     fn server24(&self) -> String {
@@ -2223,11 +2299,12 @@ impl Pen {
             sleds.push_str(&fill(&rr(7.5, y, 9.0, 3.0, 0.9), gr::INK));
             sleds.push_str(&Self::circle(15.0, y + 1.5, 0.75, &self.lit));
         }
-        m.defs
-            + &fill(&tower, &m.dark)
-            + &inner_top_rim("1", &tower, gr::HI, 0.34, 0.9, None)
-            + &sleds
-            + &fill(&rr(8.0, 18.0, 8.0, 1.1, 0.55), gr::INK)
+        m.finish(
+            fill(&tower, &m.dark)
+                + &inner_top_rim("1", &tower, gr::HI, 0.34, 0.9, None)
+                + &sleds
+                + &fill(&rr(8.0, 18.0, 8.0, 1.1, 0.55), gr::INK),
+        )
     }
 
     fn workgroup24(&self) -> String {
@@ -2243,21 +2320,22 @@ impl Pen {
             nodes.push_str(&inner_top_rim(&id, &bezel, gr::HI, 0.34, 0.7, None));
             nodes.push_str(&fill(&rr(x + 1.2, y + 1.2, 5.6, 3.6, 0.6), &m.screen));
         }
-        m.defs + &line("M12 9v3.5M6 15.5v-3h12v3", gr::DEEP, 1.4, "round") + &nodes
+        m.finish(line("M12 9v3.5M6 15.5v-3h12v3", gr::DEEP, 1.4, "round") + &nodes)
     }
 
     fn battery24(&self) -> String {
         let m = self.metal_defs24("bt2");
         let cap = rr(9.2, 2.0, 5.6, 2.6, 0.9);
         let body = rr(6.5, 4.2, 11.0, 17.8, 2.4);
-        m.defs
-            + &fill(&cap, &m.silver)
-            + &inner_top_rim("1", &cap, "#ffffff", 0.45, 0.8, None)
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("2", &body, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(8.2, 6.2, 7.6, 11.6, 1.2), gr::INK)
-            + &fill(&rr(8.9, 9.2, 6.2, 7.9, 0.8), &m.screen)
-            + &Self::circle(12.0, 19.9, 0.85, &self.lit)
+        m.finish(
+            fill(&cap, &m.silver)
+                + &inner_top_rim("1", &cap, "#ffffff", 0.45, 0.8, None)
+                + &fill(&body, &m.dark)
+                + &inner_top_rim("2", &body, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(8.2, 6.2, 7.6, 11.6, 1.2), gr::INK)
+                + &fill(&rr(8.9, 9.2, 6.2, 7.9, 0.8), &m.screen)
+                + &Self::circle(12.0, 19.9, 0.85, &self.lit),
+        )
     }
 
     fn ups24(&self) -> String {
@@ -2269,13 +2347,14 @@ impl Pen {
             outlets.push_str(&fill(&rr(9.6, y + 1.1, 1.2, 1.8, 0.4), gr::INK));
             outlets.push_str(&fill(&rr(13.2, y + 1.1, 1.2, 1.8, 0.4), gr::INK));
         }
-        m.defs
-            + &fill(&tower, &m.dark)
-            + &inner_top_rim("1", &tower, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(7.2, 4.0, 9.6, 4.2, 1.1), gr::INK)
-            + &fill(&rr(8.2, 5.4, 5.2, 1.4, 0.7), &m.screen)
-            + &Self::circle(15.2, 6.1, 0.75, &self.lit)
-            + &outlets
+        m.finish(
+            fill(&tower, &m.dark)
+                + &inner_top_rim("1", &tower, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(7.2, 4.0, 9.6, 4.2, 1.1), gr::INK)
+                + &fill(&rr(8.2, 5.4, 5.2, 1.4, 0.7), &m.screen)
+                + &Self::circle(15.2, 6.1, 0.75, &self.lit)
+                + &outlets,
+        )
     }
 
     fn cpu24(&self) -> String {
@@ -2289,13 +2368,13 @@ impl Pen {
             pins.push_str(&fill(&rr(2.0, pos, 3.0, 1.6, 0.5), &self.amber.base));
             pins.push_str(&fill(&rr(19.0, pos, 3.0, 1.6, 0.5), &self.amber.base));
         }
-        m.defs
-            + &pins
-            + &fill(&sub, &m.dark)
-            + &inner_top_rim("1", &sub, gr::HI, 0.34, 0.9, None)
-            + &fill(&ihs, &m.silver)
-            + &inner_top_rim("2", &ihs, "#ffffff", 0.50, 0.8, None)
-            + &fill("M6 18L7.8 18L6 16.2Z", &self.amber.light)
+        m.finish(
+            pins + &fill(&sub, &m.dark)
+                + &inner_top_rim("1", &sub, gr::HI, 0.34, 0.9, None)
+                + &fill(&ihs, &m.silver)
+                + &inner_top_rim("2", &ihs, "#ffffff", 0.50, 0.8, None)
+                + &fill("M6 18L7.8 18L6 16.2Z", &self.amber.light),
+        )
     }
 
     fn memory24(&self) -> String {
@@ -2311,7 +2390,7 @@ impl Pen {
         for x in [3.6, 5.8, 8.0, 10.2, 15.8, 18.0, 19.8] {
             inside.push_str(&fill(&rr(x, 15.8, 1.2, 2.6, 0.3), &self.amber.base));
         }
-        m.defs + &Self::clip("c1", pcb, &inside) + &inner_top_rim("1", pcb, gr::HI, 0.34, 0.9, None)
+        m.finish(Self::clip("c1", pcb, &inside) + &inner_top_rim("1", pcb, gr::HI, 0.34, 0.9, None))
     }
 
     fn audio_card24(&self) -> String {
@@ -2333,12 +2412,13 @@ impl Pen {
     fn touchpad24(&self) -> String {
         let m = self.metal_defs24("tp2");
         let frame = rr(2.0, 2.0, 20.0, 20.0, 3.2);
-        m.defs
-            + &fill(&frame, &m.silver)
-            + &inner_top_rim("1", &frame, "#ffffff", 0.55, 0.9, None)
-            + &fill(&rr(3.6, 3.6, 16.8, 16.8, 2.0), &m.dark)
-            + &Self::stroke_op("M3.6 16.2H20.4M12 16.2V20.4", gr::INK, 0.50, 0.9)
-            + &Self::stroke_op("M3.6 17.0H20.4", "#ffffff", 0.15, 0.5)
+        m.finish(
+            fill(&frame, &m.silver)
+                + &inner_top_rim("1", &frame, "#ffffff", 0.55, 0.9, None)
+                + &fill(&rr(3.6, 3.6, 16.8, 16.8, 2.0), &m.dark)
+                + &Self::stroke_op("M3.6 16.2H20.4M12 16.2V20.4", gr::INK, 0.50, 0.9)
+                + &Self::stroke_op("M3.6 17.0H20.4", "#ffffff", 0.15, 0.5),
+        )
     }
 
     fn dialpad24(&self) -> String {
@@ -2355,39 +2435,41 @@ impl Pen {
                 }
             }
         }
-        m.defs
-            + &fill(&chassis, &m.dark)
-            + &inner_top_rim("1", &chassis, gr::HI, 0.34, 0.9, None)
-            + &keys
+        m.finish(
+            fill(&chassis, &m.dark)
+                + &inner_top_rim("1", &chassis, gr::HI, 0.34, 0.9, None)
+                + &keys,
+        )
     }
 
     fn television24(&self) -> String {
         let m = self.metal_defs24("tv2");
         let bezel = rr(2.0, 4.0, 20.0, 13.8, 1.8);
-        m.defs
-            + &line(
+        m.finish(
+            line(
                 "M7.4 17.4L5.2 20.4M16.6 17.4L18.8 20.4",
                 &m.silver,
                 1.6,
                 "round",
-            )
-            + &fill(&bezel, &m.dark)
-            + &inner_top_rim("1", &bezel, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(3.0, 5.0, 18.0, 11.6, 0.9), &m.screen)
+            ) + &fill(&bezel, &m.dark)
+                + &inner_top_rim("1", &bezel, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(3.0, 5.0, 18.0, 11.6, 0.9), &m.screen),
+        )
     }
 
     fn pda24(&self) -> String {
         let m = self.metal_defs24("pd2");
         let body = rr(5.2, 2.0, 12.8, 20.0, 2.6);
-        m.defs
-            + &fill(&rr(17.4, 4.5, 1.8, 13.5, 0.9), &m.silver)
-            + &fill(&body, &m.dark)
-            + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(6.8, 4.2, 9.6, 9.8, 1.1), &m.screen)
-            + &Self::circle(11.6, 17.8, 2.2, &m.silver)
-            + &Self::circle(11.6, 17.8, 0.9, &m.dark)
-            + &Self::circle(7.6, 17.8, 0.9, &m.silver)
-            + &Self::circle(15.6, 17.8, 0.9, &m.silver)
+        m.finish(
+            fill(&rr(17.4, 4.5, 1.8, 13.5, 0.9), &m.silver)
+                + &fill(&body, &m.dark)
+                + &inner_top_rim("1", &body, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(6.8, 4.2, 9.6, 9.8, 1.1), &m.screen)
+                + &Self::circle(11.6, 17.8, 2.2, &m.silver)
+                + &Self::circle(11.6, 17.8, 0.9, &m.dark)
+                + &Self::circle(7.6, 17.8, 0.9, &m.silver)
+                + &Self::circle(15.6, 17.8, 0.9, &m.silver),
+        )
     }
 
     fn network_wired24(&self) -> String {
@@ -2398,13 +2480,14 @@ impl Pen {
         for x in [7.8, 10.0, 12.2, 14.4] {
             pins.push_str(&fill(&rr(x, 6.5, 1.1, 3.6, 0.3), &self.amber.base));
         }
-        m.defs
-            + &fill(&plate, &m.dark)
-            + &inner_top_rim("1", &plate, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(4.5, 4.5, 15.0, 15.0, 2.0), &m.silver)
-            + &fill(socket, gr::INK)
-            + &pins
-            + &Self::circle(16.8, 17.0, 0.95, &self.lit)
+        m.finish(
+            fill(&plate, &m.dark)
+                + &inner_top_rim("1", &plate, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(4.5, 4.5, 15.0, 15.0, 2.0), &m.silver)
+                + &fill(socket, gr::INK)
+                + &pins
+                + &Self::circle(16.8, 17.0, 0.95, &self.lit),
+        )
     }
 
     fn network_wireless24(&self) -> String {
@@ -2412,12 +2495,13 @@ impl Pen {
         let disc = circ(12.0, 12.0, 10.0);
         let arc1 = arc_band(12.0, 16.4, 4.6, 1.5, -135.0, -45.0);
         let arc2 = arc_band(12.0, 16.4, 8.4, 1.5, -135.0, -45.0);
-        m.defs
-            + &fill(&disc, &m.dark)
-            + &inner_top_rim("1", &disc, gr::HI, 0.34, 0.9, None)
-            + &fill(&arc1, &m.screen)
-            + &fill(&arc2, &m.screen)
-            + &fill(&circ(12.0, 16.4, 1.5), &m.screen)
+        m.finish(
+            fill(&disc, &m.dark)
+                + &inner_top_rim("1", &disc, gr::HI, 0.34, 0.9, None)
+                + &fill(&arc1, &m.screen)
+                + &fill(&arc2, &m.screen)
+                + &fill(&circ(12.0, 16.4, 1.5), &m.screen),
+        )
     }
 
     fn network_vpn24(&self) -> String {
@@ -2431,18 +2515,19 @@ impl Pen {
             "M12 4.1L18.1 6.4V11.8C18.1 15.7 15.3 18.5 12 19.8",
             "C8.7 18.5 5.9 15.7 5.9 11.8V6.4Z",
         );
-        m.defs
-            + &fill(shield, &m.dark)
-            + &inner_top_rim("1", shield, gr::HI, 0.34, 0.9, None)
-            + &Self::stroke_op(inner, &m.silver, 0.85, 1.0)
-            + &line(
-                "M9.8 11.5V9.8A2.2 2.2 0 0 1 14.2 9.8V11.5",
-                &m.silver,
-                1.3,
-                "round",
-            )
-            + &fill(&rr(8.4, 11.2, 7.2, 5.6, 1.2), &m.screen)
-            + &Self::circle(12.0, 13.8, 0.9, gr::INK)
+        m.finish(
+            fill(shield, &m.dark)
+                + &inner_top_rim("1", shield, gr::HI, 0.34, 0.9, None)
+                + &Self::stroke_op(inner, &m.silver, 0.85, 1.0)
+                + &line(
+                    "M9.8 11.5V9.8A2.2 2.2 0 0 1 14.2 9.8V11.5",
+                    &m.silver,
+                    1.3,
+                    "round",
+                )
+                + &fill(&rr(8.4, 11.2, 7.2, 5.6, 1.2), &m.screen)
+                + &Self::circle(12.0, 13.8, 0.9, gr::INK),
+        )
     }
 
     fn network_card24(&self) -> String {
@@ -2470,16 +2555,17 @@ impl Pen {
     fn media_tape24(&self) -> String {
         let m = self.metal_defs24("ta2");
         let shell = rr(2.0, 5.0, 20.0, 14.0, 2.4);
-        m.defs
-            + &fill(&shell, &m.dark)
-            + &inner_top_rim("1", &shell, gr::HI, 0.34, 0.9, None)
-            + &fill(&rr(4.2, 8.2, 15.6, 7.6, 1.8), gr::INK)
-            + &Self::stroke_op("M8.5 14.4H15.5", gr::LIGHT, 0.55, 1.0)
-            + &Self::circle(8.5, 12.0, 2.6, &m.silver)
-            + &Self::circle(8.5, 12.0, 1.1, gr::INK)
-            + &Self::circle(15.5, 12.0, 2.6, &m.silver)
-            + &Self::circle(15.5, 12.0, 1.1, gr::INK)
-            + &fill_with("M6.8 17.2H17.2L18 19H6Z", gr::INK, r#" opacity="0.50""#)
+        m.finish(
+            fill(&shell, &m.dark)
+                + &inner_top_rim("1", &shell, gr::HI, 0.34, 0.9, None)
+                + &fill(&rr(4.2, 8.2, 15.6, 7.6, 1.8), gr::INK)
+                + &Self::stroke_op("M8.5 14.4H15.5", gr::LIGHT, 0.55, 1.0)
+                + &Self::circle(8.5, 12.0, 2.6, &m.silver)
+                + &Self::circle(8.5, 12.0, 1.1, gr::INK)
+                + &Self::circle(15.5, 12.0, 2.6, &m.silver)
+                + &Self::circle(15.5, 12.0, 1.1, gr::INK)
+                + &fill_with("M6.8 17.2H17.2L18 19H6Z", gr::INK, r#" opacity="0.50""#),
+        )
     }
 
     fn harddisk_ieee1394_24(&self) -> String {
@@ -2493,9 +2579,10 @@ impl Pen {
             + &line("M6.4 12.1L8.1 10.4", gr::MID_DARK, 1.0, "round")
             + &fill("M12.1 10L13.4 11.3L12.1 12.6L10.8 11.3Z", gr::MID_DARK)
             + &Self::circle(18.2, 13.8, 1.0, &self.lit);
-        m.defs
-            + &Self::clip("c1", &outer, &inside)
-            + &inner_top_rim("1", &outer, gr::HI, 0.34, 0.9, None)
+        m.finish(
+            Self::clip("c1", &outer, &inside)
+                + &inner_top_rim("1", &outer, gr::HI, 0.34, 0.9, None),
+        )
     }
 
     fn devices24(&self) -> Vec<(&'static str, String)> {

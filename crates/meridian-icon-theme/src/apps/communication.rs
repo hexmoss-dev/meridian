@@ -66,6 +66,7 @@ pub const LINKS: &[AliasGroup] = &[
     (
         "proton-mail",
         &[
+            "me.proton.Mail",
             "protonmail-bridge",
             "ch.protonmail.protonmail-bridge",
             "ProtonMail_Bridge",
@@ -121,11 +122,22 @@ pub const LINKS: &[AliasGroup] = &[
 
 /// Returns the 30 canonical communication, chat, mail, and feed app icons.
 pub fn icons() -> Vec<AppIcon> {
-    let violet = Tones::app("violet");
     let amber = Tones::app("amber");
     vec![
-        ("discord", discord_mascot(&violet)),
-        ("discord-canary", discord_mascot(&amber)),
+        (
+            "discord",
+            discord_mascot("#7c87f7", "#5865f2", "#434ec1", "#252c72", "#e8eafe"),
+        ),
+        (
+            "discord-canary",
+            discord_mascot(
+                &amber.light,
+                &amber.base,
+                &amber.deep,
+                &amber.ink,
+                &amber.pale,
+            ),
+        ),
         ("vesktop", vesktop()),
         ("telegram", telegram()),
         ("signal-desktop", signal_desktop()),
@@ -261,13 +273,24 @@ fn slack_drop(x: f64, y: f64, size: f64, sharp_corner: u8) -> String {
     )
 }
 
-fn discord_mascot(tones: &Tones) -> String {
-    const BODY: &str = "M19 12.2C23.5 11.4 27.8 11.4 32 11.8C36.2 11.4 40.5 11.4 45 12.2C48.8 12.9 51.8 14.5 53.5 16.5C56.2 22.8 57.6 30.2 57.8 38.4C57.9 42 56.2 45.2 53 47.4C49.4 49.8 45.6 51.2 41.4 52.2C40.5 52.4 39.6 51.9 39.2 51.1L37.8 48.2C35.9 48.7 34 49 32 49C30 49 28.1 48.7 26.2 48.2L24.8 51.1C24.4 51.9 23.5 52.4 22.6 52.2C18.4 51.2 14.6 49.8 11 47.4C7.8 45.2 6.1 42 6.2 38.4C6.4 30.2 7.8 22.8 10.5 16.5C12.2 14.5 15.2 12.9 19 12.2Z";
-    let shell = satin_shape("dc", BODY, &tones.light, &tones.deep, &tones.ink);
-    let eye_grad = vgrad("dce", "#ffffff", &tones.pale);
-    let ink = &tones.ink;
+fn discord_mascot(top: &str, mid: &str, bottom: &str, ink: &str, pale: &str) -> String {
+    const BODY: &str = concat!(
+        "M21.4 12.2C25.0 13.0 28.5 13.4 32.0 13.4C35.5 13.4 39.0 13.0 42.6 12.2",
+        "C45.2 11.7 48.0 12.3 50.4 13.6C52.6 14.8 54.1 16.3 54.9 18.0",
+        "C57.2 23.6 58.6 31.0 58.7 39.2C58.8 42.8 57.1 45.8 53.9 48.0",
+        "C50.4 50.4 46.5 51.9 42.2 52.6C41.0 52.8 39.9 52.2 39.3 51.2",
+        "L37.4 48.0Q36.7 46.8 35.4 46.5C34.3 46.3 33.2 46.1 32.0 46.1",
+        "C30.8 46.1 29.7 46.3 28.6 46.5Q27.3 46.8 26.6 48.0L24.7 51.2",
+        "C24.1 52.2 23.0 52.8 21.8 52.6C17.5 51.9 13.6 50.4 10.1 48.0",
+        "C6.9 45.8 5.2 42.8 5.3 39.2C5.4 31.0 6.8 23.6 9.1 18.0",
+        "C9.9 16.3 11.4 14.8 13.6 13.6C16.0 12.3 18.8 11.7 21.4 12.2Z",
+    );
+    let body_grad = vgrad3("dc", top, mid, bottom);
+    let rim = inner_top_rim("dc", BODY, "#ffffff", 0.36, 1.5, None);
+    let contour = subtle_contour_stroke("dc", BODY, ink, 0.10, 0.30, 0.75, None);
+    let eye_grad = vgrad("dce", "#ffffff", pale);
     format!(
-        r#"{shell}{eye_grad}<path d="M18.8 43.2C23.0 45.4 27.4 46.4 32 46.4C36.6 46.4 41.0 45.4 45.2 43.2" fill="none" stroke="{ink}" stroke-opacity="0.22" stroke-width="1.6" stroke-linecap="round"/><g fill="{ink}" opacity="0.24" transform="translate(0 1.2)"><ellipse cx="23.2" cy="34.2" rx="4.4" ry="5.1"/><ellipse cx="40.8" cy="34.2" rx="4.4" ry="5.1"/></g><ellipse cx="23.2" cy="34.2" rx="4.4" ry="5.1" fill="url(#dce)"/><ellipse cx="40.8" cy="34.2" rx="4.4" ry="5.1" fill="url(#dce)"/>"#
+        r#"{body_grad}{eye_grad}<path d="{BODY}" fill="url(#dc)"/>{rim}{contour}<g fill="{ink}" opacity="0.22" transform="translate(0 1.2)"><circle cx="22.6" cy="33.0" r="5.0"/><circle cx="41.4" cy="33.0" r="5.0"/></g><circle cx="22.6" cy="33.0" r="5.0" fill="url(#dce)"/><circle cx="41.4" cy="33.0" r="5.0" fill="url(#dce)"/>"#
     )
 }
 
@@ -565,7 +588,7 @@ fn betterbird() -> String {
     let glow_grad = vgrad("bbg", &amber.pale, &amber.light);
     let (gr_ink, gr_deep, orange_ink) = (gr::INK, gr::DEEP, &orange.ink);
     format!(
-        r#"<defs><clipPath id="bbmc"><path d="{medallion}"/></clipPath><clipPath id="bbfc"><path d="{BB_PHOENIX}"/></clipPath></defs>{silver}{dish_grad}{phoenix_grad}{glow_grad}<path d="{medallion}" fill="url(#bbm)"/>{med_rim}<path d="{dish}" fill="url(#bbd)" opacity="0.65"/><path d="{dish}" fill="none" stroke="{gr_deep}" stroke-opacity="0.22" stroke-width="0.9"/>{med_contour}<g transform="translate(32 32) scale(0.84) translate(-32 -32)"><path d="{BB_PHOENIX}" fill="{gr_ink}" opacity="0.20" transform="translate(0 1.4)"/><g clip-path="url(#bbfc)"><path d="{BB_PHOENIX}" fill="url(#bbf)"/><path d="{BB_CORE_GLOW}" fill="url(#bbg)" opacity="0.56"/></g>{phoenix_rim}{phoenix_contour}<circle cx="33.2" cy="19.2" r="0.9" fill="{orange_ink}"/></g>"#
+        r#"<defs><clipPath id="bbfc"><path d="{BB_PHOENIX}"/></clipPath></defs>{silver}{dish_grad}{phoenix_grad}{glow_grad}<path d="{medallion}" fill="url(#bbm)"/>{med_rim}<path d="{dish}" fill="url(#bbd)" opacity="0.65"/><path d="{dish}" fill="none" stroke="{gr_deep}" stroke-opacity="0.22" stroke-width="0.9"/>{med_contour}<g transform="translate(32 32) scale(0.84) translate(-32 -32)"><path d="{BB_PHOENIX}" fill="{gr_ink}" opacity="0.20" transform="translate(0 1.4)"/><g clip-path="url(#bbfc)"><path d="{BB_PHOENIX}" fill="url(#bbf)"/><path d="{BB_CORE_GLOW}" fill="url(#bbg)" opacity="0.56"/></g>{phoenix_rim}{phoenix_contour}<circle cx="33.2" cy="19.2" r="0.9" fill="{orange_ink}"/></g>"#
     )
 }
 

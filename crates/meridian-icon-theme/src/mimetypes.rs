@@ -6,8 +6,8 @@ use std::io;
 
 use crate::{
     draw::{
-        circ, fill, fill_with, float, folded, inner_top_rim, involute_gear, line, num,
-        optical_play_triangle, pdf_trefoil, rect, rounded, rr, subtle_contour_stroke, svg,
+        circ, fill, fill_with, float, folded, involute_gear, line, num, optical_play_triangle,
+        pdf_trefoil, rect, rounded, rr, subtle_contour_stroke, svg,
     },
     marks::rounded_poly,
     pixels,
@@ -80,7 +80,7 @@ const TYPES: [(&str, &str, &str); 52] = [
 
 const TEMPLATES: [&str; 4] = ["document", "spreadsheet", "presentation", "drawing"];
 
-const LINKS: [(&str, &[&str]); 37] = [
+const LINKS: [(&str, &[&str]); 41] = [
     (
         "text-x-script",
         &[
@@ -91,13 +91,16 @@ const LINKS: [(&str, &[&str]); 37] = [
             "text-x-objcsrc",
             "text-x-objc++src",
             "text-rust",
+            "text-x-rust",
             "text-x-python",
             "text-x-python3",
+            "application-x-python",
             "application-x-shellscript",
             "text-x-java",
             "text-x-go",
             "application-javascript",
             "application-typescript",
+            "text-x-typescript",
             "text-css",
             "text-html",
             "text-x-makefile",
@@ -132,6 +135,15 @@ const LINKS: [(&str, &[&str]); 37] = [
             "text-x-justfile",
             "text-x-toml",
             "application-toml",
+            "text-x-nix",
+            "application-x-nix",
+            "text-x-dockerfile",
+            "application-x-dockerfile",
+            "text-x-swift",
+            "text-x-groovy",
+            "text-x-hcl",
+            "text-x-proto",
+            "text-x-graphql",
         ],
     ),
     (
@@ -142,9 +154,22 @@ const LINKS: [(&str, &[&str]); 37] = [
             "text-x-copying",
             "text-x-changelog",
             "text-x-authors",
+            "text-x-ini",
+            "text-x-cfg",
+            "text-x-install",
         ],
     ),
-    ("application-x-generic", &["text-x-preview"]),
+    (
+        "application-x-generic",
+        &[
+            "text-x-preview",
+            "application-octet-stream",
+            "unknown",
+            "application-x-zerosize",
+        ],
+    ),
+    ("application-x-executable", &["application-wasm"]),
+    ("application-x-sharedlib", &["application-x-object"]),
     (
         "package-x-generic",
         &[
@@ -169,6 +194,11 @@ const LINKS: [(&str, &[&str]); 37] = [
             "application-x-archive",
             "application-x-cpio",
             "application-x-cab",
+            "application-vnd.ms-cab-compressed",
+            "application-x-lz4",
+            "application-x-lha",
+            "application-x-ace",
+            "application-x-zoo",
             "application-x-addon",
             "x-package-repository",
         ],
@@ -205,19 +235,26 @@ const LINKS: [(&str, &[&str]); 37] = [
         ],
     ),
     ("x-office-calendar", &["text-calendar", "text-vcalendar"]),
-    ("x-office-address-book", &["x-office-addressbook"]),
+    (
+        "x-office-address-book",
+        &["x-office-addressbook", "text-vcard", "text-x-vcard"],
+    ),
     (
         "audio-x-generic",
         &[
             "audio-mpeg",
             "audio-mp3",
+            "audio-x-mp3",
             "audio-flac",
             "audio-x-flac",
             "audio-ogg",
             "audio-x-vorbis+ogg",
             "audio-mp4",
+            "audio-wav",
             "audio-x-wav",
             "audio-aac",
+            "audio-opus",
+            "audio-x-opus",
             "audio-x-opus+ogg",
             "application-ogg",
             "audio-x-matroska",
@@ -234,6 +271,10 @@ const LINKS: [(&str, &[&str]); 37] = [
             "video-quicktime",
             "video-x-msvideo",
             "video-ogg",
+            "video-x-flv",
+            "video-x-ogm+ogg",
+            "video-mp2t",
+            "video-3gpp",
         ],
     ),
     (
@@ -249,7 +290,14 @@ const LINKS: [(&str, &[&str]); 37] = [
             "image-vnd.microsoft.icon",
             "image-avif",
             "image-heif",
+            "image-jxl",
             "image-x-xcf",
+            "image-vnd.adobe.photoshop",
+            "image-x-raw",
+            "image-x-adobe-dng",
+            "image-x-canon-cr2",
+            "image-x-nikon-nef",
+            "image-x-sony-arw",
             "application-x-krita",
         ],
     ),
@@ -258,7 +306,10 @@ const LINKS: [(&str, &[&str]); 37] = [
         &[
             "application-x-font-ttf",
             "application-x-font-otf",
+            "application-x-font-type1",
             "application-font-woff",
+            "application-x-font-woff",
+            "application-x-font-woff2",
             "font-ttf",
             "font-otf",
             "font-woff",
@@ -270,6 +321,7 @@ const LINKS: [(&str, &[&str]); 37] = [
         &[
             "application-pkix-cert",
             "application-x-x509-ca-cert",
+            "application-x-x509-user-cert",
             "application-x-pkcs12",
             "application-pkcs12",
         ],
@@ -279,6 +331,8 @@ const LINKS: [(&str, &[&str]); 37] = [
         &[
             "model",
             "model-stl",
+            "model-obj",
+            "model-x-wavefront-obj",
             "model-gltf+json",
             "model-gltf-binary",
             "application-x-blender",
@@ -303,6 +357,7 @@ const LINKS: [(&str, &[&str]); 37] = [
         "application-x-cd-image",
         &[
             "application-x-iso",
+            "application-x-iso9660-image",
             "application-vnd.efi.iso",
             "application-vnd.efi.img",
             "application-x-raw-disk-image",
@@ -311,7 +366,18 @@ const LINKS: [(&str, &[&str]); 37] = [
         ],
     ),
     ("application-x-java-archive", &["application-x-jar"]),
-    ("application-yaml", &["text-x-yaml", "application-x-yaml"]),
+    (
+        "application-x-ms-dos-executable",
+        &[
+            "application-x-msdownload",
+            "application-vnd.microsoft.portable-executable",
+            "application-x-msi",
+        ],
+    ),
+    (
+        "application-yaml",
+        &["text-yaml", "text-x-yaml", "application-x-yaml"],
+    ),
     (
         "application-xml",
         &[
@@ -340,7 +406,12 @@ const LINKS: [(&str, &[&str]); 37] = [
     ),
     (
         "application-epub+zip",
-        &["application-x-mobipocket-ebook", "image-vnd.djvu"],
+        &[
+            "application-x-mobipocket-ebook",
+            "application-vnd.amazon.mobi8-ebook",
+            "application-x-fictionbook+xml",
+            "image-vnd.djvu",
+        ],
     ),
     (
         "application-vnd.comicbook+zip",
@@ -352,7 +423,13 @@ const LINKS: [(&str, &[&str]); 37] = [
     ),
     (
         "application-x-subrip",
-        &["application-x-srt", "text-x-ssa", "text-x-subviewer"],
+        &[
+            "application-x-srt",
+            "text-x-subrip",
+            "text-vtt",
+            "text-x-ssa",
+            "text-x-subviewer",
+        ],
     ),
     (
         "audio-x-mpegurl",
@@ -387,7 +464,11 @@ const LINKS: [(&str, &[&str]); 37] = [
             "application-x-virtualbox-ova",
         ],
     ),
-    ("../places/folder", &["inode-directory"]),
+    (
+        "../places/folder",
+        &["inode-directory", "inode-mount-point"],
+    ),
+    ("../places/user-trash", &["application-x-trash"]),
 ];
 
 struct SheetPalette<'a> {
@@ -430,7 +511,6 @@ fn sheet64(palette: &SheetPalette<'_>, content: &str, dashed: bool) -> String {
     let fold_path = "M39 5.5L52.5 19H43.2C39.91 19 39 18.09 39 14.8Z";
     let curl = "M39 14.8H47.8L52 19V23.6H43.4C39.6 23.6 39 20.6 39 16.2Z";
     let crease = "M39 6V14.8C39 18.09 39.91 19 43.2 19H52";
-    let rim = inner_top_rim("m", &sheet, "#ffffff", 0.50, 1.5, None);
     let contour = subtle_contour_stroke("m", &sheet, deep, 0.14, 0.28, 0.8, None);
     let dash = if dashed {
         let inset = folded(12.75, 6.75, 38.5, 50.5, 5.75, 12.5);
@@ -441,7 +521,7 @@ fn sheet64(palette: &SheetPalette<'_>, content: &str, dashed: bool) -> String {
         String::new()
     };
     format!(
-        r#"<defs><linearGradient id="ms" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pale}"/><stop offset="100%" stop-color="{page}"/></linearGradient><linearGradient id="mf" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="{fold}"/><stop offset="85%" stop-color="{page}"/></linearGradient><linearGradient id="mcs" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{ink}" stop-opacity="0.14"/><stop offset="45%" stop-color="{ink}" stop-opacity="0.13"/><stop offset="100%" stop-color="{ink}" stop-opacity="0"/></linearGradient><clipPath id="mcp"><path d="{sheet}"/></clipPath></defs><g clip-path="url(#mcp)"><path d="{sheet}" fill="url(#ms)"/>{content}{rim}{dash}<path d="{curl}" fill="url(#mcs)"/><path d="{fold_path}" fill="url(#mf)"/><path d="{crease}" fill="none" stroke="{deep}" stroke-opacity="0.10" stroke-width="0.65" stroke-linejoin="round"/></g>{contour}"#
+        r##"<defs><linearGradient id="ms" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pale}"/><stop offset="100%" stop-color="{page}"/></linearGradient><linearGradient id="mf" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="{fold}"/><stop offset="85%" stop-color="{page}"/></linearGradient><linearGradient id="mcs" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{ink}" stop-opacity="0.14"/><stop offset="45%" stop-color="{ink}" stop-opacity="0.13"/><stop offset="100%" stop-color="{ink}" stop-opacity="0"/></linearGradient><linearGradient id="rgm" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.5"/><stop offset="38%" stop-color="#ffffff" stop-opacity="0"/></linearGradient><clipPath id="mcp"><path d="{sheet}"/></clipPath></defs><g clip-path="url(#mcp)"><path d="{sheet}" fill="url(#ms)"/>{content}<path d="{sheet}" fill="none" stroke="url(#rgm)" stroke-width="1.5" stroke-linejoin="round"/>{dash}<path d="{curl}" fill="url(#mcs)"/><path d="{fold_path}" fill="url(#mf)"/><path d="{crease}" fill="none" stroke="{deep}" stroke-opacity="0.10" stroke-width="0.65" stroke-linejoin="round"/></g>{contour}"##
     )
 }
 
@@ -453,12 +533,12 @@ fn sheet24(palette: &SheetPalette<'_>, content: &str, dashed: bool) -> String {
         deep,
         ..
     } = *palette;
-    let sheet = folded(4.5, 2.5, 15.0, 19.0, 2.4, 4.8);
-    let fold_path = "M14.7 2.1L19.9 7.3H16.2C15.0 7.3 14.7 7.0 14.7 5.8Z";
-    let rim = inner_top_rim("m2", &sheet, "#ffffff", 0.42, 0.9, None);
-    let contour = subtle_contour_stroke("m2", &sheet, deep, 0.12, 0.24, 0.5, None);
+    let sheet = folded(4.0, 2.0, 16.0, 20.0, 2.5, 5.0);
+    let fold_path = "M15 2L20 7H16.4C15.3 7 15 6.7 15 5.6Z";
+    let contour_path = folded(4.5, 2.5, 15.0, 19.0, 2.0, 4.7);
+    let contour = subtle_contour_stroke("m2", &contour_path, deep, 0.12, 0.24, 1.0, None);
     let dash = if dashed {
-        let inset = folded(5.0, 3.0, 14.0, 18.0, 1.9, 4.4);
+        let inset = folded(4.5, 2.5, 15.0, 19.0, 2.0, 4.6);
         format!(
             r#"<path d="{inset}" fill="none" stroke="{fold}" stroke-width="1" stroke-dasharray="2 1.3"/>"#
         )
@@ -466,13 +546,15 @@ fn sheet24(palette: &SheetPalette<'_>, content: &str, dashed: bool) -> String {
         String::new()
     };
     format!(
-        r#"<defs><linearGradient id="ms2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pale}"/><stop offset="100%" stop-color="{page}"/></linearGradient><clipPath id="mcp2"><path d="{sheet}"/></clipPath></defs><g clip-path="url(#mcp2)"><path d="{sheet}" fill="url(#ms2)"/>{content}{rim}{dash}<path d="{fold_path}" fill="{fold}"/></g>{contour}"#
+        r##"<defs><linearGradient id="ms2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{pale}"/><stop offset="100%" stop-color="{page}"/></linearGradient><linearGradient id="rgm2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.42"/><stop offset="38%" stop-color="#ffffff" stop-opacity="0"/></linearGradient><clipPath id="mcp2"><path d="{sheet}"/></clipPath></defs><g clip-path="url(#mcp2)"><path d="{sheet}" fill="url(#ms2)"/>{content}<path d="{sheet}" fill="none" stroke="url(#rgm2)" stroke-width="0.9" stroke-linejoin="round"/>{dash}<path d="{fold_path}" fill="{fold}"/></g>{contour}"##
     )
 }
 
-fn sheet16(page: &str, fold: &str) -> String {
+fn sheet16(page: &str, fold: &str, deep: &str) -> String {
+    let sheet = folded(3.0, 1.0, 10.0, 14.0, 1.5, 3.0);
+    let contour = folded(3.5, 1.5, 9.0, 13.0, 1.0, 2.7);
     format!(
-        r#"<path d="M4.5 1.5H9.5L12.5 4.5V13.5a1 1 0 0 1-1 1H4.5a1 1 0 0 1-1-1V2.5a1 1 0 0 1 1-1Z" fill="{page}"/><path d="M9.5 1.5V4.5H12.5Z" fill="{fold}"/>"#
+        r#"<path d="{sheet}" fill="{page}"/><path d="M10 1V4H13Z" fill="{fold}"/><path d="{contour}" fill="none" stroke="{deep}" stroke-opacity="0.22" stroke-width="1" stroke-linejoin="round"/>"#
     )
 }
 
@@ -1754,14 +1836,14 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
                     page,
                 )
         }
-        "font" => stroked("M5 13l2.25-5.75h.5L10 13M5.9 11.2h3.2", ink, 1.1),
+        "font" => stroked("M5 12.5l2.5-5.5h1L11 12.5M6 10.5h4", ink, 1.0),
         "executable" => {
-            box_(5.0, 7.0, 6.0, 5.0, 1.0, ink) + &stroked("M6.5 8.5L8 9.75 6.5 11", on_ink, 0.9)
+            box_(5.0, 7.0, 6.0, 5.0, 1.0, ink) + &stroked("M6.5 8.5L8 9.5 6.5 10.5", on_ink, 1.0)
         }
         "calendar" => {
             box_(5.0, 8.0, 6.0, 5.0, 0.0, ink)
                 + &plain("M6.5 6.5V8M9.5 6.5V8", None)
-                + &format!(r#"<path d="M5 9.5h6" stroke="{page}" stroke-width=".8"/>"#)
+                + &format!(r#"<path d="M5 9.5h6" stroke="{page}"/>"#)
         }
         "contacts" => {
             box_(5.0, 7.0, 6.0, 5.0, 1.0, ink)
@@ -1769,7 +1851,7 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
                 + &format!(r#"<path d="M9 8.5h1.5M9 10.5h1.5" stroke="{page}"/>"#)
         }
         "drawing" => {
-            stroked("M5 12C5.5 9 9 8 11 9", ink, 1.1)
+            stroked("M5 12C5.5 9 9 8 11 9", ink, 1.0)
                 + &box_(4.0, 11.0, 2.0, 2.0, 0.3, ink)
                 + &box_(10.0, 8.0, 2.0, 2.0, 0.3, ink)
         }
@@ -1788,7 +1870,7 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
         "symlink" => stroked(
             "M5.5 12.5c0-2.5 1.5-3.5 4-3.5M8.5 7.5L10 9l-1.5 1.5",
             ink,
-            1.1,
+            1.0,
         ),
         "model" => {
             filled("M8 7l3 1.7v3.5L8 13.9 5 12.2V8.7z", ink)
@@ -1796,35 +1878,35 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
         }
         "rpm" => {
             box_(4.0, 6.0, 8.0, 2.0, 0.5, ink)
-                + &box_(4.5, 8.5, 7.0, 4.5, 0.6, ink)
-                + &dot(8.0, 10.75, 1.3, page)
-                + &dot(8.0, 10.75, 0.55, ink)
+                + &box_(5.0, 9.0, 6.0, 4.0, 0.6, ink)
+                + &dot(8.0, 11.0, 1.3, page)
+                + &dot(8.0, 11.0, 0.55, ink)
         }
         "deb" => {
             box_(4.0, 6.0, 8.0, 2.0, 0.5, ink)
-                + &box_(4.5, 8.5, 7.0, 4.5, 0.6, ink)
+                + &box_(5.0, 9.0, 6.0, 4.0, 0.6, ink)
                 + &stroked(
-                    "M8.2 10.8C8.2 10.1 7.2 10.1 7.2 10.9C7.2 11.8 8.8 12.1 9.3 11.1C9.8 10 8.6 9.2 7.3 9.5",
+                    "M8.2 11C8.2 10.3 7.2 10.3 7.2 11C7.2 11.9 8.8 12.1 9.2 11.2C9.6 10.2 8.5 9.5 7.3 9.7",
                     page,
-                    0.85,
+                    1.0,
                 )
         }
         "flatpak" => {
             filled("M8 6.5L11.5 8.5V12.5L8 14.5L4.5 12.5V8.5Z", ink)
                 + &filled("M8 7.3L10.6 8.8L8 10.3L5.4 8.8Z", page)
-                + &stroked("M5.2 10.8L8 12.4L10.8 10.8", page, 0.85)
+                + &stroked("M5.2 10.8L8 12.4L10.8 10.8", page, 1.0)
         }
         "appimage" => {
-            stroked("M8 10V6.5M6 8.3L8 6.3L10 8.3", ink, 1.1)
+            stroked("M8 10V6.5M6 8.5L8 6.5L10 8.5", ink, 1.0)
                 + &filled("M4.5 10L8 11.7L11.5 10V12.8L8 14.3L4.5 12.8Z", ink)
         }
         "iso" => {
             dot(8.0, 9.75, 3.3, ink)
-                + &stroked("M6 8.3A2.4 2.4 0 0 1 8.4 7.4", page, 0.8)
+                + &stroked("M6 8.3A2.4 2.4 0 0 1 8.4 7.4", page, 1.0)
                 + &dot(8.0, 9.75, 1.2, page)
         }
         "apk" => {
-            stroked("M6.3 8.2L5.3 6.7M9.7 8.2L10.7 6.7", ink, 0.9)
+            stroked("M6.3 8.2L5.3 6.7M9.7 8.2L10.7 6.7", ink, 1.0)
                 + &filled(
                     "M4.5 11.5A3.5 3.5 0 0 1 11.5 11.5V12.3A0.7 0.7 0 0 1 10.8 13H5.2A0.7 0.7 0 0 1 4.5 12.3Z",
                     ink,
@@ -1833,31 +1915,30 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
                 + &dot(9.4, 10.6, 0.65, page)
         }
         "jar" => {
-            stroked("M6.5 7.5V6.3M8.5 7.5V6.3", ink, 0.85)
-                + &stroked("M10 9.2H11.2A0.8 0.8 0 0 1 11.2 10.8H10", ink, 0.9)
+            stroked("M6.5 7.5V6.5M8.5 7.5V6.5", ink, 1.0)
+                + &stroked("M10 9.5H11A0.8 0.8 0 0 1 11 11H10", ink, 1.0)
                 + &filled(
                     "M4.8 8.5H10.2V11.2A1.8 1.8 0 0 1 8.4 12.8H6.6A1.8 1.8 0 0 1 4.8 11.2Z",
                     ink,
                 )
         }
         "exe" => {
-            box_(4.5, 6.5, 7.0, 6.5, 1.0, ink)
-                + &format!(r#"<path d="M8 6.5v6.5M4.5 9.75h7" stroke="{page}"/>"#)
+            box_(4.0, 6.0, 8.0, 7.0, 1.0, ink)
+                + &format!(r#"<path d="M8 6v7M4 9.5h8" stroke="{page}"/>"#)
         }
         "json" => {
             stroked(
                 "M6.8 6.8C5.6 6.8 5.6 7.8 5.6 8.6C5.6 9.3 5 9.75 4.5 9.75C5 9.75 5.6 10.2 5.6 10.9C5.6 11.7 5.6 12.7 6.8 12.7",
                 ink,
-                1.05,
+                1.0,
             ) + &stroked(
                 "M9.2 6.8C10.4 6.8 10.4 7.8 10.4 8.6C10.4 9.3 11 9.75 11.5 9.75C11 9.75 10.4 10.2 10.4 10.9C10.4 11.7 10.4 12.7 9.2 12.7",
                 ink,
-                1.05,
+                1.0,
             ) + &dot(8.0, 9.75, 0.9, ink)
         }
         "yaml" => {
-            plain("M4.5 7.5h4M6 9.5h2M6 11.5h2M9.5 9.5h2M9.5 11.5h1.5", None)
-                + &dot(9.7, 7.5, 0.65, ink)
+            plain("M5 7.5h3M6 9.5h2M6 11.5h2M9 9.5h2M9 11.5h2", None) + &dot(9.5, 7.5, 0.7, ink)
         }
         "xml" => {
             stroked(
@@ -1867,40 +1948,38 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
             ) + &filled("M8 8L9.6 9.75L8 11.5L6.4 9.75Z", ink)
         }
         "markdown" => {
-            box_(4.5, 6.5, 7.0, 1.8, 0.6, ink)
-                + &plain("M4.5 9.75h3.5M4.5 11.75h3", None)
-                + &stroked("M10 9v3.5M8.7 11.2L10 12.6L11.3 11.2", ink, 0.95)
+            box_(4.0, 6.0, 8.0, 2.0, 0.6, ink)
+                + &plain("M4 9.5h4M4 11.5h3", None)
+                + &stroked("M10.5 9v3.5M9 11L10.5 12.5L12 11", ink, 1.0)
         }
         "database" | "odf-db" => {
-            filled(
-                "M4.5 7.5A3.5 1.2 0 1 0 11.5 7.5A3.5 1.2 0 1 0 4.5 7.5Z",
-                ink,
-            ) + &filled(
-                "M4.5 8.8C4.5 9.8 11.5 9.8 11.5 8.8V10.4C11.5 11.4 4.5 11.4 4.5 10.4Z",
-                ink,
-            ) + &filled(
-                "M4.5 11.2C4.5 12.2 11.5 12.2 11.5 11.2V12.6C11.5 13.6 4.5 13.6 4.5 12.6Z",
-                ink,
-            )
+            filled("M4 7.5A4 1.2 0 1 0 12 7.5A4 1.2 0 1 0 4 7.5Z", ink)
+                + &filled(
+                    "M4 8.8C4 9.8 12 9.8 12 8.8V10.4C12 11.4 4 11.4 4 10.4Z",
+                    ink,
+                )
+                + &filled(
+                    "M4 11.2C4 12.2 12 12.2 12 11.2V12.6C12 13.6 4 13.6 4 12.6Z",
+                    ink,
+                )
         }
         "patch" => {
-            stroked("M5.8 7.2v2.6M4.5 8.5h2.6M4.5 11.5h2.6", ink, 0.95)
-                + &plain("M8.5 8.5h3M8.5 11.5h3", None)
+            stroked("M5.5 7v3M4 8.5h3M4 11.5h3", ink, 1.0) + &plain("M8 8.5h4M8 11.5h4", None)
         }
         "log" => {
-            dot(6.2, 9.75, 2.1, ink)
-                + &stroked("M6.2 8.6V9.8L7.1 10.3", page, 0.75)
-                + &plain("M9.3 8h2.2M9.3 9.75h1.8M9.3 11.5h2.2", None)
+            dot(6.0, 10.0, 2.0, ink)
+                + &stroked("M6 9V10L7 10.5", page, 1.0)
+                + &plain("M9 8.5h3M9 10.5h2M9 12.5h3", None)
         }
         "systemd" => {
-            stroked("M6 7H4.7V12.5H6M10 7H11.3V12.5H10", ink, 1.0) + &dot(8.0, 9.75, 1.5, ink)
+            stroked("M6 7.5H4.5V12.5H6M10 7.5H11.5V12.5H10", ink, 1.0) + &dot(8.0, 10.0, 1.5, ink)
         }
-        "tex" => stroked("M10.5 7.5V6.7H5.5L8.4 9.75L5.5 12.8H10.5V12", ink, 1.05),
+        "tex" => stroked("M10.5 7.5V6.5H5.5L8.5 9.5L5.5 12.5H10.5V11.5", ink, 1.0),
         "po" => {
-            fill_with(&rounded(7.0, 6.5, 4.5, 3.5, 1.0), ink, r#" opacity="0.55""#)
-                + &box_(4.5, 8.5, 5.0, 3.8, 1.0, ink)
+            fill_with(&rounded(7.0, 6.0, 5.0, 4.0, 1.0), ink, r#" opacity="0.55""#)
+                + &box_(4.0, 8.0, 5.0, 4.0, 1.0, ink)
                 + &filled("M5.5 12L4.8 13.4L6.8 12.2Z", ink)
-                + &format!(r#"<path d="M5.7 10.4h2.6" stroke="{page}" stroke-width="0.9"/>"#)
+                + &format!(r#"<path d="M5 10.5h3" stroke="{page}"/>"#)
         }
         "hex" => [
             (0, 0, true),
@@ -1915,9 +1994,9 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
         ]
         .into_iter()
         .map(|(col, row, solid)| {
-            let x = 4.5 + f64::from(col) * 2.5;
-            let y = 6.5 + f64::from(row) * 2.3;
-            let tile = rounded(x, y, 1.9, 1.8, 0.4);
+            let x = 4.0 + f64::from(col) * 3.0;
+            let y = 6.0 + f64::from(row) * 3.0;
+            let tile = rounded(x, y, 2.0, 2.0, 0.4);
             if solid {
                 fill(&tile, ink)
             } else {
@@ -1927,46 +2006,44 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
         .collect(),
         "ebook" => {
             filled(
-                "M4.5 7.5C6 7 7.2 7.3 8 8.2V12.8C7.2 12 6 11.7 4.5 12.2Z",
+                "M4 7.5C5.8 7 7.1 7.3 8 8.2V12.8C7.1 12 5.8 11.7 4 12.2Z",
                 ink,
             ) + &filled(
-                "M11.5 7.5C10 7 8.8 7.3 8 8.2V12.8C8.8 12 10 11.7 11.5 12.2Z",
+                "M12 7.5C10.2 7 8.9 7.3 8 8.2V12.8C8.9 12 10.2 11.7 12 12.2Z",
                 ink,
-            ) + &format!(r#"<path d="M8 8.2v4.6" stroke="{page}" stroke-width="0.9"/>"#)
+            ) + &format!(r#"<path d="M8 8v5" stroke="{page}"/>"#)
         }
         "comic" => {
-            box_(4.5, 6.5, 7.0, 2.6, 0.5, ink)
-                + &box_(4.5, 10.0, 2.8, 3.0, 0.5, ink)
-                + &box_(8.2, 10.0, 3.3, 3.0, 0.5, ink)
+            box_(4.0, 6.0, 8.0, 3.0, 0.5, ink)
+                + &box_(4.0, 10.0, 3.0, 3.0, 0.5, ink)
+                + &box_(8.0, 10.0, 4.0, 3.0, 0.5, ink)
         }
         "subtitle" => {
-            box_(4.5, 7.0, 7.0, 5.0, 1.0, ink)
+            box_(4.0, 7.0, 8.0, 5.0, 1.0, ink)
                 + &filled("M6 11.8L5.2 13.3L7.5 11.8Z", ink)
-                + &format!(
-                    r#"<path d="M5.7 8.8h4.6M6.5 10.4h3" stroke="{page}" stroke-width="0.9"/>"#
-                )
+                + &format!(r#"<path d="M5 8.5h6M6 10.5h4" stroke="{page}"/>"#)
         }
         "playlist" => {
-            plain("M4.5 7.5h3M4.5 9.5h2.5M4.5 11.5h2", None)
+            plain("M4 7.5h3M4 9.5h2M4 11.5h2", None)
                 + &format!(r#"<path d="M8.8 11.6V7.5l2.6-.6V10.8" fill="none" stroke="{ink}"/>"#)
                 + &dot(8.0, 11.7, 1.0, ink)
                 + &dot(10.6, 10.9, 1.0, ink)
         }
         "pgp-key" => {
             format!(
-                r#"<circle cx="6.2" cy="9.75" r="2" fill="none" stroke="{ink}" stroke-width="1.2"/>"#
-            ) + &stroked("M8.2 9.75h3.3M10.2 9.75v1.8M11.5 9.75v1.3", ink, 1.1)
+                r#"<circle cx="6.2" cy="9.5" r="2" fill="none" stroke="{ink}" stroke-width="1"/>"#
+            ) + &stroked("M8 9.5h4M10.5 9.5v2M11.5 9.5v1.5", ink, 1.0)
         }
         "pgp-encrypted" => {
-            stroked("M6.3 9V7.8A1.7 1.7 0 0 1 9.7 7.8V9", ink, 1.1)
-                + &box_(5.0, 8.8, 6.0, 4.4, 1.0, ink)
-                + &dot(8.0, 10.6, 0.75, page)
-                + &format!(r#"<path d="M8 11v1.2" stroke="{page}" stroke-width="0.9"/>"#)
+            stroked("M6.5 9V7.5A1.5 1.5 0 0 1 9.5 7.5V9", ink, 1.0)
+                + &box_(5.0, 9.0, 6.0, 4.0, 1.0, ink)
+                + &dot(8.0, 10.5, 0.75, page)
+                + &format!(r#"<path d="M8 11v1" stroke="{page}"/>"#)
         }
         "svg" => {
-            stroked("M5 12C5.5 9.2 10.5 9.2 11 12", ink, 1.0)
-                + &box_(4.2, 11.2, 1.8, 1.8, 0.3, ink)
-                + &box_(10.0, 11.2, 1.8, 1.8, 0.3, ink)
+            stroked("M5 12C5.5 9 10.5 9 11 12", ink, 1.0)
+                + &box_(4.0, 11.0, 2.0, 2.0, 0.3, ink)
+                + &box_(10.0, 11.0, 2.0, 2.0, 0.3, ink)
                 + &filled("M8 9.8L6.5 7.4L7.2 6.2H8.8L9.5 7.4Z", ink)
         }
         "torrent" => {
@@ -1974,23 +2051,22 @@ fn mark16(kind: &str, ink: &str, page: &str, on_ink: &str) -> String {
                 "M4.9 10.2A3.15 3.15 0 0 1 10.2 7.5M10.1 6.4L10.2 7.5L9.1 7.8\
                  M11.1 9.3A3.15 3.15 0 0 1 5.8 12M5.9 13.1L5.8 12L6.9 11.7",
                 ink,
-                0.9,
-            ) + &stroked("M8 8V11.3M6.8 10.1L8 11.3L9.2 10.1", ink, 0.95)
+                1.0,
+            ) + &stroked("M8 8V11.3M6.8 10.1L8 11.3L9.2 10.1", ink, 1.0)
         }
         "vm-disk" => {
-            frame(4.5, 6.8, 7.0, 4.8, 0.9, 1.0)
-                + &plain("M8 11.6V13M6.3 13h3.4", None)
-                + &box_(6.8, 8.2, 2.4, 2.0, 0.4, ink)
+            frame(4.5, 6.5, 7.0, 5.0, 0.9, 1.0)
+                + &plain("M8 11.5V13M6 12.5h4", None)
+                + &box_(7.0, 8.0, 2.0, 2.0, 0.4, ink)
         }
         "formula" => {
-            stroked("M4.5 10.2h1.2l1.2 2.4L8.5 7.2H11.5", ink, 1.05)
-                + &plain("M9 9.5h2.2M9 11.3h2.2", None)
+            stroked("M4.5 10.5h1l1 2L8.5 7.5H11.5", ink, 1.0) + &plain("M9 9.5h2M9 11.5h2", None)
         }
         "desktop" => {
-            box_(4.5, 6.5, 2.8, 2.8, 0.8, ink)
-                + &box_(8.7, 6.5, 2.8, 2.8, 0.8, ink)
-                + &box_(4.5, 10.2, 2.8, 2.8, 0.8, ink)
-                + &box_(8.7, 10.2, 2.8, 2.8, 0.8, ink)
+            box_(4.0, 6.0, 3.0, 3.0, 0.8, ink)
+                + &box_(9.0, 6.0, 3.0, 3.0, 0.8, ink)
+                + &box_(4.0, 10.0, 3.0, 3.0, 0.8, ink)
+                + &box_(9.0, 10.0, 3.0, 3.0, 0.8, ink)
         }
         _ => String::new(),
     }
@@ -2017,7 +2093,8 @@ fn icon24(kind: &str, sheet: &Tones, mark: &Tones, dashed: bool) -> String {
 
 fn icon16(kind: &str, sheet: &Tones, mark: &Tones) -> String {
     svg(
-        &(sheet16(&sheet.page, &mark.fold) + &mark16(kind, &mark.ink, &sheet.page, &mark.pale)),
+        &(sheet16(&sheet.page, &mark.fold, &mark.deep)
+            + &mark16(kind, &mark.ink, &sheet.page, &mark.pale)),
         16,
     )
 }
@@ -2070,7 +2147,7 @@ fn image_missing(theme: &Theme) -> io::Result<()> {
         "status",
         "image-missing",
         &svg(
-            &(sheet16(gr::PAGE, gr::LIGHT)
+            &(sheet16(gr::PAGE, gr::LIGHT, gr::DEEP)
                 + &fill("M5 10h1v1h1v1h2v-1h1v1h1v1H4v-2h1z", deep)
                 + &dot(11.5, 11.5, "3.0")
                 + &cross("M10.2 10.2l2.6 2.6M12.8 10.2l-2.6 2.6", 1.1)),
