@@ -703,3 +703,100 @@ fn card_list_on_glass_separator_and_bar_control_follow_glass_tokens() {
         Some(crate::view::Paint::Foreground(dark_glass.controls(true).pressed).into())
     );
 }
+
+#[test]
+fn bar_glass_hover_emits_adaptive_glass_on_hover_and_open_only() {
+    use meridian_canvas::Contrast;
+
+    use crate::{
+        draw::{Ids, drawn_with},
+        tree::{Node, Place},
+    };
+
+    let glass_style = Style::new(Choices {
+        glass: true,
+        ..Choices::default()
+    });
+    let area = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 80.0,
+        height: 32.0,
+    };
+    let mut typesetter = meridian_text::Typesetter::default();
+
+    let mut closed = Node::new(
+        empty::<()>()
+            .min_size(40.0, 24.0)
+            .radius(12.0)
+            .bar_glass_hover(false)
+            .styled_in(&glass_style),
+    );
+    closed.allocate_root(area, &mut typesetter);
+    let mut edits = Vec::new();
+    drawn_with(
+        &mut closed,
+        &mut typesetter,
+        &mut Ids::default(),
+        &mut edits,
+    );
+    assert!(
+        !nodes(&edits)
+            .iter()
+            .any(|node| matches!(node, NodeData::Glass(_)))
+    );
+
+    closed.touched.hovered = true;
+    edits.clear();
+    drawn_with(
+        &mut closed,
+        &mut typesetter,
+        &mut Ids::default(),
+        &mut edits,
+    );
+    let hovered_glass: Vec<_> = nodes(&edits)
+        .into_iter()
+        .filter_map(|node| match node {
+            NodeData::Glass(glass) => Some(glass),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hovered_glass.len(), 1);
+    assert_eq!(hovered_glass[0].contrast, Contrast::Adaptive);
+
+    let open_edits = drawn_edits(
+        empty::<()>()
+            .min_size(40.0, 24.0)
+            .radius(12.0)
+            .bar_glass_hover(true)
+            .styled_in(&glass_style),
+        80.0,
+        32.0,
+    );
+    assert_eq!(
+        nodes(&open_edits)
+            .iter()
+            .filter(|node| matches!(node, NodeData::Glass(glass) if glass.contrast == Contrast::Adaptive))
+            .count(),
+        1
+    );
+
+    let opaque_style = Style::new(Choices {
+        glass: false,
+        ..Choices::default()
+    });
+    let opaque_edits = drawn_edits(
+        empty::<()>()
+            .min_size(40.0, 24.0)
+            .radius(12.0)
+            .bar_glass_hover(true)
+            .styled_in(&opaque_style),
+        80.0,
+        32.0,
+    );
+    assert!(
+        !nodes(&opaque_edits)
+            .iter()
+            .any(|node| matches!(node, NodeData::Glass(_)))
+    );
+}

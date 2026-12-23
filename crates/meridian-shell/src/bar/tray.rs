@@ -42,7 +42,7 @@ use self::{
 };
 use super::{
     Bars, Message, Spot,
-    applets::{ICON, MENU_GAP, bar_button},
+    applets::{BarSurface, ICON, MENU_GAP, bar_button},
 };
 use crate::{
     apps::Face,
@@ -556,7 +556,7 @@ impl Bars {
         self.menu_closed();
     }
 
-    pub(super) fn tray_view(&self, on_glass: bool, spot: &Spot) -> Option<View<Message>> {
+    pub(super) fn tray_view(&self, surface: BarSurface, spot: &Spot) -> Option<View<Message>> {
         let tray = &self.tray;
         let (behind, shown): (Vec<&Item>, Vec<&Item>) = tray
             .items
@@ -571,7 +571,7 @@ impl Bars {
         if !behind.is_empty() {
             let showing = open && tray.behind_shown;
             let mut chevron = bar_button(
-                on_glass,
+                surface,
                 icon("pan-down-symbolic", ICON)
                     .align(Align::Center, Align::Center)
                     .into(),
@@ -585,7 +585,7 @@ impl Bars {
             if showing {
                 let icons = behind
                     .iter()
-                    .map(|item| self.icon_button(true, spot, item, true));
+                    .map(|item| self.icon_button(BarSurface::OnGlass, spot, item, true));
                 chevron = chevron
                     .popover(Side::Bottom, menu_card(row(icons).spacing(BEHIND_SPACING)))
                     .popover_offset(0.0, self.menu_gap(spot))
@@ -596,12 +596,18 @@ impl Bars {
         buttons.extend(
             shown
                 .iter()
-                .map(|item| self.icon_button(on_glass, spot, item, false)),
+                .map(|item| self.icon_button(surface, spot, item, false)),
         );
         Some(row(buttons).into())
     }
 
-    fn icon_button(&self, on_glass: bool, spot: &Spot, item: &Item, behind: bool) -> View<Message> {
+    fn icon_button(
+        &self,
+        surface: BarSurface,
+        spot: &Spot,
+        item: &Item,
+        behind: bool,
+    ) -> View<Message> {
         let key = item.key();
         let menu = self
             .tray
@@ -621,7 +627,7 @@ impl Bars {
         } else {
             Self::button_height()
         };
-        let mut button = bar_button(on_glass, face, SIDES, menu.is_some(), tall)
+        let mut button = bar_button(surface, face, SIDES, menu.is_some(), tall)
             .on_press(pressed(1))
             .on_middle_press(pressed(2))
             .on_touch_long_press(pressed(3))

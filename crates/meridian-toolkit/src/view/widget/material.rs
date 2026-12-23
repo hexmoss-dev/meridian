@@ -167,6 +167,30 @@ pub trait WidgetMaterial: Widget {
         })
     }
 
+    /// A button on a transparent bar with no plate behind it: clear at rest,
+    /// lifting onto a floating [`Tier::Bar`] glass pill while hovered, pressed,
+    /// focused, or `open`, and falling back to a plain highlight when glass is
+    /// off.
+    #[must_use]
+    fn bar_glass_hover(self, open: bool) -> Self {
+        self.with_view(move |view| {
+            view.styled(move |look, style| {
+                let shades = style.controls(style.glass);
+                controls::shaded(
+                    look,
+                    open.then_some(shades.pressed),
+                    shades.hover,
+                    shades.pressed,
+                );
+                look.ringless = true;
+                if style.glass {
+                    look.glass = Some(Glass::for_tier(style, Tier::Bar));
+                    look.touched_only = !open;
+                }
+            })
+        })
+    }
+
     /// A control filled only under the pointer, pressed, or showing the
     /// focus, which it shows by its fill alone, as a menu's item; one
     /// `on_glass` is set into the part's glass only then.

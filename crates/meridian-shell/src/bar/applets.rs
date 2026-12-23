@@ -82,6 +82,31 @@ pub(super) enum Choice {
     StopRecording,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::bar) enum BarSurface {
+    Plain,
+    OnGlass,
+    GlassHover,
+}
+
+impl BarSurface {
+    pub(in crate::bar) fn resolve(glass: bool, look: Look, tinted: bool) -> Self {
+        if !glass {
+            Self::Plain
+        } else if look.glass() {
+            Self::OnGlass
+        } else if look == Look::Transparent || (look == Look::AppColor && !tinted) {
+            Self::GlassHover
+        } else {
+            Self::Plain
+        }
+    }
+
+    pub(in crate::bar) const fn on_glass(self) -> bool {
+        matches!(self, Self::OnGlass)
+    }
+}
+
 enum Piece {
     Applet(Box<View<Message>>, Option<String>),
     Space(f32),
@@ -96,7 +121,7 @@ impl Bars {
         lane: Lane,
         placed: &[Placement],
     ) -> Option<View<Message>> {
-        let on_glass = style.glass && look.glass();
+        let surface = BarSurface::resolve(style.glass, look, self.tints.contains_key(&output.name));
         let in_lane: Vec<&Placement> = placed
             .iter()
             .filter(|placement| placement.lane == lane)
@@ -132,7 +157,7 @@ impl Bars {
                 output: output.name.clone(),
                 instance: placement.instance.clone(),
             };
-            let Some(applet) = self.applet(style, on_glass, &spot, placement, placed) else {
+            let Some(applet) = self.applet(style, surface, &spot, placement, placed) else {
                 continue;
             };
             // Each glides to where it goes as one beside it grows or
@@ -171,7 +196,7 @@ impl Bars {
                 applets.max().map(|last| last + 1)
             }
             .unwrap_or_default();
-            let more = self.more_view(style, on_glass, output, lane, placed);
+            let more = self.more_view(style, surface, output, lane, placed);
             pieces.insert(at, Piece::Applet(Box::new(more.input_region()), None));
         }
         Some(Self::runs(
@@ -251,7 +276,7 @@ impl Bars {
     fn more_view(
         &self,
         style: &Style,
-        on_glass: bool,
+        surface: BarSurface,
         output: &Output,
         lane: Lane,
         placed: &[Placement],
@@ -267,7 +292,7 @@ impl Bars {
             *open == spot || (open.output == output.name && left.contains(&open.instance))
         });
         let button = bar_button(
-            on_glass,
+            surface,
             icon("view-more-horizontal-symbolic", ICON)
                 .align(Align::Center, Align::Center)
                 .into(),
@@ -291,7 +316,7 @@ impl Bars {
                     output: output.name.clone(),
                     instance: placement.instance.clone(),
                 };
-                self.applet(style, true, &spot, placement, placed)
+                self.applet(style, BarSurface::OnGlass, &spot, placement, placed)
                     .map(|applet| applet.key(&placement.instance))
             });
         button
@@ -320,20 +345,21 @@ impl Bars {
     fn applet(
         &self,
         style: &Style,
-        on_glass: bool,
+        surface: BarSurface,
         spot: &Spot,
         placement: &Placement,
         placed: &[Placement],
     ) -> Option<View<Message>> {
         let button =
-            |content: View<Message>, sides: f32| self.button(on_glass, spot, content, sides);
+            |content: View<Message>, sides: f32| self.button(surface, spot, content, sides);
         // On, on a pill in the accent, and told on to screen readers.
         let toggle = |content: View<Message>, on: bool| {
             let pill = bar_pill(content, PROGRAM_SIDES, Self::button_height());
+            let open = self.open.as_ref() == Some(spot);
             let pill = if on {
-                pill.chosen(on_glass)
+                pill.chosen(surface.on_glass())
             } else {
-                pill.bar_control(on_glass, self.open.as_ref() == Some(spot))
+                bar_surface_control(pill, surface, open)
             };
             pressable(spot, placed_on_bar(pill)).toggled(on)
         };
@@ -345,7 +371,7 @@ impl Bars {
             "clipboard" => button(symbol("edit-paste-symbolic").into(), PROGRAM_SIDES)
                 .opens_menu()
                 .tooltip(tr!("clipboard")),
-            "workspaces" => self.switcher_view(on_glass, spot)?,
+            "workspaces" => self.switcher_view(surface.on_glass(), spot)?,
             "workspace-dots" => {
                 if !self.shell.wayland.has_workspaces() {
                     return None;
@@ -362,7 +388,7 @@ impl Bars {
                         Message::Wheel(output.clone(), if dy == 0.0 { dx } else { dy })
                     })
             }
-            "window" => self.window_view(on_glass, spot)?,
+            "window" => self.window_view(surface, spot)?,
             "clock" => {
                 let time = label(self.clock_text(&placement.instance))
                     .font(FONT)
@@ -370,7 +396,7 @@ impl Bars {
                 self.opening(spot, button(time, SIDES), || self.calendar_card())
             }
             "privacy" => self.privacy_view(spot, placed)?,
-            "keyboard-layout" => self.layout_view(on_glass, spot)?,
+            "keyboard-layout" => self.layout_view(surface, spot)?,
             "on-screen-keyboard" => {
                 let (available, shown) = self.keyboard;
                 if !available {
@@ -398,8 +424,8 @@ impl Bars {
                 };
                 toggle(symbol(name).into(), quiet).tooltip(tr!("do-not-disturb"))
             }
-            "record" => self.record_view(on_glass, spot),
-            "system-monitor" => self.monitor_view(on_glass, spot, &placement.instance)?,
+            "record" => self.record_view(surface, spot),
+            "system-monitor" => self.monitor_view(surface, spot, &placement.instance)?,
             "now-playing" => {
                 let look = *self.looks.get(&placement.instance)?;
                 let playback = &self.playback;
@@ -410,22 +436,22 @@ impl Bars {
                 let card = || program::applet_card(playback.card());
                 self.opening(spot, button(pill, NOW_PLAYING_SIDES), card)
             }
-            "tray" => self.tray_view(on_glass, spot)?,
-            "control-center" => self.center_view(style, on_glass, spot, placed),
-            _ => self.program_view(on_glass, spot)?,
+            "tray" => self.tray_view(surface, spot)?,
+            "control-center" => self.center_view(style, surface, spot, placed),
+            _ => self.program_view(surface, spot)?,
         };
         Some(shown)
     }
 
     pub(super) fn button(
         &self,
-        on_glass: bool,
+        surface: BarSurface,
         spot: &Spot,
         content: View<Message>,
         sides: f32,
     ) -> View<Message> {
         let button = bar_button(
-            on_glass,
+            surface,
             content,
             sides,
             self.open.as_ref() == Some(spot),
@@ -454,10 +480,15 @@ impl Bars {
             .on_popover_dismissed(Message::MenuClosed)
     }
 
-    fn monitor_view(&self, on_glass: bool, spot: &Spot, instance: &str) -> Option<View<Message>> {
+    fn monitor_view(
+        &self,
+        surface: BarSurface,
+        spot: &Spot,
+        instance: &str,
+    ) -> Option<View<Message>> {
         let choice = self.monitors.get(instance)?;
         let readout = system_monitor::readout(choice, &self.shell.monitor.history(), &FONT);
-        let button = self.button(on_glass, spot, readout, PROGRAM_SIDES);
+        let button = self.button(surface, spot, readout, PROGRAM_SIDES);
         let card = || {
             let history = self.shell.monitor.history();
             program::applet_card(system_monitor::card(&history))
@@ -468,7 +499,7 @@ impl Bars {
         )
     }
 
-    fn window_view(&self, on_glass: bool, spot: &Spot) -> Option<View<Message>> {
+    fn window_view(&self, surface: BarSurface, spot: &Spot) -> Option<View<Message>> {
         let window = self.focused()?;
         let (app, name) = self.app_of(&window);
         let panel = Self::panel();
@@ -496,7 +527,7 @@ impl Bars {
             );
         }
         let button = self.button(
-            on_glass,
+            surface,
             spot,
             row(content).spacing(WINDOW_SPACING).into(),
             SIDES,
@@ -539,7 +570,7 @@ impl Bars {
         (app, name)
     }
 
-    fn layout_view(&self, on_glass: bool, spot: &Spot) -> Option<View<Message>> {
+    fn layout_view(&self, surface: BarSurface, spot: &Spot) -> Option<View<Message>> {
         let layouts = &self.layouts;
         if layouts.names.len() < 2 {
             return None;
@@ -558,7 +589,7 @@ impl Bars {
             .font(FONT)
             .centered()
             .min_size(LAYOUT_WIDTH, 0.0);
-        let button = self.button(on_glass, spot, content.into(), LAYOUT_SIDES);
+        let button = self.button(surface, spot, content.into(), LAYOUT_SIDES);
         Some(self.opening(spot, button, || menu([items])).tooltip(name))
     }
 
@@ -669,7 +700,7 @@ impl Bars {
         Some(layer(format!("privacy-chip:{}", output.name), options, pill).fading(Spring::QUICK))
     }
 
-    fn record_view(&self, on_glass: bool, spot: &Spot) -> View<Message> {
+    fn record_view(&self, surface: BarSurface, spot: &Spot) -> View<Message> {
         let record = icon("media-record-symbolic", ICON).align(Align::Center, Align::Center);
         let mut content: Vec<View<_>> = vec![if self.recording {
             record.foreground(paint::ERROR).into()
@@ -692,7 +723,7 @@ impl Bars {
             tr!("record-the-screen")
         };
         self.button(
-            on_glass,
+            surface,
             spot,
             row(content).spacing(WINDOW_SPACING).into(),
             PROGRAM_SIDES,
@@ -700,7 +731,7 @@ impl Bars {
         .tooltip(tooltip)
     }
 
-    fn program_view(&self, on_glass: bool, spot: &Spot) -> Option<View<Message>> {
+    fn program_view(&self, surface: BarSurface, spot: &Spot) -> Option<View<Message>> {
         let applet = self.programs.get(&spot.instance)?;
         let program = applet.program();
         let named = apps::Face::named(program.icon());
@@ -747,7 +778,7 @@ impl Bars {
         let wheeled = spot.instance.clone();
         let mut button = self
             .button(
-                on_glass,
+                surface,
                 spot,
                 row(content).spacing(WINDOW_SPACING).into(),
                 PROGRAM_SIDES,
@@ -871,13 +902,25 @@ impl Bars {
 }
 
 pub(super) fn bar_button(
-    on_glass: bool,
+    surface: BarSurface,
     content: View<Message>,
     sides: f32,
     open: bool,
     tall: f32,
 ) -> View<Message> {
-    placed_on_bar(bar_pill(content, sides, tall).bar_control(on_glass, open))
+    placed_on_bar(bar_surface_control(
+        bar_pill(content, sides, tall),
+        surface,
+        open,
+    ))
+}
+
+fn bar_surface_control(pill: View<Message>, surface: BarSurface, open: bool) -> View<Message> {
+    match surface {
+        BarSurface::Plain => pill.bar_control(false, open),
+        BarSurface::OnGlass => pill.bar_control(true, open),
+        BarSurface::GlassHover => pill.bar_glass_hover(open),
+    }
 }
 
 fn pressable(spot: &Spot, button: View<Message>) -> View<Message> {
