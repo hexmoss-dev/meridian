@@ -52,7 +52,7 @@ fn sibling_locale_catalogues_match_english_keys_and_variables() {
 const DYNAMIC_TR_SITES: &[(&str, usize)] = &[
     ("meridian-keyboard/src/emoji.rs", 1),
     ("meridian-pages/src/lib.rs", 2),
-    ("meridian-settings/src/appearance.rs", 1),
+    ("meridian-settings/src/appearance/style.rs", 1),
     ("meridian-settings/src/default_apps.rs", 1),
     ("meridian-settings/src/displays.rs", 1),
     ("meridian-settings/src/dock.rs", 2),
@@ -66,8 +66,9 @@ const DYNAMIC_TR_SITES: &[(&str, usize)] = &[
     ("meridian-shell/src/emoji_picker.rs", 1),
     ("meridian-shell/src/screenshot/bars.rs", 1),
     ("meridian-shell/src/search.rs", 1),
-    ("meridian-shell/src/search_card.rs", 3),
     ("meridian-shell/src/search_card/browse.rs", 1),
+    ("meridian-shell/src/search_card/results.rs", 2),
+    ("meridian-shell/src/search_card/view.rs", 1),
 ];
 
 #[test]
