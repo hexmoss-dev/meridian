@@ -132,6 +132,14 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn commit_card(card: &Card, request: &Request, how: Commit) -> Result<(), KmsError> {
+    if how.modeset {
+        meridian_realtime::without_realtime(|| card.commit(request, how))
+    } else {
+        card.commit(request, how)
+    }
+}
+
 pub(super) struct Committer {
     card: Arc<Card>,
     jobs: Option<mpsc::Sender<Job>>,
@@ -176,7 +184,7 @@ impl Committer {
                     if let Some(hold) = &job.hold {
                         hold.wait_and_move(&mut job.request);
                     }
-                    let committed = thread_card.commit(&job.request, job.how);
+                    let committed = commit_card(&thread_card, &job.request, job.how);
                     *lock(&thread_done) = Some(Done::now(job.serial));
                     if let Some(hold) = job.hold.as_ref().filter(|_| committed.is_err()) {
                         hold.forget();
@@ -234,7 +242,7 @@ impl Committer {
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
         let (count, _) = &*self.handed;
         let Some(jobs) = &self.jobs else {
-            let committed = self.card.commit(&request, how);
+            let committed = commit_card(&self.card, &request, how);
             *lock(&self.done) = Some(Done::now(serial));
             committed?;
             return Ok(serial);
@@ -252,7 +260,7 @@ impl Committer {
         *count.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         if let Err(mpsc::SendError(job)) = jobs.send(job) {
             *count.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-            let committed = self.card.commit(&job.request, job.how);
+            let committed = commit_card(&self.card, &job.request, job.how);
             *lock(&self.done) = Some(Done::now(serial));
             if let Some(hold) = &job.hold {
                 hold.forget();

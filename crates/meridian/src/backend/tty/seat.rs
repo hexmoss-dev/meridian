@@ -245,6 +245,7 @@ impl State {
     }
 
     pub(crate) fn system_sleep(&mut self, starting: bool) {
+        meridian_realtime::set_suspended(starting);
         if starting {
             return;
         }

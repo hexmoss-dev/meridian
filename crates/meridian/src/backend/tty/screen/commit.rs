@@ -563,13 +563,15 @@ impl Screen {
             request.set(plane.handle, &plane.props, "FB_ID", 0)?;
             request.set(plane.handle, &plane.props, "CRTC_ID", 0)?;
         }
-        device.commit(
-            &request,
-            Commit {
-                modeset: true,
-                ..Commit::default()
-            },
-        )?;
+        meridian_realtime::without_realtime(|| {
+            device.commit(
+                &request,
+                Commit {
+                    modeset: true,
+                    ..Commit::default()
+                },
+            )
+        })?;
         self.taken_back();
         self.retired.clear();
         Ok(())
