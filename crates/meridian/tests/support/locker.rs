@@ -5,6 +5,7 @@ use std::{
     io::Write,
     os::{fd::AsFd, unix::net::UnixStream},
     sync::mpsc::Sender,
+    time::Duration,
 };
 
 use wayland_client::{
@@ -27,10 +28,15 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
 };
-use wayland_protocols::ext::session_lock::v1::client::{
-    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
-    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
-    ext_session_lock_v1::{self, ExtSessionLockV1},
+use wayland_protocols::{
+    ext::session_lock::v1::client::{
+        ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+        ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+        ext_session_lock_v1::{self, ExtSessionLockV1},
+    },
+    wp::commit_timing::v1::client::{
+        wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+    },
 };
 
 use super::heard::{Listener, Running};
@@ -43,6 +49,8 @@ pub enum Locking {
     Finished,
     /// One of its lock surfaces was drawn for the first time.
     Drawn,
+    /// A configure event was acknowledged and committed.
+    Configured { width: u32, height: u32 },
     /// An evdev key code, pressed.
     Key(u32),
     /// The layout its keyboard was told is in use.
@@ -86,6 +94,8 @@ pub enum Manner {
     FollowsDisplays,
     /// Keeps the right half transparent to input and places a 40x40 subsurface at (20, 20).
     SubsurfaceAndHole,
+    /// Holds back the first commit of each lock surface with `wp_commit_timing_v1`.
+    TimedFirstCommit(Duration),
 }
 
 pub struct Locker {
@@ -119,6 +129,9 @@ impl Locker {
             compositor: globals.bind(&handle, 4..=6, ()).expect("wl_compositor"),
             subcompositor: globals.bind(&handle, 1..=1, ()).expect("wl_subcompositor"),
             shm: globals.bind(&handle, 1..=1, ()).expect("wl_shm"),
+            commit_timing: globals
+                .bind(&handle, 1..=1, ())
+                .expect("wp_commit_timing_manager_v1"),
             color,
             manner,
             drawn: Vec::new(),
@@ -248,6 +261,7 @@ struct Client {
     compositor: WlCompositor,
     subcompositor: WlSubcompositor,
     shm: WlShm,
+    commit_timing: WpCommitTimingManagerV1,
     color: u32,
     manner: Manner,
     drawn: Vec<WlSurface>,
@@ -261,6 +275,20 @@ impl Client {
         if let Some(heard) = &self.heard {
             let _ = heard.send(locking);
         }
+    }
+
+    fn time_commit(
+        &self,
+        surface: &WlSurface,
+        delay: Duration,
+        handle: &QueueHandle<Self>,
+    ) -> WpCommitTimerV1 {
+        let timer = self.commit_timing.get_timer(surface, handle, ());
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        let due = Duration::new(now.tv_sec as u64, now.tv_nsec as u32) + delay;
+        let seconds = due.as_secs();
+        timer.set_timestamp((seconds >> 32) as u32, seconds as u32, due.subsec_nanos());
+        timer
     }
 
     fn draw(
@@ -320,7 +348,7 @@ impl Dispatch<ExtSessionLockSurfaceV1, WlSurface> for Client {
         lock_surface: &ExtSessionLockSurfaceV1,
         event: ext_session_lock_surface_v1::Event,
         surface: &WlSurface,
-        _: &Connection,
+        connection: &Connection,
         handle: &QueueHandle<Self>,
     ) {
         if let ext_session_lock_surface_v1::Event::Configure {
@@ -349,10 +377,22 @@ impl Dispatch<ExtSessionLockSurfaceV1, WlSurface> for Client {
                 client.draw(&child, (40, 40), handle);
                 client.subsurfaces.push(child);
             }
+            let timer = match client.manner {
+                Manner::TimedFirstCommit(delay) if !client.drawn.contains(surface) => {
+                    Some(client.time_commit(surface, delay, handle))
+                }
+                _ => None,
+            };
             client.draw(surface, (w, h), handle);
+            if let Some(timer) = timer {
+                timer.destroy();
+            }
             if client.manner == Manner::Unmaps {
                 surface.attach(None, 0, 0);
                 surface.commit();
+            }
+            if connection.flush().is_ok() {
+                client.hear(Locking::Configured { width, height });
             }
         }
     }
@@ -503,5 +543,7 @@ ignore_events!(
     WlSubsurface,
     WlSurface,
     WlOutput,
-    ExtSessionLockManagerV1
+    ExtSessionLockManagerV1,
+    WpCommitTimingManagerV1,
+    WpCommitTimerV1
 );

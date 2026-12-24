@@ -1,9 +1,12 @@
+use std::time::Duration;
+
 use crate::support;
 use meridian::geometry::Size;
 use meridian::{
     config::BackendKind,
     control::{Image, KeyAction, Shot, WindowInfo},
 };
+use wayland_client::protocol::wl_output::Transform;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::Layer,
     zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
@@ -11,6 +14,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use support::{
     BACKGROUND, Heard, Session, Solid, close_to,
+    displays::{self, Ask, Outcome},
     input_method::InputMethod,
     locker::{Locker, Locking, Manner},
     solid::{Layered, Running},
@@ -649,5 +653,70 @@ fn lock_surface_pointer_hits_subsurfaces_and_respects_input_region() {
             .iter()
             .any(|heard| matches!(heard, Locking::Button | Locking::PointerEnter { .. })),
         "pointer hit transparent lock input region: {in_hole:?}"
+    );
+}
+
+#[test]
+fn a_lock_surface_reconfigured_during_a_blocked_commit_stays_alive() {
+    let session = Session::start();
+    let output = session.outputs().into_iter().next().expect("an output");
+    assert_eq!((output.width, output.height), (960, 640));
+
+    let locker = Locker::lock_in(
+        session.connect(),
+        AMBER,
+        Manner::TimedFirstCommit(Duration::from_millis(500)),
+    );
+    locker
+        .heard()
+        .wait_for("first configure committed", |heard| {
+            *heard
+                == Locking::Configured {
+                    width: 960,
+                    height: 640,
+                }
+        });
+
+    let outcome = displays::configure(
+        session.connect(),
+        &output.name,
+        &Ask {
+            transform: Some(Transform::_90),
+            ..Ask::default()
+        },
+        false,
+    );
+    assert_eq!(outcome, Outcome::Succeeded);
+
+    locker
+        .heard()
+        .wait_for("second configure committed", |heard| {
+            *heard
+                == Locking::Configured {
+                    width: 640,
+                    height: 960,
+                }
+        });
+
+    wait_until(
+        || {
+            let heard = locker.heard().heard();
+            assert!(
+                !heard
+                    .iter()
+                    .any(|event| matches!(event, Locking::Error(..))),
+                "locker ended with protocol error: {heard:?}"
+            );
+            let shot = session.screenshot();
+            shot.width == 640 && shot.height == 960 && covered(&shot, rgb(AMBER))
+        },
+        "the rotated lock surface shown at 640x960",
+    );
+
+    locker.wait_locked();
+    locker.unlock();
+    wait_until(
+        || close_to(session.screenshot().pixel(0, 0), BACKGROUND),
+        "the desktop back",
     );
 }
