@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use super::{CentredFit, Expiry, Node, Scrolled, Shown};
-use crate::view::{Axis, Placed};
+use crate::view::{Axis, Key, Placed, ScrollPastTop};
 
 impl<M> Node<M> {
     pub(crate) fn tell_laid_out(&mut self, told: &mut Vec<M>) {
@@ -92,7 +92,7 @@ impl<M> Node<M> {
             || (!self.holds.scroll
                 && !self.holds.entry
                 && !self.holds.anchors
-                && self.told_past_top != Some(true))
+                && self.told_past_top.is_none_or(|state| !state.any()))
         {
             return;
         }
@@ -111,20 +111,49 @@ impl<M> Node<M> {
         }
     }
 
-    fn any_vertical_scroll_past_top(&self) -> bool {
+    fn scroll_past_top(&self, in_table_band: bool) -> ScrollPastTop {
         if !self.holds.scroll && !self.holds.entry {
-            return false;
+            return ScrollPastTop::default();
         }
         if matches!(
             &self.shown,
             Shown::Scroll(scrolled) if scrolled.axis == Axis::Down && scrolled.offset > 0.5
-        ) || matches!(
+        ) {
+            return if in_table_band {
+                ScrollPastTop {
+                    plain: false,
+                    table_band: true,
+                    has_table_band: true,
+                }
+            } else {
+                ScrollPastTop::plain(true)
+            };
+        }
+        if matches!(
             &self.shown,
             Shown::CodeEditor(editor) if editor.scroll_offset().1 > 0.5
         ) {
-            return true;
+            return ScrollPastTop::plain(true);
         }
-        self.children.iter().any(Self::any_vertical_scroll_past_top)
+        let table_band_here = in_table_band
+            || self
+                .children
+                .iter()
+                .any(|child| child.key == Some(Key::of(crate::table::HEADER_BAND_KEY)));
+        let mut state = ScrollPastTop {
+            has_table_band: table_band_here,
+            ..ScrollPastTop::default()
+        };
+        for child in &self.children {
+            let child_state = child.scroll_past_top(table_band_here);
+            state.plain |= child_state.plain;
+            state.table_band |= child_state.table_band;
+            state.has_table_band |= child_state.has_table_band;
+            if state.plain && state.table_band {
+                break;
+            }
+        }
+        state
     }
 
     fn tell_container_past_top(&mut self, told: &mut Vec<M>) {
@@ -141,7 +170,7 @@ impl<M> Node<M> {
         if !has_cb {
             return;
         }
-        let past_top = self.any_vertical_scroll_past_top();
+        let past_top = self.scroll_past_top(false);
         if self.told_past_top == Some(past_top) {
             return;
         }
@@ -173,11 +202,12 @@ impl<M> Node<M> {
             let past_top = scrolled.offset > 0.5;
             if scrolled.told_past_top != Some(past_top) {
                 scrolled.told_past_top = Some(past_top);
+                let state = ScrollPastTop::plain(past_top);
                 if let Some(cb) = &handlers.scrolled_past_top {
-                    told.push(cb(past_top));
+                    told.push(cb(state));
                 }
                 if let Some(run) = run_past_top {
-                    run(past_top);
+                    run(state);
                 }
             }
         }

@@ -125,7 +125,7 @@ pub(super) struct PageToolbar<M> {
     pub(super) stacked_bottom: bool,
     pub(super) key: String,
     pub(super) bottom_relocation_key: (bool, bool, bool),
-    pub(super) table_header_scrolled: Option<bool>,
+    pub(super) table_header_backdrop: crate::table::HeaderBackdropMode,
 }
 
 struct PartitionedToolbar<M> {
@@ -678,7 +678,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let subtitle = page.subtitle.take();
         let bar_clearance = self.window.toolbar_height_for(&toolbar_key);
         let docked_start = !start;
-        let (scrolled_header, table_header_scrolled) = self.resolve_header_band(page, &toolbar_key);
+        let (scrolled_header, table_header_backdrop) = self.resolve_header_band(page, &toolbar_key);
         let backdrop = if page.under_toolbar {
             Backdrop::Floating
         } else {
@@ -747,20 +747,39 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             stacked_bottom: part.stacked_bottom,
             key: toolbar_key,
             bottom_relocation_key: part.reloc_mask,
-            table_header_scrolled,
+            table_header_backdrop,
         }
     }
 
-    fn resolve_header_band(&self, page: &Page<M>, toolbar_key: &str) -> (bool, Option<bool>) {
-        let past_top = page.scrolled_past_top.unwrap_or_else(|| {
-            (page.scrolled || page.under_toolbar) && self.window.page_scrolled(toolbar_key)
-        });
-        let table_owns_band =
-            page.under_toolbar && crate::table::has_table_header_band(&page.content);
-        (
-            past_top && !table_owns_band,
-            table_owns_band.then_some(past_top),
-        )
+    fn resolve_header_band(
+        &self,
+        page: &Page<M>,
+        toolbar_key: &str,
+    ) -> (bool, crate::table::HeaderBackdropMode) {
+        use crate::table::HeaderBackdropMode;
+        let state = self.window.page_scroll_state(toolbar_key);
+        if let Some(past_top) = page.scrolled_past_top {
+            let table_owns = page.under_toolbar
+                && (state.has_table_band || crate::table::has_table_header_band(&page.content));
+            return (
+                past_top && !table_owns,
+                if past_top && table_owns {
+                    HeaderBackdropMode::Full
+                } else {
+                    HeaderBackdropMode::Hidden
+                },
+            );
+        }
+        if !page.scrolled && !page.under_toolbar {
+            return (false, HeaderBackdropMode::Hidden);
+        }
+        let table_band = page.under_toolbar && state.table_band;
+        let mode = match (state.plain, table_band) {
+            (_, false) => HeaderBackdropMode::Hidden,
+            (false, true) => HeaderBackdropMode::Full,
+            (true, true) => HeaderBackdropMode::BelowToolbar,
+        };
+        (state.plain, mode)
     }
 
     #[track_caller]

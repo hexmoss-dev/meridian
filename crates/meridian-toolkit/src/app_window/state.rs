@@ -383,20 +383,31 @@ impl AppWindow {
             .is_some_and(|reloc| reloc.switcher_needed.is_some())
     }
 
-    fn apply_page_scrolled(&mut self, title: String, past_top: bool) -> bool {
+    fn apply_page_scrolled(&mut self, title: String, past_top: crate::view::ScrollPastTop) -> bool {
         if !self.toolbar_key_active(&title) {
             return false;
         }
         let mut scrolled = self.scrolled_pages.borrow_mut();
-        if past_top {
-            scrolled.insert(title)
+        if past_top.any() {
+            scrolled.insert(title, past_top) != Some(past_top)
         } else {
-            scrolled.remove(&title)
+            scrolled.remove(&title).is_some()
         }
     }
 
     pub(super) fn page_scrolled(&self, key: &str) -> bool {
-        self.scrolled_pages.borrow().contains(key)
+        self.scrolled_pages
+            .borrow()
+            .get(key)
+            .is_some_and(|state| state.any_scrolled())
+    }
+
+    pub(super) fn page_scroll_state(&self, key: &str) -> crate::view::ScrollPastTop {
+        self.scrolled_pages
+            .borrow()
+            .get(key)
+            .copied()
+            .unwrap_or_default()
     }
 
     pub(super) fn note_toolbar_key(&self, key: &str) {
@@ -425,7 +436,7 @@ impl AppWindow {
             .retain(|key, _| active.contains(key));
         self.scrolled_pages
             .borrow_mut()
-            .retain(|key| active.contains(key));
+            .retain(|key, _| active.contains(key));
     }
 
     fn toolbar_key_active(&self, key: &str) -> bool {

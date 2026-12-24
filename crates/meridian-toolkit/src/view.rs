@@ -30,7 +30,7 @@ pub use events::{
 };
 pub(crate) use handlers::{
     CarriedData, Carries, DirectIme, Edited, HandlerBox, Handlers, LazyPopover, MakesIcon, Popover,
-    PopoverOptions, RunHandlers, Sink,
+    PopoverOptions, RunHandlers, ScrollPastTop, Sink,
 };
 pub use handlers::{Placed, Side};
 pub use layout::{Align, Axis, FrameFit, Insets, Length, ScrollBounds};

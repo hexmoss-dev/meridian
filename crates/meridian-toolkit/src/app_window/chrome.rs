@@ -174,7 +174,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             bar,
             clearance: bar_clearance,
             key: toolbar_key,
-            table_header_scrolled,
+            table_header_backdrop,
             ..
         } = toolbar;
         let bottom_corner = if self.end_on_info {
@@ -207,13 +207,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             ));
             (content, sticky_over)
         } else if page.under_toolbar {
-            if let Some(show_backdrop) = table_header_scrolled {
-                crate::table::sync_table_header_backdrop(
-                    &mut page.content,
-                    show_backdrop,
-                    page.background,
-                );
-            }
+            crate::table::sync_table_header_backdrop(
+                &mut page.content,
+                table_header_backdrop,
+                page.background,
+            );
             let pinned_view = page
                 .pinned
                 .map(|pinned| add_vertical_margin(align_pinned(pinned), top_clearance, 0.0));

@@ -1483,7 +1483,10 @@ fn window_buttons_respect_app_glass_at_same_size_and_keep_glass_in_scrolled_head
         )));
         win.update(AppWindowMessage::Sized(900.0, 600.0));
         win.update(AppWindowMessage::State(active));
-        win.update(AppWindowMessage::PageScrolled("Scrolled".to_owned(), true));
+        win.update(AppWindowMessage::PageScrolled(
+            "Scrolled".to_owned(),
+            crate::view::ScrollPastTop::plain(true),
+        ));
         let surface = win.managed_window(
             Key::of("main"),
             WindowOptions::default(),
@@ -3252,7 +3255,7 @@ fn scrolled_top_header_band_tracks_scroll_boundary_and_app_glass() {
     assert!(
         !win.update_changed(AppWindowMessage::PageScrolled(
             "Privacy & Security".to_owned(),
-            true
+            crate::view::ScrollPastTop::plain(true),
         )),
         "staying scrolled past top must not rebuild"
     );
@@ -4325,7 +4328,10 @@ fn scrolled_header_band_tints_from_page_background_and_adapts_hairline() {
     });
     let dark_bg = [0.1, 0.11, 0.13, 1.0];
     let _ = draw_with(&win, &light_glass, dark_bg);
-    assert!(win.update_changed(AppWindowMessage::PageScrolled("Terminal".to_owned(), true)));
+    assert!(win.update_changed(AppWindowMessage::PageScrolled(
+        "Terminal".to_owned(),
+        crate::view::ScrollPastTop::plain(true),
+    )));
 
     let root_glass = draw_with(&win, &light_glass, dark_bg);
     let (band, _, _) = find_key(&root_glass, Key::of("scrolled-header-band")).expect("header band");
@@ -4470,7 +4476,10 @@ fn under_toolbar_scrolled_past_top_drives_header_band_and_survives_map() {
     assert!(band.look.glass.is_some());
 
     // Explicit false overrides any recorded PageScrolled state.
-    assert!(win.update_changed(AppWindowMessage::PageScrolled("Terminal".to_owned(), true)));
+    assert!(win.update_changed(AppWindowMessage::PageScrolled(
+        "Terminal".to_owned(),
+        crate::view::ScrollPastTop::plain(true),
+    )));
     let suppressed = draw_override(&win, false);
     assert!(
         find_key(&suppressed, Key::of("scrolled-header-band")).is_none(),
@@ -4485,7 +4494,7 @@ fn drain_page_scrolled(
     let mut out = Vec::new();
     for msg in seen.borrow_mut().drain(..) {
         if let AppWindowMessage::PageScrolled(title, past_top) = &msg {
-            out.push((title.clone(), *past_top));
+            out.push((title.clone(), past_top.any()));
         }
         win.update(msg);
     }
@@ -4569,6 +4578,197 @@ fn under_toolbar_table_top_clearance_uses_unified_header_band_without_middle_hai
 }
 
 #[test]
+fn under_toolbar_memoized_table_top_clearance_uses_unified_header_band() {
+    use meridian_style::{Choices, Style};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| sink.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(700.0, 500.0));
+    let style = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let clearance = toolbar_height(style.corner_scale);
+
+    let draw_page = |win: &AppWindow| {
+        let content = crate::memo((40usize, clearance.to_bits()), |&(rows, bits)| {
+            crate::table(
+                [
+                    crate::TableColumn::<()>::new("Name"),
+                    crate::TableColumn::new("Size")
+                        .width(90.0)
+                        .align(Align::End),
+                ],
+                rows,
+                |row, col| {
+                    label(if col == 0 {
+                        format!("item-{row}")
+                    } else {
+                        format!("{row} B")
+                    })
+                },
+            )
+            .top_clearance(f32::from_bits(bits))
+            .into()
+        });
+        let page = Page::new(content).title("Files").under_toolbar();
+        let surface = win.managed_window(
+            Key::of("memo-table-under-toolbar"),
+            WindowOptions::default(),
+            Body::page(page),
+            Rc::clone(&run),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        crate::draw::drawn_in_style(surface.into_root(), &style, 700.0, 500.0)
+    };
+
+    let mut at_top = draw_page(&win);
+    assert!(find_key(&at_top, Key::of("scrolled-header-band")).is_none());
+    assert!(
+        find_key(&at_top, Key::of("table-header-backdrop")).is_none(),
+        "memoized table at top must not show table-header-backdrop"
+    );
+
+    find_scroll_mut(&mut at_top).expect("table scroll").offset = 64.0;
+    at_top.tell_laid_out(&mut Vec::new());
+    let _ = drain_page_scrolled(&seen, &mut win);
+
+    let mut scrolled = draw_page(&win);
+    assert!(
+        find_key(&scrolled, Key::of("scrolled-header-band")).is_none(),
+        "scrolled memoized table must suppress toolbar scrolled-header-band"
+    );
+    let (backdrop, _, backdrop_y) = find_key(&scrolled, Key::of("table-header-backdrop"))
+        .expect("scrolled memoized table must mount unified table-header-backdrop");
+    assert!(backdrop_y.abs() < 0.5 && backdrop.look.glass.is_some());
+    assert!((backdrop.place.height - (clearance + 36.0)).abs() < 0.5);
+
+    find_scroll_mut(&mut scrolled).expect("table scroll").offset = 0.0;
+    scrolled.tell_scroll_past_top(&mut Vec::new());
+    let _ = drain_page_scrolled(&seen, &mut win);
+    let back_at_top = draw_page(&win);
+    assert!(find_key(&back_at_top, Key::of("table-header-backdrop")).is_none());
+
+    // Explicit scrolled_past_top(true) still recognizes a memoized table band.
+    let explicit_page = Page::new(crate::memo(
+        (40usize, clearance.to_bits()),
+        |&(rows, bits)| {
+            crate::table(
+                [
+                    crate::TableColumn::<()>::new("Name"),
+                    crate::TableColumn::new("Size").width(90.0),
+                ],
+                rows,
+                |row, col| label(format!("{row}-{col}")),
+            )
+            .top_clearance(f32::from_bits(bits))
+            .into()
+        },
+    ))
+    .title("Files")
+    .under_toolbar()
+    .scrolled_past_top(true);
+    let explicit_surface = win.managed_window(
+        Key::of("memo-table-under-toolbar"),
+        WindowOptions::default(),
+        Body::page(explicit_page),
+        Rc::clone(&run),
+        Rc::new(|| {}),
+        style.corner_scale,
+    );
+    let explicit_root =
+        crate::draw::drawn_in_style(explicit_surface.into_root(), &style, 700.0, 500.0);
+    assert!(find_key(&explicit_root, Key::of("scrolled-header-band")).is_none());
+    assert!(find_key(&explicit_root, Key::of("table-header-backdrop")).is_some());
+}
+
+#[test]
+fn mixed_split_page_offsets_table_header_backdrop_below_scrolled_toolbar() {
+    use meridian_style::{Choices, Style};
+
+    fn scroll_all<M>(node: &mut crate::tree::Node<M>, offset: f32) {
+        if let crate::tree::Shown::Scroll(scrolled) = &mut node.shown {
+            scrolled.offset = offset;
+        }
+        for child in &mut node.children {
+            scroll_all(child, offset);
+        }
+    }
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| sink.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(900.0, 500.0));
+
+    let style = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let clearance = toolbar_height(style.corner_scale);
+    let draw_split = |win: &AppWindow| {
+        let plain_pane = scroll(
+            Axis::Down,
+            crate::column((0..40).map(|i| label(format!("row {i}")).min_size(0.0, 32.0))),
+        )
+        .scroll_insets(clearance, 0.0)
+        .expand();
+        let table_pane = crate::memo((40usize, clearance.to_bits()), |&(rows, bits)| {
+            crate::table([crate::TableColumn::<()>::new("Name")], rows, |row, _| {
+                label(format!("item-{row}"))
+            })
+            .top_clearance(f32::from_bits(bits))
+            .expand()
+            .into()
+        });
+        let page = Page::new(crate::row![plain_pane, table_pane].expand())
+            .title("Split")
+            .under_toolbar();
+        let surface = win.managed_window(
+            Key::of("mixed-split-under-toolbar"),
+            WindowOptions::default(),
+            Body::page(page),
+            Rc::clone(&run),
+            Rc::new(|| {}),
+            style.corner_scale,
+        );
+        crate::draw::drawn_in_style(surface.into_root(), &style, 900.0, 500.0)
+    };
+
+    let mut initial = draw_split(&win);
+    scroll_all(&mut initial, 64.0);
+    initial.tell_laid_out(&mut Vec::new());
+    let _ = drain_page_scrolled(&seen, &mut win);
+
+    let scrolled = draw_split(&win);
+    let (toolbar_band, _, toolbar_y) = find_key(&scrolled, Key::of("scrolled-header-band"))
+        .expect("plain scrolled pane mounts scrolled-header-band");
+    assert!(toolbar_y.abs() < 0.5);
+    assert!((toolbar_band.place.height - clearance).abs() < 0.5);
+
+    let (table_backdrop, _, table_y) = find_key(&scrolled, Key::of("table-header-backdrop"))
+        .expect("scrolled table pane mounts below-toolbar backdrop");
+    assert!(
+        (table_y - clearance).abs() < 0.5,
+        "mixed split backdrop must start below toolbar ({clearance}), got y={table_y}"
+    );
+    assert!(
+        (table_backdrop.place.height - 36.0).abs() < 0.5,
+        "mixed split backdrop height must cover header row only (36), got {}",
+        table_backdrop.place.height
+    );
+}
+
+#[test]
 fn under_toolbar_code_editor_scroll_mounts_scrolled_header_band() {
     use meridian_style::{Choices, Style};
 
@@ -4640,9 +4840,9 @@ fn under_toolbar_code_editor_scroll_mounts_scrolled_header_band() {
         .filter(|msg| matches!(msg, AppWindowMessage::PageScrolled(..)))
         .collect();
     assert!(
-        msgs.iter().any(
-            |msg| matches!(msg, AppWindowMessage::PageScrolled(title, true) if title == "Editor")
-        ),
+        msgs.iter().any(|msg| {
+            matches!(msg, AppWindowMessage::PageScrolled(title, state) if title == "Editor" && state.plain)
+        }),
         "scrolling CodeEditor past 0.5 must report PageScrolled(true): {msgs:?}"
     );
     for msg in msgs {

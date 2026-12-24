@@ -102,6 +102,31 @@ pub(crate) type Pointed<M> = Rc<dyn Fn(Option<(f32, f32)>) -> M>;
 pub(crate) type Rested<M> = Rc<dyn Fn(&DragData) -> Option<M>>;
 pub(crate) type FeltTouch = Rc<dyn Fn(&Touch) -> Option<Haptic>>;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ScrollPastTop {
+    pub(crate) plain: bool,
+    pub(crate) table_band: bool,
+    pub(crate) has_table_band: bool,
+}
+
+impl ScrollPastTop {
+    pub(crate) const fn plain(past_top: bool) -> Self {
+        Self {
+            plain: past_top,
+            table_band: false,
+            has_table_band: false,
+        }
+    }
+
+    pub(crate) const fn any_scrolled(self) -> bool {
+        self.plain || self.table_band
+    }
+
+    pub(crate) const fn any(self) -> bool {
+        self.plain || self.table_band || self.has_table_band
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RunHandlers {
     pub(crate) press: Option<Rc<dyn Fn()>>,
@@ -113,7 +138,7 @@ pub(crate) struct RunHandlers {
     pub(crate) placed: Option<Rc<dyn Fn(Placed)>>,
     pub(crate) left_out: Option<Rc<dyn Fn(Vec<usize>)>>,
     pub(crate) middle_fit: Option<Rc<dyn Fn(f32, f32)>>,
-    pub(crate) scrolled_past_top: Option<Rc<dyn Fn(bool)>>,
+    pub(crate) scrolled_past_top: Option<Rc<dyn Fn(ScrollPastTop)>>,
     pub(crate) expires: Option<(Duration, Rc<dyn Fn()>)>,
     pub(crate) focus: Option<Rc<dyn Fn(bool)>>,
     pub(crate) touch_activity: Option<Rc<dyn Fn()>>,
@@ -294,7 +319,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) focus: Option<Focused<M>>,
     pub(crate) scrolled: Option<Rc<dyn Fn(f32) -> M>>,
     pub(crate) scrolled_bounds: Option<Rc<dyn Fn(ScrollBounds) -> M>>,
-    pub(crate) scrolled_past_top: Option<Rc<dyn Fn(bool) -> M>>,
+    pub(crate) scrolled_past_top: Option<Rc<dyn Fn(ScrollPastTop) -> M>>,
     pub(crate) pulled: Option<Box<(f32, M)>>,
     pub(crate) turned: Option<Rc<dyn Fn(usize) -> M>>,
     pub(crate) sized: Option<Rc<dyn Fn(f32, f32) -> M>>,
