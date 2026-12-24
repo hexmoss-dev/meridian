@@ -2,8 +2,8 @@
 //! spring-shuffle neighbors around a clean recessed slot, auto-scroll at
 //! scroll edges, and drop into a new position or container row.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -13,7 +13,7 @@ use meridian_style::Scheme;
 use crate::{
     Align, Cursor, Drag, DragPhase, Insets, IntoView, Paint, Placed, View, Widget, WidgetAccess,
     WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
-    controls::{LIST_RADIUS, cast},
+    controls::{LIST_RADIUS, cast, count_badge},
     paint,
     rows::{ROW_SIDES, row_height},
     view::{column, empty, icon},
@@ -104,12 +104,16 @@ pub enum ReorderTarget<K> {
     Into(K),
 }
 
-/// Completed reorder returned by [`Reorder::update`] when the drag ends on a
-/// valid target.
+/// Completed reorder returned by [`Reorder::update`] or
+/// [`Reorder::update_with_selection`] when the drag ends on a valid target.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReorderDrop<K> {
+    /// The item whose handle was grabbed to start the drag.
     pub item: K,
+    /// All dragged items in their visual order when the drag began (a single
+    /// item equal to `item` for single-item drags).
+    pub items: Vec<K>,
     pub from_group: usize,
     pub target: ReorderTarget<K>,
 }
@@ -117,8 +121,11 @@ pub struct ReorderDrop<K> {
 #[derive(Debug, Clone)]
 struct ActiveDrag<K> {
     item: K,
+    items: Vec<K>,
+    item_set: HashSet<K>,
     from_group: usize,
-    from_index: usize,
+    initial_slot: usize,
+    noop_slot: Option<(usize, usize)>,
     grab_offset_y: f32,
     pointer: (f32, f32),
     x: f32,
@@ -127,10 +134,17 @@ struct ActiveDrag<K> {
     target: Option<ReorderTarget<K>>,
 }
 
+impl<K: Eq + Hash> ActiveDrag<K> {
+    fn contains(&self, id: &K) -> bool {
+        self.item_set.contains(id)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ReorderLayout<K> {
     rows: HashMap<K, Placed>,
     groups: Vec<Option<Placed>>,
+    root_origin: (f32, f32),
 }
 
 impl<K> Default for ReorderLayout<K> {
@@ -138,6 +152,7 @@ impl<K> Default for ReorderLayout<K> {
         Self {
             rows: HashMap::new(),
             groups: Vec::new(),
+            root_origin: (0.0, 0.0),
         }
     }
 }
@@ -147,6 +162,7 @@ impl<K> Default for ReorderLayout<K> {
 #[derive(Debug, Clone)]
 pub struct Reorder<K> {
     layout: Rc<RefCell<ReorderLayout<K>>>,
+    overlay_origin: Rc<Cell<Option<(f32, f32)>>>,
     dragging: Option<ActiveDrag<K>>,
 }
 
@@ -154,6 +170,7 @@ impl<K> Default for Reorder<K> {
     fn default() -> Self {
         Self {
             layout: Rc::new(RefCell::new(ReorderLayout::default())),
+            overlay_origin: Rc::new(Cell::new(None)),
             dragging: None,
         }
     }
@@ -166,10 +183,25 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
         Self::default()
     }
 
-    /// The item currently lifted and dragged, if any.
+    /// The item whose handle started the active drag, if any.
     #[must_use]
     pub fn dragging(&self) -> Option<&K> {
         self.dragging.as_ref().map(|drag| &drag.item)
+    }
+
+    /// All items currently lifted in the active drag, in their visual order
+    /// when the drag began; empty when no drag is active.
+    #[must_use]
+    pub fn dragging_items(&self) -> &[K] {
+        self.dragging
+            .as_ref()
+            .map_or(&[], |drag| drag.items.as_slice())
+    }
+
+    /// Reports whether `id` is currently lifted in the active drag.
+    #[must_use]
+    pub fn is_dragging(&self, id: &K) -> bool {
+        self.dragging.as_ref().is_some_and(|drag| drag.contains(id))
     }
 
     /// Current live target while dragging, if over a valid slot or container.
@@ -181,13 +213,27 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
     /// Cancels an active drag without emitting a drop.
     pub fn cancel(&mut self) {
         self.dragging = None;
+        self.overlay_origin.set(None);
     }
 
     /// Processes a [`ReorderEvent`] against a single flat list of movable item
     /// keys, delegating to [`Self::update`].
     pub fn update_list(&mut self, event: &ReorderEvent<K>, items: &[K]) -> Option<ReorderDrop<K>> {
+        self.update_list_with_selection(event, items, &[])
+    }
+
+    /// Processes a [`ReorderEvent`] against a single flat list of movable item
+    /// keys with a multi-selected set. Dragging any item in `selected` lifts
+    /// all selected movable items in visual order; dragging an unselected item
+    /// lifts only that item.
+    pub fn update_list_with_selection(
+        &mut self,
+        event: &ReorderEvent<K>,
+        items: &[K],
+        selected: &[K],
+    ) -> Option<ReorderDrop<K>> {
         let group: Vec<ReorderItem<K>> = items.iter().cloned().map(ReorderItem::movable).collect();
-        self.update(event, &[group])
+        self.update_with_selection(event, &[group], selected)
     }
 
     /// Processes a [`ReorderEvent`] against the current `groups` layout.
@@ -197,6 +243,19 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
         event: &ReorderEvent<K>,
         groups: &[Vec<ReorderItem<K>>],
     ) -> Option<ReorderDrop<K>> {
+        self.update_with_selection(event, groups, &[])
+    }
+
+    /// Processes a [`ReorderEvent`] against the current `groups` layout with a
+    /// multi-selected set. Dragging any movable item in `selected` lifts all
+    /// movable selected items in visual order as one block; dragging an
+    /// unselected item lifts only that item.
+    pub fn update_with_selection(
+        &mut self,
+        event: &ReorderEvent<K>,
+        groups: &[Vec<ReorderItem<K>>],
+        selected: &[K],
+    ) -> Option<ReorderDrop<K>> {
         match event {
             ReorderEvent::RowPlaced(id, place) => {
                 let changed =
@@ -205,7 +264,7 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
                     if active.item == *id {
                         active.width = place.width;
                         active.height = place.height;
-                    } else if changed {
+                    } else if !active.contains(id) && changed {
                         self.recompute_target(groups);
                     }
                 }
@@ -226,7 +285,7 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
             }
             ReorderEvent::Dragged(drag) => match drag.phase {
                 DragPhase::Began => {
-                    self.begin(drag, groups);
+                    self.begin(drag, groups, selected);
                     None
                 }
                 DragPhase::Moved => {
@@ -239,13 +298,14 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
                 DragPhase::Ended => self.finish(groups),
                 DragPhase::Refused => {
                     self.dragging = None;
+                    self.overlay_origin.set(None);
                     None
                 }
             },
         }
     }
 
-    fn begin(&mut self, drag: &Drag, groups: &[Vec<ReorderItem<K>>]) {
+    fn begin(&mut self, drag: &Drag, groups: &[Vec<ReorderItem<K>>], selected: &[K]) {
         let (start_x, start_y) = (drag.x - drag.dx, drag.y - drag.dy);
         let found = {
             let layout = self.layout.borrow();
@@ -264,11 +324,15 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
         let Some((from_group, from_index, item, place)) = found else {
             return;
         };
+        let block = collect_dragged_block(groups, from_group, from_index, &item, selected);
         let grab_offset_y = (start_y - place.y).clamp(0.0, place.height);
         self.dragging = Some(ActiveDrag {
             item,
+            items: block.items,
+            item_set: block.item_set,
             from_group,
-            from_index,
+            initial_slot: block.initial_slot,
+            noop_slot: block.noop_slot,
             grab_offset_y,
             pointer: (drag.x, drag.y),
             x: place.x,
@@ -276,7 +340,7 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
             height: place.height,
             target: Some(ReorderTarget::Slot {
                 group: from_group,
-                index: from_index,
+                index: block.initial_slot,
             }),
         });
         self.recompute_target(groups);
@@ -284,17 +348,19 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
 
     fn finish(&mut self, groups: &[Vec<ReorderItem<K>>]) -> Option<ReorderDrop<K>> {
         self.recompute_target(groups);
+        self.overlay_origin.set(None);
         let active = self.dragging.take()?;
         let target = active.target?;
         if matches!(
             &target,
             ReorderTarget::Slot { group, index }
-                if *group == active.from_group && *index == active.from_index
+                if active.noop_slot == Some((*group, *index))
         ) {
             return None;
         }
         Some(ReorderDrop {
             item: active.item,
+            items: active.items,
             from_group: active.from_group,
             target,
         })
@@ -314,7 +380,7 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
             let mut h = 0.0_f32;
             let mut count = 0_usize;
             for item in items {
-                if item.id == active.item {
+                if active.contains(&item.id) {
                     continue;
                 }
                 if count > 0 {
@@ -379,8 +445,10 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
 
         let layout = self.layout.borrow();
         let items = &groups[group_idx];
-        let remaining: Vec<&ReorderItem<K>> =
-            items.iter().filter(|item| item.id != active.item).collect();
+        let remaining: Vec<&ReorderItem<K>> = items
+            .iter()
+            .filter(|item| !active.contains(&item.id))
+            .collect();
 
         // Walk unshifted rest spans from the group's normalized top edge so
         // sibling shuffle animations never cause target oscillation.
@@ -455,7 +523,7 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
         let dragged = self.dragging.as_ref();
         let active_slot = dragged.and_then(|d| match &d.target {
             Some(ReorderTarget::Slot { group: g, index }) if *g == group => Some(*index),
-            None if d.from_group == group => Some(d.from_index),
+            None if d.from_group == group => Some(d.initial_slot),
             _ => None,
         });
         let into_target = dragged.and_then(|d| match &d.target {
@@ -465,14 +533,19 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
 
         let mut visible: Vec<View<M>> = Vec::new();
         for (id, row) in items {
-            let row: View<M> = row.into();
-            if dragged.is_some_and(|d| d.item == id) {
+            let mut row: View<M> = row.into();
+            if dragged.is_some_and(|d| d.contains(&id)) {
                 continue;
+            }
+            if row.layout.margin != Insets::default() {
+                row.handlers_mut().spills = true;
             }
             let highlighted = into_target.is_some_and(|target| *target == id);
             let layout = Rc::clone(&self.layout);
             let row_id = id.clone();
-            let mut row = row
+            // Wrap caller rows in a zero-margin slot container so Placed bounds
+            // match the full column slot even when the row carries outer margins.
+            let mut row: View<M> = View::from(crate::overlay![row])
                 .on_placed_run(move |place| {
                     layout.borrow_mut().rows.insert(row_id.clone(), place);
                 })
@@ -539,24 +612,148 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
                     layout.groups.resize(group + 1, None);
                 }
                 layout.groups[group] = Some(place);
+                layout.root_origin = crate::tree::layout_root_origin();
             })
             .on_drag_by_handle(move |drag| on_drag(ReorderEvent::Dragged(drag)));
         card
     }
 
-    /// The lifted row floating over the window while a drag is active. Place
-    /// this in the window's overlay layer ([`Body::over`](crate::Body::over)
-    /// or equivalent).
+    /// The lifted row (or stacked multi-item preview with a count badge when
+    /// multiple rows are dragged) floating over the window while a drag is
+    /// active. Place this in the window's overlay layer
+    /// ([`Body::over`](crate::Body::over) or equivalent).
     #[track_caller]
     pub fn lifted<M: 'static>(&self, build_row: impl FnOnce(&K) -> View<M>) -> Option<View<M>> {
         let active = self.dragging.as_ref()?;
         let row = build_row(&active.item).radius(LIST_RADIUS);
-        let y = active.pointer.1 - active.grab_offset_y;
-        let card: View<M> = View::from(crate::overlay![row])
-            .min_size(active.width, active.height)
-            .max_width(active.width)
+        let count = active.items.len();
+        let content: View<M> = if count > 1 {
+            let badge = count_badge(u32::try_from(count).unwrap_or(u32::MAX)).map(|badge| {
+                badge.align(Align::End, Align::Center).margin(Insets {
+                    right: ROW_SIDES,
+                    ..Insets::default()
+                })
+            });
+            crate::overlay![row, ..badge].into()
+        } else {
+            row
+        };
+        let root_origin = self.layout.borrow().root_origin;
+        Some(floating_preview(
+            active,
+            content,
+            count > 1,
+            root_origin,
+            &self.overlay_origin,
+        ))
+    }
+
+    /// Like [`Self::lifted`], passing all lifted items in their visual order
+    /// so callers can render a custom multi-item drag preview.
+    #[track_caller]
+    pub fn lifted_items<M: 'static>(
+        &self,
+        build_preview: impl FnOnce(&[K]) -> View<M>,
+    ) -> Option<View<M>> {
+        let active = self.dragging.as_ref()?;
+        let preview = build_preview(&active.items).radius(LIST_RADIUS);
+        let root_origin = self.layout.borrow().root_origin;
+        Some(floating_preview(
+            active,
+            preview,
+            active.items.len() > 1,
+            root_origin,
+            &self.overlay_origin,
+        ))
+    }
+}
+
+struct DraggedBlock<K> {
+    items: Vec<K>,
+    item_set: HashSet<K>,
+    initial_slot: usize,
+    noop_slot: Option<(usize, usize)>,
+}
+
+fn collect_dragged_block<K: Clone + Eq + Hash>(
+    groups: &[Vec<ReorderItem<K>>],
+    from_group: usize,
+    from_index: usize,
+    grabbed: &K,
+    selected: &[K],
+) -> DraggedBlock<K> {
+    let selected_set: HashSet<&K> = selected.iter().collect();
+    let items: Vec<K> = if selected_set.contains(grabbed) {
+        groups
+            .iter()
+            .flat_map(|group| group.iter())
+            .filter(|item| item.movable && selected_set.contains(&item.id))
+            .map(|item| item.id.clone())
+            .collect()
+    } else {
+        vec![grabbed.clone()]
+    };
+    let item_set: HashSet<K> = items.iter().cloned().collect();
+    let initial_slot = groups[from_group][..from_index]
+        .iter()
+        .filter(|item| !item_set.contains(&item.id))
+        .count();
+    let indices_in_group: Vec<usize> = groups[from_group]
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| item_set.contains(&item.id).then_some(idx))
+        .collect();
+    let contiguous = indices_in_group.len() == items.len()
+        && indices_in_group
+            .first()
+            .zip(indices_in_group.last())
+            .is_some_and(|(&first, &last)| last - first + 1 == indices_in_group.len());
+    let noop_slot = contiguous
+        .then(|| indices_in_group.first().map(|&first| (from_group, first)))
+        .flatten();
+    DraggedBlock {
+        items,
+        item_set,
+        initial_slot,
+        noop_slot,
+    }
+}
+
+#[track_caller]
+fn floating_preview<K, M: 'static>(
+    active: &ActiveDrag<K>,
+    content: View<M>,
+    stacked: bool,
+    root_origin: (f32, f32),
+    overlay_origin: &Rc<Cell<Option<(f32, f32)>>>,
+) -> View<M> {
+    let origin = overlay_origin.get().unwrap_or(root_origin);
+    let x = active.x - origin.0;
+    let y = active.pointer.1 - active.grab_offset_y - origin.1;
+    let card: View<M> = View::from(crate::overlay![content])
+        .min_size(active.width, active.height)
+        .max_width(active.width)
+        .radius(LIST_RADIUS)
+        .clip()
+        .styled(|look, style| {
+            let fill = match style.scheme {
+                Scheme::Light => style.list.background,
+                Scheme::Dark => style.overlay.background,
+            };
+            look.fill = Some(fill.into());
+            look.border = Some((1.0, style.card.rim.into()));
+            if style.shadows_enabled {
+                look.box_shadow = Some(cast(style.shadows.card));
+            }
+        })
+        .scale(LIFT_SCALE)
+        .animate(Spring::SWIFT);
+    let stack: View<M> = if stacked {
+        let peek_width = (active.width - 12.0).max(0.0);
+        let peek: View<M> = empty()
+            .min_size(peek_width, active.height)
+            .max_width(peek_width)
             .radius(LIST_RADIUS)
-            .clip()
             .styled(|look, style| {
                 let fill = match style.scheme {
                     Scheme::Light => style.list.background,
@@ -564,19 +761,31 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
                 };
                 look.fill = Some(fill.into());
                 look.border = Some((1.0, style.card.rim.into()));
-                if style.shadows_enabled {
-                    look.box_shadow = Some(cast(style.shadows.card));
-                }
             })
-            .scale(LIFT_SCALE)
-            .animate(Spring::SWIFT);
-        let lifted: View<M> = View::from(crate::overlay![card])
-            .inert()
-            .align(Align::Start, Align::Start)
-            .position(active.x, y)
-            .key("reorder-lifted");
-        Some(lifted)
-    }
+            .opacity(0.7)
+            .margin(Insets {
+                top: 5.0,
+                left: 6.0,
+                ..Insets::default()
+            })
+            .align(Align::Start, Align::Start);
+        crate::overlay![peek, card].into()
+    } else {
+        card
+    };
+    let lifted: View<M> = View::from(crate::overlay![stack])
+        .inert()
+        .align(Align::Start, Align::Start)
+        .position(x, y)
+        .key("reorder-lifted");
+    let overlay_origin = Rc::clone(overlay_origin);
+    View::from(crate::overlay![lifted])
+        .inert()
+        .expand()
+        .on_placed_run(move |place| {
+            overlay_origin.set(Some((place.x, place.y)));
+        })
+        .key("reorder-lifted-layer")
 }
 
 #[cfg(test)]

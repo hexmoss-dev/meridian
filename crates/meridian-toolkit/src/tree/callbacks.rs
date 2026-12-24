@@ -1,12 +1,28 @@
 //! Layout, scroll, expiry, and animation-settle callbacks emitted by [`Node`].
 
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
 
 use super::{CentredFit, Expiry, Node, Scrolled, Shown};
 use crate::view::{Axis, Key, Placed, ScrollPastTop};
 
+thread_local! {
+    static ROOT_ORIGIN: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
+}
+
+pub(crate) fn layout_root_origin() -> (f32, f32) {
+    ROOT_ORIGIN.with(Cell::get)
+}
+
 impl<M> Node<M> {
     pub(crate) fn tell_laid_out(&mut self, told: &mut Vec<M>) {
+        struct RootOriginGuard((f32, f32));
+        impl Drop for RootOriginGuard {
+            fn drop(&mut self) {
+                ROOT_ORIGIN.with(|origin| origin.set(self.0));
+            }
+        }
+        let previous = ROOT_ORIGIN.with(|origin| origin.replace((self.place.x, self.place.y)));
+        let _guard = RootOriginGuard(previous);
         self.tell_laid_out_in(told, (0.0, 0.0));
     }
 

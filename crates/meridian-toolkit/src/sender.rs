@@ -2,7 +2,7 @@
 //! on its views and for it.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fmt,
     hash::Hash,
     os::fd::OwnedFd,
@@ -93,6 +93,7 @@ pub(crate) struct Asks {
     pub(crate) not_opened: RefCell<Option<NotOpened>>,
     pub(crate) toast: RefCell<Option<OnToast>>,
     pub(crate) display: RefCell<Option<Display>>,
+    pub(crate) keep_in_background: Cell<Option<bool>>,
 }
 
 pub(crate) type NotOpened = Rc<dyn Fn(String)>;
@@ -104,6 +105,8 @@ pub(crate) enum Command {
     OpenIn(String, String),
     CarryWindow(Key),
     Fullscreen(bool),
+    Resize(u32, u32),
+    ResizeWindow(Key, u32, u32),
     Bell,
     Activate(String),
     ActivateWindow(Key, String),
@@ -138,6 +141,7 @@ impl<M: 'static> Sender<M> {
                 not_opened: RefCell::default(),
                 toast: RefCell::default(),
                 display: RefCell::default(),
+                keep_in_background: Cell::new(None),
             }),
         }
     }
@@ -285,6 +289,30 @@ impl<M> Sender<M> {
         } else {
             tracing::warn!("a component has no window to make fullscreen");
         }
+    }
+
+    /// Resizes the component's first window (an app's main window) to
+    /// `width` by `height` logical pixels, clamped to its min and max
+    /// constraints. Passing `0` on an axis fits that axis to the view's
+    /// natural size. Ignored while maximized, fullscreen, tiled, or being
+    /// interactively resized.
+    pub fn resize(&self, width: u32, height: u32) {
+        self.ask(Command::Resize(width, height));
+    }
+
+    /// Resizes the window keyed `key` to `width` by `height` logical pixels,
+    /// clamped to its min and max constraints. Passing `0` on an axis fits
+    /// that axis to the view's natural size. Ignored while maximized,
+    /// fullscreen, tiled, or being interactively resized.
+    pub fn resize_window(&self, key: impl Hash, width: u32, height: u32) {
+        self.ask(Command::ResizeWindow(Key::of(key), width, height));
+    }
+
+    /// Updates whether secondary launches or `org.freedesktop.Application::Open`
+    /// requests that forward files or URIs keep the running program in the
+    /// background instead of presenting its window.
+    pub fn set_keep_in_background(&self, keep: bool) {
+        self.asks.keep_in_background.set(Some(keep));
     }
 
     /// Rings the compositor's system bell for the component's first visible window.

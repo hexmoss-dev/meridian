@@ -39,7 +39,7 @@ const PROGRAM: &str = "org.hexmoss.meridian.Program";
 const TOKEN: &str = "activation-token";
 const CWD: &str = "cwd";
 
-type OnArguments<M> = Box<dyn Fn(&[String]) -> Vec<M>>;
+type OnArguments<M> = Box<dyn Fn(&[String], Option<&Path>) -> Vec<M>>;
 type OnOpen<M> = Box<dyn Fn(&[OpenTarget]) -> Vec<M>>;
 type OnAction<M> = Box<dyn Fn(Option<OwnedValue>) -> Option<M>>;
 type TargetValidator = fn(Option<&OwnedValue>) -> bool;
@@ -94,6 +94,7 @@ pub struct Program<M> {
     actions: HashMap<String, (OnAction<M>, TargetValidator)>,
     keeps_running: bool,
     multi_instance: bool,
+    keep_in_background: bool,
     name: Option<String>,
     size: (u32, u32),
     min_size: (u32, u32),
@@ -115,6 +116,7 @@ impl<M: Clone + 'static> Program<M> {
             actions: HashMap::new(),
             keeps_running: false,
             multi_instance: false,
+            keep_in_background: false,
             name: None,
             size: (0, 0),
             min_size: (0, 0),
@@ -187,7 +189,27 @@ impl<M: Clone + 'static> Program<M> {
     /// program's name, each time it is started, the first time too, and of
     /// the files and links it is asked to open when [`Self::on_open`] is not
     /// set.
+    ///
+    /// When [`Self::on_open`] is also set, command-line launches deliver
+    /// argument messages before open messages. Use [`Self::on_arguments_in`]
+    /// to receive the launching working directory alongside raw arguments.
     pub fn on_arguments(mut self, told: impl Fn(&[String]) -> Vec<M> + 'static) -> Self {
+        self.arguments = Some(Box::new(move |arguments, _| told(arguments)));
+        self
+    }
+
+    /// Like [`Self::on_arguments`], also passing the launching process's
+    /// working directory when started from the command line (`None` for D-Bus
+    /// `Open` and `Activate` calls).
+    ///
+    /// Combine with [`OpenTarget::of_argument_in`] to parse custom flags
+    /// alongside relative paths in one pass. When [`Self::on_open`] is also
+    /// set, command-line launches deliver argument messages before open
+    /// messages.
+    pub fn on_arguments_in(
+        mut self,
+        told: impl Fn(&[String], Option<&Path>) -> Vec<M> + 'static,
+    ) -> Self {
         self.arguments = Some(Box::new(told));
         self
     }
@@ -200,7 +222,9 @@ impl<M: Clone + 'static> Program<M> {
     /// process's working directory; `file:` URIs decode to
     /// [`OpenTarget::Path`], and other URIs (such as `magnet:` or `https:`)
     /// stay [`OpenTarget::Uri`]. Options beginning with `-` before `--` are
-    /// ignored; use [`Self::on_arguments`] for custom flags.
+    /// ignored; use [`Self::on_arguments`] or [`Self::on_arguments_in`] for
+    /// custom flags. When both an argument handler and `on_open` are set,
+    /// command-line launches deliver argument messages before open messages.
     pub fn on_open(mut self, told: impl Fn(&[OpenTarget]) -> Vec<M> + 'static) -> Self {
         self.open = Some(Box::new(told));
         self
@@ -253,6 +277,21 @@ impl<M: Clone + 'static> Program<M> {
     /// single-instance D-Bus name or forwarding arguments to a running instance.
     pub fn multi_instance(mut self) -> Self {
         self.multi_instance = true;
+        self
+    }
+
+    /// Keeps the running instance in the background when a second launch or
+    /// `org.freedesktop.Application::Open` forwards files or URIs to it.
+    ///
+    /// When `keep` is true, secondary launches with file or URI arguments omit
+    /// `XDG_ACTIVATION_TOKEN` during D-Bus handoff, and the primary instance
+    /// skips presenting its window (and discards any activation token) for
+    /// `CommandLine` and `Open` deliveries that carry files or URIs. Bare
+    /// launches without file or URI arguments and `Activate` calls still
+    /// present the window normally. The running instance can change this
+    /// behavior at runtime via [`Sender::set_keep_in_background`].
+    pub fn keep_in_background(mut self, keep: bool) -> Self {
+        self.keep_in_background = keep;
         self
     }
 
@@ -421,9 +460,10 @@ impl<M: Clone + 'static> Program<M> {
                 actions,
             },
             running: running.clone(),
+            keep_in_background: self.keep_in_background,
         });
         if !launch.service {
-            told.start(&launch.arguments, launch.cwd.as_deref(), launch.token);
+            told.start_initial(&launch.arguments, launch.cwd.as_deref(), launch.token);
         }
         let answering = bus.is_some().then(|| {
             let told = Rc::clone(&told);
@@ -471,7 +511,11 @@ impl<M: Clone + 'static> Program<M> {
                 path,
                 &launch.arguments,
                 launch.cwd.as_deref().and_then(|dir| dir.to_str()),
-                launch.token.as_deref(),
+                hand_over_token(
+                    self.keep_in_background,
+                    &launch.arguments,
+                    launch.token.as_deref(),
+                ),
             )),
             Err(error) => {
                 tracing::warn!("{} runs without one instance kept: {error}", self.id);
@@ -626,6 +670,49 @@ fn targets_from_arguments(arguments: &[String], cwd: Option<&Path>) -> Vec<OpenT
     targets
 }
 
+fn has_open_targets(arguments: &[String]) -> bool {
+    let mut literal = false;
+    for arg in arguments {
+        if !literal {
+            if arg == "--" {
+                literal = true;
+                continue;
+            }
+            if arg.starts_with('-') {
+                continue;
+            }
+        }
+        if !arg.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_open_uris(uris: &[String]) -> bool {
+    uris.iter().any(|uri| !uri.is_empty())
+}
+
+fn hand_over_token<'a>(
+    keep_in_background: bool,
+    arguments: &[String],
+    token: Option<&'a str>,
+) -> Option<&'a str> {
+    if keep_in_background && has_open_targets(arguments) {
+        None
+    } else {
+        token
+    }
+}
+
+fn should_present_command_line(keep_in_background: bool, arguments: &[String]) -> bool {
+    !keep_in_background || !has_open_targets(arguments)
+}
+
+fn should_present_open(keep_in_background: bool, uris: &[String]) -> bool {
+    !keep_in_background || !has_open_uris(uris)
+}
+
 fn targets_from_uris(uris: &[String]) -> Vec<OpenTarget> {
     uris.iter()
         .filter(|uri| !uri.is_empty())
@@ -707,7 +794,7 @@ impl<M: Clone> Handlers<M> {
     fn messages_for_start(&self, arguments: &[String], cwd: Option<&Path>) -> Vec<M> {
         let mut messages = Vec::new();
         if let Some(told) = &self.arguments {
-            messages.extend(told(arguments));
+            messages.extend(told(arguments, cwd));
         }
         if let Some(told) = &self.open {
             let targets = targets_from_arguments(arguments, cwd);
@@ -729,7 +816,7 @@ impl<M: Clone> Handlers<M> {
                 messages.extend(told(&targets));
             }
         } else if let Some(told) = &self.arguments {
-            messages.extend(told(uris));
+            messages.extend(told(uris, None));
         }
         if let Some(message) = &self.started {
             messages.push(message.clone());
@@ -740,7 +827,7 @@ impl<M: Clone> Handlers<M> {
     fn messages_for_activate(&self) -> Vec<M> {
         let mut messages = Vec::new();
         if let Some(told) = &self.arguments {
-            messages.extend(told(&[]));
+            messages.extend(told(&[], None));
         }
         if let Some(message) = &self.started {
             messages.push(message.clone());
@@ -754,19 +841,34 @@ struct Told<C: Component, M> {
     sender: Sender<M>,
     handlers: Handlers<M>,
     running: MainLoop,
+    keep_in_background: bool,
 }
 
 impl<C: Component + 'static, M: Clone + 'static> Told<C, M> {
+    fn keep_in_background(&self) -> bool {
+        self.sender
+            .asks()
+            .keep_in_background
+            .get()
+            .unwrap_or(self.keep_in_background)
+    }
+
     fn answer(&self, asked: Asked) {
         match asked {
             Asked::CommandLine(arguments, cwd, token) => {
-                self.start(&arguments, cwd.as_deref(), token);
+                let present = should_present_command_line(self.keep_in_background(), &arguments);
+                self.deliver(
+                    self.handlers.messages_for_start(&arguments, cwd.as_deref()),
+                    token,
+                    present,
+                );
             }
             Asked::Open(uris, token) => {
-                self.deliver(self.handlers.messages_for_open(&uris), token);
+                let present = should_present_open(self.keep_in_background(), &uris);
+                self.deliver(self.handlers.messages_for_open(&uris), token, present);
             }
             Asked::Activate(token) => {
-                self.deliver(self.handlers.messages_for_activate(), token);
+                self.deliver(self.handlers.messages_for_activate(), token, true);
             }
             Asked::Action(name, target, token) => {
                 if let Some(message) = self
@@ -785,15 +887,21 @@ impl<C: Component + 'static, M: Clone + 'static> Told<C, M> {
         }
     }
 
-    fn start(&self, arguments: &[String], cwd: Option<&Path>, token: Option<String>) {
-        self.deliver(self.handlers.messages_for_start(arguments, cwd), token);
+    fn start_initial(&self, arguments: &[String], cwd: Option<&Path>, token: Option<String>) {
+        self.deliver(
+            self.handlers.messages_for_start(arguments, cwd),
+            token,
+            true,
+        );
     }
 
-    fn deliver(&self, messages: Vec<M>, token: Option<String>) {
+    fn deliver(&self, messages: Vec<M>, token: Option<String>, present: bool) {
         for message in messages {
             self.sender.send(message);
         }
-        self.app.present(token);
+        if present {
+            self.app.present(token);
+        }
         self.hold_until_idle();
     }
 

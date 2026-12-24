@@ -179,3 +179,185 @@ fn describe_keeps_unfocused_style_override_on_kept_surface_popups() {
     drop((shown, display));
     server.join().expect("server thread");
 }
+
+#[test]
+fn limits_with_request_and_chosen_for_size_clamp_and_handle_zero_axes() {
+    use crate::{WidgetLayout, view::empty};
+
+    let mut typesetter = Typesetter::default();
+    let mut root = Node::new(empty::<()>().min_size(220.0, 140.0));
+
+    let resizable = WindowOptions::new()
+        .size(640, 480)
+        .min_size(320, 240)
+        .max_size(900, 700);
+    let (min, max) = limits_with_request(&resizable, Some((1200, 100)), &mut root, &mut typesetter);
+    assert_eq!((min, max), ((320, 240), (900, 700)));
+    assert_eq!(
+        chosen_for_size(
+            (1200, 100),
+            resizable.max_size,
+            min,
+            &mut root,
+            &mut typesetter
+        ),
+        (900, 240),
+        "requested size must clamp to [min_size, max_size]"
+    );
+    assert_eq!(
+        chosen_for_size(
+            (500, 0),
+            resizable.max_size,
+            min,
+            &mut root,
+            &mut typesetter
+        ),
+        (500, 240),
+        "zero axis falls back to natural height clamped to min_size"
+    );
+
+    let fixed = WindowOptions::new()
+        .size(400, 300)
+        .min_size(300, 200)
+        .max_size(700, 500)
+        .resizable(false);
+    let (fixed_min, fixed_max) =
+        limits_with_request(&fixed, Some((800, 150)), &mut root, &mut typesetter);
+    assert_eq!(fixed_min, (700, 200));
+    assert_eq!(fixed_max, (700, 200));
+    assert_eq!(
+        chosen_for_size(
+            (800, 150),
+            fixed.max_size,
+            fixed_min,
+            &mut root,
+            &mut typesetter
+        ),
+        (700, 200)
+    );
+}
+
+#[test]
+fn reconcile_window_resize_preserves_request_on_focus_configure_and_yields_to_external_or_constrained()
+ {
+    let mut requested = Some(RequestedWindowSize {
+        size: (720, 480),
+        over_configured: Some((480, 480)),
+        resolved: Some((720, 480)),
+    });
+
+    // Floating configure with (0, 0) preserves the programmatic resize.
+    assert_eq!(
+        reconcile_window_resize(&mut requested, Some((0, 0)), false),
+        Some((720, 480))
+    );
+
+    // Compositor repeating the pre-resize configured size (e.g. on focus change)
+    // must not snap the window back.
+    assert_eq!(
+        reconcile_window_resize(&mut requested, Some((480, 480)), false),
+        Some((720, 480))
+    );
+
+    // Compositor echoing the resized dimensions updates over_configured and keeps stability.
+    assert_eq!(
+        reconcile_window_resize(&mut requested, Some((720, 480)), false),
+        Some((720, 480))
+    );
+    assert_eq!(requested.map(|r| r.over_configured), Some(Some((720, 480))));
+
+    // A genuine external configure with a new size clears the programmatic request.
+    assert_eq!(
+        reconcile_window_resize(&mut requested, Some((900, 600)), false),
+        None
+    );
+    assert!(requested.is_none());
+
+    // Maximized, fullscreen, tiled, or interactively resizing windows clear any request.
+    let mut constrained = Some(RequestedWindowSize {
+        size: (600, 400),
+        over_configured: None,
+        resolved: Some((600, 400)),
+    });
+    assert_eq!(
+        reconcile_window_resize(&mut constrained, Some((0, 0)), true),
+        None
+    );
+    assert!(constrained.is_none());
+}
+
+#[test]
+fn classify_layout_tiled_distinguishes_tiling_from_shadow_suppression_and_unmaximize() {
+    use crate::surface::{ConfigureTransition, WindowState, classify_layout_tiled};
+
+    let floating = WindowState::default();
+    let maximized = WindowState {
+        maximized: true,
+        ..WindowState::default()
+    };
+
+    // Compositor without shadow-tiled suppression treats tiled state directly as layout-tiled.
+    assert!(classify_layout_tiled(ConfigureTransition {
+        tiled: true,
+        shadow_tiled: false,
+        prev_layout_tiled: false,
+        prev_window: floating,
+        next_window: floating,
+        prev_resizing: false,
+        next_resizing: false,
+        prev_size: Some((0, 0)),
+        next_size: (640, 720),
+    }));
+
+    // Shadow-tiled floating window with (0, 0) stays floating.
+    assert!(!classify_layout_tiled(ConfigureTransition {
+        tiled: true,
+        shadow_tiled: true,
+        prev_layout_tiled: false,
+        prev_window: floating,
+        next_window: floating,
+        prev_resizing: false,
+        next_resizing: false,
+        prev_size: Some((0, 0)),
+        next_size: (0, 0),
+    }));
+
+    // Shadow-tiled window restored from maximize stays floating even with non-zero saved size.
+    assert!(!classify_layout_tiled(ConfigureTransition {
+        tiled: true,
+        shadow_tiled: true,
+        prev_layout_tiled: false,
+        prev_window: maximized,
+        next_window: floating,
+        prev_resizing: false,
+        next_resizing: false,
+        prev_size: Some((942, 622)),
+        next_size: (320, 240),
+    }));
+
+    // Repeated focus configure after unmaximize keeps floating classification.
+    assert!(!classify_layout_tiled(ConfigureTransition {
+        tiled: true,
+        shadow_tiled: true,
+        prev_layout_tiled: false,
+        prev_window: floating,
+        next_window: floating,
+        prev_resizing: false,
+        next_resizing: false,
+        prev_size: Some((320, 240)),
+        next_size: (320, 240),
+    }));
+
+    // Shadow-tiled floating window given a fresh non-zero tile configure becomes layout-tiled.
+    assert!(classify_layout_tiled(ConfigureTransition {
+        tiled: true,
+        shadow_tiled: true,
+        prev_layout_tiled: false,
+        prev_window: floating,
+        next_window: floating,
+        prev_resizing: false,
+        next_resizing: false,
+        prev_size: Some((0, 0)),
+        next_size: (470, 622),
+    }));
+}

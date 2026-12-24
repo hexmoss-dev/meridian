@@ -33,6 +33,8 @@ use self::carry::{TOUCH_DRAG_CLEARANCE, drag_hotspot};
 pub use self::context::Context;
 pub(crate) use self::context::WindowFacts;
 #[cfg(any(test, feature = "testing"))]
+pub(crate) use self::describe::{chosen_for_size, limits_with_request};
+#[cfg(any(test, feature = "testing"))]
 pub(crate) use self::drawn::anchor_of;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use self::surface::LaidSurface;
@@ -206,6 +208,13 @@ struct Shown<M> {
     surface: Shell<M>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RequestedWindowSize {
+    pub(crate) size: (u32, u32),
+    pub(crate) over_configured: Option<(u32, u32)>,
+    pub(crate) resolved: Option<(u32, u32)>,
+}
+
 enum Shell<M> {
     Layer {
         options: LayerOptions,
@@ -225,6 +234,7 @@ enum Shell<M> {
         options: WindowOptions,
         sent: WindowOptions,
         chosen: Option<(u32, u32)>,
+        requested: Option<RequestedWindowSize>,
         limits: Option<((u32, u32), (u32, u32))>,
         surface: Box<WindowSurface>,
     },
@@ -281,6 +291,7 @@ impl<M> Shell<M> {
                     sent: options.clone(),
                     options,
                     chosen: None,
+                    requested: None,
                     limits: Some((least, most)),
                 }
             }

@@ -120,6 +120,8 @@ pub struct Body<M> {
     pub(super) taken_back: Option<TakenBack<M>>,
     pub(super) default_shortcuts: bool,
     pub(super) window_title: Option<String>,
+    pub(super) window_min_size: Option<(u32, u32)>,
+    pub(super) window_max_size: Option<(u32, u32)>,
     pub(super) window_menu: bool,
     pub(super) toast_bottom: Option<f32>,
     pub(crate) window_change: Option<Rc<dyn Fn(WindowGeometry) -> M>>,
@@ -158,6 +160,8 @@ impl<M> Body<M> {
             taken_back: None,
             default_shortcuts: true,
             window_title: None,
+            window_min_size: None,
+            window_max_size: None,
             window_menu: true,
             toast_bottom: None,
             window_change: None,
@@ -217,6 +221,22 @@ impl<M> Body<M> {
     /// window, replacing [`Program::name`](crate::Program::name) dynamically.
     pub fn window_title(mut self, title: impl Into<String>) -> Self {
         self.window_title = Some(title.into());
+        self
+    }
+
+    /// Overrides the minimum window size (`xdg_toplevel::set_min_size`) for
+    /// this window in logical pixels; `0` along an axis falls back to the
+    /// view's minimum size.
+    pub fn window_min_size(mut self, width: u32, height: u32) -> Self {
+        self.window_min_size = Some((width, height));
+        self
+    }
+
+    /// Overrides the maximum window size (`xdg_toplevel::set_max_size`) for
+    /// this window in logical pixels; `0` along an axis leaves that axis
+    /// unbounded.
+    pub fn window_max_size(mut self, width: u32, height: u32) -> Self {
+        self.window_max_size = Some((width, height));
         self
     }
 

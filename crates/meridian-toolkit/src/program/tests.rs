@@ -119,7 +119,7 @@ fn handlers_dispatch_open_command_line_and_activate_cleanly() {
     }
 
     let with_open = Handlers {
-        arguments: Some(Box::new(|args| vec![Msg::Args(args.to_vec())])),
+        arguments: Some(Box::new(|args, _| vec![Msg::Args(args.to_vec())])),
         open: Some(Box::new(|targets| vec![Msg::Open(targets.to_vec())])),
         started: Some(Msg::Started),
         actions: HashMap::new(),
@@ -154,7 +154,7 @@ fn handlers_dispatch_open_command_line_and_activate_cleanly() {
     );
 
     let args_only = Handlers {
-        arguments: Some(Box::new(|args| vec![Msg::Args(args.to_vec())])),
+        arguments: Some(Box::new(|args, _| vec![Msg::Args(args.to_vec())])),
         open: None,
         started: None,
         actions: HashMap::new(),
@@ -163,4 +163,122 @@ fn handlers_dispatch_open_command_line_and_activate_cleanly() {
         args_only.messages_for_open(&["file:///tmp/legacy.txt".to_owned()]),
         vec![Msg::Args(vec!["file:///tmp/legacy.txt".to_owned()])]
     );
+}
+
+#[test]
+fn keep_in_background_controls_hand_over_token_and_presentation() {
+    let paths = vec!["--append".to_owned(), "track.flac".to_owned()];
+    let dash_path = vec!["--".to_owned(), "-track.flac".to_owned()];
+    let flags_only = vec!["--replace".to_owned(), "--append".to_owned()];
+    let bare: Vec<String> = Vec::new();
+
+    // Secondary launcher omits activation token only when keep_in_background is enabled
+    // and open targets are present.
+    assert_eq!(hand_over_token(true, &paths, Some("tok")), None);
+    assert_eq!(hand_over_token(true, &dash_path, Some("tok")), None);
+    assert_eq!(hand_over_token(true, &bare, Some("tok")), Some("tok"));
+    assert_eq!(hand_over_token(true, &flags_only, Some("tok")), Some("tok"));
+    assert_eq!(hand_over_token(false, &paths, Some("tok")), Some("tok"));
+    assert_eq!(hand_over_token(false, &bare, None), None);
+
+    // Primary CommandLine delivery suppresses presentation only when
+    // keep_in_background is enabled and open targets are present.
+    assert!(!should_present_command_line(true, &paths));
+    assert!(!should_present_command_line(true, &dash_path));
+    assert!(should_present_command_line(true, &bare));
+    assert!(should_present_command_line(true, &flags_only));
+    assert!(should_present_command_line(false, &paths));
+
+    // Primary Open delivery suppresses presentation only when
+    // keep_in_background is enabled and at least one non-empty URI is present.
+    let uris = vec!["file:///tmp/song.flac".to_owned()];
+    let empty_uris = vec![String::new()];
+    assert!(!should_present_open(true, &uris));
+    assert!(should_present_open(true, &empty_uris));
+    assert!(should_present_open(true, &[]));
+    assert!(should_present_open(false, &uris));
+}
+
+#[test]
+fn program_on_arguments_in_receives_cwd_with_flags_and_preserves_delivery_order() {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Msg {
+        Flag(String),
+        Resolved(OpenTarget),
+        Opened(Vec<OpenTarget>),
+        Started,
+    }
+
+    let program = Program::<Msg>::new("org.example.Player")
+        .keep_in_background(true)
+        .on_arguments_in(|args, cwd| {
+            let mut out = Vec::new();
+            for arg in args {
+                if arg == "--replace" || arg == "--append" {
+                    out.push(Msg::Flag(arg.clone()));
+                } else {
+                    out.push(Msg::Resolved(OpenTarget::of_argument_in(arg, cwd)));
+                }
+            }
+            out
+        })
+        .on_open(|targets| vec![Msg::Opened(targets.to_vec())])
+        .on_started(Msg::Started);
+
+    assert!(program.keep_in_background);
+
+    let handlers = Handlers {
+        arguments: program.arguments,
+        open: program.open,
+        started: program.started,
+        actions: HashMap::new(),
+    };
+    let messages = handlers.messages_for_start(
+        &[
+            "--append".to_owned(),
+            "album/01.flac".to_owned(),
+            "--replace".to_owned(),
+        ],
+        Some(Path::new("/music")),
+    );
+    assert_eq!(
+        messages,
+        vec![
+            Msg::Flag("--append".to_owned()),
+            Msg::Resolved(OpenTarget::Path(PathBuf::from("/music/album/01.flac"))),
+            Msg::Flag("--replace".to_owned()),
+            Msg::Opened(vec![OpenTarget::Path(PathBuf::from(
+                "/music/album/01.flac"
+            ))]),
+            Msg::Started,
+        ]
+    );
+}
+
+#[test]
+fn sender_set_keep_in_background_updates_runtime_preference() {
+    use crate::{App, Body, Context, Page, Sender, label, testing::AppDriver};
+
+    struct BgApp {
+        sender: Sender<bool>,
+    }
+
+    impl App for BgApp {
+        type Message = bool;
+
+        fn update(&mut self, keep: bool) {
+            self.sender.set_keep_in_background(keep);
+        }
+
+        fn body(&self, _: &Context) -> Body<bool> {
+            Body::page(Page::new(label("Player")))
+        }
+    }
+
+    let mut driver = AppDriver::new(|sender| BgApp { sender });
+    assert_eq!(driver.keep_in_background(), None);
+    driver.send(true);
+    assert_eq!(driver.keep_in_background(), Some(true));
+    driver.send(false);
+    assert_eq!(driver.keep_in_background(), Some(false));
 }

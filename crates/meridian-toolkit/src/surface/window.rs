@@ -386,6 +386,16 @@ impl WindowSurface {
         self.painted.told().tiled
     }
 
+    pub(crate) fn allows_programmatic_resize(&self) -> bool {
+        let told = self.painted.told();
+        let state = told.window.unwrap_or_default();
+        !state.maximized && !state.fullscreen && !told.layout_tiled && !told.resizing
+    }
+
+    pub(crate) fn mark_uncommitted(&self) {
+        self.painted.told().uncommitted = true;
+    }
+
     pub(crate) fn take_close_asked(&self) -> bool {
         let mut told = self.painted.told();
         std::mem::take(&mut told.close_asked) | std::mem::take(&mut told.orphaned)
@@ -546,7 +556,12 @@ impl Dispatch<XdgToplevel, Shared> for Heard {
                 states,
             } => {
                 let side = |side: i32| u32::try_from(side).unwrap_or(0);
-                told.size = Some((side(width), side(height)));
+                let prev_window = told.window.unwrap_or_default();
+                let prev_resizing = told.resizing;
+                let prev_size = told.size;
+                let prev_layout_tiled = told.layout_tiled;
+                let new_size = (side(width), side(height));
+                told.size = Some(new_size);
                 let mut state = WindowState {
                     no_maximize: told.no_maximize,
                     ..WindowState::default()
@@ -577,6 +592,20 @@ impl Dispatch<XdgToplevel, Shared> for Heard {
                         _ => {}
                     }
                 }
+                if told.tiled && (new_size.0 == 0 || new_size.1 == 0) {
+                    told.shadow_tiled = true;
+                }
+                told.layout_tiled = classify_layout_tiled(ConfigureTransition {
+                    tiled: told.tiled,
+                    shadow_tiled: told.shadow_tiled,
+                    prev_layout_tiled,
+                    prev_window,
+                    next_window: state,
+                    prev_resizing,
+                    next_resizing: told.resizing,
+                    prev_size,
+                    next_size: new_size,
+                });
                 told.window = Some(state);
             }
             xdg_toplevel::Event::WmCapabilities { capabilities } => {
@@ -612,4 +641,43 @@ impl Dispatch<ZxdgImportedV2, Shared> for Heard {
             heard.changed = true;
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ConfigureTransition {
+    pub(crate) tiled: bool,
+    pub(crate) shadow_tiled: bool,
+    pub(crate) prev_layout_tiled: bool,
+    pub(crate) prev_window: WindowState,
+    pub(crate) next_window: WindowState,
+    pub(crate) prev_resizing: bool,
+    pub(crate) next_resizing: bool,
+    pub(crate) prev_size: Option<(u32, u32)>,
+    pub(crate) next_size: (u32, u32),
+}
+
+pub(crate) fn classify_layout_tiled(transition: ConfigureTransition) -> bool {
+    if !transition.tiled {
+        return false;
+    }
+    if !transition.shadow_tiled {
+        return true;
+    }
+    if transition.next_size.0 == 0 || transition.next_size.1 == 0 {
+        return false;
+    }
+    if transition.next_window.maximized
+        || transition.next_window.fullscreen
+        || transition.prev_window.maximized
+        || transition.prev_window.fullscreen
+    {
+        return false;
+    }
+    if transition.prev_resizing
+        || transition.next_resizing
+        || transition.prev_size == Some(transition.next_size)
+    {
+        return transition.prev_layout_tiled;
+    }
+    true
 }

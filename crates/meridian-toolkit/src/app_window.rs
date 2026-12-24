@@ -503,12 +503,18 @@ impl AppWindow {
     ) -> Surface<M> {
         self.inset.set(window_inset(corner_scale));
         let previous_bottom_clearance = self.bottom_clearance.replace(0.0);
-        self.fixed_size.set(options.is_fixed_size());
         let width = self.width.unwrap_or(options.size.0 as f32);
         let mut body = body;
         if let Some(title) = body.window_title.take() {
             options.title = title;
         }
+        if let Some(min_size) = body.window_min_size.take() {
+            options.min_size = min_size;
+        }
+        if let Some(max_size) = body.window_max_size.take() {
+            options.max_size = max_size;
+        }
+        self.fixed_size.set(options.is_fixed_size());
         self.record_body_shortcuts(
             body.default_shortcuts,
             body.shortcut_sections.take(),

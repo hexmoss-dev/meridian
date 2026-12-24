@@ -11,6 +11,7 @@ mod shown;
 mod side_panel;
 mod update;
 
+pub(crate) use self::callbacks::layout_root_origin;
 pub(crate) use self::lazy::{Lazy, LazyRows};
 pub(crate) use self::popover::Popover;
 pub(crate) use self::shown::{CentredFit, Fitted, How, Shown, Text};

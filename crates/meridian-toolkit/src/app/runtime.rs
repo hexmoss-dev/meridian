@@ -86,6 +86,32 @@ fn motion_pace(rendering: &meridian_style::Rendering) -> crate::draw::Pace {
     crate::draw::Pace::from_rendering(rendering)
 }
 
+fn apply_window_resize<C: Component>(
+    state: &mut State<C>,
+    target: Option<Key>,
+    width: u32,
+    height: u32,
+) -> bool {
+    let shown = state
+        .shown
+        .iter_mut()
+        .filter(|shown| shown.leaving.is_none())
+        .find(|shown| {
+            matches!(shown.surface, Shell::Window { .. })
+                && target.is_none_or(|key| shown.key == key)
+        });
+    if let Some(shown) = shown {
+        shown.request_window_resize(width, height)
+    } else {
+        if let Some(key) = target {
+            tracing::debug!("no window keyed {key:?} to resize");
+        } else {
+            tracing::debug!("a component has no window to resize");
+        }
+        false
+    }
+}
+
 impl<C: Component + 'static> Runtime<C> {
     fn follow_choices(&self, state: &mut State<C>, refresh_session: bool) {
         if refresh_session {
@@ -200,6 +226,7 @@ impl<C: Component + 'static> Runtime<C> {
             };
             Some(listed)
         };
+        self.apply_resize_commands(state);
         if let Some(listed) = self.settle_resized_surfaces(state, &style, &mut told) {
             pending_listed = Some(listed);
         }
@@ -499,10 +526,40 @@ impl<C: Component + 'static> Runtime<C> {
         (state.component.subscriptions(&cx), made)
     }
 
+    fn apply_resize_commands(&self, state: &mut State<C>) {
+        let mut resizes = Vec::new();
+        self.sender
+            .asks()
+            .commands
+            .borrow_mut()
+            .retain(|command| match command {
+                Command::Resize(width, height) => {
+                    resizes.push((None, *width, *height));
+                    false
+                }
+                Command::ResizeWindow(key, width, height) => {
+                    resizes.push((Some(*key), *width, *height));
+                    false
+                }
+                _ => true,
+            });
+        for (target, width, height) in resizes {
+            apply_window_resize(state, target, width, height);
+        }
+    }
+
     fn command(&self, state: &mut State<C>) -> bool {
         let mut needs_flush = false;
         let commands = std::mem::take(&mut *self.sender.asks().commands.borrow_mut());
         for command in commands {
+            if let Command::Resize(width, height) = command {
+                needs_flush |= apply_window_resize(state, None, width, height);
+                continue;
+            }
+            if let Command::ResizeWindow(key, width, height) = command {
+                needs_flush |= apply_window_resize(state, Some(key), width, height);
+                continue;
+            }
             let mut shown = state
                 .shown
                 .iter_mut()
@@ -555,6 +612,7 @@ impl<C: Component + 'static> Runtime<C> {
                         tracing::warn!("a component has no window to make fullscreen");
                     }
                 }
+                Command::Resize(..) | Command::ResizeWindow(..) => {}
                 Command::Bell => {
                     let surface = shown.find_map(|shown| match &shown.surface {
                         Shell::Window { surface, .. } => Some(surface.wl_surface()),

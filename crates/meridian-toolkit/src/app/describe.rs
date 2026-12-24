@@ -4,7 +4,7 @@ use meridian_style::{BackdropPolarity, Style};
 use meridian_text::Typesetter;
 
 use super::{
-    Drawn, Shell, Shown, Surface,
+    Drawn, RequestedWindowSize, Shell, Shown, Surface,
     glass::{PopupStyles, clear_shown_glass_gauge},
 };
 use crate::{
@@ -267,10 +267,22 @@ pub(super) fn limits<M>(
     root: &mut Node<M>,
     typesetter: &mut Typesetter,
 ) -> ((u32, u32), (u32, u32)) {
+    limits_with_request(options, None, root, typesetter)
+}
+
+pub(crate) fn limits_with_request<M>(
+    options: &WindowOptions,
+    requested: Option<(u32, u32)>,
+    root: &mut Node<M>,
+    typesetter: &mut Typesetter,
+) -> ((u32, u32), (u32, u32)) {
     let clamp = |value: u32, max: u32| if max > 0 { value.min(max) } else { value };
     let measured = least(options, root, typesetter);
     if !options.resizable {
-        let picked = chosen(options, measured, root, typesetter);
+        let picked = match requested {
+            Some(req) => chosen_for_size(req, options.max_size, measured, root, typesetter),
+            None => chosen(options, measured, root, typesetter),
+        };
         let fixed = (
             clamp(picked.0, options.max_size.0),
             clamp(picked.1, options.max_size.1),
@@ -288,19 +300,53 @@ pub(super) fn chosen<M>(
     root: &mut Node<M>,
     typesetter: &mut Typesetter,
 ) -> (u32, u32) {
+    chosen_for_size(options.size, options.max_size, least, root, typesetter)
+}
+
+pub(crate) fn chosen_for_size<M>(
+    size: (u32, u32),
+    max_size: (u32, u32),
+    least: (u32, u32),
+    root: &mut Node<M>,
+    typesetter: &mut Typesetter,
+) -> (u32, u32) {
     let clamp = |value: u32, min: u32, max: u32| {
         let value = value.max(min);
         if max > 0 { value.min(max) } else { value }
     };
-    let (mut width, mut height) = options.size;
+    let (mut width, mut height) = size;
     if width == 0 {
         width = whole(root.measure(Axis::Across, None, typesetter).1);
     }
-    width = clamp(width, least.0, options.max_size.0);
+    width = clamp(width, least.0, max_size.0).max(1);
     if height == 0 {
         height = whole(root.measure(Axis::Down, Some(width as f32), typesetter).1);
     }
-    (width, clamp(height, least.1, options.max_size.1))
+    (width, clamp(height, least.1, max_size.1).max(1))
+}
+
+pub(super) fn reconcile_window_resize(
+    requested: &mut Option<RequestedWindowSize>,
+    configured: Option<(u32, u32)>,
+    constrained: bool,
+) -> Option<(u32, u32)> {
+    let req = requested.as_mut()?;
+    if constrained {
+        *requested = None;
+        return None;
+    }
+    if let Some(cfg) = configured
+        && cfg != (0, 0)
+        && req.over_configured != Some(cfg)
+    {
+        if req.resolved == Some(cfg) {
+            req.over_configured = Some(cfg);
+        } else {
+            *requested = None;
+            return None;
+        }
+    }
+    Some(req.size)
 }
 
 pub(super) fn resolve_window_size(
