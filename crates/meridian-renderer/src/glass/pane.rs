@@ -162,18 +162,18 @@ impl Placed {
         )
     }
 
-    /// How deep the band along its edge that bends what is behind is, and
-    /// how far from where it is what its outermost pixel shows lies, in the
-    /// output's pixels, as far as the refraction has it of the most.
+    /// How deep the convex squircle bevel along its edge is and its physical
+    /// slab thickness, both in the output's pixels, scaled smoothly by a curved
+    /// refraction response (zero thickness at `refraction == 0`).
     ///
-    /// Bent inward, a quarter of its shorter side from 4 to 20 logical
-    /// pixels deep through 50% refraction (opening smoothly past 50% up to
-    /// 32% / 28 logical px at full refraction), and up to
-    /// `min(0.8 * shorter, 80)` logical pixels in at balanced scale (opening
-    /// to `min(1.1 * shorter, 116)` at full refraction). Bent outward, a
-    /// quarter of its shorter side from 4 to 18 logical pixels deep (up to
-    /// 30% / 24 logical px at full refraction), reaching 1.8x to 2.25x that
-    /// past the edge.
+    /// Bent inward, 35% of its shorter side clamped to 4..=28 logical pixels
+    /// through 50% refraction (opening smoothly past 50% up to 40% / 34 logical
+    /// px at full refraction), with slab thickness up to `min(3.2 * bezel, 96)`
+    /// logical px (opening to `min(3.8 * bezel, 112)` at full refraction)
+    /// scaled by `refraction^0.55`. Bent outward, 33% of its shorter side
+    /// clamped to 4..=24 logical pixels (up to 38% / 30 logical px at full
+    /// refraction), with slab thickness `1.8x..2.25x` bezel scaled by
+    /// `refraction^0.55`.
     pub fn bevel(&self, refraction: f32, bend: Bend) -> (f64, f64) {
         let shorter = self.rect.size.w.min(self.rect.size.h);
         let scale = self.scale.max(f64::EPSILON);
@@ -181,29 +181,32 @@ impl Placed {
         let amount = f64::from(refraction.clamp(0.0, 1.0));
         let u = ((amount - 0.5) * 2.0).clamp(0.0, 1.0);
         let hi = u * u * (3.0 - 2.0 * u);
-        let (bezel, reach) = match bend {
+        let curve = if amount > 0.0 { amount.powf(0.55) } else { 0.0 };
+        let (bezel, thickness) = match bend {
             Bend::Inward => {
-                let bezel = ((logical * (0.25 + 0.07 * hi)).clamp(4.0, 20.0 + 8.0 * hi) * scale)
+                let bezel = ((logical * (0.35 + 0.05 * hi)).clamp(4.0, 28.0 + 6.0 * hi) * scale)
                     .min(shorter * 0.5);
-                let reach = (logical * (0.8 + 0.30 * hi)).min(80.0 + 36.0 * hi) * scale * amount;
-                (bezel, reach)
+                let thickness = (bezel * (3.2 + 0.6 * hi)).min((96.0 + 16.0 * hi) * scale) * curve;
+                (bezel, thickness)
             }
             Bend::Outward => {
-                let bezel = ((logical * (0.25 + 0.05 * hi)).clamp(4.0, 18.0 + 6.0 * hi) * scale)
+                let bezel = ((logical * (0.33 + 0.05 * hi)).clamp(4.0, 24.0 + 6.0 * hi) * scale)
                     .min(shorter * 0.5);
-                let reach = bezel * (1.8 + 0.45 * hi) * amount;
-                (bezel, reach)
+                let thickness = bezel * (1.8 + 0.45 * hi) * curve;
+                (bezel, thickness)
             }
         };
-        (bezel.max(0.0), reach.max(0.0))
+        (bezel.max(0.0), thickness.max(0.0))
     }
 
     /// How far from where it is what its bent edge shows can lie, dispersion
     /// included, in the output's pixels.
     pub fn bend_reach(&self, refraction: f32, bend: Bend) -> i32 {
-        let (_, bend) = self.bevel(refraction, bend);
-        if bend > 0.0 {
-            (bend * 1.19).ceil() as i32 + 2
+        let (bezel, thickness) = self.bevel(refraction, bend);
+        if thickness > 0.0 {
+            // Convex squircle IOR 1.5 displacement peaks <= (T + 0.35*min(B, T)) * 1.12;
+            // 1.19 adds clear-lens corner dispersion (+5%) margin.
+            ((thickness + 0.35 * bezel.min(thickness)) * 1.19).ceil() as i32 + 2
         } else {
             0
         }
@@ -216,16 +219,12 @@ impl Placed {
         if self.opacity < 1.0 {
             return [0; 4];
         }
-        let (bezel, bend) = self.bevel(refraction, Bend::Inward);
-        if bend <= 0.0 || bezel <= 0.0 {
+        let (bezel, thickness) = self.bevel(refraction, Bend::Inward);
+        if thickness <= 0.0 || bezel <= 0.0 {
             return [0; 4];
         }
-        let amount = f64::from(refraction.clamp(0.0, 1.0));
-        let u = ((amount - 0.5) * 2.0).clamp(0.0, 1.0);
-        let hi = u * u * (3.0 - 2.0 * u);
-        let dispersion = 0.10 + (0.18 - 0.10) * hi;
-        let k = (bend * (1.0 - dispersion)) / bezel;
-        // 0.5 px reserve covers the 4-tap radial AA offset along the edge normal.
+        let k = thickness / bezel;
+        // 0.5 px reserve covers the radial AA offset along the edge normal.
         let base = (bezel * (0.55 * k / (k + 0.6)) - 0.5).floor().max(0.0) as i32;
         if base == 0 {
             return [0; 4];
@@ -257,22 +256,10 @@ impl Placed {
         refraction: f32,
         bend: Bend,
         rimmed: bool,
-        lens: bool,
     ) -> Option<Rectangle<i32, Physical>> {
         let (bezel, bend) = self.bevel(refraction, bend);
         let rim = if rimmed {
-            let base = 5.0 * self.scale.max(1.0);
-            if lens {
-                let meniscus_cap = self.rect.size.h * 0.18;
-                let meniscus = if bezel > 0.0 {
-                    meniscus_cap.min(bezel)
-                } else {
-                    meniscus_cap
-                };
-                base.max(meniscus)
-            } else {
-                base
-            }
+            5.0 * self.scale.max(1.0)
         } else {
             0.0
         };
@@ -303,10 +290,9 @@ impl Placed {
         refraction: f32,
         bend: Bend,
         rimmed: bool,
-        lens: bool,
         clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
     ) -> Option<Rectangle<i32, Physical>> {
-        let inside = self.inside(refraction, bend, rimmed, lens)?;
+        let inside = self.inside(refraction, bend, rimmed)?;
         match clip {
             Some(clip) => trim_inside_for_clip(inside, clip),
             None => Some(inside),
@@ -411,7 +397,7 @@ pub struct Pane {
     pub bend: Bend,
     /// SDR white in the blur's light: 1, but for a display in HDR.
     pub white: f32,
-    /// Whether the perimeter draws the optical glass rim and edge light spill.
+    /// Whether the perimeter draws the optical glass rim.
     pub rimmed: bool,
     /// Whether this pane is a crystal-clear refractive optical lens over an
     /// unblurred gamma-encoded backdrop (`frost == 0`) with no frosted veiling.
@@ -442,7 +428,7 @@ impl Pane {
         self.elements_with_luma(bt2020)
     }
 
-    fn params_for(&self, bt2020: bool) -> (glass::Params, f64, f64) {
+    fn params_for(&self, bt2020: bool) -> glass::Params {
         let origin = self.shape.rect.loc - self.area.loc.to_f64();
         let size = self.shape.rect.size;
         let (bezel, bend) = self.shape.bevel(self.refraction, self.bend);
@@ -457,7 +443,7 @@ impl Pane {
             }
             None => ([0.0; 2], [0.0; 2], [0.0; 4]),
         };
-        let params = glass::Params {
+        glass::Params {
             bezel: bezel as f32,
             bend: bend as f32,
             runs_on: self
@@ -484,8 +470,7 @@ impl Pane {
                 self.white,
                 bt2020,
             )
-        };
-        (params, bezel, bend)
+        }
     }
 
     fn sampled_in(
@@ -549,7 +534,7 @@ impl Pane {
         &self,
         geometry: Rectangle<i32, Physical>,
         inside: Option<Rectangle<i32, Physical>>,
-        (params, bezel, bend): (&glass::Params, f64, f64),
+        params: &glass::Params,
     ) -> OutputElement {
         let rim_draw = Draw::effect(
             &glass::SHADER,
@@ -559,17 +544,10 @@ impl Pane {
         let mut rimmed = Element::new(self.id, geometry, rim_draw);
         rimmed.alpha = self.shape.opacity;
         rimmed.hole = inside;
-        // Its edge shows what lies up to the bend plus dispersion (and slab
-        // magnification) away, and rimmed glass with refraction also spills
-        // light from just outside the edge across the bezel.
-        let mut reach = self
+        rimmed.reach = self
             .shape
             .bend_reach(self.refraction, self.bend)
             .max(self.magnification_reach());
-        if self.rimmed && bend > 0.0 && bezel > 0.0 {
-            reach = reach.max((bezel + 4.0 * self.shape.scale.max(1.0)).ceil() as i32 + 1);
-        }
-        rimmed.reach = reach;
         rimmed
     }
 
@@ -599,18 +577,12 @@ impl Pane {
 
     fn elements_with_luma(self, bt2020: bool) -> Vec<OutputElement> {
         let geometry = self.shape.extent().to_i32_up();
-        let (params, bezel, bend) = self.params_for(bt2020);
+        let params = self.params_for(bt2020);
         let inside = self
             .shape
-            .inside_with_clip(
-                self.refraction,
-                self.bend,
-                self.rimmed,
-                self.lens,
-                self.clip,
-            )
+            .inside_with_clip(self.refraction, self.bend, self.rimmed, self.clip)
             .filter(|inside| geometry.contains_rect(*inside));
-        let rimmed = self.rimmed_element(geometry, inside, (&params, bezel, bend));
+        let rimmed = self.rimmed_element(geometry, inside, &params);
         let inside = inside.map(|rect| self.inside_element(rect, &params));
         let sharp_behind = inside
             .as_ref()

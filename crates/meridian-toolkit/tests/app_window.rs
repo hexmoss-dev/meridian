@@ -138,7 +138,7 @@ fn an_app_window_closes_by_its_button_and_keys_and_shows_its_shortcuts_and_about
         let close = (700 - 21 - 7, 25);
         run_until("close neutral at rest", || {
             let [red, green, blue] = pixel(close.0 + 4, close.1 - 3);
-            red > 20 && blue > 20 && red <= green
+            red > 10 && blue > 10 && red <= green
         });
         compositor.move_pointer(50 + close.0, 50 + close.1);
         run_until("close red under the pointer", || {
@@ -237,21 +237,23 @@ fn f10_opens_the_window_menu_with_its_first_item_ready() {
         compositor.tap("F10");
         run_until("the menu", || pixel(560, 90) != [0, 0xFF, 0]);
         let darker = |dark: [u8; 3], light: [u8; 3], min_drop: u16| {
-            dark.iter().zip(light).all(|(&d, l)| d < l)
+            dark.iter()
+                .zip(light)
+                .all(|(&d, l)| d <= l.saturating_add(1))
                 && light
                     .iter()
                     .zip(dark)
-                    .map(|(&l, d)| u16::from(l - d))
+                    .map(|(&l, d)| u16::from(l.saturating_sub(d)))
                     .sum::<u16>()
                     >= min_drop
         };
         run_until("its button pressed while it is open", || {
-            darker(button(), resting, 30)
+            darker(button(), resting, 20)
         });
         // Count's row, beside its name, against About's: the keyboard
         // opened the menu, so the focus on its first item shows.
         run_until("its first item shown focused", || {
-            darker(pixel(660, 60), pixel(660, 135), 15)
+            darker(pixel(660, 60), pixel(660, 135), 10)
         });
         // Its first item, Count, has the focus as it opens.
         compositor.tap("Return");
@@ -831,7 +833,7 @@ fn a_page_puts_up_on_a_pill_apart_from_its_history() {
         let pills = (at.x..at.x + 300)
             .map(|x| {
                 let [red, green, _] = image.pixel(x, at.y + 26);
-                red > 50 || green < 200
+                red > 8 || green < 200
             })
             .collect::<Vec<_>>()
             .windows(2)

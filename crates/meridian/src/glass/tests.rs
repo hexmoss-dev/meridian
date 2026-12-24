@@ -86,6 +86,11 @@ fn card_glass_cache_reuses_hits_and_invalidates_per_look_field() {
     let dark = CardGlass::for_look(&look);
     assert_eq!(dark, CardGlass::of(true));
     assert_ne!(dark, light);
+    assert_eq!(
+        dark.tint.map(f32::to_bits),
+        light.tint.map(f32::to_bits),
+        "card glass fill tint stays invariant across dark and light schemes"
+    );
     assert_eq!(CardGlass::for_look(&look), dark);
 
     look.glass_tint = meridian_accent::glass_tint(1.0);

@@ -325,29 +325,42 @@ impl Style {
     }
 
     /// Constant neutral whisper glass fill independent of backdrop ink
-    /// polarity, for icon-only plates such as the Dock.
+    /// polarity, shared across adaptive glass plates.
     #[must_use]
     pub fn neutral_glass_fill(&self) -> Color {
-        let base = rgb(0xf2f4f8, 0.08 - 0.05 * self.glass_clarity);
-        tinted(base, rgb(self.accent_rgb, 1.0), self.glass_tint * 1.25)
+        unified_glass_fill(self.glass_clarity, self.accent_rgb, self.glass_tint)
     }
 
     pub fn glass(&self, tier: Tier) -> Glass {
         let light = self.glass_dark_ink();
-        let clarity = self.glass_clarity;
-        let background = match (tier, light) {
-            (Tier::Dialog, false) => rgb(0x232427, 0.52),
-            (Tier::Dialog, true) => rgb(0xf9fafc, 0.7),
-            (Tier::Backdrop, false) => rgb(0x17181b, 0.22),
-            (Tier::Backdrop, true) => rgb(0xf9fafc, 0.08),
-            (_, false) => rgb(0x0c0d10, 0.14 - 0.10 * clarity),
-            (_, true) => rgb(0xf9fafc, 0.12 - 0.09 * clarity),
-        };
-        let tint_color = within_glass(self.accent.background, light);
-        let fill = if matches!(tier, Tier::Dialog) {
-            mixed(background, tint_color, self.glass_tint)
-        } else {
-            tinted(background, tint_color, self.glass_tint * 1.5)
+        let fill = match tier {
+            Tier::Dialog => {
+                let background = if light {
+                    rgb(0xf9fafc, 0.7)
+                } else {
+                    rgb(0x232427, 0.52)
+                };
+                mixed(
+                    background,
+                    within_glass(self.accent.background, light),
+                    self.glass_tint,
+                )
+            }
+            Tier::Backdrop => {
+                let background = if light {
+                    rgb(0xf9fafc, 0.08)
+                } else {
+                    rgb(0x17181b, 0.22)
+                };
+                tinted(
+                    background,
+                    within_glass(self.accent.background, light),
+                    self.glass_tint * 1.5,
+                )
+            }
+            Tier::Bar | Tier::Card | Tier::Menu => {
+                unified_glass_fill(self.glass_clarity, self.accent_rgb, self.glass_tint)
+            }
         };
         Glass {
             frost: match tier {
@@ -389,23 +402,7 @@ impl Style {
         if matches!(tier, Tier::Dialog | Tier::Backdrop) {
             return glass;
         }
-        let light = self.glass_dark_ink();
-        let clarity = self.glass_apps_clarity;
-        if matches!(tier, Tier::Bar) {
-            glass.frost = 3;
-        }
-        let background = if light {
-            rgb(0xf9fafc, 0.14 - 0.09 * clarity)
-        } else {
-            rgb(0x181a20, 0.16 - 0.10 * clarity)
-        };
-        glass.dark_content = light;
-        glass.foreground = if light { LIGHT_GLASS_INK } else { WHITE };
-        glass.fill = tinted(
-            background,
-            within_glass(self.accent.background, light),
-            self.glass_tint * 1.5,
-        );
+        glass.fill = unified_glass_fill(self.glass_apps_clarity, self.accent_rgb, self.glass_tint);
         glass
     }
 
@@ -492,7 +489,7 @@ impl Style {
         Lens {
             frost: 0,
             dark_content: light,
-            fill: if light { white(0.06) } else { white(0.04) },
+            fill: white(0.05),
             depth: shadow(2.0, 10.0, black(if light { 0.16 } else { 0.28 })),
         }
     }
@@ -548,6 +545,11 @@ fn mixed(base: Color, over: Color, amount: f32) -> Color {
     }
     let channel = |at: usize| base[at] * (1.0 - amount) + over[at] * amount;
     [channel(0), channel(1), channel(2), alpha]
+}
+
+fn unified_glass_fill(clarity: f32, accent_rgb: u32, glass_tint: f32) -> Color {
+    let base = rgb(0xf2f4f8, 0.08 - 0.05 * clarity);
+    tinted(base, rgb(accent_rgb, 1.0), glass_tint * 1.25)
 }
 
 fn tinted(base: Color, tint: Color, wash: f32) -> Color {

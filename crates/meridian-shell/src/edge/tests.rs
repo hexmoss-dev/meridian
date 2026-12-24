@@ -7,7 +7,7 @@ use meridian_toolkit::{
     testing::Driver,
 };
 
-use super::{ATTACHED_RADIUS, Edge, Shade, ShadeTracker, across_neutral, attached, text_on};
+use super::{ATTACHED_RADIUS, Edge, Shade, ShadeTracker, across, attached, text_on};
 
 #[test]
 fn a_colour_chosen_has_the_text_most_seen_on_it() {
@@ -67,7 +67,7 @@ fn plateless_shade_tracker_enforces_hysteresis_and_settle_cooldown() {
 }
 
 #[test]
-fn across_neutral_uses_neutral_glass_fill_and_attached_respects_shadows() {
+fn across_uses_unified_glass_fill_and_attached_respects_shadows() {
     struct EdgeProbe(Choices);
     impl Component for EdgeProbe {
         type Message = ();
@@ -76,16 +76,16 @@ fn across_neutral_uses_neutral_glass_fill_and_attached_respects_shadows() {
         }
         fn update(&mut self, (): ()) {}
         fn view(&self, cx: &Context) -> Vec<Surface<()>> {
-            let neutral = across_neutral(cx.style(), Edge::Bottom, empty())
+            let bar = across(cx.style(), Edge::Bottom, empty())
                 .min_size(200.0, 48.0)
-                .key("neutral-across");
+                .key("across-bar");
             let hung = attached(cx.style(), Edge::Top, ATTACHED_RADIUS, 36.0, empty())
                 .min_size(200.0, 36.0)
                 .key("attached-bar");
             vec![window(
                 "edge-probe",
                 WindowOptions::new(),
-                meridian_toolkit::column![neutral, hung],
+                meridian_toolkit::column![bar, hung],
             )]
         }
     }
@@ -99,8 +99,8 @@ fn across_neutral_uses_neutral_glass_fill_and_attached_respects_shadows() {
     let glass_style = Style::new(glass_choices);
     let driver = Driver::with_size(320.0, 160.0, move |_| EdgeProbe(glass_choices));
     let bg = driver
-        .drawn_background_of_key("neutral-across")
-        .expect("neutral across fill");
+        .drawn_background_of_key("across-bar")
+        .expect("across fill");
     assert_eq!(bg.color, glass_style.neutral_glass_fill());
 
     let opaque_choices = Choices {
@@ -112,7 +112,7 @@ fn across_neutral_uses_neutral_glass_fill_and_attached_respects_shadows() {
     let opaque_style = Style::new(opaque_choices);
     let opaque_driver = Driver::with_size(320.0, 160.0, move |_| EdgeProbe(opaque_choices));
     let opaque_bg = opaque_driver
-        .drawn_background_of_key("neutral-across")
+        .drawn_background_of_key("across-bar")
         .expect("opaque across fill");
     assert_eq!(opaque_bg.color, opaque_style.dialog.background);
 }

@@ -34,7 +34,10 @@ with:
 
 Floating Islands, Floating Bar and Attached take a width, from 30% to 100% of
 the display, centered. At 100% their sides line up with the edges of tiled
-windows. Full Bar, the floating styles and Attached follow the glass setting.
+windows. Full Bar, the floating styles and Attached follow the glass setting;
+when Glass is enabled, their glass plates use a constant neutral fill that does
+not shift as bright or dark windows pass behind them, while text and icons
+crossfade smoothly to match what lies underneath.
 
 ### Laying it out
 
@@ -91,9 +94,10 @@ Whole Edge, and otherwise are as long as what is on them, in the middle of the
 edge. Along the whole edge, the floating styles end as far in from the
 display's ends, and from the panel, as tiled windows do. When Glass is enabled,
 the dock's glass plate (Full Bar, Floating Bar, Floating Islands, and Attached)
-uses a constant neutral fill that does not shift as bright or dark windows pass
-behind it, while running-app indicators and separators crossfade smoothly to
-match what lies underneath.
+uses the same constant neutral fill as the panel and other adaptive glass
+surfaces, staying steady as bright or dark windows pass behind it while
+running-app indicators and separators crossfade smoothly to match what lies
+underneath.
 
 ### When it shows
 

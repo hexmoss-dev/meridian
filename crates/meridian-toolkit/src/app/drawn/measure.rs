@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Critically damped ~350 ms spring crossfading adaptive glass foreground ink,
-/// symbolic icons, and whisper fills when backdrop polarity shifts live.
+/// symbolic icons, and inset fills when backdrop polarity shifts live.
 pub(crate) const GLASS_RECOLOR: meridian_motion::Spring = meridian_motion::Spring::new(0.33);
 
 impl Drawn {

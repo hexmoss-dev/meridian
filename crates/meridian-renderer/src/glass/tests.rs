@@ -35,19 +35,33 @@ fn clearer_glass_is_halved_fewer_times_and_spreads_less() {
     ));
     assert_eq!(thinned(4, 0.5, 2.0).0, 4);
     // At clarity = 1.0, both frost = 3 and frost = 4 reach crystal Gaussian
-    // blur across 1x and HiDPI scales.
+    // blur across 1x and HiDPI scales, while frost = 2 stays crisp (~2.06 logical px)
+    // at default clarity = 0.25 so curved bevel refraction reads cleanly.
     let clear_card_logical = GAUSSIAN_AT_ONE * 2f64.powf(4.0 - CLEAREST - 1.0);
+    let clear_bar_logical = GAUSSIAN_AT_ONE * 2f64.powf(3.0 - CLEAREST - 1.0);
     assert!((1.1..=1.6).contains(&clear_card_logical));
     for scale in [1.0, 1.75, 2.0] {
         let card = thinned(4, 1.0, scale);
         let bar = thinned(3, 1.0, scale);
+        let pill_default = thinned(2, 0.25, scale);
+        let pill_clear = thinned(2, 1.0, scale);
         assert!(
             near(card, (0, (clear_card_logical * scale) as f32)),
             "frost=4 scale={scale}: got {card:?}"
         );
         assert!(
-            near(bar, (0, (MIN_SIGMA * scale) as f32)),
+            near(bar, (0, (clear_bar_logical * scale) as f32)),
             "frost=3 scale={scale}: got {bar:?}"
+        );
+        assert_eq!(pill_default.0, 0);
+        let pill_logical = f64::from(pill_default.1) / scale;
+        assert!(
+            (1.5..=2.5).contains(&pill_logical),
+            "frost=2 clarity=0.25 scale={scale}: logical sigma {pill_logical:.2} outside 1.5..=2.5"
+        );
+        assert!(
+            near(pill_clear, (0, (MIN_SIGMA * scale) as f32)),
+            "frost=2 clarity=1.0 scale={scale}: got {pill_clear:?}"
         );
     }
     // Never drops below the minimum full-res Gaussian deviation.

@@ -316,20 +316,20 @@ fn density_metrics_scale_proportionally_and_match_capsule_invariants() {
 
 #[test]
 fn untinted_tokens_are_cool_graphite_and_opaque_app_floating_elevates_above_cards() {
-    let assert_cool_neutral = |name: &str, color: Color| {
+    let assert_cool_neutral = |name: &str, color: Color, max_spread: f32| {
         let spread = (color[2] - color[0]) * 255.0;
         assert!(
-            color[2] >= color[1] && color[1] >= color[0] && spread <= 5.05,
+            color[2] >= color[1] && color[1] >= color[0] && spread <= max_spread + 0.05,
             "{name} is not cool-neutral graphite: {:06x} ({color:?})",
             hex(color)
         );
     };
-    assert_cool_neutral("LOGIN_BACKDROP", LOGIN_BACKDROP);
+    assert_cool_neutral("LOGIN_BACKDROP", LOGIN_BACKDROP, 5.0);
     for scheme in [Scheme::Light, Scheme::Dark] {
         let style = Style::new(untinted(scheme));
-        assert_cool_neutral("backdrop", style.backdrop.background);
-        assert_cool_neutral("knob", style.knob());
-        assert_cool_neutral("lit.on", style.lit().1);
+        assert_cool_neutral("backdrop", style.backdrop.background, 5.0);
+        assert_cool_neutral("knob", style.knob(), 5.0);
+        assert_cool_neutral("lit.on", style.lit().1, 5.0);
         for tier in [
             Tier::Bar,
             Tier::Card,
@@ -338,11 +338,19 @@ fn untinted_tokens_are_cool_graphite_and_opaque_app_floating_elevates_above_card
             Tier::Backdrop,
         ] {
             let glass = style.glass(tier);
-            assert_cool_neutral("glass.fill", glass.fill);
-            assert_cool_neutral("glass.foreground", glass.foreground);
+            assert_cool_neutral("glass.fill", glass.fill, 6.0);
+            assert_cool_neutral("glass.foreground", glass.foreground, 5.0);
         }
-        assert_cool_neutral("app_header_glass.fg", style.app_header_glass().foreground);
-        assert_cool_neutral("app_sidebar_glass.fg", style.app_sidebar_glass().foreground);
+        assert_cool_neutral(
+            "app_header_glass.fg",
+            style.app_header_glass().foreground,
+            5.0,
+        );
+        assert_cool_neutral(
+            "app_sidebar_glass.fg",
+            style.app_sidebar_glass().foreground,
+            5.0,
+        );
 
         let app_opaque = Style::new(Choices {
             app: true,
