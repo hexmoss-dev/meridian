@@ -417,3 +417,24 @@ fn glass_apps_active_only_and_cascade_windows_defaults_follow_config() {
     assert!(updated.glass_apps_active_only);
     assert!(!updated.behaviour.cascade_windows);
 }
+
+#[test]
+fn clipboard_history_shortcut_is_bound_only_when_opted_in() {
+    use super::super::shortcuts::{Action, ShellAction, default_shortcuts};
+    use meridian_config::groups::Privacy;
+
+    let has_clipboard = |shortcuts: &[super::super::shortcuts::Shortcut]| {
+        shortcuts
+            .iter()
+            .any(|s| s.action == Action::Shell(ShellAction::ClipboardHistory))
+    };
+    assert!(!has_clipboard(&default_shortcuts()));
+    assert!(!has_clipboard(&read().input.shortcuts));
+
+    let enabled = read_configured(|config| {
+        config
+            .update(|privacy: &mut Privacy| privacy.clipboard_history = true)
+            .expect("privacy settings written");
+    });
+    assert!(has_clipboard(&enabled.input.shortcuts));
+}

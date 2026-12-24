@@ -643,11 +643,22 @@ pub fn command_shortcuts(entries: impl IntoIterator<Item = (String, String)>) ->
         .collect()
 }
 
+/// Meridian's own bindings enabled for the current `clipboard_history` setting.
+pub(crate) fn active_meridian_bindings(clipboard_history: bool) -> Vec<Binding> {
+    meridian_bindings()
+        .into_iter()
+        .filter(|binding| {
+            clipboard_history || binding.action != Action::Shell(ShellAction::ClipboardHistory)
+        })
+        .collect()
+}
+
 /// The shortcuts every binding has by default, Meridian's own first: the
 /// first that matches the keys held is the one they run.
 pub fn default_shortcuts() -> Vec<Shortcut> {
+    let clipboard_history = meridian_config::groups::Privacy::default().clipboard_history;
     shortcuts_of(
-        meridian_bindings()
+        active_meridian_bindings(clipboard_history)
             .into_iter()
             .chain(window_bindings())
             .map(|binding| {
