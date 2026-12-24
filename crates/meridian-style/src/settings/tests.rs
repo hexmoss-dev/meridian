@@ -150,7 +150,7 @@ fn the_appearance_s_style_and_accent_are_chosen() {
     assert!(!chosen.glass_apps_active_only);
     assert!((chosen.glass_apps_clarity - 0.25).abs() < 1e-6);
     assert!(chosen.glass_tint.abs() < f32::EPSILON);
-    assert!((chosen.surface_tint - meridian_accent::surface_tint(0.5)).abs() < 1e-6);
+    assert!((chosen.surface_tint - meridian_accent::surface_tint(0.25)).abs() < 1e-6);
     assert!(!chosen.shadows);
     assert_eq!(
         choices(&Appearance::default(), &wallpaper, &glass, &surfaces),

@@ -123,7 +123,7 @@ Appearance page:
 
 Under Style on the Appearance page, **Tint Surfaces with Accent** tints opaque
 surfaces (windows, sidebars, cards, and menus) slightly with the accent by
-default at 50% strength using perceptual Oklab toning so cards stay crisp and
+default at 25% strength using perceptual Oklab toning so cards stay crisp and
 elevation stays uniform across accents, and **Shadows** (soft shadows on cards,
 bars, and menus) is off by default.
 

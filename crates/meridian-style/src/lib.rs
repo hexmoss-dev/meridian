@@ -6,7 +6,7 @@
 //! By default, [`Choices::default`] matches a Meridian session: light style,
 //! teal accent, `1.5` (`Large`) continuous corners, app glass enabled at
 //! `0.25` clarity, neutral untinted glass (`glass_tint = 0.0`), accent-tinted
-//! surfaces at `0.5` strength, neutral window buttons, and surface shadows
+//! surfaces at `0.25` strength, neutral window buttons, and surface shadows
 //! off. Under another
 //! compositor where the Settings portal does not serve
 //! `org.hexmoss.meridian.appearance`, `Session::portal` and
@@ -227,7 +227,7 @@ impl Default for Choices {
             glass_apps_active_only: false,
             app: false,
             glass_tint: 0.0,
-            surface_tint: meridian_accent::surface_tint(0.5),
+            surface_tint: meridian_accent::surface_tint(0.25),
             glass_clarity: 0.25,
             glass_refraction: 0.25,
             glass_apps_clarity: 0.25,

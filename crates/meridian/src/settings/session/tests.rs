@@ -235,7 +235,7 @@ fn surfaces_are_tinted_apart_from_glass() {
     );
     assert_eq!(
         read().look.surface_tint.to_bits(),
-        meridian_accent::surface_tint(0.5).to_bits()
+        meridian_accent::surface_tint(0.25).to_bits()
     );
     let untinted = read_configured(|config| {
         config

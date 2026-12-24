@@ -181,7 +181,7 @@ fn app_glass_gates_on_master_glass_and_exposes_lens_tokens() {
     assert_eq!(defaults.glass_apps_clarity, 0.25);
     assert_eq!(defaults.glass_apps_refraction, 0.25);
     assert_eq!(defaults.glass_tint, 0.0);
-    assert_eq!(defaults.surface_tint, meridian_accent::surface_tint(0.5));
+    assert_eq!(defaults.surface_tint, meridian_accent::surface_tint(0.25));
     assert!(!defaults.colored_window_buttons);
 
     let app_default = Style::new(Choices {
