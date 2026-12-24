@@ -100,7 +100,7 @@ match what lies underneath.
 Settings > Dock has three modes:
 
 - Always: shown, and windows keep clear of it.
-- Dodge: hidden while the window in use, or a tiled window, covers it.
+- Dodge: hidden while the window in use, or another tiled window beside it, covers it.
 - Autohide: hidden until the pointer reaches its edge.
 
 It never shows over an app in fullscreen. While the apps are open it always

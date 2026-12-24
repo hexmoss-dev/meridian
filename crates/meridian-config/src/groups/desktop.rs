@@ -183,7 +183,7 @@ impl Group for Dock {
 pub enum DockVisibility {
     /// Shown, and windows kept clear of it.
     Always,
-    /// Hidden while the window in use or a tiled window covers it.
+    /// Hidden while the window in use, or a tiled group containing it, covers it.
     Dodge,
     /// Hidden until the pointer reaches its edge.
     Autohide,

@@ -105,3 +105,119 @@ fn restore_after_popup_matches_visibility_and_cover_state() {
         true
     ));
 }
+
+fn test_window(
+    id: u32,
+    activated: bool,
+    tiled: bool,
+    frame: Option<Rect>,
+) -> crate::wayland::Window {
+    crate::wayland::Window {
+        id,
+        title: String::new(),
+        app_id: String::new(),
+        activated,
+        minimized: false,
+        fullscreen: false,
+        last_active: 0,
+        frame,
+        corners: 0,
+        tiled,
+        identifier: None,
+        icon_name: None,
+        icon_image: None,
+        preview: None,
+        attention: false,
+        parent: None,
+        workspace: None,
+    }
+}
+
+fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn dock_covered_follows_active_window_and_tiled_layout() {
+    let display = rect(0, 0, 1440, 900);
+    let resting = rect(500, 830, 440, 70);
+    let full = Some(rect(8, 40, 1424, 852));
+    let left_half = Some(rect(8, 40, 708, 852));
+    let top_left = Some(rect(8, 40, 708, 422));
+    let top_right = Some(rect(724, 40, 708, 422));
+    let small_clear = Some(rect(100, 80, 400, 300));
+
+    // Background maximized or tiled window leaves dock visible while clear floating window is active.
+    assert!(!dock_covered(
+        &[
+            test_window(1, false, false, full),
+            test_window(2, true, false, small_clear),
+        ],
+        display,
+        resting,
+    ));
+    assert!(!dock_covered(
+        &[
+            test_window(1, false, true, left_half),
+            test_window(2, true, false, small_clear),
+        ],
+        display,
+        resting,
+    ));
+
+    // Active top-right quarter beside a left-half tile hides the dock because a peer tile covers it.
+    assert!(dock_covered(
+        &[
+            test_window(1, false, true, left_half),
+            test_window(2, true, true, top_right),
+        ],
+        display,
+        resting,
+    ));
+
+    // Two top-quarter tiles leaving the bottom clear keep the dock visible; active maximized hides it.
+    assert!(!dock_covered(
+        &[
+            test_window(1, false, true, top_left),
+            test_window(2, true, true, top_right),
+        ],
+        display,
+        resting,
+    ));
+    assert!(dock_covered(
+        &[test_window(1, true, false, full)],
+        display,
+        resting,
+    ));
+}
+
+#[test]
+fn dock_covered_ignores_other_display_and_zero_sized_frames() {
+    let display = rect(0, 0, 1440, 900);
+    let resting = rect(500, 830, 440, 70);
+    let left_half = Some(rect(8, 40, 708, 852));
+
+    assert!(!dock_covered(
+        &[
+            test_window(1, false, true, left_half),
+            test_window(2, true, true, Some(rect(1448, 40, 700, 400))),
+        ],
+        display,
+        resting,
+    ));
+    assert!(!dock_covered(
+        &[test_window(1, true, false, Some(rect(600, 850, 0, 0)))],
+        display,
+        resting,
+    ));
+    assert!(dock_covered(
+        &[test_window(1, true, false, None)],
+        display,
+        resting,
+    ));
+}
