@@ -3,7 +3,7 @@ use super::{placed, renderer};
 use meridian_vulkan::{Region, Renderer};
 
 #[test]
-fn optical_rim_lights_the_top_darkens_the_outer_side_and_stops_on_attached_edges() {
+fn optical_rim_glows_smoothly_without_dark_outer_stroke_and_stops_on_attached_edges() {
     const SIZE: u32 = 128;
     let mut renderer = renderer();
     let bytes = [90u8, 120, 140, 255].repeat((SIZE * SIZE) as usize);
@@ -35,7 +35,7 @@ fn optical_rim_lights_the_top_darkens_the_outer_side_and_stops_on_attached_edges
                 (size, size).into(),
                 (0.0, 0.0),
                 (size, size),
-                ([16.0; 4], 0.0),
+                ([64.0; 4], 0.0),
                 contrast,
                 0.5,
                 1.0,
@@ -64,19 +64,28 @@ fn optical_rim_lights_the_top_darkens_the_outer_side_and_stops_on_attached_edges
                 .expect("reads");
             [px[0], px[1], px[2], px[3]]
         };
-        (at(64, 0), at(0, 64), at(64, 64))
+        // Along a 128px circle, (19,19), (64,0), (108,19), and (0,64) all sit at depth ~0.5px.
+        (at(19, 19), at(64, 0), at(108, 19), at(0, 64), at(64, 64))
     };
-    let (top, edge, center) = draw([0.0; 4], Contrast::Dark);
+    let (tl, top, tr, left, center) = draw([0.0; 4], Contrast::Dark);
     assert!(
-        top[1] > center[1] + 10 && top[1] > edge[1] + 8,
-        "top rim should catch specular light: top={top:?}, edge={edge:?}, center={center:?}"
+        tl[1] > top[1] + 5 && top[1] > tr[1] + 15 && top[1] > center[1] + 10,
+        "45-degree diagonal glint should peak on top-left arc and fade across top into shadowed top-right: tl={tl:?}, top={top:?}, tr={tr:?}, center={center:?}"
     );
-    let (_, light_outer, light_center) = draw([0.0; 4], Contrast::Light);
     assert!(
-        light_outer[1] < light_center[1],
-        "light glass outer grazing bevel should separate cleanly: outer={light_outer:?}, center={light_center:?}"
+        top[1].abs_diff(left[1]) <= 1,
+        "45-degree diagonal light should treat top and left edges symmetrically: top={top:?}, left={left:?}"
     );
-    let (attached_top, _, attached_center) = draw([1.0, 0.0, 0.0, 0.0], Contrast::Dark);
+    assert!(
+        tr[1] >= center[1].saturating_sub(5),
+        "frosted dark glass must not draw a harsh dark outer stroke on shadowed edges: tr={tr:?}, center={center:?}"
+    );
+    let (light_lit, _, light_shadowed, _, light_center) = draw([0.0; 4], Contrast::Light);
+    assert!(
+        light_lit[1] >= light_center[1] && light_shadowed[1] < light_center[1],
+        "light glass should glint cleanly on lit arcs and separate via orthogonal transmitted contour on off-light flanks: lit={light_lit:?}, shadowed={light_shadowed:?}, center={light_center:?}"
+    );
+    let (_, attached_top, _, _, attached_center) = draw([1.0, 0.0, 0.0, 0.0], Contrast::Dark);
     assert!(
         attached_top[1].abs_diff(attached_center[1]) <= 2,
         "attached top edge should suppress rim: top={attached_top:?}, center={attached_center:?}"
@@ -156,6 +165,95 @@ fn directional_bevel_rim_peaks_on_top_left_and_bottom_right_arcs() {
     assert!(
         bottom_right > top_right + 60 && bottom_right > bottom_left + 60,
         "bottom-right bevel arc should catch opposing diagonal highlight: tl={top_left}, br={bottom_right}, tr={top_right}, bl={bottom_left}"
+    );
+}
+
+#[test]
+fn low_refraction_rim_stays_directional_without_uniform_wire_border() {
+    const SIZE: u32 = 128;
+    let mut renderer = renderer();
+    let bytes = [10u8, 14, 22, 255].repeat((SIZE * SIZE) as usize);
+    let behind = renderer
+        .import_memory(
+            &bytes,
+            u32::from_le_bytes(*b"AB24"),
+            (SIZE, SIZE),
+            SIZE as usize * 4,
+            false,
+        )
+        .expect("backdrop uploads");
+    let size = f64::from(SIZE);
+    let shown = crate::gpu::texture(
+        &mut renderer,
+        "low_refraction_rim",
+        (SIZE.cast_signed(), SIZE.cast_signed()),
+    )
+    .expect("target");
+    let (bezel, bend) = placed(size, 64.0, 1.0).bevel(0.25, Bend::Inward);
+    let params = glass::Params {
+        rimmed: 1.0,
+        scale: 1.0,
+        bezel: bezel as f32,
+        bend: bend as f32,
+        refraction: 0.25,
+        ..pane_params(
+            (size, size).into(),
+            (0.0, 0.0),
+            (size, size),
+            ([64.0; 4], 0.0),
+            Contrast::Adaptive,
+            0.25,
+            1.0,
+        )
+    };
+    crate::scene::pass(
+        &mut renderer,
+        &glass::SHADER,
+        &params,
+        Some(&behind),
+        &shown,
+    )
+    .expect("draws");
+    let pixels = renderer
+        .read(
+            &shown,
+            Region {
+                x: 0,
+                y: 0,
+                width: SIZE,
+                height: SIZE,
+            },
+        )
+        .and_then(|r| r.rgba())
+        .expect("reads");
+    let luma = |x: u32, y: u32| -> u16 {
+        let i = ((y * SIZE + x) * 4) as usize;
+        u16::from(pixels[i]) + u16::from(pixels[i + 1]) + u16::from(pixels[i + 2])
+    };
+    let peak = |coords: [(u32, u32); 3]| {
+        coords
+            .into_iter()
+            .map(|(x, y)| luma(x, y))
+            .max()
+            .unwrap_or(0)
+    };
+    let center = luma(64, 64);
+    let top_left = peak([(19, 19), (20, 20), (21, 21)]);
+    let bottom_right = peak([(108, 108), (107, 107), (106, 106)]);
+    let top_right = peak([(108, 19), (107, 20), (106, 21)]);
+    let bottom_left = peak([(19, 108), (20, 107), (21, 106)]);
+    let tl_lift = top_left.saturating_sub(center);
+    let br_lift = bottom_right.saturating_sub(center);
+    let shadowed_lift = top_right
+        .saturating_sub(center)
+        .max(bottom_left.saturating_sub(center));
+    assert!(
+        tl_lift >= 25 && br_lift >= 20,
+        "lit bevel arcs should catch specular light at refraction=0.25: center={center}, tl={top_left}, br={bottom_right}, tr={top_right}, bl={bottom_left}"
+    );
+    assert!(
+        shadowed_lift <= 10 && tl_lift >= shadowed_lift.saturating_mul(4),
+        "shadowed arcs must stay quiet without a uniform perimeter border at refraction=0.25: center={center}, tl={top_left}, br={bottom_right}, tr={top_right}, bl={bottom_left}"
     );
 }
 
@@ -374,7 +472,7 @@ fn clear_optical_lens_refracts_and_disperses_along_the_curved_bevel() {
             (size, size).into(),
             (0.0, 0.0),
             (size, size),
-            ([0.0; 4], 0.0),
+            ([32.0; 4], 0.0),
             Contrast::Dark,
             0.0,
             1.0,
@@ -401,12 +499,26 @@ fn clear_optical_lens_refracts_and_disperses_along_the_curved_bevel() {
         px(1),
         px(15)
     );
-    assert!(
-        px(1)[2] > px(1)[0],
-        "clear lens bevel should show normal physical dispersion (blue refracts more than red): x1={:?}",
-        px(1)
-    );
+    // Straight edges carry zero corner-modulated dispersion so vertical strokes stay fringe-free.
+    assert_eq!(px(1)[0], px(1)[2]);
     assert_eq!(px(30)[0], px(30)[2]);
+    // Curved 45-degree lens corner shows subtle normal physical dispersion (blue > red).
+    let corner = renderer
+        .read(
+            &shown,
+            Region {
+                x: 11,
+                y: 11,
+                width: 1,
+                height: 1,
+            },
+        )
+        .and_then(|r| r.rgba())
+        .expect("reads corner");
+    assert!(
+        corner[2] > corner[0],
+        "clear lens curved corner should show subtle normal dispersion (blue > red): corner={corner:?}"
+    );
     // Convex interior magnification pulls samples toward shape center x = 64.
     assert!(
         px(30)[1] > 62,
@@ -423,64 +535,69 @@ fn clear_optical_lens_refracts_and_disperses_along_the_curved_bevel() {
 #[test]
 fn optical_rim_scales_specular_width_with_object_size() {
     let mut renderer = renderer();
-    let measure_top_profile = |renderer: &mut Renderer, side: u32, radius: f64| -> Vec<u8> {
-        let bytes = [40u8, 60, 80, 255].repeat((side * side) as usize);
-        let behind = renderer
-            .import_memory(
-                &bytes,
-                u32::from_le_bytes(*b"AB24"),
-                (side, side),
-                side as usize * 4,
-                false,
+    let measure_arc_profile =
+        |renderer: &mut Renderer, side: u32, radius: f64, start: u32| -> Vec<u8> {
+            let bytes = [40u8, 60, 80, 255].repeat((side * side) as usize);
+            let behind = renderer
+                .import_memory(
+                    &bytes,
+                    u32::from_le_bytes(*b"AB24"),
+                    (side, side),
+                    side as usize * 4,
+                    false,
+                )
+                .expect("backdrop uploads");
+            let shown = crate::gpu::texture(
+                renderer,
+                "size_rim",
+                (side.cast_signed(), side.cast_signed()),
             )
-            .expect("backdrop uploads");
-        let shown = crate::gpu::texture(
-            renderer,
-            "size_rim",
-            (side.cast_signed(), side.cast_signed()),
-        )
-        .expect("target");
-        let sz = f64::from(side);
-        let params = glass::Params {
-            rimmed: 1.0,
-            scale: 1.0,
-            bezel: 0.0,
-            bend: 0.0,
-            refraction: 0.5,
-            ..pane_params(
-                (sz, sz).into(),
-                (0.0, 0.0),
-                (sz, sz),
-                ([radius; 4], 0.0),
-                Contrast::Dark,
-                0.5,
-                1.0,
-            )
+            .expect("target");
+            let sz = f64::from(side);
+            let params = glass::Params {
+                rimmed: 1.0,
+                scale: 1.0,
+                bezel: 0.0,
+                bend: 0.0,
+                refraction: 0.5,
+                ..pane_params(
+                    (sz, sz).into(),
+                    (0.0, 0.0),
+                    (sz, sz),
+                    ([radius; 4], 0.0),
+                    Contrast::Dark,
+                    0.5,
+                    1.0,
+                )
+            };
+            crate::scene::pass(renderer, &glass::SHADER, &params, Some(&behind), &shown)
+                .expect("draws");
+            (0..6u32)
+                .map(|step| {
+                    renderer
+                        .read(
+                            &shown,
+                            Region {
+                                x: start + step,
+                                y: start + step,
+                                width: 1,
+                                height: 1,
+                            },
+                        )
+                        .and_then(|r| r.rgba())
+                        .expect("reads")[1]
+                })
+                .collect()
         };
-        crate::scene::pass(renderer, &glass::SHADER, &params, Some(&behind), &shown)
-            .expect("draws");
-        let col = renderer
-            .read(
-                &shown,
-                Region {
-                    x: side / 2,
-                    y: 0,
-                    width: 1,
-                    height: 6,
-                },
-            )
-            .and_then(|r| r.rgba())
-            .expect("reads");
-        col.chunks(4).map(|px| px[1]).collect()
-    };
-    let small = measure_top_profile(&mut renderer, 32, 16.0);
-    let large = measure_top_profile(&mut renderer, 240, 24.0);
-    // Large card's specular rim extends cleanly into pixel 1-2 whereas a compact 32px pill stays razor-thin.
-    let small_lift = small[1].saturating_sub(small[5]);
-    let large_lift = large[1].saturating_sub(large[5]);
+    let small = measure_arc_profile(&mut renderer, 32, 16.0, 5);
+    let large = measure_arc_profile(&mut renderer, 240, 24.0, 7);
+    let small_peak = small[0].saturating_sub(small[5]);
+    let large_peak = large[0].saturating_sub(large[5]);
+    let small_shoulder = small[1].saturating_sub(small[5]);
+    let large_shoulder = large[1].saturating_sub(large[5]);
     assert!(
-        large_lift > small_lift + 10,
-        "large glass surface should have a richer rim than a small pill: small={small:?} (lift {small_lift}), large={large:?} (lift {large_lift})"
+        large_peak > small_peak + 10 && large_shoulder > small_shoulder + 2,
+        "large glass surface should have a wider glint core than a compact pill: small={small:?} (peak {small_peak}, shoulder {small_shoulder}), large={large:?} (peak {large_peak}, shoulder {large_shoulder})"
     );
 }
 
@@ -525,21 +642,25 @@ fn optical_rim_modulates_with_clarity_and_refraction() {
         };
         crate::scene::pass(renderer, &glass::SHADER, &params, Some(&behind), &shown)
             .expect("draws");
-        let col = renderer
-            .read(
-                &shown,
-                Region {
-                    x: side / 2,
-                    y: 0,
-                    width: 1,
-                    height: 16,
-                },
-            )
-            .and_then(|r| r.rgba())
-            .expect("reads");
-        let peak = col.chunks(4).take(4).map(|p| p[1]).max().unwrap_or(0);
-        let lip_shoulder = col[2 * 4 + 1];
-        let inner = col[15 * 4 + 1];
+        let mut at = |x: u32, y: u32| -> u8 {
+            renderer
+                .read(
+                    &shown,
+                    Region {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                )
+                .and_then(|r| r.rgba())
+                .expect("reads")[1]
+        };
+        // Along the 45-degree top-left arc of a 160px r=24 rounded rect, (7,7) sits at depth ~0.8px
+        // and (8,8) sits at depth ~2.2px.
+        let peak = at(7, 7);
+        let lip_shoulder = at(8, 8);
+        let inner = at(side / 2, side / 2);
         (
             peak.saturating_sub(inner),
             lip_shoulder.saturating_sub(inner),
@@ -553,15 +674,15 @@ fn optical_rim_modulates_with_clarity_and_refraction() {
     let (clear_flat, clear_flat_shoulder) = sample(&mut renderer, 1.0, 0.0);
 
     assert!(
-        clear_curved > balanced + 45 && balanced > frosted_flat + 10,
+        clear_curved > balanced + 35 && balanced > frosted_flat + 15,
         "rim specular should ramp from calm frosted/balanced to luminous crystal: c0r0={frosted_flat}, c50r50={balanced}, c100r100={clear_curved}"
     );
     assert!(
-        clear_flat > frosted_flat + 8,
+        clear_flat > frosted_flat + 15,
         "clarity must modulate rim specular: c0r0={frosted_flat}, c100r0={clear_flat}"
     );
     assert!(
-        frosted_curved > frosted_flat + 6,
+        frosted_curved > frosted_flat + 10,
         "refraction must modulate rim specular: c0r0={frosted_flat}, c0r100={frosted_curved}"
     );
     assert!(
@@ -569,8 +690,8 @@ fn optical_rim_modulates_with_clarity_and_refraction() {
         "midpoint 50%/50% rim lift should stay refined instead of harsh white: lift={balanced}"
     );
     assert!(
-        curved_shoulder > clear_flat_shoulder + 2 && flat_shoulder <= 2,
-        "curved bevel Fresnel should roll smoothly past the 1 px hairline while r=0 stays flat: c100r100={curved_shoulder}, c100r0={clear_flat_shoulder}, c0r0={flat_shoulder}"
+        curved_shoulder > clear_flat_shoulder + 5 && flat_shoulder <= 5,
+        "curved bevel Fresnel should roll smoothly inward while r=0 decays tightly: c100r100={curved_shoulder}, c100r0={clear_flat_shoulder}, c0r0={flat_shoulder}"
     );
 }
 
@@ -715,13 +836,13 @@ fn optical_rim_preserves_backdrop_oklab_chroma_without_chalking() {
 }
 
 #[test]
-fn clear_lens_draws_dark_outer_cut_and_dual_top_bottom_meniscus_bands() {
+fn clear_lens_uses_unified_linear_glint_without_hardcoded_black_stroke() {
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 32;
     let mut renderer = renderer();
     let behind = renderer
         .import_memory(
-            &[120u8, 120, 120, 255].repeat((WIDTH * HEIGHT) as usize),
+            &[80u8, 80, 80, 255].repeat((WIDTH * HEIGHT) as usize),
             u32::from_le_bytes(*b"AB24"),
             (WIDTH, HEIGHT),
             WIDTH as usize * 4,
@@ -730,7 +851,7 @@ fn clear_lens_draws_dark_outer_cut_and_dual_top_bottom_meniscus_bands() {
         .expect("backdrop uploads");
     let shown = crate::gpu::texture(
         &mut renderer,
-        "lens_meniscus",
+        "lens_rim",
         (WIDTH.cast_signed(), HEIGHT.cast_signed()),
     )
     .expect("target");
@@ -783,24 +904,18 @@ fn clear_lens_draws_dark_outer_cut_and_dual_top_bottom_meniscus_bands() {
         .expect("reads");
     let luma = |y: usize| col[y * 4 + 1];
     let outer = luma(0);
-    let top_band = luma(1).max(luma(2));
     let mid = luma(HEIGHT as usize / 2);
-    let bot_band = luma(HEIGHT as usize - 2).max(luma(HEIGHT as usize - 3));
     assert!(
-        outer + 25 < mid,
-        "lens outer perimeter should have crisp dark refractive cut: outer={outer}, mid={mid}"
-    );
-    assert!(
-        top_band > mid + 30 && bot_band > mid + 25,
-        "lens should show dual top and bottom internal meniscus reflection bands: top={top_band}, mid={mid}, bot={bot_band}"
+        outer > mid + 15,
+        "clear lens outer edge should catch smooth linear glint without a hardcoded black stroke: outer={outer}, mid={mid}"
     );
 }
 
 #[test]
-fn adaptive_optical_rim_glows_over_dark_and_sculpts_dark_outer_cut_over_white() {
+fn adaptive_optical_rim_separates_on_white_with_orthogonal_contour_and_stays_clean_on_black() {
     const SIZE: u32 = 128;
     let mut renderer = renderer();
-    let mut sample_rim = |bg: [u8; 4]| -> ([u8; 4], [u8; 4], [u8; 4]) {
+    let mut sample_rim = |bg: [u8; 4]| -> ([u8; 4], [u8; 4], [u8; 4], [u8; 4]) {
         let bytes = bg.repeat((SIZE * SIZE) as usize);
         let behind = renderer
             .import_memory(
@@ -828,7 +943,7 @@ fn adaptive_optical_rim_glows_over_dark_and_sculpts_dark_outer_cut_over_white() 
                 (size, size).into(),
                 (0.0, 0.0),
                 (size, size),
-                ([16.0; 4], 0.0),
+                ([64.0; 4], 0.0),
                 Contrast::Adaptive,
                 0.5,
                 1.0,
@@ -857,19 +972,116 @@ fn adaptive_optical_rim_glows_over_dark_and_sculpts_dark_outer_cut_over_white() 
                 .expect("reads");
             [px[0], px[1], px[2], px[3]]
         };
-        (at(64, 0), at(0, 64), at(64, 64))
+        (at(19, 19), at(64, 0), at(108, 19), at(64, 64))
     };
 
-    let (dark_top, _, dark_center) = sample_rim([20, 24, 34, 255]);
+    let (black_lit, black_top, black_shadowed, black_center) = sample_rim([0, 0, 0, 255]);
     assert!(
-        dark_top[1] > dark_center[1] + 25,
-        "adaptive glass rim should glow crisply over dark pixels: top={dark_top:?} center={dark_center:?}"
+        black_lit[1] > black_top[1] + 5
+            && black_top[1] > 20
+            && black_shadowed[1] == 0
+            && black_center[1] == 0,
+        "adaptive glass over pure black should glint on lit arc with zero dark halo on shadowed flank: lit={black_lit:?} top={black_top:?} shadowed={black_shadowed:?} center={black_center:?}"
     );
 
-    let (_, white_outer, white_center) = sample_rim([255, 255, 255, 255]);
+    let (white_lit, _, white_shadowed, white_center) = sample_rim([255, 255, 255, 255]);
     assert!(
-        white_outer[1] + 30 < white_center[1],
-        "adaptive glass should sculpt a dark outer cut over pure white: outer={white_outer:?} center={white_center:?}"
+        white_lit[1] >= 253 && white_shadowed[1] < white_center[1].saturating_sub(8),
+        "adaptive glass over pure white should stay clean on lit arc and separate via orthogonal contour on shadowed flank: lit={white_lit:?} shadowed={white_shadowed:?} center={white_center:?}"
+    );
+}
+
+#[test]
+fn smooth_fresnel_rim_decays_monotonically_without_horizontal_bar_or_box_step() {
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 80;
+    let mut renderer = renderer();
+    let bytes = [14u8, 18, 28, 255].repeat((WIDTH * HEIGHT) as usize);
+    let behind = renderer
+        .import_memory(
+            &bytes,
+            u32::from_le_bytes(*b"AB24"),
+            (WIDTH, HEIGHT),
+            WIDTH as usize * 4,
+            false,
+        )
+        .expect("backdrop uploads");
+    let shown = crate::gpu::texture(
+        &mut renderer,
+        "smooth_fresnel_pill",
+        (WIDTH.cast_signed(), HEIGHT.cast_signed()),
+    )
+    .expect("target");
+    let size = (f64::from(WIDTH), f64::from(HEIGHT));
+    let shape = Placed {
+        rect: Rectangle::new((0.0, 0.0).into(), size.into()),
+        radii: [f64::from(HEIGHT) * 0.5; 4],
+        opacity: 1.0,
+        fade: 0.0,
+        scale: 2.0,
+        at_edge: [false; 4],
+    };
+    let (bezel, bend) = shape.bevel(0.25, Bend::Inward);
+    let params = glass::Params {
+        bezel: bezel as f32,
+        bend: bend as f32,
+        scale: 2.0,
+        rimmed: 1.0,
+        refraction: 0.25,
+        ..pane_params(
+            size.into(),
+            (0.0, 0.0),
+            size,
+            (shape.radii, 0.0),
+            Contrast::Adaptive,
+            0.25,
+            1.0,
+        )
+    };
+    crate::scene::pass(
+        &mut renderer,
+        &glass::SHADER,
+        &params,
+        Some(&behind),
+        &shown,
+    )
+    .expect("pill draws");
+    let pixels = renderer
+        .read(
+            &shown,
+            Region {
+                x: 0,
+                y: 0,
+                width: WIDTH,
+                height: HEIGHT,
+            },
+        )
+        .and_then(|r| r.rgba())
+        .expect("reads pill");
+    let luma = |x: u32, y: u32| -> u16 {
+        let i = ((y * WIDTH + x) * 4) as usize;
+        u16::from(pixels[i]) + u16::from(pixels[i + 1]) + u16::from(pixels[i + 2])
+    };
+    let center = luma(WIDTH / 2, HEIGHT / 2);
+    // Along the 45-degree top-left pill arc, (12,12) sits at depth ~1.1px and steps inward by ~1.41px per pixel.
+    let tl_radial: Vec<u16> = (0..6u32).map(|step| luma(12 + step, 12 + step)).collect();
+    let top_mid = luma(WIDTH / 2, 0);
+    let tr_shadow = luma(WIDTH - 13, 12);
+    let tl_lift = tl_radial[0].saturating_sub(center);
+    let top_mid_lift = top_mid.saturating_sub(center);
+    assert!(
+        tl_lift >= 25 && tl_lift * 2 >= top_mid_lift * 3,
+        "lit 45-degree pill arc should catch stronger glint than straight top middle: center={center}, tl={tl_radial:?}, top_mid={top_mid}"
+    );
+    assert!(
+        tl_radial[0] > tl_radial[1]
+            && tl_radial[1] > tl_radial[2]
+            && tl_radial.windows(2).all(|pair| pair[0] >= pair[1]),
+        "smooth Fresnel rim must decay monotonically inward without a flat box-step plateau: tl={tl_radial:?}"
+    );
+    assert!(
+        tr_shadow >= center.saturating_sub(8) && tr_shadow.saturating_sub(center) <= 6,
+        "shadowed pill arc must stay quiet without any harsh dark outer stroke or wire border: center={center}, tr={tr_shadow}"
     );
 }
 

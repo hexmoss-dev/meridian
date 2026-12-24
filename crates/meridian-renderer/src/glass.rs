@@ -16,7 +16,7 @@ use crate::geometry::{Physical, Rectangle};
 pub const SLACK: i32 = 32;
 const CLEAREST: f64 = 3.60;
 const GAUSSIAN_AT_ONE: f64 = 2.15;
-const MIN_SIGMA: f64 = 0.75;
+const MIN_SIGMA: f64 = 0.50;
 pub(crate) const FULL_RES_GAUSSIAN_MAX_SIGMA: f32 = 4.0;
 // 2.5 standard deviations captures 98.8% of Gaussian mass (< 0.6% tail per side).
 pub(crate) const GAUSSIAN_REACH_SIGMAS: f32 = 2.5;
@@ -104,13 +104,16 @@ pub fn reach(halvings: u32, spread: f32) -> i32 {
 /// `4 px` and half-resolution FP16 for `(4, 14] px`) with `spread` as its
 /// physical standard deviation.
 pub fn thinned(frost: u32, clarity: f64, scale: f64) -> (u32, f32) {
-    if frost == 0 {
-        return (0, 0.0);
-    }
+    let base_frost = match frost {
+        0 => return (0, 0.0),
+        1 => 0.70,
+        2 => 1.45,
+        _ => f64::from(frost),
+    };
     let clarity = clarity.clamp(0.0, 1.0);
     let scale = scale.max(1.0);
     let clarity_blur = clarity * (0.42 + 0.58 * clarity);
-    let logical_halvings = f64::from(frost) - CLEAREST * clarity_blur;
+    let logical_halvings = base_frost - CLEAREST * clarity_blur;
     let halvings = logical_halvings + scale.log2();
     let gaussian_sigma = GAUSSIAN_AT_ONE * 2f64.powf(halvings - 1.0);
     if (logical_halvings < 3.0 && gaussian_sigma <= MAX_GAUSSIAN_SIGMA) || halvings <= 1.0 {

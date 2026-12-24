@@ -546,8 +546,42 @@ fn glass_recolor_count(edits: &[meridian_canvas::Edit]) -> usize {
         .count()
 }
 
+fn quick_glass_card_view() -> crate::View<()> {
+    use crate::{Widget, WidgetLayout, WidgetLook, WidgetMotion, paint, surface::WidgetMaterial};
+    let quick_child = crate::overlay![crate::label("Live")]
+        .min_size(120.0, 32.0)
+        .background(paint::ACCENT_TEXT)
+        .color_transition(meridian_motion::Spring::QUICK)
+        .key("quick-child");
+    crate::overlay![quick_child]
+        .min_size(180.0, 44.0)
+        .part(meridian_style::Tier::Card)
+        .key("card")
+        .into()
+}
+
+fn polarity_on(surface: &RecordingShowing) -> crate::app::On<'_> {
+    crate::app::On {
+        surface,
+        parent: None,
+        size: (240, 80),
+        content: crate::tree::Place {
+            x: 0.0,
+            y: 0.0,
+            width: 240.0,
+            height: 80.0,
+        },
+        solid: None,
+        shows: true,
+        track_arrivals: false,
+        snap_layout: false,
+        snap_on_resize: false,
+        snap_glass_ink: false,
+    }
+}
+
 #[test]
-fn glass_polarity_live_flip_glides_fill_and_text_while_first_open_snaps() {
+fn glass_polarity_live_flip_glides_text_keeping_card_fill_steady_while_first_open_snaps() {
     use meridian_canvas::{Channel, Edit};
     use meridian_style::{Choices, Scheme, Style};
     use meridian_text::Typesetter;
@@ -556,7 +590,7 @@ fn glass_polarity_live_flip_glides_fill_and_text_while_first_open_snaps() {
         app::{Drawn, On},
         display::Display,
         focus::touch_tests::spawn_loupe_stub_server,
-        tree::{Node, Place},
+        tree::Node,
     };
 
     let _loop = meridian_loop::Loop::new().expect("loop");
@@ -574,23 +608,7 @@ fn glass_polarity_live_flip_glides_fill_and_text_while_first_open_snaps() {
     let mut drawn = Drawn::default();
     let mut gone = Vec::new();
     let mut root = Node::new(glass_card_view().styled_in(&dark));
-    let base_on = On {
-        surface: &showing,
-        parent: None,
-        size: (240, 80),
-        content: Place {
-            x: 0.0,
-            y: 0.0,
-            width: 240.0,
-            height: 80.0,
-        },
-        solid: None,
-        shows: true,
-        track_arrivals: false,
-        snap_layout: false,
-        snap_on_resize: false,
-        snap_glass_ink: false,
-    };
+    let base_on = polarity_on(&showing);
     let mut redraw = |on: On<'_>, style: &Style| {
         root.update(glass_card_view().styled_in(style), &mut gone);
         showing.edits.borrow_mut().clear();
@@ -608,9 +626,10 @@ fn glass_polarity_live_flip_glides_fill_and_text_while_first_open_snaps() {
     let _ = redraw(base_on, &dark);
 
     let live_edits = redraw(base_on, &dark_ink);
-    assert!(
-        glass_recolor_count(&live_edits) >= 2,
-        "live flip must glide card fill and label text via GLASS_RECOLOR: {live_edits:?}"
+    assert_eq!(
+        glass_recolor_count(&live_edits),
+        1,
+        "live flip must glide label text via GLASS_RECOLOR while keeping card fill steady: {live_edits:?}"
     );
 
     let snap_edits = redraw(
@@ -634,31 +653,11 @@ fn glass_polarity_live_flip_glides_fill_and_text_while_first_open_snaps() {
 #[test]
 fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
     use meridian_canvas::{Channel, Curve, Edit};
-    use meridian_motion::Spring;
-    use meridian_style::{Choices, Scheme, Style, Tier};
+    use meridian_style::{Choices, Scheme, Style};
     use meridian_text::Typesetter;
 
     use crate::{
-        Widget, WidgetLayout, WidgetLook, WidgetMotion,
-        app::{Drawn, On},
-        display::Display,
-        focus::touch_tests::spawn_loupe_stub_server,
-        paint,
-        surface::WidgetMaterial,
-        tree::{Node, Place},
-    };
-
-    let build_view = || -> crate::View<()> {
-        let quick_child = crate::overlay![crate::label("Live")]
-            .min_size(120.0, 32.0)
-            .background(paint::ACCENT_TEXT)
-            .color_transition(Spring::QUICK)
-            .key("quick-child");
-        crate::overlay![quick_child]
-            .min_size(180.0, 44.0)
-            .part(Tier::Card)
-            .key("card")
-            .into()
+        app::Drawn, display::Display, focus::touch_tests::spawn_loupe_stub_server, tree::Node,
     };
 
     let _loop = meridian_loop::Loop::new().expect("loop");
@@ -675,25 +674,8 @@ fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
     let showing = RecordingShowing::new(&display);
     let mut drawn = Drawn::default();
     let mut gone = Vec::new();
-    let mut root = Node::new(build_view().styled_in(&dark));
-    let on = On {
-        surface: &showing,
-        parent: None,
-        size: (240, 80),
-        content: Place {
-            x: 0.0,
-            y: 0.0,
-            width: 240.0,
-            height: 80.0,
-        },
-        solid: None,
-        shows: true,
-        track_arrivals: false,
-        snap_layout: false,
-        snap_on_resize: false,
-        snap_glass_ink: false,
-    };
-
+    let mut root = Node::new(quick_glass_card_view().styled_in(&dark));
+    let on = polarity_on(&showing);
     let _ = drawn.draw(
         on,
         &mut root,
@@ -704,7 +686,7 @@ fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
         &dark,
     );
 
-    root.update(build_view().styled_in(&dark_ink), &mut gone);
+    root.update(quick_glass_card_view().styled_in(&dark_ink), &mut gone);
     showing.edits.borrow_mut().clear();
     let _ = drawn.draw(
         on,
@@ -728,9 +710,10 @@ fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
             _ => None,
         })
         .collect();
-    assert!(
-        color_anims.len() >= 3,
-        "expected card fill, quick child background, and child text to animate: {live_edits:?}"
+    assert_eq!(
+        color_anims.len(),
+        2,
+        "expected quick child background and child text to animate while card fill stays steady: {live_edits:?}"
     );
     assert!(
         color_anims

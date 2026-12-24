@@ -427,8 +427,8 @@ fn expected_light_glass_with_luma(
     let pearl_luma = luma[0] * pearl_raw[0] + luma[1] * pearl_raw[1] + luma[2] * pearl_raw[2];
     let pearl_tint = pearl_raw.map(|ch| ch / pearl_luma);
     let base = pearl_tint.map(|t| target_l + ((target_l * t).min(1.0) - target_l) * veil);
-    let bright_sat = (1.16 + (1.08 - 1.16) * c) * (1.0 - bright_veil);
-    let dark_chroma = 1.14 + (1.24 - 1.14) * c;
+    let bright_sat = (1.06 + (1.03 - 1.06) * c) * (1.0 - bright_veil);
+    let dark_chroma = 1.06 + (1.08 - 1.06) * c;
     let mut chroma_gain = bright_sat + (dark_chroma - bright_sat) * lift;
     let least = enc[0].min(enc[1]).min(enc[2]);
     if least < el {

@@ -228,9 +228,9 @@ impl Row {
         let radius = plate_radius(laid.rest_height);
         let plate = match look {
             Look::Transparent | Look::AppColor => return Vec::new(),
-            Look::Scheme => edge::across_neutral(style, on.edge, empty()),
+            Look::Scheme => edge::across(style, on.edge, empty()),
             Look::Solid(color) => edge::solid(empty(), color),
-            Look::FloatingBar => dock_plate(style, radius),
+            Look::FloatingBar => empty().radius(radius).part(Tier::Bar),
             Look::Attached => {
                 // Along the whole edge, it flares only as far as the room
                 // left beside it.
@@ -239,14 +239,8 @@ impl Row {
                 } else {
                     ATTACHED_RADIUS
                 };
-                let plate = edge::attached_animated_neutral(
-                    style,
-                    on.edge,
-                    flare,
-                    deep,
-                    empty(),
-                    self.moving(),
-                );
+                let plate =
+                    edge::attached_animated(style, on.edge, flare, deep, empty(), self.moving());
                 return vec![placed(plate, left - flare, right + flare).key("plate")];
             }
             Look::Floating => {
@@ -255,7 +249,7 @@ impl Row {
                     .into_iter()
                     .enumerate()
                     .map(|(at, (left, right))| {
-                        let island = dock_plate(style, radius);
+                        let island = empty().radius(radius).part(Tier::Bar);
                         placed(island, left, right).key(("plate", at))
                     })
                     .collect();
@@ -553,30 +547,6 @@ impl Row {
             }
             kept
         });
-    }
-}
-
-const NEUTRAL_PLATE_FILL: Paint = Paint::styled(|style| {
-    Paint::Color(if style.glass {
-        style.neutral_glass_fill()
-    } else {
-        style.overlay.background
-    })
-});
-
-fn dock_plate<M>(style: &Style, radius: f32) -> View<M> {
-    if style.glass {
-        let mut plate = empty()
-            .radius(radius)
-            .tier_glass(Tier::Bar)
-            .background(NEUTRAL_PLATE_FILL)
-            .foreground(ON_BAR);
-        if style.shadows_enabled {
-            plate = plate.box_shadow(edge::depth(style));
-        }
-        plate
-    } else {
-        empty().radius(radius).part(Tier::Bar)
     }
 }
 
