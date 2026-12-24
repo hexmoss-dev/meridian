@@ -416,3 +416,100 @@ fn foreign_client_spoofing_internal_stream_name_is_reported_as_recording() {
     assert_eq!(classify(4), Some(RECORDING));
     assert_eq!(classify(5), Some(RECORDING));
 }
+
+#[test]
+fn device_params_skips_unchanged_profiles_on_route_only_updates() {
+    let mut params = DeviceParams::default();
+    let initial = [
+        (ParamType::Route, ParamInfoFlags::READWRITE),
+        (ParamType::EnumProfile, ParamInfoFlags::READ),
+        (ParamType::Profile, ParamInfoFlags::READWRITE),
+    ];
+    assert_eq!(
+        params.take_changed_params(initial),
+        DeviceParamUpdates {
+            route: true,
+            enum_profile: true,
+            profile: true,
+        }
+    );
+
+    // Volume drag flips only Route's SERIAL bit: EnumProfile and Profile are skipped.
+    let route_tick_1 = [
+        (
+            ParamType::Route,
+            ParamInfoFlags::READWRITE | ParamInfoFlags::SERIAL,
+        ),
+        (ParamType::EnumProfile, ParamInfoFlags::READ),
+        (ParamType::Profile, ParamInfoFlags::READWRITE),
+    ];
+    assert_eq!(
+        params.take_changed_params(route_tick_1),
+        DeviceParamUpdates {
+            route: true,
+            enum_profile: false,
+            profile: false,
+        }
+    );
+
+    // Next drag tick flips Route's SERIAL bit back off.
+    assert_eq!(
+        params.take_changed_params(initial),
+        DeviceParamUpdates {
+            route: true,
+            enum_profile: false,
+            profile: false,
+        }
+    );
+
+    // Real profile switch flips Profile and Route SERIAL bits.
+    let profile_switch = [
+        (
+            ParamType::Route,
+            ParamInfoFlags::READWRITE | ParamInfoFlags::SERIAL,
+        ),
+        (ParamType::EnumProfile, ParamInfoFlags::READ),
+        (
+            ParamType::Profile,
+            ParamInfoFlags::READWRITE | ParamInfoFlags::SERIAL,
+        ),
+    ];
+    assert_eq!(
+        params.take_changed_params(profile_switch),
+        DeviceParamUpdates {
+            route: true,
+            enum_profile: false,
+            profile: true,
+        }
+    );
+
+    // Profile list change flips EnumProfile SERIAL bit.
+    let enum_profile_changed = [
+        (
+            ParamType::Route,
+            ParamInfoFlags::READWRITE | ParamInfoFlags::SERIAL,
+        ),
+        (
+            ParamType::EnumProfile,
+            ParamInfoFlags::READ | ParamInfoFlags::SERIAL,
+        ),
+        (
+            ParamType::Profile,
+            ParamInfoFlags::READWRITE | ParamInfoFlags::SERIAL,
+        ),
+    ];
+    assert_eq!(
+        params.take_changed_params(enum_profile_changed),
+        DeviceParamUpdates {
+            route: false,
+            enum_profile: true,
+            profile: false,
+        }
+    );
+
+    // Unrelated update with identical flags enumerates nothing.
+    assert_eq!(
+        params.take_changed_params(enum_profile_changed),
+        DeviceParamUpdates::default()
+    );
+}

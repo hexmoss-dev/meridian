@@ -4,7 +4,7 @@ use meridian_pipewire::{Profile, property, with_pod};
 use pipewire::{
     device::{Device, DeviceListener},
     spa::{
-        param::ParamType,
+        param::{ParamInfoFlags, ParamType},
         pod::{Object, Value, ValueArray},
         sys as spa,
         utils::result::AsyncSeq,
@@ -175,6 +175,13 @@ impl Route {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DeviceParamUpdates {
+    pub(super) route: bool,
+    pub(super) enum_profile: bool,
+    pub(super) profile: bool,
+}
+
 #[derive(Default)]
 pub(super) struct DeviceParams {
     pub(super) routes: Vec<Route>,
@@ -184,9 +191,42 @@ pub(super) struct DeviceParams {
     pending_profiles: Vec<Profile>,
     profile_syncs: VecDeque<AsyncSeq>,
     pub(super) profile: Option<i32>,
+    route_flags: Option<ParamInfoFlags>,
+    enum_profile_flags: Option<ParamInfoFlags>,
+    profile_flags: Option<ParamInfoFlags>,
 }
 
 impl DeviceParams {
+    // PipeWire toggles SPA_PARAM_INFO_SERIAL or changes access flags only for
+    // parameters that changed, so unchanged profile lists do not re-enumerate
+    // on volume-only Route updates.
+    pub(super) fn take_changed_params(
+        &mut self,
+        params: impl IntoIterator<Item = (ParamType, ParamInfoFlags)>,
+    ) -> DeviceParamUpdates {
+        let mut route = None;
+        let mut enum_profile = None;
+        let mut profile = None;
+        for (kind, flags) in params {
+            match kind {
+                ParamType::Route => route = Some(flags),
+                ParamType::EnumProfile => enum_profile = Some(flags),
+                ParamType::Profile => profile = Some(flags),
+                _ => {}
+            }
+        }
+        let apply = |slot: &mut Option<ParamInfoFlags>, next: Option<ParamInfoFlags>| {
+            let changed = next != *slot;
+            *slot = next;
+            changed && next.is_some_and(|flags| flags.contains(ParamInfoFlags::READ))
+        };
+        DeviceParamUpdates {
+            route: apply(&mut self.route_flags, route),
+            enum_profile: apply(&mut self.enum_profile_flags, enum_profile),
+            profile: apply(&mut self.profile_flags, profile),
+        }
+    }
+
     // PipeWire discards the caller's enum_params seq and replies with its wire
     // async seq, so batch boundaries follow FIFO core.sync barriers instead.
     pub(super) fn queue_enum(&mut self, kind: ParamType, sync: AsyncSeq) {

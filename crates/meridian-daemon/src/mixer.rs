@@ -22,7 +22,7 @@ pub use self::call::{CallClient, CallSnapshot};
 use self::{
     call::{is_audio_input, is_bluez_internal_capture},
     graph::{is_own_internal_stream, recorded_further_in, recording_label, stream_keeps_awake},
-    volume::{DeviceParams, Route, Volume, offered, resolve_volume_mute},
+    volume::{DeviceParamUpdates, DeviceParams, Route, Volume, offered, resolve_volume_mute},
 };
 use self::{
     graph::{Graph, NodeFacts, stream_class_in},
@@ -33,7 +33,7 @@ use self::{
 use meridian_pipewire::{Profile, property};
 #[cfg(test)]
 use pipewire::spa::{
-    param::ParamType,
+    param::{ParamInfoFlags, ParamType},
     pod::{Object, Value},
     utils::result::AsyncSeq,
 };
