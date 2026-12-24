@@ -51,6 +51,7 @@ static SOFT_LIMIT: AtomicU64 = AtomicU64::new(HARD / 2);
 static HARD_LIMIT: AtomicU64 = AtomicU64::new(HARD);
 static RAN_LONG: AtomicBool = AtomicBool::new(false);
 static POWER_SAVER: AtomicBool = AtomicBool::new(false);
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static KEEPER: Mutex<Option<Keeper>> = Mutex::new(None);
 static JOINED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
@@ -69,7 +70,10 @@ struct Keeper {
     bus: Option<Arc<str>>,
     asking: bool,
     had: bool,
+    granted: bool,
     due: bool,
+    paused: usize,
+    resumed: bool,
     next_ask: Instant,
     looked: Instant,
     ran_long: Option<(Instant, Duration)>,
@@ -104,7 +108,10 @@ pub fn start(bus: Option<&str>, priority: u32) {
             bus: bus.clone(),
             asking: true,
             had: false,
+            granted: false,
             due: false,
+            paused: 0,
+            resumed: false,
             next_ask: now,
             looked: now,
             ran_long: None,
@@ -212,16 +219,81 @@ pub fn join(tid: i32) {
     keeper.due = true;
 }
 
-/// Removes `tid` from the threads kept at realtime priority.
+/// Removes `tid` from the threads kept at realtime priority and restores it to
+/// `SCHED_OTHER`.
 pub fn leave(tid: i32) {
     JOINED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .retain(|&kept| kept != tid);
-    let mut keeper = keeper();
-    if let Some(keeper) = keeper.as_mut() {
-        keeper.threads.retain(|&kept| kept != tid);
-        put_back_on_signal(&keeper.threads);
+    {
+        let mut keeper = keeper();
+        if let Some(keeper) = keeper.as_mut() {
+            keeper.threads.retain(|&kept| kept != tid);
+            put_back_on_signal(&keeper.threads);
+        }
+    }
+    if tid > 0 {
+        demote_to_normal(&[tid]);
+    }
+}
+
+struct RealtimePause {
+    generation: u64,
+}
+
+impl Drop for RealtimePause {
+    fn drop(&mut self) {
+        let mut guard = keeper();
+        let Some(keeper) = guard.as_mut() else {
+            return;
+        };
+        if keeper.generation != self.generation {
+            return;
+        }
+        keeper.paused = keeper.paused.saturating_sub(1);
+        keeper.had = false;
+        keeper.due = true;
+    }
+}
+
+/// Runs `f` with the calling thread demoted to `SCHED_OTHER` when realtime
+/// scheduling is active, preventing blocking kernel calls from exhausting
+/// `RLIMIT_RTTIME`, and marks renewal due for the next [`keep`] call.
+pub fn without_realtime<T>(f: impl FnOnce() -> T) -> T {
+    let pause = {
+        let mut guard = keeper();
+        guard.as_mut().map(|keeper| {
+            keeper.paused += 1;
+            keeper.had = false;
+            RealtimePause {
+                generation: keeper.generation,
+            }
+        })
+    };
+    if pause.is_some() {
+        demote_to_normal(&[0]);
+    }
+    let outcome = f();
+    drop(pause);
+    outcome
+}
+
+/// Pauses realtime renewal while the system is suspending (`suspended` is true)
+/// and resumes checking once it wakes, resetting the look timer so rtkit's own
+/// suspend demotion does not log a spurious priority loss.
+pub fn set_suspended(suspended: bool) {
+    let mut guard = keeper();
+    let was = SUSPENDED.swap(suspended, Ordering::AcqRel);
+    if suspended == was || suspended {
+        return;
+    }
+    if let Some(keeper) = guard.as_mut() {
+        keeper.looked = Instant::now();
+        if keeper.had || keeper.granted {
+            keeper.had = false;
+            keeper.resumed = true;
+        }
     }
 }
 
@@ -258,48 +330,64 @@ pub fn keep() {
     keep_with(ask);
 }
 
+type Renewal = (Vec<i32>, u32, Option<Arc<str>>, u64);
+
 fn keep_with(request: impl FnOnce(&[i32], u32, Option<Arc<str>>, u64)) {
     let pending = {
         let mut keeper = keeper();
         let Some(keeper) = keeper.as_mut() else {
             return;
         };
-        let now = Instant::now();
-        handle_ran_long(keeper, now);
-        if keeper.asking || now < keeper.next_ask {
-            return;
-        }
-        if !keeper.due && now < keeper.looked + LOOK {
-            return;
-        }
-        keeper.looked = now;
-        prune_gone(keeper);
-        let has = !keeper.threads.is_empty()
-            && keeper
-                .threads
-                .iter()
-                .all(|&tid| thread_state(tid) == ThreadState::Realtime);
-        if keeper.had && !has && !keeper.due {
-            warn!("the loop lost realtime priority, asking again");
-            keeper.due = true;
-        }
-        keeper.had = has;
-        if keeper.due && !has && !keeper.threads.is_empty() {
-            keeper.due = false;
-            keeper.asking = true;
-            Some((
-                keeper.threads.clone(),
-                keeper.priority,
-                keeper.bus.clone(),
-                keeper.generation,
-            ))
-        } else {
-            None
-        }
+        next_renewal(keeper, Instant::now())
     };
     if let Some((threads, priority, bus, generation)) = pending {
         request(&threads, priority, bus, generation);
     }
+}
+
+fn next_renewal(keeper: &mut Keeper, now: Instant) -> Option<Renewal> {
+    handle_ran_long(keeper, now);
+    if SUSPENDED.load(Ordering::Acquire) || keeper.paused > 0 {
+        return None;
+    }
+    if keeper.asking || now < keeper.next_ask {
+        return None;
+    }
+    if !keeper.due && now < keeper.looked + LOOK {
+        return None;
+    }
+    keeper.looked = now;
+    prune_gone(keeper);
+    let has = !keeper.threads.is_empty()
+        && keeper
+            .threads
+            .iter()
+            .all(|&tid| thread_state(tid) == ThreadState::Realtime);
+    if has {
+        keeper.had = true;
+        keeper.due = false;
+        keeper.resumed = false;
+        return None;
+    }
+    if keeper.had && !keeper.due {
+        warn!("the loop lost realtime priority, asking again");
+        keeper.due = true;
+    } else if keeper.resumed {
+        keeper.due = true;
+    }
+    keeper.had = false;
+    keeper.resumed = false;
+    if !keeper.due || keeper.threads.is_empty() {
+        return None;
+    }
+    keeper.due = false;
+    keeper.asking = true;
+    Some((
+        keeper.threads.clone(),
+        keeper.priority,
+        keeper.bus.clone(),
+        keeper.generation,
+    ))
 }
 
 fn handle_ran_long(keeper: &mut Keeper, now: Instant) {
@@ -343,12 +431,28 @@ fn should_try_direct(answer: Answer, has_sys_nice: bool) -> bool {
     answer != Answer::Granted && has_sys_nice
 }
 
+fn should_skip_ask(generation: u64) -> bool {
+    let mut guard = keeper();
+    let Some(keeper) = guard.as_mut() else {
+        return true;
+    };
+    if keeper.generation != generation {
+        return true;
+    }
+    if SUSPENDED.load(Ordering::Acquire) || keeper.paused > 0 {
+        keeper.asking = false;
+        keeper.due = true;
+        return true;
+    }
+    false
+}
+
 fn ask(threads: &[i32], priority: u32, bus: Option<Arc<str>>, generation: u64) {
     let raw_tids: Vec<i32> = threads.to_vec();
     let asked = thread::Builder::new()
         .name("realtime".to_owned())
         .spawn(move || {
-            if GENERATION.load(Ordering::Acquire) != generation {
+            if GENERATION.load(Ordering::Acquire) != generation || should_skip_ask(generation) {
                 return;
             }
             let mut answer = system_bus(bus.as_deref())
@@ -518,13 +622,26 @@ fn answered(generation: u64, threads: &[i32], answer: Answer) {
         return;
     }
     keeper.asking = false;
-    if answer == Answer::Granted {
-        keeper.refused = 0;
-    } else if answer == Answer::Refused {
-        keeper.refused += 1;
-        keeper.due = true;
-        let wait = REFUSED * 2_u32.pow(keeper.refused.min(7) - 1);
-        keeper.next_ask = Instant::now() + wait.min(REFUSED_MOST);
+    match answer {
+        Answer::Granted => {
+            keeper.refused = 0;
+            keeper.granted = true;
+            if keeper.paused > 0 {
+                keeper.had = false;
+                keeper.due = true;
+                drop(guard);
+                demote_to_normal(threads);
+            }
+        }
+        Answer::Refused => {
+            keeper.refused += 1;
+            keeper.due = true;
+            let wait = REFUSED * 2_u32.pow(keeper.refused.min(7) - 1);
+            keeper.next_ask = Instant::now() + wait.min(REFUSED_MOST);
+        }
+        Answer::Absent => {
+            keeper.granted = false;
+        }
     }
 }
 
@@ -553,6 +670,11 @@ extern "C" fn put_back(_: libc::c_int) {
     // SAFETY: async-signal-safe syscalls and atomics; errno is preserved.
     unsafe {
         let errno = *libc::__errno_location();
+        libc::sched_setscheduler(
+            0,
+            libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK,
+            &raw const normal,
+        );
         for thread in &THREADS {
             let tid = thread.load(Ordering::Relaxed);
             if tid != 0 {

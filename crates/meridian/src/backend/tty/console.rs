@@ -84,7 +84,7 @@ impl Console {
             modeset: true,
             ..Commit::default()
         };
-        match device.commit(&request, modeset) {
+        match meridian_realtime::without_realtime(|| device.commit(&request, modeset)) {
             Ok(()) => true,
             Err(error) => {
                 warn!("the console did not get the displays back: {error}");

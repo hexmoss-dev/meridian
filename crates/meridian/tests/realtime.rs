@@ -285,3 +285,57 @@ fn joined_thread_gets_nice_and_realtime_promptly_and_dead_tid_is_pruned() {
         "dead thread should have been pruned"
     );
 }
+
+#[test]
+#[expect(
+    unsafe_code,
+    reason = "the test checks and resets the thread scheduling policy via libc"
+)]
+fn without_realtime_and_suspend_control_loop_renewal() {
+    struct ResumeOnDrop;
+    impl Drop for ResumeOnDrop {
+        fn drop(&mut self) {
+            meridian_realtime::set_suspended(false);
+        }
+    }
+
+    let (_turn, _directory, _bus, heard, session) = start();
+    let _resume = ResumeOnDrop;
+    let loop_tid = asked(&heard);
+
+    // SAFETY: zeroed `sched_param` is priority 0 for `SCHED_OTHER`.
+    let normal: libc::sched_param = unsafe { std::mem::zeroed() };
+    // SAFETY: resets the current test thread to plain `SCHED_OTHER`.
+    let reset = unsafe { libc::sched_setscheduler(0, libc::SCHED_OTHER, &raw const normal) };
+    assert_eq!(reset, 0);
+
+    let policy_inside = meridian_realtime::without_realtime(|| {
+        // SAFETY: plain syscall reading the current thread policy.
+        unsafe { libc::sched_getscheduler(0) }
+    });
+    assert_eq!(policy_inside, libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK);
+
+    session.settle();
+    let fast = Duration::from_millis(500);
+    assert_eq!(heard.recv_timeout(fast).unwrap(), Ask::Nice(loop_tid, -11));
+    assert_eq!(
+        heard.recv_timeout(fast).unwrap(),
+        Ask::Realtime(loop_tid, 2)
+    );
+
+    meridian_realtime::set_suspended(true);
+    meridian_realtime::without_realtime(|| {});
+    session.settle();
+    assert!(
+        heard.recv_timeout(Duration::from_millis(300)).is_err(),
+        "renewal must stay paused while suspended"
+    );
+
+    meridian_realtime::set_suspended(false);
+    session.settle();
+    assert_eq!(heard.recv_timeout(fast).unwrap(), Ask::Nice(loop_tid, -11));
+    assert_eq!(
+        heard.recv_timeout(fast).unwrap(),
+        Ask::Realtime(loop_tid, 2)
+    );
+}
