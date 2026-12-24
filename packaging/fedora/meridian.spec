@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.8.2
+Version:        0.8.3
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -691,6 +691,12 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.8.3-1
+- Apply DRM connector panel orientation at startup before accelerometer readings arrive and compose auto-rotation relative to the panel's base orientation
+- Unify adaptive shell and application glass fills across light and dark backdrops, use a convex squircle bevel with transmitted-only orthogonal dark contours and linear chroma-amplified diagonal glints, and lower default opaque surface accent tint strength to 25%
+- Demote compositor threads to SCHED_OTHER around blocking KMS modesets and system suspend, cache acknowledged session-lock configure sizes on surface commit, and preserve saved wallpaper accent colors when image loading fails
+- Track PipeWire Bluetooth HFP profile transitions with a recording-stream grace window, pause browser media during calls in another tab, bind XF86AudioMedia to play-pause, recognize truncated AVRCP device names and KEY_PLAY, and route pause requests to an active playing player
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.8.2-1
 - Default shell and app glass clarity, refraction, and tint strength sliders to 25%, raise the Gaussian blur cap to 14 physical px for 2x scrolled bars, and lower Top Bar and Dock frost to level 2 while keeping floating app pills at level 3
 - Hide the Smart auto-hide dock only when the active window or a peer window in its active tiled layout touches it, leaving the dock shown over background maximized or tiled windows
