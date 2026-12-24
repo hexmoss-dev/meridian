@@ -63,6 +63,10 @@ fn fdo_actions_and_hints_encode_default_and_buttons() {
         Some(&Value::from("org.example.Chat"))
     );
     assert_eq!(hints.get("category"), Some(&Value::from("call.incoming")));
+    assert_eq!(hints.get(DEFAULT_ACTION_HINT), Some(&Value::from("focus")));
+
+    let no_default = Notification::new("msg-2b", "Plain");
+    assert!(!fdo_hints("org.example.Chat", &no_default).contains_key(DEFAULT_ACTION_HINT));
 }
 
 #[test]

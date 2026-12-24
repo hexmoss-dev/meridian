@@ -43,6 +43,7 @@ const FDO_BUS: &str = "org.freedesktop.Notifications";
 const FDO_PATH: &str = "/org/freedesktop/Notifications";
 const FDO_IFACE: &str = "org.freedesktop.Notifications";
 const INLINE_REPLY_KEY: &str = "inline-reply";
+const DEFAULT_ACTION_HINT: &str = "default-action";
 const REPLY_PLACEHOLDER_HINT: &str = "x-kde-reply-placeholder-text";
 
 const MAX_TRACKED_IDS: usize = 256;
@@ -677,6 +678,13 @@ fn fdo_hints(app_id: &str, notification: &Notification) -> HashMap<&'static str,
     }
     if let Some(category) = &notification.category {
         hints.insert("category", Value::from(category.clone()));
+    }
+    if let Some(action) = notification
+        .default_action
+        .as_deref()
+        .filter(|action| !action.is_empty())
+    {
+        hints.insert(DEFAULT_ACTION_HINT, Value::from(action.to_owned()));
     }
     if let Some(placeholder) = notification
         .inline_reply
