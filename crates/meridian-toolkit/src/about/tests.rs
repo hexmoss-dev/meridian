@@ -90,12 +90,15 @@ fn find_pill_containing<'a, M>(node: &'a Node<M>, needle: &str) -> Option<&'a No
 }
 
 #[test]
-fn about_dialog_renders_comments_and_translators_when_present() {
+fn about_dialog_hides_comments_and_translators() {
     let info = About::default()
         .name("Demo")
         .version("2.0")
         .comments("A concise description of the app.")
-        .translators("Ada Lovelace\nGrace Hopper");
+        .translators("Ada Lovelace\nGrace Hopper")
+        .website("https://example.org")
+        .issues("https://example.org/issues")
+        .license("GPL-3.0-or-later");
     let mut view = about_dialog(&info, (), |_| ());
     view.in_style(&Style::new(Choices::default()));
     let mut node = Node::new(view);
@@ -112,9 +115,12 @@ fn about_dialog_renders_comments_and_translators_when_present() {
     crate::draw::unseen(&mut node, &mut typesetter, &mut crate::draw::Ids::default());
     let update = access::tree(&node, (Role::Window, ""), None, &[]);
     let texts: Vec<_> = update.nodes.iter().filter_map(|(_, n)| n.value()).collect();
-    assert!(texts.contains(&"A concise description of the app."));
-    assert!(texts.contains(&"Translators"));
-    assert!(texts.contains(&"Ada Lovelace\nGrace Hopper"));
+    assert!(!texts.contains(&"A concise description of the app."));
+    assert!(!texts.contains(&"Translators"));
+    assert!(!texts.contains(&"Ada Lovelace\nGrace Hopper"));
+    assert!(texts.contains(&"Website"));
+    assert!(texts.contains(&"Report an Issue"));
+    assert!(texts.contains(&"Legal"));
 }
 
 #[test]
