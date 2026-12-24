@@ -55,7 +55,7 @@ against the window's edge with a 1 px inner divider, using subdued
 window-backed glass when App Glass is on and staying solid when App Glass is
 off; sliding over a narrow window as a drawer, it uses frosted App Glass when
 enabled.
-By default, these grays carry a trace of the accent's hue at 50% strength
+By default, these grays carry a trace of the accent's hue at 25% strength
 (configurable or turned off in Settings, apart from the glass's own tint) using
 perceptual Oklab toning with calibrated per-tier lightness: the window's ground,
 the sidebar, raised parts, and overlays carry balanced chroma while cards stay

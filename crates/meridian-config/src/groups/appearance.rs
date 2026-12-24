@@ -396,7 +396,7 @@ impl Default for Surfaces {
     fn default() -> Self {
         Self {
             tint: true,
-            tint_strength: 0.5,
+            tint_strength: 0.25,
             shadows: false,
         }
     }

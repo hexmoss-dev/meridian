@@ -335,7 +335,7 @@ impl Default for Look {
             accent: meridian_accent::NAMED[0].color,
             glass_tint: 0.0,
             glass_clarity: meridian_style::Choices::default().glass_clarity,
-            surface_tint: meridian_accent::surface_tint(0.5),
+            surface_tint: meridian_style::Choices::default().surface_tint,
             corner_scale: 1.5,
             simple_corners: false,
             cursor_theme: String::new(),

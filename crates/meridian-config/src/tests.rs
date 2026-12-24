@@ -1261,7 +1261,7 @@ fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
     assert_eq!(MinimizeEffect::default(), MinimizeEffect::Scale);
     let surfaces = store.get::<Surfaces>();
     assert!(surfaces.tint);
-    assert!((surfaces.tint_strength - 0.5).abs() < f64::EPSILON);
+    assert!((surfaces.tint_strength - 0.25).abs() < f64::EPSILON);
 
     store
         .update::<Glass>(|glass| {
