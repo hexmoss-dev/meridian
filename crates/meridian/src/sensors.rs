@@ -5,7 +5,7 @@ mod light;
 mod proximity;
 pub mod rotation;
 
-use std::{pin::Pin, thread};
+use std::{pin::Pin, sync::mpsc, thread, time::Duration};
 
 use calloop::{LoopHandle, channel};
 use futures_util::{Stream, StreamExt, stream};
@@ -28,6 +28,10 @@ const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
 const DAEMON: &str = "org.hexmoss.meridian.Daemon";
 const BRIGHTNESS_PATH: &str = "/org/hexmoss/meridian/Brightness";
 const BRIGHTNESS: &str = "org.hexmoss.meridian.Brightness";
+/// Bounded wait for the initial accelerometer reading before startup clients
+/// launch: long enough for a local D-Bus claim and property read on a cold
+/// boot, short enough that a stalled daemon cannot hold up the session.
+const INITIAL_ORIENTATION_WAIT: Duration = Duration::from_millis(200);
 
 /// Sensor state kept by the compositor across ambient light, rotation, and
 /// proximity.
@@ -88,7 +92,10 @@ pub fn watch(
     handle: &LoopHandle<'static, State>,
     system: Option<String>,
     session: Option<String>,
-) -> Option<async_channel::Sender<Asked>> {
+) -> Option<(
+    async_channel::Sender<Asked>,
+    mpsc::Receiver<Option<rotation::Orientation>>,
+)> {
     let (sender, updates) = channel::channel();
     let inserted = handle.insert_source(updates, |event, (), state| match event {
         channel::Event::Msg(SensorUpdate::Light(update)) => state.light_told(update),
@@ -104,6 +111,7 @@ pub fn watch(
         return None;
     }
     let (asking, asked) = async_channel::unbounded();
+    let (initial_tx, initial_rx) = mpsc::sync_channel(1);
     let started = thread::Builder::new()
         .name("sensors".to_owned())
         .spawn(move || {
@@ -116,13 +124,14 @@ pub fn watch(
                 session.map(zbus::blocking::Connection::into_inner),
                 sender,
                 asked,
+                initial_tx,
             );
             if let Err(error) = async_io::block_on(following) {
                 warn!("the sensors are not followed: {error}");
             }
         });
     match started {
-        Ok(_) => Some(asking),
+        Ok(_) => Some((asking, initial_rx)),
         Err(error) => {
             warn!("the sensors are not followed: {error}");
             None
@@ -210,9 +219,16 @@ struct Follower {
     session: Option<Connection>,
     sender: channel::Sender<SensorUpdate>,
     claims: Claims,
+    initial_orientation: Option<mpsc::SyncSender<Option<rotation::Orientation>>>,
 }
 
 impl Follower {
+    fn resolve_initial_orientation(&mut self, orientation: Option<rotation::Orientation>) {
+        if let Some(sender) = self.initial_orientation.take() {
+            let _ = sender.try_send(orientation);
+        }
+    }
+
     async fn handle(&mut self, event: SensorEvent) -> bool {
         match event {
             SensorEvent::Asked(Asked::LightWanted(wanted)) => {
@@ -230,14 +246,15 @@ impl Follower {
             SensorEvent::Sensors(owned) => {
                 self.claims.set_owned(owned);
                 if !owned {
+                    self.resolve_initial_orientation(None);
                     let _ = self
                         .sender
                         .send(SensorUpdate::Light(light::LightEvent::Light(None)));
                     let _ = self.sender.send(SensorUpdate::Orientation(None));
                     return true;
                 }
-                self.reconsider_light().await;
                 self.reconsider_accelerometer().await;
+                self.reconsider_light().await;
             }
             SensorEvent::Sensed(changed) => self.sensed(&changed),
             SensorEvent::Sleep(starting) => {
@@ -282,8 +299,9 @@ impl Follower {
     async fn reconsider_accelerometer(&mut self) {
         match self.claims.accelerometer_action() {
             Action::Claim => {
-                self.claims.accelerometer_claimed =
-                    claim_accelerometer(&self.system, &self.sender).await;
+                let (claimed, orientation) = claim_accelerometer(&self.system, &self.sender).await;
+                self.claims.accelerometer_claimed = claimed;
+                self.resolve_initial_orientation(orientation);
             }
             Action::Release => {
                 self.claims.accelerometer_claimed = false;
@@ -354,6 +372,7 @@ async fn follow(
     session: Option<Connection>,
     sender: channel::Sender<SensorUpdate>,
     asked: async_channel::Receiver<Asked>,
+    initial_orientation: mpsc::SyncSender<Option<rotation::Orientation>>,
 ) -> zbus::Result<()> {
     let mut heard: Vec<SensorStream> = vec![Box::pin(asked.map(SensorEvent::Asked))];
     heard.extend(subscribe_system(&system).await?);
@@ -366,6 +385,7 @@ async fn follow(
         session,
         sender,
         claims: Claims::default(),
+        initial_orientation: Some(initial_orientation),
     };
     while let Some(event) = heard.next().await {
         if !follower.handle(event).await {
@@ -506,7 +526,10 @@ async fn claim_light(bus: &Connection) -> Option<(Option<bool>, Option<f64>)> {
     Some((has, None))
 }
 
-async fn claim_accelerometer(bus: &Connection, sender: &channel::Sender<SensorUpdate>) -> bool {
+async fn claim_accelerometer(
+    bus: &Connection,
+    sender: &channel::Sender<SensorUpdate>,
+) -> (bool, Option<rotation::Orientation>) {
     let claimed = bus
         .call_method(
             Some(SENSORS),
@@ -518,7 +541,7 @@ async fn claim_accelerometer(bus: &Connection, sender: &channel::Sender<SensorUp
         .await;
     if let Err(error) = claimed {
         warn!("the accelerometer is not told: {error}");
-        return false;
+        return (false, None);
     }
     let orientation = property(
         bus,
@@ -527,11 +550,11 @@ async fn claim_accelerometer(bus: &Connection, sender: &channel::Sender<SensorUp
         SENSORS,
         "AccelerometerOrientation",
     )
-    .await;
-    let _ = sender.send(SensorUpdate::Orientation(
-        orientation.as_ref().and_then(rotation::orientation_of),
-    ));
-    true
+    .await
+    .as_ref()
+    .and_then(rotation::orientation_of);
+    let _ = sender.send(SensorUpdate::Orientation(orientation));
+    (true, orientation)
 }
 
 async fn release(bus: &Connection, method: &str, sensor: &str) {
@@ -544,12 +567,22 @@ async fn release(bus: &Connection, method: &str, sensor: &str) {
 }
 
 impl State {
-    pub(crate) fn follow_sensors(&mut self, asked: async_channel::Sender<Asked>) {
+    pub(crate) fn follow_sensors(
+        &mut self,
+        asked: async_channel::Sender<Asked>,
+        initial_orientation: &mpsc::Receiver<Option<rotation::Orientation>>,
+    ) {
         self.sensors.asked = Some(asked);
         self.sensors.light.claimed = false;
         self.sensors.rotation.claimed = false;
-        self.reconsider_light();
         self.reconsider_rotation();
+        self.reconsider_light();
+        if self.sensors.rotation.claimed
+            && let Ok(Some(orientation)) =
+                initial_orientation.recv_timeout(INITIAL_ORIENTATION_WAIT)
+        {
+            self.initial_orientation_told(orientation);
+        }
     }
 }
 

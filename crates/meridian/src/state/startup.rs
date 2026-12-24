@@ -394,13 +394,13 @@ impl State {
         if (config.accelerometer
             || matches!(config.backend, BackendKind::Tty)
             || system_bus.is_some())
-            && let Some(asked) = crate::sensors::watch(
+            && let Some((asked, initial_orientation)) = crate::sensors::watch(
                 &self.loop_handle,
                 system_bus,
                 session::bus_address(&config.environment, session::BusType::Session),
             )
         {
-            self.follow_sensors(asked);
+            self.follow_sensors(asked, &initial_orientation);
         }
         Ok(())
     }

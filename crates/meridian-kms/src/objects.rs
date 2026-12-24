@@ -3,9 +3,19 @@
 use drm::control::{Device as _, Mode, PlaneType, connector, crtc, framebuffer, plane};
 
 use crate::{
-    Device, KmsError, Props,
+    Device, KmsError, Prop, Props,
     formats::{self, Format, MOD_INVALID},
 };
+
+/// How a panel is mounted in its chassis relative to its native scanout
+/// orientation, from the DRM `"panel orientation"` connector property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelOrientation {
+    Normal,
+    UpsideDown,
+    LeftSideUp,
+    RightSideUp,
+}
 
 /// What a forced probe of a connector returned.
 #[derive(Debug, Clone)]
@@ -52,6 +62,21 @@ impl Connector {
     /// Whether its display can follow a variable refresh rate.
     pub fn vrr_capable(&self) -> bool {
         self.props.value("vrr_capable") == Some(1)
+    }
+
+    /// How the panel is mounted in its chassis, from the DRM
+    /// `"panel orientation"` property.
+    pub fn panel_orientation(&self) -> PanelOrientation {
+        match self
+            .props
+            .get("panel orientation")
+            .and_then(Prop::enum_name)
+        {
+            Some("Upside Down") => PanelOrientation::UpsideDown,
+            Some("Left Side Up") => PanelOrientation::LeftSideUp,
+            Some("Right Side Up") => PanelOrientation::RightSideUp,
+            _ => PanelOrientation::Normal,
+        }
     }
 
     /// Applies a forced probe to this connector, keeping prior modes when the

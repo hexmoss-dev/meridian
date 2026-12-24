@@ -171,6 +171,8 @@ impl Device {
                 value,
                 kind: info.value_type(),
                 mutable: info.mutable(),
+                #[cfg(test)]
+                test_enum: None,
             });
         }
         Ok(Props(props))
@@ -261,19 +263,38 @@ pub struct Prop {
     pub value: property::RawValue,
     pub kind: property::ValueType,
     pub mutable: bool,
+    #[cfg(test)]
+    pub(crate) test_enum: Option<(Vec<property::RawValue>, Vec<property::EnumValue>)>,
 }
 
 impl Prop {
-    /// The value an enum property gives the entry `name`.
-    pub fn enum_value(&self, name: &str) -> Option<property::RawValue> {
+    fn enum_entries(&self) -> Option<(&[property::RawValue], &[property::EnumValue])> {
+        #[cfg(test)]
+        if let Some((raw, entries)) = &self.test_enum {
+            return Some((raw, entries));
+        }
         let property::ValueType::Enum(values) = &self.kind else {
             return None;
         };
-        let (raw, entries) = values.values();
+        Some(values.values())
+    }
+
+    /// The value an enum property gives the entry `name`.
+    pub fn enum_value(&self, name: &str) -> Option<property::RawValue> {
+        let (raw, entries) = self.enum_entries()?;
         raw.iter()
             .zip(entries)
             .find(|(_, entry)| entry.name().to_str() == Ok(name))
             .map(|(&value, _)| value)
+    }
+
+    /// The entry name an enum property gives its current value.
+    pub fn enum_name(&self) -> Option<&str> {
+        let (raw, entries) = self.enum_entries()?;
+        raw.iter()
+            .zip(entries)
+            .find(|&(&value, _)| value == self.value)
+            .and_then(|(_, entry)| entry.name().to_str().ok())
     }
 
     /// The bounds of a range property.

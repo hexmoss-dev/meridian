@@ -82,7 +82,8 @@ impl Tty {
             output.add_mode(mode.into());
         }
         output.set_preferred(preferred.into());
-        output.change_current_state(Some(initial.into()), Some(Transform::Normal), None, None);
+        let transform = panel_transform(connector.panel_orientation());
+        output.change_current_state(Some(initial.into()), Some(transform), None, None);
         let left_lit = objects
             .planes
             .iter()
@@ -518,6 +519,15 @@ fn longest_wait(info: Option<&Info>) -> Duration {
         .filter(|&hertz| hertz > 0)
         .map_or(30, |hertz| (hertz + 2).max(30));
     Duration::from_secs(1) / hertz.cast_unsigned()
+}
+
+pub(super) fn panel_transform(orientation: kms::PanelOrientation) -> Transform {
+    match orientation {
+        kms::PanelOrientation::Normal => Transform::Normal,
+        kms::PanelOrientation::UpsideDown => Transform::_180,
+        kms::PanelOrientation::LeftSideUp => Transform::_90,
+        kms::PanelOrientation::RightSideUp => Transform::_270,
+    }
 }
 
 pub(super) fn connector_edid_or_caps_changed(before: &kms::Props, after: &kms::Props) -> bool {
