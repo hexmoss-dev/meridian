@@ -25,7 +25,7 @@ const EDGE_TOUCH: f32 = 16.0;
 const TREE_INDENT: f32 = 16.0;
 const TREE_CHEVRON: f32 = 20.0;
 const TREE_CHEVRON_TOUCH: f32 = 36.0;
-const HEADER_BAND_KEY: &str = "table-header-band";
+pub(crate) const HEADER_BAND_KEY: &str = "table-header-band";
 const HEADER_BACKDROP_KEY: &str = "table-header-backdrop";
 const HEADER_HAIRLINE_KEY: &str = "table-header-hairline";
 
@@ -264,10 +264,7 @@ pub fn table<M: 'static, W: IntoView<M>>(
     rows: usize,
     cell: impl Fn(usize, usize) -> W + 'static,
 ) -> Table<M> {
-    let mut shell: View<M> = crate::column(Vec::<View<M>>::new())
-        .spacing(2.0)
-        .role(Role::List)
-        .into();
+    let mut shell: View<M> = crate::overlay![].role(Role::List).into();
     shell.site = Location::caller();
     Table {
         shell,
@@ -616,29 +613,40 @@ impl<M: 'static> From<Table<M>> for View<M> {
             },
             body,
         );
-        if top_clearance > 0.0 {
-            let band_height = top_clearance + row_height();
-            let scroller = scroll(Axis::Down, rows)
-                .scroll_insets(band_height + scroll_insets.0, scroll_insets.1)
-                .with_view(View::under_glass_header);
-            let scroller = scroll_changes
-                .into_iter()
-                .fold(scroller, |scroller, change| change(scroller));
-            let header_band = table_header_band(header, top_clearance, band_height);
-            shell.kind = Kind::Overlay(vec![scroller.expand().into(), header_band]);
+        let has_band = top_clearance > 0.0;
+        let band_height = top_clearance + row_height();
+        let (top_inset, bottom_inset) = if has_band {
+            (band_height + scroll_insets.0, scroll_insets.1)
         } else {
-            let scroller = if scroll_insets == (0.0, 0.0) {
-                scroll(Axis::Down, rows)
-            } else {
-                scroll(Axis::Down, rows).scroll_insets(scroll_insets.0, scroll_insets.1)
-            };
-            let scroller = scroll_changes
-                .into_iter()
-                .fold(scroller, |scroller, change| change(scroller));
-            if let Kind::Boxed(boxed) = &mut shell.kind {
-                boxed.children = vec![header, scroller.expand().into()];
-            }
+            scroll_insets
+        };
+        let mut scroller = scroll(Axis::Down, rows);
+        if top_inset != 0.0 || bottom_inset != 0.0 {
+            scroller = scroller.scroll_insets(top_inset, bottom_inset);
         }
+        if has_band {
+            scroller = scroller.with_view(View::under_glass_header);
+        }
+        let scroller = scroll_changes
+            .into_iter()
+            .fold(scroller, |scroller, change| change(scroller));
+        let (inline_header, header_band) = if has_band {
+            (
+                None,
+                Some(table_header_band(header, top_clearance, band_height)),
+            )
+        } else {
+            (Some(header), None)
+        };
+        let body_column: View<M> = crate::column![..inline_header, scroller.expand()]
+            .spacing(2.0)
+            .expand()
+            .into();
+        let mut layers = vec![body_column];
+        if let Some(band) = header_band {
+            layers.push(band);
+        }
+        shell.kind = Kind::Overlay(layers);
         shell
     }
 }
@@ -744,23 +752,66 @@ pub(crate) fn has_table_header_band<M>(view: &View<M>) -> bool {
         .is_some_and(|children| children.iter().any(has_table_header_band))
 }
 
-pub(crate) fn sync_table_header_backdrop<M>(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeaderBackdropMode {
+    Hidden,
+    Full,
+    BelowToolbar,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HeaderBackdropSpec {
+    mode: HeaderBackdropMode,
+    background: Option<[u32; 4]>,
+}
+
+pub(crate) fn sync_table_header_backdrop<M: 'static>(
     view: &mut View<M>,
-    show_backdrop: bool,
+    mode: HeaderBackdropMode,
     background: Option<meridian_style::Color>,
 ) {
+    let spec = HeaderBackdropSpec {
+        mode,
+        background: background.map(|color| color.map(f32::to_bits)),
+    };
+    if view.wrap_kept(spec, |mut made, spec| {
+        sync_table_header_backdrop(
+            &mut made,
+            spec.mode,
+            spec.background.map(|bits| bits.map(f32::from_bits)),
+        );
+        made
+    }) || view.wrap_styled(spec, |mut made, spec| {
+        sync_table_header_backdrop(
+            &mut made,
+            spec.mode,
+            spec.background.map(|bits| bits.map(f32::from_bits)),
+        );
+        made
+    }) {
+        return;
+    }
     if view.key == Some(Key::of(HEADER_BAND_KEY))
         && let Kind::Overlay(children) = &mut view.kind
     {
         children.retain(|child| child.key != Some(Key::of(HEADER_BACKDROP_KEY)));
-        if show_backdrop {
-            children.insert(0, table_header_backdrop(background));
+        match mode {
+            HeaderBackdropMode::Hidden => {}
+            HeaderBackdropMode::Full => {
+                children.insert(0, table_header_backdrop(background));
+            }
+            HeaderBackdropMode::BelowToolbar => {
+                let top_offset = (view.layout.least[1] - row_height()).max(0.0);
+                let mut backdrop = table_header_backdrop(background);
+                backdrop.layout.margin.top += top_offset;
+                children.insert(0, backdrop);
+            }
         }
         return;
     }
     if let Some(children) = view.kind.children_mut() {
         for child in children {
-            sync_table_header_backdrop(child, show_backdrop, background);
+            sync_table_header_backdrop(child, mode, background);
         }
     }
 }

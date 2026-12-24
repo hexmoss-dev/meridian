@@ -427,7 +427,7 @@ pub(crate) struct Node<M> {
     pub(crate) told_size: Option<(f32, f32)>,
     pub(crate) left_out: bool,
     pub(crate) told_left_out: Option<Vec<usize>>,
-    pub(crate) told_past_top: Option<bool>,
+    pub(crate) told_past_top: Option<crate::view::ScrollPastTop>,
     pub(crate) told_place: Option<Placed>,
     pub(crate) slide: Option<Slide>,
     pub(crate) kept: Option<Box<dyn Any>>,

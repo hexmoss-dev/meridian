@@ -156,7 +156,7 @@ pub enum AppWindowMessage {
     /// middle view, whose natural width measured `natural`.
     ToolbarMiddleFit(String, f32, f32),
     /// Whether the scrolled page of this title has scrolled past its top edge.
-    PageScrolled(String, bool),
+    PageScrolled(String, crate::view::ScrollPastTop),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,7 +216,7 @@ pub struct AppWindow {
     bottom_bar_estimates: RefCell<HashMap<String, f32>>,
     relocations: RefCell<HashMap<String, relocation::ToolbarRelocation>>,
     toolbar_caps: RefCell<HashMap<String, relocation::ToolbarCapabilities>>,
-    scrolled_pages: RefCell<HashSet<String>>,
+    scrolled_pages: RefCell<HashMap<String, crate::view::ScrollPastTop>>,
     active_toolbar_keys: RefCell<HashSet<String>>,
     toast: Option<ActiveToast>,
     toast_gen: u64,
@@ -333,7 +333,7 @@ impl AppWindow {
             bottom_bar_estimates: RefCell::new(HashMap::new()),
             relocations: RefCell::new(HashMap::new()),
             toolbar_caps: RefCell::new(HashMap::new()),
-            scrolled_pages: RefCell::new(HashSet::new()),
+            scrolled_pages: RefCell::new(HashMap::new()),
             active_toolbar_keys: RefCell::new(HashSet::new()),
             toast: None,
             toast_gen: 0,

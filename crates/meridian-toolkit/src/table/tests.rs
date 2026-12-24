@@ -14,8 +14,9 @@ use meridian_text::Typesetter;
 
 fn shown(node: &Node<()>) -> (Vec<bool>, Vec<bool>) {
     let showing = |row: &Node<()>| row.children.iter().map(|cell| !cell.left_out).collect();
-    let header = &node.children[0];
-    let first_row = &node.children[1].children[0].children[0].children[0];
+    let body = &node.children[0];
+    let header = &body.children[0];
+    let first_row = &body.children[1].children[0].children[0].children[0];
     (showing(header), showing(first_row))
 }
 
@@ -103,7 +104,7 @@ fn sort_desc_first_end_header_and_full_bleed_cells() {
     let mut root = drawn(view, 300.0, 200.0);
 
     // Full-bleed cell fills the entire 100x36 cell with zero horizontal margin.
-    let first_row = &root.children[1].children[0].children[0].children[0];
+    let first_row = &root.children[0].children[1].children[0].children[0].children[0];
     let cpu_cell = &first_row.children[1];
     let heat = &cpu_cell.children[0];
     assert!(heat.place.x.abs() < 0.01);
@@ -305,7 +306,7 @@ fn table_rows_scale_by_density_while_touch_hit_slop_keeps_visual_geometry_fixed(
         crate::density::with_density(tier, || {
             let view = table([TableColumn::<()>::new("Name")], 1, |_, _| empty());
             let root = drawn(view, 320.0, 200.0);
-            let row = &root.children[1].children[0].children[0].children[0];
+            let row = &root.children[0].children[1].children[0].children[0].children[0];
             assert!((row.place.height - expected.table_row).abs() < 0.01);
         });
     }
@@ -320,11 +321,11 @@ fn table_rows_scale_by_density_while_touch_hit_slop_keeps_visual_geometry_fixed(
     let mut root = drawn(view, 320.0, 200.0);
 
     let row_y = {
-        let first_row = &root.children[1].children[0].children[0].children[0];
+        let first_row = &root.children[0].children[1].children[0].children[0].children[0];
         let chevron = &first_row.children[0].children[0].children[0];
         assert!((chevron.layout.least[0] - super::TREE_CHEVRON).abs() < 0.01);
         assert!((chevron.layout.least[1] - super::TREE_CHEVRON).abs() < 0.01);
-        first_row.place.y + root.children[1].place.y + first_row.place.height / 2.0
+        first_row.place.y + root.children[0].children[1].place.y + first_row.place.height / 2.0
     };
 
     // Column 1 resize edge is visually 8 px from x = 214.0, with touch slop expanding to 16 px.
@@ -419,8 +420,9 @@ fn table_rows_and_header_keep_horizontal_clearance_and_stay_aligned() {
     let root = drawn(view, width, 200.0);
     let inset = crate::preferences::SIDEBAR_SIDES;
 
-    let header = &root.children[0];
-    let scroller = &root.children[1];
+    let body = &root.children[0];
+    let header = &body.children[0];
+    let scroller = &body.children[1];
     let rows = &scroller.children[0];
     let first_row = &rows.children[0];
     let row_cells = &first_row.children[0];
@@ -714,4 +716,61 @@ fn table_top_clearance_overlays_sticky_header_and_flows_scrolled_rows_under_back
 
     let root_off = crate::draw::drawn_in_style(make(), &glass_off, 360.0, 260.0);
     assert_top_clearance_glass_off(&root_off, &glass_off);
+}
+
+#[test]
+fn toggling_table_top_clearance_preserves_scroll_offset() {
+    use crate::WidgetLayout as _;
+    use meridian_style::{Choices, Style};
+
+    let style = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let build = |clearance: f32| -> crate::View<()> {
+        table([TableColumn::new("Name")], 60, |row, _| {
+            label(format!("item-{row}"))
+        })
+        .top_clearance(clearance)
+        .expand()
+        .into()
+    };
+
+    let mut root = crate::draw::drawn_in_style(build(44.0), &style, 360.0, 260.0);
+    let mut gone = Vec::new();
+    let mut typesetter = Typesetter::default();
+    let area = crate::tree::Place {
+        x: 0.0,
+        y: 0.0,
+        width: 360.0,
+        height: 260.0,
+    };
+    let scrolled_node = find_scroll_node_mut(&mut root).expect("scroll node");
+    if let crate::tree::Shown::Scroll(scrolled) = &mut scrolled_node.shown {
+        scrolled.offset = 180.0;
+    }
+
+    root.update(build(0.0), &mut gone);
+    root.allocate_root(area, &mut typesetter);
+    let after_zero = match &find_scroll_node(&root).expect("scroll after 0").shown {
+        crate::tree::Shown::Scroll(scrolled) => scrolled.offset,
+        _ => unreachable!(),
+    };
+    assert!(
+        (after_zero - 180.0).abs() < 0.5,
+        "clearing top_clearance must preserve scroll offset, got {after_zero}"
+    );
+
+    root.update(build(44.0), &mut gone);
+    root.allocate_root(area, &mut typesetter);
+    let after_restored = match &find_scroll_node(&root).expect("scroll restored").shown {
+        crate::tree::Shown::Scroll(scrolled) => scrolled.offset,
+        _ => unreachable!(),
+    };
+    assert!(
+        (after_restored - 180.0).abs() < 0.5,
+        "restoring top_clearance must preserve scroll offset, got {after_restored}"
+    );
 }
