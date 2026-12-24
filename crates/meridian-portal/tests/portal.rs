@@ -342,7 +342,10 @@ mod settings {
         assert_eq!(get::<bool>(&glass["apps"]), Some(true));
         assert_eq!(get::<bool>(&glass["apps-active-only"]), Some(false));
         assert_eq!(get::<f64>(&glass["apps-clarity"]), Some(0.25));
-        assert_eq!(get::<f64>(&glass["apps-refraction"]), Some(0.5));
+        assert_eq!(get::<f64>(&glass["apps-refraction"]), Some(0.25));
+        assert_eq!(get::<f64>(&glass["clarity"]), Some(0.25));
+        assert_eq!(get::<f64>(&glass["refraction"]), Some(0.25));
+        assert_eq!(get::<f64>(&glass["tint-strength"]), Some(0.25));
         assert_eq!(get::<bool>(&glass["tint"]), Some(false));
         assert_eq!(
             get::<bool>(&namespaces["org.hexmoss.meridian.surfaces"]["shadows"]),

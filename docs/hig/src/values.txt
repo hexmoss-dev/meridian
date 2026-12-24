@@ -75,9 +75,9 @@ ANCHOR_END: avatar-colours
 ANCHOR: glass-tiers
 | Tier | Frost | Light fill | Dark fill |
 | --- | --- | --- | --- |
-| Bar, dock, pill | 3 | `#f9fafc` at 7.5% | `#0c0d10` at 9% |
-| Card | 4 | `#f9fafc` at 7.5% | `#0c0d10` at 9% |
-| Menu, tooltip | 4 | `#f9fafc` at 7.5% | `#0c0d10` at 9% |
+| Bar, dock, pill | 2 | `#f9fafc` at 9.75% | `#0c0d10` at 11.5% |
+| Card | 4 | `#f9fafc` at 9.75% | `#0c0d10` at 11.5% |
+| Menu, tooltip | 4 | `#f9fafc` at 9.75% | `#0c0d10` at 11.5% |
 | Dialog | 4 | `#f9fafc` at 70% | `#232427` at 52% |
 | All of the screen | 6 | `#f9fafc` at 8% | `#17181b` at 22% |
 ANCHOR_END: glass-tiers

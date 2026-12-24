@@ -4,7 +4,7 @@ use super::{composite_over, dark, near, untinted};
 #[test]
 fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
     let plain = Style::new(untinted(Scheme::Light)).glass(Tier::Card);
-    assert!(near(plain.fill, rgb(0xf9fafc, 0.075)));
+    assert!(near(plain.fill, rgb(0xf9fafc, 0.0975)));
     assert!(plain.dark_content);
     assert_eq!(plain.depth, Some(shadow(4.0, 16.0, black(0.2))));
     let default_card = Style::new(Choices::default()).glass(Tier::Card);
@@ -33,8 +33,15 @@ fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
             out_alpha,
         ]
     ));
-    assert_eq!(tinted.frost, 3);
+    assert_eq!(tinted.frost, 2);
     assert!(!tinted.dark_content);
+    let app_bar = Style::new(Choices {
+        app: true,
+        glass_apps: true,
+        ..Choices::default()
+    })
+    .app_glass_surface(Tier::Bar);
+    assert_eq!(app_bar.frost, 3);
 }
 
 #[test]
@@ -66,7 +73,7 @@ fn cross_polarity_glass_keeps_primary_text_readable_across_clarity_range() {
         ]
     };
     // Worst-case shader outputs over #ffffff / #000000 at 0% (frosted)
-    // and 50% (balanced default) keep primary text >= 4.5:1 and
+    // and 50% (midpoint) keep primary text >= 4.5:1 and
     // Glass::dimmed_foreground() >= 4.5:1 at 0% / >= 3.5:1 at 50%.
     assert_eq!(Glass::DIM_OPACITY, 0.72);
     for (clarity, dark_sh, light_sh, min_dim) in [
@@ -169,8 +176,10 @@ fn app_glass_gates_on_master_glass_and_exposes_lens_tokens() {
     let defaults = Choices::default();
     assert!(defaults.glass_apps);
     assert!(!defaults.glass_apps_active_only);
+    assert_eq!(defaults.glass_clarity, 0.25);
+    assert_eq!(defaults.glass_refraction, 0.25);
     assert_eq!(defaults.glass_apps_clarity, 0.25);
-    assert_eq!(defaults.glass_apps_refraction, 0.5);
+    assert_eq!(defaults.glass_apps_refraction, 0.25);
     assert_eq!(defaults.glass_tint, 0.0);
     assert_eq!(defaults.surface_tint, meridian_accent::surface_tint(0.5));
     assert!(!defaults.colored_window_buttons);

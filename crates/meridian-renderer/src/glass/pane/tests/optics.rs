@@ -566,7 +566,7 @@ fn optical_rim_modulates_with_clarity_and_refraction() {
     );
     assert!(
         balanced < 105,
-        "default 50%/50% rim lift should stay refined instead of harsh white: lift={balanced}"
+        "midpoint 50%/50% rim lift should stay refined instead of harsh white: lift={balanced}"
     );
     assert!(
         curved_shoulder > clear_flat_shoulder + 2 && flat_shoulder <= 2,

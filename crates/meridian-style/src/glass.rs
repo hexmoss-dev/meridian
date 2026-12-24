@@ -351,7 +351,7 @@ impl Style {
         };
         Glass {
             frost: match tier {
-                Tier::Bar => 3,
+                Tier::Bar => 2,
                 Tier::Card | Tier::Menu | Tier::Dialog => 4,
                 Tier::Backdrop => 6,
             },
@@ -391,6 +391,9 @@ impl Style {
         }
         let light = self.glass_dark_ink();
         let clarity = self.glass_apps_clarity;
+        if matches!(tier, Tier::Bar) {
+            glass.frost = 3;
+        }
         let background = if light {
             rgb(0xf9fafc, 0.14 - 0.09 * clarity)
         } else {

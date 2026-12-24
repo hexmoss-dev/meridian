@@ -1249,9 +1249,11 @@ fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
     assert!(defaults.apps);
     assert!(!defaults.apps_active_only);
     assert!(!defaults.tint);
-    assert!((defaults.tint_strength - 0.5).abs() < f64::EPSILON);
+    assert!((defaults.tint_strength - 0.25).abs() < f64::EPSILON);
+    assert!((defaults.clarity - 0.25).abs() < f64::EPSILON);
+    assert!((defaults.refraction - 0.25).abs() < f64::EPSILON);
     assert!((defaults.apps_clarity - 0.25).abs() < f64::EPSILON);
-    assert!((defaults.apps_refraction - 0.5).abs() < f64::EPSILON);
+    assert!((defaults.apps_refraction - 0.25).abs() < f64::EPSILON);
     let windows = store.get::<Windows>();
     assert_eq!(windows.button_layout, "appmenu:minimize,maximize,close");
     assert!(windows.cascade_windows);
