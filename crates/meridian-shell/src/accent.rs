@@ -3,10 +3,12 @@
 
 use std::{
     cell::{Cell, RefCell},
+    path::Path,
     rc::Rc,
 };
 
 use meridian_config::groups::{Appearance, Wallpaper, WallpaperAccent};
+use meridian_picture::{LoadError, Picture};
 
 use crate::config;
 
@@ -68,33 +70,19 @@ impl Accent {
         let (light, dark) = self.pictures.borrow().clone();
         let weak = Rc::downgrade(self);
         meridian_loop::spawn(async move {
-            let light_frame = frame_of(&light).await;
-            let dark_frame = if dark == light {
-                None
-            } else {
-                frame_of(&dark).await
-            };
-            let Ok(taken) = meridian_loop::off_thread(move || {
-                let light_pixels = light_frame.as_ref().map(shrunk);
-                let dark_pixels = if dark == light {
-                    light_pixels.clone()
-                } else {
-                    dark_frame.as_ref().map(shrunk)
-                };
-                WallpaperAccent {
-                    light: accent_of(light_pixels.as_ref(), false),
-                    dark: accent_of(dark_pixels.as_ref(), true),
-                }
-            })
-            .await
-            else {
+            let Some(update) = take_update(&light, &dark, load_picture).await else {
                 return;
             };
             let Some(accent) = weak.upgrade() else {
                 return;
             };
-            if accent.asked.get() == asked && config::get::<WallpaperAccent>() != taken {
-                config::change(|kept: &mut WallpaperAccent| *kept = taken);
+            if accent.asked.get() == asked {
+                let mut current = config::get::<WallpaperAccent>();
+                if update.apply(&mut current) {
+                    config::change(move |kept: &mut WallpaperAccent| {
+                        update.apply(kept);
+                    });
+                }
             }
         });
     }
@@ -108,10 +96,8 @@ fn pictures(wallpaper: &Wallpaper) -> (String, String) {
     (light, dark)
 }
 
-fn accent_of(picture: Option<&(Vec<[u8; 3]>, usize)>, dark: bool) -> String {
-    picture
-        .and_then(|(pixels, width)| meridian_accent::from_pixels(pixels, *width, dark))
-        .map_or_else(String::new, meridian_accent::hex)
+fn accent_of(pixels: &[[u8; 3]], width: usize, dark: bool) -> String {
+    meridian_accent::from_pixels(pixels, width, dark).map_or_else(String::new, meridian_accent::hex)
 }
 
 struct Frame {
@@ -121,15 +107,123 @@ struct Frame {
     stride: usize,
 }
 
-async fn frame_of(uri: &str) -> Option<Frame> {
-    let path = meridian_desktop::exec::path_of_uri(uri)?;
-    let picture = meridian_picture::load(&path, None).await.ok()?;
-    Some(Frame {
-        width: picture.width as usize,
-        height: picture.height as usize,
-        stride: picture.width as usize * 4,
-        bytes: picture.pixels,
-    })
+enum LoadedFrame {
+    Empty,
+    Failed,
+    Picture(Frame),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccentUpdate {
+    light: Option<String>,
+    dark: Option<String>,
+}
+
+impl AccentUpdate {
+    fn apply(&self, kept: &mut WallpaperAccent) -> bool {
+        let mut changed = false;
+        if let Some(light) = &self.light
+            && kept.light != *light
+        {
+            kept.light.clone_from(light);
+            changed = true;
+        }
+        if let Some(dark) = &self.dark
+            && kept.dark != *dark
+        {
+            kept.dark.clone_from(dark);
+            changed = true;
+        }
+        changed
+    }
+}
+
+async fn load_picture(path: &Path) -> Result<Picture, LoadError> {
+    meridian_picture::load(path, None).await
+}
+
+async fn take_update<F>(light: &str, dark: &str, load: F) -> Option<AccentUpdate>
+where
+    F: AsyncFn(&Path) -> Result<Picture, LoadError>,
+{
+    let same_uri = dark == light;
+    let light_frame = frame_of(light, &load).await;
+    let dark_frame = if same_uri {
+        LoadedFrame::Empty
+    } else {
+        frame_of(dark, &load).await
+    };
+    let has_picture = matches!(light_frame, LoadedFrame::Picture(_))
+        || (!same_uri && matches!(dark_frame, LoadedFrame::Picture(_)));
+    if has_picture {
+        meridian_loop::off_thread(move || resolve_update(same_uri, light_frame, dark_frame))
+            .await
+            .ok()
+    } else {
+        Some(resolve_update(same_uri, light_frame, dark_frame))
+    }
+}
+
+fn resolve_update(same_uri: bool, light: LoadedFrame, dark: LoadedFrame) -> AccentUpdate {
+    if same_uri {
+        return match light {
+            LoadedFrame::Empty => AccentUpdate {
+                light: Some(String::new()),
+                dark: Some(String::new()),
+            },
+            LoadedFrame::Failed => AccentUpdate {
+                light: None,
+                dark: None,
+            },
+            LoadedFrame::Picture(frame) => {
+                let (pixels, width) = shrunk(&frame);
+                AccentUpdate {
+                    light: Some(accent_of(&pixels, width, false)),
+                    dark: Some(accent_of(&pixels, width, true)),
+                }
+            }
+        };
+    }
+    AccentUpdate {
+        light: frame_accent(light, false),
+        dark: frame_accent(dark, true),
+    }
+}
+
+fn frame_accent(loaded: LoadedFrame, dark: bool) -> Option<String> {
+    match loaded {
+        LoadedFrame::Empty => Some(String::new()),
+        LoadedFrame::Failed => None,
+        LoadedFrame::Picture(frame) => {
+            let (pixels, width) = shrunk(&frame);
+            Some(accent_of(&pixels, width, dark))
+        }
+    }
+}
+
+async fn frame_of<F>(uri: &str, load: &F) -> LoadedFrame
+where
+    F: AsyncFn(&Path) -> Result<Picture, LoadError>,
+{
+    if uri.is_empty() {
+        return LoadedFrame::Empty;
+    }
+    let Some(path) = meridian_desktop::exec::path_of_uri(uri) else {
+        tracing::warn!("cannot read wallpaper accent from {uri}: invalid file URI");
+        return LoadedFrame::Failed;
+    };
+    match load(&path).await {
+        Ok(picture) => LoadedFrame::Picture(Frame {
+            width: picture.width as usize,
+            height: picture.height as usize,
+            stride: picture.width as usize * 4,
+            bytes: picture.pixels,
+        }),
+        Err(error) => {
+            tracing::warn!("cannot read wallpaper accent from {uri}: {error}");
+            LoadedFrame::Failed
+        }
+    }
 }
 
 fn shrunk(frame: &Frame) -> (Vec<[u8; 3]>, usize) {
@@ -160,3 +254,6 @@ fn shrunk(frame: &Frame) -> (Vec<[u8; 3]>, usize) {
         .collect();
     (pixels, width)
 }
+
+#[cfg(test)]
+mod tests;
