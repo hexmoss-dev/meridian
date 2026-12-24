@@ -361,12 +361,12 @@ impl Default for Glass {
             apps: true,
             apps_active_only: false,
             apps_clarity: 0.25,
-            apps_refraction: 0.5,
-            clarity: 0.5,
-            refraction: 0.5,
+            apps_refraction: 0.25,
+            clarity: 0.25,
+            refraction: 0.25,
             refraction_outward: false,
             tint: false,
-            tint_strength: 0.5,
+            tint_strength: 0.25,
         }
     }
 }

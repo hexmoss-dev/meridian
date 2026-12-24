@@ -146,7 +146,8 @@ fn assert_tab_bar_glass_count<M>(
     collect_tab_glass(root, &mut sent_glass);
     assert_eq!(sent_glass.len(), expected, "{context}");
     if expected > 0 {
-        let expected_frost = styled.glass(meridian_style::Tier::Bar).frost;
+        let expected_frost =
+            crate::view::widget::material::surface_glass(styled, meridian_style::Tier::Bar).frost;
         for glass in &sent_glass {
             assert_eq!(glass.frost, expected_frost);
             assert!(glass.frost > 0);

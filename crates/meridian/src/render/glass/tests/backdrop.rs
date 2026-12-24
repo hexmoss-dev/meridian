@@ -1317,7 +1317,12 @@ fn assert_shell_bars_clear_maximized_window(
     optics: Optics,
 ) {
     let whole = Rectangle::from_size(whole_size.into());
-    let blur = thinned(3, optics.clarity, scale);
+    let bar_frost = u32::from(
+        meridian_style::Style::new(meridian_style::Choices::default())
+            .glass(meridian_style::Tier::Bar)
+            .frost,
+    );
+    let blur = thinned(bar_frost, optics.clarity, scale);
     let blur_reach = reach(blur.0, blur.1);
     let bar_placed = Placed {
         rect: bar_rect.to_f64(),
@@ -1386,7 +1391,11 @@ fn shell_bar_found(index: usize, rect: Rectangle<i32, Physical>, radius: f64) ->
         glass: Glass {
             shapes: Vec::new(),
             contrast: Contrast::Adaptive,
-            frost: 3,
+            frost: u32::from(
+                meridian_style::Style::new(meridian_style::Choices::default())
+                    .glass(meridian_style::Tier::Bar)
+                    .frost,
+            ),
             bends: true,
         },
         placed: vec![Placed {

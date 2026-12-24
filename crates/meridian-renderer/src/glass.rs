@@ -20,7 +20,7 @@ const MIN_SIGMA: f64 = 0.75;
 pub(crate) const FULL_RES_GAUSSIAN_MAX_SIGMA: f32 = 4.0;
 // 2.5 standard deviations captures 98.8% of Gaussian mass (< 0.6% tail per side).
 pub(crate) const GAUSSIAN_REACH_SIGMAS: f32 = 2.5;
-const MAX_GAUSSIAN_SIGMA: f64 = 12.0;
+const MAX_GAUSSIAN_SIGMA: f64 = 14.0;
 
 /// Whether `(halvings, spread)` selects the half-resolution separable
 /// Gaussian tier (`halvings == 0` with `spread > 4.0` physical px).
@@ -99,9 +99,9 @@ pub fn reach(halvings: u32, spread: f32) -> i32 {
 /// each pass spreads, as clear as `clarity`, from 0 to 1, has it, scaled for
 /// an output of `scale` physical pixels per logical pixel: the blur loses up
 /// to `CLEAREST` halvings, and a part of one by spreading less, so that it
-/// thins out smoothly. Within the separable Gaussian cap (`<= 12` physical px)
+/// thins out smoothly. Within the separable Gaussian cap (`<= 14` physical px)
 /// it switches to a separable Gaussian (`halvings == 0`, full-resolution up to
-/// `4 px` and half-resolution FP16 for `(4, 12] px`) with `spread` as its
+/// `4 px` and half-resolution FP16 for `(4, 14] px`) with `spread` as its
 /// physical standard deviation.
 pub fn thinned(frost: u32, clarity: f64, scale: f64) -> (u32, f32) {
     if frost == 0 {

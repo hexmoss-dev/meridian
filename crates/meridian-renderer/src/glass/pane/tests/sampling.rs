@@ -505,7 +505,7 @@ fn cross_polarity_frosted_and_default_keep_wcag_aa_while_crystal_opens() {
     let dark_ink = [0x10u8, 0x12, 0x16];
     let light_ink = [0xffu8, 0xff, 0xff];
 
-    // Strictly >= 4.5:1 WCAG AA at 0% (frosted) and 50% (default).
+    // Strictly >= 4.5:1 WCAG AA at 0% (frosted) and 50% (midpoint).
     for clarity in [0.0_f32, 0.5] {
         let teal_light = sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, clarity);
         let teal_cr = wcag_contrast(dark_ink, [teal_light[0], teal_light[1], teal_light[2]]);

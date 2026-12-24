@@ -25,9 +25,14 @@ fn clearer_glass_is_halved_fewer_times_and_spreads_less() {
     assert!((6.0..=7.5).contains(&mid_card_sigma));
     assert!(near(thinned(3, 0.5, 1.0), (0, mid_bar_sigma)));
     assert!(near(thinned(4, 0.5, 1.0), (0, mid_card_sigma)));
-    // At 2x scale and clarity = 0.5, Bar hands off to half-res Gaussian while
-    // Card stays on Dual Kawase above the 12 px physical Gaussian cap.
+    // At 2x scale, clarity = 0.25 and 0.5 stay on half-res Gaussian for frost = 3
+    // while Card (frost = 4) stays on Dual Kawase above the 14 px physical Gaussian cap.
     assert!(near(thinned(3, 0.5, 2.0), (0, mid_bar_sigma * 2.0)));
+    assert_eq!(thinned(3, 0.25, 2.0).0, 0);
+    assert!(is_half_gaussian(
+        thinned(3, 0.25, 2.0).0,
+        thinned(3, 0.25, 2.0).1
+    ));
     assert_eq!(thinned(4, 0.5, 2.0).0, 4);
     // At clarity = 1.0, both frost = 3 and frost = 4 reach crystal Gaussian
     // blur across 1x and HiDPI scales.

@@ -109,7 +109,9 @@ impl Behind {
 
     fn bending_outward(&self) {
         self.session.change_settings(|desktop| {
+            desktop.shell_optics.refraction = 0.5;
             desktop.shell_optics.bend = Bend::Outward;
+            desktop.app_optics.refraction = 0.5;
             desktop.app_optics.bend = Bend::Outward;
         });
     }

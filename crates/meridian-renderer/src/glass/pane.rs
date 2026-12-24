@@ -77,8 +77,8 @@ pub struct Optics {
 impl Default for Optics {
     fn default() -> Self {
         Self {
-            clarity: 0.5,
-            refraction: 0.5,
+            clarity: 0.25,
+            refraction: 0.25,
             bend: Bend::Inward,
         }
     }

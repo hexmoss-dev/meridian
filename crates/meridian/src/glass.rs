@@ -153,7 +153,7 @@ impl CardGlass {
     /// The glass under a lifted bar or pill of `size` rounded by `radius`.
     pub fn bar(&self, size: Size<i32, Logical>, radius: i32) -> Glass {
         Glass {
-            frost: 3,
+            frost: 2,
             ..self.under(size, radius)
         }
     }

@@ -3961,7 +3961,10 @@ fn body_sidebar_search_mounts_soft_fade_on_scroll_in_glass_and_solid_modes() {
     assert!((fade_on.place.height - expected_fade).abs() < 0.5);
     let fade_glass = fade_on.look.glass.expect("progressive glass blur fade");
     assert_eq!(fade_glass.contrast, meridian_canvas::Contrast::None);
-    assert_eq!(fade_glass.frost, glass_on.glass(Tier::Bar).frost);
+    assert_eq!(
+        fade_glass.frost,
+        glass_on.app_glass_surface(Tier::Bar).frost
+    );
     assert!((fade_glass.fade - expected_fade).abs() < 0.5);
     assert_eq!(fade_glass.at_edge, [true; 4]);
     assert!(!fade_glass.behind_window);

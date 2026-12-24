@@ -125,7 +125,10 @@ fn a_part_is_glass_while_the_style_has_it_and_a_card_otherwise() {
         NodeData::Glass(glass) => Some(glass),
         _ => None,
     });
-    assert_eq!(glass.map(|glass| glass.frost), Some(3));
+    assert_eq!(
+        glass.map(|glass| glass.frost),
+        Some(glassy.glass(Tier::Bar).frost)
+    );
     let fill = nodes.iter().find_map(|node| match node {
         NodeData::Rectangle(rectangle) => Some(rectangle),
         _ => None,

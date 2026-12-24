@@ -100,15 +100,15 @@ crossfade text, symbolic icons, spinners, and inset fills together over about
 the light style; while Glass is on, Always Dark is disabled because shell glass
 adapts automatically.
 
-Settings tunes shell glass and app glass independently: Clarity (default 50%)
-and Refraction (default 50%) apply to the shell, while App Clarity (default
-25%) and App Refraction (default 50%) under App Glass apply to app windows and
+Settings tunes shell glass and app glass independently: Clarity (default 25%)
+and Refraction (default 25%) apply to the shell, while App Clarity (default
+25%) and App Refraction (default 25%) under App Glass apply to app windows and
 popovers. Bend Outward and Tint with Accent apply to both. Clarity runs
 continuously from frosted (0%) to clear (100%), thinning the blur and tapering
 the whisper fill alpha without dark or light luminance clamping. Blur steps
 smoothly across three tiers: Dual Kawase when heavily frosted (above 12
 physical px sigma), half-resolution linear FP16 separable Gaussian through
-medium clarity (`4 < sigma <= 12` physical px), and full-resolution linear FP16
+medium clarity (`4 < sigma <= 14` physical px), and full-resolution linear FP16
 separable Gaussian at high clarity (`sigma <= 4` physical px), backed by a
 9-tap tent downsample prefilter that keeps thin strokes free of shimmer.
 
@@ -127,7 +127,7 @@ refraction, glass is seen straight through with a quiet hairline edge. An edge
 that meets the edge of the display, a flare or a fade runs on into it and bends
 nothing, and neither does a region an app asks to have blurred.
 
-Tint with Accent (off by default, opt-in at 50% strength when enabled) mixes a
+Tint with Accent (off by default, opt-in at 25% strength when enabled) mixes a
 little of the accent into shell, compositor, and app glass fills while
 preserving clarity-scaled transparency; when off, glass stays neutral. Text
 stays neutral while optical rims tint from the backdrop in Oklab.

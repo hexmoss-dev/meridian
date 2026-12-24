@@ -169,7 +169,10 @@ impl Glass {
     /// Frosted glass for `tier` using the session's shared `style` tokens.
     #[must_use]
     pub fn for_tier(style: &Style, tier: Tier) -> Self {
-        Self::frosted(style.glass(tier).frost, Contrast::Adaptive)
+        Self::frosted(
+            crate::view::widget::material::surface_glass(style, tier).frost,
+            Contrast::Adaptive,
+        )
     }
 
     /// Clear refractive optical drag lens using the session's shared `style`

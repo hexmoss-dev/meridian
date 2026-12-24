@@ -154,7 +154,7 @@ fn sidebar_search_fade<M: 'static>(top_inset: f32, fade_height: f32, on_sidebar:
         };
         let bottom = meridian_style::alpha(ground, 0.0);
         if crate::view::widget::material::app_glass_active(style) {
-            let frost = style.glass(Tier::Bar).frost;
+            let frost = crate::view::widget::material::surface_glass(style, Tier::Bar).frost;
             let top_alpha = if on_sidebar && style.app_glass() {
                 SIDEBAR_SEARCH_FADE_GLASS_ALPHA.min(style.app_sidebar_glass().fill[3])
             } else {
