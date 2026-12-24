@@ -32,7 +32,6 @@ clear = Очистить
 show-password = Показать пароль
 hide-password = Скрыть пароль
 no-results = Ничего не найдено
-translators = Переводчики
 play = Воспроизвести
 pause = Пауза
 replay = Повторить

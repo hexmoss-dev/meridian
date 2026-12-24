@@ -152,9 +152,9 @@ pub struct About {
     /// The license, as `GPL-3.0-or-later`.
     pub license: String,
     pub copyright: String,
-    /// Short description of the app shown under its version.
+    /// Optional short description metadata (not shown on the about sheet).
     pub comments: String,
-    /// Translator credits shown in a credits section when non-empty.
+    /// Optional translator credits metadata (not shown on the about sheet).
     pub translators: String,
 }
 
@@ -207,13 +207,13 @@ impl About {
         self
     }
 
-    /// Sets the short description displayed below the version.
+    /// Sets the optional short description metadata.
     pub fn comments(mut self, comments: impl Into<String>) -> Self {
         self.comments = comments.into();
         self
     }
 
-    /// Sets translator credits shown in the credits section when non-empty.
+    /// Sets the optional translator credits metadata.
     pub fn translators(mut self, translators: impl Into<String>) -> Self {
         self.translators = translators.into();
         self
@@ -384,28 +384,6 @@ fn about_links<M: Clone + 'static>(
 }
 
 #[track_caller]
-fn about_translators<M>(translators: &str) -> Option<View<M>> {
-    (!translators.is_empty()).then(|| {
-        crate::column![
-            label(tr!("translators"))
-                .font(Font::HEADING)
-                .align(Align::Center, Align::Start),
-            label(translators.to_owned())
-                .opacity(DIM)
-                .wrap()
-                .centered()
-                .align(Align::Center, Align::Start),
-        ]
-        .spacing(4.0)
-        .margin(Insets {
-            top: 12.0,
-            ..Insets::default()
-        })
-        .into()
-    })
-}
-
-#[track_caller]
 fn about_legal_row<M: Clone + 'static>(has_legal: bool) -> Option<View<M>> {
     has_legal.then(|| {
         let row: View<M> = list_row(tr!("legal"))
@@ -437,13 +415,6 @@ fn about_main_page<M: Clone + 'static>(
             .align(Align::Center, Align::Start)
             .key("version")
     });
-    let comments = (!about.comments.is_empty()).then(|| {
-        label(about.comments.clone())
-            .opacity(DIM)
-            .wrap()
-            .centered()
-            .align(Align::Center, Align::Start)
-    });
     let content = crate::column![
         themed_icon(
             [
@@ -459,9 +430,7 @@ fn about_main_page<M: Clone + 'static>(
             .centered()
             .align(Align::Center, Align::Start),
         ..version,
-        ..comments,
         ..about_links(about, open),
-        ..about_translators(&about.translators),
         ..about_legal_row(has_legal),
     ]
     .spacing(6.0)
