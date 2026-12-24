@@ -473,3 +473,103 @@ fn closing_main_window_with_extra_window_clears_portal_parent() {
         "closing the main window must clear the portal parent exporter"
     );
 }
+
+#[test]
+fn sender_resize_and_body_size_limits_clamp_and_respect_window_state() {
+    #[derive(Clone)]
+    enum Msg {
+        ResizeMain(u32, u32),
+        ResizeExtra(u32, u32),
+        SetBounds((u32, u32), (u32, u32)),
+    }
+
+    struct ResizableApp {
+        sender: Sender<Msg>,
+        min_size: (u32, u32),
+        max_size: (u32, u32),
+    }
+
+    impl App for ResizableApp {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            match msg {
+                Msg::ResizeMain(w, h) => self.sender.resize(w, h),
+                Msg::ResizeExtra(w, h) => self.sender.resize_window("inspector", w, h),
+                Msg::SetBounds(min, max) => {
+                    self.min_size = min;
+                    self.max_size = max;
+                }
+            }
+        }
+
+        fn body(&self, _: &Context) -> Body<Msg> {
+            Body::page(Page::new(label("Main")))
+                .window_min_size(self.min_size.0, self.min_size.1)
+                .window_max_size(self.max_size.0, self.max_size.1)
+        }
+
+        fn windows(&self) -> Vec<ExtraWindow<Msg>> {
+            vec![
+                ExtraWindow::new("inspector", "Inspector", |_| {
+                    Body::page(Page::new(label("Inspector")))
+                })
+                .size(320, 240)
+                .min_size(240, 180)
+                .max_size(600, 500),
+            ]
+        }
+    }
+
+    let mut driver = crate::testing::AppDriver::with_size(600.0, 420.0, |sender| ResizableApp {
+        sender,
+        min_size: (360, 280),
+        max_size: (900, 700),
+    });
+
+    // Programmatic resize updates main window size and clamps to Body min/max limits.
+    driver.send(Msg::ResizeMain(720, 500));
+    assert_eq!(driver.window_size(), Some((720.0, 500.0)));
+
+    driver.send(Msg::ResizeMain(1500, 100));
+    assert_eq!(driver.window_size(), Some((900.0, 280.0)));
+
+    // Dynamic Body::window_min_size / window_max_size updates clamp subsequent resizes.
+    driver.send(Msg::SetBounds((400, 300), (640, 480)));
+    driver.send(Msg::ResizeMain(700, 200));
+    assert_eq!(driver.window_size(), Some((640.0, 300.0)));
+
+    // Extra window resizes independently by key and clamps to ExtraWindow limits.
+    driver.send(Msg::ResizeExtra(500, 400));
+    assert_eq!(driver.surface_size("inspector"), Some((500.0, 400.0)));
+    driver.send(Msg::ResizeExtra(999, 50));
+    assert_eq!(driver.surface_size("inspector"), Some((600.0, 180.0)));
+
+    // Maximized and fullscreen states ignore programmatic resize requests.
+    driver.set_window_state(WindowState {
+        maximized: true,
+        ..WindowState::default()
+    });
+    driver.send(Msg::ResizeMain(420, 320));
+    assert_eq!(
+        driver.window_size(),
+        Some((640.0, 300.0)),
+        "maximized window must ignore programmatic resize"
+    );
+
+    driver.set_window_state(WindowState {
+        fullscreen: true,
+        ..WindowState::default()
+    });
+    driver.send(Msg::ResizeMain(420, 320));
+    assert_eq!(
+        driver.window_size(),
+        Some((640.0, 300.0)),
+        "fullscreen window must ignore programmatic resize"
+    );
+
+    // Restoring floating state re-enables programmatic resize.
+    driver.set_window_state(WindowState::default());
+    driver.send(Msg::ResizeMain(480, 360));
+    assert_eq!(driver.window_size(), Some((480.0, 360.0)));
+}

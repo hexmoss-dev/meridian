@@ -82,6 +82,9 @@ impl<A: App> AppDriver<A> {
 
     /// Tells the app's window that its compositor state changed, and settles.
     pub fn set_window_state(&mut self, state: crate::WindowState) {
+        if let Some(laid) = self.0.surfaces.first_mut() {
+            laid.window_state = state;
+        }
         self.0
             .component
             .send_window_message(AppWindowMessage::State(state));
@@ -112,6 +115,11 @@ impl<A: App> AppDriver<A> {
             .surfaces
             .first()
             .and_then(|surface| surface.title.as_deref())
+    }
+
+    /// Logical size of the main window, if open.
+    pub fn window_size(&self) -> Option<(f32, f32)> {
+        self.0.surfaces.first().map(|surface| surface.size)
     }
 
     /// Whether the app closed its window.

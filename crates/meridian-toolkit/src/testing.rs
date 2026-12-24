@@ -110,6 +110,8 @@ struct Laid<M> {
     key: Key,
     size: (f32, f32),
     title: Option<String>,
+    window_options: Option<crate::surface::WindowOptions>,
+    window_state: crate::surface::WindowState,
     root: Node<M>,
     ids: Ids,
     focus: Focus,
@@ -294,6 +296,20 @@ impl<C: Component + 'static> Driver<C> {
         self.quit_requested.get()
     }
 
+    /// Last value passed to [`Sender::set_keep_in_background`], if any.
+    pub fn keep_in_background(&self) -> Option<bool> {
+        self.sender.asks().keep_in_background.get()
+    }
+
+    /// Current logical size of the surface keyed `key`, if open.
+    pub fn surface_size(&self, key: impl std::hash::Hash) -> Option<(f32, f32)> {
+        let wanted = Key::of(key);
+        self.surfaces
+            .iter()
+            .find(|laid| laid.key == wanted)
+            .map(|laid| laid.size)
+    }
+
     /// Opens none of what the component asks to open from here on, as a
     /// session with no app for it, so that what tells so can be tested.
     pub fn open_nothing(&mut self) {
@@ -466,11 +482,13 @@ impl<C: Component + 'static> Driver<C> {
                 key,
                 size,
                 title,
+                window_options,
                 view,
             } = surface.laid_out(&self.style);
             let mut laid = if let Some(at) = self.surfaces.iter().position(|laid| laid.key == key) {
                 let mut laid = self.surfaces.swap_remove(at);
                 laid.title = title;
+                laid.window_options = window_options;
                 laid.root.update(view, &mut Vec::new());
                 laid
             } else {
@@ -481,6 +499,8 @@ impl<C: Component + 'static> Driver<C> {
                     key,
                     size: size.unwrap_or(self.default_size),
                     title,
+                    window_options,
+                    window_state: crate::surface::WindowState::default(),
                     root,
                     ids: Ids::default(),
                     focus,
@@ -581,6 +601,12 @@ impl<C: Component + 'static> Driver<C> {
                     .activations
                     .push((Some(key), (!token.is_empty()).then_some(token))),
                 Command::Fullscreen(fullscreen) => self.fullscreen = Some(fullscreen),
+                Command::Resize(width, height) => {
+                    self.apply_driver_resize(None, width, height);
+                }
+                Command::ResizeWindow(key, width, height) => {
+                    self.apply_driver_resize(Some(key), width, height);
+                }
                 Command::CopyText(text) => self.clipboard_text = Some(text),
                 Command::ReadClipboardText(done) => done(self.clipboard_text.clone()),
                 Command::ReadClipboardImage(done) => done(self.clipboard_image.clone()),
@@ -588,6 +614,36 @@ impl<C: Component + 'static> Driver<C> {
             }
         }
         true
+    }
+
+    fn apply_driver_resize(&mut self, target: Option<Key>, width: u32, height: u32) {
+        let Some(at) = self.surfaces.iter().position(|laid| {
+            laid.window_options.is_some() && target.is_none_or(|key| laid.key == key)
+        }) else {
+            return;
+        };
+        let laid = &mut self.surfaces[at];
+        if laid.window_state.maximized || laid.window_state.fullscreen {
+            return;
+        }
+        let Some(options) = laid.window_options.as_ref() else {
+            return;
+        };
+        let (least, _) = crate::app::limits_with_request(
+            options,
+            Some((width, height)),
+            &mut laid.root,
+            &mut self.typesetter,
+        );
+        let resolved = crate::app::chosen_for_size(
+            (width, height),
+            options.max_size,
+            least,
+            &mut laid.root,
+            &mut self.typesetter,
+        );
+        laid.size = (resolved.0 as f32, resolved.1 as f32);
+        self.relayout(at);
     }
 }
 

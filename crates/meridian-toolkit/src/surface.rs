@@ -24,6 +24,8 @@ mod layer;
 mod painted;
 mod popup;
 mod window;
+#[cfg(test)]
+pub(crate) use self::window::{ConfigureTransition, classify_layout_tiled};
 
 #[cfg(feature = "own-drawing")]
 use std::rc::Rc;
@@ -395,6 +397,8 @@ pub(crate) struct Told {
     window: Option<WindowState>,
     no_maximize: bool,
     tiled: bool,
+    shadow_tiled: bool,
+    layout_tiled: bool,
     close_asked: bool,
     orphaned: bool,
     keeps_shortcuts: bool,

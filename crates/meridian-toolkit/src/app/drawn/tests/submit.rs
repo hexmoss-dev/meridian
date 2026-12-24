@@ -415,6 +415,7 @@ fn make_test_shown(
             options: options.clone(),
             sent: options,
             chosen: None,
+            requested: None,
             limits: None,
             surface: Box::new(window),
         },

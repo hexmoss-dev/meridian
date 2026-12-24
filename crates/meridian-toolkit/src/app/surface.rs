@@ -305,6 +305,7 @@ pub(crate) struct LaidSurface<M> {
     pub(crate) key: Key,
     pub(crate) size: Option<(f32, f32)>,
     pub(crate) title: Option<String>,
+    pub(crate) window_options: Option<WindowOptions>,
     pub(crate) view: View<M>,
 }
 
@@ -312,17 +313,22 @@ impl<M: 'static> Surface<M> {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn laid_out(mut self, style: &Style) -> LaidSurface<M> {
         self.in_style(style);
-        let (size, title) = match &self.role {
-            Role::Layer(options) => (options.size, None),
-            Role::Window(options) => (options.size, Some(options.title.clone())),
-            Role::Copy(size, _) => (*size, None),
-            Role::Lock(..) => ((0, 0), None),
+        let (size, title, window_options) = match &self.role {
+            Role::Layer(options) => (options.size, None, None),
+            Role::Window(options) => (
+                options.size,
+                Some(options.title.clone()),
+                Some(options.clone()),
+            ),
+            Role::Copy(size, _) => (*size, None, None),
+            Role::Lock(..) => ((0, 0), None, None),
         };
         let size = (size.0 > 0 && size.1 > 0).then_some((size.0 as f32, size.1 as f32));
         LaidSurface {
             key: self.key,
             size,
             title,
+            window_options,
             view: self.root,
         }
     }

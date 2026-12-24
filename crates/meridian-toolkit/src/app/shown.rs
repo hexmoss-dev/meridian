@@ -4,8 +4,11 @@ use meridian_style::Style;
 use meridian_text::Typesetter;
 
 use super::{
-    On, Popup, Role, Shell, Shown, Surface,
-    describe::{chosen, limits, resolve_window_size, sized},
+    On, Popup, RequestedWindowSize, Role, Shell, Shown, Surface,
+    describe::{
+        chosen, chosen_for_size, limits_with_request, reconcile_window_resize, resolve_window_size,
+        sized,
+    },
     glass::{PopupStyles, clear_shown_glass_gauge},
 };
 use crate::{
@@ -345,6 +348,29 @@ impl<M: 'static> Shown<M> {
         }
     }
 
+    pub(super) fn request_window_resize(&mut self, width: u32, height: u32) -> bool {
+        let Shell::Window {
+            requested,
+            limits,
+            surface,
+            ..
+        } = &mut self.surface
+        else {
+            return false;
+        };
+        if !surface.allows_programmatic_resize() {
+            return false;
+        }
+        *requested = Some(RequestedWindowSize {
+            size: (width, height),
+            over_configured: surface.configured(),
+            resolved: None,
+        });
+        *limits = None;
+        surface.mark_uncommitted();
+        true
+    }
+
     fn size(&mut self, typesetter: &mut Typesetter) -> Option<(u32, u32)> {
         Some(match &mut self.surface {
             Shell::Layer {
@@ -377,19 +403,27 @@ impl<M: 'static> Shown<M> {
                 options,
                 sent,
                 chosen: kept,
+                requested,
                 limits: cached_limits,
                 surface,
             } => {
+                let configured = surface.configured();
+                let constrained = !surface.allows_programmatic_resize();
+                let active_request = reconcile_window_resize(requested, configured, constrained);
                 let limits_stale = cached_limits.is_none()
+                    || active_request.is_some()
                     || self.root.restless
                     || self.root.holds.live_aspect
                     || self.root.measured.is_empty();
                 let (least, most) = if limits_stale {
-                    let computed = limits(options, &mut self.root, typesetter);
+                    let computed =
+                        limits_with_request(options, active_request, &mut self.root, typesetter);
                     *cached_limits = Some(computed);
                     computed
                 } else {
-                    cached_limits.unwrap_or_else(|| limits(options, &mut self.root, typesetter))
+                    cached_limits.unwrap_or_else(|| {
+                        limits_with_request(options, active_request, &mut self.root, typesetter)
+                    })
                 };
                 if options != sent || self.drawn.size.is_none() {
                     surface.reconfigure(sent, options, least, most);
@@ -397,15 +431,39 @@ impl<M: 'static> Shown<M> {
                 } else {
                     surface.set_limits(least, most);
                 }
-                let configured = surface.configured()?;
+                let configured = configured?;
                 // Along an axis left to its view, it takes the room the view
                 // takes now, until the compositor or the person sizes it.
-                let picked = if options.size.0 == 0 || options.size.1 == 0 {
+                let picked = if let Some(req_size) = active_request {
+                    let resolved = chosen_for_size(
+                        req_size,
+                        options.max_size,
+                        least,
+                        &mut self.root,
+                        typesetter,
+                    );
+                    *kept = Some(resolved);
+                    resolved
+                } else if options.size.0 == 0 || options.size.1 == 0 {
                     *kept.insert(chosen(options, least, &mut self.root, typesetter))
                 } else {
                     *kept.get_or_insert_with(|| chosen(options, least, &mut self.root, typesetter))
                 };
-                let size = resolve_window_size(configured, picked, least, most, options.resizable);
+                let effective_configured = if active_request.is_some() {
+                    (0, 0)
+                } else {
+                    configured
+                };
+                let size = resolve_window_size(
+                    effective_configured,
+                    picked,
+                    least,
+                    most,
+                    options.resizable,
+                );
+                if let Some(req) = requested.as_mut() {
+                    req.resolved = Some(size);
+                }
                 surface.set_geometry(size);
                 let room = surface.frame_room();
                 (size.0 + 2 * room, size.1 + 2 * room)

@@ -322,3 +322,273 @@ fn dbus_open_forwards_file_and_magnet_uris_to_on_open() {
         "path:/tmp/my file.torrent\nuri:magnet:?xt=urn:btih:01234567"
     );
 }
+
+const BG_ID: &str = "org.hexmoss.meridian.ToolkitBackgroundTest";
+const BG_PATH: &str = "/org/hexmoss/meridian/ToolkitBackgroundTest";
+
+#[derive(Clone)]
+enum BgMsg {
+    Args(Vec<String>),
+    Opened(Vec<OpenTarget>),
+    SetKeepInBackground(bool),
+    Close,
+}
+
+struct BackgroundPlayer {
+    sender: Sender<BgMsg>,
+    entries: Vec<String>,
+}
+
+impl BackgroundPlayer {
+    fn flush_log(&self) {
+        if let Ok(path) = std::env::var("MERIDIAN_TOOLKIT_BG_LOG") {
+            let _ = std::fs::write(path, self.entries.join("\n"));
+        }
+    }
+}
+
+impl App for BackgroundPlayer {
+    type Message = BgMsg;
+
+    fn update(&mut self, msg: BgMsg) {
+        match msg {
+            BgMsg::Args(flags) => {
+                for flag in flags {
+                    self.entries.push(format!("flag:{flag}"));
+                }
+                self.flush_log();
+            }
+            BgMsg::Opened(targets) => {
+                for target in targets {
+                    let line = match target {
+                        OpenTarget::Path(path) => format!("open:{}", path.display()),
+                        OpenTarget::Uri(uri) => format!("uri:{uri}"),
+                    };
+                    self.entries.push(line);
+                }
+                self.flush_log();
+            }
+            BgMsg::SetKeepInBackground(keep) => {
+                self.sender.set_keep_in_background(keep);
+                self.entries.push(format!("keep:{keep}"));
+                self.flush_log();
+            }
+            BgMsg::Close => self.sender.close(),
+        }
+    }
+
+    fn body(&self, _: &Context) -> Body<BgMsg> {
+        Body::page(Page::new(label("BackgroundPlayer")))
+    }
+}
+
+#[test]
+fn background_app() {
+    if std::env::var_os(AS_PROGRAM).is_none_or(|test| test != "program::background_app") {
+        return;
+    }
+    let ran = Program::new(BG_ID)
+        .name("BackgroundPlayer")
+        .size(300, 200)
+        .keep_in_background(true)
+        .on_arguments_in(|args, cwd| {
+            let mut flags = Vec::new();
+            for arg in args {
+                if arg == "--append" || arg == "--replace" {
+                    flags.push(arg.clone());
+                } else if std::path::Path::new(arg)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
+                    && let OpenTarget::Path(path) = OpenTarget::of_argument_in(arg, cwd)
+                {
+                    flags.push(format!("cwd:{}", path.display()));
+                }
+            }
+            if flags.is_empty() {
+                Vec::new()
+            } else {
+                vec![BgMsg::Args(flags)]
+            }
+        })
+        .on_open(|targets| {
+            let matching: Vec<OpenTarget> = targets
+                .iter()
+                .filter(|target| match target {
+                    OpenTarget::Path(path) => path.extension().is_some_and(|ext| ext == "flac"),
+                    OpenTarget::Uri(_) => false,
+                })
+                .cloned()
+                .collect();
+            if matching.is_empty() {
+                Vec::new()
+            } else {
+                vec![BgMsg::Opened(matching)]
+            }
+        })
+        .action("present-mode", BgMsg::SetKeepInBackground(false))
+        .action("background-mode", BgMsg::SetKeepInBackground(true))
+        .action("close", BgMsg::Close)
+        .run(|sender| BackgroundPlayer {
+            sender,
+            entries: Vec::new(),
+        });
+    assert_eq!(ran, std::process::ExitCode::SUCCESS);
+}
+
+fn bg_action(bus: &zbus::blocking::Connection, action: &str) {
+    bus.call_method(
+        Some(BG_ID),
+        BG_PATH,
+        Some("org.freedesktop.Application"),
+        "ActivateAction",
+        &(
+            action,
+            Vec::<zbus::zvariant::Value<'_>>::new(),
+            std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
+        ),
+    )
+    .expect("ActivateAction");
+}
+
+fn bg_open(bus: &zbus::blocking::Connection, uris: Vec<&str>, token: Option<&str>) {
+    let mut data = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new();
+    if let Some(tok) = token {
+        data.insert("activation-token", zbus::zvariant::Value::from(tok));
+    }
+    bus.call_method(
+        Some(BG_ID),
+        BG_PATH,
+        Some("org.freedesktop.Application"),
+        "Open",
+        &(uris, data),
+    )
+    .expect("D-Bus Open");
+}
+
+fn bg_command_line(
+    bus: &zbus::blocking::Connection,
+    args: Vec<&str>,
+    cwd: Option<&str>,
+    token: Option<&str>,
+) {
+    let mut options = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new();
+    if let Some(dir) = cwd {
+        options.insert("cwd", zbus::zvariant::Value::from(dir));
+    }
+    if let Some(tok) = token {
+        options.insert("activation-token", zbus::zvariant::Value::from(tok));
+    }
+    bus.call_method(
+        Some(BG_ID),
+        BG_PATH,
+        Some("org.hexmoss.meridian.Program"),
+        "CommandLine",
+        &(args, options),
+    )
+    .expect("Program::CommandLine");
+}
+
+#[test]
+fn keep_in_background_skips_present_for_paths_and_honors_bare_launch_and_runtime_toggle() {
+    let session = Session::start();
+    let compositor = session.compositor();
+    let work_dir = tempfile::tempdir().expect("temp working dir");
+    let log_path = work_dir.path().join("bg-log.txt");
+
+    let mut primary_cmd = started_as(&session, "program::background_app", &[]);
+    primary_cmd.env("MERIDIAN_TOOLKIT_BG_LOG", &log_path);
+    let mut primary = session.client(primary_cmd);
+    let bg_window = compositor.wait_window("BackgroundPlayer");
+
+    let mut other = session.client(started_as(&session, "program::app", &[]));
+    let other_window = compositor.wait_window("Saving");
+    wait_until("Saving focused", || {
+        compositor.window(other_window.id).focused
+    });
+
+    // 1. Secondary process handoff with a relative path stays in the background.
+    let mut second_cmd = started_as(&session, "program::background_app", &["song.flac"]);
+    second_cmd.current_dir(work_dir.path());
+    second_cmd.env("XDG_ACTIVATION_TOKEN", "ignored-token");
+    let mut second = session.client(second_cmd);
+    assert!(second.wait().success(), "{:?}", second.heard());
+
+    let expected_song = work_dir.path().join("song.flac");
+    wait_until("secondary process path recorded", || {
+        std::fs::read_to_string(&log_path).is_ok_and(|text| {
+            text.contains(&format!("flag:cwd:{}", expected_song.display()))
+                && text.contains(&format!("open:{}", expected_song.display()))
+        })
+    });
+    compositor.settle();
+    let bg = compositor.window(bg_window.id);
+    assert!(!bg.focused && !bg.attention, "must stay background: {bg:?}");
+    assert!(compositor.window(other_window.id).focused);
+
+    // 2. CommandLine with --append, relative path, cwd, and token stays in the background.
+    let bus = session.session_bus().connect();
+    bg_command_line(
+        &bus,
+        vec!["--append", "album.flac"],
+        Some(work_dir.path().to_str().expect("utf8 temp dir")),
+        Some("ignored-cli-token"),
+    );
+    let expected_album = work_dir.path().join("album.flac");
+    wait_until("CLI flag and cwd-resolved path recorded", || {
+        std::fs::read_to_string(&log_path).is_ok_and(|text| {
+            text.contains("flag:--append")
+                && text.contains(&format!("flag:cwd:{}", expected_album.display()))
+                && text.contains(&format!("open:{}", expected_album.display()))
+        })
+    });
+    compositor.settle();
+    let bg = compositor.window(bg_window.id);
+    assert!(!bg.focused && !bg.attention, "must stay background: {bg:?}");
+
+    // 3. D-Bus Open with a file URI stays in the background while keep_in_background is true.
+    bg_open(&bus, vec!["file:///tmp/bg%20track.flac"], Some("dbus-tok"));
+    wait_until("D-Bus background Open recorded", || {
+        std::fs::read_to_string(&log_path)
+            .is_ok_and(|text| text.contains("open:/tmp/bg track.flac"))
+    });
+    compositor.settle();
+    let bg = compositor.window(bg_window.id);
+    assert!(!bg.focused && !bg.attention, "must stay background: {bg:?}");
+
+    // 4. Bare CommandLine launch still presents the primary window.
+    bg_command_line(&bus, Vec::new(), None, None);
+    wait_until("bare launch activates BackgroundPlayer", || {
+        let info = compositor.window(bg_window.id);
+        info.focused || info.attention
+    });
+
+    compositor.focus(bg_window.id);
+    wait_until("bg focused", || compositor.window(bg_window.id).focused);
+    compositor.focus(other_window.id);
+    wait_until("Saving refocused", || {
+        let bg = compositor.window(bg_window.id);
+        compositor.window(other_window.id).focused && !bg.focused && !bg.attention
+    });
+
+    // 5. Runtime toggle via Sender::set_keep_in_background(false) restores presentation on Open.
+    bg_action(&bus, "present-mode");
+    wait_until("keep:false logged", || {
+        std::fs::read_to_string(&log_path).is_ok_and(|text| text.contains("keep:false"))
+    });
+    bg_open(&bus, vec!["file:///tmp/fg%20track.flac"], None);
+    wait_until("D-Bus Open after runtime toggle activates window", || {
+        let info = compositor.window(bg_window.id);
+        std::fs::read_to_string(&log_path)
+            .is_ok_and(|text| text.contains("open:/tmp/fg track.flac"))
+            && (info.focused || info.attention)
+    });
+
+    bg_action(&bus, "close");
+    assert!(primary.wait().success(), "{:?}", primary.heard());
+    compositor.focus(other_window.id);
+    compositor.settle();
+    compositor.chord(&["Control_L", "w"]);
+    compositor.settle();
+    compositor.chord(&["Control_L", "w"]);
+    assert!(other.wait().success(), "{:?}", other.heard());
+}
