@@ -151,21 +151,18 @@ impl Row {
             return false;
         };
         let plate = self.plate_on_display(display);
+        let display_rect = Rect {
+            x: display.x,
+            y: display.y,
+            width: display.width,
+            height: display.height,
+        };
         let resting = Rect {
             x: display.x + plate.x,
             y: display.y + plate.y,
             ..plate
         };
-        // The window in use, and the tiled ones, which share the room
-        // between them: a window floating beside the one in use, under the
-        // dock, is not what the user is looking at. One whose place is not
-        // told yet, as a window just opened, is taken to be in the way, or
-        // the dock would come out between one app and the next.
-        self.shell.wayland.windows().iter().any(|window| {
-            (window.activated || window.tiled)
-                && !window.minimized
-                && window.frame.is_none_or(|frame| frame.intersects(&resting))
-        })
+        dock_covered(&self.shell.wayland.windows(), display_rect, resting)
     }
 
     pub(super) fn hide_soon(&mut self) {
@@ -209,6 +206,24 @@ impl Row {
             self.height(&laid)
         };
     }
+}
+
+fn dock_covered(windows: &[crate::wayland::Window], display: Rect, resting: Rect) -> bool {
+    let touches =
+        |frame: Rect, area: Rect| frame.width > 0 && frame.height > 0 && frame.intersects(&area);
+    let active_tiled = windows.iter().any(|window| {
+        window.activated
+            && window.tiled
+            && !window.minimized
+            && window.frame.is_none_or(|frame| touches(frame, display))
+    });
+    // A newly opened active window without a reported frame yet counts as
+    // covering so the dock does not flash out between apps.
+    windows.iter().any(|window| {
+        (window.activated || (active_tiled && window.tiled))
+            && !window.minimized
+            && window.frame.is_none_or(|frame| touches(frame, resting))
+    })
 }
 
 fn should_restore_after_popup(

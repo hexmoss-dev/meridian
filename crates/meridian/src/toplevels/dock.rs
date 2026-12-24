@@ -36,7 +36,6 @@ use crate::{
     render::popup_bounds,
     security::unsandboxed,
     state::State,
-    tiling::Fit,
     window::{Window, WindowId},
     workspaces::SCRATCHPAD,
     xdg::popups_of,
@@ -203,7 +202,7 @@ impl State {
             window_box.told_corners = Some(corners);
             window_box.resource.corners(corners);
         }
-        let tiled = window.fit != Fit::Floating;
+        let tiled = window.tile().is_some();
         if window_box.resource.version() >= 3 && window_box.told_tiled != Some(tiled) {
             window_box.told_tiled = Some(tiled);
             window_box.resource.tiled(u32::from(tiled));

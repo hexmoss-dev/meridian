@@ -642,6 +642,7 @@ fn the_dock_is_told_how_round_windows_are() {
 fn the_dock_is_told_which_windows_are_tiled() {
     let Docked {
         session,
+        right,
         dock,
         _clients,
         ..
@@ -649,6 +650,21 @@ fn the_dock_is_told_which_windows_are_tiled() {
     let heard = dock.heard();
     let tiled = |tiled: bool| move |told: &Told| matches!(told, Told::Tiled { app_id, tiled: told } if app_id == "right" && *told == tiled);
     heard.wait_for("right untiled", tiled(false));
+
+    let mark = heard.mark();
+    session.maximize(right.id, Switch::On);
+    let maximized = States {
+        activated: true,
+        maximized: true,
+        ..NONE
+    };
+    heard.wait_since(mark, "right maximized", told("right", maximized, 1));
+    assert!(
+        !heard.heard()[mark..].iter().any(tiled(true)),
+        "maximizing a window must not mark it tiled"
+    );
+    session.maximize(right.id, Switch::Off);
+
     let mark = heard.mark();
     session.chord(&["Super_L", "Left"]);
     heard.wait_since(mark, "right tiled", tiled(true));

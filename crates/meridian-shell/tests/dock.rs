@@ -1489,36 +1489,69 @@ fn a_finger_lifted_off_a_dodging_dock_lets_it_hide_under_a_window() {
 }
 
 #[test]
-fn a_dodging_dock_hides_under_a_tiled_window_out_of_use_too() {
+fn a_dodging_dock_ignores_inactive_tiled_and_maximized_windows() {
     let dock = Dock::start();
     let compositor = dock.session.compositor();
-    let (_beta, tiled) = dock.open(BETA);
-    let (_alpha, window) = dock.open(ALPHA);
-    compositor.move_window(tiled.id, 0, 0);
-    compositor.move_window(window.id, dock.width - window.width, 0);
+    let (_beta, back) = dock.open(BETA);
+    let _alpha = Window::open_decorated(compositor, ALPHA);
+    let front = compositor.wait_window(ALPHA);
+    compositor.move_window(back.id, 0, 0);
+    compositor.move_window(front.id, dock.width - front.width, 60);
     dock.change_dock(|dock| dock.visibility = groups::DockVisibility::Dodge);
     wait_until("the dock to give its room back", || {
         dock.usable_bottom() == dock.height
     });
     let shown = || {
-        let icon = dock.icon_of(window.id);
+        let icon = dock.icon_of(front.id);
         icon.y + icon.height <= dock.height
     };
-    let hidden = || dock.icon_of(window.id).y >= dock.height;
+    let hidden = || dock.icon_of(front.id).y >= dock.height;
     dock.move_pointer(dock.width / 2, dock.height / 2);
     pause(1000);
     assert!(shown(), "the dock hid with nothing over it");
 
-    compositor.focus(tiled.id);
+    compositor.focus(back.id);
+    compositor.maximize(back.id, true);
+    wait_until("the dock to hide under the active maximized window", hidden);
+    compositor.focus(front.id);
+    wait_until(
+        "the dock to come back over an inactive maximized window",
+        shown,
+    );
+
+    compositor.focus(back.id);
+    compositor.maximize(back.id, false);
     compositor.chord(&["Super_L", "Left"]);
     wait_until("Beta tiled down the left half", || {
-        dock.info(tiled.id).height > dock.height / 2
+        dock.info(back.id).height > dock.height / 2
     });
-    compositor.focus(window.id);
-    wait_until("the dock to hide under the tile", hidden);
+    wait_until("the dock to hide under the active tiled window", hidden);
+    compositor.focus(front.id);
+    wait_until(
+        "the dock to come back over an inactive tiled window while floating is active",
+        shown,
+    );
 
-    compositor.minimize(tiled.id, true);
-    wait_until("the dock to come back once the tile went", shown);
+    // Dragging the clear window into the top-right quarter makes both part of an active tiled layout.
+    let info = dock.info(front.id);
+    compositor.drag((info.x + info.width / 2, info.y + 12), (dock.width - 1, 60));
+    wait_until("Alpha tiled to the top-right quarter", || {
+        let now = dock.info(front.id);
+        now.width > front.width
+            && now.x >= dock.width / 2 - 20
+            && now.y + now.height <= dock.height / 2 + 40
+    });
+    wait_until(
+        "the dock to hide under the peer left-half tile while top-right quarter is active",
+        hidden,
+    );
+
+    // Once the covering peer tile is minimized, the lone top-right quarter leaves the dock shown.
+    compositor.minimize(back.id, true);
+    wait_until(
+        "the dock to come back with only a clear top-right quarter tiled",
+        shown,
+    );
 }
 
 #[test]
