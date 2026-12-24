@@ -20,11 +20,16 @@ use super::{
     volume::{DeviceEntry, DeviceParams, Route, Volume},
 };
 
-fn client_pid(props: Option<&DictRef>) -> Option<u32> {
-    // Prefer PipeWire's peer-credential PID over the client-supplied process id.
-    prop(props, "pipewire.sec.pid")
-        .or_else(|| prop(props, "application.process.id"))
-        .and_then(|pid| pid.parse().ok())
+fn sec_pid(props: Option<&DictRef>) -> Option<u32> {
+    prop(props, "pipewire.sec.pid").and_then(|pid| pid.parse().ok())
+}
+
+fn app_pid(props: Option<&DictRef>) -> Option<u32> {
+    prop(props, "application.process.id").and_then(|pid| pid.parse().ok())
+}
+
+fn is_pulse_proxy(props: Option<&DictRef>) -> bool {
+    prop(props, "client.api") == Some("pipewire-pulse")
 }
 
 fn app_id(props: Option<&DictRef>) -> Option<String> {
@@ -92,7 +97,9 @@ pub(super) fn adopt(
                     _listener: listener,
                     app_id: None,
                     sandboxed: None,
-                    pid: client_pid(props),
+                    sec_pid: sec_pid(props),
+                    app_pid: app_pid(props),
+                    pulse_proxy: is_pulse_proxy(props),
                 },
             );
         }
@@ -166,6 +173,7 @@ fn follow_node(proxy: &Node, id: u32, graph: Weak<RefCell<Graph>>) -> NodeListen
                 device_api: prop(props, "device.api").map(str::to_owned),
                 link_group: prop(props, "node.link-group").map(str::to_owned),
                 bluez5_loopback: prop(props, "bluez5.loopback") == Some("true"),
+                capture_sink: prop(props, "stream.capture.sink") == Some("true"),
             };
             node.facts = facts;
             graph.changed.post();
@@ -212,7 +220,9 @@ fn follow_client(proxy: &Client, id: u32, graph: Weak<RefCell<Graph>>) -> Client
                     .then(|| prop(props, "pipewire.access.portal.app_id"))
                     .flatten()
                     .map(str::to_owned);
-                client.pid = client_pid(props);
+                client.sec_pid = sec_pid(props);
+                client.app_pid = app_pid(props);
+                client.pulse_proxy = is_pulse_proxy(props);
                 graph.changed.post();
             }
         })
@@ -245,33 +255,40 @@ fn follow_device(proxy: &Device, id: u32, graph: Weak<RefCell<Graph>>) -> Device
             if !mask.contains(DeviceChangeMask::PARAMS) {
                 return;
             }
-            let Some(device) = graph.devices.get(&id) else {
+            let Some(device) = graph.devices.get_mut(&id) else {
                 return;
             };
-            let mut enum_routes = false;
-            let mut enum_profiles = false;
-            for kind in [ParamType::Route, ParamType::EnumProfile, ParamType::Profile] {
-                if readable(info.params(), kind) {
-                    device.proxy.enum_params(0, Some(kind), 0, u32::MAX);
-                    match kind {
-                        ParamType::Route => enum_routes = true,
-                        ParamType::EnumProfile => enum_profiles = true,
-                        _ => {}
-                    }
-                }
+            let updates = device.params.take_changed_params(
+                info.params()
+                    .iter()
+                    .map(|param| (param.id(), param.flags())),
+            );
+            if updates.route {
+                device
+                    .proxy
+                    .enum_params(0, Some(ParamType::Route), 0, u32::MAX);
             }
-            if (enum_routes || enum_profiles)
+            if updates.enum_profile {
+                device
+                    .proxy
+                    .enum_params(0, Some(ParamType::EnumProfile), 0, u32::MAX);
+            }
+            if updates.profile {
+                device
+                    .proxy
+                    .enum_params(0, Some(ParamType::Profile), 0, u32::MAX);
+            }
+            if (updates.route || updates.enum_profile)
                 && let Some(core) = graph.core.clone()
                 && let Ok(sync) = core.sync(0)
-                && let Some(device) = graph.devices.get_mut(&id)
             {
-                if enum_routes {
+                if updates.route {
                     device.params.queue_enum(ParamType::Route, sync);
                     graph
                         .pending_syncs
                         .push((sync, PendingSync::DeviceEnum(id, ParamType::Route)));
                 }
-                if enum_profiles {
+                if updates.enum_profile {
                     device.params.queue_enum(ParamType::EnumProfile, sync);
                     graph
                         .pending_syncs

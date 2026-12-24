@@ -500,6 +500,22 @@ fn start_call_focus(shared: &Rc<Shared>) {
         }
     });
     shared.players.replace(Some(players));
+    let apps_shared = Rc::downgrade(shared);
+    meridian_loop::spawn(async move {
+        let Ok(entries) = meridian_loop::off_thread(meridian_desktop::apps::all).await else {
+            return;
+        };
+        let Some(shared) = apps_shared.upgrade() else {
+            return;
+        };
+        shared
+            .call_focus
+            .borrow_mut()
+            .set_browser_apps(crate::call_focus::browser_apps_in(&entries));
+        if let Some(players) = shared.players.borrow().as_ref() {
+            players.set_apps(entries);
+        }
+    });
 }
 
 fn connect(shared: &Rc<Shared>) {

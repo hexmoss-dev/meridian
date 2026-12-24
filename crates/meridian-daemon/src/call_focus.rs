@@ -5,9 +5,11 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     time::{Duration, Instant},
 };
 
+use meridian_desktop::DesktopEntry;
 use meridian_mpris::{PlaybackStatus, PlayerSnapshot};
 
 use crate::mixer::{CallClient, CallSnapshot};
@@ -90,9 +92,14 @@ pub struct CallFocus {
     last_hfp_devices: HashSet<u32>,
     last_hfp_entered_at: Option<Instant>,
     avrcp_guard_until: Option<Instant>,
+    browser_apps: HashSet<String>,
 }
 
 impl CallFocus {
+    pub fn set_browser_apps(&mut self, ids: HashSet<String>) {
+        self.browser_apps = ids;
+    }
+
     pub fn on_pipewire(
         &mut self,
         snapshot: &CallSnapshot,
@@ -136,6 +143,13 @@ impl CallFocus {
                     context
                         .hfp_devices_seen
                         .extend(snapshot.bluez_hfp_devices.iter().copied());
+                    self.pause_active_players(
+                        snapshot,
+                        players,
+                        now,
+                        &mut context.paused_by_us,
+                        &mut effects,
+                    );
                     Phase::InCall(context)
                 }
             }
@@ -173,12 +187,7 @@ impl CallFocus {
                 settle,
             } => {
                 reconcile_paused(&mut context.paused_by_us, players, now);
-                if now >= settle.deadline() {
-                    resume_after_call(context, snapshot, players, &mut effects);
-                    Phase::Idle
-                } else {
-                    Phase::Settling { context, settle }
-                }
+                advance_settling(context, settle, snapshot, players, now, &mut effects)
             }
             other => other,
         };
@@ -281,11 +290,29 @@ impl CallFocus {
             started_output_device.is_some_and(|device| snapshot.bluez_devices.contains(&device));
         let hfp_devices_seen: HashSet<u32> = snapshot.bluez_hfp_devices.iter().copied().collect();
         let mut paused_by_us = HashMap::new();
+        self.pause_active_players(snapshot, players, now, &mut paused_by_us, effects);
 
+        CallContext {
+            started_output_device,
+            started_on_bluez,
+            hfp_devices_seen,
+            paused_by_us,
+        }
+    }
+
+    fn pause_active_players(
+        &self,
+        snapshot: &CallSnapshot,
+        players: &[PlayerSnapshot],
+        now: Instant,
+        paused_by_us: &mut HashMap<String, PausedByUs>,
+        effects: &mut FocusEffects,
+    ) {
         for player in players {
             if player.status == PlaybackStatus::Playing
                 && player.can_pause
-                && !player_is_call_client(player, &snapshot.call_clients)
+                && !self.player_is_call_client(player, &snapshot.call_clients)
+                && !paused_by_us.contains_key(&player.player)
                 && paused_by_us.len() < MAX_TRACKED_PLAYERS
             {
                 effects.pause.push(player.player.clone());
@@ -306,7 +333,7 @@ impl CallFocus {
             for player in players {
                 if player.status == PlaybackStatus::Paused
                     && player.can_play
-                    && !player_is_call_client(player, &snapshot.call_clients)
+                    && !self.player_is_call_client(player, &snapshot.call_clients)
                     && !paused_by_us.contains_key(&player.player)
                     && paused_by_us.len() < MAX_TRACKED_PLAYERS
                     && self
@@ -324,13 +351,33 @@ impl CallFocus {
                 }
             }
         }
+    }
 
-        CallContext {
-            started_output_device,
-            started_on_bluez,
-            hfp_devices_seen,
-            paused_by_us,
+    fn is_browser_player(&self, player: &PlayerSnapshot) -> bool {
+        if self.browser_apps.is_empty() {
+            return false;
         }
+        let matches =
+            |raw: &str| normalize_app_id(raw).is_some_and(|id| self.browser_apps.contains(&id));
+        matches(&player.desktop_entry)
+            || player.flatpak_id.as_deref().is_some_and(matches)
+            || mpris_bus_player_id(&player.player).is_some_and(matches)
+    }
+
+    fn player_is_call_client(&self, player: &PlayerSnapshot, call_clients: &[CallClient]) -> bool {
+        // Web browsers expose media elements on MPRIS separately from WebRTC calls,
+        // so a call in one tab still pauses media in another tab of the same browser.
+        if self.is_browser_player(player) {
+            return false;
+        }
+        call_clients.iter().any(|client| {
+            player.pid.is_some_and(|pid| client.pid == Some(pid))
+                || player
+                    .flatpak_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .is_some_and(|id| client.sandboxed.as_deref() == Some(id))
+        })
     }
 
     fn finalize_effects(&self, mut effects: FocusEffects, now: Instant) -> FocusEffects {
@@ -348,15 +395,79 @@ impl CallFocus {
     }
 }
 
-fn player_is_call_client(player: &PlayerSnapshot, call_clients: &[CallClient]) -> bool {
-    call_clients.iter().any(|client| {
-        player.pid.is_some_and(|pid| client.pid == Some(pid))
-            || player
-                .flatpak_id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-                .is_some_and(|id| client.sandboxed.as_deref() == Some(id))
-    })
+const GENERIC_BROWSER_STEMS: &[&str] = &[
+    "app",
+    "application",
+    "browser",
+    "client",
+    "desktop",
+    "gui",
+    "gtk",
+    "qt",
+];
+
+const LAUNCHER_BINARIES: &[&str] = &["bwrap", "env", "flatpak", "sh", "bash", "dash", "zsh"];
+
+fn normalize_app_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let bare = trimmed.strip_suffix(".desktop").unwrap_or(trimmed);
+    (!bare.is_empty()).then(|| bare.to_ascii_lowercase())
+}
+
+/// Collects lowercased identifiers for installed `WebBrowser` desktop entries.
+pub fn browser_apps_in(entries: &[DesktopEntry]) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for entry in entries {
+        if !entry
+            .categories()
+            .iter()
+            .any(|category| category == "WebBrowser")
+        {
+            continue;
+        }
+        if let Some(app_id) = normalize_app_id(entry.app_id()) {
+            if let Some((_, leaf)) = app_id.rsplit_once('.')
+                && !leaf.is_empty()
+                && !GENERIC_BROWSER_STEMS.contains(&leaf)
+            {
+                ids.insert(leaf.to_owned());
+            }
+            ids.insert(app_id);
+        }
+        if let Some(wm_class) = entry
+            .startup_wm_class()
+            .as_deref()
+            .and_then(normalize_app_id)
+            && !GENERIC_BROWSER_STEMS.contains(&wm_class.as_str())
+        {
+            ids.insert(wm_class);
+        }
+        if let Some(program) = entry.program()
+            && let Some(basename) = Path::new(&program)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(normalize_app_id)
+            && !LAUNCHER_BINARIES.contains(&basename.as_str())
+            && !GENERIC_BROWSER_STEMS.contains(&basename.as_str())
+        {
+            ids.insert(basename);
+        }
+    }
+    ids
+}
+
+fn mpris_bus_player_id(bus_name: &str) -> Option<&str> {
+    let rest = bus_name.strip_prefix("org.mpris.MediaPlayer2.")?;
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some((prefix, last)) = rest.rsplit_once('.')
+        && !prefix.is_empty()
+        && last.starts_with("instance")
+    {
+        return Some(prefix);
+    }
+    Some(rest)
 }
 
 fn advance_settling(
@@ -384,7 +495,8 @@ fn advance_settling(
                     },
                 }
             } else if now >= timeout_at {
-                resume_after_call(context, snapshot, players, effects);
+                // Stay paused when HFP never restored to A2DP or the output is
+                // still unavailable, avoiding resuming music into mono HFP.
                 Phase::Idle
             } else {
                 Phase::Settling { context, settle }

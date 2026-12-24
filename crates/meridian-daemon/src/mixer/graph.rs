@@ -2,6 +2,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    time::Instant,
 };
 
 use meridian_pipewire::{property, with_pod};
@@ -24,8 +25,8 @@ use super::{
     Notice, Output, PLAYING, POSITIONS, RECORDING, SCREENCAST, SINK, SOURCE, Sound, Stream,
     UNKNOWN_APP, VIDEO_SOURCE, Watched,
     call::{
-        CallSnapshot, call_clients_in, hfp_devices_with_recording, is_audio_input,
-        is_bluez_internal_capture, update_preexisting_hfp_in,
+        CallSnapshot, ClientFacts, HfpTracker, call_clients_in, has_recording_stream_in,
+        hfp_devices_with_recording, is_audio_input, is_bluez_internal_capture,
     },
     volume::{DeviceEntry, Route, Volume, channels_differ, resolve_volume_mute, send_route_props},
 };
@@ -46,6 +47,7 @@ pub(super) struct NodeFacts {
     pub(super) device_api: Option<String>,
     pub(super) link_group: Option<String>,
     pub(super) bluez5_loopback: bool,
+    pub(super) capture_sink: bool,
 }
 
 pub(super) struct NodeEntry {
@@ -61,7 +63,9 @@ pub(super) struct ClientEntry {
     pub(super) _listener: ClientListener,
     pub(super) app_id: Option<String>,
     pub(super) sandboxed: Option<String>,
-    pub(super) pid: Option<u32>,
+    pub(super) sec_pid: Option<u32>,
+    pub(super) app_pid: Option<u32>,
+    pub(super) pulse_proxy: bool,
 }
 
 pub(super) enum PendingSync {
@@ -86,8 +90,7 @@ pub(super) struct Graph {
     pub(super) default_sink: Option<String>,
     pub(super) default_source: Option<String>,
     pub(super) targets: HashMap<u32, String>,
-    pub(super) preexisting_hfp: HashSet<u32>,
-    pub(super) prev_hfp: HashSet<u32>,
+    pub(super) hfp: HfpTracker,
     pub(super) changed: Notice,
 }
 
@@ -111,8 +114,7 @@ impl Graph {
             });
         }
         if removed_device {
-            self.preexisting_hfp.remove(&id);
-            self.prev_hfp.remove(&id);
+            self.hfp.remove(id);
             self.pending_syncs.retain(
                 |(_, sync)| !matches!(sync, PendingSync::DeviceEnum(device, ..) if *device == id),
             );
@@ -258,7 +260,7 @@ impl Graph {
                 .facts
                 .client
                 .and_then(|client| self.clients.get(&client))
-                .and_then(|client| client.pid);
+                .and_then(|client| client.sec_pid);
             is_own_internal_stream(node.facts.name.as_deref(), pid, std::process::id())
         }) {
             return true;
@@ -453,11 +455,12 @@ impl Graph {
         };
         let devices_with_recording =
             hfp_devices_with_recording(&node_list, &links, &lookup_node, &hfp_now);
-        update_preexisting_hfp_in(
-            &mut self.prev_hfp,
-            &mut self.preexisting_hfp,
+        let has_recording = has_recording_stream_in(&node_list, &links, &lookup_node);
+        self.hfp.update(
             &hfp_now,
             &devices_with_recording,
+            has_recording,
+            Instant::now(),
         );
 
         let call_clients = call_clients_in(
@@ -465,16 +468,16 @@ impl Graph {
             &links,
             &lookup_node,
             |client_id| {
-                self.clients.get(&client_id).map(|client| {
-                    (
-                        client.pid,
-                        client.sandboxed.as_deref(),
-                        client.app_id.as_deref(),
-                    )
+                self.clients.get(&client_id).map(|client| ClientFacts {
+                    sec_pid: client.sec_pid,
+                    app_pid: client.app_pid,
+                    pulse_proxy: client.pulse_proxy,
+                    sandboxed: client.sandboxed.as_deref(),
+                    app_id: client.app_id.as_deref(),
                 })
             },
             &hfp_now,
-            &self.preexisting_hfp,
+            self.hfp.preexisting(),
         );
 
         let default_sink = self.default_node(SINK);

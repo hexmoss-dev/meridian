@@ -415,3 +415,208 @@ fn skips_mpris_players_matching_active_call_client_by_pid_or_flatpak_id() {
         "players matching an active call client by pid or flatpak_id must not be paused"
     );
 }
+
+fn desktop_entry(id: &str, body: &str) -> meridian_desktop::DesktopEntry {
+    let keyfile = meridian_desktop::KeyFile::parse(body);
+    meridian_desktop::DesktopEntry::of(id, Path::new("/applications").join(id).as_path(), keyfile)
+        .expect("desktop entry parses")
+}
+
+#[test]
+fn browser_apps_in_collects_web_browser_desktop_entries_and_excludes_others() {
+    let entries = vec![
+        desktop_entry(
+            "org.example.WebSurf.desktop",
+            "[Desktop Entry]\nType=Application\nName=WebSurf\nExec=/usr/bin/websurf %u\n\
+             StartupWMClass=websurf-main\nCategories=Network;WebBrowser;\n",
+        ),
+        desktop_entry(
+            "org.example.BoxedBrowser.desktop",
+            "[Desktop Entry]\nType=Application\nName=Boxed\nExec=flatpak run org.example.BoxedBrowser\n\
+             Categories=Network;WebBrowser;\n",
+        ),
+        desktop_entry(
+            "org.example.VoiceCall.desktop",
+            "[Desktop Entry]\nType=Application\nName=VoiceCall\nExec=/usr/bin/voice-call\n\
+             Categories=Network;InstantMessaging;\n",
+        ),
+    ];
+
+    let browsers = browser_apps_in(&entries);
+    assert!(browsers.contains("org.example.websurf"));
+    assert!(browsers.contains("websurf"));
+    assert!(browsers.contains("websurf-main"));
+    assert!(browsers.contains("org.example.boxedbrowser"));
+    assert!(browsers.contains("boxedbrowser"));
+    assert!(!browsers.contains("flatpak"));
+    assert!(!browsers.contains("org.example.voicecall"));
+    assert!(!browsers.contains("voice-call"));
+}
+
+#[test]
+fn pauses_browser_mpris_player_even_when_call_shares_browser_pid_or_flatpak_id() {
+    let entries = vec![
+        desktop_entry(
+            "org.example.WebSurf.desktop",
+            "[Desktop Entry]\nType=Application\nName=WebSurf\nExec=/usr/bin/websurf %u\n\
+             Categories=Network;WebBrowser;\n",
+        ),
+        desktop_entry(
+            "org.example.BoxedBrowser.desktop",
+            "[Desktop Entry]\nType=Application\nName=Boxed\nExec=flatpak run org.example.BoxedBrowser\n\
+             Categories=Network;WebBrowser;\n",
+        ),
+    ];
+    let mut focus = CallFocus::default();
+    focus.set_browser_apps(browser_apps_in(&entries));
+
+    let snapshot = CallSnapshot {
+        call_clients: vec![
+            CallClient {
+                pid: Some(5000),
+                sandboxed: None,
+                app_id: Some("websurf".to_owned()),
+            },
+            CallClient {
+                pid: Some(5100),
+                sandboxed: Some("org.example.BoxedBrowser".to_owned()),
+                app_id: Some("org.example.BoxedBrowser".to_owned()),
+            },
+            CallClient {
+                pid: Some(5200),
+                sandboxed: None,
+                app_id: Some("org.example.VoiceCall".to_owned()),
+            },
+        ],
+        bluez_hfp_devices: Vec::new(),
+        bluez_devices: Vec::new(),
+        default_output_device: Some(1),
+        default_output_ready: true,
+    };
+    let native_browser = PlayerSnapshot {
+        pid: Some(5000),
+        desktop_entry: String::new(),
+        ..player(
+            "org.mpris.MediaPlayer2.websurf.instance_1_52",
+            PlaybackStatus::Playing,
+        )
+    };
+    let flatpak_browser = PlayerSnapshot {
+        pid: Some(5101),
+        flatpak_id: Some("org.example.BoxedBrowser".to_owned()),
+        desktop_entry: "org.example.BoxedBrowser".to_owned(),
+        ..player(
+            "org.mpris.MediaPlayer2.boxed.instance5101",
+            PlaybackStatus::Playing,
+        )
+    };
+    let non_browser_call = PlayerSnapshot {
+        pid: Some(5200),
+        desktop_entry: "org.example.VoiceCall".to_owned(),
+        ..player("org.mpris.MediaPlayer2.voice_call", PlaybackStatus::Playing)
+    };
+
+    let fx = focus.on_pipewire(
+        &snapshot,
+        &[native_browser, flatpak_browser, non_browser_call],
+        at(1_000),
+    );
+    assert_eq!(
+        fx.pause,
+        vec![
+            "org.mpris.MediaPlayer2.websurf.instance_1_52",
+            "org.mpris.MediaPlayer2.boxed.instance5101",
+        ]
+    );
+}
+
+#[test]
+fn reentering_call_from_settling_pauses_newly_playing_players() {
+    let mut focus = CallFocus::default();
+    let initial = vec![
+        player("org.mpris.MediaPlayer2.first", PlaybackStatus::Playing),
+        player("org.mpris.MediaPlayer2.second", PlaybackStatus::Paused),
+    ];
+
+    let fx = focus.on_pipewire(&desktop_snapshot(true), &initial, at(1_000));
+    assert_eq!(fx.pause, vec!["org.mpris.MediaPlayer2.first"]);
+
+    let first_paused = vec![
+        player("org.mpris.MediaPlayer2.first", PlaybackStatus::Paused),
+        player("org.mpris.MediaPlayer2.second", PlaybackStatus::Paused),
+    ];
+    focus.on_players(&first_paused, at(1_100));
+    focus.on_pipewire(&desktop_snapshot(false), &first_paused, at(2_000));
+
+    // A second player starts while CallFocus is still settling.
+    let second_playing = vec![
+        player("org.mpris.MediaPlayer2.first", PlaybackStatus::Paused),
+        player("org.mpris.MediaPlayer2.second", PlaybackStatus::Playing),
+    ];
+    focus.on_players(&second_playing, at(2_200));
+
+    let fx = focus.on_pipewire(&desktop_snapshot(true), &second_playing, at(2_300));
+    assert_eq!(fx.pause, vec!["org.mpris.MediaPlayer2.second"]);
+    assert_eq!(fx.play, Vec::<String>::new());
+
+    let both_paused = vec![
+        player("org.mpris.MediaPlayer2.first", PlaybackStatus::Paused),
+        player("org.mpris.MediaPlayer2.second", PlaybackStatus::Paused),
+    ];
+    focus.on_players(&both_paused, at(2_400));
+
+    focus.on_pipewire(&desktop_snapshot(false), &both_paused, at(3_000));
+    let fx = focus.on_timer(
+        &desktop_snapshot(false),
+        &both_paused,
+        at(3_000) + CALL_END_DEBOUNCE,
+    );
+    assert_eq!(
+        fx.play,
+        vec![
+            "org.mpris.MediaPlayer2.first",
+            "org.mpris.MediaPlayer2.second",
+        ]
+    );
+}
+
+#[test]
+fn hfp_restore_timeout_while_hfp_still_active_stays_paused() {
+    let mut focus = CallFocus::default();
+    let playing = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Playing,
+    )];
+    let paused = vec![player(
+        "org.mpris.MediaPlayer2.music",
+        PlaybackStatus::Paused,
+    )];
+
+    focus.on_pipewire(&bt_snapshot(true, BtMode::Hfp, true), &playing, at(1_000));
+    focus.on_players(&paused, at(1_100));
+    let fx = focus.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &paused, at(5_000));
+    assert_eq!(fx.next_deadline, Some(at(5_000) + HFP_RESTORE_TIMEOUT));
+
+    // Timeout elapses while the headset is still in HFP: do not resume into mono HFP.
+    let fx = focus.on_timer(
+        &bt_snapshot(false, BtMode::Hfp, true),
+        &paused,
+        at(5_000) + HFP_RESTORE_TIMEOUT,
+    );
+    assert_eq!(fx.play, Vec::<String>::new());
+    assert!(!fx.suppress_avrcp_play);
+    assert_eq!(fx.next_deadline, None);
+
+    // Same when PipeWire delivers an update at or past the timeout while still in HFP.
+    let mut focus_pw = CallFocus::default();
+    focus_pw.on_pipewire(&bt_snapshot(true, BtMode::Hfp, true), &playing, at(1_000));
+    focus_pw.on_players(&paused, at(1_100));
+    focus_pw.on_pipewire(&bt_snapshot(false, BtMode::Hfp, true), &paused, at(5_000));
+    let fx = focus_pw.on_pipewire(
+        &bt_snapshot(false, BtMode::Hfp, true),
+        &paused,
+        at(5_000) + HFP_RESTORE_TIMEOUT,
+    );
+    assert_eq!(fx.play, Vec::<String>::new());
+    assert!(!fx.suppress_avrcp_play);
+}
