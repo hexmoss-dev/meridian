@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.8.1
+Version:        0.8.2
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -691,6 +691,12 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.8.2-1
+- Default shell and app glass clarity, refraction, and tint strength sliders to 25%, raise the Gaussian blur cap to 14 physical px for 2x scrolled bars, and lower Top Bar and Dock frost to level 2 while keeping floating app pills at level 3
+- Hide the Smart auto-hide dock only when the active window or a peer window in its active tiled layout touches it, leaving the dock shown over background maximized or tiled windows
+- Keep Super+V unbound in the compositor while clipboard history is disabled, and run a notification's default action on body clicks after the posting app exits
+- Remove comments and Translators from the meridian-toolkit About sheet, keep memoized table header bands and scroll offsets intact across toolbar and clearance toggles, relocate toolbar menus containing inline submenus, headings, or strips cleanly, and block secondary clicks beneath window drag handles
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.8.1-1
 - Position hidden side panels through layout coordinates in meridian-toolkit so closed info panels keep their off-edge position across non-layout updates and relayouts
 
