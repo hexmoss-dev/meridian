@@ -738,6 +738,54 @@ fn entry_inside_window_handle_keeps_pointer_clicks_drags_and_secondary_from_wind
 }
 
 #[test]
+fn window_handle_overlay_occludes_secondary_clicks_on_code_editor_and_targets() {
+    use super::super::{WindowAsk, secondary};
+
+    let editor_handle = crate::CodeEditorHandle::from_str("line one\nline two\nline three");
+    let under_toolbar = crate::overlay![
+        crate::column![
+            crate::code_editor(&editor_handle)
+                .min_size(200.0, 60.0)
+                .expand_width(),
+            empty()
+                .min_size(200.0, 40.0)
+                .on_secondary_press(Told::Menu)
+                .expand_width(),
+        ],
+        empty()
+            .min_size(200.0, 30.0)
+            .align(Align::Fill, Align::Start)
+            .window_handle(),
+    ];
+    let mut overlaid = Surface::new(under_toolbar.into());
+    assert!(
+        secondary(&overlaid.root, 100.0, 15.0).is_none(),
+        "moves_window toolbar must occlude underlying CodeEditor TextMenu"
+    );
+    overlaid
+        .fingers
+        .secondary_on_window(&overlaid.root, (100.0, 15.0));
+    assert_eq!(
+        std::mem::take(&mut overlaid.fingers.asks),
+        [WindowAsk::Menu(100.0, 15.0)]
+    );
+    assert!(
+        matches!(
+            secondary(&overlaid.root, 100.0, 45.0),
+            Some(super::super::Secondary::TextMenu(_, _))
+        ),
+        "CodeEditor below the toolbar keeps its TextMenu"
+    );
+    assert!(
+        matches!(
+            secondary(&overlaid.root, 100.0, 80.0),
+            Some(super::super::Secondary::Tell(Told::Menu(100.0, 80.0)))
+        ),
+        "secondary target below the toolbar keeps its handler"
+    );
+}
+
+#[test]
 fn selectable_label_inside_window_handle_keeps_pointer_and_links_working() {
     use super::super::WindowAsk;
     use crate::{

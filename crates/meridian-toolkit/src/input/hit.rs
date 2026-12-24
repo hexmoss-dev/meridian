@@ -397,11 +397,16 @@ pub(crate) enum Secondary<M> {
 }
 
 pub(crate) fn secondary<M>(root: &Node<M>, x: f32, y: f32) -> Option<Secondary<M>> {
-    if let Some(id) = deepest(root, Frame::SURFACE, (x, y), &|node| {
-        node.handlers
-            .get()
-            .is_some_and(|h| h.secondary.is_some() || h.context_menu.is_some())
-    }) && let Some((node, frame)) = find(root, id, Frame::SURFACE)
+    if let Some(id) = unoccluded_deepest(
+        root,
+        (x, y),
+        &|node| {
+            node.handlers
+                .get()
+                .is_some_and(|h| h.secondary.is_some() || h.context_menu.is_some())
+        },
+        &occludes_pointer,
+    ) && let Some((node, frame)) = find(root, id, Frame::SURFACE)
         && let Some(handlers) = node.handlers.get()
     {
         if let Some(pressed) = &handlers.secondary {
@@ -412,10 +417,15 @@ pub(crate) fn secondary<M>(root: &Node<M>, x: f32, y: f32) -> Option<Secondary<M
             return Some(Secondary::Menu(id, local));
         }
     }
-    let text_id = deepest(root, Frame::SURFACE, (x, y), &|node| {
-        takes_text_pointer(node)
-    })
-    .or_else(|| crate::focus::framed_field(root, (x, y), None))?;
+    let text_id = unoccluded_deepest(root, (x, y), &takes_text_pointer, &occludes_pointer)
+        .or_else(|| {
+            let field_id = crate::focus::framed_field(root, (x, y), None)?;
+            let occluded = deepest(root, Frame::SURFACE, (x, y), &occludes_pointer)
+                .filter(|&top_id| top_id != field_id)
+                .and_then(|top_id| find(root, top_id, Frame::SURFACE))
+                .is_some_and(|(top, frame)| find(top, field_id, frame).is_none());
+            (!occluded).then_some(field_id)
+        })?;
     let (_, frame) = find(root, text_id, Frame::SURFACE)?;
     let local = frame.local((x, y)).unwrap_or((0.0, 0.0));
     Some(Secondary::TextMenu(text_id, local))
