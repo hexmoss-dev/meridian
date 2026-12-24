@@ -4,6 +4,7 @@
 //! lets go before it holds the session gives it back.
 
 use std::{
+    collections::VecDeque,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -20,7 +21,9 @@ use wayland_server::{
 
 use crate::{
     animation::{Animated, Spring},
-    compositor::{add_pre_commit_hook, get_role, give_role, set_role_object, with_states},
+    compositor::{
+        Cacheable, add_pre_commit_hook, get_role, give_role, set_role_object, with_states,
+    },
     curtain::Curtain,
     dispatch::{Binds, Requests},
     geometry::{Logical, Point, Size},
@@ -37,6 +40,9 @@ use crate::{
 };
 
 const VERSION: u32 = 1;
+/// Covers several seconds of rapid lock-surface reconfigures while bounding
+/// memory for clients that stop sending `ack_configure`.
+const MAX_PENDING_CONFIGURES: usize = 1024;
 const COVER: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const ABANDONED: [f32; 4] = [115.0 / 255.0, 18.0 / 255.0, 23.0 / 255.0, 1.0];
 /// How long the lock waits for its locker to draw before it fades in
@@ -339,9 +345,9 @@ impl State {
         let Some(view) = scene::view(surface) else {
             return;
         };
-        let acked = object
-            .data::<Role>()
-            .and_then(|role| role.configures.lock().expect("the configures").acked);
+        let acked = with_states(surface, |states| {
+            states.cached_state.get::<Acked>().current().0
+        });
         if acked != Some(view.dst) {
             object.post_error(
                 ext_session_lock_surface_v1::Error::DimensionsMismatch,
@@ -366,14 +372,17 @@ fn configure(object: &ExtSessionLockSurfaceV1, size: Size<i32, Logical>) {
     let mut configures = role.configures.lock().expect("the configures");
     let asked = configures
         .sent
-        .last()
+        .back()
         .map(|&(_, size)| size)
         .or(configures.acked);
     if asked == Some(size) {
         return;
     }
     let serial = Serial::next();
-    configures.sent.push((serial, size));
+    if configures.sent.len() >= MAX_PENDING_CONFIGURES {
+        configures.sent.pop_front();
+    }
+    configures.sent.push_back((serial, size));
     object.configure(serial.into(), size.w.unsigned_abs(), size.h.unsigned_abs());
 }
 
@@ -387,6 +396,15 @@ fn lock_surface_of(surface: &WlSurface) -> Option<ExtSessionLockSurfaceV1> {
     .filter(Resource::is_alive)
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Acked(Option<Size<i32, Logical>>);
+
+impl Cacheable for Acked {
+    fn commit(&mut self) -> Self {
+        *self
+    }
+}
+
 #[derive(Debug)]
 struct LockRole(Mutex<Weak<ExtSessionLockSurfaceV1>>);
 
@@ -396,14 +414,10 @@ fn check_commit(_state: &mut State, surface: &WlSurface) {
     let Some(object) = lock_surface_of(surface) else {
         return;
     };
-    let acked = object.data::<Role>().is_some_and(|role| {
-        role.configures
-            .lock()
-            .expect("the configures")
-            .acked
-            .is_some()
-    });
-    if !acked {
+    let acked = object
+        .data::<Role>()
+        .and_then(|role| role.configures.lock().expect("the configures").acked);
+    if acked.is_none() {
         object.post_error(
             ext_session_lock_surface_v1::Error::CommitBeforeFirstAck,
             "the surface was committed before its first configure was acknowledged",
@@ -411,7 +425,11 @@ fn check_commit(_state: &mut State, surface: &WlSurface) {
         return;
     }
     let removed = with_states(surface, |states| {
-        crate::compositor::attaches(states) == Some(false)
+        if crate::compositor::attaches(states) == Some(false) {
+            return true;
+        }
+        states.cached_state.get::<Acked>().pending().0 = acked;
+        false
     });
     if removed {
         object.post_error(
@@ -549,6 +567,9 @@ impl Requests<ExtSessionLockV1> for Lock {
                     if !first {
                         let role = states.data_map.get::<LockRole>().expect("the lock role");
                         *role.0.lock().expect("the lock role") = object.downgrade();
+                        let mut acked = states.cached_state.get::<Acked>();
+                        *acked.pending() = Acked::default();
+                        *acked.current() = Acked::default();
                     }
                     first
                 });
@@ -625,7 +646,7 @@ struct Role {
 
 #[derive(Debug, Default)]
 struct Configures {
-    sent: Vec<(Serial, Size<i32, Logical>)>,
+    sent: VecDeque<(Serial, Size<i32, Logical>)>,
     acked: Option<Size<i32, Logical>>,
 }
 

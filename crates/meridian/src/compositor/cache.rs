@@ -110,6 +110,7 @@ parts! {
     fifo_barrier: crate::pacing::fifo::Raised,
     icon: crate::toplevels::icon::IconState,
     layer: crate::layers::shell::Asked,
+    lock: crate::lock::Acked,
     presentation: crate::presentation::Feedbacks,
     read_ahead: crate::shm::ReadAhead,
     release: crate::syncobj::Committed,
