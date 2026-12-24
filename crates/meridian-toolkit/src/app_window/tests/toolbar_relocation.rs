@@ -1246,3 +1246,75 @@ fn actions_pill_unmounts_when_all_overflow_and_recovers_with_fade_scaled_without
         verify_actions_overflow_recovery(snap_resize, reduced, &style);
     }
 }
+
+#[test]
+fn inline_submenu_heading_and_strip_menus_overflow_into_window_menu() {
+    struct InlineMenuApp {
+        picked: Vec<u8>,
+        placed: Option<crate::view::Placed>,
+    }
+
+    #[derive(Clone)]
+    enum InlineMsg {
+        Pick(u8),
+        Placed(crate::view::Placed),
+    }
+
+    impl App for InlineMenuApp {
+        type Message = InlineMsg;
+
+        fn update(&mut self, msg: InlineMsg) {
+            match msg {
+                InlineMsg::Pick(v) => self.picked.push(v),
+                InlineMsg::Placed(at) => self.placed = Some(at),
+            }
+        }
+
+        fn body(&self, _: &Context) -> Body<InlineMsg> {
+            let menu_btn = button("View Options")
+                .popover_on_press(
+                    Side::Bottom,
+                    crate::menu([
+                        vec![
+                            crate::MenuItem::heading("Layout"),
+                            crate::MenuItem::strip([
+                                crate::MenuItem::new("Compact", InlineMsg::Pick(1)),
+                                crate::MenuItem::new("Wide", InlineMsg::Pick(2)),
+                            ]),
+                        ],
+                        vec![crate::MenuItem::inline_submenu(
+                            "Sort By",
+                            [vec![
+                                crate::MenuItem::new("Name", InlineMsg::Pick(3)),
+                                crate::MenuItem::new("Date", InlineMsg::Pick(4)),
+                            ]],
+                        )],
+                    ]),
+                    None,
+                )
+                .on_placed(InlineMsg::Placed);
+            Body::page(
+                Page::new(empty().expand())
+                    .title("Workspace Documents")
+                    .action(menu_btn),
+            )
+        }
+    }
+
+    let mut driver = AppDriver::with_size(900.0, 600.0, |_| InlineMenuApp {
+        picked: Vec::new(),
+        placed: None,
+    });
+    assert!(driver.with(|a| a.placed).expect("wide placed").y < crate::app_window::TOOLBAR);
+
+    driver.resize(260.0, 600.0);
+    assert!(
+        !driver.shows("View Options"),
+        "menu button with heading, strip, and inline submenu must overflow into window menu"
+    );
+    driver.press("Window Menu");
+    assert!(
+        driver.shows("View Options"),
+        "overflowed menu button must appear as submenu inside window menu"
+    );
+}

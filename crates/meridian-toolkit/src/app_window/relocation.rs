@@ -105,14 +105,28 @@ pub(super) fn item_of<M: Clone + 'static>(button: &View<M>) -> Option<MenuItem<M
     Some(MenuItem::new(name()?, pressed).enabled(!handlers.insensitive))
 }
 
+struct MenuColumn<'a, M> {
+    children: &'a [View<M>],
+    pages: Option<&'a [View<M>]>,
+}
+
 fn extract_menu_sections<M: Clone + 'static>(
     view: &View<M>,
+    depth: usize,
+) -> Option<Vec<Vec<MenuItem<M>>>> {
+    let column = find_menu_column(view)?;
+    extract_menu_column(column.children, column.pages, None, depth)
+}
+
+fn extract_menu_column<M: Clone + 'static>(
+    menu_children: &[View<M>],
+    pages: Option<&[View<M>]>,
+    back_key: Option<crate::view::Key>,
     depth: usize,
 ) -> Option<Vec<Vec<MenuItem<M>>>> {
     if depth >= MAX_OVERFLOW_MENU_DEPTH {
         return None;
     }
-    let menu_children = find_menu_column(view)?;
     let mut sections: Vec<Vec<MenuItem<M>>> = Vec::new();
     let mut current: Vec<MenuItem<M>> = Vec::new();
     for child in menu_children {
@@ -122,7 +136,10 @@ fn extract_menu_sections<M: Clone + 'static>(
             }
             continue;
         }
-        let item = extract_menu_row(child, depth)?;
+        if back_key.is_some() && child.handlers.get().and_then(|h| h.switch_page) == back_key {
+            continue;
+        }
+        let item = extract_menu_row(child, pages, depth)?;
         current.push(item);
     }
     if !current.is_empty() {
@@ -131,7 +148,7 @@ fn extract_menu_sections<M: Clone + 'static>(
     (!sections.is_empty()).then_some(sections)
 }
 
-fn find_menu_column<M>(view: &View<M>) -> Option<&[View<M>]> {
+fn find_menu_column<M>(view: &View<M>) -> Option<MenuColumn<'_, M>> {
     match &view.kind {
         Kind::Boxed(Boxed {
             axis: Axis::Down,
@@ -144,20 +161,66 @@ fn find_menu_column<M>(view: &View<M>) -> Option<&[View<M>]> {
             .and_then(|a| a.role)
             == Some(Role::Menu) =>
         {
-            Some(children)
+            Some(MenuColumn {
+                children,
+                pages: None,
+            })
         }
         Kind::Overlay(children) if children.len() == 1 => find_menu_column(&children[0]),
         Kind::Scroll(scroll) => find_menu_column(&scroll.content),
+        Kind::Stack(stack) => {
+            let root = find_menu_column(stack.children.first()?)?;
+            Some(MenuColumn {
+                children: root.children,
+                pages: Some(&stack.children),
+            })
+        }
         _ => None,
     }
 }
 
-fn extract_menu_row<M: Clone + 'static>(child: &View<M>, depth: usize) -> Option<MenuItem<M>> {
+fn extract_inline_submenu<M: Clone + 'static>(
+    target_key: crate::view::Key,
+    pages: &[View<M>],
+    depth: usize,
+) -> Option<Vec<Vec<MenuItem<M>>>> {
+    let page = pages.iter().find(|p| p.key == Some(target_key))?;
+    let sub_col = find_menu_column(page)?;
+    let back_key = page
+        .handlers
+        .get()
+        .and_then(|h| h.key_switch.first().map(|(_, key)| *key));
+    extract_menu_column(sub_col.children, Some(pages), back_key, depth + 1)
+}
+
+fn extract_menu_row<M: Clone + 'static>(
+    child: &View<M>,
+    pages: Option<&[View<M>]>,
+    depth: usize,
+) -> Option<MenuItem<M>> {
+    if let Kind::Label(text) = &child.kind
+        && child.handlers.get().is_none()
+    {
+        return (!text.text.is_empty()).then(|| MenuItem::heading(text.text.clone()));
+    }
+    if let Kind::Boxed(Boxed {
+        axis: Axis::Across,
+        children,
+        ..
+    }) = &child.kind
+        && child.handlers.get().is_none()
+        && !children.is_empty()
+    {
+        let items: Option<Vec<_>> = children
+            .iter()
+            .map(|button| extract_menu_row(button, pages, depth))
+            .collect();
+        return Some(MenuItem::strip(items?));
+    }
     let handlers = child.handlers.get()?;
     let access = handlers.access.as_deref()?;
-    let role = access.role?;
     if !matches!(
-        role,
+        access.role?,
         Role::MenuItem | Role::MenuItemRadio | Role::MenuItemCheckBox
     ) {
         return None;
@@ -165,6 +228,10 @@ fn extract_menu_row<M: Clone + 'static>(child: &View<M>, depth: usize) -> Option
     let label = access.name.clone().or_else(|| first_label(child))?;
     if let Some(popover) = child.popover.as_ref() {
         let sub = extract_menu_sections(&popover.root, depth + 1)?;
+        return Some(MenuItem::submenu(label, sub).enabled(!handlers.insensitive));
+    }
+    if let (Some(target_key), Some(stack_pages)) = (handlers.switch_page, pages) {
+        let sub = extract_inline_submenu(target_key, stack_pages, depth)?;
         return Some(MenuItem::submenu(label, sub).enabled(!handlers.insensitive));
     }
     let sink = if let Some(msg) = handlers.press.clone() {
