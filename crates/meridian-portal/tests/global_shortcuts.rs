@@ -2,15 +2,17 @@
 //! keyboard, once the user allows them, and changed in Settings.
 
 use crate::support;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::mpsc};
 
 use meridian_config::groups;
-use meridian_testing::{value, wait_until};
+use meridian_testing::{Session, value, wait_until};
 use support::{BACKEND, OBJECT, Portal, Props, SignalLog, get, object_path, response};
 use zbus::zvariant::OwnedObjectPath;
 
 const INTERFACE: &str = "GlobalShortcuts";
 const APP: &str = "org.example.Talk";
+const OTHER_APP: &str = "org.example.Notes";
+const PORTAL_APP: &str = "xdg-desktop-portal-meridian";
 
 type Described = Vec<(String, Props)>;
 
@@ -22,13 +24,65 @@ struct Shortcuts {
 
 impl Shortcuts {
     fn start() -> Self {
-        let portal = Portal::start();
+        Self::start_with(Portal::start())
+    }
+
+    fn start_accessible() -> Self {
+        Self::start_with(Portal::start_in(Session::builder().accessible().start()))
+    }
+
+    fn start_with(portal: Portal) -> Self {
         let heard = Heard::listen(&portal);
         Self {
             portal,
             asked: std::cell::Cell::new(0),
             heard,
         }
+    }
+
+    fn start_bind(
+        &self,
+        session: &str,
+        shortcuts: &[(&str, &str, &str)],
+    ) -> mpsc::Receiver<zbus::Result<zbus::Message>> {
+        let asked: Vec<(String, Props)> = shortcuts
+            .iter()
+            .map(|(id, description, trigger)| {
+                let mut details = HashMap::from([("description".to_owned(), value(*description))]);
+                if !trigger.is_empty() {
+                    details.insert("preferred_trigger".to_owned(), value(*trigger));
+                }
+                ((*id).to_owned(), details)
+            })
+            .collect();
+        self.portal.call(
+            INTERFACE,
+            "BindShortcuts",
+            (
+                object_path(&self.path("request")),
+                object_path(session),
+                asked,
+                String::new(),
+                Props::new(),
+            ),
+        )
+    }
+
+    fn dialog_texts(&self) -> Vec<String> {
+        self.portal
+            .session
+            .access()
+            .views(PORTAL_APP)
+            .into_iter()
+            .map(|view| view.name)
+            .collect()
+    }
+
+    fn wait_dialog_text(&self, needle: &str) {
+        self.portal.session.compositor().wait_window("Shortcuts");
+        wait_until(&format!("dialog text containing {needle:?}"), || {
+            self.dialog_texts().iter().any(|text| text.contains(needle))
+        });
     }
 
     fn path(&self, what: &str) -> String {
@@ -278,6 +332,7 @@ fn a_shortcut_meridian_has_is_left_without_keys() {
     );
     assert_eq!(code, 0);
     assert_eq!(triggers(&described), pairs(&[("terminal", "")]));
+    assert_eq!(shortcuts.kept(), [""]);
 }
 
 #[test]
@@ -519,5 +574,210 @@ fn closed_session_receives_no_shortcuts_changed_after_config_update() {
             .iter()
             .all(|(name, _)| name != "ShortcutsChanged"),
         "closed session must not emit ShortcutsChanged"
+    );
+}
+
+#[test]
+fn desktop_shortcut_conflict_warns_in_dialog_and_leaves_shortcut_unbound() {
+    let shortcuts = Shortcuts::start_accessible();
+    shortcuts
+        .portal
+        .session
+        .config()
+        .update(|kept: &mut groups::Shortcuts| {
+            kept.actions.insert(
+                "pick-color".to_owned(),
+                vec!["<Control><Shift>c".to_owned()],
+            );
+        })
+        .expect("desktop shortcut configured");
+
+    let compositor = shortcuts.portal.session.compositor();
+    let session = shortcuts.create(APP);
+    let answer = shortcuts.start_bind(
+        &session,
+        &[
+            ("copy", "Copy selection", "Ctrl+Shift+C"),
+            ("mute", "Mute", "CTRL+ALT+m"),
+        ],
+    );
+    shortcuts.wait_dialog_text("Ctrl+Shift+C is already used by a desktop shortcut.");
+    let texts = shortcuts.dialog_texts();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("1 requested shortcut is already in use")),
+        "missing conflict banner in dialog texts: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "No shortcut"),
+        "conflicting shortcut must show unbound label: {texts:?}"
+    );
+
+    shortcuts.portal.answer("Shortcuts", &["Tab", "space"]);
+    let (code, results) = response(&answer);
+    let described: Described = results.get("shortcuts").and_then(get).unwrap_or_default();
+    assert_eq!(code, 0);
+    assert_eq!(
+        triggers(&described),
+        pairs(&[("copy", ""), ("mute", "Ctrl+Alt+M")])
+    );
+    assert_eq!(shortcuts.kept(), ["", "<Control><Alt>m"]);
+
+    compositor.chord(&["Control_L", "Alt_L", "m"]);
+    assert_eq!(
+        shortcuts.heard.wait_used(&session, "mute", 2),
+        ["Activated", "Deactivated"]
+    );
+}
+
+#[test]
+fn custom_shortcut_conflict_warns_in_dialog_and_leaves_shortcut_unbound() {
+    let shortcuts = Shortcuts::start_accessible();
+    shortcuts
+        .portal
+        .session
+        .config()
+        .update(|kept: &mut groups::Shortcuts| {
+            kept.custom.push(groups::CustomShortcut {
+                name: "Paste Plain".to_owned(),
+                command: "true".to_owned(),
+                accelerator: "<Control><Shift>v".to_owned(),
+            });
+        })
+        .expect("custom shortcut configured");
+
+    let session = shortcuts.create(APP);
+    let answer = shortcuts.start_bind(&session, &[("paste", "Paste plain", "Ctrl+Shift+V")]);
+    shortcuts.wait_dialog_text("Ctrl+Shift+V is already used by custom shortcut Paste Plain.");
+    let texts = shortcuts.dialog_texts();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("1 requested shortcut is already in use")),
+        "missing conflict banner in dialog texts: {texts:?}"
+    );
+
+    shortcuts.portal.answer("Shortcuts", &["Tab", "space"]);
+    let (code, results) = response(&answer);
+    let described: Described = results.get("shortcuts").and_then(get).unwrap_or_default();
+    assert_eq!(code, 0);
+    assert_eq!(triggers(&described), pairs(&[("paste", "")]));
+    assert_eq!(shortcuts.kept(), [""]);
+}
+
+#[test]
+fn other_app_conflict_warns_keeps_owner_bound_and_supports_settings_rebind() {
+    let shortcuts = Shortcuts::start_accessible();
+    let compositor = shortcuts.portal.session.compositor();
+
+    let first_session = shortcuts.create(APP);
+    let (first_code, first_described) = shortcuts.bind(
+        &first_session,
+        &[("undo", "Undo", "Ctrl+Shift+Z")],
+        Some(&["Tab", "space"]),
+    );
+    assert_eq!(first_code, 0);
+    assert_eq!(
+        triggers(&first_described),
+        pairs(&[("undo", "Ctrl+Shift+Z")])
+    );
+
+    let second_session = shortcuts.create(OTHER_APP);
+    let second_answer = shortcuts.start_bind(&second_session, &[("undo", "Undo", "Ctrl+Shift+Z")]);
+    shortcuts.wait_dialog_text(&format!("Ctrl+Shift+Z is already used by {APP}."));
+    let texts = shortcuts.dialog_texts();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("1 requested shortcut is already in use")),
+        "missing conflict banner in dialog texts: {texts:?}"
+    );
+
+    shortcuts.portal.answer("Shortcuts", &["Tab", "space"]);
+    let (second_code, second_results) = response(&second_answer);
+    let second_described: Described = second_results
+        .get("shortcuts")
+        .and_then(get)
+        .unwrap_or_default();
+    assert_eq!(second_code, 0);
+    assert_eq!(triggers(&second_described), pairs(&[("undo", "")]));
+
+    // Original owner keeps receiving Ctrl+Shift+Z.
+    compositor.chord(&["Control_L", "Shift_L", "z"]);
+    assert_eq!(
+        shortcuts.heard.wait_used(&first_session, "undo", 2),
+        ["Activated", "Deactivated"]
+    );
+
+    // Assigning a free binding to the second app in Settings emits ShortcutsChanged
+    // for that app and routes the new chord to it.
+    shortcuts
+        .portal
+        .session
+        .config()
+        .update(|kept: &mut groups::Shortcuts| {
+            if let Some(entry) = kept
+                .apps
+                .iter_mut()
+                .find(|entry| entry.app_id == OTHER_APP && entry.id == "undo")
+            {
+                entry.accelerator = "<Control><Alt>b".to_owned();
+            }
+        })
+        .expect("second app shortcut updated");
+    let changed = shortcuts.heard.wait_changed(&second_session);
+    assert_eq!(triggers(&changed), pairs(&[("undo", "Ctrl+Alt+B")]));
+    compositor.chord(&["Control_L", "Alt_L", "b"]);
+    assert_eq!(
+        shortcuts.heard.wait_used(&second_session, "undo", 2),
+        ["Activated", "Deactivated"]
+    );
+}
+
+#[test]
+fn empty_and_malformed_triggers_stay_unbound_without_conflict_warning() {
+    let shortcuts = Shortcuts::start_accessible();
+    let compositor = shortcuts.portal.session.compositor();
+    let session = shortcuts.create(APP);
+    let answer = shortcuts.start_bind(
+        &session,
+        &[
+            ("empty", "Empty trigger", ""),
+            ("trailing-plus", "Trailing plus", "CTRL+"),
+            ("unknown-tag", "Unknown tag", "<Hyper>x"),
+            ("control-char", "Control newline", "CTRL+m\n"),
+            ("modifier-only", "Modifier only", "CTRL+Control_L"),
+            ("valid", "Toggle bar", "Ctrl+Shift+B"),
+        ],
+    );
+    shortcuts.wait_dialog_text("Ctrl+Shift+B");
+    let texts = shortcuts.dialog_texts();
+    assert!(
+        texts.iter().all(|text| !text.contains("already in use")),
+        "malformed or empty triggers must not show conflict banner: {texts:?}"
+    );
+
+    shortcuts.portal.answer("Shortcuts", &["Tab", "space"]);
+    let (code, results) = response(&answer);
+    let described: Described = results.get("shortcuts").and_then(get).unwrap_or_default();
+    assert_eq!(code, 0);
+    assert_eq!(
+        triggers(&described),
+        pairs(&[
+            ("empty", ""),
+            ("trailing-plus", ""),
+            ("unknown-tag", ""),
+            ("control-char", ""),
+            ("modifier-only", ""),
+            ("valid", "Ctrl+Shift+B"),
+        ])
+    );
+    assert_eq!(shortcuts.kept(), ["", "", "", "", "", "<Shift><Control>b"]);
+
+    compositor.chord(&["Control_L", "Shift_L", "b"]);
+    assert_eq!(
+        shortcuts.heard.wait_used(&session, "valid", 2),
+        ["Activated", "Deactivated"]
     );
 }

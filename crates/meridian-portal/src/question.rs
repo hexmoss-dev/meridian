@@ -11,8 +11,8 @@ use std::{
 use futures_channel::oneshot;
 use meridian_toolkit::{
     Align, Axis, Context, Display, Font, Insets, Keysym, View, Widget, WidgetInput, WidgetLayout,
-    WidgetLook, button, card_list, check, column, combo_row, fitted_picture, icon, label, list_row,
-    overlay, radio, row, scroll,
+    WidgetLook, banner, button, card_list, check, column, combo_row, fitted_picture, icon, label,
+    list_row, overlay, paint, radio, row, scroll,
     style::{Choices, DIM},
     surface::{Component, Running, Surface, WidgetMaterial, WindowOptions, window},
     switch, switch_row,
@@ -63,12 +63,23 @@ pub struct Text {
 /// a list to answer it.
 pub enum Extra {
     Nothing,
-    /// Shortcuts asked for: what each does, and the keys it is on as they
-    /// are shown, or none.
-    Shortcuts(Vec<(String, Option<String>)>),
+    /// Shortcuts asked for, with any keys they would get and any conflict
+    /// note when the requested trigger is already taken.
+    Shortcuts(Vec<Shortcut>),
     Sources(Sources),
     /// The picture in this file, which the question is about.
     Picture(PathBuf),
+}
+
+/// A shortcut shown in a global shortcuts approval dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortcut {
+    pub description: String,
+    /// The shortcut keys as shown to the user, or `None` when left unbound.
+    pub keys: Option<String>,
+    /// Conflict warning shown when the preferred trigger is already in use
+    /// and the shortcut was left unbound.
+    pub conflict: Option<String>,
 }
 
 /// Screens and windows on offer, one or more of which is picked.
@@ -373,15 +384,7 @@ impl Card {
         }
         match &self.extra {
             Extra::Nothing => {}
-            Extra::Shortcuts(shortcuts) => {
-                let rows = shortcuts.iter().map(|(description, keys)| {
-                    let keys = keys
-                        .clone()
-                        .map_or_else(|| label(tr!("no-shortcut")).opacity(DIM), label);
-                    list_row(description.clone()).suffix(keys)
-                });
-                content.push(card_list(rows).into());
-            }
+            Extra::Shortcuts(shortcuts) => content.extend(shortcut_views(shortcuts)),
             Extra::Sources(sources) => content.extend(self.sources(sources)),
             Extra::Picture(path) => content.push(
                 fitted_picture(path.clone())
@@ -519,4 +522,34 @@ impl Card {
         }
         shown
     }
+}
+
+fn shortcut_views(shortcuts: &[Shortcut]) -> Vec<View<Message>> {
+    let mut shown: Vec<View<Message>> = Vec::new();
+    let conflicts = shortcuts
+        .iter()
+        .filter(|shortcut| shortcut.conflict.is_some())
+        .count();
+    if conflicts > 0 {
+        shown.push(
+            banner(tr!("shortcut-conflicts-unbound", count = conflicts))
+                .warning()
+                .key("shortcut-conflicts")
+                .into(),
+        );
+    }
+    let rows = shortcuts.iter().enumerate().map(|(at, shortcut)| {
+        let keys = shortcut
+            .keys
+            .clone()
+            .map_or_else(|| label(tr!("no-shortcut")).opacity(DIM), label);
+        let mut entry = list_row(shortcut.description.clone()).suffix(keys);
+        if let Some(conflict) = &shortcut.conflict {
+            let warning = icon("dialog-warning-symbolic", 16.0).foreground(paint::WARNING_TEXT);
+            entry = entry.subtitle(conflict.clone()).prefix(warning);
+        }
+        entry.key(("shortcut", at))
+    });
+    shown.push(card_list(rows).into());
+    shown
 }

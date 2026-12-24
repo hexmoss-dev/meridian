@@ -1,6 +1,19 @@
-use meridian_config::groups::AppShortcut;
+use meridian_config::groups::{self, AppShortcut, CustomShortcut};
 
-use super::{Held, sync_held_accelerators};
+use crate::portal::{self, Properties};
+
+use super::{
+    Asked, ConflictSource, Held, Proposed, accelerator_of, accelerators_match, asked_of,
+    propose_shortcuts, question_shortcuts, sync_held_accelerators,
+};
+
+fn asked(id: &str, description: &str, trigger: &str) -> Asked {
+    Asked {
+        id: id.to_owned(),
+        description: description.to_owned(),
+        preferred: accelerator_of(trigger),
+    }
+}
 
 #[test]
 fn revoked_shortcut_is_cleared_and_marked_changed() {
@@ -23,4 +36,333 @@ fn revoked_shortcut_is_cleared_and_marked_changed() {
     let changed = sync_held_accelerators("org.example.App", &mut held, &updated);
     assert_eq!(changed, vec!["mute".to_owned()]);
     assert_eq!(held[0].accelerator, "<Alt>m");
+}
+
+#[test]
+fn valid_triggers_canonicalize_across_xdg_and_angle_formats() {
+    assert_eq!(
+        accelerator_of("Ctrl+Shift+C").as_deref(),
+        Some("<Shift><Control>c")
+    );
+    assert_eq!(
+        accelerator_of("Ctrl+Shift+V").as_deref(),
+        Some("<Shift><Control>v")
+    );
+    assert_eq!(
+        accelerator_of("Ctrl+Shift+Z").as_deref(),
+        Some("<Shift><Control>z")
+    );
+    assert_eq!(
+        accelerator_of("Ctrl+Shift+B").as_deref(),
+        Some("<Shift><Control>b")
+    );
+    assert_eq!(
+        accelerator_of("CTRL+ALT+m").as_deref(),
+        Some("<Control><Alt>m")
+    );
+    assert_eq!(
+        accelerator_of("LOGO+Return").as_deref(),
+        Some("<Super>Return")
+    );
+    assert_eq!(
+        accelerator_of("Super+Return").as_deref(),
+        Some("<Super>Return")
+    );
+    assert_eq!(accelerator_of("CTRL+NUM+m").as_deref(), Some("<Control>m"));
+    assert_eq!(
+        accelerator_of("<Control><Shift>C").as_deref(),
+        Some("<Shift><Control>c")
+    );
+    assert_eq!(
+        accelerator_of("  <Primary><Alt>m  ").as_deref(),
+        Some("<Control><Alt>m")
+    );
+    assert_eq!(
+        accelerator_of("<Super>Above_Tab").as_deref(),
+        Some("<Super>grave")
+    );
+    assert_eq!(accelerator_of("Print").as_deref(), Some("Print"));
+    assert_eq!(
+        accelerator_of("XF86AudioMute").as_deref(),
+        Some("XF86AudioMute")
+    );
+    assert_eq!(
+        accelerator_of("CTRL+SHIFT+plus").as_deref(),
+        Some("<Shift><Control>plus")
+    );
+}
+
+#[test]
+fn empty_and_malformed_triggers_are_ignored_without_panicking() {
+    let oversized = format!("CTRL+{}", "a".repeat(300));
+    let invalid = [
+        "",
+        "   ",
+        "CTRL+a\0b",
+        "<Control>\0m",
+        "CTRL+m\n",
+        "CTRL+m\t",
+        &oversized,
+        "CTRL+",
+        "+m",
+        "CTRL++m",
+        "+",
+        "CTRL+CTRL+m",
+        "CTRL+CONTROL+m",
+        "<Control><Control>m",
+        "<Control><Primary>m",
+        "CTRL+<Alt>m",
+        "<Control>+m",
+        "<Control>a+b",
+        "HYPER+m",
+        "META+m",
+        "<Hyper>m",
+        "<>m",
+        "<Controlm",
+        "<Control>",
+        "CTRL+a b",
+        "<Control> m",
+        "CTRL+NotAKey",
+        "<Control>NoSymbol",
+        "Shift_L",
+        "CTRL+Control_L",
+        "<Super>Super_L",
+        "CTRL+VoidSymbol",
+    ];
+    for trigger in invalid {
+        assert_eq!(
+            accelerator_of(trigger),
+            None,
+            "malformed trigger {trigger:?} must be rejected"
+        );
+    }
+
+    let details = Properties::from([
+        ("description".to_owned(), portal::owned("Mute")),
+        ("preferred_trigger".to_owned(), portal::owned(42_u32)),
+    ]);
+    let parsed = asked_of(("mute".to_owned(), details));
+    assert_eq!(parsed.id, "mute");
+    assert_eq!(parsed.description, "Mute");
+    assert_eq!(parsed.preferred, None);
+}
+
+#[test]
+fn desktop_default_rebound_and_reserved_shortcuts_conflict() {
+    let mut kept = groups::Shortcuts::default();
+    kept.actions.insert(
+        "pick-color".to_owned(),
+        vec!["<Control><Shift>c".to_owned()],
+    );
+    kept.actions.insert("terminal".to_owned(), Vec::new());
+    kept.actions.insert(
+        "switch-to-workspace-11".to_owned(),
+        vec!["<Control><Shift>b".to_owned()],
+    );
+
+    let items = [
+        asked("rebound", "Copy", "Ctrl+Shift+C"),
+        asked("extra-action", "Toggle bar", "Ctrl+Shift+B"),
+        asked("record", "Record", "CTRL+SHIFT+Print"),
+        asked("scratch", "Scratchpad", "LOGO+grave"),
+        asked("vt", "Switch VT", "CTRL+ALT+F1"),
+        asked("kill-session", "Reset session", "CTRL+ALT+BackSpace"),
+        asked("freed-default", "Open terminal", "LOGO+Return"),
+        asked("freed-pick", "Pick color", "SHIFT+LOGO+c"),
+    ];
+    let refs: Vec<&Asked> = items.iter().collect();
+    let proposed = propose_shortcuts("org.example.App", &kept, false, &refs);
+
+    assert_eq!(
+        proposed[0],
+        Proposed {
+            id: "rebound".to_owned(),
+            description: "Copy".to_owned(),
+            accelerator: String::new(),
+            conflict: Some(("<Shift><Control>c".to_owned(), ConflictSource::Desktop)),
+        }
+    );
+    assert_eq!(
+        proposed[1].conflict,
+        Some(("<Shift><Control>b".to_owned(), ConflictSource::Desktop))
+    );
+    assert_eq!(proposed[1].accelerator, "");
+    assert_eq!(
+        proposed[2].conflict,
+        Some(("<Shift><Control>Print".to_owned(), ConflictSource::Desktop))
+    );
+    assert_eq!(
+        proposed[3].conflict,
+        Some(("<Super>grave".to_owned(), ConflictSource::Desktop))
+    );
+    assert_eq!(
+        proposed[4].conflict,
+        Some(("<Control><Alt>F1".to_owned(), ConflictSource::Desktop))
+    );
+    assert_eq!(
+        proposed[5].conflict,
+        Some((
+            "<Control><Alt>BackSpace".to_owned(),
+            ConflictSource::Desktop
+        ))
+    );
+    // Explicitly unbound defaults are free for apps to claim.
+    assert_eq!(proposed[6].accelerator, "<Super>Return");
+    assert_eq!(proposed[6].conflict, None);
+    assert_eq!(proposed[7].accelerator, "<Shift><Super>c");
+    assert_eq!(proposed[7].conflict, None);
+}
+
+#[test]
+fn custom_shortcut_conflicts_produce_warnings_and_unbound_defaults() {
+    let mut kept = groups::Shortcuts::default();
+    kept.custom.push(CustomShortcut {
+        name: "Paste Plain".to_owned(),
+        command: "wl-paste".to_owned(),
+        accelerator: "<Control><Shift>v".to_owned(),
+    });
+    kept.custom.push(CustomShortcut {
+        name: String::new(),
+        command: "clip-copy".to_owned(),
+        accelerator: "<Primary><Shift>C".to_owned(),
+    });
+    kept.custom.push(CustomShortcut {
+        name: String::new(),
+        command: String::new(),
+        accelerator: "<Control><Alt>u".to_owned(),
+    });
+
+    let items = [
+        asked("paste", "Paste", "Ctrl+Shift+V"),
+        asked("copy", "Copy", "Ctrl+Shift+C"),
+        asked("unnamed", "Unnamed", "CTRL+ALT+u"),
+    ];
+    let refs: Vec<&Asked> = items.iter().collect();
+    let proposed = propose_shortcuts("org.example.Self", &kept, false, &refs);
+    let shown = question_shortcuts(&proposed);
+
+    assert_eq!(proposed[0].accelerator, "");
+    assert_eq!(
+        proposed[0].conflict,
+        Some((
+            "<Shift><Control>v".to_owned(),
+            ConflictSource::Custom("Paste Plain".to_owned())
+        ))
+    );
+    assert_eq!(shown[0].keys, None);
+    let paste_warning = shown[0]
+        .conflict
+        .as_deref()
+        .expect("custom conflict warning");
+    assert!(paste_warning.contains("Ctrl+Shift+V"), "{paste_warning}");
+    assert!(paste_warning.contains("Paste Plain"), "{paste_warning}");
+
+    assert_eq!(
+        proposed[1].conflict,
+        Some((
+            "<Shift><Control>c".to_owned(),
+            ConflictSource::Custom("clip-copy".to_owned())
+        ))
+    );
+    assert_eq!(
+        proposed[2].conflict,
+        Some(("<Control><Alt>u".to_owned(), ConflictSource::InUse))
+    );
+}
+
+#[test]
+fn app_and_batch_conflicts_produce_warnings_and_unbound_defaults() {
+    let mut kept = groups::Shortcuts::default();
+    kept.apps.push(AppShortcut {
+        app_id: "org.example.Other".to_owned(),
+        id: "undo".to_owned(),
+        description: "Undo".to_owned(),
+        accelerator: "<Control><Shift>z".to_owned(),
+    });
+    kept.apps.push(AppShortcut {
+        app_id: "org.example.Self".to_owned(),
+        id: "existing".to_owned(),
+        description: "Existing".to_owned(),
+        accelerator: "<Control><Shift>b".to_owned(),
+    });
+
+    let items = [
+        asked("undo", "Undo", "Ctrl+Shift+Z"),
+        asked("same-app", "Bar", "Ctrl+Shift+B"),
+        asked("first-batch", "First", "CTRL+ALT+k"),
+        asked("second-batch", "Second", "CTRL+ALT+k"),
+        asked("empty", "Empty", ""),
+        asked("malformed", "Malformed", "CTRL+"),
+    ];
+    let refs: Vec<&Asked> = items.iter().collect();
+    let proposed = propose_shortcuts("org.example.Self", &kept, false, &refs);
+    let shown = question_shortcuts(&proposed);
+
+    assert_eq!(proposed[0].accelerator, "");
+    assert_eq!(
+        proposed[0].conflict,
+        Some((
+            "<Shift><Control>z".to_owned(),
+            ConflictSource::App("org.example.Other".to_owned())
+        ))
+    );
+    assert_eq!(shown[0].keys, None);
+    let app_warning = shown[0].conflict.as_deref().expect("app conflict warning");
+    assert!(app_warning.contains("Ctrl+Shift+Z"), "{app_warning}");
+    assert!(app_warning.contains("org.example.Other"), "{app_warning}");
+
+    assert_eq!(
+        proposed[1].conflict,
+        Some(("<Shift><Control>b".to_owned(), ConflictSource::InUse))
+    );
+
+    assert_eq!(proposed[2].accelerator, "<Control><Alt>k");
+    assert_eq!(shown[2].keys.as_deref(), Some("Ctrl+Alt+K"));
+    assert_eq!(shown[2].conflict, None);
+
+    assert_eq!(proposed[3].accelerator, "");
+    assert_eq!(
+        proposed[3].conflict,
+        Some(("<Control><Alt>k".to_owned(), ConflictSource::InUse))
+    );
+    assert_eq!(shown[3].keys, None);
+    assert!(
+        shown[3]
+            .conflict
+            .as_deref()
+            .is_some_and(|warning| warning.contains("Ctrl+Alt+K"))
+    );
+
+    // Empty and malformed triggers stay unbound without a conflict warning.
+    assert_eq!(proposed[4].accelerator, "");
+    assert_eq!(shown[4].keys, None);
+    assert_eq!(shown[4].conflict, None);
+    assert_eq!(proposed[5].accelerator, "");
+    assert_eq!(shown[5].keys, None);
+    assert_eq!(shown[5].conflict, None);
+}
+
+#[test]
+fn clipboard_history_conflict_follows_privacy_opt_in() {
+    let kept = groups::Shortcuts::default();
+    let items = [asked("clip", "Clipboard", "LOGO+v")];
+    let refs: Vec<&Asked> = items.iter().collect();
+
+    let disabled = propose_shortcuts("org.example.App", &kept, false, &refs);
+    assert_eq!(disabled[0].accelerator, "<Super>v");
+    assert_eq!(disabled[0].conflict, None);
+
+    let enabled = propose_shortcuts("org.example.App", &kept, true, &refs);
+    assert_eq!(enabled[0].accelerator, "");
+    assert_eq!(
+        enabled[0].conflict,
+        Some(("<Super>v".to_owned(), ConflictSource::Desktop))
+    );
+}
+
+#[test]
+fn stored_control_byte_in_config_does_not_panic_during_matching() {
+    assert!(!accelerators_match("<Control>a\0b", "<Control>a"));
+    assert!(!accelerators_match("", "<Control>a"));
+    assert!(accelerators_match("<Primary><Shift>C", "<Shift><Control>c"));
 }
