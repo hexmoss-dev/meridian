@@ -81,6 +81,46 @@ const INTERFACE: &str = r#"<node>
   </interface>
 </node>"#;
 const VERSION: u32 = 2;
+const MAX_TRIGGER_BYTES: usize = 256;
+
+const MODIFIER_KEYSYMS: &[&str] = &[
+    "Shift_L",
+    "Shift_R",
+    "Control_L",
+    "Control_R",
+    "Alt_L",
+    "Alt_R",
+    "Super_L",
+    "Super_R",
+    "Meta_L",
+    "Meta_R",
+    "Hyper_L",
+    "Hyper_R",
+    "Caps_Lock",
+    "Shift_Lock",
+    "Num_Lock",
+    "ISO_Level3_Shift",
+    "ISO_Level5_Shift",
+    "Mode_switch",
+    "VoidSymbol",
+];
+
+// Mirrors the session-reserved chords refused unconditionally by the compositor.
+const SESSION_RESERVED: [&str; 13] = [
+    "<Control><Alt>BackSpace",
+    "<Control><Alt>F1",
+    "<Control><Alt>F2",
+    "<Control><Alt>F3",
+    "<Control><Alt>F4",
+    "<Control><Alt>F5",
+    "<Control><Alt>F6",
+    "<Control><Alt>F7",
+    "<Control><Alt>F8",
+    "<Control><Alt>F9",
+    "<Control><Alt>F10",
+    "<Control><Alt>F11",
+    "<Control><Alt>F12",
+];
 
 type Described = Vec<(String, Properties)>;
 
@@ -93,6 +133,33 @@ struct Asked {
     id: String,
     description: String,
     preferred: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ConflictSource {
+    Desktop,
+    Custom(String),
+    App(String),
+    InUse,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Proposed {
+    id: String,
+    description: String,
+    accelerator: String,
+    conflict: Option<(String, ConflictSource)>,
+}
+
+impl Proposed {
+    fn unbound(asked: &Asked, conflict: Option<(String, ConflictSource)>) -> Self {
+        Self {
+            id: asked.id.clone(),
+            description: asked.description.clone(),
+            accelerator: String::new(),
+            conflict,
+        }
+    }
 }
 
 struct Held {
@@ -318,37 +385,23 @@ impl Shortcuts {
         Ok(())
     }
 
-    fn kept() -> Vec<AppShortcut> {
-        Store::desktop().get::<groups::Shortcuts>().apps
+    fn kept() -> groups::Shortcuts {
+        Store::desktop().get::<groups::Shortcuts>()
     }
 
     async fn approve_shortcuts(
         &self,
         request: &mut Request,
         session: &Rc<AppSession>,
-        kept: &[AppShortcut],
+        kept: &groups::Shortcuts,
+        clipboard_history: bool,
         unseen: &[&Asked],
         parent_window: &str,
     ) -> Approval {
         if !question::can_ask() {
             return Approval::Refused(Response::Other);
         }
-        let taken: Vec<&str> = kept
-            .iter()
-            .filter(|kept| kept.app_id != session.app_id)
-            .map(|kept| kept.accelerator.as_str())
-            .collect();
-        let proposed: Vec<(&Asked, String)> = unseen
-            .iter()
-            .map(|asked| {
-                let accelerator = asked
-                    .preferred
-                    .clone()
-                    .filter(|preferred| !taken.contains(&preferred.as_str()))
-                    .unwrap_or_default();
-                (*asked, accelerator)
-            })
-            .collect();
+        let proposed = propose_shortcuts(&session.app_id, kept, clipboard_history, unseen);
         let closed = session.on_close();
         let granted = request
             .unless_closed_or(closed, ask(&session.app_id, &proposed, parent_window))
@@ -367,7 +420,7 @@ impl Shortcuts {
         Approval::Granted(
             proposed
                 .into_iter()
-                .map(|(asked, accelerator)| (asked.id.clone(), accelerator))
+                .map(|entry| (entry.id, entry.accelerator))
                 .collect(),
         )
     }
@@ -399,6 +452,7 @@ impl Shortcuts {
         let kept = Self::kept();
         let remembers = !session.app_id.is_empty();
         let mut chosen: HashMap<String, String> = kept
+            .apps
             .iter()
             .filter(|kept| remembers && kept.app_id == session.app_id)
             .map(|kept| (kept.id.clone(), kept.accelerator.clone()))
@@ -408,8 +462,16 @@ impl Shortcuts {
             .filter(|asked| !chosen.contains_key(&asked.id))
             .collect();
         if !unseen.is_empty() {
+            let clipboard_history = Store::desktop().get::<groups::Privacy>().clipboard_history;
             match self
-                .approve_shortcuts(&mut request, &session, &kept, &unseen, parent_window)
+                .approve_shortcuts(
+                    &mut request,
+                    &session,
+                    &kept,
+                    clipboard_history,
+                    &unseen,
+                    parent_window,
+                )
                 .await
             {
                 Approval::Granted(approved) => chosen.extend(approved),
@@ -465,7 +527,8 @@ async fn sync_kept_session(
         return;
     }
     let kept = Shortcuts::kept();
-    let changed = sync_held_accelerators(&session.app_id, &mut session.held.borrow_mut(), &kept);
+    let changed =
+        sync_held_accelerators(&session.app_id, &mut session.held.borrow_mut(), &kept.apps);
     if changed.is_empty() {
         return;
     }
@@ -526,14 +589,14 @@ async fn take_keys(wayland: &Wayland, session: &AppSession, which: impl Fn(&str)
     answered.next().await;
 }
 
-async fn save_allowed(app_id: &str, proposed: &[(&Asked, String)]) {
+async fn save_allowed(app_id: &str, proposed: &[Proposed]) {
     let allowed: Vec<AppShortcut> = proposed
         .iter()
-        .map(|(asked, accelerator)| AppShortcut {
+        .map(|entry| AppShortcut {
             app_id: app_id.to_owned(),
-            id: asked.id.clone(),
-            description: asked.description.clone(),
-            accelerator: accelerator.clone(),
+            id: entry.id.clone(),
+            description: entry.description.clone(),
+            accelerator: entry.accelerator.clone(),
         })
         .collect();
     let kept = meridian_loop::off_thread(move || {
@@ -557,14 +620,8 @@ async fn save_allowed(app_id: &str, proposed: &[(&Asked, String)]) {
     }
 }
 
-async fn ask(app_id: &str, proposed: &[(&Asked, String)], parent_window: &str) -> bool {
-    let shortcuts = proposed
-        .iter()
-        .map(|(asked, accelerator)| {
-            let keys = (!accelerator.is_empty()).then(|| accelerator::label(accelerator));
-            (asked.description.clone(), keys)
-        })
-        .collect();
+async fn ask(app_id: &str, proposed: &[Proposed], parent_window: &str) -> bool {
+    let shortcuts = question_shortcuts(proposed);
     let text = Text {
         title: tr!("shortcuts"),
         subtitle: tr!("allow-shortcuts-in-every-app"),
@@ -586,6 +643,153 @@ async fn ask(app_id: &str, proposed: &[(&Asked, String)], parent_window: &str) -
     question.answer().await.granted
 }
 
+fn question_shortcuts(proposed: &[Proposed]) -> Vec<question::Shortcut> {
+    proposed
+        .iter()
+        .map(|entry| question::Shortcut {
+            description: entry.description.clone(),
+            keys: (!entry.accelerator.is_empty()).then(|| accelerator::label(&entry.accelerator)),
+            conflict: entry
+                .conflict
+                .as_ref()
+                .map(|(requested, source)| conflict_message(requested, source)),
+        })
+        .collect()
+}
+
+fn conflict_message(requested: &str, source: &ConflictSource) -> String {
+    let shortcut = accelerator::label(requested);
+    match source {
+        ConflictSource::Desktop => tr!("shortcut-conflict-desktop", shortcut = &shortcut),
+        ConflictSource::Custom(name) => {
+            tr!(
+                "shortcut-conflict-custom",
+                shortcut = &shortcut,
+                name = name
+            )
+        }
+        ConflictSource::App(app_id) => tr!(
+            "shortcut-conflict-app",
+            shortcut = &shortcut,
+            app = &question::app_name(app_id)
+        ),
+        ConflictSource::InUse => tr!("shortcut-conflict-in-use", shortcut = &shortcut),
+    }
+}
+
+fn propose_shortcuts(
+    app_id: &str,
+    kept: &groups::Shortcuts,
+    clipboard_history: bool,
+    unseen: &[&Asked],
+) -> Vec<Proposed> {
+    let mut claimed: Vec<String> = Vec::new();
+    let mut proposed = Vec::with_capacity(unseen.len());
+    for asked in unseen {
+        let Some(preferred) = asked.preferred.as_deref() else {
+            proposed.push(Proposed::unbound(asked, None));
+            continue;
+        };
+        if let Some(source) = find_conflict(
+            preferred,
+            app_id,
+            &asked.id,
+            kept,
+            clipboard_history,
+            &claimed,
+        ) {
+            proposed.push(Proposed::unbound(
+                asked,
+                Some((preferred.to_owned(), source)),
+            ));
+            continue;
+        }
+        claimed.push(preferred.to_owned());
+        proposed.push(Proposed {
+            id: asked.id.clone(),
+            description: asked.description.clone(),
+            accelerator: preferred.to_owned(),
+            conflict: None,
+        });
+    }
+    proposed
+}
+
+fn find_conflict(
+    requested: &str,
+    app_id: &str,
+    shortcut_id: &str,
+    kept: &groups::Shortcuts,
+    clipboard_history: bool,
+    claimed: &[String],
+) -> Option<ConflictSource> {
+    if desktop_conflict(requested, kept, clipboard_history) {
+        return Some(ConflictSource::Desktop);
+    }
+    for custom in &kept.custom {
+        if accelerators_match(&custom.accelerator, requested) {
+            let title = custom.title().trim();
+            return Some(if title.is_empty() {
+                ConflictSource::InUse
+            } else {
+                ConflictSource::Custom(title.to_owned())
+            });
+        }
+    }
+    for existing in &kept.apps {
+        let same_entry =
+            !app_id.is_empty() && existing.app_id == app_id && existing.id == shortcut_id;
+        if same_entry || !accelerators_match(&existing.accelerator, requested) {
+            continue;
+        }
+        return Some(if existing.app_id == app_id || existing.app_id.is_empty() {
+            ConflictSource::InUse
+        } else {
+            ConflictSource::App(existing.app_id.clone())
+        });
+    }
+    if claimed
+        .iter()
+        .any(|existing| accelerators_match(existing, requested))
+    {
+        return Some(ConflictSource::InUse);
+    }
+    None
+}
+
+fn desktop_conflict(requested: &str, kept: &groups::Shortcuts, clipboard_history: bool) -> bool {
+    let default_action = groups::Shortcuts::DEFAULTS.iter().any(|&(action, _)| {
+        (clipboard_history || action != "clipboard-history")
+            && kept
+                .of(action)
+                .iter()
+                .any(|existing| accelerators_match(existing, requested))
+    });
+    if default_action {
+        return true;
+    }
+    let extra_action = kept.actions.iter().any(|(action, accelerators)| {
+        let in_defaults = groups::Shortcuts::DEFAULTS
+            .iter()
+            .any(|&(default_action, _)| default_action == action);
+        !in_defaults
+            && accelerators
+                .iter()
+                .any(|existing| accelerators_match(existing, requested))
+    });
+    extra_action
+        || SESSION_RESERVED
+            .iter()
+            .any(|reserved| accelerators_match(reserved, requested))
+}
+
+fn accelerators_match(existing: &str, requested: &str) -> bool {
+    // xkbcommon's keysym lookup builds a CString and panics on interior NULs.
+    !existing.is_empty()
+        && !existing.chars().any(char::is_control)
+        && accelerator::same(existing, requested)
+}
+
 fn asked_of((id, details): (String, Properties)) -> Asked {
     Asked {
         description: options::text(&details, "description"),
@@ -595,26 +799,86 @@ fn asked_of((id, details): (String, Properties)) -> Asked {
 }
 
 fn accelerator_of(trigger: &str) -> Option<String> {
+    // Reject control characters before trimming or calling xkbcommon, whose
+    // keysym lookup builds a CString and panics on interior NULs.
+    if trigger.len() > MAX_TRIGGER_BYTES || trigger.chars().any(char::is_control) {
+        return None;
+    }
+    let trigger = trigger.trim();
+    if trigger.is_empty() {
+        return None;
+    }
     let text = if trigger.starts_with('<') {
+        if !angle_trigger_valid(trigger) {
+            return None;
+        }
         trigger.to_owned()
     } else {
-        let mut parts: Vec<&str> = trigger.split('+').map(str::trim).collect();
-        let key = parts.pop().filter(|key| !key.is_empty())?;
-        let mut text = String::new();
-        for modifier in parts {
-            text.push_str(match modifier.to_ascii_uppercase().as_str() {
-                "SHIFT" => "<Shift>",
-                "CTRL" | "CONTROL" => "<Control>",
-                "ALT" => "<Alt>",
-                "LOGO" | "SUPER" => "<Super>",
-                "NUM" => "",
-                _ => return None,
-            });
-        }
-        text.push_str(key);
-        text
+        plus_trigger_to_accelerator(trigger)?
     };
-    accelerator::canonical(&text)
+    let canonical = accelerator::canonical(&text)?;
+    let parsed = meridian_desktop::accelerator::parse(&canonical)?;
+    if MODIFIER_KEYSYMS.contains(&parsed.key) {
+        return None;
+    }
+    Some(canonical)
+}
+
+fn angle_trigger_valid(trigger: &str) -> bool {
+    if trigger.contains('+') || trigger.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let mut seen = [false; 4];
+    let mut rest = trigger;
+    while let Some(tail) = rest.strip_prefix('<') {
+        let Some((name, after)) = tail.split_once('>') else {
+            return false;
+        };
+        let slot = match name.to_ascii_lowercase().as_str() {
+            "shift" => 0,
+            "control" | "ctrl" | "primary" => 1,
+            "alt" | "mod1" => 2,
+            "super" | "mod4" => 3,
+            _ => return false,
+        };
+        if seen[slot] {
+            return false;
+        }
+        seen[slot] = true;
+        rest = after;
+    }
+    !rest.is_empty() && !rest.contains('<') && !rest.contains('>')
+}
+
+fn plus_trigger_to_accelerator(trigger: &str) -> Option<String> {
+    let mut parts: Vec<&str> = trigger.split('+').map(str::trim).collect();
+    let key = parts.pop().filter(|key| {
+        !key.is_empty()
+            && !key.contains('<')
+            && !key.contains('>')
+            && !key.chars().any(char::is_whitespace)
+    })?;
+    let mut seen = [false; 4];
+    let mut text = String::new();
+    for modifier in parts {
+        let (slot, tag) = match modifier.to_ascii_uppercase().as_str() {
+            "SHIFT" => (Some(0), "<Shift>"),
+            "CTRL" | "CONTROL" => (Some(1), "<Control>"),
+            "ALT" => (Some(2), "<Alt>"),
+            "LOGO" | "SUPER" => (Some(3), "<Super>"),
+            "NUM" => (None, ""),
+            _ => return None,
+        };
+        if let Some(index) = slot {
+            if seen[index] {
+                return None;
+            }
+            seen[index] = true;
+        }
+        text.push_str(tag);
+    }
+    text.push_str(key);
+    Some(text)
 }
 
 fn open_settings() {
