@@ -141,8 +141,22 @@ fn media_keys_split_pause_stop_and_guard_avrcp_play_cd() {
         resolve(PLAY_CD, KeyOrigin::BluetoothAvrcp),
         Some(Action::Shell(ShellAction::AvrcpPlay))
     );
+    assert_eq!(
+        resolve(PLAY, KeyOrigin::Local),
+        Some(Action::Shell(ShellAction::PlayPause))
+    );
+    assert_eq!(
+        resolve(PLAY, KeyOrigin::BluetoothAvrcp),
+        Some(Action::Shell(ShellAction::AvrcpPlay))
+    );
+    assert_eq!(
+        resolve(MEDIA, KeyOrigin::Local),
+        Some(Action::Shell(ShellAction::PlayPause))
+    );
     assert!(sound_key(Keycode::new(PLAY_CD)));
     assert!(sound_key(Keycode::new(PAUSE_CD)));
     assert!(sound_key(Keycode::new(STOP_CD)));
     assert!(sound_key(Keycode::new(PLAY_PAUSE)));
+    assert!(sound_key(Keycode::new(PLAY)));
+    assert!(sound_key(Keycode::new(MEDIA)));
 }

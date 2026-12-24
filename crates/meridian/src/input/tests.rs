@@ -81,6 +81,19 @@ fn keyboard_origin_tags_bluez_avrcp_devices() {
         keyboard_origin("Headset (AVRCP)"),
         KeyOrigin::BluetoothAvrcp
     );
+    let truncated_avrcp = format!("{} (AVRCP", "a".repeat(72));
+    assert_eq!(truncated_avrcp.len(), 79);
+    assert_eq!(keyboard_origin(&truncated_avrcp), KeyOrigin::BluetoothAvrcp);
+    let truncated_avrc = format!("{} (AVRC", "a".repeat(73));
+    assert_eq!(truncated_avrc.len(), 79);
+    assert_eq!(keyboard_origin(&truncated_avrc), KeyOrigin::BluetoothAvrcp);
+    let truncated_avr = format!("{} (AVR", "a".repeat(74));
+    assert_eq!(truncated_avr.len(), 79);
+    assert_eq!(keyboard_origin(&truncated_avr), KeyOrigin::BluetoothAvrcp);
+    let ambiguous_truncation = format!("{} (A", "a".repeat(76));
+    assert_eq!(ambiguous_truncation.len(), 79);
+    assert_eq!(keyboard_origin(&ambiguous_truncation), KeyOrigin::Local);
+    assert_eq!(keyboard_origin("Headset (AVRCP"), KeyOrigin::Local);
     assert_eq!(
         keyboard_origin("AT Translated Set 2 keyboard"),
         KeyOrigin::Local

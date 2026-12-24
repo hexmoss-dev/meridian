@@ -163,7 +163,15 @@ impl Player {
     }
 
     fn flag(&self, name: &str) -> bool {
-        self.can_control() && bus::get(&self.player, name).unwrap_or(false)
+        self.flag_or(name, false)
+    }
+
+    fn flag_or(&self, name: &str, default: bool) -> bool {
+        self.can_control() && bus::get(&self.player, name).unwrap_or(default)
+    }
+
+    fn can_pause(&self) -> bool {
+        self.flag_or("CanPause", true)
     }
 
     fn length(&self) -> i64 {
@@ -183,13 +191,15 @@ impl Player {
 
     fn can_call(&self, method: &str) -> bool {
         match method {
-            "PlayPause" => self.flag(if self.playing() {
-                "CanPause"
-            } else {
-                "CanPlay"
-            }),
+            "PlayPause" => {
+                if self.playing() {
+                    self.can_pause()
+                } else {
+                    self.flag("CanPlay")
+                }
+            }
             "Play" => self.flag("CanPlay"),
-            "Pause" => self.flag("CanPause"),
+            "Pause" => self.can_pause(),
             "Stop" => self.can_control(),
             "Next" => self.flag("CanGoNext"),
             "Previous" => self.flag("CanGoPrevious"),
@@ -438,7 +448,11 @@ impl Players {
                 .unwrap_or_default(),
             playing: is_playing,
             can_go_previous: player.flag("CanGoPrevious"),
-            can_play_pause: player.flag(if is_playing { "CanPause" } else { "CanPlay" }),
+            can_play_pause: if is_playing {
+                player.can_pause()
+            } else {
+                player.flag("CanPlay")
+            },
             can_go_next: player.flag("CanGoNext"),
             can_raise: bus::get(&player.application, "CanRaise").unwrap_or(false),
             length: player.length(),
@@ -549,18 +563,30 @@ impl Players {
         self.ask(PREFIX, "Raise", ());
     }
 
+    /// Whether any tracked player currently reports `PlaybackStatus::Playing`.
+    pub fn has_playing(&self) -> bool {
+        self.players.borrow().iter().any(Player::playing)
+    }
+
     /// Asks the player shown to do what `method` of its player interface
     /// does: `Play`, `Pause`, `PlayPause`, `Stop`, `Next`, `Previous`.
+    /// When `method` is `Pause`, a currently playing player is preferred over
+    /// a paused chosen player.
     pub fn call(&self, method: &str) {
-        let allowed = {
+        let target = {
             let players = self.players.borrow();
-            self.front(&players)
-                .is_some_and(|player| player.can_call(method))
+            let player = if method == "Pause" {
+                self.pause_target(&players)
+            } else {
+                self.front(&players)
+            };
+            player
+                .filter(|player| player.can_call(method))
+                .map(|player| player.name.clone())
         };
-        if !allowed {
-            return;
+        if let Some(name) = target {
+            self.ask_on(&name, PLAYER, method, ());
         }
-        self.ask(PLAYER, method, ());
     }
 
     /// Asks the tracked player with bus name `name` to pause when `CanPause` holds.
@@ -626,6 +652,23 @@ impl Players {
                 None => tracing::warn!("{interface} {method} on {name} timed out"),
             }
         });
+    }
+
+    fn pause_target<'a>(&self, players: &'a [Player]) -> Option<&'a Player> {
+        let chosen = self.chosen.borrow();
+        let chosen_playing = players
+            .iter()
+            .find(|player| player.playing() && chosen.as_ref() == Some(&player.name));
+        chosen_playing
+            .filter(|player| player.can_call("Pause"))
+            .or_else(|| {
+                players
+                    .iter()
+                    .find(|player| player.playing() && player.can_call("Pause"))
+            })
+            .or(chosen_playing)
+            .or_else(|| players.iter().find(|player| player.playing()))
+            .or_else(|| self.front(players))
     }
 
     fn front<'a>(&self, players: &'a [Player]) -> Option<&'a Player> {

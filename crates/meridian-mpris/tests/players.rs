@@ -120,6 +120,8 @@ fn the_player_shown_is_followed_and_asked() {
     follows_and_controls_primary_player(&mut running, &bus, &players);
     resolves_player_identities(&mut running, &bus, &players);
     gates_capabilities(&mut running, &bus, &players);
+    defaults_omitted_can_pause_from_can_control(&mut running, &bus, &players);
+    pause_targets_playing_player_over_paused_chosen(&mut running, &bus, &players);
     controls_specific_players_and_snapshots(&mut running, &bus);
     resets_vanished_choice(&mut running, &bus, &players);
     tolerates_hung_player_without_blocking_others(&mut running, &bus, &players);
@@ -383,6 +385,165 @@ fn gates_capabilities(running: &mut Loop, bus: &Bus, players: &Players) {
     );
     drop(locked);
     wait(running, "locked player gone", || players.shown().is_none());
+}
+
+fn defaults_omitted_can_pause_from_can_control(running: &mut Loop, bus: &Bus, players: &Players) {
+    let minimal = start_simple_player(
+        bus,
+        "org.mpris.MediaPlayer2.minimal",
+        "Minimal",
+        "",
+        "Playing",
+        "Podcast",
+    );
+    wait(running, "minimal player shown", || {
+        players
+            .shown()
+            .is_some_and(|shown| shown.player == "org.mpris.MediaPlayer2.minimal")
+    });
+    let shown = players.shown().expect("minimal shown");
+    assert!(
+        shown.can_play_pause,
+        "omitted CanPause must default to true when CanControl is true"
+    );
+    assert!(
+        players
+            .snapshots()
+            .iter()
+            .any(|snap| snap.player == "org.mpris.MediaPlayer2.minimal" && snap.can_pause),
+        "snapshot must report can_pause=true when CanPause is omitted and CanControl is true"
+    );
+    assert!(players.pause_player("org.mpris.MediaPlayer2.minimal"));
+    wait(running, "Pause delivered to minimal player", || {
+        !minimal.calls_to("Pause").is_empty()
+    });
+    players.call("PlayPause");
+    wait(running, "PlayPause delivered to minimal player", || {
+        !minimal.calls_to("PlayPause").is_empty()
+    });
+    drop(minimal);
+    wait(running, "minimal player gone", || players.shown().is_none());
+
+    let uncontrollable = Service::builder("org.mpris.MediaPlayer2.uncontrollable")
+        .object_with_properties(
+            PATH,
+            APPLICATION_XML,
+            [
+                ("Identity", value("Uncontrollable")),
+                ("DesktopEntry", value("")),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .object_with_properties(
+            PATH,
+            PLAYER_XML,
+            [
+                ("PlaybackStatus", value("Playing")),
+                ("CanControl", value(false)),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(bus.address());
+    wait(running, "uncontrollable player shown", || {
+        players
+            .shown()
+            .is_some_and(|shown| shown.player == "org.mpris.MediaPlayer2.uncontrollable")
+    });
+    assert!(
+        !players
+            .shown()
+            .expect("uncontrollable shown")
+            .can_play_pause,
+        "omitted CanPause must stay false when CanControl is false"
+    );
+    assert!(!players.pause_player("org.mpris.MediaPlayer2.uncontrollable"));
+    players.call("Pause");
+    idle(running);
+    assert!(uncontrollable.calls_to("Pause").is_empty());
+    drop(uncontrollable);
+    wait(running, "uncontrollable player gone", || {
+        players.shown().is_none()
+    });
+}
+
+fn pause_targets_playing_player_over_paused_chosen(
+    running: &mut Loop,
+    bus: &Bus,
+    players: &Players,
+) {
+    let paused = start_controllable_player(
+        bus,
+        "org.mpris.MediaPlayer2.paused",
+        "Paused",
+        "Paused",
+        true,
+    );
+    let playing = start_controllable_player(
+        bus,
+        "org.mpris.MediaPlayer2.playing",
+        "Playing",
+        "Playing",
+        true,
+    );
+    wait(running, "both players listed", || players.list().len() == 2);
+    players.choose("org.mpris.MediaPlayer2.paused");
+    assert_eq!(
+        players.shown().map(|shown| shown.player),
+        Some("org.mpris.MediaPlayer2.paused".to_owned())
+    );
+    assert!(players.has_playing());
+
+    players.call("Pause");
+    wait(running, "Pause delivered to playing player", || {
+        !playing.calls_to("Pause").is_empty()
+    });
+    idle(running);
+    assert!(
+        paused.calls_to("Pause").is_empty(),
+        "Pause must target the playing player when the chosen player is already paused"
+    );
+
+    paused
+        .properties_of(PATH, PLAYER)
+        .set("PlaybackStatus", value("Playing"));
+    wait(running, "chosen player playing", || {
+        players.shown().is_some_and(|shown| shown.playing)
+    });
+    let playing_before = playing.calls_to("Pause").len();
+    players.call("Pause");
+    wait(running, "Pause delivered to playing chosen player", || {
+        !paused.calls_to("Pause").is_empty()
+    });
+    idle(running);
+    assert_eq!(
+        playing.calls_to("Pause").len(),
+        playing_before,
+        "Pause must prefer the chosen player when it is playing"
+    );
+
+    paused
+        .properties_of(PATH, PLAYER)
+        .set("PlaybackStatus", value("Paused"));
+    playing
+        .properties_of(PATH, PLAYER)
+        .set("PlaybackStatus", value("Paused"));
+    wait(running, "both players paused", || {
+        players.list().iter().all(|listed| !listed.playing)
+    });
+    assert!(!players.has_playing());
+    let paused_before = paused.calls_to("Pause").len();
+    players.call("Pause");
+    wait(
+        running,
+        "Pause falls back to front when none playing",
+        || paused.calls_to("Pause").len() > paused_before,
+    );
+
+    drop(playing);
+    drop(paused);
+    wait(running, "pause target players gone", || {
+        players.shown().is_none()
+    });
 }
 
 fn start_controllable_player(
