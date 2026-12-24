@@ -23,7 +23,9 @@ use tracing::warn;
 use super::{
     Bend, BorderGradient, ButtonLayout, Desktop, Hinting, Input, KeyRepeat, KeyboardLayout, Optics,
     WindowBorder, WorkspaceCount, parse_color,
-    shortcuts::{Binding, command_shortcuts, meridian_bindings, shortcuts_of, window_bindings},
+    shortcuts::{
+        Binding, active_meridian_bindings, command_shortcuts, shortcuts_of, window_bindings,
+    },
     style,
 };
 use crate::{
@@ -312,10 +314,13 @@ impl Store {
                 })
                 .collect::<Vec<_>>()
         };
+        let clipboard_history = config
+            .get::<meridian_config::groups::Privacy>()
+            .clipboard_history;
         // Meridian's own first, which win where one of the window
         // manager's is given the same keys.
         input.shortcuts = shortcuts_of(
-            accelerators(meridian_bindings())
+            accelerators(active_meridian_bindings(clipboard_history))
                 .into_iter()
                 .chain(accelerators(window_bindings())),
         );
