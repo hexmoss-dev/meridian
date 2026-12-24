@@ -81,6 +81,19 @@ pub fn touched_on(
 }
 
 impl State {
+    pub(super) fn initial_orientation_told(&mut self, orientation: Orientation) {
+        debug!("the device starts {orientation:?}");
+        self.sensors.rotation.orientation = Some(orientation);
+        if self.shell.desktop.behaviour.rotation_locked {
+            return;
+        }
+        let Some(output) = self.turning_output() else {
+            return;
+        };
+        // No frame has been shown yet, so skip the rotation crossfade snapshot.
+        self.apply_display_transform(&output, orientation.transform(), false);
+    }
+
     pub(super) fn orientation_told(&mut self, orientation: Option<Orientation>) {
         debug!("the device is {orientation:?}");
         let before = std::mem::replace(&mut self.sensors.rotation.orientation, orientation);
@@ -151,10 +164,16 @@ impl State {
     }
 
     fn turn_display(&mut self, output: &Output, transform: Transform) {
+        self.apply_display_transform(output, transform, true);
+    }
+
+    fn apply_display_transform(&mut self, output: &Output, transform: Transform, fade: bool) {
         if output.current_transform() == transform {
             return;
         }
-        self.hold_pictures();
+        if fade {
+            self.hold_pictures();
+        }
         let change = Change {
             transform: Some(transform),
             ..Change::default()

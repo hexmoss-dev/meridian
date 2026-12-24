@@ -1,8 +1,21 @@
 //! The display turning with the device, as a stand-in for iio-sensor-proxy
 //! on the session's own system bus tells it.
 
-use meridian_config::groups::Toggles;
-use meridian_testing::{Reply, Service, Session, Window, value, wait_until};
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+use meridian::{
+    Config,
+    config::{BackendKind, SettingsSource},
+};
+use meridian_config::{
+    Store,
+    groups::{Motion, Toggles},
+};
+use meridian_testing::{Bus, Compositor, Reply, Service, Session, Window, value, wait_until};
+use tempfile::TempDir;
 
 const SENSORS: &str = "net.hadess.SensorProxy";
 const SENSORS_PATH: &str = "/net/hadess/SensorProxy";
@@ -18,6 +31,22 @@ fn sensors(session: &Session) -> Service {
 }
 
 fn sensors_found(session: &Session, found: bool, orientation: &str) -> Service {
+    start_sensors_on(
+        session.system_bus().address(),
+        found,
+        orientation,
+        |_, _| Ok(Reply::empty()),
+    )
+}
+
+fn start_sensors_on(
+    address: &str,
+    found: bool,
+    orientation: &str,
+    on_call: impl Fn(&meridian_testing::Call, &meridian_testing::Properties) -> meridian_testing::Answer
+    + Send
+    + 'static,
+) -> Service {
     Service::builder(SENSORS)
         .object_with_properties(
             SENSORS_PATH,
@@ -26,9 +55,57 @@ fn sensors_found(session: &Session, found: bool, orientation: &str) -> Service {
                 ("HasAccelerometer", value(found)),
                 ("AccelerometerOrientation", value(orientation)),
             ],
-            |_, _| Ok(Reply::empty()),
+            on_call,
         )
-        .start(session.system_bus().address())
+        .start(address)
+}
+
+fn start_system_bus() -> (TempDir, Bus) {
+    let bus_dir = tempfile::Builder::new()
+        .prefix("meridian-rotation-bus-")
+        .tempdir()
+        .expect("bus tempdir");
+    let bus = Bus::start(bus_dir.path());
+    (bus_dir, bus)
+}
+
+fn compositor_with_system_bus(
+    bus: &Bus,
+    rotation_locked: bool,
+    animations: bool,
+) -> (TempDir, Compositor) {
+    let directory = tempfile::Builder::new()
+        .prefix("meridian-rotation-")
+        .tempdir()
+        .expect("tempdir for rotation test");
+    let root = directory.path();
+    let config_dir = root.join("config");
+    let state_dir = root.join("state");
+    std::fs::create_dir_all(&config_dir).expect("config directory");
+    std::fs::create_dir_all(&state_dir).expect("state directory");
+    let store = Store::desktop_in(&config_dir, &state_dir);
+    store
+        .update(|toggles: &mut Toggles| toggles.rotation_locked = rotation_locked)
+        .expect("rotation_locked written");
+    store
+        .update(|motion: &mut Motion| motion.animations = animations)
+        .expect("motion written");
+    let compositor = Compositor::start(Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some((960, 640).into()),
+        settings: SettingsSource::Files(store),
+        environment: vec![
+            ("DBUS_SYSTEM_BUS_ADDRESS".into(), bus.address().into()),
+            ("DBUS_SESSION_BUS_ADDRESS".into(), "disabled:".into()),
+        ],
+        ..Config::default()
+    });
+    (directory, compositor)
+}
+
+fn compositor_size(compositor: &Compositor) -> (i32, i32) {
+    let output = &compositor.outputs()[0];
+    (output.width, output.height)
 }
 
 fn turn(sensors: &Service, orientation: &str) {
@@ -256,4 +333,95 @@ fn the_button_goes_as_the_device_is_turned_back() {
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+#[test]
+fn initial_accelerometer_orientation_rotates_display_before_startup_finishes() {
+    let (_bus_dir, bus) = start_system_bus();
+    let sensors = start_sensors_on(bus.address(), true, "right-up", |call, _| {
+        if call.method == "ClaimAccelerometer" {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        Ok(Reply::empty())
+    });
+
+    let (_dir, compositor) = compositor_with_system_bus(&bus, false, true);
+    assert_eq!(
+        compositor_size(&compositor),
+        (640, 960),
+        "display was not already rotated on first outputs() check"
+    );
+    assert_eq!(
+        sensors.calls_to("ClaimAccelerometer").len(),
+        1,
+        "accelerometer must be claimed once"
+    );
+    let shot = compositor.screenshot();
+    assert_eq!((shot.width, shot.height), (640, 960));
+}
+
+#[test]
+fn rotation_lock_ignores_initial_accelerometer_orientation() {
+    let (_bus_dir, bus) = start_system_bus();
+    let sensors = start_sensors_on(bus.address(), true, "right-up", |_, _| Ok(Reply::empty()));
+
+    let (_dir, compositor) = compositor_with_system_bus(&bus, true, false);
+    assert_eq!(
+        compositor_size(&compositor),
+        (960, 640),
+        "rotation lock must ignore initial orientation"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(compositor_size(&compositor), (960, 640));
+    assert!(
+        sensors.calls_to("ClaimAccelerometer").is_empty(),
+        "accelerometer must not be claimed when rotation is locked"
+    );
+}
+
+#[test]
+fn startup_without_sensor_proxy_does_not_wait_for_orientation_timeout() {
+    let (_bus_dir, bus) = start_system_bus();
+
+    let started = Instant::now();
+    let (_dir, compositor) = compositor_with_system_bus(&bus, false, false);
+    let elapsed = started.elapsed();
+
+    assert_eq!(compositor_size(&compositor), (960, 640));
+    assert!(
+        elapsed < Duration::from_millis(180),
+        "startup without SensorProxy took {elapsed:?} instead of returning immediately"
+    );
+}
+
+#[test]
+fn late_initial_orientation_after_timeout_still_rotates_display() {
+    let (_bus_dir, bus) = start_system_bus();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let _sensors = start_sensors_on(bus.address(), true, "left-up", move |call, _| {
+        if call.method == "ClaimAccelerometer" {
+            let _ = release_rx
+                .lock()
+                .expect("release lock")
+                .recv_timeout(Duration::from_secs(5));
+        }
+        Ok(Reply::empty())
+    });
+    // Drop the sender before `_sensors` so unwinding unblocks the handler immediately.
+    let unblock = release_tx;
+
+    let started = Instant::now();
+    let (_dir, compositor) = compositor_with_system_bus(&bus, false, false);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(180),
+        "stalled SensorProxy should hit the bounded initial wait, took {elapsed:?}"
+    );
+    assert_eq!(compositor_size(&compositor), (960, 640));
+
+    let _ = unblock.send(());
+    wait_until("late initial orientation applied", || {
+        compositor_size(&compositor) == (640, 960)
+    });
 }

@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use super::super::rhythm::Rhythm;
 use super::{
     flips::{cadence_for, flip_shown_timestamp, should_arm_idle_refresh, should_rearm_idle_timer},
+    hotplug::panel_transform,
     pacing::{Lead, drawn_for, hitch},
     refresh::{self, FrameActivity, IDLE_DWELL, Policy, TargetInputs},
     render::{pre_paint_activity, select_frame_elements, vrr_signal_waits},
@@ -318,5 +319,25 @@ fn future_pageflip_timestamp_preserves_signed_lead_and_rejects_bogus_future() {
             false
         ),
         (received, false)
+    );
+}
+
+#[test]
+fn panel_orientation_maps_to_initial_display_transform() {
+    use crate::geometry::Transform;
+    use meridian_kms::PanelOrientation;
+
+    assert_eq!(panel_transform(PanelOrientation::Normal), Transform::Normal);
+    assert_eq!(
+        panel_transform(PanelOrientation::UpsideDown),
+        Transform::_180
+    );
+    assert_eq!(
+        panel_transform(PanelOrientation::LeftSideUp),
+        Transform::_90
+    );
+    assert_eq!(
+        panel_transform(PanelOrientation::RightSideUp),
+        Transform::_270
     );
 }
