@@ -13,6 +13,7 @@ fn from(id: u32, app: &str) -> Notification {
         icon: String::new(),
         png: None,
         actions: Vec::new(),
+        default_action: String::new(),
         critical: false,
         low: false,
         transient: false,
@@ -455,6 +456,33 @@ fn departed_poster_body_click_falls_back_to_entry_activation() {
     assert_eq!(
         resolve_activation(&unnamed, "default"),
         Activation::Fallback(Some(Activated::App("Mail".to_owned())))
+    );
+
+    let with_default_action = Notification {
+        poster: None,
+        entry: "org.hexmoss.Agora".to_owned(),
+        actions: vec![("default".to_owned(), String::new())],
+        default_action: "app.show-updates".to_owned(),
+        ..from(4, "Software")
+    };
+    assert_eq!(
+        resolve_activation(&with_default_action, "default"),
+        Activation::Fallback(Some(Activated::EntryAction {
+            entry: "org.hexmoss.Agora".to_owned(),
+            action: "show-updates".to_owned(),
+        }))
+    );
+
+    let bare_default_action = Notification {
+        default_action: "show-updates".to_owned(),
+        ..with_default_action
+    };
+    assert_eq!(
+        resolve_activation(&bare_default_action, "default"),
+        Activation::Fallback(Some(Activated::EntryAction {
+            entry: "org.hexmoss.Agora".to_owned(),
+            action: "show-updates".to_owned(),
+        }))
     );
 }
 

@@ -147,6 +147,7 @@ impl Notifications {
                         icon,
                         png,
                         actions: Vec::new(),
+                        default_action: String::new(),
                         critical: false,
                         low,
                         transient: false,

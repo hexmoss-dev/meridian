@@ -87,6 +87,7 @@ struct Notification {
     png: Option<Vec<u8>>,
     picture: Option<PathBuf>,
     actions: Vec<(String, String)>,
+    default_action: String,
     critical: bool,
     low: bool,
     transient: bool,
@@ -422,6 +423,10 @@ impl Notifications {
             icon: chosen_icon,
             png: None,
             actions: actions_of(actions),
+            default_action: cut(
+                get(&hints, "default-action").unwrap_or_default(),
+                MAX_ACTION_KEY_BYTES,
+            ),
             critical: get::<u8>(&hints, "urgency") == Some(2),
             low: get::<u8>(&hints, "urgency") == Some(0),
             reply_placeholder: cut(
@@ -656,6 +661,14 @@ fn resolve_activation(notification: &Notification, action: &str) -> Activation {
     if action == "default" {
         if notification.poster.is_some() && notification.offers(action) {
             return Activation::Poster;
+        }
+        if !notification.entry.is_empty()
+            && let Some(name) = app_action_name(&notification.default_action)
+        {
+            return Activation::Fallback(Some(Activated::EntryAction {
+                entry: notification.entry.clone(),
+                action: name.to_owned(),
+            }));
         }
         return Activation::Fallback(fallback_entry_or_app(notification));
     }
