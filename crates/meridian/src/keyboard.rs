@@ -32,6 +32,8 @@ const PREVIOUS_SONG: u32 = 173;
 const STOP_CD: u32 = 174;
 const PLAY_CD: u32 = 208;
 const PAUSE_CD: u32 = 209;
+const PLAY: u32 = 215;
+const MEDIA: u32 = 234;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Taken {
@@ -683,7 +685,7 @@ impl State {
 
 fn apply_avrcp_origin(action: Action, code: Keycode, origin: KeyOrigin) -> Action {
     if origin == KeyOrigin::BluetoothAvrcp
-        && code.raw() == PLAY_CD
+        && matches!(code.raw(), PLAY_CD | PLAY)
         && action == Action::Shell(ShellAction::PlayPause)
     {
         Action::Shell(ShellAction::AvrcpPlay)
@@ -697,7 +699,7 @@ fn sound_key(code: Keycode) -> bool {
     (MUTE..POWER).contains(&raw)
         || matches!(
             raw,
-            NEXT_SONG | PLAY_PAUSE | PREVIOUS_SONG | STOP_CD | PLAY_CD | PAUSE_CD
+            NEXT_SONG | PLAY_PAUSE | PREVIOUS_SONG | STOP_CD | PLAY_CD | PAUSE_CD | PLAY | MEDIA
         )
 }
 

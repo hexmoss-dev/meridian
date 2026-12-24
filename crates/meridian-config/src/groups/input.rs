@@ -299,7 +299,7 @@ impl Shortcuts {
         ("mic-mute", &["XF86AudioMicMute"]),
         ("brightness-up", &["XF86MonBrightnessUp"]),
         ("brightness-down", &["XF86MonBrightnessDown"]),
-        ("play-pause", &["XF86AudioPlay"]),
+        ("play-pause", &["XF86AudioPlay", "XF86AudioMedia"]),
         ("media-pause", &["XF86AudioPause"]),
         ("media-stop", &["XF86AudioStop"]),
         ("next-track", &["XF86AudioNext"]),

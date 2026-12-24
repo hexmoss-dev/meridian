@@ -1293,3 +1293,16 @@ fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
         Err(Error::Value { ref key, .. }) if key == "apps-refraction"
     ));
 }
+
+#[test]
+fn play_pause_defaults_include_audio_play_and_audio_media() {
+    let defaults = crate::groups::Shortcuts::defaults_of("play-pause");
+    assert!(
+        defaults.iter().any(|accel| accel == "XF86AudioPlay"),
+        "play-pause defaults missing XF86AudioPlay: {defaults:?}"
+    );
+    assert!(
+        defaults.iter().any(|accel| accel == "XF86AudioMedia"),
+        "play-pause defaults missing XF86AudioMedia: {defaults:?}"
+    );
+}

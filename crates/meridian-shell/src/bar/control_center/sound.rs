@@ -548,6 +548,7 @@ impl Bars {
         if let Some(method) = media_method_for_key(
             action,
             bus::flag(self.center.services.audio.as_ref(), "SuppressAvrcpPlay"),
+            self.shell.media.has_playing(),
         ) {
             self.shell.media.call(method);
             return;
@@ -661,10 +662,15 @@ impl Bars {
     }
 }
 
-fn media_method_for_key(action: &str, suppress_avrcp_play: bool) -> Option<&'static str> {
+fn media_method_for_key(
+    action: &str,
+    suppress_avrcp_play: bool,
+    any_playing: bool,
+) -> Option<&'static str> {
     match action {
         "play-pause" => Some("PlayPause"),
-        "avrcp-play" => (!suppress_avrcp_play).then_some("PlayPause"),
+        "avrcp-play" if !suppress_avrcp_play => Some("PlayPause"),
+        "avrcp-play" => any_playing.then_some("Pause"),
         "media-pause" => Some("Pause"),
         "media-stop" => Some("Stop"),
         "next-track" => Some("Next"),

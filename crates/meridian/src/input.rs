@@ -324,8 +324,19 @@ pub(crate) fn tablet_of(device: &Device) -> Tablet {
     }
 }
 
+// Linux `UINPUT_MAX_NAME_SIZE` (80) minus the trailing NUL byte.
+const UINPUT_MAX_NAME_LEN: usize = 79;
+const AVRCP_SUFFIX: &str = " (AVRCP)";
+// Truncated ` (AVRCP)` prefixes that remain unambiguous at `UINPUT_MAX_NAME_LEN`.
+const AVRCP_TRUNCATED_SUFFIXES: [&str; 3] = [" (AVRCP", " (AVRC", " (AVR"];
+
 fn keyboard_origin(device_name: &str) -> KeyOrigin {
-    if device_name.ends_with(" (AVRCP)") {
+    if device_name.ends_with(AVRCP_SUFFIX)
+        || (device_name.len() == UINPUT_MAX_NAME_LEN
+            && AVRCP_TRUNCATED_SUFFIXES
+                .iter()
+                .any(|suffix| device_name.ends_with(suffix)))
+    {
         KeyOrigin::BluetoothAvrcp
     } else {
         KeyOrigin::Local

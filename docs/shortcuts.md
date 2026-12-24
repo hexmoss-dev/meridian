@@ -78,7 +78,7 @@ volume keys go up to 150%.
 
 | Key | Action | Does |
 | --- | --- | --- |
-| `XF86AudioPlay` | `play-pause` | Toggle playback |
+| `XF86AudioPlay`, `XF86AudioMedia` | `play-pause` | Toggle playback |
 | `XF86AudioPause` | `media-pause` | Pause playback without resuming |
 | `XF86AudioStop` | `media-stop` | Stop playback |
 | `XF86AudioNext` | `next-track` | Next track |

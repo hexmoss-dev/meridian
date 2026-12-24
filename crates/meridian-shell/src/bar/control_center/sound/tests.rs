@@ -65,40 +65,48 @@ fn display_view_only_builds_brightness_rows_without_hdr_sliders() {
 #[test]
 fn media_key_dispatch_splits_pause_stop_and_suppresses_avrcp_play() {
     assert_eq!(
-        super::media_method_for_key("play-pause", false),
+        super::media_method_for_key("play-pause", false, false),
         Some("PlayPause")
     );
     assert_eq!(
-        super::media_method_for_key("play-pause", true),
+        super::media_method_for_key("play-pause", true, false),
         Some("PlayPause")
     );
     assert_eq!(
-        super::media_method_for_key("avrcp-play", false),
+        super::media_method_for_key("avrcp-play", false, false),
         Some("PlayPause")
     );
-    assert_eq!(super::media_method_for_key("avrcp-play", true), None);
     assert_eq!(
-        super::media_method_for_key("media-pause", false),
+        super::media_method_for_key("avrcp-play", false, true),
+        Some("PlayPause")
+    );
+    assert_eq!(super::media_method_for_key("avrcp-play", true, false), None);
+    assert_eq!(
+        super::media_method_for_key("avrcp-play", true, true),
         Some("Pause")
     );
     assert_eq!(
-        super::media_method_for_key("media-pause", true),
+        super::media_method_for_key("media-pause", false, false),
         Some("Pause")
     );
     assert_eq!(
-        super::media_method_for_key("media-stop", false),
+        super::media_method_for_key("media-pause", true, true),
+        Some("Pause")
+    );
+    assert_eq!(
+        super::media_method_for_key("media-stop", false, false),
         Some("Stop")
     );
     assert_eq!(
-        super::media_method_for_key("media-stop", true),
+        super::media_method_for_key("media-stop", true, true),
         Some("Stop")
     );
     assert_eq!(
-        super::media_method_for_key("next-track", true),
+        super::media_method_for_key("next-track", true, false),
         Some("Next")
     );
     assert_eq!(
-        super::media_method_for_key("previous-track", true),
+        super::media_method_for_key("previous-track", true, false),
         Some("Previous")
     );
 }
