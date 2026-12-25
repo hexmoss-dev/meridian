@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use meridian_files::WriteOptions;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -51,6 +52,9 @@ const ITERATIONS: u32 = 2;
 const LANES: u32 = 1;
 const SALT_LEN: usize = 16;
 const HASH_LEN: usize = 32;
+// A serialized Kept record is ~250 bytes; 4 KiB leaves room for schema growth
+// while bounding memory if a PIN file is corrupted or replaced.
+const MAX_PIN_FILE_BYTES: u64 = 4 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,14 +102,20 @@ pub enum Reply {
     },
 }
 
+fn connect_ask(path: &Path) -> io::Result<UnixStream> {
+    let stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(PAM_PATIENCE + PATIENCE))?;
+    stream.set_write_timeout(Some(PATIENCE))?;
+    Ok(stream)
+}
+
 /// Asks mdm, for whoever runs this.
 ///
 /// # Errors
 /// When mdm is not there to ask, or does not answer.
 pub fn ask(request: &Request) -> io::Result<Reply> {
     let path = std::env::var_os(SOCKET_VARIABLE).map_or_else(|| PathBuf::from(SOCKET), Into::into);
-    let stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(PAM_PATIENCE + PATIENCE))?;
+    let stream = connect_ask(&path)?;
     protocol::send(&mut &stream, request)?;
     protocol::receive(&mut BufReader::new(&stream))?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "mdm did not answer"))
@@ -198,30 +208,43 @@ impl Pins {
     }
 
     fn read(&self, uid: u32) -> Option<Kept> {
-        let text = fs::read(self.path(uid)).ok()?;
-        serde_json::from_slice(&text)
+        let path = self.path(uid);
+        // O_NONBLOCK prevents a FIFO at the PIN path from blocking in open(2).
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() {
+            tracing::warn!("the PIN of {uid} is not a regular file");
+            return None;
+        }
+        if metadata.len() > MAX_PIN_FILE_BYTES {
+            tracing::warn!("the PIN of {uid} exceeds {MAX_PIN_FILE_BYTES} bytes");
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+        file.take(MAX_PIN_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PIN_FILE_BYTES {
+            tracing::warn!("the PIN of {uid} exceeds {MAX_PIN_FILE_BYTES} bytes");
+            return None;
+        }
+        serde_json::from_slice(&bytes)
             .inspect_err(|error| tracing::warn!("the PIN of {uid} cannot be read: {error}"))
             .ok()
     }
 
     fn write(&self, uid: u32, kept: &Kept) -> io::Result<()> {
-        fs::create_dir_all(&self.directory)?;
-        fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700))?;
-        let path = self.path(uid);
-        let written = path.with_extension("new");
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&written)?;
-        file.write_all(&serde_json::to_vec(kept)?)?;
-        file.sync_all()?;
-        fs::rename(&written, &path)?;
-        if let Ok(directory) = fs::File::open(&self.directory) {
-            let _ = directory.sync_all();
+        if let Ok(meta) = fs::metadata(&self.directory)
+            && (meta.permissions().mode() & 0o077) != 0
+        {
+            fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700))?;
         }
-        Ok(())
+        let bytes = serde_json::to_vec(kept)?;
+        meridian_files::write_whole(&self.path(uid), &bytes, WriteOptions::PRIVATE_SYNCED)
     }
 
     fn remove(&self, uid: u32) -> io::Result<()> {
@@ -232,6 +255,16 @@ impl Pins {
     }
 
     fn check_pin(&self, uid: u32, pin: &str, lock: &Mutex<u8>) -> Reply {
+        self.check_pin_with(uid, pin, lock, |kept| self.write(uid, kept))
+    }
+
+    fn check_pin_with(
+        &self,
+        uid: u32,
+        pin: &str,
+        lock: &Mutex<u8>,
+        mut write: impl FnMut(&Kept) -> io::Result<()>,
+    ) -> Reply {
         let mut floor = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(mut kept) = self.read(uid) else {
             return Reply::Spent;
@@ -244,7 +277,7 @@ impl Pins {
         // full or read-only filesystem cannot serve as an oracle.
         kept.failures = kept.failures.saturating_add(1);
         *floor = (*floor).max(kept.failures);
-        if let Err(error) = self.write(uid, &kept) {
+        if let Err(error) = write(&kept) {
             return Reply::Failed {
                 text: error.to_string(),
             };
@@ -252,7 +285,7 @@ impl Pins {
         if kept.matches(pin) {
             kept.failures = 0;
             *floor = 0;
-            if let Err(error) = self.write(uid, &kept) {
+            if let Err(error) = write(&kept) {
                 tracing::warn!("could not reset PIN failure count for {uid}: {error}");
             }
             return Reply::Right;

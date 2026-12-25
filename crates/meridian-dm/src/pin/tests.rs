@@ -308,6 +308,25 @@ fn per_uid_limit_rejects_excess_connections_and_releases_on_close() {
     );
 }
 
+fn assert_unwritable_counts_attempts(mut check_pin: impl FnMut(&str) -> Reply) {
+    let check_correct = check_pin("123456");
+    let check_wrong = check_pin("000000");
+    for _ in 2..TRIES {
+        let reply = check_pin("000000");
+        assert!(matches!(reply, Reply::Failed { .. }), "{reply:?}");
+    }
+    let spent = check_pin("123456");
+    assert!(
+        matches!(check_correct, Reply::Failed { .. }),
+        "unwritable store must not confirm correct PIN: {check_correct:?}"
+    );
+    assert!(
+        matches!(check_wrong, Reply::Failed { .. }),
+        "expected Failed on unwritable store: {check_wrong:?}"
+    );
+    assert_eq!(spent, Reply::Spent);
+}
+
 #[test]
 fn unwritable_store_does_not_leak_correct_pin_and_counts_attempts() {
     let directory = tempfile::tempdir().expect("tempdir creates");
@@ -325,51 +344,111 @@ fn unwritable_store_does_not_leak_correct_pin_and_counts_attempts() {
         ),
         Reply::Done
     );
-    let blocker = store.join("1000.new");
-    fs::create_dir(&blocker).expect("blocker dir creates");
-    let check_correct = pins.answer(
-        1000,
-        "me",
-        Request::Check {
-            pin: secret("123456"),
-        },
-        |_, _| true,
-    );
-    let check_wrong = pins.answer(
-        1000,
-        "me",
-        Request::Check {
-            pin: secret("000000"),
-        },
-        |_, _| true,
-    );
-    for _ in 2..TRIES {
-        let reply = pins.answer(
-            1000,
-            "me",
-            Request::Check {
-                pin: secret("000000"),
-            },
-            |_, _| true,
+    let lock = pins.uid_lock(1000);
+    assert_unwritable_counts_attempts(|pin| {
+        pins.check_pin_with(1000, pin, &lock, |_| {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        })
+    });
+
+    if !rustix::process::geteuid().is_root() {
+        let os_directory = tempfile::tempdir().expect("tempdir creates");
+        let os_store = os_directory.path().join("pins");
+        let os_pins = Pins::new(&os_store);
+        assert_eq!(
+            os_pins.answer(
+                1000,
+                "me",
+                Request::Set {
+                    password: secret("pw"),
+                    pin: secret("123456"),
+                },
+                |_, _| true,
+            ),
+            Reply::Done
         );
-        assert!(matches!(reply, Reply::Failed { .. }), "{reply:?}");
+        fs::set_permissions(&os_store, fs::Permissions::from_mode(0o500))
+            .expect("make store read-only");
+        assert_unwritable_counts_attempts(|pin| {
+            os_pins.answer(1000, "me", Request::Check { pin: secret(pin) }, |_, _| true)
+        });
+        fs::set_permissions(&os_store, fs::Permissions::from_mode(0o700))
+            .expect("restore store perms");
     }
-    let spent = pins.answer(
-        1000,
-        "me",
-        Request::Check {
-            pin: secret("123456"),
+}
+
+#[test]
+fn ask_sets_read_and_write_timeouts_on_socket() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let socket = directory.path().join("pin");
+    let _listener = UnixListener::bind(&socket).expect("listener binds");
+
+    let stream = connect_ask(&socket).expect("client connects");
+    assert_eq!(
+        stream.read_timeout().expect("read timeout"),
+        Some(PAM_PATIENCE + PATIENCE)
+    );
+    assert_eq!(
+        stream.write_timeout().expect("write timeout"),
+        Some(PATIENCE)
+    );
+}
+
+#[test]
+fn pin_read_rejects_fifo_and_oversized_files() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let store = directory.path().join("pins");
+    fs::create_dir_all(&store).expect("store dir creates");
+    let fifo_path = store.join(UID.to_string());
+    let status = Command::new("mkfifo")
+        .arg(&fifo_path)
+        .status()
+        .expect("spawn mkfifo");
+    assert!(status.success(), "mkfifo failed");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pins = Pins::new(&store);
+    let handle = thread::spawn(move || {
+        let _ = tx.send(ask(&pins, Request::State));
+    });
+    let reply = if let Ok(outcome) = rx.recv_timeout(Duration::from_millis(500)) {
+        handle.join().expect("reader thread");
+        outcome
+    } else {
+        drop(fs::OpenOptions::new().write(true).open(&fifo_path));
+        let _ = handle.join();
+        panic!("reading a FIFO PIN file blocked instead of rejecting immediately");
+    };
+    assert_eq!(
+        reply,
+        Reply::State {
+            length: None,
+            left: 0,
+        }
+    );
+
+    fs::remove_file(&fifo_path).expect("remove fifo");
+    let kept = Kept::new("4711").expect("hash pin");
+    let mut padded = serde_json::to_vec(&kept).expect("serialize kept");
+    padded.resize(4 * 1024 + 64, b' ');
+    fs::write(&fifo_path, padded).expect("write oversized pin");
+    let pins = Pins::new(&store);
+    assert_eq!(
+        ask(&pins, Request::State),
+        Reply::State {
+            length: None,
+            left: 0,
         },
-        |_, _| true,
+        "oversized PIN file must be rejected"
     );
-    fs::remove_dir(&blocker).expect("blocker dir removes");
-    assert!(
-        matches!(check_correct, Reply::Failed { .. }),
-        "unwritable store must not confirm correct PIN: {check_correct:?}"
-    );
-    assert!(
-        matches!(check_wrong, Reply::Failed { .. }),
-        "expected Failed on unwritable store: {check_wrong:?}"
-    );
-    assert_eq!(spent, Reply::Spent);
+}
+
+#[test]
+fn pin_write_ignores_preexisting_dot_new_directory() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let store = directory.path().join("pins");
+    fs::create_dir_all(store.join(format!("{UID}.new"))).expect("create .new dir");
+    let pins = Pins::new(&store);
+    assert_eq!(set(&pins, "4711"), Reply::Done);
+    assert_eq!(check(&pins, "4711"), Reply::Right);
 }
