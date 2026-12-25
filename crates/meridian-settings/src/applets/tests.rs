@@ -6,7 +6,7 @@ use meridian_applets::{
 };
 use meridian_toolkit::{App, Body, Context, Page, empty, testing::AppDriver};
 
-use super::{Applets, Message, Owner, Shown, Ui, step};
+use super::{Applets, Message, Owner, Shown, Ui, move_placed, step};
 
 struct ScanHarness {
     applets: Applets,
@@ -266,4 +266,117 @@ fn dock_apps_applet_settings_shows_opt_in_force_quit_switch() {
     );
     app.press("Show Force Quit");
     assert_eq!(app.with(|harness| harness.chosen), 1);
+}
+
+#[test]
+fn move_placed_ignores_removed_instance_instead_of_resurrecting_it() {
+    let mut lanes = placed(&[(0, "clock"), (1, "tray")]);
+    move_placed(&mut lanes, "removed".to_owned(), 1, 0);
+    assert_eq!(
+        lanes,
+        placed(&[(0, "clock"), (1, "tray")]),
+        "a drop for an already-removed applet instance must not reinsert it"
+    );
+
+    move_placed(&mut lanes, "clock".to_owned(), 1, 0);
+    assert_eq!(lanes, placed(&[(1, "clock"), (1, "tray")]));
+}
+
+#[derive(Clone)]
+enum CancelMsg {
+    Placed(meridian_toolkit::Placed),
+    Reorder(meridian_toolkit::ReorderEvent<String>),
+    Hide,
+    Display(usize),
+}
+
+struct ReorderCancelHarness {
+    applets: Applets,
+    ui: Ui,
+    groups: Vec<Vec<meridian_toolkit::ReorderItem<String>>>,
+    handle: Option<meridian_toolkit::Placed>,
+}
+
+impl App for ReorderCancelHarness {
+    type Message = CancelMsg;
+
+    fn update(&mut self, message: Self::Message) {
+        match message {
+            CancelMsg::Placed(place) => self.handle = Some(place),
+            CancelMsg::Reorder(event) => {
+                self.applets.reorder.update(&event, &self.groups);
+            }
+            CancelMsg::Hide => self.applets.showing(false),
+            CancelMsg::Display(at) => {
+                self.applets.update(
+                    &self.ui,
+                    &Shown::Applets(Owner::Panel, Message::Display(at)),
+                );
+            }
+        }
+    }
+
+    fn body(&self, _cx: &Context) -> Body<Self::Message> {
+        use meridian_toolkit::{WidgetLayout, drag_handle};
+
+        let handle = drag_handle()
+            .min_size(120.0, 44.0)
+            .on_placed(CancelMsg::Placed);
+        let card = self
+            .applets
+            .reorder
+            .card(0, [("clock".to_owned(), handle)], CancelMsg::Reorder);
+        Body::page(Page::new(card))
+    }
+}
+
+#[test]
+fn hiding_page_or_switching_display_cancels_active_reorder() {
+    use meridian_toolkit::ReorderItem;
+
+    let shown_sender = AppDriver::new(|sender| ScanHarness {
+        applets: Applets::new(Owner::Panel, &sender),
+        ui: Ui::default(),
+        captured_looks: Vec::new(),
+        deliver_found: false,
+    })
+    .sender();
+    let mut app = AppDriver::with_size(320.0, 200.0, |_| {
+        let mut applets = Applets::new(Owner::Panel, &shown_sender);
+        applets.shown = true;
+        ReorderCancelHarness {
+            applets,
+            ui: Ui::default(),
+            groups: vec![vec![ReorderItem::movable("clock".to_owned())]],
+            handle: None,
+        }
+    });
+    let start_drag = |app: &mut AppDriver<ReorderCancelHarness>| {
+        let place = app.with(|h| h.handle).expect("handle placed");
+        let cx = place.x + place.width * 0.5;
+        let cy = place.y + place.height * 0.5;
+        app.pointer_move(cx, cy);
+        app.pointer_down(cx, cy);
+        app.pointer_move(cx, cy + 16.0);
+        assert_eq!(
+            app.with(|h| h.applets.reorder.dragging().cloned()),
+            Some("clock".to_owned())
+        );
+    };
+
+    start_drag(&mut app);
+    app.send(CancelMsg::Hide);
+    assert!(
+        app.with(|h| h.applets.reorder.dragging().is_none()),
+        "leaving the applets page must cancel any active drag"
+    );
+    app.pointer_up();
+
+    start_drag(&mut app);
+    app.send(CancelMsg::Display(1));
+    assert!(
+        app.with(|h| h.applets.reorder.dragging().is_none()),
+        "switching the selected display must cancel any active drag"
+    );
+    app.pointer_up();
 }
