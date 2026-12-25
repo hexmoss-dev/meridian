@@ -151,3 +151,63 @@ fn disk_cache_falls_back_on_corrupt_truncated_wrong_version_and_oversized() {
         );
     }
 }
+
+#[test]
+fn ensure_cache_dir_warns_when_set_permissions_fails_and_tightens_existing_dir() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct WarningCounter(Arc<AtomicUsize>);
+
+    impl tracing::Subscriber for WarningCounter {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() == tracing::Level::WARN
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let owned_dir = root.path().join("existing");
+    fs::create_dir(&owned_dir).unwrap();
+    fs::set_permissions(&owned_dir, Permissions::from_mode(0o755)).unwrap();
+
+    let warnings = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(WarningCounter(Arc::clone(&warnings)), || {
+        ensure_cache_dir(&owned_dir).unwrap();
+    });
+    assert_eq!(
+        fs::metadata(&owned_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(warnings.load(Ordering::Relaxed), 0);
+
+    let unowned = Path::new("/");
+    if fs::set_permissions(unowned, Permissions::from_mode(0o700)).is_err() {
+        tracing::subscriber::with_default(WarningCounter(Arc::clone(&warnings)), || {
+            ensure_cache_dir(unowned).unwrap();
+        });
+        assert!(
+            warnings.load(Ordering::Relaxed) >= 1,
+            "ensure_cache_dir must emit a warning when set_permissions fails"
+        );
+    }
+}
