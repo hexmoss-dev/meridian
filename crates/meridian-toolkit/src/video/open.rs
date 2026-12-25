@@ -421,12 +421,12 @@ fn spawn_hls_worker(
     hls: meridian_media::stream::hls::HlsStream,
     pusher: crate::FramePusher,
     shared: Arc<SharedState>,
-    options: stream::HlsRunOptions,
+    options: stream::hls::HlsRunOptions,
 ) -> Result<(Sender<Command>, JoinHandle<()>), VideoError> {
     let (commands, rx) = mpsc::channel();
     let worker = thread::Builder::new()
         .name("meridian-hls".to_owned())
-        .spawn(move || stream::run_hls(hls, pusher, shared, rx, options))?;
+        .spawn(move || stream::hls::run_hls(hls, pusher, shared, rx, options))?;
     Ok((commands, worker))
 }
 
@@ -598,7 +598,7 @@ fn open_hls_player(
         hls,
         ctx.sink.pusher(),
         Arc::clone(&shared),
-        stream::HlsRunOptions {
+        stream::hls::HlsRunOptions {
             media_name: ctx.media_name.clone(),
             start_at: ctx.options.start_at,
             auto_play: false,
@@ -732,7 +732,7 @@ fn start_swapped_worker(
                 *hls,
                 inner.sink.pusher(),
                 Arc::clone(&inner.shared),
-                stream::HlsRunOptions {
+                stream::hls::HlsRunOptions {
                     media_name,
                     start_at,
                     auto_play,
