@@ -260,7 +260,7 @@ fn cursor_for_output(shell: &Shell, output: &Output) -> (cursor::CursorImage, Po
 struct PendingLamp {
     window: WindowId,
     range: Range<usize>,
-    along: f64,
+    layout: lamp::LampLayout,
 }
 
 struct Painter<'a> {
@@ -279,6 +279,7 @@ struct Painter<'a> {
     live_corner_scale: Option<f32>,
     covered_frames: Vec<(Rectangle<f64, Logical>, f64)>,
     promoted_popups: Vec<WlSurface>,
+    placed_glyphs: Vec<text::Placed>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -332,6 +333,7 @@ impl<'a> Painter<'a> {
             live_corner_scale: None,
             covered_frames: Vec::new(),
             promoted_popups: Vec::new(),
+            placed_glyphs: Vec::new(),
         }
     }
 
@@ -426,7 +428,7 @@ impl<'a> Painter<'a> {
         });
         let across = self.place.scale.x * stretch.0;
         let down = self.place.scale.y * stretch.1;
-        let mut placed = Vec::new();
+        self.placed_glyphs.clear();
         for run in &text.runs {
             let glyphs = text::Run {
                 foreground: straight(color),
@@ -448,7 +450,7 @@ impl<'a> Painter<'a> {
                 .glyphs
                 .place(self.renderer, glyphs, pens, bounds)
             {
-                Ok((more, _)) => placed.extend(more),
+                Ok((more, _)) => self.placed_glyphs.extend(more),
                 Err(error) if !error.is_device_lost() => {
                     tracing::warn!("cannot place a title's glyphs: {error}");
                 }
@@ -458,7 +460,7 @@ impl<'a> Painter<'a> {
         let color = self.target.color(color);
         let mut pieces = text.pieces.borrow_mut();
         let first = self.elements.len();
-        text::drawn(&placed, color, &mut pieces, &mut self.elements);
+        text::drawn(&self.placed_glyphs, color, &mut pieces, &mut self.elements);
         for element in &mut self.elements[first..] {
             element.alpha *= alpha;
         }

@@ -11,16 +11,29 @@ fn grey([red, green, blue, _]: [f32; 4]) -> bool {
     (red - green).abs() < 0.01 && (green - blue).abs() < 0.01
 }
 
-fn content(width: i32, title: &str, active: f32, buttons: [f32; 3]) -> Content {
-    Content {
+fn layout(width: i32, active: f32, buttons: [f32; 3]) -> BarLayout {
+    BarLayout {
         width,
-        title: title.to_owned(),
+        title_width: width,
         active,
         maximized: false,
         can_maximize: true,
         round: 1.0,
         buttons,
     }
+}
+
+fn draw_title<'a>(
+    titlebar: &'a mut Titlebar,
+    look: &Look,
+    width: i32,
+    title: &str,
+    active: f32,
+    buttons: [f32; 3],
+    typesetter: &Typesetter,
+) -> (Paint, Option<DrawnTitle<'a>>) {
+    titlebar.set_cached_title(1, title.to_owned());
+    titlebar.draw_cached(look, &layout(width, active, buttons), typesetter)
 }
 
 #[test]
@@ -47,8 +60,8 @@ fn a_title_starts_the_bar_and_is_cut_short_before_the_buttons() {
     let look = Look::default();
     let typesetter = Typesetter::default();
     let mut titlebar = Titlebar::default();
-    let (paint, title) = titlebar.draw(&look, &content(300, long, 1.0, [0.0; 3]), &typesetter);
-    let (title, _) = title.expect("a title");
+    let (paint, drawn) = draw_title(&mut titlebar, &look, 300, long, 1.0, [0.0; 3], &typesetter);
+    let title = drawn.expect("a title").title;
     let close = f64::from(paint.close.expect("a close button"));
     let end = title.at.x + title.text.size.w;
     assert!(end <= close - 7.0 - TITLE_SPACING, "{end} reaches {close}");
@@ -60,9 +73,16 @@ fn a_window_without_the_focus_dims_its_buttons_alone() {
     let typesetter = Typesetter::default();
     let mut titlebar = Titlebar::default();
     let mut drawn = |active: f32| {
-        let shown = content(400, "Between", active, [0.0; 3]);
-        let (paint, title) = titlebar.draw(&Look::default(), &shown, &typesetter);
-        let (_, ink) = title.expect("a title");
+        let (paint, title) = draw_title(
+            &mut titlebar,
+            &Look::default(),
+            400,
+            "Between",
+            active,
+            [0.0; 3],
+            &typesetter,
+        );
+        let ink = title.expect("a title").color;
         (paint.background, paint.symbols[0][3], ink)
     };
     let (behind, half, in_use) = (drawn(0.0), drawn(0.5), drawn(1.0));
@@ -76,9 +96,13 @@ fn a_title_is_written_once_for_a_focus_that_changes() {
     let typesetter = Typesetter::default();
     let mut titlebar = Titlebar::default();
     let mut written = |active: f32| {
-        titlebar.draw(
+        draw_title(
+            &mut titlebar,
             &Look::default(),
-            &content(400, "Once", active, [0.0; 3]),
+            400,
+            "Once",
+            active,
+            [0.0; 3],
             &typesetter,
         );
         titlebar.title.as_ref().map(|(written, _)| written.clone())
@@ -95,11 +119,8 @@ fn close_turns_red_under_the_pointer_and_pressed() {
     };
     let typesetter = Typesetter::default();
     let mut titlebar = Titlebar::default();
-    let mut painted = |buttons: [f32; 3]| {
-        titlebar
-            .draw(&look, &content(400, "", 1.0, buttons), &typesetter)
-            .0
-    };
+    let mut painted =
+        |buttons: [f32; 3]| draw_title(&mut titlebar, &look, 400, "", 1.0, buttons, &typesetter).0;
     let red = Style::new(Choices::default()).destructive;
     let (rest, under, pressed) = (
         painted([0.0; 3]),
@@ -143,9 +164,7 @@ fn colored_buttons_paint_active_hover_press_and_mute_when_unfocused() {
     let typesetter = Typesetter::default();
     let mut titlebar = Titlebar::default();
     let mut painted = |active: f32, buttons: [f32; 3]| {
-        titlebar
-            .draw(&look, &content(400, "", active, buttons), &typesetter)
-            .0
+        draw_title(&mut titlebar, &look, 400, "", active, buttons, &typesetter).0
     };
     let rest = painted(1.0, [0.0; 3]);
     let hovered = painted(1.0, [1.0; 3]);
@@ -225,4 +244,41 @@ fn non_maximizable_titlebar_omits_maximize_button_slot() {
         ),
         Some(WindowButton::Minimize)
     );
+}
+
+#[test]
+fn cached_title_tracks_metadata_generation_and_keeps_layout_at_target_width() {
+    let look = Look::default();
+    let typesetter = Typesetter::default();
+    let mut titlebar = Titlebar::default();
+    assert!(!titlebar.has_title_generation(1));
+    titlebar.set_cached_title(1, "Animated Resize Window Title".to_owned());
+    assert!(titlebar.has_title_generation(1));
+    assert!(!titlebar.has_title_generation(2));
+
+    let mut first_ptr = None;
+    for width in (320..=620).step_by(30) {
+        let layout = BarLayout {
+            width,
+            title_width: 620,
+            active: 1.0,
+            maximized: false,
+            can_maximize: true,
+            round: 1.0,
+            buttons: [0.0; 3],
+        };
+        let (_, shown) = titlebar.draw_cached(&look, &layout, &typesetter);
+        let drawn = shown.expect("title shown");
+        let (slot_start, slot_end) = drawn.slot;
+        assert!(slot_end > slot_start);
+        let ptr = std::ptr::from_ref(drawn.title);
+        if let Some(expected) = first_ptr {
+            assert_eq!(
+                ptr, expected,
+                "target-width layout must stay cached at width={width}"
+            );
+        } else {
+            first_ptr = Some(ptr);
+        }
+    }
 }

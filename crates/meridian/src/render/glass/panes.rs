@@ -32,6 +32,9 @@ pub(super) const MAX_SPARE_PIXELS: i64 = 3_000_000;
 // Pixel bucket granularity for stretched app backdrops (Overview enter/exit)
 // so growing cards allocate once per 64 px step without inflating peak VRAM.
 const STRETCHED_BACKDROP_BUCKET: i32 = 64;
+// Pixel bucket granularity for growing or interactively resized app backdrops
+// (matching canvas TILE_STEP = 128) so drags allocate 1-2 times instead of per step.
+const RESIZE_BACKDROP_BUCKET: i32 = 128;
 // Grace period before shrinking an oversized app-window backdrop so Overview
 // enter/exit and transient resizes avoid VM_BIND reallocations.
 const SHRINK_AFTER: Duration = Duration::from_secs(5);
@@ -65,6 +68,7 @@ pub struct Panes {
     pub(super) gauges: HashMap<Id, Gauge>,
     pub(super) tints: HashMap<Id, Gauge>,
     pub(super) index_by_id: HashMap<Id, usize>,
+    pub(super) tracks_scratch: bool,
 }
 
 impl Panes {
@@ -77,8 +81,7 @@ impl Panes {
             .min()
     }
 
-    /// When the backdrop of glass gone is let go of, if one is kept.
-    pub fn spare_until(&self) -> Option<Instant> {
+    pub(super) fn own_spare_until(&self) -> Option<Instant> {
         self.spare
             .iter()
             .map(|(_, since)| *since + SPARE_FOR)
@@ -91,18 +94,43 @@ impl Panes {
             .min()
     }
 
-    /// Lets go of the backdrop of glass gone once it was kept its while.
-    pub fn let_go_of_spare(&mut self, now: Instant) {
+    /// When the backdrop of glass gone is let go of, if one is kept.
+    pub fn spare_until(&self) -> Option<Instant> {
+        let scratch = self
+            .tracks_scratch
+            .then(super::scratch_spare_until)
+            .flatten();
+        [self.own_spare_until(), scratch]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    pub(super) fn let_go_of_own_spare(&mut self, now: Instant) {
         self.spare
             .retain(|(_, since)| now.saturating_duration_since(*since) < SPARE_FOR);
         self.atlases.retain(|scratch| {
             scratch.in_use || now.saturating_duration_since(scratch.last_used) < SPARE_FOR
         });
+        if self.surfaces.is_empty() && self.spare.is_empty() && self.atlases.is_empty() {
+            self.solid_cache.clear();
+        }
+    }
+
+    /// Lets go of the backdrop of glass gone once it was kept its while.
+    pub fn let_go_of_spare(&mut self, now: Instant) {
+        self.let_go_of_own_spare(now);
+        super::let_go_of_scratch_spare(now);
+    }
+
+    pub(super) fn let_go_of_own_spare_at_once(&mut self) {
+        self.spare.clear();
+        self.atlases.retain(|scratch| scratch.in_use);
     }
 
     pub fn let_go_of_spare_at_once(&mut self) {
-        self.spare.clear();
-        self.atlases.retain(|scratch| scratch.in_use);
+        self.let_go_of_own_spare_at_once();
+        super::let_go_of_scratch_spare_at_once();
     }
 
     /// Drops all cached glass backdrops, gauges, and tints.
@@ -112,9 +140,7 @@ impl Panes {
         self.tints.clear();
     }
 
-    /// Drops cached glass backdrops, pane slots, spares, and solid textures
-    /// while keeping luminance gauges and window tint samplers intact.
-    pub fn clear_backdrops(&mut self) {
+    pub(super) fn clear_own_backdrops(&mut self) {
         self.surfaces.clear();
         self.atlas_surfaces.clear();
         self.atlases.clear();
@@ -122,6 +148,37 @@ impl Panes {
         self.spare.clear();
         self.solid_cache.clear();
         self.index_by_id.clear();
+    }
+
+    /// Drops cached glass backdrops, pane slots, spares, and solid textures
+    /// while keeping luminance gauges and window tint samplers intact.
+    pub fn clear_backdrops(&mut self) {
+        self.clear_own_backdrops();
+        super::clear_scratch_panes();
+    }
+
+    pub(super) fn retain_for_device(&mut self, renderer: &Renderer) {
+        let device = renderer.device();
+        let stale = self.spare.iter().any(|(b, _)| !b.behind().0.on(device))
+            || self
+                .surfaces
+                .values()
+                .any(|g| !g.backdrop.behind().0.on(device))
+            || self.solid_cache.values().any(|t| !t.on(device))
+            || self.atlases.iter().any(|a| !a.atlas.blurred().on(device));
+        if stale {
+            self.clear_own_backdrops();
+        }
+    }
+
+    pub(super) fn release_scratch(&mut self, now: Instant) {
+        let surfaces = std::mem::take(&mut self.surfaces);
+        for (_, glazed) in surfaces {
+            self.keep(glazed.backdrop, now);
+        }
+        self.atlas_surfaces.clear();
+        self.slots.clear();
+        self.refresh_atlas_usage(now);
     }
 
     pub(super) fn refresh_atlas_usage(&mut self, now: Instant) {
@@ -331,6 +388,7 @@ impl Panes {
                 allow_oversize: false,
                 intra_window: false,
                 stretched: false,
+                resizing: false,
                 last_within: None,
                 min_backdrop: None,
                 now: Instant::now(),
@@ -353,15 +411,19 @@ impl Panes {
         let fits_size =
             backdrop.area.size.w >= ctx.needed.size.w && backdrop.area.size.h >= ctx.needed.size.h;
         let within_ratio = pixels(backdrop.area) <= 4 * pixels(ctx.needed);
-        let in_grace = glazed
-            .oversized_since
-            .is_none_or(|since| ctx.now.saturating_duration_since(since) < SHRINK_AFTER);
-        let oversize_ok = ctx.allow_oversize && fits_size && (within_ratio || in_grace);
+        let in_grace = ctx.resizing
+            || glazed
+                .oversized_since
+                .is_none_or(|since| ctx.now.saturating_duration_since(since) < SHRINK_AFTER);
+        let oversize_ok =
+            (ctx.allow_oversize || ctx.resizing) && fits_size && (within_ratio || in_grace);
         let within_whole = ctx.whole.contains_rect(backdrop.area);
         if backdrop.area.contains_rect(ctx.needed) && (within_whole || oversize_ok) {
             backdrop.set_blur(renderer, ctx.blur)?;
             glazed.oversized_since = if within_whole && within_ratio {
                 None
+            } else if ctx.resizing {
+                Some(ctx.now)
             } else {
                 glazed.oversized_since.or(Some(ctx.now))
             };
@@ -386,6 +448,8 @@ impl Panes {
         backdrop.set_blur(renderer, ctx.blur)?;
         glazed.oversized_since = if ctx.whole.contains_rect(area) && within_ratio {
             None
+        } else if ctx.resizing {
+            Some(ctx.now)
         } else {
             glazed.oversized_since.or(Some(ctx.now))
         };
@@ -419,25 +483,16 @@ impl Panes {
             backdrop.set_blur(renderer, ctx.blur)?;
             backdrop
         } else {
-            let (alloc_whole, min_backdrop) = if ctx.allow_oversize && ctx.stretched {
-                let bounds = ctx.move_bounds.merge(ctx.whole).merge(ctx.needed);
-                let bucket = stretched_bucket(ctx.needed.size, bounds.size);
-                let min = ctx.min_backdrop.map_or(bucket, |prev| {
-                    Size::from((prev.w.max(bucket.w), prev.h.max(bucket.h)))
-                });
-                (bounds, Some(min))
-            } else {
-                (ctx.whole, ctx.min_backdrop)
-            };
+            let bounds = allocation_bounds(ctx, prev_area);
             Backdrop::with_format(
                 renderer,
                 backdrop_area(
                     ctx.needed,
-                    alloc_whole,
+                    bounds.whole,
                     ctx.blur,
-                    prev_area,
+                    bounds.prev_area,
                     ctx.intra_window,
-                    min_backdrop,
+                    bounds.min_backdrop,
                 ),
                 ctx.blur,
                 ctx.fourcc,
@@ -460,7 +515,8 @@ impl Panes {
     }
 
     fn spare_for(&mut self, ctx: FitContext) -> Option<Backdrop> {
-        let max_ratio = if ctx.allow_oversize { 4 } else { 2 };
+        let allow_oversize = ctx.allow_oversize || ctx.resizing;
+        let max_ratio = if allow_oversize { 4 } else { 2 };
         let needed_px = pixels(ctx.needed);
         let best = self
             .spare
@@ -469,7 +525,7 @@ impl Panes {
             .filter(|(_, (spare, _))| {
                 matches_backdrop(spare, ctx.blur, ctx.fourcc)
                     && spare.area.contains_rect(ctx.needed)
-                    && (ctx.whole.contains_rect(spare.area) || ctx.allow_oversize)
+                    && (ctx.whole.contains_rect(spare.area) || allow_oversize)
                     && pixels(spare.area) <= max_ratio * needed_px
             })
             .min_by_key(|(_, (spare, _))| pixels(spare.area))
@@ -477,7 +533,7 @@ impl Panes {
         if let Some(idx) = best {
             return Some(self.spare.swap_remove(idx).0);
         }
-        let move_bounds = if ctx.allow_oversize {
+        let move_bounds = if allow_oversize {
             ctx.move_bounds.merge(ctx.whole).merge(ctx.needed)
         } else {
             ctx.whole
@@ -494,7 +550,7 @@ impl Panes {
                 }
                 let area =
                     moved_over(spare.area.size, ctx.needed, ctx.whole, ctx.blur).or_else(|| {
-                        ctx.allow_oversize.then(|| {
+                        allow_oversize.then(|| {
                             moved_over(spare.area.size, ctx.needed, move_bounds, ctx.blur)
                                 .unwrap_or_else(|| Rectangle::new(ctx.needed.loc, spare.area.size))
                         })
@@ -701,16 +757,65 @@ pub(super) fn pixels(area: Rectangle<i32, Physical>) -> i64 {
     i64::from(area.size.w) * i64::from(area.size.h)
 }
 
-fn stretched_bucket(
-    needed: Size<i32, Physical>,
-    bounds: Size<i32, Physical>,
-) -> Size<i32, Physical> {
-    let bucket = |len: i32, max: i32| {
-        (((len.max(1) + STRETCHED_BACKDROP_BUCKET - 1) / STRETCHED_BACKDROP_BUCKET)
-            * STRETCHED_BACKDROP_BUCKET)
-            .min(max.max(1))
-    };
-    Size::from((bucket(needed.w, bounds.w), bucket(needed.h, bounds.h)))
+fn bucket_axis(len: i32, max: i32, step: i32) -> i32 {
+    (((len.max(1) + step - 1) / step) * step).min(max.max(1))
+}
+
+struct AllocationBounds {
+    whole: Rectangle<i32, Physical>,
+    min_backdrop: Option<Size<i32, Physical>>,
+    prev_area: Option<Rectangle<i32, Physical>>,
+}
+
+fn allocation_bounds(
+    ctx: FitContext,
+    prev_area: Option<Rectangle<i32, Physical>>,
+) -> AllocationBounds {
+    let allow_oversize = ctx.allow_oversize || ctx.resizing;
+    if ctx.allow_oversize && ctx.stretched && !ctx.resizing {
+        let bounds = ctx.move_bounds.merge(ctx.whole).merge(ctx.needed);
+        let bucket = Size::from((
+            bucket_axis(ctx.needed.size.w, bounds.size.w, STRETCHED_BACKDROP_BUCKET),
+            bucket_axis(ctx.needed.size.h, bounds.size.h, STRETCHED_BACKDROP_BUCKET),
+        ));
+        let min = ctx.min_backdrop.map_or(bucket, |prev| {
+            Size::from((prev.w.max(bucket.w), prev.h.max(bucket.h)))
+        });
+        return AllocationBounds {
+            whole: bounds,
+            min_backdrop: Some(min),
+            prev_area,
+        };
+    }
+    let growing_w = prev_area.is_some_and(|prev| ctx.needed.size.w > prev.size.w);
+    let growing_h = prev_area.is_some_and(|prev| ctx.needed.size.h > prev.size.h);
+    if allow_oversize && (ctx.resizing || growing_w || growing_h) {
+        let bounds = ctx.move_bounds.merge(ctx.whole).merge(ctx.needed);
+        let w = if ctx.resizing || growing_w {
+            bucket_axis(ctx.needed.size.w, bounds.size.w, RESIZE_BACKDROP_BUCKET)
+        } else {
+            ctx.needed.size.w
+        };
+        let h = if ctx.resizing || growing_h {
+            bucket_axis(ctx.needed.size.h, bounds.size.h, RESIZE_BACKDROP_BUCKET)
+        } else {
+            ctx.needed.size.h
+        };
+        let bucket = Size::from((w, h));
+        let min = ctx.min_backdrop.map_or(bucket, |prev| {
+            Size::from((prev.w.max(bucket.w), prev.h.max(bucket.h)))
+        });
+        return AllocationBounds {
+            whole: bounds,
+            min_backdrop: Some(min),
+            prev_area: None,
+        };
+    }
+    AllocationBounds {
+        whole: ctx.whole,
+        min_backdrop: ctx.min_backdrop,
+        prev_area,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -723,6 +828,7 @@ pub(super) struct FitContext {
     pub(super) allow_oversize: bool,
     pub(super) intra_window: bool,
     pub(super) stretched: bool,
+    pub(super) resizing: bool,
     pub(super) last_within: Option<Rectangle<i32, Physical>>,
     pub(super) min_backdrop: Option<Size<i32, Physical>>,
     pub(super) now: Instant,

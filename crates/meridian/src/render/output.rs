@@ -35,11 +35,6 @@ pub fn output_elements(
     cursor: bool,
     blackout: Option<&[WindowId]>,
 ) -> Painted {
-    let dimmed: Vec<f32> = shell
-        .windows
-        .iter()
-        .map(|window| window.dimmed.value(now) as f32)
-        .collect();
     let place = Place::of(output);
     assets.glyphs.prepare(shell.desktop.look.hinting);
     assets.theme_icons.prepare(&shell.desktop.look.icon_theme);
@@ -104,7 +99,6 @@ pub fn output_elements(
             scratchpad_pane: &shell.scratchpad.pane,
             glass: shell.desktop.glass,
         },
-        dimmed,
         &mut under_glass,
     );
     painter.paint_overview_backdrop(output, shell, bounds);
@@ -166,7 +160,7 @@ fn resolve_lamp_backdrops(
                 output,
                 target,
                 place,
-                (entry.along, now),
+                (&entry.layout, now),
                 (optics, clear, glass),
                 entry.range,
                 elements,
@@ -200,6 +194,9 @@ impl Painter<'_> {
         windows_ids: &[WindowId],
         above: Option<WindowId>,
     ) {
+        if gone.is_empty() {
+            return;
+        }
         let stays = |closing: &&Closing| match closing.under {
             Some(id) if windows_ids.contains(&id) => Some(id) == above,
             _ => above.is_none(),
@@ -253,15 +250,19 @@ impl Painter<'_> {
             self.layers_parts(output, &[Layer::Top], shell, LayerParts::SurfacesOnly);
         }
         // Under the scratchpad's glass, out of reach while it is called up.
+        let under = shell.layers_under_scratchpad(output);
+        if under.is_empty() {
+            return Vec::new();
+        }
         let before = self.elements.len();
-        self.layers(output, shell.layers_under_scratchpad(output), shell);
+        self.layers(output, under, shell);
         self.elements.drain(before..).collect()
     }
 
     fn paint_window_entry(
         &mut self,
         output: &Output,
-        (window, dimmed): (&mut Window, f32),
+        window: &mut Window,
         (workspaces, streams, overview): (
             &crate::workspaces::Workspaces,
             &crate::stream_workspaces::Streams,
@@ -270,6 +271,7 @@ impl Painter<'_> {
         (selected, glass): (Option<(WindowId, Pose)>, bool),
     ) {
         let now = self.now;
+        let dimmed = window.dimmed.value(now) as f32;
         let spread = overview.and_then(|open| open.pose(window.id, now, window.pose(now)));
         let stream = streams.of_surface(window.wl_surface());
         if let (Some(pose), Some(overview)) = (spread, overview) {
@@ -300,11 +302,53 @@ impl Painter<'_> {
         self.window_on_workspace(window, dimmed, output, offset, opacity);
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "paints one ordered window with its surrounding leaving, snapping, closing, and scratchpad elements"
+    )]
+    fn paint_ordered_window(
+        &mut self,
+        output: &Output,
+        window: &mut Window,
+        (leaving, gone, windows_ids, snapping): (
+            &[Leaving],
+            &[Closing],
+            &[WindowId],
+            Option<&Snapping>,
+        ),
+        (workspaces, streams, overview): (
+            &crate::workspaces::Workspaces,
+            &crate::stream_workspaces::Streams,
+            Option<&Overview>,
+        ),
+        (selected, glass): (Option<(WindowId, Pose)>, bool),
+        scratchpad: &mut Option<(&Id, f32)>,
+        under_glass: &mut Vec<OutputElement>,
+    ) {
+        if window.workspace != SCRATCHPAD
+            && let Some(pane) = scratchpad.take()
+        {
+            self.covered_frames.clear();
+            self.glass_across(output, pane, glass);
+            self.elements.append(under_glass);
+        }
+        self.leaving_over(leaving, Some(window.id));
+        self.paint_window_entry(
+            output,
+            window,
+            (workspaces, streams, overview),
+            (selected, glass),
+        );
+        if let Some(snapping) = snapping.filter(|snapping| snapping.window == window.id) {
+            self.snap_preview(snapping, glass);
+        }
+        self.closings_under(gone, windows_ids, Some(window.id));
+    }
+
     fn paint_windows(
         &mut self,
         output: &Output,
         scene: SceneWindows<'_>,
-        dimmed: Vec<f32>,
         under_glass: &mut Vec<OutputElement>,
     ) {
         let now = self.now;
@@ -319,7 +363,11 @@ impl Painter<'_> {
             scratchpad_pane,
             glass,
         } = scene;
-        let windows_ids: Vec<WindowId> = windows.iter().map(|window| window.id).collect();
+        let windows_ids: Vec<WindowId> = if gone.is_empty() {
+            Vec::new()
+        } else {
+            windows.iter().map(|window| window.id).collect()
+        };
         let selected = selected_in_overview(overview, windows, now);
         if let Some(overview) = overview
             && let Some(id) = overview.title_window()
@@ -336,25 +384,34 @@ impl Painter<'_> {
         let mut scratchpad = workspaces
             .scratchpad_shown(&output.name(), now)
             .map(|alpha| (scratchpad_pane, alpha));
-        for (window, dimmed) in order_windows(windows, dimmed, overview, selected, now) {
-            if window.workspace != SCRATCHPAD
-                && let Some(pane) = scratchpad.take()
-            {
-                self.covered_frames.clear();
-                self.glass_across(output, pane, glass);
-                self.elements.append(under_glass);
+        let needs_sort = overview.is_some()
+            || windows
+                .iter()
+                .any(|window| window.workspace == SCRATCHPAD || window.minimized);
+        if needs_sort {
+            for window in order_windows(windows, overview, selected, now) {
+                self.paint_ordered_window(
+                    output,
+                    window,
+                    (leaving, gone, &windows_ids, snapping),
+                    (workspaces, streams, overview),
+                    (selected, glass),
+                    &mut scratchpad,
+                    under_glass,
+                );
             }
-            self.leaving_over(leaving, Some(window.id));
-            self.paint_window_entry(
-                output,
-                (window, dimmed),
-                (workspaces, streams, overview),
-                (selected, glass),
-            );
-            if let Some(snapping) = snapping.filter(|snapping| snapping.window == window.id) {
-                self.snap_preview(snapping, glass);
+        } else {
+            for window in windows.iter_mut().rev() {
+                self.paint_ordered_window(
+                    output,
+                    window,
+                    (leaving, gone, &windows_ids, snapping),
+                    (workspaces, streams, overview),
+                    (selected, glass),
+                    &mut scratchpad,
+                    under_glass,
+                );
             }
-            self.closings_under(gone, &windows_ids, Some(window.id));
         }
         if let Some(pane) = scratchpad {
             self.glass_across(output, pane, glass);
@@ -389,19 +446,18 @@ fn selected_in_overview(
 
 fn order_windows<'a>(
     windows: &'a mut [Window],
-    dimmed: Vec<f32>,
     overview: Option<&Overview>,
     selected: Option<(WindowId, Pose)>,
     now: Instant,
-) -> Vec<(&'a mut Window, f32)> {
+) -> Vec<&'a mut Window> {
     // Minimizing, windows go over the ones left shown, which the focus
     // passing to them raised; a window dragged in the overview, or going
     // into a workspace's picture, goes over them all, and the one selected
     // there over the rest, with its highlight.
     let above = |id| overview.is_some_and(|overview| overview.above(id, now));
     let lifted = |id| selected.is_some_and(|(selected, _)| selected == id);
-    let mut order: Vec<_> = windows.iter_mut().zip(dimmed).rev().collect();
-    order.sort_by_key(|(window, _)| {
+    let mut order: Vec<_> = windows.iter_mut().rev().collect();
+    order.sort_by_key(|window| {
         (
             !above(window.id),
             !lifted(window.id),

@@ -193,6 +193,18 @@ fn every_pixel_the_bent_window_shows_is_in_a_band() {
     }
 }
 
+fn lamp_elements(
+    lamp: &Lamp,
+    place: Place,
+    along: f64,
+    now: Instant,
+    conversion: Option<Conversion>,
+) -> (Vec<OutputElement>, LampLayout) {
+    let mut elements = Vec::new();
+    let layout = lamp.append_elements(place, along, now, conversion, &mut elements);
+    (elements, layout)
+}
+
 #[test]
 fn opaque_and_glass_disabled_windows_stay_on_single_texture_lamp_shader() {
     let mut renderer = renderer::open_test_software();
@@ -205,7 +217,7 @@ fn opaque_and_glass_disabled_windows_stay_on_single_texture_lamp_shader() {
     // Opaque window (zero behind_window panes) stays on single-texture lamp.
     let opaque_lamp = Lamp::new(sidebar_snapshot(&mut renderer, frame, 1.0, false), icon);
     assert!(!opaque_lamp.has_backdrop());
-    let sdr_bands = opaque_lamp.elements(place, 0.35, now, None);
+    let (sdr_bands, _) = lamp_elements(&opaque_lamp, place, 0.35, now, None);
     assert!(!sdr_bands.is_empty());
     for band in &sdr_bands {
         assert_eq!(band.kind(), lamp::SHADER.name);
@@ -218,7 +230,7 @@ fn opaque_and_glass_disabled_windows_stay_on_single_texture_lamp_shader() {
         ));
     }
     let hdr = Target::of(Description::hdr(0.013, 427.0, 203.0));
-    let hdr_bands = opaque_lamp.elements(place, 0.35, now, hdr.sdr);
+    let (hdr_bands, _) = lamp_elements(&opaque_lamp, place, 0.35, now, hdr.sdr);
     assert!(
         hdr_bands
             .iter()
@@ -228,7 +240,7 @@ fn opaque_and_glass_disabled_windows_stay_on_single_texture_lamp_shader() {
     // When glass is disabled, even a sidebar lamp stays on single-texture lamp with zero backdrop allocations.
     let mut glass_lamp = Lamp::new(sidebar_snapshot(&mut renderer, frame, 1.0, true), icon);
     assert!(glass_lamp.has_backdrop());
-    let mut elements = glass_lamp.elements(place, 0.35, now, None);
+    let (mut elements, layout) = lamp_elements(&glass_lamp, place, 0.35, now, None);
     let count = elements.len();
     elements.push(Element::new(
         Id::new(),
@@ -240,7 +252,7 @@ fn opaque_and_glass_disabled_windows_stay_on_single_texture_lamp_shader() {
         &output,
         &Target::SDR,
         place,
-        (0.35, now),
+        (&layout, now),
         (Optics::default(), [0.0, 0.0, 0.0, 1.0], false),
         0..count,
         &mut elements,
@@ -281,7 +293,7 @@ fn sample_wallpaper_lamp(
         clarity: 0.25,
         ..Optics::default()
     };
-    let mut elements = lamp.elements(place, 0.35, now, None);
+    let (mut elements, layout) = lamp_elements(lamp, place, 0.35, now, None);
     let count = elements.len();
     elements
         .extend(wallpaper::elements(renderer, uploaded, output, wp, None, bounds, None).unwrap());
@@ -290,7 +302,7 @@ fn sample_wallpaper_lamp(
         output,
         &Target::SDR,
         place,
-        (0.35, now),
+        (&layout, now),
         (optics, wp.primary, true),
         0..count,
         &mut elements,
@@ -392,7 +404,7 @@ fn lamp_backdrop_samples_live_changing_window_behind_warping_sidebar() {
     let page_px = warped_point(&lamp, place, 0.35, now, (300.0, 80.0));
     let lower_id = Id::new();
 
-    let mut elements = lamp.elements(place, 0.35, now, None);
+    let (mut elements, layout) = lamp_elements(&lamp, place, 0.35, now, None);
     let range = 0..elements.len();
     elements.push(Element::new(
         lower_id,
@@ -404,7 +416,7 @@ fn lamp_backdrop_samples_live_changing_window_behind_warping_sidebar() {
         &output,
         &Target::SDR,
         place,
-        (0.35, now),
+        (&layout, now),
         (optics, [0.0, 0.0, 0.0, 1.0], true),
         range,
         &mut elements,
@@ -414,7 +426,7 @@ fn lamp_backdrop_samples_live_changing_window_behind_warping_sidebar() {
     let page_red = render_and_pixel(&mut renderer, size, elements, [0.0; 4], page_px);
     assert!(sidebar_red[0] > sidebar_red[2] + 80, "{sidebar_red:?}");
 
-    let mut elements = lamp.elements(place, 0.35, now, None);
+    let (mut elements, layout) = lamp_elements(&lamp, place, 0.35, now, None);
     let range = 0..elements.len();
     elements.push(Element::new(
         lower_id,
@@ -426,7 +438,7 @@ fn lamp_backdrop_samples_live_changing_window_behind_warping_sidebar() {
         &output,
         &Target::SDR,
         place,
-        (0.35, now),
+        (&layout, now),
         (optics, [0.0, 0.0, 0.0, 1.0], true),
         range,
         &mut elements,
@@ -466,7 +478,7 @@ fn lamp_backdrop_works_on_hdr_converted_output() {
     let sidebar_px = warped_point(&lamp, place, 0.35, now, (100.0, 80.0));
     let bg_id = Id::new();
 
-    let mut els = lamp.elements(place, 0.35, now, hdr.sdr);
+    let (mut els, layout) = lamp_elements(&lamp, place, 0.35, now, hdr.sdr);
     let range = 0..els.len();
     els.push(Element::new(
         bg_id,
@@ -478,7 +490,7 @@ fn lamp_backdrop_works_on_hdr_converted_output() {
         &output,
         &hdr,
         place,
-        (0.35, now),
+        (&layout, now),
         (optics, hdr.color([0.0, 0.0, 0.0, 1.0]), true),
         range.clone(),
         &mut els,
@@ -491,7 +503,7 @@ fn lamp_backdrop_works_on_hdr_converted_output() {
     );
     let hdr_red = render_and_pixel(&mut renderer, size, els, [0.0; 4], sidebar_px);
 
-    let mut els = lamp.elements(place, 0.35, now, hdr.sdr);
+    let (mut els, layout) = lamp_elements(&lamp, place, 0.35, now, hdr.sdr);
     let range = 0..els.len();
     els.push(Element::new(
         bg_id,
@@ -503,7 +515,7 @@ fn lamp_backdrop_works_on_hdr_converted_output() {
         &output,
         &hdr,
         place,
-        (0.35, now),
+        (&layout, now),
         (optics, hdr.color([0.0, 0.0, 0.0, 1.0]), true),
         range,
         &mut els,
@@ -561,5 +573,157 @@ fn lamp_backdrop_works_on_rotated_hidpi_output() {
     assert!(
         rot_page[1] > 180 && rot_page[0] < 60 && rot_page[2] < 80,
         "rotated 2.0x HiDPI opaque green page must stay intact: {rot_page:?}"
+    );
+}
+
+fn top_half_pane_snapshot(renderer: &mut Renderer, frame: Rectangle<i32, Logical>) -> Snapshot {
+    let texture = renderer::texture(renderer, "lamp-top-half", (400, 240)).unwrap();
+    scene::draw_into(
+        renderer,
+        &texture,
+        vec![
+            Element::new(
+                Id::new(),
+                Rectangle::new((0, 0).into(), (400, 120).into()),
+                Draw::Solid([0.12 * 0.25, 0.14 * 0.25, 0.18 * 0.25, 0.25]),
+            ),
+            Element::new(
+                Id::new(),
+                Rectangle::new((0, 120).into(), (400, 120).into()),
+                Draw::Solid([0.10, 0.85, 0.20, 1.0]),
+            ),
+        ],
+        (400, 240).into(),
+        Transform::Normal,
+        [0.0; 4],
+    )
+    .unwrap();
+    Snapshot::for_test(
+        texture,
+        Pose::at(frame, false),
+        Rectangle::from_size(frame.size),
+        LampBackdrop {
+            panes: vec![BackdropPane {
+                rect: Rectangle::new((0.0, 0.0).into(), (400.0, 120.0).into()),
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 4,
+            }],
+            clip: Some((
+                Rectangle::new((0.0, 0.0).into(), (400.0, 240.0).into()),
+                [0.0; 4],
+            )),
+        },
+    )
+}
+
+#[test]
+fn lamp_only_uses_backdrop_shader_on_strips_overlapping_glass_panes() {
+    let mut renderer = renderer::open_test_software();
+    let output = test_output("TEST-LAMP-PARTIAL", (800, 500), Transform::Normal, 1.0);
+    let place = Place::of(&output);
+    let now = Instant::now();
+    let frame = Rectangle::new((200, 40).into(), (400, 240).into());
+    let icon = Rectangle::new((100.0, 440.0).into(), (40.0, 40.0).into());
+    let size: Size<i32, Physical> = (800, 500).into();
+    let bounds = Rectangle::from_size((800, 500).into());
+    let uploaded = wallpaper::Uploaded::default();
+    let optics = Optics {
+        clarity: 0.25,
+        ..Optics::default()
+    };
+
+    let mut lamp = Lamp::new(top_half_pane_snapshot(&mut renderer, frame), icon);
+
+    // Frame 1: over a lower window, only strips overlapping the top-half glass pane upgrade.
+    let (mut elements, layout) = lamp_elements(&lamp, place, 0.35, now, None);
+    let pane_bounds = lamp
+        .warped_backdrop_bounds(&layout, place.scale)
+        .live
+        .expect("top-half warped bounds");
+    let count = elements.len();
+    elements.push(Element::new(
+        Id::new(),
+        Rectangle::from_size(size),
+        Draw::Solid([0.9, 0.1, 0.1, 1.0]),
+    ));
+    lamp.resolve_live_backdrop(
+        &mut renderer,
+        &output,
+        &Target::SDR,
+        place,
+        (&layout, now),
+        (optics, [0.0, 0.0, 0.0, 1.0], true),
+        0..count,
+        &mut elements,
+    );
+    let (mut upgraded, mut plain) = (0usize, 0usize);
+    for band in &elements[..count] {
+        if band.geometry.overlaps(pane_bounds) {
+            assert_eq!(band.kind(), lamp_backdrop::SHADER.name);
+            upgraded += 1;
+        } else {
+            assert_eq!(
+                band.kind(),
+                lamp::SHADER.name,
+                "bottom-half strip {:?} outside pane {pane_bounds:?} must keep single-texture lamp shader",
+                band.geometry
+            );
+            plain += 1;
+        }
+    }
+    assert!(
+        upgraded > 0 && plain > 0,
+        "upgraded={upgraded} plain={plain}"
+    );
+    assert_eq!(lamp.backdrops.len(), 1);
+    let kept_tex = lamp.backdrops[0].backdrop.blurred().clone();
+
+    // Frame 2: single wallpaper fast-path frame must not evict self.backdrops.
+    let wp = solid_wallpaper([0.1, 0.2, 0.8, 1.0]);
+    let (mut wp_elements, wp_layout) = lamp_elements(&lamp, place, 0.35, now, None);
+    let wp_count = wp_elements.len();
+    wp_elements.extend(
+        wallpaper::elements(&mut renderer, &uploaded, &output, &wp, None, bounds, None).unwrap(),
+    );
+    lamp.resolve_live_backdrop(
+        &mut renderer,
+        &output,
+        &Target::SDR,
+        place,
+        (&wp_layout, now),
+        (optics, wp.primary, true),
+        0..wp_count,
+        &mut wp_elements,
+    );
+    assert_eq!(
+        lamp.backdrops.len(),
+        1,
+        "wallpaper fast-path frame must not evict dynamic OutputBackdrop"
+    );
+
+    // Frame 3: back over a lower window reuses the exact same OutputBackdrop texture.
+    let (mut elements, layout) = lamp_elements(&lamp, place, 0.35, now, None);
+    let count = elements.len();
+    elements.push(Element::new(
+        Id::new(),
+        Rectangle::from_size(size),
+        Draw::Solid([0.1, 0.8, 0.2, 1.0]),
+    ));
+    lamp.resolve_live_backdrop(
+        &mut renderer,
+        &output,
+        &Target::SDR,
+        place,
+        (&layout, now),
+        (optics, [0.0, 0.0, 0.0, 1.0], true),
+        0..count,
+        &mut elements,
+    );
+    assert_eq!(lamp.backdrops.len(), 1);
+    assert!(
+        lamp.backdrops[0].backdrop.blurred().same(&kept_tex),
+        "returning from wallpaper fast-path must reuse kept OutputBackdrop without reallocation"
     );
 }

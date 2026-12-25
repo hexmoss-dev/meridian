@@ -49,7 +49,7 @@ struct LiveBackdrop {
     history: Rc<History>,
 }
 
-struct LampLayout {
+pub(super) struct LampLayout {
     bounds: Rectangle<i32, Physical>,
     frame: Rectangle<f64, Physical>,
     icon: Rectangle<f64, Physical>,
@@ -61,12 +61,14 @@ struct LampLayout {
 struct WarpedBounds {
     live: Option<Rectangle<i32, Physical>>,
     sweep: Option<Rectangle<i32, Physical>>,
+    panes: [Option<Rectangle<i32, Physical>>; MAX_LAMP_BACKDROPS],
 }
 
 struct BackdropRegions {
     blur: (u32, f32),
     needed: Rectangle<i32, Physical>,
     sweep: Rectangle<i32, Physical>,
+    warped_panes: [Option<Rectangle<i32, Physical>>; MAX_LAMP_BACKDROPS],
 }
 
 struct PaneUniforms {
@@ -113,6 +115,10 @@ impl Lamp {
 
     pub(crate) fn has_backdrop(&self) -> bool {
         !self.snapshot.backdrop().panes.is_empty()
+    }
+
+    pub(crate) fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
     }
 
     /// Moves along with a window dragged by `by` on its way.
@@ -193,17 +199,18 @@ impl Lamp {
         }
     }
 
-    pub(super) fn elements(
+    pub(super) fn append_elements(
         &self,
         place: Place,
         along: f64,
         now: Instant,
         conversion: Option<Conversion>,
-    ) -> Vec<OutputElement> {
+        out: &mut Vec<OutputElement>,
+    ) -> LampLayout {
         let layout = self.layout(place, along, now);
         let input = Input::Texture(self.primary_sampled());
         let strips = strips(&layout.bend, layout.bounds);
-        let mut elements = Vec::new();
+        out.reserve(BANDS);
         for (id, strip) in self.bands.iter().zip(strips) {
             let Some(strip) = strip else {
                 continue;
@@ -212,9 +219,9 @@ impl Lamp {
             let draw = single_texture_draw(&params, conversion, input.clone());
             let mut element = Element::new(*id, strip, draw);
             element.alpha = layout.alpha;
-            elements.push(element);
+            out.push(element);
         }
-        elements
+        layout
     }
 
     #[expect(
@@ -227,7 +234,7 @@ impl Lamp {
         output: &Output,
         target: &Target,
         place: Place,
-        (along, now): (f64, Instant),
+        (layout, now): (&LampLayout, Instant),
         (optics, clear, glass_enabled): (Optics, [f32; 4], bool),
         range: Range<usize>,
         elements: &mut [OutputElement],
@@ -242,43 +249,37 @@ impl Lamp {
         let Some(whole) = place.area else {
             return;
         };
-        let layout = self.layout(place, along, now);
         let Some(BackdropRegions {
             blur,
             needed,
             sweep,
-        }) = self.backdrop_regions(&layout, place.scale, whole, optics.clarity)
+            warped_panes,
+        }) = self.backdrop_regions(layout, place.scale, whole, optics.clarity)
         else {
             return;
         };
         let below = &elements[range.end..];
-        let live = if let Some(wp) =
-            try_wallpaper_backdrop(renderer, output, target, below, needed, blur, now)
-        {
-            let name = output.name();
-            self.backdrops.retain(|entry| {
-                !(entry.output == name && entry.fourcc == DrmFourcc::Abgr8888 as u32)
+        let live = try_wallpaper_backdrop(renderer, output, target, below, needed, blur, now)
+            .or_else(|| {
+                self.dynamic_backdrop(
+                    renderer,
+                    output,
+                    target,
+                    (needed, sweep, whole),
+                    (blur, clear),
+                    below,
+                )
             });
-            Some(wp)
-        } else {
-            self.dynamic_backdrop(
-                renderer,
-                output,
-                target,
-                (needed, sweep, whole),
-                (blur, clear),
-                below,
-            )
-        };
         let Some(live) = live else {
             return;
         };
         self.apply_backdrop_draws(
-            &layout,
+            layout,
             place.scale,
             target,
             optics,
             &live,
+            &warped_panes,
             &mut elements[range],
         );
     }
@@ -303,6 +304,7 @@ impl Lamp {
         let WarpedBounds {
             live: live_bounds,
             sweep: sweep_bounds,
+            panes: warped_panes,
         } = self.warped_backdrop_bounds(layout, scale);
         let needed =
             live_bounds.and_then(|rect| glass::grown(rect, blur_reach).intersection(whole))?;
@@ -313,21 +315,24 @@ impl Lamp {
             blur,
             needed,
             sweep,
+            warped_panes,
         })
     }
 
     fn warped_backdrop_bounds(&self, layout: &LampLayout, scale: Scale<f64>) -> WarpedBounds {
         let mut live: Option<Rectangle<i32, Physical>> = None;
         let mut sweep: Option<Rectangle<i32, Physical>> = None;
-        for pane in &self.snapshot.backdrop().panes {
+        let mut panes = [None; MAX_LAMP_BACKDROPS];
+        for (slot, pane) in panes.iter_mut().zip(&self.snapshot.backdrop().panes) {
             if let Some(rect) = warped_pane_bounds(&layout.bend, pane, scale) {
+                *slot = Some(rect);
                 live = Some(live.map_or(rect, |acc| acc.merge(rect)));
             }
             if let Some(rect) = sweep_pane_bounds(layout.frame, layout.icon, pane, scale) {
                 sweep = Some(sweep.map_or(rect, |acc| acc.merge(rect)));
             }
         }
-        WarpedBounds { live, sweep }
+        WarpedBounds { live, sweep, panes }
     }
 
     fn dynamic_backdrop(
@@ -421,6 +426,10 @@ impl Lamp {
         Some(self.backdrops.len() - 1)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "takes layout, scale, target, glass optics, live backdrop, warped pane bounds, and band elements"
+    )]
     fn apply_backdrop_draws(
         &self,
         layout: &LampLayout,
@@ -428,11 +437,19 @@ impl Lamp {
         target: &Target,
         optics: Optics,
         live: &LiveBackdrop,
+        warped_panes: &[Option<Rectangle<i32, Physical>>],
         bands: &mut [OutputElement],
     ) {
         let primary = self.primary_sampled();
         let uniforms = self.backdrop_uniforms(layout, scale, target, optics, live);
         for element in bands {
+            if !warped_panes
+                .iter()
+                .flatten()
+                .any(|pane| element.geometry.overlaps(*pane))
+            {
+                continue;
+            }
             let base = band_params(layout, element.geometry);
             let secondary = strip_secondary(live, element.geometry);
             let input = Input::DualTexture {

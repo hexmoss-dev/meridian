@@ -9,7 +9,7 @@ mod cluster;
 mod panels;
 mod panes;
 
-use std::time::Instant;
+use std::{cell::RefCell, time::Instant};
 
 use foldhash::{HashMap, HashSet};
 use meridian_renderer::glass::{
@@ -17,6 +17,7 @@ use meridian_renderer::glass::{
     pane::{Bend, Optics, pane_params},
 };
 use meridian_vulkan::{Renderer, Texture, VulkanError};
+use wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 pub use meridian_renderer::glass::pane::{Contrast, Placed, Shape};
@@ -123,6 +124,52 @@ struct Found {
     app: bool,
     content_stamp: Option<u64>,
     stretched: bool,
+    resizing: bool,
+}
+
+thread_local! {
+    static SCRATCH_PANES: RefCell<Panes> = RefCell::new(Panes::default());
+}
+
+fn with_scratch_panes(renderer: &mut Renderer, f: impl FnOnce(&mut Renderer, &mut Panes)) {
+    SCRATCH_PANES.with(|cell| {
+        let mut panes = cell.borrow_mut();
+        panes.retain_for_device(renderer);
+        f(renderer, &mut panes);
+        panes.release_scratch(Instant::now());
+    });
+}
+
+pub(super) fn scratch_spare_until() -> Option<Instant> {
+    SCRATCH_PANES.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|panes| panes.own_spare_until())
+    })
+}
+
+pub(super) fn let_go_of_scratch_spare(now: Instant) {
+    SCRATCH_PANES.with(|cell| {
+        if let Ok(mut panes) = cell.try_borrow_mut() {
+            panes.let_go_of_own_spare(now);
+        }
+    });
+}
+
+pub(super) fn let_go_of_scratch_spare_at_once() {
+    SCRATCH_PANES.with(|cell| {
+        if let Ok(mut panes) = cell.try_borrow_mut() {
+            panes.let_go_of_own_spare_at_once();
+        }
+    });
+}
+
+pub(super) fn clear_scratch_panes() {
+    SCRATCH_PANES.with(|cell| {
+        if let Ok(mut panes) = cell.try_borrow_mut() {
+            panes.clear_own_backdrops();
+        }
+    });
 }
 
 /// Puts the blur of what is behind each glass surface, each picture of one
@@ -146,6 +193,7 @@ pub fn frost(
     let Some(size) = output.current_mode().map(|mode| mode.size) else {
         return;
     };
+    panes.tracks_scratch = true;
     let whole = Rectangle::from_size(output.current_transform().transform_size(size));
     fill_element_index_map(elements, &mut panes.index_by_id);
     let mut found: Vec<Found> = glazed
@@ -206,7 +254,35 @@ pub fn frost_alone(
     optics: Optics,
     elements: &mut Vec<OutputElement>,
 ) {
-    let mut panes = Panes::default();
+    with_scratch_panes(renderer, |renderer, panes| {
+        frost_alone_with(
+            renderer,
+            target,
+            size,
+            scale,
+            (glazed, canvases),
+            optics,
+            panes,
+            elements,
+        );
+    });
+}
+
+/// As [`frost_alone`], reusing caller-supplied `panes`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the renderer, target, snapshot size, glass surfaces, optics, panes cache, and elements"
+)]
+pub fn frost_alone_with(
+    renderer: &mut Renderer,
+    target: &Target,
+    size: Size<i32, Physical>,
+    scale: f64,
+    (glazed, canvases): (&[WlSurface], &[WlSurface]),
+    optics: Optics,
+    panes: &mut Panes,
+    elements: &mut Vec<OutputElement>,
+) {
     fill_element_index_map(elements, &mut panes.index_by_id);
     let found: Vec<Found> = glazed
         .iter()
@@ -220,6 +296,10 @@ pub fn frost_alone(
         )
         .collect();
     panes.index_by_id.clear();
+    if found.is_empty() {
+        panes.let_go_of_own_spare(Instant::now());
+        return;
+    }
     glaze_all(
         renderer,
         (target, Rectangle::from_size(size), scale),
@@ -232,7 +312,7 @@ pub fn frost_alone(
             },
         ),
         (None, None),
-        &mut panes,
+        panes,
         elements,
     );
 }
@@ -255,7 +335,39 @@ pub fn frost_with_backdrop(
     window_len: usize,
     elements: &mut Vec<OutputElement>,
 ) {
-    let mut panes = Panes::default();
+    with_scratch_panes(renderer, |renderer, panes| {
+        frost_with_backdrop_with(
+            renderer,
+            target,
+            size,
+            scale,
+            (glazed, canvases),
+            optics,
+            clear,
+            window_len,
+            panes,
+            elements,
+        );
+    });
+}
+
+/// As [`frost_with_backdrop`], reusing caller-supplied `panes`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the renderer, target, snapshot size, glass surfaces, optics, clear color, panes cache, and elements"
+)]
+pub fn frost_with_backdrop_with(
+    renderer: &mut Renderer,
+    target: &Target,
+    size: Size<i32, Physical>,
+    scale: f64,
+    (glazed, canvases): (&[WlSurface], &[WlSurface]),
+    optics: Optics,
+    clear: [f32; 4],
+    window_len: usize,
+    panes: &mut Panes,
+    elements: &mut Vec<OutputElement>,
+) {
     fill_element_index_map(&elements[..window_len], &mut panes.index_by_id);
     let found: Vec<Found> = glazed
         .iter()
@@ -269,6 +381,10 @@ pub fn frost_with_backdrop(
         )
         .collect();
     panes.index_by_id.clear();
+    if found.is_empty() {
+        panes.let_go_of_own_spare(Instant::now());
+        return;
+    }
     glaze_all(
         renderer,
         (target, Rectangle::from_size(size), scale),
@@ -281,7 +397,7 @@ pub fn frost_with_backdrop(
             },
         ),
         (None, None),
-        &mut panes,
+        panes,
         elements,
     );
 }
@@ -566,6 +682,9 @@ fn find(
     let id = scene::surface_id(surface);
     let index = *index_by_id.get(&id)?;
     let view = scene::view(surface)?;
+    let resizing = root_toplevel(surface).is_some_and(|toplevel| {
+        toplevel.with_asked(|state| state.states.contains(XdgState::Resizing))
+    });
     place(
         index,
         &elements[index],
@@ -573,20 +692,21 @@ fn find(
         Point::default(),
         view.dst.to_f64(),
     )
+    .map(|found| Found { resizing, ..found })
 }
 
-fn is_app_canvas(surface: &WlSurface, has_window: bool) -> bool {
-    if has_window {
-        return true;
-    }
+fn root_toplevel(surface: &WlSurface) -> Option<crate::xdg::Toplevel> {
     let mut current = Some(surface.clone());
     for _ in 0..64 {
+        if let Some(toplevel) = current.as_ref().and_then(crate::xdg::toplevel_of) {
+            return Some(toplevel);
+        }
         let Some(popup) = current.as_ref().and_then(crate::xdg::popup_of) else {
             break;
         };
         current = popup.parent();
     }
-    current.is_some_and(|root| crate::xdg::toplevel_of(&root).is_some())
+    None
 }
 
 fn find_in_canvas(
@@ -599,7 +719,10 @@ fn find_in_canvas(
     let has_window = with_states(surface, |states| {
         with_canvas(states, |canvas| canvas.model.window.is_some()).unwrap_or(false)
     });
-    let app = is_app_canvas(surface, has_window);
+    let toplevel = root_toplevel(surface);
+    let app = has_window || toplevel.is_some();
+    let resizing =
+        toplevel.is_some_and(|t| t.with_asked(|state| state.states.contains(XdgState::Resizing)));
     with_states(surface, |states| {
         with_canvas(states, |canvas| {
             canvas
@@ -656,6 +779,7 @@ fn find_in_canvas(
                         app,
                         content_stamp: canvas.model.content_stamp,
                         stretched: canvas.model.stretched,
+                        resizing,
                     })
                 })
                 .collect()
@@ -738,6 +862,7 @@ fn place(
         app: false,
         content_stamp: None,
         stretched: false,
+        resizing: false,
         min_backdrop: None,
     })
 }

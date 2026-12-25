@@ -37,6 +37,7 @@ fn layer_glass_found(
         app: false,
         content_stamp: None,
         stretched: false,
+        resizing: false,
         min_backdrop: None,
     }
 }

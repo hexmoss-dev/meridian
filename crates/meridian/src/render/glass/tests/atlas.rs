@@ -422,6 +422,7 @@ fn dependent_upper_glass_runs_in_later_wave_after_lower_atlas_batch_splices() {
         app: false,
         content_stamp: None,
         stretched: false,
+        resizing: false,
         min_backdrop: None,
     });
     let mut panes = Panes::default();
