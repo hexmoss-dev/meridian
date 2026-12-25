@@ -231,6 +231,7 @@ pub(crate) struct Access<M> {
     pub(crate) value: Option<Value<M>>,
     pub(crate) measured: Option<(f64, f64, f64)>,
     pub(crate) terminal: Option<(AccessHandle, Rc<dyn Fn() -> AccessibleTerminal>)>,
+    pub(crate) activate: Option<Rc<dyn Fn()>>,
 }
 
 impl<M> Default for Access<M> {
@@ -247,6 +248,7 @@ impl<M> Default for Access<M> {
             value: None,
             measured: None,
             terminal: None,
+            activate: None,
         }
     }
 }

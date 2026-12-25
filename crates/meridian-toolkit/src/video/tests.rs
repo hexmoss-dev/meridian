@@ -14,6 +14,10 @@ use crate::{
 const SHORT_HIDE_DELAY: Duration = Duration::from_millis(30);
 
 fn test_player() -> VideoPlayer {
+    test_player_named("Test")
+}
+
+fn test_player_named(media_name: &str) -> VideoPlayer {
     let shared = Arc::new(SharedState::new(
         (640, 360),
         Duration::from_secs(45),
@@ -39,7 +43,7 @@ fn test_player() -> VideoPlayer {
             #[cfg(feature = "streaming")]
             cancel_readers: Vec::new(),
         },
-        "Test".to_owned(),
+        media_name.to_owned(),
         #[cfg(feature = "streaming")]
         None,
     );
@@ -662,4 +666,89 @@ fn external_controls_hold_and_note_activity_control_auto_hide() {
         !app.shows("Pause")
     });
     assert!(!player.controls_visible());
+}
+
+#[test]
+fn video_stage_remains_accessible_and_reveals_controls_when_chrome_auto_hides() {
+    use accesskit::{Action, Role as Kind};
+
+    let player = test_player();
+    let tracked = player.clone();
+    let mut driver = AppDriver::new(move |_| AutoHideApp {
+        player: tracked,
+        mounted: true,
+    });
+
+    set_playback(&player, true, false, false, None);
+    driver.settle();
+    driver.run_until("controls auto-hide after idle", |app| !app.shows("Pause"));
+    assert!(!player.controls_visible());
+    assert!(
+        driver.shows("Test"),
+        "video stage must stay in the accessibility tree after controls auto-hide"
+    );
+
+    let style = Style::new(Choices::default());
+    let root = crate::draw::drawn(
+        video_player(&player, |_| ()).expand().styled_in(&style),
+        640.0,
+        360.0,
+    );
+    let update = crate::access::tree(&root, (crate::access::Role::Window, "Player"), None, &[]);
+    let stage = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Kind::Image && node.label() == Some("Test"))
+        .map(|(_, node)| node)
+        .expect("video stage must expose an accessible Image node when controls are hidden");
+    assert!(
+        stage.supports_action(Action::Click),
+        "video stage must expose Click action to reveal hidden controls"
+    );
+
+    driver.press_as(crate::access::Role::Image, "Test");
+    assert!(
+        player.controls_visible(),
+        "activating the video stage via AT-SPI must call note_controls_activity"
+    );
+    assert!(
+        driver.shows("Pause"),
+        "controls must reappear after activating the video stage via AT-SPI"
+    );
+}
+
+#[test]
+fn video_stage_uses_fallback_name_when_media_name_is_empty() {
+    use accesskit::{Action, Role as Kind};
+
+    let player = test_player_named("");
+    let tracked = player.clone();
+    let mut driver = AppDriver::new(move |_| AutoHideApp {
+        player: tracked,
+        mounted: true,
+    });
+
+    set_playback(&player, true, false, false, None);
+    driver.settle();
+    driver.run_until("controls auto-hide after idle", |app| !app.shows("Pause"));
+    assert!(!player.controls_visible());
+
+    let style = Style::new(Choices::default());
+    let root = crate::draw::drawn(
+        video_player(&player, |_| ()).expand().styled_in(&style),
+        640.0,
+        360.0,
+    );
+    let update = crate::access::tree(&root, (crate::access::Role::Window, "Player"), None, &[]);
+    let stage = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Kind::Image && node.label() == Some("Video"))
+        .map(|(_, node)| node)
+        .expect("unnamed video stage must fall back to a non-empty Video label");
+    assert!(stage.supports_action(Action::Click));
+
+    driver.press_as(crate::access::Role::Image, "Video");
+    assert!(player.controls_visible());
+    assert!(driver.shows("Pause"));
 }

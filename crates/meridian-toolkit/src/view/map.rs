@@ -425,6 +425,7 @@ fn access<M: 'static, N: 'static>(access: Access<M>, told: &Told<M, N>) -> Acces
         }),
         measured: access.measured,
         terminal: access.terminal,
+        activate: access.activate,
     }
 }
 

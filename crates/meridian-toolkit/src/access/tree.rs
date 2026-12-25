@@ -530,7 +530,7 @@ fn describe<M>(node: &Node<M>, described: &mut Described, insensitive: bool) {
         described.set_disabled();
         return;
     }
-    if node.handlers.pressable() {
+    if node.handlers.pressable() || access.is_some_and(|access| access.activate.is_some()) {
         described.add_action(Action::Click);
     }
     if let Some(expanded) = expanded_state(node) {
