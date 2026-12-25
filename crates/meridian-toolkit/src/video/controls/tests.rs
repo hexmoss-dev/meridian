@@ -53,7 +53,7 @@ fn bounds_of<M>(root: &crate::tree::Node<M>, name: &'static str) -> (f32, f32, f
     (frame.x, frame.y, node.place.width, node.place.height)
 }
 
-fn click_node<M: Clone>(
+fn click_node<M: Clone + 'static>(
     fingers: &mut Fingers,
     root: &mut crate::tree::Node<M>,
     (x, y): (f32, f32),

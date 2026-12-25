@@ -59,7 +59,11 @@ fn act_click<M: Clone>(
     }
     let (awaits_field, step_msg) = crate::focus::read_step_target(scope, node).unzip();
     let pressed = step_msg.or_else(|| handlers.press.clone());
-    let run = handlers.run.as_deref().and_then(|r| r.press.as_ref());
+    let run = handlers
+        .run
+        .as_deref()
+        .and_then(|r| r.press.as_ref())
+        .or_else(|| handlers.access.as_deref().and_then(|a| a.activate.as_ref()));
     if handlers.opens_popover {
         if let Some(run) = run {
             run();

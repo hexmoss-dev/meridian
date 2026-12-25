@@ -45,6 +45,7 @@ subtitles = Subtitles
 subtitles-off = Off
 quality = Quality
 buffering = Buffering
+video = Video
 expand = Expand
 collapse = Collapse
 unsaved-changes = Unsaved changes

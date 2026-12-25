@@ -770,3 +770,19 @@ fn expander_row_expand_and_collapse_are_idempotent() {
         Some(Asked::Told(ref msgs)) if msgs == &[Told::Flipped]
     ));
 }
+
+#[test]
+fn live_frame_sink_is_exposed_as_image_only_when_named() {
+    let sink = crate::image::FrameSink::headless();
+    let (_, unnamed_nodes) = described(crate::frame_sink(&sink).min_size(160.0, 90.0));
+    assert_eq!(with(&unnamed_nodes, Kind::Image), [] as [&Described; 0]);
+
+    let (_, named_nodes) = described(
+        crate::frame_sink_contain(&sink)
+            .min_size(160.0, 90.0)
+            .accessible_name("Camera preview"),
+    );
+    let images = with(&named_nodes, Kind::Image);
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].label(), Some("Camera preview"));
+}

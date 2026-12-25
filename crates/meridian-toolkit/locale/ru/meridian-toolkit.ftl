@@ -45,6 +45,7 @@ subtitles = Субтитры
 subtitles-off = Выкл.
 quality = Качество
 buffering = Буферизация
+video = Видео
 expand = Развернуть
 collapse = Свернуть
 unsaved-changes = Несохранённые изменения

@@ -11,7 +11,10 @@ use meridian_motion::Spring;
 use super::{VideoEvent, VideoPlayer, VideoPlayerInner, VideoState, controls, subtitles};
 use crate::{
     View,
-    view::{Align, Insets, PointerEvent, Widget, WidgetInput, WidgetLayout, WidgetMotion},
+    i18n::tr,
+    view::{
+        Align, Insets, PointerEvent, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetMotion,
+    },
 };
 
 pub(super) const KEYBOARD_SEEK_STEP: Duration = Duration::from_secs(5);
@@ -167,6 +170,20 @@ fn auto_hide_controls<M: Clone + 'static>(
     bar
 }
 
+fn stage_name(inner: &VideoPlayerInner) -> String {
+    let title = inner
+        .metadata
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .0
+        .title
+        .clone();
+    title
+        .filter(|title| !title.is_empty())
+        .or_else(|| (!inner.media_name.is_empty()).then(|| inner.media_name.clone()))
+        .unwrap_or_else(|| tr!("video"))
+}
+
 /// Complete video player widget combining [`VideoPlayer::surface`], timed
 /// subtitle cues, overlaid floating transport controls that auto-hide after
 /// idle playback, and non-conflicting keyboard shortcuts (`Space` play/pause,
@@ -203,7 +220,16 @@ pub fn video_player<M: Clone + 'static>(
     let pointer_inner = Rc::clone(&player.0);
     let touch_inner = Rc::clone(&player.0);
     let key_inner = Rc::clone(&player.0);
-    let mut view: View<M> = crate::overlay![player.surface(), mount_guard, ..subs, ..controls]
+    let activate_inner = Rc::clone(&player.0);
+    let mut surface = player.surface().accessible_name(stage_name(&player.0));
+    surface
+        .handlers_mut()
+        .access
+        .get_or_insert_with(Box::default)
+        .activate = Some(Rc::new(move || {
+        activate_inner.note_controls_activity();
+    }));
+    let mut view: View<M> = crate::overlay![surface, mount_guard, ..subs, ..controls]
         .expand()
         .on_pointer_direct(move |event| {
             if !matches!(event, PointerEvent::Leave) {
