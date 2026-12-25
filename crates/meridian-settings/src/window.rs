@@ -17,9 +17,9 @@ use meridian_modem::Modem;
 use meridian_pages::{Availability, Probe};
 use meridian_toolkit::{
     Align, App, Body, Context, Display, Insets, Keystroke, Keysym, Modifiers, Placed, Role, Scroll,
-    Secret, Sender, Timer, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
-    empty, empty_state, label, overlay, paint, search_entry, sidebar, sidebar_item, sidebar_title,
-    surface::Output, toast,
+    Secret, Sender, Subscription, Timer, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
+    WidgetLook, empty, empty_state, label, overlay, paint, search_entry, sidebar, sidebar_item,
+    sidebar_title, subscription, surface::Output, toast,
 };
 
 #[cfg(test)]
@@ -894,6 +894,16 @@ impl App for Settings {
         } else {
             body
         }
+    }
+
+    fn subscriptions(&self, cx: &Context) -> Vec<Subscription<Message>> {
+        (self.active_page_name() == Some("date-time") && !cx.suspended())
+            .then(|| {
+                subscription::every(Duration::from_secs(1))
+                    .map(|_| Message::DateTime(date_time::Message::Tick))
+            })
+            .into_iter()
+            .collect()
     }
 }
 
