@@ -598,6 +598,7 @@ impl<B: PlaybackBackend> PlaybackRunner<B> {
             &self.core.pusher,
             &self.core.release_tx,
             &self.core.shm_pool,
+            &mut self.core.dmabuf_slots,
         );
     }
 }

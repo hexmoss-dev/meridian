@@ -48,6 +48,8 @@ pub(in crate::video) struct TrackCatalog {
     pub active_quality: Option<usize>,
 }
 
+static NEXT_DECODER_GEN: AtomicU64 = AtomicU64::new(1);
+
 pub(in crate::video) struct SharedState {
     pub playing: AtomicBool,
     pub stopped: AtomicBool,
@@ -66,7 +68,6 @@ pub(in crate::video) struct SharedState {
     pub subtitles: Mutex<SubtitleBank>,
     pub error: Mutex<Option<String>>,
     pub active_worker_gen: AtomicU64,
-    pub next_decoder_gen: AtomicU64,
     pub notify: Option<Box<dyn Fn() + Send + Sync>>,
     pub watchers: Mutex<Vec<async_channel::Sender<()>>>,
 }
@@ -106,7 +107,6 @@ impl SharedState {
             subtitles: Mutex::new(SubtitleBank::default()),
             error: Mutex::new(None),
             active_worker_gen: AtomicU64::new(1),
-            next_decoder_gen: AtomicU64::new(1),
             notify,
             watchers: Mutex::new(Vec::new()),
         }
@@ -133,10 +133,10 @@ impl SharedState {
         }
     }
 
-    pub(in crate::video) fn allocate_decoder_gen(&self) -> u64 {
-        let next = self.next_decoder_gen.fetch_add(1, Ordering::AcqRel);
+    pub(in crate::video) fn allocate_decoder_gen() -> u64 {
+        let next = NEXT_DECODER_GEN.fetch_add(1, Ordering::AcqRel);
         if next == 0 {
-            self.next_decoder_gen.fetch_add(1, Ordering::AcqRel)
+            NEXT_DECODER_GEN.fetch_add(1, Ordering::AcqRel)
         } else {
             next
         }
