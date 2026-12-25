@@ -340,3 +340,111 @@ fn request_window_resize_honors_new_compositor_configure_matching_prior_size() {
     drop((shown, display));
     stub.join();
 }
+
+fn maximized_configure(serial: u32) -> crate::surface::window_tests::XdgConfigure {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::State;
+
+    crate::surface::window_tests::XdgConfigure {
+        width: 960,
+        height: 640,
+        states: vec![
+            State::Maximized,
+            State::TiledLeft,
+            State::TiledRight,
+            State::TiledTop,
+            State::TiledBottom,
+            State::ConstrainedLeft,
+            State::ConstrainedRight,
+            State::ConstrainedTop,
+            State::ConstrainedBottom,
+        ],
+        serial,
+    }
+}
+
+fn limit_window(
+    title: &str,
+    min_size: (u32, u32),
+    max_size: (u32, u32),
+) -> crate::app::Surface<()> {
+    crate::app::window(
+        "limit-win",
+        crate::surface::WindowOptions::new()
+            .title(title)
+            .size(480, 307)
+            .min_size(min_size.0, min_size.1)
+            .max_size(max_size.0, max_size.1),
+        empty::<()>().min_size(200.0, 200.0),
+    )
+}
+
+#[test]
+fn window_limit_update_commits_while_waiting_for_frame_callback() {
+    use crate::{
+        app::describe::describe,
+        surface::window_tests::{
+            XDG_TOPLEVEL_SET_MAX_SIZE, XDG_TOPLEVEL_SET_MIN_SIZE, spawn_xdg_stub_server,
+        },
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, stub) = spawn_xdg_stub_server(true, 7);
+    let display = Display::from_socket(client).expect("display");
+    let (asked, _heard) = async_channel::unbounded();
+    let style = Style::new(Choices::default());
+    let mut typesetter = Typesetter::default();
+    let mut shown = Vec::new();
+    let mut told: Vec<()> = Vec::new();
+    let apply = |shown: &mut Vec<_>, typesetter: &mut Typesetter, told: &mut Vec<()>, surface| {
+        describe(
+            &display,
+            &asked,
+            shown,
+            vec![surface],
+            &style,
+            typesetter,
+            told,
+        )
+    };
+
+    stub.configures
+        .send(maximized_configure(1))
+        .expect("initial configure");
+    assert!(apply(
+        &mut shown,
+        &mut typesetter,
+        &mut told,
+        limit_window("Deck", (360, 307), (0, 307))
+    ));
+    let now = std::time::Instant::now();
+    shown[0].draw(&display, &mut typesetter, &style, &style, now);
+    shown[0].drawn_once = true;
+    display.roundtrip();
+    stub.toplevel_opcodes.lock().expect("opcodes").clear();
+    assert!(!shown[0].draws_now());
+
+    assert!(!apply(
+        &mut shown,
+        &mut typesetter,
+        &mut told,
+        limit_window("Deck 2", (360, 307), (0, 307))
+    ));
+    assert!(!shown[0].draws_now());
+
+    assert!(!apply(
+        &mut shown,
+        &mut typesetter,
+        &mut told,
+        limit_window("Deck 2", (360, 349), (0, 0))
+    ));
+    assert!(shown[0].draws_now());
+    shown[0].draw(&display, &mut typesetter, &style, &style, now);
+    display.roundtrip();
+    let opcodes = std::mem::take(&mut *stub.toplevel_opcodes.lock().expect("opcodes"));
+    assert!(opcodes.contains(&XDG_TOPLEVEL_SET_MIN_SIZE));
+    assert!(opcodes.contains(&XDG_TOPLEVEL_SET_MAX_SIZE));
+    assert!(!shown[0].surface.showing().pending());
+
+    drop((shown, display));
+    stub.join();
+}

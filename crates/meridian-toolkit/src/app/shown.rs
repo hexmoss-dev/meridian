@@ -332,10 +332,17 @@ impl<M: 'static> Shown<M> {
             }
             (
                 Shell::Window {
-                    options, limits, ..
+                    options,
+                    sent,
+                    limits,
+                    surface,
+                    ..
                 },
                 Role::Window(described),
             ) => {
+                if window_commit_options_changed(sent, &described) {
+                    surface.mark_uncommitted();
+                }
                 *options = described;
                 *limits = None;
             }
@@ -751,6 +758,17 @@ type WindowShape = (bool, bool, bool);
 
 fn window_shape_changed(previous: &mut Option<WindowShape>, current: WindowShape) -> bool {
     previous.replace(current).is_some_and(|was| was != current)
+}
+
+fn window_commit_options_changed(
+    was: &crate::surface::WindowOptions,
+    now: &crate::surface::WindowOptions,
+) -> bool {
+    was.corners != now.corners
+        || was.resizable != now.resizable
+        || was.min_size != now.min_size
+        || was.max_size != now.max_size
+        || (!now.resizable && was.size != now.size)
 }
 
 fn layer_snaps_on_resize(
