@@ -182,9 +182,12 @@ fn show(
     surface.damage_buffer(0, 0, SIDE, SIDE);
     surface.commit();
     parent.commit();
-    queue
-        .roundtrip(&mut Making)
-        .expect("the subsurface committed");
+    let committed = queue.roundtrip(&mut Making);
+    // A cut buffer may end the client within this roundtrip; `ended`
+    // reports it.
+    if !cut {
+        committed.expect("the subsurface committed");
+    }
     Shown {
         _surface: surface,
         _subsurface: subsurface,
