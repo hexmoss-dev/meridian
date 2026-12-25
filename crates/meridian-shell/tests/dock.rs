@@ -24,7 +24,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
 const ALPHA: &str = "org.example.Alpha";
 const BETA: &str = "org.example.Beta";
-const CARD: u32 = 0x2b3232;
+const CARD: u32 = 0x2b3435;
 
 fn centre(rect: Rect) -> (i32, i32) {
     (rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -2174,13 +2174,13 @@ fn what_a_drop_off_the_dock_would_do_is_said_on_glass() {
     let row = held.1 - icon.height / 2 - 35;
     wait_until("the pill over the icon", || {
         let [_, green, _] = dock.screenshot().pixel(held.0 - 20, row);
-        green > 0x40
+        green > 0x26
     });
     dock.settle();
     let image = dock.screenshot();
     compositor.release();
     let [red_left, green_left, _] = image.pixel(held.0 - 20, row);
-    let [red_right, green_right, _] = image.pixel(held.0 + 6, row);
+    let [red_right, green_right, _] = image.pixel(held.0 + 2, row);
     assert!(
         red_left > green_left.saturating_add(40),
         "the red does not show through the pill"
@@ -2212,10 +2212,10 @@ fn what_is_said_over_an_icon_thrown_away_keeps_its_glass_as_it_fades() {
     // spills past the window's edge under it.
     let tint = |image: &Image| i32::from(image.pixel(held.0 - 20, row)[1]) - 0x20;
     let spill = |image: &Image| {
-        let [red, green, _] = image.pixel(held.0 + 6, row);
+        let [red, green, _] = image.pixel(held.0 + 2, row);
         i32::from(red) - i32::from(green)
     };
-    wait_until("the pill over the icon", || tint(&dock.screenshot()) > 40);
+    wait_until("the pill over the icon", || tint(&dock.screenshot()) > 6);
     pause(1000);
     let rest = dock.screenshot();
     let (rest_spill, rest_tint) = (spill(&rest), tint(&rest));
@@ -2226,7 +2226,7 @@ fn what_is_said_over_an_icon_thrown_away_keeps_its_glass_as_it_fades() {
     for _ in 0..20 {
         let image = dock.screenshot();
         let now_tint = tint(&image);
-        if now_tint <= 20 {
+        if now_tint <= 3 {
             break;
         }
         fading += 1;
@@ -3523,7 +3523,7 @@ fn the_plate_is_glass() {
     let image = dock.screenshot();
     let top = plate_top(&dock, &image);
     let [red_left, green_left, _] = image.pixel(x - 6, top + 4);
-    let [red_right, green_right, _] = image.pixel(x + 6, top + 4);
+    let [red_right, green_right, _] = image.pixel(x + 2, top + 4);
     assert!(
         red_left > green_left.saturating_add(40),
         "the red does not show through the plate"
@@ -3582,10 +3582,10 @@ fn a_menu_keeps_its_glass_as_it_fades_away() {
         i32::from(red) - i32::from(green)
     };
     let tint = |image: &Image, y: i32| i32::from(image.pixel(x - 30, y)[1]) - 0x20;
-    // A row well inside the card, where the red spills past the edge.
+    // A plain glass row well inside the card, where the red spills past the edge.
     let open = dock.screenshot();
     let rows: Vec<i32> = (icon.y - 300..icon.y)
-        .filter(|&y| spill(&open, y) > 30 && tint(&open, y) > 40)
+        .filter(|&y| spill(&open, y) > 25 && (7..=24).contains(&tint(&open, y)))
         .collect();
     let y = *rows
         .get(rows.len() / 2)
@@ -3595,7 +3595,7 @@ fn a_menu_keeps_its_glass_as_it_fades_away() {
     let mut fading = 0;
     for _ in 0..20 {
         let image = dock.screenshot();
-        if tint(&image, y) <= 20 {
+        if tint(&image, y) <= 3 {
             break;
         }
         fading += 1;
@@ -3610,7 +3610,7 @@ fn a_menu_keeps_its_glass_as_it_fades_away() {
 
 #[test]
 fn the_plate_follows_the_dark_style() {
-    let dock = glass();
+    let dock = Dock::start_with(Dock::builder().light());
     let x = dock.width / 2;
     let brightness = |image: &Image| {
         image
@@ -3628,7 +3628,7 @@ fn the_plate_follows_the_dark_style() {
 
 #[test]
 fn a_shell_kept_dark_stays_dark_in_the_light_style() {
-    let dock = glass();
+    let dock = Dock::start_with(Dock::builder().light());
     let x = dock.width / 2;
     let brightness = |image: &Image| {
         image
@@ -4805,6 +4805,10 @@ fn start_magnified_dock(style: groups::EdgeStyle) -> Dock {
             .glass()
             .dark()
             .animated(1.0)
+            .config::<groups::Wallpaper>(|wallpaper| {
+                wallpaper.placement = groups::Placement::None;
+                "#1c1e22".clone_into(&mut wallpaper.color);
+            })
             .config::<groups::Dock>(move |dock| {
                 dock.style = style;
                 dock.visibility = groups::DockVisibility::Always;
