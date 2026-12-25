@@ -242,33 +242,32 @@ fn reconcile_window_resize_preserves_request_on_focus_configure_and_yields_to_ex
  {
     let mut requested = Some(RequestedWindowSize {
         size: (720, 480),
-        over_configured: Some((480, 480)),
+        over_serial: Some(1),
         resolved: Some((720, 480)),
     });
 
     // Floating configure with (0, 0) preserves the programmatic resize.
     assert_eq!(
-        reconcile_window_resize(&mut requested, Some((0, 0)), false),
+        reconcile_window_resize(&mut requested, Some((0, 0)), Some(2), false),
         Some((720, 480))
     );
 
-    // Compositor repeating the pre-resize configured size (e.g. on focus change)
-    // must not snap the window back.
+    // Same configure serial still holding the pre-resize size does not snap the window back.
     assert_eq!(
-        reconcile_window_resize(&mut requested, Some((480, 480)), false),
+        reconcile_window_resize(&mut requested, Some((480, 480)), Some(1), false),
         Some((720, 480))
     );
 
-    // Compositor echoing the resized dimensions updates over_configured and keeps stability.
+    // Compositor echoing the resized dimensions updates over_serial and keeps stability.
     assert_eq!(
-        reconcile_window_resize(&mut requested, Some((720, 480)), false),
+        reconcile_window_resize(&mut requested, Some((720, 480)), Some(3), false),
         Some((720, 480))
     );
-    assert_eq!(requested.map(|r| r.over_configured), Some(Some((720, 480))));
+    assert_eq!(requested.map(|r| r.over_serial), Some(Some(3)));
 
     // A genuine external configure with a new size clears the programmatic request.
     assert_eq!(
-        reconcile_window_resize(&mut requested, Some((900, 600)), false),
+        reconcile_window_resize(&mut requested, Some((900, 600)), Some(4), false),
         None
     );
     assert!(requested.is_none());
@@ -276,14 +275,36 @@ fn reconcile_window_resize_preserves_request_on_focus_configure_and_yields_to_ex
     // Maximized, fullscreen, tiled, or interactively resizing windows clear any request.
     let mut constrained = Some(RequestedWindowSize {
         size: (600, 400),
-        over_configured: None,
+        over_serial: None,
         resolved: Some((600, 400)),
     });
     assert_eq!(
-        reconcile_window_resize(&mut constrained, Some((0, 0)), true),
+        reconcile_window_resize(&mut constrained, Some((0, 0)), Some(5), true),
         None
     );
     assert!(constrained.is_none());
+}
+
+#[test]
+fn reconcile_window_resize_honors_new_compositor_configure_matching_prior_size() {
+    let mut requested = Some(RequestedWindowSize {
+        size: (360, 500),
+        over_serial: Some(1),
+        resolved: Some((360, 500)),
+    });
+
+    // While serial 1 is still current, the programmatic resize overrides (360, 720).
+    assert_eq!(
+        reconcile_window_resize(&mut requested, Some((360, 720)), Some(1), false),
+        Some((360, 500))
+    );
+
+    // A newer configure serial asking for (360, 720) clears the request so (360, 720) is adopted.
+    assert_eq!(
+        reconcile_window_resize(&mut requested, Some((360, 720)), Some(2), false),
+        None
+    );
+    assert!(requested.is_none());
 }
 
 #[test]

@@ -346,16 +346,17 @@ fn apply_sought_target<M>(
             content.layout.margin.top,
         ),
     };
+    let deficit = (covered_top - pinned_h - content_margin).max(0.0);
     let target = match mode {
-        RevealMode::Start => start,
+        RevealMode::Start => start - deficit,
         RevealMode::Center => {
             let visible_center =
                 covered_top + (shown - covered_top - covered_bottom).max(0.0) / 2.0;
             pinned_h + content_margin + f32::midpoint(start, end) - visible_center
         }
         RevealMode::Sight => {
-            if start < scrolled.offset {
-                start
+            if start - deficit < scrolled.offset {
+                start - deficit
             } else if end + pinned_h + content_margin > scrolled.offset + shown - covered_bottom {
                 end + pinned_h + content_margin - (shown - covered_bottom)
             } else {

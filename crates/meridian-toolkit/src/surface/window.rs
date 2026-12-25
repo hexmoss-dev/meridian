@@ -22,11 +22,9 @@ use wayland_protocols::{
     },
 };
 
+use super::{CORNER_REACH, Painted, Shared, Showing, WindowOptions, WindowState, WindowSurface};
 #[cfg(feature = "own-drawing")]
-use super::FRAME_ROOM;
-use super::{
-    CORNER_REACH, Canvas, Painted, Shared, Showing, WindowOptions, WindowState, WindowSurface,
-};
+use super::{Canvas, FRAME_ROOM};
 #[cfg(feature = "own-drawing")]
 use crate::drawing::Frame;
 use crate::{
@@ -208,8 +206,7 @@ impl WindowSurface {
         }
         drop(heard);
         painted.paint();
-        painted.told().compositor_constrained =
-            matches!(painted.canvas, Some(Canvas::Compositor(_))) && toplevel.version() >= 7;
+        painted.told().compositor_constrained = toplevel.version() >= 7;
         painted.round(options.corners);
         painted.surface.commit();
         display.flush();
@@ -378,6 +375,10 @@ impl WindowSurface {
         self.painted.told().size
     }
 
+    pub(crate) fn configure_serial(&self) -> Option<u32> {
+        self.painted.told().configure_serial
+    }
+
     pub(crate) fn state(&self) -> WindowState {
         let mut state = self.painted.told().window.unwrap_or_default();
         if self.is_fixed_size() {
@@ -423,17 +424,19 @@ impl WindowSurface {
         if was.title != now.title {
             self.toplevel.set_title(now.title.clone());
         }
+        let mut commit = false;
         if was.corners != now.corners {
             self.painted.round(now.corners);
             self.corners.set(now.corners);
+            commit = true;
         }
-        self.least.set(least);
-        self.most.set(most);
-        self.resizable.set(now.resizable);
-        let pixels = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
-        self.toplevel.set_min_size(pixels(least.0), pixels(least.1));
-        self.toplevel.set_max_size(pixels(most.0), pixels(most.1));
-        self.painted.told().uncommitted = true;
+        if self.resizable.replace(now.resizable) != now.resizable {
+            commit = true;
+        }
+        self.set_limits(least, most);
+        if commit {
+            self.painted.told().uncommitted = true;
+        }
     }
 
     pub(crate) fn set_limits(&self, least: (u32, u32), most: (u32, u32)) {
@@ -708,3 +711,6 @@ pub(crate) fn classify_layout_tiled(transition: ConfigureTransition) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

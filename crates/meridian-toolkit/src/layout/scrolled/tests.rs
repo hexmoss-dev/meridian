@@ -459,3 +459,98 @@ fn lazy_rows_scrolled_width_resize_keeps_viewport_populated_without_phantom_over
         "subpixel overflow < 0.5 must snap to 0.0 without spawning a scrollbar"
     );
 }
+
+#[test]
+fn reveal_sight_and_start_clear_floating_covered_header_when_content_lacks_top_margin() {
+    let mut typesetter = Typesetter::default();
+    let viewport = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 240.0,
+        height: 200.0,
+    };
+    let make_rows = || {
+        let rows: Vec<crate::view::View<()>> = (0usize..10)
+            .map(|i| empty::<()>().min_size(240.0, 40.0).key(i))
+            .collect();
+        crate::view::column(rows)
+    };
+
+    // RevealMode::Sight with covered(48) and zero content top margin must scroll
+    // an item partially/fully behind the floating header down to y = 48.
+    let view: crate::view::View<()> =
+        crate::view::View::from(crate::view::scroll(Axis::Down, make_rows())).covered(48.0);
+    let mut root = Node::new(view);
+    root.allocate_root(viewport, &mut typesetter);
+    if let Shown::Scroll(scrolled) = &mut root.shown {
+        scrolled.offset = 180.0;
+    }
+    root.allocate_root(viewport, &mut typesetter);
+    // Row 5 spans y = [200..240] in content space, currently at viewport y = 20 (behind 48 px header).
+    root.children[0].children[5].reveal = true;
+    root.children[0].children[5].sum();
+    root.children[0].sum();
+    root.sum();
+    root.allocate_root(viewport, &mut typesetter);
+    let sight_target = match &root.shown {
+        Shown::Scroll(scrolled) => scrolled.glide.map_or(scrolled.offset, |glide| glide.to),
+        _ => unreachable!("scroll root"),
+    };
+    assert!(
+        (sight_target - 152.0).abs() < 0.5,
+        "RevealMode::Sight must clear 48 px covered header (expected 152.0, got {sight_target})"
+    );
+
+    // RevealMode::Start with covered(48) and zero content top margin places row 5 at y = 48.
+    let start_view: crate::view::View<()> =
+        crate::view::View::from(crate::view::scroll(Axis::Down, make_rows())).covered(48.0);
+    let mut start_root = Node::new(start_view);
+    assert!(start_root.reveal_keyed(crate::view::Key::of(5usize), false));
+    start_root.allocate_root(viewport, &mut typesetter);
+    let start_offset = match &start_root.shown {
+        Shown::Scroll(scrolled) => scrolled.offset,
+        _ => unreachable!("scroll root"),
+    };
+    assert!(
+        (start_offset - 152.0).abs() < 0.5,
+        "RevealMode::Start must clear 48 px covered header (expected 152.0, got {start_offset})"
+    );
+
+    // Partial content top margin (16 px under 48 px covered header -> 32 px deficit).
+    let partial_view: crate::view::View<()> = crate::view::View::from(crate::view::scroll(
+        Axis::Down,
+        make_rows().margin(crate::view::Insets {
+            top: 16.0,
+            ..crate::view::Insets::default()
+        }),
+    ))
+    .covered(48.0);
+    let mut partial_root = Node::new(partial_view);
+    assert!(partial_root.reveal_keyed(crate::view::Key::of(5usize), false));
+    partial_root.allocate_root(viewport, &mut typesetter);
+    let partial_offset = match &partial_root.shown {
+        Shown::Scroll(scrolled) => scrolled.offset,
+        _ => unreachable!("scroll root"),
+    };
+    assert!(
+        (partial_offset - 168.0).abs() < 0.5,
+        "partial margin must subtract only the 32 px deficit (expected 168.0, got {partial_offset})"
+    );
+
+    // scroll_insets(48, 0) (used by Table::top_clearance) sets both covered=48 and
+    // content.margin.top=48 (deficit = 0), keeping row 5 at offset 200 -> y = 48.
+    let inset_view: crate::view::View<()> = crate::view::scroll(Axis::Down, make_rows())
+        .scroll_insets(48.0, 0.0)
+        .into();
+    let mut inset_root = Node::new(inset_view);
+    assert!(inset_root.reveal_keyed(crate::view::Key::of(5usize), false));
+    inset_root.allocate_root(viewport, &mut typesetter);
+    let inset_offset = match &inset_root.shown {
+        Shown::Scroll(scrolled) => scrolled.offset,
+        _ => unreachable!("scroll root"),
+    };
+    assert!(
+        (inset_offset - 200.0).abs() < 0.5,
+        "scroll_insets / Table::top_clearance must preserve offset 200.0, got {inset_offset}"
+    );
+}

@@ -393,7 +393,7 @@ impl<M: 'static> Shown<M> {
         }
         *requested = Some(RequestedWindowSize {
             size: (width, height),
-            over_configured: surface.configured(),
+            over_serial: surface.configure_serial(),
             resolved: None,
         });
         *limits = None;
@@ -438,8 +438,10 @@ impl<M: 'static> Shown<M> {
                 surface,
             } => {
                 let configured = surface.configured();
+                let configure_serial = surface.configure_serial();
                 let constrained = !surface.allows_programmatic_resize();
-                let active_request = reconcile_window_resize(requested, configured, constrained);
+                let active_request =
+                    reconcile_window_resize(requested, configured, configure_serial, constrained);
                 let limits_stale = cached_limits.is_none()
                     || active_request.is_some()
                     || self.root.restless
