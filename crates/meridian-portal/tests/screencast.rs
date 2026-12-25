@@ -811,3 +811,56 @@ fn disconnecting_caller_closes_screencast_session() {
         "PipeWire stream stayed active after caller disconnected"
     );
 }
+
+#[test]
+fn creating_more_than_max_sessions_fails_closed_until_one_closes() {
+    let portal = Portal::start();
+    let create = |index: usize| {
+        let request = format!("{OBJECT}/request/session_cap/{index}");
+        let session = format!("{OBJECT}/session/session_cap/{index}");
+        let reply = portal.call(
+            "ScreenCast",
+            "CreateSession",
+            (
+                object_path(&request),
+                object_path(&session),
+                "org.example.App".to_owned(),
+                Props::new(),
+            ),
+        );
+        (
+            session,
+            reply
+                .recv_timeout(Duration::from_secs(5))
+                .expect("CreateSession answered"),
+        )
+    };
+
+    let mut sessions = Vec::with_capacity(64);
+    for i in 0..64 {
+        let (path, reply) = create(i);
+        let msg = reply.unwrap_or_else(|err| panic!("session {i} must succeed: {err}"));
+        let (code, _): (u32, Props) = msg.body().deserialize().expect("response code");
+        assert_eq!(code, 0);
+        sessions.push(path);
+    }
+
+    let (_, overflow) = create(64);
+    let err = overflow.expect_err("65th concurrent session must be rejected");
+    assert_eq!(
+        support::error_name(&err),
+        Some("org.freedesktop.DBus.Error.LimitsExceeded"),
+        "expected LimitsExceeded on full session table, got {err}"
+    );
+
+    portal
+        .call_at(&sessions[0], "Session", "Close", ())
+        .recv_timeout(Duration::from_secs(5))
+        .expect("Close answered")
+        .expect("Close succeeded");
+
+    let (_, after_close) = create(65);
+    let msg = after_close.expect("session creation succeeds again after closing one");
+    let (code, _): (u32, Props) = msg.body().deserialize().expect("response code");
+    assert_eq!(code, 0);
+}

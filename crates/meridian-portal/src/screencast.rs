@@ -60,6 +60,9 @@ const VERSION: u32 = 6;
 
 const RESTORE_VENDOR: &str = "meridian";
 const RESTORE_VERSION: u32 = 1;
+/// Caps restored screencast sources per token so a caller cannot feed
+/// unbounded target lists into restore matching.
+const MAX_RESTORE_TARGETS: usize = 32;
 type RestoreEntry = (u32, String, String, String);
 
 pub struct ScreenCast {
@@ -230,6 +233,14 @@ pub fn restore_data<T: TryFrom<OwnedValue>>(options: &Properties) -> Option<T> {
 }
 
 pub fn restore_targets(entries: Vec<RestoreEntry>) -> Vec<Target> {
+    if entries.len() > MAX_RESTORE_TARGETS {
+        tracing::warn!(
+            count = entries.len(),
+            limit = MAX_RESTORE_TARGETS,
+            "ignoring oversized screencast restore_data target list"
+        );
+        return Vec::new();
+    }
     entries
         .into_iter()
         .map(|(kind, key, app_id, title)| Target {
