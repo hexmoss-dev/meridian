@@ -1,6 +1,6 @@
 use meridian_canvas::NodeId;
 
-use super::super::{Frame, Held, along, band::edge_depth};
+use super::super::{Frame, Held, along, band::edge_depth_in};
 use super::{deepest, find, find_mut, id_of, topmost_first_indexed};
 use crate::{
     tree::{Node, NodeIndex, Shown},
@@ -232,16 +232,28 @@ pub(in crate::input) fn scroll_at_edge<M>(
     edge_in(node, frame, at).map(|depth| (id, depth))
 }
 
+/// Cross-axis pointer slack allowed outside a scroll viewport during edge auto-scrolling.
+const HORIZONTAL_SLACK: f32 = 48.0;
+
 pub(in crate::input) fn edge_in<M>(node: &Node<M>, frame: Frame, at: (f32, f32)) -> Option<f32> {
     let Shown::Scroll(scrolled) = &node.shown else {
         return None;
     };
     let (x, y) = frame.local(at)?;
-    let (along, length) = match scrolled.axis {
-        Axis::Across => (x, node.place.width),
-        Axis::Down => (y, node.place.height),
+    let (along, start, end, cross, cross_len) = match scrolled.axis {
+        Axis::Across => (x, 0.0, node.place.width, y, node.place.height),
+        Axis::Down => (
+            y,
+            scrolled.covered,
+            (node.place.height - scrolled.covered_bottom).max(scrolled.covered),
+            x,
+            node.place.width,
+        ),
     };
-    let depth = edge_depth(along, length);
+    if cross < -HORIZONTAL_SLACK || cross > cross_len + HORIZONTAL_SLACK {
+        return None;
+    }
+    let depth = edge_depth_in(along, start, end);
     let room = if depth < 0.0 {
         scrolled.offset > 0.0
     } else {

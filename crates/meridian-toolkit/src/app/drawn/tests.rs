@@ -3,7 +3,7 @@ mod measure;
 mod popovers;
 mod submit;
 
-fn dispatch_input<M: Clone>(
+fn dispatch_input<M: Clone + 'static>(
     drawn_state: &mut crate::app::Drawn,
     root: &mut crate::tree::Node<M>,
     typesetter: &mut meridian_text::Typesetter,

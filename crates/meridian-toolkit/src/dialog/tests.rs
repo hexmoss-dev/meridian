@@ -36,7 +36,7 @@ fn send_alert_key(view: View<u8>, keysym: crate::Keysym, keycode: u32) -> Vec<u8
     told
 }
 
-fn click_surface<M: Clone>(
+fn click_surface<M: Clone + 'static>(
     fingers: &mut crate::input::Fingers,
     root: &mut crate::tree::Node<M>,
     (x, y): (f32, f32),

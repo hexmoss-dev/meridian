@@ -99,7 +99,7 @@ fn live_glass_of<M>(node: &crate::tree::Node<M>) -> Vec<meridian_canvas::Glass> 
     live
 }
 
-fn feed_input<M: Clone>(
+fn feed_input<M: Clone + 'static>(
     fingers: &mut crate::input::Fingers,
     root: &mut crate::tree::Node<M>,
     input: &crate::seat::Input,

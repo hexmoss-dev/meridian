@@ -334,41 +334,13 @@ impl Drawn {
                 continue;
             };
             if closed.is_empty() {
-                if self.route_touch_text((&input, at), root, heard)
-                    == focus::TouchConsume::PassThrough
-                {
-                    if let Input::Down { x, y, .. }
-                    | Input::Secondary { x, y }
-                    | Input::Middle { x, y } = input
-                    {
-                        input::pressed_within(root, input::Frame::SURFACE, (x, y), heard.told);
-                    }
-                    self.route((&input, at), root, heard);
-                    if let Input::Key(keystroke) = &input
-                        && heard.told.len() == telling
-                        && closes_menu_key(
-                            keystroke,
-                            is_submenu,
-                            !self.focus.pressed.switches.is_empty(),
-                        )
-                    {
-                        self.escaped = true;
-                        heard.told.extend(escaped.cloned());
-                    }
-                    self.submenu_hover_input(root, &input, heard.now, heard.told);
-                    let mut lifts = Vec::new();
-                    let _ = self
-                        .fingers
-                        .take(root, &input, at, heard.now, heard.told, &mut lifts);
-                    self.sync_deferred_popups(root, &input, !lifts.is_empty(), heard.told);
-                    self.route_pointer_buttons(&input, root, heard);
-                    let origin = surface.wl_surface();
-                    heard
-                        .lifts
-                        .extend(lifts.into_iter().map(|lift| (lift, origin.clone())));
-                    self.picked |= std::mem::take(&mut self.fingers.pressed.picked)
-                        | std::mem::take(&mut self.focus.pressed.picked);
-                }
+                self.dispatch_surface_input(
+                    surface,
+                    root,
+                    (&input, at),
+                    (telling, escaped, is_submenu),
+                    heard,
+                );
             } else {
                 self.closed_by_press = matches!(input, Input::Secondary { .. });
                 let _ = self.fingers.rest(root, &input, heard.now);
@@ -399,6 +371,56 @@ impl Drawn {
         }
         self.finish_input_turn(surface, root, heard);
         settled
+    }
+
+    fn dispatch_surface_input<M: Clone + 'static>(
+        &mut self,
+        surface: &dyn Showing,
+        root: &mut Node<M>,
+        (input, at): (&Input, Instant),
+        (telling, escaped, is_submenu): (usize, Option<&M>, bool),
+        heard: &mut Heard<'_, M>,
+    ) {
+        if self.route_touch_text((input, at), root, heard) != focus::TouchConsume::PassThrough {
+            return;
+        }
+        if let Input::Down { x, y, .. } | Input::Secondary { x, y } | Input::Middle { x, y } =
+            *input
+        {
+            input::pressed_within(root, input::Frame::SURFACE, (x, y), heard.told);
+        }
+        if let Input::Key(keystroke) = input
+            && self
+                .fingers
+                .cancel_drag_on_key(root, keystroke, (at, heard.now), heard.told)
+        {
+            return;
+        }
+        self.route((input, at), root, heard);
+        if let Input::Key(keystroke) = input
+            && heard.told.len() == telling
+            && closes_menu_key(
+                keystroke,
+                is_submenu,
+                !self.focus.pressed.switches.is_empty(),
+            )
+        {
+            self.escaped = true;
+            heard.told.extend(escaped.cloned());
+        }
+        self.submenu_hover_input(root, input, heard.now, heard.told);
+        let mut lifts = Vec::new();
+        let _ = self
+            .fingers
+            .take(root, input, at, heard.now, heard.told, &mut lifts);
+        self.sync_deferred_popups(root, input, !lifts.is_empty(), heard.told);
+        self.route_pointer_buttons(input, root, heard);
+        let origin = surface.wl_surface();
+        heard
+            .lifts
+            .extend(lifts.into_iter().map(|lift| (lift, origin.clone())));
+        self.picked |= std::mem::take(&mut self.fingers.pressed.picked)
+            | std::mem::take(&mut self.focus.pressed.picked);
     }
 
     fn finish_input_turn<M: Clone + 'static>(

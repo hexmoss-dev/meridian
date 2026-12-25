@@ -580,3 +580,299 @@ fn a_view_reading_fingers_drawn_past_one_that_spills_reads_them() {
     });
     assert_eq!(told.len(), 1, "{told:?}");
 }
+
+fn escape_press() -> Input {
+    Input::Key(crate::view::Keystroke {
+        keysym: crate::view::Keysym::Escape,
+        plain: crate::view::Keysym::Escape,
+        pressed: true,
+        ..crate::view::Keystroke::default()
+    })
+}
+
+fn drag_phases(told: &[Told]) -> Vec<crate::view::DragPhase> {
+    told.iter()
+        .filter_map(|msg| match msg {
+            Told::Dragged(drag) => Some(drag.phase),
+            _ => None,
+        })
+        .collect()
+}
+
+fn handle_card(width: f32, height: f32) -> View<Told> {
+    crate::overlay![
+        empty()
+            .min_size(32.0, 32.0)
+            .align(Align::Start, Align::Start)
+            .drag_handle()
+    ]
+    .min_size(width, height)
+    .on_drag_by_handle(Told::Dragged)
+    .into()
+}
+
+#[test]
+fn handle_drag_cancel_events_emit_refused_and_escape_stops_drag() {
+    use crate::view::DragPhase;
+
+    let mut surface = Surface::new(handle_card(200.0, 100.0));
+    surface.take(&down_pointer(16.0, 16.0));
+    assert_eq!(
+        drag_phases(&surface.take(&pointer_to(16.0, 40.0))),
+        [DragPhase::Began]
+    );
+    assert_eq!(
+        drag_phases(&surface.take(&escape_press())),
+        [DragPhase::Refused],
+        "Escape must cancel an active handle drag with Refused"
+    );
+    assert_eq!(
+        drag_phases(&surface.take(&Input::Up {
+            by: Finger::Pointer,
+        })),
+        [],
+        "pointer release after Escape cancel must not emit another drag event"
+    );
+
+    surface.take(&down_pointer(16.0, 16.0));
+    assert_eq!(
+        drag_phases(&surface.take(&pointer_to(16.0, 40.0))),
+        [DragPhase::Began]
+    );
+    assert_eq!(
+        drag_phases(&surface.take(&Input::Left)),
+        [DragPhase::Refused],
+        "Input::Left mid-drag must emit Refused instead of Ended"
+    );
+
+    surface.take(&down(16.0, 16.0));
+    assert_eq!(
+        drag_phases(&surface.take(&moved(16.0, 40.0))),
+        [DragPhase::Began]
+    );
+    assert_eq!(
+        drag_phases(&surface.take(&Input::Cancelled)),
+        [DragPhase::Refused],
+        "Input::Cancelled mid-drag must emit Refused instead of Ended"
+    );
+}
+
+#[test]
+fn unmounting_dragged_target_mid_drag_still_emits_refused_on_release() {
+    use crate::view::DragPhase;
+
+    let mut surface = Surface::new(crate::column![handle_card(200.0, 100.0)].into());
+    surface.take(&down_pointer(16.0, 16.0));
+    assert_eq!(
+        drag_phases(&surface.take(&pointer_to(16.0, 40.0))),
+        [DragPhase::Began]
+    );
+
+    surface
+        .root
+        .update(empty().min_size(200.0, 100.0), &mut Vec::new());
+    let released = surface.take(&Input::Up {
+        by: Finger::Pointer,
+    });
+    assert_eq!(
+        drag_phases(&released),
+        [DragPhase::Refused],
+        "releasing after the dragged target unmounts must still emit Refused"
+    );
+}
+
+#[test]
+fn handle_drag_edge_scroll_anchors_to_owning_scroller_honors_covered_and_skips_zero_delta() {
+    use std::time::Duration;
+
+    use crate::{draw::drawn, tree::Glide, view::DragPhase};
+
+    let left_scroll =
+        View::from(scroll(Axis::Down, handle_card(100.0, 500.0)).min_size(100.0, 160.0))
+            .covered(40.0)
+            .covered_bottom(20.0);
+    let right_scroll = scroll(Axis::Down, empty().min_size(100.0, 500.0)).min_size(100.0, 160.0);
+    let view: View<Told> = crate::column![
+        empty().min_size(240.0, 40.0),
+        crate::row![left_scroll, empty().min_size(40.0, 160.0), right_scroll],
+    ]
+    .into();
+    let mut surface = Surface {
+        root: drawn(view, 240.0, 200.0),
+        fingers: super::super::Fingers::default(),
+        now: std::time::Instant::now(),
+    };
+    // Start the handle drag at offset 0 so the handle is at the top of the scroll viewport,
+    // then advance the scroll offset to test upward covered-edge and past-top auto-scrolling.
+    surface.take(&down_pointer(16.0, 56.0));
+    assert_eq!(
+        drag_phases(&surface.take(&pointer_to(16.0, 86.0))),
+        [DragPhase::Began]
+    );
+    if let Shown::Scroll(scrolled) = &mut surface.root.children[1].children[0].shown {
+        scrolled.offset = 100.0;
+        scrolled.glide = Some(Glide {
+            from: 80.0,
+            to: 100.0,
+            velocity: None,
+            carried: 0.0,
+            pace: 1.0,
+            curve: meridian_canvas::Curve::Spring { response: 0.2 },
+            since: surface.now,
+            cookie: Some(7),
+        });
+    }
+
+    // Move into top covered zone (scroll_top = 40, covered = 40, edge = 30 => y < 110 scrolls up).
+    surface.take(&pointer_to(16.0, 90.0));
+    let (first_told, next) = surface.tick();
+    assert!(next.is_some(), "covered edge must arm auto-scroll");
+    assert_eq!(
+        drag_phases(&first_told),
+        [],
+        "zero-delta entry tick must not emit a duplicate DragPhase::Moved"
+    );
+
+    let after_wait = surface.wait(Duration::from_millis(100));
+    let (left_offset, snap_glide) = match &surface.root.children[1].children[0].shown {
+        Shown::Scroll(scrolled) => (scrolled.offset, scrolled.snap_glide),
+        _ => unreachable!("left scroll"),
+    };
+    assert!(
+        left_offset < 100.0,
+        "covered top zone must scroll upward: {left_offset}"
+    );
+    assert!(snap_glide, "edge auto-scroll must cancel compositor glide");
+    assert_eq!(drag_phases(&after_wait), [DragPhase::Moved]);
+
+    // Drag past top viewport edge (y = 20 < scroll_top 40) within horizontal slack.
+    surface.take(&pointer_to(16.0, 20.0));
+    surface.wait(Duration::from_millis(100));
+    let past_top_offset = match &surface.root.children[1].children[0].shown {
+        Shown::Scroll(scrolled) => scrolled.offset,
+        _ => unreachable!("left scroll"),
+    };
+    assert!(
+        past_top_offset < left_offset,
+        "dragging above scroll viewport must keep auto-scrolling upward: {past_top_offset} vs {left_offset}"
+    );
+
+    // Move horizontally onto the unrelated right scroll's bottom edge (beyond slack).
+    surface.take(&pointer_to(200.0, 195.0));
+    surface.wait(Duration::from_millis(200));
+    let right_offset = match &surface.root.children[1].children[2].shown {
+        Shown::Scroll(scrolled) => scrolled.offset,
+        _ => unreachable!("right scroll"),
+    };
+    assert_eq!(
+        right_offset, 0.0,
+        "handle drag must not auto-scroll an unrelated sibling scroll view"
+    );
+}
+
+#[test]
+fn wheel_scroll_during_active_handle_drag_emits_drag_moved() {
+    use crate::view::DragPhase;
+
+    let mut surface = Surface::new(scroll(Axis::Down, handle_card(200.0, 400.0)).into());
+    surface.take(&down_pointer(16.0, 16.0));
+    assert_eq!(
+        drag_phases(&surface.take(&pointer_to(16.0, 40.0))),
+        [DragPhase::Began]
+    );
+
+    let told = surface.take(&Input::Scroll {
+        dx: 0.0,
+        dy: 40.0,
+        notches: false,
+        keys: Modifiers::default(),
+        source: ScrollSource::Finger,
+    });
+    assert!(offset(&surface).0 > 0.0, "scroll offset must advance");
+    assert_eq!(
+        drag_phases(&told),
+        [DragPhase::Moved],
+        "scrolling an ancestor of an active handle drag must trigger DragPhase::Moved"
+    );
+}
+
+#[test]
+fn touch_long_press_context_menu_blocks_subsequent_drag() {
+    // Non-carried drag (such as a reorder row) with a context menu stays suppressed.
+    let row_view: View<Told> = empty()
+        .min_size(200.0, 100.0)
+        .on_drag(Told::Dragged)
+        .context_menu(empty);
+    let mut row_surface = Surface::new(row_view);
+    row_surface.take(&down(50.0, 50.0));
+    let _ = row_surface.wait(super::LONG_PRESS);
+    assert_eq!(row_surface.fingers.pressed.context_menus.len(), 1);
+    row_surface.fingers.pressed.context_menus.clear();
+    assert_eq!(
+        drag_phases(&row_surface.take(&moved(90.0, 50.0))),
+        [],
+        "sliding after a long-press context menu on a drag row must not start a drag"
+    );
+    assert!(!row_surface.fingers.moved_away(super::FINGER));
+
+    // App-driven secondary menu (such as TabBar::on_context_menu) on a draggable item
+    // also blocks starting a carried drag on top of the open menu.
+    let tab_view: View<Told> = empty()
+        .min_size(200.0, 100.0)
+        .on_drag(Told::Dragged)
+        .draggable("payload", |_| empty())
+        .on_secondary_press(Told::Menu);
+    let mut tab_surface = Surface::new(tab_view);
+    tab_surface.take(&down(50.0, 50.0));
+    assert_eq!(
+        tab_surface.wait(super::LONG_PRESS),
+        [Told::Menu(50.0, 50.0)]
+    );
+    let (told, lifts) = tab_surface.lifting(&moved(90.0, 50.0));
+    assert_eq!(drag_phases(&told), []);
+    assert!(
+        lifts.is_empty(),
+        "sliding after an app-driven long-press menu must not lift a drag"
+    );
+    assert!(!tab_surface.fingers.moved_away(super::FINGER));
+}
+
+#[test]
+fn touch_hit_slop_on_drag_handle_starts_handle_drag() {
+    use crate::view::DragPhase;
+
+    let view: View<Told> = crate::overlay![
+        empty()
+            .min_size(16.0, 16.0)
+            .margin(Insets {
+                top: 16.0,
+                left: 16.0,
+                ..Insets::default()
+            })
+            .align(Align::Start, Align::Start)
+            .drag_handle()
+            .touch_hit_slop(Insets::all(12.0))
+    ]
+    .min_size(200.0, 100.0)
+    .on_drag_by_handle(Told::Dragged)
+    .into();
+    let mut surface = Surface::new(view);
+
+    // Point (10, 24) is 6 px left of the 16x16 handle: outside pointer hit, inside 12 px touch slop.
+    surface.take(&down_pointer(10.0, 24.0));
+    assert_eq!(
+        drag_phases(&surface.take(&pointer_to(10.0, 48.0))),
+        [],
+        "pointer press outside handle bounds must not start drag"
+    );
+    surface.take(&Input::Up {
+        by: Finger::Pointer,
+    });
+
+    surface.take(&down(10.0, 24.0));
+    assert_eq!(
+        drag_phases(&surface.take(&moved(10.0, 48.0))),
+        [DragPhase::Began],
+        "touch press inside handle touch_hit_slop must start handle drag"
+    );
+}
