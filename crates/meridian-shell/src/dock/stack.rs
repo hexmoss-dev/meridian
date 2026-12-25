@@ -5,6 +5,9 @@
 use meridian_locale::tr;
 use std::{
     ffi::OsString,
+    fs,
+    io::{self, Read as _},
+    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, SystemTime},
@@ -26,6 +29,9 @@ use crate::{
 
 pub(super) const SHOWN_FILES: usize = 24;
 const REREAD: Duration = Duration::from_millis(300);
+// A `.hidden` file lists filenames to hide from a folder stack; 64 KiB covers
+// hundreds of names while bounding reads and rejecting special files.
+const MAX_HIDDEN_BYTES: u64 = 64 * 1024;
 /// A folder's grid: its columns at most, how tall before it scrolls, and
 /// around its title and around what it says while the folder is empty.
 const GRID_COLUMNS: usize = 4;
@@ -97,6 +103,38 @@ impl Folder {
     }
 }
 
+fn read_hidden_list(path: &Path) -> io::Result<Vec<OsString>> {
+    // O_NONBLOCK prevents FIFOs from blocking open(2) before the regular-file check.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    if metadata.len() > MAX_HIDDEN_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {MAX_HIDDEN_BYTES} bytes", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_HIDDEN_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_HIDDEN_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {MAX_HIDDEN_BYTES} bytes", path.display()),
+        ));
+    }
+    let listed = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(listed.lines().map(OsString::from).collect())
+}
+
 /// What is in `folder`, newest first, at most `count` of it, with each
 /// one's thumbnail if one is kept: hidden things and backups left out.
 /// It reads the folder, so it is run off the main loop.
@@ -104,9 +142,16 @@ fn newest_in(folder: &Path, count: usize) -> Vec<(PathBuf, bool, Option<PathBuf>
     let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
-    let hidden: Vec<OsString> = std::fs::read_to_string(folder.join(".hidden"))
-        .map(|listed| listed.lines().map(OsString::from).collect())
-        .unwrap_or_default();
+    let hidden_path = folder.join(".hidden");
+    let hidden = match read_hidden_list(&hidden_path) {
+        Ok(hidden) => hidden,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                tracing::warn!("ignoring {}: {error}", hidden_path.display());
+            }
+            Vec::new()
+        }
+    };
     let mut newest: Vec<(SystemTime, PathBuf, bool)> = entries
         .flatten()
         .filter(|entry| {
@@ -337,3 +382,6 @@ impl Row {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;
