@@ -941,3 +941,89 @@ fn the_wheel_scrolls_by_notches_as_gtk_does() {
     assert!(!gliding);
     assert!((scrolled - (100.0_f32.powf(2.0 / 3.0) - 5.0)).abs() < 0.01);
 }
+
+#[test]
+fn high_resolution_wheel_notches_accumulate_to_one_whole_step() {
+    let mut surface = Surface::new(empty().min_size(100.0, 100.0).on_wheel(Told::Turned));
+    surface.take(&Input::Moved {
+        by: Finger::Pointer,
+        x: 50.0,
+        y: 50.0,
+    });
+    let tick = |dy| Input::Scroll {
+        dx: 0.0,
+        dy,
+        notches: true,
+        keys: Modifiers::default(),
+        source: ScrollSource::Wheel,
+    };
+    for _ in 0..7 {
+        assert_eq!(surface.take(&tick(15.0 / 120.0)), []);
+    }
+    assert_eq!(surface.take(&tick(15.0 / 120.0)), [Told::Turned(0.0, 1.0)]);
+    // 40 sub-detents of 3/120 sum to 1.0 despite f32 rounding.
+    for _ in 0..39 {
+        assert_eq!(surface.take(&tick(3.0 / 120.0)), []);
+    }
+    assert_eq!(surface.take(&tick(3.0 / 120.0)), [Told::Turned(0.0, 1.0)]);
+}
+
+#[test]
+fn scroll_ended_clears_partial_touchpad_notch_residue() {
+    let mut surface = Surface::new(empty().min_size(100.0, 100.0).on_wheel(Told::Turned));
+    surface.take(&Input::Moved {
+        by: Finger::Pointer,
+        x: 50.0,
+        y: 50.0,
+    });
+    let finger = Input::Scroll {
+        dx: 0.0,
+        dy: 10.0,
+        notches: false,
+        keys: Modifiers::default(),
+        source: ScrollSource::Finger,
+    };
+    assert_eq!(surface.take(&finger), []);
+    assert_eq!(surface.take(&Input::ScrollEnded), []);
+    assert_eq!(surface.take(&finger), []);
+}
+
+#[test]
+fn child_on_wheel_takes_precedence_over_ancestor_on_scroll() {
+    let mut surface = Surface::new(
+        crate::overlay![empty().min_size(100.0, 100.0).on_wheel(Told::Turned)]
+            .on_scroll(Told::Scrolled)
+            .into(),
+    );
+    surface.take(&Input::Moved {
+        by: Finger::Pointer,
+        x: 50.0,
+        y: 50.0,
+    });
+    assert_eq!(
+        surface.take(&Input::Scroll {
+            dx: 0.0,
+            dy: 1.0,
+            notches: true,
+            keys: Modifiers::default(),
+            source: ScrollSource::Wheel,
+        }),
+        [Told::Turned(0.0, 1.0)]
+    );
+}
+
+#[test]
+fn on_scroll_end_hears_scroll_ended_under_pointer() {
+    let mut surface = Surface::new(
+        empty()
+            .min_size(100.0, 100.0)
+            .on_scroll(Told::Scrolled)
+            .on_scroll_end(Told::Held),
+    );
+    surface.take(&Input::Moved {
+        by: Finger::Pointer,
+        x: 50.0,
+        y: 50.0,
+    });
+    assert_eq!(surface.take(&Input::ScrollEnded), [Told::Held]);
+}

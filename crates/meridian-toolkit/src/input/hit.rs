@@ -527,11 +527,24 @@ pub(super) fn scroll_taker<M>(
     at: (f32, f32),
 ) -> Option<Rc<dyn Fn(crate::view::ScrollDelta) -> M>> {
     let id = deepest(root, Frame::SURFACE, at, &|node| {
-        node.handlers.get().is_some_and(|h| h.scroll.is_some())
+        node.handlers
+            .get()
+            .is_some_and(|h| h.scroll.is_some() || h.wheel.is_some())
             || matches!(node.shown, Shown::Scroll(_))
     })?;
     let (node, _) = find(root, id, Frame::SURFACE)?;
     node.handlers.get()?.scroll.clone()
+}
+
+pub(super) fn scroll_end_taker<M: Clone>(root: &Node<M>, at: (f32, f32)) -> Option<M> {
+    let id = deepest(root, Frame::SURFACE, at, &|node| {
+        node.handlers
+            .get()
+            .is_some_and(|h| h.scroll_end.is_some() || h.wheel.is_some())
+            || matches!(node.shown, Shown::Scroll(_))
+    })?;
+    let (node, _) = find(root, id, Frame::SURFACE)?;
+    node.handlers.get()?.scroll_end.clone()
 }
 
 pub(super) fn pinch_taker<M>(

@@ -13,7 +13,8 @@ use super::{
     gestures::{ended, felt_touch, moved, set_share, touched},
     hit::{
         band_under, carries_target, cursor, deepest, find, finger_menu, gesture, holder,
-        reading_fingers, scrollable_vertical_ancestor, take_thumb, takes_text_pointer,
+        reading_fingers, scroll_end_taker, scrollable_vertical_ancestor, take_thumb,
+        takes_text_pointer,
     },
     hover::{Resting, left_tooltips, mark, pointed, pointed_with, rested, rested_long, resting_in},
     scroll::{step_code_glides, stop_glides},
@@ -202,8 +203,12 @@ impl Fingers {
             }
             Input::Left => self.respond_left(root, (at, now), told),
             Input::ScrollEnded => {
+                self.notched = (0.0, 0.0);
                 if let Some(pointer) = self.pointer {
                     self.direct_scroll_end(root, pointer);
+                    if let Some(ended) = scroll_end_taker(root, pointer) {
+                        told.push(ended);
+                    }
                 }
                 self.let_go_of_pages(root, at, now);
             }

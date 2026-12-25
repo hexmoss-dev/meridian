@@ -260,6 +260,16 @@ pub trait WidgetInput: Widget {
         })
     }
 
+    /// Has the component told `message` when a touchpad scroll gesture ends
+    /// over it or over what is in it.
+    #[must_use]
+    fn on_scroll_end(self, message: Self::Message) -> Self {
+        self.with_view(move |mut view| {
+            view.handlers_mut().scroll_end = Some(message);
+            view
+        })
+    }
+
     /// Has the component told what `pinched` makes of fingers pinching
     /// over it, on a touchpad or two on the screen, each time they move,
     /// in place of zooming by steps as [`WidgetInput::on_zoom`] does.
