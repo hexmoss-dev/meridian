@@ -1,8 +1,11 @@
 use std::ops::Range;
 
-use parley::{Alignment, AlignmentOptions, Layout, Line};
+use parley::{Alignment, Layout, Line};
 
-use crate::{Font, Set, StyleSpan, Typesetter, set::Kept};
+use crate::{
+    Font, Set, StyleSpan, Typesetter,
+    set::{Kept, LineBand},
+};
 
 /// Where each line of wrapped text goes along the widest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,18 +33,9 @@ const MIN_BROKEN_TAIL: usize = 3;
 
 type RebalancedSplit = (Range<usize>, usize, usize);
 
-type Prelaid = (Layout<()>, Option<RebalancedSplit>);
-
-enum Rebalance {
-    Cached(Option<RebalancedSplit>),
-    Compute,
-}
-
 struct Wrapping<'a> {
     font: &'a Font,
     width: f32,
-    align_width: f32,
-    justify: Justify,
     breaks: Breaks,
     in_middle: bool,
 }
@@ -86,16 +80,16 @@ impl Typesetter {
         (justify, breaks): (Justify, Breaks),
         spans: &[StyleSpan],
     ) -> Set {
-        let alignment = match justify {
-            Justify::Start => Alignment::Start,
-            Justify::Centre => Alignment::Center,
-        };
-        let laid = self.lay_out_styled(text, font, Some(width), breaks, alignment, spans);
+        let laid = self.lay_out_styled(text, font, Some(width), breaks, Alignment::Start, spans);
         let mut set = Set::default();
+        let mut bands = (justify == Justify::Centre).then(Vec::new);
         if let Some(limit) = lines {
-            set.add_lines(laid.lines().take(limit), 0);
+            set.add_lines_into(laid.lines().take(limit), laid.is_rtl(), 0, bands.as_mut());
         } else {
-            set.add(&laid, Kept::Whole, 0);
+            set.add_into(&laid, Kept::Whole, 0, bands.as_mut());
+        }
+        if let Some(bands) = &bands {
+            set.center_bands(bands);
         }
         set
     }
@@ -122,31 +116,26 @@ impl Typesetter {
         (justify, breaks): (Justify, Breaks),
         in_middle: bool,
     ) -> Set {
-        // Lines are centered along the widest of them, which re-breaking them
-        // to that width aligns without re-shaping.
-        let (align_width, prelaid) = match justify {
-            Justify::Start => (width, Vec::new()),
-            Justify::Centre => self.prelay_centered(text, font, width, lines, breaks),
-        };
         let wrapping = Wrapping {
             font,
             width,
-            align_width,
-            justify,
             breaks,
             in_middle,
         };
         let mut set = Set::default();
+        // Shift each emitted line against the final set width after breaking at
+        // `width`, avoiding a second break pass at tight `laid.width()` where
+        // rounding can push a word onto the next line.
+        let mut bands = (justify == Justify::Centre).then(Vec::new);
         let mut left = lines.unwrap_or(usize::MAX);
         let mut at = 0;
         let mut paragraphs = text.split('\n').peekable();
-        let mut prelaid = prelaid.into_iter();
         while let Some(paragraph) = paragraphs.next() {
             let more = paragraphs.peek().is_some();
             if !self.wrap_paragraph(
                 &mut set,
+                bands.as_mut(),
                 (paragraph, at),
-                prelaid.next(),
                 &wrapping,
                 &mut left,
                 more,
@@ -155,82 +144,17 @@ impl Typesetter {
             }
             at += paragraph.len() + 1;
         }
-        set
-    }
-
-    fn prelay_centered(
-        &mut self,
-        text: &str,
-        font: &Font,
-        width: f32,
-        lines: Option<usize>,
-        breaks: Breaks,
-    ) -> (f32, Vec<Prelaid>) {
-        let mut prelaid = Vec::new();
-        let mut widest_all = 0.0_f32;
-        let mut left = lines.unwrap_or(usize::MAX);
-        let mut paragraphs = text.split('\n').peekable();
-        while let Some(paragraph) = paragraphs.next() {
-            let more = paragraphs.peek().is_some();
-            let laid =
-                self.lay_out_breaking(paragraph, font, Some(width), breaks, Alignment::Start);
-            let fits_width = !laid.lines().any(|line| line_overhangs(&line, width));
-            let fits_whole = fits_width && fits_within_lines(laid.len(), left, more);
-            let rebalanced = (breaks == Breaks::Anywhere && fits_whole)
-                .then(|| self.rebalanced_split(paragraph, &laid, font, width))
-                .flatten();
-            let para_width = if let Some((ref prev_slice, new_split, last_end)) = rebalanced {
-                self.rebalanced_width(
-                    paragraph,
-                    &laid,
-                    (prev_slice.clone(), new_split, last_end),
-                    font,
-                )
-                .min(width)
-            } else {
-                laid.width().min(width)
-            };
-            widest_all = widest_all.max(para_width);
-            let count = laid.len();
-            prelaid.push((laid, rebalanced));
-            if !fits_whole {
-                break;
-            }
-            left -= count;
-            if left == 0 {
-                break;
-            }
+        if let Some(bands) = &bands {
+            set.center_bands(bands);
         }
-        (widest_all, prelaid)
-    }
-
-    fn rebalanced_width(
-        &mut self,
-        paragraph: &str,
-        laid: &Layout<()>,
-        (prev_slice, new_split, last_end): RebalancedSplit,
-        font: &Font,
-    ) -> f32 {
-        let prefix_widest = laid
-            .lines()
-            .take(laid.len().saturating_sub(2))
-            .map(|line| {
-                let metrics = line.metrics();
-                metrics.advance - metrics.hanging_advance
-            })
-            .fold(0.0_f32, f32::max);
-        let prev_width = self.lay_out(&paragraph[prev_slice], font, None).width();
-        let last_width = self
-            .lay_out(&paragraph[new_split..last_end], font, None)
-            .width();
-        prefix_widest.max(prev_width).max(last_width)
+        set
     }
 
     fn wrap_paragraph(
         &mut self,
         set: &mut Set,
+        mut bands: Option<&mut Vec<LineBand>>,
         (paragraph, at): (&str, usize),
-        mut prelaid: Option<Prelaid>,
         wrapping: &Wrapping,
         left: &mut usize,
         more: bool,
@@ -238,37 +162,33 @@ impl Typesetter {
         let Wrapping {
             font,
             width,
-            align_width,
-            justify,
             breaks,
             in_middle: _,
         } = *wrapping;
         let (mut rest, mut from) = (paragraph, at);
         loop {
-            let (mut laid, rebalance) = match prelaid.take() {
-                Some((laid, rebalanced)) => (laid, Rebalance::Cached(rebalanced)),
-                None => (
-                    self.lay_out_breaking(rest, font, Some(width), breaks, Alignment::Start),
-                    Rebalance::Compute,
-                ),
-            };
+            let laid = self.lay_out_breaking(rest, font, Some(width), breaks, Alignment::Start);
             // A word kept whole that is wider than its line overhangs it.
             let over = laid.lines().position(|line| line_overhangs(&line, width));
             let Some(over) = over.filter(|&over| over < *left) else {
                 return self.finish_paragraph(
-                    set,
+                    (set, bands),
                     (rest, from),
-                    (laid, rebalance, over.is_none()),
+                    (&laid, over.is_none()),
                     wrapping,
                     left,
                     more,
                 );
             };
-            align_in_place(&mut laid, align_width, justify);
-            set.add_lines(laid.lines().take(over), from);
+            set.add_lines_into(
+                laid.lines().take(over),
+                laid.is_rtl(),
+                from,
+                bands.as_deref_mut(),
+            );
             let range = line_range(&laid.get(over).expect("the line overhanging"), rest);
             let (cut, cut_kept) = self.fitted(rest[range.clone()].trim_end(), font, width, false);
-            set.add(&cut, cut_kept, from + range.start);
+            set.add_into(&cut, cut_kept, from + range.start, bands.as_deref_mut());
             *left -= over + 1;
             rest = &rest[range.end..];
             from += range.end;
@@ -283,9 +203,9 @@ impl Typesetter {
 
     fn finish_paragraph(
         &mut self,
-        set: &mut Set,
+        (set, mut bands): (&mut Set, Option<&mut Vec<LineBand>>),
         (rest, from): (&str, usize),
-        (mut laid, rebalance, fits_width): (Layout<()>, Rebalance, bool),
+        (laid, fits_width): (&Layout<()>, bool),
         wrapping: &Wrapping,
         left: &mut usize,
         more: bool,
@@ -293,31 +213,34 @@ impl Typesetter {
         let Wrapping {
             font,
             width,
-            align_width,
-            justify,
             breaks,
             in_middle,
         } = *wrapping;
         if fits_width && fits_within_lines(laid.len(), *left, more) {
-            let rebalanced = match rebalance {
-                Rebalance::Cached(cached) => cached,
-                Rebalance::Compute if breaks == Breaks::Anywhere => {
-                    self.rebalanced_split(rest, &laid, font, width)
-                }
-                Rebalance::Compute => None,
-            };
+            let rebalanced = (breaks == Breaks::Anywhere)
+                .then(|| self.rebalanced_split(rest, laid, font, width))
+                .flatten();
             if let Some(rebalanced) = rebalanced {
-                *left -= self.add_rebalanced_lines(set, rest, from, laid, rebalanced, wrapping);
+                *left -= self.add_rebalanced_lines(
+                    (set, bands),
+                    (rest, from),
+                    laid,
+                    rebalanced,
+                    wrapping,
+                );
                 return true;
             }
-            align_in_place(&mut laid, align_width, justify);
             *left -= laid.len();
-            set.add(&laid, Kept::Whole, from);
+            set.add_into(laid, Kept::Whole, from, bands);
             return true;
         }
-        align_in_place(&mut laid, align_width, justify);
         let kept = left.saturating_sub(1);
-        set.add_lines(laid.lines().take(kept), from);
+        set.add_lines_into(
+            laid.lines().take(kept),
+            laid.is_rtl(),
+            from,
+            bands.as_deref_mut(),
+        );
         if let Some(last) = laid.get(kept) {
             let range = line_range(&last, rest);
             let (cut, cut_kept) = if in_middle && laid.len() > kept + 1 {
@@ -325,58 +248,37 @@ impl Typesetter {
             } else {
                 self.fitted(rest[range.clone()].trim_end(), font, width, true)
             };
-            set.add(&cut, cut_kept, from + range.start);
+            set.add_into(&cut, cut_kept, from + range.start, bands);
         }
         false
     }
 
-    fn lay_out_single_line(
-        &mut self,
-        slice: &str,
-        font: &Font,
-        align_width: f32,
-        justify: Justify,
-    ) -> Layout<()> {
-        let mut laid = self.lay_out(slice, font, None);
-        if justify == Justify::Centre {
-            let target = align_width.max(laid.width());
-            laid.set_alignment(Alignment::Center, AlignmentOptions::default());
-            laid.break_all_lines(Some(target));
-            if laid.len() > 1 {
-                laid.break_all_lines(None);
-            }
-        }
-        laid
-    }
-
     fn add_rebalanced_lines(
         &mut self,
-        set: &mut Set,
-        rest: &str,
-        from: usize,
-        mut laid: Layout<()>,
+        (set, mut bands): (&mut Set, Option<&mut Vec<LineBand>>),
+        (rest, from): (&str, usize),
+        laid: &Layout<()>,
         (prev_slice, new_split, last_end): RebalancedSplit,
         wrapping: &Wrapping,
     ) -> usize {
         let line_count = laid.len();
         if line_count > 2 {
-            align_in_place(&mut laid, wrapping.align_width, wrapping.justify);
-            set.add_lines(laid.lines().take(line_count - 2), from);
+            set.add_lines_into(
+                laid.lines().take(line_count - 2),
+                laid.is_rtl(),
+                from,
+                bands.as_deref_mut(),
+            );
         }
-        let prev_laid = self.lay_out_single_line(
-            &rest[prev_slice.clone()],
-            wrapping.font,
-            wrapping.align_width,
-            wrapping.justify,
+        let prev_laid = self.lay_out(&rest[prev_slice.clone()], wrapping.font, None);
+        set.add_into(
+            &prev_laid,
+            Kept::Whole,
+            from + prev_slice.start,
+            bands.as_deref_mut(),
         );
-        set.add(&prev_laid, Kept::Whole, from + prev_slice.start);
-        let last_laid = self.lay_out_single_line(
-            &rest[new_split..last_end],
-            wrapping.font,
-            wrapping.align_width,
-            wrapping.justify,
-        );
-        set.add(&last_laid, Kept::Whole, from + new_split);
+        let last_laid = self.lay_out(&rest[new_split..last_end], wrapping.font, None);
+        set.add_into(&last_laid, Kept::Whole, from + new_split, bands);
         line_count
     }
 
@@ -498,13 +400,6 @@ fn fits_within_lines(line_count: usize, left: usize, more: bool) -> bool {
 fn line_range(line: &Line<'_, ()>, text: &str) -> Range<usize> {
     let range = line.text_range();
     range.start.min(text.len())..range.end.min(text.len())
-}
-
-fn align_in_place(laid: &mut Layout<()>, align_width: f32, justify: Justify) {
-    if justify == Justify::Centre {
-        laid.set_alignment(Alignment::Center, AlignmentOptions::default());
-        laid.break_all_lines(Some(align_width));
-    }
 }
 
 fn word_start_before(text: &str, line_start: usize, split_at: usize) -> usize {

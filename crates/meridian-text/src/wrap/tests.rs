@@ -352,3 +352,120 @@ fn complex_script_text_wraps_between_words_without_spaces() {
         "Thai sentence should wrap across multiple lines at word boundaries"
     );
 }
+
+fn visual_line_spans(text: &str, set: &Set) -> Vec<(String, f32, f32)> {
+    let mut lines: Vec<(f32, usize, usize, f32, f32)> = Vec::new();
+    for spot in &set.spots {
+        if spot.text.is_empty() || text[spot.text.clone()].trim().is_empty() {
+            continue;
+        }
+        if let Some(last) = lines
+            .last_mut()
+            .filter(|(top, _, _, _, _)| (*top - spot.top).abs() < 1.0)
+        {
+            last.1 = last.1.min(spot.text.start);
+            last.2 = last.2.max(spot.text.end);
+            last.3 = last.3.min(spot.left);
+            last.4 = last.4.max(spot.right);
+        } else {
+            lines.push((
+                spot.top,
+                spot.text.start,
+                spot.text.end,
+                spot.left,
+                spot.right,
+            ));
+        }
+    }
+    lines
+        .into_iter()
+        .map(|(_, start, end, left, right)| (text[start..end].trim_end().to_owned(), left, right))
+        .collect()
+}
+
+#[test]
+fn centered_wrapped_text_keeps_start_breaks_and_centers_inside_set_width() {
+    let mut typesetter = Typesetter::default();
+    let title = "Fan Control Service Is Not Running";
+    let heading_cases = [
+        (title, Font::TITLE, 312.0),
+        (title, Font::HEADING, 312.0),
+        (title, sans(), 312.0),
+    ];
+    let sample = "alpha beta gamma delta epsilon";
+    let base_sans = typesetter.set("alpha beta gamma", &sans(), None).width;
+    let base_title = typesetter
+        .set("Fan Control Service Is Not", &Font::TITLE, None)
+        .width;
+
+    let mut cases: Vec<(&str, Font, f32)> = heading_cases.to_vec();
+    for delta in [0.05_f32, 0.25, 0.5, 1.0, 2.0, 5.0] {
+        cases.push((sample, sans(), base_sans + delta));
+        cases.push((title, Font::TITLE, base_title + delta));
+    }
+
+    for (text, font, width) in cases {
+        for breaks in [Breaks::Anywhere, Breaks::BetweenWords] {
+            let start = typesetter.wrapped(text, &font, width, None, (Justify::Start, breaks));
+            let centered = typesetter.wrapped(text, &font, width, None, (Justify::Centre, breaks));
+            let start_lines = visual_line_spans(text, &start);
+            let centered_lines = visual_line_spans(text, &centered);
+            let start_texts: Vec<&str> = start_lines.iter().map(|(s, _, _)| s.as_str()).collect();
+            let centered_texts: Vec<&str> =
+                centered_lines.iter().map(|(s, _, _)| s.as_str()).collect();
+            assert_eq!(
+                centered_texts, start_texts,
+                "centered wrap changed line breaks at width={width} ({breaks:?})"
+            );
+            assert!(
+                (centered.width - start.width).abs() < 0.1,
+                "centered width {} diverged from start width {} at width={width}",
+                centered.width,
+                start.width
+            );
+            let min_left = centered_lines
+                .iter()
+                .map(|(_, left, _)| *left)
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                min_left.abs() < 0.5,
+                "widest centered line shifted right by {min_left}px at width={width} ({breaks:?})"
+            );
+            for (line_text, left, right) in &centered_lines {
+                let mid = f32::midpoint(*left, *right);
+                let expected_mid = centered.width * 0.5;
+                assert!(
+                    (mid - expected_mid).abs() < 0.5,
+                    "line {line_text:?} centered at {mid} instead of {expected_mid} (set.width={}, width={width})",
+                    centered.width
+                );
+            }
+        }
+    }
+
+    let styled = typesetter.wrapped_styled(
+        title,
+        &Font::TITLE,
+        312.0,
+        None,
+        (Justify::Centre, Breaks::Anywhere),
+        &[StyleSpan {
+            range: 0..3,
+            weight: Some(crate::Weight::BOLD),
+            italic: false,
+            monospace: false,
+            font_family: None,
+            font_size: None,
+        }],
+    );
+    let styled_lines = visual_line_spans(title, &styled);
+    let styled_min_left = styled_lines
+        .iter()
+        .map(|(_, left, _)| *left)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        styled_min_left.abs() < 0.5,
+        "wrapped_styled centered text shifted right by {styled_min_left}px (set.width={})",
+        styled.width
+    );
+}
