@@ -6,8 +6,8 @@ use meridian_style::Style;
 use meridian_text::Font;
 
 use crate::{
-    IntoView, WidgetAccess, WidgetLayout, WidgetLook, WidgetMotion, controls,
-    view::{Align, Insets, Look, View, Widget, icon, label},
+    IntoView, WidgetAccess, WidgetLayout, WidgetLook, WidgetMotion, controls, paint,
+    view::{Align, Insets, Look, View, Widget, empty, icon, label},
 };
 
 #[cfg(all(feature = "testing", feature = "own-drawing"))]
@@ -38,6 +38,17 @@ enum Kind {
     Destructive,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ButtonBadge {
+    #[default]
+    None,
+    Dot,
+    Count(u32),
+}
+
+const BADGE_DOT: f32 = 7.0;
+const BADGE_COUNT_HEIGHT: f32 = 14.0;
+
 /// A button, from [`button`] or [`icon_button`]: plain, at the regular
 /// size and with continuous squircle corners until told otherwise.
 #[must_use]
@@ -53,6 +64,7 @@ pub struct Button<M> {
     text: Option<String>,
     icon_name: Option<String>,
     ellipsize: bool,
+    badge: ButtonBadge,
 }
 
 const ICON_GAP: f32 = 6.0;
@@ -117,6 +129,7 @@ impl<M> Button<M> {
             text,
             icon_name,
             ellipsize: true,
+            badge: ButtonBadge::None,
         }
         .shaped()
         .restyled()
@@ -130,6 +143,32 @@ impl<M> Button<M> {
         self.shaped()
     }
 
+    /// Shows a small accent notification dot at the top-end corner of the
+    /// button while `shown` is true, preserving toolbar styling and window-menu
+    /// overflow integration.
+    pub fn badge_dot(mut self, shown: bool) -> Self {
+        self.badge = if shown {
+            ButtonBadge::Dot
+        } else {
+            ButtonBadge::None
+        };
+        self.rebuild_content();
+        self
+    }
+
+    /// Shows a compact accent count badge (`1..=99`, capped at `"99+"`) at the
+    /// top-end corner of the button when `count > 0`, hiding it at `0` while
+    /// preserving toolbar styling and window-menu overflow integration.
+    pub fn badge(mut self, count: u32) -> Self {
+        self.badge = if count > 0 {
+            ButtonBadge::Count(count)
+        } else {
+            ButtonBadge::None
+        };
+        self.rebuild_content();
+        self
+    }
+
     fn rebuild_content(&mut self) {
         let inner: View<M> = match (&self.text, &self.icon_name) {
             (Some(text), icon_name) => labelled_content(text, icon_name.as_deref(), self.ellipsize),
@@ -139,10 +178,10 @@ impl<M> Button<M> {
             (None, None) => return,
         };
         if let crate::view::Kind::Overlay(children) = &mut self.view.kind {
-            if let Some(first) = children.first_mut() {
-                *first = inner;
-            } else {
-                children.push(inner);
+            children.clear();
+            children.push(inner);
+            if let Some(indicator) = badge_indicator(self.badge) {
+                children.push(indicator);
             }
         }
     }
@@ -294,6 +333,52 @@ impl<M> Button<M> {
             }
         });
         self
+    }
+}
+
+fn badge_indicator<M>(badge: ButtonBadge) -> Option<View<M>> {
+    match badge {
+        ButtonBadge::None => None,
+        ButtonBadge::Dot => Some(
+            empty()
+                .min_size(BADGE_DOT, BADGE_DOT)
+                .radius(BADGE_DOT / 2.0)
+                .background(paint::ACCENT)
+                .align(Align::End, Align::Start)
+                .margin(Insets {
+                    top: 3.0,
+                    right: 3.0,
+                    ..Insets::default()
+                })
+                .hidden_from_access(),
+        ),
+        ButtonBadge::Count(count) => {
+            let text = if count > 99 {
+                "99+".to_owned()
+            } else {
+                count.to_string()
+            };
+            Some(
+                crate::overlay![
+                    label(text)
+                        .font(Font::SMALL.size(9.0).bold().tabular())
+                        .color(paint::ON_ACCENT)
+                        .align(Align::Center, Align::Center)
+                        .margin(Insets::x(3.5))
+                ]
+                .min_size(BADGE_COUNT_HEIGHT, BADGE_COUNT_HEIGHT)
+                .radius(BADGE_COUNT_HEIGHT / 2.0)
+                .background(paint::ACCENT)
+                .align(Align::End, Align::Start)
+                .margin(Insets {
+                    top: 2.0,
+                    right: 2.0,
+                    ..Insets::default()
+                })
+                .hidden_from_access()
+                .into(),
+            )
+        }
     }
 }
 

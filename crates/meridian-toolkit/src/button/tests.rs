@@ -329,3 +329,118 @@ fn flat_toolbar_and_on_glass_buttons_never_nest_app_glass() {
         assert!(look.box_shadow.is_none());
     }
 }
+
+#[test]
+fn button_badge_and_badge_dot_preserve_toolbar_styling_and_window_menu_overflow() {
+    use crate::{
+        App, Body, Context, Page, ToolbarItem, WidgetInput, WidgetLayout, testing::AppDriver,
+        view::Kind,
+    };
+
+    fn badge_label_text<M>(view: &View<M>) -> Option<String> {
+        let Kind::Overlay(children) = &view.kind else {
+            return None;
+        };
+        let badge = children.get(1)?;
+        let Kind::Overlay(inner) = &badge.kind else {
+            return None;
+        };
+        match &inner.first()?.kind {
+            Kind::Label(text) => Some(text.text.clone()),
+            _ => None,
+        }
+    }
+
+    struct BadgedToolbarApp {
+        opened: usize,
+    }
+
+    #[derive(Clone)]
+    enum Msg {
+        OpenInbox,
+    }
+
+    impl App for BadgedToolbarApp {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            match msg {
+                Msg::OpenInbox => self.opened += 1,
+            }
+        }
+
+        fn body(&self, _: &Context) -> Body<Msg> {
+            Body::page(
+                Page::new(crate::view::empty().expand())
+                    .title("Workspace Documents")
+                    .action(
+                        icon_button("mail-unread-symbolic", "Notifications")
+                            .badge(4)
+                            .on_press(Msg::OpenInbox),
+                    )
+                    .action(
+                        button("Activity Log")
+                            .badge_dot(true)
+                            .on_press(Msg::OpenInbox),
+                    ),
+            )
+        }
+    }
+
+    let style = style();
+    let plain_icon: View<()> = icon_button("mail-unread-symbolic", "Inbox").into();
+    let Kind::Overlay(plain_children) = &plain_icon.kind else {
+        panic!("expected overlay");
+    };
+    assert_eq!(plain_children.len(), 1);
+
+    let dot_toolbar = icon_button::<()>("mail-unread-symbolic", "Inbox")
+        .badge_dot(true)
+        .into_toolbar_item()
+        .styled_in(&style);
+    assert_eq!(dot_toolbar.layout.least, [28.0, 28.0]);
+    assert_eq!(dot_toolbar.look.fill, None);
+    let Kind::Overlay(dot_children) = &dot_toolbar.kind else {
+        panic!("expected overlay");
+    };
+    assert_eq!(dot_children.len(), 2);
+    assert_eq!(dot_children[1].layout.least, [7.0, 7.0]);
+    assert_eq!(dot_children[1].look.radii, [3.5; 4]);
+
+    let cleared: View<()> = icon_button("mail-unread-symbolic", "Inbox")
+        .badge_dot(true)
+        .badge_dot(false)
+        .into();
+    let Kind::Overlay(cleared_children) = &cleared.kind else {
+        panic!("expected overlay");
+    };
+    assert_eq!(cleared_children.len(), 1);
+
+    let counted = icon_button::<()>("mail-unread-symbolic", "Inbox")
+        .badge(3)
+        .on_toolbar()
+        .into();
+    assert_eq!(badge_label_text(&counted).as_deref(), Some("3"));
+
+    let capped = button::<()>("Updates").badge(150).on_toolbar().into();
+    assert_eq!(badge_label_text(&capped).as_deref(), Some("99+"));
+
+    let zero: View<()> = icon_button("mail-unread-symbolic", "Inbox").badge(0).into();
+    let Kind::Overlay(zero_children) = &zero.kind else {
+        panic!("expected overlay");
+    };
+    assert_eq!(zero_children.len(), 1);
+
+    let mut driver = AppDriver::with_size(260.0, 600.0, |_| BadgedToolbarApp { opened: 0 });
+    driver.press("Window Menu");
+    assert!(
+        driver.shows("Notifications"),
+        "badged icon_button must overflow into window menu"
+    );
+    assert!(
+        driver.shows("Activity Log"),
+        "badged text button must overflow into window menu with its own label"
+    );
+    driver.press("Notifications");
+    assert_eq!(driver.with(|app| app.opened), 1);
+}

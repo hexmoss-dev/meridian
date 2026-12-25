@@ -49,7 +49,10 @@ A few conventions keep overflow menus and relocated controls clear:
 
 - Build icon-only toolbar actions with `icon_button(icon, label)` (or set
   `.accessible_name(...)` on custom buttons), since that label names the
-  overflow item inside `⋯`.
+  overflow item inside `⋯`. Attach unread dots or counts directly with
+  `Button::badge_dot(bool)` or `Button::badge(u32)` instead of wrapping the
+  button in an `overlay!`, so toolbar styling and window-menu overflow stay
+  intact.
 - Prefer `dropdown(...)` (menu-backed) over custom popovers for pickers and
   sort controls so they fold cleanly into a submenu under `⋯` before anything
   relocates to the bottom.

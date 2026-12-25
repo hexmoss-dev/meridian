@@ -174,7 +174,10 @@ and line limits.
 ## Badges
 
 A badge is a compact pill showing a status or a count in neutral, accent,
-success, warning or error tones. A level bar can color its fill using
+success, warning or error tones. An icon or toolbar button can carry an accent
+notification dot (`Button::badge_dot`) or compact numeric count (`Button::badge`,
+capped at `99+`) in its top-end corner while staying a standard toolbar button
+that overflows cleanly into the window menu. A level bar can color its fill using
 warning and danger thresholds as a resource nears capacity.
 
 A number with steps, such as a count of minutes, is a spin row: a field
