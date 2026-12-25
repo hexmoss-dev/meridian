@@ -5,13 +5,13 @@ use meridian_style::alpha;
 
 use super::{
     ALT_LINE_ALPHA, CURRENT_LINE_ALPHA, MATCH_ACTIVE_ALPHA, MATCH_ACTIVE_BORDER_ALPHA,
-    MATCH_ACTIVE_BORDER_WIDTH, MATCH_PASSIVE_ALPHA,
+    MATCH_ACTIVE_BORDER_WIDTH, MATCH_PASSIVE_ALPHA, VisibleMatches,
     chrome::{
         GUTTER_DIM_ALPHA, GUTTER_DIVIDER_ALPHA, GUTTER_FILL_ALPHA, format_line_number,
         scrollbar_nodes,
     },
-    clipped_rect, collect_visible_lines, collect_visible_matches, emit_line_boxes,
-    emit_painted_runs, emit_painted_underlines, line_selection_slice, solid_rect,
+    clipped_rect, collect_visible_lines, emit_line_boxes, emit_painted_runs,
+    emit_painted_underlines, line_selection_slice, solid_rect,
 };
 use crate::{
     code_editor::{
@@ -235,12 +235,14 @@ fn paint_match_highlights(
     metrics: ViewportMetrics,
     nodes: &mut Vec<NodeData>,
 ) {
-    let by_line = collect_visible_matches(matches, index, active, line_tops, buffer);
+    let mut by_line = VisibleMatches::default();
+    by_line.collect(matches, index, active, line_tops, buffer);
     let origin_x = metrics.text_x - scroll_x;
     for &(line_idx, line_top, _) in line_tops {
-        let Some(segs) = by_line.get(&line_idx) else {
+        let segs = by_line.for_line(line_idx);
+        if segs.is_empty() {
             continue;
-        };
+        }
         let Some(shaped) = layout.shaped_line(line_idx) else {
             continue;
         };

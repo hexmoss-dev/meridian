@@ -4,8 +4,13 @@ use meridian_canvas::{Edit, FontId, NodeData};
 use meridian_style::{Choices, Style};
 use meridian_text::{FontData, Typesetter};
 
+use super::{LineMatch, VisibleMatches};
 use crate::{
-    code_editor::{CodeEditorHandle, code_editor},
+    code_editor::{
+        CodeEditorHandle, MatchIndex,
+        buffer::{CodeBuffer, CodeMatch, CodePos},
+        code_editor,
+    },
     draw::{DrawMode, Drawing, Fonts, Ids, Leaving, Pictures},
     tree::{Node, Place},
     view::View,
@@ -229,4 +234,288 @@ fn font_change_retypeset_and_afresh_invalidate_cached_lines_and_gutter() {
         fonts.calls.get() > calls_before,
         "drawing.afresh must re-evaluate cached editor line builders"
     );
+}
+
+fn synthetic_tops(range: std::ops::RangeInclusive<usize>) -> Vec<(usize, f32, f32)> {
+    range.map(|line| (line, line as f32 * 20.0, 20.0)).collect()
+}
+
+fn make_buffer(lines: usize) -> CodeBuffer {
+    let text = (0..lines)
+        .map(|i| format!("line {i:03} alpha beta gamma"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    CodeBuffer::from_str(&text)
+}
+
+fn sample_matches() -> Vec<CodeMatch> {
+    vec![
+        CodeMatch::new(CodePos::new(2, 0), CodePos::new(2, 4)),
+        CodeMatch::new(CodePos::new(8, 5), CodePos::new(11, 7)),
+        CodeMatch::new(CodePos::new(12, 9), CodePos::new(12, 14)),
+        CodeMatch::new(CodePos::new(12, 15), CodePos::new(12, 19)),
+        CodeMatch::new(CodePos::new(14, 10), CodePos::new(18, 4)),
+        CodeMatch::new(CodePos::new(30, 0), CodePos::new(30, 4)),
+    ]
+}
+
+#[test]
+fn visible_matches_single_line_multiline_and_active_spans() {
+    let buffer = make_buffer(40);
+    let line_len = buffer.line(0).map_or(0, str::len);
+    let matches = sample_matches();
+    let sorted_index = MatchIndex {
+        sorted: true,
+        max_line_span: 4,
+    };
+    let tops = synthetic_tops(10..=15);
+
+    let mut visible = VisibleMatches::default();
+    visible.collect(&matches, sorted_index, Some(3), &tops, &buffer);
+
+    assert_eq!(visible.for_line(9), &[]);
+    assert_eq!(
+        visible.for_line(10),
+        &[LineMatch {
+            start_col: 0,
+            end_col: line_len,
+            active: false,
+        }]
+    );
+    assert_eq!(
+        visible.for_line(11),
+        &[LineMatch {
+            start_col: 0,
+            end_col: 7,
+            active: false,
+        }]
+    );
+    assert_eq!(
+        visible.for_line(12),
+        &[
+            LineMatch {
+                start_col: 9,
+                end_col: 14,
+                active: false,
+            },
+            LineMatch {
+                start_col: 15,
+                end_col: 19,
+                active: true,
+            },
+        ]
+    );
+    assert_eq!(visible.for_line(13), &[]);
+    assert_eq!(
+        visible.for_line(14),
+        &[LineMatch {
+            start_col: 10,
+            end_col: line_len,
+            active: false,
+        }]
+    );
+    assert_eq!(
+        visible.for_line(15),
+        &[LineMatch {
+            start_col: 0,
+            end_col: line_len,
+            active: false,
+        }]
+    );
+    assert_eq!(visible.for_line(16), &[]);
+
+    visible.collect(&matches, sorted_index, Some(4), &tops, &buffer);
+    assert_eq!(
+        visible.for_line(14),
+        &[LineMatch {
+            start_col: 10,
+            end_col: line_len,
+            active: true,
+        }]
+    );
+    assert_eq!(
+        visible.for_line(15),
+        &[LineMatch {
+            start_col: 0,
+            end_col: line_len,
+            active: true,
+        }]
+    );
+}
+
+#[test]
+fn visible_matches_unsorted_and_reversed_matches_sorted_spans() {
+    let buffer = make_buffer(40);
+    let matches = sample_matches();
+    let tops = synthetic_tops(10..=15);
+
+    let mut from_sorted = VisibleMatches::default();
+    from_sorted.collect(
+        &matches,
+        MatchIndex {
+            sorted: true,
+            max_line_span: 4,
+        },
+        Some(4),
+        &tops,
+        &buffer,
+    );
+
+    let unsorted = vec![
+        CodeMatch::new(CodePos::new(30, 4), CodePos::new(30, 0)),
+        CodeMatch::new(CodePos::new(18, 4), CodePos::new(14, 10)),
+        CodeMatch::new(CodePos::new(12, 9), CodePos::new(12, 14)),
+        CodeMatch::new(CodePos::new(12, 19), CodePos::new(12, 15)),
+        CodeMatch::new(CodePos::new(11, 7), CodePos::new(8, 5)),
+        CodeMatch::new(CodePos::new(2, 0), CodePos::new(2, 4)),
+    ];
+    let mut from_unsorted = VisibleMatches::default();
+    from_unsorted.collect(
+        &unsorted,
+        MatchIndex {
+            sorted: false,
+            max_line_span: 0,
+        },
+        Some(1),
+        &tops,
+        &buffer,
+    );
+    for line in 9..=16 {
+        assert_eq!(
+            from_unsorted.for_line(line),
+            from_sorted.for_line(line),
+            "line {line}"
+        );
+    }
+}
+
+#[test]
+fn visible_matches_reuses_backing_storage_across_repaints_and_scrolls() {
+    let buffer = make_buffer(80);
+    let matches: Vec<CodeMatch> = (0..80)
+        .map(|line| CodeMatch::new(CodePos::new(line, 9), CodePos::new(line, 14)))
+        .collect();
+    let index = MatchIndex {
+        sorted: true,
+        max_line_span: 0,
+    };
+
+    let mut visible = VisibleMatches::default();
+    let tops_a = synthetic_tops(10..=29);
+    visible.collect(&matches, index, Some(15), &tops_a, &buffer);
+
+    let initial_layout = visible.storage_layout();
+
+    for start in [10_usize, 10, 25, 45, 60] {
+        let tops = synthetic_tops(start..=(start + 19));
+        visible.collect(&matches, index, Some(start + 2), &tops, &buffer);
+        assert_eq!(visible.storage_layout(), initial_layout);
+        assert_eq!(
+            visible.for_line(start + 2),
+            &[LineMatch {
+                start_col: 9,
+                end_col: 14,
+                active: true,
+            }]
+        );
+        assert_eq!(visible.for_line(start.saturating_sub(1)), &[]);
+    }
+
+    // Viewport with zero overlapping matches clears lookup results cleanly.
+    let far_matches = vec![CodeMatch::new(CodePos::new(0, 0), CodePos::new(0, 4))];
+    visible.collect(
+        &far_matches,
+        index,
+        Some(0),
+        &synthetic_tops(20..=39),
+        &buffer,
+    );
+    for line in 20..=39 {
+        assert_eq!(visible.for_line(line), &[]);
+    }
+}
+
+#[test]
+fn send_code_editor_reuses_visible_matches_and_updates_active_match_outline() {
+    let doc = (0..30)
+        .map(|i| format!("line {i:02} alpha beta"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let matches = vec![
+        CodeMatch::new(CodePos::new(1, 8), CodePos::new(1, 13)),
+        CodeMatch::new(CodePos::new(2, 8), CodePos::new(2, 13)),
+    ];
+    let style = Style::new(Choices::default());
+    let (mut typesetter, mut ids) = (Typesetter::default(), Ids::default());
+    let mut fonts = GenerationalFonts {
+        next_id: Cell::new(1),
+        calls: Cell::new(0),
+    };
+    let place = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 200.0,
+    };
+
+    let make_view = |active: Option<usize>| {
+        let mut view: View<()> = code_editor(&handle)
+            .word_wrap(false)
+            .highlights(matches.clone(), active)
+            .into();
+        view.in_style(&style);
+        view
+    };
+    let active_match_borders = |edits: &[Edit]| -> usize {
+        edits
+            .iter()
+            .filter(|edit| {
+                matches!(
+                    edit,
+                    Edit::Node {
+                        node: NodeData::Rectangle(r),
+                        ..
+                    } if (r.radii[0] - 2.0).abs() < 0.01 && r.border.is_some()
+                )
+            })
+            .count()
+    };
+
+    let mut root = Node::new(make_view(Some(0)));
+    root.allocate(place, &mut typesetter);
+    let first = draw_code_editor(
+        &mut root,
+        &style,
+        &mut ids,
+        &mut typesetter,
+        &mut fonts,
+        false,
+    );
+    assert_eq!(active_match_borders(&first), 1);
+
+    // Steady-state repaint (cursor blink) emits zero line re-builds.
+    let second = draw_code_editor(
+        &mut root,
+        &style,
+        &mut ids,
+        &mut typesetter,
+        &mut fonts,
+        false,
+    );
+    assert_eq!(active_match_borders(&second), 0);
+
+    // Switching active match re-emits the newly active highlight outline.
+    let mut gone = Vec::new();
+    root.update(make_view(Some(1)), &mut gone);
+    root.allocate(place, &mut typesetter);
+    let switched = draw_code_editor(
+        &mut root,
+        &style,
+        &mut ids,
+        &mut typesetter,
+        &mut fonts,
+        false,
+    );
+    assert_eq!(active_match_borders(&switched), 1);
 }

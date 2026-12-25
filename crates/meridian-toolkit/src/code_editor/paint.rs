@@ -5,6 +5,7 @@
 //! and blinking caret.
 
 mod chrome;
+mod matches;
 #[cfg(test)]
 mod snapshot;
 
@@ -23,10 +24,11 @@ use meridian_canvas::{
 use meridian_style::alpha;
 
 use chrome::{GutterLineKey, sync_gutter_layer, sync_scrollbars};
+use matches::{LineMatch, VisibleMatches};
 
 use super::{
-    CodeEditorNode, MatchIndex,
-    buffer::{CodeBuffer, CodeMatch, CodePos},
+    CodeEditorNode,
+    buffer::{CodeBuffer, CodePos},
     layout::{ShapedLine, ViewportMetrics},
 };
 use crate::{
@@ -53,6 +55,7 @@ pub(crate) struct SentCodeEditor {
     text_clip_children: Vec<NodeId>,
     text_scroll_children: Vec<NodeId>,
     text_lines: CachedLineMap<LinePaintKey>,
+    visible_matches: VisibleMatches,
     gutter_fill: Slot,
     gutter_rule: Slot,
     gutter_clip: Slot,
@@ -114,12 +117,6 @@ struct LinePaintKey {
     text_color: [u32; 4],
     fg_color: [u32; 4],
     clip_x: Option<(u32, u32)>,
-}
-
-struct LineMatch {
-    start_col: usize,
-    end_col: usize,
-    active: bool,
 }
 
 fn color_bits(color: Color) -> [u32; 4] {
@@ -359,7 +356,7 @@ fn sync_text_layer<M>(
 ) {
     retain_visible_lines(drawing, &mut sent.text_lines, &visible);
     let state = editor.spec.handle.borrow();
-    let matches_by_line = collect_visible_matches(
+    sent.visible_matches.collect(
         &editor.spec.highlights,
         editor.match_index,
         editor.spec.active_match,
@@ -374,9 +371,7 @@ fn sync_text_layer<M>(
             continue;
         };
         let line_sel = line_selection_slice(selection, line_idx, &state.buffer);
-        let line_matches = matches_by_line
-            .get(&line_idx)
-            .map_or(&[][..], Vec::as_slice);
+        let line_matches = sent.visible_matches.for_line(line_idx);
         let clip_x = long_line_doc_clip(editor.spec.word_wrap, shaped, scroll.0, metrics);
         let key = build_line_paint_key(
             editor,
@@ -480,58 +475,6 @@ fn long_line_doc_clip(
         ((scroll_x + metrics.width + HORIZONTAL_CLIP_BUCKET * 2.0) / HORIZONTAL_CLIP_BUCKET).ceil()
             * HORIZONTAL_CLIP_BUCKET;
     Some((min_x, max_x))
-}
-
-fn collect_visible_matches(
-    matches: &[CodeMatch],
-    index: MatchIndex,
-    active: Option<usize>,
-    line_tops: &[(usize, f32, f32)],
-    buffer: &CodeBuffer,
-) -> HashMap<usize, Vec<LineMatch>> {
-    let mut by_line: HashMap<usize, Vec<LineMatch>> = HashMap::new();
-    if matches.is_empty() || line_tops.is_empty() {
-        return by_line;
-    }
-    let first_vis = line_tops[0].0;
-    let last_vis = line_tops[line_tops.len() - 1].0;
-    let start_idx = if index.sorted {
-        matches
-            .partition_point(|hit| hit.start.line.saturating_add(index.max_line_span) < first_vis)
-    } else {
-        0
-    };
-    for (rel_idx, hit) in matches[start_idx..].iter().enumerate() {
-        let idx = start_idx + rel_idx;
-        let (start, end) = if hit.start <= hit.end {
-            (hit.start, hit.end)
-        } else {
-            (hit.end, hit.start)
-        };
-        if index.sorted && start.line > last_vis {
-            break;
-        }
-        if end.line < first_vis || start.line > last_vis {
-            continue;
-        }
-        let seg_first = start.line.max(first_vis);
-        let seg_last = end.line.min(last_vis);
-        for line_idx in seg_first..=seg_last {
-            let line_len = buffer.line(line_idx).map_or(0, str::len);
-            let seg_start = if line_idx == start.line { start.col } else { 0 };
-            let seg_end = if line_idx == end.line {
-                end.col
-            } else {
-                line_len
-            };
-            by_line.entry(line_idx).or_default().push(LineMatch {
-                start_col: seg_start,
-                end_col: seg_end,
-                active: active == Some(idx),
-            });
-        }
-    }
-    by_line
 }
 
 fn hash_line_matches(matches: &[LineMatch], warning_color: Color, accent_color: Color) -> u64 {
