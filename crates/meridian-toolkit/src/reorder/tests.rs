@@ -841,3 +841,160 @@ fn reorder_neighbors_glide_on_spring_swift() {
         "neighbor rows crossing the recessed slot must animate Translation on Spring::SWIFT"
     );
 }
+
+#[test]
+fn flat_list_multi_item_drag_tracks_slots_across_large_list_and_horizontal_exit() {
+    let items: Vec<u64> = (1..=200).collect();
+    let selected: Vec<u64> = items.iter().step_by(4).copied().collect();
+    let mut reorder = Reorder::new();
+    let row_h = 44.0_f32;
+    reorder.update_list(
+        &ReorderEvent::GroupPlaced(0, placed(10.0, 20.0, 200.0 * (row_h + 1.0))),
+        &items,
+    );
+    for (idx, &id) in items.iter().enumerate() {
+        reorder.update_list(
+            &ReorderEvent::RowPlaced(id, placed(10.0, 20.0 + idx as f32 * (row_h + 1.0), row_h)),
+            &items,
+        );
+    }
+
+    // Grabbing a selected item lifts all 50 selected items in visual order.
+    reorder.update_list_with_selection(
+        &ReorderEvent::Dragged(drag(DragPhase::Began, 24.0, 20.0 + 22.0, 0.0, 0.0)),
+        &items,
+        &selected,
+    );
+    assert_eq!(reorder.dragging(), Some(&1));
+    assert_eq!(reorder.dragging_items(), selected.as_slice());
+    assert_eq!(
+        reorder.target(),
+        Some(&ReorderTarget::Slot { group: 0, index: 0 })
+    );
+
+    // Move near the bottom of the 150 remaining items.
+    let bottom_y = 20.0 + 160.0 * (row_h + 1.0);
+    reorder.update_list_with_selection(
+        &ReorderEvent::Dragged(drag(DragPhase::Moved, 24.0, bottom_y, 0.0, bottom_y - 42.0)),
+        &items,
+        &selected,
+    );
+    assert_eq!(
+        reorder.target(),
+        Some(&ReorderTarget::Slot {
+            group: 0,
+            index: 150
+        })
+    );
+
+    // Leaving the horizontal slack band clears the live target; re-entering restores it.
+    reorder.update_list_with_selection(
+        &ReorderEvent::Dragged(drag(
+            DragPhase::Moved,
+            400.0,
+            20.0 + 5.0 * (row_h + 1.0),
+            376.0,
+            5.0 * (row_h + 1.0),
+        )),
+        &items,
+        &selected,
+    );
+    assert_eq!(reorder.target(), None);
+
+    let mid_y = 20.0 + 10.0 * (row_h + 1.0);
+    reorder.update_list_with_selection(
+        &ReorderEvent::Dragged(drag(DragPhase::Moved, 24.0, mid_y, 0.0, mid_y - 42.0)),
+        &items,
+        &selected,
+    );
+    let dropped = reorder
+        .update_list_with_selection(
+            &ReorderEvent::Dragged(drag(DragPhase::Ended, 24.0, mid_y, 0.0, mid_y - 42.0)),
+            &items,
+            &selected,
+        )
+        .expect("drop emits after re-entering horizontal bounds");
+    assert_eq!(dropped.item, 1);
+    assert_eq!(dropped.items, selected);
+    assert_eq!(
+        dropped.target,
+        ReorderTarget::Slot {
+            group: 0,
+            index: 10
+        }
+    );
+
+    // Grabbing an unselected item lifts only that item.
+    let row2_y = 20.0 + (row_h + 1.0) + 22.0;
+    reorder.update_list_with_selection(
+        &ReorderEvent::Dragged(drag(DragPhase::Began, 24.0, row2_y, 0.0, 0.0)),
+        &items,
+        &selected,
+    );
+    assert_eq!(reorder.dragging_items(), &[2]);
+    reorder.cancel();
+}
+
+#[test]
+fn card_single_pass_sets_end_radii_and_omits_separators_around_slot() {
+    use crate::{controls::LIST_RADIUS, view::Kind};
+
+    let mut reorder = Reorder::new();
+    let list = [1_u64, 2, 3, 4];
+    reorder.update_list(
+        &ReorderEvent::GroupPlaced(0, placed(0.0, 0.0, 4.0 * 50.0 + 3.0)),
+        &list,
+    );
+    for (idx, &id) in list.iter().enumerate() {
+        reorder.update_list(
+            &ReorderEvent::RowPlaced(id, placed(0.0, idx as f32 * 51.0, 50.0)),
+            &list,
+        );
+    }
+
+    let extract_children = |view: crate::View<()>| -> Vec<crate::View<()>> {
+        match view.kind {
+            Kind::Boxed(col) => col.children,
+            _ => panic!("expected boxed column card"),
+        }
+    };
+
+    // Idle 4-row card: 4 rows + 3 separators = 7 children; only first and last carry radii.
+    let idle =
+        extract_children(reorder.card(0, list.iter().map(|&id| (id, crate::empty())), |_| ()));
+    assert_eq!(idle.len(), 7);
+    assert_eq!(idle[0].look.radii, [LIST_RADIUS, LIST_RADIUS, 0.0, 0.0]);
+    assert_eq!(idle[2].look.radii, [0.0; 4]);
+    assert_eq!(idle[4].look.radii, [0.0; 4]);
+    assert_eq!(idle[6].look.radii, [0.0, 0.0, LIST_RADIUS, LIST_RADIUS]);
+
+    // Drag item 1 over slot 0 (top): [slot, row2, sep, row3, sep, row4] -> 6 children.
+    reorder.update_list(
+        &ReorderEvent::Dragged(drag(DragPhase::Began, 16.0, 25.0, 0.0, 0.0)),
+        &list,
+    );
+    let top_slot =
+        extract_children(reorder.card(0, list.iter().map(|&id| (id, crate::empty())), |_| ()));
+    assert_eq!(top_slot.len(), 6);
+    assert_eq!(top_slot[0].look.radii, [LIST_RADIUS, LIST_RADIUS, 0.0, 0.0]);
+    assert_eq!(top_slot[5].look.radii, [0.0, 0.0, LIST_RADIUS, LIST_RADIUS]);
+
+    // Drag item 1 to middle slot 1: [row2, slot, row3, sep, row4] -> 5 children.
+    reorder.update_list(
+        &ReorderEvent::Dragged(drag(DragPhase::Moved, 16.0, 75.0, 0.0, 50.0)),
+        &list,
+    );
+    let mid_slot =
+        extract_children(reorder.card(0, list.iter().map(|&id| (id, crate::empty())), |_| ()));
+    assert_eq!(mid_slot.len(), 5);
+
+    // Drag item 1 to bottom slot 3: [row2, sep, row3, sep, row4, slot] -> 6 children.
+    reorder.update_list(
+        &ReorderEvent::Dragged(drag(DragPhase::Moved, 16.0, 220.0, 0.0, 195.0)),
+        &list,
+    );
+    let end_slot =
+        extract_children(reorder.card(0, list.iter().map(|&id| (id, crate::empty())), |_| ()));
+    assert_eq!(end_slot.len(), 6);
+    assert_eq!(end_slot[5].look.radii, [0.0, 0.0, LIST_RADIUS, LIST_RADIUS]);
+}
