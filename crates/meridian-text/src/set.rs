@@ -126,9 +126,30 @@ impl Kept {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LineBand {
+    width: f32,
+    offset: f32,
+    hanging: f32,
+    is_rtl: bool,
+    runs: (usize, usize),
+    spots: (usize, usize),
+    boxes: (usize, usize),
+}
+
 impl Set {
     pub(crate) fn add(&mut self, laid: &Layout<()>, kept: Kept, at: usize) {
-        self.add_with_boxes(laid, kept, at, &[]);
+        self.add_with_boxes_into(laid, kept, at, &[], None);
+    }
+
+    pub(crate) fn add_into(
+        &mut self,
+        laid: &Layout<()>,
+        kept: Kept,
+        at: usize,
+        bands: Option<&mut Vec<LineBand>>,
+    ) {
+        self.add_with_boxes_into(laid, kept, at, &[], bands);
     }
 
     pub(crate) fn add_with_boxes(
@@ -138,24 +159,60 @@ impl Set {
         at: usize,
         inline_boxes: &[InlineBoxSpec],
     ) {
+        self.add_with_boxes_into(laid, kept, at, inline_boxes, None);
+    }
+
+    fn add_with_boxes_into(
+        &mut self,
+        laid: &Layout<()>,
+        kept: Kept,
+        at: usize,
+        inline_boxes: &[InlineBoxSpec],
+        bands: Option<&mut Vec<LineBand>>,
+    ) {
         self.width = self.width.max(laid.width());
-        self.runs(laid.lines(), kept, at, inline_boxes);
+        self.runs(laid.lines(), kept, at, inline_boxes, laid.is_rtl(), bands);
         self.height += laid.height();
     }
 
-    pub(crate) fn add_lines<'a>(
+    pub(crate) fn add_lines_into<'a>(
         &mut self,
         lines: impl Iterator<Item = Line<'a, ()>> + Clone,
+        is_rtl: bool,
         at: usize,
+        bands: Option<&mut Vec<LineBand>>,
     ) {
         for line in lines.clone() {
             let metrics = line.metrics();
             self.width = self.width.max(metrics.advance - metrics.hanging_advance);
         }
-        self.runs(lines.clone(), Kept::Whole, at, &[]);
+        self.runs(lines.clone(), Kept::Whole, at, &[], is_rtl, bands);
         self.height += lines
             .last()
             .map_or(0.0, |line| line.metrics().block_max_coord);
+    }
+
+    pub(crate) fn center_bands(&mut self, bands: &[LineBand]) {
+        for band in bands {
+            let base = if band.is_rtl { -band.hanging } else { 0.0 };
+            let target = base + ((self.width - band.width) * 0.5).max(0.0);
+            let dx = target - band.offset;
+            if dx == 0.0 {
+                continue;
+            }
+            for run in &mut self.runs[band.runs.0..band.runs.1] {
+                for glyph in &mut run.glyphs {
+                    glyph.x += dx;
+                }
+            }
+            for spot in &mut self.spots[band.spots.0..band.spots.1] {
+                spot.left += dx;
+                spot.right += dx;
+            }
+            for boxed in &mut self.inline_boxes[band.boxes.0..band.boxes.1] {
+                boxed.x += dx;
+            }
+        }
     }
 
     fn runs<'a>(
@@ -164,9 +221,14 @@ impl Set {
         kept: Kept,
         at: usize,
         inline_boxes: &[InlineBoxSpec],
+        is_rtl: bool,
+        mut bands: Option<&mut Vec<LineBand>>,
     ) {
         let top = self.height;
         for line in lines {
+            let run_start = self.runs.len();
+            let spot_start = self.spots.len();
+            let box_start = self.inline_boxes.len();
             let metrics = line.metrics();
             if self.baseline.is_none() {
                 self.baseline = Some(top + metrics.baseline);
@@ -212,6 +274,17 @@ impl Set {
                         );
                     }
                 }
+            }
+            if let Some(bands) = bands.as_deref_mut() {
+                bands.push(LineBand {
+                    width: metrics.advance - metrics.hanging_advance,
+                    offset: metrics.offset,
+                    hanging: metrics.hanging_advance,
+                    is_rtl,
+                    runs: (run_start, self.runs.len()),
+                    spots: (spot_start, self.spots.len()),
+                    boxes: (box_start, self.inline_boxes.len()),
+                });
             }
         }
     }
