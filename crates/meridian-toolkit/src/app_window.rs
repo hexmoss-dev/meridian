@@ -114,6 +114,8 @@ pub enum AppWindowMessage {
     /// Which of the window's buttons go at its start and its end.
     Layout(ButtonLayout),
     State(WindowState),
+    /// Compositor-suggested upper size bounds (`xdg_toplevel::configure_bounds`).
+    Bounds(Option<(u32, u32)>),
     /// How wide and tall the window is laid out.
     Sized(f32, f32),
     /// Show or Hide Sidebar in the window menu, or its key, was pressed.
@@ -184,6 +186,9 @@ pub struct AppWindow {
     layout: ButtonLayout,
     _following: Following,
     state: WindowState,
+    window_bounds: Option<(u32, u32)>,
+    last_max_size: Cell<(u32, u32)>,
+    predicted_no_maximize: Cell<Option<bool>>,
     fixed_size: Cell<bool>,
     width: Option<f32>,
     height: Option<f32>,
@@ -301,6 +306,9 @@ impl AppWindow {
             layout,
             _following: following,
             state: WindowState::default(),
+            window_bounds: None,
+            last_max_size: Cell::new((0, 0)),
+            predicted_no_maximize: Cell::new(None),
             fixed_size: Cell::new(false),
             width: None,
             height: None,
@@ -505,16 +513,9 @@ impl AppWindow {
         let previous_bottom_clearance = self.bottom_clearance.replace(0.0);
         let width = self.width.unwrap_or(options.size.0 as f32);
         let mut body = body;
-        if let Some(title) = body.window_title.take() {
-            options.title = title;
-        }
-        if let Some(min_size) = body.window_min_size.take() {
-            options.min_size = min_size;
-        }
-        if let Some(max_size) = body.window_max_size.take() {
-            options.max_size = max_size;
-        }
+        apply_body_window_options(&mut options, &mut body);
         self.fixed_size.set(options.is_fixed_size());
+        self.update_predicted_no_maximize(options.max_size);
         self.record_body_shortcuts(
             body.default_shortcuts,
             body.shortcut_sections.take(),
@@ -583,9 +584,12 @@ impl AppWindow {
         {
             run(AppWindowMessage::BottomClearanceChanged);
         }
-        let over = std::mem::take(&mut body.over);
-        let root =
-            told.attach_sized(crate::overlay![shown, ..over, ..active_toast, ..dialog].into());
+        let root = told.attach_sized(compose_window_overlays(
+            shown,
+            std::mem::take(&mut body.over),
+            active_toast,
+            dialog,
+        ));
         let bindings = WindowBindings {
             shortcuts: std::mem::take(&mut body.shortcuts),
             default_shortcuts: body.default_shortcuts,
@@ -780,6 +784,36 @@ impl AppWindow {
             None => root,
         }
     }
+}
+
+fn apply_body_window_options<M>(options: &mut WindowOptions, body: &mut Body<M>) {
+    if let Some(title) = body.window_title.take() {
+        options.title = title;
+    }
+    if let Some(min_size) = body.window_min_size.take() {
+        options.min_size = min_size;
+    }
+    if let Some(max_size) = body.window_max_size.take() {
+        options.max_size = max_size;
+    }
+}
+
+fn compose_window_overlays<M>(
+    shown: View<M>,
+    over: Vec<View<M>>,
+    active_toast: Option<View<M>>,
+    dialog: Option<View<M>>,
+) -> View<M> {
+    let (modal_over, non_modal_over): (Vec<_>, Vec<_>) =
+        over.into_iter().partition(View::has_modal);
+    crate::overlay![
+        shown,
+        ..non_modal_over,
+        ..active_toast,
+        ..modal_over,
+        ..dialog
+    ]
+    .into()
 }
 
 fn resolve_panel_controls<M: Clone + 'static>(

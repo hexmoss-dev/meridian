@@ -510,3 +510,38 @@ fn sidebar_item_and_list_row_scale_across_density_tiers() {
         });
     }
 }
+
+#[test]
+fn settings_dialog_tab_switcher_clears_scrolled_content_by_eight_pixels() {
+    fn find_switcher_pair(node: &Node<()>) -> Option<(Place, Place)> {
+        if node.children.len() >= 2 && node.children[0].layout.is_switcher {
+            return Some((node.children[0].place, node.children[1].place));
+        }
+        node.children.iter().find_map(find_switcher_pair)
+    }
+
+    let area = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 640.0,
+        height: 520.0,
+    };
+    let mut typesetter = Typesetter::default();
+    for controlled in [false, true] {
+        let mut dlg = settings_dialog("Preferences", ())
+            .page("General", [section("Appearance").rows([label("Row 1")])])
+            .page("Network", [section("Proxy").rows([label("Row 2")])])
+            .no_scrim();
+        if controlled {
+            dlg = dlg.shown(0, |_| ());
+        }
+        let mut root = Node::new(View::from(dlg));
+        root.allocate(area, &mut typesetter);
+        let (switcher, content) = find_switcher_pair(&root).expect("tab switcher and page content");
+        let gap = content.y - (switcher.y + switcher.height);
+        assert!(
+            gap >= 7.5,
+            "controlled={controlled}: tab page content must sit at least 8 px below tab switcher, got {gap} (switcher={switcher:?}, content={content:?})"
+        );
+    }
+}

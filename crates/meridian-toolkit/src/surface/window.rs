@@ -8,7 +8,7 @@ use std::{
 
 use meridian_canvas::Edit;
 use wayland_client::{
-    Connection, Dispatch, QueueHandle,
+    Connection, Dispatch, Proxy, QueueHandle,
     protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
 };
 use wayland_protocols::{
@@ -22,9 +22,11 @@ use wayland_protocols::{
     },
 };
 
-use super::{CORNER_REACH, Painted, Shared, Showing, WindowOptions, WindowState, WindowSurface};
 #[cfg(feature = "own-drawing")]
-use super::{Canvas, FRAME_ROOM};
+use super::FRAME_ROOM;
+use super::{
+    CORNER_REACH, Canvas, Painted, Shared, Showing, WindowOptions, WindowState, WindowSurface,
+};
 #[cfg(feature = "own-drawing")]
 use crate::drawing::Frame;
 use crate::{
@@ -206,6 +208,8 @@ impl WindowSurface {
         }
         drop(heard);
         painted.paint();
+        painted.told().compositor_constrained =
+            matches!(painted.canvas, Some(Canvas::Compositor(_))) && toplevel.version() >= 7;
         painted.round(options.corners);
         painted.surface.commit();
         display.flush();
@@ -382,14 +386,22 @@ impl WindowSurface {
         state
     }
 
-    pub(crate) fn tiled(&self) -> bool {
-        self.painted.told().tiled
+    pub(crate) fn bounds(&self) -> Option<(u32, u32)> {
+        self.painted.told().bounds
+    }
+
+    pub(crate) fn layout_tiled(&self) -> bool {
+        self.painted.told().layout_tiled
+    }
+
+    pub(crate) fn layout_constrained(&self) -> bool {
+        let told = self.painted.told();
+        let state = told.window.unwrap_or_default();
+        state.maximized || state.fullscreen || told.layout_tiled
     }
 
     pub(crate) fn allows_programmatic_resize(&self) -> bool {
-        let told = self.painted.told();
-        let state = told.window.unwrap_or_default();
-        !state.maximized && !state.fullscreen && !told.layout_tiled && !told.resizing
+        !self.layout_constrained() && !self.painted.told().resizing
     }
 
     pub(crate) fn mark_uncommitted(&self) {
@@ -567,6 +579,7 @@ impl Dispatch<XdgToplevel, Shared> for Heard {
                     ..WindowState::default()
                 };
                 told.tiled = false;
+                told.constrained = false;
                 told.suspended = false;
                 told.resizing = false;
                 for named in states
@@ -585,6 +598,10 @@ impl Dispatch<XdgToplevel, Shared> for Heard {
                         | xdg_toplevel::State::TiledRight
                         | xdg_toplevel::State::TiledTop
                         | xdg_toplevel::State::TiledBottom => told.tiled = true,
+                        xdg_toplevel::State::ConstrainedLeft
+                        | xdg_toplevel::State::ConstrainedRight
+                        | xdg_toplevel::State::ConstrainedTop
+                        | xdg_toplevel::State::ConstrainedBottom => told.constrained = true,
                         xdg_toplevel::State::Suspended => {
                             told.suspended = true;
                             state.suspended = true;
@@ -595,18 +612,28 @@ impl Dispatch<XdgToplevel, Shared> for Heard {
                 if told.tiled && (new_size.0 == 0 || new_size.1 == 0) {
                     told.shadow_tiled = true;
                 }
-                told.layout_tiled = classify_layout_tiled(ConfigureTransition {
-                    tiled: told.tiled,
-                    shadow_tiled: told.shadow_tiled,
-                    prev_layout_tiled,
-                    prev_window,
-                    next_window: state,
-                    prev_resizing,
-                    next_resizing: told.resizing,
-                    prev_size,
-                    next_size: new_size,
-                });
+                told.layout_tiled = if told.compositor_constrained || told.constrained {
+                    told.constrained && !state.maximized && !state.fullscreen
+                } else {
+                    classify_layout_tiled(ConfigureTransition {
+                        tiled: told.tiled,
+                        shadow_tiled: told.shadow_tiled,
+                        prev_layout_tiled,
+                        prev_window,
+                        next_window: state,
+                        prev_resizing,
+                        next_resizing: told.resizing,
+                        prev_size,
+                        next_size: new_size,
+                    })
+                };
+                state.tiled = told.layout_tiled;
                 told.window = Some(state);
+            }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                let side = |side: i32| u32::try_from(side).unwrap_or(0);
+                let bounds = (side(width), side(height));
+                told.bounds = (bounds.0 > 0 || bounds.1 > 0).then_some(bounds);
             }
             xdg_toplevel::Event::WmCapabilities { capabilities } => {
                 let maximize = u32::from(xdg_toplevel::WmCapabilities::Maximize);

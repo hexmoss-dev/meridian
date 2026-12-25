@@ -387,3 +387,257 @@ fn sender_resize_resizes_live_toplevels_clamps_limits_and_skips_maximized_state(
     })
     .expect("the thread's own loop");
 }
+
+#[derive(Clone)]
+enum ConstrainedResizeMsg {
+    Geometry(meridian_toolkit::WindowGeometry),
+    ShowExpanded,
+    HideWhileConstrained,
+    ClearMax,
+    Resize(u32, u32),
+    Close,
+}
+
+struct ConstrainedResizeApp {
+    sender: meridian_toolkit::Sender<ConstrainedResizeMsg>,
+    min_height: u32,
+    max_height: Option<u32>,
+    last_state: std::rc::Rc<std::cell::Cell<meridian_toolkit::WindowState>>,
+}
+
+impl meridian_toolkit::App for ConstrainedResizeApp {
+    type Message = ConstrainedResizeMsg;
+
+    fn update(&mut self, msg: ConstrainedResizeMsg) {
+        match msg {
+            ConstrainedResizeMsg::Geometry(geometry) => {
+                self.last_state.set(geometry.state);
+            }
+            ConstrainedResizeMsg::ShowExpanded => {
+                self.max_height = None;
+                self.min_height = 349;
+                self.sender.resize(360, 720);
+            }
+            ConstrainedResizeMsg::HideWhileConstrained => {
+                self.max_height = Some(307);
+            }
+            ConstrainedResizeMsg::ClearMax => {
+                self.max_height = None;
+            }
+            ConstrainedResizeMsg::Resize(w, h) => {
+                self.sender.resize(w, h);
+            }
+            ConstrainedResizeMsg::Close => {
+                self.sender.close();
+            }
+        }
+    }
+
+    fn body(&self, _: &Context) -> meridian_toolkit::Body<ConstrainedResizeMsg> {
+        let mut body = meridian_toolkit::Body::page(
+            meridian_toolkit::Page::new(label("Deck")).title("ResizeContract"),
+        )
+        .window_min_size(360, self.min_height)
+        .on_window_change(ConstrainedResizeMsg::Geometry);
+        if let Some(max_h) = self.max_height {
+            body = body.window_max_size(0, max_h);
+        }
+        body
+    }
+}
+
+#[test]
+fn live_programmatic_resize_works_after_compositor_resize_respects_tiled_and_keeps_maximized_bounds()
+ {
+    let session = Session::start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).expect("session display");
+        let last_state = std::rc::Rc::new(std::cell::Cell::new(
+            meridian_toolkit::WindowState::default(),
+        ));
+        let tracked = std::rc::Rc::clone(&last_state);
+        let running = meridian_toolkit::Program::new("org.hexmoss.ResizeContract")
+            .name("ResizeContract")
+            .size(480, 307)
+            .show_on(&display, move |sender, _| ConstrainedResizeApp {
+                sender,
+                min_height: 307,
+                max_height: Some(307),
+                last_state: tracked,
+            });
+
+        run_until("window mapped", || {
+            compositor
+                .windows()
+                .iter()
+                .any(|w| w.title == "ResizeContract")
+        });
+        let win_id = compositor
+            .windows()
+            .into_iter()
+            .find(|w| w.title == "ResizeContract")
+            .expect("ResizeContract")
+            .id;
+
+        // Compositor resize clamped by max_height=307 must not lock floating programmatic resize.
+        compositor.resize_window(win_id, 360, 320);
+        run_until("resized to 360x307", || {
+            let info = compositor.window(win_id);
+            (info.width, info.height) == (360, 307)
+        });
+
+        running.sender().send(ConstrainedResizeMsg::ShowExpanded);
+        run_until("expanded after compositor resize", || {
+            let info = compositor.window(win_id);
+            (info.width, info.height) == (360, 720)
+        });
+
+        // Setting window_max_size while maximized must not collapse the maximized height.
+        compositor.maximize(win_id, true);
+        run_until("maximized", || {
+            let info = compositor.window(win_id);
+            info.maximized && info.width > 600
+        });
+        let maximized_dims = {
+            let info = compositor.window(win_id);
+            (info.width, info.height)
+        };
+        running
+            .sender()
+            .send(ConstrainedResizeMsg::HideWhileConstrained);
+        for _ in 0..5 {
+            crate::looping::turn();
+            display.roundtrip();
+        }
+        let still_max = compositor.window(win_id);
+        assert!(still_max.maximized);
+        assert_eq!(
+            (still_max.width, still_max.height),
+            maximized_dims,
+            "maximized window must not collapse when window_max_size is set"
+        );
+
+        // Tiling sets WindowState.tiled and ignores Sender::resize until untiled.
+        running.sender().send(ConstrainedResizeMsg::ClearMax);
+        compositor.maximize(win_id, false);
+        run_until("unmaximized", || !compositor.window(win_id).maximized);
+        compositor.focus(win_id);
+        compositor.chord(&["Super_L", "Left"]);
+        run_until("window reports tiled state and commits tiled size", || {
+            last_state.get().tiled && compositor.window(win_id).width < 600
+        });
+        let tiled_dims = {
+            let info = compositor.window(win_id);
+            (info.width, info.height)
+        };
+        running
+            .sender()
+            .send(ConstrainedResizeMsg::Resize(400, 360));
+        for _ in 0..5 {
+            crate::looping::turn();
+            display.roundtrip();
+        }
+        let still_tiled = compositor.window(win_id);
+        assert_eq!((still_tiled.width, still_tiled.height), tiled_dims);
+
+        compositor.chord(&["Super_L", "Down"]);
+        run_until("window clears tiled state", || !last_state.get().tiled);
+        running
+            .sender()
+            .send(ConstrainedResizeMsg::Resize(440, 380));
+        run_until("resized after untiling", || {
+            let info = compositor.window(win_id);
+            (info.width, info.height) == (440, 380)
+        });
+
+        running.sender().send(ConstrainedResizeMsg::Close);
+        run_until("window closed", || compositor.windows().is_empty());
+    })
+    .expect("the thread's own loop");
+}
+
+#[derive(Clone)]
+enum SettleResizeMsg {
+    Sized(f32),
+    Shown,
+    Close,
+}
+
+struct SettleResizeComponent {
+    sender: meridian_toolkit::Sender<SettleResizeMsg>,
+    requested: bool,
+    last_height: u32,
+    height_on_first_draw: std::rc::Rc<std::cell::Cell<Option<u32>>>,
+    closed: bool,
+}
+
+impl Component for SettleResizeComponent {
+    type Message = SettleResizeMsg;
+
+    fn update(&mut self, msg: SettleResizeMsg) {
+        match msg {
+            SettleResizeMsg::Sized(height) => {
+                self.last_height = height.round() as u32;
+                if !self.requested {
+                    self.requested = true;
+                    self.sender.resize(480, 420);
+                }
+            }
+            SettleResizeMsg::Shown => {
+                self.height_on_first_draw.set(Some(self.last_height));
+            }
+            SettleResizeMsg::Close => self.closed = true,
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<SettleResizeMsg>> {
+        use meridian_toolkit::WidgetLayout;
+
+        if self.closed {
+            return Vec::new();
+        }
+        vec![
+            window(
+                "main",
+                WindowOptions::new()
+                    .title("SettleResize")
+                    .size(480, 300)
+                    .min_size(320, 240),
+                label("Settle")
+                    .expand()
+                    .on_sized(|_, height| SettleResizeMsg::Sized(height)),
+            )
+            .on_shown(SettleResizeMsg::Shown),
+        ]
+    }
+}
+
+#[test]
+fn resize_command_from_layout_callback_settles_before_first_draw() {
+    let session = Session::start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).expect("session display");
+        let first_draw = std::rc::Rc::new(std::cell::Cell::new(None));
+        let tracked = std::rc::Rc::clone(&first_draw);
+        let running = Running::new(&display, move |sender| SettleResizeComponent {
+            sender,
+            requested: false,
+            last_height: 0,
+            height_on_first_draw: tracked,
+            closed: false,
+        });
+
+        run_until("first draw completed", || first_draw.get().is_some());
+        assert_eq!(
+            first_draw.get(),
+            Some(420),
+            "Sender::resize emitted from initial layout callback must settle before frame one commits"
+        );
+
+        running.sender().send(SettleResizeMsg::Close);
+        run_until("window closed", || compositor.windows().is_empty());
+    })
+    .expect("the thread's own loop");
+}

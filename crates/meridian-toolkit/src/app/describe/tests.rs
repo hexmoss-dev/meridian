@@ -55,11 +55,11 @@ fn resolve_window_size_clamps_configured_size_to_fixed_and_max_limits() {
     let (min, max) = limits(&fixed, &mut root, &mut typesetter);
     let picked = chosen(&fixed, min, &mut root, &mut typesetter);
     assert_eq!(
-        resolve_window_size((1920, 1080), picked, min, max, fixed.resizable),
+        resolve_window_size((1920, 1080), picked, min, max, false),
         (420, 560)
     );
     assert_eq!(
-        resolve_window_size((180, 120), picked, min, max, fixed.resizable),
+        resolve_window_size((180, 120), picked, min, max, false),
         (420, 560)
     );
 
@@ -70,11 +70,11 @@ fn resolve_window_size_clamps_configured_size_to_fixed_and_max_limits() {
     let (min, max) = limits(&bounded, &mut root, &mut typesetter);
     let picked = chosen(&bounded, min, &mut root, &mut typesetter);
     assert_eq!(
-        resolve_window_size((1920, 1080), picked, min, max, bounded.resizable),
+        resolve_window_size((1920, 1080), picked, min, max, false),
         (500, 400)
     );
     assert_eq!(
-        resolve_window_size((360, 300), picked, min, max, bounded.resizable),
+        resolve_window_size((360, 300), picked, min, max, false),
         (360, 300)
     );
 
@@ -82,7 +82,7 @@ fn resolve_window_size_clamps_configured_size_to_fixed_and_max_limits() {
     let (min, max) = limits(&free, &mut root, &mut typesetter);
     let picked = chosen(&free, min, &mut root, &mut typesetter);
     assert_eq!(
-        resolve_window_size((1920, 1080), picked, min, max, free.resizable),
+        resolve_window_size((1920, 1080), picked, min, max, false),
         (1920, 1080)
     );
 }
@@ -360,4 +360,67 @@ fn classify_layout_tiled_distinguishes_tiling_from_shadow_suppression_and_unmaxi
         prev_size: Some((0, 0)),
         next_size: (470, 622),
     }));
+}
+
+#[test]
+fn resolve_window_size_enforces_min_when_max_is_zero() {
+    assert_eq!(
+        resolve_window_size((360, 307), (480, 720), (360, 349), (0, 0), false),
+        (360, 349),
+        "floating window must enforce min_size even when max_size is cleared"
+    );
+    assert_eq!(
+        resolve_window_size((1262, 782), (480, 307), (360, 307), (0, 307), true),
+        (1262, 782),
+        "constrained window must obey compositor configure without clamping to max_size"
+    );
+}
+
+#[test]
+fn anchored_popover_clamps_within_parent_window_edges() {
+    use crate::{
+        WidgetLayout,
+        view::{Align, empty},
+    };
+
+    let mut typesetter = Typesetter::default();
+    let mut right_node = Node::new(
+        empty::<()>()
+            .min_size(34.0, 34.0)
+            .popover(Side::Bottom, empty().min_size(160.0, 96.0)),
+    );
+    let right_popover = right_node.popover.as_deref_mut().expect("popover");
+    let right = placement(
+        right_popover,
+        (434, 200, 34, 34),
+        (480, 720),
+        &mut typesetter,
+        false,
+    );
+    assert_eq!(
+        right.align,
+        Align::End,
+        "centered popover near right edge must align to end inside parent window"
+    );
+    assert_eq!(right.offset, (0, 0));
+
+    let mut left_node = Node::new(
+        empty::<()>()
+            .min_size(34.0, 34.0)
+            .popover(Side::Bottom, empty().min_size(160.0, 96.0)),
+    );
+    let left_popover = left_node.popover.as_deref_mut().expect("popover");
+    let left = placement(
+        left_popover,
+        (12, 200, 34, 34),
+        (480, 720),
+        &mut typesetter,
+        false,
+    );
+    assert_eq!(
+        left.align,
+        Align::Start,
+        "centered popover near left edge must align to start inside parent window"
+    );
+    assert_eq!(left.offset, (0, 0));
 }

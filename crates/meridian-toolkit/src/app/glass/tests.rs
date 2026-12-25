@@ -464,3 +464,83 @@ fn probe_step_releases_on_matching_polarity_timeout_and_bypass_cases() {
     assert_eq!(probe3, GlassProbe::Idle);
     assert!(no_gauge.commits.borrow().is_empty());
 }
+
+#[test]
+fn draw_with_gauge_stages_resized_glass_bounds_in_single_commit() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+    let display = Display::from_socket(client).expect("display");
+    let surface = ProbeShowing::new(&display, true);
+    let style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let card = empty()
+        .min_size(200.0, 44.0)
+        .glass(crate::view::Glass::for_tier(&style, Tier::Bar))
+        .align(Align::Center, Align::End);
+    let mut view: View<()> = overlay![card].into();
+    view.in_style(&style);
+    let mut root = Node::new(view);
+    let mut drawn = Drawn::default();
+    let mut gone = Vec::new();
+    let mut typesetter = Typesetter::default();
+    let mut gauged = None;
+    let mut polarity = BackdropPolarity::new();
+    let mut snap = false;
+
+    for &(width, height) in &[(480_u32, 307_u32), (480_u32, 720_u32)] {
+        let on = On {
+            surface: &surface,
+            parent: None,
+            size: (width, height),
+            content: Place {
+                x: 0.0,
+                y: 0.0,
+                width: width as f32,
+                height: height as f32,
+            },
+            solid: None,
+            shows: true,
+            track_arrivals: false,
+            snap_layout: false,
+            snap_on_resize: true,
+            snap_glass_ink: false,
+        };
+        let _ = drawn.draw_with_gauge(
+            on,
+            &mut root,
+            &mut gone,
+            None,
+            &display,
+            &mut typesetter,
+            (&style, &style),
+            Some(crate::app::drawn::GaugeSync {
+                active: true,
+                gauged: &mut gauged,
+                polarity: &mut polarity,
+                snap: &mut snap,
+            }),
+        );
+    }
+
+    let commits = surface.commits.borrow();
+    assert_eq!(commits.len(), 2, "each resize draw must commit once");
+    assert_eq!(commits[0].0, Some((140.0, 263.0, 200.0, 44.0)));
+    assert_eq!(commits[1].0, Some((140.0, 676.0, 200.0, 44.0)));
+    assert_eq!(gauged, Some((140.0, 676.0, 200.0, 44.0)));
+    assert!(
+        !gauge_rect_drifted(gauged, active_glass_bounds(&root, (480, 720))),
+        "post-draw sync must see no remaining drift so no second gauge commit is sent"
+    );
+
+    drop(commits);
+    drop(drawn);
+    drop(root);
+    drop(surface);
+    drop(display);
+    server.join().expect("server thread");
+}

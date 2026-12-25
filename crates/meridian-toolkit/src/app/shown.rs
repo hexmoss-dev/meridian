@@ -226,6 +226,16 @@ impl<M: 'static> Shown<M> {
                 run(state);
             }
         }
+        let bounds = surface.bounds();
+        if self.bounds != bounds {
+            self.bounds = bounds;
+            if let Some(changed) = &self.told_bounds {
+                told.push(changed(bounds));
+            }
+            if let Some(run) = &self.runs.bounds {
+                run(bounds);
+            }
+        }
         (told, active_changed)
     }
 
@@ -294,6 +304,7 @@ impl<M: 'static> Shown<M> {
         self.told_tint = described.tint;
         self.told_close = described.close;
         self.told_state = described.state;
+        self.told_bounds = described.bounds;
         self.told_shortcuts = described.shortcuts;
         self.runs = described.runs;
         match (&mut self.surface, described.role) {
@@ -459,7 +470,7 @@ impl<M: 'static> Shown<M> {
                     picked,
                     least,
                     most,
-                    options.resizable,
+                    surface.layout_constrained(),
                 );
                 if let Some(req) = requested.as_mut() {
                     req.resolved = Some(size);
@@ -599,7 +610,7 @@ impl<M: 'static> Shown<M> {
         let snap_layout = match &self.surface {
             Shell::Window { surface, .. } => {
                 let state = surface.state();
-                let current = (state.maximized, state.fullscreen, surface.tiled());
+                let current = (state.maximized, state.fullscreen, surface.layout_tiled());
                 window_shape_changed(&mut self.drawn.window_shape, current)
             }
             _ => false,
@@ -609,6 +620,7 @@ impl<M: 'static> Shown<M> {
             _ => true,
         };
         let snap_glass_ink = std::mem::take(&mut self.glass_snap);
+        let gauge_active = super::glass::shown_glass_gauge_active(self, base_style);
         let on = On {
             surface: self.surface.showing(),
             parent,
@@ -636,15 +648,24 @@ impl<M: 'static> Shown<M> {
             )),
             (None, _) => None,
         };
-        let faded = self.drawn.draw_in(
+        let gauge = self
+            .told_behind
+            .is_none()
+            .then_some(super::drawn::GaugeSync {
+                active: gauge_active,
+                gauged: &mut self.glass_gauged,
+                polarity: &mut self.glass_polarity,
+                snap: &mut self.glass_snap,
+            });
+        let faded = self.drawn.draw_with_gauge(
             on,
             &mut self.root,
             &mut self.gone,
             fade,
             display,
             typesetter,
-            style,
-            base_style,
+            (style, base_style),
+            gauge,
         );
         if self.leaving.is_some() && !self.fading_out {
             self.fading_out = true;

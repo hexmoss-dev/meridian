@@ -428,11 +428,12 @@ fn tab_drag_stays_in_bar_within_threshold_and_detaches_past_perpendicular_thresh
             "in-bar drag within perpendicular threshold must not detach: {:?}",
             told()
         );
-        // Pulling perpendicularly past the threshold and off the surface detaches cleanly.
+        // Pulling perpendicularly past the threshold and off the surface detaches cleanly,
+        // reporting the dragged tab's current index after the live reorder.
         compositor.move_pointer(240, 140);
         compositor.move_pointer(240, 340);
         run_until("detached past threshold", || {
-            told().contains(&Tabbed::Detach(0))
+            told().contains(&Tabbed::Detach(1))
         });
         compositor.release();
         run_until("drag ended after detach", || {

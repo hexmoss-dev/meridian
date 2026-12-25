@@ -1621,7 +1621,9 @@ fn flush_sidebar_docks_edge_to_edge_without_shadow_and_floats_over_narrow_window
                 });
 
                 compositor.resize_window(id, 560, 600);
-                run_until("narrow", || app.with(|shown| shown.app().narrow.get()));
+                run_until("narrow", || {
+                    app.with(|shown| shown.app().narrow.get()) && compositor.window(id).width == 560
+                });
                 let at = compositor.window(id);
                 let y = at.y + 300;
                 run_until("narrow hides flush sidebar", || {

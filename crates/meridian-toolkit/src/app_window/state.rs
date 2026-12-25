@@ -103,9 +103,18 @@ impl AppWindow {
                 changed
             }
             AppWindowMessage::State(state) => {
-                let changed = self.state != state;
+                let before = self.effective_state();
+                if self.state.no_maximize != state.no_maximize
+                    || self.predicted_no_maximize.get() == Some(state.no_maximize)
+                {
+                    self.predicted_no_maximize.set(None);
+                }
                 self.state = state;
-                changed
+                before != self.effective_state()
+            }
+            AppWindowMessage::Bounds(bounds) => {
+                self.window_bounds = bounds;
+                false
             }
             AppWindowMessage::Sized(width, height) => self.apply_size(width, height),
             AppWindowMessage::Sidebar => self.toggle_sidebar(),
@@ -531,9 +540,33 @@ impl AppWindow {
             .map_or(base, |measured| measured.max(base))
     }
 
+    pub(super) fn update_predicted_no_maximize(&self, max_size: (u32, u32)) {
+        let prev_max = self.last_max_size.replace(max_size);
+        let Some((bounds_w, bounds_h)) = self.window_bounds else {
+            return;
+        };
+        if prev_max == max_size {
+            return;
+        }
+        let blocks = |max: (u32, u32)| {
+            (bounds_w > 0 && max.0 > 0 && max.0 < bounds_w)
+                || (bounds_h > 0 && max.1 > 0 && max.1 < bounds_h)
+        };
+        if blocks(max_size) {
+            self.predicted_no_maximize.set(Some(true));
+        } else if blocks(prev_max) {
+            self.predicted_no_maximize
+                .set(self.state.no_maximize.then_some(false));
+        }
+    }
+
     pub(super) fn effective_state(&self) -> crate::surface::WindowState {
         crate::surface::WindowState {
-            no_maximize: self.state.no_maximize || self.fixed_size.get(),
+            no_maximize: self.fixed_size.get()
+                || self
+                    .predicted_no_maximize
+                    .get()
+                    .unwrap_or(self.state.no_maximize),
             ..self.state
         }
     }

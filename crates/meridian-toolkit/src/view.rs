@@ -258,6 +258,20 @@ impl<M> View<M> {
         self.look.get_or_insert()
     }
 
+    pub(crate) fn has_modal(&self) -> bool {
+        if self.handlers.modal() {
+            return true;
+        }
+        if let Some(children) = self.kind.children() {
+            return children.iter().any(Self::has_modal);
+        }
+        match &self.kind {
+            Kind::Scroll(scroll) => scroll.content.has_modal(),
+            Kind::Marquee(inner, _) => inner.has_modal(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn handlers_mut(&mut self) -> &mut Handlers<M> {
         self.handlers.get_or_insert()
     }

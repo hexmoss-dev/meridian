@@ -13,10 +13,13 @@ use crate::{
 };
 use meridian_motion::Spring;
 
+pub(super) type OnBoundsRun = Rc<dyn Fn(Option<(u32, u32)>)>;
+
 #[derive(Default)]
 pub(super) struct SurfaceRuns {
     pub(super) close: Option<Rc<dyn Fn()>>,
     pub(super) state: Option<Rc<dyn Fn(WindowState)>>,
+    pub(super) bounds: Option<OnBoundsRun>,
     pub(super) scale: Option<Rc<dyn Fn(f32)>>,
     pub(super) output_info: Option<Rc<dyn Fn(Option<Output>)>>,
     pub(super) made: Option<Box<dyn Fn(WlSurface)>>,
@@ -41,6 +44,7 @@ pub struct Surface<M> {
     pub(super) copied: Option<OnCopied<M>>,
     pub(super) close: Option<M>,
     pub(super) state: Option<OnState<M>>,
+    pub(super) bounds: Option<OnBounds<M>>,
     pub(super) shortcuts: Option<OnTakenBack<M>>,
     pub(super) runs: SurfaceRuns,
     pub(super) hidden: bool,
@@ -48,6 +52,7 @@ pub struct Surface<M> {
 }
 
 pub(super) type OnState<M> = Rc<dyn Fn(WindowState) -> M>;
+pub(super) type OnBounds<M> = Rc<dyn Fn(Option<(u32, u32)>) -> M>;
 
 pub(super) type OnTakenBack<M> = Rc<dyn Fn(Modifiers) -> M>;
 
@@ -191,8 +196,24 @@ impl<M> Surface<M> {
         self
     }
 
+    pub(crate) fn on_window_bounds(
+        mut self,
+        changed: impl Fn(Option<(u32, u32)>) -> M + 'static,
+    ) -> Self {
+        self.bounds = Some(Rc::new(changed));
+        self
+    }
+
     pub(crate) fn on_window_state_run(mut self, run: impl Fn(WindowState) + 'static) -> Self {
         self.runs.state = Some(Rc::new(run));
+        self
+    }
+
+    pub(crate) fn on_window_bounds_run(
+        mut self,
+        run: impl Fn(Option<(u32, u32)>) + 'static,
+    ) -> Self {
+        self.runs.bounds = Some(Rc::new(run));
         self
     }
 
@@ -255,6 +276,7 @@ pub fn layer<M>(key: impl Hash, options: LayerOptions, root: impl IntoView<M>) -
         copied: None,
         close: None,
         state: None,
+        bounds: None,
         shortcuts: None,
         runs: SurfaceRuns::default(),
         hidden: false,
@@ -293,6 +315,7 @@ pub fn copy<M>(
         copied: Some(Rc::new(copied)),
         close: None,
         state: None,
+        bounds: None,
         shortcuts: None,
         runs: SurfaceRuns::default(),
         hidden: false,
@@ -392,6 +415,7 @@ pub(crate) fn window_keyed<M>(
         copied: None,
         close: None,
         state: None,
+        bounds: None,
         shortcuts: None,
         runs: SurfaceRuns::default(),
         hidden: false,
@@ -426,6 +450,7 @@ pub fn lock_surface<M>(
         copied: None,
         close: None,
         state: None,
+        bounds: None,
         shortcuts: None,
         runs: SurfaceRuns::default(),
         hidden: false,
