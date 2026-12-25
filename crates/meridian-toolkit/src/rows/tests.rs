@@ -26,7 +26,7 @@ fn take_popover<M>(view: crate::View<M>) -> Option<crate::View<M>> {
     None
 }
 
-fn click_point<M: Clone>(
+fn click_point<M: Clone + 'static>(
     root: &mut Node<M>,
     focus: &mut crate::focus::Focus,
     fingers: &mut crate::input::Fingers,

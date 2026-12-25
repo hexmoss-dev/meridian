@@ -3,14 +3,14 @@
 mod carry;
 mod scroll;
 
-use std::time::Instant;
+use std::{rc::Rc, time::Instant};
 
 pub(crate) use self::carry::Taken;
 use super::{
     Away, ContextMenuOpen, DOUBLE_CLICK, DOUBLE_TAP_REACH, Fingers, Frame, Held, LONG_PRESS, Lift,
     NEAR, Press, TOOLTIP_BROWSING, TOOLTIP_WAIT, WindowAsk,
     band::{band_at_edge, drag_at_edge},
-    gestures::{ended, felt_touch, moved, set_share, touched},
+    gestures::{cancel_press, ended, felt_touch, moved, set_share, touched},
     hit::{
         band_under, carries_target, cursor, deepest, find, finger_menu, gesture, holder,
         reading_fingers, scroll_end_taker, scrollable_vertical_ancestor, take_thumb,
@@ -51,7 +51,7 @@ impl Fingers {
         Some(cursor(root, pressed.or(self.pointer)?))
     }
 
-    pub(crate) fn take<M: Clone>(
+    pub(crate) fn take<M: Clone + 'static>(
         &mut self,
         root: &mut Node<M>,
         input: &Input,
@@ -185,7 +185,7 @@ impl Fingers {
         clippy::too_many_arguments,
         reason = "input dispatch state plus shared hit path"
     )]
-    fn respond<M: Clone>(
+    fn respond<M: Clone + 'static>(
         &mut self,
         root: &mut Node<M>,
         input: &Input,
@@ -274,10 +274,7 @@ impl Fingers {
                 self.scroll(root, (dx, dy), notches, keys, source, (at, now), told);
             }
             Input::Key(ref keystroke) => {
-                self.modifiers = keystroke.modifiers;
-                if keystroke.pressed && keystroke.plain == xkbcommon::xkb::Keysym::Escape {
-                    self.cancel_in_bar_drags(root, (at, now), told);
-                }
+                let _ = self.cancel_drag_on_key(root, keystroke, (at, now), told);
             }
             // The focus takes the keyboard, what input methods compose and
             // what is pasted; the views taking it, what is carried.
@@ -290,27 +287,82 @@ impl Fingers {
         None
     }
 
-    fn cancel_in_bar_drags<M: Clone>(
+    pub(crate) fn cancel_drag_on_key<M: 'static>(
+        &mut self,
+        root: &mut Node<M>,
+        keystroke: &crate::view::Keystroke,
+        times: (Instant, Instant),
+        told: &mut Vec<M>,
+    ) -> bool {
+        self.modifiers = keystroke.modifiers;
+        if !keystroke.pressed
+            || (keystroke.plain != xkbcommon::xkb::Keysym::Escape
+                && keystroke.keysym != xkbcommon::xkb::Keysym::Escape)
+        {
+            return false;
+        }
+        self.cancel_active_drags(root, times, told)
+    }
+
+    fn cancel_active_drags<M: 'static>(
         &mut self,
         root: &mut Node<M>,
         times: (Instant, Instant),
         told: &mut Vec<M>,
-    ) {
+    ) -> bool {
         let (cancelled, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.presses)
             .into_iter()
-            .partition(|press| matches!(press.held, Held::InBarDrag { .. }));
+            .partition(|press| {
+                matches!(
+                    press.held,
+                    Held::InBarDrag { .. } | Held::Gesture { dragging: true, .. }
+                )
+            });
         self.presses = kept;
-        let pace = self.motion_pace().spatial_pace();
-        for press in cancelled {
-            ended(root, &press, true, times, pace, told, &mut self.felt);
+        if cancelled.is_empty() {
+            return false;
         }
+        let pace = self.motion_pace().spatial_pace();
+        for mut press in cancelled {
+            cancel_press(root, &mut press, times, pace, told, &mut self.felt);
+        }
+        true
+    }
+
+    pub(crate) fn cancel_all<M: 'static>(
+        &mut self,
+        root: &mut Node<M>,
+        now: Instant,
+        told: &mut Vec<M>,
+    ) {
+        self.direct_pointer_leave(root);
+        self.pinching = None;
+        self.taking = None;
+        self.carried_at = None;
+        self.edging = None;
+        self.springing = None;
+        self.long_press_touch = None;
+        self.torn_off.clear();
+        self.end_pinch(root, Phase::Canceled, told);
+        let pace = self.motion_pace().spatial_pace();
+        for mut press in std::mem::take(&mut self.presses) {
+            if let Held::Lifted(turned_down, _) = &press.held {
+                turned_down.set(true);
+            }
+            cancel_press(root, &mut press, (now, now), pace, told, &mut self.felt);
+        }
+        self.notched = (0.0, 0.0);
+        if self.pointer.take().is_some() {
+            pointed(root, Frame::SURFACE, None, told);
+        }
+        self.let_go_of_pages(root, now, now);
     }
 
     #[expect(
         clippy::too_many_arguments,
         reason = "pointer/touch movement dispatch plus shared hit path"
     )]
-    fn respond_moved<M: Clone>(
+    fn respond_moved<M: Clone + 'static>(
         &mut self,
         root: &mut Node<M>,
         by: Finger,
@@ -350,13 +402,14 @@ impl Fingers {
         }
     }
 
-    fn respond_left<M: Clone>(
+    fn respond_left<M: Clone + 'static>(
         &mut self,
         root: &mut Node<M>,
         (at, now): (Instant, Instant),
         told: &mut Vec<M>,
     ) {
         self.direct_pointer_leave(root);
+        self.torn_off.retain(|(_, carry)| carry.upgrade().is_some());
         // Held, the pointer leaves only as something else takes it,
         // as the compositor does for its drag, and the button will not
         // be heard letting go.
@@ -365,8 +418,19 @@ impl Fingers {
             .partition(|press| press.by == Finger::Pointer);
         self.presses = kept;
         let pace = self.motion_pace().spatial_pace();
-        for press in lost {
-            ended(root, &press, true, (at, now), pace, told, &mut self.felt);
+        for mut press in lost {
+            if let Held::Lifted(turned_down, Some(tab_slot)) = &press.held {
+                self.torn_off.push((*tab_slot, Rc::downgrade(turned_down)));
+            }
+            ended(
+                root,
+                &mut press,
+                true,
+                (at, now),
+                pace,
+                told,
+                &mut self.felt,
+            );
         }
         self.pointer = None;
         self.notched = (0.0, 0.0);
@@ -374,7 +438,7 @@ impl Fingers {
         self.let_go_of_pages(root, at, now);
     }
 
-    fn respond_cancelled<M: Clone>(
+    fn respond_cancelled<M: Clone + 'static>(
         &mut self,
         root: &mut Node<M>,
         (at, now): (Instant, Instant),
@@ -383,18 +447,30 @@ impl Fingers {
         self.pinching = None;
         self.taking = None;
         self.carried_at = None;
+        self.torn_off.retain(|(_, carry)| carry.upgrade().is_some());
         self.end_pinch(root, Phase::Canceled, told);
         let (cancelled, kept) = std::mem::take(&mut self.presses)
             .into_iter()
             .partition(|press| press.by != Finger::Pointer);
         self.presses = kept;
         let pace = self.motion_pace().spatial_pace();
-        for press in cancelled {
-            ended(root, &press, true, (at, now), pace, told, &mut self.felt);
+        for mut press in cancelled {
+            if let Held::Lifted(turned_down, Some(tab_slot)) = &press.held {
+                self.torn_off.push((*tab_slot, Rc::downgrade(turned_down)));
+            }
+            ended(
+                root,
+                &mut press,
+                true,
+                (at, now),
+                pace,
+                told,
+                &mut self.felt,
+            );
         }
     }
 
-    fn put_down<M: Clone>(
+    fn put_down<M: Clone + 'static>(
         &mut self,
         root: &mut Node<M>,
         by: Finger,
@@ -406,6 +482,7 @@ impl Fingers {
         if by == Finger::Pointer {
             self.pointer = Some((x, y));
         }
+        self.torn_off.retain(|(_, carry)| carry.upgrade().is_some());
         self.presses.retain(|press| press.by != by);
         if by != Finger::Pointer && self.pinch_with(root, by, (x, y), (at, now), told) {
             return None;
@@ -440,6 +517,7 @@ impl Fingers {
             motion: crate::lens::LensMotion::new(x, at),
             felt: None,
             keys,
+            drag_fallback: None,
         };
         if matches!(press.held, Held::Touch { started: true, .. }) {
             touched(root, &press, Phase::Down, told);
@@ -453,7 +531,7 @@ impl Fingers {
         long
     }
 
-    fn let_go<M: Clone>(
+    fn let_go<M: Clone + 'static>(
         &mut self,
         root: &mut Node<M>,
         by: Finger,
@@ -473,7 +551,7 @@ impl Fingers {
         let Some(index) = self.presses.iter().position(|press| press.by == by) else {
             return;
         };
-        let press = self.presses.remove(index);
+        let mut press = self.presses.remove(index);
         if let Held::Lifted(turned_down, _) = &press.held {
             turned_down.set(true);
         }
@@ -481,7 +559,15 @@ impl Fingers {
         self.double_tap(root, &press, at, told);
         self.double_click(root, &press, at, told);
         let pace = self.motion_pace().spatial_pace();
-        let pressed = ended(root, &press, false, (at, now), pace, told, &mut self.felt);
+        let pressed = ended(
+            root,
+            &mut press,
+            false,
+            (at, now),
+            pace,
+            told,
+            &mut self.felt,
+        );
         self.pressed.add(pressed);
     }
 
@@ -623,79 +709,20 @@ impl Fingers {
         }
     }
 
-    pub(crate) fn tick<M: Clone>(
+    pub(crate) fn tick<M: Clone + 'static>(
         &mut self,
         root: &mut Node<M>,
         now: Instant,
         told: &mut Vec<M>,
     ) -> Option<Instant> {
-        for press in &mut self.presses {
-            let Held::Gesture {
-                done,
-                long,
-                held_long,
-                ..
-            } = &mut press.held
-            else {
-                continue;
-            };
-            if long.is_some_and(|long| long <= now) {
-                *long = None;
-                *held_long = true;
-                let held = holder(root, press.target)
-                    .and_then(|holder| find(root, holder, Frame::SURFACE))
-                    .and_then(|(node, _)| {
-                        let pointer = press.by == Finger::Pointer;
-                        let handlers = node.handlers.get()?;
-                        let long_press = handlers.long_press.as_ref()?;
-                        (!pointer || !handlers.held_by_fingers)
-                            .then(|| super::Secondary::Tell(long_press.clone()))
-                    })
-                    .or_else(|| {
-                        let (x, y) = press.at;
-                        (press.by != Finger::Pointer)
-                            .then(|| finger_menu(root, x, y))
-                            .flatten()
-                    });
-                if let Some(held) = held {
-                    *done = true;
-                    if matches!(press.by, Finger::Touch(_)) {
-                        self.long_press_touch = Some(press.by);
-                    }
-                    match held {
-                        super::Secondary::Tell(message) => told.push(message),
-                        super::Secondary::Menu(id, local) => {
-                            self.pressed.context_menus.push(ContextMenuOpen {
-                                id,
-                                local,
-                                keyed: false,
-                                touch: matches!(press.by, Finger::Touch(_)).then_some(press.by),
-                                builtin_text: false,
-                            });
-                        }
-                        super::Secondary::TextMenu(id, local) => {
-                            self.pressed.context_menus.push(ContextMenuOpen {
-                                id,
-                                local,
-                                keyed: false,
-                                touch: matches!(press.by, Finger::Touch(_)).then_some(press.by),
-                                builtin_text: true,
-                            });
-                        }
-                    }
-                    self.felt.push(Haptic::Press);
-                } else if matches!(press.by, Finger::Touch(_)) && carries_target(root, press.target)
-                {
-                    self.felt.push(Haptic::Press);
-                }
-            }
-        }
+        self.tick_long_presses(root, now, told);
         let banding: Vec<Instant> = self
             .presses
             .iter_mut()
             .filter_map(|press| {
                 band_at_edge(root, press, now, told)
                     .or_else(|| drag_at_edge(root, press, now, told))
+                    .or_else(|| super::lens::in_bar_drag_at_edge(root, press, now, told))
             })
             .collect();
         let edging = self.carried_at_edge(root, now, told);
@@ -728,6 +755,75 @@ impl Fingers {
             .min()
     }
 
+    fn tick_long_presses<M: Clone>(&mut self, root: &Node<M>, now: Instant, told: &mut Vec<M>) {
+        for press in &mut self.presses {
+            let Held::Gesture {
+                done,
+                deferred_menu,
+                long,
+                held_long,
+                ..
+            } = &mut press.held
+            else {
+                continue;
+            };
+            if long.is_some_and(|long| long <= now) {
+                *long = None;
+                *held_long = true;
+                let held = holder(root, press.target)
+                    .and_then(|holder| find(root, holder, Frame::SURFACE))
+                    .and_then(|(node, _)| {
+                        let pointer = press.by == Finger::Pointer;
+                        let handlers = node.handlers.get()?;
+                        let long_press = handlers.long_press.as_ref()?;
+                        (!pointer || !handlers.held_by_fingers)
+                            .then(|| super::Secondary::Tell(long_press.clone()))
+                    })
+                    .or_else(|| {
+                        let (x, y) = press.at;
+                        (press.by != Finger::Pointer)
+                            .then(|| finger_menu(root, x, y))
+                            .flatten()
+                    });
+                if let Some(held) = held {
+                    *done = true;
+                    *deferred_menu = matches!(
+                        held,
+                        super::Secondary::Menu(..) | super::Secondary::TextMenu(..)
+                    );
+                    if matches!(press.by, Finger::Touch(_)) {
+                        self.long_press_touch = Some(press.by);
+                    }
+                    match held {
+                        super::Secondary::Tell(message) => told.push(message),
+                        super::Secondary::Menu(id, local) => {
+                            self.pressed.context_menus.push(ContextMenuOpen {
+                                id,
+                                local,
+                                keyed: false,
+                                touch: matches!(press.by, Finger::Touch(_)).then_some(press.by),
+                                builtin_text: false,
+                            });
+                        }
+                        super::Secondary::TextMenu(id, local) => {
+                            self.pressed.context_menus.push(ContextMenuOpen {
+                                id,
+                                local,
+                                keyed: false,
+                                touch: matches!(press.by, Finger::Touch(_)).then_some(press.by),
+                                builtin_text: true,
+                            });
+                        }
+                    }
+                    self.felt.push(Haptic::Press);
+                } else if matches!(press.by, Finger::Touch(_)) && carries_target(root, press.target)
+                {
+                    self.felt.push(Haptic::Press);
+                }
+            }
+        }
+    }
+
     pub(crate) fn mark<M>(&self, root: &mut Node<M>) {
         let taking = self.taking.zip(self.carried_at);
         mark(
@@ -735,6 +831,7 @@ impl Fingers {
             Frame::SURFACE,
             self.pointer,
             &self.presses,
+            &self.torn_off,
             false,
             taking,
         );

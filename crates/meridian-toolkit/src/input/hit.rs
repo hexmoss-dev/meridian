@@ -119,10 +119,14 @@ fn edge_dragger<M>(root: &Node<M>, at: (f32, f32)) -> Option<NodeId> {
         .then_some(id)
 }
 
-pub(super) fn handle_under<M>(root: &Node<M>, at: (f32, f32)) -> Option<NodeId> {
-    deepest(root, Frame::SURFACE, at, &|node| {
-        node.handlers.get().is_some_and(|h| h.drag_handle)
-    })
+pub(super) fn handle_under<M>(root: &Node<M>, at: (f32, f32), touch: bool) -> Option<NodeId> {
+    deepest_for(
+        root,
+        Frame::SURFACE,
+        at,
+        &|node| node.handlers.get().is_some_and(|h| h.drag_handle),
+        touch,
+    )
 }
 
 pub(super) fn handled<M>(node: &Node<M>, handle: Option<NodeId>) -> bool {
@@ -614,6 +618,7 @@ pub(super) fn gesture<M>(
     let held = Held::Gesture {
         dragging: false,
         done: false,
+        deferred_menu: false,
         long,
         held_long: false,
         edged: None,

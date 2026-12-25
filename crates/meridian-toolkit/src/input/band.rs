@@ -7,7 +7,7 @@ use meridian_canvas::{NodeId, Rect};
 use super::{
     Frame, Held, Press,
     gestures::dragged,
-    hit::{find, find_mut, scroll_at_edge, scrolled},
+    hit::{edge_in, find, find_mut, scrolled, scroller},
 };
 use crate::{
     tree::{Node, Scrolled, Shown},
@@ -22,19 +22,25 @@ const EDGE_SPEED: f32 = 15.0;
 
 pub(super) const EDGE_TICK: Duration = Duration::from_millis(16);
 
-pub(super) fn edge_depth(along: f32, length: f32) -> f32 {
-    if along < EDGE {
-        along - EDGE
+pub(super) fn edge_depth_in(along: f32, start: f32, end: f32) -> f32 {
+    let span = (end - start).max(0.0);
+    let zone = EDGE.min(span / 2.0);
+    if along < start + zone {
+        along - (start + zone)
+    } else if along > end - zone {
+        along - (end - zone)
     } else {
-        (along - (length - EDGE)).max(0.0)
+        0.0
     }
 }
 
-pub(super) fn scroll_on(scrolled: &mut Scrolled, depth: f32, since: Instant, now: Instant) {
-    scrolled.glide = None;
+pub(super) fn scroll_on(scrolled: &mut Scrolled, depth: f32, since: Instant, now: Instant) -> f32 {
+    scrolled.cancel_glide();
     let speed = depth.clamp(-2.0 * EDGE, 2.0 * EDGE) * EDGE_SPEED;
     let by = speed * now.duration_since(since).as_secs_f32();
-    scrolled.offset = (scrolled.offset + by).clamp(0.0, scrolled.most);
+    let before = scrolled.offset;
+    scrolled.offset = (before + by).clamp(0.0, scrolled.most);
+    scrolled.offset - before
 }
 
 /// Scrolls the view the band of `press` is in while its pointer is at
@@ -61,18 +67,23 @@ pub(super) fn band_at_edge<M>(
     };
     let (node, frame) = find(root, *scroll, Frame::SURFACE)?;
     let (x, y) = frame.local(at)?;
-    let (along, length) = match axis {
-        Axis::Across => (x, node.place.width),
-        Axis::Down => (y, node.place.height),
+    let (along, start, end) = match (&node.shown, axis) {
+        (_, Axis::Across) => (x, 0.0, node.place.width),
+        (Shown::Scroll(scrolled), Axis::Down) => (
+            y,
+            scrolled.covered,
+            (node.place.height - scrolled.covered_bottom).max(scrolled.covered),
+        ),
+        (_, Axis::Down) => (y, 0.0, node.place.height),
     };
-    let depth = edge_depth(along, length);
+    let depth = edge_depth_in(along, start, end);
     if depth == 0.0 {
         *edged = None;
         return None;
     }
     let since = edged.replace(now).unwrap_or(now);
     if let Some(scrolled) = scrolled(root, *scroll) {
-        scroll_on(scrolled, depth, since, now);
+        let _ = scroll_on(scrolled, depth, since, now);
     }
     let now_covered = band(root, *grid, *from, at, true);
     if now_covered != *cells {
@@ -104,15 +115,22 @@ pub(super) fn drag_at_edge<M>(
         *edged = None;
         return None;
     }
-    let Some((scroll, depth)) = scroll_at_edge(root, Frame::SURFACE, at) else {
+    let Some((scroll, _)) = scroller(root, target) else {
+        *edged = None;
+        return None;
+    };
+    let Some(depth) =
+        find(root, scroll, Frame::SURFACE).and_then(|(node, frame)| edge_in(node, frame, at))
+    else {
         *edged = None;
         return None;
     };
     let since = edged.replace(now).unwrap_or(now);
-    if let Some(scrolled) = scrolled(root, scroll) {
-        scroll_on(scrolled, depth, since, now);
-    }
-    if let Some((node, _)) = find(root, target, Frame::SURFACE) {
+    let moved =
+        scrolled(root, scroll).map_or(0.0, |scrolled| scroll_on(scrolled, depth, since, now));
+    if moved != 0.0
+        && let Some((node, _)) = find(root, target, Frame::SURFACE)
+    {
         dragged(node, press, DragPhase::Moved, (0.0, 0.0), told);
     }
     Some(now + EDGE_TICK)

@@ -259,3 +259,187 @@ fn in_bar_tab_drag_translates_actual_tab_with_frosted_glass_and_solid_tear_off()
     assert_in_bar_tab_drag(true);
     assert_in_bar_tab_drag(false);
 }
+
+#[test]
+fn overflowing_tab_bar_in_bar_drag_edge_scrolls_horizontally() {
+    use std::time::{Duration, Instant};
+
+    use crate::draw::find_scroll;
+
+    let items = (0..6).map(|i| TabItem::new(format!("Document {i}")).key(i));
+    let bar: View<usize> = tab_bar_items(items, 0, |i| i, |i| 100 + i)
+        .on_move(|i, _| 200 + i, |i| 300 + i)
+        .into();
+    let mut root = drawn(bar, 260.0, 50.0);
+    assert!(
+        find_scroll(&root).expect("tab scroll").most > 100.0,
+        "tab bar must overflow at 260 px"
+    );
+
+    let mut tabs = Vec::new();
+    find_tabs(&root, Frame::SURFACE, &mut tabs);
+    let start = (tabs[0].0.x + 24.0, tabs[0].0.y + 14.0);
+
+    let mut fingers = Fingers::default();
+    let mut now = Instant::now();
+    let (mut told, mut lifts) = (Vec::new(), Vec::new());
+    fingers.take(
+        &mut root,
+        &Input::Down {
+            by: Finger::Pointer,
+            x: start.0,
+            y: start.1,
+            keys: Modifiers::default(),
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    // Drag near the right viewport edge of the 260 px bar.
+    fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 250.0,
+            y: start.1,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let next = fingers.tick(&mut root, now, &mut told);
+    assert!(next.is_some(), "right edge must arm horizontal auto-scroll");
+
+    now += Duration::from_millis(300);
+    let _ = fingers.tick(&mut root, now, &mut told);
+    let scrolled_right = find_scroll(&root).expect("tab scroll").offset;
+    assert!(
+        scrolled_right > 40.0,
+        "in-bar drag near right edge must scroll overflowing tab bar right: {scrolled_right}"
+    );
+
+    // Drag back near the left edge and confirm it scrolls left toward tab 0.
+    fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 8.0,
+            y: start.1,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = fingers.tick(&mut root, now, &mut told);
+    now += Duration::from_millis(500);
+    let _ = fingers.tick(&mut root, now, &mut told);
+    let scrolled_left = find_scroll(&root).expect("tab scroll").offset;
+    assert!(
+        scrolled_left < scrolled_right,
+        "in-bar drag near left edge must scroll back toward tab 0: {scrolled_left} vs {scrolled_right}"
+    );
+}
+
+#[test]
+fn pinned_tabs_block_in_bar_and_carried_drops_before_them() {
+    use std::time::Instant;
+
+    use crate::view::{Carry, DragData, DropAction, DropPhase};
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Msg {
+        Show(usize),
+        Close(usize),
+        Drag(usize, crate::DragPhase),
+        Over(usize),
+    }
+
+    let items = [
+        TabItem::new("Pinned").pinned(true).key(1_u64),
+        TabItem::new("Alpha").key(2_u64),
+        TabItem::new("Beta").key(3_u64),
+    ];
+    let bar: View<Msg> = tab_bar_items(items, 1, Msg::Show, Msg::Close)
+        .on_move(Msg::Drag, Msg::Over)
+        .into();
+    let mut root = drawn(bar, 600.0, 50.0);
+
+    let mut tabs = Vec::new();
+    find_tabs(&root, Frame::SURFACE, &mut tabs);
+    let pinned_left = (tabs[0].0.x + 8.0, tabs[0].0.y + 14.0);
+    let pinned_right = (
+        tabs[0].0.x + tabs[0].1.place.width - 8.0,
+        tabs[0].0.y + 14.0,
+    );
+    let beta_mid = (
+        tabs[2].0.x + tabs[2].1.place.width / 2.0,
+        tabs[2].0.y + 14.0,
+    );
+
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+    let (mut told, mut lifts) = (Vec::new(), Vec::new());
+
+    // Drag unpinned Beta left onto the left half of the pinned tab.
+    for input in [
+        Input::Down {
+            by: Finger::Pointer,
+            x: beta_mid.0,
+            y: beta_mid.1,
+            keys: Modifiers::default(),
+        },
+        Input::Moved {
+            by: Finger::Pointer,
+            x: pinned_left.0,
+            y: pinned_left.1,
+        },
+    ] {
+        fingers.take(&mut root, &input, now, now, &mut told, &mut lifts);
+    }
+    assert!(
+        !told.contains(&Msg::Over(0)),
+        "in-bar drag must not emit Over(0) before a pinned tab: {told:?}"
+    );
+    fingers.take(
+        &mut root,
+        &Input::Up {
+            by: Finger::Pointer,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    told.clear();
+
+    // Carried drop over the pinned tab's left half must be refused without falling
+    // through to tabs_scroll; its right half still accepts drops at index 1.
+    let over_pinned_left = Carry {
+        carried: DragData::Internal("meridian-toolkit-tab".to_owned()),
+        phase: DropPhase::Over,
+        action: DropAction::Move,
+        x: pinned_left.0,
+        y: pinned_left.1,
+    };
+    assert!(
+        !fingers
+            .carried(&root, &over_pinned_left, now, &mut told)
+            .taken
+    );
+    assert_eq!(told, []);
+
+    let over_pinned_right = Carry {
+        x: pinned_right.0,
+        y: pinned_right.1,
+        ..over_pinned_left
+    };
+    assert!(
+        fingers
+            .carried(&root, &over_pinned_right, now, &mut told)
+            .taken
+    );
+    assert_eq!(told, [Msg::Over(1)]);
+}

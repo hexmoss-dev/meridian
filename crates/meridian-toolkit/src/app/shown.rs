@@ -352,6 +352,9 @@ impl<M: 'static> Shown<M> {
             return;
         }
         clear_shown_glass_gauge(self);
+        self.drawn
+            .fingers
+            .cancel_all(&mut self.root, std::time::Instant::now(), told);
         self.drawn.focus.touch_cancelled();
         self.drawn.focus.dismiss_touch();
         self.surface.showing().set_text_loupe(None);

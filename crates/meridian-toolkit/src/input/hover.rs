@@ -1,6 +1,10 @@
 //! Pointer hover transitions, tooltip rest timers, and touched-state marking.
 
-use std::time::Instant;
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+    time::Instant,
+};
 
 use meridian_canvas::NodeId;
 
@@ -276,6 +280,7 @@ pub(super) fn mark<M>(
     parent: Frame,
     pointer: Option<(f32, f32)>,
     presses: &[Press],
+    torn_off: &[(NodeId, Weak<Cell<bool>>)],
     held: bool,
     taking: Option<(NodeId, (f32, f32))>,
 ) -> bool {
@@ -286,6 +291,7 @@ pub(super) fn mark<M>(
         pointer,
         path.as_deref(),
         presses,
+        torn_off,
         LensCarry {
             held,
             in_scroll: false,
@@ -297,12 +303,17 @@ pub(super) fn mark<M>(
     .0
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recursive tree mark carries pointer path, presses, torn-off slots, lens state, and drop target"
+)]
 fn mark_in<M>(
     node: &mut Node<M>,
     parent: Frame,
     pointer: Option<(f32, f32)>,
     path: Option<&[usize]>,
     presses: &[Press],
+    torn_off: &[(NodeId, Weak<Cell<bool>>)],
     carry: LensCarry,
     taking: Option<(NodeId, (f32, f32))>,
 ) -> (bool, bool) {
@@ -329,13 +340,14 @@ fn mark_in<M>(
                 )
         })
     });
-    let (active_stretch, child_scrub_x) = apply_lens_touch(node, own_id, is_scroll, presses, carry);
+    let (active_stretch, child_scrub_x) =
+        apply_lens_touch(node, own_id, is_scroll, presses, torn_off, carry);
     let has_active_lens_press = presses.iter().any(|press| {
         matches!(
             press.held,
             Held::Scrub { .. } | Held::InBarDrag { .. } | Held::Lifted(_, Some(_))
         )
-    });
+    }) || torn_off.iter().any(|(_, carry)| carry.upgrade().is_some());
     let reached = pointer.is_some_and(|at| frame.may_hold(node, at))
         || presses.iter().any(|press| {
             frame.may_hold_for(
@@ -373,6 +385,7 @@ fn mark_in<M>(
                 child_pointer,
                 child_path,
                 presses,
+                torn_off,
                 child_carry,
                 taking,
             );
@@ -424,6 +437,7 @@ fn apply_lens_touch<M>(
     own_id: Option<NodeId>,
     is_scroll: bool,
     presses: &[Press],
+    torn_off: &[(NodeId, Weak<Cell<bool>>)],
     carry: LensCarry,
 ) -> (u16, Option<f32>) {
     let own_held_press = (!is_scroll).then_some(own_id).flatten().and_then(|id| {
@@ -468,9 +482,15 @@ fn apply_lens_touch<M>(
         .filter(|_| node.key == Some(crate::view::Key::of("thumb")));
     node.touched.lens_drag_x = in_bar_x.or(thumb_scrub_x).map(f32::to_bits);
     node.touched.torn_off = own_id.is_some_and(|id| {
-        presses
+        presses.iter().any(|press| {
+            matches!(
+                &press.held,
+                Held::Lifted(turned_down, Some(slot))
+                    if *slot == id && Rc::strong_count(turned_down) > 1
+            )
+        }) || torn_off
             .iter()
-            .any(|press| matches!(press.held, Held::Lifted(_, Some(slot)) if slot == id))
+            .any(|(slot, carry)| *slot == id && carry.upgrade().is_some())
     });
     let child_scrub_x = own_id
         .and_then(|id| {

@@ -286,7 +286,7 @@ fn stale_step_index_does_not_call_tree_callback_on_arrow_keys() {
     check(0, 0);
 }
 
-fn run_finger_inputs<M: Clone>(
+fn run_finger_inputs<M: Clone + 'static>(
     fingers: &mut Fingers,
     root: &mut crate::tree::Node<M>,
     now: Instant,

@@ -14,8 +14,9 @@ mod scroll;
 mod tests;
 
 use std::{
+    any::Any,
     cell::Cell,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
@@ -87,6 +88,7 @@ enum Held {
     Gesture {
         dragging: bool,
         done: bool,
+        deferred_menu: bool,
         long: Option<Instant>,
         held_long: bool,
         edged: Option<Instant>,
@@ -110,6 +112,7 @@ enum Held {
         tear_off_y: f32,
         can_detach: bool,
         last_over: Option<usize>,
+        edged: Option<Instant>,
     },
     Scroll {
         scroll: NodeId,
@@ -141,6 +144,14 @@ enum Held {
     },
 }
 
+pub(super) enum DragFallback<M> {
+    Gesture {
+        drag: Option<Rc<dyn Fn(crate::view::Drag) -> Option<M>>>,
+        run: Option<Rc<dyn Fn(crate::view::Drag)>>,
+    },
+    InBar(crate::tree::InBarDragSnapshot<M>),
+}
+
 #[derive(Debug)]
 struct Press {
     by: Finger,
@@ -153,6 +164,7 @@ struct Press {
     motion: crate::lens::LensMotion,
     felt: Option<Haptic>,
     keys: Modifiers,
+    drag_fallback: Option<Box<dyn Any>>,
 }
 
 #[derive(Debug)]
@@ -173,6 +185,7 @@ struct Edging {
 pub(crate) struct Fingers {
     pointer: Option<(f32, f32)>,
     presses: Vec<Press>,
+    torn_off: Vec<(NodeId, Weak<Cell<bool>>)>,
     taking: Option<NodeId>,
     carried_at: Option<(f32, f32)>,
     springing: Option<Springing>,

@@ -279,23 +279,24 @@ fn floating_info_sidebar_blocks_scrim_clicks_traps_modal_and_has_close_button() 
         "floating info sidebar must be modal"
     );
 
-    let click = |fingers: &mut crate::input::Fingers, root: &mut crate::tree::Node<&str>, x, y| {
-        let now = std::time::Instant::now();
-        let mut out = Vec::new();
-        for input in [
-            crate::seat::Input::Down {
-                by: Finger::Pointer,
-                x,
-                y,
-                keys: Modifiers::default(),
-            },
-            crate::seat::Input::Up {
-                by: Finger::Pointer,
-            },
-        ] {
-            fingers.take(root, &input, now, now, &mut out, &mut Vec::new());
-        }
-    };
+    let click =
+        |fingers: &mut crate::input::Fingers, root: &mut crate::tree::Node<&'static str>, x, y| {
+            let now = std::time::Instant::now();
+            let mut out = Vec::new();
+            for input in [
+                crate::seat::Input::Down {
+                    by: Finger::Pointer,
+                    x,
+                    y,
+                    keys: Modifiers::default(),
+                },
+                crate::seat::Input::Up {
+                    by: Finger::Pointer,
+                },
+            ] {
+                fingers.take(root, &input, now, now, &mut out, &mut Vec::new());
+            }
+        };
 
     // Clicking an Entry inside the floating info sidebar must not fall through to the scrim.
     let (entry_node, entry_x, entry_y) =

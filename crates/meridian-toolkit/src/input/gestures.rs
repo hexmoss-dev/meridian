@@ -84,14 +84,8 @@ fn drag_velocity(recent: &[(Instant, (f32, f32))], now: Instant) -> (f32, f32) {
     )
 }
 
-pub(super) fn dragged<M>(
-    node: &Node<M>,
-    press: &Press,
-    phase: DragPhase,
-    (vx, vy): (f32, f32),
-    told: &mut Vec<M>,
-) {
-    let event = Drag {
+fn drag_event(press: &Press, phase: DragPhase, (vx, vy): (f32, f32)) -> Drag {
+    Drag {
         finger: press.by,
         phase,
         dx: press.at.0 - press.from.0,
@@ -101,7 +95,17 @@ pub(super) fn dragged<M>(
         vx,
         vy,
         keys: press.keys,
-    };
+    }
+}
+
+pub(super) fn dragged<M>(
+    node: &Node<M>,
+    press: &Press,
+    phase: DragPhase,
+    velocity: (f32, f32),
+    told: &mut Vec<M>,
+) {
+    let event = drag_event(press, phase, velocity);
     if let Some(handlers) = node.handlers.get() {
         if let Some(drag) = &handlers.drag {
             told.extend(drag(event));
@@ -109,6 +113,31 @@ pub(super) fn dragged<M>(
         if let Some(drag) = handlers.run.as_deref().and_then(|r| r.drag.as_ref()) {
             drag(event);
         }
+    }
+}
+
+fn emit_gesture_fallback<M: 'static>(
+    press: &mut Press,
+    phase: DragPhase,
+    velocity: (f32, f32),
+    told: &mut Vec<M>,
+) {
+    let Some(fallback) = press
+        .drag_fallback
+        .take()
+        .and_then(|boxed| boxed.downcast::<super::DragFallback<M>>().ok())
+    else {
+        return;
+    };
+    let super::DragFallback::Gesture { drag, run } = *fallback else {
+        return;
+    };
+    let event = drag_event(press, phase, velocity);
+    if let Some(drag) = drag {
+        told.extend(drag(event));
+    }
+    if let Some(run) = run {
+        run(event);
     }
 }
 
@@ -172,7 +201,34 @@ fn move_touch_or_scrub<M: Clone>(
     false
 }
 
-pub(super) fn moved<M: Clone>(
+fn retarget_drag<M>(root: &Node<M>, press: &mut Press) {
+    let touch = matches!(press.by, Finger::Touch(_));
+    let target_pressable =
+        find(root, press.target, Frame::SURFACE).is_some_and(|(node, _)| node.handlers.pressable());
+    if matches!(
+        press.held,
+        Held::Gesture {
+            dragging: false,
+            done,
+            deferred_menu,
+            ..
+        } if !done || deferred_menu
+    ) && !find(root, press.target, Frame::SURFACE)
+        .is_some_and(|(node, _)| takes_text_pointer(node))
+        && let Some(outer) = dragger(
+            root,
+            press.target,
+            handle_under(root, press.from, touch),
+            press.by,
+            (press.from, press.at),
+            !target_pressable,
+        )
+    {
+        press.target = outer;
+    }
+}
+
+pub(super) fn moved<M: Clone + 'static>(
     root: &mut Node<M>,
     press: &mut Press,
     at: Instant,
@@ -194,33 +250,14 @@ pub(super) fn moved<M: Clone>(
     if scrolls(root, press, at, told) {
         return None;
     }
-    let target_pressable =
-        find(root, press.target, Frame::SURFACE).is_some_and(|(node, _)| node.handlers.pressable());
-    if far
-        && matches!(
-            press.held,
-            Held::Gesture {
-                dragging: false,
-                ..
-            }
-        )
-        && !find(root, press.target, Frame::SURFACE)
-            .is_some_and(|(node, _)| takes_text_pointer(node))
-        && let Some(outer) = dragger(
-            root,
-            press.target,
-            handle_under(root, press.from),
-            press.by,
-            (press.from, press.at),
-            !target_pressable,
-        )
-    {
-        press.target = outer;
+    if far {
+        retarget_drag(root, press);
     }
     let (node, frame) = find(root, press.target, Frame::SURFACE)?;
     let Held::Gesture {
         dragging,
         done,
+        deferred_menu,
         long,
         held_long,
         recent,
@@ -230,6 +267,7 @@ pub(super) fn moved<M: Clone>(
         return None;
     };
     let done = *done;
+    let deferred_menu = *deferred_menu;
     recent.retain(|&(when, _)| at.saturating_duration_since(when) <= RECENT);
     recent.push((at, press.at));
     let velocity = drag_velocity(recent, at);
@@ -249,12 +287,16 @@ pub(super) fn moved<M: Clone>(
     } else {
         drags(root, node, frame, press.by, press.from, press.at) || moves_window
     };
+    // Toolkit-deferred context menus tear down on a carried drag lift, while
+    // app-driven long-press actions and non-carried drags stay suppressed.
+    let can_drag = !done || (deferred_menu && carries.is_some());
     let list_moves_window = list_moves_window(root, node, press.by, press.from);
     if *dragging {
         dragged(node, press, DragPhase::Moved, velocity, told);
     } else if far {
         *long = None;
-        if draggable
+        if !done
+            && draggable
             && handlers.is_none_or(|h| {
                 h.drag.is_none() && h.run.as_deref().is_none_or(|r| r.drag.is_none())
             })
@@ -264,7 +306,7 @@ pub(super) fn moved<M: Clone>(
             press.held = Held::Lifted(Rc::new(Cell::new(false)), None);
             return Some(Away::Window);
         }
-        if draggable {
+        if can_drag && draggable {
             *dragging = true;
             return begin_drag_or_lift(root, press, told);
         } else if !done && !scroll_with(root, press, at, now) && list_moves_window {
@@ -275,7 +317,7 @@ pub(super) fn moved<M: Clone>(
     None
 }
 
-fn begin_drag_or_lift<M: Clone>(
+fn begin_drag_or_lift<M: Clone + 'static>(
     root: &mut Node<M>,
     press: &mut Press,
     told: &mut Vec<M>,
@@ -289,10 +331,21 @@ fn begin_drag_or_lift<M: Clone>(
     }
     let (node, frame) = find(root, press.target, Frame::SURFACE)?;
     dragged(node, press, DragPhase::Began, (0.0, 0.0), told);
-    let carries = node.handlers.get()?.carries.as_ref()?;
-    let (lift, turned_down) = build_lift(root, node, frame, press, carries);
-    press.held = Held::Lifted(turned_down, None);
-    Some(Away::Lift(lift))
+    if let Some(carries) = node.handlers.get().and_then(|h| h.carries.as_ref()) {
+        let (lift, turned_down) = build_lift(root, node, frame, press, carries);
+        press.drag_fallback = None;
+        press.held = Held::Lifted(turned_down, None);
+        return Some(Away::Lift(lift));
+    }
+    if let Some(handlers) = node.handlers.get()
+        && (handlers.drag.is_some() || handlers.run.as_deref().is_some_and(|r| r.drag.is_some()))
+    {
+        press.drag_fallback = Some(Box::new(super::DragFallback::Gesture {
+            drag: handlers.drag.clone(),
+            run: handlers.run.as_deref().and_then(|r| r.drag.clone()),
+        }));
+    }
+    None
 }
 
 fn build_lift<M: Clone>(
@@ -385,7 +438,10 @@ fn drags<M>(
     let has_drag =
         handlers.drag.is_some() || handlers.run.as_deref().is_some_and(|r| r.drag.is_some());
     has_drag
-        && handled(node, handle_under(root, from))
+        && handled(
+            node,
+            handle_under(root, from, matches!(by, Finger::Touch(_))),
+        )
         && hit::drag_matches(handlers, frame, by, from, to)
 }
 
@@ -415,9 +471,9 @@ fn end_touch<M>(
     }
 }
 
-pub(super) fn ended<M: Clone>(
+pub(super) fn ended<M: Clone + 'static>(
     root: &mut Node<M>,
-    press: &Press,
+    press: &mut Press,
     cancelled: bool,
     times: (Instant, Instant),
     pace: f64,
@@ -425,6 +481,47 @@ pub(super) fn ended<M: Clone>(
     felt: &mut Vec<Haptic>,
 ) -> Pressed {
     let mut pressed = Pressed::default();
+    if end_press_common(root, press, cancelled, times, pace, told, felt) {
+        return pressed;
+    }
+    match &press.held {
+        Held::Scrub { .. } => super::lens::scrub_ended(root, press, cancelled, told),
+        Held::Gesture {
+            dragging: false,
+            done: false,
+            ..
+        } if !cancelled
+            && find(root, press.target, Frame::SURFACE).is_some_and(|(node, frame)| {
+                frame.covers_for(node, press.at, matches!(press.by, Finger::Touch(_)))
+            }) =>
+        {
+            activate_gesture_release(root, press, told, felt, &mut pressed);
+        }
+        _ => {}
+    }
+    pressed
+}
+
+pub(super) fn cancel_press<M: 'static>(
+    root: &mut Node<M>,
+    press: &mut Press,
+    times: (Instant, Instant),
+    pace: f64,
+    told: &mut Vec<M>,
+    felt: &mut Vec<Haptic>,
+) {
+    let _ = end_press_common(root, press, true, times, pace, told, felt);
+}
+
+fn end_press_common<M: 'static>(
+    root: &mut Node<M>,
+    press: &mut Press,
+    cancelled: bool,
+    times: (Instant, Instant),
+    pace: f64,
+    told: &mut Vec<M>,
+    felt: &mut Vec<Haptic>,
+) -> bool {
     match &press.held {
         Held::Thumb { scroll, axis, .. } => end_thumb_drag(root, *scroll, *axis, times.1),
         Held::Band {
@@ -436,14 +533,20 @@ pub(super) fn ended<M: Clone>(
         Held::Scroll { scroll, recent, .. } => {
             end_scroll(root, *scroll, recent, cancelled, times, pace);
         }
-        Held::Scrub { .. } => super::lens::scrub_ended(root, press, cancelled, told),
         Held::InBarDrag { .. } => super::lens::end_in_bar_drag(root, press, cancelled, told),
-        Held::Touch { .. } | Held::Gesture { .. } => {
-            end_target_gesture(root, press, cancelled, times.0, told, felt, &mut pressed);
+        Held::Touch { started, .. } => {
+            end_touch(root, press, *started, cancelled, told, felt);
+        }
+        Held::Gesture { dragging: true, .. } => {
+            end_drag_gesture(root, press, cancelled, times.0, told);
         }
         Held::Lifted(_, _) => {}
+        Held::Scrub { .. }
+        | Held::Gesture {
+            dragging: false, ..
+        } => return false,
     }
-    pressed
+    true
 }
 
 fn end_thumb_drag<M>(root: &mut Node<M>, scroll: NodeId, axis: crate::view::Axis, now: Instant) {
@@ -510,45 +613,41 @@ fn end_scroll<M>(
     }
 }
 
-fn end_target_gesture<M: Clone>(
-    root: &mut Node<M>,
-    press: &Press,
+fn end_drag_gesture<M: 'static>(
+    root: &Node<M>,
+    press: &mut Press,
     cancelled: bool,
     at: Instant,
     told: &mut Vec<M>,
-    felt: &mut Vec<Haptic>,
-    pressed: &mut Pressed,
 ) {
-    let Some((node, frame)) = find(root, press.target, Frame::SURFACE) else {
+    let Held::Gesture {
+        dragging: true,
+        recent,
+        ..
+    } = &press.held
+    else {
         return;
     };
-    match &press.held {
-        Held::Touch { started, .. } => {
-            end_touch(root, press, *started, cancelled, told, felt);
-        }
-        Held::Gesture {
-            dragging: true,
-            recent,
-            ..
-        } => {
-            let velocity = if cancelled {
-                (0.0, 0.0)
-            } else {
-                drag_velocity(recent, at)
-            };
-            dragged(node, press, DragPhase::Ended, velocity, told);
-        }
-        Held::Gesture { done: false, .. }
-            if !cancelled
-                && frame.covers_for(
-                    node,
-                    press.at,
-                    matches!(press.by, crate::view::Finger::Touch(_)),
-                ) =>
-        {
-            activate_gesture_release(root, press, told, felt, pressed);
-        }
-        _ => {}
+    let velocity = if cancelled {
+        (0.0, 0.0)
+    } else {
+        drag_velocity(recent, at)
+    };
+    let phase = if cancelled {
+        DragPhase::Refused
+    } else {
+        DragPhase::Ended
+    };
+    if let Some((node, _)) = find(root, press.target, Frame::SURFACE)
+        && node
+            .handlers
+            .get()
+            .is_some_and(|h| h.drag.is_some() || h.run.as_deref().is_some_and(|r| r.drag.is_some()))
+    {
+        press.drag_fallback = None;
+        dragged(node, press, phase, velocity, told);
+    } else {
+        emit_gesture_fallback(press, DragPhase::Refused, (0.0, 0.0), told);
     }
 }
 
@@ -660,7 +759,7 @@ pub(crate) fn picked_within<M: Clone>(node: &Node<M>, target: &Node<M>, told: &m
 }
 
 impl Fingers {
-    pub(super) fn pinch_with<M: Clone>(
+    pub(super) fn pinch_with<M: Clone + 'static>(
         &mut self,
         root: &mut Node<M>,
         by: Finger,
@@ -693,10 +792,10 @@ impl Fingers {
             .partition(|press| press.by == other);
         self.presses = kept;
         let pace = self.motion_pace().spatial_pace();
-        for press in cancelled {
+        for mut press in cancelled {
             ended(
                 root,
-                &press,
+                &mut press,
                 true,
                 (happened, now),
                 pace,

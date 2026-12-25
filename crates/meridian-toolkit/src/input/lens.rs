@@ -2,7 +2,7 @@
 //! segmented-control scrubbing (`toggle_group`) and in-bar tab drag-and-drop
 //! with perpendicular tear-off promotion (`tab_bar`).
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 use meridian_canvas::NodeId;
 
@@ -239,7 +239,7 @@ fn collect_path<'a, M>(node: &'a Node<M>, target: NodeId, out: &mut Vec<&'a Node
 
 /// Promotes a tab press into an in-bar horizontal drag without detaching into
 /// a Wayland drag preview.
-pub(super) fn begin_in_bar_drag<M: Clone>(
+pub(super) fn begin_in_bar_drag<M: Clone + 'static>(
     root: &mut Node<M>,
     press: &mut Press,
     tear_off_y: f32,
@@ -251,7 +251,10 @@ pub(super) fn begin_in_bar_drag<M: Clone>(
     let Some((scroll_node, scroll_frame)) = find(root, scroll, Frame::SURFACE) else {
         return false;
     };
-    let bar_y = (scroll_frame.y, scroll_frame.y + scroll_node.place.height);
+    let bar_y = (
+        scroll_frame.y,
+        scroll_frame.y + scroll_node.place.height * scroll_frame.scale,
+    );
     let Some((row_node, row_frame)) = find(root, tab_row, Frame::SURFACE) else {
         return false;
     };
@@ -272,7 +275,7 @@ pub(super) fn begin_in_bar_drag<M: Clone>(
         slot_node.place.width,
     );
 
-    let can_detach = {
+    let (snapshot, can_detach) = {
         let Some(face) = node_of(root, press.target) else {
             return false;
         };
@@ -286,14 +289,18 @@ pub(super) fn begin_in_bar_drag<M: Clone>(
             .and_then(|h| h.carries.as_ref())
             .and_then(|carries| carries.detach.clone());
         let has_detach = detach.is_some();
-        face.tab_drag_snapshot = Some(Box::new(InBarDragSnapshot {
-            ended: ended.pop(),
-            refused: refused.pop(),
-            detach,
-        }));
-        has_detach
+        face.tab_drag_snapshot = None;
+        (
+            InBarDragSnapshot {
+                ended: ended.pop(),
+                refused: refused.pop(),
+                detach,
+            },
+            has_detach,
+        )
     };
 
+    press.drag_fallback = Some(Box::new(super::DragFallback::InBar(snapshot)));
     press.held = Held::InBarDrag {
         tab_slot,
         tab_row,
@@ -304,6 +311,7 @@ pub(super) fn begin_in_bar_drag<M: Clone>(
         tear_off_y,
         can_detach,
         last_over: None,
+        edged: None,
     };
     let _ = move_in_bar_drag(root, press, told);
     true
@@ -312,7 +320,7 @@ pub(super) fn begin_in_bar_drag<M: Clone>(
 /// Updates an active in-bar tab drag: translates the tab directly under the
 /// pointer along the bar axis, dispatches live reorder slots, and promotes to
 /// a solid tear-off preview only once the pointer crosses `tear_off_y`.
-pub(super) fn move_in_bar_drag<M: Clone>(
+pub(super) fn move_in_bar_drag<M: Clone + 'static>(
     root: &mut Node<M>,
     press: &mut Press,
     told: &mut Vec<M>,
@@ -331,25 +339,41 @@ pub(super) fn move_in_bar_drag<M: Clone>(
     else {
         return None;
     };
-    if can_detach && crate::lens::crossed_tear_off(press.at.1, bar_y.0, bar_y.1, tear_off_y) {
+    let live_bar_y =
+        find(root, scroll, Frame::SURFACE).map_or(bar_y, |(scroll_node, scroll_frame)| {
+            (
+                scroll_frame.y,
+                scroll_frame.y + scroll_node.place.height * scroll_frame.scale,
+            )
+        });
+    if let Held::InBarDrag { bar_y: stored, .. } = &mut press.held {
+        *stored = live_bar_y;
+    }
+    if can_detach
+        && crate::lens::crossed_tear_off(press.at.1, live_bar_y.0, live_bar_y.1, tear_off_y)
+    {
         return promote_to_tear_off(root, press, tab_slot);
     }
     let (new_drag_x, next_over, drop_msg) = {
+        let clamped_x = clamp_in_bar_pointer_x(root, scroll, press.at.0);
         let (row_node, row_frame) = find(root, tab_row, Frame::SURFACE)?;
         let (slot_node, _) = find(root, tab_slot, Frame::SURFACE)?;
-        let local_x = row_frame.local(press.at).map_or(0.0, |(lx, _)| lx);
+        let local_x = row_frame
+            .local((clamped_x, press.at.1))
+            .map_or(0.0, |(lx, _)| lx);
         let new_drag_x = in_bar_tab_x(
             local_x,
             grab_offset,
             row_node.place.width,
             slot_node.place.width,
         );
+        let center_x = local_x - grab_offset + slot_node.place.width / 2.0;
         let (before, msg) = resolve_in_bar_over(
             root,
             (row_node, row_frame),
             scroll,
             press.at,
-            local_x,
+            center_x,
             last_over,
         );
         (new_drag_x, before, msg)
@@ -367,12 +391,71 @@ pub(super) fn move_in_bar_drag<M: Clone>(
     None
 }
 
+fn clamp_in_bar_pointer_x<M>(root: &Node<M>, scroll: NodeId, pointer_x: f32) -> f32 {
+    let Some((scroll_node, scroll_frame)) = find(root, scroll, Frame::SURFACE) else {
+        return pointer_x;
+    };
+    let Shown::Scroll(scrolled) = &scroll_node.shown else {
+        return pointer_x;
+    };
+    let mut x = pointer_x;
+    if scrolled.offset > 0.0 {
+        x = x.max(scroll_frame.x);
+    }
+    if scrolled.offset < scrolled.most {
+        x = x.min(scroll_frame.x + scroll_node.place.width * scroll_frame.scale);
+    }
+    x
+}
+
+/// Auto-scrolls an overflowing tab bar horizontally while an in-bar tab drag
+/// rests near or past its left or right viewport edge.
+pub(super) fn in_bar_drag_at_edge<M: Clone + 'static>(
+    root: &mut Node<M>,
+    press: &mut Press,
+    now: Instant,
+    told: &mut Vec<M>,
+) -> Option<Instant> {
+    let at = press.at;
+    let Held::InBarDrag {
+        scroll,
+        bar_y,
+        tear_off_y,
+        can_detach,
+        edged,
+        ..
+    } = &mut press.held
+    else {
+        return None;
+    };
+    let scroll_id = *scroll;
+    let (node, frame) = find(root, scroll_id, Frame::SURFACE)?;
+    let live_bar_y = (frame.y, frame.y + node.place.height * frame.scale);
+    *bar_y = live_bar_y;
+    if *can_detach && crate::lens::crossed_tear_off(at.1, live_bar_y.0, live_bar_y.1, *tear_off_y) {
+        *edged = None;
+        return None;
+    }
+    let Some(depth) = hit::edge_in(node, frame, at) else {
+        *edged = None;
+        return None;
+    };
+    let since = edged.replace(now).unwrap_or(now);
+    let moved = hit::scrolled(root, scroll_id).map_or(0.0, |scrolled| {
+        super::band::scroll_on(scrolled, depth, since, now)
+    });
+    if moved != 0.0 {
+        let _ = move_in_bar_drag(root, press, told);
+    }
+    Some(now + super::band::EDGE_TICK)
+}
+
 fn resolve_in_bar_over<M>(
     root: &Node<M>,
     (row_node, row_frame): (&Node<M>, Frame),
     scroll: NodeId,
     pointer: (f32, f32),
-    local_x: f32,
+    center_x: f32,
     last_over: Option<usize>,
 ) -> (Option<usize>, Option<M>) {
     let count = row_node.children.len();
@@ -381,10 +464,10 @@ fn resolve_in_bar_over<M>(
     }
     let first = &row_node.children[0];
     let last = &row_node.children[count - 1];
-    let (before, target_node, target_frame, synth_x) = if local_x < first.place.x {
+    let (before, target_node, target_frame, synth_x) = if center_x < first.place.x {
         let f = row_frame.of(first);
         (0, first, f, f.x)
-    } else if local_x >= last.place.x + last.place.width {
+    } else if center_x >= last.place.x + last.place.width {
         let Some((scroll_node, scroll_frame)) = find(root, scroll, Frame::SURFACE) else {
             return (last_over, None);
         };
@@ -393,12 +476,14 @@ fn resolve_in_bar_over<M>(
         let idx = row_node
             .children
             .iter()
-            .position(|child| local_x < child.place.x + child.place.width)
+            .position(|child| center_x < child.place.x + child.place.width)
             .unwrap_or(count - 1);
         let child = &row_node.children[idx];
-        let after = local_x > child.place.x + child.place.width / 2.0;
+        let after = center_x > child.place.x + child.place.width / 2.0;
         let f = row_frame.of(child);
-        (idx + usize::from(after), child, f, pointer.0)
+        let [x, _, width, _] = drawn_over(child, f);
+        let synth_x = if after { x + width } else { x };
+        (idx + usize::from(after), child, f, synth_x)
     };
     if last_over == Some(before) {
         return (last_over, None);
@@ -423,15 +508,40 @@ fn resolve_in_bar_over<M>(
                 },
             })
         });
-    (Some(before), msg)
+    if msg.is_some() {
+        (Some(before), msg)
+    } else {
+        (last_over, None)
+    }
 }
 
-fn promote_to_tear_off<M: Clone>(
+fn take_in_bar_snapshot<M: 'static>(
+    root: &mut Node<M>,
+    press: &mut Press,
+) -> Option<InBarDragSnapshot<M>> {
+    if let Some(fallback) = press
+        .drag_fallback
+        .take()
+        .and_then(|boxed| boxed.downcast::<super::DragFallback<M>>().ok())
+        && let super::DragFallback::InBar(snapshot) = *fallback
+    {
+        if let Some(face) = node_of(root, press.target) {
+            face.tab_drag_snapshot = None;
+        }
+        return Some(snapshot);
+    }
+    node_of(root, press.target)?
+        .tab_drag_snapshot
+        .take()
+        .map(|snap| *snap)
+}
+
+fn promote_to_tear_off<M: Clone + 'static>(
     root: &mut Node<M>,
     press: &mut Press,
     tab_slot: NodeId,
 ) -> Option<Away<M>> {
-    let snapshot = node_of(root, press.target)?.tab_drag_snapshot.take();
+    let snapshot = take_in_bar_snapshot(root, press);
     let (face, frame) = find(root, press.target, Frame::SURFACE)?;
     let carries = face.handlers.get()?.carries.as_ref()?;
     let turned_down = Rc::new(Cell::new(false));
@@ -465,20 +575,18 @@ fn promote_to_tear_off<M: Clone>(
 }
 
 /// Finishes or cancels an in-bar tab drag, emitting the original drag-start
-/// tab index's `Ended` or `Refused` message.
-pub(super) fn end_in_bar_drag<M: Clone>(
+/// tab index's `Ended` or `Refused` message even if the tab unmounted mid-drag.
+pub(super) fn end_in_bar_drag<M: 'static>(
     root: &mut Node<M>,
-    press: &Press,
+    press: &mut Press,
     cancelled: bool,
     told: &mut Vec<M>,
 ) {
-    let Some(face) = node_of(root, press.target) else {
+    let mounted = find(root, press.target, Frame::SURFACE).is_some();
+    let Some(snapshot) = take_in_bar_snapshot(root, press) else {
         return;
     };
-    let Some(snapshot) = face.tab_drag_snapshot.take() else {
-        return;
-    };
-    let message = if cancelled {
+    let message = if cancelled || !mounted {
         snapshot.refused
     } else {
         snapshot.ended

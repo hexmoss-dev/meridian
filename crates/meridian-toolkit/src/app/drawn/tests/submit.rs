@@ -402,13 +402,13 @@ fn drawn_take_does_not_emit_spurious_drag_edge_wake_in_middle() {
     );
 }
 
-fn make_test_shown(
+fn make_test_shown<M>(
     window: crate::surface::WindowSurface,
     options: crate::surface::WindowOptions,
-    root: crate::tree::Node<()>,
-    gone: Vec<crate::tree::Node<()>>,
+    root: crate::tree::Node<M>,
+    gone: Vec<crate::tree::Node<M>>,
     drawn: crate::app::Drawn,
-) -> crate::app::Shown<()> {
+) -> crate::app::Shown<M> {
     crate::app::Shown {
         key: crate::view::Key::of("test"),
         surface: crate::app::Shell::Window {
@@ -583,6 +583,189 @@ fn hiding_surface_clears_text_loupe_and_touch_selection_state() {
     assert_eq!(
         loupes.lock().expect("loupes").last().copied(),
         Some((0.0, 0.0, 0.0))
+    );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn escape_during_active_drag_refuses_drag_without_firing_window_shortcut() {
+    use std::time::Instant;
+
+    use meridian_text::Typesetter;
+
+    use super::FakeShowing;
+    use crate::{
+        WidgetInput, WidgetLayout,
+        app::{Drawn, Heard},
+        draw::drawn,
+        seat::Input,
+        view::{Align, DragPhase, Finger, Keystroke, Keysym, Modifiers, View, empty},
+    };
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Msg {
+        Dragged(DragPhase),
+        Shortcut,
+    }
+
+    let body: View<Msg> = crate::overlay![
+        empty()
+            .min_size(32.0, 32.0)
+            .align(Align::Start, Align::Start)
+            .drag_handle()
+    ]
+    .min_size(200.0, 100.0)
+    .on_drag_by_handle(|drag| Msg::Dragged(drag.phase))
+    .shortcut("Escape", Msg::Shortcut)
+    .into();
+    let mut root = drawn(body, 200.0, 100.0);
+    let mut gone = Vec::new();
+    let mut drawn_state = Drawn::default();
+    let mut typesetter = Typesetter::default();
+    let now = Instant::now();
+
+    let escape = Keystroke {
+        keysym: Keysym::Escape,
+        plain: Keysym::Escape,
+        pressed: true,
+        ..Keystroke::default()
+    };
+    let showing = FakeShowing::new(vec![
+        (
+            Input::Down {
+                by: Finger::Pointer,
+                x: 16.0,
+                y: 16.0,
+                keys: Modifiers::default(),
+            },
+            now,
+        ),
+        (
+            Input::Moved {
+                by: Finger::Pointer,
+                x: 16.0,
+                y: 44.0,
+            },
+            now,
+        ),
+        (Input::Key(escape), now),
+    ]);
+
+    let mut told = Vec::new();
+    let mut wakes = Vec::new();
+    let mut clips = Vec::new();
+    let mut lifts = Vec::new();
+    let mut taking = None;
+    let mut felt = Vec::new();
+    for _ in 0..4 {
+        let mut more = false;
+        let mut heard = Heard {
+            now,
+            typesetter: &mut typesetter,
+            told: &mut told,
+            wakes: &mut wakes,
+            clips: &mut clips,
+            lifts: &mut lifts,
+            taking: &mut taking,
+            more: &mut more,
+            felt: &mut felt,
+        };
+        let _ = drawn_state.take(&showing, (&mut root, &mut gone), None, false, &mut heard);
+        if !more {
+            break;
+        }
+    }
+
+    assert!(
+        told.contains(&Msg::Dragged(DragPhase::Refused)),
+        "Escape during active drag must emit DragPhase::Refused: {told:?}"
+    );
+    assert!(
+        !told.contains(&Msg::Shortcut),
+        "Escape canceling an active drag must not also fire window Escape shortcuts: {told:?}"
+    );
+}
+
+#[test]
+fn shown_hide_cancels_active_drag_with_refused() {
+    use std::time::Instant;
+
+    use crate::{
+        WidgetInput, WidgetLayout,
+        app::Drawn,
+        display::Display,
+        draw::drawn,
+        focus::touch_tests::spawn_loupe_stub_server,
+        seat::Input,
+        surface::{WindowOptions, WindowSurface},
+        view::{Align, DragPhase, Finger, Modifiers, View, empty},
+    };
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Msg {
+        Dragged(DragPhase),
+    }
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+    let display = Display::from_socket(client).expect("display");
+    let options = WindowOptions::default().size(200, 100);
+    let window = WindowSurface::new(&display, &options, (0, 0), (0, 0), None);
+
+    let body: View<Msg> = crate::overlay![
+        empty()
+            .min_size(32.0, 32.0)
+            .align(Align::Start, Align::Start)
+            .drag_handle()
+    ]
+    .min_size(200.0, 100.0)
+    .on_drag_by_handle(|drag| Msg::Dragged(drag.phase))
+    .into();
+    let mut root = drawn(body, 200.0, 100.0);
+    let mut drawn_state = Drawn::default();
+    let now = Instant::now();
+    let (mut told, mut lifts) = (Vec::new(), Vec::new());
+    let _ = drawn_state.fingers.take(
+        &mut root,
+        &Input::Down {
+            by: Finger::Pointer,
+            x: 16.0,
+            y: 16.0,
+            keys: Modifiers::default(),
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = drawn_state.fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: 16.0,
+            y: 44.0,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert_eq!(told, [Msg::Dragged(DragPhase::Began)]);
+    told.clear();
+
+    let mut shown = make_test_shown(window, options, root, Vec::new(), drawn_state);
+    shown.hide(true, &mut told);
+    assert_eq!(
+        told,
+        [Msg::Dragged(DragPhase::Refused)],
+        "Shown::hide must cancel active drags with Refused"
+    );
+    assert!(
+        !shown.drawn.fingers.has_active_presses(),
+        "Shown::hide must clear active finger presses"
     );
 
     drop(shown);

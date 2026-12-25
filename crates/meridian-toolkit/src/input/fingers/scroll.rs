@@ -3,13 +3,14 @@ use std::time::Instant;
 use meridian_canvas::NodeId;
 
 use super::super::{
-    Fingers, Frame, NOTCH, RECENT,
-    hit::{bar_at_axis, deepest, find_mut, scroll_taker, turned, zoomed},
+    Fingers, Frame, Held, NOTCH, RECENT,
+    gestures::dragged,
+    hit::{bar_at_axis, deepest, find, find_mut, id_of, scroll_taker, turned, zoomed},
     scroll::{rest, rest_bars, speed, wheel},
 };
 use crate::{
-    tree::Node,
-    view::{Modifiers, ScrollDelta, ScrollSource},
+    tree::{Node, Shown},
+    view::{DragPhase, Modifiers, ScrollDelta, ScrollSource},
 };
 
 impl Fingers {
@@ -81,6 +82,7 @@ impl Fingers {
         if notches {
             self.let_go_of_pages(root, at, now);
         }
+        let dragged_scrolls = self.snapshot_dragged_scrolls(root);
         let paged = wheel(
             root,
             pointer,
@@ -91,6 +93,43 @@ impl Fingers {
             self.motion_pace().spatial_pace(),
         );
         self.track_wheeled_pages(root, paged, at, now);
+        self.notify_dragged_scrolls(root, &dragged_scrolls, told);
+    }
+
+    fn snapshot_dragged_scrolls<M>(&self, root: &Node<M>) -> Vec<(usize, Vec<(NodeId, f32)>)> {
+        let mut snapshots = Vec::new();
+        for (idx, press) in self.presses.iter().enumerate() {
+            if !matches!(press.held, Held::Gesture { dragging: true, .. }) {
+                continue;
+            }
+            let mut offsets = Vec::new();
+            collect_ancestor_scroll_offsets(root, press.target, &mut offsets);
+            if !offsets.is_empty() {
+                snapshots.push((idx, offsets));
+            }
+        }
+        snapshots
+    }
+
+    fn notify_dragged_scrolls<M>(
+        &self,
+        root: &Node<M>,
+        snapshots: &[(usize, Vec<(NodeId, f32)>)],
+        told: &mut Vec<M>,
+    ) {
+        for (idx, offsets) in snapshots {
+            let moved = offsets.iter().any(|&(scroll_id, before)| {
+                find(root, scroll_id, Frame::SURFACE).is_some_and(|(node, _)| {
+                    matches!(&node.shown, Shown::Scroll(scrolled) if scrolled.offset.to_bits() != before.to_bits())
+                })
+            });
+            if moved
+                && let Some(press) = self.presses.get(*idx)
+                && let Some((node, _)) = find(root, press.target, Frame::SURFACE)
+            {
+                dragged(node, press, DragPhase::Moved, (0.0, 0.0), told);
+            }
+        }
     }
 
     fn track_wheeled_pages<M>(
@@ -163,4 +202,31 @@ impl Fingers {
             .and_then(|pointer| bar_at_axis(root, pointer, false));
         rest_bars(root, over, now)
     }
+}
+
+fn collect_ancestor_scroll_offsets<M>(
+    node: &Node<M>,
+    target: NodeId,
+    out: &mut Vec<(NodeId, f32)>,
+) -> bool {
+    if id_of(node) == Some(target) {
+        return true;
+    }
+    let pushed = if let Shown::Scroll(scrolled) = &node.shown
+        && let Some(id) = id_of(node)
+    {
+        out.push((id, scrolled.offset));
+        true
+    } else {
+        false
+    };
+    for child in &node.children {
+        if node.shown.shows(child) && collect_ancestor_scroll_offsets(child, target, out) {
+            return true;
+        }
+    }
+    if pushed {
+        out.pop();
+    }
+    false
 }

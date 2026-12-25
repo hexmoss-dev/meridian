@@ -304,6 +304,7 @@ impl<M: Clone + 'static> TabBar<M> {
         show: M,
         close: M,
         fallback_key: Key,
+        pinned_end: usize,
     ) -> View<M> {
         let chosen = at == self.shown;
         let tab_key = entry.key.unwrap_or(fallback_key);
@@ -319,7 +320,9 @@ impl<M: Clone + 'static> TabBar<M> {
             view.key = Some(tab_key);
             return view;
         };
-        self.wrap_movable_tab(at, tab, &entry, closable, chosen, tab_key, room, moving)
+        self.wrap_movable_tab(
+            at, tab, &entry, closable, chosen, tab_key, room, moving, pinned_end,
+        )
     }
 
     #[expect(
@@ -393,6 +396,7 @@ impl<M: Clone + 'static> TabBar<M> {
         tab_key: Key,
         room: Insets,
         moving: &Moving<M>,
+        pinned_end: usize,
     ) -> View<M> {
         if !entry.pinned {
             let title = entry.title.clone();
@@ -428,8 +432,12 @@ impl<M: Clone + 'static> TabBar<M> {
         let over = Rc::clone(&moving.over);
         let mut view: View<M> = crate::overlay![capsule]
             .on_drop(move |drop| {
+                if !carried_tab(&drop) {
+                    return None;
+                }
                 let after = drop.x - drop.place.x > drop.place.width / 2.0;
-                carried_tab(&drop).then(|| over(at + usize::from(after)))
+                let before = at + usize::from(after);
+                (before >= pinned_end).then(|| over(before))
             })
             .animate(Spring::SWIFT)
             .into();
@@ -461,6 +469,10 @@ impl<M: Clone + 'static> From<TabBar<M>> for View<M> {
         }
         let tabs = std::mem::take(&mut bar.tabs);
         let count = tabs.len();
+        let pinned_end = tabs
+            .iter()
+            .rposition(|(entry, _, _)| entry.pinned)
+            .map_or(0, |idx| idx + 1);
         let mut title_counts: HashMap<String, usize> = HashMap::new();
         let tabs: Vec<View<M>> = tabs
             .into_iter()
@@ -469,7 +481,7 @@ impl<M: Clone + 'static> From<TabBar<M>> for View<M> {
                 let seen = title_counts.entry(entry.title.clone()).or_insert(0);
                 let fallback_key = Key::of(("tab", entry.title.as_str(), *seen));
                 *seen += 1;
-                bar.tab(at, entry, show, close, fallback_key)
+                bar.tab(at, entry, show, close, fallback_key, pinned_end)
             })
             .collect();
         let room = bar_shadow_room();

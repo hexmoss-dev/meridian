@@ -276,7 +276,7 @@ fn build_stage_player(player: &VideoPlayer, style: &Style) -> crate::tree::Node<
     crate::draw::drawn(view.styled_in(style), 640.0, 360.0)
 }
 
-fn send_input<M: Clone>(
+fn send_input<M: Clone + 'static>(
     fingers: &mut Fingers,
     root: &mut crate::tree::Node<M>,
     input: &crate::seat::Input,

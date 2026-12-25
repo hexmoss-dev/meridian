@@ -210,3 +210,325 @@ fn in_bar_tab_tear_off_uses_reordered_detach_index() {
         "tear-off after live reorder must emit the updated index 1, not stale drag-start index 0"
     );
 }
+
+#[test]
+fn unmounting_tab_during_in_bar_drag_still_emits_refused_on_release() {
+    let mut root = drawn(
+        build_tabs(&[("alpha", "Alpha"), ("beta", "Beta")]),
+        500.0,
+        50.0,
+    );
+    let alpha_pt = {
+        let (row, row_frame) = tab_row_slots(&root);
+        let alpha = row_frame.of(&row.children[0]);
+        (
+            alpha.x + row.children[0].place.width / 2.0,
+            alpha.y + row.children[0].place.height / 2.0,
+        )
+    };
+
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+    let (mut told, mut lifts) = (Vec::new(), Vec::new());
+
+    let _ = fingers.take(
+        &mut root,
+        &Input::Down {
+            by: Finger::Pointer,
+            x: alpha_pt.0,
+            y: alpha_pt.1,
+            keys: Modifiers::default(),
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: alpha_pt.0 + 24.0,
+            y: alpha_pt.1,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert!(told.contains(&TabMsg::Drag(0, DragPhase::Began)));
+    told.clear();
+
+    // Unmount the entire tab bar while the drag is active.
+    root.update(crate::empty(), &mut Vec::new());
+    let _ = fingers.take(
+        &mut root,
+        &Input::Up {
+            by: Finger::Pointer,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert!(
+        told.contains(&TabMsg::Drag(0, DragPhase::Refused)),
+        "releasing an in-bar drag after unmount must still emit Refused: {told:?}"
+    );
+}
+
+#[test]
+fn torn_off_tab_stays_hidden_across_pointer_leave_until_carry_ends() {
+    let mut root = drawn(
+        build_tabs(&[("alpha", "Alpha"), ("beta", "Beta")]),
+        500.0,
+        50.0,
+    );
+    let (alpha_pt, bar_bottom) = {
+        let (row, row_frame) = tab_row_slots(&root);
+        let alpha = row_frame.of(&row.children[0]);
+        (
+            (
+                alpha.x + row.children[0].place.width / 2.0,
+                alpha.y + row.children[0].place.height / 2.0,
+            ),
+            alpha.y + row.children[0].place.height,
+        )
+    };
+
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+    let (mut told, mut lifts) = (Vec::new(), Vec::new());
+
+    let _ = fingers.take(
+        &mut root,
+        &Input::Down {
+            by: Finger::Pointer,
+            x: alpha_pt.0,
+            y: alpha_pt.1,
+            keys: Modifiers::default(),
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: alpha_pt.0 + 20.0,
+            y: alpha_pt.1,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: alpha_pt.0 + 20.0,
+            y: bar_bottom + crate::lens::TAB_TEAR_OFF_Y + 20.0,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert_eq!(lifts.len(), 1, "crossing tear-off threshold must lift tab");
+
+    // wl_data_device::start_drag immediately delivers wl_pointer::leave while Carry stays active.
+    let _ = fingers.take(&mut root, &Input::Left, now, now, &mut told, &mut lifts);
+    fingers.mark(&mut root);
+    let (row, _) = tab_row_slots(&root);
+    assert!(
+        row.children[0].touched.torn_off,
+        "torn-off tab slot must stay hidden across Input::Left while carry is active"
+    );
+
+    // Once the Wayland carry finishes (Lift/Carrying dropped), torn_off clears.
+    lifts.clear();
+    fingers.mark(&mut root);
+    let (row, _) = tab_row_slots(&root);
+    assert!(
+        !row.children[0].touched.torn_off,
+        "torn-off tab slot must clear once the carry finishes"
+    );
+}
+
+fn build_spaced_tabs(spacer_h: f32) -> crate::View<TabMsg> {
+    use crate::WidgetLayout;
+
+    let items = [
+        TabItem::new("Very Long Document Title For Width").key("wide"),
+        TabItem::new("B").key("narrow"),
+    ];
+    let bar = tab_bar_items(items, 0, TabMsg::Show, TabMsg::Close)
+        .on_move(TabMsg::Drag, TabMsg::Over)
+        .on_detach(TabMsg::Detach);
+    crate::column![crate::empty().min_size(500.0, spacer_h), bar].into()
+}
+
+fn spaced_bar_row(root: &Node<TabMsg>) -> (&Node<TabMsg>, Frame) {
+    let col_frame = Frame::SURFACE.of(root);
+    let bar = &root.children[1];
+    let bar_frame = col_frame.within_child(root, 1).of(bar);
+    let scroll = &bar.children[0];
+    let scroll_frame = bar_frame.within_child(bar, 0).of(scroll);
+    let overlay = &scroll.children[0];
+    let overlay_frame = scroll_frame.within_child(scroll, 0).of(overlay);
+    let row = &overlay.children[0];
+    (row, overlay_frame.within_child(overlay, 0).of(row))
+}
+
+#[test]
+fn in_bar_drag_resolves_slots_by_tab_center() {
+    let mut root = drawn(build_spaced_tabs(0.0), 500.0, 200.0);
+    let (grab_pt, second_mid_x, first_w) = {
+        let (row, row_frame) = spaced_bar_row(&root);
+        let first = &row.children[0];
+        let second = &row.children[1];
+        let first_f = row_frame.of(first);
+        let second_f = row_frame.of(second);
+        (
+            (
+                first_f.x + first.place.width - 10.0,
+                first_f.y + first.place.height / 2.0,
+            ),
+            second_f.x + second.place.width / 2.0,
+            first.place.width,
+        )
+    };
+
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+    let (mut told, mut lifts) = (Vec::new(), Vec::new());
+    let _ = fingers.take(
+        &mut root,
+        &Input::Down {
+            by: Finger::Pointer,
+            x: grab_pt.0,
+            y: grab_pt.1,
+            keys: Modifiers::default(),
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    // Grabbed near the first tab's right edge: raw pointer X crosses the second
+    // tab's midpoint while the dragged tab's center is still far left of it.
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: second_mid_x + 10.0,
+            y: grab_pt.1,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert!(
+        !told.contains(&TabMsg::Over(2)),
+        "slot swap must follow dragged tab center, not raw pointer x: {told:?}"
+    );
+
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: second_mid_x + first_w / 2.0,
+            y: grab_pt.1,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert!(
+        told.contains(&TabMsg::Over(2)),
+        "once dragged tab center crosses second tab midpoint, Over(2) must fire: {told:?}"
+    );
+}
+
+#[test]
+fn in_bar_drag_tear_off_reads_live_bar_y() {
+    let mut root = drawn(build_spaced_tabs(0.0), 500.0, 200.0);
+    let grab_pt = {
+        let (row, row_frame) = spaced_bar_row(&root);
+        let wide = &row.children[0];
+        let wide_f = row_frame.of(wide);
+        (
+            wide_f.x + wide.place.width / 2.0,
+            wide_f.y + wide.place.height / 2.0,
+        )
+    };
+
+    let mut fingers = Fingers::default();
+    let now = Instant::now();
+    let (mut told, mut lifts) = (Vec::new(), Vec::new());
+    let _ = fingers.take(
+        &mut root,
+        &Input::Down {
+            by: Finger::Pointer,
+            x: grab_pt.0,
+            y: grab_pt.1,
+            keys: Modifiers::default(),
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: grab_pt.0 + 20.0,
+            y: grab_pt.1,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+
+    // Shift the tab bar down by 90 px mid-drag and move pointer inside the live bar Y.
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = Ids::default();
+    root.update(build_spaced_tabs(90.0), &mut Vec::new());
+    root.allocate(
+        Place {
+            x: 0.0,
+            y: 0.0,
+            width: 500.0,
+            height: 200.0,
+        },
+        &mut typesetter,
+    );
+    unseen(&mut root, &mut typesetter, &mut ids);
+    let new_bar_mid_y = {
+        let (row, row_frame) = spaced_bar_row(&root);
+        row_frame.y + row.place.height / 2.0
+    };
+    let _ = fingers.take(
+        &mut root,
+        &Input::Moved {
+            by: Finger::Pointer,
+            x: grab_pt.0 + 20.0,
+            y: new_bar_mid_y,
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    assert!(
+        lifts.is_empty(),
+        "live bar_y from scroll_frame must prevent spurious tear-off when bar shifts down"
+    );
+}
