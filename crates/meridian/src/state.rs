@@ -105,6 +105,9 @@ pub struct State {
     /// Scrolled with Super held towards the next workspace, or back, in
     /// workspaces, short of one.
     pub workspace_scroll: f64,
+    /// A touchpad or continuous scroll started without Super stays with the
+    /// client until it stops so pressing Super mid-scroll does not hijack it.
+    pub(crate) client_scrolling: bool,
     pub(crate) swipe: Option<crate::gestures::Swipe>,
     pub(crate) pinch: Option<crate::gestures::Pinch>,
     /// Toplevel drags clients made, and the one whose drag is on.

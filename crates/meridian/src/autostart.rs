@@ -496,7 +496,7 @@ fn same_id(left: &str, right: &str) -> bool {
     !left.is_empty() && left.eq_ignore_ascii_case(right)
 }
 
-fn matches_name(left: &str, right: &str) -> bool {
+pub(crate) fn matches_name(left: &str, right: &str) -> bool {
     if left.is_empty() || right.is_empty() {
         return false;
     }

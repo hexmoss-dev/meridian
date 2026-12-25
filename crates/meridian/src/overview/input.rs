@@ -193,8 +193,20 @@ impl State {
             self.scroll_workspaces(frame);
             return;
         }
-        self.overview_row_move(None, frame.axis.0);
-        if frame.stop.0 || frame.stop.1 {
+        let holding = self
+            .shell
+            .overview
+            .as_ref()
+            .is_some_and(|overview| overview.hold.is_some());
+        if frame.axis.0 != 0.0 && (holding || frame.axis.0.abs() > frame.axis.1.abs()) {
+            self.overview_row_move(None, frame.axis.0);
+        }
+        let holding = self
+            .shell
+            .overview
+            .as_ref()
+            .is_some_and(|overview| overview.hold.is_some());
+        if holding && (frame.stop.0 || (frame.stop.1 && frame.axis.0 == 0.0)) {
             self.overview_row_release(false);
         }
     }
@@ -247,7 +259,11 @@ impl State {
         };
         let current = view.offset_at(now);
         let velocity = if cancelled { 0.0 } else { hold.speed(now) };
-        let target = snap(hold.raw, velocity, hold.start, view.last());
+        let target = if cancelled {
+            hold.start
+        } else {
+            snap(hold.raw, velocity, hold.start, view.last())
+        };
         view.held = None;
         view.offset = Animated::landing(
             current,

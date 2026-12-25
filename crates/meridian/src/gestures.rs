@@ -449,18 +449,23 @@ impl State {
                     self.swipe_desktop_let_go(&hold, cancelled, seen);
                 }
             }
-            Some(Along::Opening | Along::Closing | Along::ClosingUp) => {
+            Some(along @ (Along::Opening | Along::Closing | Along::ClosingUp)) => {
                 let speed = if cancelled {
                     0.0
                 } else {
                     swipe.progress.speed(seen)
                 };
-                let at = self
-                    .shell
-                    .overview
-                    .as_ref()
-                    .map_or(0.0, |overview| overview.progress(now));
-                self.overview_let_go(at + speed * COAST.as_secs_f64() > 0.5, speed);
+                let open = if cancelled {
+                    !matches!(along, Along::Opening)
+                } else {
+                    let at = self
+                        .shell
+                        .overview
+                        .as_ref()
+                        .map_or(0.0, |overview| overview.progress(now));
+                    at + speed * COAST.as_secs_f64() > 0.5
+                };
+                self.overview_let_go(open, speed);
             }
             _ => {}
         }
@@ -474,12 +479,16 @@ impl State {
             return;
         };
         let velocity = if cancelled { 0.0 } else { hold.speed(seen) };
-        let target = snap(
-            hold.raw,
-            velocity,
-            hold.start,
-            row.count().saturating_sub(1),
-        );
+        let target = if cancelled {
+            hold.start
+        } else {
+            snap(
+                hold.raw,
+                velocity,
+                hold.start,
+                row.count().saturating_sub(1),
+            )
+        };
         let moved = target != hold.start;
         row.let_go(target, velocity, Spring::SMOOTH.at_speed(speed), now);
         self.tidy_workspaces();

@@ -419,7 +419,7 @@ impl State {
                 .and_then(Window::x11)
                 .is_some_and(|focused| focused.window_id() == active)
         });
-        if from_focused || self.take_layer_grant() {
+        if from_focused || self.take_layer_grant(id) {
             self.activate_window(id);
         } else {
             self.want_attention(id);
