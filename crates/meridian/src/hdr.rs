@@ -228,7 +228,7 @@ impl Requests<MeridianHdrDisplayV1> for Followed {
             meridian_hdr_display_v1::Request::SetTenBit { enabled } => {
                 state.switch(resource, &name, |state, output| {
                     state.backend.set_ten_bit(output, enabled != 0)?;
-                    info!(name = output.name(), ten_bit = enabled != 0, "colour depth");
+                    info!(name = output.name(), ten_bit = enabled != 0, "color depth");
                     state.queue_frame();
                     Ok(())
                 });

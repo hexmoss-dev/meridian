@@ -315,8 +315,8 @@ impl Wm {
             let reparented = wm.conn.reparent_window(
                 window,
                 root,
-                i16::try_from(geometry.x).unwrap_or_default(),
-                i16::try_from(geometry.y).unwrap_or_default(),
+                clamp_i16(geometry.x),
+                clamp_i16(geometry.y),
             )?;
             let destroyed = wm.conn.destroy_window(frame)?;
             let sequences = [reparented, destroyed].map(|cookie| cookie.sequence_number());
@@ -529,9 +529,6 @@ impl Wm {
     }
 
     fn tell_place(&self, window: XWindow, geometry: Geometry) -> Handled {
-        let clamp = |value: i32| {
-            i16::try_from(value).unwrap_or(if value < 0 { i16::MIN } else { i16::MAX })
-        };
         let size = |value: u32| u16::try_from(value.max(1)).unwrap_or(u16::MAX);
         self.conn.send_event(
             false,
@@ -543,8 +540,8 @@ impl Wm {
                 event: window,
                 window,
                 above_sibling: x11rb::NONE,
-                x: clamp(geometry.x),
-                y: clamp(geometry.y),
+                x: clamp_i16(geometry.x),
+                y: clamp_i16(geometry.y),
                 width: size(geometry.width),
                 height: size(geometry.height),
                 border_width: 0,
@@ -852,3 +849,10 @@ impl Wm {
         named
     }
 }
+
+fn clamp_i16(value: i32) -> i16 {
+    value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+#[cfg(test)]
+mod tests;
