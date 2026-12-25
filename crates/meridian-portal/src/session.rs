@@ -39,6 +39,10 @@ pub const DEVICES_ALL: u32 = DEVICE_KEYBOARD | DEVICE_POINTER | DEVICE_TOUCHSCRE
 pub const PERSIST_NONE: u32 = 0;
 pub const PERSIST_UNTIL_REVOKED: u32 = 2;
 
+/// Caps concurrent portal sessions so a D-Bus caller cannot register unbounded
+/// session object paths and owner-watch tasks.
+const MAX_SESSIONS: usize = 64;
+
 /// Something that can be recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -239,10 +243,9 @@ impl Sessions {
 
     /// Puts a session up at `path`.
     pub fn create(&self, path: &str, remote: bool, owner: Option<String>) -> Result<(), Refusal> {
-        if self.held.borrow().contains_key(path) {
-            return Err(portal::invalid(format!(
-                "there is already a session at {path}"
-            )));
+        {
+            let held = self.held.borrow();
+            validate_create(held.len(), held.contains_key(path), path)?;
         }
         let weak = self.weak.clone();
         let registration = export(&self.bus, path, owner, move |path| {
@@ -334,3 +337,21 @@ impl Sessions {
         self.tell_control();
     }
 }
+
+fn validate_create(active: usize, exists: bool, path: &str) -> Result<(), Refusal> {
+    if exists {
+        return Err(portal::invalid(format!(
+            "there is already a session at {path}"
+        )));
+    }
+    if active >= MAX_SESSIONS {
+        return Err((
+            meridian_loop::bus::error::LIMITS_EXCEEDED,
+            format!("too many active sessions (limit {MAX_SESSIONS})"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

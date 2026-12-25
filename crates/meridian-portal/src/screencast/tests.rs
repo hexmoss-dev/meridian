@@ -1,4 +1,6 @@
-use super::{RestoreEntry, restore, restore_data, screen_title};
+use super::{
+    MAX_RESTORE_TARGETS, RestoreEntry, restore, restore_data, restore_targets, screen_title,
+};
 use crate::portal::Properties;
 use zbus::zvariant::Value;
 
@@ -20,6 +22,30 @@ fn restore_data_is_read_as_it_was_written() {
     assert_eq!(
         restore_data::<(u32, bool, Vec<RestoreEntry>)>(&options),
         Some((3, true, entries))
+    );
+}
+
+#[test]
+fn oversized_restore_targets_are_rejected_while_valid_counts_pass() {
+    let make = |count: usize| -> Vec<RestoreEntry> {
+        (0..count)
+            .map(|i| {
+                (
+                    1,
+                    format!("DP-{i}"),
+                    "org.example.App".to_owned(),
+                    format!("Display {i}"),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        restore_targets(make(MAX_RESTORE_TARGETS)).len(),
+        MAX_RESTORE_TARGETS
+    );
+    assert!(
+        restore_targets(make(MAX_RESTORE_TARGETS + 1)).is_empty(),
+        "oversized restore_data must be rejected"
     );
 }
 
