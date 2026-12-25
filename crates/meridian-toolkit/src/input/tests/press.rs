@@ -1031,3 +1031,102 @@ fn pure_touch_draggable_emits_haptic_on_long_press_without_duplicate_on_menu() {
         vec![Haptic::Press]
     );
 }
+
+#[test]
+fn touch_long_press_on_draggable_item_lifts_on_move_while_non_carried_stays_suppressed() {
+    use crate::view::DragPhase;
+
+    let icon: crate::View<Told> = empty()
+        .min_size(100.0, 100.0)
+        .on_press(Told::Pressed(1))
+        .on_touch_long_press(Told::Held)
+        .on_secondary_press(Told::Menu)
+        .on_drag(Told::Dragged)
+        .draggable("icon", |_| empty());
+    let mut surface = Surface::new(icon);
+    surface.take(&down(40.0, 40.0));
+    assert_eq!(surface.wait(LONG_PRESS), [Told::Held]);
+    let (told, lifts) = surface.lifting(&moved(80.0, 40.0));
+    assert_eq!(lifts, vec!["icon".to_owned()]);
+    assert!(
+        told.iter()
+            .any(|msg| matches!(msg, Told::Dragged(drag) if drag.phase == DragPhase::Began)),
+        "moving after explicit touch long-press on a draggable item must begin drag: {told:?}"
+    );
+
+    let row: crate::View<Told> = empty()
+        .min_size(100.0, 100.0)
+        .on_touch_long_press(Told::Held)
+        .on_drag(Told::Dragged);
+    let mut row_surface = Surface::new(row);
+    row_surface.take(&down(40.0, 40.0));
+    assert_eq!(row_surface.wait(LONG_PRESS), [Told::Held]);
+    assert_eq!(
+        row_surface.take(&moved(80.0, 40.0)),
+        [],
+        "non-carried drag stays suppressed after touch long-press"
+    );
+}
+
+#[test]
+fn touch_finger_menu_and_secondary_press_on_draggable_item_lift_on_move() {
+    use crate::view::DragPhase;
+
+    let finger_tile: crate::View<Told> = empty()
+        .min_size(100.0, 100.0)
+        .on_press(Told::Pressed(1))
+        .on_finger_menu(Told::Menu)
+        .on_drag(Told::Dragged)
+        .draggable("tile", |_| empty());
+    let mut finger_surface = Surface::new(finger_tile);
+    finger_surface.take(&down(40.0, 40.0));
+    assert_eq!(finger_surface.wait(LONG_PRESS), [Told::Menu(40.0, 40.0)]);
+    let (told, lifts) = finger_surface.lifting(&moved(80.0, 40.0));
+    assert_eq!(lifts, vec!["tile".to_owned()]);
+    assert!(
+        told.iter()
+            .any(|msg| matches!(msg, Told::Dragged(drag) if drag.phase == DragPhase::Began)),
+        "moving after touch on_finger_menu on a draggable item must begin drag: {told:?}"
+    );
+
+    let secondary_tile: crate::View<Told> = empty()
+        .min_size(100.0, 100.0)
+        .on_press(Told::Pressed(1))
+        .on_secondary_press(Told::Menu)
+        .on_drag(Told::Dragged)
+        .draggable("tile", |_| empty());
+    let mut secondary_surface = Surface::new(secondary_tile);
+    secondary_surface.take(&down(40.0, 40.0));
+    assert_eq!(secondary_surface.wait(LONG_PRESS), [Told::Menu(40.0, 40.0)]);
+    let (told, lifts) = secondary_surface.lifting(&moved(80.0, 40.0));
+    assert_eq!(lifts, vec!["tile".to_owned()]);
+    assert!(
+        told.iter()
+            .any(|msg| matches!(msg, Told::Dragged(drag) if drag.phase == DragPhase::Began)),
+        "moving after touch on_secondary_press on a draggable item must begin drag: {told:?}"
+    );
+
+    // Non-carried drags with on_finger_menu and plain on_long_press stay suppressed.
+    let non_carried: crate::View<Told> = empty()
+        .min_size(100.0, 100.0)
+        .on_finger_menu(Told::Menu)
+        .on_drag(Told::Dragged);
+    let mut non_carried_surface = Surface::new(non_carried);
+    non_carried_surface.take(&down(40.0, 40.0));
+    assert_eq!(
+        non_carried_surface.wait(LONG_PRESS),
+        [Told::Menu(40.0, 40.0)]
+    );
+    assert_eq!(non_carried_surface.take(&moved(80.0, 40.0)), []);
+
+    let plain_long: crate::View<Told> = empty()
+        .min_size(100.0, 100.0)
+        .on_long_press(Told::Held)
+        .on_drag(Told::Dragged)
+        .draggable("tile", |_| empty());
+    let mut plain_surface = Surface::new(plain_long);
+    plain_surface.take(&down(40.0, 40.0));
+    assert_eq!(plain_surface.wait(LONG_PRESS), [Told::Held]);
+    let (told, lifts) = plain_surface.lifting(&moved(80.0, 40.0));
+    assert!(told.is_empty() && lifts.is_empty());
+}

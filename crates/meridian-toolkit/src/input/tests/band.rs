@@ -815,26 +815,23 @@ fn touch_long_press_context_menu_blocks_subsequent_drag() {
     );
     assert!(!row_surface.fingers.moved_away(super::FINGER));
 
-    // App-driven secondary menu (such as TabBar::on_context_menu) on a draggable item
-    // also blocks starting a carried drag on top of the open menu.
-    let tab_view: View<Told> = empty()
+    // Plain on_long_press (not a touch finger menu) on a draggable item
+    // stays suppressed when the held finger slides after the hold fires.
+    let held_view: View<Told> = empty()
         .min_size(200.0, 100.0)
         .on_drag(Told::Dragged)
         .draggable("payload", |_| empty())
-        .on_secondary_press(Told::Menu);
-    let mut tab_surface = Surface::new(tab_view);
-    tab_surface.take(&down(50.0, 50.0));
-    assert_eq!(
-        tab_surface.wait(super::LONG_PRESS),
-        [Told::Menu(50.0, 50.0)]
-    );
-    let (told, lifts) = tab_surface.lifting(&moved(90.0, 50.0));
+        .on_long_press(Told::Held);
+    let mut held_surface = Surface::new(held_view);
+    held_surface.take(&down(50.0, 50.0));
+    assert_eq!(held_surface.wait(super::LONG_PRESS), [Told::Held]);
+    let (told, lifts) = held_surface.lifting(&moved(90.0, 50.0));
     assert_eq!(drag_phases(&told), []);
     assert!(
         lifts.is_empty(),
-        "sliding after an app-driven long-press menu must not lift a drag"
+        "sliding after plain on_long_press must not lift a drag"
     );
-    assert!(!tab_surface.fingers.moved_away(super::FINGER));
+    assert!(!held_surface.fingers.moved_away(super::FINGER));
 }
 
 #[test]
