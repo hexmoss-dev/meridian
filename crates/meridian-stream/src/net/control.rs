@@ -11,15 +11,83 @@ use zeroize::Zeroizing;
 use super::wire::{self, Message, Reader};
 
 const AGAIN_AFTER: Duration = Duration::from_millis(100);
+/// Caps queued urgent control messages when a peer stops acknowledging.
+const MAX_WAITING: usize = 64;
+/// Caps queued cursor shape chunks and visibility updates when a peer stops
+/// acknowledging.
+const MAX_BULK: usize = 256;
+/// Caps total bytes queued in `waiting` so large control payloads cannot grow
+/// memory unboundedly.
+const MAX_WAITING_BYTES: usize = 64 * 1024;
+/// Caps total bytes queued in `bulk` (~256 MTU-sized cursor shape chunks).
+const MAX_BULK_BYTES: usize = 512 * 1024;
+
+#[derive(Default)]
+struct BoundedQueue {
+    entries: VecDeque<Zeroizing<Vec<u8>>>,
+    bytes: usize,
+}
+
+impl BoundedQueue {
+    fn push_back(&mut self, entry: Zeroizing<Vec<u8>>, max_len: usize, max_bytes: usize) -> bool {
+        if self.entries.len() >= max_len {
+            return false;
+        }
+        let Some(next_bytes) = self.bytes.checked_add(entry.len()) else {
+            return false;
+        };
+        if next_bytes > max_bytes {
+            return false;
+        }
+        self.bytes = next_bytes;
+        self.entries.push_back(entry);
+        true
+    }
+
+    fn push_front_evicting(
+        &mut self,
+        entry: Zeroizing<Vec<u8>>,
+        max_len: usize,
+        max_bytes: usize,
+    ) -> bool {
+        if entry.len() > max_bytes {
+            return false;
+        }
+        while self.entries.len() >= max_len
+            || self
+                .bytes
+                .checked_add(entry.len())
+                .is_none_or(|total| total > max_bytes)
+        {
+            let Some(dropped) = self.entries.pop_back() else {
+                return false;
+            };
+            self.bytes = self.bytes.saturating_sub(dropped.len());
+        }
+        self.bytes += entry.len();
+        self.entries.push_front(entry);
+        true
+    }
+
+    fn pop_front(&mut self) -> Option<Zeroizing<Vec<u8>>> {
+        let entry = self.entries.pop_front()?;
+        self.bytes = self.bytes.saturating_sub(entry.len());
+        Some(entry)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
 
 #[derive(Default)]
 pub struct Control {
     sent: u32,
     heard: u32,
-    waiting: VecDeque<Zeroizing<Vec<u8>>>,
+    waiting: BoundedQueue,
     /// Cursor shape transfers, kept ordered with each other without stalling
     /// urgent control messages.
-    bulk: VecDeque<Zeroizing<Vec<u8>>>,
+    bulk: BoundedQueue,
     out: Option<(Zeroizing<Vec<u8>>, Option<Instant>)>,
     owe_answer: bool,
 }
@@ -27,12 +95,20 @@ pub struct Control {
 impl Control {
     pub fn send(&mut self, message: &Message) {
         let bytes = message.to_bytes();
-        match message {
+        let queued = match message {
             Message::Shape { .. } | Message::ShowShape(_) | Message::HideShape => {
-                self.bulk.push_back(bytes);
+                self.bulk.push_back(bytes, MAX_BULK, MAX_BULK_BYTES)
             }
-            Message::Bye(_) => self.waiting.push_front(bytes),
-            _ => self.waiting.push_back(bytes),
+            Message::Bye(_) => {
+                self.waiting
+                    .push_front_evicting(bytes, MAX_WAITING, MAX_WAITING_BYTES)
+            }
+            _ => self
+                .waiting
+                .push_back(bytes, MAX_WAITING, MAX_WAITING_BYTES),
+        };
+        if !queued {
+            tracing::debug!("control queue full; dropping {message:?}");
         }
     }
 
