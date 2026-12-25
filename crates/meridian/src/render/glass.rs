@@ -147,23 +147,24 @@ pub fn frost(
         return;
     };
     let whole = Rectangle::from_size(output.current_transform().transform_size(size));
-    let index_by_id = element_index_map(elements);
+    fill_element_index_map(elements, &mut panes.index_by_id);
     let mut found: Vec<Found> = glazed
         .iter()
         .filter(|surface| surface.is_alive())
-        .filter_map(|surface| find(surface, elements, &index_by_id))
+        .filter_map(|surface| find(surface, elements, &panes.index_by_id))
         .chain(
             pictured
                 .iter()
-                .filter_map(|pictured| find_pictured(pictured, elements, &index_by_id)),
+                .filter_map(|pictured| find_pictured(pictured, elements, &panes.index_by_id)),
         )
         .chain(
             canvases
                 .iter()
                 .filter(|surface| surface.is_alive())
-                .flat_map(|surface| find_in_canvas(surface, elements, &index_by_id, true)),
+                .flat_map(|surface| find_in_canvas(surface, elements, &panes.index_by_id, true)),
         )
         .collect();
+    panes.index_by_id.clear();
     for shape in found.iter_mut().flat_map(|found| &mut found.placed) {
         let screen = at_edge(shape.rect, whole);
         for (attached, at_screen) in shape.at_edge.iter_mut().zip(screen) {
@@ -205,18 +206,20 @@ pub fn frost_alone(
     optics: Optics,
     elements: &mut Vec<OutputElement>,
 ) {
-    let index_by_id = element_index_map(elements);
+    let mut panes = Panes::default();
+    fill_element_index_map(elements, &mut panes.index_by_id);
     let found: Vec<Found> = glazed
         .iter()
         .filter(|surface| surface.is_alive())
-        .filter_map(|surface| find(surface, elements, &index_by_id))
+        .filter_map(|surface| find(surface, elements, &panes.index_by_id))
         .chain(
             canvases
                 .iter()
                 .filter(|surface| surface.is_alive())
-                .flat_map(|surface| find_in_canvas(surface, elements, &index_by_id, false)),
+                .flat_map(|surface| find_in_canvas(surface, elements, &panes.index_by_id, false)),
         )
         .collect();
+    panes.index_by_id.clear();
     glaze_all(
         renderer,
         (target, Rectangle::from_size(size), scale),
@@ -229,7 +232,7 @@ pub fn frost_alone(
             },
         ),
         (None, None),
-        &mut Panes::default(),
+        &mut panes,
         elements,
     );
 }
@@ -252,18 +255,20 @@ pub fn frost_with_backdrop(
     window_len: usize,
     elements: &mut Vec<OutputElement>,
 ) {
-    let index_by_id = element_index_map(&elements[..window_len]);
+    let mut panes = Panes::default();
+    fill_element_index_map(&elements[..window_len], &mut panes.index_by_id);
     let found: Vec<Found> = glazed
         .iter()
         .filter(|surface| surface.is_alive())
-        .filter_map(|surface| find(surface, elements, &index_by_id))
+        .filter_map(|surface| find(surface, elements, &panes.index_by_id))
         .chain(
             canvases
                 .iter()
                 .filter(|surface| surface.is_alive())
-                .flat_map(|surface| find_in_canvas(surface, elements, &index_by_id, true)),
+                .flat_map(|surface| find_in_canvas(surface, elements, &panes.index_by_id, true)),
         )
         .collect();
+    panes.index_by_id.clear();
     glaze_all(
         renderer,
         (target, Rectangle::from_size(size), scale),
@@ -276,7 +281,7 @@ pub fn frost_with_backdrop(
             },
         ),
         (None, None),
-        &mut Panes::default(),
+        &mut panes,
         elements,
     );
 }
@@ -544,13 +549,12 @@ fn needed_area_clipped(
     merged?.intersection(whole)
 }
 
-fn element_index_map(elements: &[OutputElement]) -> HashMap<Id, usize> {
-    let mut map =
-        HashMap::with_capacity_and_hasher(elements.len(), foldhash::fast::RandomState::default());
+fn fill_element_index_map(elements: &[OutputElement], map: &mut HashMap<Id, usize>) {
+    map.clear();
+    map.reserve(elements.len());
     for (index, element) in elements.iter().enumerate() {
         map.entry(element.id).or_insert(index);
     }
-    map
 }
 
 fn find(

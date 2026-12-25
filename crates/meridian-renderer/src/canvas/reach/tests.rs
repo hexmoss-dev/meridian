@@ -166,3 +166,62 @@ fn moving_group_reach_memoizes_within_frame_without_writing_static_cache() {
     assert!(static_cached(2).is_none());
     assert!(static_cached(3).is_some());
 }
+
+#[test]
+fn reach_scratch_reuses_allocations_and_fast_paths_static_trees() {
+    use std::time::Duration;
+
+    let now = Instant::now();
+    let static_model = model_with(
+        Group::default(),
+        Rect {
+            x: 4.0,
+            y: 8.0,
+            width: 32.0,
+            height: 24.0,
+        },
+    );
+    let static_reach = Reach::with_scratch(&static_model, now, ReachScratch::default());
+    assert!(!static_reach.moves(id(1)));
+    assert_eq!(
+        static_reach.of(id(1)),
+        Reach::new(&static_model, now).of(id(1))
+    );
+    let scratch = static_reach.into_scratch();
+    assert_eq!(scratch.moving.capacity(), 0);
+    assert_eq!(scratch.moving_reach.capacity(), 0);
+
+    let animated = moving_model(now);
+    let mid = now + Duration::from_millis(50);
+    let first = Reach::with_scratch(&animated, mid, scratch);
+    let expected = Reach::new(&animated, mid);
+    assert_eq!(first.of(id(1)), expected.of(id(1)));
+    assert_eq!(first.of(id(2)), expected.of(id(2)));
+    assert!(first.moves(id(1)));
+    assert!(first.moves(id(2)));
+    assert!(!first.moves(id(3)));
+    let scratch = first.into_scratch();
+    assert!(scratch.moving.is_empty());
+    assert!(scratch.moving_reach.is_empty());
+    let moving_cap = scratch.moving.capacity();
+    let reach_cap = scratch.moving_reach.capacity();
+    assert!(moving_cap > 0);
+    assert!(reach_cap > 0);
+
+    let later = mid + Duration::from_millis(16);
+    let second = Reach::with_scratch(&animated, later, scratch);
+    let expected_later = Reach::new(&animated, later);
+    assert_eq!(second.of(id(1)), expected_later.of(id(1)));
+    assert_eq!(second.of(id(2)), expected_later.of(id(2)));
+    let scratch = second.into_scratch();
+    assert_eq!(scratch.moving.capacity(), moving_cap);
+    assert_eq!(scratch.moving_reach.capacity(), reach_cap);
+
+    let cleared = Reach::with_scratch(&static_model, later, scratch);
+    assert!(!cleared.moves(id(1)));
+    assert!(!cleared.moves(id(2)));
+    assert_eq!(
+        cleared.of(id(1)),
+        Reach::new(&static_model, later).of(id(1))
+    );
+}

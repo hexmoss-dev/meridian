@@ -15,6 +15,11 @@ use crate::{
     renderer::{Fenced, Recording, Region, Renderer, Texture, Use, after, before, push_standard},
 };
 
+/// Upper bound on retained frame staging bytes to cap transient spikes across passes.
+const MAX_SCRATCH_DATA_BYTES: usize = 256 * 1024;
+/// Upper bound on retained per-pass scratch vector capacities across frames.
+const MAX_SCRATCH_ITEMS: usize = 4096;
+
 /// From a rectangle of the target's pixels to the texture's coordinates,
 /// and to clip space: affine, three columns of two.
 pub type Affine = [[f32; 2]; 3];
@@ -31,11 +36,8 @@ struct Draw {
     blend: bool,
 }
 
-pub struct Frame<'r> {
-    renderer: &'r mut Renderer,
-    target: Texture,
-    size: (u32, u32),
-    area: Option<(Region, bool)>,
+#[derive(Default)]
+pub(crate) struct FrameScratch {
     draws: Vec<Draw>,
     /// What goes into the arena: rectangles, then uniform blocks, each
     /// aligned as Vulkan has them read.
@@ -46,6 +48,57 @@ pub struct Frame<'r> {
     /// Kept alive until the run drawing the frame ends.
     kept: Vec<Box<dyn Any>>,
     fenced: Vec<Box<dyn Fenced>>,
+    pipelines: Vec<(vk::Pipeline, Option<Ycbcr>)>,
+}
+
+impl FrameScratch {
+    fn clear(&mut self) {
+        self.draws.clear();
+        self.data.clear();
+        self.sampled.clear();
+        self.pictured.clear();
+        self.waits.clear();
+        self.kept.clear();
+        self.fenced.clear();
+        self.pipelines.clear();
+    }
+
+    pub(crate) fn merge_from(&mut self, incoming: Self) {
+        keep_larger(&mut self.draws, incoming.draws, MAX_SCRATCH_ITEMS);
+        keep_larger(&mut self.data, incoming.data, MAX_SCRATCH_DATA_BYTES);
+        keep_larger(&mut self.sampled, incoming.sampled, MAX_SCRATCH_ITEMS);
+        keep_larger(&mut self.pictured, incoming.pictured, MAX_SCRATCH_ITEMS);
+        keep_larger(&mut self.waits, incoming.waits, MAX_SCRATCH_ITEMS);
+        keep_larger(&mut self.kept, incoming.kept, MAX_SCRATCH_ITEMS);
+        keep_larger(&mut self.fenced, incoming.fenced, MAX_SCRATCH_ITEMS);
+        keep_larger(&mut self.pipelines, incoming.pipelines, MAX_SCRATCH_ITEMS);
+    }
+}
+
+fn keep_larger<T>(slot: &mut Vec<T>, mut incoming: Vec<T>, max_capacity: usize) {
+    incoming.clear();
+    if incoming.capacity() > max_capacity {
+        incoming.shrink_to(max_capacity);
+    }
+    if incoming.capacity() > slot.capacity() {
+        *slot = incoming;
+    }
+}
+
+pub struct Frame<'r> {
+    renderer: &'r mut Renderer,
+    target: Texture,
+    size: (u32, u32),
+    area: Option<(Region, bool)>,
+    scratch: FrameScratch,
+}
+
+impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.clear();
+        self.renderer.frame_scratch.merge_from(scratch);
+    }
 }
 
 impl Renderer {
@@ -65,18 +118,14 @@ impl Renderer {
         if size.0 > width || size.1 > height || size.0 == 0 || size.1 == 0 {
             return Err(VulkanError::Misuse("a frame larger than its target"));
         }
+        let mut scratch = std::mem::take(&mut self.frame_scratch);
+        scratch.clear();
         Ok(Frame {
             renderer: self,
             target: target.clone(),
             size,
             area: None,
-            draws: Vec::new(),
-            data: Vec::new(),
-            sampled: Vec::new(),
-            pictured: Vec::new(),
-            waits: Vec::new(),
-            kept: Vec::new(),
-            fenced: Vec::new(),
+            scratch,
         })
     }
 }
@@ -91,11 +140,14 @@ impl Frame<'_> {
     }
 
     fn instances(&mut self, rects: &[[f32; 4]]) -> (u32, u32) {
-        let start = self.data.len().next_multiple_of(16);
-        self.data.resize(start, 0);
+        let start = self.scratch.data.len().next_multiple_of(16);
+        let needed = (start - self.scratch.data.len())
+            .saturating_add(rects.len().saturating_mul(size_of::<[f32; 4]>()));
+        self.scratch.data.reserve(needed);
+        self.scratch.data.resize(start, 0);
         for rect in rects {
             for value in rect {
-                self.data.extend_from_slice(&value.to_ne_bytes());
+                self.scratch.data.extend_from_slice(&value.to_ne_bytes());
             }
         }
         ((start / 16) as u32, rects.len() as u32)
@@ -120,11 +172,12 @@ impl Frame<'_> {
     /// uniform block: where they are, and how many.
     fn uniform(&mut self, size: usize, write: impl FnOnce(&mut [u8])) -> (usize, usize) {
         let start = self
+            .scratch
             .data
             .len()
             .next_multiple_of(self.renderer.uniform_align);
-        self.data.resize(start + size, 0);
-        write(&mut self.data[start..start + size]);
+        self.scratch.data.resize(start + size, 0);
+        write(&mut self.scratch.data[start..start + size]);
         (start, size)
     }
 
@@ -139,14 +192,15 @@ impl Frame<'_> {
             return Err(VulkanError::Misuse("a texture drawn into itself"));
         }
         if let Some(at) = self
+            .scratch
             .sampled
             .iter()
             .position(|sampled| sampled.same(texture))
         {
             return Ok(at);
         }
-        self.sampled.push(texture.clone());
-        Ok(self.sampled.len() - 1)
+        self.scratch.sampled.push(texture.clone());
+        Ok(self.scratch.sampled.len() - 1)
     }
 
     /// Fills `rects` with `color`, premultiplied, over what is there or in
@@ -156,7 +210,7 @@ impl Frame<'_> {
             return;
         }
         let (first, count) = self.instances(rects);
-        self.draws.push(Draw {
+        self.scratch.draws.push(Draw {
             fragment: Fragment::Solid,
             texture: None,
             sampler: vk::Sampler::null(),
@@ -192,7 +246,7 @@ impl Frame<'_> {
         }
         let texture = self.sample(texture)?;
         let (first, count) = self.instances(rects);
-        self.draws.push(Draw {
+        self.scratch.draws.push(Draw {
             fragment: Fragment::Texture,
             texture: Some(texture),
             sampler: self.renderer.sampler(),
@@ -222,7 +276,7 @@ impl Frame<'_> {
             }
         });
         let (first, count) = self.instances(rects);
-        self.draws.push(Draw {
+        self.scratch.draws.push(Draw {
             fragment: Fragment::Split,
             texture: Some(luma),
             sampler: self.renderer.sampler(),
@@ -240,7 +294,12 @@ impl Frame<'_> {
         let Some((luma, chroma, block)) = texture.split() else {
             return Ok(texture.clone());
         };
-        if let Some((_, picture)) = self.pictured.iter().find(|(split, _)| split.same(texture)) {
+        if let Some((_, picture)) = self
+            .scratch
+            .pictured
+            .iter()
+            .find(|(split, _)| split.same(texture))
+        {
             return Ok(picture.clone());
         }
         let size = texture.size();
@@ -264,7 +323,9 @@ impl Frame<'_> {
             false,
         )?;
         frame.finish()?;
-        self.pictured.push((texture.clone(), picture.clone()));
+        self.scratch
+            .pictured
+            .push((texture.clone(), picture.clone()));
         Ok(picture)
     }
 
@@ -430,7 +491,7 @@ impl Frame<'_> {
             .transpose()?;
         let params = self.block(shader, size, write)?;
         let (first, count) = self.instances(rects);
-        self.draws.push(Draw {
+        self.scratch.draws.push(Draw {
             fragment: Fragment::Effect(shader.name),
             texture,
             sampler: self.renderer.sampler(),
@@ -455,20 +516,20 @@ impl Frame<'_> {
 
     /// Waits for `sync_file` before drawing.
     pub fn wait(&mut self, sync_file: OwnedFd) {
-        self.waits.push(sync_file);
+        self.scratch.waits.push(sync_file);
     }
 
     /// Keeps `value` alive until the GPU is done with the frame: what a
     /// texture drawn in it must outlive, as the buffer it shows.
     pub fn keep(&mut self, value: impl Any) {
-        self.kept.push(Box::new(value));
+        self.scratch.kept.push(Box::new(value));
     }
 
     /// Gives `value` the sync file of the run drawing the frame once it is
     /// submitted, and lets go of it then; keeps it until the run ends where
     /// the run has none.
     pub fn hand_back(&mut self, value: impl Fenced + 'static) {
-        self.fenced.push(Box::new(value));
+        self.scratch.fenced.push(Box::new(value));
     }
 
     /// Records and submits what was drawn: how the run drawing it ends.
@@ -489,57 +550,62 @@ impl Frame<'_> {
         self.finish_inner(false).map(drop)
     }
 
-    fn finish_inner(self, submit_shared: bool) -> Result<Ended, VulkanError> {
+    fn finish_inner(mut self, submit_shared: bool) -> Result<Ended, VulkanError> {
         let Self {
             renderer,
             target,
             size,
             area,
-            draws,
-            data,
-            sampled,
-            pictured: _,
-            waits,
-            kept,
-            fenced,
-        } = self;
-        let pipelines = resolve_pipelines(renderer, target.format().vk, &draws, &sampled)?;
-        let wait_semaphores = renderer.import_waits(waits)?;
+            scratch,
+        } = &mut self;
+        resolve_pipelines(
+            renderer,
+            target.format().vk,
+            &scratch.draws,
+            &scratch.sampled,
+            &mut scratch.pipelines,
+        )?;
+        let wait_semaphores = renderer.import_waits(scratch.waits.drain(..))?;
         let recording = renderer.begin()?;
-        let (mut recording, arena) = upload_arena(renderer, recording, &data)?;
+        let (mut recording, arena) = upload_arena(renderer, recording, &scratch.data)?;
         let buffer = recording.buffer;
         recording.extend_waits(wait_semaphores);
 
-        let target_use = if is_full_covered(target.size(), area) {
+        let target_use = if is_full_covered(target.size(), *area) {
             Use::TargetDiscard
         } else {
             Use::Target
         };
-        let target_undefined =
-            transition_frame_inputs(renderer, &mut recording, &sampled, &target, target_use);
-        let pass = pass_area(target.size(), size, area, target_undefined);
+        let target_undefined = transition_frame_inputs(
+            renderer,
+            &mut recording,
+            &scratch.sampled,
+            target,
+            target_use,
+        );
+        let pass = pass_area(target.size(), *size, *area, target_undefined);
         record(
             renderer,
             buffer,
-            (&target, size, pass),
-            &draws,
-            &pipelines,
-            &sampled,
+            (target, *size, pass),
+            &scratch.draws,
+            &scratch.pipelines,
+            &scratch.sampled,
             arena,
         );
-        release_frame_inputs(renderer, buffer, &sampled, &target, target_use);
+        release_frame_inputs(renderer, buffer, &scratch.sampled, target, target_use);
 
         renderer.mark_pass(
             &recording,
             Pass {
                 size: target.size(),
-                what: pass_kind(&draws),
+                what: pass_kind(&scratch.draws),
             },
         );
-        recording.keep(sampled);
-        recording.keep(target);
-        recording.keep(kept);
-        recording.hand_back(fenced);
+        recording.keep_textures(scratch.sampled.drain(..));
+        recording.keep_texture(target.clone());
+        recording.extend_kept(scratch.kept.drain(..));
+        recording.hand_back(scratch.fenced.drain(..));
         renderer.end_frame(recording, submit_shared)
     }
 }
@@ -549,17 +615,18 @@ fn resolve_pipelines(
     format: vk::Format,
     draws: &[Draw],
     sampled: &[Texture],
-) -> Result<Vec<(vk::Pipeline, Option<Ycbcr>)>, VulkanError> {
-    draws
-        .iter()
-        .map(|draw| {
-            let ycbcr = draw.texture.and_then(|at| sampled[at].ycbcr());
-            let pipeline = renderer
-                .pipelines
-                .get(draw.fragment, format, draw.blend, ycbcr)?;
-            Ok((pipeline, ycbcr))
-        })
-        .collect()
+    out: &mut Vec<(vk::Pipeline, Option<Ycbcr>)>,
+) -> Result<(), VulkanError> {
+    out.clear();
+    out.reserve(draws.len());
+    for draw in draws {
+        let ycbcr = draw.texture.and_then(|at| sampled[at].ycbcr());
+        let pipeline = renderer
+            .pipelines
+            .get(draw.fragment, format, draw.blend, ycbcr)?;
+        out.push((pipeline, ycbcr));
+    }
+    Ok(())
 }
 
 fn upload_arena(

@@ -19,6 +19,7 @@ use ash::{khr, vk};
 
 use crate::{
     Called, Device, Mapped, Pass, Shader, Timeline, VulkanError,
+    frame::FrameScratch,
     heap::Heap,
     held::{Held, Holding},
     image::{Released, Spares},
@@ -53,6 +54,7 @@ pub struct Renderer {
     runs: Vec<Run>,
     uploads: Vec<Upload>,
     waits: Vec<OwnedFd>,
+    pub(crate) frame_scratch: FrameScratch,
     released: Arc<Released>,
     staging: Arc<Spares<Mapped>>,
     heap: Arc<Heap>,
@@ -94,6 +96,7 @@ impl Renderer {
             runs: Vec::new(),
             uploads: Vec::new(),
             waits: Vec::new(),
+            frame_scratch: FrameScratch::default(),
             uniform_align: limits.min_uniform_buffer_offset_alignment.max(16) as usize,
             downscale: Filter::Linear,
             upscale: Filter::Linear,

@@ -64,6 +64,7 @@ pub struct Panes {
     /// What is behind each canvas measured, by the canvas' floor.
     pub(super) gauges: HashMap<Id, Gauge>,
     pub(super) tints: HashMap<Id, Gauge>,
+    pub(super) index_by_id: HashMap<Id, usize>,
 }
 
 impl Panes {
@@ -120,6 +121,7 @@ impl Panes {
         self.slots.clear();
         self.spare.clear();
         self.solid_cache.clear();
+        self.index_by_id.clear();
     }
 
     pub(super) fn refresh_atlas_usage(&mut self, now: Instant) {

@@ -56,6 +56,32 @@ fn docked_band_found(
     found
 }
 
+#[test]
+fn element_index_map_reuses_panes_scratch_and_preserves_first_index() {
+    let rect = Rectangle::from_size((10, 10).into());
+    let make = |id: Id| OutputElement::new(id, rect, Draw::Solid([0.0; 4]));
+    let (id_a, id_b, id_c, id_d) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let mut panes = Panes::default();
+
+    let first_frame = [make(id_a), make(id_b), make(id_a), make(id_c)];
+    fill_element_index_map(&first_frame, &mut panes.index_by_id);
+    assert_eq!(panes.index_by_id.len(), 3);
+    assert_eq!(panes.index_by_id.get(&id_a), Some(&0));
+    assert_eq!(panes.index_by_id.get(&id_b), Some(&1));
+    assert_eq!(panes.index_by_id.get(&id_c), Some(&3));
+    let warm_capacity = panes.index_by_id.capacity();
+    assert!(warm_capacity >= 3);
+
+    let second_frame = [make(id_d), make(id_b)];
+    fill_element_index_map(&second_frame, &mut panes.index_by_id);
+    assert_eq!(panes.index_by_id.len(), 2);
+    assert_eq!(panes.index_by_id.get(&id_a), None);
+    assert_eq!(panes.index_by_id.get(&id_c), None);
+    assert_eq!(panes.index_by_id.get(&id_d), Some(&0));
+    assert_eq!(panes.index_by_id.get(&id_b), Some(&1));
+    assert_eq!(panes.index_by_id.capacity(), warm_capacity);
+}
+
 fn pill_drop_shadow(rect: Rectangle<i32, Physical>) -> OutputElement {
     let params = box_shadow::Params {
         color: [0.0, 0.0, 0.0, 0.11],

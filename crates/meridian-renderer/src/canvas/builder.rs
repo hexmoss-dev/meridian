@@ -43,6 +43,7 @@ pub(super) fn built(
     let mut layers = std::mem::take(&mut canvas.pictures.layers);
     layers.begin_frame();
     let mut shapes = std::mem::take(&mut canvas.pictures.shapes);
+    let reach_scratch = std::mem::take(&mut canvas.reach_scratch);
     let mut building = Building {
         canvas,
         resources,
@@ -58,7 +59,7 @@ pub(super) fn built(
         cuts: Vec::new(),
         clips: Vec::new(),
         stuck: Vec::new(),
-        reach: Reach::new(canvas, painting.now),
+        reach: Reach::with_scratch(canvas, painting.now, reach_scratch),
         in_tiles: false,
     };
     let whole = Placing {
@@ -70,6 +71,7 @@ pub(super) fn built(
     building.rasterize();
     let glass = std::mem::take(&mut building.glass);
     let spinning = building.spinning;
+    let reach_scratch = building.reach.into_scratch();
     layers.evict_inactive(
         painting.now,
         PICTURES_KEPT_FOR,
@@ -78,6 +80,7 @@ pub(super) fn built(
     canvas.pictures.layers = layers;
     shapes.keep_drawn();
     canvas.pictures.shapes = shapes;
+    canvas.reach_scratch = reach_scratch;
     if let Some(gauge) = canvas.gauge.as_mut() {
         gauge.placed = Some(spot.exact(gauge.rect));
     }

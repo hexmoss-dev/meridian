@@ -4,10 +4,18 @@
 
 use std::{cell::RefCell, time::Instant};
 
-use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
+use foldhash::{HashMap, HashSet};
 use meridian_canvas::{Group, NodeData, NodeId, PathElement, Rect, Text};
 
 use super::{REACH, model::Model};
+
+/// Reusable per-frame traversal buffers kept on [`Model`] to avoid
+/// reallocating hash tables on every frame.
+#[derive(Debug, Default)]
+pub struct ReachScratch {
+    moving: HashSet<NodeId>,
+    moving_reach: HashMap<NodeId, Option<Rect>>,
+}
 
 /// What the nodes of a canvas reach at one frame.
 pub struct Reach<'a> {
@@ -18,32 +26,51 @@ pub struct Reach<'a> {
 }
 
 impl<'a> Reach<'a> {
+    #[cfg(test)]
     pub fn new(canvas: &'a Model, now: Instant) -> Self {
-        let mut moving = HashSet::new();
-        for id in canvas.moving() {
-            let mut at = Some(id);
-            while let Some(id) = at {
-                if !moving.insert(id) {
-                    break;
+        Self::with_scratch(canvas, now, ReachScratch::default())
+    }
+
+    pub fn with_scratch(canvas: &'a Model, now: Instant, mut scratch: ReachScratch) -> Self {
+        scratch.moving.clear();
+        scratch.moving_reach.clear();
+        if canvas.has_moving() {
+            for id in canvas.moving() {
+                let mut at = Some(id);
+                while let Some(id) = at {
+                    if !scratch.moving.insert(id) {
+                        break;
+                    }
+                    at = canvas
+                        .tree
+                        .get(id)
+                        .ok()
+                        .and_then(meridian_canvas::Node::parent);
                 }
-                at = canvas
-                    .tree
-                    .get(id)
-                    .ok()
-                    .and_then(meridian_canvas::Node::parent);
             }
         }
         Self {
             canvas,
             now,
+            moving: scratch.moving,
+            moving_reach: RefCell::new(scratch.moving_reach),
+        }
+    }
+
+    pub fn into_scratch(self) -> ReachScratch {
+        let mut moving = self.moving;
+        let mut moving_reach = self.moving_reach.into_inner();
+        moving.clear();
+        moving_reach.clear();
+        ReachScratch {
             moving,
-            moving_reach: RefCell::new(HashMap::new()),
+            moving_reach,
         }
     }
 
     /// Whether `id`, or anything in it, is on its way somewhere.
     pub fn moves(&self, id: NodeId) -> bool {
-        self.moving.contains(&id)
+        !self.moving.is_empty() && self.moving.contains(&id)
     }
 
     /// Whether tiled content cached for `id` remains valid: either nothing
@@ -119,7 +146,7 @@ impl<'a> Reach<'a> {
     /// none when it draws nothing.
     pub fn of(&self, id: NodeId) -> Option<Rect> {
         let node = self.canvas.tree.get(id).ok()?;
-        let moving = self.moving.contains(&id);
+        let moving = self.moves(id);
         if moving {
             if let Some(&kept) = self.moving_reach.borrow().get(&id) {
                 return kept;
