@@ -493,6 +493,7 @@ impl<M> Node<M> {
                 | Shown::SidePanel(_)
                 | Shown::Stack { .. }
                 | Shown::Centred(_)
+                | Shown::Form(_)
         )
     }
 
