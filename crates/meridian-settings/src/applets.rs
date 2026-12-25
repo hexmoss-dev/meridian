@@ -139,6 +139,7 @@ impl Applets {
             self.watch();
         } else {
             self.following = None;
+            self.reorder.cancel();
         }
     }
 
@@ -314,31 +315,7 @@ impl Applets {
 
     fn move_to(&self, ui: &Ui, instance: String, group: usize, at: usize) {
         self.change(ui, |placed| {
-            placed.retain(|(_, kept)| *kept != instance);
-            let mut seen = 0;
-            let to = placed
-                .iter()
-                .position(|(kept, _)| {
-                    if *kept == group {
-                        seen += 1;
-                        seen > at
-                    } else {
-                        false
-                    }
-                })
-                .or_else(|| {
-                    placed
-                        .iter()
-                        .rposition(|(kept, _)| *kept == group)
-                        .map(|last| last + 1)
-                })
-                .unwrap_or_else(|| {
-                    placed
-                        .iter()
-                        .position(|(kept, _)| *kept > group)
-                        .unwrap_or(placed.len())
-                });
-            placed.insert(to, (group, instance));
+            move_placed(placed, instance, group, at);
         });
     }
 
@@ -348,6 +325,9 @@ impl Applets {
             Shown::Escape if self.open.is_some() => &Message::Close,
             _ => return,
         };
+        if cancels_reorder(message) {
+            self.reorder.cancel();
+        }
         match message {
             Message::Found(look, found, unreadable) => {
                 if *look == self.looks {
@@ -466,6 +446,51 @@ impl Applets {
             self.move_to(ui, instance, group, at);
         }
     }
+}
+
+fn cancels_reorder(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Place(_)
+            | Message::Remove(_)
+            | Message::Step(..)
+            | Message::ToLane(..)
+            | Message::MoveOver(_)
+            | Message::ResetNow
+            | Message::Display(_)
+            | Message::OwnLayout(_)
+    )
+}
+
+fn move_placed(placed: &mut Vec<(usize, String)>, instance: String, group: usize, at: usize) {
+    if !placed.iter().any(|(_, kept)| *kept == instance) {
+        return;
+    }
+    placed.retain(|(_, kept)| *kept != instance);
+    let mut seen = 0;
+    let to = placed
+        .iter()
+        .position(|(kept, _)| {
+            if *kept == group {
+                seen += 1;
+                seen > at
+            } else {
+                false
+            }
+        })
+        .or_else(|| {
+            placed
+                .iter()
+                .rposition(|(kept, _)| *kept == group)
+                .map(|last| last + 1)
+        })
+        .unwrap_or_else(|| {
+            placed
+                .iter()
+                .position(|(kept, _)| *kept > group)
+                .unwrap_or(placed.len())
+        });
+    placed.insert(to, (group, instance));
 }
 
 fn step(placed: &mut Vec<(usize, String)>, groups: usize, instance: &str, up: bool) {
