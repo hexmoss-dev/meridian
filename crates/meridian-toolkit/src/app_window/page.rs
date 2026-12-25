@@ -86,8 +86,9 @@ impl<M> Page<M> {
     }
 
     /// A page scrolling `content`, which starts clear of the toolbar while
-    /// the page rests at its top. Each title keeps a place of its own the
-    /// page is scrolled to.
+    /// the page rests at its top. Scroll position is keyed by [`Page::key`]
+    /// when set, falling back to [`Page::title`] so live title edits on a
+    /// keyed page keep their scroll offset and focused state.
     pub fn scrolled(content: impl IntoView<M>) -> Self {
         Self {
             scrolled: true,
