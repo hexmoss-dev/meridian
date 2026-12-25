@@ -474,7 +474,7 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 }
 
 /// Whether `password` is `user`'s, asked of `program --verify`, which PAM
-/// may take a while over and which is given up on after [`PAM_PATIENCE`].
+/// may take a while over and which is given up on after the PAM timeout.
 pub fn password_right(program: &Path, user: &str, password: &str) -> bool {
     let child = Command::new(program)
         .arg("--verify")

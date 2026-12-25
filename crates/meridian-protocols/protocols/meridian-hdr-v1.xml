@@ -26,7 +26,7 @@
     <description summary="high dynamic range on the displays">
       For display settings: which displays can show high dynamic range, and
       switching it on and off; from version 2, the same for showing 10 bits
-      a colour channel; from version 3, how bright a display in high
+      a color channel; from version 3, how bright a display in high
       dynamic range is drawn at most, and dimming its picture where its own
       brightness cannot be set. wlr-output-management has no word for any of
       them.
@@ -91,7 +91,7 @@
     </event>
 
     <request name="set_ten_bit" since="2">
-      <description summary="show 10 bits a colour channel, or 8">
+      <description summary="show 10 bits a color channel, or 8">
         Eight means the link to the display is held to 8 bits a channel as
         well, which frees bandwidth; switching either way can make the
         display blank for a moment. Answered by ten_bit and done when the
