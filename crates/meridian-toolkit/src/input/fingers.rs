@@ -776,21 +776,27 @@ impl Fingers {
                         let pointer = press.by == Finger::Pointer;
                         let handlers = node.handlers.get()?;
                         let long_press = handlers.long_press.as_ref()?;
-                        (!pointer || !handlers.held_by_fingers)
-                            .then(|| super::Secondary::Tell(long_press.clone()))
+                        (!pointer || !handlers.held_by_fingers).then(|| {
+                            (
+                                super::Secondary::Tell(long_press.clone()),
+                                handlers.held_by_fingers,
+                            )
+                        })
                     })
                     .or_else(|| {
                         let (x, y) = press.at;
                         (press.by != Finger::Pointer)
                             .then(|| finger_menu(root, x, y))
                             .flatten()
+                            .map(|held| (held, true))
                     });
-                if let Some(held) = held {
+                if let Some((held, touch_deferred)) = held {
                     *done = true;
-                    *deferred_menu = matches!(
-                        held,
-                        super::Secondary::Menu(..) | super::Secondary::TextMenu(..)
-                    );
+                    *deferred_menu = touch_deferred
+                        || matches!(
+                            held,
+                            super::Secondary::Menu(..) | super::Secondary::TextMenu(..)
+                        );
                     if matches!(press.by, Finger::Touch(_)) {
                         self.long_press_touch = Some(press.by);
                     }

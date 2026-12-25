@@ -950,3 +950,136 @@ fn draw_popover_stages_popup_gauge_atomically_on_draw() {
     drop(display);
     server.join().expect("server thread");
 }
+
+#[derive(Clone, Debug, PartialEq)]
+enum FingerMenuMsg {
+    Menu(f32, f32),
+    Pick,
+    Dismiss,
+}
+
+fn finger_menu_tile_view(
+    style: &meridian_style::Style,
+    menu_pos: Option<(f32, f32)>,
+) -> crate::View<FingerMenuMsg> {
+    use crate::{MenuItem, Widget, WidgetInput, WidgetLayout, menu, menu_at, view::empty};
+
+    let icon = empty()
+        .min_size(120.0, 120.0)
+        .on_finger_menu(FingerMenuMsg::Menu)
+        .draggable("desktop-icon", |_| empty())
+        .key("icon");
+    let anchor = menu_pos.map(|pos| {
+        menu_at(
+            pos,
+            true,
+            menu([vec![MenuItem::new("Open", FingerMenuMsg::Pick)]]),
+            FingerMenuMsg::Dismiss,
+        )
+        .key("menu")
+    });
+    let mut view: crate::View<FingerMenuMsg> = crate::overlay![icon, ..anchor].into();
+    view.in_style(style);
+    view
+}
+
+#[test]
+fn touch_finger_menu_popover_tears_down_when_drag_lifts() {
+    use std::time::{Duration, Instant};
+
+    use meridian_style::{Choices, Style};
+    use meridian_text::Typesetter;
+
+    use crate::{
+        app::Drawn,
+        display::Display,
+        draw::unseen,
+        seat::Input,
+        surface::{Parent, WindowOptions, WindowSurface},
+        tree::{Node, Place},
+        view::{Finger, Modifiers},
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, server) = spawn_glass_popup_stub(Some((120, 60)), None);
+    let display = Display::from_socket(client).expect("display");
+    let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+    let style = Style::new(Choices::default());
+    let place = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 300.0,
+    };
+
+    let mut typesetter = Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    let mut root = Node::new(finger_menu_tile_view(&style, None));
+    root.allocate(place, &mut typesetter);
+    unseen(&mut root, &mut typesetter, &mut ids);
+
+    let mut drawn_state = Drawn::default();
+    let start = Instant::now();
+    let finger = Finger::Touch(0);
+    let mut told = Vec::new();
+    let mut lifts = Vec::new();
+    let down = Input::Down {
+        by: finger,
+        x: 40.0,
+        y: 40.0,
+        keys: Modifiers::default(),
+    };
+    let _ = drawn_state
+        .fingers
+        .take(&mut root, &down, start, start, &mut told, &mut lifts);
+    assert!(told.is_empty() && lifts.is_empty());
+
+    let held_at = start + Duration::from_millis(550);
+    let _ = drawn_state.fingers.tick(&mut root, held_at, &mut told);
+    assert_eq!(told, vec![FingerMenuMsg::Menu(40.0, 40.0)]);
+    assert_eq!(drawn_state.fingers.long_press_touch(), Some(finger));
+
+    let mut gone = Vec::new();
+    root.update(finger_menu_tile_view(&style, Some((40.0, 40.0))), &mut gone);
+    root.allocate(place, &mut typesetter);
+    unseen(&mut root, &mut typesetter, &mut ids);
+    drawn_state.popovers(
+        Some(Parent::Window(&window)),
+        place,
+        1.0,
+        held_at,
+        &mut root,
+        &display,
+        &mut typesetter,
+        &style,
+    );
+    assert_eq!(drawn_state.popups.len(), 1);
+    assert_eq!(drawn_state.popups[0].deferred_touch, Some(finger));
+    assert!(!drawn_state.popups[0].grabs);
+
+    told.clear();
+    let move_input = Input::Moved {
+        by: finger,
+        x: 80.0,
+        y: 40.0,
+    };
+    let _ = drawn_state.fingers.take(
+        &mut root,
+        &move_input,
+        held_at,
+        held_at,
+        &mut told,
+        &mut lifts,
+    );
+    drawn_state.sync_deferred_popups(&mut root, &move_input, !lifts.is_empty(), &mut told);
+
+    assert_eq!(lifts.len(), 1, "moving held finger must lift carried drag");
+    assert_eq!(lifts[0].by, finger);
+    assert!(drawn_state.popups.is_empty());
+    assert!(told.contains(&FingerMenuMsg::Dismiss));
+
+    drop(drawn_state);
+    drop(window);
+    drop(display);
+    server.join().expect("server thread");
+}
