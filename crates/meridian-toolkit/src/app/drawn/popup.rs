@@ -551,16 +551,19 @@ impl Popup {
         popover.root.unsend();
         popover.gone.clear();
         let dismissible = popover.options.dismissed.is_some() || popover.options.owned;
-        // A menu opened from the keyboard holds it as one clicked open does;
-        // any child popup of a popup inherits its parent's grab serial so a
-        // popover opened inside an ungrabbed touch popup never grabs over an
-        // ungrabbed parent (which would trigger NotTheTopmostPopup).
+        // A menu opened from the keyboard holds it as one clicked open does.
+        // Layer popups can open from shortcuts, gestures, or IPC with no prior
+        // input on their surface, so they fall back to serial 0 on the seat.
+        // Child popups inherit their parent's grab serial so a popover inside
+        // an ungrabbed touch popup never triggers NotTheTopmostPopup.
         let grabbing = if deferred_touch.is_some() || !dismissible {
             None
         } else {
             match parent {
                 Parent::Popup(parent_popup) => parent_popup.grab(),
-                Parent::Layer(_) => display.last_input(),
+                Parent::Layer(_) => display
+                    .last_input()
+                    .or_else(|| display.seat().map(|seat| (seat, 0))),
                 Parent::Window(_) => display.popup_grab(),
             }
         };
