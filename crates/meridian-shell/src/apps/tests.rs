@@ -265,3 +265,87 @@ fn fallback_terminals_prefer_caret_ahead_of_other_terminals() {
         Some("org.gnome.Ptyxis.desktop")
     );
 }
+
+#[test]
+fn new_starts_initial_load_off_thread_without_blocking_ui_queries() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let apps = Apps::new();
+    assert!(
+        apps.settling(),
+        "Apps::new must start an initial off-thread catalog load"
+    );
+    assert!(
+        CATALOG_SETTLING.get(),
+        "CATALOG_SETTLING must be true during initial load"
+    );
+    assert!(installed().is_empty());
+    assert_eq!(shown(), [] as [DesktopEntry; 0]);
+    assert!(
+        INSTALLED.with_borrow(Option::is_none),
+        "initial UI query must not populate INSTALLED synchronously"
+    );
+}
+
+#[test]
+fn initial_load_populates_off_thread_and_notifies_without_blocking_ui() {
+    let mut loop_ = meridian_loop::Loop::new().expect("loop");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = dir.path().to_path_buf();
+    fs::write(folder.join("org.example.Demo.desktop"), DEMO_APP).expect("write desktop entry");
+    let watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+    let main_thread = std::thread::current().id();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = std::sync::Mutex::new(release_rx);
+
+    let apps = Apps::start_with_loader(
+        Some(watcher),
+        Duration::from_millis(80),
+        Duration::from_millis(500),
+        Arc::new(move || {
+            let _ = started_tx.send(std::thread::current().id());
+            let _ = release_rx.lock().expect("release lock").recv();
+            meridian_desktop::apps::all_in(std::slice::from_ref(&folder))
+        }),
+    );
+
+    let notifications = Rc::new(Cell::new(0usize));
+    let count = Rc::clone(&notifications);
+    apps.connect_changed(move || count.set(count.get() + 1));
+
+    assert!(apps.settling());
+    assert!(CATALOG_SETTLING.get());
+    assert!(installed().is_empty());
+    assert_eq!(shown(), [] as [DesktopEntry; 0]);
+    assert!(find("org.example.Demo").is_none());
+    assert!(apps.for_app_id("org.example.Demo").is_none());
+    assert!(INSTALLED.with_borrow(Option::is_none));
+
+    let mut loader_thread = None;
+    loop_.turn_until(|| {
+        if let Ok(id) = started_rx.try_recv() {
+            loader_thread = Some(id);
+            true
+        } else {
+            false
+        }
+    });
+    assert_ne!(
+        loader_thread,
+        Some(main_thread),
+        "initial desktop scan must run off the UI thread"
+    );
+    assert!(apps.settling());
+    assert!(installed().is_empty());
+    assert!(apps.for_app_id("org.example.Demo").is_none());
+
+    release_tx.send(()).expect("release loader");
+    loop_.turn_until(|| !apps.settling());
+
+    assert!(!CATALOG_SETTLING.get());
+    assert_eq!(notifications.get(), 1);
+    assert_eq!(installed().len(), 1);
+    assert_eq!(shown().len(), 1);
+    assert!(find("org.example.Demo").is_some());
+    assert!(apps.for_app_id("org.example.Demo").is_some());
+}

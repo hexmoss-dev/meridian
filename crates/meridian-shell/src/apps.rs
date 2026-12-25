@@ -48,6 +48,12 @@ thread_local! {
 /// Every app installed, read again once one is installed or removed.
 pub fn installed() -> Rc<[DesktopEntry]> {
     INSTALLED.with_borrow_mut(|kept| {
+        if let Some(entries) = kept {
+            return Rc::clone(entries);
+        }
+        if CATALOG_SETTLING.get() {
+            return Rc::from([]);
+        }
         kept.get_or_insert_with(|| meridian_desktop::apps::all().into())
             .clone()
     })
@@ -124,12 +130,23 @@ impl Apps {
         let watcher = Watcher::new()
             .inspect_err(|error| tracing::warn!("apps installed later are not heard of: {error}"))
             .ok();
-        Self::with_loader(
+        Self::start_with_loader(
             watcher,
             RELOAD_SETTLE,
             RELOAD_MAX_WAIT,
             Arc::new(meridian_desktop::apps::all),
         )
+    }
+
+    fn start_with_loader(
+        watcher: Option<Watcher>,
+        settle_delay: Duration,
+        max_wait: Duration,
+        loader: Arc<dyn Fn() -> Vec<DesktopEntry> + Send + Sync>,
+    ) -> Rc<Self> {
+        let apps = Self::with_loader(watcher, settle_delay, max_wait, loader);
+        apps.reload();
+        apps
     }
 
     fn with_loader(
@@ -252,6 +269,7 @@ impl Apps {
                     apps.reading.set(false);
                     apps.again.set(false);
                     apps.eager.set(false);
+                    apps.found.borrow_mut().clear();
                     apps.sync_settling();
                 }
                 return;
@@ -315,9 +333,11 @@ impl Apps {
         if let Some(app) = &found {
             meridian_apps::keep(app_id, app);
         }
-        self.found
-            .borrow_mut()
-            .insert(app_id.to_owned(), found.clone());
+        if found.is_some() || !self.settling() {
+            self.found
+                .borrow_mut()
+                .insert(app_id.to_owned(), found.clone());
+        }
         found
     }
 }
