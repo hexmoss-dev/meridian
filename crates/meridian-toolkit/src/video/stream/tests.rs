@@ -1,4 +1,14 @@
-use super::*;
+use std::{collections::VecDeque, sync::atomic::Ordering, time::Instant};
+
+use meridian_media::stream::hls::MediaPacket;
+
+use super::{
+    hls::{
+        MAX_AUDIO_QUEUE_PACKETS, enqueue_audio_packets, enqueue_filtered_audio,
+        enqueue_muxed_audio, hls_audio_renditions, open_rendition_at, resync_hls_audio_queue,
+    },
+    *,
+};
 
 #[test]
 fn hls_detection_matches_url_and_manifest_magic() {
