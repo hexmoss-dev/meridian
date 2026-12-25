@@ -327,3 +327,28 @@ fn centered_anywhere_at_exact_line_limit_with_more_paragraphs_does_not_rewrap() 
         "centered wrap must not re-break line 0 at a narrower rebalanced width when rebalancing is skipped"
     );
 }
+
+#[test]
+fn complex_script_text_wraps_between_words_without_spaces() {
+    let mut typesetter = Typesetter::default();
+    let font = sans();
+    let thai = "สวัสดีประเทศไทยยินดีต้อนรับทุกคน";
+    let full = typesetter.set(thai, &font, None);
+    let narrowest = typesetter.narrowest(thai, &font, Breaks::BetweenWords);
+    assert!(
+        narrowest < full.width * 0.75,
+        "Thai sentence without spaces should expose word break opportunities: narrowest={narrowest}, full={}",
+        full.width
+    );
+    let wrapped = typesetter.wrapped(
+        thai,
+        &font,
+        full.width * 0.6,
+        None,
+        (Justify::Start, Breaks::BetweenWords),
+    );
+    assert!(
+        lines_of(&wrapped).len() >= 2,
+        "Thai sentence should wrap across multiple lines at word boundaries"
+    );
+}
