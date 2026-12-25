@@ -362,7 +362,7 @@ shortcut-conflicts-unbound =
        *[other] { $count } requested shortcuts are already in use and will stay unbound. You can assign other shortcuts in Settings.
     }
 shortcut-conflict-desktop = { $shortcut } is already used by a desktop shortcut.
-shortcut-conflict-custom = { $shortcut } is already used by custom shortcut { $name }.
+shortcut-conflict-custom = { $shortcut } is already used by custom shortcut “{ $name }”.
 shortcut-conflict-app = { $shortcut } is already used by { $app }.
 shortcut-conflict-in-use = { $shortcut } is already in use.
 remember-this-selection = Remember this selection
