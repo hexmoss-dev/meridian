@@ -641,3 +641,140 @@ fn resize_command_from_layout_callback_settles_before_first_draw() {
     })
     .expect("the thread's own loop");
 }
+
+#[derive(Clone)]
+enum UnmaximizeCompactMsg {
+    Geometry(meridian_toolkit::WindowGeometry),
+    Expand,
+    Hide,
+    Close,
+}
+
+struct UnmaximizeCompactApp {
+    sender: meridian_toolkit::Sender<UnmaximizeCompactMsg>,
+    compact: bool,
+    was_constrained: bool,
+    geometries: std::rc::Rc<std::cell::RefCell<Vec<(u32, u32, bool)>>>,
+}
+
+impl meridian_toolkit::App for UnmaximizeCompactApp {
+    type Message = UnmaximizeCompactMsg;
+
+    fn update(&mut self, msg: Self::Message) {
+        match msg {
+            UnmaximizeCompactMsg::Geometry(geo) => {
+                let width = geo.width.round() as u32;
+                let height = geo.height.round() as u32;
+                self.geometries
+                    .borrow_mut()
+                    .push((width, height, geo.state.maximized));
+                let constrained = geo.state.maximized || geo.state.fullscreen || geo.state.tiled;
+                let was_constrained = std::mem::replace(&mut self.was_constrained, constrained);
+                if self.compact && was_constrained && !constrained {
+                    self.sender.resize(width, 307);
+                }
+            }
+            UnmaximizeCompactMsg::Expand => {
+                self.compact = false;
+                self.sender.resize(480, 560);
+            }
+            UnmaximizeCompactMsg::Hide => self.compact = true,
+            UnmaximizeCompactMsg::Close => self.sender.close(),
+        }
+    }
+
+    fn body(&self, _: &Context) -> meridian_toolkit::Body<Self::Message> {
+        let mut body = meridian_toolkit::Body::page(
+            meridian_toolkit::Page::new(label("Deck")).title("UnmaximizeCompact"),
+        )
+        .window_min_size(360, 307)
+        .on_window_change(UnmaximizeCompactMsg::Geometry);
+        if self.compact {
+            body = body.window_max_size(0, 307);
+        }
+        body
+    }
+}
+
+#[test]
+fn unmaximizing_delivers_atomic_floating_geometry_without_stale_maximized_width() {
+    let session = Session::start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).expect("session display");
+        let geometries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let tracked = std::rc::Rc::clone(&geometries);
+        let running = meridian_toolkit::Program::new("org.hexmoss.UnmaximizeCompact")
+            .name("UnmaximizeCompact")
+            .size(480, 307)
+            .show_on(&display, move |sender, _| UnmaximizeCompactApp {
+                sender,
+                compact: true,
+                was_constrained: false,
+                geometries: tracked,
+            });
+        run_until("window mapped", || {
+            compositor
+                .windows()
+                .iter()
+                .any(|w| w.title == "UnmaximizeCompact")
+        });
+        let win_id = compositor
+            .windows()
+            .into_iter()
+            .find(|w| w.title == "UnmaximizeCompact")
+            .expect("UnmaximizeCompact")
+            .id;
+
+        running.sender().send(UnmaximizeCompactMsg::Expand);
+        run_until("expanded to 480x560", || {
+            let info = compositor.window(win_id);
+            (info.width, info.height) == (480, 560)
+        });
+
+        geometries.borrow_mut().clear();
+        compositor.maximize(win_id, true);
+        run_until("maximized", || {
+            let info = compositor.window(win_id);
+            info.maximized && info.width > 600
+        });
+        assert!(
+            geometries
+                .borrow()
+                .iter()
+                .all(|&(w, _, max)| !max || w > 600),
+            "maximize must not emit stale floating width with maximized=true: {:?}",
+            geometries.borrow()
+        );
+
+        running.sender().send(UnmaximizeCompactMsg::Hide);
+        for _ in 0..5 {
+            crate::looping::turn();
+            display.roundtrip();
+        }
+        geometries.borrow_mut().clear();
+        compositor.maximize(win_id, false);
+        run_until("unmaximized to floating", || {
+            !compositor.window(win_id).maximized
+                && geometries.borrow().iter().any(|&(_, _, max)| !max)
+        });
+        for _ in 0..5 {
+            crate::looping::turn();
+            display.roundtrip();
+        }
+        assert!(
+            geometries
+                .borrow()
+                .iter()
+                .all(|&(w, h, max)| !max && w == 480 && h == 307),
+            "unmaximize must deliver atomic (480, 307) instead of stale maximized width: {:?}",
+            geometries.borrow()
+        );
+        let restored = compositor.window(win_id);
+        assert_eq!((restored.width, restored.height), (480, 307));
+
+        running.sender().send(UnmaximizeCompactMsg::Close);
+        run_until("window closed", || compositor.windows().is_empty());
+    })
+    .expect("the thread's own loop");
+}
