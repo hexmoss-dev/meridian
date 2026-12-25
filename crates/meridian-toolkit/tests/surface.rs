@@ -778,3 +778,175 @@ fn unmaximizing_delivers_atomic_floating_geometry_without_stale_maximized_width(
     })
     .expect("the thread's own loop");
 }
+
+#[derive(Clone)]
+enum FocusAppMsg {
+    Escape,
+    Close,
+}
+
+struct FocusAppComponent {
+    escapes: std::rc::Rc<std::cell::Cell<u32>>,
+    closed: bool,
+}
+
+impl Component for FocusAppComponent {
+    type Message = FocusAppMsg;
+
+    fn update(&mut self, msg: Self::Message) {
+        match msg {
+            FocusAppMsg::Escape => self.escapes.set(self.escapes.get() + 1),
+            FocusAppMsg::Close => self.closed = true,
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<Self::Message>> {
+        use meridian_toolkit::{WidgetInput, WidgetLayout};
+
+        if self.closed {
+            return Vec::new();
+        }
+        vec![window(
+            "main",
+            WindowOptions::new().title("FocusApp").size(320, 240),
+            label("FocusApp")
+                .min_size(320.0, 240.0)
+                .shortcut("Escape", FocusAppMsg::Escape),
+        )]
+    }
+}
+
+#[derive(Clone)]
+enum LayerMenuMsg {
+    Open,
+    Placed,
+    Dismissed,
+    Close,
+}
+
+struct LayerMenuComponent {
+    open: bool,
+    closed: bool,
+    placed: std::rc::Rc<std::cell::Cell<bool>>,
+    dismissed: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Component for LayerMenuComponent {
+    type Message = LayerMenuMsg;
+
+    fn update(&mut self, msg: Self::Message) {
+        match msg {
+            LayerMenuMsg::Open => self.open = true,
+            LayerMenuMsg::Placed => self.placed.set(true),
+            LayerMenuMsg::Dismissed => {
+                self.open = false;
+                self.dismissed.set(true);
+            }
+            LayerMenuMsg::Close => {
+                self.open = false;
+                self.closed = true;
+            }
+        }
+    }
+
+    fn view(&self, _: &Context) -> Vec<Surface<Self::Message>> {
+        use meridian_toolkit::{Side, WidgetLayout, surface::layer};
+
+        if self.closed {
+            return Vec::new();
+        }
+        let mut trigger = label("Control").min_size(80.0, 32.0);
+        if self.open {
+            trigger = trigger
+                .popover(Side::Bottom, label("Control Center").min_size(140.0, 90.0))
+                .on_popover_placed(|_| LayerMenuMsg::Placed)
+                .on_popover_dismissed(LayerMenuMsg::Dismissed);
+        }
+        vec![layer(
+            "bar",
+            LayerOptions::new()
+                .layer(Layer::Top)
+                .anchor(Anchor::Top | Anchor::Left | Anchor::Right)
+                .size(0, 32)
+                .exclusive_zone(32)
+                .namespace("test-bar"),
+            trigger,
+        )]
+    }
+}
+
+#[test]
+fn escape_dismisses_layer_popup_opened_without_prior_input_without_reaching_focused_window() {
+    let session = Session::start();
+    let compositor = session.compositor();
+    crate::looping::on_loop(|| {
+        let app_display = Display::from_socket(compositor.connect()).expect("app display");
+        let shell_display = Display::from_socket(compositor.connect()).expect("shell display");
+
+        let app_escapes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let bar_placed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let bar_dismissed = std::rc::Rc::new(std::cell::Cell::new(false));
+
+        let app_running = Running::new(&app_display, {
+            let escapes = std::rc::Rc::clone(&app_escapes);
+            move |_| FocusAppComponent {
+                escapes,
+                closed: false,
+            }
+        });
+        let shell_running = Running::new(&shell_display, {
+            let placed = std::rc::Rc::clone(&bar_placed);
+            let dismissed = std::rc::Rc::clone(&bar_dismissed);
+            move |_| LayerMenuComponent {
+                open: false,
+                closed: false,
+                placed,
+                dismissed,
+            }
+        });
+
+        run_until("app window focused and bar mapped", || {
+            shell_running.wl_surface("bar").is_some()
+                && compositor
+                    .windows()
+                    .iter()
+                    .any(|w| w.title == "FocusApp" && w.focused)
+        });
+        compositor.settle();
+
+        // Open the layer popup programmatically without any pointer, touch, or key input on the bar.
+        shell_running.sender().send(LayerMenuMsg::Open);
+        run_until("layer popup placed", || bar_placed.get());
+        compositor.settle();
+
+        compositor.tap("Escape");
+        run_until("escape dismissed popup or reached app", || {
+            bar_dismissed.get() || app_escapes.get() > 0
+        });
+        compositor.settle();
+        app_display.roundtrip();
+        for _ in 0..5 {
+            crate::looping::turn();
+        }
+
+        assert!(
+            bar_dismissed.get(),
+            "Escape must dismiss a layer popup opened without prior input on its surface"
+        );
+        assert_eq!(
+            app_escapes.get(),
+            0,
+            "Escape must not reach the focused app window while the layer popup is open"
+        );
+
+        compositor.tap("Escape");
+        run_until("focused app receives Escape after popup closes", || {
+            app_escapes.get() == 1
+        });
+
+        shell_running.sender().send(LayerMenuMsg::Close);
+        app_running.sender().send(FocusAppMsg::Close);
+        run_until("app window closed", || compositor.windows().is_empty());
+    })
+    .expect("the thread's own loop");
+}

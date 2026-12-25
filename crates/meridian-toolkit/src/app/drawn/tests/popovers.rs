@@ -487,3 +487,75 @@ fn ensure_popup_inherits_parent_motion_pace_before_first_draw() {
     drop(display);
     server.join().expect("server thread");
 }
+
+#[test]
+fn layer_popup_grabs_with_serial_zero_without_prior_input_and_prefers_last_input() {
+    use crate::{
+        app::Popup,
+        display::Display,
+        surface::{LayerOptions, LayerSurface, Parent},
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, grabs, server) = spawn_popup_stub_server();
+    let display = Display::from_socket(client).expect("display");
+    let layer = LayerSurface::new(&display, &LayerOptions::new());
+
+    let mut first_pop = dismissible_popover(1_u8, false);
+    let first = Popup::new(
+        test_node_id(1),
+        dummy_placement(),
+        &mut first_pop,
+        (&display, Parent::Layer(&layer)),
+        None,
+        false,
+    );
+    assert!(
+        first.grabs,
+        "dismissible layer popup must grab even without prior input on the layer surface"
+    );
+
+    let mut child_pop = dismissible_popover(2_u8, false);
+    let child = Popup::new(
+        test_node_id(2),
+        dummy_placement(),
+        &mut child_pop,
+        (&display, Parent::Popup(&first.surface)),
+        None,
+        false,
+    );
+    assert!(child.grabs);
+
+    {
+        let shared = display.shared();
+        let mut heard = shared.heard.borrow_mut();
+        let seat = heard.seats[0].clone();
+        heard.pressed = Some((seat, 91));
+    }
+    let mut second_pop = dismissible_popover(3_u8, false);
+    let second = Popup::new(
+        test_node_id(3),
+        dummy_placement(),
+        &mut second_pop,
+        (&display, Parent::Layer(&layer)),
+        None,
+        false,
+    );
+    assert!(second.grabs);
+
+    display.roundtrip();
+    let sent_serials: Vec<u32> = grabs
+        .lock()
+        .expect("grabs")
+        .iter()
+        .map(|&(_, serial)| serial)
+        .collect();
+    assert_eq!(sent_serials, vec![0, 0, 91]);
+
+    drop(second);
+    drop(child);
+    drop(first);
+    drop(layer);
+    drop(display);
+    server.join().expect("server thread");
+}
