@@ -1,10 +1,552 @@
-use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, Stdio};
+use std::{
+    os::{
+        fd::AsFd,
+        unix::{net::UnixStream, process::ExitStatusExt},
+    },
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{Arc, mpsc},
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+use calloop::EventLoop;
+use wayland_client::{
+    Connection, Dispatch, Proxy, QueueHandle,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{
+        wl_buffer::WlBuffer, wl_compositor::WlCompositor, wl_registry::WlRegistry, wl_shm::WlShm,
+        wl_shm_pool::WlShmPool, wl_surface::WlSurface as ClientSurface,
+    },
+};
+use wayland_protocols::xdg::shell::client::{
+    xdg_surface::{self, XdgSurface},
+    xdg_toplevel::{self, XdgToplevel},
+    xdg_wm_base::{self, XdgWmBase},
+};
+use wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{
     CASCADE, Point, Rectangle, Size, cascade_position, centered_on, should_frame_early_on_commit,
     signal_kill,
 };
+use crate::{
+    config::{BackendKind, Config, SettingsSource},
+    state::{ClientState, State},
+    window::WindowId,
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct WindowSpec {
+    pub(crate) app_id: &'static str,
+    pub(crate) size: (i32, i32),
+    pub(crate) min_size: Option<(i32, i32)>,
+    pub(crate) max_size: Option<(i32, i32)>,
+}
+
+enum ClientCmd {
+    AckAndCommit(i32, i32),
+    CommitBuffer(i32, i32),
+    Unmap,
+    OpenAndUnmapChild(i32, i32),
+    Destroy,
+}
+
+#[derive(Default)]
+struct ClientHarness {
+    configures: usize,
+}
+
+macro_rules! ignore_harness_dispatch {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl Dispatch<$ty, ()> for ClientHarness {
+                fn event(
+                    _: &mut Self,
+                    _: &$ty,
+                    _: <$ty as Proxy>::Event,
+                    (): &(),
+                    _: &Connection,
+                    _: &QueueHandle<Self>,
+                ) {}
+            }
+        )+
+    };
+}
+
+ignore_harness_dispatch!(WlCompositor, WlShm, WlShmPool, WlBuffer, ClientSurface);
+
+impl Dispatch<WlRegistry, GlobalListContents> for ClientHarness {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for ClientHarness {
+    fn event(
+        _: &mut Self,
+        wm: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for ClientHarness {
+    fn event(
+        state: &mut Self,
+        surface: &XdgSurface,
+        event: xdg_surface::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+            state.configures += 1;
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for ClientHarness {
+    fn event(
+        _: &mut Self,
+        _: &XdgToplevel,
+        _: xdg_toplevel::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+fn shm_buffer(
+    shm: &WlShm,
+    (width, height): (i32, i32),
+    qh: &QueueHandle<ClientHarness>,
+) -> (WlShmPool, WlBuffer) {
+    let len = (width * height * 4).cast_unsigned();
+    let file = tempfile::tempfile().expect("shm file");
+    file.set_len(u64::from(len)).expect("set len");
+    let pool = shm.create_pool(file.as_fd(), len.cast_signed(), qh, ());
+    let buffer = pool.create_buffer(
+        0,
+        width,
+        height,
+        width * 4,
+        wayland_client::protocol::wl_shm::Format::Argb8888,
+        qh,
+        (),
+    );
+    (pool, buffer)
+}
+
+pub(crate) fn headless_state(
+    size: (i32, i32),
+    window_sizes: Option<PathBuf>,
+) -> (EventLoop<'static, State>, State) {
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some(Size::from(size)),
+        settings: SettingsSource::Fixed,
+        window_sizes,
+        ..Config::default()
+    };
+    let state = State::new(&config, &mut event_loop, false).expect("headless state");
+    (event_loop, state)
+}
+
+fn drive<T>(
+    event_loop: &mut EventLoop<'static, State>,
+    state: &mut State,
+    rx: &mpsc::Receiver<T>,
+) -> T {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(value) = rx.try_recv() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for client");
+        state
+            .turn(event_loop, Some(Duration::from_millis(5)))
+            .expect("turn");
+    }
+}
+
+pub(crate) struct TestClient {
+    cmd_tx: mpsc::Sender<ClientCmd>,
+    ack_rx: mpsc::Receiver<()>,
+    handle: Option<JoinHandle<()>>,
+}
+
+struct WindowClientCtx {
+    compositor: WlCompositor,
+    shm: WlShm,
+    wm_base: XdgWmBase,
+    qh: QueueHandle<ClientHarness>,
+    queue: wayland_client::EventQueue<ClientHarness>,
+    harness: ClientHarness,
+    buffers: Vec<(WlShmPool, WlBuffer)>,
+}
+
+impl WindowClientCtx {
+    fn attach_and_commit(&mut self, surface: &ClientSurface, size: (i32, i32)) {
+        let (pool, buffer) = shm_buffer(&self.shm, size, &self.qh);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        self.buffers.push((pool, buffer));
+        self.queue.roundtrip(&mut self.harness).expect("commit");
+    }
+
+    fn open_and_unmap_child(&mut self, parent: &XdgToplevel, app_id: &str, size: (i32, i32)) {
+        let child_surface = self.compositor.create_surface(&self.qh, ());
+        let child_xdg = self.wm_base.get_xdg_surface(&child_surface, &self.qh, ());
+        let child_toplevel = child_xdg.get_toplevel(&self.qh, ());
+        if !app_id.is_empty() {
+            child_toplevel.set_app_id(app_id.to_owned());
+        }
+        child_toplevel.set_parent(Some(parent));
+        child_surface.commit();
+        let seen = self.harness.configures;
+        while self.harness.configures == seen {
+            self.queue
+                .blocking_dispatch(&mut self.harness)
+                .expect("child configure");
+        }
+        self.attach_and_commit(&child_surface, size);
+        child_surface.attach(None, 0, 0);
+        child_surface.commit();
+        self.queue
+            .roundtrip(&mut self.harness)
+            .expect("child unmapped");
+        child_toplevel.destroy();
+        child_xdg.destroy();
+        child_surface.destroy();
+        self.queue
+            .roundtrip(&mut self.harness)
+            .expect("child destroyed");
+    }
+}
+
+fn run_window_client(
+    client_end: UnixStream,
+    spec: WindowSpec,
+    ready_tx: &mpsc::Sender<()>,
+    cmd_rx: &mpsc::Receiver<ClientCmd>,
+    ack_tx: &mpsc::Sender<()>,
+) {
+    let conn = Connection::from_socket(client_end).expect("wayland connection");
+    let (globals, queue) = registry_queue_init::<ClientHarness>(&conn).expect("registry");
+    let qh = queue.handle();
+    let mut ctx = WindowClientCtx {
+        compositor: globals.bind(&qh, 1..=6, ()).expect("wl_compositor"),
+        shm: globals.bind(&qh, 1..=1, ()).expect("wl_shm"),
+        wm_base: globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base"),
+        qh,
+        queue,
+        harness: ClientHarness::default(),
+        buffers: Vec::new(),
+    };
+
+    let surface = ctx.compositor.create_surface(&ctx.qh, ());
+    let xdg_surface = ctx.wm_base.get_xdg_surface(&surface, &ctx.qh, ());
+    let toplevel = xdg_surface.get_toplevel(&ctx.qh, ());
+    if !spec.app_id.is_empty() {
+        toplevel.set_app_id(spec.app_id.to_owned());
+    }
+    if let Some((w, h)) = spec.min_size {
+        toplevel.set_min_size(w, h);
+    }
+    if let Some((w, h)) = spec.max_size {
+        toplevel.set_max_size(w, h);
+    }
+    surface.commit();
+    while ctx.harness.configures == 0 {
+        ctx.queue
+            .blocking_dispatch(&mut ctx.harness)
+            .expect("configure");
+    }
+    ctx.attach_and_commit(&surface, spec.size);
+    ready_tx.send(()).expect("ready");
+
+    while let Ok(cmd) = cmd_rx.recv() {
+        match cmd {
+            ClientCmd::AckAndCommit(w, h) => {
+                ctx.queue
+                    .roundtrip(&mut ctx.harness)
+                    .expect("receive configure");
+                ctx.attach_and_commit(&surface, (w, h));
+                let _ = ack_tx.send(());
+            }
+            ClientCmd::CommitBuffer(w, h) => {
+                ctx.attach_and_commit(&surface, (w, h));
+                let _ = ack_tx.send(());
+            }
+            ClientCmd::Unmap => {
+                surface.attach(None, 0, 0);
+                surface.commit();
+                ctx.queue.roundtrip(&mut ctx.harness).expect("unmap");
+                let _ = ack_tx.send(());
+            }
+            ClientCmd::OpenAndUnmapChild(w, h) => {
+                ctx.open_and_unmap_child(&toplevel, spec.app_id, (w, h));
+                let _ = ack_tx.send(());
+            }
+            ClientCmd::Destroy => {
+                toplevel.destroy();
+                xdg_surface.destroy();
+                surface.destroy();
+                let _ = ctx.queue.roundtrip(&mut ctx.harness);
+                let _ = ack_tx.send(());
+                break;
+            }
+        }
+    }
+}
+
+impl TestClient {
+    pub(crate) fn spawn_window(
+        event_loop: &mut EventLoop<'static, State>,
+        state: &mut State,
+        spec: WindowSpec,
+    ) -> (Self, WindowId) {
+        let before: Vec<WindowId> = state.shell.windows.iter().map(|window| window.id).collect();
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (ack_tx, ack_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            run_window_client(client_end, spec, &ready_tx, &cmd_rx, &ack_tx);
+        });
+
+        drive(event_loop, state, &ready_rx);
+        let id = state
+            .shell
+            .windows
+            .iter()
+            .find(|window| !before.contains(&window.id))
+            .expect("spawned window")
+            .id;
+        (
+            Self {
+                cmd_tx,
+                ack_rx,
+                handle: Some(handle),
+            },
+            id,
+        )
+    }
+
+    pub(crate) fn spawn_raw_surface(
+        event_loop: &mut EventLoop<'static, State>,
+        state: &mut State,
+        size: (i32, i32),
+    ) -> (Self, WlSurface) {
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        let client = state
+            .display
+            .insert_client(server_end, Arc::new(ClientState::default()))
+            .expect("insert client");
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (ack_tx, ack_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let conn = Connection::from_socket(client_end).expect("wayland connection");
+            let (globals, mut queue) =
+                registry_queue_init::<ClientHarness>(&conn).expect("registry");
+            let qh = queue.handle();
+            let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+            let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+
+            let surface = compositor.create_surface(&qh, ());
+            let mut buffers = Vec::new();
+            let (pool, buffer) = shm_buffer(&shm, size, &qh);
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+            buffers.push((pool, buffer));
+            let mut harness = ClientHarness::default();
+            queue.roundtrip(&mut harness).expect("raw surface mapped");
+            ready_tx.send(surface.id().protocol_id()).expect("ready");
+
+            while let Ok(cmd) = cmd_rx.recv() {
+                match cmd {
+                    ClientCmd::CommitBuffer(w, h) | ClientCmd::AckAndCommit(w, h) => {
+                        let (pool, buffer) = shm_buffer(&shm, (w, h), &qh);
+                        surface.attach(Some(&buffer), 0, 0);
+                        surface.commit();
+                        buffers.push((pool, buffer));
+                        queue.roundtrip(&mut harness).expect("commit");
+                        let _ = ack_tx.send(());
+                    }
+                    ClientCmd::Unmap => {
+                        surface.attach(None, 0, 0);
+                        surface.commit();
+                        queue.roundtrip(&mut harness).expect("unmap");
+                        let _ = ack_tx.send(());
+                    }
+                    ClientCmd::OpenAndUnmapChild(..) => {
+                        let _ = ack_tx.send(());
+                    }
+                    ClientCmd::Destroy => {
+                        surface.destroy();
+                        let _ = queue.roundtrip(&mut harness);
+                        let _ = ack_tx.send(());
+                        break;
+                    }
+                }
+            }
+        });
+
+        let protocol_id = drive(event_loop, state, &ready_rx);
+        let surface = client
+            .object_from_protocol_id::<WlSurface>(&state.display, protocol_id)
+            .expect("raw wl_surface");
+        (
+            Self {
+                cmd_tx,
+                ack_rx,
+                handle: Some(handle),
+            },
+            surface,
+        )
+    }
+
+    pub(crate) fn ack_and_commit(
+        &self,
+        event_loop: &mut EventLoop<'static, State>,
+        state: &mut State,
+        size: (i32, i32),
+    ) {
+        self.cmd_tx
+            .send(ClientCmd::AckAndCommit(size.0, size.1))
+            .expect("send ack_and_commit");
+        drive(event_loop, state, &self.ack_rx);
+    }
+
+    pub(crate) fn commit_buffer(
+        &self,
+        event_loop: &mut EventLoop<'static, State>,
+        state: &mut State,
+        id: WindowId,
+        size: (i32, i32),
+    ) {
+        let before = state.shell.window(id).expect("window").commits;
+        self.cmd_tx
+            .send(ClientCmd::CommitBuffer(size.0, size.1))
+            .expect("send commit_buffer");
+        drive(event_loop, state, &self.ack_rx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state
+            .shell
+            .window(id)
+            .is_some_and(|window| window.commits <= before)
+        {
+            assert!(Instant::now() < deadline, "timed out waiting for commit");
+            state
+                .turn(event_loop, Some(Duration::from_millis(5)))
+                .expect("turn");
+        }
+    }
+
+    pub(crate) fn unmap(&self, event_loop: &mut EventLoop<'static, State>, state: &mut State) {
+        self.cmd_tx.send(ClientCmd::Unmap).expect("send unmap");
+        drive(event_loop, state, &self.ack_rx);
+    }
+
+    pub(crate) fn open_and_unmap_child(
+        &self,
+        event_loop: &mut EventLoop<'static, State>,
+        state: &mut State,
+        size: (i32, i32),
+    ) {
+        self.cmd_tx
+            .send(ClientCmd::OpenAndUnmapChild(size.0, size.1))
+            .expect("send child");
+        drive(event_loop, state, &self.ack_rx);
+    }
+
+    pub(crate) fn finish(mut self, event_loop: &mut EventLoop<'static, State>, state: &mut State) {
+        let _ = self.cmd_tx.send(ClientCmd::Destroy);
+        if let Some(handle) = self.handle.take() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !handle.is_finished() {
+                assert!(Instant::now() < deadline, "timed out finishing client");
+                state
+                    .turn(event_loop, Some(Duration::from_millis(5)))
+                    .expect("turn");
+            }
+            handle.join().expect("client thread");
+        }
+    }
+}
+
+#[test]
+fn unmap_before_destroy_persists_window_size() {
+    let folder = tempfile::tempdir().expect("tempdir");
+    let (mut event_loop, mut state) =
+        headless_state((1000, 800), Some(folder.path().join("window-sizes")));
+
+    let (client, id) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "unmap.persist",
+            size: (300, 200),
+            min_size: None,
+            max_size: None,
+        },
+    );
+    state.resize(id, (500, 360).into());
+    client.ack_and_commit(&mut event_loop, &mut state, (500, 360));
+    assert_eq!(
+        state.shell.window(id).expect("window").geometry().size,
+        Size::from((500, 360))
+    );
+
+    // Child dialog unmapping via null buffer must not persist its size under the parent's app id.
+    client.open_and_unmap_child(&mut event_loop, &mut state, (240, 180));
+    assert_eq!(
+        state.last_size(id),
+        None,
+        "child dialog unmap must not record a window size"
+    );
+
+    // Client commits a null buffer (unmap) before destroying its surface.
+    client.unmap(&mut event_loop, &mut state);
+    client.finish(&mut event_loop, &mut state);
+
+    let (reopened_client, reopened) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "unmap.persist",
+            size: (300, 200),
+            min_size: None,
+            max_size: None,
+        },
+    );
+    assert_eq!(
+        state.last_size(reopened),
+        Some(Size::from((500, 360))),
+        "unmapping before destroy lost the persisted window size"
+    );
+    reopened_client.finish(&mut event_loop, &mut state);
+}
 
 #[test]
 fn cascade_wraps_multi_column_and_avoids_occupied_for_up_to_20_windows() {

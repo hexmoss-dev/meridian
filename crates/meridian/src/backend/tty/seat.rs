@@ -208,12 +208,22 @@ impl State {
         }
         tty.leases.offer(&[]);
         self.read_input_now();
+        self.pause_session_input();
         self.lid_session_paused();
         self.reconsider_light();
         self.reconsider_accelerometer();
         if let Some(tty) = self.tty() {
             tty.session.ack_disable();
         }
+    }
+
+    pub(crate) fn pause_session_input(&mut self) {
+        self.shell.snapping = None;
+        self.pressed_button = None;
+        self.let_snap_layouts_go();
+        self.cancel_touches();
+        self.unset_pointer_grab(InputTime::now());
+        self.seat.pointer.clear_pressed();
     }
 
     fn tty_session_activated(&mut self) {
@@ -390,3 +400,6 @@ fn udev_property(syspath: &Path, key: &str) -> Option<String> {
     let value = device.property_value(key)?;
     Some(value.to_string_lossy().into_owned())
 }
+
+#[cfg(test)]
+mod tests;

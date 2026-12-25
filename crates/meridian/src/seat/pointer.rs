@@ -31,6 +31,7 @@ use crate::{
     selection::drag::DragGrab,
     serial::Serial,
     state::State,
+    window::WindowId,
 };
 
 /// A button press a client heard, by which it may ask to move or resize
@@ -502,6 +503,36 @@ impl State {
             self.end_grab(grab, time);
         }
         self.point_at(self.pointer_under(), self.seat.pointer.location, time);
+    }
+
+    pub(crate) fn cancel_pointer_window_grab(&mut self, id: WindowId) {
+        let ended = match self.seat.pointer.grab.as_mut() {
+            Some((_, PointerGrab::Move(grab))) if grab.window == id => {
+                self.seat.pointer.grab = None;
+                true
+            }
+            Some((_, PointerGrab::Resize(grab))) if grab.window == id => {
+                let neighbours: Vec<_> = grab.neighbours.iter().map(|&(other, ..)| other).collect();
+                self.seat.pointer.grab = None;
+                self.end_resize(id, &neighbours);
+                true
+            }
+            Some((_, PointerGrab::Resize(grab)))
+                if grab.neighbours.iter().any(|&(other, ..)| other == id) =>
+            {
+                grab.neighbours.retain(|&(other, ..)| other != id);
+                self.finish_resize_window(id);
+                false
+            }
+            _ => false,
+        };
+        if ended {
+            self.point_at(
+                self.pointer_under(),
+                self.seat.pointer.location,
+                InputTime::now(),
+            );
+        }
     }
 
     pub(crate) fn withdraw_pointer_press(&mut self, time: InputTime) {

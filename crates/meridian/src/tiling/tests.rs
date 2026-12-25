@@ -347,3 +347,47 @@ fn snapping_retarget_preserves_velocity_and_reduced_motion_fades_in_place() {
     calm.retarget(out, Snap::Maximize, mid);
     assert_eq!(calm.preview(mid), calm.grown());
 }
+
+#[test]
+fn tile_at_clamps_cuts_within_inner_gap_and_degenerate_length() {
+    let area = Rectangle::new((0, 0).into(), (1000, 800).into());
+    let gaps = TileGaps {
+        inner: 24,
+        outer: 8,
+    };
+
+    // Free left edge 4 px inside usable_area (within before = 12) snaps cleanly to Cut::START.
+    let near_left = Rectangle::new((12, 8).into(), (480, 784).into());
+    let tile = Tile::at(near_left, area, gaps);
+    assert_eq!(tile.left, Cut::START);
+    assert!(tile.left.share() >= 0.0);
+    assert!(area.contains_rect(tile.area(area, gaps)));
+
+    // Free right edge 4 px shy of usable_area right edge (within after = 12) snaps to Cut::END.
+    let near_right = Rectangle::new((508, 8).into(), (480, 784).into());
+    let tile = Tile::at(near_right, area, gaps);
+    assert_eq!(tile.right, Cut::END);
+    assert!(tile.right.share() <= 1.0);
+    assert!(area.contains_rect(tile.area(area, gaps)));
+
+    // Overflowing past either edge stays within [0.0, 1.0].
+    let overflow = Rectangle::new((-50, -20).into(), (1200, 900).into());
+    assert_eq!(Tile::at(overflow, area, gaps), Tile::FULL);
+    let off_left = Rectangle::new((-200, 8).into(), (50, 784).into());
+    let tile = Tile::at(off_left, area, gaps);
+    assert!((0.0..=1.0).contains(&tile.left.share()));
+    assert!((0.0..=1.0).contains(&tile.right.share()));
+    let off_right = Rectangle::new((1200, 8).into(), (50, 784).into());
+    let tile = Tile::at(off_right, area, gaps);
+    assert!((0.0..=1.0).contains(&tile.left.share()));
+    assert!((0.0..=1.0).contains(&tile.right.share()));
+
+    // Degenerate zero-length area dimensions return Tile::FULL without invalid cuts.
+    for degenerate in [
+        Rectangle::new((0, 0).into(), (0, 0).into()),
+        Rectangle::new((0, 0).into(), (0, 100).into()),
+        Rectangle::new((0, 0).into(), (100, 0).into()),
+    ] {
+        assert_eq!(Tile::at(near_left, degenerate, gaps), Tile::FULL);
+    }
+}

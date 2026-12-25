@@ -170,11 +170,44 @@ impl State {
                 delta,
             );
         }
+        delta = self.clamp_tile_resize_delta(grab, delta);
         self.resize_later(grab.window, grab.edges.resized(grab.grabbed.size, delta));
         for &(neighbour, edges, grabbed) in &grab.neighbours {
             self.resize_later(neighbour, edges.resized(grabbed.size, delta));
         }
         self.queue_frame();
+    }
+
+    fn clamp_tile_resize_delta(
+        &self,
+        grab: &ResizeGrab,
+        mut delta: Point<i32, Logical>,
+    ) -> Point<i32, Logical> {
+        let Some(window) = self.shell.window(grab.window) else {
+            return delta;
+        };
+        let crate::tiling::Fit::Tiled { output, .. } = &window.fit else {
+            return delta;
+        };
+        let gaps = self.shell.desktop.behaviour.tile_gaps;
+        let room = crate::tiling::Tile::FULL.area(crate::layers::usable_area(output), gaps);
+        let border = window.border_width(self.shell.desktop.look.border);
+        let left = room.loc.x + border;
+        let right = (room.loc.x + room.size.w - border).max(left + 1);
+        let top = room.loc.y + border;
+        let bottom = (room.loc.y + room.size.h - border).max(top + 1);
+        let grabbed = grab.grabbed;
+        if grab.edges.left {
+            delta.x = delta.x.max(left - grabbed.loc.x);
+        } else if grab.edges.right {
+            delta.x = delta.x.min(right - (grabbed.loc.x + grabbed.size.w));
+        }
+        if grab.edges.top {
+            delta.y = delta.y.max(top - grabbed.loc.y);
+        } else if grab.edges.bottom {
+            delta.y = delta.y.min(bottom - (grabbed.loc.y + grabbed.size.h));
+        }
+        delta
     }
 }
 

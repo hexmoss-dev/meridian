@@ -153,19 +153,25 @@ impl Tile {
         let area = Self::inside(area, gaps);
         let (before, after) = (gaps.inner - gaps.inner / 2, gaps.inner / 2);
         let cut = |start: i32, end: i32, from: i32, length: i32| {
+            if length <= 0 {
+                return (Cut::START, Cut::END);
+            }
             let (start, end) = (start - from, end - from);
-            (
-                if start <= 0 {
-                    Cut::START
-                } else {
-                    Cut::of(start - before, length)
-                },
-                if end >= length {
-                    Cut::END
-                } else {
-                    Cut::of(end + after, length)
-                },
-            )
+            let left = if start <= before {
+                Cut::START
+            } else if start - before >= length {
+                Cut::END
+            } else {
+                Cut::of(start - before, length)
+            };
+            let right = if end + after >= length {
+                Cut::END
+            } else if end + after <= 0 {
+                Cut::START
+            } else {
+                Cut::of(end + after, length)
+            };
+            (left, right)
         };
         let (left, right) = cut(
             frame.loc.x,

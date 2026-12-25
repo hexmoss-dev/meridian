@@ -165,10 +165,7 @@ impl State {
             return;
         };
         let window = self.shell.windows.remove(index);
-        self.shell
-            .snapping
-            .take_if(|snapping| snapping.window == id);
-        self.pressed_button.take_if(|(window, _)| *window == id);
+        self.cancel_window_grabs(id);
         self.shell
             .leaving
             .retain(|leaving| leaving.over != Some(id));
@@ -199,22 +196,27 @@ impl State {
         else {
             return;
         };
-        window.surfaces_committed();
         let id = window.id;
         let was_mapped = window.mapped;
         let configured = window.configured();
+        let has_buffer = scene::is_mapped(root);
+        // Unmap before `surfaces_committed` clears the pre-unmap geometry.
+        if was_mapped && (!configured || !has_buffer) {
+            self.unmap_committed(id);
+            return;
+        }
+        window.surfaces_committed();
         if let Some(window) = self.shell.window_mut(id) {
             window.commits += 1;
             window.committed = Instant::now();
+            if was_mapped {
+                window.remember_mapped_identity();
+            }
         }
         // A commit taking a window's buffer away takes it back to how it was
         // made; the commit after it opens it again.
         if !configured {
-            if was_mapped {
-                self.unmap(id);
-            } else {
-                self.open(id);
-            }
+            self.open(id);
             return;
         }
         self.forget_floating(id);
@@ -245,10 +247,8 @@ impl State {
         }
         self.keep_opened(id);
         self.overview_sync();
-        let has_buffer = scene::is_mapped(root);
         match (was_mapped, has_buffer) {
             (false, true) => self.map(id),
-            (true, false) => self.unmap(id),
             (true, true) if !compositor_asked_size => {
                 if let Some(pending) = self_resize {
                     self.finish_self_resize(pending);
@@ -279,6 +279,17 @@ impl State {
             .is_some_and(|output| self.follows_refresh(&output));
         if should_frame_early_on_commit(in_front, tearing, following) {
             self.frame_early(false);
+        }
+    }
+
+    fn unmap_committed(&mut self, id: WindowId) {
+        if let Some(window) = self.shell.window_mut(id) {
+            window.commits += 1;
+            window.committed = Instant::now();
+        }
+        self.unmap(id);
+        if let Some(window) = self.shell.window_mut(id) {
+            window.surfaces_committed();
         }
     }
 
@@ -375,6 +386,7 @@ impl State {
             return;
         };
         window.mapped = true;
+        window.remember_mapped_identity();
         if workspace_gone {
             window.workspace = active;
         }
@@ -492,7 +504,25 @@ impl State {
         }
     }
 
+    pub(crate) fn cancel_window_grabs(&mut self, id: WindowId) {
+        self.shell
+            .snapping
+            .take_if(|snapping| snapping.window == id);
+        if self
+            .shell
+            .snap_layouts
+            .as_ref()
+            .is_some_and(|layouts| layouts.window == id)
+        {
+            self.let_snap_layouts_go();
+        }
+        self.pressed_button.take_if(|(window, _)| *window == id);
+        self.cancel_pointer_window_grab(id);
+        self.cancel_touch_window_grab(id);
+    }
+
     fn unmap(&mut self, id: WindowId) {
+        self.remember_window_size(id);
         if let Some(surface) = self
             .shell
             .window(id)
@@ -505,6 +535,7 @@ impl State {
         let terminal = self.give_terminal_back(id);
         if let Some(window) = self.shell.window_mut(id) {
             window.mapped = false;
+            window.clear_mapped_identity();
             window.minimized = false;
             window.tray_hidden = false;
             // Taken up again from the start once it maps again.
@@ -512,16 +543,15 @@ impl State {
             window.in_use = Animated::at(0.0);
             window.pending_reshape = None;
             window.resized = None;
+            window.resize_anchor = None;
+            window.resize_ended = None;
             window.resize_configure = false;
             window.orphaned = false;
         }
+        self.cancel_window_grabs(id);
         self.forget_hidden_window(id);
         self.overview_forget(id);
         self.switcher_forget(id);
-        self.shell
-            .snapping
-            .take_if(|snapping| snapping.window == id);
-        self.pressed_button.take_if(|(window, _)| *window == id);
         self.shell.focus_order.retain(|&other| other != id);
         let stream_changed = self.stream_window_unmapped(id);
         if was_focused {
@@ -623,4 +653,4 @@ fn should_frame_early_on_commit(in_front: bool, tearing: bool, following: bool) 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
