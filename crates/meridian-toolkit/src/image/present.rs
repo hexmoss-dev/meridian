@@ -589,7 +589,8 @@ fn commit_v9_now(
         rel_hi,
         rel_lo,
     );
-    if commit_now {
+    let commit = commit_now && !crate::surface::has_pending_commit(surface);
+    if commit {
         surface.commit();
     }
     let prev_fallback = match released.take() {
@@ -604,11 +605,11 @@ fn commit_v9_now(
         display.0.heard.borrow_mut().changed = true;
     }
     drop(live);
-    if commit_now {
+    if commit {
         display.flush();
-        if first_or_resized {
-            display.tell();
-        }
+    }
+    if commit_now && first_or_resized {
+        display.tell();
     }
     fire_callbacks(callbacks);
     Ok(())
@@ -693,3 +694,6 @@ pub(super) fn attach_release_sync(
         Ok((None, 0))
     }
 }
+
+#[cfg(test)]
+mod tests;

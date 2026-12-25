@@ -162,12 +162,7 @@ impl Drawn {
             faded
         };
         self.sent |= !edits.is_empty();
-        if !edits.is_empty() || on.surface.pending() {
-            if let Some(mut sync) = gauge {
-                stage_adaptive_gauge(on.surface, root, on.size, &mut sync);
-            }
-            on.surface.edit(&edits);
-        }
+        submit_frame_edits(&on, root, &edits, gauge);
         on.surface.want_cursor(self.fingers.cursor(root));
         on.surface
             .set_text_loupe(on.shows.then(|| self.focus.text_loupe()).flatten());
@@ -245,6 +240,23 @@ fn frame_leaving(scheme_changed: bool, snap_reshape: bool, resized: bool) -> cra
         crate::draw::Leaving::Resize
     } else {
         crate::draw::Leaving::Allowed
+    }
+}
+
+fn submit_frame_edits<M>(
+    on: &On<'_>,
+    root: &Node<M>,
+    edits: &[Edit],
+    gauge: Option<GaugeSync<'_>>,
+) {
+    if !edits.is_empty()
+        || on.surface.pending()
+        || crate::surface::has_pending_commit(on.surface.wl_surface())
+    {
+        if let Some(mut sync) = gauge {
+            stage_adaptive_gauge(on.surface, root, on.size, &mut sync);
+        }
+        on.surface.edit(edits);
     }
 }
 

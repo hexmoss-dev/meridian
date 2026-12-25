@@ -426,6 +426,10 @@ impl Told {
         (self.configure.is_some() && (!self.resizing || self.suspended)) || self.uncommitted
     }
 
+    pub(crate) fn has_pending_commit(&self) -> bool {
+        self.configure.is_some() || self.uncommitted
+    }
+
     #[cfg(feature = "own-drawing")]
     pub(crate) fn suspended(&self) -> bool {
         self.suspended
@@ -433,6 +437,14 @@ impl Told {
 }
 
 pub(crate) type Shared = Arc<Mutex<Told>>;
+
+pub(crate) fn has_pending_commit(surface: &WlSurface) -> bool {
+    surface.data::<Shared>().is_some_and(|told| {
+        told.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .has_pending_commit()
+    })
+}
 
 #[derive(Debug)]
 pub(crate) struct Seen {
