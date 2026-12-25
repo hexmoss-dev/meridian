@@ -971,3 +971,106 @@ fn toolbar_maps_key_by_page_key_and_evict_stale_entries() {
     )));
     assert!(win.left_out.borrow().is_empty());
 }
+
+#[test]
+fn active_toast_renders_beneath_modal_body_overlays() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    assert!(win.update_changed(AppWindowMessage::NotOpened(
+        "file:///missing.flac".to_owned()
+    )));
+
+    let modal = crate::settings_dialog("Preferences", ())
+        .page("General", [crate::section("Audio").rows([label("Output")])])
+        .key("prefs-modal");
+    let non_modal = label("Drop halo").key("drop-halo");
+    let surface = win.managed_window(
+        Key::of("main"),
+        WindowOptions::default(),
+        Body::page(Page::new(label("Main"))).over([View::from(non_modal), View::from(modal)]),
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let root = surface.into_root();
+    let crate::view::Kind::Overlay(layers) = root.kind else {
+        panic!("expected root overlay");
+    };
+    let index_of = |key: Key| {
+        layers
+            .iter()
+            .position(|view| view.key == Some(key))
+            .expect("layer present")
+    };
+    let non_modal_at = index_of(Key::of("drop-halo"));
+    let toast_at = index_of(Key::of(("app-toast", 1_u64)));
+    let modal_at = index_of(Key::of("prefs-modal"));
+    assert!(
+        non_modal_at < toast_at && toast_at < modal_at,
+        "toast must sit above non-modal overlays and beneath modal dialogs (non_modal={non_modal_at}, toast={toast_at}, modal={modal_at})"
+    );
+}
+
+#[test]
+fn window_max_size_toggle_predicts_no_maximize_on_frame_one_without_redraw() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut win = AppWindow::on_run(None, About::default(), &noop_run());
+    let build = |win: &AppWindow, max_h: Option<u32>| {
+        let mut body = Body::page(Page::new(label("Deck")).title("Player"));
+        if let Some(h) = max_h {
+            body = body.window_max_size(0, h);
+        }
+        let _: crate::surface::Surface<()> = win.managed_window(
+            Key::of("main"),
+            WindowOptions::default(),
+            body,
+            noop_run(),
+            Rc::new(|| {}),
+            1.0,
+        );
+    };
+
+    // Initial startup with compact max height < work area bounds: compositor sets no_maximize=true.
+    build(&win, Some(307));
+    assert!(!win.update_changed(AppWindowMessage::Bounds(Some((1280, 760)))));
+    assert!(
+        win.update_changed(AppWindowMessage::State(
+            crate::surface::WindowState::default()
+                .active(true)
+                .no_maximize(true)
+        ))
+    );
+    assert!(win.effective_state().no_maximize);
+
+    // Clearing window_max_size predicts no_maximize=false immediately on Frame 1,
+    // and compositor WmCapabilities confirmation triggers no redundant Frame-2 redraw.
+    build(&win, None);
+    assert!(
+        !win.effective_state().no_maximize,
+        "clearing max_size below bounds must restore Maximize button on frame one"
+    );
+    assert!(
+        !win.update_changed(AppWindowMessage::State(
+            crate::surface::WindowState::default()
+                .active(true)
+                .no_maximize(false)
+        )),
+        "matching WmCapabilities confirmation must not trigger a frame-two redraw"
+    );
+
+    // Re-applying compact max height predicts no_maximize=true immediately on Frame 1,
+    // and compositor WmCapabilities confirmation triggers no redundant Frame-2 redraw.
+    build(&win, Some(307));
+    assert!(
+        win.effective_state().no_maximize,
+        "setting max_size below bounds must hide Maximize button on frame one"
+    );
+    assert!(
+        !win.update_changed(AppWindowMessage::State(
+            crate::surface::WindowState::default()
+                .active(true)
+                .no_maximize(true)
+        )),
+        "matching WmCapabilities confirmation must not trigger a frame-two redraw"
+    );
+}

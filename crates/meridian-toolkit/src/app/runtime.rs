@@ -386,6 +386,7 @@ impl<C: Component + 'static> Runtime<C> {
         for _ in 0..4 {
             let mut initial = Vec::new();
             if self.collect_initial_surface_state(state, &mut initial) {
+                self.apply_resize_commands(state);
                 (listed, _) = self.describe_and_bind(state, style, told);
                 continue;
             }
@@ -394,10 +395,14 @@ impl<C: Component + 'static> Runtime<C> {
                     shown.pre_layout(&mut state.typesetter, &mut initial);
                 }
             }
-            if !self.apply_initial_messages(state, &mut initial) {
+            let messages_changed = self.apply_initial_messages(state, &mut initial);
+            let resized = self.apply_resize_commands(state);
+            if !messages_changed && !resized {
                 break;
             }
-            (listed, _) = self.describe_and_bind(state, style, told);
+            if messages_changed {
+                (listed, _) = self.describe_and_bind(state, style, told);
+            }
         }
         listed
     }
@@ -418,15 +423,22 @@ impl<C: Component + 'static> Runtime<C> {
             for shown in &mut state.shown {
                 settled_any |= shown.settle_resize_due(&mut state.typesetter, &mut resize_told);
             }
-            if !settled_any || !self.apply_initial_messages(state, &mut resize_told) {
+            if !settled_any {
                 break;
             }
-            let (next_listed, made) = self.describe_and_bind(state, style, told);
-            listed = Some(if made {
-                self.settle_initial_configure(state, style, told, next_listed)
-            } else {
-                next_listed
-            });
+            let messages_changed = self.apply_initial_messages(state, &mut resize_told);
+            let resized = self.apply_resize_commands(state);
+            if !messages_changed && !resized {
+                break;
+            }
+            if messages_changed {
+                let (next_listed, made) = self.describe_and_bind(state, style, told);
+                listed = Some(if made {
+                    self.settle_initial_configure(state, style, told, next_listed)
+                } else {
+                    next_listed
+                });
+            }
         }
         listed
     }
@@ -526,7 +538,7 @@ impl<C: Component + 'static> Runtime<C> {
         (state.component.subscriptions(&cx), made)
     }
 
-    fn apply_resize_commands(&self, state: &mut State<C>) {
+    fn apply_resize_commands(&self, state: &mut State<C>) -> bool {
         let mut resizes = Vec::new();
         self.sender
             .asks()
@@ -543,9 +555,11 @@ impl<C: Component + 'static> Runtime<C> {
                 }
                 _ => true,
             });
+        let mut applied = false;
         for (target, width, height) in resizes {
-            apply_window_resize(state, target, width, height);
+            applied |= apply_window_resize(state, target, width, height);
         }
+        applied
     }
 
     fn command(&self, state: &mut State<C>) -> bool {

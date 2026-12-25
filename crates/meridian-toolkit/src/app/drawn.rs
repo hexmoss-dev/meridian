@@ -7,6 +7,7 @@ mod submit;
 
 use std::time::Instant;
 
+pub(super) use measure::GaugeSync;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use popup::anchor_of;
 use popup::popover;

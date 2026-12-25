@@ -451,6 +451,8 @@ fn make_test_shown(
         told_close: None,
         state: None,
         told_state: None,
+        bounds: None,
+        told_bounds: None,
         told_shortcuts: None,
         runs: crate::app::SurfaceRuns::default(),
         drawn_once: true,

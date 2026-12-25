@@ -165,6 +165,8 @@ fn make_shown<M: 'static>(
         told_close: described.close,
         told_state: described.state,
         state: None,
+        told_bounds: described.bounds,
+        bounds: None,
         told_shortcuts: described.shortcuts,
         runs: described.runs,
         access,
@@ -354,17 +356,18 @@ pub(super) fn resolve_window_size(
     picked: (u32, u32),
     least: (u32, u32),
     most: (u32, u32),
-    resizable: bool,
+    layout_constrained: bool,
 ) -> (u32, u32) {
     let axis = |configured: u32, picked: u32, min: u32, max: u32| {
+        if layout_constrained && configured > 0 {
+            return configured;
+        }
         let mut size = if configured == 0 { picked } else { configured };
-        if !resizable || max > 0 {
-            if min > 0 {
-                size = size.max(min);
-            }
-            if max > 0 {
-                size = size.min(max);
-            }
+        if min > 0 {
+            size = size.max(min);
+        }
+        if max > 0 {
+            size = size.min(max);
         }
         size
     };
@@ -426,14 +429,71 @@ pub(super) fn placement<M>(
         Side::Top | Side::Bottom => (x, y - gap, w, h + 2 * gap),
         Side::Left | Side::Right => (x - gap, y, w + 2 * gap, h),
     };
+    let (align, offset) = clamp_anchored_placement(
+        (x, w),
+        width,
+        parent_size.0,
+        popover.side,
+        popover.options.align,
+        offset,
+    );
     Placement {
         anchor,
         size: (width, height),
         side: popover.side,
-        align: popover.options.align,
+        align,
         offset,
         pointer: false,
     }
+}
+
+fn clamp_anchored_placement(
+    (x, w): (i32, i32),
+    width: u32,
+    parent_w: i32,
+    side: Side,
+    align: crate::view::Align,
+    offset: (i32, i32),
+) -> (crate::view::Align, (i32, i32)) {
+    if !matches!(side, Side::Top | Side::Bottom) || parent_w <= 0 {
+        return (align, offset);
+    }
+    let width_i = i32::try_from(width).unwrap_or(i32::MAX);
+    if width_i > parent_w {
+        return (align, offset);
+    }
+    let span = |candidate: crate::view::Align| -> (i32, i32) {
+        let left = match candidate {
+            crate::view::Align::Start => x.saturating_add(offset.0),
+            crate::view::Align::End => x
+                .saturating_add(w)
+                .saturating_sub(width_i)
+                .saturating_add(offset.0),
+            _ => x
+                .saturating_add(w / 2)
+                .saturating_sub(width_i / 2)
+                .saturating_add(offset.0),
+        };
+        (left, left.saturating_add(width_i))
+    };
+    let (left, right) = span(align);
+    if left >= 0 && right <= parent_w {
+        return (align, offset);
+    }
+    let picked = if right > parent_w {
+        crate::view::Align::End
+    } else {
+        crate::view::Align::Start
+    };
+    let (picked_left, picked_right) = span(picked);
+    let shift = if picked_right > parent_w {
+        parent_w.saturating_sub(picked_right)
+    } else if picked_left < 0 {
+        -picked_left
+    } else {
+        0
+    };
+    (picked, (offset.0.saturating_add(shift), offset.1))
 }
 
 fn flip_pointer_placement(

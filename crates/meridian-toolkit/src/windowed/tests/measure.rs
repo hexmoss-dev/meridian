@@ -568,6 +568,14 @@ fn sender_resize_and_body_size_limits_clamp_and_respect_window_state() {
         "fullscreen window must ignore programmatic resize"
     );
 
+    driver.set_window_state(WindowState::default().tiled(true));
+    driver.send(Msg::ResizeMain(420, 320));
+    assert_eq!(
+        driver.window_size(),
+        Some((640.0, 300.0)),
+        "tiled window must ignore programmatic resize"
+    );
+
     // Restoring floating state re-enables programmatic resize.
     driver.set_window_state(WindowState::default());
     driver.send(Msg::ResizeMain(480, 360));

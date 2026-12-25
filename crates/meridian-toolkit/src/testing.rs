@@ -623,7 +623,7 @@ impl<C: Component + 'static> Driver<C> {
             return;
         };
         let laid = &mut self.surfaces[at];
-        if laid.window_state.maximized || laid.window_state.fullscreen {
+        if laid.window_state.maximized || laid.window_state.fullscreen || laid.window_state.tiled {
             return;
         }
         let Some(options) = laid.window_options.as_ref() else {

@@ -428,6 +428,7 @@ fn settings_tabs<M: 'static>(
                 .align(Align::Center, Align::Start)
                 .margin(Insets {
                     top: 8.0,
+                    bottom: 8.0,
                     ..Insets::default()
                 })),
             stack,
@@ -440,6 +441,7 @@ fn settings_tabs<M: 'static>(
                     .align(Align::Center, Align::Start)
                     .margin(Insets {
                         top: 8.0,
+                        bottom: 8.0,
                         ..Insets::default()
                     }),
                 page.max_content_size(max_height).expand(),

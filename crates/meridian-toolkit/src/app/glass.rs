@@ -525,6 +525,27 @@ fn poll_popup_glass<M: Clone + 'static>(
     (redescribe, wake_at)
 }
 
+/// Whether `shown` currently wants an adaptive glass backdrop gauge.
+pub(crate) fn shown_glass_gauge_active<M>(shown: &Shown<M>, base_style: &Style) -> bool {
+    let supports_glass = matches!(
+        shown.surface,
+        Shell::Layer { .. } | Shell::Lock { .. } | Shell::Window { .. }
+    );
+    if !supports_glass {
+        return false;
+    }
+    let inactive = match &shown.surface {
+        Shell::Layer { surface, .. } => surface.covered(),
+        Shell::Window { surface, .. } => surface.state().suspended,
+        Shell::Lock { .. } | Shell::Copy { .. } => false,
+    };
+    surface_uses_dynamic_glass(&shown.surface, base_style)
+        && !shown.hidden
+        && shown.leaving.is_none()
+        && !inactive
+        && !shown.surface.closed()
+}
+
 /// Synchronizes `meridian-canvas-v1` `gauge` rectangles for `shown` and all of
 /// its open popups, cancelling gauges whenever glass is disabled, hidden,
 /// leaving, covered, suspended, or has no active adaptive glass panes.
@@ -536,16 +557,7 @@ pub(crate) fn sync_shown_glass_gauge<M>(shown: &mut Shown<M>, base_style: &Style
     if !supports_glass {
         return;
     }
-    let inactive = match &shown.surface {
-        Shell::Layer { surface, .. } => surface.covered(),
-        Shell::Window { surface, .. } => surface.state().suspended,
-        Shell::Lock { .. } | Shell::Copy { .. } => false,
-    };
-    let active = surface_uses_dynamic_glass(&shown.surface, base_style)
-        && !shown.hidden
-        && shown.leaving.is_none()
-        && !inactive
-        && !shown.surface.closed();
+    let active = shown_glass_gauge_active(shown, base_style);
     if shown.told_behind.is_none() {
         let wanted = active
             .then(|| {

@@ -39,8 +39,8 @@ pub(crate) use self::drawn::anchor_of;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use self::surface::LaidSurface;
 use self::surface::{
-    Fading, OnBehind, OnCopied, OnCovered, OnOutput, OnOutputInfo, OnScale, OnState, OnTakenBack,
-    OnTint, Role, SurfaceRuns,
+    Fading, OnBehind, OnBounds, OnCopied, OnCovered, OnOutput, OnOutputInfo, OnScale, OnState,
+    OnTakenBack, OnTint, Role, SurfaceRuns,
 };
 pub use self::surface::{Surface, copy, layer, lock_surface, window};
 pub(crate) use self::surface::{unfocused_app_style, window_keyed};
@@ -191,6 +191,8 @@ struct Shown<M> {
     told_close: Option<M>,
     told_state: Option<OnState<M>>,
     state: Option<WindowState>,
+    told_bounds: Option<OnBounds<M>>,
+    bounds: Option<(u32, u32)>,
     told_shortcuts: Option<OnTakenBack<M>>,
     runs: SurfaceRuns,
     access: Option<access::Window>,

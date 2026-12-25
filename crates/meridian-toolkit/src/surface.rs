@@ -329,6 +329,8 @@ pub struct WindowState {
     pub active: bool,
     pub maximized: bool,
     pub fullscreen: bool,
+    /// Tiled to a region of an output by the compositor.
+    pub tiled: bool,
     /// The compositor shows no part of the window, as when minimized or on
     /// another workspace.
     pub suspended: bool,
@@ -353,6 +355,12 @@ impl WindowState {
     #[must_use]
     pub fn fullscreen(mut self, fullscreen: bool) -> Self {
         self.fullscreen = fullscreen;
+        self
+    }
+
+    #[must_use]
+    pub fn tiled(mut self, tiled: bool) -> Self {
+        self.tiled = tiled;
         self
     }
 
@@ -396,7 +404,10 @@ pub(crate) struct Told {
     pub(crate) cursor: Option<Cursor>,
     window: Option<WindowState>,
     no_maximize: bool,
+    bounds: Option<(u32, u32)>,
     tiled: bool,
+    constrained: bool,
+    compositor_constrained: bool,
     shadow_tiled: bool,
     layout_tiled: bool,
     close_asked: bool,

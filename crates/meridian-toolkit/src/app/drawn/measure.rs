@@ -18,6 +18,13 @@ use crate::{
 /// symbolic icons, and inset fills when backdrop polarity shifts live.
 pub(crate) const GLASS_RECOLOR: meridian_motion::Spring = meridian_motion::Spring::new(0.33);
 
+pub(in crate::app) struct GaugeSync<'a> {
+    pub(in crate::app) active: bool,
+    pub(in crate::app) gauged: &'a mut Option<crate::app::glass::GaugeRect>,
+    pub(in crate::app) polarity: &'a mut meridian_style::BackdropPolarity,
+    pub(in crate::app) snap: &'a mut bool,
+}
+
 impl Drawn {
     #[expect(
         clippy::too_many_arguments,
@@ -50,6 +57,33 @@ impl Drawn {
         typesetter: &mut Typesetter,
         style: &Style,
         base_style: &Style,
+    ) -> bool {
+        self.draw_with_gauge(
+            on,
+            root,
+            gone,
+            fade,
+            display,
+            typesetter,
+            (style, base_style),
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what is drawn, where, and with optional atomic glass gauge sync"
+    )]
+    pub(in crate::app) fn draw_with_gauge<M: 'static>(
+        &mut self,
+        on: On<'_>,
+        root: &mut Node<M>,
+        gone: &mut Vec<Node<M>>,
+        fade: Option<Fade>,
+        display: &Display,
+        typesetter: &mut Typesetter,
+        (style, base_style): (&Style, &Style),
+        gauge: Option<GaugeSync<'_>>,
     ) -> bool {
         let (width, height) = on.size;
         let now = Instant::now();
@@ -129,6 +163,9 @@ impl Drawn {
         };
         self.sent |= !edits.is_empty();
         if !edits.is_empty() || on.surface.pending() {
+            if let Some(mut sync) = gauge {
+                stage_adaptive_gauge(on.surface, root, on.size, &mut sync);
+            }
             on.surface.edit(&edits);
         }
         on.surface.want_cursor(self.fingers.cursor(root));
@@ -261,4 +298,24 @@ fn retire_probe_node(pending: &mut Option<NodeId>, drawing: &mut Drawing<'_>, sh
     }
     drawing.edits.push(Edit::Destroy(probe_node));
     drawing.ids.release(probe_node);
+}
+
+fn stage_adaptive_gauge<M>(
+    surface: &dyn crate::surface::Showing,
+    root: &Node<M>,
+    size: (u32, u32),
+    sync: &mut GaugeSync<'_>,
+) {
+    let wanted = sync
+        .active
+        .then(|| crate::app::glass::active_glass_bounds(root, size))
+        .flatten();
+    if crate::app::glass::gauge_rect_drifted(*sync.gauged, wanted) {
+        surface.stage_gauge_rect(wanted);
+        *sync.gauged = wanted;
+        if wanted.is_none() {
+            sync.polarity.reset();
+            *sync.snap = false;
+        }
+    }
 }
