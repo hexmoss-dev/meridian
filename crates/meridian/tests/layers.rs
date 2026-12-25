@@ -1415,7 +1415,7 @@ fn layer_popups_clamp_to_usable_area_and_other_top_layer_zones() {
 }
 
 #[test]
-fn top_bar_popup_clamps_to_usable_area_without_overlapping_panel_or_dock() {
+fn top_bar_popup_stays_below_panel_and_reaches_display_bottom_while_dock_popup_clamps() {
     use meridian::geometry::Size;
     use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
 
@@ -1450,16 +1450,16 @@ fn top_bar_popup_clamps_to_usable_area_without_overlapping_panel_or_dock() {
     let dock_top = 500 - 48;
     wait_usable(&session, (0, bar_height, 800, dock_top - bar_height));
 
-    // A tall top-bar popup (such as Control Center sized to the full height
-    // below the bar) must resize to usable_area instead of sliding over the bar.
+    // A tall top-bar popup stays below the bar without sliding over it,
+    // while reaching the display edge so the dock can yield to Control Center.
     let (_bar_popup, (_bx, by, _bw, bh)) = bar.popup_at(
         (600, bar_height, 10, 1),
         (180, 500 - bar_height),
         ConstraintAdjustment::FlipY | ConstraintAdjustment::SlideY | ConstraintAdjustment::ResizeY,
     );
     assert!(
-        by >= bar_height && by + bh <= dock_top,
-        "Layer::Top bar popup must stay inside usable_area [{bar_height}..{dock_top}], got y={by} h={bh}"
+        by >= bar_height && by + bh == 500,
+        "Layer::Top bar popup must stay below bar and reach display bottom [{bar_height}..500], got y={by} h={bh}"
     );
 
     // A tall bottom-dock popup must stay inside usable_area without overlapping
