@@ -270,3 +270,142 @@ fn remounting_keyed_fade_child_prunes_departing_entry_and_avoids_duplicate_group
         "canvas must not emit a duplicate group for remounted keyed child"
     );
 }
+
+#[test]
+fn matched_handles_empty_and_single_child_cases() {
+    use super::matching::matched;
+    use crate::{Widget, empty, tree::Node};
+
+    let node_unkeyed_a: Node<()> = Node::new(label("a").into());
+    let node_keyed_a: Node<()> = Node::new(label("a").key("k1").into());
+
+    assert_eq!(matched::<()>(&[], &[]), Vec::<Option<usize>>::new());
+    assert_eq!(
+        matched::<()>(&[Node::new(label("old").into())], &[]),
+        Vec::<Option<usize>>::new()
+    );
+    assert_eq!(
+        matched::<()>(&[], &[label("v1").into(), label("v2").into()]),
+        [None, None]
+    );
+
+    // Single unkeyed child matches same sort regardless of call site.
+    assert_eq!(
+        matched::<()>(&[node_unkeyed_a], &[label("b").into()]),
+        [Some(0)]
+    );
+    // Single unkeyed child does not match a different sort or a keyed view.
+    assert_eq!(
+        matched::<()>(&[Node::new(label("a").into())], &[empty()]),
+        [None]
+    );
+    assert_eq!(
+        matched::<()>(
+            &[Node::new(label("a").into())],
+            &[label("b").key("k1").into()]
+        ),
+        [None]
+    );
+
+    // Single keyed child matches only equal key and equal sort.
+    assert_eq!(
+        matched::<()>(&[node_keyed_a], &[label("b").key("k1").into()]),
+        [Some(0)]
+    );
+    assert_eq!(
+        matched::<()>(
+            &[Node::new(label("a").key("k1").into())],
+            &[label("b").key("k2").into()]
+        ),
+        [None]
+    );
+    assert_eq!(
+        matched::<()>(
+            &[Node::new(label("a").key("k1").into())],
+            &[empty().key("k1")]
+        ),
+        [None]
+    );
+    assert_eq!(
+        matched::<()>(
+            &[Node::new(label("a").key("k1").into())],
+            &[label("b").into()]
+        ),
+        [None]
+    );
+}
+
+#[test]
+fn matched_preserves_unique_keys_duplicate_fifo_and_unkeyed_sites() {
+    use super::matching::matched;
+    use crate::{Widget, empty, tree::Node};
+
+    fn make_site_a(text: &str) -> View<()> {
+        label(text).into()
+    }
+    fn make_site_b(text: &str) -> View<()> {
+        label(text).into()
+    }
+    fn make_site_c(text: &str) -> View<()> {
+        label(text).into()
+    }
+
+    // Both <= 16 (linear keyed scan), 17..=64 (inline bitset + HashMap), and > 64 (Vec claimed + HashMap).
+    for count in [6_usize, 24_usize, 80_usize] {
+        // Unique keys reversed.
+        let nodes: Vec<Node<()>> = (0..count)
+            .map(|i| Node::new(label(format!("n{i}")).key(i).into()))
+            .collect();
+        let views: Vec<View<()>> = (0..count)
+            .rev()
+            .map(|i| label(format!("v{i}")).key(i).into())
+            .collect();
+        let expected: Vec<Option<usize>> = (0..count).rev().map(Some).collect();
+        assert_eq!(
+            matched(&nodes, &views),
+            expected,
+            "reversed unique keys ({count})"
+        );
+
+        // Duplicate keys pop strictly FIFO, and same key with a different sort stays distinct.
+        let mut dup_nodes: Vec<Node<()>> = Vec::with_capacity(count);
+        dup_nodes.push(Node::new(label("dup0").key("dup").into()));
+        dup_nodes.push(Node::new(empty().key("dup")));
+        dup_nodes.push(Node::new(label("dup2").key("dup").into()));
+        dup_nodes.push(Node::new(label("dup3").key("dup").into()));
+        for i in 4..count {
+            dup_nodes.push(Node::new(label(format!("pad{i}")).key(i).into()));
+        }
+        let dup_views = vec![
+            label("first").key("dup").into(),
+            empty().key("dup"),
+            label("second").key("dup").into(),
+            label("third").key("dup").into(),
+            label("fourth").key("dup").into(),
+        ];
+        assert_eq!(
+            matched(&dup_nodes, &dup_views),
+            vec![Some(0), Some(1), Some(2), Some(3), None],
+            "duplicate key FIFO and sort separation ({count})"
+        );
+    }
+
+    // Unkeyed views match FIFO by call site, with positional fallback only for unclaimed unkeyed nodes.
+    let nodes = vec![
+        Node::new(make_site_a("a0")),
+        Node::new(make_site_b("b0")),
+        Node::new(make_site_a("a1")),
+        Node::new(make_site_b("b1")),
+    ];
+    let views = vec![
+        make_site_c("fallback_for_0_not_taken_because_site_a_claims_0"),
+        make_site_a("claims_0"),
+        make_site_a("claims_2"),
+        make_site_c("fallback_for_3_unclaimed"),
+        make_site_b("claims_1"),
+    ];
+    assert_eq!(
+        matched(&nodes, &views),
+        vec![None, Some(0), Some(2), Some(3), Some(1)]
+    );
+}

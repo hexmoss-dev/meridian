@@ -8,6 +8,63 @@ use crate::{
     view::Axis,
 };
 
+const LANES: usize = 3;
+const INLINE_FLAGS: usize = 32;
+
+enum Flags {
+    Inline {
+        buf: [bool; INLINE_FLAGS],
+        len: usize,
+    },
+    Heap(Vec<bool>),
+}
+
+impl Flags {
+    const fn new() -> Self {
+        Self::Inline {
+            buf: [false; INLINE_FLAGS],
+            len: 0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Heap(vec) => vec.len(),
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Inline { len, .. } => *len = 0,
+            Self::Heap(vec) => vec.clear(),
+        }
+    }
+
+    fn push(&mut self, value: bool) {
+        match self {
+            Self::Inline { buf, len } if *len < INLINE_FLAGS => {
+                buf[*len] = value;
+                *len += 1;
+            }
+            Self::Inline { buf, len } => {
+                let mut vec = Vec::with_capacity(INLINE_FLAGS * 2);
+                vec.extend_from_slice(&buf[..*len]);
+                vec.push(value);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(value),
+        }
+    }
+
+    fn as_slice(&self) -> &[bool] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(vec) => vec,
+        }
+    }
+}
+
 impl<M> Node<M> {
     pub(super) fn measure_centred(
         &mut self,
@@ -15,58 +72,51 @@ impl<M> Node<M> {
         for_size: Option<f32>,
         typesetter: &mut Typesetter,
     ) -> (f32, f32) {
-        let measures: Vec<(f32, f32)> = self
-            .children
-            .iter_mut()
-            .map(|child| {
-                child.measure(
-                    axis,
-                    (axis == Axis::Across).then_some(for_size).flatten(),
-                    typesetter,
-                )
-            })
-            .collect();
-        if axis == Axis::Down {
-            return measures.into_iter().fold((0.0, 0.0), largest);
+        let mut measures = [(0.0_f32, 0.0_f32); LANES];
+        let count = self.children.len().min(LANES);
+        let across = (axis == Axis::Across).then_some(for_size).flatten();
+        for (slot, child) in measures[..count].iter_mut().zip(&mut self.children) {
+            *slot = child.measure(axis, across, typesetter);
         }
-        let least = measures.iter().map(|measure| measure.0).sum();
-        let [start, middle, end] =
-            [0, 1, 2].map(|at| measures.get(at).map_or(0.0, |measure| measure.1));
+        if axis == Axis::Down {
+            return measures[..count].iter().copied().fold((0.0, 0.0), largest);
+        }
+        let least = measures[..count].iter().map(|measure| measure.0).sum();
+        let [start, middle, end] = measures.map(|measure| measure.1);
         (least, 2.0 * start.max(end) + middle)
     }
 
     pub(super) fn allocate_centred(&mut self, whole: Place, typesetter: &mut Typesetter) {
-        let prior_left_out: Vec<Vec<bool>> = self
-            .children
-            .iter_mut()
-            .enumerate()
-            .map(|(idx, child)| {
-                let mut snapshot = child.snapshot_and_reset_giving();
-                if idx == 1 {
-                    snapshot.push(child.left_out);
-                    if child.left_out {
-                        child.left_out = false;
-                        child.forget_measures();
-                    }
+        let count = self.children.len().min(LANES);
+        let mut prior = Flags::new();
+        let mut prior_ranges = [(0_usize, 0_usize); LANES];
+        for (idx, child) in self.children.iter_mut().take(count).enumerate() {
+            let lo = prior.len();
+            child.snapshot_and_reset_giving(&mut prior);
+            if idx == 1 {
+                prior.push(child.left_out);
+                if child.left_out {
+                    child.left_out = false;
+                    child.forget_measures();
                 }
-                snapshot
-            })
-            .collect();
+            }
+            prior_ranges[idx] = (lo, prior.len());
+        }
         let mut measures = self.measure_lanes(whole.height, typesetter);
-        let limits: Vec<Option<f32>> = (self.children.iter())
-            .map(|child| child.layout.shrink_limit)
-            .collect();
-        if wanted(&measures, &limits) > whole.width {
+        let mut limits = [None; LANES];
+        for (slot, child) in limits[..count].iter_mut().zip(&self.children) {
+            *slot = child.layout.shrink_limit;
+        }
+        if wanted(&measures[..count], &limits[..count]) > whole.width {
             self.apply_lane_overflow(
-                &mut measures,
-                &limits,
+                &mut measures[..count],
+                &limits[..count],
                 whole.width,
                 whole.height,
                 typesetter,
             );
         }
-        let [start, middle, end] =
-            [0, 1, 2].map(|at| measures.get(at).copied().unwrap_or_default());
+        let [start, middle, end] = measures;
         let start_after = self.lane_min_after_all_overflow(0, start.0, whole.height, typesetter);
         let end_after = self.lane_min_after_all_overflow(2, end.0, whole.height, typesetter);
         if let Shown::Centred(fit) = &mut self.shown {
@@ -80,28 +130,38 @@ impl<M> Node<M> {
                 0.0
             }
         });
-        let (spans, hide_middle) = centred(whole.width, &measures, middle_min_pill);
+        let (spans, hide_middle) = centred(whole.width, &measures[..count], middle_min_pill);
         if hide_middle && let Some(middle_child) = self.children.get_mut(1) {
             middle_child.left_out = true;
         }
-        for ((idx, (child, prior)), (start, end)) in self
-            .children
-            .iter_mut()
-            .zip(&prior_left_out)
-            .enumerate()
-            .zip(spans)
+        self.place_lanes(whole, count, spans, &prior, prior_ranges, typesetter);
+    }
+
+    fn place_lanes(
+        &mut self,
+        whole: Place,
+        count: usize,
+        spans: [(f32, f32); LANES],
+        prior: &Flags,
+        prior_ranges: [(usize, usize); LANES],
+        typesetter: &mut Typesetter,
+    ) {
+        let mut after = Flags::new();
+        for ((idx, child), (span_start, span_end)) in
+            self.children.iter_mut().take(count).enumerate().zip(spans)
         {
-            let mut after = Vec::with_capacity(prior.len());
+            after.clear();
             child.collect_left_out(&mut after);
             if idx == 1 {
                 after.push(child.left_out);
             }
-            if *prior != after {
+            let (lo, hi) = prior_ranges[idx];
+            if &prior.as_slice()[lo..hi] != after.as_slice() {
                 child.unlay();
             }
             if child.left_out {
                 child.place = Place {
-                    x: start,
+                    x: span_start,
                     y: whole.y,
                     width: 0.0,
                     height: 0.0,
@@ -109,35 +169,40 @@ impl<M> Node<M> {
                 continue;
             }
             let place = Place {
-                x: start,
-                width: (end - start).max(0.0),
+                x: span_start,
+                width: (span_end - span_start).max(0.0),
                 ..whole
             };
             child.allocate(place, typesetter);
         }
     }
 
-    fn snapshot_and_reset_giving(&mut self) -> Vec<bool> {
-        let mut snapshot = Vec::new();
-        self.collect_left_out(&mut snapshot);
-        let mut rows = Vec::new();
-        self.giving_rows(&mut rows);
-        let mut changed = false;
-        for row in rows {
-            changed |= row.leave_out(&[], false);
-        }
+    fn snapshot_and_reset_giving(&mut self, snapshot: &mut Flags) {
+        self.collect_left_out(snapshot);
+        let mut changed = self.reset_giving_rows();
         changed |= self.collapse_emptied();
         if changed {
             self.forget_measures();
         }
-        snapshot
     }
 
-    fn measure_lanes(&mut self, height: f32, typesetter: &mut Typesetter) -> Vec<(f32, f32)> {
-        self.children
-            .iter_mut()
-            .map(|child| child.measure(Axis::Across, Some(height), typesetter))
-            .collect()
+    fn reset_giving_rows(&mut self) -> bool {
+        if self.holds_giving() {
+            return self.leave_out(&[], false);
+        }
+        let mut changed = false;
+        for child in &mut self.children {
+            changed |= child.reset_giving_rows();
+        }
+        changed
+    }
+
+    fn measure_lanes(&mut self, height: f32, typesetter: &mut Typesetter) -> [(f32, f32); LANES] {
+        let mut measures = [(0.0_f32, 0.0_f32); LANES];
+        for (slot, child) in measures.iter_mut().zip(&mut self.children) {
+            *slot = child.measure(Axis::Across, Some(height), typesetter);
+        }
+        measures
     }
 
     fn apply_lane_overflow(
@@ -149,17 +214,14 @@ impl<M> Node<M> {
         typesetter: &mut Typesetter,
     ) {
         let mut giving = Vec::new();
-        let mut row_counts = Vec::with_capacity(self.children.len());
-        for (lane, child) in self.children.iter().enumerate() {
+        let mut row_counts = [0_usize; LANES];
+        for (lane, child) in self.children.iter().take(LANES).enumerate() {
             let mut rows = 0;
             child.collect_giving(lane, &mut rows, &mut giving);
-            row_counts.push(rows);
+            row_counts[lane] = rows;
         }
         giving.sort_unstable();
-        let mut left: Vec<Vec<Vec<usize>>> = row_counts
-            .into_iter()
-            .map(|rows| vec![Vec::new(); rows])
-            .collect();
+        let mut left: [Vec<Vec<usize>>; LANES] = row_counts.map(|rows| vec![Vec::new(); rows]);
         for (_, lane, row, at) in giving {
             if wanted(measures, limits) <= width {
                 break;
@@ -185,14 +247,14 @@ impl<M> Node<M> {
         if !child.has_visible_giving() {
             return current_min;
         }
-        let mut saved = Vec::new();
+        let mut saved = Flags::new();
         child.save_giving_state(&mut saved);
         child.drop_all_giving();
         child.collapse_emptied();
         child.forget_measures();
         let min_after = child.measure(Axis::Across, Some(height), typesetter).0;
         let mut cursor = 0;
-        child.restore_giving_state(&saved, &mut cursor);
+        child.restore_giving_state(saved.as_slice(), &mut cursor);
         child.collapse_emptied();
         child.forget_measures();
         let _ = child.measure(Axis::Across, Some(height), typesetter);
@@ -222,13 +284,23 @@ impl<M> Node<M> {
 
     fn apply_left_out(&mut self, left: &[Vec<usize>]) {
         let more = left.iter().any(|row| !row.is_empty());
-        let mut rows = Vec::new();
-        self.giving_rows(&mut rows);
-        for (row, dropped) in rows.into_iter().zip(left) {
-            row.leave_out(dropped, more);
-        }
+        let mut cursor = 0;
+        self.apply_left_out_rows(left, more, &mut cursor);
         self.collapse_emptied();
         self.forget_measures();
+    }
+
+    fn apply_left_out_rows(&mut self, left: &[Vec<usize>], more: bool, cursor: &mut usize) {
+        if self.holds_giving() {
+            if let Some(dropped) = left.get(*cursor) {
+                self.leave_out(dropped, more);
+            }
+            *cursor += 1;
+            return;
+        }
+        for child in &mut self.children {
+            child.apply_left_out_rows(left, more, cursor);
+        }
     }
 
     fn has_visible_giving(&self) -> bool {
@@ -241,7 +313,7 @@ impl<M> Node<M> {
         self.children.iter().any(Self::has_visible_giving)
     }
 
-    fn save_giving_state(&self, out: &mut Vec<bool>) {
+    fn save_giving_state(&self, out: &mut Flags) {
         if self.holds_giving() {
             for child in &self.children {
                 out.push(child.left_out);
@@ -284,7 +356,7 @@ impl<M> Node<M> {
         }
     }
 
-    fn collect_left_out(&self, out: &mut Vec<bool>) {
+    fn collect_left_out(&self, out: &mut Flags) {
         if self.layout.collapses {
             out.push(self.left_out);
         }
@@ -305,16 +377,6 @@ impl<M> Node<M> {
                 .children
                 .iter()
                 .any(|child| child.layout.gives_way.is_some() || child.layout.for_left_out)
-    }
-
-    fn giving_rows<'a>(&'a mut self, rows: &mut Vec<&'a mut Self>) {
-        if self.holds_giving() {
-            rows.push(self);
-            return;
-        }
-        for child in &mut self.children {
-            child.giving_rows(rows);
-        }
     }
 
     fn leave_out(&mut self, left: &[usize], more: bool) -> bool {
@@ -352,13 +414,23 @@ impl<M> Node<M> {
         }
     }
 
-    fn emptied(&mut self) -> bool {
-        let mut rows = Vec::new();
-        self.giving_rows(&mut rows);
-        !rows.is_empty()
-            && rows
-                .iter()
-                .all(|row| row.children.iter().all(|child| child.left_out))
+    fn emptied_state(&self) -> (bool, bool) {
+        if self.holds_giving() {
+            return (true, self.children.iter().all(|child| child.left_out));
+        }
+        let mut has_row = false;
+        let mut all_left_out = true;
+        for child in &self.children {
+            let (child_has, child_left_out) = child.emptied_state();
+            has_row |= child_has;
+            all_left_out &= child_left_out;
+        }
+        (has_row, all_left_out)
+    }
+
+    fn emptied(&self) -> bool {
+        let (has_row, all_left_out) = self.emptied_state();
+        has_row && all_left_out
     }
 }
 
@@ -382,7 +454,11 @@ fn wanted(measures: &[(f32, f32)], limits: &[Option<f32>]) -> f32 {
 /// each end given non-overlapping room up to it. When `middle_min_pill` is
 /// positive and remaining space cannot hold it, the middle is hidden rather
 /// than compressed narrower than a circle.
-fn centred(room: f32, measures: &[(f32, f32)], middle_min_pill: f32) -> (Vec<(f32, f32)>, bool) {
+fn centred(
+    room: f32,
+    measures: &[(f32, f32)],
+    middle_min_pill: f32,
+) -> ([(f32, f32); LANES], bool) {
     let [start, middle, end] = [0, 1, 2].map(|at| measures.get(at).copied().unwrap_or_default());
     let start_min = start.0.ceil();
     let end_min = end.0.ceil();
@@ -415,13 +491,15 @@ fn centred(room: f32, measures: &[(f32, f32)], middle_min_pill: f32) -> (Vec<(f3
     };
     let middle_at = raw_middle_at.round().clamp(min_at, max_at);
     let middle_end = (middle_at + middle_width).round().clamp(middle_at, room);
-    let spans = vec![
-        (0.0, middle_at),
-        (middle_at, middle_end),
-        (middle_end, room),
-    ]
-    .into_iter()
-    .take(measures.len())
-    .collect();
-    (spans, hide_middle)
+    (
+        [
+            (0.0, middle_at),
+            (middle_at, middle_end),
+            (middle_end, room),
+        ],
+        hide_middle,
+    )
 }
+
+#[cfg(test)]
+mod tests;
