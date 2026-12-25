@@ -6,6 +6,10 @@
 use std::{
     collections::{HashMap, HashSet},
     os::fd::AsFd,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use calloop::{PostAction, RegistrationToken};
@@ -30,6 +34,15 @@ use crate::{
     shell::output_area,
     state::State,
 };
+
+// 64 matches the portal session limit and bounds barrier scans on every pointer move.
+const MAX_SESSIONS: usize = 64;
+// 64 matches the portal barrier limit and bounds pending barrier queues per session.
+const MAX_BARRIERS: usize = 64;
+// 8 covers concurrent EIS receiver connections per session while bounding socket FDs.
+const MAX_RECEIVERS_PER_SESSION: usize = 8;
+// 64 bounds total EIS receiver socket FDs and calloop sources across all sessions.
+const MAX_RECEIVERS: usize = 64;
 
 #[derive(Debug, Default)]
 pub struct InputCapture {
@@ -56,12 +69,16 @@ impl InputCapture {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SessionId(u64);
 
+#[derive(Debug, Clone, Copy)]
+struct SessionSlot(Option<SessionId>);
+
 #[derive(Debug)]
 struct Session {
     resource: MeridianInputCaptureSessionV1,
     capabilities: Capability,
     /// Given since the barriers were last committed.
     pending: Vec<Asked>,
+    pending_overflowed: bool,
     barriers: Vec<Barrier>,
     enabled: bool,
     receivers: Vec<Receiver>,
@@ -156,6 +173,7 @@ fn barrier(
 struct Receiver {
     id: u64,
     token: RegistrationToken,
+    alive: Arc<AtomicBool>,
     connection: Option<Connection>,
     seat: Option<Seat>,
     devices: Vec<Device>,
@@ -346,6 +364,30 @@ impl State {
         true
     }
 
+    fn queue_barrier(
+        &mut self,
+        session: Option<SessionId>,
+        resource: &MeridianInputCaptureSessionV1,
+        asked: Asked,
+    ) {
+        let Some(session) = session.and_then(|id| self.input_capture.sessions.get_mut(&id)) else {
+            resource.barrier_refused(asked.0);
+            return;
+        };
+        if session.pending.len() >= MAX_BARRIERS {
+            if !session.pending_overflowed {
+                session.pending_overflowed = true;
+                tracing::warn!(
+                    limit = MAX_BARRIERS,
+                    "input capture pending barrier limit reached"
+                );
+            }
+            resource.barrier_refused(asked.0);
+            return;
+        }
+        session.pending.push(asked);
+    }
+
     fn commit_barriers(&mut self, id: SessionId) {
         if self
             .input_capture
@@ -361,6 +403,7 @@ impl State {
         };
         session.enabled = false;
         session.barriers.clear();
+        session.pending_overflowed = false;
         for (barrier_id, a, b) in std::mem::take(&mut session.pending) {
             match barrier(barrier_id, a, b, &outputs) {
                 Some(barrier) => session.barriers.push(barrier),
@@ -389,35 +432,61 @@ impl State {
         }
     }
 
-    fn capture_connect(&mut self, session: SessionId) {
-        let Some(resource) = self
-            .input_capture
-            .sessions
-            .get(&session)
-            .map(|held| held.resource.clone())
-        else {
+    fn prune_dead_receivers(&mut self) {
+        for held in self.input_capture.sessions.values_mut() {
+            held.receivers
+                .retain(|receiver| receiver.alive.load(Ordering::Relaxed));
+        }
+    }
+
+    fn capture_connect(
+        &mut self,
+        session: Option<SessionId>,
+        resource: &MeridianInputCaptureSessionV1,
+    ) {
+        self.prune_dead_receivers();
+        let Some(session) = session else {
+            resource.failed();
             return;
         };
+        let total_receivers: usize = self
+            .input_capture
+            .sessions
+            .values()
+            .map(|held| held.receivers.len())
+            .sum();
+        let Some(held) = self.input_capture.sessions.get(&session) else {
+            resource.failed();
+            return;
+        };
+        if held.receivers.len() >= MAX_RECEIVERS_PER_SESSION || total_receivers >= MAX_RECEIVERS {
+            tracing::warn!(
+                per_session = MAX_RECEIVERS_PER_SESSION,
+                total = MAX_RECEIVERS,
+                "input capture receiver limit reached"
+            );
+            resource.failed();
+            return;
+        }
         self.input_capture.next += 1;
         let id = self.input_capture.next;
-        let Some((token, theirs)) =
-            open_connection(&self.loop_handle, move |event, connection, state| {
-                state.receiver_event(session, id, connection, event)
-            })
-        else {
+        let Some(opened) = open_connection(&self.loop_handle, move |event, connection, state| {
+            state.receiver_event(session, id, connection, event)
+        }) else {
             resource.failed();
             return;
         };
         if let Some(held) = self.input_capture.sessions.get_mut(&session) {
             held.receivers.push(Receiver {
                 id,
-                token,
+                token: opened.token,
+                alive: opened.alive,
                 connection: None,
                 seat: None,
                 devices: Vec::new(),
             });
         }
-        resource.connection(theirs.as_fd());
+        resource.connection(opened.peer.as_fd());
     }
 
     fn receiver_event(
@@ -543,7 +612,9 @@ impl State {
                     connection.disconnected(eis::connection::DisconnectReason::Disconnected, None);
                     let _ = connection.flush();
                 }
-                self.loop_handle.remove(receiver.token);
+                if receiver.alive.load(Ordering::Relaxed) {
+                    self.loop_handle.remove(receiver.token);
+                }
             }
         }
     }
@@ -589,19 +660,25 @@ impl Requests<MeridianInputCaptureV1> for Manager {
         data_init: &mut DataInit<'_, State>,
     ) {
         if let meridian_input_capture_v1::Request::CreateSession { id, capabilities } = request {
+            if state.input_capture.sessions.len() >= MAX_SESSIONS {
+                tracing::warn!(limit = MAX_SESSIONS, "input capture session limit reached");
+                data_init.init(id, SessionSlot(None));
+                return;
+            }
             let capabilities = match capabilities {
                 WEnum::Value(capabilities) => capabilities,
                 WEnum::Unknown(bits) => Capability::from_bits_truncate(bits),
             };
             state.input_capture.next += 1;
             let session = SessionId(state.input_capture.next);
-            let resource = data_init.init(id, session);
+            let resource = data_init.init(id, SessionSlot(Some(session)));
             state.input_capture.sessions.insert(
                 session,
                 Session {
                     resource,
                     capabilities,
                     pending: Vec::new(),
+                    pending_overflowed: false,
                     barriers: Vec::new(),
                     enabled: false,
                     receivers: Vec::new(),
@@ -611,12 +688,12 @@ impl Requests<MeridianInputCaptureV1> for Manager {
     }
 }
 
-impl Requests<MeridianInputCaptureSessionV1> for SessionId {
+impl Requests<MeridianInputCaptureSessionV1> for SessionSlot {
     fn request(
         &self,
         state: &mut State,
         _client: &Client,
-        _resource: &MeridianInputCaptureSessionV1,
+        resource: &MeridianInputCaptureSessionV1,
         request: meridian_input_capture_session_v1::Request,
         _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, State>,
@@ -629,29 +706,42 @@ impl Requests<MeridianInputCaptureSessionV1> for SessionId {
                 y1,
                 x2,
                 y2,
-            } => {
-                if let Some(session) = state.input_capture.sessions.get_mut(self) {
-                    session
-                        .pending
-                        .push((barrier_id, (x1, y1).into(), (x2, y2).into()));
-                }
-            }
-            Request::CommitBarriers => state.commit_barriers(*self),
+            } => state.queue_barrier(
+                self.0,
+                resource,
+                (barrier_id, (x1, y1).into(), (x2, y2).into()),
+            ),
+            Request::CommitBarriers => match self.0 {
+                Some(id) => state.commit_barriers(id),
+                None => resource.barriers_done(),
+            },
             Request::Enable => {
-                if let Some(session) = state.input_capture.sessions.get_mut(self) {
+                if let Some(id) = self.0
+                    && let Some(session) = state.input_capture.sessions.get_mut(&id)
+                {
                     session.enabled = true;
                 }
             }
-            Request::Disable => state.disable_capture(*self),
-            Request::Release { activation_id } => state.release_capture(*self, activation_id, None),
+            Request::Disable => {
+                if let Some(id) = self.0 {
+                    state.disable_capture(id);
+                }
+            }
+            Request::Release { activation_id } => {
+                if let Some(id) = self.0 {
+                    state.release_capture(id, activation_id, None);
+                }
+            }
             Request::ReleaseAt {
                 activation_id,
                 x,
                 y,
             } => {
-                state.release_capture(*self, activation_id, Some((x, y).into()));
+                if let Some(id) = self.0 {
+                    state.release_capture(id, activation_id, Some((x, y).into()));
+                }
             }
-            Request::Connect => state.capture_connect(*self),
+            Request::Connect => state.capture_connect(self.0, resource),
             _ => {}
         }
     }
@@ -662,7 +752,9 @@ impl Requests<MeridianInputCaptureSessionV1> for SessionId {
         _client: ClientId,
         _resource: &MeridianInputCaptureSessionV1,
     ) {
-        state.end_capture_session(*self);
+        if let Some(id) = self.0 {
+            state.end_capture_session(id);
+        }
     }
 }
 

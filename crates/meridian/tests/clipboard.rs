@@ -115,6 +115,29 @@ fn a_window_copying_in_countless_types_is_offered_the_first_few_hundred() {
 }
 
 #[test]
+fn a_window_copying_an_oversized_mime_type_drops_it_and_keeps_valid_ones() {
+    let session = Session::start();
+    let (client, window) = session.open_window(Solid::new("writer", 0x3584E4).with_input());
+    session.settle();
+    let (x, y) = window.center();
+    session.click(x, y);
+    let Heard::Pressed { serial } = client
+        .heard()
+        .wait_for("the click", |heard| matches!(heard, Heard::Pressed { .. }))
+    else {
+        unreachable!()
+    };
+    let surface = surface(&client);
+    let offers = window_offers(&surface);
+    let valid_at_limit = format!("text/{}", "a".repeat(251));
+    let oversized = format!("text/{}", "a".repeat(252));
+    let mime_types = vec![oversized, valid_at_limit.clone(), "text/plain".to_owned()];
+    let _copied = window_copy_as(&surface, "copied", &mime_types, serial);
+    let offered = offers.wait_for("the types offered", |offered| !offered.is_empty());
+    assert_eq!(offered, vec![valid_at_limit, "text/plain".to_owned()]);
+}
+
+#[test]
 fn a_window_copying_for_input_it_was_never_sent_is_refused() {
     let session = Session::start();
     let (client, window) = session.open_window(Solid::new("writer", 0x3584E4).with_input());

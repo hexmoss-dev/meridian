@@ -21,7 +21,7 @@ use wayland_protocols::{
 };
 use wayland_protocols_wlr::data_control::v1::server::zwlr_data_control_source_v1::ZwlrDataControlSourceV1;
 use wayland_server::{
-    DisplayHandle, Resource,
+    Client, DisplayHandle, Resource,
     backend::ClientId,
     protocol::{
         wl_data_device::WlDataDevice, wl_data_device_manager::DndAction,
@@ -35,6 +35,27 @@ use crate::{state::State, xwayland::wm::Selection};
 /// is relayed to the client with the keyboard, to every clipboard manager
 /// and to X11 apps on every change, and real sources offer a few dozen.
 pub const MAX_TYPES: usize = 256;
+/// The longest MIME type a source accepts, in bytes; standard media types and
+/// parameters fit within 256 bytes.
+pub const MAX_MIME_TYPE_BYTES: usize = 256;
+// 16 lets a client and embedded toolkits bind multiple selection devices while
+// bounding per-client offer fanout on focus changes and drags.
+pub(super) const MAX_DEVICES_PER_CLIENT: usize = 16;
+// 256 covers concurrent Wayland clients while bounding focus-change and
+// selection-broadcast scans.
+pub(super) const MAX_DEVICES: usize = 256;
+
+pub(super) fn can_register_device<R: Resource>(devices: &[R], client: &Client) -> bool {
+    if devices.len() >= MAX_DEVICES {
+        return false;
+    }
+    let client_id = client.id();
+    devices
+        .iter()
+        .filter(|device| device.client().is_some_and(|owner| owner.id() == client_id))
+        .count()
+        < MAX_DEVICES_PER_CLIENT
+}
 
 pub fn create_globals(display: &DisplayHandle) {
     data_device::create_global(display);
@@ -182,6 +203,7 @@ impl Offered {
     fn add(&self, mime_type: String) -> bool {
         let mut offering = self.lock();
         if !offering.used
+            && mime_type.len() <= MAX_MIME_TYPE_BYTES
             && offering.mime_types.len() < MAX_TYPES
             && !offering.mime_types.contains(&mime_type)
         {
@@ -230,11 +252,16 @@ impl State {
     }
 
     pub(crate) fn x11_set_selection(&mut self, selection: Selection, mime_types: Vec<String>) {
+        let bounded: Arc<[String]> = mime_types
+            .into_iter()
+            .filter(|mime_type| mime_type.len() <= MAX_MIME_TYPE_BYTES)
+            .take(MAX_TYPES)
+            .collect();
         self.set_selection(
             selection,
             Some(Held {
                 holder: Holder::X11,
-                mime_types: mime_types.into(),
+                mime_types: bounded,
             }),
         );
     }
@@ -324,3 +351,6 @@ fn send(holder: &Holder, mime_type: String, fd: BorrowedFd<'_>) {
         Holder::X11 => {}
     }
 }
+
+#[cfg(test)]
+mod tests;

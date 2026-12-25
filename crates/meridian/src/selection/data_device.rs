@@ -70,7 +70,7 @@ impl Requests<WlDataDeviceManager> for Manager {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         _resource: &WlDataDeviceManager,
         request: wl_data_device_manager::Request,
         display: &DisplayHandle,
@@ -81,8 +81,17 @@ impl Requests<WlDataDeviceManager> for Manager {
                 data_init.init(id, Offered::default());
             }
             wl_data_device_manager::Request::GetDataDevice { id, seat: _ } => {
-                let device = data_init.init(id, DataDevice);
                 let selections = &mut state.selections;
+                if !super::can_register_device(&selections.data_devices, client) {
+                    tracing::warn!(
+                        per_client = super::MAX_DEVICES_PER_CLIENT,
+                        total = super::MAX_DEVICES,
+                        "data device limit reached"
+                    );
+                    data_init.init(id, DataDevice(false));
+                    return;
+                }
+                let device = data_init.init(id, DataDevice(true));
                 if selections.focused(&device) {
                     offer_selection(display, &device, &selections.clipboard);
                 }
@@ -94,7 +103,7 @@ impl Requests<WlDataDeviceManager> for Manager {
 }
 
 #[derive(Debug)]
-struct DataDevice;
+struct DataDevice(bool);
 
 impl Requests<WlDataDevice> for DataDevice {
     fn request(
@@ -106,6 +115,20 @@ impl Requests<WlDataDevice> for DataDevice {
         _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, State>,
     ) {
+        if !self.0 {
+            if let wl_data_device::Request::StartDrag {
+                source: Some(source),
+                ..
+            }
+            | wl_data_device::Request::SetSelection {
+                source: Some(source),
+                ..
+            } = request
+            {
+                source.cancelled();
+            }
+            return;
+        }
         match request {
             wl_data_device::Request::StartDrag {
                 source,
@@ -145,10 +168,12 @@ impl Requests<WlDataDevice> for DataDevice {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &WlDataDevice) {
-        state
-            .selections
-            .data_devices
-            .retain(|device| device != resource);
+        if self.0 {
+            state
+                .selections
+                .data_devices
+                .retain(|device| device != resource);
+        }
     }
 }
 
