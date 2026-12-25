@@ -50,7 +50,15 @@ pub struct Dock {
     managers: Vec<(MeridianWindowBoxesV1, Option<Rectangle<i32, Logical>>)>,
     boxes: Vec<WindowBox>,
     icons: Vec<WindowIcon>,
+    pending_previews: Vec<PendingPreview>,
     next_buffer: u32,
+}
+
+#[derive(Debug)]
+struct PendingPreview {
+    window: WindowId,
+    minimizations: u64,
+    readback: meridian_vulkan::Readback,
 }
 
 #[derive(Debug)]
@@ -107,11 +115,18 @@ impl Dock {
         display.create_global::<State, MeridianWindowIconsV1, _>(ICONS_VERSION, IconsGlobal);
         Self::default()
     }
+
+    pub(crate) fn has_pending_previews(&self) -> bool {
+        !self.pending_previews.is_empty()
+    }
 }
 
 impl State {
     pub(crate) fn publish_dock(&mut self) {
-        if self.dock.managers.is_empty() && self.dock.boxes.is_empty() && self.dock.icons.is_empty()
+        if self.dock.managers.is_empty()
+            && self.dock.boxes.is_empty()
+            && self.dock.icons.is_empty()
+            && self.dock.pending_previews.is_empty()
         {
             return;
         }
@@ -144,8 +159,59 @@ impl State {
             });
             self.dock.boxes = boxes;
         }
+        self.poll_pending_previews();
         if !self.dock.icons.is_empty() {
             self.publish_dock_icons();
+        }
+    }
+
+    fn poll_pending_previews(&mut self) {
+        if self.dock.pending_previews.is_empty() {
+            return;
+        }
+        if self.dock.icons.is_empty() || self.backend.gpu().renderer.device_lost() {
+            self.dock.pending_previews.clear();
+            return;
+        }
+        let kept_out = self.shell.kept_out();
+        let pending = std::mem::take(&mut self.dock.pending_previews);
+        for item in pending {
+            let subscribed = self
+                .dock
+                .icons
+                .iter()
+                .any(|icon| icon.window == item.window);
+            let active = subscribed
+                && !kept_out.contains(&item.window)
+                && self.shell.window(item.window).is_some_and(|window| {
+                    window.minimized && window.minimizations == item.minimizations
+                });
+            if !active {
+                continue;
+            }
+            match item.readback.ready() {
+                Ok(true) => {
+                    if let Some(preview) =
+                        crate::backend::Gpu::finish_readback(&item.readback).map(Arc::new)
+                    {
+                        if let Some(window) = self.shell.window_mut(item.window) {
+                            window.preview = Some(preview);
+                        }
+                    } else {
+                        self.mark_previewed(item.window, item.minimizations);
+                    }
+                }
+                Ok(false) => self.dock.pending_previews.push(item),
+                Err(_) => self.mark_previewed(item.window, item.minimizations),
+            }
+        }
+    }
+
+    fn mark_previewed(&mut self, id: WindowId, minimizations: u64) {
+        for window_icon in &mut self.dock.icons {
+            if window_icon.window == id && window_icon.previewed < minimizations {
+                window_icon.previewed = minimizations;
+            }
         }
     }
 
@@ -204,14 +270,76 @@ impl State {
             window_icon.drawn = commits;
             return;
         }
-        window_icon.previewed = minimizations;
-        if let Some(preview) = self.ensure_preview(window_icon.window, size) {
-            send_image(&preview, |fd, width, height, stride| {
+        if let Some(existing) = self
+            .shell
+            .window(window_icon.window)
+            .and_then(|window| window.preview.clone())
+        {
+            window_icon.previewed = minimizations;
+            send_image(&existing, |fd, width, height, stride| {
                 window_icon.resource.preview(fd, width, height, stride);
             });
+            return;
+        }
+        if self
+            .dock
+            .pending_previews
+            .iter()
+            .any(|item| item.window == window_icon.window && item.minimizations == minimizations)
+        {
+            return;
+        }
+        let Some(readback) = self.start_preview_readback(window_icon.window, size) else {
+            window_icon.previewed = minimizations;
+            return;
+        };
+        match readback.ready() {
+            Ok(true) => {
+                window_icon.previewed = minimizations;
+                if let Some(preview) = crate::backend::Gpu::finish_readback(&readback).map(Arc::new)
+                {
+                    if let Some(window) = self.shell.window_mut(window_icon.window) {
+                        window.preview = Some(Arc::clone(&preview));
+                    }
+                    send_image(&preview, |fd, width, height, stride| {
+                        window_icon.resource.preview(fd, width, height, stride);
+                    });
+                }
+            }
+            Ok(false) => {
+                self.dock.pending_previews.push(PendingPreview {
+                    window: window_icon.window,
+                    minimizations,
+                    readback,
+                });
+            }
+            Err(_) => window_icon.previewed = minimizations,
         }
     }
 
+    fn start_preview_readback(
+        &mut self,
+        id: WindowId,
+        size: Size<i32, Logical>,
+    ) -> Option<meridian_vulkan::Readback> {
+        let backdrop = self.shell.desktop.look.wallpaper.primary;
+        let from_lamp = self
+            .shell
+            .window(id)
+            .and_then(|window| window.lamp.as_ref())
+            .and_then(|lamp| {
+                self.backend
+                    .gpu_mut()
+                    .start_picture_from_snapshot(lamp.snapshot(), size, backdrop)
+            });
+        from_lamp.or_else(|| {
+            self.backend
+                .gpu_mut()
+                .start_picture(&mut self.shell, id, size)
+        })
+    }
+
+    #[cfg(test)]
     fn ensure_preview(&mut self, id: WindowId, size: Size<i32, Logical>) -> Option<Arc<Image>> {
         if let Some(existing) = self
             .shell
@@ -221,15 +349,8 @@ impl State {
             return Some(existing);
         }
         let preview = self
-            .shell
-            .window(id)
-            .and_then(|window| window.lamp.as_ref())
-            .and_then(|lamp| {
-                self.backend
-                    .gpu_mut()
-                    .picture_from_snapshot(lamp.snapshot(), size)
-            })
-            .or_else(|| self.backend.gpu_mut().picture(&mut self.shell, id, size))
+            .start_preview_readback(id, size)
+            .and_then(|readback| crate::backend::Gpu::finish_readback(&readback))
             .map(Arc::new);
         if let Some(window) = self.shell.window_mut(id) {
             window.preview.clone_from(&preview);
@@ -432,6 +553,7 @@ impl State {
             }
             None => return false,
         };
+        let backdrop = self.shell.desktop.look.wallpaper.primary;
         let buffer = &mut window_icon.live[free];
         let drawn = reuse_lamp
             .then(|| {
@@ -441,9 +563,12 @@ impl State {
                     .lamp
                     .as_ref()?
                     .snapshot();
-                self.backend
-                    .gpu_mut()
-                    .draw_snapshot_picture_into(snapshot, size, &buffer.dmabuf)
+                self.backend.gpu_mut().draw_snapshot_picture_into(
+                    snapshot,
+                    size,
+                    backdrop,
+                    &buffer.dmabuf,
+                )
             })
             .flatten()
             .or_else(|| {
@@ -463,6 +588,7 @@ impl State {
     }
 
     pub(crate) fn take_preview(&mut self, id: WindowId) {
+        self.dock.pending_previews.retain(|item| item.window != id);
         if let Some(window) = self.shell.window_mut(id) {
             window.minimizations += 1;
             window.preview = None;

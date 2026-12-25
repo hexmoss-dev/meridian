@@ -426,3 +426,152 @@ fn ssd_titlebar_horizontal_kind_resize_does_not_retypeset_every_frame() {
     drop((state, event_loop));
     client.join().expect("client");
 }
+
+fn lower_has_chrome(state: &mut State, output: &Output, lower_id: WindowId) -> bool {
+    let now = Instant::now();
+    let painted = {
+        let gpu = state.backend.gpu_mut();
+        output_elements(
+            &mut gpu.renderer,
+            &gpu.assets,
+            output,
+            &Target::SDR,
+            &mut state.shell,
+            now,
+            false,
+            None,
+        )
+    };
+    has_chrome(
+        &painted.elements,
+        state.shell.window(lower_id).expect("lower"),
+    )
+}
+
+#[test]
+fn live_tiled_seam_drag_culls_occluded_window_within_drawn_intersection_without_overestimating() {
+    use crate::{grabs::Edges, settings::TileGaps};
+
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.behaviour.tile_gaps = TileGaps { inner: 0, outer: 0 };
+    let (lower_id, lower_client) = spawn_window(&mut state, &mut event_loop, (240, 180), "Lower");
+    let (upper_id, upper_client) = spawn_window(&mut state, &mut event_loop, (640, 800), "Upper");
+
+    state.tile(upper_id, &output, Tile::LEFT);
+    turn_until(&mut state, &mut event_loop, |state| {
+        state
+            .shell
+            .window(upper_id)
+            .is_some_and(|w| w.asked_content().is_some() && w.drawn_as_asked())
+    });
+
+    // Active shrinking seam drag (!drawn_as_asked): drawn width 640, asked 420.
+    state.shell.window_mut(lower_id).expect("lower").location = (40, 80).into();
+    state
+        .shell
+        .window_mut(upper_id)
+        .expect("upper")
+        .ask_size(Some((420, 800).into()));
+    let upper = state.shell.window(upper_id).expect("upper");
+    assert!(upper.asked_content().is_some() && !upper.drawn_as_asked());
+    assert!(
+        !lower_has_chrome(&mut state, &output, lower_id),
+        "window strictly inside clipped drawn intersection during shrinking seam drag must be culled"
+    );
+
+    // Lower extending past clipped asked width 420 must not be culled.
+    state.shell.window_mut(lower_id).expect("lower").location = (300, 80).into();
+    assert!(
+        lower_has_chrome(&mut state, &output, lower_id),
+        "window extending past clipped asked edge must not be culled during shrinking seam drag"
+    );
+
+    // Active growing seam drag (!drawn_as_asked): drawn width 640, asked 900.
+    state
+        .shell
+        .window_mut(upper_id)
+        .expect("upper")
+        .ask_size(Some((900, 800).into()));
+    state.shell.window_mut(lower_id).expect("lower").location = (500, 80).into();
+    assert!(
+        lower_has_chrome(&mut state, &output, lower_id),
+        "window extending past actual drawn width must not be culled during growing seam drag"
+    );
+    state.shell.window_mut(lower_id).expect("lower").location = (40, 80).into();
+    assert!(
+        !lower_has_chrome(&mut state, &output, lower_id),
+        "window strictly inside actual drawn width during growing seam drag must be culled"
+    );
+
+    // Top-edge shrink with SSD titlebar clips a gap below the old titlebar position.
+    let upper_frame = state.shell.window(upper_id).expect("upper").frame();
+    {
+        let upper = state.shell.window_mut(upper_id).expect("upper");
+        upper.decorated = true;
+        let titlebar = upper.titlebar_height();
+        upper.resize_anchor = Some((
+            Edges {
+                top: true,
+                ..Edges::default()
+            },
+            upper_frame,
+        ));
+        upper.ask_size(Some(
+            (640, (upper_frame.size.h - titlebar - 160).max(1)).into(),
+        ));
+    }
+    state.shell.window_mut(lower_id).expect("lower").location = (40, 140).into();
+    assert!(
+        lower_has_chrome(&mut state, &output, lower_id),
+        "window exposed in clipped top-edge shrink band below SSD titlebar must not be culled"
+    );
+
+    drop((state, event_loop));
+    lower_client.join().expect("lower client");
+    upper_client.join().expect("upper client");
+}
+
+#[test]
+fn adjacent_zero_gap_tiles_jointly_cull_straddling_lower_window() {
+    use crate::settings::TileGaps;
+
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.behaviour.tile_gaps = TileGaps { inner: 0, outer: 0 };
+    let (lower_id, lower_client) = spawn_window(&mut state, &mut event_loop, (300, 200), "Lower");
+    let (left_id, left_client) = spawn_window(&mut state, &mut event_loop, (640, 800), "Left");
+    let (right_id, right_client) = spawn_window(&mut state, &mut event_loop, (640, 800), "Right");
+
+    // Straddles the x=640 seam between Left (0..640) and Right (640..1280).
+    state.shell.window_mut(lower_id).expect("lower").location = (490, 100).into();
+    state.tile(left_id, &output, Tile::LEFT);
+    state.tile(right_id, &output, Tile::RIGHT);
+    turn_until(&mut state, &mut event_loop, |state| {
+        [left_id, right_id].into_iter().all(|id| {
+            state
+                .shell
+                .window(id)
+                .is_some_and(|w| w.asked_content().is_some() && w.drawn_as_asked())
+        })
+    });
+
+    assert!(
+        !lower_has_chrome(&mut state, &output, lower_id),
+        "window straddling two flush zero-gap opaque tiles must emit zero border or shadow"
+    );
+
+    // Shrinking Left to 600 exposes x=600..640 over Lower -> must not cull across the gap.
+    state
+        .shell
+        .window_mut(left_id)
+        .expect("left")
+        .ask_size(Some((600, 800).into()));
+    assert!(
+        lower_has_chrome(&mut state, &output, lower_id),
+        "window visible through exposed seam gap between tiles must not be culled"
+    );
+
+    drop((state, event_loop));
+    lower_client.join().expect("lower client");
+    left_client.join().expect("left client");
+    right_client.join().expect("right client");
+}

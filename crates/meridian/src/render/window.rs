@@ -132,25 +132,8 @@ impl Painter<'_> {
         if framing.pose.alpha < 1.0 || self.rounded.is_some() {
             return;
         }
-        let (cover_frame, cover_content) = match window.asked_content().filter(|_| in_place) {
-            Some(asked) => {
-                if !window.drawn_as_asked() {
-                    return;
-                }
-                let asked_f = asked.to_f64();
-                let Some(content) = framing.content.intersection(asked_f) else {
-                    return;
-                };
-                let asked_frame = Rectangle::new(
-                    asked_f.loc - Point::from((0.0, framing.titlebar)),
-                    Size::from((asked_f.size.w, asked_f.size.h + framing.titlebar)),
-                );
-                let Some(frame) = framing.pose.frame.intersection(asked_frame) else {
-                    return;
-                };
-                (frame, content)
-            }
-            None => (framing.pose.frame, framing.content),
+        let Some((cover_frame, cover_content)) = cover_region(window, framing, in_place) else {
+            return;
         };
         let radius = framing.radius() * self.place.scale.x;
         let elements = &self.elements[surfaces_start..];
@@ -694,33 +677,115 @@ pub(super) fn window_covers_interior(
     Rectangle::subtract_rects_many(uncut, opaque).is_empty()
 }
 
+fn cover_region(
+    window: &Window,
+    framing: &Framing,
+    in_place: bool,
+) -> Option<(Rectangle<f64, Logical>, Rectangle<f64, Logical>)> {
+    let Some(asked) = window.asked_content().filter(|_| in_place) else {
+        return Some((framing.pose.frame, framing.content));
+    };
+    let content = framing.content.intersection(asked.to_f64())?;
+    // Include the SSD titlebar only when it sits flush over the clipped
+    // content; top-edge shrinks clip a gap below the old titlebar position.
+    let titlebar_flush =
+        framing.titlebar > 0.0 && (content.loc.y - framing.content.loc.y).abs() <= 0.5;
+    let frame = if titlebar_flush {
+        Rectangle::new(
+            Point::from((content.loc.x, framing.pose.frame.loc.y)),
+            Size::from((content.size.w, content.size.h + framing.titlebar)),
+        )
+    } else {
+        content
+    };
+    Some((frame, content))
+}
+
+fn single_frame_covers(
+    lower: Rectangle<f64, Logical>,
+    lower_radius: f64,
+    upper: Rectangle<f64, Logical>,
+    upper_radius: f64,
+) -> bool {
+    const EPS: f64 = 0.5;
+    let l_right = lower.loc.x + lower.size.w;
+    let l_bottom = lower.loc.y + lower.size.h;
+    let u_right = upper.loc.x + upper.size.w;
+    let u_bottom = upper.loc.y + upper.size.h;
+    if upper.loc.x > lower.loc.x + EPS
+        || upper.loc.y > lower.loc.y + EPS
+        || u_right < l_right - EPS
+        || u_bottom < l_bottom - EPS
+    {
+        return false;
+    }
+    if upper_radius <= lower_radius + EPS {
+        return true;
+    }
+    let near_left = lower.loc.x < upper.loc.x + upper_radius - EPS;
+    let near_right = l_right > u_right - upper_radius + EPS;
+    let near_top = lower.loc.y < upper.loc.y + upper_radius - EPS;
+    let near_bottom = l_bottom > u_bottom - upper_radius + EPS;
+    !((near_top || near_bottom) && (near_left || near_right))
+}
+
+fn cover_opaque_rects(
+    upper: Rectangle<f64, Logical>,
+    upper_radius: f64,
+) -> [Option<Rectangle<i32, Logical>>; 2] {
+    const EPS: f64 = 0.5;
+    let left = upper.loc.x.ceil();
+    let top = upper.loc.y.ceil();
+    let right = (upper.loc.x + upper.size.w).floor();
+    let bottom = (upper.loc.y + upper.size.h).floor();
+    let box_i32 = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        (x1 > x0 && y1 > y0).then(|| {
+            Rectangle::new(
+                (x0 as i32, y0 as i32).into(),
+                ((x1 - x0) as i32, (y1 - y0) as i32).into(),
+            )
+        })
+    };
+    if upper_radius <= EPS {
+        return [box_i32(left, top, right, bottom), None];
+    }
+    let shorter = upper.size.w.min(upper.size.h) / 2.0;
+    let round = (upper_radius.clamp(0.0, shorter) * f64::from(meridian_style::CONTINUOUS))
+        .min(shorter)
+        .ceil();
+    [
+        box_i32(left + round, top, right - round, bottom),
+        box_i32(left, top + round, right, bottom - round),
+    ]
+}
+
 pub(super) fn frame_covered_by(
     lower: Rectangle<f64, Logical>,
     lower_radius: f64,
     covers: &[(Rectangle<f64, Logical>, f64)],
 ) -> bool {
-    const EPS: f64 = 0.5;
-    covers.iter().any(|&(upper, upper_radius)| {
-        let l_right = lower.loc.x + lower.size.w;
-        let l_bottom = lower.loc.y + lower.size.h;
-        let u_right = upper.loc.x + upper.size.w;
-        let u_bottom = upper.loc.y + upper.size.h;
-        if upper.loc.x > lower.loc.x + EPS
-            || upper.loc.y > lower.loc.y + EPS
-            || u_right < l_right - EPS
-            || u_bottom < l_bottom - EPS
-        {
-            return false;
-        }
-        if upper_radius <= lower_radius + EPS {
-            return true;
-        }
-        let near_left = lower.loc.x < upper.loc.x + upper_radius - EPS;
-        let near_right = l_right > u_right - upper_radius + EPS;
-        let near_top = lower.loc.y < upper.loc.y + upper_radius - EPS;
-        let near_bottom = l_bottom > u_bottom - upper_radius + EPS;
-        !((near_top || near_bottom) && (near_left || near_right))
-    })
+    if covers
+        .iter()
+        .any(|&(upper, upper_radius)| single_frame_covers(lower, lower_radius, upper, upper_radius))
+    {
+        return true;
+    }
+    if covers.len() < 2 {
+        return false;
+    }
+    let left = lower.loc.x.floor() as i32;
+    let top = lower.loc.y.floor() as i32;
+    let right = (lower.loc.x + lower.size.w).ceil() as i32;
+    let bottom = (lower.loc.y + lower.size.h).ceil() as i32;
+    if right <= left || bottom <= top {
+        return true;
+    }
+    let target = Rectangle::new((left, top).into(), (right - left, bottom - top).into());
+    let opaque = covers
+        .iter()
+        .flat_map(|&(upper, upper_radius)| cover_opaque_rects(upper, upper_radius))
+        .flatten();
+    Rectangle::subtract_rects_many([target], opaque).is_empty()
 }
 
 fn covers_most(surface: Rectangle<i32, Physical>, content: Rectangle<i32, Physical>) -> bool {

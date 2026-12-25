@@ -1,7 +1,8 @@
 use anyhow::Context;
 use gbm::BufferObjectFlags;
 use meridian_kms::{Format, MOD_LINEAR, drm::buffer::DrmFourcc};
-use meridian_vulkan::Texture;
+use meridian_renderer::glass::pane::Contrast;
+use meridian_vulkan::{Readback, Region, Texture};
 use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
 
 use super::{Gpu, glass_surfaces, warn_gpu};
@@ -12,7 +13,8 @@ use crate::{
     outputs::Output,
     render::{
         OutputElement,
-        snapshot::{self, Resized, Snapshot},
+        rounded::{Radii, RoundedRect},
+        snapshot::{self, BackdropPane, Resized, Snapshot},
     },
     renderer, scene,
     shell::output_area,
@@ -222,24 +224,20 @@ impl Gpu {
             .ok()
     }
 
-    /// Downsamples `snapshot`'s window frame (excluding shadow margins) into
-    /// an RGBA image `size` large, returning `None` when `snapshot` has
-    /// punched-out live-backdrop holes.
-    pub fn picture_from_snapshot(
+    /// Starts an asynchronous downsample and readback of `snapshot`'s window
+    /// frame (excluding shadow margins) at `size`, compositing any punched-out
+    /// `behind_window` glass panes over `backdrop` without waiting on the GPU.
+    pub fn start_picture_from_snapshot(
         &mut self,
         snapshot: &Snapshot,
         size: Size<i32, Logical>,
-    ) -> Option<Image> {
-        let src = snapshot_frame_src(snapshot)?;
+        backdrop: [f32; 4],
+    ) -> Option<Readback> {
+        let region = read_region(size)?;
         let texture =
             renderer::texture(&mut self.renderer, "window picture", (size.w, size.h)).ok()?;
-        self.blit_snapshot_frame(snapshot.texture(), src, size, &texture)?;
-        renderer::read(
-            &mut self.renderer,
-            &texture,
-            Rectangle::from_size((size.w, size.h).into()),
-        )
-        .ok()
+        self.blit_snapshot_frame(snapshot, size, backdrop, &texture, false)?;
+        self.renderer.read(&texture, region).ok()
     }
 
     /// Downsamples `snapshot`'s window frame directly into a client's dmabuf
@@ -248,63 +246,93 @@ impl Gpu {
         &mut self,
         snapshot: &Snapshot,
         size: Size<i32, Logical>,
+        backdrop: [f32; 4],
         dmabuf: &Dmabuf,
     ) -> Option<()> {
-        let src = snapshot_frame_src(snapshot)?;
         let target = self
             .target(dmabuf)
             .inspect_err(|error| warn_gpu("a picture's buffer cannot be drawn into", error))
             .ok()?;
-        self.blit_snapshot_frame(snapshot.texture(), src, size, &target)
+        self.blit_snapshot_frame(snapshot, size, backdrop, &target, true)
     }
 
-    fn blit_snapshot_frame(
-        &mut self,
-        source: &Texture,
-        src: Rectangle<f64, Buffer>,
-        size: Size<i32, Logical>,
-        target: &Texture,
-    ) -> Option<()> {
-        let target_size: Size<i32, Physical> = (size.w, size.h).into();
-        let element = scene::Element::new(
-            scene::Id::new(),
-            Rectangle::from_size(target_size),
-            scene::Draw::Texture(scene::Sampled {
-                image: source.clone(),
-                src,
-                transform: Transform::Normal,
-                content: None,
-            }),
-        );
-        scene::draw_into(
-            &mut self.renderer,
-            target,
-            vec![element],
-            target_size,
-            Transform::Normal,
-            [0.0; 4],
-        )
-        .inspect_err(|error| warn_gpu("could not downsample a window snapshot", error))
-        .is_ok()
-        .then_some(())
-    }
-
-    /// A picture of a window as it is, titlebar and all, this size.
-    pub fn picture(
+    /// Starts an asynchronous picture render and readback of `id` at `size`
+    /// without waiting on the GPU.
+    pub fn start_picture(
         &mut self,
         shell: &mut Shell,
         id: WindowId,
         size: Size<i32, Logical>,
-    ) -> Option<Image> {
+    ) -> Option<Readback> {
+        let region = read_region(size)?;
         let texture =
             renderer::texture(&mut self.renderer, "window picture", (size.w, size.h)).ok()?;
         self.draw_picture(shell, id, size, &texture)?;
-        renderer::read(
-            &mut self.renderer,
-            &texture,
-            Rectangle::from_size((size.w, size.h).into()),
-        )
-        .ok()
+        self.renderer.read(&texture, region).ok()
+    }
+
+    /// Reads an RGBA [`Image`] out of `readback`.
+    pub fn finish_readback(readback: &Readback) -> Option<Image> {
+        let (width, height) = readback.size();
+        let pixels = readback.rgba().ok()?;
+        Some(Image {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    fn blit_snapshot_frame(
+        &mut self,
+        snapshot: &Snapshot,
+        size: Size<i32, Logical>,
+        backdrop: [f32; 4],
+        target: &Texture,
+        submit: bool,
+    ) -> Option<()> {
+        let src = snapshot_frame_src(snapshot)?;
+        let target_size: Size<i32, Physical> = (size.w, size.h).into();
+        let mut elements = Vec::with_capacity(1 + snapshot.backdrop().panes.len());
+        elements.push(scene::Element::new(
+            scene::Id::new(),
+            Rectangle::from_size(target_size),
+            scene::Draw::Texture(scene::Sampled {
+                image: snapshot.texture().clone(),
+                src,
+                transform: Transform::Normal,
+                content: None,
+            }),
+        ));
+        let frame = snapshot.pose().frame.size;
+        let clip = snapshot.backdrop().clip;
+        for pane in &snapshot.backdrop().panes {
+            if let Some(backing) = pane_backdrop_element(pane, clip, frame, size, backdrop) {
+                elements.push(backing);
+            }
+        }
+        let drawn = if submit {
+            scene::draw_into(
+                &mut self.renderer,
+                target,
+                elements,
+                target_size,
+                Transform::Normal,
+                [0.0; 4],
+            )
+            .map(|_| ())
+        } else {
+            scene::record_into(
+                &mut self.renderer,
+                target,
+                elements,
+                target_size,
+                Transform::Normal,
+                [0.0; 4],
+            )
+        };
+        drawn
+            .inspect_err(|error| warn_gpu("could not downsample a window snapshot", error))
+            .ok()
     }
 
     /// A buffer `size` large for pictures of windows a client shows: one
@@ -624,10 +652,18 @@ fn glaze_resize_snapshot(
     }
 }
 
+fn read_region(size: Size<i32, Logical>) -> Option<Region> {
+    let width = u32::try_from(size.w).ok().filter(|&w| w > 0)?;
+    let height = u32::try_from(size.h).ok().filter(|&h| h > 0)?;
+    Some(Region {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    })
+}
+
 fn snapshot_frame_src(snapshot: &Snapshot) -> Option<Rectangle<f64, Buffer>> {
-    if !snapshot.backdrop().panes.is_empty() {
-        return None;
-    }
     let area = snapshot.area();
     let frame = snapshot.pose().frame.size;
     let (tex_w, tex_h) = snapshot.texture().size();
@@ -648,6 +684,82 @@ fn snapshot_frame_src(snapshot: &Snapshot) -> Option<Rectangle<f64, Buffer>> {
     let w = (frame.w * scale_x).clamp(1.0, (tex_w - x).max(1.0));
     let h = (frame.h * scale_y).clamp(1.0, (tex_h - y).max(1.0));
     Some(Rectangle::new((x, y).into(), (w, h).into()))
+}
+
+fn pane_backdrop_color(base: [f32; 4], contrast: Contrast) -> [f32; 4] {
+    let base = [base[0], base[1], base[2], 1.0];
+    let Some(veil) = contrast.veil() else {
+        return base;
+    };
+    let inv = 1.0 - veil[3];
+    [
+        (veil[0] + base[0] * inv).clamp(0.0, 1.0),
+        (veil[1] + base[1] * inv).clamp(0.0, 1.0),
+        (veil[2] + base[2] * inv).clamp(0.0, 1.0),
+        1.0,
+    ]
+}
+
+fn adopted_clip_radii(
+    pane_radii: [f64; 4],
+    rect: Rectangle<f64, Logical>,
+    clip: Option<(Rectangle<f64, Logical>, [f64; 4])>,
+) -> [f64; 4] {
+    let mut corner_radii = pane_radii.map(|radius| radius.max(0.0));
+    let Some((clip_rect, clip_radii)) = clip else {
+        return corner_radii;
+    };
+    let at_left = rect.loc.x <= clip_rect.loc.x + 1.0;
+    let at_top = rect.loc.y <= clip_rect.loc.y + 1.0;
+    let at_right = rect.loc.x + rect.size.w >= clip_rect.loc.x + clip_rect.size.w - 1.0;
+    let at_bottom = rect.loc.y + rect.size.h >= clip_rect.loc.y + clip_rect.size.h - 1.0;
+    let edges = [
+        at_left && at_top,
+        at_right && at_top,
+        at_right && at_bottom,
+        at_left && at_bottom,
+    ];
+    for ((dst, &clip_radius), touching) in corner_radii.iter_mut().zip(&clip_radii).zip(edges) {
+        if touching {
+            *dst = dst.max(clip_radius.max(0.0));
+        }
+    }
+    corner_radii
+}
+
+fn pane_backdrop_element(
+    pane: &BackdropPane,
+    clip: Option<(Rectangle<f64, Logical>, [f64; 4])>,
+    frame: Size<f64, Logical>,
+    size: Size<i32, Logical>,
+    base: [f32; 4],
+) -> Option<OutputElement> {
+    if frame.w <= 0.0 || frame.h <= 0.0 || size.w <= 0 || size.h <= 0 {
+        return None;
+    }
+    let rect = match clip {
+        Some((clip_rect, _)) => pane.rect.intersection(clip_rect)?,
+        None => pane.rect,
+    };
+    let corner_radii = adopted_clip_radii(pane.radii, rect, clip);
+    let scale_x = f64::from(size.w) / frame.w;
+    let scale_y = f64::from(size.h) / frame.h;
+    let mapped = Rectangle::new(
+        Point::from((rect.loc.x * scale_x, rect.loc.y * scale_y)),
+        Size::from((rect.size.w * scale_x, rect.size.h * scale_y)),
+    );
+    let radius_scale = scale_x.min(scale_y);
+    let radii = Radii {
+        top_left: corner_radii[0] * radius_scale,
+        top_right: corner_radii[1] * radius_scale,
+        bottom_right: corner_radii[2] * radius_scale,
+        bottom_left: corner_radii[3] * radius_scale,
+    };
+    let color = pane_backdrop_color(base, pane.contrast);
+    Some(
+        RoundedRect::new(scene::Id::new(), mapped, color, radii, pane.opacity)
+            .element(Scale::from(1.0)),
+    )
 }
 
 fn window_output(shell: &Shell, id: WindowId) -> Option<Output> {
