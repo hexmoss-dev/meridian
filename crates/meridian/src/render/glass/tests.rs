@@ -3,6 +3,7 @@ mod backdrop;
 mod baking;
 mod clustering;
 mod panels;
+mod resize;
 
 use super::*;
 
@@ -38,6 +39,7 @@ fn intra_window_found(
         app: true,
         content_stamp: None,
         stretched: false,
+        resizing: false,
         min_backdrop: None,
     }
 }
@@ -179,6 +181,7 @@ fn behind_window_found(
         app: true,
         content_stamp: None,
         stretched: false,
+        resizing: false,
         min_backdrop: None,
     }
 }

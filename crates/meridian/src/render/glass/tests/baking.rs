@@ -35,6 +35,7 @@ fn loupe_glass_scene(
             app: false,
             content_stamp: None,
             stretched: false,
+            resizing: false,
             min_backdrop: None,
         },
         Found {
@@ -57,6 +58,7 @@ fn loupe_glass_scene(
             app: false,
             content_stamp: None,
             stretched: false,
+            resizing: false,
             min_backdrop: None,
         },
     ];
@@ -490,6 +492,7 @@ fn hdr_solid_below_bypasses_srgb_solid_backdrop_fast_path() {
         app: false,
         content_stamp: None,
         stretched: false,
+        resizing: false,
         min_backdrop: None,
     }];
     let hdr = Target::of(crate::color::Description::hdr(0.013, 1000.0, 203.0));

@@ -73,6 +73,7 @@ pub(super) struct Cluster {
     pub(super) app: bool,
     pub(super) content_stamp: Option<u64>,
     pub(super) stretched: bool,
+    pub(super) resizing: bool,
 }
 
 impl Cluster {
@@ -584,6 +585,7 @@ fn build_cluster(mut members: Vec<Prepared>, panes: &Panes) -> Cluster {
             .all(|member| member.found.content_stamp == first_stamp)
     });
     let stretched = members.iter().any(|member| member.found.stretched);
+    let resizing = members.iter().any(|member| member.found.resizing);
     let min_backdrop = members
         .iter()
         .filter_map(|member| member.found.min_backdrop)
@@ -600,6 +602,7 @@ fn build_cluster(mut members: Vec<Prepared>, panes: &Panes) -> Cluster {
         app,
         content_stamp,
         stretched,
+        resizing,
     }
 }
 

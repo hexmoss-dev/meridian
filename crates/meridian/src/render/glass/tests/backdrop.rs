@@ -149,6 +149,7 @@ fn hdr_target_allocates_fp16_backdrop_and_recreates_on_target_switch() {
                 app: false,
                 content_stamp: None,
                 stretched: false,
+                resizing: false,
                 min_backdrop: None,
             }],
             vec![
@@ -259,6 +260,7 @@ fn inward_bend_and_attached_edges_keep_backdrop_tight_without_initial_slack() {
                 app: true,
                 content_stamp: None,
                 stretched: false,
+                resizing: false,
                 min_backdrop: None,
             }],
             ([0.0, 0.0, 0.0, 1.0], optics),
@@ -838,6 +840,7 @@ fn title_pill_min_backdrop_reuses_single_backdrop_across_hover_switches() {
             app: false,
             content_stamp: None,
             stretched: false,
+            resizing: false,
         }];
         glaze_all(
             &mut renderer,
@@ -1192,6 +1195,7 @@ fn spare_for_reuses_oversized_shrinking_app_spare_and_buckets_stretched_growth()
                 allow_oversize: true,
                 intra_window: false,
                 stretched: true,
+                resizing: false,
                 last_within: None,
                 min_backdrop: None,
                 now,
@@ -1227,6 +1231,7 @@ fn spare_for_reuses_oversized_shrinking_app_spare_and_buckets_stretched_growth()
                     allow_oversize: true,
                     intra_window: false,
                     stretched: true,
+                    resizing: false,
                     last_within: None,
                     min_backdrop: None,
                     now,
@@ -1412,6 +1417,7 @@ fn shell_bar_found(index: usize, rect: Rectangle<i32, Physical>, radius: f64) ->
         app: false,
         content_stamp: None,
         stretched: false,
+        resizing: false,
         min_backdrop: None,
     }
 }

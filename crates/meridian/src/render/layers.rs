@@ -4,7 +4,7 @@ use super::{
     window::{Framing, window_posing},
 };
 use crate::{
-    geometry::{Logical, Point, Rectangle, Scale},
+    geometry::{Logical, Point, Scale},
     layers::{BELOW, Layer, LayerSurface, layer_geometry, map_of, stacked, top_menu_open},
     on_screen_keyboard,
     outputs::Output,
@@ -42,7 +42,7 @@ impl Painter<'_> {
         let lowered = shell.bar_lowered(output, self.now).filter(|_| covered);
         let map = map_of(output);
         for &layer in layers {
-            for surface in &stacked(&map, layer) {
+            each_stacked(stacked(&map, layer), |surface| {
                 let namespace = surface.namespace();
                 let (alpha, raised) = match lowered {
                     Some(down) if layer == Layer::Top => {
@@ -57,10 +57,10 @@ impl Painter<'_> {
                     _ => (shell.layer_shown(namespace, output, self.now), 0),
                 };
                 let Some(posing) = self.keys_posing(surface, output, shell) else {
-                    continue;
+                    return;
                 };
                 self.layer_surface(surface, layer, alpha, raised, posing, parts);
-            }
+            });
         }
     }
 
@@ -135,9 +135,17 @@ impl Painter<'_> {
     }
 
     pub(super) fn window_menus(&mut self, output: &Output, shell: &Shell) {
+        let now = self.now;
         let scratchpad_over = shell.scratchpad_over(output);
-        let mut higher_frames: Vec<Rectangle<i32, Logical>> = Vec::new();
-        for window in shell.windows.iter().rev() {
+        let visible_higher = |candidate: &crate::window::Window| {
+            shell.shows(candidate)
+                && !(scratchpad_over && candidate.workspace != SCRATCHPAD)
+                && shell
+                    .workspaces
+                    .window_offset(candidate, output, now)
+                    .is_some()
+        };
+        for (idx, window) in shell.windows.iter().enumerate().rev() {
             if !shell.shows(window) || (scratchpad_over && window.workspace != SCRATCHPAD) {
                 continue;
             }
@@ -150,35 +158,39 @@ impl Painter<'_> {
                 && self.blackout.is_none_or(|out| !out.contains(&window.id))
                 && !bent
                 && shell.modal_child(window.id).is_none();
-            if eligible {
-                let popups = popups_of(window.wl_surface());
-                if !popups.is_empty() {
-                    let mut pose = window.pose(self.now);
-                    pose.alpha *= window.opacity;
-                    let framing = if window.motion.is_some_and(|motion| motion.is_resize()) {
-                        Framing::unstretched(window, pose, self.live_corner_scale)
-                    } else {
-                        Framing::new(window, pose, self.live_corner_scale)
-                    };
-                    let posing = window_posing(self.place, &framing);
-                    let origin = window.content_origin();
-                    for (popup, popup_offset) in popups {
-                        let covered_by_higher = popup_bounds(&popup, origin, popup_offset)
-                            .is_some_and(|rect| {
-                                higher_frames.iter().any(|frame| frame.overlaps(rect))
-                            });
-                        if covered_by_higher {
-                            continue;
-                        }
-                        let at = (framing.real_content.loc - self.place.origin + popup_offset)
-                            .to_physical_precise_round(self.place.scale)
-                            .to_f64();
-                        self.posed_surface_tree(popup.wl_surface(), at, framing.pose.alpha, posing);
-                        self.promoted_popups.push(popup.wl_surface().clone());
-                    }
-                }
+            if !eligible {
+                continue;
             }
-            higher_frames.push(window.frame());
+            let popups = popups_of(window.wl_surface());
+            if popups.is_empty() {
+                continue;
+            }
+            let higher = &shell.windows[idx + 1..];
+            let mut pose = window.pose(self.now);
+            pose.alpha *= window.opacity;
+            let framing = if window.motion.is_some_and(|motion| motion.is_resize()) {
+                Framing::unstretched(window, pose, self.live_corner_scale)
+            } else {
+                Framing::new(window, pose, self.live_corner_scale)
+            };
+            let posing = window_posing(self.place, &framing);
+            let origin = window.content_origin();
+            for (popup, popup_offset) in popups {
+                let covered_by_higher =
+                    popup_bounds(&popup, origin, popup_offset).is_some_and(|rect| {
+                        higher
+                            .iter()
+                            .any(|other| visible_higher(other) && other.frame().overlaps(rect))
+                    });
+                if covered_by_higher {
+                    continue;
+                }
+                let at = (framing.real_content.loc - self.place.origin + popup_offset)
+                    .to_physical_precise_round(self.place.scale)
+                    .to_f64();
+                self.posed_surface_tree(popup.wl_surface(), at, framing.pose.alpha, posing);
+                self.promoted_popups.push(popup.wl_surface().clone());
+            }
         }
     }
 
@@ -204,11 +216,11 @@ impl Painter<'_> {
         let radii = Radii::all(card.radius).scaled(self.place.scale.x);
         let in_place = posing.in_place();
         for &layer in &BELOW {
-            for surface in &stacked(&map, layer) {
+            each_stacked(stacked(&map, layer), |surface| {
                 let alpha =
                     shell.layer_shown(surface.namespace(), output, self.now) * card.alpha * cover;
                 let Some(geometry) = layer_geometry(surface).filter(|_| alpha > 0.0) else {
-                    continue;
+                    return;
                 };
                 let origin = geometry
                     .loc
@@ -224,17 +236,17 @@ impl Painter<'_> {
                         .map(|&(_, found)| found);
                     rounded_surface(element, shape, radii, in_place, simple_corners, conversion)
                 }));
-            }
+            });
         }
     }
 
     pub(super) fn desktop_menus(&mut self, output: &Output, shell: &Shell) {
         let map = map_of(output);
         for &layer in &BELOW {
-            for surface in &stacked(&map, layer) {
+            each_stacked(stacked(&map, layer), |surface| {
                 let alpha = shell.layer_shown(surface.namespace(), output, self.now);
                 let Some(geometry) = layer_geometry(surface).filter(|_| alpha > 0.0) else {
-                    continue;
+                    return;
                 };
                 let origin = geometry.loc;
                 for (popup, offset) in popups_of(surface.wl_surface()) {
@@ -243,7 +255,13 @@ impl Painter<'_> {
                         .to_f64();
                     self.surface_tree(popup.wl_surface(), at, alpha);
                 }
-            }
+            });
         }
+    }
+}
+
+fn each_stacked(surfaces: impl AsRef<[LayerSurface]>, mut f: impl FnMut(&LayerSurface)) {
+    for surface in surfaces.as_ref() {
+        f(surface);
     }
 }

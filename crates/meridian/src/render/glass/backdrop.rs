@@ -530,6 +530,7 @@ pub(super) fn prepare_cluster_backdrop(
         allow_oversize: cluster.app,
         intra_window,
         stretched: cluster.stretched,
+        resizing: cluster.resizing,
         last_within: tracked_within,
         min_backdrop: cluster.min_backdrop,
         now,

@@ -117,9 +117,9 @@ impl Painter<'_> {
             }
         }
         let bounds = edges(self.place.physical_rect(slid));
-        let drawn = self.elements.split_off(start);
-        self.elements
-            .extend(drawn.into_iter().map(|element| element.clipped(bounds)));
+        for element in &mut self.elements[start..] {
+            element.clip_to(bounds);
+        }
     }
 
     fn record_window_cover(
@@ -127,25 +127,59 @@ impl Painter<'_> {
         window: &Window,
         framing: &Framing,
         surfaces_start: usize,
-        reshaping: bool,
+        in_place: bool,
     ) {
-        if framing.pose.alpha < 1.0
-            || reshaping
-            || self.rounded.is_some()
-            || window.asked_content().is_some()
-        {
+        if framing.pose.alpha < 1.0 || self.rounded.is_some() {
             return;
         }
-        let content = self.place.physical_rect(framing.content);
+        let (cover_frame, cover_content) = match window.asked_content().filter(|_| in_place) {
+            Some(asked) => {
+                if !window.drawn_as_asked() {
+                    return;
+                }
+                let asked_f = asked.to_f64();
+                let Some(content) = framing.content.intersection(asked_f) else {
+                    return;
+                };
+                let asked_frame = Rectangle::new(
+                    asked_f.loc - Point::from((0.0, framing.titlebar)),
+                    Size::from((asked_f.size.w, asked_f.size.h + framing.titlebar)),
+                );
+                let Some(frame) = framing.pose.frame.intersection(asked_frame) else {
+                    return;
+                };
+                (frame, content)
+            }
+            None => (framing.pose.frame, framing.content),
+        };
         let radius = framing.radius() * self.place.scale.x;
+        let elements = &self.elements[surfaces_start..];
         if window_covers_interior(
-            content,
+            self.place.physical_rect(cover_content),
             radius,
             self.look.simple_corners,
-            &self.elements[surfaces_start..],
+            elements,
         ) {
-            self.covered_frames
-                .push((framing.pose.frame, framing.radius()));
+            self.covered_frames.push((cover_frame, framing.radius()));
+            return;
+        }
+        if framing.unstretched {
+            let live_rect = Rectangle::new(cover_content.loc, framing.real_content.size.to_f64());
+            if let Some(live_content) = cover_content.intersection(live_rect)
+                && live_content != cover_content
+                && window_covers_interior(
+                    self.place.physical_rect(live_content),
+                    radius,
+                    self.look.simple_corners,
+                    elements,
+                )
+            {
+                let live_frame = Rectangle::new(
+                    cover_frame.loc,
+                    Size::from((live_content.size.w, live_content.size.h + framing.titlebar)),
+                );
+                self.covered_frames.push((live_frame, framing.radius()));
+            }
         }
     }
 
@@ -161,13 +195,18 @@ impl Painter<'_> {
         let bent = window.motion.and_then(|motion| motion.bent(self.now));
         if let (Some(lamp), Some(along)) = (&window.lamp, bent) {
             let start = self.elements.len();
-            let bands = lamp.elements(self.place, along, self.now, self.target.sdr);
-            self.elements.extend(bands);
+            let layout = lamp.append_elements(
+                self.place,
+                along,
+                self.now,
+                self.target.sdr,
+                &mut self.elements,
+            );
             if lamp.has_backdrop() {
                 self.pending_lamps.push(super::PendingLamp {
                     window: window.id,
                     range: start..self.elements.len(),
-                    along,
+                    layout,
                 });
             }
             return;
@@ -187,13 +226,8 @@ impl Painter<'_> {
             self.dim(window, &framing, dimmed);
         }
         let surfaces_start = self.elements.len();
-        self.surfaces(window, &framing, false);
-        self.record_window_cover(
-            window,
-            &framing,
-            surfaces_start,
-            reshaping.is_some() || resizing,
-        );
+        let in_place = self.surfaces(window, &framing, false);
+        self.record_window_cover(window, &framing, surfaces_start, in_place);
         // One drawn as a card casts none, as cards do.
         if window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none() {
             // Keep the canvas floor behind this window's own border and shadow
@@ -326,7 +360,7 @@ impl Painter<'_> {
         ));
     }
 
-    fn surfaces(&mut self, window: &mut Window, framing: &Framing, skip_titlebar: bool) {
+    fn surfaces(&mut self, window: &mut Window, framing: &Framing, skip_titlebar: bool) -> bool {
         let place = self.place;
         let alpha = framing.pose.alpha;
         let posing = window_posing(place, framing);
@@ -427,6 +461,7 @@ impl Painter<'_> {
         if framing.unstretched {
             self.insert_resized_strips(window, framing, content_start, clip, radii);
         }
+        in_place
     }
 
     fn insert_resized_strips(
@@ -440,20 +475,16 @@ impl Painter<'_> {
         let Some(resized) = &window.resized else {
             return;
         };
-        let strips: Vec<OutputElement> = resized
-            .elements(
-                self.place,
-                clip,
-                framing.real_content.size,
-                radii,
-                framing.pose.alpha,
-                self.look.simple_corners,
-                self.target.sdr,
-            )
-            .into_iter()
-            .flatten()
-            .collect();
-        if strips.is_empty() {
+        let strips = resized.elements(
+            self.place,
+            clip,
+            framing.real_content.size,
+            radii,
+            framing.pose.alpha,
+            self.look.simple_corners,
+            self.target.sdr,
+        );
+        if strips.iter().all(Option::is_none) {
             return;
         }
         let insert_at = crate::canvas::floor_ids(window.wl_surface())
@@ -464,7 +495,8 @@ impl Painter<'_> {
                     .map(|offset| content_start + offset)
             })
             .unwrap_or(self.elements.len());
-        self.elements.splice(insert_at..insert_at, strips);
+        self.elements
+            .splice(insert_at..insert_at, strips.into_iter().flatten());
     }
 
     fn titlebar(&mut self, window: &mut Window, framing: &Framing) {
@@ -474,14 +506,19 @@ impl Painter<'_> {
         {
             return;
         }
+        let generation = window.metadata_generation();
+        if !window.titlebar.has_title_generation(generation) {
+            let title = window.title();
+            window.titlebar.set_cached_title(generation, title);
+        }
         let width = if framing.unstretched {
             (framing.pose.frame.size.w.round() as i32).max(1)
         } else {
             framing.real_content.size.w
         };
-        let drawn = crate::titlebar::Content {
+        let drawn = crate::titlebar::BarLayout {
             width,
-            title: window.title(),
+            title_width: framing.real_content.size.w,
             active: window.in_use.value(self.now) as f32,
             maximized: window.maximized(),
             can_maximize: !window.no_maximize,
@@ -494,55 +531,40 @@ impl Painter<'_> {
         let stretch = (area.size.w / bar.w, area.size.h / bar.h);
         let posed = !framing.unstretched && frame != window.frame().to_f64();
         let typesetter = self.typesetter;
-        let (paint, title) = window.titlebar.draw(self.look, &drawn, typesetter);
-        if let Some((title, color)) = title {
+        let (paint, title) = window.titlebar.draw_cached(self.look, &drawn, typesetter);
+        if let Some(drawn_title) = title {
             // Stretched only when posed, so that a title as it is is placed
             // on the pixels it was set for.
             let stretch = if posed { stretch } else { (1.0, 1.0) };
-            let at = area.loc + Point::from((title.at.x * stretch.0, title.at.y * stretch.1));
-            self.text(&title.text, at, stretch, color, framing.pose.alpha);
-        }
-        let maximize = if paint.maximized {
-            "window-restore-symbolic"
-        } else {
-            "window-maximize-symbolic"
-        };
-        let buttons = [
-            (paint.close, "window-close-symbolic"),
-            (paint.maximize, maximize),
-            (paint.minimize, "window-minimize-symbolic"),
-        ];
-        let pixels = (SYMBOL * self.place.scale.x).ceil() as u32;
-        let mut glyphs = [false; 3];
-        for ((((center, name), id), glyph), color) in buttons
-            .into_iter()
-            .zip(&window.ids.buttons)
-            .zip(&mut glyphs)
-            .zip(paint.symbols)
-        {
-            let Some(center) = center else {
-                continue;
-            };
-            let Some(icon) = self
-                .assets
-                .theme_icons
-                .icon(&[name], icon::Drawing::square(pixels, self.place.scale.x))
-            else {
-                *glyph = true;
-                continue;
-            };
-            let middle = Point::<f64, Logical>::from((f64::from(center), bar.h / 2.0));
-            let corner = middle - Point::from((SYMBOL / 2.0, SYMBOL / 2.0));
-            let at = area.loc - self.place.origin.to_f64()
-                + Point::from((corner.x * stretch.0, corner.y * stretch.1));
-            self.icon(
-                *id,
-                icon.texture,
-                Rectangle::new(at, (SYMBOL * stretch.0, SYMBOL * stretch.1).into()),
-                color,
+            let at = area.loc
+                + Point::from((
+                    drawn_title.title.at.x * stretch.0,
+                    drawn_title.title.at.y * stretch.1,
+                ));
+            let text_start = self.elements.len();
+            self.text(
+                &drawn_title.title.text,
+                at,
+                stretch,
+                drawn_title.color,
                 framing.pose.alpha,
             );
+            if framing.unstretched {
+                let (slot_start, slot_end) = drawn_title.slot;
+                let clip = edges(self.place.physical_rect(Rectangle::new(
+                    area.loc + Point::from((slot_start, 0.0)),
+                    ((slot_end - slot_start).max(0.0), framing.titlebar).into(),
+                )));
+                for element in &mut self.elements[text_start..] {
+                    element.clip_to(clip);
+                }
+            }
         }
+        let glyphs = self.titlebar_buttons(
+            &window.ids.buttons,
+            &paint,
+            (area.loc, bar.h, stretch, framing.pose.alpha),
+        );
         let mut paint = paint;
         paint.radius = (self.rounded(f64::from(CORNER_RADIUS)) * framing.pose.round) as f32;
         paint.background = self.target.color(paint.background);
@@ -562,6 +584,56 @@ impl Painter<'_> {
             glyphs,
             framing.pose.alpha,
         ));
+    }
+
+    fn titlebar_buttons(
+        &mut self,
+        button_ids: &[scene::Id; 3],
+        paint: &crate::titlebar::Paint,
+        (bar_origin, bar_height, stretch, alpha): (Point<f64, Logical>, f64, (f64, f64), f32),
+    ) -> [bool; 3] {
+        let maximize = if paint.maximized {
+            "window-restore-symbolic"
+        } else {
+            "window-maximize-symbolic"
+        };
+        let buttons = [
+            (paint.close, "window-close-symbolic"),
+            (paint.maximize, maximize),
+            (paint.minimize, "window-minimize-symbolic"),
+        ];
+        let pixels = (SYMBOL * self.place.scale.x).ceil() as u32;
+        let mut glyphs = [false; 3];
+        for ((((center, name), id), glyph), color) in buttons
+            .into_iter()
+            .zip(button_ids)
+            .zip(&mut glyphs)
+            .zip(paint.symbols)
+        {
+            let Some(center) = center else {
+                continue;
+            };
+            let Some(icon) = self
+                .assets
+                .theme_icons
+                .icon(&[name], icon::Drawing::square(pixels, self.place.scale.x))
+            else {
+                *glyph = true;
+                continue;
+            };
+            let middle = Point::<f64, Logical>::from((f64::from(center), bar_height / 2.0));
+            let corner = middle - Point::from((SYMBOL / 2.0, SYMBOL / 2.0));
+            let at = bar_origin - self.place.origin.to_f64()
+                + Point::from((corner.x * stretch.0, corner.y * stretch.1));
+            self.icon(
+                *id,
+                icon.texture,
+                Rectangle::new(at, (SYMBOL * stretch.0, SYMBOL * stretch.1).into()),
+                color,
+                alpha,
+            );
+        }
+        glyphs
     }
 }
 

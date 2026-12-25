@@ -704,6 +704,7 @@ fn sidebar_search_frame(
         app: true,
         content_stamp: None,
         stretched: false,
+        resizing: false,
         min_backdrop: None,
     };
     let elements = vec![
