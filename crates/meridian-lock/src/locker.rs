@@ -28,7 +28,7 @@ use rustix::time::{ClockId, Timespec, clock_gettime};
 
 use crate::{
     idle::{Idle, Notice, Watch},
-    instance::{Answer, InstanceError},
+    instance::{Answer, InstanceError, MAX_WAITING_LOCK_CALLERS},
     logind::{self, Logind},
     screen::{self, Message, Screen},
     screensaver::{self, ScreenSaver},
@@ -153,7 +153,7 @@ pub struct Locker {
     bus: Option<zbus::Connection>,
     screen: RefCell<Option<Running<Screen>>>,
     daemon: RefCell<Option<Daemon>>,
-    waiting: RefCell<Vec<Option<async_channel::Sender<Answer>>>>,
+    waiting: RefCell<Vec<async_channel::Sender<Answer>>>,
     locked: Cell<bool>,
     sleep_prep: RefCell<SleepPrep>,
     sleep_blank_wait: RefCell<Option<meridian_loop::Source>>,
@@ -217,7 +217,11 @@ impl Locker {
 
     /// Locks, telling `told` how it went once it is over.
     pub fn lock_for(&self, told: Option<async_channel::Sender<Answer>>) {
-        self.waiting.borrow_mut().push(told);
+        if let Some(told) = told
+            && !enqueue_waiter(&mut self.waiting.borrow_mut(), told)
+        {
+            return;
+        }
         self.lock();
     }
 
@@ -814,13 +818,26 @@ impl Locker {
         } else {
             Ok(())
         };
-        for told in self.waiting.take().into_iter().flatten() {
+        for told in self.waiting.take() {
             let _ = told.try_send(answer.clone());
         }
         if self.daemon.borrow().is_none() {
             meridian_loop::quit();
         }
     }
+}
+
+fn enqueue_waiter(
+    waiting: &mut Vec<async_channel::Sender<Answer>>,
+    told: async_channel::Sender<Answer>,
+) -> bool {
+    waiting.retain(|sender| !sender.is_closed());
+    if waiting.len() >= MAX_WAITING_LOCK_CALLERS {
+        let _ = told.try_send(Err(InstanceError::LimitsExceeded));
+        return false;
+    }
+    waiting.push(told);
+    true
 }
 
 fn audio_playing(daemon: &Daemon) -> bool {
