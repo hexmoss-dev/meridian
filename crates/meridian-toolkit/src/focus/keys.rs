@@ -534,7 +534,7 @@ fn field_key<M>(
             None
         }
         Struck::Passed => return ControlFlow::Continue(()),
-        Struck::Moved | Struck::Changed => None,
+        Struck::Handled | Struck::Moved | Struck::Changed => None,
         Struck::Paste => Some(Clip::Paste(id)),
         Struck::Copy { text, .. } => Some(Clip::Copy(text)),
     })

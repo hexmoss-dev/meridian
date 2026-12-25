@@ -66,6 +66,7 @@ const DOT: char = '\u{25CF}';
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Struck {
     Passed,
+    Handled,
     Moved,
     Changed,
     Paste,

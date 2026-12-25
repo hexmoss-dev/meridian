@@ -97,7 +97,8 @@ impl Field {
 
     fn undo(&mut self) -> Struck {
         let Some(before) = self.undos.pop_back() else {
-            return Struck::Passed;
+            self.typing = false;
+            return Struck::Handled;
         };
         let now = self.before();
         self.redos.push(now);
@@ -107,7 +108,8 @@ impl Field {
 
     fn redo(&mut self) -> Struck {
         let Some(after) = self.redos.pop() else {
-            return Struck::Passed;
+            self.typing = false;
+            return Struck::Handled;
         };
         let now = self.before();
         self.undos.push_back(now);
