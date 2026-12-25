@@ -627,7 +627,11 @@ fn lifted_preview_shows_count_badge_custom_items_and_compensates_for_non_zero_ro
     let mut root: Node<()> = Node::new(build_card(&reorder));
     root.allocate(area, &mut typesetter);
     root.tell_laid_out(&mut told);
-    let row2 = *reorder.layout.borrow().rows.get(&2).expect("row 2 placed");
+    let row2 = reorder
+        .layout
+        .borrow()
+        .row_placed(&2)
+        .expect("row 2 placed");
     assert!(
         (row2.x - 24.0).abs() < 1e-3,
         "row2.x should include root_origin=24, got {}",
@@ -794,8 +798,8 @@ fn reorder_neighbors_glide_on_spring_swift() {
     root.tell_laid_out(&mut told);
     drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
 
-    let r1 = *reorder.layout.borrow().rows.get(&1).expect("row 1");
-    let r2 = *reorder.layout.borrow().rows.get(&2).expect("row 2");
+    let r1 = reorder.layout.borrow().row_placed(&1).expect("row 1");
+    let r2 = reorder.layout.borrow().row_placed(&2).expect("row 2");
     reorder.update_list(
         &ReorderEvent::Dragged(drag(
             DragPhase::Began,
@@ -998,3 +1002,5 @@ fn card_single_pass_sets_end_radii_and_omits_separators_around_slot() {
     assert_eq!(end_slot.len(), 6);
     assert_eq!(end_slot[5].look.radii, [0.0, 0.0, LIST_RADIUS, LIST_RADIUS]);
 }
+
+mod targets;

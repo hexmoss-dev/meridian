@@ -112,8 +112,17 @@ pub(super) fn group_of<M>(
         1.0
     };
     let (scale_x, scale_y) = crate::lens::effective_scale(node, sunk, reduced_motion);
-    let (translation, scale) =
-        posed_xy(look, node.place, node.touched.lens_drag_x, scale_x, scale_y);
+    let live_pos = crate::reorder::is_lifted_key(node.key)
+        .then(crate::reorder::live_lifted_position)
+        .flatten();
+    let (translation, scale) = posed_xy(
+        look,
+        node.place,
+        node.touched.lens_drag_x,
+        live_pos,
+        scale_x,
+        scale_y,
+    );
     let hidden_until_hover = look.reveal_on_hover && !hover_revealed;
     let base_opacity = if hidden_until_hover || node.touched.torn_off {
         0.0
@@ -267,21 +276,25 @@ pub(super) fn shut(bounds: [f32; 4]) -> [f32; 4] {
 
 pub(super) fn posed(look: &Look, place: Place, zoom: f32) -> (Point, Point) {
     let scale = look.scale * zoom;
-    posed_xy(look, place, None, scale, scale)
+    posed_xy(look, place, None, None, scale, scale)
 }
 
 fn posed_xy(
     look: &Look,
     place: Place,
     drag_x: Option<u32>,
+    live_pos: Option<(f32, f32)>,
     scale_x: f32,
     scale_y: f32,
 ) -> (Point, Point) {
     let offset = look.offset;
-    let corner = look.drawn_at.unwrap_or(Point {
-        x: place.x,
-        y: place.y,
-    });
+    let corner = live_pos
+        .map(|(x, y)| Point { x, y })
+        .or(look.drawn_at)
+        .unwrap_or(Point {
+            x: place.x,
+            y: place.y,
+        });
     let base_x = drag_x.map_or(corner.x, f32::from_bits);
     (
         Point {
@@ -333,6 +346,9 @@ pub(super) fn touched<M>(node: &Node<M>) -> Touched {
 }
 
 pub(super) fn steady<M>(node: &Node<M>) -> bool {
+    if crate::reorder::is_lifted_key(node.key) {
+        return false;
+    }
     match &node.shown {
         Shown::Picture(crate::view::Pictured::Held { .. }) => true,
         Shown::Label(text) if text.label.selectable => false,

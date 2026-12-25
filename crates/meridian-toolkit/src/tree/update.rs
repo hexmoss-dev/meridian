@@ -663,10 +663,17 @@ impl<M> Node<M> {
             } => crossfade.or(slide.map(|(spring, _)| spring)),
             _ => None,
         };
+        // Handle-dragged reorder cards lift removed rows into the floating
+        // overlay, so retiring them immediately avoids ghost fades behind the slot.
+        let suppress_depart = self.handlers.get().is_some_and(|h| h.dragged_by_handle);
         for (at, node) in kept.into_iter().enumerate() {
             let Some(node) = node else {
                 continue;
             };
+            if suppress_depart {
+                gone.push(node);
+                continue;
+            }
             if slide_out && node.sent.group.is_some() && at >= self.children.len() {
                 self.departing.push(Departing {
                     at,
