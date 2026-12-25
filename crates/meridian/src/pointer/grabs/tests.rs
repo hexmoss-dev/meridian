@@ -506,3 +506,88 @@ fn x11_unfill_for_drag_uses_floating_size_and_keeps_resize_anchor() {
 
     raw_client.finish(&mut event_loop, &mut state);
 }
+
+#[test]
+fn edge_drag_snap_preview_and_drop_respect_can_tile_window() {
+    let (mut event_loop, mut state) = headless_state((960, 640), None);
+    state.shell.desktop.behaviour.edge_tiling = true;
+    let output = state.shell.outputs[0].clone();
+
+    let (locked_client, locked) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "snap.locked",
+            size: (360, 400),
+            min_size: Some((360, 300)),
+            max_size: Some((360, 720)),
+        },
+    );
+    let mut grab = state
+        .move_grab(locked, (200.0, 200.0).into(), false)
+        .expect("locked move grab");
+    state.drag_window(&mut grab, (0.0, 320.0).into());
+    assert!(state.shell.snapping.is_none());
+    state.drop_window(locked, grab.origin);
+    assert_eq!(
+        state.shell.window(locked).expect("locked").fit,
+        Fit::Floating
+    );
+    locked_client.finish(&mut event_loop, &mut state);
+
+    let (wide_client, wide) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "snap.wide",
+            size: (600, 400),
+            min_size: Some((600, 300)),
+            max_size: None,
+        },
+    );
+    let mut grab = state
+        .move_grab(wide, (300.0, 200.0).into(), false)
+        .expect("wide move grab");
+    state.drag_window(&mut grab, (0.0, 320.0).into());
+    assert!(state.shell.snapping.is_none());
+    state.drag_window(&mut grab, (480.0, 0.0).into());
+    assert_eq!(
+        state.shell.snapping.as_ref().map(|snapping| snapping.snap),
+        Some(Snap::Maximize)
+    );
+    let frame = state.shell.window(wide).expect("wide").frame();
+    state.shell.snapping = Some(Snapping::new(
+        wide,
+        output,
+        Snap::Tile(Tile::LEFT),
+        TileGaps::default(),
+        frame,
+        Instant::now(),
+        state.shell.desktop.animations,
+    ));
+    state.drop_window(wide, grab.origin);
+    assert_eq!(state.shell.window(wide).expect("wide").fit, Fit::Floating);
+    wide_client.finish(&mut event_loop, &mut state);
+
+    let (tall_client, tall) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "snap.tall",
+            size: (400, 420),
+            min_size: Some((300, 400)),
+            max_size: None,
+        },
+    );
+    let mut grab = state
+        .move_grab(tall, (200.0, 200.0).into(), false)
+        .expect("tall move grab");
+    state.drag_window(&mut grab, (0.0, 320.0).into());
+    assert_eq!(
+        state.shell.snapping.as_ref().map(|snapping| snapping.snap),
+        Some(Snap::Tile(Tile::LEFT))
+    );
+    state.drag_window(&mut grab, (0.0, 0.0).into());
+    assert!(state.shell.snapping.is_none());
+    tall_client.finish(&mut event_loop, &mut state);
+}

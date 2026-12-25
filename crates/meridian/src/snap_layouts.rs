@@ -15,7 +15,7 @@ use crate::{
     state::State,
     tiling::Tile,
     titlebar::Titlebar,
-    window::{WindowId, center},
+    window::WindowId,
 };
 
 /// How long the pointer rests on the button before the layouts show.
@@ -68,6 +68,7 @@ pub struct Part {
 }
 
 impl SnapLayouts {
+    #[cfg(test)]
     fn new(
         window: WindowId,
         output: Output,
@@ -75,18 +76,38 @@ impl SnapLayouts {
         since: Instant,
         spring: Spring,
     ) -> Self {
-        let panel = panel_under(button, output_area(&output).to_f64());
-        Self {
+        Self::new_filtered(window, output, button, since, spring, |_| true)
+            .expect("default snap layouts are non-empty")
+    }
+
+    fn new_filtered(
+        window: WindowId,
+        output: Output,
+        button: Rectangle<f64, Logical>,
+        since: Instant,
+        spring: Spring,
+        allow: impl Fn(Tile) -> bool,
+    ) -> Option<Self> {
+        let layouts: Vec<&[Tile]> = LAYOUTS
+            .iter()
+            .copied()
+            .filter(|layout| layout.iter().any(|&tile| allow(tile)))
+            .collect();
+        if layouts.is_empty() {
+            return None;
+        }
+        let panel = panel_under_count(button, output_area(&output).to_f64(), layouts.len());
+        Some(Self {
             window,
             output,
             button,
             since,
             fade: Animated::at(0.0).toward(1.0, spring, since + SHOW_AFTER),
             panel,
-            parts: parts(panel),
+            parts: parts_for(panel, &layouts, allow),
             hovered: None,
             card: CardIds::new(),
-        }
+        })
     }
 
     pub fn shown(&self, now: Instant) -> bool {
@@ -128,11 +149,20 @@ impl SnapLayouts {
     }
 }
 
+#[cfg(test)]
 fn panel_under(
     button: Rectangle<f64, Logical>,
     output: Rectangle<f64, Logical>,
 ) -> Rectangle<f64, Logical> {
-    let count = LAYOUTS.len() as f64;
+    panel_under_count(button, output, LAYOUTS.len())
+}
+
+fn panel_under_count(
+    button: Rectangle<f64, Logical>,
+    output: Rectangle<f64, Logical>,
+    layout_count: usize,
+) -> Rectangle<f64, Logical> {
+    let count = layout_count.max(1) as f64;
     let width = 2.0 * PADDING + count * f64::from(LAYOUT_WIDTH) + (count - 1.0) * SPACING;
     let height = 2.0 * PADDING + f64::from(LAYOUT_HEIGHT);
     let x = (button.loc.x + button.size.w / 2.0 - width / 2.0)
@@ -144,12 +174,24 @@ fn panel_under(
     Rectangle::new((x, y).into(), (width, height).into())
 }
 
+#[cfg(test)]
 fn parts(panel: Rectangle<f64, Logical>) -> Vec<Part> {
+    parts_for(panel, &LAYOUTS, |_| true)
+}
+
+fn parts_for(
+    panel: Rectangle<f64, Logical>,
+    layouts: &[&[Tile]],
+    allow: impl Fn(Tile) -> bool,
+) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut x = panel.loc.x + PADDING;
-    for layout in LAYOUTS {
+    for &layout in layouts {
         let picture = Rectangle::new((0, 0).into(), (LAYOUT_WIDTH, LAYOUT_HEIGHT).into());
         for &tile in layout {
+            if !allow(tile) {
+                continue;
+            }
             let area = tile.area(picture, TileGaps::default()).to_f64();
             parts.push(Part {
                 tile,
@@ -202,12 +244,19 @@ impl State {
             return;
         };
         let button = Rectangle::new(button.loc + window.location.to_f64(), button.size);
-        let Some(output) = self.output_at(center(window.frame())) else {
+        let Some(output) = self.home_output(window) else {
             return;
         };
         let quick = self.shell.desktop.animations.spring(Spring::QUICK);
+        let Some(layouts) =
+            SnapLayouts::new_filtered(id, output.clone(), button, now, quick, |tile| {
+                self.can_tile_window(window, &output, tile)
+            })
+        else {
+            return;
+        };
         self.shell.snap_layouts_leaving = None;
-        self.shell.snap_layouts = Some(SnapLayouts::new(id, output, button, now, quick));
+        self.shell.snap_layouts = Some(layouts);
         self.frame_at(now + SHOW_AFTER);
     }
 

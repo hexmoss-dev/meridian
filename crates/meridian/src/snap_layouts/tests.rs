@@ -73,3 +73,87 @@ fn delayed_snap_layouts_does_not_animate_during_show_after_delay() {
     assert!(layouts.animating(since + SHOW_AFTER));
     assert_eq!(layouts.shows_at(since + SHOW_AFTER), None);
 }
+
+#[test]
+fn snap_layouts_omits_tiles_violating_window_size_limits() {
+    use crate::outputs::tests::{MappedHarness, TestWindowSpec, headless_state_with};
+
+    let (mut event_loop, mut state) = headless_state_with(1, (800, 600), false);
+    state.shell.desktop.look.buttons.right = vec![WindowButton::Close, WindowButton::Maximize];
+    let (_client, ids) = MappedHarness::spawn(
+        &mut state,
+        &mut event_loop,
+        vec![
+            TestWindowSpec {
+                app_id: "half-only",
+                size: (400, 360),
+                min_size: Some((350, 350)),
+                decorated: true,
+                ..TestWindowSpec::default()
+            },
+            TestWindowSpec {
+                app_id: "no-tiles",
+                size: (620, 320),
+                min_size: Some((600, 300)),
+                decorated: true,
+                ..TestWindowSpec::default()
+            },
+        ],
+    );
+    let (half_only, no_tiles) = (ids[0], ids[1]);
+    state.move_to(half_only, (100, 100).into());
+    state.focus(Some(half_only));
+
+    let frame = state.shell.window(half_only).expect("half_only").frame();
+    let button = Titlebar::button_area(
+        &state.shell.desktop.look,
+        frame.size.w,
+        true,
+        WindowButton::Maximize,
+    )
+    .expect("maximize button");
+    let hover = Point::from((
+        f64::from(frame.loc.x) + button.loc.x + button.size.w / 2.0,
+        f64::from(frame.loc.y) + button.loc.y + button.size.h / 2.0,
+    ));
+    state.snap_layouts_hover(hover);
+    let layouts = state
+        .shell
+        .snap_layouts
+        .as_ref()
+        .expect("halves and two-thirds should open snap layouts");
+    let tiles: Vec<Tile> = layouts.parts.iter().map(|part| part.tile).collect();
+    assert!(
+        tiles.contains(&Tile::LEFT),
+        "LEFT should be offered: {tiles:?}"
+    );
+    assert!(
+        !tiles.contains(&Tile::LEFT_THIRD),
+        "LEFT_THIRD violates min width 350 on 800px output: {tiles:?}"
+    );
+    assert!(
+        !tiles.contains(&Tile::TOP_LEFT),
+        "TOP_LEFT violates min height 350 on 600px output: {tiles:?}"
+    );
+
+    state.let_snap_layouts_go();
+    state.move_to(no_tiles, (60, 100).into());
+    state.focus(Some(no_tiles));
+    let frame = state.shell.window(no_tiles).expect("no_tiles").frame();
+    let button = Titlebar::button_area(
+        &state.shell.desktop.look,
+        frame.size.w,
+        true,
+        WindowButton::Maximize,
+    )
+    .expect("maximize button");
+    let hover = Point::from((
+        f64::from(frame.loc.x) + button.loc.x + button.size.w / 2.0,
+        f64::from(frame.loc.y) + button.loc.y + button.size.h / 2.0,
+    ));
+    state.snap_layouts_hover(hover);
+    assert!(
+        state.shell.snap_layouts.is_none(),
+        "snap layouts must not open when no tile satisfies window size limits"
+    );
+}

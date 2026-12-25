@@ -1155,3 +1155,186 @@ fn a_layer_surface_is_told_the_output_it_is_on_and_its_new_scale() {
         *heard == Heard::PreferredScale(180)
     });
 }
+
+#[test]
+fn configure_bounds_updates_on_output_move_rotation_and_titlebar_rule() {
+    use meridian::settings::WindowRule;
+
+    let (session, _, right) = two_outputs();
+    configure(
+        &session,
+        &right,
+        &Ask {
+            custom_mode: Some((600, 400)),
+            ..Ask::default()
+        },
+    );
+    wait_area(&session, &right, (WIDTH, 0, 600, 400));
+
+    let (_client, win) = session.open_window(
+        Solid::new("bounds-app", 0xFF0000)
+            .decorations(Decorations::Client)
+            .filling_bounds(),
+    );
+    session.settle();
+    let initial = session.window(win.id);
+    assert_eq!((initial.width, initial.height), (WIDTH, HEIGHT));
+
+    session.move_window(win.id, WIDTH + 50, 50);
+    session.settle();
+    let moved = session.window(win.id);
+    assert_eq!(
+        (moved.width, moved.height),
+        (600, 400),
+        "moving onto a smaller output must update configure_bounds"
+    );
+
+    configure(
+        &session,
+        &right,
+        &Ask {
+            custom_mode: Some((680, 520)),
+            ..Ask::default()
+        },
+    );
+    wait_area(&session, &right, (WIDTH, 0, 680, 520));
+    session.settle();
+    let resized = session.window(win.id);
+    assert_eq!(
+        (resized.width, resized.height),
+        (680, 520),
+        "resizing the output must update configure_bounds"
+    );
+
+    session.change_settings(|desktop| {
+        desktop.window_rules = vec![WindowRule {
+            app_id: "bounds-app".to_owned(),
+            titlebar: Some(true),
+            ..WindowRule::default()
+        }];
+    });
+    session.settle();
+    let with_titlebar = session.window(win.id);
+    assert_eq!(
+        (with_titlebar.width, with_titlebar.height),
+        (680, 520),
+        "enabling a titlebar rule must reduce configure_bounds height by titlebar height"
+    );
+}
+
+#[test]
+fn output_unplug_carries_floating_below_panel_clamps_oversized_and_rechecks_fit() {
+    let (session, left, right) = two_outputs();
+    let _panel = top_panel(&session);
+    wait_panel_on(&session, &left);
+
+    configure(
+        &session,
+        &right,
+        &Ask {
+            custom_mode: Some((600, 500)),
+            ..Ask::default()
+        },
+    );
+    wait_area(&session, &right, (WIDTH, 0, 600, 500));
+
+    let (_float_client, floating) = open(&session, "bar-clear", (WIDTH + 60, 0));
+    let (_limited_client, limited) = session.open_window(
+        Solid::new("limited-max", 0x00AA55)
+            .decorations(Decorations::Client)
+            .size(300, 200)
+            .max_size(600, 500),
+    );
+    session.move_window(limited.id, WIDTH + 50, 50);
+    session.settle();
+    session.maximize(limited.id, Switch::On);
+    session.settle();
+    assert!(session.window(limited.id).maximized);
+
+    configure(
+        &session,
+        &right,
+        &Ask {
+            off: true,
+            ..Ask::default()
+        },
+    );
+    wait_until(|| !session.output(&right).powered, "right output off");
+    session.settle();
+
+    let carried_float = session.window(floating);
+    assert!(
+        carried_float.y >= 40,
+        "floating window carried onto paneled output must stay below top bar: {carried_float:?}"
+    );
+    let carried_limited = session.window(limited.id);
+    assert!(
+        !carried_limited.maximized,
+        "maximized window whose max_size cannot fill larger target output must float: {carried_limited:?}"
+    );
+
+    // Rotating the remaining output narrower than a floating window clamps its width.
+    let (_wide_client, wide) = session.open_window(
+        Solid::new("wide-float", 0x2266CC)
+            .decorations(Decorations::Client)
+            .size(720, 240),
+    );
+    session.move_window(wide.id, 40, 80);
+    session.settle();
+    configure(
+        &session,
+        &left,
+        &Ask {
+            transform: Some(Transform::_90),
+            ..Ask::default()
+        },
+    );
+    wait_area(&session, &left, (0, 0, HEIGHT, WIDTH));
+    session.settle();
+    let shrunk = session.window(wide.id);
+    assert!(
+        shrunk.width <= HEIGHT,
+        "oversized floating window must clamp to rotated output usable width: {shrunk:?}"
+    );
+}
+
+#[test]
+fn primary_unplug_rehomes_panel_before_single_window_configure() {
+    let (session, left, right) = two_outputs();
+    session.change_settings(|desktop| desktop.behaviour.edge_tiling = false);
+    let _panel = top_panel(&session);
+    wait_panel_on(&session, &left);
+
+    let (client, win) = session.open_window(
+        Solid::new("rehomed-max", 0x3366CC)
+            .with_input()
+            .decorations(Decorations::Client)
+            .size(300, 200),
+    );
+    session.move_window(win.id, 100, 100);
+    session.settle();
+    session.maximize(win.id, Switch::On);
+    session.settle();
+    assert_eq!(frame(&session.window(win.id)), (0, 40, WIDTH, HEIGHT - 40));
+
+    let mark = client.heard().mark();
+    session.request(Request::Unplug(left));
+    wait_panel_on(&session, &right);
+    session.settle();
+
+    let configures: Vec<(i32, i32)> = client.heard().heard()[mark..]
+        .iter()
+        .filter_map(|heard| match heard {
+            Heard::Configured(w, h) if *w > 0 && *h > 0 => Some((*w, *h)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !configures.contains(&(WIDTH, HEIGHT)),
+        "maximized window must not receive pre-rehome full-height configure before panel rehomes: {configures:?}"
+    );
+    assert_eq!(
+        frame(&session.window(win.id)),
+        (WIDTH, 40, WIDTH, HEIGHT - 40)
+    );
+}

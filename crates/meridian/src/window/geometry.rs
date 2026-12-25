@@ -169,20 +169,31 @@ impl Window {
         !self.is_fixed_size()
     }
 
+    fn fits_frame(&self, area: Size<i32, Logical>) -> bool {
+        let (min, max) = self.size_limits();
+        let content_h = (area.h - self.framed_titlebar_height()).max(1);
+        min.w <= area.w
+            && min.h <= content_h
+            && (max.w == 0 || max.w >= area.w)
+            && (max.h == 0 || max.h >= content_h)
+    }
+
     /// Whether the window's size limits allow maximizing into `work_area`
     /// (logical frame dimensions, titlebar included).
     pub fn can_maximize(&self, work_area: Option<Size<i32, Logical>>) -> bool {
         if self.is_fixed_size() {
             return false;
         }
-        let (_, max) = self.size_limits();
-        if let Some(area) = work_area {
-            let content_h = (area.h - self.titlebar_height()).max(1);
-            if (max.w > 0 && max.w < area.w) || (max.h > 0 && max.h < content_h) {
-                return false;
-            }
+        work_area.is_none_or(|area| self.fits_frame(area))
+    }
+
+    /// Whether the window's size limits allow tiling into `tile_area`
+    /// (logical frame dimensions, titlebar included).
+    pub fn can_tile(&self, tile_area: Size<i32, Logical>) -> bool {
+        if self.is_fixed_size() {
+            return false;
         }
-        true
+        self.fits_frame(tile_area)
     }
 
     /// A size for the client's surface within what it allows, so that one

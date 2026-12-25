@@ -12,7 +12,8 @@ use std::time::Instant;
 
 use crate::{
     animation::{Animated, Spring},
-    outputs::{Output, carried},
+    layers::zones_leave,
+    outputs::Output,
     seat::{events::InputTime, pointer::PointerGrab},
     settings::{WorkspaceCount, WorkspaceTarget},
     shell::output_area,
@@ -626,17 +627,8 @@ impl State {
     }
 
     fn move_between_outputs(&mut self, id: WindowId, from: &Output, to: &Output) {
-        let (from, area) = (output_area(from), output_area(to));
-        let Some(window) = self.shell.window_mut(id) else {
-            return;
-        };
-        let frame = window.frame();
-        window.location = carried(frame.loc, frame.size, from, area);
-        if let Some(floating) = &mut window.floating {
-            floating.loc = carried(floating.loc, floating.size, from, area);
-        }
-        window.move_fit_to(to);
-        self.refit(id);
+        let from = zones_leave(from);
+        self.relocate_window_to(id, Some(from), to);
     }
 
     pub(crate) fn follow_display(&mut self, id: WindowId) {
@@ -651,12 +643,15 @@ impl State {
             return;
         };
         let workspaces = &self.shell.workspaces;
-        if window.workspace == SCRATCHPAD
-            || workspaces.output_of(window.workspace) == Some(output.name().as_str())
-        {
+        if window.workspace == SCRATCHPAD {
+            for id in self.family(id) {
+                self.sync_window_bounds(id);
+            }
             return;
         }
-        if workspaces.is_stream(window.workspace) {
+        if workspaces.output_of(window.workspace) == Some(output.name().as_str())
+            || workspaces.is_stream(window.workspace)
+        {
             return;
         }
         let Some(target) = workspaces.row(&output.name()).map(Row::ordinary_active) else {
@@ -665,6 +660,13 @@ impl State {
         for id in self.family(id) {
             if let Some(window) = self.shell.window_mut(id) {
                 window.workspace = target;
+            }
+            let bounds_changed = self.update_window_bounds(id);
+            let caps_changed = self.sync_window_capabilities(id);
+            if (bounds_changed || caps_changed)
+                && let Some(window) = self.shell.window(id).filter(|window| window.configured())
+            {
+                window.configure();
             }
         }
         self.tidy_workspaces();

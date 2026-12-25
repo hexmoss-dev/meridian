@@ -1776,3 +1776,218 @@ fn xdg_toplevel_before_v6_receives_no_redundant_configures_when_hidden() {
         "xdg_toplevel < v6 client must not receive redundant no-op configures for Suspended"
     );
 }
+
+#[test]
+fn single_axis_fixed_and_oversized_min_windows_refuse_tiling_and_maximize() {
+    let session = Session::start();
+    // Single-axis fixed width (360) with variable height (300..=720).
+    let (docked_client, docked) = session.open_window(
+        Solid::new("single-axis-fixed", 0x336699)
+            .with_input()
+            .decorations(Decorations::Client)
+            .size(360, 480)
+            .min_size(360, 300)
+            .max_size(360, 720),
+    );
+    docked_client
+        .heard()
+        .wait_for("non-maximizable capability", |heard| {
+            matches!(heard, Heard::Maximizable(false))
+        });
+    session.move_window(docked.id, 120, 80);
+    session.settle();
+    let before_docked = session.window(docked.id);
+    session.chord(&["Super_L", "Left"]);
+    session.settle();
+    let after_docked = session.window(docked.id);
+    assert_eq!(
+        (after_docked.width, after_docked.height),
+        (before_docked.width, before_docked.height),
+        "single-axis fixed window must not tile into half-screen"
+    );
+    assert!(!after_docked.maximized);
+
+    // Wide min_size (600) fits maximized (944) on 960x640, but exceeds half tile (468).
+    let (_wide_client, wide) = session.open_window(
+        Solid::new("wide-min", 0x339966)
+            .with_input()
+            .decorations(Decorations::Client)
+            .size(600, 300)
+            .min_size(600, 300),
+    );
+    session.move_window(wide.id, 100, 100);
+    session.settle();
+    let before_wide = session.window(wide.id);
+    session.chord(&["Super_L", "Left"]);
+    session.settle();
+    let after_wide = session.window(wide.id);
+    assert_eq!(
+        (after_wide.width, after_wide.height),
+        (before_wide.width, before_wide.height),
+        "window whose min_size exceeds tile width must refuse tiling"
+    );
+
+    // Min width larger than the 960px display must refuse maximizing too.
+    let (huge_client, huge) = session.open_window(
+        Solid::new("oversized-min", 0x993366)
+            .with_input()
+            .decorations(Decorations::Client)
+            .size(980, 300)
+            .min_size(980, 300),
+    );
+    huge_client.heard().wait_for(
+        "non-maximizable capability for oversized min_size",
+        |heard| matches!(heard, Heard::Maximizable(false)),
+    );
+    session.maximize(huge.id, Switch::On);
+    session.settle();
+    assert!(!session.window(huge.id).maximized);
+}
+
+#[test]
+fn made_up_floating_clamps_to_window_size_limits() {
+    let session = Session::start();
+    let output = session.outputs()[0].name.clone();
+    let (client, window) = session.open_window(
+        Solid::new("limited-full", 0x2266AA)
+            .with_input()
+            .decorations(Decorations::Client)
+            .size(300, 200)
+            .min_size(200, 150)
+            .max_size(320, 220)
+            .fullscreen_on(&output),
+    );
+    wait_until(
+        || session.window(window.id).fullscreen,
+        "window starts fullscreen",
+    );
+    let mark = client.heard().mark();
+    session.fullscreen(window.id, Switch::Off);
+    session.settle();
+    let configured: Vec<(i32, i32)> = client.heard().heard()[mark..]
+        .iter()
+        .filter_map(|heard| match heard {
+            Heard::Configured(w, h) if *w > 0 && *h > 0 => Some((*w, *h)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        configured.last() == Some(&(320, 220)),
+        "made_up_floating must clamp to max_size (320, 220), got {configured:?}"
+    );
+}
+
+#[test]
+fn attached_modal_dialog_refuses_maximize_tile_and_fullscreen() {
+    let session = Session::start();
+    let _client = session.open(
+        Solid::new("modal-owner", 0xFF0000)
+            .size(400, 300)
+            .with_modal_child(),
+    );
+    session.wait_count(2);
+    session.settle();
+    let dialog = session
+        .windows()
+        .into_iter()
+        .find(|window| window.parent != 0)
+        .expect("attached modal dialog");
+    let before = frame(&dialog);
+
+    session.maximize(dialog.id, Switch::On);
+    session.settle();
+    let after_max = session.window(dialog.id);
+    assert!(!after_max.maximized, "attached modal must not maximize");
+    assert_eq!(frame(&after_max), before);
+
+    session.focus(dialog.id);
+    session.chord(&["Super_L", "Left"]);
+    session.settle();
+    assert_eq!(
+        frame(&session.window(dialog.id)),
+        before,
+        "attached modal must not tile"
+    );
+
+    session.fullscreen(dialog.id, Switch::On);
+    session.settle();
+    let after_full = session.window(dialog.id);
+    assert!(!after_full.fullscreen, "attached modal must not fullscreen");
+    assert_eq!(frame(&after_full), before);
+}
+
+#[test]
+fn multi_hop_tile_maximize_minimize_fullscreen_restores_original_floating_frame() {
+    let session = Session::start();
+    let (_client, window) = session.open_window(
+        Solid::new("multi-hop", 0x4488CC)
+            .decorations(Decorations::Client)
+            .size(500, 360),
+    );
+    session.move_window(window.id, 140, 100);
+    session.settle();
+    let floating = frame(&session.window(window.id));
+
+    // floating -> tile left -> maximize -> minimize -> restore -> unmaximize -> float (Super+Down)
+    session.chord(&["Super_L", "Left"]);
+    session.settle();
+    let tiled_left = frame(&session.window(window.id));
+    assert_ne!(tiled_left, floating);
+
+    session.maximize(window.id, Switch::On);
+    session.settle();
+    assert!(session.window(window.id).maximized);
+
+    session.minimize(window.id, Switch::On);
+    session.settle();
+    assert!(session.window(window.id).minimized);
+
+    session.minimize(window.id, Switch::Off);
+    session.settle();
+    assert!(!session.window(window.id).minimized);
+    assert!(session.window(window.id).maximized);
+
+    session.maximize(window.id, Switch::Off);
+    session.settle();
+    assert_eq!(
+        frame(&session.window(window.id)),
+        tiled_left,
+        "unmaximize after restore must return to tile-left"
+    );
+
+    session.chord(&["Super_L", "Down"]);
+    session.settle();
+    assert_eq!(
+        frame(&session.window(window.id)),
+        floating,
+        "Super+Down after restored tile-left must return to original floating rect"
+    );
+
+    // Same chain returning to floating via opposite-side Super+Right.
+    session.chord(&["Super_L", "Left"]);
+    session.settle();
+    session.maximize(window.id, Switch::On);
+    session.settle();
+    session.fullscreen(window.id, Switch::On);
+    session.settle();
+    session.fullscreen(window.id, Switch::Off);
+    session.settle();
+    assert!(session.window(window.id).maximized);
+    session.maximize(window.id, Switch::Off);
+    session.settle();
+    assert_eq!(frame(&session.window(window.id)), tiled_left);
+    session.chord(&["Super_L", "Right"]);
+    session.settle();
+    assert_eq!(frame(&session.window(window.id)), floating);
+
+    // floating -> maximize -> fullscreen -> unfullscreen -> unmaximize -> floating
+    session.maximize(window.id, Switch::On);
+    session.settle();
+    session.fullscreen(window.id, Switch::On);
+    session.settle();
+    session.fullscreen(window.id, Switch::Off);
+    session.settle();
+    session.maximize(window.id, Switch::Off);
+    session.settle();
+    assert_eq!(frame(&session.window(window.id)), floating);
+}

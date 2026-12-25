@@ -45,6 +45,14 @@ pub fn over_parent(
 }
 
 impl State {
+    pub(crate) fn is_attached_modal(&self, window: &Window) -> bool {
+        window.modal()
+            && window
+                .parent()
+                .and_then(|surface| self.shell.window_by_surface(&surface))
+                .is_some_and(|parent| parent.mapped)
+    }
+
     pub(crate) fn attached_to(&self, id: WindowId) -> Option<WindowId> {
         let dialog = self
             .shell
@@ -78,20 +86,47 @@ impl State {
     }
 
     pub(crate) fn attach_dialogs(&mut self) {
-        let ids: Vec<WindowId> = self.shell.windows.iter().map(|window| window.id).collect();
-        for id in ids {
-            let Some(parent) = self.attached_to(id) else {
-                continue;
-            };
-            let (Some(dialog), Some(parent)) = (self.shell.window(id), self.shell.window(parent))
-            else {
-                continue;
-            };
-            let location = self.place_over(dialog, parent);
-            let workspace = parent.workspace;
-            if let Some(dialog) = self.shell.window_mut(id) {
-                dialog.location = location;
-                dialog.workspace = workspace;
+        /// Caps nested modal propagation passes per frame while covering multi-level chains.
+        const MAX_NESTING: usize = 4;
+
+        if !self
+            .shell
+            .windows
+            .iter()
+            .any(|window| window.mapped && window.modal())
+        {
+            return;
+        }
+        let ids: Vec<WindowId> = self
+            .shell
+            .windows
+            .iter()
+            .filter(|window| window.mapped && window.modal())
+            .map(|window| window.id)
+            .collect();
+        for _ in 0..MAX_NESTING {
+            let mut moved = false;
+            for &id in &ids {
+                let Some(parent) = self.attached_to(id) else {
+                    continue;
+                };
+                let (Some(dialog), Some(parent)) =
+                    (self.shell.window(id), self.shell.window(parent))
+                else {
+                    continue;
+                };
+                let location = self.place_over(dialog, parent);
+                let workspace = parent.workspace;
+                if let Some(dialog) = self.shell.window_mut(id)
+                    && (dialog.location != location || dialog.workspace != workspace)
+                {
+                    dialog.location = location;
+                    dialog.workspace = workspace;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
             }
         }
     }
