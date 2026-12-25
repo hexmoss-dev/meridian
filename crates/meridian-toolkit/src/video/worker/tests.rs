@@ -1,9 +1,8 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, atomic::AtomicBool};
 
 use meridian_media::decode::DecodeBuffers;
 
 use super::*;
-use crate::image::return_pixel_buffer;
 
 #[test]
 fn coalesce_commands_drops_superseded_seeks_volumes_and_short_circuits_stop() {
@@ -99,19 +98,18 @@ fn push_decoded_slot_recycles_shm_buffers_and_preserves_opaque_alpha() {
     });
     let pusher = driver.with(|app| app.0.pusher());
     let (release_tx, _release_rx) = mpsc::channel();
-    let pool: PixelBufferPool = Arc::new(Mutex::new(Vec::new()));
+    let pool = PixelBufferPool::new();
 
     // Pushing two frames back-to-back supersedes the first and recycles its buffer immediately.
     push_decoded_slot(&mut decoder, 0, 1, &pusher, &release_tx, &pool);
-    assert_eq!(pool.lock().expect("pool").len(), 0);
+    assert_eq!(pool.len(), 0);
     push_decoded_slot(&mut decoder, 0, 1, &pusher, &release_tx, &pool);
-    let recycled_ptr = {
-        let guard = pool.lock().expect("pool");
-        assert_eq!(guard.len(), 1);
-        assert_eq!(guard[0].as_slice(), &pixels);
-        assert!(guard[0].as_chunks::<4>().0.iter().all(|px| px[3] == 0xff));
-        guard[0].as_ptr()
-    };
+    let recycled_ptr = pool.inspect_buffers(|buffers| {
+        assert_eq!(buffers.len(), 1);
+        assert_eq!(buffers[0].as_slice(), &pixels);
+        assert!(buffers[0].as_chunks::<4>().0.iter().all(|px| px[3] == 0xff));
+        buffers[0].as_ptr()
+    });
 
     // The next push reuses the pooled buffer allocation and supersedes the previous frame back into the pool.
     push_decoded_slot(&mut decoder, 0, 1, &pusher, &release_tx, &pool);
@@ -119,21 +117,21 @@ fn push_decoded_slot_recycles_shm_buffers_and_preserves_opaque_alpha() {
         d.with(|app| app.0.size()) == Some((2, 2))
     });
 
-    let guard = pool.lock().expect("pool");
-    assert_eq!(guard.len(), 2);
-    assert!(
-        guard.iter().any(|buf| buf.as_ptr() == recycled_ptr),
-        "delivered frame must return the reused buffer allocation to the pool"
-    );
-    assert!(guard.iter().all(|buf| buf.as_slice() == pixels));
+    pool.inspect_buffers(|buffers| {
+        assert_eq!(buffers.len(), 2);
+        assert!(
+            buffers.iter().any(|buf| buf.as_ptr() == recycled_ptr),
+            "delivered frame must return the reused buffer allocation to the pool"
+        );
+        assert!(buffers.iter().all(|buf| buf.as_slice() == pixels));
+    });
     assert_eq!(decoder.returned, vec![0, 0, 0]);
-    drop(guard);
 
     // Pool stays bounded at 3 even if more buffers are returned.
     for _ in 0..5 {
-        return_pixel_buffer(&pool, vec![0u8; 16]);
+        pool.recycle(vec![0u8; 16]);
     }
-    assert_eq!(pool.lock().expect("pool").len(), 3);
+    assert_eq!(pool.len(), 3);
 }
 
 #[test]
