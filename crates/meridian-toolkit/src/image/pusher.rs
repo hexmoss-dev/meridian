@@ -18,28 +18,76 @@ use super::{
 
 pub(super) const MAX_PUSHED_DMABUF_SLOTS: usize = 16;
 
-pub(crate) type PixelBufferPool = Arc<Mutex<Vec<Vec<u8>>>>;
-
 const PIXEL_POOL_CAPACITY: usize = 3;
 
-#[cfg(feature = "video")]
-pub(crate) fn take_pixel_buffer(pool: &PixelBufferPool, len: usize) -> Vec<u8> {
-    let mut buf = pool
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .pop()
-        .unwrap_or_default();
-    buf.resize(len, 0);
-    buf
+/// Bounded, thread-safe pool of reusable CPU pixel buffers for
+/// [`FramePusher::push_pixels_pooled`] and
+/// [`FramePusher::push_pixels_damaged_pooled`].
+///
+/// Cloning a `PixelBufferPool` shares the same underlying pool across threads.
+/// Up to three buffers are retained so high-rate producers reuse allocations
+/// across frames without unbounded memory growth.
+#[derive(Clone, Default)]
+pub struct PixelBufferPool(Arc<Mutex<Vec<Vec<u8>>>>);
+
+impl fmt::Debug for PixelBufferPool {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pooled = self.len();
+        formatter
+            .debug_struct("PixelBufferPool")
+            .field("pooled", &pooled)
+            .finish()
+    }
 }
 
-pub(crate) fn return_pixel_buffer(pool: &PixelBufferPool, buf: Vec<u8>) {
-    if buf.capacity() == 0 {
-        return;
+impl PixelBufferPool {
+    /// Creates an empty pixel buffer pool.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
-    let mut guard = pool.lock().unwrap_or_else(PoisonError::into_inner);
-    if guard.len() < PIXEL_POOL_CAPACITY {
-        guard.push(buf);
+
+    /// Takes a buffer resized to `len` bytes, reusing a pooled allocation when
+    /// available.
+    #[must_use]
+    pub fn take(&self, len: usize) -> Vec<u8> {
+        let mut buf = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .unwrap_or_default();
+        buf.resize(len, 0);
+        buf
+    }
+
+    /// Returns `buf` to the pool for reuse when below capacity.
+    pub fn recycle(&self, buf: Vec<u8>) {
+        if buf.capacity() == 0 {
+            return;
+        }
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.len() < PIXEL_POOL_CAPACITY {
+            guard.push(buf);
+        }
+    }
+
+    /// Number of buffers currently waiting in the pool.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    /// Whether the pool currently holds no buffers.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[cfg(all(test, feature = "video"))]
+    pub(crate) fn inspect_buffers<R>(&self, read: impl FnOnce(&[Vec<u8>]) -> R) -> R {
+        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        read(&guard)
     }
 }
 
@@ -56,7 +104,7 @@ impl Drop for PendingPixels {
     fn drop(&mut self) {
         if let Some(pool) = self.recycle.take() {
             let buf = std::mem::take(&mut self.pixels);
-            return_pixel_buffer(&pool, buf);
+            pool.recycle(buf);
         }
     }
 }
@@ -176,16 +224,33 @@ impl FramePusher {
         self.queue_pixels(width, height, stride, pixels, damage, None)
     }
 
-    #[cfg(feature = "video")]
-    pub(crate) fn push_pixels_pooled(
+    /// Queues a full premultiplied ARGB8888 frame for main-loop upload and
+    /// recycles `pixels` back into `pool` once uploaded, superseded, or
+    /// dropped. Returns `false` if the sink was dropped.
+    pub fn push_pixels_pooled(
         &self,
         width: u32,
         height: u32,
         stride: u32,
         pixels: Vec<u8>,
-        pool: PixelBufferPool,
+        pool: &PixelBufferPool,
     ) -> bool {
-        self.queue_pixels(width, height, stride, pixels, Vec::new(), Some(pool))
+        self.push_pixels_damaged_pooled(width, height, stride, pixels, Vec::new(), pool)
+    }
+
+    /// Queues a premultiplied ARGB8888 frame with optional `damage` regions
+    /// and recycles `pixels` back into `pool` once uploaded, superseded, or
+    /// dropped. Returns `false` if the sink was dropped.
+    pub fn push_pixels_damaged_pooled(
+        &self,
+        width: u32,
+        height: u32,
+        stride: u32,
+        pixels: Vec<u8>,
+        damage: Vec<DamageRect>,
+        pool: &PixelBufferPool,
+    ) -> bool {
+        self.queue_pixels(width, height, stride, pixels, damage, Some(pool.clone()))
     }
 
     fn queue_pixels(

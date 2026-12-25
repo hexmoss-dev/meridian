@@ -3,7 +3,7 @@
 use std::{
     fs,
     os::unix::fs::MetadataExt,
-    sync::{Arc, atomic::Ordering, mpsc::Sender},
+    sync::{atomic::Ordering, mpsc::Sender},
     time::Duration,
 };
 
@@ -20,10 +20,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use super::{ActiveDecoder, MediaStream, PollOutcome, SharedState};
 use crate::{
     error::ArcError,
-    image::{
-        ColorEncoding, FramePusher, OwnedDmabuf, OwnedDmabufPlane, PixelBufferPool,
-        return_pixel_buffer, take_pixel_buffer,
-    },
+    image::{ColorEncoding, FramePusher, OwnedDmabuf, OwnedDmabufPlane, PixelBufferPool},
     video::VideoError,
 };
 
@@ -227,17 +224,11 @@ pub(in crate::video) fn push_decoded_slot(
         DecodeBuffers::Shm(buffers) => {
             if let Some(shm) = buffers.get(slot) {
                 let total = (shm.stride as usize).saturating_mul(shm.height as usize);
-                let mut buf = take_pixel_buffer(shm_pool, total);
+                let mut buf = shm_pool.take(total);
                 if shm.read_into(&mut buf).is_ok() {
-                    pusher.push_pixels_pooled(
-                        shm.width,
-                        shm.height,
-                        shm.stride,
-                        buf,
-                        Arc::clone(shm_pool),
-                    );
+                    pusher.push_pixels_pooled(shm.width, shm.height, shm.stride, buf, shm_pool);
                 } else {
-                    return_pixel_buffer(shm_pool, buf);
+                    shm_pool.recycle(buf);
                 }
             }
             let _ = decoder.give_back(slot);

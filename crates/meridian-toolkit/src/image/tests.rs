@@ -951,3 +951,67 @@ fn frame_pusher_drops_replaced_callbacks_outside_mutex() {
         .recv_timeout(Duration::from_millis(400))
         .expect("FramePusher deadlocked by dropping user released callback while holding mutex");
 }
+
+#[test]
+fn pixel_buffer_pool_recycles_buffers_across_pooled_pushes_and_caps_capacity() {
+    use super::PixelBufferPool;
+
+    fn assert_send_sync_clone<T: Send + Sync + Clone>() {}
+    assert_send_sync_clone::<PixelBufferPool>();
+
+    let mut driver = crate::testing::AppDriver::new(|sender| TestCamera {
+        sink: sender.frame_sink(),
+        builds: std::cell::Cell::new(0),
+    });
+    let pusher = driver.with(|app| app.sink.pusher());
+    let pool = PixelBufferPool::new();
+    assert!(pool.is_empty());
+
+    // Push two frames back-to-back: the superseded first frame's buffer returns immediately.
+    let first = pool.take(64);
+    let first_ptr = first.as_ptr();
+    assert!(pusher.push_pixels_pooled(4, 4, 16, first, &pool));
+    assert_eq!(pool.len(), 0);
+
+    let second = pool.take(64);
+    assert!(pusher.push_pixels_pooled(4, 4, 16, second, &pool));
+    assert_eq!(pool.len(), 1);
+
+    // Taking again reuses the recycled allocation without allocating a fresh Vec.
+    let third = pool.take(64);
+    assert_eq!(third.as_ptr(), first_ptr);
+    assert!(pool.is_empty());
+
+    // Delivering a pooled frame with partial damage returns its buffer to the pool too.
+    assert!(pusher.push_pixels_damaged_pooled(
+        4,
+        4,
+        16,
+        third,
+        vec![DamageRect {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+        }],
+        &pool,
+    ));
+    driver.run_until("pooled frame reaches sink", |d| {
+        d.with(|app| app.sink.size()) == Some((4, 4))
+    });
+    assert_eq!(pool.len(), 2);
+
+    // Disconnected push returns false and still recycles the buffer.
+    drop(driver);
+    let fourth = pool.take(64);
+    assert!(!pusher.push_pixels_pooled(4, 4, 16, fourth, &pool));
+    assert_eq!(pool.len(), 2);
+
+    // Pool ignores empty-capacity buffers and caps retained buffers at 3.
+    pool.recycle(Vec::new());
+    assert_eq!(pool.len(), 2);
+    for _ in 0..5 {
+        pool.recycle(vec![0u8; 64]);
+    }
+    assert_eq!(pool.len(), 3);
+}

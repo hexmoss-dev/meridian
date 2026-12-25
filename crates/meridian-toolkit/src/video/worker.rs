@@ -6,9 +6,11 @@ mod runner;
 mod state;
 
 pub(super) use decode::{
-    bgrx_to_rgba_in_place, open_decoder_for, open_hardware_first, open_indexed_audio_track_with,
-    open_vulkan_decoder, poll_decoder, push_decoded_slot, start_audio_output,
+    bgrx_to_rgba_in_place, open_hardware_first, open_vulkan_decoder, poll_decoder,
+    push_decoded_slot, start_audio_output,
 };
+#[cfg(feature = "streaming")]
+pub(super) use decode::{open_decoder_for, open_indexed_audio_track_with};
 pub(super) use runner::{PlaybackBackend, PlaybackRunner};
 pub(super) use state::{
     ActiveDecoder, Command, RunOptions, SharedState, apply_mute_command, apply_rate_command,
@@ -20,7 +22,7 @@ use std::{
     fs::File,
     io::{Read, Seek},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::Ordering,
         mpsc::{self, Receiver, Sender},
     },
@@ -130,7 +132,7 @@ impl PlaybackCore {
             clock,
             last_notify: now,
             pcm_buf: Vec::new(),
-            shm_pool: Arc::new(Mutex::new(Vec::new())),
+            shm_pool: PixelBufferPool::new(),
         }
     }
 

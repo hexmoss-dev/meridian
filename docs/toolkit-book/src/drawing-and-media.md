@@ -46,6 +46,8 @@ Create a `FrameSink` once with `sender.frame_sink()`, obtain a `Send + Clone` `F
 
 Give the `frame_sink*` view an explicit `.min_size(...)` or `.expand()` so it does not collapse to `0 x 0` before the first frame arrives.
 
+For CPU pixel producers that push frames continuously, create a shared `PixelBufferPool::new()`, take a buffer via `pool.take(len)`, and submit it with `FramePusher::push_pixels_pooled` (or `push_pixels_damaged_pooled`). Once uploaded, superseded, or dropped, the buffer is automatically returned to the pool (bounded to three allocations) instead of allocating a fresh `Vec<u8>` every frame.
+
 For zero-copy GPU producers, `FramePusher::push_dmabuf` and `push_dmabuf_slot` present `OwnedDmabuf` buffers with optional acquire sync files. When `own-drawing` is active, `Display::shared_vulkan` exposes `meridian_toolkit::vulkan::SharedVulkan` (alongside `vulkan::{Device, Format, vk}`), and `unsafe fn FrameSink::import_shared_texture` imports an existing `vk::Image` and `vk::ImageView` created on that same Vulkan device.
 
 ## GPU level meters with `levels`
