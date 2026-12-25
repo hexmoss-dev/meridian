@@ -260,15 +260,19 @@ impl State {
         let Some(popup) = popup_of(surface) else {
             return;
         };
+        if popup.dismissed() {
+            return;
+        }
         if popup.configured() {
-            if let Some(root) = popup.root().filter(|_| scene::is_mapped(surface)) {
+            if self
+                .open_menus()
+                .is_some_and(|menus| menus.current() == Some(surface))
+                && let Some(root) = popup.root().filter(|_| scene::is_mapped(surface))
+            {
                 self.shell
                     .leaving
                     .retain(|leaving| leaving.menu_of.as_ref() != Some(&root));
             }
-            return;
-        }
-        if popup.dismissed() {
             return;
         }
         self.place_popup(&popup);
