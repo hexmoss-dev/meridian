@@ -14,6 +14,7 @@ pub type Hours = Box<dyn Fn() -> Option<(u32, u32)>>;
 pub struct Schedule {
     hours: Hours,
     turn: Box<dyn Fn(bool)>,
+    period: Duration,
     inside: Cell<Option<bool>>,
     timer: Cell<Option<meridian_loop::Source>>,
 }
@@ -23,37 +24,54 @@ impl Schedule {
     /// time is looked at, and when [`Schedule::look`] is called as they
     /// change.
     pub fn watch(hours: Hours, turn: impl Fn(bool) + 'static) -> Rc<Self> {
+        Self::watch_every(EVERY, hours, turn)
+    }
+
+    fn watch_every(period: Duration, hours: Hours, turn: impl Fn(bool) + 'static) -> Rc<Self> {
         let schedule = Rc::new(Self {
             hours,
             turn: Box::new(turn),
+            period,
             inside: Cell::new(None),
             timer: Cell::new(None),
         });
         schedule.look();
-        let weak = Rc::downgrade(&schedule);
-        schedule
-            .timer
-            .set(Some(meridian_loop::every(EVERY, move || {
-                if let Some(schedule) = weak.upgrade() {
-                    schedule.look();
-                }
-            })));
         schedule
     }
 
     /// Turns it on or off as the hours start or end, and on at once when
     /// they are on already; outside them to start with, it is left as it
     /// was.
-    pub fn look(&self) {
-        let now = meridian_time::now();
-        let minute =
-            u32::try_from(i32::from(now.hour()) * 60 + i32::from(now.minute())).unwrap_or_default();
-        let inside = (self.hours)().is_some_and(|(from, until)| within(minute, from, until));
+    pub fn look(self: &Rc<Self>) {
+        let hours = (self.hours)();
+        self.sync_timer(hours.is_some());
+        let inside = hours.is_some_and(|(from, until)| {
+            let now = meridian_time::now();
+            let minute = u32::try_from(i32::from(now.hour()) * 60 + i32::from(now.minute()))
+                .unwrap_or_default();
+            within(minute, from, until)
+        });
         let was = self.inside.replace(Some(inside));
         if was == Some(inside) || (was.is_none() && !inside) {
             return;
         }
         (self.turn)(inside);
+    }
+
+    fn sync_timer(self: &Rc<Self>, armed: bool) {
+        let existing = self.timer.take();
+        if !armed {
+            return;
+        }
+        let timer = existing.unwrap_or_else(|| {
+            let weak = Rc::downgrade(self);
+            meridian_loop::every(self.period, move || {
+                if let Some(schedule) = weak.upgrade() {
+                    schedule.look();
+                }
+            })
+        });
+        self.timer.set(Some(timer));
     }
 }
 
