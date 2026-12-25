@@ -4,6 +4,7 @@ use wayland_protocols::xdg::{
     decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
     shell::server::xdg_toplevel::ResizeEdge,
 };
+use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::Anchor;
 use wayland_server::{
     Resource,
     protocol::{wl_output::WlOutput, wl_surface::WlSurface},
@@ -321,6 +322,18 @@ fn layer_popup_area(output: &Output, layer: &LayerSurface) -> Rectangle<i32, Log
     let asked = layer.asked();
     if asked.layer == Layer::Overlay || (asked.layer == Layer::Top && asked.exclusive_zone < 0) {
         output_area(output)
+    } else if asked.layer == Layer::Top
+        && asked.exclusive_zone > 0
+        && asked.anchor.contains(Anchor::Top)
+        && !asked.anchor.contains(Anchor::Bottom)
+    {
+        // Top-bar popups stay below the bar while reaching the display edge so
+        // the dock can give way to Control Center without moving windows.
+        let mut area = output_area(output);
+        let top = asked.exclusive_zone.min(area.size.h);
+        area.loc.y += top;
+        area.size.h -= top;
+        area
     } else {
         usable_area(output)
     }
