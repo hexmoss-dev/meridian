@@ -443,8 +443,9 @@ impl State {
     pub(crate) fn keyboard_layer(&self) -> Option<LayerSurface> {
         self.shell.outputs.iter().find_map(|output| {
             stacked(&map_of(output), Layer::Overlay)
-                .into_iter()
+                .iter()
                 .find(|layer| layer.namespace() == NAMESPACE)
+                .cloned()
         })
     }
 
@@ -494,8 +495,9 @@ impl State {
     fn keyboard_output(&self) -> Option<(Output, LayerSurface)> {
         self.shell.outputs.iter().find_map(|output| {
             let layer = stacked(&map_of(output), Layer::Overlay)
-                .into_iter()
-                .find(|layer| layer.namespace() == NAMESPACE)?;
+                .iter()
+                .find(|layer| layer.namespace() == NAMESPACE)
+                .cloned()?;
             Some((output.clone(), layer))
         })
     }

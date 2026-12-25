@@ -22,7 +22,7 @@ use crate::{
     dispatch::{Binds, Requests},
     dmabuf::Dmabuf,
     geometry::{Logical, Rectangle, Size},
-    layers::{BELOW, layer_location, map_of, stacked},
+    layers::{BELOW, layer_location, map_of},
     protocols::{
         window_boxes::{
             meridian_window_box_v1::{self, MeridianWindowBoxV1},
@@ -154,21 +154,18 @@ impl State {
         // windows kept out of captures it is given no pictures of, live or
         // not.
         let mut kept_out: Option<Vec<WindowId>> = None;
-        let programs = self.x11.as_ref().map(|x11| &x11.icons);
+        let live_previews = self.shell.desktop.live_previews;
         let mut icons = std::mem::take(&mut self.dock.icons);
         icons.retain_mut(|window_icon| {
             let Some(window) = self.shell.window(window_icon.window) else {
                 return false;
             };
+            let programs = self.x11.as_ref().map(|x11| &x11.icons);
             let icon = icon_of(window, programs);
-            let preview = if window.minimized && window.minimizations != window_icon.previewed {
-                let kept_out = kept_out.get_or_insert_with(|| self.shell.kept_out());
-                (!kept_out.contains(&window.id))
-                    .then(|| (window.minimizations, window.preview.clone()))
-            } else {
-                None
-            };
             let attention = window.attention;
+            let needs_preview = window.minimized && window.minimizations != window_icon.previewed;
+            let (minimizations, commits, size) =
+                (window.minimizations, window.commits, picture_size(window));
             if window_icon.told.as_ref() != Some(&icon) {
                 Self::tell_icon(&window_icon.resource, &icon);
                 window_icon.told = Some(icon);
@@ -178,17 +175,66 @@ impl State {
                 window_icon.told_attention = Some(attention);
                 window_icon.resource.attention(u32::from(attention));
             }
-            if let Some((minimizations, preview)) = preview {
-                window_icon.previewed = minimizations;
-                if let Some(preview) = preview {
-                    send_image(&preview, |fd, width, height, stride| {
-                        window_icon.resource.preview(fd, width, height, stride);
-                    });
+            if needs_preview {
+                let kept_out = kept_out.get_or_insert_with(|| self.shell.kept_out());
+                if !kept_out.contains(&window_icon.window) {
+                    self.send_initial_preview(
+                        window_icon,
+                        (minimizations, commits, size),
+                        live_previews,
+                    );
                 }
             }
             true
         });
         self.dock.icons = icons;
+    }
+
+    fn send_initial_preview(
+        &mut self,
+        window_icon: &mut WindowIcon,
+        (minimizations, commits, size): (u64, u64, Size<i32, Logical>),
+        live_previews: bool,
+    ) {
+        if live_previews
+            && window_icon.resource.version() >= 3
+            && self.draw_live_picture(window_icon, size, true)
+        {
+            window_icon.previewed = minimizations;
+            window_icon.drawn = commits;
+            return;
+        }
+        window_icon.previewed = minimizations;
+        if let Some(preview) = self.ensure_preview(window_icon.window, size) {
+            send_image(&preview, |fd, width, height, stride| {
+                window_icon.resource.preview(fd, width, height, stride);
+            });
+        }
+    }
+
+    fn ensure_preview(&mut self, id: WindowId, size: Size<i32, Logical>) -> Option<Arc<Image>> {
+        if let Some(existing) = self
+            .shell
+            .window(id)
+            .and_then(|window| window.preview.clone())
+        {
+            return Some(existing);
+        }
+        let preview = self
+            .shell
+            .window(id)
+            .and_then(|window| window.lamp.as_ref())
+            .and_then(|lamp| {
+                self.backend
+                    .gpu_mut()
+                    .picture_from_snapshot(lamp.snapshot(), size)
+            })
+            .or_else(|| self.backend.gpu_mut().picture(&mut self.shell, id, size))
+            .map(Arc::new);
+        if let Some(window) = self.shell.window_mut(id) {
+            window.preview.clone_from(&preview);
+        }
+        preview
     }
 
     fn tell_box(&self, window_box: &mut WindowBox, window: &Window) {
@@ -277,23 +323,19 @@ impl State {
             if !self.shell.desktop_shows(output) {
                 continue;
             }
-            let surfaces: Vec<_> = {
-                let map = map_of(output);
-                BELOW
-                    .iter()
-                    .flat_map(|&layer| stacked(&map, layer))
-                    .collect()
-            };
-            for surface in surfaces {
-                if self.shell.layer_hidden(surface.namespace(), output) {
-                    continue;
-                }
-                let Some(origin) = layer_location(output, &surface) else {
-                    continue;
-                };
-                for (popup, offset) in popups_of(surface.wl_surface()) {
-                    if let Some(rect) = popup_bounds(&popup, origin, offset) {
-                        include(rect);
+            let map = map_of(output);
+            for &layer in &BELOW {
+                for surface in map.stacked(layer) {
+                    if self.shell.layer_hidden(surface.namespace(), output) {
+                        continue;
+                    }
+                    let Some(origin) = layer_location(output, surface) else {
+                        continue;
+                    };
+                    for (popup, offset) in popups_of(surface.wl_surface()) {
+                        if let Some(rect) = popup_bounds(&popup, origin, offset) {
+                            include(rect);
+                        }
                     }
                 }
             }
@@ -357,21 +399,26 @@ impl State {
             {
                 window_icon.drawn = window.commits;
                 let size = picture_size(window);
-                self.draw_live_picture(window_icon, size);
+                self.draw_live_picture(window_icon, size, false);
             }
         }
         self.dock.icons = icons;
         live
     }
 
-    fn draw_live_picture(&mut self, window_icon: &mut WindowIcon, size: Size<i32, Logical>) {
+    fn draw_live_picture(
+        &mut self,
+        window_icon: &mut WindowIcon,
+        size: Size<i32, Logical>,
+        reuse_lamp: bool,
+    ) -> bool {
         let fits = |dmabuf: &Dmabuf| dmabuf.size() == Size::new(size.w, size.h);
         window_icon.live.retain(|buffer| fits(&buffer.dmabuf));
         let free = match window_icon.live.iter().position(|buffer| !buffer.held) {
             Some(free) => free,
             None if window_icon.live.len() < LIVE_BUFFERS => {
                 let Some(dmabuf) = self.backend.gpu_mut().picture_buffer(size) else {
-                    return;
+                    return false;
                 };
                 let index = self.dock.next_buffer;
                 self.dock.next_buffer += 1;
@@ -383,32 +430,42 @@ impl State {
                 });
                 window_icon.live.len() - 1
             }
-            None => return,
+            None => return false,
         };
         let buffer = &mut window_icon.live[free];
-        if self
-            .backend
-            .gpu_mut()
-            .draw_picture_into(&mut self.shell, window_icon.window, size, &buffer.dmabuf)
-            .is_some()
-        {
+        let drawn = reuse_lamp
+            .then(|| {
+                let snapshot = self
+                    .shell
+                    .window(window_icon.window)?
+                    .lamp
+                    .as_ref()?
+                    .snapshot();
+                self.backend
+                    .gpu_mut()
+                    .draw_snapshot_picture_into(snapshot, size, &buffer.dmabuf)
+            })
+            .flatten()
+            .or_else(|| {
+                self.backend.gpu_mut().draw_picture_into(
+                    &mut self.shell,
+                    window_icon.window,
+                    size,
+                    &buffer.dmabuf,
+                )
+            });
+        if drawn.is_some() {
             buffer.held = true;
             window_icon.resource.picture(buffer.index);
+            return true;
         }
+        false
     }
 
     pub(crate) fn take_preview(&mut self, id: WindowId) {
-        let Some(size) = self.shell.window(id).map(picture_size) else {
-            return;
-        };
-        let preview = self
-            .backend
-            .gpu_mut()
-            .picture(&mut self.shell, id, size)
-            .map(std::sync::Arc::new);
         if let Some(window) = self.shell.window_mut(id) {
             window.minimizations += 1;
-            window.preview = preview;
+            window.preview = None;
         }
     }
 }

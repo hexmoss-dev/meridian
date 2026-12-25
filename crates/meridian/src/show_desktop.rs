@@ -161,10 +161,13 @@ impl State {
         let desktop = {
             let map = map_of(&output);
             BELOW.iter().find_map(|&layer| {
-                stacked(&map, layer).into_iter().find(|surface| {
-                    surface.asked().keyboard_interactivity != KeyboardInteractivity::None
-                        && !self.shell.layer_hidden(surface.namespace(), &output)
-                })
+                stacked(&map, layer)
+                    .iter()
+                    .find(|surface| {
+                        surface.asked().keyboard_interactivity != KeyboardInteractivity::None
+                            && !self.shell.layer_hidden(surface.namespace(), &output)
+                    })
+                    .cloned()
             })
         };
         if let Some(desktop) = desktop {

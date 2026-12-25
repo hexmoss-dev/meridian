@@ -416,6 +416,49 @@ fn preview_of(app_id: &str) -> impl Fn(&Told) -> bool {
     move |told| matches!(told, Told::Preview { app_id: of, .. } if of == app_id)
 }
 
+fn live_of(app_id: &str) -> impl Fn(&Told) -> bool {
+    move |told| matches!(told, Told::Live { app_id: of, .. } if of == app_id)
+}
+
+#[test]
+fn live_previews_minimize_sends_dmabuf_picture_without_shm_preview() {
+    let session = Session::configured(|config| config.desktop.live_previews = true);
+    let dock = Dock::new(session.connect());
+    let (_client, window) = session.open_window(Solid::new("live", 0x3060C0));
+    let heard = dock.heard();
+    heard.wait_for("live", told("live", ACTIVATED, 1));
+
+    let mark = heard.mark();
+    session.minimize(window.id, Switch::On);
+    let initial = heard.wait_since(mark, "an initial minimize picture", |told| {
+        live_of("live")(told) || preview_of("live")(told)
+    });
+    let Told::Live { picture, .. } = initial else {
+        panic!("v3 live_previews minimize emitted SHM Preview instead of Live dmabuf: {initial:?}");
+    };
+    assert_eq!(picture.width.max(picture.height), 256);
+    assert_eq!(picture.middle, 0xFF30_60C0);
+    assert_eq!(picture.top_left >> 24, 0xFF, "no titlebar");
+    assert_ne!(picture.top_left, 0xFF30_60C0, "no titlebar");
+
+    session.settle();
+    let since = heard.heard().split_off(mark);
+    assert!(
+        !since.iter().any(preview_of("live")),
+        "v3 live_previews minimize must not emit an SHM Preview readback: {since:?}"
+    );
+    let minimized = States {
+        minimized: true,
+        ..NONE
+    };
+    let live = since.iter().position(live_of("live"));
+    let handle = since.iter().position(told_state("live", minimized));
+    assert!(
+        handle.is_none() || live < handle,
+        "the handle said it was minimized before the live picture arrived"
+    );
+}
+
 #[test]
 fn the_dock_is_given_a_picture_of_a_window_as_it_is_minimized() {
     let Docked {
@@ -459,7 +502,11 @@ fn drawn_while_minimized(live_previews: bool) -> (Session, Dock, Running, Window
     let (client, window) = session.open_window(Solid::new("live", 0x3060C0).hearing_frames());
     dock.heard().wait_for("live", told("live", ACTIVATED, 1));
     session.minimize(window.id, Switch::On);
-    dock.heard().wait_for("a preview", preview_of("live"));
+    if live_previews {
+        dock.heard().wait_for("a live preview", live_of("live"));
+    } else {
+        dock.heard().wait_for("a preview", preview_of("live"));
+    }
     session.settle();
     let mark = client.heard().mark();
     session.request(Request::Resize {
@@ -505,7 +552,8 @@ fn a_window_playing_while_minimized_plays_on_in_the_dock() {
     let window = session.wait_window("video");
     dock.heard().wait_for("video", told("video", ACTIVATED, 1));
     session.minimize(window.id, Switch::On);
-    dock.heard().wait_for("a preview", preview_of("video"));
+    dock.heard()
+        .wait_for("an initial live preview", live_of("video"));
     let mark = dock.heard().mark();
     thread::sleep(Duration::from_millis(500));
     let live: Vec<(u32, u32)> = dock.heard().heard()[mark..]
@@ -541,11 +589,8 @@ fn a_minimized_window_kept_out_of_captures_stops_sending_live_previews() {
     dock.heard()
         .wait_for("secret", told("secret", ACTIVATED, 1));
     session.minimize(window.id, Switch::On);
-    dock.heard().wait_for("a preview", preview_of("secret"));
-    dock.heard().wait_for(
-        "an initial live preview",
-        |told| matches!(told, Told::Live { app_id, .. } if app_id == "secret"),
-    );
+    dock.heard()
+        .wait_for("an initial live preview", live_of("secret"));
 
     session.change_settings(|desktop| {
         desktop.window_rules = vec![WindowRule {

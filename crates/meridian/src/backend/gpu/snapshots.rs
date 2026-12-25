@@ -8,7 +8,7 @@ use super::{Gpu, glass_surfaces, warn_gpu};
 use crate::{
     control::Image,
     dmabuf::Dmabuf,
-    geometry::{Logical, Physical, Point, Rectangle, Scale, Size},
+    geometry::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     outputs::Output,
     render::{
         OutputElement,
@@ -22,10 +22,12 @@ use crate::{
 };
 
 impl Gpu {
-    /// A window drawn as it is, at the largest scale it can be shown at.
+    /// A window drawn as it is, at the scale of the output it sits on.
     pub fn snapshot(&mut self, shell: &mut Shell, id: WindowId) -> Option<Snapshot> {
         let blocked = shell.modal_child(id).is_some();
-        let scale = largest_scale(shell);
+        let scale = window_output(shell, id)
+            .as_ref()
+            .map_or_else(|| largest_scale(shell), Output::current_scale);
         let window = shell.windows.iter_mut().find(|window| window.id == id)?;
         Snapshot::take(
             &mut self.renderer,
@@ -218,6 +220,73 @@ impl Gpu {
         Snapshot::of_surface(&mut self.renderer, &self.assets, surface, origin, scale)
             .inspect_err(|error| warn_gpu("could not take a snapshot of a surface", error))
             .ok()
+    }
+
+    /// Downsamples `snapshot`'s window frame (excluding shadow margins) into
+    /// an RGBA image `size` large, returning `None` when `snapshot` has
+    /// punched-out live-backdrop holes.
+    pub fn picture_from_snapshot(
+        &mut self,
+        snapshot: &Snapshot,
+        size: Size<i32, Logical>,
+    ) -> Option<Image> {
+        let src = snapshot_frame_src(snapshot)?;
+        let texture =
+            renderer::texture(&mut self.renderer, "window picture", (size.w, size.h)).ok()?;
+        self.blit_snapshot_frame(snapshot.texture(), src, size, &texture)?;
+        renderer::read(
+            &mut self.renderer,
+            &texture,
+            Rectangle::from_size((size.w, size.h).into()),
+        )
+        .ok()
+    }
+
+    /// Downsamples `snapshot`'s window frame directly into a client's dmabuf
+    /// without repainting the window or reading pixels back to the CPU.
+    pub fn draw_snapshot_picture_into(
+        &mut self,
+        snapshot: &Snapshot,
+        size: Size<i32, Logical>,
+        dmabuf: &Dmabuf,
+    ) -> Option<()> {
+        let src = snapshot_frame_src(snapshot)?;
+        let target = self
+            .target(dmabuf)
+            .inspect_err(|error| warn_gpu("a picture's buffer cannot be drawn into", error))
+            .ok()?;
+        self.blit_snapshot_frame(snapshot.texture(), src, size, &target)
+    }
+
+    fn blit_snapshot_frame(
+        &mut self,
+        source: &Texture,
+        src: Rectangle<f64, Buffer>,
+        size: Size<i32, Logical>,
+        target: &Texture,
+    ) -> Option<()> {
+        let target_size: Size<i32, Physical> = (size.w, size.h).into();
+        let element = scene::Element::new(
+            scene::Id::new(),
+            Rectangle::from_size(target_size),
+            scene::Draw::Texture(scene::Sampled {
+                image: source.clone(),
+                src,
+                transform: Transform::Normal,
+                content: None,
+            }),
+        );
+        scene::draw_into(
+            &mut self.renderer,
+            target,
+            vec![element],
+            target_size,
+            Transform::Normal,
+            [0.0; 4],
+        )
+        .inspect_err(|error| warn_gpu("could not downsample a window snapshot", error))
+        .is_ok()
+        .then_some(())
     }
 
     /// A picture of a window as it is, titlebar and all, this size.
@@ -555,6 +624,32 @@ fn glaze_resize_snapshot(
     }
 }
 
+fn snapshot_frame_src(snapshot: &Snapshot) -> Option<Rectangle<f64, Buffer>> {
+    if !snapshot.backdrop().panes.is_empty() {
+        return None;
+    }
+    let area = snapshot.area();
+    let frame = snapshot.pose().frame.size;
+    let (tex_w, tex_h) = snapshot.texture().size();
+    if area.size.w <= 0
+        || area.size.h <= 0
+        || frame.w <= 0.0
+        || frame.h <= 0.0
+        || tex_w == 0
+        || tex_h == 0
+    {
+        return None;
+    }
+    let (tex_w, tex_h) = (f64::from(tex_w), f64::from(tex_h));
+    let scale_x = tex_w / f64::from(area.size.w);
+    let scale_y = tex_h / f64::from(area.size.h);
+    let x = (f64::from(-area.loc.x) * scale_x).clamp(0.0, tex_w);
+    let y = (f64::from(-area.loc.y) * scale_y).clamp(0.0, tex_h);
+    let w = (frame.w * scale_x).clamp(1.0, (tex_w - x).max(1.0));
+    let h = (frame.h * scale_y).clamp(1.0, (tex_h - y).max(1.0));
+    Some(Rectangle::new((x, y).into(), (w, h).into()))
+}
+
 fn window_output(shell: &Shell, id: WindowId) -> Option<Output> {
     let window = shell.window(id)?;
     let center = crate::window::center(window.frame());
@@ -573,3 +668,6 @@ fn largest_scale(shell: &Shell) -> f64 {
         .map(Output::current_scale)
         .fold(1.0, f64::max)
 }
+
+#[cfg(test)]
+mod tests;

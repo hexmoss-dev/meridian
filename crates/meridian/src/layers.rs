@@ -7,7 +7,6 @@ pub(crate) mod shell;
 
 use std::{
     cell::Cell,
-    cmp::Reverse,
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
@@ -48,15 +47,8 @@ static NEXT_STACKED: AtomicU64 = AtomicU64::new(1);
 
 /// The surfaces on a layer of an output, topmost first: the on-screen
 /// keyboard over the others, as it is for typing into them.
-pub fn stacked(map: &LayerMap, layer: Layer) -> Vec<LayerSurface> {
-    let mut surfaces: Vec<LayerSurface> = map.layers_on(layer).rev().cloned().collect();
-    surfaces.sort_by_key(|surface| {
-        Reverse((
-            surface.namespace() == on_screen_keyboard::NAMESPACE,
-            surface.stacked_at(),
-        ))
-    });
-    surfaces
+pub fn stacked(map: &LayerMap, layer: Layer) -> &[LayerSurface] {
+    map.stacked(layer)
 }
 
 /// What of an output windows may cover: all of it but the zones layer
@@ -110,7 +102,8 @@ pub fn layer_geometry(layer: &LayerSurface) -> Option<Rectangle<i32, Logical>> {
 
 /// Whether a surface on the top layer of an output has a menu open.
 pub fn top_menu_open(output: &Output) -> bool {
-    stacked(&map_of(output), Layer::Top)
+    map_of(output)
+        .stacked(Layer::Top)
         .iter()
         .any(|surface| !popups_of(surface.wl_surface()).is_empty())
 }
@@ -550,10 +543,11 @@ impl State {
                     .shell
                     .layers_under_scratchpad(output)
                     .contains(&Layer::Top);
-            for surface in stacked(&map_of(output), Layer::Top) {
+            let map = map_of(output);
+            for surface in map.stacked(Layer::Top) {
                 crate::canvas::tell_covered(surface.wl_surface(), covered);
             }
-            for surface in stacked(&map_of(output), Layer::Overlay) {
+            for surface in map.stacked(Layer::Overlay) {
                 if surface.namespace() == on_screen_keyboard::NAMESPACE {
                     crate::canvas::tell_covered(surface.wl_surface(), keys_covered);
                 }
@@ -625,10 +619,14 @@ impl State {
     pub(crate) fn exclusive_layer(&self) -> Option<LayerSurface> {
         ABOVE.iter().find_map(|&layer| {
             self.shell.outputs.iter().find_map(|output| {
-                stacked(&map_of(output), layer).into_iter().find(|surface| {
-                    surface.asked().keyboard_interactivity == KeyboardInteractivity::Exclusive
-                        && has_buffer(surface.wl_surface())
-                })
+                map_of(output)
+                    .stacked(layer)
+                    .iter()
+                    .find(|surface| {
+                        surface.asked().keyboard_interactivity == KeyboardInteractivity::Exclusive
+                            && has_buffer(surface.wl_surface())
+                    })
+                    .cloned()
             })
         })
     }
@@ -673,11 +671,11 @@ fn desktop_menu_under(
     let map = map_of(output);
     let within = point - output.current_location().to_f64();
     BELOW.iter().find_map(|&layer| {
-        stacked(&map, layer).into_iter().find_map(|surface| {
+        map.stacked(layer).iter().find_map(|surface| {
             if shell.layer_hidden(surface.namespace(), output) {
                 return None;
             }
-            let location = layer_geometry(&surface)?.loc;
+            let location = layer_geometry(surface)?.loc;
             let (hit, at) = tree_under(
                 surface.wl_surface(),
                 within - location.to_f64(),
@@ -685,7 +683,7 @@ fn desktop_menu_under(
                 false,
             )?;
             let origin = (output.current_location() + location + at).to_f64();
-            Some((surface, (hit, origin)))
+            Some((surface.clone(), (hit, origin)))
         })
     })
 }
@@ -719,13 +717,13 @@ fn layer_under(
     let within = point - output.current_location().to_f64();
     let now = Instant::now();
     layers.iter().find_map(|&layer| {
-        stacked(&map, layer).into_iter().find_map(|surface| {
-            if shell.layer_hidden(surface.namespace(), output) || !keep(&surface) {
+        map.stacked(layer).iter().find_map(|surface| {
+            if shell.layer_hidden(surface.namespace(), output) || !keep(surface) {
                 return None;
             }
-            let location = layer_geometry(&surface)?.loc;
+            let location = layer_geometry(surface)?.loc;
             let slid = if surface.namespace() == on_screen_keyboard::NAMESPACE {
-                shell.on_screen_keyboard.slid(&surface, output, now)?
+                shell.on_screen_keyboard.slid(surface, output, now)?
             } else {
                 Point::default()
             };
@@ -733,7 +731,7 @@ fn layer_under(
             let (hit, at) =
                 tree_under(surface.wl_surface(), within - drawn, Point::default(), true)?;
             let origin = output.current_location().to_f64() + drawn + at.to_f64();
-            Some((surface, (hit, origin)))
+            Some((surface.clone(), (hit, origin)))
         })
     })
 }

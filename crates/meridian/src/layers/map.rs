@@ -3,7 +3,10 @@
 //! Those over the windows that take the keyboard are kept above the
 //! on-screen keyboard while it is up, so what is typed into stays in view.
 
-use std::sync::{Mutex, MutexGuard};
+use std::{
+    cmp::Reverse,
+    sync::{Mutex, MutexGuard},
+};
 
 use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::Anchor;
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
@@ -17,11 +20,12 @@ use crate::{
     shell::output_area,
 };
 
-/// The layer surfaces of an output, in the order they came, and what of it
-/// their zones leave.
+/// The layer surfaces of an output, in the order they came, plus per-layer
+/// slices kept pre-sorted in stacking order, and what of it their zones leave.
 #[derive(Debug)]
 pub struct LayerMap {
     layers: Vec<LayerSurface>,
+    stacked: [Vec<LayerSurface>; 4],
     usable: Rectangle<i32, Logical>,
 }
 
@@ -30,6 +34,7 @@ pub fn map_of(output: &Output) -> MutexGuard<'_, LayerMap> {
     output.user_data().insert_if_missing(|| {
         Mutex::new(LayerMap {
             layers: Vec::new(),
+            stacked: [const { Vec::new() }; 4],
             usable: Rectangle::from_size(output_area(output).size),
         })
     });
@@ -46,10 +51,8 @@ impl LayerMap {
         self.layers.iter()
     }
 
-    pub fn layers_on(&self, layer: Layer) -> impl DoubleEndedIterator<Item = &LayerSurface> {
-        self.layers
-            .iter()
-            .filter(move |surface| surface.layer() == layer)
+    pub fn stacked(&self, layer: Layer) -> &[LayerSurface] {
+        &self.stacked[layer_index(layer)]
     }
 
     /// The layer surface whose surface is `surface`.
@@ -90,6 +93,7 @@ impl LayerMap {
     /// asking to reach past the zones.
     pub fn arrange(&mut self, output: &Output) {
         self.layers.retain(LayerSurface::alive);
+        self.rebuild_stacked();
         let whole = Rectangle::from_size(output_area(output).size);
         let keys = on_screen_keyboard::keyboard_room(output);
         let mut usable = whole;
@@ -162,6 +166,34 @@ impl LayerMap {
         usable.size.h = usable.size.h.max(0);
         self.usable = usable;
     }
+
+    fn rebuild_stacked(&mut self) {
+        for bucket in &mut self.stacked {
+            bucket.clear();
+        }
+        for surface in self.layers.iter().rev() {
+            self.stacked[layer_index(surface.layer())].push(surface.clone());
+        }
+        for bucket in &mut self.stacked {
+            if bucket.len() > 1 {
+                bucket.sort_by_key(|surface| {
+                    Reverse((
+                        surface.namespace() == on_screen_keyboard::NAMESPACE,
+                        surface.stacked_at(),
+                    ))
+                });
+            }
+        }
+    }
+}
+
+fn layer_index(layer: Layer) -> usize {
+    match layer {
+        Layer::Background => 0,
+        Layer::Bottom => 1,
+        Layer::Top => 2,
+        Layer::Overlay => 3,
+    }
 }
 
 fn span(
@@ -205,3 +237,6 @@ fn for_tree(root: &WlSurface, mut each: impl FnMut(&WlSurface)) {
         walk(popup.wl_surface());
     }
 }
+
+#[cfg(test)]
+mod tests;
