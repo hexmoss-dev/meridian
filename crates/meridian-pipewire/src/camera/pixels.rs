@@ -183,11 +183,36 @@ pub(super) fn read_linear_dmabuf_planes(
             plane.stride,
         ));
     }
+    Ok(pack_owned_planes(format, width, height, owned))
+}
+
+fn pack_owned_planes(
+    format: CameraPixelFormat,
+    width: u32,
+    height: u32,
+    mut owned: Vec<(Vec<u8>, u32)>,
+) -> Option<(u32, Vec<u8>)> {
+    if owned.is_empty() {
+        return None;
+    }
+    let needs_repack = matches!(
+        (format, owned.len()),
+        (CameraPixelFormat::Nv12, 2..) | (CameraPixelFormat::I420, 3..)
+    );
+    if !needs_repack {
+        let (bytes, first_stride) = owned.swap_remove(0);
+        let stride = if first_stride > 0 {
+            first_stride
+        } else {
+            default_stride(format, width)
+        };
+        return Some((stride, bytes));
+    }
     let raw_planes: Vec<(&[u8], u32)> = owned
         .iter()
         .map(|(bytes, stride)| (bytes.as_slice(), *stride))
         .collect();
-    Ok(pack_cpu_planes(format, width, height, &raw_planes))
+    pack_cpu_planes(format, width, height, &raw_planes)
 }
 
 pub(super) fn pack_cpu_planes(
@@ -299,3 +324,6 @@ fn default_stride(format: CameraPixelFormat, width: u32) -> u32 {
         | CameraPixelFormat::Rgbx => width.saturating_mul(4),
     }
 }
+
+#[cfg(test)]
+mod tests;
