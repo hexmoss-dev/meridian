@@ -13,8 +13,8 @@ use crate::surface::{Showing, WindowOptions};
 const XDG_WM_BASE_GET_XDG_SURFACE: u32 = 2;
 const XDG_SURFACE_GET_TOPLEVEL: u32 = 1;
 const XDG_TOPLEVEL_SET_TITLE: u32 = 2;
-const XDG_TOPLEVEL_SET_MAX_SIZE: u32 = 7;
-const XDG_TOPLEVEL_SET_MIN_SIZE: u32 = 8;
+pub(crate) const XDG_TOPLEVEL_SET_MAX_SIZE: u32 = 7;
+pub(crate) const XDG_TOPLEVEL_SET_MIN_SIZE: u32 = 8;
 
 pub(crate) struct XdgConfigure {
     pub(crate) width: i32,
