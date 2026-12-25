@@ -20,7 +20,9 @@ use wayland_client::{
         wl_buffer::WlBuffer as ClientBuffer,
         wl_compositor::WlCompositor,
         wl_output::{self, WlOutput},
+        wl_pointer::WlPointer,
         wl_registry::WlRegistry,
+        wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
@@ -38,9 +40,10 @@ use wayland_protocols::{
             ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
         },
         image_copy_capture::v1::client::{
+            ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
             ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
             ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options},
-            ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
+            ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
         },
     },
     xdg::shell::client::{
@@ -124,6 +127,8 @@ struct CaptureTestClient {
     outputs: Vec<WlOutput>,
     toplevels: Vec<(ExtForeignToplevelHandleV1, String)>,
     configured: usize,
+    sessions_done: usize,
+    sessions_stopped: usize,
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for CaptureTestClient {
@@ -159,6 +164,8 @@ macro_rules! noop_client_dispatch {
 noop_client_dispatch!(
     WlCompositor,
     WlSurface,
+    WlSeat,
+    WlPointer,
     WlShm,
     WlShmPool,
     ClientBuffer,
@@ -167,9 +174,26 @@ noop_client_dispatch!(
     ExtForeignToplevelImageCaptureSourceManagerV1,
     ExtImageCaptureSourceV1,
     ExtImageCopyCaptureManagerV1,
-    ExtImageCopyCaptureSessionV1,
+    ExtImageCopyCaptureCursorSessionV1,
     ExtImageCopyCaptureFrameV1,
 );
+
+impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for CaptureTestClient {
+    fn event(
+        client: &mut Self,
+        _: &ExtImageCopyCaptureSessionV1,
+        event: ext_image_copy_capture_session_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_image_copy_capture_session_v1::Event::Done => client.sessions_done += 1,
+            ext_image_copy_capture_session_v1::Event::Stopped => client.sessions_stopped += 1,
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<WlOutput, ()> for CaptureTestClient {
     fn event(
@@ -635,4 +659,204 @@ fn note_cursor_tracks_plane_moves_and_invalidates_stale_cursorless_drawn_frames(
     );
     assert!(frames.note_cursor(&moved));
     assert_ne!(frames.cursor_serial(), serial_shown);
+}
+
+fn recv_turn<T>(
+    state: &mut State,
+    event_loop: &mut EventLoop<'static, State>,
+    rx: &mpsc::Receiver<T>,
+) -> T {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(value) = rx.try_recv() {
+            return value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting on client step"
+        );
+        state
+            .turn(event_loop, Some(Duration::from_millis(5)))
+            .expect("turn");
+    }
+}
+
+struct OutputCaptureClient {
+    globals: wayland_client::globals::GlobalList,
+    queue: wayland_client::EventQueue<CaptureTestClient>,
+    data: CaptureTestClient,
+    _sources: ExtOutputImageCaptureSourceManagerV1,
+    manager: ExtImageCopyCaptureManagerV1,
+    source: ExtImageCaptureSourceV1,
+}
+
+impl OutputCaptureClient {
+    fn connect(stream: UnixStream) -> Self {
+        let conn = Connection::from_socket(stream).expect("connection");
+        let (globals, mut queue) =
+            registry_queue_init::<CaptureTestClient>(&conn).expect("registry");
+        let qh = queue.handle();
+        let mut data = CaptureTestClient::default();
+        for global in globals.contents().clone_list() {
+            if global.interface == "wl_output" {
+                let _: WlOutput = globals.registry().bind(global.name, 4, &qh, ());
+            }
+        }
+        queue.roundtrip(&mut data).expect("outputs");
+        let sources: ExtOutputImageCaptureSourceManagerV1 =
+            globals.bind(&qh, 1..=1, ()).expect("output capture source");
+        let manager: ExtImageCopyCaptureManagerV1 = globals
+            .bind(&qh, 1..=1, ())
+            .expect("image copy capture manager");
+        let source = sources.create_source(&data.outputs[0], &qh, ());
+        Self {
+            globals,
+            queue,
+            data,
+            _sources: sources,
+            manager,
+            source,
+        }
+    }
+
+    fn sync_step<T>(
+        &mut self,
+        label: &str,
+        value: impl FnOnce(&CaptureTestClient) -> T,
+        step_tx: &mpsc::Sender<T>,
+        go_rx: &mpsc::Receiver<()>,
+    ) -> bool {
+        self.queue.roundtrip(&mut self.data).expect(label);
+        step_tx.send(value(&self.data)).is_ok() && go_rx.recv().is_ok()
+    }
+}
+
+#[test]
+fn capture_sessions_stop_past_limit() {
+    let (mut event_loop, mut state, _output) = headless_state((128, 128));
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (step_tx, step_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let client = thread::spawn(move || {
+        let mut peer = OutputCaptureClient::connect(client_end);
+        let qh = peer.queue.handle();
+        let counts = |data: &CaptureTestClient| (data.sessions_done, data.sessions_stopped);
+
+        let mut sessions: Vec<_> = (0..MAX_CAPTURE_SESSIONS)
+            .map(|_| {
+                peer.manager
+                    .create_session(&peer.source, Options::empty(), &qh, ())
+            })
+            .collect();
+        if !peer.sync_step("fill sessions", counts, &step_tx, &go_rx) {
+            return;
+        }
+        let overflow = peer
+            .manager
+            .create_session(&peer.source, Options::empty(), &qh, ());
+        if !peer.sync_step("overflow session", counts, &step_tx, &go_rx) {
+            return;
+        }
+        sessions.pop().expect("active session").destroy();
+        if !peer.sync_step("destroy one session", counts, &step_tx, &go_rx) {
+            return;
+        }
+        let recovered = peer
+            .manager
+            .create_session(&peer.source, Options::empty(), &qh, ());
+        let _ = peer.sync_step("recovered session", counts, &step_tx, &go_rx);
+        drop((recovered, overflow, sessions, peer));
+    });
+
+    let (done, stopped) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(state.captures.sessions.len(), MAX_CAPTURE_SESSIONS);
+    assert_eq!((done, stopped), (MAX_CAPTURE_SESSIONS, 0));
+    go_tx.send(()).expect("continue to overflow");
+
+    let (done, stopped) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(state.captures.sessions.len(), MAX_CAPTURE_SESSIONS);
+    assert_eq!((done, stopped), (MAX_CAPTURE_SESSIONS, 1));
+    go_tx.send(()).expect("continue to destroy");
+
+    let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(state.captures.sessions.len(), MAX_CAPTURE_SESSIONS - 1);
+    go_tx.send(()).expect("continue to recover");
+
+    let (done, stopped) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(state.captures.sessions.len(), MAX_CAPTURE_SESSIONS);
+    assert_eq!((done, stopped), (MAX_CAPTURE_SESSIONS + 1, 1));
+    let _ = go_tx.send(());
+    client.join().expect("client thread");
+}
+
+#[test]
+fn cursor_sessions_reject_past_limit() {
+    let (mut event_loop, mut state, _output) = headless_state((128, 128));
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (step_tx, step_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let client = thread::spawn(move || {
+        let mut peer = OutputCaptureClient::connect(client_end);
+        let qh = peer.queue.handle();
+        let seat: WlSeat = peer.globals.bind(&qh, 1..=9, ()).expect("wl_seat");
+        let pointer = seat.get_pointer(&qh, ());
+        let stopped = |data: &CaptureTestClient| data.sessions_stopped;
+
+        let mut cursors: Vec<_> = (0..MAX_CURSOR_SESSIONS)
+            .map(|_| {
+                peer.manager
+                    .create_pointer_cursor_session(&peer.source, &pointer, &qh, ())
+            })
+            .collect();
+        if !peer.sync_step("fill cursor sessions", stopped, &step_tx, &go_rx) {
+            return;
+        }
+        let overflow = peer
+            .manager
+            .create_pointer_cursor_session(&peer.source, &pointer, &qh, ());
+        let overflow_session = overflow.get_capture_session(&qh, ());
+        if !peer.sync_step("overflow cursor session", stopped, &step_tx, &go_rx) {
+            return;
+        }
+        cursors.pop().expect("active cursor").destroy();
+        if !peer.sync_step("destroy one cursor", stopped, &step_tx, &go_rx) {
+            return;
+        }
+        let recovered = peer
+            .manager
+            .create_pointer_cursor_session(&peer.source, &pointer, &qh, ());
+        let _ = peer.sync_step("recovered cursor", stopped, &step_tx, &go_rx);
+        drop((
+            recovered,
+            overflow_session,
+            overflow,
+            cursors,
+            pointer,
+            seat,
+            peer,
+        ));
+    });
+
+    let stopped = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(state.captures.cursors.len(), MAX_CURSOR_SESSIONS);
+    assert_eq!(stopped, 0);
+    go_tx.send(()).expect("continue to overflow");
+
+    let stopped = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(state.captures.cursors.len(), MAX_CURSOR_SESSIONS);
+    assert!(state.captures.sessions.is_empty());
+    assert_eq!(stopped, 1);
+    go_tx.send(()).expect("continue to destroy");
+
+    let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(state.captures.cursors.len(), MAX_CURSOR_SESSIONS - 1);
+    go_tx.send(()).expect("continue to recover");
+
+    let stopped = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(state.captures.cursors.len(), MAX_CURSOR_SESSIONS);
+    assert_eq!(stopped, 1);
+    let _ = go_tx.send(());
+    client.join().expect("client thread");
 }

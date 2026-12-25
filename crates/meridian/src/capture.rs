@@ -68,6 +68,11 @@ const SHM_FORMATS: [(wl_shm::Format, DrmFourcc); 2] = [
     (wl_shm::Format::Argb8888, DrmFourcc::Argb8888),
     (wl_shm::Format::Xrgb8888, DrmFourcc::Xrgb8888),
 ];
+// 64 covers simultaneous live previews, screencasts, and recordings while
+// bounding pending frames and per-session GPU damage trackers.
+const MAX_CAPTURE_SESSIONS: usize = 64;
+// 64 matches the capture session cap and bounds per-frame cursor tracking.
+const MAX_CURSOR_SESSIONS: usize = 64;
 
 #[derive(Debug)]
 struct Session {
@@ -434,6 +439,14 @@ impl State {
         target: Option<Target>,
         kind: Kind,
     ) {
+        if self.captures.sessions.len() >= MAX_CAPTURE_SESSIONS {
+            warn!(
+                limit = MAX_CAPTURE_SESSIONS,
+                "capture session limit reached"
+            );
+            resource.stopped();
+            return;
+        }
         let size = match (&target, &kind) {
             (Some(target), _) if !self.exists(target) => None,
             (Some(target), Kind::Picture { .. }) => {
@@ -469,6 +482,13 @@ impl State {
         resource: ExtImageCopyCaptureCursorSessionV1,
         target: Option<Target>,
     ) {
+        if self.captures.cursors.len() >= MAX_CURSOR_SESSIONS {
+            warn!(
+                limit = MAX_CURSOR_SESSIONS,
+                "cursor capture session limit reached"
+            );
+            return;
+        }
         if let Some(target) = target.filter(|target| self.exists(target)) {
             self.captures.cursors.push(Cursor {
                 resource,
