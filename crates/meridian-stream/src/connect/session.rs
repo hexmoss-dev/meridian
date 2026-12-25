@@ -52,6 +52,9 @@ const MAX_REPAIR_WAIT: Duration = Duration::from_millis(60);
 const MAX_AHEAD: u32 = 4096;
 const INPUT_AGAIN_EVERY: Duration = Duration::from_millis(20);
 const GOOD_REMEMBERED: usize = 512;
+/// Complete pictures kept waiting on an earlier one: matches `MAX_COMING` in
+/// `net::shards`, bounding reorder memory even while waiting on a repair.
+const MAX_WHOLE: usize = 64;
 
 pub(super) struct Arrived {
     pub(super) number: u32,
@@ -109,6 +112,8 @@ struct Listening {
     signal: Signal,
     pictures: Sender<FromNetwork>,
     wake: OwnedFd,
+    plain_scratch: Vec<u8>,
+    sealed_scratch: Vec<u8>,
 }
 
 /// Messages for the PC, for the thread listening to it to send, which each
@@ -151,16 +156,26 @@ impl LoopTimers {
     }
 }
 
+fn seal_and_send(
+    way: &Way,
+    link: &Link,
+    plain: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), ConnectError> {
+    out.clear();
+    out.push(wire::SEALED);
+    way.channel.seal(plain, out)?;
+    link.socket.send_to(out, way.pc)?;
+    Ok(())
+}
+
 impl Listening {
     fn send(&mut self, plain: &[u8]) -> Result<(), ConnectError> {
-        let mut out = vec![wire::SEALED];
-        self.way.channel.seal(plain, &mut out)?;
-        self.link.socket.send_to(&out, self.way.pc)?;
-        Ok(())
+        seal_and_send(&self.way, &self.link, plain, &mut self.sealed_scratch)
     }
 
     fn report(&mut self) -> Result<(), ConnectError> {
-        let mut out = Vec::with_capacity(64);
+        self.plain_scratch.clear();
         Report {
             good: self.good.last().copied(),
             lost: self.lost,
@@ -172,8 +187,41 @@ impl Listening {
             came_us: self.last_came_us,
             arrival: self.last_arrival,
         }
-        .write(&mut out);
-        self.send(&out)
+        .write(&mut self.plain_scratch);
+        seal_and_send(
+            &self.way,
+            &self.link,
+            &self.plain_scratch,
+            &mut self.sealed_scratch,
+        )
+    }
+
+    fn prune_stale_whole(&mut self) {
+        while let Some((&oldest, _)) = self.whole.first_key_value() {
+            if oldest >= self.expected {
+                break;
+            }
+            self.whole.pop_first();
+            self.refers.remove(&oldest);
+        }
+        if self.refers.len() > self.whole.len() {
+            self.refers.retain(|&number, _| number >= self.expected);
+        }
+    }
+
+    fn keep_whole(&mut self, arrived: Arrived, refers_to: Option<u32>) {
+        self.prune_stale_whole();
+        if arrived.number < self.expected {
+            return;
+        }
+        let number = arrived.number;
+        self.whole.insert(number, arrived);
+        self.refers.insert(number, refers_to);
+        while self.whole.len() > MAX_WHOLE {
+            if let Some((oldest, _)) = self.whole.pop_first() {
+                self.refers.remove(&oldest);
+            }
+        }
     }
 
     fn pass_on(&mut self, arrived: Arrived) {
@@ -210,8 +258,7 @@ impl Listening {
         if let Some(whole) = self.assembler.take(&header, bytes, now)? {
             let since = |at: Instant| now.duration_since(at).as_micros() as u64;
             let told_us = whole.told_us.cast_signed() - self.offset_us;
-            self.whole.insert(
-                whole.number,
+            self.keep_whole(
                 Arrived {
                     number: whole.number,
                     refines: whole.refines,
@@ -223,14 +270,15 @@ impl Listening {
                     shards: whole.shards,
                     bytes: whole.bytes,
                 },
+                whole.refers_to,
             );
-            self.refers.insert(whole.number, whole.refers_to);
         }
         Ok(())
     }
 
     fn advance(&mut self, now: Instant) -> Result<(), ConnectError> {
         loop {
+            self.prune_stale_whole();
             let expected = self.expected;
             if let Some(arrived) = self.whole.remove(&expected) {
                 let refers_to = self.refers.remove(&expected).flatten();
@@ -336,9 +384,14 @@ impl Listening {
         let Some(indices) = self.assembler.missing(number) else {
             return Ok(false);
         };
-        let mut out = Vec::with_capacity(8 + 2 * indices.len());
-        Repair { number, indices }.write(&mut out);
-        self.send(&out)?;
+        self.plain_scratch.clear();
+        Repair { number, indices }.write(&mut self.plain_scratch);
+        seal_and_send(
+            &self.way,
+            &self.link,
+            &self.plain_scratch,
+            &mut self.sealed_scratch,
+        )?;
         self.repair_asked = Some((number, now));
         Ok(true)
     }
@@ -527,8 +580,9 @@ impl Listening {
 
     fn send_ping(&mut self, now: Instant, timers: &mut LoopTimers) -> Result<(), ConnectError> {
         timers.last_ping = Some(now);
-        let mut ping = vec![wire::PING];
-        ping.extend_from_slice(&clock_us().to_le_bytes());
+        let mut ping = [0_u8; 9];
+        ping[0] = wire::PING;
+        ping[1..].copy_from_slice(&clock_us().to_le_bytes());
         self.send(&ping)
     }
 
@@ -733,6 +787,8 @@ pub(super) fn start_listening(
         signal: Signal::new(Instant::now()),
         pictures,
         wake,
+        plain_scratch: Vec::with_capacity(64),
+        sealed_scratch: Vec::with_capacity(net::DATAGRAM + 64),
     };
     thread::spawn(move || {
         let tid = rustix::thread::gettid().as_raw_nonzero().get();
@@ -750,3 +806,6 @@ pub(super) fn start_listening(
     });
     from_network
 }
+
+#[cfg(test)]
+mod tests;

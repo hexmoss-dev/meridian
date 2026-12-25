@@ -2,7 +2,7 @@
 //! goes to the PC, on a thread of its own, as decoding keeps the main one busy.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs::File,
     io::{self, Write as _},
     net::{SocketAddr, UdpSocket},
@@ -71,6 +71,9 @@ use crate::{
 
 const KEY_LEFTMETA: u32 = 125;
 const KEY_RIGHTMETA: u32 = 126;
+/// Caps cached remote cursor surfaces so animated or long-session cursors
+/// cannot leak unbounded shared-memory pools and file descriptors.
+const MAX_LOOKS: usize = 64;
 
 /// How input gets to the PC, shared with the thread listening to it. It
 /// follows the connection as it is made again after one is lost.
@@ -195,12 +198,87 @@ impl PeerEvents {
             let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> (Self, Receiver<FromPc>) {
+        let (sent, received) = mpsc::channel();
+        let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+            .expect("eventfd for test peer events");
+        (Self { sent, wake }, received)
+    }
 }
 
 struct Drawn {
     buffer: WlBuffer,
     size: (u16, u16),
     hotspot: (u16, u16),
+}
+
+struct LookCache<T> {
+    entries: HashMap<u64, T>,
+    order: VecDeque<u64>,
+    showing: Option<u64>,
+}
+
+impl<T> Default for LookCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            showing: None,
+        }
+    }
+}
+
+impl<T> LookCache<T> {
+    fn get_showing(&self) -> Option<&T> {
+        self.showing.and_then(|id| self.entries.get(&id))
+    }
+
+    fn showing(&self) -> Option<u64> {
+        self.showing
+    }
+
+    fn show(&mut self, id: u64) {
+        self.showing = Some(id);
+        if self.entries.contains_key(&id) {
+            self.touch(id);
+        }
+    }
+
+    fn hide(&mut self) {
+        self.showing = None;
+    }
+
+    fn insert(&mut self, id: u64, value: T) -> Option<T> {
+        if let Some(old) = self.entries.insert(id, value) {
+            self.touch(id);
+            return Some(old);
+        }
+        let evicted = if self.entries.len() > MAX_LOOKS {
+            self.evict_oldest_unshown(id)
+        } else {
+            None
+        };
+        self.order.push_back(id);
+        evicted
+    }
+
+    fn touch(&mut self, id: u64) {
+        if let Some(pos) = self.order.iter().position(|&key| key == id) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(id);
+    }
+
+    fn evict_oldest_unshown(&mut self, keep: u64) -> Option<T> {
+        let pos = self
+            .order
+            .iter()
+            .position(|&key| self.showing != Some(key) && key != keep)?;
+        let victim = self.order.remove(pos)?;
+        self.entries.remove(&victim)
+    }
 }
 
 struct Hands {
@@ -228,8 +306,7 @@ struct Hands {
     super_waiting: Option<u32>,
     pointer_at: Option<(f64, f64)>,
     entered: Option<u32>,
-    looks: HashMap<u64, Drawn>,
-    showing: Option<u64>,
+    looks: LookCache<Drawn>,
     scrolled: (f64, f64),
     stepped: (i32, i32),
     stopped: (bool, bool),
@@ -388,7 +465,7 @@ impl Hands {
             }
             return;
         }
-        let look = self.showing.and_then(|id| self.looks.get(&id));
+        let look = self.looks.get_showing();
         let Some(look) = look.filter(|_| !self.held) else {
             pointer.set_cursor(serial, None, 0, 0);
             return;
@@ -451,7 +528,11 @@ impl Hands {
             size: (look.width, look.height),
             hotspot: look.hotspot,
         };
-        if let Some(old) = self.looks.insert(id, drawn) {
+        let evicted = self.looks.insert(id, drawn);
+        if self.looks.showing() == Some(id) {
+            self.show_look();
+        }
+        if let Some(old) = evicted {
             old.buffer.destroy();
         }
         Ok(())
@@ -470,11 +551,11 @@ impl Hands {
                 }
             }
             FromPc::Show(id) => {
-                self.showing = Some(id);
+                self.looks.show(id);
                 self.show_look();
             }
             FromPc::Hide => {
-                self.showing = None;
+                self.looks.hide();
                 self.show_look();
             }
             FromPc::Held(held) => self.hold(held, handle),
@@ -551,8 +632,7 @@ pub fn start(
         super_waiting: None,
         pointer_at: None,
         entered: None,
-        looks: HashMap::new(),
-        showing: None,
+        looks: LookCache::default(),
         scrolled: (0.0, 0.0),
         stepped: (0, 0),
         stopped: (false, false),
@@ -885,3 +965,6 @@ delegate_noop!(Hands: ignore ZwpLockedPointerV1);
 delegate_noop!(Hands: ignore ZwpRelativePointerManagerV1);
 delegate_noop!(Hands: ignore WpCursorShapeManagerV1);
 delegate_noop!(Hands: ignore WpCursorShapeDeviceV1);
+
+#[cfg(test)]
+mod tests;

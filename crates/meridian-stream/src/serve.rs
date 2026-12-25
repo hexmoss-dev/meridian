@@ -109,6 +109,7 @@ struct Server<'a> {
     arrivals: Arrivals,
     last_knock: Option<Instant>,
     reports: Option<io::BufWriter<std::fs::File>>,
+    out_buf: Vec<u8>,
 }
 
 pub(crate) fn send_sealed(
@@ -272,8 +273,7 @@ impl Server<'_> {
 
     fn say_what_is_due(&mut self) -> Result<(), ServeError> {
         let now = Instant::now();
-        let mut out = Vec::new();
-        prune_and_send_pending(&mut self.pending, &self.socket, now, &mut out)?;
+        prune_and_send_pending(&mut self.pending, &self.socket, now, &mut self.out_buf)?;
         if let Some(active) = &mut self.active
             && let Some(word) = active.control.due(now)
         {
@@ -282,7 +282,7 @@ impl Server<'_> {
                 active.address,
                 &active.channel,
                 &word,
-                &mut out,
+                &mut self.out_buf,
                 Carries::Urgent,
             )?;
         }
@@ -543,6 +543,7 @@ pub fn run(cli: &ServeArgs) -> Result<(), ServeError> {
                 .as_ref(),
         )?,
         greetings: GreetingsLately::new(Instant::now()),
+        out_buf: Vec::with_capacity(net::DATAGRAM + 64),
     };
     loop {
         heart.beat();
