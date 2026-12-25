@@ -4,18 +4,16 @@ use std::{
 };
 
 use meridian_toolkit::{
-    Context, Display as Connection, Image, Pixels, Sender, WidgetLayout, WidgetLook, image_part,
+    Context, Display as Connection, Image, Pixels, Sender, WidgetLayout, WidgetLook,
+    annotate::{Beneath, Mark},
+    image_part,
     meridian::OutputPictures,
     overlay,
     surface::{Component, CopyError, Output, Surface, copy},
 };
 
 use super::{
-    super::{
-        Keep, Screenshots, ShotError,
-        marks::{Beneath, Mark},
-        recording::Source,
-    },
+    super::{Keep, Screenshots, ShotError, recording::Source},
     Frozen, Message, Mode, Tool, narrow,
 };
 
@@ -306,7 +304,7 @@ impl Shots {
             return;
         }
         let (index, area) = (chosen.display, chosen.area);
-        let marks = std::mem::take(&mut tool.marks);
+        let marks = tool.annotations.take_marks();
         let alone = tool.chosen.as_mut().and_then(|chosen| chosen.alone.take());
         let display = &tool.displays[index];
         let (picture, place, cut, scale) = match &alone {

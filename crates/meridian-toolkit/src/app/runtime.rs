@@ -658,6 +658,7 @@ impl<C: Component + 'static> Runtime<C> {
                     }
                 }
                 Command::CopyText(text) => self.display.copy(text),
+                Command::CopyImage(image) => self.display.copy_image(image.mime, image.bytes),
                 Command::ReadClipboardText(done) => self.display.read_clipboard_text(done),
                 Command::ReadClipboardImage(done) => self.display.read_clipboard_image(done),
                 Command::ReadClipboardFiles(done) => self.display.read_clipboard_files(done),

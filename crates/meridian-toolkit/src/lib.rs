@@ -76,6 +76,7 @@
 //! - [`subscription`]: declarative [`Subscription`] streams and [`Stream`].
 //! - [`files`]: XDG file open and save dialog builders ([`files::Asked`], [`files::Saving`]).
 //! - [`clipboard`]: clipboard payload types ([`ClipboardImage`], [`ClipboardFiles`]) and [`Display`] clipboard helpers.
+//! - [`annotate`]: shared image-space crop and annotation engine (brushes, undo/redo, live views, and pixel rasterization).
 //!
 //! Desktop services and utilities:
 //! - [`notifications`]: desktop notifications with actions and inline replies.
@@ -125,6 +126,7 @@
 mod about;
 pub mod accelerator;
 mod access;
+pub mod annotate;
 mod app;
 mod app_window;
 #[cfg(feature = "audio")]

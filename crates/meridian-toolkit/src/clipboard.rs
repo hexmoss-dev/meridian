@@ -81,6 +81,7 @@ pub struct ClipboardImage {
 pub(crate) enum Copied {
     Text(Arc<[u8]>),
     Files(ClipboardFiles),
+    Image(Arc<[u8]>),
 }
 
 #[derive(Default)]
@@ -92,6 +93,7 @@ pub(crate) struct Clipboard {
     source: Option<WlDataSource>,
     own_text: Option<String>,
     own_files: Option<ClipboardFiles>,
+    own_image: Option<ClipboardImage>,
     reading: VecDeque<ActiveRead>,
     pub(crate) primary_manager: Option<ZwpPrimarySelectionDeviceManagerV1>,
     primary_device: Option<ZwpPrimarySelectionDeviceV1>,
@@ -336,6 +338,7 @@ impl Display {
         let shared = self.shared();
         let mut heard = shared.heard.borrow_mut();
         heard.clipboard.own_files = None;
+        heard.clipboard.own_image = None;
         let bytes = Arc::from(text.as_bytes());
         heard.clipboard.own_text = Some(text);
         let (Some(manager), Some(device)) = (
@@ -411,6 +414,7 @@ impl Display {
         }
         let mut heard = shared.heard.borrow_mut();
         heard.clipboard.own_text = None;
+        heard.clipboard.own_image = None;
         heard.clipboard.own_files = Some(files.clone());
         let (Some(serial), Some(manager), Some(device)) = (
             serial,
@@ -446,9 +450,51 @@ impl Display {
             .is_some_and(|offer| offers(offer, COPIED_FILES) || offers(offer, FILES))
     }
 
+    /// Puts encoded image `bytes` with MIME type `mime` (such as `"image/png"`)
+    /// on the clipboard, as the press or key last struck asks.
+    pub fn copy_image(&self, mime: impl Into<String>, bytes: impl Into<Vec<u8>>) {
+        let mime = mime.into();
+        let bytes = bytes.into();
+        let shared = self.shared();
+        let serial = self.last_input().map(|(_, serial)| serial);
+        #[cfg(debug_assertions)]
+        if serial.is_none() {
+            tracing::warn!(
+                "Display::copy_image kept locally only because no pointer or keyboard input serial has been received yet"
+            );
+        }
+        let mut heard = shared.heard.borrow_mut();
+        heard.clipboard.own_text = None;
+        heard.clipboard.own_files = None;
+        heard.clipboard.own_image = Some(ClipboardImage {
+            mime: mime.clone(),
+            bytes: bytes.clone(),
+        });
+        let (Some(serial), Some(manager), Some(device)) = (
+            serial,
+            heard.clipboard.manager.clone(),
+            heard.clipboard.device.clone(),
+        ) else {
+            return;
+        };
+        let source = manager.create_data_source(&shared.handle, Copied::Image(Arc::from(bytes)));
+        source.offer(mime);
+        device.set_selection(Some(&source), serial);
+        if let Some(copied) = heard.clipboard.source.replace(source) {
+            copied.destroy();
+        }
+        drop(heard);
+        self.flush();
+    }
+
     /// Whether the clipboard holds a picture and no files, as a screenshot
     /// copied does.
     pub fn has_clipboard_image(&self) -> bool {
+        let heard = self.shared().heard.borrow();
+        if heard.clipboard.own_image.is_some() {
+            return true;
+        }
+        drop(heard);
         !self.has_clipboard_files()
             && self
                 .shared()
@@ -464,7 +510,17 @@ impl Display {
     /// arrived.
     pub fn read_clipboard_image(&self, done: impl FnOnce(Option<ClipboardImage>) + 'static) {
         let shared = self.shared();
-        let offer = shared.heard.borrow().clipboard.offer.clone();
+        let (own, offer) = {
+            let heard = shared.heard.borrow();
+            (
+                heard.clipboard.own_image.clone(),
+                heard.clipboard.offer.clone(),
+            )
+        };
+        if let Some(image) = own {
+            done(Some(image));
+            return;
+        }
         let Some((offer, mime)) =
             offer.and_then(|offer| image_of(&offer).map(|mime| (offer, mime)))
         else {

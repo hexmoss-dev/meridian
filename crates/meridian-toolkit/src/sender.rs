@@ -111,6 +111,7 @@ pub(crate) enum Command {
     Activate(String),
     ActivateWindow(Key, String),
     CopyText(String),
+    CopyImage(ClipboardImage),
     ReadClipboardText(Box<dyn FnOnce(Option<String>)>),
     ReadClipboardImage(Box<dyn FnOnce(Option<ClipboardImage>)>),
     ReadClipboardFiles(Box<dyn FnOnce(Option<ClipboardFiles>)>),
@@ -350,6 +351,15 @@ impl<M> Sender<M> {
     /// Copies `text` to the session clipboard.
     pub fn copy_text(&self, text: impl Into<String>) {
         self.ask(Command::CopyText(text.into()));
+    }
+
+    /// Copies encoded image `bytes` with MIME type `mime` (such as `"image/png"`)
+    /// to the session clipboard.
+    pub fn copy_image(&self, mime: impl Into<String>, bytes: impl Into<Vec<u8>>) {
+        self.ask(Command::CopyImage(ClipboardImage {
+            mime: mime.into(),
+            bytes: bytes.into(),
+        }));
     }
 
     /// Copies file `uris` to the session clipboard, marked as `cut` or copied.

@@ -6,6 +6,7 @@ mod editable;
 mod elide;
 mod emoji;
 mod font;
+mod outline;
 mod set;
 mod wrap;
 
@@ -22,6 +23,7 @@ pub use font::{
     Font, FontFamilyInfo, StyleSpan, families, monospace_font_families, register_font_file,
     registered_font_files, system_font_families,
 };
+pub use outline::outline_segments;
 pub use parley::{FontData, FontWeight as Weight, fontique::Blob};
 pub use set::{Glyph, InlineBoxSpec, PlacedInlineBox, Run, Set, Spot};
 pub use wrap::{Breaks, Justify};

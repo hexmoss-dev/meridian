@@ -125,6 +125,41 @@ impl Pixels {
         })
     }
 
+    /// Creates premultiplied ARGB8888 pixels from tightly packed straight RGBA8
+    /// rows (`width * height * 4` bytes).
+    ///
+    /// # Errors
+    /// Returns [`PngError`] when the dimensions exceed the supported bounds or
+    /// `rgba` does not match `width * height * 4`.
+    pub fn from_straight_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Self, PngError> {
+        let (stride, total_bytes) = checked_pixel_bytes(width, height)?;
+        if rgba.len() != total_bytes {
+            return Err(PngError::Decode(ArcError::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "expected {total_bytes} RGBA bytes for {width}x{height}, got {}",
+                    rgba.len()
+                ),
+            ))));
+        }
+        let mut bytes = Vec::with_capacity(total_bytes);
+        for pixel in rgba.as_chunks::<4>().0 {
+            let [red, green, blue, alpha] = *pixel;
+            let premul = |channel: u8| {
+                u8::try_from((u16::from(channel) * u16::from(alpha) + 127) / 255).unwrap_or(0xFF)
+            };
+            bytes.extend(
+                u32::from_be_bytes([alpha, premul(red), premul(green), premul(blue)]).to_ne_bytes(),
+            );
+        }
+        Ok(Self {
+            width,
+            height,
+            stride,
+            bytes,
+        })
+    }
+
     /// Straight RGBA rows with no gaps, as PNGs and notifications take
     /// them.
     #[must_use]

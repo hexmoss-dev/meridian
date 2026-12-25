@@ -1,5 +1,6 @@
 use meridian_toolkit::{
     Align, Image, Insets, Side, View, Widget, WidgetInput, WidgetLayout, WidgetLook,
+    annotate::{Beneath, placed},
     canvas::Color,
     empty, image, image_part, label, overlay,
     style::Tier,
@@ -7,10 +8,7 @@ use meridian_toolkit::{
 };
 
 use super::{
-    super::{
-        bars::{self, BAR_SHADOW},
-        marks::{Beneath, placed},
-    },
+    super::bars::{self, BAR_SHADOW},
     Area, Message, Mode, Tool,
     input::{Drag, Writing, handle_points},
     narrow,
@@ -167,9 +165,8 @@ impl Tool {
         let [x, y, width, height] = area.rect().map(narrow);
         placed(
             overlay(
-                self.marks
-                    .iter()
-                    .chain(self.drawing.iter())
+                self.annotations
+                    .visible_marks()
                     .map(|mark| mark.view(Some(&beneath), origin, (width, height))),
             )
             .min_size(width, height)

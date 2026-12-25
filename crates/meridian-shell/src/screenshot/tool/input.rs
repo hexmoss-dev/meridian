@@ -3,13 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use meridian_toolkit::{Cursor, Display as Connection, Keystroke, Keysym, Phase, Sender, Touch};
+use meridian_toolkit::{
+    Cursor, Display as Connection, Keystroke, Keysym, Phase, Sender, Touch, annotate::Brush,
+};
 
 use super::{
-    super::{
-        Keep, Screenshots,
-        marks::{Brush, Mark},
-    },
+    super::{Keep, Screenshots},
     Area, Chosen, Message, Mode, Tool,
 };
 
@@ -195,7 +194,7 @@ impl Tool {
             Phase::Canceled => {
                 self.pressed = None;
                 self.drag = None;
-                self.drawing = None;
+                self.annotations.cancel_mark();
             }
         }
         None
@@ -210,14 +209,16 @@ impl Tool {
         let handle = chosen
             .filter(|_| self.mode == Mode::Selection)
             .and_then(|chosen| handle_at(&chosen.area, at).map(|handle| (handle, chosen.area)));
+        let color = self.color();
         self.drag = if let Some((handle, start)) = handle {
             Some(Drag::Resize { handle, start })
         } else if inside && let Some(brush) = self.brush {
-            self.drawing = Mark::begin(brush, point_of(at), self.color(), self.size);
-            self.drawing.is_some().then_some(Drag::Paint)
+            self.annotations
+                .begin_mark(brush, point_of(at), color, self.size)
+                .then_some(Drag::Paint)
         } else if self.mode == Mode::Selection && inside {
             chosen.map(|chosen| Drag::Move { start: chosen.area })
-        } else if self.mode == Mode::Selection && self.marks.is_empty() {
+        } else if self.mode == Mode::Selection && !self.annotations.has_marks() {
             Some(Drag::New {
                 display: index,
                 from: at,
@@ -250,9 +251,8 @@ impl Tool {
                 Some(resized(start, handle, (dx, dy), (width, height), min_side))
             }
             Some(Drag::Paint) => {
-                if let Some(mark) = self.drawing.as_mut() {
-                    mark.extend(point_of((from.0 + dx, from.1 + dy)));
-                }
+                self.annotations
+                    .extend_mark(point_of((from.0 + dx, from.1 + dy)));
                 None
             }
             _ => None,
@@ -264,11 +264,8 @@ impl Tool {
 
     fn let_go(&mut self) {
         let drag = self.drag.take();
-        if matches!(drag, Some(Drag::Paint))
-            && let Some(mark) = self.drawing.take()
-        {
-            self.marks.push(mark);
-            self.undone.clear();
+        if matches!(drag, Some(Drag::Paint)) {
+            self.annotations.finish_mark();
         }
         if let Some(chosen) = &self.chosen {
             self.keyboard = chosen.display;
@@ -311,14 +308,14 @@ impl Tool {
                 return None;
             }
             Some(Brush::Step) if inside => {
-                let number = self.marks.iter().filter(|mark| mark.is_step()).count() + 1;
-                self.add(Mark::step(point_of(at), number, self.color(), self.size));
+                let color = self.color();
+                self.annotations.add_step(point_of(at), color, self.size);
                 return None;
             }
             Some(_) if inside => return None,
             _ => {}
         }
-        if !self.marks.is_empty() {
+        if self.annotations.has_marks() {
             return None;
         }
         match self.mode {
@@ -358,32 +355,17 @@ impl Tool {
         let Some(writing) = self.writing.take() else {
             return;
         };
-        let text = writing.text.trim();
-        if !text.is_empty() {
-            self.add(Mark::text(
-                point_of(writing.at),
-                text,
-                self.color(),
-                self.size,
-            ));
-        }
-    }
-
-    fn add(&mut self, mark: Mark) {
-        self.marks.push(mark);
-        self.undone.clear();
+        let color = self.color();
+        self.annotations
+            .add_text(point_of(writing.at), &writing.text, color, self.size);
     }
 
     fn undo(&mut self) {
-        if let Some(mark) = self.marks.pop() {
-            self.undone.push(mark);
-        }
+        self.annotations.undo();
     }
 
     fn redo(&mut self) {
-        if let Some(mark) = self.undone.pop() {
-            self.marks.push(mark);
-        }
+        self.annotations.redo();
     }
 
     fn cursor_at(&self, index: usize, at: (f64, f64)) -> Cursor {

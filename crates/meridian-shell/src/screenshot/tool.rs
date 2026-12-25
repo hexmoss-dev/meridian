@@ -12,6 +12,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 use meridian_config::groups;
 use meridian_toolkit::{
     Cursor, Display as Connection, Image, Keystroke, Pixels, Sender, Touch,
+    annotate::{Brush, COLORS, Document, Size},
     canvas::Color,
     surface::{CopyError, Output},
 };
@@ -21,11 +22,7 @@ use self::{
     input::{Drag, Pressed, Writing},
     overlay::BAR_GAP,
 };
-use super::{
-    Keep, Screenshots, Written, bars,
-    marks::{Brush, Mark, Size},
-    recording::Source,
-};
+use super::{Keep, Screenshots, Written, bars, recording::Source};
 use crate::config;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,9 +197,7 @@ pub(super) struct Tool {
     pub(super) brush: Option<Brush>,
     pub(super) color: usize,
     pub(super) size: Size,
-    marks: Vec<Mark>,
-    undone: Vec<Mark>,
-    drawing: Option<Mark>,
+    annotations: Document,
     writing: Option<Writing>,
     /// Counts the windows asked to be pictured alone, so that only the
     /// last one asked for is shown.
@@ -329,9 +324,7 @@ impl Tool {
             brush: None,
             color: 0,
             size: Size::Medium,
-            marks: Vec::new(),
-            undone: Vec::new(),
-            drawing: None,
+            annotations: Document::new(),
             writing: None,
             asked: 0,
             take_when_pictured: None,
@@ -344,7 +337,7 @@ impl Tool {
     }
 
     fn color(&self) -> Color {
-        super::marks::COLORS[self.color].1
+        COLORS[self.color].color
     }
 
     fn choose_window(
@@ -444,11 +437,11 @@ impl Tool {
     }
 
     pub(super) fn undoable(&self) -> bool {
-        !self.marks.is_empty()
+        self.annotations.can_undo()
     }
 
     pub(super) fn redoable(&self) -> bool {
-        !self.undone.is_empty()
+        self.annotations.can_redo()
     }
 
     fn restore_selection(&mut self, index: usize, screenshots: &Screenshots) {
@@ -526,9 +519,7 @@ impl Tool {
     }
 
     fn clear_marks(&mut self) {
-        self.marks.clear();
-        self.undone.clear();
-        self.drawing = None;
+        self.annotations.clear();
     }
 
     fn recorded(&self) -> Option<(Source, Image, [f64; 4])> {
