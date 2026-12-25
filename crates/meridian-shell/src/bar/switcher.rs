@@ -145,7 +145,7 @@ impl Bars {
                     };
                     segment(output, workspace, body, opened, opens, extra_left, tall)
                 });
-        let (left, wheeled) = (output.clone(), output.clone());
+        let (left, wheeled, wheel_end) = (output.clone(), output.clone(), output.clone());
         let pill = overlay![row(segments).margin(Insets {
             top: 0.0,
             right: PILL_SIDES,
@@ -166,7 +166,8 @@ impl Bars {
         // presses, only opens the overview and closes it.
         .on_press(Message::Switcher(Event::Moved))
         .on_touch_press(OVERVIEW)
-        .on_wheel(move |dx, dy| Message::Wheel(wheeled.clone(), if dy == 0.0 { dx } else { dy }))
+        .on_scroll(move |delta| Message::Wheel(wheeled.clone(), delta))
+        .on_scroll_end(Message::WheelEnd(wheel_end))
         .accessible_name(tr!("workspaces"));
         Some(
             pill.margin(BUTTON_MARGIN)
@@ -319,6 +320,7 @@ impl Bars {
                 return false;
             }
             Event::Left(output) => {
+                self.wheels.reset(&output);
                 let on = |kept: &Option<(String, String)>| {
                     kept.as_ref().is_some_and(|(on, _)| *on == output)
                 };

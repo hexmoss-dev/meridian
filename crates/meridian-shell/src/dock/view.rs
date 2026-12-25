@@ -204,7 +204,8 @@ impl Row {
             surface.on_hover(|inside| Message::Pointer(inside.then_some(0.0)))
         };
         surface
-            .on_wheel(Message::Wheel)
+            .on_scroll(Message::Wheel)
+            .on_scroll_end(Message::WheelEnd)
             .on_drop(move |carry| shuffle::carried(apps, &carry))
             .into()
     }

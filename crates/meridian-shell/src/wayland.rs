@@ -429,24 +429,19 @@ impl Wayland {
     }
 
     /// The workspaces of the display plugged in at `connector`, in their
-    /// order; of the first display while it is not known.
+    /// order; of the first display only when no connector is named.
     pub fn workspaces_on(&self, connector: Option<&str>) -> Vec<Workspace> {
         let output = connector.and_then(|connector| self.display.output(connector));
         let state = self.state.borrow();
-        let group = state
-            .groups
-            .iter()
-            .find(|(_, outputs)| {
-                output
-                    .as_ref()
-                    .is_some_and(|output| outputs.contains(output))
-            })
-            .or_else(|| state.groups.first())
-            .map(|(group, _)| group);
+        let group = select_workspace_group(&state.groups, output.as_ref(), connector.is_some())
+            .map(|index| &state.groups[index].0);
+        let Some(group) = group else {
+            return Vec::new();
+        };
         let mut workspaces: Vec<Workspace> = state
             .workspaces
             .iter()
-            .filter(|workspace| workspace.group.as_ref() == group)
+            .filter(|workspace| workspace.group.as_ref() == Some(group))
             .cloned()
             .collect();
         workspaces.sort_by_key(|workspace| workspace.position);
@@ -667,6 +662,22 @@ impl Drop for Wayland {
         awake.clear_sleep_inhibit();
         drop(awake);
         self.flush();
+    }
+}
+
+fn select_workspace_group<G, O: PartialEq>(
+    groups: &[(G, Vec<O>)],
+    output: Option<&O>,
+    named: bool,
+) -> Option<usize> {
+    if named {
+        output.and_then(|output| {
+            groups
+                .iter()
+                .position(|(_, outputs)| outputs.contains(output))
+        })
+    } else {
+        (!groups.is_empty()).then_some(0)
     }
 }
 

@@ -879,6 +879,26 @@ fn the_wheel_over_the_dock_goes_between_workspaces() {
 }
 
 #[test]
+fn the_wheel_over_the_dock_is_ignored_while_the_apps_card_is_open() {
+    let dock = Dock::start();
+    let (_green_window, _) = dock.open("green");
+    let compositor = dock.session.compositor();
+    wait_until("a second workspace", || compositor.workspaces() >= 2);
+    open_apps(&dock);
+    let (x, y) = dock.dock_centre();
+    compositor.move_pointer(x, y);
+    for _ in 0..3 {
+        compositor.scroll(0.0, 1.0);
+        dock.settle();
+    }
+    assert_eq!(
+        compositor.shown_workspace(),
+        1,
+        "dock wheel must not switch workspaces while the apps card is open"
+    );
+}
+
+#[test]
 fn a_minimized_window_is_pictured_live_when_set() {
     let dock =
         Dock::start_with(Dock::builder().config::<groups::Dock>(|dock| dock.live_previews = true));
