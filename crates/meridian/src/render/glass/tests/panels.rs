@@ -267,16 +267,8 @@ fn shell_and_app_optics_apply_independently_and_never_coalesce() {
     let shell_id = Id::new();
     let app_id = Id::new();
     let optics = GlassOptics {
-        shell: Optics {
-            clarity: 0.0,
-            refraction: 0.2,
-            bend: Bend::Inward,
-        },
-        app: Optics {
-            clarity: 1.0,
-            refraction: 0.9,
-            bend: Bend::Inward,
-        },
+        shell: Optics { clarity: 0.0 },
+        app: Optics { clarity: 1.0 },
     };
     let mut elements = vec![
         {
@@ -952,9 +944,8 @@ fn main_header_pill_reuses_across_overview_while_sidebar_pill_tracks_live_glass(
 }
 
 #[test]
-fn ink_free_scratchpad_and_snap_preview_use_adaptive_contrast_while_cards_keep_theme_contrast() {
+fn ink_free_scratchpad_and_snap_preview_use_clear_contrast_while_cards_use_adaptive() {
     use crate::{
-        glass::CardGlass,
         outputs::{Mode, Output, PhysicalProperties, Subpixel},
         performance::Session,
         settings::{Animations, Desktop, TileGaps},
@@ -1020,22 +1011,18 @@ fn ink_free_scratchpad_and_snap_preview_use_adaptive_contrast_while_cards_keep_t
     let drawn = panels(&shell, &output, now);
     let scratchpad = drawn
         .iter()
-        .find(|panel| *panel.id == shell.scratchpad.pane)
+        .find(|panel| panel.id == shell.scratchpad.pane)
         .expect("scratchpad backdrop panel");
     let snap = drawn
         .iter()
-        .find(|panel| *panel.id == snap_id)
+        .find(|panel| panel.id == snap_id)
         .expect("snap preview panel");
     let perf = drawn
         .iter()
-        .find(|panel| *panel.id == perf_id)
+        .find(|panel| panel.id == perf_id)
         .expect("performance card panel");
 
-    assert_eq!(scratchpad.glass.contrast, Contrast::Adaptive);
-    assert_eq!(snap.glass.contrast, Contrast::Adaptive);
-    assert_eq!(
-        perf.glass.contrast,
-        CardGlass::for_look(&shell.desktop.look).contrast
-    );
-    assert_ne!(perf.glass.contrast, Contrast::Adaptive);
+    assert_eq!(scratchpad.glass.contrast, Contrast::Clear);
+    assert_eq!(snap.glass.contrast, Contrast::Clear);
+    assert_eq!(perf.glass.contrast, Contrast::Adaptive);
 }

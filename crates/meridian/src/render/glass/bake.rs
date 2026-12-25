@@ -2,7 +2,7 @@ use std::{rc::Rc, time::Instant};
 
 use foldhash::HashMap;
 use meridian_kms::drm::buffer::DrmFourcc;
-use meridian_renderer::glass::pane::{Bend, Contrast, Optics, Pane, Placed};
+use meridian_renderer::glass::pane::{Contrast, Optics, Pane, Placed, glass_thickness};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
 use super::{
@@ -55,9 +55,9 @@ pub(super) struct BakeKey {
     scale: u64,
     at_edge: [bool; 4],
     contrast: Contrast,
+    thickness: u32,
     clarity: u32,
     refraction: u32,
-    bend: Bend,
     white: u32,
     rimmed: bool,
     lens: bool,
@@ -103,9 +103,9 @@ impl BakeKey {
             scale: shape.scale.to_bits(),
             at_edge: shape.at_edge,
             contrast: glass.contrast,
+            thickness: glass_thickness(glass.frost).to_bits(),
             clarity: (optics.clarity as f32).to_bits(),
             refraction: refraction.to_bits(),
-            bend: optics.bend,
             white: target.white().to_bits(),
             rimmed,
             lens: glass.frost == 0,
@@ -397,7 +397,7 @@ pub(super) fn build_pane(
         contrast: glass.contrast,
         clarity: optics.clarity as f32,
         refraction,
-        bend: optics.bend,
+        thickness: glass_thickness(glass.frost),
         white,
         rimmed,
         lens: glass.frost == 0,

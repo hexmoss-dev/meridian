@@ -9,7 +9,6 @@ use super::{
 use crate::{
     animation::Pose,
     geometry::{Logical, Point, Rectangle},
-    glass::CardGlass,
     outputs::Output,
     overview::{self, Overview, WorkspaceThumbnail},
     scene::{Draw, Element, Id},
@@ -74,8 +73,8 @@ impl Painter<'_> {
         let rect = Rectangle::new(at - self.place.origin.to_f64(), size);
         let radii = Radii::all(size.h / 2.0);
         if glass {
-            let card = CardGlass::for_look(self.look);
-            self.text(&title.text, text, (1.0, 1.0), card.ink, alpha);
+            let card = self.adaptive_glass(overview.title_pill);
+            self.text_on_glass(&title.text, text, (1.0, 1.0), card.ink, alpha);
             self.card_shadow(
                 &overview.title_shadow,
                 pill,
@@ -85,7 +84,7 @@ impl Painter<'_> {
             self.shape(RoundedRect::new(
                 overview.title_pill,
                 rect,
-                card.tint,
+                card.bar_tint,
                 radii,
                 alpha,
             ));
@@ -130,13 +129,13 @@ impl Painter<'_> {
         let area = overview::close_button_area(pose.frame, hovered, pressed);
         let origin = self.place.origin.to_f64();
         let (tint, ink) = if glass {
-            let card = CardGlass::for_look(self.look);
+            let card = self.adaptive_glass(overview.close_button);
             if pressed {
                 (card.destructive_pressed, overview::WHITE_INK)
             } else if hovered {
                 (card.destructive, overview::WHITE_INK)
             } else {
-                (card.tint, card.ink)
+                (card.bar_tint, card.ink)
             }
         } else {
             (overview::CLOSE_COLOR, overview::WHITE_INK)
@@ -148,16 +147,15 @@ impl Painter<'_> {
         );
         if let Some(icon) = icon {
             let inset = (area.size.w - ICON_SIZE) / 2.0;
-            self.icon(
-                overview.close_icon,
-                icon.texture,
-                Rectangle::new(
-                    area.loc - origin + Point::from((inset, inset)),
-                    (ICON_SIZE, ICON_SIZE).into(),
-                ),
-                ink,
-                alpha,
+            let icon_area = Rectangle::new(
+                area.loc - origin + Point::from((inset, inset)),
+                (ICON_SIZE, ICON_SIZE).into(),
             );
+            if glass && !hovered && !pressed {
+                self.icon_on_glass(overview.close_icon, icon.texture, icon_area, ink, alpha);
+            } else {
+                self.icon(overview.close_icon, icon.texture, icon_area, ink, alpha);
+            }
         }
         let radius = area.size.h / 2.0;
         if glass {

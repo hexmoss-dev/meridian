@@ -544,3 +544,379 @@ fn draw_with_gauge_stages_resized_glass_bounds_in_single_commit() {
     drop(display);
     server.join().expect("server thread");
 }
+
+#[test]
+fn active_glass_bounds_excludes_touched_only_and_disconnected_gaps() {
+    use crate::{Insets, view::Glass};
+
+    let style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+
+    // Hover-only (`touched_only`) adaptive glass panes must not expand the
+    // surface's backdrop gauge even while hovered.
+    let bar = empty()
+        .min_size(200.0, 40.0)
+        .glass(Glass::for_tier(&style, Tier::Bar))
+        .align(Align::Center, Align::Start);
+    let hover_pill = empty()
+        .min_size(100.0, 40.0)
+        .glass(Glass::for_tier(&style, Tier::Bar))
+        .align(Align::Start, Align::Start)
+        .margin(Insets {
+            top: 500.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
+    let mut root = layout(overlay![bar, hover_pill].into(), &style, (1000, 800));
+    root.children[1].look.touched_only = true;
+    root.children[1].touched.hovered = true;
+    assert_eq!(
+        active_glass_bounds(&root, (1000, 800)),
+        Some((400.0, 0.0, 200.0, 40.0)),
+        "touched_only hover glass must not pollute active_glass_bounds"
+    );
+
+    // Disconnected top and bottom bars must not union across the opaque
+    // interior between them; the dominant cluster wins.
+    let top_bar = empty()
+        .min_size(300.0, 44.0)
+        .glass(Glass::for_tier(&style, Tier::Bar))
+        .align(Align::Center, Align::Start)
+        .margin(Insets {
+            top: 12.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
+    let bottom_bar = empty()
+        .min_size(180.0, 44.0)
+        .glass(Glass::for_tier(&style, Tier::Bar))
+        .align(Align::Center, Align::End)
+        .margin(Insets {
+            top: 0.0,
+            right: 0.0,
+            bottom: 12.0,
+            left: 0.0,
+        });
+    let root = layout(overlay![top_bar, bottom_bar].into(), &style, (1000, 800));
+    assert_eq!(
+        active_glass_bounds(&root, (1000, 800)),
+        Some((350.0, 12.0, 300.0, 44.0)),
+        "disconnected top/bottom bars must gauge dominant cluster instead of spanning gap"
+    );
+
+    // Tightly adjacent pills with small gap still merge into one cluster.
+    let left_pill = empty()
+        .min_size(100.0, 40.0)
+        .glass(Glass::for_tier(&style, Tier::Bar))
+        .align(Align::Start, Align::Start)
+        .margin(Insets {
+            top: 10.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 100.0,
+        });
+    let right_pill = empty()
+        .min_size(100.0, 40.0)
+        .glass(Glass::for_tier(&style, Tier::Bar))
+        .align(Align::Start, Align::Start)
+        .margin(Insets {
+            top: 10.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 208.0,
+        });
+    let root = layout(overlay![left_pill, right_pill].into(), &style, (1000, 800));
+    assert_eq!(
+        active_glass_bounds(&root, (1000, 800)),
+        Some((100.0, 10.0, 208.0, 40.0)),
+        "tightly adjacent glass pills should merge into one cluster"
+    );
+}
+
+fn spawn_layer_probe_stub(
+    layer_size: (u32, u32),
+    behind_light: u32,
+) -> (std::os::unix::net::UnixStream, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+
+    let (client, mut server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let thread = std::thread::spawn(move || {
+        let mut header = [0_u8; 8];
+        let mut payload = Vec::new();
+        let mut reg_id = None;
+        let mut canvas_mgr_id = None;
+        let mut layer_shell_id = None;
+        let mut canvases = Vec::new();
+        while server.read_exact(&mut header).is_ok() {
+            let object = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
+            let word = u32::from_ne_bytes([header[4], header[5], header[6], header[7]]);
+            let size = (word >> 16) as usize;
+            let opcode = word & 0xFFFF;
+            if size < 8 {
+                break;
+            }
+            payload.resize(size - 8, 0);
+            if server.read_exact(&mut payload).is_err() {
+                break;
+            }
+            if object == 1 && opcode == 1 && payload.len() >= 4 {
+                let reg = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                reg_id = Some(reg);
+                let mut send_global = |name: u32, iface: &str, version: u32| {
+                    let str_len = iface.len() + 1;
+                    let padded = (str_len + 3) & !3;
+                    let msg_size = u32::try_from(8 + 4 + 4 + padded + 4).expect("global size");
+                    let mut msg = Vec::with_capacity(msg_size as usize);
+                    msg.extend_from_slice(&reg.to_ne_bytes());
+                    msg.extend_from_slice(&(msg_size << 16).to_ne_bytes());
+                    msg.extend_from_slice(&name.to_ne_bytes());
+                    msg.extend_from_slice(&u32::try_from(str_len).expect("str len").to_ne_bytes());
+                    msg.extend_from_slice(iface.as_bytes());
+                    msg.resize(msg.len() + (padded - iface.len()), 0);
+                    msg.extend_from_slice(&version.to_ne_bytes());
+                    let _ = server.write_all(&msg);
+                };
+                send_global(1, "wl_compositor", 4);
+                send_global(
+                    2,
+                    "meridian_canvas_manager_v1",
+                    meridian_canvas::WIRE_PROTOCOL_VERSION,
+                );
+                send_global(3, "zwlr_layer_shell_v1", 4);
+                send_global(4, "xdg_wm_base", 3);
+            } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+                let cb = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let mut reply = Vec::with_capacity(24);
+                reply.extend_from_slice(&cb.to_ne_bytes());
+                reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+                reply.extend_from_slice(&0_u32.to_ne_bytes());
+                reply.extend_from_slice(&1_u32.to_ne_bytes());
+                reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+                reply.extend_from_slice(&cb.to_ne_bytes());
+                let _ = server.write_all(&reply);
+            } else if Some(object) == reg_id && opcode == 0 && payload.len() >= 8 {
+                let name = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let tail = payload.len() - 4;
+                let new_id = u32::from_ne_bytes([
+                    payload[tail],
+                    payload[tail + 1],
+                    payload[tail + 2],
+                    payload[tail + 3],
+                ]);
+                if name == 2 {
+                    canvas_mgr_id = Some(new_id);
+                } else if name == 3 {
+                    layer_shell_id = Some(new_id);
+                }
+            } else if Some(object) == canvas_mgr_id && opcode == 1 && payload.len() >= 4 {
+                canvases.push(u32::from_ne_bytes([
+                    payload[0], payload[1], payload[2], payload[3],
+                ]));
+            } else if Some(object) == layer_shell_id && opcode == 0 && payload.len() >= 4 {
+                let layer_id = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let mut configure = Vec::with_capacity(20);
+                configure.extend_from_slice(&layer_id.to_ne_bytes());
+                configure.extend_from_slice(&(20_u32 << 16).to_ne_bytes());
+                configure.extend_from_slice(&1_u32.to_ne_bytes());
+                configure.extend_from_slice(&layer_size.0.to_ne_bytes());
+                configure.extend_from_slice(&layer_size.1.to_ne_bytes());
+                let _ = server.write_all(&configure);
+            } else if canvases.contains(&object) && opcode == 4 && payload.len() >= 16 {
+                let width = i32::from_ne_bytes([payload[8], payload[9], payload[10], payload[11]]);
+                let height =
+                    i32::from_ne_bytes([payload[12], payload[13], payload[14], payload[15]]);
+                if width > 0 && height > 0 {
+                    let mut behind = Vec::with_capacity(12);
+                    behind.extend_from_slice(&object.to_ne_bytes());
+                    behind.extend_from_slice(&((12_u32 << 16) | 3).to_ne_bytes());
+                    behind.extend_from_slice(&behind_light.to_ne_bytes());
+                    let _ = server.write_all(&behind);
+                }
+            }
+        }
+    });
+    (client, thread)
+}
+
+fn make_test_layer_shown(
+    name: &'static str,
+    options: crate::surface::LayerOptions,
+    layer: crate::surface::LayerSurface,
+    view: View<()>,
+) -> crate::app::Shown<()> {
+    use crate::{
+        app::{Shell, Shown, SurfaceRuns},
+        view::Key,
+    };
+
+    Shown {
+        key: Key::of(name),
+        surface: Shell::Layer {
+            options: options.clone(),
+            sent: options,
+            surface: layer,
+        },
+        root: Node::new(view),
+        gone: Vec::new(),
+        drawn: Drawn::default(),
+        frame_ready: false,
+        access: None,
+        access_told: None,
+        access_keyboard: None,
+        access_stale: false,
+        access_pushed: std::rc::Rc::new(std::cell::Cell::new(false)),
+        handle_pushed: std::rc::Rc::new(std::cell::Cell::new(false)),
+        covered: false,
+        told_covered: None,
+        gauged: None,
+        glass_polarity: BackdropPolarity::new(),
+        glass_gauged: None,
+        glass_snap: false,
+        glass_probe: GlassProbe::Idle,
+        style_override: None,
+        behind: None,
+        told_behind: None,
+        tinting: None,
+        tint: None,
+        told_tint: None,
+        output: None,
+        told_output: None,
+        active_output: None,
+        told_output_info: None,
+        scale: None,
+        told_scale: None,
+        told_close: None,
+        state: None,
+        told_state: None,
+        bounds: None,
+        told_bounds: None,
+        told_shortcuts: None,
+        runs: SurfaceRuns::default(),
+        drawn_once: false,
+        told_shown: None,
+        told_gone: None,
+        fading: None,
+        leaving: None,
+        fading_out: false,
+        left: false,
+        hidden: false,
+    }
+}
+
+#[test]
+fn intra_canvas_scrim_folds_into_pre_show_probe_polarity() {
+    use crate::surface::{LayerOptions, LayerSurface};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, server) = spawn_layer_probe_stub((1000, 800), 220);
+    let display = Display::from_socket(client).expect("display");
+    let light_style = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    });
+    let options = LayerOptions::new();
+    let layer = LayerSurface::new(&display, &options);
+    display.roundtrip();
+
+    let card = empty()
+        .min_size(300.0, 200.0)
+        .part(Tier::Dialog)
+        .align(Align::Center, Align::Center);
+    let mut scrim_view: View<()> = overlay![card].background([0.0, 0.0, 0.0, 0.45]).into();
+    scrim_view.in_style(&light_style);
+    let mut shown = make_test_layer_shown("scrim-probe", options, layer, scrim_view);
+
+    let mut typesetter = Typesetter::default();
+    let t0 = Instant::now();
+    shown.draw(&display, &mut typesetter, &light_style, &light_style, t0);
+    assert!(shown.glass_probe.is_pending());
+    assert!(shown.drawn.root.is_none());
+
+    // Raw desktop behind the empty probe root is bright (220), which alone
+    // keeps dark ink; through the 0.45 black intra-canvas scrim (220 * 0.55 =
+    // 121 < 138), frame 1 must resolve to white ink without a delayed flip.
+    display.roundtrip();
+    let (redescribe, _) =
+        super::poll_shown_glass(&mut shown, &light_style, t0 + Duration::from_millis(16));
+    assert!(redescribe);
+    assert!(
+        !shown
+            .glass_polarity
+            .style_for(&light_style)
+            .glass_dark_ink(),
+        "0.45 black intra-canvas scrim over light=220 backdrop must probe as dark glass (white ink)"
+    );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn probe_timeout_marks_revealed_so_late_reading_crossfades_without_snap() {
+    use crate::surface::{LayerOptions, LayerSurface};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, server) = spawn_layer_probe_stub((800, 600), 240);
+    let display = Display::from_socket(client).expect("display");
+    let dark_style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let options = LayerOptions::new();
+    let layer = LayerSurface::new(&display, &options);
+    display.roundtrip();
+
+    let card = empty()
+        .min_size(240.0, 120.0)
+        .part(Tier::Card)
+        .align(Align::Center, Align::Center);
+    let mut view: View<()> = overlay![card].into();
+    view.in_style(&dark_style);
+    let mut shown = make_test_layer_shown("timeout-crossfade", options, layer, view);
+
+    let mut typesetter = Typesetter::default();
+    let t0 = Instant::now();
+    // First draw starts the probe; do not roundtrip yet so no behind arrives.
+    shown.draw(&display, &mut typesetter, &dark_style, &dark_style, t0);
+    assert!(shown.glass_probe.is_pending());
+
+    // Probe times out and reveals the surface in default dark polarity.
+    shown.draw(
+        &display,
+        &mut typesetter,
+        &dark_style,
+        &dark_style,
+        t0 + PROBE_TIMEOUT,
+    );
+    assert_eq!(shown.glass_probe, GlassProbe::Done);
+    assert!(shown.drawn.root.is_some());
+
+    // Now the late behind(240) arrives: because the surface already revealed,
+    // polarity must transition via smooth crossfade (glass_snap == false).
+    display.roundtrip();
+    let (redescribe, _) = super::poll_shown_glass(
+        &mut shown,
+        &dark_style,
+        t0 + PROBE_TIMEOUT + Duration::from_millis(8),
+    );
+    assert!(redescribe);
+    assert!(shown.glass_polarity.style_for(&dark_style).glass_dark_ink());
+    assert!(
+        !shown.glass_snap,
+        "post-timeout behind reading must crossfade smoothly instead of hard-snapping"
+    );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
+}

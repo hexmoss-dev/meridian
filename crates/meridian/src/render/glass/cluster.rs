@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use meridian_renderer::glass::{
     grown,
-    pane::{Bend, Contrast, Optics},
+    pane::{Contrast, Optics},
     reach, thinned,
 };
 
@@ -112,7 +112,7 @@ fn pane_needed_area(
     extents: &[Rectangle<i32, Physical>],
     visible_clip: Option<Rectangle<i32, Physical>>,
     blur: (u32, f32),
-    (refraction, bend): (f32, Bend),
+    refraction: f32,
     whole: Rectangle<i32, Physical>,
 ) -> Option<Rectangle<i32, Physical>> {
     if visible_clip.is_some()
@@ -127,7 +127,7 @@ fn pane_needed_area(
         visible_clip,
         found.room,
         reach(blur.0, blur.1),
-        (refraction, bend),
+        refraction,
         whole,
     )
 }
@@ -145,7 +145,7 @@ pub(super) fn prepare_found(
     let intra_window = found.behind_end.is_some();
     let whole_effective = effective_whole(found.within, whole, intra_window);
     let refraction = if found.glass.bends {
-        optics.refraction as f32
+        optics.refraction()
     } else {
         0.0
     };
@@ -161,7 +161,7 @@ pub(super) fn prepare_found(
         &extents,
         visible_clip,
         blur,
-        (refraction, optics.bend),
+        refraction,
         whole_effective,
     );
     let sample_bounds = needed.and_then(|_| {
@@ -170,7 +170,7 @@ pub(super) fn prepare_found(
             visible_clip,
             found.room,
             0,
-            (refraction, optics.bend),
+            refraction,
             whole_effective,
         )
     });

@@ -29,6 +29,15 @@ const TEXELS: i32 = 32;
 const MAX_BACKDROP: i32 = 128;
 /// How far the lightness moves, of 255, before it is told again.
 const STEP: u8 = 6;
+/// Polarity crossover thresholds (matching `meridian-style` `BackdropPolarity`)
+/// so readings crossing a band boundary are emitted without waiting for `STEP`.
+const LIGHT_INK_THRESHOLD: u8 = 138;
+const DARK_INK_THRESHOLD: u8 = 166;
+/// Deadband center (`152 / 255`), half-width, and maximum dark-side bias
+/// applied to high-variance split backdrops sitting inside the deadband.
+const SPLIT_DEADBAND_CENTER: f32 = 0.596;
+const SPLIT_DEADBAND_HALF_WIDTH: f32 = 0.085;
+const SPLIT_DEADBAND_BIAS: f32 = 0.09;
 
 /// What a gauge makes of what it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,11 +101,23 @@ impl Gauge {
             DrmFourcc::Abgr8888
         };
         let size = backdrop_size(area.size);
+        let backdrop = match measure {
+            Measure::Light => Backdrop::halved_perceptual_with_format(
+                renderer,
+                area,
+                size,
+                halvings(size),
+                fourcc,
+            )?,
+            Measure::Tint => {
+                Backdrop::halved_with_format(renderer, area, size, halvings(size), fourcc)?
+            }
+        };
         Ok(Self {
             measure,
             sdr_white,
             bt2020,
-            backdrop: Backdrop::halved_with_format(renderer, area, size, halvings(size), fourcc)?,
+            backdrop,
             reading: None,
             read_at: None,
             stale: true,
@@ -158,9 +179,13 @@ impl Gauge {
                     Measure::Tint => (tint(&texels, self.sdr_white, self.bt2020), 1),
                 };
                 let moved = |was: [u8; 3]| {
-                    was.iter()
-                        .zip(read)
-                        .any(|(was, read)| was.abs_diff(read) >= step)
+                    let crossed = self.measure == Measure::Light
+                        && polarity_band(was[0]) != polarity_band(read[0]);
+                    crossed
+                        || was
+                            .iter()
+                            .zip(read)
+                            .any(|(was, read)| was.abs_diff(read) >= step)
                 };
                 if self.told.is_none_or(moved) {
                     self.told = Some(read);
@@ -284,24 +309,48 @@ fn luminance([red, green, blue, _]: [f32; 4], bt2020: bool) -> f32 {
     }
 }
 
-/// The mean lightness of `texels`, RGBA in light, normalized by `sdr_white`
-/// and judged on the display encoding curve so a thin bright edge does not
-/// outweigh the dark most of it is.
+fn polarity_band(light: u8) -> u8 {
+    if light <= LIGHT_INK_THRESHOLD {
+        0
+    } else if light >= DARK_INK_THRESHOLD {
+        2
+    } else {
+        1
+    }
+}
+
+/// Perceptual lightness of display-encoded `texels`, normalized by `sdr_white`.
+/// High-variance splits whose mean falls inside the polarity deadband are
+/// biased toward dark glass so split backdrops do not stall in the deadband.
 fn lightness(texels: &[[f32; 4]], sdr_white: f32, bt2020: bool) -> u8 {
     if texels.is_empty() {
         return 0;
     }
     let inv_white = 1.0 / sdr_white.max(1e-6);
-    let sum: f32 = texels
+    let mut samples: Vec<f32> = texels
         .iter()
-        .map(|&texel| {
-            (luminance(texel, bt2020) * inv_white)
+        .map(|&[r, g, b, _]| {
+            let linear = [
+                r.max(0.0).powf(2.2),
+                g.max(0.0).powf(2.2),
+                b.max(0.0).powf(2.2),
+                1.0,
+            ];
+            (luminance(linear, bt2020) * inv_white)
                 .clamp(0.0, 1.0)
                 .powf(1.0 / 2.2)
         })
-        .sum();
-    let mean = sum / texels.len() as f32;
-    (mean * 255.0).round() as u8
+        .collect();
+    let mean = samples.iter().sum::<f32>() / samples.len() as f32;
+    samples.sort_by(f32::total_cmp);
+    let last = samples.len() - 1;
+    let p10 = samples[last / 10];
+    let p90 = samples[(last * 9 + 5) / 10];
+    let split = (p90 - p10).clamp(0.0, 1.0);
+    let dist = (mean - SPLIT_DEADBAND_CENTER).abs();
+    let band_weight = (1.0 - dist / SPLIT_DEADBAND_HALF_WIDTH).max(0.0);
+    let adjusted = (mean - SPLIT_DEADBAND_BIAS * split * band_weight).clamp(0.0, 1.0);
+    (adjusted * 255.0).round() as u8
 }
 
 fn tint(texels: &[[f32; 4]], sdr_white: f32, bt2020: bool) -> [u8; 3] {

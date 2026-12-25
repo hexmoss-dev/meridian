@@ -131,7 +131,12 @@ pub fn toggle_group<M>(
     let items: Vec<Toggle<M>> = toggles.into_iter().collect();
     let count = items.len();
     let raised = Paint::styled(|style| {
-        Paint::Color(if style.glass_dark_ink() {
+        let light = if style.glass {
+            style.glass_dark_ink()
+        } else {
+            style.scheme == meridian_style::Scheme::Light
+        };
+        Paint::Color(if light {
             [1.0, 1.0, 1.0, 1.0]
         } else {
             [1.0, 1.0, 1.0, 0.2]

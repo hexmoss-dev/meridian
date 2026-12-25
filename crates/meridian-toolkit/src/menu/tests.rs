@@ -288,8 +288,8 @@ fn destructive_item_uses_destructive_color_and_strip_lays_out_horizontally() {
     let paint = first_label_color(destructive_row).expect("destructive label paint");
     assert_eq!(
         paint,
-        crate::view::Paint::Color(style.destructive.color),
-        "destructive menu item must resolve to style.destructive.color"
+        crate::view::Paint::Color(style.glass_destructive().color),
+        "destructive menu item on glass must resolve to style.glass_destructive().color"
     );
 
     let empty_strip_menu = menu([vec![
@@ -573,5 +573,111 @@ fn menu_gives_duplicate_label_items_distinct_sibling_keys() {
                 "duplicate sibling key {key:?} among menu rows"
             );
         }
+    }
+}
+
+#[test]
+fn app_glass_menu_items_use_visible_hover_focus_pressed_shades_and_inset_rim() {
+    use meridian_style::{Choices, Scheme, Style};
+
+    use crate::view::Paint;
+
+    let shell_glass = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let app_glass = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+
+    for (label_name, style) in [("shell", &shell_glass), ("app", &app_glass)] {
+        let root = drawn(
+            menu([vec![MenuItem::new("Open", 1)]]).styled_in(style),
+            240.0,
+            200.0,
+        );
+        let item = &root.children[0].children[0].children[0];
+        let shades = style.controls(true);
+        assert_eq!(
+            item.look.hovered,
+            Some(Paint::Foreground(shades.hover).into()),
+            "{label_name}: menu item hover must use shades.hover ({})",
+            shades.hover
+        );
+        assert_eq!(
+            item.look.focused,
+            Some(Paint::Foreground(shades.hover).into()),
+            "{label_name}: menu item focus must use shades.hover ({})",
+            shades.hover
+        );
+        assert_eq!(
+            item.look.pressed,
+            Some(Paint::Foreground(shades.pressed).into()),
+            "{label_name}: menu item pressed must use shades.pressed ({})",
+            shades.pressed
+        );
+        assert!(
+            item.look.touched_only,
+            "{label_name}: menu item on glass must keep touched_only rim"
+        );
+        assert_eq!(
+            item.look.border,
+            Some((1.0, style.inset().rim.into())),
+            "{label_name}: menu item on glass must take inset rim"
+        );
+    }
+}
+
+#[test]
+fn menu_arrows_dividers_headings_and_shortcuts_keep_glass_legibility() {
+    use meridian_style::{Choices, Glass, Scheme, Style};
+
+    const {
+        assert!(super::ARROW_OPACITY >= 0.60);
+        assert!(super::LINE >= 0.14);
+    }
+
+    let glass_styles = [
+        Style::new(Choices {
+            scheme: Scheme::Dark,
+            glass: true,
+            ..Choices::default()
+        }),
+        Style::new(Choices {
+            scheme: Scheme::Light,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            ..Choices::default()
+        }),
+    ];
+    for style in &glass_styles {
+        let root = drawn(
+            menu([vec![
+                MenuItem::heading("Edit"),
+                MenuItem::new("Copy", 1).shortcut("<Control>c"),
+            ]])
+            .styled_in(style),
+            260.0,
+            200.0,
+        );
+        let column = &root.children[0].children[0];
+        let heading = &column.children[0];
+        assert_eq!(
+            heading.look.opacity,
+            Glass::DIM_OPACITY,
+            "menu heading on glass must use Glass::DIM_OPACITY"
+        );
+        let shortcut = &column.children[1].children[0].children[1];
+        assert_eq!(
+            shortcut.look.opacity,
+            Glass::DIM_OPACITY,
+            "menu shortcut on glass must use Glass::DIM_OPACITY"
+        );
     }
 }

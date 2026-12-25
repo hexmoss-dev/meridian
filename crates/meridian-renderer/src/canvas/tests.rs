@@ -1146,3 +1146,150 @@ fn static_canvas_elements_cache_bypasses_while_animating() {
         "settled canvas promotes elements cache on second identical frame"
     );
 }
+
+fn glass_shadow_scene_model(resources: &mut Resources) -> Model {
+    use meridian_canvas::{Contrast, Edit, Glass, Icon};
+
+    let (_, mut glass_text) = written(resources);
+    if let NodeData::Text(text) = &mut glass_text {
+        text.origin = At { x: 16.0, y: 40.0 };
+        text.color = [1.0, 1.0, 1.0, 1.0];
+    }
+    let mut opaque_text = glass_text.clone();
+    if let NodeData::Text(text) = &mut opaque_text {
+        text.origin = At { x: 200.0, y: 40.0 };
+    }
+    let mut button_text = glass_text.clone();
+    if let NodeData::Text(text) = &mut button_text {
+        text.origin = At { x: 20.0, y: 122.0 };
+    }
+    let sym_icon = |x: f32| {
+        NodeData::Icon(Icon {
+            rect: Rect {
+                x,
+                y: 20.0,
+                width: 16.0,
+                height: 16.0,
+            },
+            names: vec!["window-close-symbolic".to_owned()],
+            palette: [[1.0, 1.0, 1.0, 1.0]; 4],
+        })
+    };
+    let card = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 160.0,
+        height: 160.0,
+    };
+    tree(
+        vec![
+            Edit::Node {
+                id: node_id(2),
+                node: NodeData::Glass(Glass {
+                    rect: card,
+                    radii: [12.0; 4],
+                    opacity: 1.0,
+                    contrast: Contrast::Adaptive,
+                    frost: 3,
+                    fade: 0.0,
+                    at_edge: [false; 4],
+                    behind_window: false,
+                }),
+            },
+            Edit::Node {
+                id: node_id(3),
+                node: NodeData::Rectangle(Filled {
+                    rect: card,
+                    radii: [12.0; 4],
+                    color: [0.95, 0.96, 0.97, 0.09],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            Edit::Node {
+                id: node_id(4),
+                node: glass_text,
+            },
+            Edit::Node {
+                id: node_id(5),
+                node: sym_icon(120.0),
+            },
+            Edit::Node {
+                id: node_id(6),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 8.0,
+                        y: 96.0,
+                        width: 144.0,
+                        height: 44.0,
+                    },
+                    radii: [8.0; 4],
+                    color: [0.2, 0.45, 0.9, 0.95],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            Edit::Node {
+                id: node_id(7),
+                node: button_text,
+            },
+            Edit::Node {
+                id: node_id(8),
+                node: opaque_text,
+            },
+            Edit::Node {
+                id: node_id(9),
+                node: sym_icon(220.0),
+            },
+        ],
+        (2..=9).map(node_id).collect(),
+    )
+}
+
+#[test]
+fn canvas_text_and_symbolic_icons_over_adaptive_glass_emit_shadows_while_opaque_controls_do_not() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let mut resources = Resources::default();
+    let mut model = glass_shadow_scene_model(&mut resources);
+    let now = Instant::now();
+    // First pass asks for the widget symbolic icon; take_up uploads it synchronously.
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now, &drawing),
+    );
+    drawing
+        .1
+        .take_up(&mut gpu.renderer, &mut drawing.2.borrow_mut());
+    let drawn = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now, &drawing),
+    );
+    let kinds: Vec<&str> = drawn.iter().map(OutputElement::kind).collect();
+    assert_eq!(
+        kinds.iter().filter(|&&k| k == "glyphs_shadow").count(),
+        1,
+        "only text directly over translucent adaptive glass gets glyphs_shadow: {kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|&&k| k == "glyphs").count(),
+        2,
+        "text inside solid button and outside glass must keep plain glyphs: {kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|&&k| k == "palette_shadow").count(),
+        1,
+        "only symbolic icon over translucent adaptive glass gets palette_shadow: {kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|&&k| k == "palette").count(),
+        1,
+        "symbolic icon outside glass must keep plain palette: {kinds:?}"
+    );
+}

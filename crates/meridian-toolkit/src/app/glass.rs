@@ -25,6 +25,14 @@ pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_millis(50);
 
 pub(crate) type GaugeRect = (f64, f64, f64, f64);
 
+/// Maximum adaptive glass panes considered when clustering a surface's
+/// backdrop gauge rect so clustering stays bounded even on deep trees.
+const MAX_GAUGE_PANES: usize = 64;
+
+/// Maximum ratio of combined bounding-box area to sum of member pane areas
+/// when merging nearby adaptive glass capsules into one gauge rect.
+const MAX_CLUSTER_WASTE_RATIO: f64 = 1.5;
+
 /// Pre-show backdrop probe lifecycle for transient adaptive glass surfaces.
 ///
 /// Before committing its first visible root, an eligible surface commits an
@@ -36,7 +44,14 @@ pub(crate) enum GlassProbe {
     #[default]
     Idle,
     /// Invisible empty root and gauge committed; waiting for `behind(light)` or `deadline`.
-    Pending { node: NodeId, deadline: Instant },
+    /// `scrim` holds `(luma, alpha)` (`0..=255`) for translucent intra-canvas
+    /// scrims behind the gauged glass pane so the probe accounts for dimming
+    /// before the real tree commits.
+    Pending {
+        node: NodeId,
+        deadline: Instant,
+        scrim: Option<(u8, u8)>,
+    },
     /// Probe resolved (reading arrived or timed out); `node` is destroyed when
     /// the real visible root commits.
     Ready { node: NodeId },
@@ -93,6 +108,13 @@ impl GlassProbe {
         node
     }
 
+    pub(crate) const fn pending_scrim(self) -> Option<(u8, u8)> {
+        match self {
+            Self::Pending { scrim, .. } => scrim,
+            Self::Idle | Self::Ready { .. } | Self::Done => None,
+        }
+    }
+
     pub(crate) fn poll_deadline(&mut self, now: Instant) -> Option<Instant> {
         let Self::Pending { deadline, .. } = *self else {
             return None;
@@ -130,7 +152,7 @@ pub(crate) fn probe_step<M>(
             finish_probe(probe, drawn, node, eligible);
             false
         }
-        GlassProbe::Pending { node, deadline } => {
+        GlassProbe::Pending { node, deadline, .. } => {
             if !eligible || polarity.measured().is_some() || now >= deadline {
                 finish_probe(probe, drawn, node, eligible);
                 return false;
@@ -139,6 +161,10 @@ pub(crate) fn probe_step<M>(
                 finish_probe(probe, drawn, node, true);
                 return false;
             };
+            let scrim = intra_canvas_scrim(root, wanted);
+            if let GlassProbe::Pending { scrim: stored, .. } = probe {
+                *stored = scrim;
+            }
             refresh_pending_probe(gauged, drawn, surface, size, wanted);
             true
         }
@@ -154,7 +180,8 @@ pub(crate) fn probe_step<M>(
                 *probe = GlassProbe::Done;
                 return false;
             };
-            start_probe(probe, gauged, drawn, surface, size, rect, now);
+            let scrim = intra_canvas_scrim(root, rect);
+            start_probe(probe, gauged, drawn, surface, size, rect, scrim, now);
             true
         }
     }
@@ -193,6 +220,10 @@ fn refresh_pending_probe(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "starting a probe initializes canvas root, gauge rect, scrim, and deadline together"
+)]
 fn start_probe(
     probe: &mut GlassProbe,
     gauged: &mut Option<GaugeRect>,
@@ -200,6 +231,7 @@ fn start_probe(
     surface: &dyn Showing,
     size: (u32, u32),
     rect: GaugeRect,
+    scrim: Option<(u8, u8)>,
     now: Instant,
 ) {
     let node = drawn.ids.take();
@@ -221,7 +253,136 @@ fn start_probe(
     *probe = GlassProbe::Pending {
         node,
         deadline: now + PROBE_TIMEOUT,
+        scrim,
     };
+}
+
+fn fold_scrim_light(raw_light: u8, scrim: Option<(u8, u8)>) -> u8 {
+    let Some((luma, alpha)) = scrim else {
+        return raw_light;
+    };
+    let a = f32::from(alpha) / 255.0;
+    let out = f32::from(luma) * a + f32::from(raw_light) * (1.0 - a);
+    out.round().clamp(0.0, 255.0) as u8
+}
+
+struct ScrimState {
+    luma: f32,
+    alpha: f32,
+    has_image: bool,
+    reached_glass: bool,
+}
+
+fn rect_covers_center((x0, y0, x1, y1): (f64, f64, f64, f64), target: GaugeRect) -> bool {
+    let cx = target.0 + target.2 * 0.5;
+    let cy = target.1 + target.3 * 0.5;
+    x0 <= cx && cx <= x1 && y0 <= cy && cy <= y1
+}
+
+fn walk_intra_canvas_backdrop<M>(
+    node: &Node<M>,
+    parent: Frame,
+    parent_opacity: f32,
+    target: GaugeRect,
+    state: &mut ScrimState,
+) {
+    if state.reached_glass || node.look.opacity <= 0.0 {
+        return;
+    }
+    let opacity = parent_opacity * node.look.opacity;
+    let frame = parent.of(node);
+    let width = f64::from(node.place.width * frame.scale);
+    let height = f64::from(node.place.height * frame.scale);
+    let rect = (
+        f64::from(frame.x),
+        f64::from(frame.y),
+        f64::from(frame.x) + width,
+        f64::from(frame.y) + height,
+    );
+    let overlaps_target = rect.2 > target.0
+        && rect.0 < target.0 + target.2
+        && rect.3 > target.1
+        && rect.1 < target.1 + target.3;
+    if overlaps_target
+        && let Some(glass) = node.look.glass
+        && !glass.behind_window
+        && glass.frost > 0
+        && glass.contrast == Contrast::Adaptive
+        && !node.look.touched_only
+    {
+        state.reached_glass = true;
+        return;
+    }
+    if width > 0.0 && height > 0.0 && rect_covers_center(rect, target) {
+        if matches!(node.shown, crate::tree::Shown::Picture(_)) {
+            state.has_image = true;
+        }
+        let fill_color = match node.look.fill {
+            Some(crate::view::Fill::Paint(crate::view::Paint::Color(color))) => Some(color),
+            Some(crate::view::Fill::Gradient { top, bottom }) => Some([
+                f32::midpoint(top[0], bottom[0]),
+                f32::midpoint(top[1], bottom[1]),
+                f32::midpoint(top[2], bottom[2]),
+                f32::midpoint(top[3], bottom[3]),
+            ]),
+            _ => None,
+        };
+        if let Some([r, g, b, a]) = fill_color {
+            let eff_a = (a * opacity).clamp(0.0, 1.0);
+            if eff_a > 0.0 {
+                let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
+                let out_a = eff_a + state.alpha * (1.0 - eff_a);
+                if out_a > 0.0 {
+                    state.luma = (luma * eff_a + state.luma * state.alpha * (1.0 - eff_a)) / out_a;
+                    state.alpha = out_a;
+                }
+            }
+        }
+    }
+    for (idx, child) in node
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, child)| node.shown.shows(child))
+    {
+        walk_intra_canvas_backdrop(child, frame.within_child(node, idx), opacity, target, state);
+        if state.reached_glass {
+            return;
+        }
+    }
+}
+
+fn intra_canvas_scrim<M>(root: &Node<M>, target: GaugeRect) -> Option<(u8, u8)> {
+    let mut state = ScrimState {
+        luma: 0.0,
+        alpha: 0.0,
+        has_image: false,
+        reached_glass: false,
+    };
+    walk_intra_canvas_backdrop(root, Frame::SURFACE, 1.0, target, &mut state);
+    if state.alpha <= 0.0 {
+        return None;
+    }
+    let luma = (state.luma * 255.0).round().clamp(0.0, 255.0) as u8;
+    let alpha = (state.alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+    (alpha > 0).then_some((luma, alpha))
+}
+
+pub(crate) fn has_intra_canvas_image_behind_glass<M>(
+    root: &Node<M>,
+    surface_size: (u32, u32),
+) -> bool {
+    let Some(target) = active_glass_bounds(root, surface_size) else {
+        return false;
+    };
+    let mut state = ScrimState {
+        luma: 0.0,
+        alpha: 0.0,
+        has_image: false,
+        reached_glass: false,
+    };
+    walk_intra_canvas_backdrop(root, Frame::SURFACE, 1.0, target, &mut state);
+    state.has_image
 }
 
 pub(crate) fn next_probe_wake<M>(shown: &[Shown<M>]) -> Option<Instant> {
@@ -301,9 +462,10 @@ fn collect_popup_styles(base: &Style, popups: &[Popup], out: &mut HashMap<NodeId
 }
 
 /// Computes the surface-local logical bounding box `(x, y, width, height)` of
-/// active shell glass panes inside `root`, clipped to `surface_size` and
-/// rounded outward to whole logical pixels. Returns `None` when no visible
-/// frosted glass pane exists.
+/// the dominant cluster of active adaptive glass panes inside `root`, clipped
+/// to `surface_size` and rounded outward to whole logical pixels. Excludes
+/// hover-only (`touched_only`) panes and refuses to bridge large empty or
+/// opaque gaps between disconnected chrome clusters.
 pub(crate) fn active_glass_bounds<M>(
     root: &Node<M>,
     surface_size: (u32, u32),
@@ -312,9 +474,9 @@ pub(crate) fn active_glass_bounds<M>(
     if limit_w <= 0.0 || limit_h <= 0.0 {
         return None;
     }
-    let mut union: Option<(f64, f64, f64, f64)> = None;
-    collect_glass_bounds(root, Frame::SURFACE, (limit_w, limit_h), &mut union);
-    let (min_x, min_y, max_x, max_y) = union?;
+    let mut panes = Vec::new();
+    collect_glass_bounds(root, Frame::SURFACE, (limit_w, limit_h), &mut panes);
+    let (min_x, min_y, max_x, max_y) = dominant_glass_cluster(panes)?;
     let x = min_x.floor().clamp(0.0, limit_w);
     let y = min_y.floor().clamp(0.0, limit_h);
     let right = max_x.ceil().clamp(x, limit_w);
@@ -324,13 +486,70 @@ pub(crate) fn active_glass_bounds<M>(
     (width > 0.0 && height > 0.0).then_some((x, y, width, height))
 }
 
+struct ClusterMerge {
+    first: usize,
+    second: usize,
+    ratio: f64,
+    union: (f64, f64, f64, f64),
+    area: f64,
+}
+
+fn dominant_glass_cluster(panes: Vec<(f64, f64, f64, f64)>) -> Option<(f64, f64, f64, f64)> {
+    if panes.is_empty() {
+        return None;
+    }
+    let mut clusters: Vec<((f64, f64, f64, f64), f64)> = panes
+        .into_iter()
+        .map(|rect| (rect, (rect.2 - rect.0) * (rect.3 - rect.1)))
+        .collect();
+    loop {
+        let mut best: Option<ClusterMerge> = None;
+        for i in 0..clusters.len() {
+            for j in (i + 1)..clusters.len() {
+                let (a, area_a) = clusters[i];
+                let (b, area_b) = clusters[j];
+                let union = (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3));
+                let union_area = (union.2 - union.0) * (union.3 - union.1);
+                let combined = area_a + area_b;
+                if combined <= 0.0 || union_area > MAX_CLUSTER_WASTE_RATIO * combined {
+                    continue;
+                }
+                let ratio = union_area / combined;
+                if best.as_ref().is_none_or(|prev| ratio < prev.ratio) {
+                    best = Some(ClusterMerge {
+                        first: i,
+                        second: j,
+                        ratio,
+                        union,
+                        area: combined.min(union_area),
+                    });
+                }
+            }
+        }
+        let Some(merged) = best else {
+            break;
+        };
+        clusters[merged.first] = (merged.union, merged.area);
+        clusters.swap_remove(merged.second);
+    }
+    clusters
+        .into_iter()
+        .max_by(|(a_rect, a_area), (b_rect, b_area)| {
+            a_area
+                .total_cmp(b_area)
+                .then_with(|| b_rect.1.total_cmp(&a_rect.1))
+                .then_with(|| b_rect.0.total_cmp(&a_rect.0))
+        })
+        .map(|(rect, _)| rect)
+}
+
 fn collect_glass_bounds<M>(
     node: &Node<M>,
     parent: Frame,
     (limit_w, limit_h): (f64, f64),
-    union: &mut Option<(f64, f64, f64, f64)>,
+    panes: &mut Vec<(f64, f64, f64, f64)>,
 ) {
-    if node.look.opacity <= 0.0 {
+    if node.look.opacity <= 0.0 || panes.len() >= MAX_GAUGE_PANES {
         return;
     }
     let frame = parent.of(node);
@@ -342,24 +561,14 @@ fn collect_glass_bounds<M>(
         && !glass.behind_window
         && glass.frost > 0
         && glass.contrast == Contrast::Adaptive
+        && !node.look.touched_only
     {
-        let visible = !node.look.touched_only
-            || node.touched.hovered
-            || node.touched.pressed
-            || node.touched.focused;
-        if visible {
-            let x0 = f64::from(frame.x).clamp(0.0, limit_w);
-            let y0 = f64::from(frame.y).clamp(0.0, limit_h);
-            let x1 = (f64::from(frame.x) + width).clamp(0.0, limit_w);
-            let y1 = (f64::from(frame.y) + height).clamp(0.0, limit_h);
-            if x1 > x0 && y1 > y0 {
-                *union = Some(match *union {
-                    Some((ax0, ay0, ax1, ay1)) => {
-                        (ax0.min(x0), ay0.min(y0), ax1.max(x1), ay1.max(y1))
-                    }
-                    None => (x0, y0, x1, y1),
-                });
-            }
+        let x0 = f64::from(frame.x).clamp(0.0, limit_w);
+        let y0 = f64::from(frame.y).clamp(0.0, limit_h);
+        let x1 = (f64::from(frame.x) + width).clamp(0.0, limit_w);
+        let y1 = (f64::from(frame.y) + height).clamp(0.0, limit_h);
+        if x1 > x0 && y1 > y0 {
+            panes.push((x0, y0, x1, y1));
         }
     }
     for (idx, child) in node
@@ -368,11 +577,14 @@ fn collect_glass_bounds<M>(
         .enumerate()
         .filter(|(_, child)| node.shown.shows(child))
     {
+        if panes.len() >= MAX_GAUGE_PANES {
+            return;
+        }
         collect_glass_bounds(
             child,
             frame.within_child(node, idx),
             (limit_w, limit_h),
-            union,
+            panes,
         );
     }
 }
@@ -420,10 +632,12 @@ pub(crate) fn poll_shown_glass<M: Clone + 'static>(
     let mut wake_at = None;
     if shown.told_behind.is_none() && shown.glass_gauged.is_some() {
         let was_pending = shown.glass_probe.is_pending();
+        let pending_scrim = shown.glass_probe.pending_scrim();
         let change = match shown.surface.showing().behind() {
-            Some(light) => shown
-                .glass_polarity
-                .update_at(base_style, light.min(255) as u8, now),
+            Some(light) => {
+                let effective = fold_scrim_light(light.min(255) as u8, pending_scrim);
+                shown.glass_polarity.update_at(base_style, effective, now)
+            }
             None => shown.glass_polarity.tick_at(base_style, now),
         };
         if was_pending && shown.glass_polarity.measured().is_some() {
@@ -483,12 +697,12 @@ fn poll_popup_glass<M: Clone + 'static>(
         }
         let anchor = popup.anchor;
         let was_pending = popup.glass_probe.is_pending();
+        let pending_scrim = popup.glass_probe.pending_scrim();
         let change = if popup.glass_gauged.is_some() {
             match popup.surface.behind() {
                 Some(light) => {
-                    popup
-                        .glass_polarity
-                        .update_at(base_style, light.min(255) as u8, now)
+                    let effective = fold_scrim_light(light.min(255) as u8, pending_scrim);
+                    popup.glass_polarity.update_at(base_style, effective, now)
                 }
                 None => popup.glass_polarity.tick_at(base_style, now),
             }
@@ -500,11 +714,16 @@ fn poll_popup_glass<M: Clone + 'static>(
         } else {
             wake_at = merge_wake(wake_at, popup.glass_probe.poll_deadline(now));
         }
-        if change.changed() {
-            popup.glass_snap |= change.snaps();
-            let next_style = popup.glass_polarity.style_for(base_style);
+        let next_style = popup.glass_polarity.style_for(base_style);
+        let style_mismatch = popup.glass_polarity.measured().is_some()
+            && popover_ref(root, anchor).is_some_and(|popover| {
+                (popover.lazy || super::drawn::is_tooltip_anchor(root, anchor))
+                    && popover.styled_with.as_deref() != Some(&next_style)
+            });
+        if change.changed() || style_mismatch {
+            popup.glass_snap |= change.snaps() || (was_pending && style_mismatch);
             if !root.restyle_lazy_popover(anchor, &next_style, text_actions)
-                && !super::drawn::is_tooltip_anchor(root, anchor)
+                && !root.restyle_tooltip(anchor, &next_style)
             {
                 redescribe = true;
             }

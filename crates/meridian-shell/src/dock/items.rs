@@ -473,6 +473,34 @@ pub(super) fn name_pill<M: 'static>(name: &str) -> View<M> {
     .into()
 }
 
+const SPINNER_BADGE_FILL: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        if style.glass_dark_ink() {
+            [0.97, 0.98, 0.99, 0.88]
+        } else {
+            [0.12, 0.13, 0.15, 0.86]
+        }
+    } else {
+        style.overlay.background
+    })
+});
+
+const SPINNER_BADGE_FOREGROUND: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass(Tier::Bar).foreground
+    } else {
+        style.overlay.foreground
+    })
+});
+
+const SPINNER_BADGE_RIM: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.inset().rim
+    } else {
+        style.overlay.rim
+    })
+});
+
 fn spinner_badge<M: 'static>(size: f32) -> View<M> {
     let badge_size = (size * BADGE_SIZE).round().max(18.0);
     let ring = (badge_size * 0.65).round().max(12.0);
@@ -483,7 +511,9 @@ fn spinner_badge<M: 'static>(size: f32) -> View<M> {
     ]
     .min_size(badge_size, badge_size)
     .radius(meridian_toolkit::style::control_radius(badge_size))
-    .part(Tier::Bar)
+    .background(SPINNER_BADGE_FILL)
+    .foreground(SPINNER_BADGE_FOREGROUND)
+    .border(1.0, SPINNER_BADGE_RIM)
     .align(Align::End, Align::End)
     .into()
 }

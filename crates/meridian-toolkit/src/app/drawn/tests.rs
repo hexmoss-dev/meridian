@@ -251,6 +251,7 @@ fn dismissible_popover<M>(dismissed: M, submenu: bool) -> crate::tree::Popover<M
         at: None,
         lazy: false,
         builtin_text: false,
+        styled_with: None,
         touch_finger: None,
     }
 }

@@ -334,9 +334,9 @@ fn day(number: i8, is: DayIs, index: i32) -> View<Message> {
     let day = if is.today {
         day.chosen(true).inset()
     } else if is.chosen {
-        day.background(paint::CONTROL_HOVER)
-            .hover_background(paint::CONTROL_HOVER)
-            .pressed_background(paint::CONTROL_PRESSED)
+        day.background(paint::GLASS_CONTROL_HOVER)
+            .hover_background(paint::GLASS_CONTROL_HOVER)
+            .pressed_background(paint::GLASS_CONTROL_PRESSED)
             .inset()
     } else {
         day.item_control(true)

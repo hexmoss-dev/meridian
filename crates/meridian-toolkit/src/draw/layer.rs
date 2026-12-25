@@ -131,9 +131,13 @@ impl Drawing<'_> {
             .filter(|_| !(node.look.held_instant && self.held))
             .or(self.transition);
         let (glass, shadow, background, inset) = self.own_visuals(node, whole);
+        let recolor = self.recolor.filter(|_| !self.mode.snap_color);
         // An inset shadow goes over the fill, as CSS draws it. An outer one
         // only shows outside the view, so it goes over the view's glass,
         // which blurs what is under it.
+        if let (Some(recolor), Some(glass_data)) = (recolor, glass.as_ref()) {
+            self.glide_color_on_existing(&mut node.sent.glass, glass_data, recolor);
+        }
         self.send_some(&mut node.sent.glass, glass, spring, ids);
         if node.sent.lens_flight == crate::lens::LensFlight::Armed
             && let Some((glass_id, _)) = node.sent.glass
@@ -143,6 +147,9 @@ impl Drawing<'_> {
             self.push_animate(crate::lens::flight_animation(glass_id, cookie));
         }
         if !inset {
+            if let (Some(recolor), Some(shadow_data)) = (recolor, shadow.as_ref()) {
+                self.glide_color_on_existing(&mut node.sent.shadow, shadow_data, recolor);
+            }
             self.send_some(&mut node.sent.shadow, shadow.clone(), spring, ids);
         }
         let was = node
@@ -153,6 +160,9 @@ impl Drawing<'_> {
         self.send_background(node, whole, background, spring, drawn, ids);
         self.update_wave(node, was);
         if inset {
+            if let (Some(recolor), Some(shadow_data)) = (recolor, shadow.as_ref()) {
+                self.glide_color_on_existing(&mut node.sent.shadow, shadow_data, recolor);
+            }
             self.send_some(&mut node.sent.shadow, shadow, spring, ids);
         }
         let before = ids.len();
@@ -216,21 +226,26 @@ impl Drawing<'_> {
     }
 
     fn glide_color_on_existing(&mut self, slot: &mut Slot, data: &NodeData, recolor: Spring) {
-        if let Some((id, sent)) = slot.as_mut()
-            && std::mem::discriminant(sent) == std::mem::discriminant(data)
-            && let (Some(was), Some(is)) =
-                (sent.channel(Channel::Color), data.channel(Channel::Color))
-            && was.map(f32::to_bits) != is.map(f32::to_bits)
-        {
-            self.push_animate(Animation {
-                node: *id,
-                channel: Channel::Color,
-                target: is,
-                velocity: None,
-                curve: curve(recolor),
-                cookie: 0,
-            });
-            sent.set_channel(Channel::Color, is);
+        let Some((id, sent)) = slot.as_mut() else {
+            return;
+        };
+        if std::mem::discriminant(sent) != std::mem::discriminant(data) {
+            return;
+        }
+        for channel in Channel::RECOLOR {
+            if let (Some(was), Some(is)) = (sent.channel(channel), data.channel(channel))
+                && was.map(f32::to_bits) != is.map(f32::to_bits)
+            {
+                self.push_animate(Animation {
+                    node: *id,
+                    channel,
+                    target: is,
+                    velocity: None,
+                    curve: curve(recolor),
+                    cookie: 0,
+                });
+                sent.set_channel(channel, is);
+            }
         }
     }
 
@@ -281,7 +296,7 @@ impl Drawing<'_> {
             self.glide_color_on_existing(slot, &background, recolor);
             ids.push(self.send_moving(slot, background, Some(move_spring)));
         } else {
-            ids.push(self.send_gliding(slot, background, Some(recolor), &[Channel::Color]));
+            ids.push(self.send_gliding(slot, background, Some(recolor), &Channel::RECOLOR));
         }
     }
 

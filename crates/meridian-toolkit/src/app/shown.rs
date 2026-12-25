@@ -621,6 +621,9 @@ impl<M: 'static> Shown<M> {
         if self.try_glass_probe(size, content, base_style, shows, display, typesetter, now) {
             return;
         }
+        if shows && self.glass_polarity.measured().is_none() {
+            self.glass_polarity.mark_revealed();
+        }
         let parent = match &self.surface {
             _ if !shows => None,
             Shell::Layer { surface, .. } => Some(Parent::Layer(surface)),
@@ -661,21 +664,7 @@ impl<M: 'static> Shown<M> {
             snap_on_resize,
             snap_glass_ink,
         };
-        let fade = match (self.fading, self.leaving) {
-            (Some(fading), Some(cookie)) => Some(Fade::Out(
-                fading.spring,
-                cookie,
-                fading.zoom,
-                meridian_canvas::Point::default(),
-            )),
-            (Some(fading), None) if self.hidden => Some(Fade::Gone(fading.zoom)),
-            (Some(fading), None) => fading.coming.then_some(Fade::In(
-                fading.spring,
-                fading.zoom,
-                meridian_canvas::Point::default(),
-            )),
-            (None, _) => None,
-        };
+        let fade = self.fade_for();
         let gauge = self
             .told_behind
             .is_none()
@@ -701,6 +690,24 @@ impl<M: 'static> Shown<M> {
         }
     }
 
+    fn fade_for(&self) -> Option<Fade> {
+        match (self.fading, self.leaving) {
+            (Some(fading), Some(cookie)) => Some(Fade::Out(
+                fading.spring,
+                cookie,
+                fading.zoom,
+                meridian_canvas::Point::default(),
+            )),
+            (Some(fading), None) if self.hidden => Some(Fade::Gone(fading.zoom)),
+            (Some(fading), None) => fading.coming.then_some(Fade::In(
+                fading.spring,
+                fading.zoom,
+                meridian_canvas::Point::default(),
+            )),
+            (None, _) => None,
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "probe needs configured bounds, style, visibility, display, typesetter, and timestamp"
@@ -718,8 +725,12 @@ impl<M: 'static> Shown<M> {
         if !self.glass_probe.needs_check() {
             return false;
         }
-        let eligible = matches!(&self.surface, Shell::Layer { surface, .. } if !surface.covered())
-            && super::glass::surface_uses_dynamic_glass(&self.surface, base_style)
+        let is_lock = matches!(&self.surface, Shell::Lock { .. });
+        let eligible = match &self.surface {
+            Shell::Layer { surface, .. } => !surface.covered(),
+            Shell::Lock { .. } => true,
+            Shell::Window { .. } | Shell::Copy { .. } => false,
+        } && super::glass::surface_uses_dynamic_glass(&self.surface, base_style)
             && self.told_behind.is_none()
             && shows
             && self.leaving.is_none()
@@ -739,6 +750,13 @@ impl<M: 'static> Shown<M> {
             };
             self.drawn
                 .allocate_with_file_pictures(&probe_on, &mut self.root, display, typesetter);
+            // A lock surface with an intra-canvas wallpaper image has nothing
+            // drawn behind it in the locked session; skip the empty-root probe
+            // so the real canvas draws first and its first reading crossfades.
+            if is_lock && super::glass::has_intra_canvas_image_behind_glass(&self.root, size) {
+                self.glass_probe = super::glass::GlassProbe::Done;
+                return false;
+            }
         }
         super::glass::probe_step(
             &mut self.glass_probe,

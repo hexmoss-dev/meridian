@@ -53,3 +53,45 @@ fn name_pill_and_spinner_badge_lay_out_with_explicit_squircle_dimensions() {
     assert!((badge.height - expected_badge).abs() < 0.01);
     assert!(meridian_toolkit::style::control_radius(expected_badge) < expected_badge / 2.0 - 0.01);
 }
+
+#[test]
+fn spinner_badge_does_not_nest_glass_inside_dock() {
+    use meridian_toolkit::{
+        Widget,
+        style::{Choices, Scheme},
+    };
+
+    struct BadgeHarness(Choices);
+
+    impl Component for BadgeHarness {
+        type Message = ();
+
+        fn choices(&self, _session: Choices) -> Choices {
+            self.0
+        }
+
+        fn update(&mut self, (): ()) {}
+
+        fn view(&self, _: &Context) -> Vec<Surface<()>> {
+            vec![window(
+                "dock-badge",
+                WindowOptions::default(),
+                spinner_badge(48.0).key("badge"),
+            )]
+        }
+    }
+
+    let choices = Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    };
+    let driver = Driver::with_size(100.0, 100.0, move |_| BadgeHarness(choices));
+    let bg = driver
+        .drawn_background_of_key("badge")
+        .expect("spinner badge fill");
+    assert!(
+        bg.border.is_some() && bg.color[3] >= 0.70,
+        "spinner_badge inside glass dock must paint an opaque/inset pill instead of nested Tier::Bar glass: {bg:?}"
+    );
+}

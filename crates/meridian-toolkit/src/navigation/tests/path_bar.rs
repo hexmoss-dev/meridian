@@ -254,3 +254,50 @@ fn path_bar_tab_bar_and_view_switcher_scale_and_stay_concentric_across_density_t
         });
     }
 }
+
+#[test]
+fn path_bar_last_crumb_does_not_nest_app_glass_inside_pill() {
+    use meridian_canvas::{Edit, NodeData};
+
+    let app_glass = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        shadows: true,
+        ..Choices::default()
+    });
+    let bar = path_bar([Crumb::new("Home", 0), Crumb::new("Docs", 1)]).styled_in(&app_glass);
+    let edits = crate::draw::drawn_edits(bar, 400.0, 60.0);
+    let glass_count = edits
+        .iter()
+        .filter(|edit| {
+            matches!(
+                edit,
+                Edit::Node {
+                    node: NodeData::Glass(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    let shadow_count = edits
+        .iter()
+        .filter(|edit| {
+            matches!(
+                edit,
+                Edit::Node {
+                    node: NodeData::Shadow(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(
+        glass_count, 1,
+        "path_bar must emit only the outer pill glass, never nested glass on the last crumb"
+    );
+    assert_eq!(
+        shadow_count, 1,
+        "path_bar must emit only the outer pill shadow, never nested shadow on the last crumb"
+    );
+}

@@ -121,7 +121,13 @@ impl Bars {
         lane: Lane,
         placed: &[Placement],
     ) -> Option<View<Message>> {
-        let surface = BarSurface::resolve(style.glass, look, self.tints.contains_key(&output.name));
+        let tinted = self.tints.contains_key(&output.name);
+        let surface = BarSurface::resolve(style.glass, look, tinted);
+        let shade = self
+            .shades
+            .get(&output.name)
+            .map_or_else(crate::edge::Shade::default, |entry| entry.tracker.shade());
+        let dot_accent = dots::accent_for(look, shade, tinted);
         let in_lane: Vec<&Placement> = placed
             .iter()
             .filter(|placement| placement.lane == lane)
@@ -157,7 +163,8 @@ impl Bars {
                 output: output.name.clone(),
                 instance: placement.instance.clone(),
             };
-            let Some(applet) = self.applet(style, surface, &spot, placement, placed) else {
+            let Some(applet) = self.applet(style, surface, dot_accent, &spot, placement, placed)
+            else {
                 continue;
             };
             // Each glides to where it goes as one beside it grows or
@@ -316,8 +323,15 @@ impl Bars {
                     output: output.name.clone(),
                     instance: placement.instance.clone(),
                 };
-                self.applet(style, BarSurface::OnGlass, &spot, placement, placed)
-                    .map(|applet| applet.key(&placement.instance))
+                self.applet(
+                    style,
+                    BarSurface::OnGlass,
+                    paint::ACCENT_TEXT,
+                    &spot,
+                    placement,
+                    placed,
+                )
+                .map(|applet| applet.key(&placement.instance))
             });
         button
             .popover(
@@ -346,6 +360,7 @@ impl Bars {
         &self,
         style: &Style,
         surface: BarSurface,
+        dot_accent: meridian_toolkit::Paint,
         spot: &Spot,
         placement: &Placement,
         placed: &[Placement],
@@ -371,7 +386,7 @@ impl Bars {
             "clipboard" => button(symbol("edit-paste-symbolic").into(), PROGRAM_SIDES)
                 .opens_menu()
                 .tooltip(tr!("clipboard")),
-            "workspaces" => self.switcher_view(surface.on_glass(), spot)?,
+            "workspaces" => self.switcher_view(surface.on_glass(), dot_accent, spot)?,
             "workspace-dots" => {
                 if !self.shell.wayland.has_workspaces() {
                     return None;
@@ -381,7 +396,7 @@ impl Bars {
                 let wheel_end = spot.output.clone();
                 let hover_out = spot.output.clone();
                 let resting = spot.output.clone();
-                let dots = dots::view(&workspaces, Self::button_height(), |id| {
+                let dots = dots::view(&workspaces, Self::button_height(), dot_accent, |id| {
                     Message::Rested(resting.clone(), id.to_owned())
                 });
                 button(dots, SIDES)

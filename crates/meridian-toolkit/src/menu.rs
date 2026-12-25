@@ -30,7 +30,7 @@ pub(crate) const CHECK: f32 = 16.0;
 /// Diameter of a leading color swatch before an item's label.
 pub(crate) const SWATCH: f32 = 10.0;
 pub(crate) const SPACING: f32 = 6.0;
-pub(crate) const LINE: f32 = 0.1;
+pub(crate) const LINE: f32 = 0.16;
 pub(crate) const LINE_ENDS: f32 = 4.0;
 pub(crate) const FROM_POINT: (f32, f32) = (12.0, 8.0);
 /// Modest vertical fingertip clearance for point-anchored menus opened via touch.
@@ -40,7 +40,7 @@ pub(crate) fn from_point_for(touch: bool) -> (f32, f32) {
     if touch { FROM_POINT_TOUCH } else { FROM_POINT }
 }
 pub(crate) const LINE_SIDES: f32 = 0.0;
-pub(crate) const ARROW_OPACITY: f32 = 0.3;
+pub(crate) const ARROW_OPACITY: f32 = 0.65;
 
 fn uses_inline_submenu<M>(sections: &[Vec<MenuItem<M>>]) -> bool {
     sections.iter().flatten().any(|item| {

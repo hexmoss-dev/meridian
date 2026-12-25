@@ -106,14 +106,13 @@ Appearance page:
   sidebar search pills, floating tabs, standalone buttons (including tinted
   accent and destructive action buttons), search fields, dropdowns, spin
   buttons, and interactive drag lenses inside toolkit apps. **Active Window
-  **Active Window Only** (off by default) restricts app glass to the focused
-  window to save GPU work on slower devices, and **App Clarity** (default 25%)
-  and **App Refraction** (default 25%) sit directly under App Glass so app
-  glass can be tuned independently of shell glass.
-- Clarity and Refraction, for shell glass, from frosted (0%) through a 25%
-  default to clear (100%), stepping smoothly from Dual Kawase blur through
-  half-resolution and full-resolution Gaussian blur as clarity rises, with Bend
-  Outward shared between shell and app glass.
+  Only** (off by default) restricts app glass to the focused window to save
+  GPU work on slower devices, and **App Clarity** (default 25%) sits directly
+  under App Glass so app glass can be tuned independently of shell glass.
+- Clarity, for shell glass, from frosted (0%) through a 25% default to clear
+  (100%), stepping smoothly from Dual Kawase blur through half-resolution and
+  full-resolution Gaussian blur while deriving physical inward crown-glass
+  bevel refraction from clarity.
 - Tint with Accent, off by default (opt-in, at 25% strength when enabled) and
   shared between shell and app glass so glass stays neutral by default. The
   tint stays slight even at full strength while preserving clarity-scaled

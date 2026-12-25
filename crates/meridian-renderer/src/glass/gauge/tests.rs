@@ -24,10 +24,33 @@ fn backdrop_size_caps_longest_side_and_preserves_thin_strips() {
 fn mid_grey_in_light_is_judged_about_half_as_light_as_white() {
     assert_eq!(lightness(&[[1.0; 4]], 1.0, false), 255);
     assert_eq!(lightness(&[[0.0, 0.0, 0.0, 1.0]], 1.0, false), 0);
-    let grey = lightness(&[[0.22, 0.22, 0.22, 1.0]], 1.0, false);
+    let mid = 0.22_f32.powf(1.0 / 2.2);
+    let grey = lightness(&[[mid, mid, mid, 1.0]], 1.0, false);
     assert!((120..=136).contains(&grey), "{grey}");
     let half = lightness(&[[0.0, 0.0, 0.0, 1.0], [1.0; 4]], 1.0, false);
     assert_eq!(half, 128, "black beside white");
+
+    // A 60/40 white+black split sits at mean 153 inside the deadband; the
+    // variance bias resolves it to dark glass without disturbing uniform gray
+    // or predominantly white pages.
+    let mut split_60_40 = vec![[1.0; 4]; 6];
+    split_60_40.extend(vec![[0.0, 0.0, 0.0, 1.0]; 4]);
+    assert!(
+        lightness(&split_60_40, 1.0, false) <= LIGHT_INK_THRESHOLD,
+        "60/40 split should resolve out of the deadband into dark glass"
+    );
+    let uniform_mid = 152.0_f32 / 255.0;
+    assert_eq!(
+        lightness(
+            &[[uniform_mid, uniform_mid, uniform_mid, 1.0]; 10],
+            1.0,
+            false
+        ),
+        152
+    );
+    let mut mostly_white = vec![[1.0; 4]; 17];
+    mostly_white.extend(vec![[0.0, 0.0, 0.0, 1.0]; 3]);
+    assert!(lightness(&mostly_white, 1.0, false) >= 210);
 }
 
 #[test]
@@ -198,8 +221,16 @@ fn hdr_gauge_normalizes_sdr_white_at_800_and_1000_nits() {
     };
 
     // Unit-level HDR normalization: 800-nit (white = 0.25) and 1000-nit (white = 0.20).
-    assert_eq!(lightness(&[[0.25, 0.25, 0.25, 1.0]], 0.25, true), 255);
-    assert_eq!(lightness(&[[0.20, 0.20, 0.20, 1.0]], 0.20, true), 255);
+    let enc_800 = 0.25_f32.powf(1.0 / 2.2);
+    let enc_1000 = 0.20_f32.powf(1.0 / 2.2);
+    assert_eq!(
+        lightness(&[[enc_800, enc_800, enc_800, 1.0]], 0.25, true),
+        255
+    );
+    assert_eq!(
+        lightness(&[[enc_1000, enc_1000, enc_1000, 1.0]], 0.20, true),
+        255
+    );
     assert_eq!(
         tint(&[[0.25, 0.25, 0.25, 1.0]], 0.25, true),
         [255, 255, 255]
@@ -209,8 +240,8 @@ fn hdr_gauge_normalizes_sdr_white_at_800_and_1000_nits() {
         [255, 255, 255]
     );
     // Pure red has higher weight in BT.2020 (0.2627) than Rec.709 (0.2126).
-    let red_bt2020 = lightness(&[[0.20, 0.0, 0.0, 1.0]], 0.20, true);
-    let red_rec709 = lightness(&[[0.20, 0.0, 0.0, 1.0]], 0.20, false);
+    let red_bt2020 = lightness(&[[enc_1000, 0.0, 0.0, 1.0]], 0.20, true);
+    let red_rec709 = lightness(&[[enc_1000, 0.0, 0.0, 1.0]], 0.20, false);
     assert!(
         red_bt2020 > red_rec709,
         "BT.2020 luminance should weight red higher than Rec.709: {red_bt2020} vs {red_rec709}"
@@ -318,5 +349,135 @@ fn gauge_skips_gpu_draws_within_every_and_retargets_area_in_place() {
     )[0];
     assert!(updated >= 253, "expected white after EVERY, got {updated}");
     assert_eq!(gauge.backdrop.history.count(), draws_after_first + 1);
+    assert_eq!(gauge.due(), None);
+}
+
+#[test]
+fn light_gauge_matches_across_checkerboard_and_macro_split_spatial_frequencies() {
+    use crate::{
+        geometry::Transform,
+        scene::{Draw, Element, Id, Sampled},
+    };
+
+    let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+    let area = Rectangle::from_size((128, 64).into());
+    let mut bytes = Vec::with_capacity(128 * 64 * 4);
+    for y in 0..64u32 {
+        for x in 0..128u32 {
+            let white = ((x / 2) + (y / 2)).is_multiple_of(2);
+            let v = if white { 255u8 } else { 0u8 };
+            bytes.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let tex = gpu
+        .renderer
+        .import_memory(
+            &bytes,
+            u32::from_le_bytes(*b"AB24"),
+            (128, 64),
+            128 * 4,
+            false,
+        )
+        .expect("checkerboard uploads");
+    let checker_el = Element::new(
+        Id::new(),
+        area,
+        Draw::Texture(Sampled {
+            image: tex,
+            src: Rectangle::from_size((128.0, 64.0).into()),
+            transform: Transform::Normal,
+            content: None,
+        }),
+    );
+    let mut checker_gauge = Gauge::new(&mut gpu.renderer, area, Measure::Light).expect("gauge");
+    let checker = read_gauge(
+        &mut gpu.renderer,
+        &mut checker_gauge,
+        &[checker_el],
+        [0.0; 4],
+        Instant::now(),
+    )[0];
+
+    let left = Element::new(
+        Id::new(),
+        Rectangle::new((0, 0).into(), (64, 64).into()),
+        Draw::Solid([1.0, 1.0, 1.0, 1.0]),
+    );
+    let right = Element::new(
+        Id::new(),
+        Rectangle::new((64, 0).into(), (64, 64).into()),
+        Draw::Solid([0.0, 0.0, 0.0, 1.0]),
+    );
+    let mut split_gauge = Gauge::new(&mut gpu.renderer, area, Measure::Light).expect("gauge");
+    let macro_split = read_gauge(
+        &mut gpu.renderer,
+        &mut split_gauge,
+        &[left, right],
+        [0.0; 4],
+        Instant::now(),
+    )[0];
+
+    assert!(
+        checker.abs_diff(macro_split) <= 14,
+        "50/50 checkerboard ({checker}) and macro split ({macro_split}) must agree perceptually without +58-point linear distortion"
+    );
+    assert!(
+        checker <= 138 && macro_split <= 138,
+        "50/50 white+black splits must resolve to dark glass (<= 138): checker={checker}, macro_split={macro_split}"
+    );
+}
+
+#[test]
+fn light_gauge_emits_immediately_when_crossing_polarity_threshold_within_step() {
+    use crate::scene::{Draw, Element, Id};
+
+    let mut gpu = crate::gpu::testing::Gpu::any().expect("a GPU");
+    let area = Rectangle::from_size((128, 64).into());
+    let mut gauge = Gauge::new(&mut gpu.renderer, area, Measure::Light).expect("gauge");
+    let bg_id = Id::new();
+    let start = Instant::now();
+    let solid = |v: u8| {
+        let f = f32::from(v) / 255.0;
+        Element::new(bg_id, area, Draw::Solid([f, f, f, 1.0]))
+    };
+
+    let first = read_gauge(
+        &mut gpu.renderer,
+        &mut gauge,
+        &[solid(162)],
+        [0.0; 4],
+        start,
+    )[0];
+    assert_eq!(first, 162);
+
+    // Delta is 5 (< STEP = 6), but crosses DARK_INK_THRESHOLD (166): must emit immediately.
+    let crossed_up = read_gauge(
+        &mut gpu.renderer,
+        &mut gauge,
+        &[solid(167)],
+        [0.0; 4],
+        start + EVERY,
+    )[0];
+    assert_eq!(crossed_up, 167);
+    assert_eq!(gauge.due(), None);
+
+    // Move into deadband at 141, then cross LIGHT_INK_THRESHOLD (138) by delta 5 (< STEP = 6).
+    let in_band = read_gauge(
+        &mut gpu.renderer,
+        &mut gauge,
+        &[solid(141)],
+        [0.0; 4],
+        start + 2 * EVERY,
+    )[0];
+    assert_eq!(in_band, 141);
+
+    let crossed_down = read_gauge(
+        &mut gpu.renderer,
+        &mut gauge,
+        &[solid(136)],
+        [0.0; 4],
+        start + 3 * EVERY,
+    )[0];
+    assert_eq!(crossed_down, 136);
     assert_eq!(gauge.due(), None);
 }

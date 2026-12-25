@@ -851,3 +851,59 @@ fn slider_knob_fill_follows_glass_dark_ink_polarity() {
         assert_ne!(knob.color, style.knob());
     }
 }
+
+#[test]
+fn opaque_page_slider_knob_ignores_surface_glass_dark_ink() {
+    let light_app_flipped = app_style(true, Scheme::Light).for_glass_polarity(false);
+    let dark_app_flipped = app_style(true, Scheme::Dark).for_glass_polarity(true);
+
+    for (name, styled, expected_ring, expected_shadow) in [
+        ("light-app", &light_app_flipped, 0.2_f32, 0.14_f32),
+        ("dark-app", &dark_app_flipped, 0.35_f32, 0.3_f32),
+    ] {
+        let edits = drawn_edits(
+            super::super::slider(0.5, |_, _| ()).styled_in(styled),
+            200.0,
+            super::super::SLIDER,
+        );
+        let knob = rectangles(&edits)
+            .into_iter()
+            .find(|rect| (rect.rect.width - super::super::SLIDER_KNOB).abs() < 0.5)
+            .expect("slider knob");
+        assert_eq!(
+            knob.color,
+            styled.knob(),
+            "{name}: opaque-page slider knob must follow style.knob(), not glass_knob()"
+        );
+        let border = knob.border.expect("slider knob ring");
+        assert!(
+            (border.color[3] - expected_ring).abs() < 1e-4,
+            "{name}: slider knob ring alpha {} must match scheme ({expected_ring})",
+            border.color[3]
+        );
+
+        let with_shadows = Style::new(Choices {
+            scheme: styled.scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Choices::default()
+        })
+        .for_glass_polarity(styled.glass_dark_ink());
+        let root = crate::draw::drawn_in_style(
+            super::super::slider(0.5, |_, _| ()).styled_in(&with_shadows),
+            &with_shadows,
+            200.0,
+            super::super::SLIDER,
+        );
+        let mut knobs = Vec::new();
+        collect_styled_knobs(&root, &mut knobs);
+        assert_eq!(knobs.len(), 1);
+        assert!(
+            (knobs[0].1[3] - expected_shadow).abs() < 1e-4,
+            "{name}: slider knob shadow alpha {} must match scheme ({expected_shadow})",
+            knobs[0].1[3]
+        );
+    }
+}

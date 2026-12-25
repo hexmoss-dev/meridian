@@ -21,7 +21,7 @@ use meridian_text::Font;
 use tracing::warn;
 
 use super::{
-    Bend, BorderGradient, ButtonLayout, Desktop, Hinting, Input, KeyRepeat, KeyboardLayout, Optics,
+    BorderGradient, ButtonLayout, Desktop, Hinting, Input, KeyRepeat, KeyboardLayout, Optics,
     WindowBorder, WorkspaceCount, parse_color,
     shortcuts::{
         Binding, active_meridian_bindings, command_shortcuts, shortcuts_of, window_bindings,
@@ -339,16 +339,11 @@ fn read_glass_and_surfaces(desktop: &mut Desktop, config: &meridian_config::Stor
     desktop.look.glass = glass.enabled;
     desktop.glass_apps = glass.apps;
     desktop.glass_apps_active_only = glass.apps_active_only;
-    let bend = Bend::outward_if(glass.refraction_outward);
     desktop.shell_optics = Optics {
         clarity: glass.clarity,
-        refraction: glass.refraction,
-        bend,
     };
     desktop.app_optics = Optics {
         clarity: glass.apps_clarity,
-        refraction: glass.apps_refraction,
-        bend,
     };
     desktop.look.glass_tint = if glass.tint {
         meridian_accent::glass_tint(glass.tint_strength)

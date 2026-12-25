@@ -75,7 +75,9 @@
 //! | 26 | glass pane | id, rectangle, radii, opacity, contrast `u8`, frost `u8` (0 for clear optical lens), fade `f32`, flags `u8` |
 //!
 //! A channel is 0 translation (two values), 1 scale (two), 2 opacity (one),
-//! 3 bounds (four), 4 color (four), 5 turn (one) or 6 radii (four); its target
+//! 3 bounds (four), 4 color (four), 5 turn (one), 6 radii (four), 7 border
+//! color (four), 8 bottom color (four), 9 success color (four), 10 warning
+//! color (four) or 11 error color (four); its target
 //! and velocity hold as many `f32`. A curve is a `u8`, 0 for a spring followed
 //! by its response in seconds, 1 for a decay followed by its rate, 2 for a shake
 //! followed by its swing, as many `f32` as the channel has, which keeps the
@@ -569,16 +571,26 @@ pub enum Channel {
     /// The rectangle of a rectangle, shadow, glass, icon, image or
     /// spinner, or of a group's clip: x, y, width and height.
     Bounds,
-    /// The color of a rectangle, shadow, text or spinner, or an icon's
+    /// The color of a rectangle, shadow, text, path or spinner, or an icon's
     /// foreground.
     Color,
     /// The corner radii of a rectangle, shadow, glass, image or a group's
     /// clip: top left, top right, bottom right and bottom left.
     Radii,
+    /// The color of a rectangle's border.
+    BorderColor,
+    /// The bottom gradient color of a rectangle.
+    BottomColor,
+    /// An icon's success palette slot (`palette[1]`).
+    SuccessColor,
+    /// An icon's warning palette slot (`palette[2]`).
+    WarningColor,
+    /// An icon's error palette slot (`palette[3]`).
+    ErrorColor,
 }
 
 impl Channel {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::Translation,
         Self::Scale,
         Self::Turn,
@@ -586,6 +598,21 @@ impl Channel {
         Self::Bounds,
         Self::Color,
         Self::Radii,
+        Self::BorderColor,
+        Self::BottomColor,
+        Self::SuccessColor,
+        Self::WarningColor,
+        Self::ErrorColor,
+    ];
+
+    /// Channels animated together during glass polarity crossfades.
+    pub const RECOLOR: [Self; 6] = [
+        Self::Color,
+        Self::BorderColor,
+        Self::BottomColor,
+        Self::SuccessColor,
+        Self::WarningColor,
+        Self::ErrorColor,
     ];
 
     /// How many values it has.
@@ -593,7 +620,14 @@ impl Channel {
         match self {
             Self::Translation | Self::Scale => 2,
             Self::Turn | Self::Opacity => 1,
-            Self::Bounds | Self::Color | Self::Radii => 4,
+            Self::Bounds
+            | Self::Color
+            | Self::Radii
+            | Self::BorderColor
+            | Self::BottomColor
+            | Self::SuccessColor
+            | Self::WarningColor
+            | Self::ErrorColor => 4,
         }
     }
 }

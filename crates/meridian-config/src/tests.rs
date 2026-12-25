@@ -1240,7 +1240,7 @@ fn notifications_ignores_removed_dot_keys() {
 }
 
 #[test]
-fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
+fn glass_apps_clarity_round_trips_enforces_range_and_ignores_legacy_refraction_keys() {
     use crate::groups::{Glass, MinimizeEffect, Motion, Surfaces, Windows};
 
     let (_root, store) = store();
@@ -1251,9 +1251,7 @@ fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
     assert!(!defaults.tint);
     assert!((defaults.tint_strength - 0.25).abs() < f64::EPSILON);
     assert!((defaults.clarity - 0.25).abs() < f64::EPSILON);
-    assert!((defaults.refraction - 0.25).abs() < f64::EPSILON);
     assert!((defaults.apps_clarity - 0.25).abs() < f64::EPSILON);
-    assert!((defaults.apps_refraction - 0.25).abs() < f64::EPSILON);
     let windows = store.get::<Windows>();
     assert_eq!(windows.button_layout, "appmenu:minimize,maximize,close");
     assert!(windows.cascade_windows);
@@ -1267,17 +1265,14 @@ fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
         .update::<Glass>(|glass| {
             glass.apps_active_only = true;
             glass.apps_clarity = 0.6;
-            glass.apps_refraction = 0.75;
         })
         .expect("written");
     let text = fs::read_to_string(store.file("glass")).expect("glass file");
     assert!(text.contains("apps-active-only = true"));
     assert!(text.contains("apps-clarity = 0.6"));
-    assert!(text.contains("apps-refraction = 0.75"));
     let updated = store.get::<Glass>();
     assert!(updated.apps_active_only);
     assert!((updated.apps_clarity - 0.6).abs() < f64::EPSILON);
-    assert!((updated.apps_refraction - 0.75).abs() < f64::EPSILON);
 
     store
         .update::<Windows>(|windows| windows.cascade_windows = false)
@@ -1289,9 +1284,22 @@ fn glass_apps_clarity_and_refraction_round_trip_and_enforce_range() {
         Err(Error::Value { ref key, .. }) if key == "apps-clarity"
     ));
     assert!(matches!(
-        store.update::<Glass>(|glass| glass.apps_refraction = -0.1),
-        Err(Error::Value { ref key, .. }) if key == "apps-refraction"
+        store.update::<Glass>(|glass| glass.clarity = -0.1),
+        Err(Error::Value { ref key, .. }) if key == "clarity"
     ));
+
+    write(
+        &store.file("glass"),
+        "clarity = 0.7\napps-clarity = 0.4\nrefraction = 0.8\napps-refraction = 0.6\nrefraction-outward = true\n",
+    );
+    let read = store.read::<Glass>();
+    assert!(
+        read.faults.is_empty(),
+        "removed refraction keys must be ignored cleanly: {:?}",
+        read.faults
+    );
+    assert!((read.value.clarity - 0.7).abs() < f64::EPSILON);
+    assert!((read.value.apps_clarity - 0.4).abs() < f64::EPSILON);
 }
 
 #[test]

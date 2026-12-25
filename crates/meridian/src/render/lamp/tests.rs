@@ -289,10 +289,7 @@ fn sample_wallpaper_lamp(
     points: [(i32, i32); 2],
 ) -> (Vec<OutputElement>, usize, [u8; 3], [u8; 3]) {
     let place = Place::of(output);
-    let optics = Optics {
-        clarity: 0.25,
-        ..Optics::default()
-    };
+    let optics = Optics { clarity: 0.25 };
     let (mut elements, layout) = lamp_elements(lamp, place, 0.35, now, None);
     let count = elements.len();
     elements
@@ -394,10 +391,7 @@ fn lamp_backdrop_samples_live_changing_window_behind_warping_sidebar() {
     let frame = Rectangle::new((200, 40).into(), (400, 240).into());
     let icon = Rectangle::new((100.0, 440.0).into(), (40.0, 40.0).into());
     let size: Size<i32, Physical> = (800, 500).into();
-    let optics = Optics {
-        clarity: 0.25,
-        ..Optics::default()
-    };
+    let optics = Optics { clarity: 0.25 };
 
     let mut lamp = Lamp::new(sidebar_snapshot(&mut renderer, frame, 1.0, true), icon);
     let sidebar_px = warped_point(&lamp, place, 0.35, now, (100.0, 80.0));
@@ -464,10 +458,7 @@ fn lamp_backdrop_samples_live_changing_window_behind_warping_sidebar() {
 fn lamp_backdrop_works_on_hdr_converted_output() {
     let mut renderer = renderer::open_test_software();
     let now = Instant::now();
-    let optics = Optics {
-        clarity: 0.25,
-        ..Optics::default()
-    };
+    let optics = Optics { clarity: 0.25 };
     let hdr = Target::of(Description::hdr(0.013, 427.0, 203.0));
     let output = test_output("TEST-LAMP-HDR", (800, 500), Transform::Normal, 1.0);
     let place = Place::of(&output);
@@ -629,10 +620,7 @@ fn lamp_only_uses_backdrop_shader_on_strips_overlapping_glass_panes() {
     let size: Size<i32, Physical> = (800, 500).into();
     let bounds = Rectangle::from_size((800, 500).into());
     let uploaded = wallpaper::Uploaded::default();
-    let optics = Optics {
-        clarity: 0.25,
-        ..Optics::default()
-    };
+    let optics = Optics { clarity: 0.25 };
 
     let mut lamp = Lamp::new(top_half_pane_snapshot(&mut renderer, frame), icon);
 

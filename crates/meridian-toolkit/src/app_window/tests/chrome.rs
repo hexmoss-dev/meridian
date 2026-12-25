@@ -1412,7 +1412,7 @@ fn light_neutral_close_hover_keeps_wcag_aa_contrast_over_white() {
 
 #[test]
 fn window_buttons_respect_app_glass_at_same_size_and_keep_glass_in_scrolled_header() {
-    use meridian_style::window_buttons::{AT_REST, CIRCLE};
+    use meridian_style::window_buttons::CIRCLE;
     use meridian_style::{Choices, Scheme, Style, Tier};
 
     let _loop = meridian_loop::Loop::new().expect("loop");
@@ -1454,7 +1454,8 @@ fn window_buttons_respect_app_glass_at_same_size_and_keep_glass_in_scrolled_head
             false,
         );
         let bar_glass = glass_style.app_glass_surface(Tier::Bar);
-        let expected_ink = meridian_style::alpha(bar_glass.foreground, AT_REST);
+        let expected_ink =
+            meridian_style::alpha(bar_glass.foreground, crate::window_buttons::GLASS_AT_REST);
 
         for name in keys {
             let (solid_node, sx, sy) = find_key(&plain_solid, Key::of(name)).expect("solid btn");

@@ -207,24 +207,7 @@ impl Reader<'_, '_> {
             },
             RECTANGLE => Edit::Node {
                 id: self.id()?,
-                node: NodeData::Rectangle(Rectangle {
-                    rect: self.rect()?,
-                    radii: self.radii()?,
-                    color: self.color()?,
-                    bottom: if self.bool()? {
-                        Some(self.color()?)
-                    } else {
-                        None
-                    },
-                    border: if self.bool()? {
-                        Some(Border {
-                            width: self.length()?,
-                            color: self.color()?,
-                        })
-                    } else {
-                        None
-                    },
-                }),
+                node: NodeData::Rectangle(self.rectangle()?),
             },
             SHADOW => Edit::Node {
                 id: self.id()?,
@@ -260,19 +243,7 @@ impl Reader<'_, '_> {
             },
             IMAGE => Edit::Node {
                 id: self.id()?,
-                node: NodeData::Image(Image {
-                    rect: self.rect()?,
-                    image: ImageId(self.u32()?),
-                    source: if self.bool()? {
-                        Some(self.rect()?)
-                    } else {
-                        None
-                    },
-                    radii: self.radii()?,
-                    blocks: self.blocks()?,
-                    transform: Transform::from_wire(self.u8()?)
-                        .ok_or("no transform has this byte")?,
-                }),
+                node: NodeData::Image(self.image()?),
             },
             PATH => Edit::Node {
                 id: self.id()?,
@@ -289,6 +260,42 @@ impl Reader<'_, '_> {
         })
     }
 
+    fn rectangle(&mut self) -> Read<Rectangle> {
+        Ok(Rectangle {
+            rect: self.rect()?,
+            radii: self.radii()?,
+            color: self.color()?,
+            bottom: if self.bool()? {
+                Some(self.color()?)
+            } else {
+                None
+            },
+            border: if self.bool()? {
+                Some(Border {
+                    width: self.length()?,
+                    color: self.color()?,
+                })
+            } else {
+                None
+            },
+        })
+    }
+
+    fn image(&mut self) -> Read<Image> {
+        Ok(Image {
+            rect: self.rect()?,
+            image: ImageId(self.u32()?),
+            source: if self.bool()? {
+                Some(self.rect()?)
+            } else {
+                None
+            },
+            radii: self.radii()?,
+            blocks: self.blocks()?,
+            transform: Transform::from_wire(self.u8()?).ok_or("no transform has this byte")?,
+        })
+    }
+
     fn animation(&mut self) -> Read<Animation> {
         let node = self.id()?;
         let channel = match self.u8()? {
@@ -299,6 +306,11 @@ impl Reader<'_, '_> {
             4 => Channel::Color,
             5 => Channel::Turn,
             6 => Channel::Radii,
+            7 => Channel::BorderColor,
+            8 => Channel::BottomColor,
+            9 => Channel::SuccessColor,
+            10 => Channel::WarningColor,
+            11 => Channel::ErrorColor,
             _ => return Err("no channel has this byte"),
         };
         let mut target = [0.0; 4];

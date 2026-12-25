@@ -41,3 +41,54 @@ fn resolve_activated_matches_entry_and_entry_action() {
     assert_eq!(resolve_activated(&all, &entry_target), Some(entry));
     assert_eq!(action_of(&entry_target), None);
 }
+
+#[test]
+fn banner_close_button_uses_glass_item_control() {
+    use meridian_toolkit::{
+        Align, Context, View, Widget, WidgetLayout,
+        style::{Choices, Scheme, Style},
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    struct CloseHarness(Choices);
+
+    impl Component for CloseHarness {
+        type Message = ();
+
+        fn choices(&self, _session: Choices) -> Choices {
+            self.0
+        }
+
+        fn update(&mut self, (): ()) {}
+
+        fn view(&self, _: &Context) -> Vec<Surface<()>> {
+            let btn: View<()> = super::close("Dismiss".to_owned(), ())
+                .align(Align::Start, Align::Start)
+                .key("dismiss");
+            vec![window("notice-close", WindowOptions::default(), btn)]
+        }
+    }
+
+    let choices = Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    };
+    let style = Style::new(choices);
+    let mut driver = Driver::with_size(80.0, 80.0, move |_| CloseHarness(choices));
+    driver.pointer_move(12.0, 12.0);
+    let bg = driver
+        .drawn_background_of_key("dismiss")
+        .expect("hovered close button background");
+    assert!(
+        bg.border.is_some(),
+        "glass banner close button must carry inset() rim on hover: {bg:?}"
+    );
+    let expected = style.controls(true).hover;
+    assert!(
+        (bg.color[3] - expected).abs() < 1e-4,
+        "glass banner close button hover alpha {} must match glass hover shade {expected}",
+        bg.color[3]
+    );
+}

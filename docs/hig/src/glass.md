@@ -4,12 +4,14 @@ Glass is Meridian's shared continuous adaptive material (`Contrast::Adaptive`)
 for the shell (the panel, the dock, the Control Center, Search, notifications,
 system menus, the lock and login screens, the screenshot tool and its dimension
 badge, Overview window title pills, close buttons, and hollow selection rings,
-and the color picker loupe's optical rim) and for floating controls, docked
-sidebars, and overlays inside apps. It blurs what is behind it without binary
-dark or light luminance clamping, lays a thin whisper fill over that, draws a
-backdrop-tinted optical rim along every free edge, and adapts each surface's
-foreground ink, icons, and inset controls to the real backdrop luminance behind
-it.
+the window switcher, snap layouts, the performance overlay, remote stream
+cards, and the color picker loupe's optical rim) and for floating controls,
+docked sidebars, and overlays inside apps. Each surface blurs what lies behind
+it, applies polarity-coupled optical luminance compression scaled by tier
+thickness so ink stays legible across the full clarity range, lays a subtle
+polarity-matched matte backing over that, draws a linear-light Schlick Fresnel
+rim along every free edge, and adapts its foreground ink, icons, and inset
+controls to the real backdrop luminance behind it.
 
 Inside apps, glass is controlled by **App Glass** under Appearance (on by
 default, gated by the master Glass switch). When enabled, App Glass puts
@@ -71,70 +73,69 @@ about doubling the blur's reach) and how strongly it is tinted:
 {{#include values.txt:glass-tiers}}
 
 A dialog's glass is tinted strongly enough for body text to read over
-anything behind it, and full-screen backdrops keep scheme-matched tints. All
-adaptive glass surfaces (bars, docks, pills, cards, menus, tooltips, and
-floating app chrome) share one polarity-invariant neutral whisper fill so
-sliding light or dark windows behind them never shift the plate while
-foreground ink, icons, inset rims, and accents crossfade smoothly.
+anything behind it, and full-screen backdrops keep scheme-matched tints.
+Adaptive glass surfaces use a subtle polarity-matched frosted matte backing
+(`#181a1e` for dark glass, `#f5f7fa` for light glass), with denser optical
+thickness on `Tier::Card` and `Tier::Menu` than on `Tier::Bar`, crossfading
+in sync with foreground ink, icons, inset rims, and accents when backdrop
+polarity changes.
 
-Every free edge of glass carries a shader-drawn optical rim lit along a
-45-degree diagonal: a transmitted-light-only 0.75 logical px orthogonal dark
-contour and a subtle transmitted-only inner bevel shadow that separate bright
-glass cleanly while leaving dark backdrops free of a dark halo, paired with a
-linear chroma-amplified diagonal glint (a 1.2 to 1.5 logical px core with a
-faint inward bleed) that carries the color of what lies behind it. Edges that
-meet the edge of the display, a flare, or a fade omit the rim.
+Every free edge of glass carries a shader-drawn optical rim computed in linear
+light along a 45-degree diagonal: a transmitted-light-only 0.75 logical px
+orthogonal dark contour and a tier-scaled inner bevel shadow that separate
+bright glass while leaving dark backdrops free of a dark halo, paired with a
+chroma-tinted diagonal catchlight driven by Schlick Fresnel reflectance
+(`F0 = 0.04` for crown glass `n = 1.5`) from the bevel normal with specular
+luminance clamped so highlights never bloom or wash out text. Edges that meet
+the edge of the display, a flare, or a fade omit the rim.
 
-## Adaptive ink, clarity, refraction and tint
+## Adaptive ink, clarity and tint
 
 Each mapped surface carrying adaptive glass asks the compositor to gauge the
-real backdrop luminance behind its active adaptive glass bounds (at up to 10 Hz
-while changing, with zero idle GPU work once settled, and normalized to SDR
-white on HDR displays). Readings pass through shared hysteresis: bright
-backdrops select dark `#121212` ink, dark backdrops select white ink, and the
-middle band holds the prior polarity while the glass plate fill stays steady.
-A surface's first reading snaps immediately so opening never flashes;
-live transitions enforce a 500 ms settle cooldown between consecutive flips and
-crossfade text, symbolic icons, spinners, and inset fills together over about
-350 ms. When Glass is off, **Always Dark** keeps solid shell surfaces dark in
-the light style; while Glass is on, Always Dark is disabled because shell glass
-adapts automatically.
+real backdrop luminance behind its active adaptive glass bounds in perceptual
+space (at up to 10 Hz while changing, with zero idle GPU work once settled,
+and normalized to SDR white on HDR displays). Readings pass through shared
+hysteresis aligned to the perceptual ink crossover (138/255 for white ink,
+166/255 for dark `#121212` ink), with threshold crossings emitted immediately
+without waiting for the step delta. A surface's first reading before reveal
+snaps immediately so opening never flashes; live transitions enforce a 500 ms
+settle cooldown between consecutive flips and crossfade text, icons, borders,
+matte fills, and GPU optical polarity together over about 350 ms. When Glass
+is off, **Always Dark** keeps solid shell surfaces dark in the light style;
+while Glass is on, Always Dark is disabled because shell glass adapts
+automatically.
 
-Settings tunes shell glass and app glass independently: Clarity (default 25%)
-and Refraction (default 25%) apply to the shell, while App Clarity (default
-25%) and App Refraction (default 25%) under App Glass apply to app windows and
-popovers. Bend Outward and Tint with Accent apply to both. Clarity runs
-continuously from frosted (0%) to clear (100%), thinning the blur and tapering
-the whisper fill alpha without dark or light luminance clamping. Blur steps
-smoothly across three tiers: Dual Kawase when heavily frosted (above 12
-physical px sigma), half-resolution linear FP16 separable Gaussian through
-medium clarity (`4 < sigma <= 14` physical px), and full-resolution linear FP16
-separable Gaussian at high clarity (`sigma <= 4` physical px), backed by a
-9-tap tent downsample prefilter that keeps thin strokes free of shimmer.
+Settings exposes one clarity slider per scope: **Clarity** (default 25%) for
+shell glass, and **App Clarity** (default 25%) under App Glass for app windows
+and popovers. Clarity runs continuously from frosted (0%) to clear (100%),
+thinning the blur, tapering the matte backing alpha, and scaling inward
+crown-glass bevel curvature smoothly while keeping primary ink at 4.5:1 WCAG
+AA contrast or better across the entire range. Blur steps smoothly across
+three tiers: Dual Kawase when heavily frosted (above 12 physical px sigma),
+half-resolution linear FP16 separable Gaussian through medium clarity
+(`4 < sigma <= 14` physical px), and full-resolution linear FP16 separable
+Gaussian at high clarity (`sigma <= 4` physical px), backed by a 9-tap tent
+downsample prefilter that keeps thin strokes free of shimmer.
 
-Refraction bends what is behind along the edges of glass using crown-glass
-Snell refraction (`IOR = 1.5`) across a convex squircle bevel with slab
-thickness scaled by `refraction^0.55`, and intensifies the 45-degree diagonal
-specular glint along curved edges. Frosted glass uses zero RGB channel
-dispersion (relying on the linear chroma-amplified rim for colored highlights),
-while clear interactive lenses add subtle corner-modulated dispersion (`0.05`).
-By default the edge pulls what lies further in across a bezel 35% of the
-glass's shorter side deep (from 4 to 28 logical pixels through 50% refraction),
-widening smoothly past 50% up to 40% of the shorter side (34 logical pixels
-max) and clamping inward displacement inside the center axis so thin pills
-never invert. With Bend Outward the edge compresses what lies just outside into
-a bezel 33% of the shorter side deep (4 to 24 logical pixels through 50%,
-widening to 38% / 30 logical pixels max at full refraction), with slab
-thickness from 1.8x to 2.25x the bezel depth. At no refraction, glass is seen
-straight through with a quiet optical edge. An edge that meets the edge of the
-display, a flare or a fade runs on into it and bends nothing, and neither does
-a region an app asks to have blurred.
+Physical inward bevel refraction bends what lies behind along free edges using
+crown-glass Snell refraction (`IOR = 1.5`) across a convex squircle bevel
+derived smoothly from clarity (from a subtle optical bevel at 0% clarity to
+full curvature at 100%). Frosted glass uses zero RGB channel dispersion
+(relying on the linear chroma-tinted Fresnel rim for colored highlights),
+while clear interactive lenses (`frost == 0`) add subtle corner-modulated
+dispersion (`0.05`) and keep unattenuated transmission. The bevel pulls what
+lies further in across a bezel 35% of the glass's shorter side deep (4 to 28
+logical px through mid clarity, opening to 40% / 34 logical px at full
+clarity) and clamps inward displacement inside the center axis so thin pills
+never invert. An edge that meets the edge of the display, a flare, or a fade
+runs on into it and bends nothing, and neither does a region an app asks to
+have blurred.
 
 Tint with Accent (off by default, opt-in at 25% strength when enabled) mixes a
-little of the accent into shell, compositor, and app glass fills while
-preserving clarity-scaled transparency; when off, glass stays neutral. Text
-stays neutral while optical rims tint directly from the backdrop's linear
-chroma.
+little of the accent, luminance-normalized for the active glass polarity, into
+shell, compositor, and app glass fills while preserving clarity-scaled
+transparency; when off, glass stays neutral. Text stays neutral while optical
+rims tint directly from the backdrop's linear chroma.
 
 ## What is on
 

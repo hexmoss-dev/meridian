@@ -42,14 +42,14 @@ impl Painter<'_> {
         ) {
             let inset = (rotation::SIZE - rotation::ICON) / 2.0;
             let at = area.loc - self.place.origin.to_f64() + Point::from((inset, inset));
-            let ink = CardGlass::for_look(self.look).ink;
-            self.icon(
-                button.icon,
-                icon.texture,
-                Rectangle::new(at, (rotation::ICON, rotation::ICON).into()),
-                ink,
-                1.0,
-            );
+            let icon_area = Rectangle::new(at, (rotation::ICON, rotation::ICON).into());
+            if shell.desktop.glass {
+                let ink = self.adaptive_glass(button.ids.fill).ink;
+                self.icon_on_glass(button.icon, icon.texture, icon_area, ink, 1.0);
+            } else {
+                let ink = CardGlass::for_look(self.look).ink;
+                self.icon(button.icon, icon.texture, icon_area, ink, 1.0);
+            }
         }
         self.card(
             &button.ids,
@@ -132,11 +132,20 @@ impl Painter<'_> {
             return;
         }
         let origin = self.place.origin.to_f64();
+        let card = if glass {
+            self.adaptive_glass(switcher.card.fill)
+        } else {
+            CardGlass::for_look(self.look)
+        };
         if let Some(title) = &switcher.title {
             let text = title.size.to_f64()
                 - Size::from((2.0 * overview::TITLE_PAD_X, 2.0 * overview::TITLE_PAD_Y));
             let at = switcher::title_at(switcher.panel, text);
-            self.text(&title.text, at, (1.0, 1.0), title.ink, alpha);
+            if glass {
+                self.text_on_glass(&title.text, at, (1.0, 1.0), card.ink, alpha);
+            } else {
+                self.text(&title.text, at, (1.0, 1.0), title.ink, alpha);
+            }
         }
         self.switcher_thumbnails(switcher, alpha);
         if switcher.selected_slot().is_some() {
@@ -147,7 +156,6 @@ impl Painter<'_> {
                 slot.size + reach.to_size().upscale(2.0),
             );
             let radii = Radii::all(self.rounded(switcher::HIGHLIGHT_RADIUS));
-            let card = CardGlass::for_look(self.look);
             let tint = card.selected;
             if glass {
                 self.shape(
@@ -192,7 +200,7 @@ impl Painter<'_> {
         let area = Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size);
         let radii = Radii::all(radius);
         if glass {
-            let card = CardGlass::for_look(self.look);
+            let card = self.adaptive_glass(ids.fill);
             self.shape(RoundedRect::new(ids.fill, area, card.tint, radii, alpha));
         } else {
             self.plain_card((&ids.fill, &ids.rim), area, radii, alpha);
@@ -337,10 +345,15 @@ impl Painter<'_> {
             (zone.loc.x + zone.size.w - size.w - performance::MARGIN).round(),
             zone.loc.y + performance::MARGIN,
         ));
+        let ids = &panel.ids;
         let origin = self.place.origin.to_f64();
         let text = origin + at + Point::from((performance::PADDING, performance::PADDING));
-        self.text(&panel.text, text, (1.0, 1.0), panel.ink, 1.0);
-        let ids = &panel.ids;
+        let adaptive = glass.then(|| self.adaptive_glass(ids.tint));
+        if let Some(card) = adaptive {
+            self.text_on_glass(&panel.text, text, (1.0, 1.0), card.ink, 1.0);
+        } else {
+            self.text(&panel.text, text, (1.0, 1.0), panel.ink, 1.0);
+        }
         let shadow_radius = self.look.rounded(performance::RADIUS) as i32;
         let radius = self.rounded(performance::RADIUS);
         self.card_shadow(
@@ -351,8 +364,7 @@ impl Painter<'_> {
         );
         let card = Rectangle::new(at, size);
         let radii = Radii::all(radius);
-        if glass {
-            let look = CardGlass::for_look(self.look);
+        if let Some(look) = adaptive {
             self.shape(RoundedRect::new(ids.tint, card, look.tint, radii, 1.0));
         } else {
             self.plain_card((&ids.tint, &ids.rim), card, radii, 1.0);

@@ -91,8 +91,6 @@ pub(crate) struct Look {
     pub(crate) pace: Pace,
     pub(crate) glass: [f32; 4],
     pub(crate) clarity: f32,
-    pub(crate) refraction: f32,
-    pub(crate) bend: meridian_renderer::glass::pane::Bend,
     pub(crate) corner_scale: f32,
     pub(crate) simple_corners: bool,
 }
@@ -108,10 +106,10 @@ impl Look {
         } else {
             rendering.icon_theme.clone()
         };
-        let (clarity, refraction) = if choices.app && choices.glass_apps {
-            (choices.glass_apps_clarity, choices.glass_apps_refraction)
+        let clarity = if choices.app && choices.glass_apps {
+            choices.glass_apps_clarity
         } else {
-            (choices.glass_clarity, choices.glass_refraction)
+            choices.glass_clarity
         };
         Self {
             hinting: Hinting::parse(&rendering.hinting),
@@ -128,10 +126,6 @@ impl Look {
             },
             glass: [glass[0], glass[1], glass[2], 1.0],
             clarity,
-            refraction,
-            bend: meridian_renderer::glass::pane::Bend::outward_if(
-                choices.glass_refraction_outward,
-            ),
             corner_scale: choices.corner_scale,
             simple_corners: choices.simple_corners,
         }
@@ -148,10 +142,6 @@ impl Default for Look {
             pace: Pace::default(),
             glass: [1.0; 4],
             clarity: defaults.glass_clarity,
-            refraction: defaults.glass_refraction,
-            bend: meridian_renderer::glass::pane::Bend::outward_if(
-                defaults.glass_refraction_outward,
-            ),
             corner_scale: defaults.corner_scale,
             simple_corners: defaults.simple_corners,
         }

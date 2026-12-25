@@ -4,10 +4,14 @@
 //! them blurred, over ext-background-effect, get plain panes of it. The
 //! renderer draws both.
 
+mod polarity;
+
 use std::cell::Cell;
 
 use meridian_style::{Choices, Scheme, Style, Tier};
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
+
+pub use self::polarity::PanelPolarities;
 
 use crate::{
     background_effect::blur_region_of,
@@ -30,8 +34,10 @@ pub(crate) const MAX_BLUR_SHAPES: usize = 32;
 /// Meridian's style, for what Meridian draws itself.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CardGlass {
-    /// Premultiplied.
+    /// Premultiplied card-tier matte fill.
     pub tint: [f32; 4],
+    /// Premultiplied bar-tier matte fill for pills, chips, and compact controls.
+    pub bar_tint: [f32; 4],
     /// Premultiplied: the tint of a part on it selected, its text's color
     /// at 0.1, and the rim of a part set into it, as that one.
     pub selected: [f32; 4],
@@ -59,7 +65,16 @@ struct CardGlassKey {
 }
 
 thread_local! {
-    static CARD_GLASS_CACHE: Cell<Option<(CardGlassKey, CardGlass)>> = const { Cell::new(None) };
+    static CARD_GLASS_CACHE: Cell<[Option<(CardGlassKey, CardGlass)>; 2]> = const { Cell::new([None, None]) };
+}
+
+fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+    ]
 }
 
 impl CardGlass {
@@ -86,6 +101,53 @@ impl CardGlass {
         )
     }
 
+    /// Theme-independent adaptive glass look whose ink and interactive overlays
+    /// interpolate smoothly between white-ink (`polarity = 0`) and dark-ink
+    /// (`polarity = 1`) over a seamless neutral glass plate.
+    pub fn adaptive(look: &crate::settings::Look, polarity: f32) -> Self {
+        let p = polarity.clamp(0.0, 1.0);
+        let dark = Self::cached(
+            true,
+            look.accent,
+            look.glass_tint,
+            look.glass_clarity,
+            look.surface_tint,
+        );
+        let light = Self::cached(
+            false,
+            look.accent,
+            look.glass_tint,
+            look.glass_clarity,
+            look.surface_tint,
+        );
+        let plain_base = if look.shell_is_dark() { dark } else { light };
+        let base = if p <= 0.001 {
+            dark
+        } else if p >= 0.999 {
+            light
+        } else {
+            Self {
+                tint: lerp4(dark.tint, light.tint, p),
+                bar_tint: lerp4(dark.bar_tint, light.bar_tint, p),
+                selected: lerp4(dark.selected, light.selected, p),
+                inset_rim: lerp4(dark.inset_rim, light.inset_rim, p),
+                ink: lerp4(dark.ink, light.ink, p),
+                contrast: Contrast::Adaptive,
+                plain: plain_base.plain,
+                plain_rim: plain_base.plain_rim,
+                backdrop: lerp4(dark.backdrop, light.backdrop, p),
+                destructive: lerp4(dark.destructive, light.destructive, p),
+                destructive_pressed: lerp4(dark.destructive_pressed, light.destructive_pressed, p),
+            }
+        };
+        Self {
+            contrast: Contrast::Adaptive,
+            plain: plain_base.plain,
+            plain_rim: plain_base.plain_rim,
+            ..base
+        }
+    }
+
     fn cached(
         dark: bool,
         accent: u32,
@@ -100,8 +162,10 @@ impl CardGlass {
             glass_clarity: glass_clarity.to_bits(),
             surface_tint: surface_tint.to_bits(),
         };
+        let slot = usize::from(dark);
         CARD_GLASS_CACHE.with(|cache| {
-            if let Some((cached_key, card)) = cache.get()
+            let mut entries = cache.get();
+            if let Some((cached_key, card)) = entries[slot]
                 && cached_key == key
             {
                 return card;
@@ -114,15 +178,18 @@ impl CardGlass {
                 surface_tint,
                 ..Choices::default()
             }));
-            cache.set(Some((key, card)));
+            entries[slot] = Some((key, card));
+            cache.set(entries);
             card
         })
     }
 
     fn in_style(style: &Style) -> Self {
         let card = style.glass(Tier::Card);
+        let bar = style.glass(Tier::Bar);
         Self {
             tint: premultiplied(card.fill),
+            bar_tint: premultiplied(bar.fill),
             selected: premultiplied(meridian_style::alpha(card.foreground, 0.1)),
             inset_rim: premultiplied(style.inset().rim),
             ink: card.foreground,

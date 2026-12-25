@@ -291,21 +291,30 @@ pub(crate) fn cast(shadow: Shadow) -> BoxShadow {
 }
 
 pub(crate) fn part(look: &mut Look, style: &Style, tier: Tier, plain: Card) {
-    if style.glass {
-        let glass = style.glass(tier);
+    let use_glass = match tier {
+        Tier::Bar | Tier::Card | Tier::Menu => {
+            crate::view::widget::material::app_glass_active(style)
+        }
+        Tier::Dialog | Tier::Backdrop => style.glass,
+    };
+    let glass = crate::view::widget::material::surface_glass(style, tier);
+    if use_glass {
         look.glass = Some(Glass::for_tier(style, tier));
         look.fill = Some(glass.fill.into());
         look.foreground = Some(glass.foreground.into());
+        look.border = None;
     } else if tier == Tier::Backdrop {
+        look.glass = None;
         look.fill = Some(style.backdrop.background.into());
         look.foreground = Some(style.card.foreground.into());
     } else {
+        look.glass = None;
         look.fill = Some(plain.background.into());
         look.foreground = Some(plain.foreground.into());
         look.border = Some((1.0, plain.rim.into()));
     }
     // A part casts its tier's shadow, glass or not.
-    if let Some(depth) = style.glass(tier).depth {
+    if let Some(depth) = glass.depth {
         look.box_shadow = Some(cast(depth));
     }
 }
@@ -319,7 +328,7 @@ pub(crate) fn shaded(look: &mut Look, fill: Option<f32>, hover: f32, pressed: f3
 }
 
 pub(crate) fn inset(look: &mut Look, style: &Style) {
-    if style.glass {
+    if crate::view::widget::material::app_glass_active(style) {
         look.border = Some((1.0, style.inset().rim.into()));
     }
 }
@@ -332,7 +341,7 @@ pub(crate) fn set_in(look: &mut Look, style: &Style, on_glass: bool, fill: f32) 
 }
 
 pub(crate) fn control(look: &mut Look, style: &Style, on_glass: bool) {
-    let shades = style.controls(on_glass && style.glass);
+    let shades = style.controls(on_glass && crate::view::widget::material::app_glass_active(style));
     shaded(look, None, shades.hover, shades.pressed);
     set_in(look, style, on_glass, shades.fill);
 }
@@ -366,10 +375,10 @@ pub(crate) fn flat(look: &mut Look, style: &Style) {
 /// In the destructive red, a tint of it on glass when `on_glass`;
 /// otherwise as dark as white text on it needs.
 pub(crate) fn destructive(look: &mut Look, style: &Style, on_glass: bool) {
-    if on_glass && style.glass {
+    if on_glass && crate::view::widget::material::app_glass_active(style) {
         signal(
             look,
-            style.glass(Tier::Card).destructive,
+            crate::view::widget::material::surface_glass(style, Tier::Card).destructive,
             style.destructive.foreground,
         );
     } else {
@@ -378,7 +387,7 @@ pub(crate) fn destructive(look: &mut Look, style: &Style, on_glass: bool) {
 }
 
 pub(crate) fn suggested(look: &mut Look, style: &Style, on_glass: bool) {
-    if on_glass && style.glass {
+    if on_glass && crate::view::widget::material::app_glass_active(style) {
         chosen(look, style, true);
     } else {
         signal(look, style.accent.button, WHITE);
@@ -390,11 +399,12 @@ pub(crate) const WASH_CHOSEN_HOVER: f32 = 1.4;
 pub(crate) const ACTIVE_PRESSED: f32 = 1.8;
 
 pub(crate) fn active(look: &mut Look, style: &Style, on_glass: bool, on_app_glass: bool) {
-    let accent = if (on_glass && style.glass) || on_app_glass {
-        style.glass_accent()
-    } else {
-        style.accent
-    };
+    let accent =
+        if (on_glass && crate::view::widget::material::app_glass_active(style)) || on_app_glass {
+            style.glass_accent()
+        } else {
+            style.accent
+        };
     let soft = accent.soft;
     look.fill = Some(soft.into());
     look.hovered = Some(meridian_style::alpha(soft, WASH_CHOSEN_HOVER).into());
@@ -425,10 +435,7 @@ pub(crate) fn app_glass_interaction_shares(dark_ink: bool) -> (f32, f32) {
 
 pub(crate) fn app_glass_plate(look: &mut Look, style: &Style) {
     let glass = style.app_glass_surface(Tier::Bar);
-    look.glass = Some(Glass::frosted(
-        glass.frost,
-        meridian_canvas::Contrast::Adaptive,
-    ));
+    look.glass = Some(Glass::for_tier(style, Tier::Bar));
     look.fill = Some(glass.fill.into());
     look.foreground
         .get_or_insert_with(|| glass.foreground.into());
@@ -439,10 +446,7 @@ pub(crate) fn app_glass_plate(look: &mut Look, style: &Style) {
 pub(crate) fn app_glass_interactive(look: &mut Look, style: &Style) {
     let glass = style.app_glass_surface(Tier::Bar);
     let (hover, pressed) = app_glass_interaction_shares(style.glass_dark_ink());
-    look.glass = Some(Glass::frosted(
-        glass.frost,
-        meridian_canvas::Contrast::Adaptive,
-    ));
+    look.glass = Some(Glass::for_tier(style, Tier::Bar));
     look.fill = Some(glass.fill.into());
     look.hovered = Some(over_glass_fill(glass.fill, glass.foreground, hover).into());
     look.pressed = Some(over_glass_fill(glass.fill, glass.foreground, pressed).into());
@@ -466,10 +470,7 @@ pub(crate) fn app_glass_active_toggle(look: &mut Look, style: &Style) {
     let fill = over_glass_fill(glass.fill, soft, soft[3]);
     let hover = over_glass_fill(glass.fill, soft, (soft[3] * WASH_CHOSEN_HOVER).min(0.6));
     let pressed = over_glass_fill(glass.fill, soft, (soft[3] * ACTIVE_PRESSED).min(0.75));
-    look.glass = Some(Glass::frosted(
-        glass.frost,
-        meridian_canvas::Contrast::Adaptive,
-    ));
+    look.glass = Some(Glass::for_tier(style, Tier::Bar));
     look.fill = Some(fill.into());
     look.hovered = Some(hover.into());
     look.pressed = Some(pressed.into());
@@ -507,8 +508,8 @@ pub(crate) fn washed(look: &mut Look, style: &Style, chosen: bool) {
 }
 
 pub(crate) fn chosen(look: &mut Look, style: &Style, on_glass: bool) {
-    let fill = if on_glass && style.glass {
-        style.glass(Tier::Card).accent
+    let fill = if on_glass && crate::view::widget::material::app_glass_active(style) {
+        crate::view::widget::material::surface_glass(style, Tier::Card).accent
     } else {
         style.accent.background
     };

@@ -17,7 +17,7 @@ use std::{
 
 use meridian_glsl::programs::{self, Program, defined, pixel, texture};
 
-const PROGRAMS: [Program; 35] = [
+const PROGRAMS: [Program; 38] = [
     texture("rounded_texture", "rounded_texture.frag"),
     defined(
         texture("rounded_texture_converted", "rounded_texture.frag"),
@@ -27,6 +27,7 @@ const PROGRAMS: [Program; 35] = [
     pixel("box_shadow", "box_shadow.frag"),
     texture("premultiply", "premultiply.frag"),
     texture("symbolic", "symbolic.frag"),
+    defined(texture("symbolic_shadow", "symbolic.frag"), &["SHADOW"]),
     pixel("spinner", "spinner.frag"),
     defined(pixel("raster_16", "raster.frag"), &["SEGMENTS 16"]),
     defined(pixel("raster_64", "raster.frag"), &["SEGMENTS 64"]),
@@ -35,12 +36,17 @@ const PROGRAMS: [Program; 35] = [
     defined(texture("covered_even_odd", "covered.frag"), &["EVEN_ODD"]),
     defined(texture("glyphs", "glyphs.frag"), &["RUN 32"]),
     defined(
+        texture("glyphs_shadow", "glyphs.frag"),
+        &["RUN 32", "SHADOW"],
+    ),
+    defined(
         texture("colr_fill", "colr_fill.frag"),
         &["CLIPS 4", "STOPS 32", "STOP_GROUPS 8"],
     ),
     defined(texture("colr_merge", "colr_merge.frag"), &["CLIPS 4"]),
     texture("masked", "masked.frag"),
     texture("palette", "palette.frag"),
+    defined(texture("palette_shadow", "palette.frag"), &["SHADOW"]),
     texture("blocks", "blocks.frag"),
     texture("halved", "halved.frag"),
     defined(texture("halved_first", "halved.frag"), &["FIRST"]),

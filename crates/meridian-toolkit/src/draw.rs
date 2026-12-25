@@ -175,22 +175,19 @@ const MARQUEE_FADE: f32 = 12.0;
 const BAR_FILL: f32 = 0.42;
 const SLIDE_WAIT: f32 = 2.0;
 
-const CHANNELS: [Channel; 7] = [
-    Channel::Translation,
-    Channel::Scale,
-    Channel::Turn,
-    Channel::Opacity,
-    Channel::Bounds,
-    Channel::Color,
-    Channel::Radii,
-];
+const CHANNELS: [Channel; 12] = Channel::ALL;
 
-const SNAP_LAYOUT_CHANNELS: [Channel; 5] = [
+const SNAP_LAYOUT_CHANNELS: [Channel; 10] = [
     Channel::Scale,
     Channel::Turn,
     Channel::Opacity,
     Channel::Color,
     Channel::Radii,
+    Channel::BorderColor,
+    Channel::BottomColor,
+    Channel::SuccessColor,
+    Channel::WarningColor,
+    Channel::ErrorColor,
 ];
 
 fn curve(spring: Spring) -> Curve {
@@ -579,7 +576,7 @@ impl Drawing<'_> {
             && std::mem::discriminant(sent) == std::mem::discriminant(&data)
         {
             for &channel in channels {
-                if self.mode.snap_color && channel == Channel::Color {
+                if self.mode.snap_color && Channel::RECOLOR.contains(&channel) {
                     continue;
                 }
                 let (Some(was), Some(is)) = (sent.channel(channel), data.channel(channel)) else {

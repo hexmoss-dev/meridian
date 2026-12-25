@@ -671,3 +671,160 @@ fn stacked_combo_row_and_search_combo_row_align_right() {
         );
     }
 }
+
+#[test]
+fn combo_and_search_combo_menus_use_glass_item_controls_and_dropdown_hover_brightens() {
+    use meridian_style::{Choices, Scheme, Style};
+
+    use crate::view::{Fill, Paint, View};
+
+    let app_glass = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let shades = app_glass.controls(true);
+
+    let choice_root = drawn(
+        super::super::choice_menu(&["Small".to_owned(), "Large".to_owned()], 0, |i| i)
+            .styled_in(&app_glass),
+        240.0,
+        200.0,
+    );
+    let choice_item = &choice_root.children[0].children[0];
+    assert_eq!(
+        choice_item.look.hovered,
+        Some(Paint::Foreground(shades.hover).into())
+    );
+    assert_eq!(
+        choice_item.look.focused,
+        Some(Paint::Foreground(shades.hover).into())
+    );
+    assert_eq!(
+        choice_item.look.pressed,
+        Some(Paint::Foreground(shades.pressed).into())
+    );
+    assert!(choice_item.look.touched_only);
+    assert_eq!(
+        choice_item.look.border,
+        Some((1.0, app_glass.inset().rim.into()))
+    );
+
+    let choices = [app_choice("Editor"), app_choice("Viewer")];
+    let combo = super::super::search_combo_row("App", &choices, Some(0), "", |_| 0, |i| i + 1);
+    let search_root = drawn(
+        combo
+            .menu
+            .expect("search combo popup")
+            .styled_in(&app_glass),
+        300.0,
+        240.0,
+    );
+    let search_item = keyed(&search_root, Key::of(("choice", 0usize))).expect("search item");
+    assert_eq!(
+        search_item.look.hovered,
+        Some(Paint::Foreground(shades.hover).into())
+    );
+    assert_eq!(
+        search_item.look.focused,
+        Some(Paint::Foreground(shades.hover).into())
+    );
+    assert_eq!(
+        search_item.look.pressed,
+        Some(Paint::Foreground(shades.pressed).into())
+    );
+    assert!(search_item.look.touched_only);
+    assert_eq!(
+        search_item.look.border,
+        Some((1.0, app_glass.inset().rim.into()))
+    );
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let opaque = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: false,
+            glass_apps: false,
+            ..Choices::default()
+        });
+        let view =
+            View::from(super::super::dropdown(["Name", "Date"], 0, |i| i)).styled_in(&opaque);
+        let alpha = |fill: Option<Fill>| match fill {
+            Some(Fill::Paint(Paint::Foreground(a))) => a,
+            other => panic!("{scheme:?}: expected Foreground fill, got {other:?}"),
+        };
+        let rest = alpha(view.look.fill);
+        let hovered = alpha(view.look.hovered);
+        let pressed = alpha(view.look.pressed);
+        assert!(
+            hovered > rest && pressed > hovered,
+            "{scheme:?}: opaque Dropdown must brighten rest ({rest}) < hover ({hovered}) < pressed ({pressed})"
+        );
+    }
+}
+
+#[test]
+fn opaque_page_toggle_group_thumb_ignores_surface_glass_dark_ink() {
+    use meridian_style::{Choices, Scheme, Style};
+
+    use crate::view::{Fill, Paint};
+
+    let light_app_flipped = Style::new(Choices {
+        scheme: Scheme::Light,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(false);
+    let dark_app_flipped = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(true);
+    let shell_light_flipped = Style::new(Choices {
+        scheme: Scheme::Light,
+        app: false,
+        glass: true,
+        ..Choices::default()
+    })
+    .for_glass_polarity(false);
+
+    let thumb_fill = |style: &Style| {
+        let group = super::super::toggle_group(
+            [
+                super::super::Toggle::text("Day", 0),
+                super::super::Toggle::text("Week", 1),
+            ],
+            Some(0),
+        )
+        .styled_in(style);
+        let root = drawn(group, 240.0, 60.0);
+        let thumb = keyed(&root, Key::of("thumb")).expect("thumb");
+        match thumb.look.fill {
+            Some(Fill::Paint(Paint::Color(color))) => color,
+            other => panic!("expected Color thumb fill, got {other:?}"),
+        }
+    };
+
+    assert_eq!(
+        thumb_fill(&light_app_flipped),
+        [1.0, 1.0, 1.0, 1.0],
+        "Light app page toggle_group must keep solid white thumb when toolbar polarity flips dark"
+    );
+    assert_eq!(
+        thumb_fill(&dark_app_flipped),
+        [1.0, 1.0, 1.0, 0.2],
+        "Dark app page toggle_group must keep dark-scheme thumb when toolbar polarity flips light"
+    );
+    assert_eq!(
+        thumb_fill(&shell_light_flipped),
+        [1.0, 1.0, 1.0, 0.2],
+        "shell glass toggle_group still follows glass_dark_ink()"
+    );
+}

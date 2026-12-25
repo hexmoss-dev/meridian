@@ -25,10 +25,11 @@ use super::{
 use crate::{
     OutputElement,
     geometry::{Physical, Point, Rectangle},
-    gpu::programs::palette,
+    glass::Contrast,
+    ink_shadow::{self, GlassCoverage, InkShadow},
     raster::Rule,
-    scene::{Draw, Element, Id, Input, Sampled},
-    text::{Run, drawn as glyphs_drawn, piece},
+    scene::{Draw, Element, Id, Sampled},
+    text::{Run, piece},
 };
 
 pub(super) fn built(
@@ -61,6 +62,8 @@ pub(super) fn built(
         stuck: Vec::new(),
         reach: Reach::with_scratch(canvas, painting.now, reach_scratch),
         in_tiles: false,
+        glass_coverage: GlassCoverage::default(),
+        group_opacity: 1.0,
     };
     let whole = Placing {
         offset: (0.0, 0.0),
@@ -142,6 +145,8 @@ pub(super) struct Building<'a, 'b> {
     pub(super) stuck: Vec<(Id, usize)>,
     pub(super) reach: Reach<'a>,
     pub(super) in_tiles: bool,
+    pub(super) glass_coverage: GlassCoverage,
+    pub(super) group_opacity: f32,
 }
 
 impl Building<'_, '_> {
@@ -169,7 +174,20 @@ impl Building<'_, '_> {
                 self.bounds = shown_bounds;
             }
             NodeData::Group(group) => self.group(id, group, placing, depth, drawn),
-            NodeData::Rectangle(filled) => rectangle(drawn, ids, filled, placing, spot, painting),
+            NodeData::Rectangle(filled) => {
+                rectangle(drawn, ids, filled, placing, spot, painting);
+                if self.glass_coverage.has_glass() {
+                    let min_alpha = filled
+                        .bottom
+                        .map_or(filled.color[3], |bottom| filled.color[3].min(bottom[3]));
+                    if min_alpha * self.group_opacity >= ink_shadow::MIN_OPAQUE_COVER_ALPHA {
+                        let cover = spot.physical(placing.rect(filled.rect));
+                        if let Some(clipped) = cover.intersection(self.bounds) {
+                            self.glass_coverage.push_opaque_cover(clipped);
+                        }
+                    }
+                }
+            }
             NodeData::Image(image) => {
                 drawn.extend(picture(self.resources, ids[0], image, placing, spot));
             }
@@ -178,6 +196,14 @@ impl Building<'_, '_> {
             }
             NodeData::Glass(glass) => {
                 if let Some(pane) = pane(ids[0], glass, placing, spot) {
+                    if pane.contrast == Contrast::Adaptive
+                        && pane.frost > 0
+                        && pane.placed.opacity * self.group_opacity > 0.0
+                        && let Some(clipped) =
+                            pane.placed.rect.to_i32_up().intersection(self.bounds)
+                    {
+                        self.glass_coverage.push_adaptive_glass(clipped);
+                    }
                     drawn.push(marker(pane.id, pane.placed.rect.loc.to_i32_round()));
                     self.glass.push(pane);
                 }
@@ -226,20 +252,20 @@ impl Building<'_, '_> {
             transform: crate::geometry::Transform::Normal,
             content: None,
         };
-        let draw = if found.symbolic {
-            let [foreground, success, warning, error] =
-                icon.palette.map(|color| premultiplied(color, painting));
-            let params = palette::Params {
-                foreground,
-                success,
-                warning,
-                error,
-            };
-            Draw::effect(&palette::SHADER, &params, Input::Texture(sampled))
-        } else {
-            Draw::Texture(sampled)
-        };
-        Some(Element::new(id, geometry, draw))
+        if found.symbolic {
+            let colors = icon.palette.map(|color| premultiplied(color, painting));
+            let scale =
+                (placing.scale.0 * self.spot.scale.x).min(placing.scale.1 * self.spot.scale.y);
+            let shadow = self
+                .glass_coverage
+                .over_glass(geometry)
+                .then(|| InkShadow::for_ink(icon.palette[0], scale, painting.target))
+                .flatten();
+            return Some(ink_shadow::palette_icon(
+                id, geometry, sampled, colors, shadow,
+            ));
+        }
+        Some(Element::new(id, geometry, Draw::Texture(sampled)))
     }
 
     fn path(
@@ -338,8 +364,16 @@ impl Building<'_, '_> {
             }
         };
         let color = premultiplied(text.color, painting);
+        let text_bounds = placed
+            .iter()
+            .filter(|glyph| !glyph.color)
+            .map(|glyph| glyph.place)
+            .reduce(Rectangle::merge);
+        let shadow = text_bounds
+            .filter(|&rect| self.glass_coverage.over_glass(rect))
+            .and_then(|_| InkShadow::for_ink(text.color, across.min(down), painting.target));
         let mut runs = runs.borrow_mut();
-        let mut count = glyphs_drawn(&placed, color, &mut runs, drawn);
+        let mut count = ink_shadow::drawn_text(&placed, color, shadow, &mut runs, drawn);
         for (at, glyph) in (0..).zip(&large) {
             let base = glyph.place.loc;
             let coverage = self.shapes.coverage(
@@ -449,9 +483,12 @@ impl Building<'_, '_> {
         let (stuck_before, clips) = (self.stuck.len(), self.clips.len());
         let clip = cut.map(|(clip, _)| (placed.rect(clip.rect).loc.y, bounds));
         let was_in_tiles = self.in_tiles;
+        let saved_opacity = self.group_opacity;
         self.in_tiles = tiles.is_some() && source.is_some();
+        self.group_opacity *= group.opacity;
         let still = self.children(node.children(), placed, (depth, within, clip), drawn);
         self.in_tiles = was_in_tiles;
+        self.group_opacity = saved_opacity;
         let cut_to = cut.map(|(_, cut)| cut);
         let stuck = self.take_stuck(drawn, (first, stuck_before, clips), cut_to, group.opacity);
         if let Some((_, resize)) = resize {

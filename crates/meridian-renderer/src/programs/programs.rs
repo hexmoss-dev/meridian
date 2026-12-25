@@ -1,4 +1,4 @@
-// Compiled from src/shaders by tests/programs.rs, fingerprint 67dc862d9ebc5333.
+// Compiled from src/shaders by tests/programs.rs, fingerprint c40cc555ded59d35.
 
 pub mod rounded_texture {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
@@ -189,6 +189,39 @@ pub mod symbolic {
 
         fn write(&self, block: &mut [u8]) {
             meridian_vulkan::put(block, 0, &self.color);
+        }
+    }
+}
+
+pub mod symbolic_shadow {
+    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
+        name: "symbolic_shadow",
+        spirv: include_bytes!("symbolic_shadow.frag.spv"),
+        sampled: true,
+        second: false,
+        params: 80,
+    };
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct Params {
+        pub color: [f32; 4],
+        pub area: [f32; 2],
+        pub icon_rect: [f32; 4],
+        pub shadow_color: [f32; 4],
+        pub shadow_offset: [f32; 2],
+        pub shadow_radius: f32,
+    }
+
+    impl meridian_vulkan::Params for Params {
+        const SIZE: usize = 80;
+
+        fn write(&self, block: &mut [u8]) {
+            meridian_vulkan::put(block, 0, &self.color);
+            meridian_vulkan::put(block, 16, &self.area);
+            meridian_vulkan::put(block, 32, &self.icon_rect);
+            meridian_vulkan::put(block, 48, &self.shadow_color);
+            meridian_vulkan::put(block, 64, &self.shadow_offset);
+            meridian_vulkan::put(block, 72, &[self.shadow_radius]);
         }
     }
 }
@@ -412,6 +445,61 @@ pub mod glyphs {
     }
 }
 
+pub mod glyphs_shadow {
+    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
+        name: "glyphs_shadow",
+        spirv: include_bytes!("glyphs_shadow.frag.spv"),
+        sampled: true,
+        second: false,
+        params: 1104,
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Params {
+        pub color: [f32; 4],
+        pub area: [f32; 2],
+        pub page: [f32; 2],
+        pub count: f32,
+        pub places: [[f32; 4]; 32],
+        pub sources: [[f32; 4]; 32],
+        pub shadow_color: [f32; 4],
+        pub shadow_offset: [f32; 2],
+        pub shadow_radius: f32,
+    }
+
+    impl Default for Params {
+        fn default() -> Self {
+            Self {
+                color: [0.0; 4],
+                area: [0.0; 2],
+                page: [0.0; 2],
+                count: 0.0,
+                places: [[0.0; 4]; 32],
+                sources: [[0.0; 4]; 32],
+                shadow_color: [0.0; 4],
+                shadow_offset: [0.0; 2],
+                shadow_radius: 0.0,
+            }
+        }
+    }
+
+    impl meridian_vulkan::Params for Params {
+        const SIZE: usize = 1104;
+
+        fn write(&self, block: &mut [u8]) {
+            meridian_vulkan::put(block, 0, &self.color);
+            meridian_vulkan::put(block, 16, &self.area);
+            meridian_vulkan::put(block, 24, &self.page);
+            meridian_vulkan::put(block, 32, &[self.count]);
+            for (at, value) in self.places.iter().enumerate() { meridian_vulkan::put(block, 48 + at * 16, value); }
+            for (at, value) in self.sources.iter().enumerate() { meridian_vulkan::put(block, 560 + at * 16, value); }
+            meridian_vulkan::put(block, 1072, &self.shadow_color);
+            meridian_vulkan::put(block, 1088, &self.shadow_offset);
+            meridian_vulkan::put(block, 1096, &[self.shadow_radius]);
+        }
+    }
+}
+
 pub mod colr_fill {
     pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
         name: "colr_fill",
@@ -576,6 +664,45 @@ pub mod palette {
             meridian_vulkan::put(block, 16, &self.success);
             meridian_vulkan::put(block, 32, &self.warning);
             meridian_vulkan::put(block, 48, &self.error);
+        }
+    }
+}
+
+pub mod palette_shadow {
+    pub const SHADER: meridian_vulkan::Shader = meridian_vulkan::Shader {
+        name: "palette_shadow",
+        spirv: include_bytes!("palette_shadow.frag.spv"),
+        sampled: true,
+        second: false,
+        params: 128,
+    };
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct Params {
+        pub foreground: [f32; 4],
+        pub success: [f32; 4],
+        pub warning: [f32; 4],
+        pub error: [f32; 4],
+        pub area: [f32; 2],
+        pub icon_rect: [f32; 4],
+        pub shadow_color: [f32; 4],
+        pub shadow_offset: [f32; 2],
+        pub shadow_radius: f32,
+    }
+
+    impl meridian_vulkan::Params for Params {
+        const SIZE: usize = 128;
+
+        fn write(&self, block: &mut [u8]) {
+            meridian_vulkan::put(block, 0, &self.foreground);
+            meridian_vulkan::put(block, 16, &self.success);
+            meridian_vulkan::put(block, 32, &self.warning);
+            meridian_vulkan::put(block, 48, &self.error);
+            meridian_vulkan::put(block, 64, &self.area);
+            meridian_vulkan::put(block, 80, &self.icon_rect);
+            meridian_vulkan::put(block, 96, &self.shadow_color);
+            meridian_vulkan::put(block, 112, &self.shadow_offset);
+            meridian_vulkan::put(block, 120, &[self.shadow_radius]);
         }
     }
 }
@@ -893,7 +1020,6 @@ pub mod glass {
         pub white: f32,
         pub bezel: f32,
         pub bend: f32,
-        pub bends_outward: f32,
         pub runs_on: [f32; 4],
         pub upright: f32,
         pub scale: f32,
@@ -901,6 +1027,7 @@ pub mod glass {
         pub lens: f32,
         pub refraction: f32,
         pub normalize_alpha: f32,
+        pub thickness: f32,
         pub clip_origin: [f32; 2],
         pub clip_size: [f32; 2],
         pub clip_radii: [f32; 4],
@@ -920,7 +1047,6 @@ pub mod glass {
             meridian_vulkan::put(block, 60, &[self.white]);
             meridian_vulkan::put(block, 64, &[self.bezel]);
             meridian_vulkan::put(block, 68, &[self.bend]);
-            meridian_vulkan::put(block, 72, &[self.bends_outward]);
             meridian_vulkan::put(block, 80, &self.runs_on);
             meridian_vulkan::put(block, 96, &[self.upright]);
             meridian_vulkan::put(block, 100, &[self.scale]);
@@ -928,8 +1054,9 @@ pub mod glass {
             meridian_vulkan::put(block, 108, &[self.lens]);
             meridian_vulkan::put(block, 112, &[self.refraction]);
             meridian_vulkan::put(block, 116, &[self.normalize_alpha]);
-            meridian_vulkan::put(block, 120, &self.clip_origin);
-            meridian_vulkan::put(block, 128, &self.clip_size);
+            meridian_vulkan::put(block, 120, &[self.thickness]);
+            meridian_vulkan::put(block, 128, &self.clip_origin);
+            meridian_vulkan::put(block, 136, &self.clip_size);
             meridian_vulkan::put(block, 144, &self.clip_radii);
         }
     }
@@ -974,4 +1101,4 @@ pub mod turned {
 }
 
 /// Every shader, to make known to the renderer.
-pub const ALL: [&meridian_vulkan::Shader; 35] = [&rounded_texture::SHADER, &rounded_texture_converted::SHADER, &rounded_rect::SHADER, &box_shadow::SHADER, &premultiply::SHADER, &symbolic::SHADER, &spinner::SHADER, &raster_16::SHADER, &raster_64::SHADER, &raster_256::SHADER, &covered::SHADER, &covered_even_odd::SHADER, &glyphs::SHADER, &colr_fill::SHADER, &colr_merge::SHADER, &masked::SHADER, &palette::SHADER, &blocks::SHADER, &halved::SHADER, &halved_first::SHADER, &gaussian::SHADER, &gaussian_first::SHADER, &gaussian_atlas::SHADER, &gaussian_atlas_first::SHADER, &filtered::SHADER, &filtered_light::SHADER, &blur_first::SHADER, &blur_down::SHADER, &blur_up::SHADER, &blur_atlas_first::SHADER, &blur_atlas_down::SHADER, &blur_atlas_up::SHADER, &glass::SHADER, &glass_inside::SHADER, &turned::SHADER];
+pub const ALL: [&meridian_vulkan::Shader; 38] = [&rounded_texture::SHADER, &rounded_texture_converted::SHADER, &rounded_rect::SHADER, &box_shadow::SHADER, &premultiply::SHADER, &symbolic::SHADER, &symbolic_shadow::SHADER, &spinner::SHADER, &raster_16::SHADER, &raster_64::SHADER, &raster_256::SHADER, &covered::SHADER, &covered_even_odd::SHADER, &glyphs::SHADER, &glyphs_shadow::SHADER, &colr_fill::SHADER, &colr_merge::SHADER, &masked::SHADER, &palette::SHADER, &palette_shadow::SHADER, &blocks::SHADER, &halved::SHADER, &halved_first::SHADER, &gaussian::SHADER, &gaussian_first::SHADER, &gaussian_atlas::SHADER, &gaussian_atlas_first::SHADER, &filtered::SHADER, &filtered_light::SHADER, &blur_first::SHADER, &blur_down::SHADER, &blur_up::SHADER, &blur_atlas_first::SHADER, &blur_atlas_down::SHADER, &blur_atlas_up::SHADER, &glass::SHADER, &glass_inside::SHADER, &turned::SHADER];

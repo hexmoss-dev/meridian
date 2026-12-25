@@ -39,7 +39,7 @@ uniform vec2 backdrop_texel;
 uniform vec4 clip_rect;
 uniform vec4 clip_radii;
 // Up to 4 behind-window glass panes in frame-relative physical pixels:
-// rect = (x, y, width, height), radii = (tl, tr, br, bl), meta = (opacity, contrast, 0, 0).
+// rect = (x, y, width, height), radii = (tl, tr, br, bl), meta = (opacity, contrast, thickness, 0).
 uniform float pane_count;
 uniform vec4 pane_rects[4];
 uniform vec4 pane_radii[4];
@@ -82,38 +82,40 @@ vec2 sides_at(float row, float funnel) {
 // Keep contrast constants synced with crates/meridian-renderer/src/shaders/glass.frag.
 const vec3 REC709_LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
 const vec3 BT2020_LUMINANCE = vec3(0.2627, 0.6780, 0.0593);
-const float DARK_SATURATION = 1.28;
-const float DARK_CLEAR_SATURATION = 1.12;
-const float LIGHT_SATURATION = 1.16;
-const float LIGHT_CLEAR_SATURATION = 1.08;
-const float LIGHT_CHROMA_FROSTED = 1.14;
-const float LIGHT_CHROMA_CLEAR = 1.24;
-const float ADAPTIVE_SATURATION = 1.12;
-const float ADAPTIVE_CLEAR_SATURATION = 1.18;
-const float BRIGHTEST_UNDER_DARK = 0.32;
-const float BRIGHTEST_UNDER_MID_DARK = 0.58;
-const float BRIGHTEST_UNDER_CLEAR_DARK = 0.78;
+const float DARK_SATURATION = 1.06;
+const float DARK_CLEAR_SATURATION = 1.04;
+const float LIGHT_SATURATION = 1.06;
+const float LIGHT_CLEAR_SATURATION = 1.03;
+const float LIGHT_CHROMA_FROSTED = 1.06;
+const float LIGHT_CHROMA_CLEAR = 1.08;
+const float DARK_CEIL_BAR_FROST = 0.34;
+const float DARK_CEIL_BAR_CLEAR = 0.46;
+const float DARK_CEIL_DENSE_FROST = 0.29;
+const float DARK_CEIL_DENSE_CLEAR = 0.395;
 const float DARK_GAIN = 1.04;
-const float DARK_MID_GAIN = 1.14;
-const float DARKEST_UNDER_DARK = 0.050;
-const float DARKEST_UNDER_MID_DARK = 0.010;
-const float DARKEST_UNDER_CLEAR_DARK = 0.005;
-const float LIGHT_DARK_VEIL = 0.80;
-const float LIGHT_DARK_MID_VEIL = 0.225;
+const float DARK_CLEAR_GAIN = 1.14;
+const float DARK_FLOOR_FROST = 0.045;
+const float DARK_FLOOR_CLEAR = 0.008;
+const float LIGHT_FLOOR_BAR_FROST = 0.74;
+const float LIGHT_FLOOR_BAR_CLEAR = 0.59;
+const float LIGHT_FLOOR_DENSE_FROST = 0.80;
+const float LIGHT_FLOOR_DENSE_CLEAR = 0.67;
 const float LIGHT_BRIGHT_VEIL = 0.06;
-const float LIGHT_BRIGHT_MID_VEIL = 0.01;
 const float LIGHT_BRIGHT_CLEAR_VEIL = 0.005;
 const float LIGHT_FLOOR_SLOPE = 0.10;
 const float LIGHT_KNEE = 0.10;
 
-vec3 contrast_light(vec3 lin, vec3 luma) {
+vec3 contrast_light(vec3 lin, vec3 luma, float thickness) {
     vec3 enc = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
     float el = dot(enc, luma);
     float c = clamp(backdrop_clarity, 0.0, 1.0);
-    float hi_c = smoothstep(0.5, 1.0, c);
-    float floor_l = mix(LIGHT_DARK_VEIL, LIGHT_DARK_MID_VEIL, c);
-    float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_MID_VEIL, c * (0.28 + 0.72 * c))
-        + (LIGHT_BRIGHT_CLEAR_VEIL - LIGHT_BRIGHT_MID_VEIL) * hi_c;
+    float th = clamp(thickness, 0.0, 1.0);
+    float floor_l = mix(
+        mix(LIGHT_FLOOR_BAR_FROST, LIGHT_FLOOR_BAR_CLEAR, c),
+        mix(LIGHT_FLOOR_DENSE_FROST, LIGHT_FLOOR_DENSE_CLEAR, c),
+        th
+    );
+    float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_CLEAR_VEIL, c);
     float floor_curve = floor_l + LIGHT_FLOOR_SLOPE * el;
     float bright_curve = mix(el, 1.0, bright_veil);
     float h = max(LIGHT_KNEE - abs(floor_curve - bright_curve), 0.0) / LIGHT_KNEE;
@@ -138,9 +140,9 @@ vec3 contrast_light(vec3 lin, vec3 luma) {
     return clamp(raw - vec3(min(0.30 * excess, mix(0.08, 0.0, c))), 0.0, 1.0);
 }
 
-vec3 contrast_dark(vec3 lin, vec3 luma) {
+vec3 contrast_dark(vec3 lin, vec3 luma, float thickness) {
     float c = clamp(backdrop_clarity, 0.0, 1.0);
-    float hi_c = smoothstep(0.5, 1.0, c);
+    float th = clamp(thickness, 0.0, 1.0);
     float grey = dot(lin, luma);
     float sat = mix(DARK_SATURATION, DARK_CLEAR_SATURATION, c);
     float least = min(min(lin.r, lin.g), lin.b);
@@ -149,14 +151,16 @@ vec3 contrast_dark(vec3 lin, vec3 luma) {
     }
     lin = max(grey + sat * (lin - grey), 0.0);
     float lum = max(dot(lin, luma), 0.0);
-    float ceil_enc = mix(BRIGHTEST_UNDER_DARK, BRIGHTEST_UNDER_MID_DARK, c)
-        + (BRIGHTEST_UNDER_CLEAR_DARK - BRIGHTEST_UNDER_MID_DARK) * hi_c;
+    float ceil_enc = mix(
+        mix(DARK_CEIL_BAR_FROST, DARK_CEIL_BAR_CLEAR, c),
+        mix(DARK_CEIL_DENSE_FROST, DARK_CEIL_DENSE_CLEAR, c),
+        th
+    );
     float ceil_lin = pow(ceil_enc, 2.2);
-    float floor_enc = mix(DARKEST_UNDER_DARK, DARKEST_UNDER_MID_DARK, c)
-        + (DARKEST_UNDER_CLEAR_DARK - DARKEST_UNDER_MID_DARK) * hi_c;
+    float floor_enc = mix(DARK_FLOOR_FROST, DARK_FLOOR_CLEAR, c);
     float floor_lin = pow(floor_enc, 2.2);
     float clamped_lum = min(lum, 1.0);
-    float scaled = clamped_lum * mix(DARK_GAIN, DARK_MID_GAIN, c);
+    float scaled = clamped_lum * mix(DARK_GAIN, DARK_CLEAR_GAIN, c);
     float ratio = scaled / max(ceil_lin, 1e-4);
     float toned = scaled * pow(1.0 + ratio * ratio * ratio, -1.0 / 3.0);
     float target = floor_lin + toned * (1.0 - floor_lin / max(ceil_lin, 1e-4));
@@ -166,8 +170,12 @@ vec3 contrast_dark(vec3 lin, vec3 luma) {
         float t_lum = max(dot(lin, luma), 0.0);
         float boost = 1.0 + 0.35 * compress * (1.0 - 0.35 * c);
         float t_least = min(min(lin.r, lin.g), lin.b);
+        float t_most = max(max(lin.r, lin.g), lin.b);
         if (t_least < t_lum) {
             boost = min(boost, max(1.0, (t_lum - 0.45 * t_least) / (t_lum - t_least)));
+        }
+        if (t_most > t_lum) {
+            boost = min(boost, max(1.0, (1.0 - t_lum) / (t_most - t_lum)));
         }
         lin = max(t_lum + boost * (lin - t_lum), 0.0);
         float rel_warm = (lin.r - lin.b) / max(t_lum, 1e-4);
@@ -183,19 +191,20 @@ vec3 contrast_dark(vec3 lin, vec3 luma) {
 vec3 contrast_adaptive(vec3 lin, vec3 luma) {
     float c = clamp(backdrop_clarity, 0.0, 1.0);
     float grey = dot(lin, luma);
-    float sat = mix(ADAPTIVE_SATURATION, ADAPTIVE_CLEAR_SATURATION, c);
+    float sat = mix(1.04, 1.06, c);
     float least = min(min(lin.r, lin.g), lin.b);
     if (least < grey) {
         sat = min(sat, max(1.0, (grey - 0.5 * least) / (grey - least)));
     }
-    vec3 saturated = max(grey + sat * (lin - grey), 0.0);
-    return pow(clamp(saturated, 0.0, 1.0), vec3(1.0 / 2.2));
+    return clamp(max(grey + sat * (lin - grey), 0.0), 0.0, 1.0);
 }
 
-vec4 backdrop_color(vec4 raw_bg, float contrast) {
+vec4 backdrop_color(vec4 raw_bg, vec2 meta) {
     if (raw_bg.a <= 0.0) {
         return vec4(0.0);
     }
+    float contrast = meta.x;
+    float thickness = meta.y;
     if (contrast < 0.5) {
         return to_encoded(raw_bg);
     }
@@ -203,18 +212,19 @@ vec4 backdrop_color(vec4 raw_bg, float contrast) {
     float sdr_white = max(abs(backdrop_white), 1e-6);
     vec3 lin = max(raw_bg.rgb / (raw_bg.a * sdr_white), 0.0);
     if (contrast > 2.5) {
-        float white_enc = abs(backdrop_white) == 1.0 ? 1.0 : pow(sdr_white, 1.0 / 2.2);
-        return vec4(contrast_adaptive(lin, luma) * white_enc * raw_bg.a, raw_bg.a);
+        return to_encoded(vec4(contrast_adaptive(lin, luma) * sdr_white * raw_bg.a, raw_bg.a));
     }
     if (contrast > 1.5) {
         float white_enc = abs(backdrop_white) == 1.0 ? 1.0 : pow(sdr_white, 1.0 / 2.2);
-        return vec4(contrast_light(lin, luma) * white_enc * raw_bg.a, raw_bg.a);
+        return vec4(contrast_light(lin, luma, thickness) * white_enc * raw_bg.a, raw_bg.a);
     }
-    return to_encoded(vec4(contrast_dark(lin, luma) * sdr_white * raw_bg.a, raw_bg.a));
+    return to_encoded(vec4(contrast_dark(lin, luma, thickness) * sdr_white * raw_bg.a, raw_bg.a));
 }
 
-vec3 backdrop_mask(vec2 frame_p, float squeeze) {
-    float clip_cov = 1.0;
+void backdrop_mask(vec2 frame_p, float squeeze, out float clip_cov, out float pane_cov, out vec2 pane_info) {
+    clip_cov = 1.0;
+    pane_cov = 0.0;
+    pane_info = vec2(0.0);
     if (clip_rect.z > 0.0 && clip_rect.w > 0.0) {
         clip_cov = coverage(
             (frame_p - clip_rect.xy) * squeeze,
@@ -223,10 +233,8 @@ vec3 backdrop_mask(vec2 frame_p, float squeeze) {
         );
     }
     if (clip_cov <= 0.0) {
-        return vec3(0.0);
+        return;
     }
-    float pane_cov = 0.0;
-    float pane_contrast = 0.0;
     for (int i = 0; i < 4; i++) {
         if (float(i) >= pane_count) {
             break;
@@ -239,10 +247,9 @@ vec3 backdrop_mask(vec2 frame_p, float squeeze) {
         ) * pane_meta[i].x;
         if (cov > pane_cov) {
             pane_cov = cov;
-            pane_contrast = pane_meta[i].y;
+            pane_info = pane_meta[i].yz;
         }
     }
-    return vec3(clip_cov, pane_cov, pane_contrast);
 }
 #endif
 
@@ -293,15 +300,18 @@ void main() {
     color = convert(color);
 #endif
 #if defined(BACKDROP)
-    vec3 mask = backdrop_mask(vec2(x, y), squeeze);
-    float behind = min(max(mask.x - color.a, 0.0), mask.y);
+    float clip_cov;
+    float pane_cov;
+    vec2 pane_info;
+    backdrop_mask(vec2(x, y), squeeze, clip_cov, pane_cov, pane_info);
+    float behind = min(max(clip_cov - color.a, 0.0), pane_cov);
     if (behind > 0.0) {
         vec2 bg_uv = clamp(
             (at - backdrop_origin) / max(backdrop_size, vec2(1.0)),
             backdrop_texel * 0.5,
             1.0 - backdrop_texel * 0.5
         );
-        vec4 bg = backdrop_color(texture2D(second, bg_uv), mask.z);
+        vec4 bg = backdrop_color(texture2D(second, bg_uv), pane_info);
         color = vec4(color.rgb + bg.rgb * behind, color.a + bg.a * behind);
     }
 #endif

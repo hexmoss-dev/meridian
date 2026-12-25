@@ -118,7 +118,7 @@ each set of displays, VRR, HDR peaks, night light and brightness), `dock`
 (the pinned apps, how it hides and looks, its applets, and opt-in Force Quit in app menus), `fonts` (the interface, document, monospace and title
 fonts, hinting, antialiasing and how much larger all text is), `glass`
 (whether glass is enabled, app glass and active-window-only mode, shell and app
-clarity and refraction, and opt-in tint with the accent),
+clarity, and opt-in tint with the accent),
 `keyboard`
 (the layouts and their xkb options, key repeat, and the on-screen
 keyboard: how it is set out in landscape and portrait, gliding, suggestions, autocorrect and the words added),

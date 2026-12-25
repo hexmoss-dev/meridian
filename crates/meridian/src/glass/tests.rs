@@ -89,7 +89,13 @@ fn card_glass_cache_reuses_hits_and_invalidates_per_look_field() {
     assert_eq!(
         dark.tint.map(f32::to_bits),
         light.tint.map(f32::to_bits),
-        "card glass fill tint stays invariant across dark and light schemes"
+        "card glass fill must stay neutral across polarity flips: dark={:?} light={:?}",
+        dark.tint,
+        light.tint
+    );
+    assert!(
+        dark.bar_tint[3] < dark.tint[3] && light.bar_tint[3] < light.tint[3],
+        "bar glass fill must be lighter than card glass fill"
     );
     assert_eq!(CardGlass::for_look(&look), dark);
 
@@ -177,4 +183,62 @@ fn card_glass_uses_dark_style_when_shell_dark_is_set_in_light_mode() {
         CardGlass::of(false)
     );
     assert_eq!(CardGlass::for_look(&dark), CardGlass::of(true));
+}
+
+#[test]
+fn card_glass_adaptive_interpolates_polarity_and_panel_polarities_track_settle() {
+    use std::time::{Duration, Instant};
+
+    use crate::{scene::Id, settings::Animations};
+
+    let look = Look {
+        dark: true,
+        glass: true,
+        ..Look::default()
+    };
+    let dark = CardGlass::adaptive(&look, 0.0);
+    let mid = CardGlass::adaptive(&look, 0.5);
+    let light = CardGlass::adaptive(&look, 1.0);
+    assert_eq!(dark.contrast, Contrast::Adaptive);
+    assert_eq!(light.contrast, Contrast::Adaptive);
+    assert!(dark.ink[0] > mid.ink[0] && mid.ink[0] > light.ink[0]);
+    assert_eq!(
+        dark.tint.map(f32::to_bits),
+        light.tint.map(f32::to_bits),
+        "adaptive card glass fill stays neutral while ink adapts"
+    );
+
+    let mut polarities = PanelPolarities::default();
+    let id = Id::new();
+    let start = Instant::now();
+    let anim = Animations::default();
+    assert!((polarities.polarity(id, &look, start) - 0.0).abs() < 1e-6);
+
+    // First reading snaps immediately to bright backdrop polarity (1.0).
+    assert!(polarities.update(id, 220, &look, anim, start));
+    assert!((polarities.polarity(id, &look, start) - 1.0).abs() < 1e-6);
+    assert!(!polarities.animating(start));
+
+    // Deadband reading holds current light polarity without flipping.
+    assert!(!polarities.update(id, 150, &look, anim, start + Duration::from_millis(50)));
+    assert!((polarities.polarity(id, &look, start + Duration::from_millis(50)) - 1.0).abs() < 1e-6);
+
+    // Opposite reading inside SWITCH_SETTLE defers until cooldown elapses.
+    assert!(!polarities.update(id, 40, &look, anim, start + Duration::from_millis(100)));
+    assert!(polarities.next_wake().is_some());
+
+    // After SWITCH_SETTLE, tick commits and starts smooth crossfade spring.
+    let after = start + Duration::from_millis(550);
+    assert!(polarities.tick(&look, anim, after));
+    assert!(polarities.animating(after + Duration::from_millis(50)));
+    let mid_p = polarities.polarity(id, &look, after + Duration::from_millis(100));
+    assert!(
+        mid_p > 0.05 && mid_p < 0.95,
+        "mid crossfade polarity: {mid_p}"
+    );
+    assert!((polarities.polarity(id, &look, after + Duration::from_secs(2)) - 0.0).abs() < 1e-3);
+
+    // Stale pruning drops entries unseen past STALE_AFTER.
+    polarities.prune(after + Duration::from_secs(10));
+    assert!(!polarities.animating(after + Duration::from_secs(10)));
 }

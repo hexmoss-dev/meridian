@@ -559,3 +559,394 @@ fn layer_popup_grabs_with_serial_zero_without_prior_input_and_prefers_last_input
     drop(display);
     server.join().expect("server thread");
 }
+
+fn test_window_shown<M>(
+    window: crate::surface::WindowSurface,
+    root: crate::tree::Node<M>,
+    drawn: crate::app::Drawn,
+) -> crate::app::Shown<M> {
+    let options = crate::surface::WindowOptions::default();
+    crate::app::Shown {
+        key: crate::view::Key::of("popup-glass-test"),
+        surface: crate::app::Shell::Window {
+            options: options.clone(),
+            sent: options,
+            chosen: None,
+            requested: None,
+            limits: None,
+            surface: Box::new(window),
+        },
+        root,
+        gone: Vec::new(),
+        drawn,
+        frame_ready: false,
+        access: None,
+        access_told: None,
+        access_keyboard: None,
+        access_stale: false,
+        access_pushed: std::rc::Rc::new(std::cell::Cell::new(false)),
+        handle_pushed: std::rc::Rc::new(std::cell::Cell::new(false)),
+        covered: false,
+        told_covered: None,
+        gauged: None,
+        glass_polarity: meridian_style::BackdropPolarity::new(),
+        glass_gauged: None,
+        glass_snap: false,
+        glass_probe: crate::app::glass::GlassProbe::Done,
+        style_override: None,
+        behind: None,
+        told_behind: None,
+        tinting: None,
+        tint: None,
+        told_tint: None,
+        output: None,
+        told_output: None,
+        active_output: None,
+        told_output_info: None,
+        scale: None,
+        told_scale: None,
+        told_close: None,
+        state: None,
+        told_state: None,
+        bounds: None,
+        told_bounds: None,
+        told_shortcuts: None,
+        runs: crate::app::SurfaceRuns::default(),
+        drawn_once: true,
+        told_shown: None,
+        told_gone: None,
+        fading: None,
+        leaving: None,
+        fading_out: false,
+        left: false,
+        hidden: false,
+    }
+}
+
+fn spawn_glass_popup_stub(
+    popup_size: Option<(i32, i32)>,
+    behind_light: Option<u32>,
+) -> (std::os::unix::net::UnixStream, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+
+    let (client, mut server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let thread = std::thread::spawn(move || {
+        let mut header = [0_u8; 8];
+        let mut payload = Vec::new();
+        let (mut reg_id, mut wm_base_id, mut canvas_mgr_id) = (None, None, None);
+        let mut xdg_surfaces = Vec::new();
+        while server.read_exact(&mut header).is_ok() {
+            let object = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
+            let word = u32::from_ne_bytes([header[4], header[5], header[6], header[7]]);
+            let size = (word >> 16) as usize;
+            let opcode = word & 0xFFFF;
+            if size < 8 {
+                break;
+            }
+            payload.resize(size - 8, 0);
+            if server.read_exact(&mut payload).is_err() {
+                break;
+            }
+            if object == 1 && opcode == 1 && payload.len() >= 4 {
+                let reg = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                reg_id = Some(reg);
+                super::write_wl_global(&mut server, reg, 1, "wl_compositor", 4);
+                super::write_wl_global(&mut server, reg, 2, "xdg_wm_base", 3);
+                super::write_wl_global(
+                    &mut server,
+                    reg,
+                    3,
+                    "meridian_canvas_manager_v1",
+                    meridian_canvas::WIRE_PROTOCOL_VERSION,
+                );
+                super::write_wl_global(&mut server, reg, 4, "wl_seat", 5);
+            } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+                let cb = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let mut reply = Vec::with_capacity(24);
+                reply.extend_from_slice(&cb.to_ne_bytes());
+                reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+                reply.extend_from_slice(&0_u32.to_ne_bytes());
+                reply.extend_from_slice(&1_u32.to_ne_bytes());
+                reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+                reply.extend_from_slice(&cb.to_ne_bytes());
+                let _ = server.write_all(&reply);
+            } else if Some(object) == reg_id && opcode == 0 && payload.len() >= 8 {
+                let name = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let tail = payload.len() - 4;
+                let new_id = u32::from_ne_bytes(payload[tail..].try_into().expect("id"));
+                if name == 2 {
+                    wm_base_id = Some(new_id);
+                } else if name == 3 {
+                    canvas_mgr_id = Some(new_id);
+                }
+            } else if Some(object) == wm_base_id && opcode == 2 && payload.len() >= 4 {
+                xdg_surfaces.push(u32::from_ne_bytes(payload[..4].try_into().expect("xdg")));
+            } else if xdg_surfaces.contains(&object) && opcode == 2 && payload.len() >= 4 {
+                let popup_id = u32::from_ne_bytes(payload[..4].try_into().expect("popup"));
+                if let Some((w, h)) = popup_size {
+                    let mut pcfg = Vec::with_capacity(24);
+                    pcfg.extend_from_slice(&popup_id.to_ne_bytes());
+                    pcfg.extend_from_slice(&(24_u32 << 16).to_ne_bytes());
+                    pcfg.extend_from_slice(&0_i32.to_ne_bytes());
+                    pcfg.extend_from_slice(&0_i32.to_ne_bytes());
+                    pcfg.extend_from_slice(&w.to_ne_bytes());
+                    pcfg.extend_from_slice(&h.to_ne_bytes());
+                    let _ = server.write_all(&pcfg);
+                    let mut scfg = Vec::with_capacity(12);
+                    scfg.extend_from_slice(&object.to_ne_bytes());
+                    scfg.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+                    scfg.extend_from_slice(&1_u32.to_ne_bytes());
+                    let _ = server.write_all(&scfg);
+                }
+            } else if Some(object) == canvas_mgr_id && opcode == 1 && payload.len() >= 4 {
+                let canvas_id = u32::from_ne_bytes(payload[..4].try_into().expect("canvas"));
+                if let Some(light) = behind_light {
+                    let mut behind = Vec::with_capacity(12);
+                    behind.extend_from_slice(&canvas_id.to_ne_bytes());
+                    behind.extend_from_slice(&((12_u32 << 16) | 3).to_ne_bytes());
+                    behind.extend_from_slice(&light.to_ne_bytes());
+                    let _ = server.write_all(&behind);
+                }
+            }
+        }
+    });
+    (client, thread)
+}
+
+#[test]
+fn builtin_text_context_menu_restyles_to_measured_backdrop_matching_base_style() {
+    use std::time::Instant;
+
+    use meridian_style::{Choices, Scheme, Style, Tier};
+
+    use crate::{
+        Paint, WidgetLayout,
+        app::{Drawn, Popup},
+        display::Display,
+        draw::drawn,
+        input::{self, ContextMenuOpen, Secondary},
+        surface::{Parent, WindowOptions, WindowSurface},
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, server) = spawn_glass_popup_stub(None, Some(245));
+    let display = Display::from_socket(client).expect("display");
+    let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+
+    // Base style is Light (dark ink). Parent flipped over dark media to white ink.
+    let base_style = Style::new(Choices {
+        scheme: Scheme::Light,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let flipped_style = base_style.for_glass_polarity(false);
+    assert!(base_style.glass_dark_ink());
+    assert!(!flipped_style.glass_dark_ink());
+
+    let mut view: crate::View<()> = crate::entry("hello").min_size(180.0, 36.0).into();
+    view.in_style(&flipped_style);
+    let mut root = drawn(view, 240.0, 80.0);
+    let Some(Secondary::TextMenu(anchor, local)) = input::secondary(&root, 40.0, 18.0) else {
+        panic!("expected text menu secondary hit on entry");
+    };
+
+    let mut drawn_state = Drawn::default();
+    assert!(root.open_text_context_menu(
+        ContextMenuOpen {
+            id: anchor,
+            local,
+            keyed: false,
+            touch: None,
+            builtin_text: true,
+        },
+        &drawn_state.text_actions,
+        Some(&flipped_style),
+    ));
+
+    let popover = crate::app::drawn::popover(&mut root, anchor).expect("text context menu");
+    let white_ink = flipped_style.app_glass_surface(Tier::Menu).foreground;
+    let dark_ink = base_style.app_glass_surface(Tier::Menu).foreground;
+    assert_eq!(popover.root.look.foreground, Some(Paint::Color(white_ink)));
+
+    let mut popup = Popup::new(
+        anchor,
+        dummy_placement(),
+        popover,
+        (&display, Parent::Window(&window)),
+        None,
+        false,
+    );
+    popup.glass_gauged = Some((0.0, 0.0, 180.0, 120.0));
+    display.roundtrip();
+    drawn_state.popups.push(popup);
+
+    let mut shown = test_window_shown(window, root, drawn_state);
+    let _ = crate::app::glass::poll_shown_glass(&mut shown, &base_style, Instant::now());
+
+    let restyled =
+        crate::app::drawn::popover(&mut shown.root, anchor).expect("text context menu stays open");
+    assert_eq!(
+        restyled.root.look.foreground,
+        Some(Paint::Color(dark_ink)),
+        "builtin text menu seeded from flipped parent must restyle when popup backdrop matches base_style"
+    );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn tooltip_restyles_on_live_polarity_flip_without_pointer_rest() {
+    use std::time::Instant;
+
+    use meridian_style::{Choices, Scheme, Style, Tier};
+
+    use crate::{
+        Paint, WidgetAccess, WidgetLayout,
+        app::{Drawn, Popup},
+        display::Display,
+        draw::drawn,
+        surface::{Parent, WindowOptions, WindowSurface},
+        tree::Rest,
+        view::empty,
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, server) = spawn_glass_popup_stub(None, Some(245));
+    let display = Display::from_socket(client).expect("display");
+    let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+
+    let base_style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+    let mut view = empty::<()>().min_size(100.0, 40.0).tooltip("Hint");
+    view.in_style(&base_style);
+    let mut root = drawn(view, 100.0, 40.0);
+    let anchor = crate::input::id_of(&root).expect("tooltip anchor");
+    root.rest = Some(Rest::Long);
+    super::super::tooltips(&mut root, &base_style);
+
+    let mut drawn_state = Drawn::default();
+    assert!(!drawn_state.fingers.rests());
+    let tooltip = root.tooltip.as_mut().expect("tooltip built");
+    let dark_ink = base_style
+        .for_glass_polarity(true)
+        .app_glass_surface(Tier::Menu)
+        .foreground;
+    assert_ne!(tooltip.root.look.foreground, Some(Paint::Color(dark_ink)));
+
+    let mut popup = Popup::new(
+        anchor,
+        dummy_placement(),
+        tooltip,
+        (&display, Parent::Window(&window)),
+        None,
+        false,
+    );
+    popup.glass_gauged = Some((0.0, 0.0, 80.0, 32.0));
+    display.roundtrip();
+    drawn_state.popups.push(popup);
+
+    let mut shown = test_window_shown(window, root, drawn_state);
+    let _ = crate::app::glass::poll_shown_glass(&mut shown, &base_style, Instant::now());
+
+    let tooltip = shown.root.tooltip.as_ref().expect("tooltip stays open");
+    assert_eq!(
+        tooltip.root.look.foreground,
+        Some(Paint::Color(dark_ink)),
+        "open tooltip must restyle on live backdrop polarity flip even when fingers.rests() is false"
+    );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn draw_popover_stages_popup_gauge_atomically_on_draw() {
+    use std::time::Instant;
+
+    use meridian_style::{Choices, Scheme, Style};
+    use meridian_text::Typesetter;
+
+    use crate::{
+        WidgetLayout,
+        app::{Drawn, Popup, glass::GlassProbe},
+        display::Display,
+        draw::drawn,
+        surface::{Parent, WindowOptions, WindowSurface},
+        tree::Place,
+        view::empty,
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, server) = spawn_glass_popup_stub(Some((120, 60)), None);
+    let display = Display::from_socket(client).expect("display");
+    let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+    let style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+
+    let mut root_view = empty::<()>().min_size(100.0, 40.0);
+    root_view.in_style(&style);
+    let mut root = drawn(root_view, 400.0, 300.0);
+    let anchor = crate::input::id_of(&root).expect("anchor");
+
+    let mut card = crate::menu_card(empty::<()>().min_size(120.0, 60.0));
+    card.in_style(&style);
+    let mut popover = dismissible_popover((), false);
+    popover.root = crate::tree::Node::new(card);
+    root.popover = Some(Box::new(popover));
+    root.sum();
+
+    let mut drawn_state = Drawn::default();
+    let mut popup = Popup::new(
+        anchor,
+        dummy_placement(),
+        root.popover.as_mut().expect("popover"),
+        (&display, Parent::Window(&window)),
+        None,
+        false,
+    );
+    popup.glass_probe = GlassProbe::Done;
+    display.roundtrip();
+    drawn_state.popups.push(popup);
+
+    let mut typesetter = Typesetter::default();
+    drawn_state.popovers(
+        Some(Parent::Window(&window)),
+        Place {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 300.0,
+        },
+        1.0,
+        Instant::now(),
+        &mut root,
+        &display,
+        &mut typesetter,
+        &style,
+    );
+
+    assert!(
+        drawn_state.popups[0].glass_gauged.is_some(),
+        "draw_popover must stage popup glass gauge atomically via draw_with_gauge"
+    );
+
+    drop(drawn_state);
+    drop(window);
+    drop(display);
+    server.join().expect("server thread");
+}

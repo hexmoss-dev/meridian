@@ -369,7 +369,7 @@ fn static_behind_window_sidebar_skips_reblur_when_adjacent_page_scrolls() {
 }
 
 #[test]
-fn outward_bend_preserves_outward_reach_on_unattached_edges_only() {
+fn inward_bevel_samples_edge_spill_on_unattached_edges_only() {
     let shape = Placed {
         rect: Rectangle::new((200.0, 200.0).into(), (400.0, 100.0).into()),
         radii: [0.0; 4],
@@ -378,13 +378,9 @@ fn outward_bend_preserves_outward_reach_on_unattached_edges_only() {
         scale: 1.75,
         at_edge: [true, false, false, true],
     };
-    let outward = outward_sample(&shape, 0.5, Bend::Outward);
-    let reach_out = shape.bend_reach(0.5, Bend::Outward);
-    assert_eq!(outward, [0, reach_out, reach_out, 0]);
-
-    let inward = outward_sample(&shape, 0.5, Bend::Inward);
+    let inward = outward_sample(&shape, 0.5);
     assert_eq!(inward, [0, 9, 9, 0]);
-    assert!(inward[2] < shape.bend_reach(0.5, Bend::Inward));
+    assert!(inward[2] < shape.bend_reach(0.5));
 }
 
 #[test]
@@ -1093,14 +1089,8 @@ fn clarity_slider_drag_updates_pyramid_lod_in_place_without_reallocating_backdro
             ),
         ];
         let optics = GlassOptics {
-            shell: Optics {
-                clarity,
-                ..Optics::default()
-            },
-            app: Optics {
-                clarity,
-                ..Optics::default()
-            },
+            shell: Optics { clarity },
+            app: Optics { clarity },
         };
         glaze_all(
             renderer,
@@ -1345,25 +1335,12 @@ fn assert_shell_bars_clear_maximized_window(
         scale,
         at_edge: [false; 4],
     };
-    let refraction = optics.refraction as f32;
-    let bar_needed = needed_area_clipped(
-        &[bar_placed],
-        None,
-        None,
-        blur_reach,
-        (refraction, Bend::Inward),
-        whole,
-    )
-    .expect("bar needed");
-    let dock_needed = needed_area_clipped(
-        &[dock_placed],
-        None,
-        None,
-        blur_reach,
-        (refraction, Bend::Inward),
-        whole,
-    )
-    .expect("dock needed");
+    let refraction = optics.refraction();
+    let bar_needed = needed_area_clipped(&[bar_placed], None, None, blur_reach, refraction, whole)
+        .expect("bar needed");
+    let dock_needed =
+        needed_area_clipped(&[dock_placed], None, None, blur_reach, refraction, whole)
+            .expect("dock needed");
     assert!(
         !bar_needed.overlaps(win_rect),
         "scale={scale}: Top Bar needed {bar_needed:?} must clear maximized window {win_rect:?}"
@@ -1371,19 +1348,6 @@ fn assert_shell_bars_clear_maximized_window(
     assert!(
         !dock_needed.overlaps(win_rect),
         "scale={scale}: Dock needed {dock_needed:?} must clear maximized window {win_rect:?}"
-    );
-    let bar_outward = needed_area_clipped(
-        &[bar_placed],
-        None,
-        None,
-        blur_reach,
-        (refraction, Bend::Outward),
-        whole,
-    )
-    .expect("bar outward needed");
-    assert!(
-        bar_outward.size.h > bar_needed.size.h,
-        "scale={scale}: Bend::Outward must retain full outward reach"
     );
 }
 

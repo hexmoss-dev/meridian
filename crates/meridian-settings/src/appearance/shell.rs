@@ -62,21 +62,10 @@ impl Appearance {
                 (0.0, 1.0),
             )
             .enabled(glass.apps),
-            config::live_scale::<groups::Glass, _>(
-                ui,
-                |glass| &mut glass.apps_refraction,
-                "glass-apps-refraction",
-                tr!("app-refraction"),
-                tr!("how-far-the-edges-of-glass"),
-                (0.0, 1.0),
-            )
-            .enabled(glass.apps),
         ]
     }
 
-    fn shell_glass_rows(ui: &Ui, glass: &groups::Glass) -> [View<Shown>; 5] {
-        let refraction_active = glass.enabled
-            && (glass.refraction > 0.0 || (glass.apps && glass.apps_refraction > 0.0));
+    fn shell_glass_rows(ui: &Ui, glass: &groups::Glass) -> [View<Shown>; 3] {
         [
             config::live_scale::<groups::Glass, _>(
                 ui,
@@ -87,22 +76,6 @@ impl Appearance {
                 (0.0, 1.0),
             )
             .enabled(glass.enabled),
-            config::live_scale::<groups::Glass, _>(
-                ui,
-                |glass| &mut glass.refraction,
-                "glass-refraction",
-                tr!("refraction"),
-                tr!("how-far-the-edges-of-glass"),
-                (0.0, 1.0),
-            )
-            .enabled(glass.enabled),
-            config::switch::<groups::Glass>(
-                |glass| &mut glass.refraction_outward,
-                "glass-refraction-outward",
-                tr!("bend-outward"),
-                tr!("the-edges-show-what-lies-just"),
-            )
-            .enabled(refraction_active),
             config::switch::<groups::Glass>(
                 |glass| &mut glass.tint,
                 "glass-tint",

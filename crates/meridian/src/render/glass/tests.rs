@@ -3,6 +3,7 @@ mod backdrop;
 mod baking;
 mod clustering;
 mod panels;
+mod panels_adaptive;
 mod resize;
 
 use super::*;

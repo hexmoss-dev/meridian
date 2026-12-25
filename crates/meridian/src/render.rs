@@ -280,6 +280,7 @@ struct Painter<'a> {
     covered_frames: Vec<(Rectangle<f64, Logical>, f64)>,
     promoted_popups: Vec<WlSurface>,
     placed_glyphs: Vec<text::Placed>,
+    panel_polarities: Option<&'a crate::glass::PanelPolarities>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -334,7 +335,16 @@ impl<'a> Painter<'a> {
             covered_frames: Vec::new(),
             promoted_popups: Vec::new(),
             placed_glyphs: Vec::new(),
+            panel_polarities: None,
         }
+    }
+
+    pub(super) fn adaptive_glass(&self, id: Id) -> crate::glass::CardGlass {
+        let polarity = self.panel_polarities.map_or_else(
+            || if self.look.shell_is_dark() { 0.0 } else { 1.0 },
+            |polarities| polarities.polarity(id, self.look, self.now),
+        );
+        crate::glass::CardGlass::adaptive(self.look, polarity)
     }
 
     fn rounded(&self, radius: f64) -> f64 {
@@ -420,6 +430,29 @@ impl<'a> Painter<'a> {
         color: [f32; 4],
         alpha: f32,
     ) {
+        self.text_with_shadow(text, at, stretch, color, false, alpha);
+    }
+
+    fn text_on_glass(
+        &mut self,
+        text: &Text,
+        at: Point<f64, Logical>,
+        stretch: (f64, f64),
+        color: [f32; 4],
+        alpha: f32,
+    ) {
+        self.text_with_shadow(text, at, stretch, color, true, alpha);
+    }
+
+    fn text_with_shadow(
+        &mut self,
+        text: &Text,
+        at: Point<f64, Logical>,
+        stretch: (f64, f64),
+        color: [f32; 4],
+        on_glass: bool,
+        alpha: f32,
+    ) {
         let bounds = self.place.area.unwrap_or_else(|| {
             Rectangle::new(
                 (-EVERYWHERE, -EVERYWHERE).into(),
@@ -428,10 +461,11 @@ impl<'a> Painter<'a> {
         });
         let across = self.place.scale.x * stretch.0;
         let down = self.place.scale.y * stretch.1;
+        let straight_color = straight(color);
         self.placed_glyphs.clear();
         for run in &text.runs {
             let glyphs = text::Run {
-                foreground: straight(color),
+                foreground: straight_color,
                 face: &run.face,
                 ppem: run.size * down,
                 stretch: across / down,
@@ -457,10 +491,25 @@ impl<'a> Painter<'a> {
                 Err(_) => {}
             }
         }
+        let shadow = on_glass
+            .then(|| {
+                meridian_renderer::ink_shadow::InkShadow::for_ink(
+                    straight_color,
+                    across.min(down),
+                    self.target,
+                )
+            })
+            .flatten();
         let color = self.target.color(color);
         let mut pieces = text.pieces.borrow_mut();
         let first = self.elements.len();
-        text::drawn(&self.placed_glyphs, color, &mut pieces, &mut self.elements);
+        meridian_renderer::ink_shadow::drawn_text(
+            &self.placed_glyphs,
+            color,
+            shadow,
+            &mut pieces,
+            &mut self.elements,
+        );
         for element in &mut self.elements[first..] {
             element.alpha *= alpha;
         }
@@ -492,6 +541,28 @@ impl<'a> Painter<'a> {
             texture,
             (area, self.place.scale),
             color,
+            alpha,
+        ));
+    }
+
+    fn icon_on_glass(
+        &mut self,
+        id: Id,
+        texture: Texture,
+        area: Rectangle<f64, Logical>,
+        color: [f32; 4],
+        alpha: f32,
+    ) {
+        let scale = self.place.scale.x.min(self.place.scale.y);
+        let shadow =
+            meridian_renderer::ink_shadow::InkShadow::for_ink(straight(color), scale, self.target);
+        let color = self.target.color(color);
+        self.elements.push(titlebar::icon_with_shadow(
+            id,
+            texture,
+            (area, self.place.scale),
+            color,
+            shadow,
             alpha,
         ));
     }

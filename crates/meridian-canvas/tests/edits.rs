@@ -1453,7 +1453,7 @@ fn glass_pane_rejects_unknown_flags_and_clamps_out_of_bounds_frost() {
 #[test]
 fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
     const {
-        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 15);
+        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 16);
     }
     let mut tags: Vec<u8> = every_kind()
         .iter()
