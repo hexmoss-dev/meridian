@@ -71,7 +71,7 @@ impl Requests<ZwpPrimarySelectionDeviceManagerV1> for Manager {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         _resource: &ZwpPrimarySelectionDeviceManagerV1,
         request: zwp_primary_selection_device_manager_v1::Request,
         display: &DisplayHandle,
@@ -82,8 +82,17 @@ impl Requests<ZwpPrimarySelectionDeviceManagerV1> for Manager {
                 data_init.init(id, Offered::default());
             }
             zwp_primary_selection_device_manager_v1::Request::GetDevice { id, seat: _ } => {
-                let device = data_init.init(id, PrimaryDevice);
                 let selections = &mut state.selections;
+                if !super::can_register_device(&selections.primary_devices, client) {
+                    tracing::warn!(
+                        per_client = super::MAX_DEVICES_PER_CLIENT,
+                        total = super::MAX_DEVICES,
+                        "primary selection device limit reached"
+                    );
+                    data_init.init(id, PrimaryDevice(false));
+                    return;
+                }
+                let device = data_init.init(id, PrimaryDevice(true));
                 if selections.focused(&device) {
                     offer_selection(display, &device, &selections.primary);
                 }
@@ -95,7 +104,7 @@ impl Requests<ZwpPrimarySelectionDeviceManagerV1> for Manager {
 }
 
 #[derive(Debug)]
-struct PrimaryDevice;
+struct PrimaryDevice(bool);
 
 impl Requests<ZwpPrimarySelectionDeviceV1> for PrimaryDevice {
     fn request(
@@ -109,7 +118,10 @@ impl Requests<ZwpPrimarySelectionDeviceV1> for PrimaryDevice {
     ) {
         if let zwp_primary_selection_device_v1::Request::SetSelection { source, serial } = request {
             // Only the client with the keyboard, for input it was sent.
-            if !state.selections.focused(resource) || !serials::sent(resource, serial.into()) {
+            if !self.0
+                || !state.selections.focused(resource)
+                || !serials::sent(resource, serial.into())
+            {
                 if let Some(source) = source {
                     source.cancelled();
                 }
@@ -134,10 +146,12 @@ impl Requests<ZwpPrimarySelectionDeviceV1> for PrimaryDevice {
         _client: ClientId,
         resource: &ZwpPrimarySelectionDeviceV1,
     ) {
-        state
-            .selections
-            .primary_devices
-            .retain(|device| device != resource);
+        if self.0 {
+            state
+                .selections
+                .primary_devices
+                .retain(|device| device != resource);
+        }
     }
 }
 

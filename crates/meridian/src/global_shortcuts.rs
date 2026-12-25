@@ -16,6 +16,11 @@ use crate::{
     state::State,
 };
 
+// 256 bytes matches the portal trigger limit and covers valid modifier and keysym names.
+const MAX_ACCELERATOR_BYTES: usize = 256;
+// 256 covers global shortcuts across active apps while bounding per-keypress lookup scans.
+const MAX_BOUND_SHORTCUTS: usize = 256;
+
 #[derive(Debug, Default)]
 pub struct GlobalShortcuts {
     bound: Vec<Bound>,
@@ -70,6 +75,20 @@ impl GlobalShortcuts {
 
 impl State {
     fn bind_global_shortcut(&mut self, resource: MeridianShortcutV1, accelerator: &str) {
+        if accelerator.len() > MAX_ACCELERATOR_BYTES {
+            tracing::warn!(
+                len = accelerator.len(),
+                limit = MAX_ACCELERATOR_BYTES,
+                "global shortcut accelerator length limit exceeded"
+            );
+            resource.refused();
+            return;
+        }
+        if self.global_shortcuts.bound.len() >= MAX_BOUND_SHORTCUTS {
+            tracing::warn!(limit = MAX_BOUND_SHORTCUTS, "global shortcut limit reached");
+            resource.refused();
+            return;
+        }
         let free =
             parse_accelerator(accelerator).filter(|&(modifiers, keysym)| {
                 let typing = keysym.key_char().is_some()
@@ -172,3 +191,6 @@ impl Requests<MeridianShortcutV1> for Shortcut {
             .retain(|(_, pressed)| pressed.id() != resource.id());
     }
 }
+
+#[cfg(test)]
+mod tests;

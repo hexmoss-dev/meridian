@@ -38,6 +38,14 @@ use crate::{
 const VERSION: u32 = 2;
 const INHIBIT_VERSION: u32 = 1;
 const GLOBAL_INHIBIT_VERSION: u32 = 1;
+// 64 covers multi-window clients and video players while isolating per-client idle inhibitor state.
+const MAX_INHIBITORS_PER_CLIENT: usize = 64;
+// 256 covers concurrent clients inhibiting idle while bounding per-input scans.
+const MAX_INHIBITORS: usize = 256;
+// 64 covers privileged session services holding idle off while bounding per-input checks.
+const MAX_GLOBAL_INHIBITORS: usize = 64;
+// 64 covers privileged idle watchers while bounding per-input notification loops.
+const MAX_NOTIFICATIONS: usize = 64;
 
 #[derive(Debug)]
 pub struct Idle {
@@ -74,6 +82,7 @@ struct Watch {
     input_only: bool,
     asked: Instant,
     idle: AtomicBool,
+    active: bool,
 }
 
 impl State {
@@ -101,8 +110,12 @@ impl State {
                 .idle
                 .inhibitors
                 .iter()
-                .filter_map(|inhibitor| inhibitor.data::<Inhibitor>())
-                .any(|inhibitor| inhibitor.0.is_alive() && self.on_screen(&inhibitor.0))
+                .filter_map(|inhibitor| {
+                    inhibitor
+                        .data::<Inhibitor>()
+                        .and_then(|inhibitor| inhibitor.0.as_ref())
+                })
+                .any(|surface| surface.is_alive() && self.on_screen(surface))
         {
             self.idle.held = Some(now);
         }
@@ -202,14 +215,36 @@ impl Requests<ZwpIdleInhibitManagerV1> for Inhibitors {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         _resource: &ZwpIdleInhibitManagerV1,
         request: zwp_idle_inhibit_manager_v1::Request,
         _display: &DisplayHandle,
         data_init: &mut DataInit<'_, State>,
     ) {
         if let zwp_idle_inhibit_manager_v1::Request::CreateInhibitor { id, surface } = request {
-            let inhibitor = data_init.init(id, Inhibitor(surface));
+            let client_id = client.id();
+            let per_client = state
+                .idle
+                .inhibitors
+                .iter()
+                .filter(|existing| {
+                    existing
+                        .client()
+                        .is_some_and(|owner| owner.id() == client_id)
+                })
+                .count();
+            if state.idle.inhibitors.len() >= MAX_INHIBITORS
+                || per_client >= MAX_INHIBITORS_PER_CLIENT
+            {
+                tracing::warn!(
+                    per_client = MAX_INHIBITORS_PER_CLIENT,
+                    total = MAX_INHIBITORS,
+                    "idle inhibitor limit reached"
+                );
+                data_init.init(id, Inhibitor(None));
+                return;
+            }
+            let inhibitor = data_init.init(id, Inhibitor(Some(surface)));
             state.idle.inhibitors.push(inhibitor);
             state.tell_idle();
         }
@@ -217,7 +252,7 @@ impl Requests<ZwpIdleInhibitManagerV1> for Inhibitors {
 }
 
 #[derive(Debug)]
-struct Inhibitor(WlSurface);
+struct Inhibitor(Option<WlSurface>);
 
 impl Requests<ZwpIdleInhibitorV1> for Inhibitor {
     fn request(
@@ -232,14 +267,20 @@ impl Requests<ZwpIdleInhibitorV1> for Inhibitor {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwpIdleInhibitorV1) {
-        if self.0.is_alive() && state.on_screen(&self.0) {
-            state.idle.held = Some(Instant::now());
-        }
+        let Some(surface) = &self.0 else {
+            return;
+        };
+        let before = state.idle.inhibitors.len();
         state
             .idle
             .inhibitors
             .retain(|inhibitor| inhibitor != resource);
-        state.tell_idle();
+        if state.idle.inhibitors.len() < before {
+            if surface.is_alive() && state.on_screen(surface) {
+                state.idle.held = Some(Instant::now());
+            }
+            state.tell_idle();
+        }
     }
 }
 
@@ -274,7 +315,15 @@ impl Requests<MeridianIdleInhibitV1> for GlobalInhibitors {
         data_init: &mut DataInit<'_, State>,
     ) {
         if let meridian_idle_inhibit_v1::Request::Inhibit { id } = request {
-            let inhibitor = data_init.init(id, GlobalInhibitor);
+            if state.idle.global_inhibitors.len() >= MAX_GLOBAL_INHIBITORS {
+                tracing::warn!(
+                    limit = MAX_GLOBAL_INHIBITORS,
+                    "global idle inhibitor limit reached"
+                );
+                data_init.init(id, GlobalInhibitor(false));
+                return;
+            }
+            let inhibitor = data_init.init(id, GlobalInhibitor(true));
             state.idle.global_inhibitors.push(inhibitor);
             state.tell_idle();
         }
@@ -282,7 +331,7 @@ impl Requests<MeridianIdleInhibitV1> for GlobalInhibitors {
 }
 
 #[derive(Debug)]
-struct GlobalInhibitor;
+struct GlobalInhibitor(bool);
 
 impl Requests<MeridianIdleInhibitorV1> for GlobalInhibitor {
     fn request(
@@ -297,12 +346,18 @@ impl Requests<MeridianIdleInhibitorV1> for GlobalInhibitor {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &MeridianIdleInhibitorV1) {
-        state.idle.held = Some(Instant::now());
+        if !self.0 {
+            return;
+        }
+        let before = state.idle.global_inhibitors.len();
         state
             .idle
             .global_inhibitors
             .retain(|inhibitor| inhibitor != resource);
-        state.tell_idle();
+        if state.idle.global_inhibitors.len() < before {
+            state.idle.held = Some(Instant::now());
+            state.tell_idle();
+        }
     }
 }
 
@@ -348,6 +403,7 @@ impl Requests<ExtIdleNotifierV1> for Notifier {
             }
             _ => return,
         };
+        let active = state.idle.notifications.len() < MAX_NOTIFICATIONS;
         let notification = data_init.init(
             id,
             Watch {
@@ -355,8 +411,13 @@ impl Requests<ExtIdleNotifierV1> for Notifier {
                 input_only,
                 asked: Instant::now(),
                 idle: AtomicBool::new(false),
+                active,
             },
         );
+        if !active {
+            tracing::warn!(limit = MAX_NOTIFICATIONS, "idle notification limit reached");
+            return;
+        }
         state.idle.notifications.push(notification);
         state.tell_idle();
     }
@@ -375,9 +436,14 @@ impl Requests<ExtIdleNotificationV1> for Watch {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtIdleNotificationV1) {
-        state
-            .idle
-            .notifications
-            .retain(|notification| notification != resource);
+        if self.active {
+            state
+                .idle
+                .notifications
+                .retain(|notification| notification != resource);
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -69,6 +69,15 @@ fn keys_that_type_or_are_taken_are_refused() {
 }
 
 #[test]
+fn oversized_accelerators_are_refused() {
+    let session = Session::start();
+    let mut shortcuts = Shortcuts::connect(session.connect());
+    let oversized = format!("{}F14", "<Control>".repeat(29));
+    assert_eq!(shortcuts.bind(&oversized).1, Told::Refused);
+    assert_eq!(shortcuts.bind("F14").1, Told::Bound);
+}
+
+#[test]
 fn keys_given_back_reach_the_window_again() {
     let session = Session::start();
     let (client, window) = session.open_window(Solid::new("editor", 0xFFFFFF).with_input());
