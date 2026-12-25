@@ -73,6 +73,17 @@ impl Editing {
     pub(super) fn placed(&mut self, id: String, placed: Placed) {
         self.frames.insert(id, placed);
     }
+
+    pub(super) fn finish_drag(&mut self, phase: DragPhase) -> Option<Vec<(String, Size)>> {
+        match phase {
+            DragPhase::Ended => self.moving.take().map(|moving| moving.layout),
+            DragPhase::Refused => {
+                self.moving = None;
+                None
+            }
+            DragPhase::Began | DragPhase::Moved => None,
+        }
+    }
 }
 
 struct Moving {
@@ -355,8 +366,8 @@ impl Bars {
                 self.turn_at_side(drag.x);
             }
             DragPhase::Ended | DragPhase::Refused => {
-                if let Some(moving) = self.center.editing.moving.take() {
-                    super::Center::keep(&moving.layout);
+                if let Some(layout) = self.center.editing.finish_drag(drag.phase) {
+                    super::Center::keep(&layout);
                 }
             }
         }
@@ -608,3 +619,6 @@ fn badged(name: &str, tooltip: String, pressed: Event, shown: bool) -> View<Mess
     };
     badge.animate(BADGE_FADE).into()
 }
+
+#[cfg(test)]
+mod tests;
