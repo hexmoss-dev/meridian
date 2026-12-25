@@ -575,8 +575,8 @@ impl<M: Clone + 'static> Playback<M> {
     }
 
     /// The pill, `height` tall, as `look` and where it is say: the cover,
-    /// the song and the artist sliding when too long, and the bars, on the
-    /// cover's color.
+    /// the song and the artist sliding while playing when too long, and the
+    /// bars, on the cover's color.
     pub fn pill(&self, look: Look, size: Size, height: f32) -> View<M> {
         let playing = self.playing.as_ref();
         let title = playing.map_or_else(|| tr!("not-playing"), |playing| playing.title.clone());
@@ -588,23 +588,7 @@ impl<M: Clone + 'static> Playback<M> {
         let cover_size = (height - inset).max(0.0);
         let rounding = meridian_toolkit::style::control_radius;
         let cover = self.cover_view(cover_size, rounding(cover_size), cover_size / 2.0);
-        let words = match size {
-            Size::Bar => {
-                let mut line = vec![label(title).font(Font::HEADING)];
-                if !artist.is_empty() {
-                    line.push(label(format!("· {artist}")).opacity(DIM));
-                }
-                marquee(row(line).spacing(LINE_SPACING), widest)
-            }
-            Size::Dock => {
-                let line = |line: View<M>| marquee(line, widest).align(Align::Start, Align::Center);
-                let mut lines = vec![line(label(title).font(Font::HEADING).into())];
-                if !artist.is_empty() {
-                    lines.push(line(label(artist).font(Font::SMALL).opacity(DIM).into()));
-                }
-                column(lines).into()
-            }
-        };
+        let words = pill_words(&title, artist, size, widest, self.is_playing());
         let mut parts = vec![
             cover.align(Align::Start, Align::Center),
             words.align(Align::Start, Align::Center),
@@ -855,6 +839,85 @@ impl<M> Drop for Playback<M> {
     }
 }
 
+fn pill_label<M: 'static>(
+    text: impl Into<String>,
+    font: Option<Font>,
+    dim: bool,
+    widest: f32,
+    playing: bool,
+) -> View<M> {
+    let mut view = label(text);
+    if let Some(font) = font {
+        view = view.font(font);
+    }
+    if dim {
+        view = view.opacity(DIM);
+    }
+    if !playing {
+        view = view.ellipsize().max_text_width(widest);
+    }
+    view.into()
+}
+
+fn pill_line<M: 'static>(line: View<M>, widest: f32, playing: bool) -> View<M> {
+    if playing {
+        marquee(line, widest)
+    } else {
+        line.max_width(widest)
+    }
+}
+
+fn pill_words<M: 'static>(
+    title: &str,
+    artist: &str,
+    size: Size,
+    widest: f32,
+    playing: bool,
+) -> View<M> {
+    match size {
+        Size::Bar => {
+            let mut line = vec![pill_label(
+                title,
+                Some(Font::HEADING),
+                false,
+                widest,
+                playing,
+            )];
+            if !artist.is_empty() {
+                line.push(pill_label(
+                    format!("· {artist}"),
+                    None,
+                    true,
+                    widest,
+                    playing,
+                ));
+            }
+            pill_line(row(line).spacing(LINE_SPACING).into(), widest, playing)
+        }
+        Size::Dock => {
+            let line =
+                |line: View<M>| pill_line(line, widest, playing).align(Align::Start, Align::Center);
+            let mut lines = vec![line(pill_label(
+                title,
+                Some(Font::HEADING),
+                false,
+                widest,
+                playing,
+            ))];
+            if !artist.is_empty() {
+                lines.push(line(pill_label(
+                    artist,
+                    Some(Font::SMALL),
+                    true,
+                    widest,
+                    playing,
+                )));
+            }
+            column(lines).into()
+        }
+    }
+}
+
 fn bars<M: 'static>(size: Size, playing: bool) -> View<M> {
     let (count, width, room) = match size {
         Size::Bar => (4, 3.0, (18.0, 12.0)),
@@ -891,3 +954,6 @@ fn sines(index: usize) -> [Sine; 3] {
         }
     })
 }
+
+#[cfg(test)]
+mod tests;
