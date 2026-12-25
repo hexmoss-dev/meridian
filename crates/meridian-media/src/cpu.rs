@@ -60,9 +60,27 @@ fn is_supported_openh264_version(major: u32, minor: u32) -> bool {
     major == 2 && (3..=6).contains(&minor)
 }
 
-fn validate_openh264_library(path: &str) -> Result<(), String> {
+#[derive(Debug, thiserror::Error)]
+enum Openh264LoadError {
+    #[error(transparent)]
+    Library(#[from] libloading::Error),
+    #[error("unsupported OpenH264 ABI version {major}.{minor}")]
+    UnsupportedVersion { major: u32, minor: u32 },
+}
+
+fn check_openh264_version(version: Openh264Version) -> Result<(), Openh264LoadError> {
+    if !is_supported_openh264_version(version.major, version.minor) {
+        return Err(Openh264LoadError::UnsupportedVersion {
+            major: version.major,
+            minor: version.minor,
+        });
+    }
+    Ok(())
+}
+
+fn validate_openh264_library(path: &str) -> Result<(), Openh264LoadError> {
     // SAFETY: loading `libopenh264` has no unsafe static initialization side effects.
-    let library = unsafe { libloading::Library::new(path) }.map_err(|err| err.to_string())?;
+    let library = unsafe { libloading::Library::new(path) }?;
     for symbol in [
         b"WelsCreateSVCEncoder\0".as_slice(),
         b"WelsDestroySVCEncoder\0",
@@ -72,25 +90,17 @@ fn validate_openh264_library(path: &str) -> Result<(), String> {
         b"WelsGetCodecVersionEx\0",
     ] {
         // SAFETY: resolving a C symbol address without calling it.
-        unsafe { library.get::<*const c_void>(symbol) }.map_err(|err| err.to_string())?;
+        unsafe { library.get::<*const c_void>(symbol) }?;
     }
     // SAFETY: `WelsGetCodecVersionEx` fills a 4-`u32` `Openh264Version` struct.
     let version = unsafe {
         let get_version: libloading::Symbol<'_, unsafe extern "C" fn(*mut Openh264Version)> =
-            library
-                .get(b"WelsGetCodecVersionEx\0")
-                .map_err(|err| err.to_string())?;
+            library.get(b"WelsGetCodecVersionEx\0")?;
         let mut version = Openh264Version::default();
         get_version(&raw mut version);
         version
     };
-    if !is_supported_openh264_version(version.major, version.minor) {
-        return Err(format!(
-            "unsupported OpenH264 ABI version {}.{}",
-            version.major, version.minor
-        ));
-    }
-    Ok(())
+    check_openh264_version(version)
 }
 
 fn load_api_from(candidates: &[&str]) -> Result<OpenH264API, CpuError> {

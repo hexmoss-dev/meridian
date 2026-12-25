@@ -53,6 +53,44 @@ fn openh264_abi_and_soname_probe_validate_candidates() {
 }
 
 #[test]
+fn openh264_validation_returns_typed_load_errors() {
+    assert!(matches!(
+        validate_openh264_library("libopenh264-does-not-exist.so.99"),
+        Err(Openh264LoadError::Library(_))
+    ));
+    assert!(matches!(
+        validate_openh264_library("libc.so.6"),
+        Err(Openh264LoadError::Library(_))
+    ));
+
+    let unsupported = check_openh264_version(Openh264Version {
+        major: 2,
+        minor: 7,
+        revision: 0,
+        reserved: 0,
+    })
+    .unwrap_err();
+    assert!(matches!(
+        unsupported,
+        Openh264LoadError::UnsupportedVersion { major: 2, minor: 7 }
+    ));
+    assert_eq!(
+        unsupported.to_string(),
+        "unsupported OpenH264 ABI version 2.7"
+    );
+
+    assert!(
+        check_openh264_version(Openh264Version {
+            major: 2,
+            minor: 6,
+            revision: 0,
+            reserved: 0,
+        })
+        .is_ok()
+    );
+}
+
+#[test]
 fn vp9_software_fallback_encodes_and_emits_vpcc_config() {
     if !crate::vpx::available() {
         return;
