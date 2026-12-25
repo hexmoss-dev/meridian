@@ -1712,6 +1712,94 @@ fn window_snapshot_alone_skips_behind_window_sidebar_keeping_solid_opaque_fill()
 }
 
 #[test]
+fn window_snapshot_alone_respects_disabled_glass_and_active_only_filter() {
+    use meridian::control::Shot;
+
+    let behind = Behind::start();
+    let _window = sidebar_window(
+        &behind,
+        "alone-glass-parity",
+        vec![
+            (
+                2,
+                rect_node(0.0, 0.0, 500.0, 300.0, [0.12, 0.14, 0.18, 1.0]),
+            ),
+            (
+                3,
+                rect_node(220.0, 0.0, 140.0, 300.0, [0.90, 0.10, 0.10, 1.0]),
+            ),
+            (
+                4,
+                rect_node(360.0, 0.0, 140.0, 300.0, [0.10, 0.20, 0.90, 1.0]),
+            ),
+            (
+                5,
+                NodeData::Glass(Glass {
+                    rect: Rect {
+                        x: 310.0,
+                        y: 100.0,
+                        width: 100.0,
+                        height: 100.0,
+                    },
+                    radii: [16.0; 4],
+                    opacity: 1.0,
+                    contrast: Contrast::None,
+                    frost: 4,
+                    fade: 0.0,
+                    at_edge: [false; 4],
+                    behind_window: false,
+                }),
+            ),
+        ],
+    );
+    let info = behind
+        .session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "alone-glass-parity")
+        .unwrap();
+
+    // When desktop glass is disabled, Shot::WindowAlone must not frost the glass pill.
+    behind.session.change_settings(|desktop| {
+        desktop.glass = false;
+    });
+    behind.session.settle();
+    let off = behind.session.shot(Shot::WindowAlone(info.id));
+    let off_left = (off.width.cast_signed() - 500) / 2;
+    let off_top = (off.height.cast_signed() - 300) / 2;
+    let off_red = off.pixel(off_left + 356, off_top + 150);
+    let off_blue = off.pixel(off_left + 364, off_top + 150);
+    assert!(
+        off_red[0] > 200 && off_red[2] < 45 && off_blue[2] > 200 && off_blue[0] < 45,
+        "WindowAlone with desktop.glass=false must stay unblurred across red/blue seam: red={off_red:02x?}, blue={off_blue:02x?}"
+    );
+
+    // When glass_apps_active_only is enabled and another window is focused,
+    // Shot::WindowAlone on the unfocused window must also skip frosting.
+    let (_other_client, other) = behind
+        .session
+        .open_window(Solid::new("other", 0x202020).size(120, 120));
+    behind.session.change_settings(|desktop| {
+        desktop.glass = true;
+        desktop.glass_apps_active_only = true;
+    });
+    behind.session.focus(other.id);
+    behind.session.settle();
+    let inactive = behind.session.shot(Shot::WindowAlone(info.id));
+    let inactive_left = (inactive.width.cast_signed() - 500) / 2;
+    let inactive_top = (inactive.height.cast_signed() - 300) / 2;
+    let inactive_red = inactive.pixel(inactive_left + 356, inactive_top + 150);
+    let inactive_blue = inactive.pixel(inactive_left + 364, inactive_top + 150);
+    assert!(
+        inactive_red[0] > 200
+            && inactive_red[2] < 45
+            && inactive_blue[2] > 200
+            && inactive_blue[0] < 45,
+        "WindowAlone on unfocused window with glass_apps_active_only must stay unblurred: red={inactive_red:02x?}, blue={inactive_blue:02x?}"
+    );
+}
+
+#[test]
 fn unminimizing_behind_window_sidebar_fades_smoothly_from_solid_to_frosted() {
     use meridian::settings::{Animations, MinimizeEffect};
 

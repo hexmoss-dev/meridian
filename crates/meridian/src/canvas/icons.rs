@@ -189,21 +189,19 @@ fn collect_shown(
     shown
 }
 
-fn asking(states: &SurfaceData, likeliest: Option<f64>) -> Option<Asking> {
+fn asking(states: &SurfaceData, likeliest: Option<f64>, hold_shown: bool) -> Option<Asking> {
     let canvas = kept(states).borrow();
-    if canvas
+    let already_shown = canvas
         .as_ref()
-        .is_some_and(|canvas| matches!(canvas.model.content(), Content::Shown(_)))
-    {
+        .is_some_and(|canvas| matches!(canvas.model.content(), Content::Shown(_)));
+    let mut edits = states.cached_state.get::<Edits>();
+    let steps = &edits.pending().0;
+    if already_shown && !steps.iter().any(|step| matches!(step, Step::Bytes(_))) {
         return None;
     }
     let scale = fractional::preferred(states).or(likeliest)?;
     let initial = canvas.as_ref().map(|canvas| Arc::clone(&canvas.resources));
-    let pending = scan_pending_edits(
-        &states.cached_state.get::<Edits>().pending().0,
-        scale,
-        initial,
-    );
+    let pending = scan_pending_edits(steps, scale, initial);
     let tree = match canvas.as_ref() {
         _ if pending.fresh => None,
         Some(canvas) => Some(&canvas.model.tree),
@@ -218,7 +216,12 @@ fn asking(states: &SurfaceData, likeliest: Option<f64>) -> Option<Asking> {
         .size
         .unwrap_or_else(|| tree.map_or((0, 0), Tree::size));
     let showing = !pending.ended && root.is_some() && width > 0 && height > 0;
-    let shown = showing.then(|| collect_shown(tree, &pending.made, scale));
+    let shown = if already_shown {
+        (hold_shown && showing && !pending.made.is_empty())
+            .then(|| collect_shown(None, &pending.made, scale))
+    } else {
+        showing.then(|| collect_shown(tree, &pending.made, scale))
+    };
     Some(Asking {
         made: pending
             .made
@@ -239,7 +242,11 @@ pub(super) fn ask_for_icons_and_fonts(state: &mut State, surface: &WlSurface) {
     let likeliest = state
         .output_of(state.shell.pointer)
         .map(crate::outputs::Output::current_scale);
-    let Some(asking) = with_states(surface, |states| asking(states, likeliest)) else {
+    let hold_shown = !state
+        .shell
+        .window_by_surface(surface)
+        .is_some_and(crate::window::Window::resizing);
+    let Some(asking) = with_states(surface, |states| asking(states, likeliest, hold_shown)) else {
         return;
     };
     let theme = &state.shell.desktop.look.icon_theme;

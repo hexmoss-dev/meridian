@@ -46,11 +46,14 @@ impl State {
 
     pub(super) fn toplevel_unmapped(&mut self, toplevel: &Toplevel, parent: Option<&WlSurface>) {
         let surface = toplevel.wl_surface();
-        for window in &self.shell.windows {
+        for window in &mut self.shell.windows {
             if let Some(child) = window.toplevel()
                 && child.parent().as_ref() == Some(surface)
             {
                 child.set_parent(parent.cloned());
+                if parent.is_none() {
+                    window.orphaned = true;
+                }
             }
         }
     }

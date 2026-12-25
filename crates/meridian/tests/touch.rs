@@ -1830,6 +1830,7 @@ fn exclusive_layer_scratchpad_and_menus_suppress_edge_gestures() {
     overlay
         .heard()
         .wait_for("exclusive overlay drawn", |heard| *heard == Heard::Drawn);
+    probe.session.settle();
     let mark = overlay.heard().mark();
     rise(probe, 250.0);
     std::thread::sleep(Duration::from_millis(120));
@@ -1881,6 +1882,7 @@ fn exclusive_layer_scratchpad_and_menus_suppress_edge_gestures() {
     menu_client
         .heard()
         .wait_for("menu shown", |heard| *heard == Heard::PopupShown);
+    probe.session.settle();
     rise(probe, 250.0);
     std::thread::sleep(Duration::from_millis(120));
     probe.up(1);

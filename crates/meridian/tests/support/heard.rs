@@ -189,6 +189,11 @@ pub enum Heard {
     Left,
     /// A toplevel configure size received from the compositor.
     Configured(i32, i32),
+    /// Toplevel tiled and constrained state bits from a configure event.
+    ConfigureStates {
+        tiled: bool,
+        constrained: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

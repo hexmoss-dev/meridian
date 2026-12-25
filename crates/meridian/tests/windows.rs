@@ -1395,3 +1395,115 @@ fn window_menu_reports_can_maximize_for_fixed_bounded_and_resizable_windows() {
         assert_eq!(can_maximize, Some(expected), "case {index}: {latest:?}");
     }
 }
+
+#[test]
+fn floating_window_clears_constrained_states_and_tiled_window_sets_them() {
+    let session = Session::start();
+    let (client, win) = session.open_window(
+        Solid::new("constrained-test", 0xFF0000)
+            .with_input()
+            .decorations(Decorations::Client)
+            .size(360, 260),
+    );
+    let latest_states = |since: usize| {
+        client.heard().heard()[since..]
+            .iter()
+            .rev()
+            .find_map(|heard| match heard {
+                support::Heard::ConfigureStates { tiled, constrained } => {
+                    Some((*tiled, *constrained))
+                }
+                _ => None,
+            })
+    };
+    assert_eq!(
+        latest_states(0),
+        Some((true, false)),
+        "floating client-decorated window must set TILED for shadow suppression without CONSTRAINED"
+    );
+
+    let mark = client.heard().mark();
+    session.request(Request::Resize {
+        window: win.id,
+        width: 420,
+        height: 300,
+    });
+    session.settle();
+    assert_eq!(
+        latest_states(mark),
+        Some((true, false)),
+        "floating resize must keep CONSTRAINED cleared"
+    );
+
+    let mark = client.heard().mark();
+    session.chord(&["Super_L", "Left"]);
+    session.settle();
+    assert_eq!(
+        latest_states(mark),
+        Some((true, true)),
+        "tiled window must set CONSTRAINED states"
+    );
+
+    let mark = client.heard().mark();
+    session.chord(&["Super_L", "Down"]);
+    session.settle();
+    assert_eq!(
+        latest_states(mark),
+        Some((true, false)),
+        "untiling window must clear CONSTRAINED states"
+    );
+}
+
+#[test]
+fn floating_self_resize_clears_stale_asked_size_before_later_configures() {
+    let session = Session::start();
+    let (red_client, red) = session.open_window(
+        Solid::new("red", 0xFF0000)
+            .decorations(Decorations::Client)
+            .size(340, 260)
+            .resizing_on_keys(&[(500, 400)]),
+    );
+    let (_other_client, other) = session.open_window(
+        Solid::new("other", 0x0000FF)
+            .decorations(Decorations::Client)
+            .size(300, 200),
+    );
+    session.focus(red.id);
+    session.settle();
+
+    session.request(Request::Resize {
+        window: red.id,
+        width: 380,
+        height: 300,
+    });
+    session.settle();
+    assert_eq!(
+        (session.window(red.id).width, session.window(red.id).height),
+        (380, 300)
+    );
+
+    let resized = resized_by_itself(&session, red.id);
+    assert_eq!((resized.width, resized.height), (500, 400));
+
+    let mark = red_client.heard().mark();
+    session.focus(other.id);
+    session.settle();
+    session.focus(red.id);
+    session.settle();
+
+    let configures: Vec<(i32, i32)> = red_client.heard().heard()[mark..]
+        .iter()
+        .filter_map(|heard| match heard {
+            support::Heard::Configured(width, height) => Some((*width, *height)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !configures.is_empty(),
+        "focus cycle must emit at least one configure"
+    );
+    assert!(
+        configures.iter().all(|&size| size == (0, 0)),
+        "later focus configures must not echo stale asked_size: {configures:?}"
+    );
+}

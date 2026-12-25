@@ -2407,3 +2407,67 @@ fn a_canvas_image_slot_swaps_sources_with_partial_damage() {
     session.settle();
     assert_eq!(session.screenshot().pixel(32, 32), [0, 0, 0xFF]);
 }
+
+#[test]
+fn already_shown_canvas_holds_commit_until_newly_added_icons_are_ready() {
+    let folder = tempfile::tempdir().unwrap();
+    let log = folder.path().join("pacing");
+    let session = Session::configured(|config| config.pacing_log = Some(log.clone()));
+    let mut painted = Painted::at_top_left(session.connect(), (200, 100));
+    painted.edit(&[
+        Edit::Size {
+            width: 200,
+            height: 100,
+        },
+        Edit::Node {
+            id: id(1),
+            node: group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: filled(rect(0.0, 0.0, 200.0, 100.0), GREEN),
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2)],
+        },
+        Edit::Root(Some(id(1))),
+    ]);
+    session.settle();
+    assert_eq!(session.screenshot().pixel(140, 40), [0, 0xFF, 0]);
+
+    painted.edit(&[
+        Edit::Node {
+            id: id(2),
+            node: filled(rect(120.0, 20.0, 40.0, 40.0), BLUE),
+        },
+        Edit::Node {
+            id: id(3),
+            node: icon("window-close-symbolic", [RED, GREEN, GREEN, GREEN]),
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2), id(3)],
+        },
+    ]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let shot = loop {
+        let shot = session.screenshot();
+        if shot.pixel(140, 40) == [0, 0, 0xFF] {
+            break shot;
+        }
+        assert!(std::time::Instant::now() < deadline, "update never shown");
+    };
+    assert_eq!(
+        shot.pixel(52, 52),
+        [0xFF, 0, 0],
+        "already-shown canvas update must draw newly added icon on its first frame"
+    );
+    let lines = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        lines
+            .lines()
+            .any(|line| line.starts_with("held ") && line.contains("icons=1")),
+        "expected commit hold for uncached icon on already-shown canvas:\n{lines}"
+    );
+}
