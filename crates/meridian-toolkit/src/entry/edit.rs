@@ -50,7 +50,7 @@ impl Field {
             self.typing = true;
             return Struck::Changed;
         }
-        if !self.read_only && held.control && !held.alt {
+        if !self.read_only && held.control && !held.alt && !held.logo {
             let sym = crate::accelerator::latin_fallback(keystroke).unwrap_or(keystroke.plain);
             match (sym, held.shift) {
                 (Keysym::z | Keysym::Z, false) => return self.undo(),
@@ -129,23 +129,26 @@ impl Field {
 
     fn struck(&mut self, keystroke: &Keystroke, typesetter: &mut Typesetter) -> Struck {
         let held = keystroke.modifiers;
+        if held.alt || held.logo {
+            return Struck::Passed;
+        }
         let words = held.control;
+        let plain_ctrl = held.control && !held.shift;
         let keysym = crate::accelerator::latin_fallback(keystroke).unwrap_or(keystroke.keysym);
         match keysym {
             Keysym::Return | Keysym::KP_Enter | Keysym::ISO_Enter
                 if self.lines
                     && !self.read_only
                     && !held.control
-                    && !held.alt
                     && (!self.submit_on_enter || held.shift) =>
             {
                 self.insert("\n");
                 Struck::Changed
             }
-            Keysym::Up | Keysym::KP_Up if self.lines => {
+            Keysym::Up | Keysym::KP_Up if self.lines && !held.control => {
                 self.vertical(false, held.shift, typesetter)
             }
-            Keysym::Down | Keysym::KP_Down if self.lines => {
+            Keysym::Down | Keysym::KP_Down if self.lines && !held.control => {
                 self.vertical(true, held.shift, typesetter)
             }
             Keysym::Home | Keysym::KP_Home if self.lines && !held.control => {
@@ -157,7 +160,11 @@ impl Field {
                 self.go(to, held.shift)
             }
             Keysym::BackSpace if !self.read_only => self.delete(false, words, typesetter),
-            Keysym::Delete | Keysym::KP_Delete if held.shift && !self.read_only => self.copy(true),
+            Keysym::Delete | Keysym::KP_Delete
+                if held.shift && !held.control && !self.read_only =>
+            {
+                self.copy(true)
+            }
             Keysym::Delete | Keysym::KP_Delete if !self.read_only => {
                 self.delete(true, words, typesetter)
             }
@@ -165,16 +172,20 @@ impl Field {
             Keysym::Right | Keysym::KP_Right => self.step(true, words, held.shift, typesetter),
             Keysym::Home | Keysym::KP_Home => self.go(0, held.shift),
             Keysym::End | Keysym::KP_End => self.go(self.text.0.len(), held.shift),
-            Keysym::a | Keysym::A if held.control => {
+            Keysym::a | Keysym::A if plain_ctrl => {
                 self.select_all();
                 Struck::Moved
             }
-            Keysym::v | Keysym::V if held.control && !self.read_only => Struck::Paste,
-            Keysym::Insert | Keysym::KP_Insert if held.shift && !self.read_only => Struck::Paste,
-            Keysym::c | Keysym::C | Keysym::Insert | Keysym::KP_Insert if held.control => {
+            Keysym::v | Keysym::V if plain_ctrl && !self.read_only => Struck::Paste,
+            Keysym::Insert | Keysym::KP_Insert
+                if held.shift && !held.control && !self.read_only =>
+            {
+                Struck::Paste
+            }
+            Keysym::c | Keysym::C | Keysym::Insert | Keysym::KP_Insert if plain_ctrl => {
                 self.copy(false)
             }
-            Keysym::x | Keysym::X if held.control && !self.read_only => self.copy(true),
+            Keysym::x | Keysym::X if plain_ctrl && !self.read_only => self.copy(true),
             _ => Struck::Passed,
         }
     }
