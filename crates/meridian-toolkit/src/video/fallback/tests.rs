@@ -162,11 +162,41 @@ fn companion_audio_io_failure_marks_eof_for_clock_fallback() {
         *track = Some(0);
     }
     assert!(!companion.audio_at_eof());
-    assert!(companion.read_next_packet().is_err());
+    assert!(matches!(
+        companion.read_next_packet(),
+        Err(super::companion::CompanionAudioError::Media(_))
+    ));
     assert!(
         companion.audio_at_eof(),
         "failed companion stream must mark EOF so master_clock falls back to wall clock"
     );
+}
+
+#[test]
+fn companion_audio_errors_preserve_typed_variants() {
+    use meridian_media::avformat::AvformatError;
+
+    use super::companion::{CompanionAudioError, MAX_AUDIO_SKIP_PACKETS, check_resync_skip_budget};
+
+    assert!(check_resync_skip_budget(MAX_AUDIO_SKIP_PACKETS - 1).is_ok());
+    let budget_err = check_resync_skip_budget(MAX_AUDIO_SKIP_PACKETS).unwrap_err();
+    assert!(matches!(
+        budget_err,
+        CompanionAudioError::ResyncBudgetExceeded {
+            limit: MAX_AUDIO_SKIP_PACKETS
+        }
+    ));
+    assert_eq!(
+        budget_err.to_string(),
+        format!("companion audio resync exceeded skip budget ({MAX_AUDIO_SKIP_PACKETS} packets)")
+    );
+
+    let avformat_err = CompanionAudioError::from(AvformatError::InvalidTrack(3));
+    assert!(matches!(
+        avformat_err,
+        CompanionAudioError::Avformat(AvformatError::InvalidTrack(3))
+    ));
+    assert_eq!(avformat_err.to_string(), "container has no audio track 3");
 }
 
 struct RejectingHwDecoder;

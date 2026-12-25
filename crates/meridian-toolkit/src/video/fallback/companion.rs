@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use meridian_media::{
     audio::{AudioDecoder, AudioOutput},
-    avformat::{AvformatDemuxer, DemuxPacket},
-    container::MediaAudioIndex,
+    avformat::{AvformatDemuxer, AvformatError, DemuxPacket},
+    container::{MediaAudioIndex, MediaError},
 };
 
 use super::{describe_avformat_audio_tracks, open_avformat_audio_track};
@@ -17,7 +17,26 @@ use crate::video::{
     },
 };
 
-const MAX_AUDIO_SKIP_PACKETS: usize = 256;
+pub(super) const MAX_AUDIO_SKIP_PACKETS: usize = 256;
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CompanionAudioError {
+    #[error(transparent)]
+    Media(#[from] MediaError),
+    #[error(transparent)]
+    Avformat(#[from] AvformatError),
+    #[error("companion audio resync exceeded skip budget ({limit} packets)")]
+    ResyncBudgetExceeded { limit: usize },
+}
+
+pub(super) fn check_resync_skip_budget(skipped: usize) -> Result<(), CompanionAudioError> {
+    if skipped >= MAX_AUDIO_SKIP_PACKETS {
+        return Err(CompanionAudioError::ResyncBudgetExceeded {
+            limit: MAX_AUDIO_SKIP_PACKETS,
+        });
+    }
+    Ok(())
+}
 
 /// Combines buffering state from a primary video stream and an optional
 /// companion audio stream so stalls or shallow buffers on either stream surface
@@ -222,7 +241,7 @@ impl<R: MediaStream> CompanionAudio<R> {
         }
     }
 
-    pub(super) fn read_next_packet(&mut self) -> Result<Option<&[u8]>, String> {
+    pub(super) fn read_next_packet(&mut self) -> Result<Option<&[u8]>, CompanionAudioError> {
         match self {
             Self::Indexed {
                 index,
@@ -278,7 +297,7 @@ fn read_indexed_companion_packet<'a, R: MediaStream>(
     cursor: &mut usize,
     failed: &mut bool,
     packet_buf: &'a mut Vec<u8>,
-) -> Result<Option<&'a [u8]>, String> {
+) -> Result<Option<&'a [u8]>, CompanionAudioError> {
     if *failed {
         return Ok(None);
     }
@@ -293,7 +312,7 @@ fn read_indexed_companion_packet<'a, R: MediaStream>(
     }
     if let Err(error) = index.read_audio_packet(stream, track_idx, *cursor, packet_buf) {
         *failed = true;
-        return Err(error.to_string());
+        return Err(error.into());
     }
     *cursor += 1;
     Ok(Some(packet_buf.as_slice()))
@@ -306,7 +325,7 @@ fn read_avformat_companion_packet<'a, R: MediaStream>(
     failed: &mut bool,
     drop_before: &mut Option<Duration>,
     packet_buf: &'a mut Vec<u8>,
-) -> Result<Option<&'a [u8]>, String> {
+) -> Result<Option<&'a [u8]>, CompanionAudioError> {
     if *failed {
         return Ok(None);
     }
@@ -334,7 +353,7 @@ fn pull_filtered_audio_packet<R: MediaStream>(
     stream_idx: usize,
     eof: &mut bool,
     drop_before: &mut Option<Duration>,
-) -> Result<Option<DemuxPacket>, String> {
+) -> Result<Option<DemuxPacket>, CompanionAudioError> {
     let mut skipped = 0usize;
     while !*eof {
         match demuxer.read_packet() {
@@ -344,9 +363,9 @@ fn pull_filtered_audio_packet<R: MediaStream>(
                 }
                 if drop_before.is_some_and(|floor| pkt.pts < floor) {
                     skipped += 1;
-                    if skipped >= MAX_AUDIO_SKIP_PACKETS {
+                    if let Err(error) = check_resync_skip_budget(skipped) {
                         *drop_before = None;
-                        return Err("companion audio resync exceeded skip budget".to_owned());
+                        return Err(error);
                     }
                     continue;
                 }
@@ -357,7 +376,7 @@ fn pull_filtered_audio_packet<R: MediaStream>(
                 *eof = true;
                 break;
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(None)
