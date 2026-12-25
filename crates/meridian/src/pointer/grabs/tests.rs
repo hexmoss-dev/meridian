@@ -1,0 +1,508 @@
+use std::{rc::Rc, time::Duration};
+
+use calloop::EventLoop;
+
+use super::*;
+use crate::{
+    cursor::{CursorIcon, CursorImage},
+    geometry::Size,
+    grabs::FingerGrab,
+    seat::events::InputTime,
+    settings::{TileGaps, WindowBorder, WindowButton},
+    shell::tests::{TestClient, WindowSpec, headless_state},
+    xwayland::{Shared as X11Shared, X11Window, wm::Geometry as X11Geometry},
+};
+
+fn hover_maximize(state: &mut State, id: WindowId) {
+    let frame = state.shell.window(id).expect("window").frame();
+    let button = Titlebar::button_area(
+        &state.shell.desktop.look,
+        frame.size.w,
+        true,
+        WindowButton::Maximize,
+    )
+    .expect("maximize button");
+    let point = Point::from((
+        f64::from(frame.loc.x) + button.loc.x + button.size.w / 2.0,
+        f64::from(frame.loc.y) + button.loc.y + button.size.h / 2.0,
+    ));
+    state.snap_layouts_hover(point);
+}
+
+fn spawn_tiled(
+    event_loop: &mut EventLoop<'static, State>,
+    state: &mut State,
+    output: &Output,
+    app_id: &'static str,
+    tile: Tile,
+    decorated: bool,
+) -> (TestClient, WindowId) {
+    let (client, id) = TestClient::spawn_window(
+        event_loop,
+        state,
+        WindowSpec {
+            app_id,
+            size: (300, 200),
+            min_size: None,
+            max_size: None,
+        },
+    );
+    state.shell.window_mut(id).expect("window").decorated = decorated;
+    state.tile(id, output, tile);
+    let asked = state
+        .shell
+        .window(id)
+        .expect("window")
+        .asked_size()
+        .expect("asked");
+    client.ack_and_commit(event_loop, state, (asked.w, asked.h));
+    (client, id)
+}
+
+fn add_test_x11_window(
+    event_loop: &mut EventLoop<'static, State>,
+    state: &mut State,
+    size: (i32, i32),
+) -> (TestClient, WindowId) {
+    let (raw_client, surface) = TestClient::spawn_raw_surface(event_loop, state, size);
+    let shared = Rc::new(X11Shared::new());
+    let x11 = X11Window::new(
+        1,
+        &shared,
+        false,
+        X11Geometry {
+            x: 100,
+            y: 100,
+            width: size.0.cast_unsigned(),
+            height: size.1.cast_unsigned(),
+        },
+        Box::default(),
+    );
+    let id = state.shell.next_window_id();
+    let workspace = state.ordinary_workspace();
+    let mut window = Window::new_x11(id, x11, surface, workspace);
+    window.mapped = true;
+    window.placed = true;
+    window.location = (100, 100).into();
+    window.surfaces_committed();
+    state.shell.windows.push(window);
+    (raw_client, id)
+}
+
+#[test]
+fn unmap_cancels_active_pointer_resize_grab_and_snap_layouts() {
+    let (mut event_loop, mut state) = headless_state((800, 600), None);
+    state.shell.desktop.behaviour.snap_layouts = true;
+    state.shell.desktop.behaviour.tile_gaps = TileGaps { inner: 8, outer: 8 };
+    state.shell.desktop.look.buttons.right = vec![WindowButton::Close, WindowButton::Maximize];
+    let output = state.shell.outputs[0].clone();
+
+    let (client_a, a) = spawn_tiled(
+        &mut event_loop,
+        &mut state,
+        &output,
+        "grab.a",
+        Tile::LEFT,
+        true,
+    );
+    let (client_b, b) = spawn_tiled(
+        &mut event_loop,
+        &mut state,
+        &output,
+        "grab.b",
+        Tile::RIGHT,
+        true,
+    );
+
+    hover_maximize(&mut state, a);
+    assert!(state.shell.snap_layouts.is_some());
+    state.start_resize(
+        a,
+        Edges {
+            right: true,
+            ..Edges::default()
+        },
+        Serial::next(),
+        (400.0, 300.0).into(),
+    );
+    assert!(matches!(
+        state.seat.pointer.grab(),
+        Some(PointerGrab::Resize(grab)) if grab.window == a && !grab.neighbours.is_empty()
+    ));
+
+    client_a.unmap(&mut event_loop, &mut state);
+    assert!(state.seat.pointer.grab().is_none());
+    assert!(state.shell.snap_layouts.is_none());
+    assert_eq!(
+        state.shell.cursor.shown(),
+        CursorImage::Named(CursorIcon::Default)
+    );
+    assert!(!state.shell.window(b).expect("b").resizing());
+
+    let b_before_motion = state.shell.window(b).expect("b").asked_size();
+    state.pointer_motion(None, (480.0, 300.0).into(), InputTime::now());
+    assert_eq!(
+        state.shell.window(b).expect("b").asked_size(),
+        b_before_motion
+    );
+
+    client_a.finish(&mut event_loop, &mut state);
+    client_b.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn close_cancels_touch_resize_grab_and_prunes_closed_neighbours() {
+    let (mut event_loop, mut state) = headless_state((800, 600), None);
+    state.shell.desktop.behaviour.snap_layouts = true;
+    state.shell.desktop.behaviour.tile_gaps = TileGaps { inner: 8, outer: 8 };
+    state.shell.desktop.look.buttons.right = vec![WindowButton::Close, WindowButton::Maximize];
+    let output = state.shell.outputs[0].clone();
+
+    let (client_b, b) = spawn_tiled(
+        &mut event_loop,
+        &mut state,
+        &output,
+        "grab.b",
+        Tile::RIGHT,
+        true,
+    );
+    let (client_c, c) = spawn_tiled(
+        &mut event_loop,
+        &mut state,
+        &output,
+        "grab.c",
+        Tile::LEFT,
+        true,
+    );
+
+    hover_maximize(&mut state, c);
+    assert!(state.shell.snap_layouts.is_some());
+    let finger_grab = state
+        .resize_grab(
+            c,
+            Edges {
+                right: true,
+                ..Edges::default()
+            },
+            (400.0, 300.0).into(),
+        )
+        .expect("coupled resize grab");
+    assert_eq!(finger_grab.neighbours.len(), 1);
+    state.shell.cursor.hold(Some(finger_grab.edges.cursor()));
+    state.hold_window_by_finger(0, FingerGrab::Resize(finger_grab));
+
+    client_c.finish(&mut event_loop, &mut state);
+    assert!(!state.seat.touch.holds_window());
+    assert!(state.shell.snap_layouts.is_none());
+    assert_eq!(
+        state.shell.cursor.shown(),
+        CursorImage::Named(CursorIcon::Default)
+    );
+    assert!(!state.shell.window(b).expect("b").resizing());
+
+    // Closing a coupled neighbour removes only that neighbour from the active resize grab.
+    let (client_d, d) = spawn_tiled(
+        &mut event_loop,
+        &mut state,
+        &output,
+        "grab.d",
+        Tile::LEFT,
+        false,
+    );
+    state.start_resize(
+        d,
+        Edges {
+            right: true,
+            ..Edges::default()
+        },
+        Serial::next(),
+        (400.0, 300.0).into(),
+    );
+    assert!(matches!(
+        state.seat.pointer.grab(),
+        Some(PointerGrab::Resize(grab)) if grab.neighbours.iter().any(|&(other, ..)| other == b)
+    ));
+    client_b.finish(&mut event_loop, &mut state);
+    assert!(matches!(
+        state.seat.pointer.grab(),
+        Some(PointerGrab::Resize(grab)) if grab.window == d && grab.neighbours.is_empty()
+    ));
+    state.unset_pointer_grab(InputTime::now());
+    client_d.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn single_axis_locked_windows_strip_locked_resize_edges() {
+    let (mut event_loop, mut state) = headless_state((1200, 900), None);
+    let bottom_only = Edges {
+        bottom: true,
+        ..Edges::default()
+    };
+    let right_only = Edges {
+        right: true,
+        ..Edges::default()
+    };
+
+    let (width_locked_client, width_locked) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "fixed.width",
+            size: (360, 400),
+            min_size: Some((360, 300)),
+            max_size: Some((360, 720)),
+        },
+    );
+    state.move_to(width_locked, (100, 100).into());
+    assert_eq!(state.resize_target_at((462.0, 300.0).into(), 8), None);
+    assert_eq!(state.resize_target_at((98.0, 300.0).into(), 8), None);
+    assert_eq!(state.resize_target_at((462.0, 490.0).into(), 8), None);
+    assert_eq!(
+        state.resize_target_at((280.0, 502.0).into(), 8),
+        Some((width_locked, bottom_only))
+    );
+    assert_eq!(
+        state.resize_target_at((462.0, 502.0).into(), 8),
+        Some((width_locked, bottom_only))
+    );
+    assert!(state.resized_edges(width_locked, right_only).is_none());
+    assert_eq!(
+        state
+            .resized_edges(
+                width_locked,
+                Edges {
+                    right: true,
+                    bottom: true,
+                    ..Edges::default()
+                }
+            )
+            .map(|(edges, _)| edges),
+        Some(bottom_only)
+    );
+    width_locked_client.finish(&mut event_loop, &mut state);
+
+    let (height_locked_client, height_locked) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "fixed.height",
+            size: (400, 360),
+            min_size: Some((300, 360)),
+            max_size: Some((720, 360)),
+        },
+    );
+    state.move_to(height_locked, (100, 100).into());
+    assert_eq!(state.resize_target_at((300.0, 98.0).into(), 8), None);
+    assert_eq!(state.resize_target_at((300.0, 462.0).into(), 8), None);
+    assert_eq!(
+        state.resize_target_at((502.0, 280.0).into(), 8),
+        Some((height_locked, right_only))
+    );
+    assert_eq!(
+        state.resize_target_at((502.0, 98.0).into(), 8),
+        Some((height_locked, right_only))
+    );
+    height_locked_client.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn free_tile_edge_resize_clamps_to_usable_area() {
+    const BORDER: i32 = 2;
+    let (mut event_loop, mut state) = headless_state((800, 600), None);
+    state.shell.desktop.behaviour.tile_gaps = TileGaps { inner: 8, outer: 8 };
+    state.shell.desktop.look.border = Some(WindowBorder {
+        width: BORDER,
+        colors: None,
+    });
+    let output = state.shell.outputs[0].clone();
+
+    let (client, id) = spawn_tiled(
+        &mut event_loop,
+        &mut state,
+        &output,
+        "tile.clamp",
+        Tile::LEFT,
+        false,
+    );
+    let grab = state
+        .resize_grab(
+            id,
+            Edges {
+                right: true,
+                ..Edges::default()
+            },
+            (396.0, 300.0).into(),
+        )
+        .expect("free tile resize grab");
+    assert_eq!(grab.neighbours, Vec::new());
+    state.resize_held(&grab, (1100.0, 300.0).into());
+    let asked_frame = state.shell.window(id).expect("window").asked_frame();
+    assert_eq!(asked_frame.loc.x + asked_frame.size.w, 800 - 8 - BORDER);
+    state.end_resize(id, &[]);
+
+    state.tile(id, &output, Tile::RIGHT);
+    let asked = state
+        .shell
+        .window(id)
+        .expect("window")
+        .asked_size()
+        .expect("asked");
+    client.ack_and_commit(&mut event_loop, &mut state, (asked.w, asked.h));
+    let grab = state
+        .resize_grab(
+            id,
+            Edges {
+                left: true,
+                ..Edges::default()
+            },
+            (404.0, 300.0).into(),
+        )
+        .expect("free left tile resize grab");
+    state.resize_held(&grab, (-300.0, 300.0).into());
+    let asked_frame = state.shell.window(id).expect("window").asked_frame();
+    assert_eq!(asked_frame.loc.x, 8 + BORDER);
+    state.end_resize(id, &[]);
+    client.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn tiled_window_resize_anchor_expires_when_client_rounds_size() {
+    let (mut event_loop, mut state) = headless_state((800, 600), None);
+    state.shell.desktop.behaviour.tile_gaps = TileGaps { inner: 8, outer: 8 };
+    let output = state.shell.outputs[0].clone();
+
+    let (client, id) = spawn_tiled(
+        &mut event_loop,
+        &mut state,
+        &output,
+        "tile.rounding",
+        Tile::RIGHT,
+        false,
+    );
+    let grab = state
+        .resize_grab(
+            id,
+            Edges {
+                left: true,
+                ..Edges::default()
+            },
+            (404.0, 300.0).into(),
+        )
+        .expect("left edge resize grab");
+    state.resize_held(&grab, (384.0, 300.0).into());
+    state.end_resize(id, &[]);
+
+    let final_asked = state
+        .shell
+        .window(id)
+        .expect("window")
+        .asked_size()
+        .expect("asked");
+    client.ack_and_commit(
+        &mut event_loop,
+        &mut state,
+        (final_asked.w - 4, final_asked.h),
+    );
+    assert!(!state.shell.window(id).expect("window").resize_settled());
+    assert!(
+        state
+            .shell
+            .window(id)
+            .expect("window")
+            .resize_anchor
+            .is_some()
+    );
+
+    let expired_at = Instant::now() + Duration::from_secs(3);
+    assert!(
+        state
+            .shell
+            .window(id)
+            .expect("window")
+            .resize_expired(expired_at)
+    );
+    state.shell.window_mut(id).expect("window").resize_ended =
+        Instant::now().checked_sub(Duration::from_secs(3));
+    let surface = state.shell.window(id).expect("window").wl_surface().clone();
+    state.toplevel_committed(&surface, None);
+    assert!(
+        state
+            .shell
+            .window(id)
+            .expect("window")
+            .resize_anchor
+            .is_none()
+    );
+
+    client.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn x11_unfill_for_drag_uses_floating_size_and_keeps_resize_anchor() {
+    let (mut event_loop, mut state) = headless_state((1920, 1080), None);
+    state.shell.desktop.behaviour.edge_tiling = true;
+    state.shell.desktop.behaviour.tile_gaps = TileGaps { inner: 8, outer: 8 };
+
+    let (raw_client, id) = add_test_x11_window(&mut event_loop, &mut state, (800, 600));
+    state.set_maximized(id, true);
+    raw_client.commit_buffer(&mut event_loop, &mut state, id, (1904, 1064));
+    assert_eq!(
+        state.shell.window(id).expect("x11").geometry().size,
+        Size::from((1904, 1064))
+    );
+
+    let mut grab = state
+        .move_grab(id, (960.0, 28.0).into(), false)
+        .expect("move grab");
+    assert!(grab.unfill);
+    state.drag_window(&mut grab, (960.0, 48.0).into());
+    assert_eq!(
+        state.shell.window(id).expect("x11").target_frame().size,
+        Size::from((800, 600))
+    );
+    assert!(!state.shell.window(id).expect("x11").caught_up());
+    assert_eq!(grab.origin.x, 560);
+
+    // Stale repaint at maximized size must preserve window.floating.
+    raw_client.commit_buffer(&mut event_loop, &mut state, id, (1904, 1064));
+    assert!(state.shell.window(id).expect("x11").floating.is_some());
+
+    // Committing the floating size clears floating once caught up.
+    raw_client.commit_buffer(&mut event_loop, &mut state, id, (800, 600));
+    assert!(state.shell.window(id).expect("x11").caught_up());
+    assert!(state.shell.window(id).expect("x11").floating.is_none());
+
+    // Ending a top-left resize keeps resize_anchor until X11 commits the final size.
+    state.move_to(id, (200, 200).into());
+    let resize = state
+        .resize_grab(
+            id,
+            Edges {
+                left: true,
+                top: true,
+                ..Edges::default()
+            },
+            (200.0, 200.0).into(),
+        )
+        .expect("x11 resize grab");
+    state.resize_held(&resize, (150.0, 160.0).into());
+    state.end_resize(id, &[]);
+
+    raw_client.commit_buffer(&mut event_loop, &mut state, id, (800, 600));
+    assert!(!state.shell.window(id).expect("x11").resize_settled());
+    assert!(state.shell.window(id).expect("x11").resize_anchor.is_some());
+    assert_eq!(
+        state.shell.window(id).expect("x11").location,
+        Point::from((200, 200))
+    );
+
+    raw_client.commit_buffer(&mut event_loop, &mut state, id, (850, 640));
+    assert!(state.shell.window(id).expect("x11").resize_settled());
+    assert!(state.shell.window(id).expect("x11").resize_anchor.is_none());
+    assert_eq!(
+        state.shell.window(id).expect("x11").location,
+        Point::from((150, 160))
+    );
+
+    raw_client.finish(&mut event_loop, &mut state);
+}

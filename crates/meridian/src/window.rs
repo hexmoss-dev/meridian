@@ -39,9 +39,9 @@ use crate::{
 
 /// Frames are rounded as clients drawing their own frames round theirs.
 pub const CORNER_RADIUS: i32 = 15;
-/// How long an interactive resize anchor stays active on a floating window
-/// after the grab ends once the final configure is acknowledged, so clients
-/// that round sizes do not keep it indefinitely.
+/// How long an interactive resize anchor stays active after the grab ends
+/// once the final configure is acknowledged, so clients that round sizes
+/// do not keep it indefinitely.
 const RESIZE_SETTLE: Duration = Duration::from_secs(2);
 
 /// Layout state saved before `arrange` or `refit` mutates a window so its
@@ -97,6 +97,10 @@ pub struct Window {
     x11_asked: Cell<X11Asked>,
     /// The surface of the window an X11 dialog is transient for.
     pub x11_parent: Option<WlSurface>,
+    // Retained while mapped so `unmap()` still sees app id and parent after
+    // `xdg_toplevel` resets them in the pre-commit hook.
+    mapped_app_id: String,
+    mapped_parent: Option<WlSurface>,
     /// Top left of the frame, titlebar included, in the layout.
     pub location: Point<i32, Logical>,
     pub mapped: bool,
@@ -278,6 +282,8 @@ impl Window {
             geometry: Rectangle::default(),
             x11_asked: Cell::default(),
             x11_parent: None,
+            mapped_app_id: String::new(),
+            mapped_parent: None,
             location: Point::default(),
             mapped: false,
             minimized: false,
@@ -410,14 +416,43 @@ impl Window {
     fn taken_size(&self) -> Option<Size<i32, Logical>> {
         match (self.toplevel(), self.x11()) {
             (Some(toplevel), _) => toplevel.committed().and_then(|state| state.size),
-            (None, Some(x11)) => {
-                let extents = x11.frame_extents();
-                let shadows =
-                    Size::from((extents.left + extents.right, extents.top + extents.bottom));
-                Some(x11.last_configure().size - shadows)
-            }
+            (None, Some(x11)) => scene::view(&self.root)
+                .map(|view| (Rectangle::from_size(view.dst) - x11.frame_extents()).size),
             (None, None) => None,
         }
+    }
+
+    /// Whether horizontal and vertical resizing are allowed by the client's
+    /// size limits.
+    pub fn resizable_axes(&self) -> (bool, bool) {
+        let (min, max) = if let Some(x11) = self.x11() {
+            (
+                x11.min_size().unwrap_or_default(),
+                x11.max_size().unwrap_or_default(),
+            )
+        } else {
+            self.toplevel()
+                .map(Toplevel::size_limits)
+                .unwrap_or_default()
+        };
+        let fixed_w = min.w > 0 && min.w == max.w;
+        let fixed_h = min.h > 0 && min.h == max.h;
+        (!fixed_w, !fixed_h)
+    }
+
+    pub(crate) fn remember_mapped_identity(&mut self) {
+        if let Some((app_id, parent)) = self
+            .toplevel()
+            .map(|toplevel| (toplevel.app_id().unwrap_or_default(), toplevel.parent()))
+        {
+            self.mapped_app_id = app_id;
+            self.mapped_parent = parent;
+        }
+    }
+
+    pub(crate) fn clear_mapped_identity(&mut self) {
+        self.mapped_app_id.clear();
+        self.mapped_parent = None;
     }
 
     /// Sets or clears a state the client is told at the next configure:
@@ -543,8 +578,7 @@ impl Window {
         let Some(ended) = self.resize_ended else {
             return false;
         };
-        if self.fitted()
-            || now.saturating_duration_since(ended) < RESIZE_SETTLE
+        if now.saturating_duration_since(ended) < RESIZE_SETTLE
             || self.has_state(XdgState::Resizing)
         {
             return false;
@@ -808,7 +842,13 @@ impl Window {
         }
         self.toplevel()
             .and_then(Toplevel::app_id)
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                if self.mapped && !self.configured() {
+                    self.mapped_app_id.clone()
+                } else {
+                    String::new()
+                }
+            })
     }
 
     pub(crate) fn metadata_generation(&self) -> u64 {
@@ -827,7 +867,13 @@ impl Window {
     /// The surface of the window it belongs to.
     pub fn parent(&self) -> Option<WlSurface> {
         match self.toplevel() {
-            Some(toplevel) => toplevel.parent(),
+            Some(toplevel) => toplevel.parent().or_else(|| {
+                if self.mapped && !self.configured() {
+                    self.mapped_parent.clone()
+                } else {
+                    None
+                }
+            }),
             None => self.x11_parent.clone(),
         }
     }

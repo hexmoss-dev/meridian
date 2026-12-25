@@ -231,13 +231,7 @@ impl State {
             if let Some((_, grab)) = self.seat.touch.window.take() {
                 self.let_go_of_window(grab);
             }
-            self.seat.touch.presses.retain(|press| press.slot != slot);
-            if self.seat.touch.fingers.is_empty() && self.seat.touch.grab.is_none() {
-                self.seat.touch.presses.clear();
-            }
-            if self.seat.touch.fingers.is_empty() {
-                self.hide_text_loupe();
-            }
+            self.clear_touch_window_slot(slot);
             return;
         }
         if self
@@ -339,6 +333,40 @@ impl State {
             self.let_go_of_window(held);
         }
         self.update_hot_corner(self.shell.pointer);
+    }
+
+    pub(crate) fn cancel_touch_window_grab(&mut self, id: WindowId) {
+        match self.seat.touch.window.as_mut() {
+            Some((slot, FingerGrab::Move(grab))) if grab.window == id => {
+                let slot = *slot;
+                self.seat.touch.window = None;
+                self.clear_touch_window_slot(slot);
+            }
+            Some((slot, FingerGrab::Resize(grab))) if grab.window == id => {
+                let slot = *slot;
+                let neighbours: Vec<_> = grab.neighbours.iter().map(|&(other, ..)| other).collect();
+                self.seat.touch.window = None;
+                self.clear_touch_window_slot(slot);
+                self.end_resize(id, &neighbours);
+            }
+            Some((_, FingerGrab::Resize(grab)))
+                if grab.neighbours.iter().any(|&(other, ..)| other == id) =>
+            {
+                grab.neighbours.retain(|&(other, ..)| other != id);
+                self.finish_resize_window(id);
+            }
+            _ => {}
+        }
+    }
+
+    fn clear_touch_window_slot(&mut self, slot: u32) {
+        self.seat.touch.presses.retain(|press| press.slot != slot);
+        if self.seat.touch.fingers.is_empty() && self.seat.touch.grab.is_none() {
+            self.seat.touch.presses.clear();
+        }
+        if self.seat.touch.fingers.is_empty() {
+            self.hide_text_loupe();
+        }
     }
 
     pub(crate) fn take_finger_from_client(&mut self, slot: u32) {

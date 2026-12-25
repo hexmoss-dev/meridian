@@ -86,11 +86,14 @@ impl State {
                 top + f64::from(frame.size.h),
             );
             let corner = f64::from(CORNER);
+            let (resize_w, resize_h) = window.resizable_axes();
+            let horizontal_corner = resize_h || (y >= top && y < bottom);
+            let vertical_corner = resize_w || (x >= left && x < right);
             let edges = Edges {
-                left: x < left + corner,
-                right: x >= right - corner,
-                top: y < top + corner,
-                bottom: y >= bottom - corner,
+                left: resize_w && (x < left || (horizontal_corner && x < left + corner)),
+                right: resize_w && (x >= right || (horizontal_corner && x >= right - corner)),
+                top: resize_h && (y < top || (vertical_corner && y < top + corner)),
+                bottom: resize_h && (y >= bottom || (vertical_corner && y >= bottom - corner)),
                 centred: false,
             };
             // Where it resizes by none of them, the press goes to what
@@ -246,12 +249,24 @@ impl State {
     }
 
     fn resized_edges(&self, id: WindowId, edges: Edges) -> Option<(Edges, Vec<Following>)> {
+        let window = self.shell.window(id)?;
+        let (resize_w, resize_h) = window.resizable_axes();
+        let edges = Edges {
+            left: edges.left && resize_w,
+            right: edges.right && resize_w,
+            top: edges.top && resize_h,
+            bottom: edges.bottom && resize_h,
+            centred: false,
+        };
+        if edges == Edges::default() {
+            return None;
+        }
         let Some(following) = self.tiles_following(id, edges) else {
             return Some((edges, Vec::new()));
         };
         // A tile keeps its edges against the output's there; the others
         // follow the pointer, with the tiles across them or free.
-        let tile = self.shell.window(id)?.tile()?;
+        let tile = window.tile()?;
         let free = tile.inner(edges);
         let neighbours: Vec<Following> = following
             .into_iter()
@@ -335,19 +350,36 @@ impl State {
 
     pub(crate) fn end_resize(&mut self, id: WindowId, neighbours: &[WindowId]) {
         self.shell.cursor.hold(None);
-        let resized: Vec<WindowId> = std::iter::once(id)
-            .chain(neighbours.iter().copied())
-            .collect();
         let ended = Instant::now();
-        for &id in &resized {
-            if let Some(window) = self.shell.window_mut(id) {
-                window.resize_configure = false;
-                window.resize_ended = Some(ended);
-                window.ask_state(XdgState::Resizing, false);
-                window.configure();
-            }
+        let kept: Vec<WindowId> = std::iter::once(id)
+            .chain(neighbours.iter().copied())
+            .filter(|&id| self.finish_resized_window(id, ended))
+            .collect();
+        self.keep_tiles(&kept);
+    }
+
+    pub(crate) fn finish_resize_window(&mut self, id: WindowId) {
+        if self.finish_resized_window(id, Instant::now()) {
+            self.keep_tiles(&[id]);
         }
-        self.keep_tiles(&resized);
+    }
+
+    fn finish_resized_window(&mut self, id: WindowId, ended: Instant) -> bool {
+        let Some(window) = self.shell.window_mut(id) else {
+            return false;
+        };
+        window.resize_configure = false;
+        window.ask_state(XdgState::Resizing, false);
+        if !window.mapped {
+            window.resize_anchor = None;
+            window.resize_ended = None;
+            return false;
+        }
+        window.resize_ended = Some(ended);
+        if window.configured() {
+            window.configure();
+        }
+        true
     }
 
     fn unfill_for_drag(&mut self, grab: &mut MoveGrab, location: Point<f64, Logical>) -> bool {
@@ -596,3 +628,6 @@ pub(crate) fn clamp_touch_drag(
     }
     clamped
 }
+
+#[cfg(test)]
+mod tests;
