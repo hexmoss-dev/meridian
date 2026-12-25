@@ -238,6 +238,7 @@ impl State {
             last_titlebar_click: None,
             hot_corner: HotCorner::default(),
             workspace_scroll: 0.0,
+            client_scrolling: false,
             swipe: None,
             pinch: None,
             toplevel_drags: Vec::new(),

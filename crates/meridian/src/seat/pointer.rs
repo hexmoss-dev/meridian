@@ -605,6 +605,7 @@ impl State {
             self.set_cursor_image(CursorImage::Named(CursorIcon::Default));
         }
         if let Some(left) = left {
+            self.client_scrolling = false;
             self.constraint_left(&left);
         }
     }

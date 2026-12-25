@@ -671,3 +671,51 @@ fn shrinking_fixed_workspaces_refocuses_surviving_workspace() {
         "window on surviving workspace focused after fixed shrink",
     );
 }
+
+#[test]
+fn ext_workspace_commit_is_ignored_while_scratchpad_or_exclusive_layer_is_up() {
+    use support::solid::Layered;
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
+
+    let session = Session::start();
+    let (_first, _) = open(&session, "first", RED);
+    let (_scratch, scratch) = open(&session, "scratch", GREEN);
+    let mut pager = Pager::new(session.connect());
+    assert_eq!(pager.workspaces().len(), 2);
+
+    // Move a window into the scratchpad, then summon the scratchpad.
+    press(&session, &["Super_L", "Shift_L", "grave"]);
+    press(&session, &["Super_L", "grave"]);
+    wait_until(
+        || session.window(scratch.id).focused,
+        "scratchpad window focused",
+    );
+    pager.activate("2");
+    session.settle();
+    assert_eq!(
+        workspaces(&session, None),
+        (2, 1),
+        "ext-workspace-v1 commit must not switch workspaces while scratchpad is up"
+    );
+    assert!(
+        session.window(scratch.id).focused,
+        "scratchpad must remain open after blocked ext-workspace-v1 commit"
+    );
+    press(&session, &["Super_L", "grave"]);
+
+    // Open an exclusive-keyboard layer (e.g. Search/App Grid): ext-workspace-v1 must not switch.
+    let _exclusive = session.open(Solid::new("exclusive", 0x202020).size(200, 200).layered(
+        Layered {
+            keyboard: KeyboardInteractivity::Exclusive,
+            ..Layered::default()
+        },
+    ));
+    session.settle();
+    pager.activate("2");
+    session.settle();
+    assert_eq!(
+        workspaces(&session, None),
+        (2, 1),
+        "ext-workspace-v1 commit must not switch workspaces while an exclusive layer holds input"
+    );
+}

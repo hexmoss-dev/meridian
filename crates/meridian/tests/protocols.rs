@@ -403,6 +403,63 @@ fn a_bar_click_token_lets_an_app_without_it_focus_from_another_workspace_or_mini
 }
 
 #[test]
+fn a_layer_grant_bound_to_an_app_id_cannot_be_stolen_and_forged_serials_do_not_steal_grants() {
+    let session = Session::start();
+    let [(alpha, alpha_id), (_beta, beta_id)] = side_by_side(&session);
+    session.request(Request::MoveToWorkspace {
+        window: alpha_id,
+        workspace: WorkspaceTarget::Number(2),
+    });
+    session.focus(beta_id);
+    let bar = session.open(
+        Solid::new("bar", 0x202020)
+            .size(0, 30)
+            .layered(Layered {
+                anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+                zone: 30,
+                ..Layered::default()
+            })
+            .with_input(),
+    );
+    let bar_surface = surface(&bar);
+    session.settle();
+
+    let click_bar = || {
+        let mark = bar.heard().mark();
+        session.click(400, 15);
+        let Heard::Pressed { serial } = bar.heard().wait_since(mark, "the click", |heard| {
+            matches!(heard, Heard::Pressed { .. })
+        }) else {
+            unreachable!()
+        };
+        serial
+    };
+
+    // A layer grant minted for "gamma" cannot be stolen by "alpha" on workspace 2.
+    let serial = click_bar();
+    let _unused = handoff::token_for_app(&bar_surface, Some(serial), "gamma");
+    handoff::activate(&surface(&alpha), "");
+    session.settle();
+    assert!(session.window(beta_id).focused);
+    assert!(!session.window(alpha_id).focused);
+
+    let self_token = handoff::token(&surface(&alpha), None);
+    handoff::activate(&surface(&alpha), &self_token);
+    session.settle();
+    assert!(session.window(beta_id).focused);
+    assert!(!session.window(alpha_id).focused);
+
+    // An explicit forged/stale serial token must not steal an unbound bar click grant.
+    let serial = click_bar();
+    let _unbound = handoff::token(&bar_surface, Some(serial));
+    let forged = handoff::token(&surface(&alpha), Some(serial + 999));
+    handoff::activate(&surface(&alpha), &forged);
+    session.settle();
+    assert!(session.window(beta_id).focused);
+    assert!(session.window(alpha_id).attention);
+}
+
+#[test]
 fn a_click_on_a_bar_typed_past_moves_no_focus() {
     let session = Session::start();
     let [(alpha, alpha_id), (beta, beta_id)] = side_by_side(&session);

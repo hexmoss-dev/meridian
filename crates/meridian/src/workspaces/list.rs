@@ -342,6 +342,9 @@ impl Requests<ExtWorkspaceManagerV1> for ManagerData {
                     .workspace_list
                     .manager_mut(resource)
                     .and_then(|manager| manager.asked.take());
+                if state.locked() || state.desktop_out_of_reach() {
+                    return;
+                }
                 let Some(id) = asked.filter(|&id| state.shell.workspaces.row_of(id).is_some())
                 else {
                     return;

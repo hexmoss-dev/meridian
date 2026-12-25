@@ -39,8 +39,18 @@ pub fn token(surface: &WlSurface, serial: Option<u32>) -> String {
     token_alone(surface, serial)
 }
 
+/// A token bound to `app_id` for the input a window got with this serial.
+pub fn token_for_app(surface: &WlSurface, serial: Option<u32>, app_id: &str) -> String {
+    let _turn = Turns::of(surface).hold();
+    token_alone_for_app(surface, serial, Some(app_id))
+}
+
 /// The same for a surface of a client no other thread reads for.
 pub fn token_alone(surface: &WlSurface, serial: Option<u32>) -> String {
+    token_alone_for_app(surface, serial, None)
+}
+
+fn token_alone_for_app(surface: &WlSurface, serial: Option<u32>, app_id: Option<&str>) -> String {
     let (globals, mut queue) = beside::<Asking>(surface);
     let handle = queue.handle();
     let activation: XdgActivationV1 = globals.bind(&handle, 1..=1, ()).expect("xdg_activation_v1");
@@ -48,6 +58,9 @@ pub fn token_alone(surface: &WlSurface, serial: Option<u32>) -> String {
     let token = activation.get_activation_token(&handle, ());
     if let Some(serial) = serial {
         token.set_serial(serial, &seat);
+    }
+    if let Some(app_id) = app_id {
+        token.set_app_id(app_id.to_owned());
     }
     token.set_surface(surface);
     token.commit();

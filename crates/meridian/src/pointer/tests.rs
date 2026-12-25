@@ -398,3 +398,212 @@ fn hot_corner_clears_prior_pressure_on_corner_drag_and_stays_armed_off_corner() 
     state.pointer_moved_by((-500.0, -400.0).into(), (-500.0, -400.0).into(), time);
     assert!(state.overview_active());
 }
+
+fn headless_state_with_workspaces(count: usize) -> (EventLoop<'static, State>, State) {
+    let (event_loop, mut state) = headless_state();
+    state.shell.desktop.workspaces = crate::settings::WorkspaceCount::Fixed(count);
+    state.tidy_workspaces();
+    (event_loop, state)
+}
+
+#[test]
+fn pressing_super_mid_finger_scroll_does_not_hijack_into_workspace_switch() {
+    use crate::{
+        keyboard::KeyOrigin,
+        seat::events::{Axis, AxisSource, KeyState},
+    };
+    use xkbcommon::xkb::Keysym;
+
+    let (_loop, mut state) = headless_state_with_workspaces(2);
+    let super_code = state
+        .seat
+        .keyboard
+        .keycode_for_keysym(Keysym::Super_L)
+        .expect("Super_L keycode");
+    let time = InputTime::from_millis(10);
+
+    // Begin a two-finger client scroll before Super is held.
+    state.pointer_scrolled(
+        AxisFrame::new(time)
+            .source(AxisSource::Finger)
+            .value(Axis::Vertical, 20.0),
+    );
+    state.key(super_code, KeyState::Pressed, time, KeyOrigin::Local);
+    state.pointer_scrolled(
+        AxisFrame::new(InputTime::from_millis(20))
+            .source(AxisSource::Finger)
+            .value(Axis::Vertical, 80.0),
+    );
+    assert_eq!(
+        state.current_row().expect("row").active_index(),
+        0,
+        "ongoing finger scroll must not switch workspaces when Super is pressed mid-gesture"
+    );
+
+    // Once the finger scroll stops, a new Super+scroll switches workspaces.
+    state.pointer_scrolled(
+        AxisFrame::new(InputTime::from_millis(30))
+            .source(AxisSource::Finger)
+            .stop(Axis::Vertical),
+    );
+    state.pointer_scrolled(
+        AxisFrame::new(InputTime::from_millis(40))
+            .source(AxisSource::Finger)
+            .value(Axis::Vertical, 80.0),
+    );
+    assert_eq!(state.current_row().expect("row").active_index(), 1);
+}
+
+#[test]
+fn releasing_super_clears_partial_workspace_scroll_residue() {
+    use crate::{
+        keyboard::KeyOrigin,
+        seat::events::{Axis, AxisSource, KeyState},
+    };
+    use xkbcommon::xkb::Keysym;
+
+    let (_loop, mut state) = headless_state_with_workspaces(2);
+    let super_code = state
+        .seat
+        .keyboard
+        .keycode_for_keysym(Keysym::Super_L)
+        .expect("Super_L keycode");
+    let time = InputTime::from_millis(10);
+
+    state.key(super_code, KeyState::Pressed, time, KeyOrigin::Local);
+    state.pointer_scrolled(
+        AxisFrame::new(time)
+            .source(AxisSource::Finger)
+            .value(Axis::Vertical, 48.0),
+    );
+    assert_eq!(state.current_row().expect("row").active_index(), 0);
+    state.key(
+        super_code,
+        KeyState::Released,
+        InputTime::from_millis(20),
+        KeyOrigin::Local,
+    );
+
+    state.key(
+        super_code,
+        KeyState::Pressed,
+        InputTime::from_millis(30),
+        KeyOrigin::Local,
+    );
+    state.pointer_scrolled(
+        AxisFrame::new(InputTime::from_millis(40))
+            .source(AxisSource::Finger)
+            .value(Axis::Vertical, 20.0),
+    );
+    assert_eq!(
+        state.current_row().expect("row").active_index(),
+        0,
+        "partial Super+scroll residue must not carry across Super release"
+    );
+}
+
+#[test]
+fn cancelled_workspace_and_overview_swipes_return_to_start() {
+    use crate::gestures::Gesture;
+
+    let (_loop, mut state) = headless_state_with_workspaces(2);
+    let mut ms = 10;
+    let mut next_time = || {
+        ms += 10;
+        InputTime::from_millis(ms)
+    };
+
+    // Cancelled horizontal workspace swipe past 50% must return to workspace 0.
+    state.gesture(Gesture::SwipeBegin { fingers: 3 }, next_time());
+    state.gesture(
+        Gesture::SwipeUpdate {
+            delta: (-20.0, 0.0).into(),
+        },
+        next_time(),
+    );
+    state.gesture(
+        Gesture::SwipeUpdate {
+            delta: (-520.0, 0.0).into(),
+        },
+        next_time(),
+    );
+    state.gesture(Gesture::SwipeEnd { cancelled: true }, next_time());
+    assert_eq!(
+        state.current_row().expect("row").active_index(),
+        0,
+        "cancelled desktop workspace swipe must return to starting workspace"
+    );
+
+    // Cancelled vertical opening swipe past 50% must leave overview closed.
+    state.gesture(Gesture::SwipeBegin { fingers: 3 }, next_time());
+    state.gesture(
+        Gesture::SwipeUpdate {
+            delta: (0.0, -20.0).into(),
+        },
+        next_time(),
+    );
+    state.gesture(
+        Gesture::SwipeUpdate {
+            delta: (0.0, -240.0).into(),
+        },
+        next_time(),
+    );
+    state.gesture(Gesture::SwipeEnd { cancelled: true }, next_time());
+    assert!(
+        !state.overview_active(),
+        "cancelled overview opening swipe must return to closed desktop"
+    );
+
+    // Cancelled horizontal workspace swipe inside overview past 50% must keep workspace 0.
+    state.toggle_overview();
+    assert!(state.overview_active());
+    state.gesture(Gesture::SwipeBegin { fingers: 3 }, next_time());
+    state.gesture(
+        Gesture::SwipeUpdate {
+            delta: (-20.0, 0.0).into(),
+        },
+        next_time(),
+    );
+    state.gesture(
+        Gesture::SwipeUpdate {
+            delta: (-520.0, 0.0).into(),
+        },
+        next_time(),
+    );
+    state.gesture(Gesture::SwipeEnd { cancelled: true }, next_time());
+    assert_eq!(
+        state.current_row().expect("row").active_index(),
+        0,
+        "cancelled overview row swipe must return to starting workspace"
+    );
+}
+
+#[test]
+fn diagonal_vertical_touchpad_scroll_in_overview_does_not_switch_workspace() {
+    use crate::seat::events::{Axis, AxisSource};
+
+    let (_loop, mut state) = headless_state_with_workspaces(2);
+    state.toggle_overview();
+    assert!(state.overview_active());
+
+    let mut ms = 10;
+    for _ in 0..8 {
+        ms += 8;
+        state.pointer_scrolled(
+            AxisFrame::new(InputTime::from_millis(ms))
+                .source(AxisSource::Finger)
+                .value(Axis::Horizontal, 60.0)
+                .value(Axis::Vertical, 200.0),
+        );
+    }
+    state.pointer_scrolled(
+        AxisFrame::new(InputTime::from_millis(ms + 8))
+            .source(AxisSource::Finger)
+            .stop(Axis::Vertical),
+    );
+    assert_eq!(
+        state.current_row().expect("row").active_index(),
+        0,
+        "diagonal vertical touchpad scroll in overview must not move the workspace row"
+    );
+}

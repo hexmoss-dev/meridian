@@ -24,7 +24,7 @@ use crate::{
     layers::{Layer, LayerSurface},
     render::SurfaceHit,
     seat::{
-        events::{AxisFrame, ButtonState, InputTime},
+        events::{AxisFrame, AxisSource, ButtonState, InputTime},
         menus::Menus,
     },
     serial::Serial,
@@ -458,9 +458,26 @@ impl State {
             return;
         }
         let held = self.desktop_held();
+        let modifiers = self.seat.keyboard.modifier_state();
+        let finger_or_continuous = matches!(
+            frame.source,
+            Some(AxisSource::Finger | AxisSource::Continuous)
+        );
+        let stopped = frame.stop.0 || frame.stop.1;
+        if self.client_scrolling && finger_or_continuous {
+            if stopped {
+                self.client_scrolling = false;
+            }
+            self.workspace_scroll = 0.0;
+            self.pointer_axis(frame);
+            self.pointer_frame();
+            return;
+        }
+        if !finger_or_continuous {
+            self.client_scrolling = false;
+        }
         // Over a client holding the shortcuts, Super and the wheel are its,
         // and Super and Control with it go between workspaces.
-        let modifiers = self.seat.keyboard.modifier_state();
         if modifiers.logo && modifiers.ctrl && !self.locked() && !self.desktop_out_of_reach() {
             self.super_tap = SuperTap::Up;
             if self.shortcuts_inhibited() && !self.shell.screen_loupe.active() {
@@ -489,6 +506,10 @@ impl State {
         {
             self.overview_scroll(&frame);
             return;
+        }
+        self.workspace_scroll = 0.0;
+        if finger_or_continuous {
+            self.client_scrolling = !stopped;
         }
         self.pointer_axis(frame);
         self.pointer_frame();

@@ -54,7 +54,9 @@ struct Token {
     name: String,
     made: Instant,
     for_input: bool,
+    had_serial: bool,
     layer_press: Option<Serial>,
+    app_id: Option<String>,
 }
 
 impl State {
@@ -91,13 +93,22 @@ impl State {
         (pressed || focused).then_some(serial)
     }
 
-    pub(crate) fn take_layer_grant(&mut self) -> bool {
+    pub(crate) fn take_layer_grant(&mut self, id: WindowId) -> bool {
+        let window_app = self
+            .shell
+            .window(id)
+            .map(crate::window::Window::app_id)
+            .unwrap_or_default();
         let newest = self.newest_press().map(|(serial, _)| serial);
         let last_enter = self.seat.keyboard.last_enter();
         let tokens = &mut self.activation.given;
         let Some(at) = tokens.iter().rposition(|token| {
             token.for_input
                 && token.made.elapsed() < LAYER_GRANT_LIFETIME
+                && token
+                    .app_id
+                    .as_deref()
+                    .is_none_or(|wanted| crate::autostart::matches_name(&window_app, wanted))
                 && token.layer_press.is_some_and(|serial| {
                     newest == Some(serial)
                         && last_enter.is_none_or(|entered| serial.is_no_older_than(entered))
@@ -136,14 +147,15 @@ impl State {
             Some(token) if token.for_input && token.made.elapsed() < TOKEN_LIFETIME => {
                 self.activate_window(id);
             }
-            Some(_) => {
-                if self.take_layer_grant() {
+            Some(token) if !token.had_serial && token.made.elapsed() < TOKEN_LIFETIME => {
+                if self.take_layer_grant(id) {
                     self.activate_window(id);
                 } else {
                     self.want_attention(id);
                 }
             }
-            None if name.is_empty() && self.take_layer_grant() => {
+            Some(_) => self.want_attention(id),
+            None if name.is_empty() && self.take_layer_grant(id) => {
                 self.activate_window(id);
             }
             None => {}
@@ -237,8 +249,8 @@ impl Requests<XdgActivationTokenV1> for Asking {
                     .then_some(serial)
                     .flatten()
                     .and_then(|serial| state.layer_press(resource, serial));
-                if for_input && let Some(app_id) = app_id {
-                    state.autostart_activated_app(&app_id);
+                if for_input && let Some(app_id) = app_id.as_deref() {
+                    state.autostart_activated_app(app_id);
                 }
                 let name = unguessable_name();
                 let tokens = &mut state.activation.given;
@@ -249,7 +261,9 @@ impl Requests<XdgActivationTokenV1> for Asking {
                     name: name.clone(),
                     made: Instant::now(),
                     for_input,
+                    had_serial: serial.is_some(),
                     layer_press,
+                    app_id,
                 });
                 resource.done(name);
             }

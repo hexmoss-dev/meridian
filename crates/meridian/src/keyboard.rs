@@ -145,6 +145,9 @@ impl State {
             self.apply_taken(taken, code, time);
         }
         let modifiers = self.seat.keyboard.modifier_state();
+        if !modifiers.logo {
+            self.workspace_scroll = 0.0;
+        }
         self.switcher_modifiers(&modifiers);
         self.drag_modifiers(&modifiers);
         // A key can switch layouts by the keymap's own options too.

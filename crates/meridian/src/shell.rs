@@ -487,7 +487,7 @@ impl State {
         } else if here {
             self.close_overview(None);
             self.focus(Some(id));
-        } else if !opening && self.take_layer_grant() {
+        } else if !opening && self.take_layer_grant(id) {
             self.activate_window(id);
         }
     }
