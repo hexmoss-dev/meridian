@@ -21,6 +21,12 @@ use crate::{
     view::WindowControl,
 };
 
+pub(super) struct WindowTold<M> {
+    pub(super) told: Vec<M>,
+    pub(super) active_changed: bool,
+    pub(super) state_changed: bool,
+}
+
 impl<M: 'static> Shown<M> {
     pub(super) fn tell_access(&mut self) {
         let Some(window) = &mut self.access else {
@@ -193,12 +199,16 @@ impl<M: 'static> Shown<M> {
         Some(self.state.unwrap_or_else(|| surface.state()).active)
     }
 
-    pub(super) fn window_told(&mut self) -> (Vec<M>, bool)
+    pub(super) fn window_told(&mut self) -> WindowTold<M>
     where
         M: Clone,
     {
         let Shell::Window { surface, .. } = &self.surface else {
-            return (Vec::new(), false);
+            return WindowTold {
+                told: Vec::new(),
+                active_changed: false,
+                state_changed: false,
+            };
         };
         let mut told = Vec::new();
         surface.keep_shortcuts(self.told_shortcuts.is_some());
@@ -216,8 +226,10 @@ impl<M: 'static> Shown<M> {
         }
         let state = surface.state();
         let mut active_changed = false;
+        let mut state_changed = false;
         if self.state != Some(state) {
             active_changed = self.state.is_none_or(|was| was.active != state.active);
+            state_changed = true;
             self.state = Some(state);
             if let Some(changed) = &self.told_state {
                 told.push(changed(state));
@@ -236,7 +248,11 @@ impl<M: 'static> Shown<M> {
                 run(bounds);
             }
         }
-        (told, active_changed)
+        WindowTold {
+            told,
+            active_changed,
+            state_changed,
+        }
     }
 
     pub(super) fn ask_window(&mut self, display: &Display) {

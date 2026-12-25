@@ -325,11 +325,14 @@ impl<C: Component + 'static> Runtime<C> {
                 .leaving
                 .is_some_and(|cookie| settled.contains(&cookie));
             shown.ask_window(&self.display);
-            let (win_told, active_changed) = shown.window_told();
-            if active_changed && self.style.get().glass_apps_active_only {
+            let win = shown.window_told();
+            if win.active_changed && self.style.get().glass_apps_active_only {
                 state.described = false;
             }
-            messages.extend(win_told);
+            messages.extend(win.told);
+            if win.state_changed {
+                shown.settle_resize_due(&mut state.typesetter, &mut messages);
+            }
         }
         leave(&mut state.shown, &mut messages);
         if let Some(taken) = taking {
@@ -362,11 +365,11 @@ impl<C: Component + 'static> Runtime<C> {
     ) -> bool {
         for shown in &mut state.shown {
             if !shown.drawn_once && !shown.surface.closed() {
-                let (win_told, active_changed) = shown.window_told();
-                if active_changed && self.style.get().glass_apps_active_only {
+                let win = shown.window_told();
+                if win.active_changed && self.style.get().glass_apps_active_only {
                     state.described = false;
                 }
-                initial.extend(win_told);
+                initial.extend(win.told);
                 initial.extend(shown.output_told(&self.display));
             }
         }
