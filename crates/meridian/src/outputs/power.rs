@@ -1,6 +1,8 @@
 //! wlr-output-power-management: displays turned dark and lit again, staying
 //! in the layout all the while. Any input lights them all.
 
+use std::time::Instant;
+
 use wayland_protocols_wlr::output_power_management::v1::server::{
     zwlr_output_power_manager_v1::{self, ZwlrOutputPowerManagerV1},
     zwlr_output_power_v1::{self, Mode, ZwlrOutputPowerV1},
@@ -59,6 +61,7 @@ impl State {
         self.count_screen_time();
         self.reconsider_light();
         self.reconsider_accelerometer();
+        self.sync_suspended(Instant::now());
     }
 
     pub(crate) fn wake_outputs(&mut self) {
@@ -78,6 +81,7 @@ impl State {
             self.count_screen_time();
             self.reconsider_light();
             self.reconsider_accelerometer();
+            self.sync_suspended(Instant::now());
         }
     }
 

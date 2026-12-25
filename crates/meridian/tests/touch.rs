@@ -940,11 +940,25 @@ fn darkened(handheld: bool, double_tap_to_wake: bool) -> Probe {
         config.desktop.behaviour.handheld = handheld;
         config.desktop.behaviour.double_tap_to_wake = double_tap_to_wake;
     });
+    let mark = probe.client.heard().mark();
     probe.session.request(Request::OutputPower {
         output: None,
         on: false,
     });
     wait_until(|| dark(&probe.session), "the screen dark");
+    let mut suspended = false;
+    probe
+        .client
+        .heard()
+        .wait_since(mark, "the window suspended", |heard| {
+            if matches!(heard, Heard::Suspended(true)) {
+                suspended = true;
+                false
+            } else {
+                suspended && matches!(heard, Heard::Configured(..))
+            }
+        });
+    probe.session.settle();
     probe
 }
 

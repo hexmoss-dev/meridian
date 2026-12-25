@@ -61,6 +61,7 @@ mod settings;
 mod shell;
 mod spawn;
 mod startup;
+mod suspended;
 
 pub use self::shell::{Closing, DragIcon, Leaving, PcPointer, Shell};
 

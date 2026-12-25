@@ -314,6 +314,8 @@ pub struct Solid {
     pub cursor: Option<PointerImage>,
     /// The color space its window says it is drawn in.
     pub color_space: Option<ColorSpace>,
+    /// Caps the `xdg_wm_base` version bound by this client when set.
+    pub xdg_version: Option<u32>,
 }
 
 /// A color space a window says, over color-management-v1, it is drawn in.
@@ -460,7 +462,13 @@ impl Solid {
             tearing_on_subsurface: false,
             cursor: None,
             color_space: None,
+            xdg_version: None,
         }
+    }
+
+    pub fn xdg_version(mut self, version: u32) -> Self {
+        self.xdg_version = Some(version);
+        self
     }
 
     pub fn cursor(mut self, image: PointerImage) -> Self {
@@ -1041,11 +1049,12 @@ fn client(options: Solid, stream: UnixStream, heard: Option<Sender<Heard>>) {
         return;
     };
     let handle = queue.handle();
+    let max_xdg = options.xdg_version.unwrap_or(7);
     let mut client = Client {
         compositor: globals.bind(&handle, 4..=6, ()).expect("wl_compositor"),
         subcompositor: globals.bind(&handle, 1..=1, ()).ok(),
         shm: globals.bind(&handle, 1..=1, ()).expect("wl_shm"),
-        wm_base: globals.bind(&handle, 1..=7, ()).expect("xdg_wm_base"),
+        wm_base: globals.bind(&handle, 1..=max_xdg, ()).expect("xdg_wm_base"),
         decorations: globals.bind(&handle, 1..=1, ()).ok(),
         layers: globals.bind(&handle, 1..=4, ()).ok(),
         tearing: globals.bind(&handle, 1..=1, ()).ok(),
@@ -2209,6 +2218,49 @@ impl Dispatch<xdg_surface::XdgSurface, usize> for Client {
     }
 }
 
+#[derive(Default)]
+struct ToplevelStates {
+    maximized: bool,
+    held: bool,
+    tiled: bool,
+    constrained: bool,
+    suspended: bool,
+}
+
+fn parse_toplevel_states(states: &[u8]) -> ToplevelStates {
+    let mut parsed = ToplevelStates::default();
+    for state in states
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter_map(|&state| xdg_toplevel::State::try_from(u32::from_ne_bytes(state)).ok())
+    {
+        match state {
+            xdg_toplevel::State::Maximized => {
+                parsed.maximized = true;
+                parsed.held = true;
+            }
+            xdg_toplevel::State::Fullscreen | xdg_toplevel::State::Resizing => {
+                parsed.held = true;
+            }
+            xdg_toplevel::State::TiledLeft
+            | xdg_toplevel::State::TiledRight
+            | xdg_toplevel::State::TiledTop
+            | xdg_toplevel::State::TiledBottom => {
+                parsed.held = true;
+                parsed.tiled = true;
+            }
+            xdg_toplevel::State::ConstrainedLeft
+            | xdg_toplevel::State::ConstrainedRight
+            | xdg_toplevel::State::ConstrainedTop
+            | xdg_toplevel::State::ConstrainedBottom => parsed.constrained = true,
+            xdg_toplevel::State::Suspended => parsed.suspended = true,
+            _ => {}
+        }
+    }
+    parsed
+}
+
 impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Client {
     fn event(
         client: &mut Self,
@@ -2224,52 +2276,15 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Client {
                 height,
                 states,
             } => {
-                client.windows[index].maximized = states.as_chunks::<4>().0.iter().any(|&state| {
-                    u32::from_ne_bytes(state) == u32::from(xdg_toplevel::State::Maximized)
+                let parsed = parse_toplevel_states(&states);
+                client.windows[index].maximized = parsed.maximized;
+                client.hear(Heard::ConfigureStates {
+                    tiled: parsed.tiled,
+                    constrained: parsed.constrained,
                 });
-                let held = states
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter_map(|&state| {
-                        xdg_toplevel::State::try_from(u32::from_ne_bytes(state)).ok()
-                    })
-                    .any(|state| {
-                        use xdg_toplevel::State::{
-                            Fullscreen, Maximized, Resizing, TiledBottom, TiledLeft, TiledRight,
-                            TiledTop,
-                        };
-                        matches!(
-                            state,
-                            Maximized
-                                | Fullscreen
-                                | Resizing
-                                | TiledLeft
-                                | TiledRight
-                                | TiledTop
-                                | TiledBottom
-                        )
-                    });
-                let mut tiled = false;
-                let mut constrained = false;
-                for state in states.as_chunks::<4>().0.iter().filter_map(|&state| {
-                    xdg_toplevel::State::try_from(u32::from_ne_bytes(state)).ok()
-                }) {
-                    match state {
-                        xdg_toplevel::State::TiledLeft
-                        | xdg_toplevel::State::TiledRight
-                        | xdg_toplevel::State::TiledTop
-                        | xdg_toplevel::State::TiledBottom => tiled = true,
-                        xdg_toplevel::State::ConstrainedLeft
-                        | xdg_toplevel::State::ConstrainedRight
-                        | xdg_toplevel::State::ConstrainedTop
-                        | xdg_toplevel::State::ConstrainedBottom => constrained = true,
-                        _ => {}
-                    }
-                }
-                client.hear(Heard::ConfigureStates { tiled, constrained });
+                client.hear(Heard::Suspended(parsed.suspended));
                 client.hear(Heard::Configured(width, height));
-                if held || !client.options.held_sizes_only {
+                if parsed.held || !client.options.held_sizes_only {
                     client.windows[index].configured = Some((width, height));
                 }
             }

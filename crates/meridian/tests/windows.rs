@@ -3,14 +3,18 @@ use std::time::{Duration, Instant};
 
 use meridian::{
     WindowId,
-    control::{KeyAction, PointerAction, Request, Switch},
+    config::BackendKind,
+    control::{Fake, KeyAction, PointerAction, Request, Switch},
+    geometry::Size,
 };
 
 use support::{
     BACKGROUND, BLUE, Decorations, Heard, RED, Session, Solid, assert_color,
     bus::Bus,
-    close_to, frame,
+    capture::{Capture, Source},
+    close_to, displays, frame,
     locker::Locker,
+    solid::Running,
     wait_until,
     xdg::{self, Misuse},
 };
@@ -1505,5 +1509,270 @@ fn floating_self_resize_clears_stale_asked_size_before_later_configures() {
     assert!(
         configures.iter().all(|&size| size == (0, 0)),
         "later focus configures must not echo stale asked_size: {configures:?}"
+    );
+}
+
+#[track_caller]
+fn wait_suspended(client: &Running, mark: usize, expected: bool, what: &str) {
+    client
+        .heard()
+        .wait_since(mark, what, |heard| *heard == Heard::Suspended(expected));
+}
+
+fn heard_suspended_since(client: &Running, mark: usize, expected: bool) -> bool {
+    client.heard().heard()[mark..]
+        .iter()
+        .any(|heard| *heard == Heard::Suspended(expected))
+}
+
+fn configure_count_since(client: &Running, mark: usize) -> usize {
+    client.heard().heard()[mark..]
+        .iter()
+        .filter(|heard| matches!(heard, Heard::Configured(..)))
+        .count()
+}
+
+#[test]
+fn minimized_window_suspends_and_restores_without_redundant_configures() {
+    let session = Session::start();
+    let (client, window) =
+        session.open_window(Solid::new("red", 0xFF0000).with_input().size(300, 200));
+    assert!(!heard_suspended_since(&client, 0, true));
+
+    let mark = client.heard().mark();
+    session.minimize(window.id, Switch::On);
+    session.settle();
+    wait_suspended(&client, mark, true, "suspended after minimize");
+
+    let idle_mark = client.heard().mark();
+    session.settle();
+    assert_eq!(
+        configure_count_since(&client, idle_mark),
+        0,
+        "steady minimized window must not receive redundant configures"
+    );
+
+    let mark = client.heard().mark();
+    session.minimize(window.id, Switch::Off);
+    session.settle();
+    wait_suspended(&client, mark, false, "resumed after restore");
+}
+
+#[test]
+fn off_workspace_window_suspends_while_sticky_window_stays_unsuspended() {
+    let session = Session::start();
+    let (red_client, _red) =
+        session.open_window(Solid::new("red", 0xFF0000).with_input().size(240, 180));
+    let (blue_client, blue) =
+        session.open_window(Solid::new("blue", 0x0000FF).with_input().size(240, 180));
+    session.request(Request::Sticky(blue.id, Switch::On));
+    session.settle();
+
+    let red_mark = red_client.heard().mark();
+    let blue_mark = blue_client.heard().mark();
+    session.request(Request::Workspaces(Some(2)));
+    session.settle();
+    wait_suspended(
+        &red_client,
+        red_mark,
+        true,
+        "off-workspace window suspended",
+    );
+    session.settle();
+    assert!(
+        !heard_suspended_since(&blue_client, blue_mark, true),
+        "sticky window must stay unsuspended across workspace switches"
+    );
+
+    let red_mark = red_client.heard().mark();
+    session.request(Request::Workspaces(Some(1)));
+    session.settle();
+    wait_suspended(&red_client, red_mark, false, "returning window unsuspended");
+    assert!(
+        !heard_suspended_since(&blue_client, blue_mark, true),
+        "sticky window must never suspend on ordinary workspaces"
+    );
+}
+
+#[test]
+fn opaque_fullscreen_cover_suspends_hidden_window_and_uncovers_it() {
+    let session = Session::start();
+    let (red_client, _red) =
+        session.open_window(Solid::new("red", 0xFF0000).with_input().size(300, 200));
+    let (blue_client, blue) =
+        session.open_window(Solid::new("blue", 0x0000FF).with_input().size(300, 200));
+    session.focus(blue.id);
+    session.settle();
+
+    let red_mark = red_client.heard().mark();
+    let blue_mark = blue_client.heard().mark();
+    session.fullscreen(blue.id, Switch::On);
+    session.settle();
+    wait_suspended(&red_client, red_mark, true, "covered window suspended");
+    assert!(
+        !heard_suspended_since(&blue_client, blue_mark, true),
+        "covering fullscreen window must stay unsuspended"
+    );
+
+    let red_mark = red_client.heard().mark();
+    session.fullscreen(blue.id, Switch::Off);
+    session.settle();
+    wait_suspended(&red_client, red_mark, false, "uncovered window resumed");
+}
+
+#[test]
+fn locked_session_suspends_windows_and_unlock_resumes_them() {
+    let session = Session::start();
+    let (client, _window) =
+        session.open_window(Solid::new("red", 0xFF0000).with_input().size(300, 200));
+
+    let mark = client.heard().mark();
+    let locker = Locker::lock(session.connect(), 0xC01C28);
+    locker.wait_locked();
+    session.settle();
+    wait_suspended(&client, mark, true, "window suspended under session lock");
+
+    let mark = client.heard().mark();
+    locker.unlock();
+    session.settle();
+    wait_suspended(&client, mark, false, "window resumed after unlock");
+}
+
+#[test]
+fn unlit_output_and_vt_switch_suspend_windows_and_resume_them() {
+    let session = Session::configured(|config| {
+        config.backend = BackendKind::Headless { outputs: 2 };
+        config.output_size = Some(Size::from((800, 600)));
+    });
+    let mut outputs = session.outputs();
+    outputs.sort_by_key(|output| output.x);
+    let right = outputs[1].name.clone();
+
+    let (left_client, left_win) =
+        session.open_window(Solid::new("left", 0xFF0000).with_input().size(300, 200));
+    let (right_client, right_win) =
+        session.open_window(Solid::new("right", 0x0000FF).with_input().size(300, 200));
+    session.move_window(left_win.id, 100, 100);
+    session.move_window(right_win.id, 900, 100);
+    session.settle();
+
+    let left_mark = left_client.heard().mark();
+    let right_mark = right_client.heard().mark();
+    assert!(displays::set_power(session.connect(), &right, false));
+    session.settle();
+    wait_suspended(
+        &right_client,
+        right_mark,
+        true,
+        "window on dark output suspended",
+    );
+    assert!(
+        !heard_suspended_since(&left_client, left_mark, true),
+        "window on lit output must stay unsuspended when another output goes dark"
+    );
+
+    let right_mark = right_client.heard().mark();
+    assert!(displays::set_power(session.connect(), &right, true));
+    session.settle();
+    wait_suspended(
+        &right_client,
+        right_mark,
+        false,
+        "window on relit output resumed",
+    );
+
+    let left_mark = left_client.heard().mark();
+    let right_mark = right_client.heard().mark();
+    session.request(Request::Fake(Fake::Away(true)));
+    session.settle();
+    wait_suspended(&left_client, left_mark, true, "left window suspended away");
+    wait_suspended(
+        &right_client,
+        right_mark,
+        true,
+        "right window suspended away",
+    );
+
+    let left_mark = left_client.heard().mark();
+    let right_mark = right_client.heard().mark();
+    session.request(Request::Fake(Fake::Away(false)));
+    session.settle();
+    wait_suspended(
+        &left_client,
+        left_mark,
+        false,
+        "left window resumed on return",
+    );
+    wait_suspended(
+        &right_client,
+        right_mark,
+        false,
+        "right window resumed on return",
+    );
+}
+
+#[test]
+fn captured_window_stays_unsuspended_while_hidden_and_suspends_when_capture_ends() {
+    let session = Session::start();
+    let (client, window) =
+        session.open_window(Solid::new("red", 0xFF0000).with_input().size(300, 200));
+    let capture = Capture::new(session.connect(), &Source::Window("red"));
+    let _ = capture.take();
+
+    let mark = client.heard().mark();
+    session.minimize(window.id, Switch::On);
+    session.settle();
+    client
+        .heard()
+        .wait_since(mark, "unfocus configure on minimize", |heard| {
+            matches!(heard, Heard::Configured(..))
+        });
+    assert!(
+        !heard_suspended_since(&client, mark, true),
+        "actively captured window must not suspend while minimized"
+    );
+
+    let end_mark = client.heard().mark();
+    capture.end();
+    drop(capture);
+    session.settle();
+    wait_suspended(
+        &client,
+        end_mark,
+        true,
+        "minimized window suspends after capture ends",
+    );
+}
+
+#[test]
+fn xdg_toplevel_before_v6_receives_no_redundant_configures_when_hidden() {
+    let session = Session::start();
+    let (legacy_client, _legacy) = session.open_window(
+        Solid::new("legacy", 0xFF0000)
+            .with_input()
+            .xdg_version(5)
+            .size(240, 180),
+    );
+    let (modern_client, modern) =
+        session.open_window(Solid::new("modern", 0x0000FF).with_input().size(240, 180));
+    session.focus(modern.id);
+    session.settle();
+
+    let legacy_mark = legacy_client.heard().mark();
+    let modern_mark = modern_client.heard().mark();
+    session.request(Request::Workspaces(Some(2)));
+    session.settle();
+    wait_suspended(&modern_client, modern_mark, true, "v7 client suspended");
+
+    let modern_mark = modern_client.heard().mark();
+    session.request(Request::Workspaces(Some(1)));
+    session.settle();
+    wait_suspended(&modern_client, modern_mark, false, "v7 client resumed");
+    session.settle();
+
+    assert_eq!(
+        configure_count_since(&legacy_client, legacy_mark),
+        0,
+        "xdg_toplevel < v6 client must not receive redundant no-op configures for Suspended"
     );
 }
