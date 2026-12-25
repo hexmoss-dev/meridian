@@ -106,3 +106,88 @@ fn urgent_messages_do_not_wait_behind_cursor_shapes() {
         ]
     );
 }
+
+fn drain_all(a: &mut Control, b: &mut Control) -> Vec<Message> {
+    let now = Instant::now();
+    let mut received = Vec::new();
+    while !a.is_settled() {
+        let pkt = a.due(now).expect("due packet");
+        if let Some(msg) = b.heard(&pkt) {
+            received.push(msg);
+        }
+        if let Some(ack) = b.due(now) {
+            a.heard(&ack);
+        }
+    }
+    received
+}
+
+#[test]
+fn waiting_queue_is_bounded_and_prioritizes_bye_when_full() {
+    let (mut a, mut b) = (Control::default(), Control::default());
+    for i in 0..(MAX_WAITING + 20) {
+        a.send(&Message::EncodeTook(u32::try_from(i).expect("fits u32")));
+    }
+    a.send(&Message::Bye("shutdown".to_owned()));
+
+    let received = drain_all(&mut a, &mut b);
+    assert_eq!(received.len(), MAX_WAITING);
+    assert_eq!(received.first(), Some(&Message::Bye("shutdown".to_owned())));
+    assert_eq!(received.get(1), Some(&Message::EncodeTook(0)));
+
+    // Capacity is reclaimed once acknowledged.
+    a.send(&Message::Shown);
+    assert_eq!(drain_all(&mut a, &mut b), vec![Message::Shown]);
+}
+
+#[test]
+fn waiting_queue_is_bounded_by_total_bytes() {
+    let (mut a, mut b) = (Control::default(), Control::default());
+    let large = Message::Password(Zeroizing::new(vec![b'x'; 2048]));
+    let encoded_len = large.to_bytes().len();
+    for _ in 0..MAX_WAITING {
+        a.send(&large);
+    }
+
+    let received = drain_all(&mut a, &mut b);
+    let expected = MAX_WAITING_BYTES / encoded_len;
+    assert_eq!(received.len(), expected);
+    assert!(received.len() < MAX_WAITING);
+    assert!(received.len() * encoded_len <= MAX_WAITING_BYTES);
+}
+
+#[test]
+fn bulk_queue_is_bounded_by_count_and_bytes() {
+    let (mut a, mut b) = (Control::default(), Control::default());
+    for i in 0..(MAX_BULK + 50) {
+        a.send(&Message::ShowShape(u64::try_from(i).expect("fits u64")));
+    }
+    let received = drain_all(&mut a, &mut b);
+    assert_eq!(received.len(), MAX_BULK);
+    assert_eq!(received.first(), Some(&Message::ShowShape(0)));
+    assert_eq!(
+        received.last(),
+        Some(&Message::ShowShape(
+            u64::try_from(MAX_BULK - 1).expect("fits u64")
+        ))
+    );
+
+    let (mut a, mut b) = (Control::default(), Control::default());
+    let chunk = Message::Shape {
+        look: 1,
+        width: 64,
+        height: 64,
+        hotspot: (0, 0),
+        last: false,
+        bytes: vec![0xAA; 4096],
+    };
+    let encoded_len = chunk.to_bytes().len();
+    for _ in 0..MAX_BULK {
+        a.send(&chunk);
+    }
+    let received = drain_all(&mut a, &mut b);
+    let expected = MAX_BULK_BYTES / encoded_len;
+    assert_eq!(received.len(), expected);
+    assert!(received.len() < MAX_BULK);
+    assert!(received.len() * encoded_len <= MAX_BULK_BYTES);
+}
