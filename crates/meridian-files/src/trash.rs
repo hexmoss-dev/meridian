@@ -7,7 +7,7 @@ use std::{
     ffi::{OsStr, OsString},
     fmt::Write as _,
     fs::{self, DirBuilder, OpenOptions},
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     os::{
         fd::OwnedFd,
         unix::{
@@ -92,6 +92,10 @@ fn put_in(path: &Path, home: &Path) -> Result<PathBuf, Error> {
     move_into_trash(&trash, &path, &info).map_err(failed)
 }
 
+// A .trashinfo file holds only a header, an encoded path, and a timestamp;
+// 64 KiB covers any valid path while blocking oversized or special files.
+const MAX_TRASHINFO_BYTES: u64 = 64 * 1024;
+
 /// Puts what is at `trashed` in a trash back where its info file says it
 /// came from; where that is.
 ///
@@ -103,7 +107,7 @@ pub fn put_back(trashed: &Path) -> Result<PathBuf, Error> {
         source,
     };
     let (trash, info_file) = trashed_layout(trashed).map_err(failed)?;
-    let info = fs::read_to_string(&info_file).map_err(failed)?;
+    let info = read_trashinfo(&info_file).map_err(failed)?;
     let named = (info.lines())
         .find_map(|line| line.strip_prefix("Path="))
         .and_then(|named| crate::percent_decode_path(named.trim()))
@@ -119,6 +123,36 @@ pub fn put_back(trashed: &Path) -> Result<PathBuf, Error> {
         tracing::warn!("cannot delete {}: {error}", info_file.display());
     }
     Ok(original)
+}
+
+fn read_trashinfo(path: &Path) -> io::Result<String> {
+    // O_NONBLOCK prevents FIFOs from blocking a reader in open(2).
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    if metadata.len() > MAX_TRASHINFO_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {MAX_TRASHINFO_BYTES} bytes", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_TRASHINFO_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_TRASHINFO_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {MAX_TRASHINFO_BYTES} bytes", path.display()),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 fn trashed_layout(trashed: &Path) -> io::Result<(&Path, PathBuf)> {
