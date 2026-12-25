@@ -1318,3 +1318,60 @@ fn inline_submenu_heading_and_strip_menus_overflow_into_window_menu() {
         "overflowed menu button must appear as submenu inside window menu"
     );
 }
+
+#[test]
+fn disabled_on_press_maybe_none_toolbar_buttons_overflow_into_window_menu() {
+    fn find_menu_item_insensitive<M>(node: &Node<M>, wanted: &str) -> Option<bool> {
+        if let Some(handlers) = node.handlers.get()
+            && handlers
+                .access
+                .as_deref()
+                .and_then(|access| access.name.as_deref())
+                == Some(wanted)
+            && handlers.access.as_deref().and_then(|access| access.role)
+                == Some(crate::access::Role::MenuItem)
+        {
+            return Some(handlers.insensitive);
+        }
+        if let Some(popover) = &node.popover
+            && let Some(found) = find_menu_item_insensitive(&popover.root, wanted)
+        {
+            return Some(found);
+        }
+        node.children
+            .iter()
+            .find_map(|child| find_menu_item_insensitive(child, wanted))
+    }
+
+    struct DisabledActionsApp;
+
+    impl App for DisabledActionsApp {
+        type Message = ();
+
+        fn update(&mut self, (): ()) {}
+
+        fn body(&self, _: &Context) -> Body<()> {
+            Body::page(
+                Page::new(empty().expand())
+                    .title("Workspace Documents")
+                    .action(
+                        icon_button("document-save-symbolic", "Save Document").on_press_maybe(None),
+                    )
+                    .action(button("Export PDF").on_press_maybe(None)),
+            )
+        }
+    }
+
+    let mut driver = AppDriver::with_size(260.0, 600.0, |_| DisabledActionsApp);
+    driver.press("Window Menu");
+    assert_eq!(
+        find_menu_item_insensitive(driver.primary_root(), "Save Document"),
+        Some(true),
+        "disabled icon_button with on_press_maybe(None) must overflow into window menu as a disabled MenuItem"
+    );
+    assert_eq!(
+        find_menu_item_insensitive(driver.primary_root(), "Export PDF"),
+        Some(true),
+        "disabled text button with on_press_maybe(None) must overflow into window menu as a disabled MenuItem"
+    );
+}

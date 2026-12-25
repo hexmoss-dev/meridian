@@ -119,6 +119,11 @@ impl<M> MenuItem<M> {
         Self::with_sink(label, Sink::Tell(pressed))
     }
 
+    /// Creates a non-interactive dimmed menu item labeled `label`.
+    pub fn disabled(label: impl Into<String>) -> Self {
+        Self::with_sink(label, Sink::Run(std::rc::Rc::new(|| {}))).enabled(false)
+    }
+
     /// A non-interactive dimmed section heading inside a menu, skipped by
     /// keyboard focus and pointer clicks.
     pub fn heading(label: impl Into<String>) -> Self {
