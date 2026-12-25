@@ -120,7 +120,7 @@ fn wide_accents_wrap_into_two_rows_with_bottom_row_primary_and_immediate_hit_tes
 #[test]
 fn key_hit_test_matches_drawn_rects_across_modes_layouts_and_extras() {
     use crate::{
-        keys::build_grid,
+        keys::grid::build_grid,
         layout::{Extras, Page, letters, page},
     };
     use xkbcommon::xkb;
@@ -298,7 +298,7 @@ fn press_on(key: usize, done: bool, slide_shift: bool) -> Press {
 #[test]
 fn remap_press_list_keeps_held_modifiers_and_clears_oob_keys_on_cyrillic_and_number_row() {
     use crate::{
-        keys::build_grid,
+        keys::grid::build_grid,
         layout::{Extras, Modifier, Page, letters, page},
     };
     use xkbcommon::xkb;

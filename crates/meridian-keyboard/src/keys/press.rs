@@ -17,7 +17,9 @@ use meridian_toolkit::{
 use meridian_typing::{Key as Pressed, Modifiers, Named};
 
 use super::{
-    Grid, Keys, Message, Shift, Shown, holds, look,
+    Grid, Keys, Message, Shift, Shown,
+    input::holds,
+    look,
     toolbar::{TOOLBAR_BELOW, TOOLBAR_HEIGHT},
 };
 use crate::layout::{Action, Control, Key, Page};
