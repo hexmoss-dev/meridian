@@ -50,7 +50,7 @@ pub struct Kind {
     keys: fn() -> Vec<Key>,
     set: fn(&Store, &str, Option<Value>) -> Result<(), Error>,
     #[cfg(test)]
-    pub(crate) written_back: fn(crate::Device) -> Result<(), String>,
+    pub(crate) written_back: fn(crate::Device) -> Result<(), RoundTripError>,
     #[cfg(test)]
     pub(crate) unknown: fn(&Table) -> Vec<String>,
     #[cfg(test)]
@@ -69,16 +69,7 @@ impl Kind {
             keys: G::keys,
             set: set::<G>,
             #[cfg(test)]
-            written_back: |device| {
-                let value = G::default_on(device);
-                let text = crate::encoded(&value).map_err(|error| error.to_string())?;
-                let back: G = toml::from_str(&text).map_err(|error| format!("{error}{text}"))?;
-                if back == value {
-                    Ok(())
-                } else {
-                    Err(format!("read back otherwise from\n{text}"))
-                }
-            },
+            written_back: round_trip_group::<G>,
             #[cfg(test)]
             past_limits: |device| {
                 let keys = G::keys();
@@ -191,6 +182,43 @@ fn apply_key<G: Group>(
                     message: error.message().to_owned(),
                 })
         }
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RoundTripError {
+    #[error(transparent)]
+    Encode(#[from] toml_edit::ser::Error),
+    #[error("{source}{text}")]
+    Decode {
+        #[source]
+        source: toml::de::Error,
+        text: String,
+    },
+    #[error("read back otherwise from\n{text}")]
+    Mismatch { text: String },
+}
+
+#[cfg(test)]
+fn round_trip_group<G: Group>(device: crate::Device) -> Result<(), RoundTripError> {
+    let value = G::default_on(device);
+    let text = crate::encoded(&value)?;
+    check_round_trip(&value, &text)
+}
+
+#[cfg(test)]
+pub(crate) fn check_round_trip<G: Group>(value: &G, text: &str) -> Result<(), RoundTripError> {
+    let back: G = toml::from_str(text).map_err(|source| RoundTripError::Decode {
+        source,
+        text: text.to_owned(),
+    })?;
+    if back == *value {
+        Ok(())
+    } else {
+        Err(RoundTripError::Mismatch {
+            text: text.to_owned(),
+        })
     }
 }
 
