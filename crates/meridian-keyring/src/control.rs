@@ -116,13 +116,13 @@ fn take(mut stream: UnixStream, daemon: &Rc<Daemon>, reading: &Arc<AtomicUsize>)
         .ok()
         .filter(|peer| peer.uid.as_raw() == 0 || peer.uid.as_raw() == own)
     else {
-        let _ = stream.write_all(&[REFUSED]);
+        write_reply(&mut stream, REFUSED);
         return;
     };
     let login = is_login_peer(peer, login_uid());
     if reading.fetch_add(1, Ordering::SeqCst) >= MAX_READING {
         reading.fetch_sub(1, Ordering::SeqCst);
-        let _ = stream.write_all(&[FAILED]);
+        write_reply(&mut stream, FAILED);
         return;
     }
     let (read, request) = futures_channel::oneshot::channel();
@@ -133,7 +133,6 @@ fn take(mut stream: UnixStream, daemon: &Rc<Daemon>, reading: &Arc<AtomicUsize>)
             let request = stream
                 .set_nonblocking(false)
                 .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(2))))
-                .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(2))))
                 .map_err(RequestError::Read)
                 .and_then(|()| read_request(&mut stream));
             counted.fetch_sub(1, Ordering::SeqCst);
@@ -159,8 +158,29 @@ fn take(mut stream: UnixStream, daemon: &Rc<Daemon>, reading: &Arc<AtomicUsize>)
                 FAILED
             }
         };
-        let _ = stream.write_all(&[answer]);
+        write_reply(&mut stream, answer);
     });
+}
+
+fn write_reply(stream: &mut UnixStream, answer: u8) {
+    if let Err(error) = stream.set_nonblocking(true) {
+        tracing::warn!("control reply socket could not be set nonblocking: {error}");
+        return;
+    }
+    match stream.write_all(&[answer]) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            tracing::debug!("control reply dropped: peer socket would block");
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ) => {}
+        Err(error) => {
+            tracing::warn!("control reply failed: {error}");
+        }
+    }
 }
 
 fn login_uid() -> u32 {
