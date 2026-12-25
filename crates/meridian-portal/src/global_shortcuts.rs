@@ -81,6 +81,8 @@ const INTERFACE: &str = r#"<node>
   </interface>
 </node>"#;
 const VERSION: u32 = 2;
+// Caps concurrent shortcut sessions to bound D-Bus object paths and listener tasks.
+const MAX_SESSIONS: usize = 64;
 const MAX_TRIGGER_BYTES: usize = 256;
 // Caps untrusted D-Bus BindShortcuts payloads before dialog layout or config persistence.
 const MAX_SHORTCUTS_PER_APP: usize = 64;
@@ -348,10 +350,9 @@ impl Shortcuts {
     }
 
     fn create(&self, path: &str, app_id: String, owner: Option<String>) -> Result<(), Refusal> {
-        if self.sessions.borrow().contains_key(path) {
-            return Err(portal::invalid(format!(
-                "there is already a session at {path}"
-            )));
+        {
+            let sessions = self.sessions.borrow();
+            validate_create(sessions.len(), sessions.contains_key(path), path)?;
         }
         let weak = self.weak.clone();
         let registration = session::export(&self.bus, path, owner, move |path| {
@@ -935,6 +936,21 @@ fn sync_held_accelerators(app_id: &str, held: &mut [Held], kept: &[AppShortcut])
         }
     }
     changed
+}
+
+fn validate_create(active: usize, exists: bool, path: &str) -> Result<(), Refusal> {
+    if exists {
+        return Err(portal::invalid(format!(
+            "there is already a session at {path}"
+        )));
+    }
+    if active >= MAX_SESSIONS {
+        return Err((
+            meridian_loop::bus::error::LIMITS_EXCEEDED,
+            format!("too many active sessions (limit {MAX_SESSIONS})"),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

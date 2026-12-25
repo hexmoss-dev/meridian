@@ -110,6 +110,12 @@ const VERSION: u32 = 1;
 const KEYBOARD: u32 = 1;
 const POINTER: u32 = 2;
 const SUPPORTED: u32 = KEYBOARD | POINTER;
+// Caps concurrent input capture sessions to bound D-Bus paths and compositor objects.
+const MAX_SESSIONS: usize = 64;
+// Caps queued ConnectToEIS calls per session to bound pending tasks and EIS requests.
+const MAX_PENDING_CONNECTS: usize = 16;
+// Caps pointer barriers per SetPointerBarriers call to bound compositor barrier checks.
+const MAX_BARRIERS: usize = 64;
 
 #[derive(Default)]
 struct BarrierState {
@@ -333,8 +339,16 @@ impl Captures {
                 return;
             }
         };
-        let (answer, answered) = oneshot::channel();
-        session.connecting.borrow_mut().push_back(answer);
+        let answered = {
+            let mut connecting = session.connecting.borrow_mut();
+            if let Err(refused) = validate_pending_connects(connecting.len()) {
+                call.reply(Err(refused));
+                return;
+            }
+            let (answer, answered) = oneshot::channel();
+            connecting.push_back(answer);
+            answered
+        };
         session.compositor.connect();
         if let Some(wayland) = &self.wayland {
             wayland.flush();
@@ -380,12 +394,13 @@ impl Captures {
         let Some(wayland) = self.wayland.clone() else {
             return Ok(portal::response(Response::Other, none()));
         };
-        if self.sessions.borrow().contains_key(path)
-            || !self.creating.borrow_mut().insert(path.to_owned())
         {
-            return Err(portal::invalid(format!(
-                "there is already a session at {path}"
-            )));
+            let sessions = self.sessions.borrow();
+            let mut creating = self.creating.borrow_mut();
+            let exists = sessions.contains_key(path) || creating.contains(path);
+            let active = sessions.len().saturating_add(creating.len());
+            validate_create(active, exists, path)?;
+            creating.insert(path.to_owned());
         }
         let _pending = PendingPath {
             creating: &self.creating,
@@ -545,6 +560,7 @@ impl Captures {
         barriers: &[Properties],
         zone_set: u32,
     ) -> Result<Return, Refusal> {
+        validate_barriers(barriers.len())?;
         let mut request = Request::export(&self.bus, handle)?;
         let session = self.session(path)?;
         let mut failed: Vec<u32> = Vec::new();
@@ -635,6 +651,41 @@ async fn ask(app_id: &str, parent_window: &str) -> bool {
     };
     let mut question = Question::new(&text, Vec::new(), Extra::Nothing, parent_window);
     question.answer().await.granted
+}
+
+fn validate_create(active: usize, exists: bool, path: &str) -> Result<(), Refusal> {
+    if exists {
+        return Err(portal::invalid(format!(
+            "there is already a session at {path}"
+        )));
+    }
+    if active >= MAX_SESSIONS {
+        return Err((
+            meridian_loop::bus::error::LIMITS_EXCEEDED,
+            format!("too many active sessions (limit {MAX_SESSIONS})"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_pending_connects(pending: usize) -> Result<(), Refusal> {
+    if pending >= MAX_PENDING_CONNECTS {
+        return Err((
+            meridian_loop::bus::error::LIMITS_EXCEEDED,
+            format!("too many pending EIS connections (limit {MAX_PENDING_CONNECTS})"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_barriers(count: usize) -> Result<(), Refusal> {
+    if count > MAX_BARRIERS {
+        return Err((
+            meridian_loop::bus::error::LIMITS_EXCEEDED,
+            format!("too many pointer barriers (limit {MAX_BARRIERS})"),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
