@@ -86,6 +86,7 @@ pub fn parts(text: &str) -> Vec<String> {
         // libxkbcommon names these by their older names, Prior and Next.
         _ if keysym == Keysym::Page_Up => "Page Up".to_owned(),
         _ if keysym == Keysym::Page_Down => "Page Down".to_owned(),
+        _ if keysym == Keysym::BackSpace => "Backspace".to_owned(),
         _ if keysym == Keysym::Left => "←".to_owned(),
         _ if keysym == Keysym::Up => "↑".to_owned(),
         _ if keysym == Keysym::Right => "→".to_owned(),

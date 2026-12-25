@@ -195,3 +195,14 @@ fn modifier_parts_order_ctrl_before_shift() {
         "Ctrl+Shift+Alt+Super+K"
     );
 }
+
+#[test]
+fn backspace_accelerator_formats_with_sentence_case_label() {
+    assert_eq!(label("BackSpace"), "Backspace");
+    assert_eq!(label("<Control>BackSpace"), "Ctrl+Backspace");
+    assert_eq!(parts("<Alt>BackSpace"), ["Alt", "Backspace"]);
+    assert_eq!(
+        canonical("<Control>BackSpace").as_deref(),
+        Some("<Control>BackSpace")
+    );
+}
