@@ -15,7 +15,7 @@ use crate::{
     i18n::tr,
     menu::MenuItem,
     paint,
-    view::{Align, Axis, Insets, Paint, View, Widget, carousel, icon, label},
+    view::{Align, Axis, Insets, Length, Paint, View, Widget, carousel, icon, label},
 };
 
 pub(crate) const CORNER_ROOM: f32 = crate::app_window::INSET;
@@ -301,6 +301,60 @@ pub fn capsule<M>(buttons: impl IntoIterator<Item = impl crate::ToolbarItem<M>>)
 #[track_caller]
 pub fn floating_surface<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View<M> {
     over_page(crate::overlay![content.into().margin(room)]).radius(capsule_radius())
+}
+
+/// `content` centered inside a circular floating surface of `diameter`
+/// logical pixels over a page (such as a camera shutter or media OSD control),
+/// sharing `Tier::Bar` App Glass, the bar shadow when shadows are enabled, and
+/// a solid fallback with a 1 px hairline rim when glass is off.
+#[track_caller]
+pub fn floating_circle<M>(content: impl IntoView<M>, diameter: impl Into<Length>) -> View<M> {
+    let size = diameter.into().0.max(0.0);
+    over_page(crate::overlay![
+        content.into().align(Align::Center, Align::Center)
+    ])
+    .min_size(size, size)
+    .max_width(size)
+    .max_height(size)
+    .radius(size / 2.0)
+    .clip()
+}
+
+/// Circular floating icon button over a page (such as a camera or media OSD
+/// control) sized to the toolbar capsule height, sharing `Tier::Bar` App Glass,
+/// hover and press fills, the bar shadow when shadows are enabled, and a solid
+/// fallback with a 1 px hairline rim when glass is off.
+#[track_caller]
+pub fn floating_icon_button<M>(name: impl Into<String>, called: impl Into<String>) -> View<M> {
+    let name = name.into();
+    let called = called.into();
+    floating_circle(icon(name, crate::button::SYMBOL), capsule_height())
+        .styled(|look, style| {
+            if crate::view::widget::material::app_glass_active(style) {
+                let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
+                let (hover, pressed) =
+                    crate::controls::app_glass_interaction_shares(style.glass_dark_ink());
+                look.hovered = Some(
+                    crate::controls::over_glass_fill(glass.fill, glass.foreground, hover).into(),
+                );
+                look.pressed = Some(
+                    crate::controls::over_glass_fill(glass.fill, glass.foreground, pressed).into(),
+                );
+            } else {
+                let shades = style.controls(false);
+                let base = style.sidebar.background;
+                let ink = style.sidebar.foreground;
+                look.hovered =
+                    Some(crate::controls::over_glass_fill(base, ink, shades.hover).into());
+                look.pressed =
+                    Some(crate::controls::over_glass_fill(base, ink, shades.pressed).into());
+            }
+        })
+        .color_transition(Spring::QUICK)
+        .press_scale()
+        .role(Role::Button)
+        .accessible_name(called.clone())
+        .tooltip(called)
 }
 
 /// `content` on a toolbar-height pill floating over a page as a capsule does,

@@ -32,7 +32,7 @@ fn take_popover<M>(view: View<M>) -> Option<View<M>> {
     None
 }
 
-fn floating_app_glass_cases() -> [(&'static str, ViewBuilder); 11] {
+fn floating_app_glass_cases() -> [(&'static str, ViewBuilder); 13] {
     use crate::{Insets, label};
     [
         ("capsule", || super::super::capsule([empty::<()>()])),
@@ -41,6 +41,12 @@ fn floating_app_glass_cases() -> [(&'static str, ViewBuilder); 11] {
         }),
         ("floating_surface", || {
             super::super::floating_surface(label("Filter"), Insets::all(6.0))
+        }),
+        ("floating_circle", || {
+            super::super::floating_circle(label("Rec"), 48.0)
+        }),
+        ("floating_icon_button", || {
+            super::super::floating_icon_button("camera-switch-symbolic", "Switch Camera")
         }),
         ("action_pill", || {
             super::super::action_pill([super::super::PillAction::new(
@@ -166,5 +172,101 @@ fn view_switcher_active_tab_does_not_nest_glass_inside_capsule() {
             "tab {idx} inside switcher_capsule must not nest glass"
         );
         assert!(tab.look.box_shadow.is_none());
+    }
+}
+
+#[test]
+fn floating_circle_and_icon_button_share_bar_glass_shadow_and_circular_radii() {
+    use meridian_canvas::Contrast;
+    use meridian_style::Tier;
+
+    let glass_shadow = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        shadows: true,
+        ..Choices::default()
+    });
+    let glass_no_shadow = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        shadows: false,
+        ..Choices::default()
+    });
+    let solid_shadow = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: false,
+        shadows: true,
+        ..Choices::default()
+    });
+
+    let circle = super::super::floating_circle(empty::<()>(), 48.0).styled_in(&glass_shadow);
+    let bar = glass_shadow.app_glass_surface(Tier::Bar);
+    let glass = circle.look.glass.expect("floating_circle glass");
+    assert_eq!(glass.frost, bar.frost);
+    assert_eq!(glass.contrast, Contrast::Adaptive);
+    assert_eq!(circle.look.fill, Some(bar.fill.into()));
+    assert!(circle.look.border.is_none());
+    assert!(circle.look.box_shadow.is_some());
+    assert_eq!(
+        circle.layout.least.map(f32::to_bits),
+        [48.0_f32.to_bits(); 2]
+    );
+    assert_eq!(circle.look.radii.map(f32::to_bits), [24.0_f32.to_bits(); 4]);
+
+    let no_shadow = super::super::floating_circle(empty::<()>(), 48.0).styled_in(&glass_no_shadow);
+    assert!(no_shadow.look.glass.is_some());
+    assert!(no_shadow.look.box_shadow.is_none());
+
+    let solid = super::super::floating_circle(empty::<()>(), 48.0).styled_in(&solid_shadow);
+    assert!(solid.look.glass.is_none());
+    assert_eq!(
+        solid.look.fill,
+        Some(solid_shadow.sidebar.background.into())
+    );
+    assert_eq!(
+        solid.look.border,
+        Some((1.0, solid_shadow.sidebar.rim.into()))
+    );
+    assert!(solid.look.box_shadow.is_some());
+
+    let btn = super::super::floating_icon_button::<()>("camera-switch-symbolic", "Switch Camera")
+        .styled_in(&glass_shadow);
+    assert!(btn.look.glass.is_some());
+    assert!(btn.look.hovered.is_some() && btn.look.hovered != btn.look.fill);
+    assert!(btn.look.pressed.is_some() && btn.look.pressed != btn.look.hovered);
+    assert_eq!(
+        btn.handlers
+            .get()
+            .and_then(|h| h.access.as_deref())
+            .and_then(|a| a.role),
+        Some(crate::access::Role::Button)
+    );
+
+    let solid_btn =
+        super::super::floating_icon_button::<()>("camera-switch-symbolic", "Switch Camera")
+            .styled_in(&solid_shadow);
+    assert!(solid_btn.look.glass.is_none());
+    assert_eq!(
+        solid_btn.look.border,
+        Some((1.0, solid_shadow.sidebar.rim.into()))
+    );
+    assert!(solid_btn.look.hovered.is_some() && solid_btn.look.hovered != solid_btn.look.fill);
+    assert!(solid_btn.look.pressed.is_some() && solid_btn.look.pressed != solid_btn.look.hovered);
+
+    // Circular controls keep full circular radii across all corner scales.
+    for scale in [0.0_f32, 0.5, 1.0, 1.5, 2.0] {
+        let scaled = Style::new(Choices {
+            app: true,
+            corner_scale: scale,
+            ..Choices::default()
+        });
+        let view = super::super::floating_circle(empty::<()>(), 48.0).styled_in(&scaled);
+        assert_eq!(
+            view.look.drawn_radii(48.0, 48.0).map(f32::to_bits),
+            [24.0_f32.to_bits(); 4]
+        );
     }
 }
