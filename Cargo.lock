@@ -3132,6 +3132,7 @@ dependencies = [
  "meridian-dirs",
  "resvg",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

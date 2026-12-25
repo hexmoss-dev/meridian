@@ -85,7 +85,12 @@ fn ensure_cache_dir(cache_dir: &Path) -> std::io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(cache_dir)?;
-    let _ = fs::set_permissions(cache_dir, Permissions::from_mode(0o700));
+    if let Err(error) = fs::set_permissions(cache_dir, Permissions::from_mode(0o700)) {
+        tracing::warn!(
+            "cannot set 0700 permissions on icon cache {}: {error}",
+            cache_dir.display()
+        );
+    }
     Ok(())
 }
 
