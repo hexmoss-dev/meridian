@@ -28,6 +28,10 @@ live measured bottom clearance from the floating bar.
 A page the person went to from another one, a pushed page, has a back button
 at its top left. Where the page is about one thing, such as a contact, a
 capsule in the middle of the top shows what it is about: an avatar and a name.
+Circular on-screen controls over full-bleed media or camera views use
+`floating_circle` or `floating_icon_button` so they share the same bar-tier App
+Glass, shadow setting, and solid fallback with a 1 px hairline rim while
+staying circular at every corner size.
 
 ## The bottom of the screen
 
