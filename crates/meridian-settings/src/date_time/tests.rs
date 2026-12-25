@@ -13,24 +13,6 @@ impl Component for Empty {
 }
 
 #[test]
-fn clock_timer_runs_only_while_date_time_page_is_showing() {
-    let driver = Driver::new(|_| Empty);
-    let mut page = DateTime {
-        sender: driver.sender(),
-        service: ServiceState::Checking,
-        timedated: Properties::new(),
-        zones: None,
-        open: None,
-        clock: None,
-    };
-    assert!(page.clock.is_none());
-    page.showing(true);
-    assert!(page.clock.is_some());
-    page.showing(false);
-    assert!(page.clock.is_none());
-}
-
-#[test]
 fn empty_timedated_update_after_available_preserves_controls() {
     let driver = Driver::new(|_| Empty);
     let mut page = DateTime {
@@ -39,7 +21,6 @@ fn empty_timedated_update_after_available_preserves_controls() {
         timedated: Properties::new(),
         zones: None,
         open: None,
-        clock: None,
     };
     let ui = Ui::default();
     let mut props = Properties::new();
@@ -95,7 +76,6 @@ fn checking_date_time_reserves_set_automatically_row_slot() {
             timedated: Properties::new(),
             zones: None,
             open: None,
-            clock: None,
         },
         ui: Ui::default(),
     });

@@ -792,3 +792,87 @@ fn live_privacy_updates_refresh_preloaded_snapshot_before_first_open() {
     assert!(app.shows("Screen Recorder"));
     assert!(app.shows("Login"));
 }
+
+#[test]
+fn date_time_clock_stops_ticking_when_window_suspended() {
+    use std::time::{Duration, Instant};
+
+    use meridian_toolkit::{App, Body, Context, Subscription, WindowState, testing::AppDriver};
+
+    struct TickHarness {
+        settings: super::Settings,
+        ticks: usize,
+    }
+
+    impl App for TickHarness {
+        type Message = super::Message;
+
+        fn update_changed(&mut self, message: Self::Message) -> bool {
+            if matches!(
+                message,
+                super::Message::DateTime(super::date_time::Message::Tick)
+            ) {
+                self.ticks += 1;
+            }
+            self.settings.update_changed(message)
+        }
+
+        fn update(&mut self, message: Self::Message) {
+            if matches!(
+                message,
+                super::Message::DateTime(super::date_time::Message::Tick)
+            ) {
+                self.ticks += 1;
+            }
+            self.settings.update(message);
+        }
+
+        fn body(&self, cx: &Context) -> Body<Self::Message> {
+            self.settings.body(cx)
+        }
+
+        fn subscriptions(&self, cx: &Context) -> Vec<Subscription<Self::Message>> {
+            self.settings.subscriptions(cx)
+        }
+    }
+
+    let mut app = AppDriver::with_size(1200.0, 900.0, |sender| TickHarness {
+        settings: test_settings(sender, super::Availability::all()),
+        ticks: 0,
+    });
+    app.send(super::Message::Pick("date-time".to_owned()));
+    app.run_until("date-time clock ticks while active", |driver| {
+        driver.with(|harness| harness.ticks >= 1)
+    });
+
+    app.set_window_state(WindowState::default().active(false).suspended(true));
+    let paused_ticks = app.with(|harness| harness.ticks);
+    let until = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < until {
+        app.settle();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        app.with(|harness| harness.ticks),
+        paused_ticks,
+        "date-time clock must not tick while the window is suspended"
+    );
+
+    app.set_window_state(WindowState::default().active(true).suspended(false));
+    app.run_until("date-time clock resumes after unsuspend", |driver| {
+        driver.with(|harness| harness.ticks > paused_ticks)
+    });
+
+    app.send(super::Message::Pick("about".to_owned()));
+    let inactive_ticks = app.with(|harness| harness.ticks);
+    let until = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < until {
+        app.settle();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        app.with(|harness| harness.ticks),
+        inactive_ticks,
+        "date-time clock must not tick after leaving date-time"
+    );
+}

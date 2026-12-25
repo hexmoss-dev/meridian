@@ -2,11 +2,11 @@
 //! hand, and the time zone, chosen from those it lists.
 
 use meridian_locale::tr;
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
 use meridian_config::groups;
 use meridian_toolkit::{
-    Align, Axis, Insets, Keysym, Paint, Sender, Timer, View, Widget, WidgetInput, WidgetLayout,
+    Align, Axis, Insets, Keysym, Paint, Sender, View, Widget, WidgetInput, WidgetLayout,
     WidgetLook, button, column, dialog, grid, label, list_row, overlay, paint, row, scroll,
     search_entry, section, sections, switch, switch_row,
 };
@@ -76,7 +76,6 @@ struct DateTime {
     timedated: Properties,
     zones: Option<Rc<[String]>>,
     open: Option<Open>,
-    clock: Option<Timer>,
 }
 
 pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
@@ -90,7 +89,6 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         timedated: Properties::new(),
         zones: None,
         open: None,
-        clock: None,
     })
 }
 
@@ -226,10 +224,6 @@ impl DateTime {
 
 impl Page for DateTime {
     fn showing(&mut self, shown: bool) {
-        self.clock = shown.then(|| {
-            self.sender
-                .every(Duration::from_secs(1), Shown::DateTime(Message::Tick))
-        });
         if shown && self.service != ServiceState::Checking {
             self.refresh_timedated();
         }
