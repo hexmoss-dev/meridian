@@ -72,3 +72,53 @@ fn an_https_agent_refuses_plain_http_without_connecting() {
         io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn a_slow_drip_fetch_stops_at_the_global_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("its address");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a request");
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request);
+        if stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 45\r\n\r\n")
+            .is_err()
+        {
+            return;
+        }
+        for _ in 0..45 {
+            thread::sleep(Duration::from_millis(40));
+            if stream.write_all(b"a").is_err() {
+                break;
+            }
+        }
+    });
+    let url = format!("http://{address}/drip");
+    let started = std::time::Instant::now();
+    let outcome = fetch(&url, 1000, STALLED);
+    assert!(
+        outcome.is_err(),
+        "slow-drip fetch should hit global timeout"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    let _ = server.join();
+}
+
+#[test]
+fn tls_config_reuses_cached_provider() {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+    let hash_of = |config: &ureq::tls::TlsConfig| {
+        let mut hasher = DefaultHasher::new();
+        config.hash(&mut hasher);
+        hasher.finish()
+    };
+    let first = tls_config();
+    let second = tls_config();
+    assert_eq!(hash_of(&first), hash_of(&second));
+}
