@@ -386,6 +386,43 @@ fn off_thread_catches_worker_panics() {
     assert_eq!(*outcome.borrow(), Some(true));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn idle_off_thread_worker_exits_after_idle_timeout() {
+    let mut running = Loop::new().expect("a loop");
+    let worker = Rc::new(RefCell::new(None::<(std::path::PathBuf, String)>));
+    let recorded = Rc::clone(&worker);
+    spawn(async move {
+        let spawned = off_thread(|| {
+            let link = std::fs::read_link("/proc/thread-self").expect("proc thread-self");
+            let tid = link.file_name().expect("thread tid").to_os_string();
+            let task_dir = std::path::PathBuf::from("/proc/self/task").join(tid);
+            let comm = std::fs::read_to_string(task_dir.join("comm")).expect("worker comm");
+            (task_dir, comm)
+        })
+        .await
+        .expect("off_thread succeeded");
+        recorded.replace(Some(spawned));
+    });
+    running.turn_until(|| worker.borrow().is_some());
+    let (task_dir, comm) = worker.borrow().clone().expect("recorded worker");
+    assert!(
+        comm.trim().starts_with("blocking-"),
+        "expected blocking pool worker, got {comm:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_millis(1_500);
+    while task_dir.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        !task_dir.exists(),
+        "idle blocking worker {} ({}) stayed alive past idle timeout",
+        task_dir.display(),
+        comm.trim()
+    );
+}
+
 #[test]
 fn quit_during_loop_teardown_does_not_panic() {
     struct QuitOnDrop;

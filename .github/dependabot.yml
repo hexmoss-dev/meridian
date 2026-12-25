@@ -25,6 +25,9 @@ updates:
     # Hold direct 0.x lines at the version shared with transitive dependencies to avoid
     # duplicate copies in Cargo.lock until those upstream crates advance.
     ignore:
+      # blocking 1.7.0 gates idle worker exit on thread_count > thread_limit, keeping idle threads waking at 2 Hz.
+      - dependency-name: blocking
+        versions: ["= 1.7.0"]
       # gbm 0.18 depends on drm 0.14 and implements its PlanarBuffer trait.
       - dependency-name: drm
         versions: [">= 0.15.0"]
