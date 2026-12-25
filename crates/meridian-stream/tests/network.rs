@@ -560,6 +560,7 @@ struct Streaming {
 const KEY_A: u32 = 30;
 const KEY_B: u32 = 48;
 const KEY_C: u32 = 46;
+const KEY_RIGHT: u32 = 106;
 const KEY_LEFTMETA: u32 = 125;
 const BTN_LEFT: u32 = 0x110;
 
@@ -806,7 +807,8 @@ fn super_insert_opens_the_overview_here_and_closes_it_onto_the_stream() {
     };
     super_insert(&streaming);
     assert!(streaming.hands().overview_shown());
-    streaming.key_stays_here("b", KEY_B);
+    streaming.key_stays_here("Right", KEY_RIGHT);
+    assert!(streaming.hands().overview_shown());
     super_insert(&streaming);
     assert!(!streaming.hands().overview_shown());
     streaming.hands().tap("c");
