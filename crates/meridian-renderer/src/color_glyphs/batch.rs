@@ -573,7 +573,7 @@ pub(crate) fn drawn_into(
         damage: places.to_vec(),
         draws: elements
             .iter()
-            .map(|element| (element, vec![element.geometry]))
+            .map(|element| (element, std::slice::from_ref(&element.geometry)))
             .collect(),
         clear: places.to_vec(),
         held: elements

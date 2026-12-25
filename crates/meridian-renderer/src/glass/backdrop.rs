@@ -410,8 +410,9 @@ impl Backdrop {
                 clean: self.clean,
             },
         );
-        let mut drawn = damage.frame(clipped, self.area.size, age, clear);
-        let skipped_outside = restrict_drawn_to_within(&mut drawn, local_within, self.valid);
+        let (mut drawn, skipped_outside) =
+            damage.frame_within(clipped, self.area.size, age, clear, local_within);
+        extend_missing_valid(&mut drawn, local_within, self.valid);
         if !stale_border.is_empty() {
             drawn.damage.extend(stale_border.iter().copied());
             drawn.clear.extend(stale_border);
@@ -553,33 +554,11 @@ fn guard_clear_rects(
     Rectangle::subtract_rects_many(border, already_clear)
 }
 
-fn clip_rects_to(rects: &mut Vec<Rectangle<i32, Physical>>, bounds: Rectangle<i32, Physical>) {
-    rects.retain_mut(|rect| match rect.intersection(bounds) {
-        Some(clipped) => {
-            *rect = clipped;
-            true
-        }
-        None => false,
-    });
-}
-
-fn restrict_drawn_to_within(
+fn extend_missing_valid(
     drawn: &mut scene::Drawn<'_, Texture>,
     local_within: Rectangle<i32, Physical>,
     prev_valid: Option<Rectangle<i32, Physical>>,
-) -> bool {
-    let skipped_outside = drawn
-        .damage
-        .iter()
-        .any(|rect| !local_within.contains_rect(*rect));
-    if skipped_outside {
-        clip_rects_to(&mut drawn.damage, local_within);
-        clip_rects_to(&mut drawn.clear, local_within);
-        for (_, rects) in &mut drawn.draws {
-            clip_rects_to(rects, local_within);
-        }
-        drawn.draws.retain(|(_, rects)| !rects.is_empty());
-    }
+) {
     if let Some(prev) = prev_valid
         && !prev.contains_rect(local_within)
     {
@@ -588,7 +567,6 @@ fn restrict_drawn_to_within(
         drawn.damage.extend(unpainted.iter().copied());
         drawn.clear.extend(unpainted);
     }
-    skipped_outside
 }
 
 /// Whether `below` clipped to `within` and shifted by `offset` matches `prev`

@@ -36,6 +36,11 @@ const MAX_STRETCHED_CLUSTERS: usize = 4;
 const CHEAP_MERGE_WASTE_PIXELS: i64 = 128 * 128;
 // Bound per-run element count considered for clustering so huge lists stay linear.
 const MAX_SPLIT_ELEMENTS: usize = 512;
+// Coalesce sparse runs into a coarse spatial grid before pairwise closure once
+// element counts pass this threshold, keeping clustering linear on icon grids.
+const EXACT_MERGE_LIMIT: usize = 24;
+const SPATIAL_GRID_DIM: i32 = 4;
+const SPATIAL_GRID_CELLS: usize = (SPATIAL_GRID_DIM * SPATIAL_GRID_DIM) as usize;
 
 pub(super) fn whole(canvas: &Model) -> Rectangle<f64, Logical> {
     let (width, height) = canvas.tree.size();
@@ -183,20 +188,105 @@ fn disjoint_components(items: &[(usize, Rectangle<i32, Physical>)]) -> Vec<Clust
     clusters
 }
 
+#[derive(Default)]
+struct MergeScratch {
+    stamp: Vec<u32>,
+    generation: u32,
+    absorbed: Vec<usize>,
+    best_absorbed: Vec<usize>,
+}
+
+impl MergeScratch {
+    fn begin(&mut self, len: usize) -> u32 {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.stamp.fill(0);
+            self.generation = 1;
+        }
+        if self.stamp.len() < len {
+            self.stamp.resize(len, 0);
+        }
+        self.absorbed.clear();
+        self.generation
+    }
+}
+
+fn merge_overlapping_clusters(input: Vec<Cluster>) -> Vec<Cluster> {
+    let mut out: Vec<Cluster> = Vec::with_capacity(input.len());
+    for mut cluster in input {
+        loop {
+            let padded = grown(cluster.bbox, CLUSTER_PAD);
+            let mut merged_any = false;
+            let mut i = 0;
+            while i < out.len() {
+                if out[i].bbox.overlaps(padded) {
+                    let other = out.swap_remove(i);
+                    cluster.bbox = cluster.bbox.merge(other.bbox);
+                    cluster.indices.extend(other.indices);
+                    merged_any = true;
+                } else {
+                    i += 1;
+                }
+            }
+            if !merged_any {
+                break;
+            }
+        }
+        out.push(cluster);
+    }
+    out
+}
+
+fn coalesce_spatial_grid(
+    items: &[(usize, Rectangle<i32, Physical>)],
+    union_rect: Rectangle<i32, Physical>,
+) -> Vec<Cluster> {
+    let mut cells: [Option<Cluster>; SPATIAL_GRID_CELLS] = std::array::from_fn(|_| None);
+    let span_w = i64::from(union_rect.size.w.max(1));
+    let span_h = i64::from(union_rect.size.h.max(1));
+    let dim = i64::from(SPATIAL_GRID_DIM);
+    for &(index, rect) in items {
+        let cx = i64::from(rect.loc.x) + i64::from(rect.size.w) / 2;
+        let cy = i64::from(rect.loc.y) + i64::from(rect.size.h) / 2;
+        let gx = ((cx - i64::from(union_rect.loc.x)) * dim / span_w).clamp(0, dim - 1) as usize;
+        let gy = ((cy - i64::from(union_rect.loc.y)) * dim / span_h).clamp(0, dim - 1) as usize;
+        let slot = &mut cells[gy * (SPATIAL_GRID_DIM as usize) + gx];
+        match slot {
+            Some(cluster) => {
+                cluster.bbox = cluster.bbox.merge(rect);
+                cluster.indices.push(index);
+            }
+            None => {
+                *slot = Some(Cluster {
+                    bbox: rect,
+                    indices: vec![index],
+                });
+            }
+        }
+    }
+    merge_overlapping_clusters(cells.into_iter().flatten().collect())
+}
+
 fn merge_closure(
     clusters: &[Cluster],
     first: usize,
     second: usize,
-) -> (i64, Rectangle<i32, Physical>, Vec<usize>) {
+    scratch: &mut MergeScratch,
+) -> (i64, Rectangle<i32, Physical>) {
+    let mark = scratch.begin(clusters.len());
     let mut bbox = clusters[first].bbox.merge(clusters[second].bbox);
-    let mut absorbed = vec![first, second];
+    scratch.stamp[first] = mark;
+    scratch.stamp[second] = mark;
+    scratch.absorbed.push(first);
+    scratch.absorbed.push(second);
     loop {
         let padded = grown(bbox, CLUSTER_PAD);
         let mut grew = false;
         for (idx, cluster) in clusters.iter().enumerate() {
-            if !absorbed.contains(&idx) && cluster.bbox.overlaps(padded) {
+            if scratch.stamp[idx] != mark && cluster.bbox.overlaps(padded) {
                 bbox = bbox.merge(cluster.bbox);
-                absorbed.push(idx);
+                scratch.stamp[idx] = mark;
+                scratch.absorbed.push(idx);
                 grew = true;
             }
         }
@@ -204,40 +294,44 @@ fn merge_closure(
             break;
         }
     }
-    let parts: i64 = absorbed
+    let parts: i64 = scratch
+        .absorbed
         .iter()
         .map(|&idx| rect_pixels(clusters[idx].bbox))
         .fold(0, i64::saturating_add);
-    (rect_pixels(bbox).saturating_sub(parts), bbox, absorbed)
+    (rect_pixels(bbox).saturating_sub(parts), bbox)
 }
 
 fn merge_sparse_clusters(clusters: &mut Vec<Cluster>) {
+    let mut scratch = MergeScratch::default();
     while clusters.len() > 1 {
-        let mut best: Option<(i64, Rectangle<i32, Physical>, Vec<usize>)> = None;
+        let mut best: Option<(i64, Rectangle<i32, Physical>)> = None;
         for a in 0..clusters.len() {
             for b in (a + 1)..clusters.len() {
-                let candidate = merge_closure(clusters, a, b);
-                if best.as_ref().is_none_or(|cur| candidate.0 < cur.0) {
+                let candidate = merge_closure(clusters, a, b, &mut scratch);
+                if best.is_none_or(|cur| candidate.0 < cur.0) {
                     best = Some(candidate);
+                    scratch.best_absorbed.clear();
+                    scratch.best_absorbed.extend_from_slice(&scratch.absorbed);
                 }
             }
         }
-        let Some((waste, bbox, mut absorbed)) = best else {
+        let Some((waste, bbox)) = best else {
             break;
         };
         if clusters.len() <= MAX_STRETCHED_CLUSTERS && waste > CHEAP_MERGE_WASTE_PIXELS {
             break;
         }
-        absorbed.sort_unstable();
+        scratch.best_absorbed.sort_unstable();
         let mut indices = Vec::new();
-        for idx in absorbed.into_iter().rev() {
+        for &idx in scratch.best_absorbed.iter().rev() {
             indices.extend(clusters.swap_remove(idx).indices);
         }
         clusters.push(Cluster { bbox, indices });
     }
 }
 
-fn split_sparse_clusters(
+pub(super) fn split_sparse_clusters(
     inner: Vec<OutputElement>,
     all: Rectangle<i32, Physical>,
 ) -> Vec<Vec<OutputElement>> {
@@ -256,7 +350,11 @@ fn split_sparse_clusters(
     if union_pixels < MIN_SPLIT_UNION_PIXELS {
         return vec![inner];
     }
-    let mut clusters = disjoint_components(&items);
+    let mut clusters = if items.len() > EXACT_MERGE_LIMIT {
+        coalesce_spatial_grid(&items, union_rect)
+    } else {
+        disjoint_components(&items)
+    };
     merge_sparse_clusters(&mut clusters);
     let split_pixels: i64 = clusters
         .iter()

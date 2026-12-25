@@ -56,7 +56,7 @@ fn each_element_is_drawn_bottom_first_only_where_damaged_and_visible() {
     let drawn = tracker.frame(both.to_vec(), Size::from(SIZE), 0, CLEAR);
     assert_eq!(drawn.draws.len(), 2);
     assert_eq!(drawn.draws[0].0.id, under);
-    assert_eq!(drawn.draws[0].1, vec![rect(50, 0, 50, 100)]);
+    assert_eq!(drawn.draws[0].1, [rect(50, 0, 50, 100)]);
     assert_eq!(drawn.draws[1].0.id, top);
 }
 
@@ -90,7 +90,7 @@ fn a_clipped_element_shows_damages_and_hides_only_within_its_clip() {
     );
     let drawn = tracker.frame(vec![clipped(0.2), below], Size::from(SIZE), 0, CLEAR);
     let (_, over) = &drawn.draws[1];
-    assert_eq!(over, &vec![rect(30, 30, 20, 20)]);
+    assert_eq!(*over, [rect(30, 30, 20, 20)]);
     let (_, under_drawn) = &drawn.draws[0];
     assert!(
         under_drawn
@@ -410,4 +410,116 @@ fn tracker_view_keeps_disjoint_damage_separate_and_culls_behind_opaque_viewport(
         tracker.changed_slot_frame_view(build(0.9), size, 0, false, CLEAR, Some(panned_view));
     assert_eq!(panned.damage, vec![rect(0, 0, 400, 200)]);
     assert_eq!(panned.draws.len(), 4);
+}
+
+#[test]
+fn tracker_pools_draw_rects_across_elements_and_reuses_pool_across_frames() {
+    let mut tracker = Tracker::default();
+    let size = Size::from((200, 200));
+    let ids: Vec<Id> = (0..32).map(|_| Id::new()).collect();
+    let build = |shade: f32| -> Vec<Element<Picture>> {
+        ids.iter()
+            .enumerate()
+            .map(|(i, &id)| {
+                let col = i32::try_from(i % 8).expect("col");
+                let row = i32::try_from(i / 8).expect("row");
+                solid(id, rect(col * 20, row * 20, 12, 12), shade)
+            })
+            .collect()
+    };
+
+    let first = tracker.frame(build(0.4), size, 0, CLEAR);
+    assert_eq!(first.draws.len(), 32);
+    let pool_base = first.draws[0].1.as_ptr();
+    for pair in first.draws.windows(2) {
+        let end = pair[0].1.as_ptr().wrapping_add(pair[0].1.len());
+        assert_eq!(
+            end,
+            pair[1].1.as_ptr(),
+            "per-element draw rects must share one contiguous pool on Tracker"
+        );
+    }
+
+    let second = tracker.frame(build(0.8), size, 0, CLEAR);
+    assert_eq!(second.draws.len(), 32);
+    assert_eq!(
+        second.draws[0].1.as_ptr(),
+        pool_base,
+        "Tracker must reuse its draw-rect pool across frames without reallocating"
+    );
+}
+
+#[test]
+fn tracker_reuses_held_scratch_and_drops_culled_held_immediately() {
+    use std::cell::Cell;
+    use std::os::fd::BorrowedFd;
+    use std::rc::Rc;
+
+    struct Tracked(Rc<Cell<bool>>);
+    impl meridian_vulkan::Fenced for Tracked {
+        fn fenced(&self, _: BorrowedFd<'_>) -> bool {
+            true
+        }
+    }
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    let mut tracker = Tracker::default();
+    let size = Size::from(SIZE);
+    let top_dropped = Rc::new(Cell::new(false));
+    let culled_dropped = Rc::new(Cell::new(false));
+
+    let cover_id = Id::new();
+    let mut cover = opaque(solid(cover_id, rect(0, 0, 100, 100), 1.0));
+    cover.held = Some(Held::new(Tracked(Rc::clone(&top_dropped))));
+    let mut hidden = solid(Id::new(), rect(10, 10, 20, 20), 0.5);
+    hidden.held = Some(Held::new(Tracked(Rc::clone(&culled_dropped))));
+
+    let drawn = tracker.frame(vec![cover, hidden], size, 0, CLEAR);
+    assert_eq!(drawn.held.len(), 1);
+    assert!(!top_dropped.get(), "visible held must stay alive in Drawn");
+    assert!(
+        culled_dropped.get(),
+        "culled held must drop immediately without remaining in held_scratch"
+    );
+    drop(drawn);
+    assert!(top_dropped.get());
+    let warm_cap = tracker.held_scratch.capacity();
+    assert!(warm_cap >= 2);
+    assert!(tracker.held_scratch.is_empty());
+
+    let idle_dropped = Rc::new(Cell::new(false));
+    let mut same = opaque(solid(cover_id, rect(0, 0, 100, 100), 1.0));
+    same.held = Some(Held::new(Tracked(Rc::clone(&idle_dropped))));
+    let idle = tracker.changed_frame(vec![same], size, 1, CLEAR);
+    assert!(idle.is_empty());
+    assert!(
+        idle_dropped.get(),
+        "unchanged frame must drop unused held immediately"
+    );
+    assert_eq!(tracker.held_scratch.capacity(), warm_cap);
+}
+
+#[test]
+fn tracker_frame_within_clips_damage_draws_and_clear_to_within() {
+    let mut tracker = Tracker::default();
+    let size = Size::from((200, 200));
+    let within = rect(50, 50, 100, 100);
+    let inside_id = Id::new();
+    let outside_id = Id::new();
+    let elements = vec![
+        solid(inside_id, rect(40, 60, 40, 40), 0.5),
+        solid(outside_id, rect(0, 0, 20, 20), 0.5),
+    ];
+
+    let (drawn, skipped) = tracker.frame_within(elements, size, 0, CLEAR, within);
+    assert!(skipped);
+    assert_eq!(drawn.damage, vec![within]);
+    assert_eq!(drawn.draws.len(), 1);
+    assert_eq!(drawn.draws[0].0.id, inside_id);
+    assert_eq!(drawn.draws[0].1, [rect(50, 60, 30, 40)]);
+    assert_eq!(drawn.clear, vec![within]);
 }

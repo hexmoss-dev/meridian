@@ -278,7 +278,7 @@ impl Rasterizer {
             damage: vec![clear],
             draws: summed
                 .iter()
-                .map(|element| (element, vec![element.geometry]))
+                .map(|element| (element, std::slice::from_ref(&element.geometry)))
                 .collect(),
             clear: vec![clear],
             held: Vec::new(),
@@ -325,7 +325,7 @@ impl Rasterizer {
             damage: rects,
             draws: resolved
                 .iter()
-                .map(|element| (element, vec![element.geometry]))
+                .map(|element| (element, std::slice::from_ref(&element.geometry)))
                 .collect(),
             clear: Vec::new(),
             held: Vec::new(),

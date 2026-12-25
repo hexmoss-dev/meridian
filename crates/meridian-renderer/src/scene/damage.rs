@@ -96,6 +96,9 @@ pub struct Tracker<T> {
     visible_scratch: Vec<Rect>,
     was_scratch: Vec<Option<usize>>,
     showing_scratch: Vec<bool>,
+    held_scratch: Vec<Option<Held>>,
+    draw_rects_pool: Vec<Rect>,
+    draw_ranges_scratch: Vec<(usize, Range<usize>)>,
 }
 
 impl<T> Default for Tracker<T> {
@@ -119,6 +122,9 @@ impl<T> Default for Tracker<T> {
             visible_scratch: Vec::new(),
             was_scratch: Vec::new(),
             showing_scratch: Vec::new(),
+            held_scratch: Vec::new(),
+            draw_rects_pool: Vec::new(),
+            draw_ranges_scratch: Vec::new(),
         }
     }
 }
@@ -130,7 +136,7 @@ impl<T> Default for Tracker<T> {
 #[derive(Debug)]
 pub struct Drawn<'a, T> {
     pub damage: Vec<Rect>,
-    pub draws: Vec<(&'a Element<T>, Vec<Rect>)>,
+    pub draws: Vec<(&'a Element<T>, &'a [Rect])>,
     pub clear: Vec<Rect>,
     pub held: Vec<Held>,
 }
@@ -172,6 +178,38 @@ impl<T: Image> Tracker<T> {
         clear: [f32; 4],
     ) -> Drawn<'_, T> {
         self.plan(elements, size, age, clear, None, true)
+    }
+
+    /// Like [`Self::frame`], restricting the returned damage, draws, and clear
+    /// rectangles to `within` while keeping full-area frame history. Returns
+    /// whether any planned damage extended outside `within`.
+    pub fn frame_within(
+        &mut self,
+        elements: Vec<Element<T>>,
+        size: Size<i32, Physical>,
+        age: usize,
+        clear: [f32; 4],
+        within: Rect,
+    ) -> (Drawn<'_, T>, bool) {
+        let (mut total, has_held) = self.plan_history(elements, size, age, clear, None, true);
+        if total.is_empty() {
+            return (empty_drawn(), false);
+        }
+        let skipped_outside = total.iter().any(|rect| !within.contains_rect(*rect));
+        if skipped_outside {
+            total.retain_mut(|rect| match rect.intersection(within) {
+                Some(clipped) => {
+                    *rect = clipped;
+                    true
+                }
+                None => false,
+            });
+        }
+        if total.is_empty() {
+            self.held_scratch.clear();
+            return (empty_drawn(), skipped_outside);
+        }
+        (self.finish_drawn(total, None, has_held), skipped_outside)
     }
 
     /// Like [`Self::frame`], planning for optional magnified `view`.
@@ -305,14 +343,10 @@ impl<T: Image> Tracker<T> {
             vec![output]
         };
 
-        let held = self.commit_frame(elements, size, clear_bits, view_bits);
+        let has_held = self.commit_frame(elements, size, clear_bits, view_bits);
         if total.is_empty() {
-            return Drawn {
-                damage: total,
-                draws: Vec::new(),
-                clear: Vec::new(),
-                held: Vec::new(),
-            };
+            self.held_scratch.clear();
+            return empty_drawn();
         }
         for (other, pending) in self.slots.iter_mut().enumerate() {
             if other == slot {
@@ -324,10 +358,10 @@ impl<T: Image> Tracker<T> {
         }
         self.frames.push_front(damage);
         self.frames.truncate(KEPT_FRAMES);
-        self.finish_drawn_view(total, held, size, view)
+        self.finish_drawn_view(total, has_held, size, view)
     }
 
-    fn plan(
+    fn plan_history(
         &mut self,
         elements: Vec<Element<T>>,
         size: Size<i32, Physical>,
@@ -335,7 +369,7 @@ impl<T: Image> Tracker<T> {
         clear: [f32; 4],
         view: Option<View>,
         catch_up: bool,
-    ) -> Drawn<'_, T> {
+    ) -> (Vec<Rect>, bool) {
         let output = Rect::from_size(size);
         let clear_bits = clear.map(f32::to_bits);
         let view_bits = view.map(View::bits);
@@ -352,18 +386,30 @@ impl<T: Image> Tracker<T> {
             shaped(damage.iter().copied().chain(older).collect(), output)
         };
 
-        let held = self.commit_frame(elements, size, clear_bits, view_bits);
+        let has_held = self.commit_frame(elements, size, clear_bits, view_bits);
         if total.is_empty() {
-            return Drawn {
-                damage: total,
-                draws: Vec::new(),
-                clear: Vec::new(),
-                held: Vec::new(),
-            };
+            self.held_scratch.clear();
+            return (total, false);
         }
         self.frames.push_front(damage);
         self.frames.truncate(KEPT_FRAMES);
-        self.finish_drawn_view(total, held, size, view)
+        (total, has_held)
+    }
+
+    fn plan(
+        &mut self,
+        elements: Vec<Element<T>>,
+        size: Size<i32, Physical>,
+        age: usize,
+        clear: [f32; 4],
+        view: Option<View>,
+        catch_up: bool,
+    ) -> Drawn<'_, T> {
+        let (total, has_held) = self.plan_history(elements, size, age, clear, view, catch_up);
+        if total.is_empty() {
+            return empty_drawn();
+        }
+        self.finish_drawn_view(total, has_held, size, view)
     }
 
     fn frame_damage(
@@ -403,17 +449,18 @@ impl<T: Image> Tracker<T> {
         size: Size<i32, Physical>,
         clear_bits: [u32; 4],
         view_bits: Option<[u64; 3]>,
-    ) -> Vec<Option<Held>> {
+    ) -> bool {
         self.size = Some(size);
         self.clear = Some(clear_bits);
         self.view = view_bits;
         std::mem::swap(&mut self.last_opaque, &mut self.opaque_scratch);
         self.last = elements;
-        let held = self
-            .last
-            .iter_mut()
-            .map(|element| element.held.take())
-            .collect();
+        self.held_scratch.clear();
+        let has_held = self.last.iter().any(|element| element.held.is_some());
+        if has_held {
+            self.held_scratch
+                .extend(self.last.iter_mut().map(|element| element.held.take()));
+        }
         std::mem::swap(&mut self.shown, &mut self.next_shown);
         self.by_key.clear();
         self.by_key.extend(
@@ -422,31 +469,27 @@ impl<T: Image> Tracker<T> {
                 .enumerate()
                 .map(|(rank, shown)| (shown.key, rank)),
         );
-        held
+        has_held
     }
 
     fn finish_drawn_view(
         &mut self,
         mut total: Vec<Rect>,
-        held: Vec<Option<Held>>,
+        has_held: bool,
         size: Size<i32, Physical>,
         view: Option<View>,
     ) -> Drawn<'_, T> {
         let Some(view) = view else {
-            return self.finish_drawn(total.clone(), &total, held);
+            return self.finish_drawn(total, None, has_held);
         };
         let output = Rect::from_size(size);
         let Some(source_clip) = view.to_source_rect(output, size) else {
-            return Drawn {
-                damage: Vec::new(),
-                draws: Vec::new(),
-                clear: Vec::new(),
-                held: Vec::new(),
-            };
+            self.held_scratch.clear();
+            return empty_drawn();
         };
         coalesce_adjacent(&mut total);
         if total.len() == 1 && total[0] == output {
-            return self.finish_drawn(total, &[source_clip], held);
+            return self.finish_drawn(total, Some(&[source_clip]), has_held);
         }
         let source_rects: Vec<Rect> = total
             .iter()
@@ -455,49 +498,59 @@ impl<T: Image> Tracker<T> {
         let mut plan_over = shaped(source_rects, source_clip);
         coalesce_adjacent(&mut plan_over);
         if plan_over.is_empty() {
-            return Drawn {
-                damage: Vec::new(),
-                draws: Vec::new(),
-                clear: Vec::new(),
-                held: Vec::new(),
-            };
+            self.held_scratch.clear();
+            return empty_drawn();
         }
-        self.finish_drawn(total, &plan_over, held)
+        self.finish_drawn(total, Some(&plan_over), has_held)
     }
 
     fn finish_drawn(
         &mut self,
         damage: Vec<Rect>,
-        plan_over: &[Rect],
-        mut held: Vec<Option<Held>>,
+        plan_over: Option<&[Rect]>,
+        has_held: bool,
     ) -> Drawn<'_, T> {
-        let draws: Vec<_> = self
-            .shown
-            .iter()
-            .rev()
-            .filter_map(|shown| {
-                let over = intersected(plan_over, &self.visible_pool[shown.visible.clone()]);
-                (!over.is_empty()).then_some((shown.at, over))
-            })
-            .collect();
-        let mut clear = plan_over.to_vec();
+        let over = plan_over.unwrap_or(&damage);
+        let mut clear = over.to_vec();
         Rect::subtract_rects_into(
             &mut clear,
             &mut self.subtract_scratch,
             self.last_opaque.iter().copied(),
         );
+        self.draw_rects_pool.clear();
+        self.draw_ranges_scratch.clear();
+        let mut held = Vec::new();
+        for shown in self.shown.iter().rev() {
+            let start = self.draw_rects_pool.len();
+            let visible = &self.visible_pool[shown.visible.clone()];
+            for a in over {
+                for b in visible {
+                    if let Some(hit) = a.intersection(*b) {
+                        self.draw_rects_pool.push(hit);
+                    }
+                }
+            }
+            if self.draw_rects_pool.len() > start {
+                self.draw_ranges_scratch
+                    .push((shown.at, start..self.draw_rects_pool.len()));
+                if has_held && let Some(item) = self.held_scratch[shown.at].take() {
+                    held.push(item);
+                }
+            }
+        }
+        self.held_scratch.clear();
         let last = &self.last;
+        let pool = &self.draw_rects_pool;
+        let draws = self
+            .draw_ranges_scratch
+            .iter()
+            .map(|(at, range)| (&last[*at], &pool[range.clone()]))
+            .collect();
         Drawn {
             damage,
-            held: draws
-                .iter()
-                .filter_map(|(at, _)| held[*at].take())
-                .collect(),
-            draws: draws
-                .into_iter()
-                .map(|(at, over)| (&last[at], over))
-                .collect(),
+            draws,
             clear,
+            held,
         }
     }
 
@@ -789,10 +842,13 @@ fn around_swapped<T>(
     around
 }
 
-fn intersected(a: &[Rect], b: &[Rect]) -> Vec<Rect> {
-    a.iter()
-        .flat_map(|a| b.iter().filter_map(move |b| a.intersection(*b)))
-        .collect()
+fn empty_drawn<'a, T>() -> Drawn<'a, T> {
+    Drawn {
+        damage: Vec::new(),
+        draws: Vec::new(),
+        clear: Vec::new(),
+        held: Vec::new(),
+    }
 }
 
 fn shaped(mut rects: Vec<Rect>, output: Rect) -> Vec<Rect> {
