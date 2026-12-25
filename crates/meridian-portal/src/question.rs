@@ -24,6 +24,8 @@ const SPACING: f32 = 12.0;
 const ICON: f32 = 48.0;
 /// The most the list of sources on offer takes down before it scrolls.
 const SOURCES_HEIGHT: f32 = 360.0;
+/// Caps the shortcuts list so conflict notes keep Deny and Allow visible.
+const SHORTCUTS_HEIGHT: f32 = 280.0;
 const PICTURE_HEIGHT: f32 = 200.0;
 const PICTURE_RADIUS: f32 = 12.0;
 const APP_ID: &str = "xdg-desktop-portal-meridian";
@@ -550,6 +552,11 @@ fn shortcut_views(shortcuts: &[Shortcut]) -> Vec<View<Message>> {
         }
         entry.key(("shortcut", at))
     });
-    shown.push(card_list(rows).into());
+    shown.push(
+        scroll(Axis::Down, card_list(rows))
+            .max_content_size(SHORTCUTS_HEIGHT)
+            .key("shortcuts")
+            .into(),
+    );
     shown
 }

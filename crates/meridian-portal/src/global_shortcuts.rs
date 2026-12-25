@@ -82,6 +82,10 @@ const INTERFACE: &str = r#"<node>
 </node>"#;
 const VERSION: u32 = 2;
 const MAX_TRIGGER_BYTES: usize = 256;
+// Caps untrusted D-Bus BindShortcuts payloads before dialog layout or config persistence.
+const MAX_SHORTCUTS_PER_APP: usize = 64;
+const MAX_SHORTCUT_ID_BYTES: usize = 256;
+const MAX_DESCRIPTION_BYTES: usize = 512;
 
 const MODIFIER_KEYSYMS: &[&str] = &[
     "Shift_L",
@@ -296,7 +300,11 @@ impl Shortcuts {
                         let Some(shortcuts) = self.weak.upgrade() else {
                             return;
                         };
-                        let asked = asked.into_iter().map(asked_of).collect();
+                        let asked = asked
+                            .into_iter()
+                            .take(MAX_SHORTCUTS_PER_APP * 4)
+                            .map(asked_of)
+                            .collect();
                         meridian_loop::spawn(async move {
                             let answer = shortcuts
                                 .bind(handle.as_str(), path.as_str(), asked, &parent_window)
@@ -312,10 +320,13 @@ impl Shortcuts {
                 .args::<(OwnedObjectPath, OwnedObjectPath)>()
                 .and_then(|(_, path)| self.session(path.as_str()))
                 .map(|session| portal::response(Response::Success, session.results())),
-            "ConfigureShortcuts" => {
-                open_settings();
-                Ok(Return::empty())
-            }
+            "ConfigureShortcuts" => call
+                .args::<(OwnedObjectPath, String, Properties)>()
+                .and_then(|(path, _, _)| self.session(path.as_str()))
+                .map(|_| {
+                    open_settings();
+                    Return::empty()
+                }),
             _ => Err(portal::unknown_method(&method)),
         };
         call.reply(answered);
@@ -448,7 +459,8 @@ impl Shortcuts {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         }
         let mut seen = HashSet::new();
-        asked.retain(|item| seen.insert(item.id.clone()));
+        asked.retain(|item| !item.id.is_empty() && seen.insert(item.id.clone()));
+        asked.truncate(MAX_SHORTCUTS_PER_APP);
         let kept = Self::kept();
         let remembers = !session.app_id.is_empty();
         let mut chosen: HashMap<String, String> = kept
@@ -727,6 +739,9 @@ fn find_conflict(
         return Some(ConflictSource::Desktop);
     }
     for custom in &kept.custom {
+        if custom.command.trim().is_empty() {
+            continue;
+        }
         if accelerators_match(&custom.accelerator, requested) {
             let title = custom.title().trim();
             return Some(if title.is_empty() {
@@ -790,11 +805,25 @@ fn accelerators_match(existing: &str, requested: &str) -> bool {
         && accelerator::same(existing, requested)
 }
 
+fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
 fn asked_of((id, details): (String, Properties)) -> Asked {
     Asked {
-        description: options::text(&details, "description"),
+        description: truncate_utf8(
+            &options::text(&details, "description"),
+            MAX_DESCRIPTION_BYTES,
+        ),
         preferred: accelerator_of(&options::text(&details, "preferred_trigger")),
-        id,
+        id: truncate_utf8(&id, MAX_SHORTCUT_ID_BYTES),
     }
 }
 

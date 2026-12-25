@@ -649,7 +649,7 @@ fn custom_shortcut_conflict_warns_in_dialog_and_leaves_shortcut_unbound() {
 
     let session = shortcuts.create(APP);
     let answer = shortcuts.start_bind(&session, &[("paste", "Paste plain", "Ctrl+Shift+V")]);
-    shortcuts.wait_dialog_text("Ctrl+Shift+V is already used by custom shortcut Paste Plain.");
+    shortcuts.wait_dialog_text("Ctrl+Shift+V is already used by custom shortcut “Paste Plain”.");
     let texts = shortcuts.dialog_texts();
     assert!(
         texts
@@ -779,5 +779,99 @@ fn empty_and_malformed_triggers_stay_unbound_without_conflict_warning() {
     assert_eq!(
         shortcuts.heard.wait_used(&session, "valid", 2),
         ["Activated", "Deactivated"]
+    );
+}
+
+#[test]
+fn many_conflicting_shortcuts_scroll_within_bounded_dialog_height() {
+    let shortcuts = Shortcuts::start();
+    shortcuts
+        .portal
+        .session
+        .config()
+        .update(|kept: &mut groups::Shortcuts| {
+            kept.actions.insert(
+                "pick-color".to_owned(),
+                vec!["<Control><Shift>c".to_owned()],
+            );
+        })
+        .expect("desktop shortcut configured");
+
+    let session = shortcuts.create(APP);
+    let specs: Vec<(String, String, &str)> = (0..16)
+        .map(|idx| {
+            (
+                format!("act-{idx}"),
+                format!("Action {idx}"),
+                "Ctrl+Shift+C",
+            )
+        })
+        .collect();
+    let asked: Vec<(&str, &str, &str)> = specs
+        .iter()
+        .map(|(id, desc, trigger)| (id.as_str(), desc.as_str(), *trigger))
+        .collect();
+    let answer = shortcuts.start_bind(&session, &asked);
+    let dialog = shortcuts
+        .portal
+        .session
+        .compositor()
+        .wait_window("Shortcuts");
+    assert!(
+        dialog.height <= 680,
+        "16 conflicting shortcuts overflowed dialog height: {} px",
+        dialog.height
+    );
+    shortcuts.portal.answer("Shortcuts", &["Tab", "space"]);
+    let (code, _) = response(&answer);
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn configure_shortcuts_rejects_unknown_session_handle() {
+    let shortcuts = Shortcuts::start();
+    let reply = shortcuts
+        .portal
+        .call(
+            INTERFACE,
+            "ConfigureShortcuts",
+            (
+                object_path("/org/freedesktop/portal/desktop/session/missing"),
+                String::new(),
+                Props::new(),
+            ),
+        )
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("ConfigureShortcuts answered");
+    assert!(
+        reply.is_err(),
+        "ConfigureShortcuts must reject an unknown session handle"
+    );
+}
+
+#[test]
+fn oversized_bind_shortcuts_batch_is_capped() {
+    let shortcuts = Shortcuts::start();
+    let session = shortcuts.create(APP);
+    let long_desc = "x".repeat(1024);
+    let specs: Vec<(String, &str, &str)> = (0..80)
+        .map(|idx| (format!("act-{idx}"), long_desc.as_str(), ""))
+        .collect();
+    let asked: Vec<(&str, &str, &str)> = specs
+        .iter()
+        .map(|(id, desc, trigger)| (id.as_str(), *desc, *trigger))
+        .collect();
+    let (code, described) = shortcuts.bind(&session, &asked, Some(&["Tab", "space"]));
+    assert_eq!(code, 0);
+    assert_eq!(described.len(), 64);
+    let first_desc = described[0]
+        .1
+        .get("description")
+        .and_then(get::<String>)
+        .expect("description present");
+    assert!(
+        first_desc.len() <= 512,
+        "description exceeded cap: {} bytes",
+        first_desc.len()
     );
 }

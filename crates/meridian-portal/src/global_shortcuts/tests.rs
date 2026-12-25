@@ -255,7 +255,7 @@ fn custom_shortcut_conflicts_produce_warnings_and_unbound_defaults() {
         .as_deref()
         .expect("custom conflict warning");
     assert!(paste_warning.contains("Ctrl+Shift+V"), "{paste_warning}");
-    assert!(paste_warning.contains("Paste Plain"), "{paste_warning}");
+    assert!(paste_warning.contains("“Paste Plain”"), "{paste_warning}");
 
     assert_eq!(
         proposed[1].conflict,
@@ -264,10 +264,35 @@ fn custom_shortcut_conflicts_produce_warnings_and_unbound_defaults() {
             ConflictSource::Custom("clip-copy".to_owned())
         ))
     );
-    assert_eq!(
-        proposed[2].conflict,
-        Some(("<Control><Alt>u".to_owned(), ConflictSource::InUse))
-    );
+    assert_eq!(proposed[2].accelerator, "<Control><Alt>u");
+    assert_eq!(proposed[2].conflict, None);
+}
+
+#[test]
+fn disabled_custom_shortcut_without_command_does_not_conflict() {
+    let mut kept = groups::Shortcuts::default();
+    kept.custom.push(CustomShortcut {
+        name: "Disabled".to_owned(),
+        command: String::new(),
+        accelerator: "<Control><Alt>u".to_owned(),
+    });
+    kept.custom.push(CustomShortcut {
+        name: "Whitespace".to_owned(),
+        command: "   ".to_owned(),
+        accelerator: "<Control><Alt>b".to_owned(),
+    });
+
+    let items = [
+        asked("first", "First", "CTRL+ALT+u"),
+        asked("second", "Second", "CTRL+ALT+b"),
+    ];
+    let refs: Vec<&Asked> = items.iter().collect();
+    let proposed = propose_shortcuts("org.example.Self", &kept, false, &refs);
+
+    assert_eq!(proposed[0].accelerator, "<Control><Alt>u");
+    assert_eq!(proposed[0].conflict, None);
+    assert_eq!(proposed[1].accelerator, "<Control><Alt>b");
+    assert_eq!(proposed[1].conflict, None);
 }
 
 #[test]
