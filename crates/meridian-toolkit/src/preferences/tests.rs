@@ -545,3 +545,109 @@ fn settings_dialog_tab_switcher_clears_scrolled_content_by_eight_pixels() {
         );
     }
 }
+
+#[test]
+fn sidebar_item_builder_supports_suffix_badge_and_dot_preserving_metrics() {
+    use crate::view::{Boxed, Kind};
+
+    fn row_children<M>(view: &View<M>) -> &[View<M>] {
+        let Kind::Overlay(outer) = &view.kind else {
+            panic!("expected outer overlay");
+        };
+        let Kind::Boxed(Boxed { children, .. }) = &outer[0].kind else {
+            panic!("expected inner row");
+        };
+        children
+    }
+
+    fn badge_text<M>(view: &View<M>) -> Option<String> {
+        let trailing = row_children(view).get(2)?;
+        let Kind::Overlay(inner) = &trailing.kind else {
+            return None;
+        };
+        match &inner.first()?.kind {
+            Kind::Label(text) => Some(text.text.clone()),
+            _ => None,
+        }
+    }
+
+    let plain = super::sidebar_item("mail-unread-symbolic", "Inbox", false, ());
+    assert_eq!(row_children(&plain).len(), 2);
+
+    let with_badge: View<()> = super::SidebarItem::new("mail-unread-symbolic", "Inbox", true, ())
+        .key("inbox")
+        .badge(5)
+        .into();
+    assert_eq!(with_badge.key, Some(Key::of("inbox")));
+    assert_eq!(row_children(&with_badge).len(), 3);
+    assert_eq!(badge_text(&with_badge).as_deref(), Some("5"));
+    assert_eq!(
+        with_badge.layout.least[1].to_bits(),
+        crate::density::density_metrics().sidebar_row.to_bits()
+    );
+    assert_eq!(
+        with_badge.look.radii.map(f32::to_bits),
+        [super::sidebar_item_radius().to_bits(); 4]
+    );
+    let access = with_badge
+        .handlers
+        .get()
+        .and_then(|h| h.access.as_deref())
+        .expect("sidebar item access");
+    assert_eq!(access.role, Some(Role::Tab));
+    assert_eq!(access.selected, Some(true));
+    assert!(with_badge.look.fill.is_some());
+
+    let capped: View<()> = super::SidebarItem::new("mail-unread-symbolic", "Inbox", false, ())
+        .badge(120)
+        .key("capped")
+        .into();
+    assert_eq!(capped.key, Some(Key::of("capped")));
+    assert_eq!(badge_text(&capped).as_deref(), Some("99+"));
+
+    let zero_badge: View<()> = super::SidebarItem::new("mail-unread-symbolic", "Inbox", false, ())
+        .badge(3)
+        .badge(0)
+        .into();
+    assert_eq!(row_children(&zero_badge).len(), 2);
+
+    let with_dot: View<()> = super::SidebarItem::new("mail-unread-symbolic", "Inbox", false, ())
+        .badge_dot(true)
+        .into();
+    let dot_children = row_children(&with_dot);
+    assert_eq!(dot_children.len(), 3);
+    assert_eq!(
+        dot_children[2].layout.least.map(f32::to_bits),
+        [super::SIDEBAR_BADGE_DOT.to_bits(); 2]
+    );
+
+    let cleared_dot: View<()> = super::SidebarItem::new("mail-unread-symbolic", "Inbox", false, ())
+        .badge_dot(true)
+        .badge_dot(false)
+        .into();
+    assert_eq!(row_children(&cleared_dot).len(), 2);
+
+    let with_suffix: View<()> =
+        super::SidebarItem::new("folder-remote-symbolic", "Sync", false, ())
+            .suffix(icon("emblem-synchronizing-symbolic", 16.0))
+            .into();
+    assert_eq!(row_children(&with_suffix).len(), 3);
+
+    for tier in meridian_style::Density::ALL {
+        crate::density::with_density(tier, || {
+            let expected = tier.metrics();
+            let view: View<()> =
+                super::SidebarItem::new("mail-unread-symbolic", "Inbox", false, ())
+                    .badge(2)
+                    .into();
+            assert_eq!(
+                view.layout.least[1].to_bits(),
+                expected.sidebar_row.to_bits()
+            );
+            assert_eq!(
+                view.look.radii.map(f32::to_bits),
+                [(expected.small_button_radius + 1.0).to_bits(); 4]
+            );
+        });
+    }
+}

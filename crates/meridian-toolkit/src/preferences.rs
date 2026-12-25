@@ -65,22 +65,125 @@ pub fn sidebar_title<M>(title: impl Into<String>) -> View<M> {
     .into()
 }
 
-/// A page in a sidebar, by its `icon` and `title`, telling `pressed` when
-/// pressed. The one `chosen` is filled, its icon and title in the accent.
-#[track_caller]
-pub fn sidebar_item<M>(
-    icon_name: impl Into<String>,
-    title: impl Into<String>,
+const SIDEBAR_BADGE_DOT: f32 = 7.0;
+
+/// A sidebar navigation item from [`SidebarItem::new`] supporting an optional
+/// trailing suffix widget ([`SidebarItem::suffix`]) or badge
+/// ([`SidebarItem::badge`], [`SidebarItem::badge_dot`]) while keeping canonical
+/// sidebar height, corner radius, and selection states.
+#[must_use]
+pub struct SidebarItem<M> {
+    view: View<M>,
+    icon_name: String,
+    title: String,
     chosen: bool,
-    pressed: M,
+}
+
+impl<M> SidebarItem<M> {
+    /// Creates a sidebar item showing `icon_name` and `title`, highlighted when
+    /// `chosen` is true and sending `pressed` when activated.
+    #[track_caller]
+    pub fn new(
+        icon_name: impl Into<String>,
+        title: impl Into<String>,
+        chosen: bool,
+        pressed: M,
+    ) -> Self {
+        let icon_name = icon_name.into();
+        let title = title.into();
+        let shown = sidebar_row_content(&icon_name, &title, chosen, None);
+        let item = crate::overlay![shown]
+            .min_size(0.0, crate::density::density_metrics().sidebar_row)
+            .radius(sidebar_item_radius())
+            .hover_background(paint::LIST_ROW_HOVER)
+            .pressed_background(paint::LIST_ROW_PRESSED)
+            .color_transition(Spring::QUICK)
+            .on_press(pressed)
+            .role(Role::Tab)
+            .accessible_name(title.clone())
+            .selected(chosen);
+        let view = if chosen {
+            item.background(Paint::Foreground(0.1)).into()
+        } else {
+            item.into()
+        };
+        Self {
+            view,
+            icon_name,
+            title,
+            chosen,
+        }
+    }
+
+    /// Places `suffix` at the trailing end of the sidebar row (for example a
+    /// status icon, spinner, or custom badge).
+    pub fn suffix(mut self, suffix: impl IntoView<M>) -> Self {
+        self.set_suffix(Some(suffix.into()));
+        self
+    }
+
+    /// Shows a trailing numeric count badge (`1..=99`, capped at `"99+"`) when
+    /// `count > 0`, clearing the trailing slot at `0`.
+    pub fn badge(mut self, count: u32) -> Self {
+        self.set_suffix(crate::controls::count_badge(count));
+        self
+    }
+
+    /// Shows a trailing circular accent dot while `shown` is true, clearing the
+    /// trailing slot when `false`.
+    pub fn badge_dot(mut self, shown: bool) -> Self {
+        let dot = shown.then(|| {
+            empty()
+                .min_size(SIDEBAR_BADGE_DOT, SIDEBAR_BADGE_DOT)
+                .radius(SIDEBAR_BADGE_DOT / 2.0)
+                .background(paint::ACCENT)
+                .hidden_from_access()
+        });
+        self.set_suffix(dot);
+        self
+    }
+
+    fn set_suffix(&mut self, suffix: Option<View<M>>) {
+        let content = sidebar_row_content(&self.icon_name, &self.title, self.chosen, suffix);
+        if let crate::view::Kind::Overlay(children) = &mut self.view.kind {
+            children.clear();
+            children.push(content);
+        }
+    }
+}
+
+impl<M> IntoView<M> for SidebarItem<M> {}
+
+impl<M> From<SidebarItem<M>> for View<M> {
+    fn from(item: SidebarItem<M>) -> Self {
+        item.view
+    }
+}
+
+impl<M> Widget for SidebarItem<M> {
+    type Message = M;
+
+    fn with_view(self, change: impl FnOnce(View<M>) -> View<M>) -> Self {
+        Self {
+            view: change(self.view),
+            ..self
+        }
+    }
+}
+
+fn sidebar_row_content<M>(
+    icon_name: &str,
+    title: &str,
+    chosen: bool,
+    suffix: Option<View<M>>,
 ) -> View<M> {
-    let title: String = title.into();
     let shown = crate::row![
         icon(icon_name, SIDEBAR_ICON).align(Align::Center, Align::Center),
-        label(title.clone())
+        label(title)
             .ellipsize()
             .align(Align::Start, Align::Center)
             .expand_width(),
+        ..suffix.map(|view| view.align(Align::End, Align::Center)),
     ]
     .spacing(SIDEBAR_ICON_SPACING)
     .margin(Insets {
@@ -89,26 +192,24 @@ pub fn sidebar_item<M>(
         bottom: 0.0,
         left: SIDEBAR_ITEM_SIDES,
     });
-    let shown = if chosen {
-        shown.foreground(paint::ACCENT_TEXT)
-    } else {
-        shown
-    };
-    let item = crate::overlay![shown]
-        .min_size(0.0, crate::density::density_metrics().sidebar_row)
-        .radius(sidebar_item_radius())
-        .hover_background(paint::LIST_ROW_HOVER)
-        .pressed_background(paint::LIST_ROW_PRESSED)
-        .color_transition(Spring::QUICK)
-        .on_press(pressed)
-        .role(Role::Tab)
-        .accessible_name(title)
-        .selected(chosen);
     if chosen {
-        item.background(Paint::Foreground(0.1)).into()
+        shown.foreground(paint::ACCENT_TEXT).into()
     } else {
-        item.into()
+        shown.into()
     }
+}
+
+/// A page in a sidebar, by its `icon` and `title`, telling `pressed` when
+/// pressed. The one `chosen` is filled, its icon and title in the accent.
+/// Use [`SidebarItem::new`] when the row also needs a trailing suffix or badge.
+#[track_caller]
+pub fn sidebar_item<M>(
+    icon_name: impl Into<String>,
+    title: impl Into<String>,
+    chosen: bool,
+    pressed: M,
+) -> View<M> {
+    SidebarItem::new(icon_name, title, chosen, pressed).into()
 }
 
 /// A sidebar's `sections`, each a title and its items, scrolled when

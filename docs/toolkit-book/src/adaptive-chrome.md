@@ -245,6 +245,7 @@ opt into proportional sizing with `Body::sidebar_proportional()`:
 
 ```rust,ignore
 // Navigation sidebar: content-fitted by default, with search pinned at top.
+// Use SidebarItem::new(...).badge(count) or .suffix(view) when rows need trailing indicators.
 let nav = Body::sidebar(
     sidebar([(sidebar_title("Library"), self.section_rows())]),
     self.active_page(),

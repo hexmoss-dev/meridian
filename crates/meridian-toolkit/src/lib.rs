@@ -195,12 +195,12 @@ pub mod prelude {
         RichDrawContext, RichPaintFn, RichRun, RichSegment, RichStyle, RichText, RichTextBuilder,
         Role, Row, Scroll, ScrollBounds, ScrollDelta, ScrollSource, SearchComboRow, SearchEntry,
         SearchOptions, Secret, Section, Sections, Segment, Selection, Sender, SettingsDialog,
-        ShortcutSection, Side, Sorted, SpinButton, SpinRow, Spring, Stack, Steps, Subscription,
-        SwitchRow, SyntaxHighlighter, TabBar, TabItem, Table, TableColumn, Task, TextArea,
-        TextPurpose, TextSpan, Timer, Tint, Toast, Toggle, ToolbarItem, Touch, Trace, Transform,
-        TreeRow, View, Weight, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
-        WidgetMotion, WindowGeometry, WindowState, WrapBox, about, action_pill, alert, avatar,
-        badge, balance_slider, banner, battery, busy_dialog, button, callout_box, capsule,
+        ShortcutSection, Side, SidebarItem, Sorted, SpinButton, SpinRow, Spring, Stack, Steps,
+        Subscription, SwitchRow, SyntaxHighlighter, TabBar, TabItem, Table, TableColumn, Task,
+        TextArea, TextPurpose, TextSpan, Timer, Tint, Toast, Toggle, ToolbarItem, Touch, Trace,
+        Transform, TreeRow, View, Weight, Widget, WidgetAccess, WidgetInput, WidgetLayout,
+        WidgetLook, WidgetMotion, WindowGeometry, WindowState, WrapBox, about, action_pill, alert,
+        avatar, badge, balance_slider, banner, battery, busy_dialog, button, callout_box, capsule,
         card_list, carousel, centered_row, check, check_state, code_editor, col, color_chooser,
         columns, combo_row, count_badge, desktop_icon, dialog, drag_handle, dropdown, empty,
         empty_state, entry, entry_row, expander_row, find_matches, first_fitting, fitted,
@@ -315,8 +315,8 @@ pub use navigation::{
 pub use picture::KeptPicture;
 pub use portal::PortalError;
 pub use preferences::{
-    ButtonLayout, Following, Section, Sections, SettingsDialog, WindowButton, section, sections,
-    settings_dialog, sidebar, sidebar_item, sidebar_title,
+    ButtonLayout, Following, Section, Sections, SettingsDialog, SidebarItem, WindowButton, section,
+    sections, settings_dialog, sidebar, sidebar_item, sidebar_title,
 };
 pub use program::{ActionTarget, OpenTarget, Program};
 pub use reorder::{Reorder, ReorderDrop, ReorderEvent, ReorderItem, ReorderTarget, drag_handle};
