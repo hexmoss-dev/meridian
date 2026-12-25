@@ -118,14 +118,26 @@ impl Fingers {
     }
 
     fn whole_notches(&mut self, (dx, dy): (f32, f32), notches: bool) -> (f32, f32) {
-        if notches {
-            return (dx, dy);
-        }
-        self.notched.0 += dx / NOTCH;
-        self.notched.1 += dy / NOTCH;
-        let whole = (self.notched.0.trunc(), self.notched.1.trunc());
-        self.notched = (self.notched.0 - whole.0, self.notched.1 - whole.1);
-        whole
+        const SNAP: f32 = 1e-5;
+        let (step_x, step_y) = if notches {
+            (dx, dy)
+        } else {
+            (dx / NOTCH, dy / NOTCH)
+        };
+        self.notched.0 += step_x;
+        self.notched.1 += step_y;
+        let take = |value: &mut f32| {
+            let rounded = (*value + value.signum() * SNAP).trunc();
+            if rounded == 0.0 {
+                return 0.0;
+            }
+            *value -= rounded;
+            if value.abs() < SNAP {
+                *value = 0.0;
+            }
+            rounded
+        };
+        (take(&mut self.notched.0), take(&mut self.notched.1))
     }
 
     pub(super) fn let_go_of_pages<M>(&mut self, root: &mut Node<M>, at: Instant, now: Instant) {

@@ -292,6 +292,7 @@ fn handlers<M: 'static, N: 'static>(
         wheel: handlers.wheel.map(|wheel| two(wheel, told)),
         zoom: handlers.zoom.map(|zoom| owned(zoom, told)),
         scroll: handlers.scroll.map(|scroll| owned(scroll, told)),
+        scroll_end: message(handlers.scroll_end),
         pinch: handlers.pinch.map(|pinch| owned(pinch, told)),
         drag: handlers.drag.map(|drag| owned_maybe(drag, told)),
         band: handlers.band.map(|band| owned(band, told)),
