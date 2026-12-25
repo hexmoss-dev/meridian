@@ -30,28 +30,34 @@ impl State {
 
     pub(crate) fn surface_committed(&mut self, surface: &WlSurface) {
         let drew = brings_buffer(surface);
-        // Capture any deferred reshape snapshot before `scene::committed`
-        // replaces the surface's previous buffer or canvas state.
-        if drew && !is_sync_subsurface(surface) {
+        let client_scale = crate::compositor::client_scale_of(surface);
+        let unsynced_root = (!is_sync_subsurface(surface)).then(|| {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            if let Some(id) = self
+            root
+        });
+        // Capture any deferred reshape or self-resize snapshot before
+        // `scene::committed` replaces the surface's previous buffer or canvas.
+        if drew
+            && let Some(root) = &unsynced_root
+            && let Some(id) = self
                 .shell
                 .windows
                 .iter()
-                .find(|window| window.wl_surface() == &root && window.pending_reshape.is_some())
+                .find(|window| window.wl_surface() == root && window.pending_reshape.is_some())
                 .map(|window| window.id)
-            {
-                self.take_pending_reshape(id);
-            }
+        {
+            self.take_pending_reshape(id);
         }
+        let self_resize = unsynced_root
+            .as_ref()
+            .and_then(|root| self.prepare_self_resize(root, client_scale));
         // A synced subsurface's state is taken with its parent's commit,
         // where the walk from the window finds it.
         let brought = (drew && self.backend.logs_pacing() && !is_sync_subsurface(surface))
             .then(|| brought(surface));
-        let client_scale = crate::compositor::client_scale_of(surface);
         scene::committed(surface, client_scale, self.shell.desktop.animations);
         if !scene::is_mapped(surface) {
             self.clear_text_loupe_for(surface);
@@ -79,11 +85,7 @@ impl State {
         crate::seat::cursor::committed(surface, client_scale);
         self.constraints_committed(surface);
         self.method_popup_committed(surface);
-        if !is_sync_subsurface(surface) {
-            let mut root = surface.clone();
-            while let Some(parent) = get_parent(&root) {
-                root = parent;
-            }
+        if let Some(root) = unsynced_root {
             if drew
                 && let Some(window) = self
                     .shell
@@ -94,7 +96,7 @@ impl State {
                 window.frames += 1;
             }
             if !self.layer_committed(&root) {
-                self.toplevel_committed(&root);
+                self.toplevel_committed(&root, self_resize);
             }
         }
         self.popup_committed(surface);

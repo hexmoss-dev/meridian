@@ -12,7 +12,7 @@ use crate::{
     outputs::Output,
     render::{
         OutputElement,
-        snapshot::{self, Snapshot},
+        snapshot::{self, Resized, Snapshot},
     },
     renderer, scene,
     shell::output_area,
@@ -37,6 +37,84 @@ impl Gpu {
         )
         .inspect_err(|error| warn_gpu("could not take a snapshot of a window", error))
         .ok()
+    }
+
+    /// Content-only, square-cornered snapshot of `id` captured before a
+    /// collapsing programmatic self-resize commits its smaller surface.
+    pub fn resize_snapshot(
+        &mut self,
+        shell: &mut Shell,
+        id: WindowId,
+        min_content_size: Size<i32, Logical>,
+    ) -> Option<Resized> {
+        let blocked = shell.modal_child(id).is_some();
+        let output = window_output(shell, id);
+        let scale = output
+            .as_ref()
+            .map_or_else(|| largest_scale(shell), Output::current_scale);
+        let (has_glass, has_behind) = shell.window(id).map_or((false, false), |window| {
+            let (canvas_glass, behind) = crate::canvas::glass_presence(window.wl_surface());
+            let surface_glass = crate::glass::glass_of(window.wl_surface()).is_some();
+            (canvas_glass || surface_glass, behind)
+        });
+        let glaze_glass = shell.desktop.glass && has_glass;
+        let (glazed, canvases) = if glaze_glass {
+            let (glazed, canvases) = glass_surfaces(shell, None);
+            (glazed.into_owned(), canvases.into_owned())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let optics = shell.desktop.app_optics;
+        let backdrop = if glaze_glass
+            && has_behind
+            && let Some(output) = output.as_ref()
+            && let Some(window) = shell.window(id)
+        {
+            let old_content = window.geometry().size;
+            let area = Rectangle::new(
+                window.content_origin(),
+                Size::from((
+                    old_content.w.max(min_content_size.w),
+                    old_content.h.max(min_content_size.h),
+                )),
+            );
+            let (elements, clear, _) = snapshot::desktop_backdrop_for_area(
+                &mut self.renderer,
+                &self.assets,
+                shell,
+                id,
+                output,
+                Some(area),
+            );
+            Some((elements, clear))
+        } else {
+            None
+        };
+        let window = shell.windows.iter_mut().find(|window| window.id == id)?;
+        Resized::take(
+            &mut self.renderer,
+            &self.assets,
+            (&shell.desktop.look, &shell.typesetter),
+            window,
+            blocked,
+            min_content_size,
+            scale,
+            |renderer, size, elements| {
+                if glaze_glass {
+                    glaze_resize_snapshot(
+                        renderer,
+                        size,
+                        scale,
+                        (&glazed, &canvases, optics),
+                        backdrop,
+                        elements,
+                    );
+                }
+            },
+        )
+        .inspect_err(|error| warn_gpu("could not take a resize snapshot of a window", error))
+        .ok()
+        .flatten()
     }
 
     /// As [`Gpu::snapshot`], glazing intra-window glass into the snapshot and
@@ -433,6 +511,47 @@ impl Gpu {
                 display: false,
             },
         )
+    }
+}
+
+fn glaze_resize_snapshot(
+    renderer: &mut meridian_vulkan::Renderer,
+    size: Size<i32, Physical>,
+    scale: f64,
+    (glazed, canvases, optics): (
+        &[WlSurface],
+        &[WlSurface],
+        meridian_renderer::glass::pane::Optics,
+    ),
+    backdrop: Option<(Vec<OutputElement>, [f32; 4])>,
+    elements: &mut Vec<OutputElement>,
+) {
+    if let Some((backdrop_elements, clear)) = backdrop {
+        let window_len = elements.len();
+        let backdrop_len = backdrop_elements.len();
+        elements.extend(backdrop_elements);
+        crate::render::glass::frost_with_backdrop(
+            renderer,
+            &crate::render::target::Target::SDR,
+            size,
+            scale,
+            (glazed, canvases),
+            optics,
+            clear,
+            window_len,
+            elements,
+        );
+        elements.truncate(elements.len().saturating_sub(backdrop_len));
+    } else {
+        crate::render::glass::frost_alone(
+            renderer,
+            &crate::render::target::Target::SDR,
+            size,
+            scale,
+            (glazed, canvases),
+            optics,
+            elements,
+        );
     }
 }
 

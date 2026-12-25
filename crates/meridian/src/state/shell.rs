@@ -397,6 +397,7 @@ impl Shell {
         for window in &mut self.windows {
             window.lamp = None;
             window.reshaped = None;
+            window.resized = None;
             drop_surface_and_popups(window.wl_surface());
         }
         for output in self
@@ -481,6 +482,9 @@ impl Shell {
                     .is_none_or(|motion| motion.reshaping(now).is_none())
             {
                 window.reshaped = None;
+            }
+            if window.motion.is_none_or(|motion| !motion.is_resize()) {
+                window.resized = None;
             }
             if window
                 .motion

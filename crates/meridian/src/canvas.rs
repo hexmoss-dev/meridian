@@ -34,10 +34,29 @@ use crate::render::{
     },
 };
 
+/// Cached result of scanning pending canvas bytes for `Edit::Size` during
+/// pre-commit validation so resize prediction avoids decoding commit bytes
+/// twice.
+#[derive(Debug, Default, Clone, Copy)]
+enum ScannedSize {
+    #[default]
+    Unscanned,
+    Unchanged,
+    Changed((u32, u32)),
+}
+
+/// Predicted canvas state of a surface after its current commit applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncomingSize {
+    NoCanvas,
+    Hidden,
+    Shown(Size<i32, Logical>),
+}
+
 /// What a surface's commits do to its canvas, in the order they were
 /// asked for: a canvas made, edits, a canvas destroyed.
 #[derive(Debug, Default)]
-pub struct Edits(Vec<Step>);
+pub struct Edits(Vec<Step>, ScannedSize);
 
 #[derive(Debug)]
 enum Step {
@@ -75,6 +94,7 @@ impl Edits {
     }
 
     fn push(&mut self, bytes: Vec<u8>) {
+        self.1 = ScannedSize::Unscanned;
         if let Some(Step::Bytes(last)) = self.0.last_mut() {
             last.extend(bytes);
         } else {
@@ -94,12 +114,21 @@ impl Cacheable for Edits {
     }
 
     fn merge_into(self, into: &mut Self) {
+        let had_bytes = self.0.iter().any(|step| matches!(step, Step::Bytes(_)));
+        let merged_size = match (into.1, self.1) {
+            (_, ScannedSize::Changed(size))
+            | (ScannedSize::Changed(size), ScannedSize::Unchanged) => ScannedSize::Changed(size),
+            (_, ScannedSize::Unchanged) => ScannedSize::Unchanged,
+            (_, ScannedSize::Unscanned) if had_bytes => ScannedSize::Unscanned,
+            (prev, ScannedSize::Unscanned) => prev,
+        };
         for step in self.0 {
             match step {
                 Step::Bytes(bytes) => into.push(bytes),
                 step => into.0.push(step),
             }
         }
+        into.1 = merged_size;
     }
 }
 
@@ -245,7 +274,7 @@ pub fn is_canvas_only(surface: &WlSurface) -> bool {
 /// animations moving as `animations` say: what it shows of its canvas from
 /// then on.
 pub fn committed(states: &SurfaceData, now: Instant, animations: Animations) -> Content {
-    let steps = std::mem::take(&mut states.cached_state.get::<Edits>().current().0);
+    let steps = std::mem::take(states.cached_state.get::<Edits>().current()).0;
     let mut canvas = kept(states).borrow_mut();
     let mut started = false;
     let mut damage_by_slot: HashMap<u32, Vec<Rectangle<i32, Buffer>>> = HashMap::new();
@@ -432,6 +461,81 @@ pub fn shown_size(states: &SurfaceData) -> Option<Size<i32, Logical>> {
         Content::Hidden | Content::None => None,
     })
     .flatten()
+}
+
+/// Whether `surface`'s canvas currently carries any glass panes and whether any
+/// of them sample the desktop behind the window.
+pub fn glass_presence(surface: &WlSurface) -> (bool, bool) {
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| {
+            let any = !canvas.model.glass.is_empty();
+            let behind = canvas.model.glass.iter().any(|pane| pane.behind_window);
+            (any, behind)
+        })
+        .unwrap_or((false, false))
+    })
+}
+
+/// Size a surface's canvas will show at after its current commit applies.
+pub fn incoming_size(states: &SurfaceData) -> IncomingSize {
+    let mut edits = states.cached_state.get::<Edits>();
+    let current = edits.current();
+    let had_canvas = kept(states).borrow().is_some();
+    let starts_canvas = current
+        .0
+        .iter()
+        .any(|step| matches!(step, Step::Start { .. }));
+    if !had_canvas && !starts_canvas {
+        return IncomingSize::NoCanvas;
+    }
+    let mut ended = false;
+    let mut started = false;
+    let mut fallback_size = None;
+    let need_scan = matches!(current.1, ScannedSize::Unscanned);
+    for step in &current.0 {
+        match step {
+            Step::Start { .. } => {
+                started = true;
+                ended = false;
+                fallback_size = Some((0, 0));
+            }
+            Step::End => ended = true,
+            Step::Bytes(bytes) if need_scan => {
+                for edit in meridian_canvas::Decoder::new(bytes).map_while(Result::ok) {
+                    if let meridian_canvas::Edit::Size { width, height } = edit {
+                        fallback_size = Some((width, height));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if ended {
+        return IncomingSize::Hidden;
+    }
+    let size_override = match current.1 {
+        ScannedSize::Unscanned => fallback_size,
+        ScannedSize::Unchanged => None,
+        ScannedSize::Changed(size) => Some(size),
+    };
+    if let Some((width, height)) = size_override {
+        let Ok(w) = i32::try_from(width) else {
+            return IncomingSize::Hidden;
+        };
+        let Ok(h) = i32::try_from(height) else {
+            return IncomingSize::Hidden;
+        };
+        return if w > 0 && h > 0 {
+            IncomingSize::Shown(Size::from((w, h)))
+        } else {
+            IncomingSize::Hidden
+        };
+    }
+    if started {
+        return IncomingSize::Hidden;
+    }
+    drop(edits);
+    shown_size(states).map_or(IncomingSize::Hidden, IncomingSize::Shown)
 }
 
 impl State {

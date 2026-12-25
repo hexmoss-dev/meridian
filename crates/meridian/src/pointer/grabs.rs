@@ -222,6 +222,9 @@ impl State {
             }
         }
         let window = self.shell.window_mut(id)?;
+        if window.motion.is_some_and(|motion| motion.is_resize()) {
+            window.set_out(None);
+        }
         edges.centred = neighbours.is_empty() && window.tile().is_none() && window.modal();
         // Resized by hand, it floats at the size it is given from then on.
         if !window.fitted() {

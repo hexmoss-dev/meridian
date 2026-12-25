@@ -290,3 +290,49 @@ fn unbend_completes_at_handoff_and_turn_back_reverses_mid_flight() {
     assert!(bend.turn_back(here, after(turned, 20)));
     assert_eq!(bend.kind, Kind::Bend);
 }
+
+#[test]
+fn self_resize_glides_without_overshoot_reverses_with_velocity_and_snaps_when_calm() {
+    let start = Instant::now();
+    let compact = pose(480, 246, 360, 307);
+    let expanded = pose(480, 39, 360, 720);
+
+    let growing = Motion::new(Kind::Resize, compact, None, start, 1.0);
+    assert!(growing.is_resize());
+    assert!(growing.reshaping(start).is_none());
+    assert_eq!(growing.pose(start, expanded), compact);
+    for msec in (10..=600).step_by(10) {
+        let mid = growing.pose(after(start, msec), expanded);
+        assert!(
+            mid.frame.size.h >= compact.frame.size.h - 1e-6
+                && mid.frame.size.h <= expanded.frame.size.h + 1e-6,
+            "overshoot at {msec}ms: {}",
+            mid.frame.size.h
+        );
+    }
+    let turned = after(start, 90);
+    let shown = growing.pose(turned, expanded);
+    let rate = growing.rate(turned, expanded);
+    assert!(
+        rate[3] > 100.0,
+        "expected positive growth velocity: {rate:?}"
+    );
+    let back = Motion::new(Kind::Resize, shown, None, turned, 1.0).carrying(rate, turned);
+    assert_eq!(back.pose(turned, compact).frame, shown.frame);
+    assert!(
+        back.pose(after(turned, 10), compact).frame.size.h > shown.frame.size.h,
+        "velocity handoff should avoid an abrupt stop on reversal"
+    );
+    let settled = after(turned, 2000);
+    assert!(back.done(settled));
+    assert_eq!(back.pose(settled, compact).frame, compact.frame);
+
+    let calm = Motion::new(Kind::Resize, compact, None, start, 1.0).calmed(true);
+    assert!(!calm.is_resize());
+    assert_eq!(calm.pose(after(start, 50), expanded), expanded);
+    assert!(
+        calm.rate(after(start, 50), expanded)
+            .iter()
+            .all(|side| side.abs() < 1e-9)
+    );
+}

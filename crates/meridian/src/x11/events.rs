@@ -50,7 +50,7 @@ impl State {
         }
         self.open(id);
         // What it drew before it had a window of Meridian's.
-        self.toplevel_committed(surface);
+        self.toplevel_committed(surface, None);
     }
 
     fn x11_filled_output(&self, x11: &X11Window) -> Option<Output> {

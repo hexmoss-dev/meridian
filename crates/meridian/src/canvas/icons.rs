@@ -15,7 +15,7 @@ use std::{
 use meridian_canvas::{Decoder, Edit, NodeData, NodeId, Text, Tree};
 use wayland_server::{Client, Resource, protocol::wl_surface::WlSurface};
 
-use super::{Content, Edits, Shared, Step, icon_pixels, kept};
+use super::{Content, Edits, ScannedSize, Shared, Step, icon_pixels, kept};
 use crate::{
     compositor::{Blocker, BlockerState, SurfaceData, add_blocker, with_states},
     geometry::Size,
@@ -202,6 +202,9 @@ fn asking(states: &SurfaceData, likeliest: Option<f64>, hold_shown: bool) -> Opt
     let scale = fractional::preferred(states).or(likeliest)?;
     let initial = canvas.as_ref().map(|canvas| Arc::clone(&canvas.resources));
     let pending = scan_pending_edits(steps, scale, initial);
+    edits.pending().1 = pending
+        .size
+        .map_or(ScannedSize::Unchanged, ScannedSize::Changed);
     let tree = match canvas.as_ref() {
         _ if pending.fresh => None,
         Some(canvas) => Some(&canvas.model.tree),

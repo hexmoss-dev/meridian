@@ -553,6 +553,7 @@ impl State {
             window.motion = None;
             window.reshape_from = None;
             window.reshaped = None;
+            window.resized = None;
             window.pending_reshape = None;
             window.until_drawn = (!window.drawn_as_asked()).then_some((shown, now));
         }

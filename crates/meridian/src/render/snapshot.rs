@@ -1,6 +1,8 @@
 //! A window or a menu as it last showed, drawn into a texture, for what
 //! plays as it changes or once it is gone.
 
+mod resized;
+
 use std::time::Instant;
 
 use foldhash::HashMap;
@@ -8,6 +10,7 @@ use meridian_renderer::glass::pane::{Contrast, Optics};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
+pub use self::resized::Resized;
 use super::{Assets, OutputElement, Painter, Place, edges, shadow::Shadows, target::Target, whole};
 use crate::{
     animation::Pose,
@@ -554,6 +557,20 @@ pub fn desktop_backdrop(
     id: WindowId,
     output: &Output,
 ) -> (Vec<OutputElement>, [f32; 4], f64) {
+    desktop_backdrop_for_area(renderer, assets, shell, id, output, None)
+}
+
+/// Desktop elements behind `id` on `output`, shifted into snapshot-local
+/// physical coordinates for `override_area` (or `drawn_area(window)` when
+/// `None`) at `output`'s scale.
+pub fn desktop_backdrop_for_area(
+    renderer: &mut Renderer,
+    assets: &Assets,
+    shell: &mut Shell,
+    id: WindowId,
+    output: &Output,
+    override_area: Option<Rectangle<i32, Logical>>,
+) -> (Vec<OutputElement>, [f32; 4], f64) {
     let scale = output.current_scale();
     let clear = Target::SDR.color(shell.desktop.look.wallpaper.primary);
     let Some(win_pos) = shell.windows.iter().position(|window| window.id == id) else {
@@ -561,7 +578,11 @@ pub fn desktop_backdrop(
     };
     let (workspace, area, unminimizing) = {
         let window = &shell.windows[win_pos];
-        (window.workspace, drawn_area(window), window.minimized)
+        (
+            window.workspace,
+            override_area.unwrap_or_else(|| drawn_area(window)),
+            window.minimized,
+        )
     };
     let output_rect = output_area(output);
     let bounds = shell

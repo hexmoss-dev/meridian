@@ -24,7 +24,11 @@ use crate::{
     grabs::Edges,
     outputs::Output,
     presentation::Presented,
-    render::{lamp::Lamp, shadow::SliceIds, snapshot::Reshaped},
+    render::{
+        lamp::Lamp,
+        shadow::SliceIds,
+        snapshot::{Reshaped, Resized},
+    },
     scene::{self, Id},
     tiling::{CONSTRAINED, Fit, TILED, Tile},
     titlebar::Titlebar,
@@ -200,6 +204,9 @@ pub struct Window {
     /// A picture of it as it was before it was reshaped, fading out over
     /// what its client draws at the new size while the reshape plays.
     pub reshaped: Option<Reshaped>,
+    /// Content-only snapshot held while a collapsing programmatic self-resize
+    /// tucks away the region outside the live client surface.
+    pub resized: Option<Resized>,
     /// Pre-reshape layout state awaiting snapshot capture in the frame pass.
     pub pending_reshape: Option<PendingReshape>,
     /// A transient child whose top-level parent closed while it was open.
@@ -318,6 +325,7 @@ impl Window {
             icon: None,
             lamp: None,
             reshaped: None,
+            resized: None,
             pending_reshape: None,
             orphaned: false,
             no_maximize: false,
@@ -621,6 +629,7 @@ impl Window {
         });
         self.reshape_from = None;
         self.pending_reshape = None;
+        self.resized = None;
     }
 
     /// Whether the client has committed a buffer at the last configured

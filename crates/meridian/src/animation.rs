@@ -129,6 +129,10 @@ pub enum Kind {
     /// showed into its new shape, its old picture stretched along and fading
     /// over it.
     Reshape,
+    /// A floating window changing its own size: its frame glides on a spring
+    /// while its content stays unstretched, revealing new area or tucking away
+    /// the previous picture.
+    Resize,
     /// Into the overview and out of it.
     Spread,
     /// Minimizing bent down into a dock's icon below, as through a funnel,
@@ -146,7 +150,7 @@ impl Kind {
     fn spring(self) -> Spring {
         match self {
             Self::Fade => Spring::QUICK,
-            Self::Close | Self::Appear => Spring::SWIFT,
+            Self::Close | Self::Appear | Self::Resize => Spring::SWIFT,
             Self::Reshape | Self::Spread | Self::Minimize | Self::Restore | Self::Return => {
                 Spring::SMOOTH
             }
@@ -283,6 +287,11 @@ impl Motion {
         (self.kind == Kind::Reshape).then(|| 1.0 - self.along.value(now).clamp(0.0, 1.0))
     }
 
+    /// Whether this motion glides window bounds with unstretched 1:1 content.
+    pub fn is_resize(&self) -> bool {
+        self.kind == Kind::Resize && !self.calm
+    }
+
     /// How far a window bending into its icon is, from 0 as it is to 1 in
     /// the icon, when it is.
     pub fn bent(&self, now: Instant) -> Option<f64> {
@@ -341,7 +350,7 @@ impl Motion {
                 alpha: alpha(0.0, to.alpha),
                 ..to
             },
-            Kind::Reshape => to,
+            Kind::Reshape | Kind::Resize => to,
         }
     }
 
@@ -353,7 +362,12 @@ impl Motion {
             return self.faded(to, along.clamp(0.0, 1.0));
         }
         let faded = match self.kind {
-            Kind::Close | Kind::Fade | Kind::Spread | Kind::Reshape | Kind::Appear => along,
+            Kind::Close
+            | Kind::Fade
+            | Kind::Spread
+            | Kind::Reshape
+            | Kind::Resize
+            | Kind::Appear => along,
             // Fading only once it is small, and seen as soon as it comes.
             Kind::Minimize | Kind::Bend | Kind::Return => smoothstep(0.5, 1.0, along),
             Kind::Restore | Kind::Unbend => smoothstep(0.0, 0.25, along),
