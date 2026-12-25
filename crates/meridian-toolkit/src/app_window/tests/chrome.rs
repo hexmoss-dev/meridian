@@ -4870,3 +4870,91 @@ fn under_toolbar_code_editor_scroll_mounts_scrolled_header_band() {
         "scrolling CodeEditor back to top must unmount scrolled-header-band"
     );
 }
+
+#[test]
+fn keyed_scrolled_page_preserves_scroll_and_focused_entry_across_live_title_edits() {
+    struct LiveTitleApp {
+        title: String,
+        keyed: bool,
+    }
+
+    #[derive(Clone)]
+    enum Msg {
+        Title(String),
+    }
+
+    impl crate::App for LiveTitleApp {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            match msg {
+                Msg::Title(text) => self.title = text,
+            }
+        }
+
+        fn body(&self, _: &crate::Context) -> Body<Msg> {
+            let content = crate::column![
+                crate::entry(&self.title)
+                    .on_input(Msg::Title)
+                    .focus_on_show()
+                    .key("title-entry"),
+                empty().min_size(0.0, 1400.0),
+            ];
+            let mut page = Page::scrolled(content).title(self.title.clone());
+            if self.keyed {
+                page = page.key("note-1");
+            }
+            Body::page(page)
+        }
+    }
+
+    let mut driver = crate::testing::AppDriver::with_size(600.0, 400.0, |_| LiveTitleApp {
+        title: "A".to_owned(),
+        keyed: true,
+    });
+    driver.scroll(160.0);
+    let scrolled_before = crate::draw::find_scroll(driver.primary_root())
+        .expect("page scroll")
+        .offset;
+    assert!(
+        scrolled_before > 100.0,
+        "page should scroll down before live title edits: {scrolled_before}"
+    );
+
+    // focus_on_show selects the initial text once; typing two letters in sequence
+    // must keep both characters instead of remounting and re-selecting after the first.
+    driver.shortcut("x");
+    driver.shortcut("y");
+    assert_eq!(
+        driver.with(|app| app.title.clone()),
+        "xy",
+        "keyed Page::scrolled must not remount focused Entry on live title updates"
+    );
+    let scrolled_after = crate::draw::find_scroll(driver.primary_root())
+        .expect("page scroll")
+        .offset;
+    assert!(
+        (scrolled_after - scrolled_before).abs() < 1.0,
+        "keyed Page::scrolled must preserve scroll offset across live title updates: {scrolled_before} -> {scrolled_after}"
+    );
+
+    let mut unkeyed = crate::testing::AppDriver::with_size(600.0, 400.0, |_| LiveTitleApp {
+        title: "First".to_owned(),
+        keyed: false,
+    });
+    unkeyed.scroll(160.0);
+    assert!(
+        crate::draw::find_scroll(unkeyed.primary_root())
+            .expect("unkeyed scroll")
+            .offset
+            > 100.0
+    );
+    unkeyed.send(Msg::Title("Second".to_owned()));
+    assert!(
+        crate::draw::find_scroll(unkeyed.primary_root())
+            .expect("unkeyed scroll")
+            .offset
+            < 1.0,
+        "unkeyed Page::scrolled keeps separate scroll state per title"
+    );
+}

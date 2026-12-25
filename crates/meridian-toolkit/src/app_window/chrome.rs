@@ -195,9 +195,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             add_vertical_margin(sticky.align(Align::Fill, Align::Start), top_clearance, 0.0)
         });
         let (body, pinned_over) = if page.scrolled {
+            let scroll_key = match page.key {
+                Some(key) => crate::view::Key::of(("page", key)),
+                None => crate::view::Key::of(("page", page.title)),
+            };
             let content = placed(self.scrolled(
                 page.content,
-                page.title,
+                scroll_key,
                 toolbar_key,
                 bar_clearance,
                 below,
@@ -576,7 +580,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     fn scrolled(
         &self,
         content: View<M>,
-        title: Option<String>,
+        scroll_key: crate::view::Key,
         toolbar_key: String,
         toolbar: f32,
         below: f32,
@@ -598,7 +602,9 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         };
         // Its bar, and what is sticky in it, keep clear of the toolbar; its
         // bar keeps clear of the window's corner too.
-        let mut view = View::from(scroll(Axis::Down, column).key(("page", title)))
+        let mut scroll_view = View::from(scroll(Axis::Down, column));
+        scroll_view.key = Some(scroll_key);
+        let mut view = scroll_view
             .bar_ends_with_corners((toolbar, crate::view::CornerClearance::None), end_clearance)
             .covered(toolbar)
             .under_glass_header();
