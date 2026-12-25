@@ -213,7 +213,7 @@ struct Shown<M> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RequestedWindowSize {
     pub(crate) size: (u32, u32),
-    pub(crate) over_configured: Option<(u32, u32)>,
+    pub(crate) over_serial: Option<u32>,
     pub(crate) resolved: Option<(u32, u32)>,
 }
 

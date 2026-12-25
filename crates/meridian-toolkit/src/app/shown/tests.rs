@@ -259,3 +259,84 @@ fn window_shape_changed_detects_maximized_fullscreen_and_tiled_snaps_only() {
     assert!(window_shape_changed(&mut tracked, (false, false, true)));
     assert!(window_shape_changed(&mut tracked, (false, false, false)));
 }
+
+#[test]
+fn request_window_resize_honors_new_compositor_configure_matching_prior_size() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel;
+
+    use crate::{
+        app::{describe::describe, window},
+        surface::{
+            WindowOptions,
+            window_tests::{XdgConfigure, spawn_xdg_stub_server},
+        },
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, stub) = spawn_xdg_stub_server(true, 7);
+    let display = Display::from_socket(client).expect("display");
+    let (asked, _heard) = async_channel::unbounded();
+    let style = Style::new(Choices::default());
+    let mut typesetter = Typesetter::default();
+    let mut shown = Vec::new();
+    let mut told: Vec<()> = Vec::new();
+
+    stub.configures
+        .send(XdgConfigure {
+            width: 360,
+            height: 720,
+            states: vec![
+                xdg_toplevel::State::TiledLeft,
+                xdg_toplevel::State::TiledRight,
+                xdg_toplevel::State::TiledTop,
+                xdg_toplevel::State::TiledBottom,
+            ],
+            serial: 1,
+        })
+        .expect("initial configure");
+
+    let surface = window(
+        "resize-win",
+        WindowOptions::new().size(360, 720),
+        empty::<()>().min_size(200.0, 200.0),
+    );
+    assert!(describe(
+        &display,
+        &asked,
+        &mut shown,
+        vec![surface],
+        &style,
+        &mut typesetter,
+        &mut told,
+    ));
+    assert_eq!(shown[0].size(&mut typesetter), Some((360, 720)));
+
+    assert!(shown[0].request_window_resize(360, 500));
+    assert_eq!(shown[0].size(&mut typesetter), Some((360, 500)));
+
+    // A newer configure serial explicitly asking for the prior size (360, 720)
+    // must clear the programmatic resize request and adopt (360, 720).
+    stub.configures
+        .send(XdgConfigure {
+            width: 360,
+            height: 720,
+            states: vec![
+                xdg_toplevel::State::TiledLeft,
+                xdg_toplevel::State::TiledRight,
+                xdg_toplevel::State::TiledTop,
+                xdg_toplevel::State::TiledBottom,
+            ],
+            serial: 2,
+        })
+        .expect("second configure");
+    display.roundtrip();
+
+    assert_eq!(
+        shown[0].size(&mut typesetter),
+        Some((360, 720)),
+        "newer compositor configure matching prior size must be honored"
+    );
+
+    drop((shown, display));
+    stub.join();
+}

@@ -330,6 +330,7 @@ pub(crate) fn chosen_for_size<M>(
 pub(super) fn reconcile_window_resize(
     requested: &mut Option<RequestedWindowSize>,
     configured: Option<(u32, u32)>,
+    configure_serial: Option<u32>,
     constrained: bool,
 ) -> Option<(u32, u32)> {
     let req = requested.as_mut()?;
@@ -339,10 +340,10 @@ pub(super) fn reconcile_window_resize(
     }
     if let Some(cfg) = configured
         && cfg != (0, 0)
-        && req.over_configured != Some(cfg)
+        && req.over_serial != configure_serial
     {
         if req.resolved == Some(cfg) {
-            req.over_configured = Some(cfg);
+            req.over_serial = configure_serial;
         } else {
             *requested = None;
             return None;

@@ -25,7 +25,7 @@ mod painted;
 mod popup;
 mod window;
 #[cfg(test)]
-pub(crate) use self::window::{ConfigureTransition, classify_layout_tiled};
+pub(crate) use self::window::{ConfigureTransition, classify_layout_tiled, tests as window_tests};
 
 #[cfg(feature = "own-drawing")]
 use std::rc::Rc;
@@ -386,6 +386,7 @@ pub(crate) enum Tint {
 #[derive(Debug, Default)]
 pub(crate) struct Told {
     configure: Option<u32>,
+    configure_serial: Option<u32>,
     size: Option<(u32, u32)>,
     closed: bool,
     pub(crate) input: Vec<(Input, Instant)>,
@@ -878,9 +879,9 @@ impl Dispatch<XdgSurface, Shared> for Heard {
         _: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
-            told.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .configure = Some(serial);
+            let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+            told.configure = Some(serial);
+            told.configure_serial = Some(serial);
             heard.changed = true;
         }
     }
