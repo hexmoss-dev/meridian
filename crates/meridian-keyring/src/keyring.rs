@@ -39,17 +39,33 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// Holds it to the bounds a keyring file has.
-    pub fn check(&self) -> Result<(), KeyringError> {
-        check_label(&self.label)?;
-        check_attributes(&self.attributes)?;
-        if self.content_type.len() > MAX_STRING {
+    /// Holds item metadata and secret length to the bounds a keyring file has,
+    /// before allocating or sealing the payload.
+    pub fn check_parts(
+        label: &str,
+        attributes: &Attributes,
+        content_type: &str,
+        secret_len: usize,
+    ) -> Result<(), KeyringError> {
+        check_label(label)?;
+        check_attributes(attributes)?;
+        if content_type.len() > MAX_STRING {
             return Err(KeyringError::TooLarge("the content type"));
         }
-        if self.secret.len() > MAX_SECRET {
+        if secret_len > MAX_SECRET {
             return Err(KeyringError::TooLarge("the secret"));
         }
         Ok(())
+    }
+
+    /// Holds it to the bounds a keyring file has.
+    pub fn check(&self) -> Result<(), KeyringError> {
+        Self::check_parts(
+            &self.label,
+            &self.attributes,
+            &self.content_type,
+            self.secret.len(),
+        )
     }
 }
 

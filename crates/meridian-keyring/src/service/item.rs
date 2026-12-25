@@ -99,6 +99,15 @@ impl Daemon {
         items: &[OwnedObjectPath],
         session: &str,
     ) -> Answer {
+        if items.len() > crate::format::MAX_ITEMS {
+            return Err(Refusal::new(
+                INVALID_ARGS,
+                format!(
+                    "at most {} items may be requested at once",
+                    crate::format::MAX_ITEMS
+                ),
+            ));
+        }
         let sessions = self.sessions.borrow();
         let session = own_session(&sessions, sender, session)?;
         let mut secrets: HashMap<OwnedObjectPath, Secret> = HashMap::new();
@@ -126,12 +135,6 @@ impl Daemon {
         secret: &Secret,
         replace: bool,
     ) -> Answer {
-        let (plain, content_type) = {
-            let sessions = self.sessions.borrow();
-            own_session(&sessions, sender, secret.session.as_str())?
-                .decode(secret)
-                .map_err(|error| Refusal::new(INVALID_ARGS, error.to_string()))?
-        };
         let label = text_property(properties, &format!("{ITEM}.Label"));
         let mut attributes = properties
             .get(&format!("{ITEM}.Attributes"))
@@ -140,12 +143,16 @@ impl Daemon {
         if let Some(app_id) = app_id {
             attributes.insert(APP_ATTRIBUTE.to_owned(), app_id.to_owned());
         }
-        let draft = Draft {
-            label,
-            attributes,
-            content_type,
-            secret: Sealed::new(&plain),
+        let (plain, content_type) = {
+            let sessions = self.sessions.borrow();
+            let session = own_session(&sessions, sender, secret.session.as_str())?;
+            keyring::check_label(&label).map_err(|error| keyring_refusal(&error))?;
+            keyring::check_attributes(&attributes).map_err(|error| keyring_refusal(&error))?;
+            session
+                .decode(secret)
+                .map_err(|error| Refusal::new(INVALID_ARGS, error.to_string()))?
         };
+        let draft = seal_draft(label, attributes, content_type, &plain, Sealed::new)?;
         let path = self.put_item(id, draft, replace)?;
         Ok(Return::with((object_path(&path), object_path("/"))))
     }
@@ -353,6 +360,23 @@ impl Daemon {
     }
 }
 
+fn seal_draft(
+    label: String,
+    attributes: Attributes,
+    content_type: String,
+    plain: &[u8],
+    seal: impl FnOnce(&[u8]) -> Sealed,
+) -> Result<Draft, Refusal> {
+    Draft::check_parts(&label, &attributes, &content_type, plain.len())
+        .map_err(|error| keyring_refusal(&error))?;
+    Ok(Draft {
+        label,
+        attributes,
+        content_type,
+        secret: seal(plain),
+    })
+}
+
 fn property_names(interface: &str) -> &'static [&'static str] {
     match interface {
         SERVICE => &["Collections"],
@@ -410,3 +434,6 @@ fn empty_property(interface: &str, property: &str) -> OwnedValue {
         _ => owned(""),
     }
 }
+
+#[cfg(test)]
+mod tests;
