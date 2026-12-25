@@ -1003,4 +1003,5 @@ fn card_single_pass_sets_end_radii_and_omits_separators_around_slot() {
     assert_eq!(end_slot[5].look.radii, [0.0, 0.0, LIST_RADIUS, LIST_RADIUS]);
 }
 
+mod lazy;
 mod targets;

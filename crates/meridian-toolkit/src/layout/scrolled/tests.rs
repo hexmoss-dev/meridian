@@ -554,3 +554,48 @@ fn reveal_sight_and_start_clear_floating_covered_header_when_content_lacks_top_m
         "scroll_insets / Table::top_clearance must preserve offset 200.0, got {inset_offset}"
     );
 }
+
+#[test]
+fn keyed_lazy_list_preserves_focus_across_row_reorder() {
+    use crate::{App, Body, Context, Page, WidgetInput, button, testing::AppDriver, view::scroll};
+
+    struct ReorderLazyApp {
+        items: Rc<Vec<u32>>,
+    }
+
+    impl App for ReorderLazyApp {
+        type Message = bool;
+
+        fn update(&mut self, swap: bool) {
+            if swap {
+                let mut next = (*self.items).clone();
+                next.swap(0, 1);
+                self.items = Rc::new(next);
+            }
+        }
+
+        fn body(&self, _cx: &Context) -> Body<bool> {
+            let items = Rc::clone(&self.items);
+            let list = lazy_list(items.len(), 40.0, move |at| {
+                let id = items[at];
+                button(format!("Row {id}"))
+                    .on_press(false)
+                    .min_size(0.0, 40.0)
+                    .key(("lazy-item", id))
+            });
+            Body::page(Page::new(scroll(Axis::Down, list).expand()))
+        }
+    }
+
+    let mut driver = AppDriver::with_size(400.0, 300.0, |_| ReorderLazyApp {
+        items: Rc::new(vec![1, 2, 3, 4]),
+    });
+    driver.focus("Row 2");
+    assert_eq!(driver.focused().as_deref(), Some("Row 2"));
+    driver.send(true);
+    assert_eq!(
+        driver.focused().as_deref(),
+        Some("Row 2"),
+        "focus must follow the keyed lazy_list row across index shift"
+    );
+}
