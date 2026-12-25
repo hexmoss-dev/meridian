@@ -1306,3 +1306,46 @@ fn play_pause_defaults_include_audio_play_and_audio_media() {
         "play-pause defaults missing XF86AudioMedia: {defaults:?}"
     );
 }
+
+#[test]
+fn round_trip_returns_typed_errors() {
+    struct Unencodable;
+
+    impl serde::Serialize for Unencodable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("cannot encode"))
+        }
+    }
+
+    let encode_err = crate::encoded(&Unencodable)
+        .map_err(crate::kind::RoundTripError::from)
+        .unwrap_err();
+    assert!(matches!(encode_err, crate::kind::RoundTripError::Encode(_)));
+    assert!(encode_err.to_string().contains("cannot encode"));
+
+    let default = crate::groups::Appearance::default();
+    let decode_err = crate::kind::check_round_trip(&default, "style = 123").unwrap_err();
+    assert!(matches!(
+        decode_err,
+        crate::kind::RoundTripError::Decode { ref text, .. } if text == "style = 123"
+    ));
+
+    let different = crate::groups::Appearance {
+        style: match default.style {
+            crate::groups::Style::Light => crate::groups::Style::Dark,
+            crate::groups::Style::Dark => crate::groups::Style::Light,
+        },
+        ..default.clone()
+    };
+    let text = crate::encoded(&different).expect("encoded");
+    let mismatch_err = crate::kind::check_round_trip(&default, &text).unwrap_err();
+    assert!(matches!(
+        mismatch_err,
+        crate::kind::RoundTripError::Mismatch { ref text } if text.contains("style")
+    ));
+    assert!(
+        mismatch_err
+            .to_string()
+            .starts_with("read back otherwise from\n")
+    );
+}
