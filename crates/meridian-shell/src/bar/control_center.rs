@@ -139,7 +139,7 @@ pub(super) enum Event {
     HdrLost,
     Custom(custom::CustomEvent),
     Notices(notices::NoticesEvent),
-    TorchSet,
+    Torch(torch::TorchEvent),
     LightClaimFailed,
     OsdSlid(osd::Sets, f64, bool),
 }
@@ -198,6 +198,7 @@ pub(super) struct Center {
     custom: custom::Custom,
     notices: notices::Notices,
     torch: Option<torch::Torch>,
+    torch_task: Option<meridian_loop::Task>,
 }
 
 impl Center {
@@ -287,7 +288,8 @@ impl Center {
             hdr: hdr::Hdr::new(sender),
             custom: custom::Custom::new(sender),
             notices: notices::Notices::default(),
-            torch: torch::Torch::find(),
+            torch: None,
+            torch_task: Some(torch::Torch::probe(sender)),
         }
     }
 
@@ -634,7 +636,7 @@ impl Bars {
             Event::HdrLost => self.center.hdr = None,
             Event::Custom(heard) => self.custom_heard(heard),
             Event::Notices(heard) => self.notices_heard(heard),
-            Event::TorchSet => self.refresh_torch(),
+            Event::Torch(heard) => return self.torch_heard(heard),
             Event::LightClaimFailed => self.center.asking_for_light = false,
             Event::OsdSlid(sets, value, held) => self.osd_slid(sets, value, held),
         }
