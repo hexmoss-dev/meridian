@@ -5,24 +5,24 @@
 //! watch; the tray, the keyboard layout and the Control Center on the
 //! right.
 
+mod actions;
 mod applets;
 mod calendar;
 mod clock;
 pub(crate) mod control_center;
 pub(crate) mod dots;
 mod look;
+mod placement;
 mod privacy;
 mod switcher;
 mod tray;
 
-use meridian_locale::tr;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
-    time::Instant,
 };
 
-use meridian_applets::{BuiltIn, Lane, Placement};
+use meridian_applets::{Lane, Placement};
 use meridian_config::groups;
 use meridian_control::Layouts;
 use meridian_toolkit::{
@@ -38,37 +38,11 @@ use self::{
     applets::Choice, calendar::Calendar, control_center::Center, privacy::Privacy, tray::Tray,
 };
 use crate::{
-    Shell, apps, config, monitor, now_playing,
+    Shell, config, monitor, now_playing,
     program::{self, Enabled},
-    question::{Answer, Question, Typed},
-    session, system_monitor,
+    system_monitor,
     wayland::{Change, ListenerId},
 };
-
-const ACTIONS: &[&str] = &[
-    "control-center",
-    "new-window",
-    "quit-app",
-    "settings",
-    "lock",
-    "suspend",
-    "restart",
-    "power-off",
-    "log-out",
-    "volume-up",
-    "volume-down",
-    "volume-mute",
-    "mic-mute",
-    "brightness-up",
-    "brightness-down",
-    "play-pause",
-    "avrcp-play",
-    "media-pause",
-    "media-stop",
-    "next-track",
-    "previous-track",
-];
-const BRIGHTNESS_OSD: &str = "brightness-osd";
 
 pub struct Bar {
     app: Running<Bars>,
@@ -99,7 +73,7 @@ impl Bar {
             Bars::new(sender, shell, application, local_probe)
         });
         let sender = app.sender();
-        add_actions(application, &sender);
+        actions::add_actions(application, &sender);
         let listeners = follow(shell, &sender);
         Self {
             app,
@@ -114,26 +88,11 @@ impl Drop for Bar {
     fn drop(&mut self) {
         self.shell.wayland.disconnect(self.listeners.wayland);
         self.shell.apps.disconnect(self.listeners.apps);
-        for name in ACTIONS.iter().chain([&BRIGHTNESS_OSD]) {
+        for name in actions::ACTIONS.iter().chain([&actions::BRIGHTNESS_OSD]) {
             self.application.remove(name);
         }
         self.app.with(|bars| bars.shell.wayland.keep_awake(false));
     }
-}
-
-fn add_actions(application: &crate::actions::Actions, sender: &Sender<Message>) {
-    for &name in ACTIONS {
-        let told = sender.clone();
-        application.add(name, None, move |_| {
-            told.send(Message::Action(name.to_owned(), false));
-        });
-    }
-    let told = sender.clone();
-    application.add(BRIGHTNESS_OSD, Some("d"), move |level| {
-        if let Some(level) = level.and_then(|level| f64::try_from(level).ok()) {
-            told.send(Message::BrightnessShown(level.clamp(0.0, 1.0)));
-        }
-    });
 }
 
 fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
@@ -407,175 +366,6 @@ impl Bars {
         config::get()
     }
 
-    fn program(&self, kind: &str) -> Option<meridian_applets::program::Manifest> {
-        self.enabled.as_ref()?.get(kind)
-    }
-
-    fn place(&mut self) {
-        let mut placed_once: Vec<String> = Vec::new();
-        let mut placed = HashMap::new();
-        for output in &self.outputs {
-            let layout = meridian_applets::layout(&Self::panel(), &output.name);
-            let mut shown: Vec<Placement> = Vec::new();
-            for placement in layout {
-                let once = BuiltIn::find(placement.kind()).map(|built_in| built_in.once);
-                let wanted = match once {
-                    Some(once) => !once || !placed_once.iter().any(|kind| kind == placement.kind()),
-                    None => self.program(placement.kind()).is_some(),
-                };
-                if !wanted
-                    || shown
-                        .iter()
-                        .any(|other| other.instance == placement.instance)
-                {
-                    continue;
-                }
-                if once == Some(true) {
-                    placed_once.push(placement.kind().to_owned());
-                }
-                shown.push(placement);
-            }
-            placed.insert(output.name.clone(), shown);
-        }
-        self.placed = placed;
-        let bars = self
-            .outputs
-            .iter()
-            .map(|output| {
-                let height = Self::height();
-                let thickness = look::thickness(Self::look(), height);
-                (output.name.clone(), thickness as i32)
-            })
-            .collect();
-        self.shell.screenshots.bars_show(bars);
-        let instances: Vec<String> = self
-            .placed
-            .values()
-            .flatten()
-            .map(|placement| placement.instance.clone())
-            .collect();
-        self.follow_built_ins(&instances);
-        self.follow_programs(&instances);
-        self.tell_visible();
-        if self.open.as_ref().is_some_and(|open| !self.places(open)) {
-            self.menu_closed();
-        }
-    }
-
-    fn tell_visible(&self) {
-        for (instance, applet) in &self.programs {
-            let visible = self.placed.iter().any(|(output, placements)| {
-                !self.covered.contains(output)
-                    && placements
-                        .iter()
-                        .any(|placement| placement.instance == *instance)
-            });
-            applet.program().set_visible(visible);
-        }
-    }
-
-    fn places(&self, spot: &Spot) -> bool {
-        self.placed.get(&spot.output).is_some_and(|placed| {
-            placed.iter().any(|placement| {
-                placement.instance == spot.instance
-                    || Spot::more(&spot.output, placement.lane) == *spot
-            })
-        })
-    }
-
-    fn left_out(&mut self, output: &str, lane: Lane, run: usize, left: Vec<String>) {
-        if left.is_empty() {
-            self.left_out.remove(&(output.to_owned(), lane, run));
-        } else {
-            self.left_out.insert((output.to_owned(), lane, run), left);
-        }
-        let none_left = !self
-            .left_out
-            .keys()
-            .any(|(of, of_lane, _)| of == output && *of_lane == lane);
-        if none_left && self.open.as_ref() == Some(&Spot::more(output, lane)) {
-            self.menu_closed();
-        }
-    }
-
-    fn more(&mut self, output: &str, lane: Lane) {
-        let spot = Spot::more(output, lane);
-        if self.open.as_ref() == Some(&spot) {
-            self.menu_closed();
-        } else {
-            self.open(spot);
-        }
-    }
-
-    fn follow_built_ins(&mut self, placed: &[String]) {
-        let of = |kind: &'static str| {
-            placed
-                .iter()
-                .filter(move |instance| meridian_applets::kind(instance) == kind)
-        };
-        let panel = Self::panel();
-        self.monitors = of("system-monitor")
-            .map(|instance| {
-                (
-                    instance.clone(),
-                    system_monitor::Choice::for_instance(&panel, instance),
-                )
-            })
-            .collect();
-        self.looks = of("now-playing")
-            .map(|instance| {
-                (
-                    instance.clone(),
-                    now_playing::Look::for_instance(&panel, instance),
-                )
-            })
-            .collect();
-        if self.monitors.is_empty() {
-            self.readings = None;
-        } else if self.readings.is_none() {
-            let sender = self.sender.clone();
-            self.readings = Some(
-                self.shell
-                    .monitor
-                    .follow(move || sender.send(Message::Readings)),
-            );
-        }
-    }
-
-    fn follow_programs(&mut self, placed: &[String]) {
-        let mut running = std::mem::take(&mut self.programs);
-        for instance in placed {
-            let kind = meridian_applets::kind(instance);
-            if BuiltIn::find(kind).is_some() {
-                continue;
-            }
-            let Some(manifest) = self.program(kind) else {
-                continue;
-            };
-            // One approved at another commit, or whose manifest was edited,
-            // is started again.
-            if let Some(applet) = running
-                .remove(instance)
-                .filter(|applet| *applet.program().manifest() == manifest)
-            {
-                self.programs.insert(instance.clone(), applet);
-                continue;
-            }
-            let settings = meridian_applets::settings::json(&meridian_applets::settings::values(
-                &Self::panel(),
-                instance,
-                &manifest.settings,
-            ));
-            let program = program::Program::start(manifest, instance, "panel", settings);
-            let told = instance.clone();
-            let applet =
-                program::Applet::new(program, &self.shell.display, &self.sender, move |event| {
-                    Message::Program(told.clone(), event)
-                });
-            self.programs.insert(instance.clone(), applet);
-        }
-    }
-
     fn tick(&mut self) {
         let now = meridian_time::now();
         match clock_schedule(Self::panel().clock_seconds, now.subsec_nanosecond()) {
@@ -604,46 +394,6 @@ impl Bars {
 
     fn set_quiet(quiet: bool) {
         config::change(move |toggles: &mut groups::Toggles| toggles.do_not_disturb = quiet);
-    }
-
-    fn made(&mut self, output: String, surface: &WlSurface) {
-        if self.outputs.iter().any(|shown| shown.name == output) {
-            self.surfaces.insert(output, surface.clone());
-        }
-        self.sync_awake_surface();
-    }
-
-    fn outputs(&mut self, outputs: Vec<Output>) {
-        self.outputs = outputs;
-        self.playback.set_outputs(&self.outputs);
-        self.surfaces
-            .retain(|name, _| self.outputs.iter().any(|shown| shown.name == *name));
-        self.shades
-            .retain(|name, _| self.outputs.iter().any(|shown| shown.name == *name));
-        self.wheels.retain_outputs(&self.outputs);
-        self.sync_awake_surface();
-        self.place();
-    }
-
-    fn sync_awake_surface(&mut self) {
-        if let Some(kept) = self.kept_on.as_deref()
-            && let Some(surface) = self.surfaces.get(kept)
-        {
-            self.shell.wayland.always_shows(Some(surface.clone()));
-            return;
-        }
-        let next = self.outputs.iter().find_map(|output| {
-            self.surfaces
-                .get(&output.name)
-                .map(|surface| (output.name.clone(), surface.clone()))
-        });
-        if let Some((output, surface)) = next {
-            self.kept_on = Some(output);
-            self.shell.wayland.always_shows(Some(surface));
-        } else {
-            self.kept_on = None;
-            self.shell.wayland.always_shows(None);
-        }
     }
 
     fn menu_closed(&mut self) {
@@ -713,108 +463,6 @@ impl Bars {
         {
             self.menu_closed();
         }
-    }
-
-    /// Restart, Shut Down and Log Out close every window, so they ask
-    /// first, then run again confirmed.
-    fn run_action(&mut self, name: &str, confirmed: bool) {
-        match (name, confirmed) {
-            ("control-center", _) => self.open_center(None),
-            ("new-window", _) => {
-                if let Some(window) = self.focused() {
-                    self.new_window(&window);
-                }
-            }
-            ("quit-app", _) => {
-                if let Some(window) = self.focused() {
-                    self.quit_app(&window);
-                }
-            }
-            ("settings", _) => apps::open_settings(),
-            ("lock", _) => session::lock(),
-            ("suspend", _) => session::call_logind("Suspend"),
-            ("restart", true) => session::call_logind("Reboot"),
-            ("power-off", true) => session::call_logind("PowerOff"),
-            // Ending meridian ends the session it is.
-            ("log-out", true) => meridian_control::tell("quit"),
-            ("restart", false) => self.confirm(name, &tr!("restart-2"), &tr!("restart-3")),
-            ("power-off", false) => {
-                self.confirm(name, &tr!("shut-down"), &tr!("shut-down-2"));
-            }
-            ("log-out", false) => self.confirm(name, &tr!("log-out"), &tr!("log-out-2")),
-            (key, _) => self.run_key(key),
-        }
-    }
-
-    fn confirm(&self, action: &str, heading: &str, confirm_label: &str) {
-        let question = Question {
-            heading: heading.to_owned(),
-            body: tr!("open-windows-close-and-whatever-is"),
-            answer: confirm_label.to_owned(),
-            kind: Answer::Destructive,
-            answer_by_default: true,
-            typed: Typed::Nothing,
-        };
-        let (sender, action) = (self.sender.clone(), action.to_owned());
-        question.ask(&self.shell.questions, move |_| {
-            sender.send(Message::Action(action, true));
-        });
-    }
-
-    fn focused(&self) -> Option<crate::wayland::Window> {
-        self.shell
-            .wayland
-            .windows()
-            .into_iter()
-            .find(|window| window.activated)
-    }
-
-    fn new_window(&self, window: &crate::wayland::Window) {
-        if let Some(app) = self.shell.apps.for_app_id(&window.app_id) {
-            apps::launch(&app, true);
-        }
-    }
-
-    fn quit_app(&self, quit: &crate::wayland::Window) {
-        for window in self.shell.wayland.windows() {
-            // A window without an app id stands for itself alone.
-            let of_app = if quit.app_id.is_empty() {
-                window.id == quit.id
-            } else {
-                window.app_id == quit.app_id
-            };
-            if of_app {
-                self.shell.wayland.close(window.id);
-            }
-        }
-    }
-    fn behind(&mut self, output: String, light: f32) -> bool {
-        let entry = self.shades.entry(output.clone()).or_default();
-        let (changed, wake) = entry.tracker.update_at(light, Instant::now());
-        match wake {
-            Some(wait) => {
-                if entry.timer.is_none() {
-                    entry.timer = Some(self.sender.after(wait, Message::ShadeSettle(output)));
-                }
-            }
-            None => entry.timer = None,
-        }
-        changed
-    }
-
-    fn shade_settle(&mut self, output: &str) -> bool {
-        let Some(entry) = self.shades.get_mut(output) else {
-            return false;
-        };
-        entry.timer = None;
-        let (changed, wake) = entry.tracker.tick_at(Instant::now());
-        if let Some(wait) = wake {
-            entry.timer = Some(
-                self.sender
-                    .after(wait, Message::ShadeSettle(output.to_owned())),
-            );
-        }
-        changed
     }
 }
 
