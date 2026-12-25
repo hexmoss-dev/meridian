@@ -2,6 +2,8 @@
 Type=Application
 Name=Meridian
 Comment=The Meridian desktop
+Comment[ru]=Рабочий стол Meridian
+Comment[uk]=Стільниця Meridian
 Icon=meridian
 Exec=@bindir@/meridian --session
 TryExec=@bindir@/meridian
