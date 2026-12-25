@@ -222,6 +222,16 @@ impl<M> Button<M> {
             self.ellipsize = false;
             self.rebuild_content();
         }
+        if self
+            .view
+            .handlers
+            .get()
+            .and_then(|h| h.access.as_deref())
+            .and_then(|a| a.role)
+            .is_none()
+        {
+            self = self.role(crate::access::Role::Button);
+        }
         self.on_toolbar = true;
         let button = if self.kind == Kind::Plain {
             self.flat()

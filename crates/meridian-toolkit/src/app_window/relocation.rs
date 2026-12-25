@@ -101,8 +101,14 @@ pub(super) fn item_of<M: Clone + 'static>(button: &View<M>) -> Option<MenuItem<M
         let sections = extract_menu_sections(&popover.root, 0)?;
         return Some(MenuItem::submenu(name()?, sections).enabled(!handlers.insensitive));
     }
-    let pressed = handlers.press.clone()?;
-    Some(MenuItem::new(name()?, pressed).enabled(!handlers.insensitive))
+    if let Some(pressed) = handlers.press.clone() {
+        return Some(MenuItem::new(name()?, pressed).enabled(!handlers.insensitive));
+    }
+    let is_button = handlers.access.as_deref().and_then(|access| access.role) == Some(Role::Button);
+    if is_button || handlers.insensitive {
+        return Some(MenuItem::disabled(name()?));
+    }
+    None
 }
 
 struct MenuColumn<'a, M> {
