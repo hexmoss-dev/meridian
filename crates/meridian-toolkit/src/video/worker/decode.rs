@@ -1,8 +1,12 @@
 //! Video/audio decoder initialization, polling, dmabuf/shm slot pushing, and pixel conversion.
 
 use std::{
+    collections::HashMap,
     fs,
-    os::unix::fs::MetadataExt,
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::fs::MetadataExt,
+    },
     sync::{atomic::Ordering, mpsc::Sender},
     time::Duration,
 };
@@ -190,6 +194,94 @@ pub(super) fn open_audio_track<R: MediaStream>(
     })
 }
 
+struct SlotFingerprint {
+    width: u32,
+    height: u32,
+    fourcc: u32,
+    modifier: u64,
+    planes: Vec<(RawFd, u32, u32)>,
+}
+
+impl SlotFingerprint {
+    fn of(planes: &Planes) -> Self {
+        Self {
+            width: planes.width,
+            height: planes.height,
+            fourcc: planes.fourcc,
+            modifier: planes.modifier,
+            planes: planes
+                .planes
+                .iter()
+                .map(|(fd, offset, stride)| (fd.as_raw_fd(), *offset, *stride))
+                .collect(),
+        }
+    }
+
+    fn matches(&self, planes: &Planes) -> bool {
+        self.width == planes.width
+            && self.height == planes.height
+            && self.fourcc == planes.fourcc
+            && self.modifier == planes.modifier
+            && self.planes.len() == planes.planes.len()
+            && self.planes.iter().zip(&planes.planes).all(
+                |(&(fd, off, stride), (pfd, poff, pstride))| {
+                    fd == pfd.as_raw_fd() && off == *poff && stride == *pstride
+                },
+            )
+    }
+}
+
+#[derive(Default)]
+pub(in crate::video) struct DmabufSlotCache {
+    decoder_gen: u64,
+    pool_identity: (usize, usize),
+    slots: HashMap<usize, SlotFingerprint>,
+}
+
+impl DmabufSlotCache {
+    pub(in crate::video) fn clear(&mut self) {
+        self.slots.clear();
+        self.pool_identity = (0, 0);
+    }
+
+    fn sync_pool(&mut self, decoder_gen: u64, planes_list: &[Planes], pusher: &FramePusher) {
+        let identity = (planes_list.as_ptr().addr(), planes_list.len());
+        if self.decoder_gen == decoder_gen && self.pool_identity == identity {
+            return;
+        }
+        if !self.slots.is_empty() {
+            pusher.invalidate_slots();
+            self.slots.clear();
+        }
+        self.decoder_gen = decoder_gen;
+        self.pool_identity = identity;
+    }
+
+    fn ensure_registered(
+        &mut self,
+        slot: usize,
+        slot_key: u64,
+        planes: &Planes,
+        pusher: &FramePusher,
+    ) -> bool {
+        if self.slots.get(&slot).is_some_and(|fp| fp.matches(planes)) {
+            return true;
+        }
+        let dmabuf = match clone_owned_dmabuf(planes) {
+            Ok(dmabuf) => dmabuf,
+            Err(error) => {
+                tracing::warn!("failed duplicating dmabuf planes: {error}");
+                return false;
+            }
+        };
+        if !pusher.register_dmabuf_slot(slot_key, dmabuf) {
+            return false;
+        }
+        self.slots.insert(slot, SlotFingerprint::of(planes));
+        true
+    }
+}
+
 pub(in crate::video) fn push_decoded_slot(
     decoder: &mut dyn Decoder,
     slot: usize,
@@ -197,28 +289,30 @@ pub(in crate::video) fn push_decoded_slot(
     pusher: &FramePusher,
     release_tx: &Sender<(u64, usize)>,
     shm_pool: &PixelBufferPool,
+    dmabuf_slots: &mut DmabufSlotCache,
 ) {
     match decoder.buffers() {
         DecodeBuffers::Dmabuf(planes_list) => {
+            if !pusher.is_connected() {
+                let _ = decoder.give_back(slot);
+                return;
+            }
             let Some(planes) = planes_list.get(slot) else {
                 let _ = decoder.give_back(slot);
                 return;
             };
-            match clone_owned_dmabuf(planes) {
-                Ok(dmabuf) => {
-                    let tx = release_tx.clone();
-                    let slot_key = (decoder_gen << 16) | (slot as u64 & 0xffff);
-                    let delivered = pusher.push_dmabuf_slot(slot_key, dmabuf, None, move || {
-                        let _ = tx.send((decoder_gen, slot));
-                    });
-                    if !delivered {
-                        let _ = decoder.give_back(slot);
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!("failed duplicating dmabuf planes: {error}");
-                    let _ = decoder.give_back(slot);
-                }
+            dmabuf_slots.sync_pool(decoder_gen, planes_list, pusher);
+            let slot_key = (decoder_gen << 16) | (slot as u64 & 0xffff);
+            if !dmabuf_slots.ensure_registered(slot, slot_key, planes, pusher) {
+                let _ = decoder.give_back(slot);
+                return;
+            }
+            let tx = release_tx.clone();
+            if !pusher.present_dmabuf_slot(slot_key, None, move || {
+                let _ = tx.send((decoder_gen, slot));
+            }) {
+                // `present_dmabuf_slot` already ran the release closure on rejection.
+                dmabuf_slots.slots.remove(&slot);
             }
         }
         DecodeBuffers::Shm(buffers) => {

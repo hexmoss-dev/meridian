@@ -6,7 +6,7 @@ mod runner;
 mod state;
 
 pub(super) use decode::{
-    bgrx_to_rgba_in_place, open_hardware_first, open_vulkan_decoder, poll_decoder,
+    DmabufSlotCache, bgrx_to_rgba_in_place, open_hardware_first, open_vulkan_decoder, poll_decoder,
     push_decoded_slot, start_audio_output,
 };
 #[cfg(feature = "streaming")]
@@ -96,6 +96,7 @@ pub(super) struct PlaybackCore {
     pub(super) last_notify: Instant,
     pub(super) pcm_buf: Vec<f32>,
     pub(super) shm_pool: PixelBufferPool,
+    pub(super) dmabuf_slots: DmabufSlotCache,
 }
 
 impl PlaybackCore {
@@ -111,7 +112,10 @@ impl PlaybackCore {
         let now = Instant::now();
         let mut clock = PlaybackClock::new(start_at);
         clock.set_rate(shared.rate(), now);
-        let decoder_gen = shared.allocate_decoder_gen();
+        let decoder_gen = SharedState::allocate_decoder_gen();
+        if shared.is_active_worker(worker_gen) {
+            pusher.invalidate_slots();
+        }
         Self {
             media_name,
             pusher,
@@ -133,6 +137,7 @@ impl PlaybackCore {
             last_notify: now,
             pcm_buf: Vec::new(),
             shm_pool: PixelBufferPool::new(),
+            dmabuf_slots: DmabufSlotCache::default(),
         }
     }
 
@@ -179,7 +184,8 @@ impl PlaybackCore {
     }
 
     pub(super) fn bump_decoder_gen(&mut self) {
-        self.decoder_gen = self.shared.allocate_decoder_gen();
+        self.dmabuf_slots.clear();
+        self.decoder_gen = SharedState::allocate_decoder_gen();
         if self.is_active() {
             self.pusher.invalidate_slots();
         }
@@ -285,6 +291,15 @@ impl PlaybackCore {
                 .store(self.audio_output.is_some(), Ordering::Release);
             self.shared.set_active_audio_track(active);
             self.signal();
+        }
+    }
+}
+
+impl Drop for PlaybackCore {
+    fn drop(&mut self) {
+        self.dmabuf_slots.clear();
+        if self.is_active() {
+            self.pusher.invalidate_slots();
         }
     }
 }

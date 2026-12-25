@@ -37,36 +37,36 @@ fn bgrx_to_rgba_preserves_channel_order_and_sets_opaque_alpha() {
     assert_eq!(bgrx, [0x30, 0x20, 0x10, 0xff, 0xcc, 0xbb, 0xaa, 0xff]);
 }
 
+struct ShmStubDecoder {
+    buffers: Vec<meridian_media::decode::ShmBuffer>,
+    returned: Vec<usize>,
+}
+
+impl Decoder for ShmStubDecoder {
+    fn ready_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+    fn ready_for(&self) -> PollFlags {
+        PollFlags::empty()
+    }
+    fn feed(&mut self, _: u64, _: &[u8]) -> Result<Fed, DecodeError> {
+        Ok(Fed::Accepted)
+    }
+    fn buffers(&self) -> DecodeBuffers<'_> {
+        DecodeBuffers::Shm(&self.buffers)
+    }
+    fn take(&mut self) -> Result<Option<(usize, u64)>, DecodeError> {
+        Ok(None)
+    }
+    fn give_back(&mut self, slot: usize) -> Result<(), DecodeError> {
+        self.returned.push(slot);
+        Ok(())
+    }
+}
+
 #[test]
 fn push_decoded_slot_recycles_shm_buffers_and_preserves_opaque_alpha() {
     use std::io::Write;
-
-    struct ShmStubDecoder {
-        buffers: Vec<meridian_media::decode::ShmBuffer>,
-        returned: Vec<usize>,
-    }
-
-    impl Decoder for ShmStubDecoder {
-        fn ready_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-            None
-        }
-        fn ready_for(&self) -> PollFlags {
-            PollFlags::empty()
-        }
-        fn feed(&mut self, _: u64, _: &[u8]) -> Result<Fed, DecodeError> {
-            Ok(Fed::Accepted)
-        }
-        fn buffers(&self) -> DecodeBuffers<'_> {
-            DecodeBuffers::Shm(&self.buffers)
-        }
-        fn take(&mut self) -> Result<Option<(usize, u64)>, DecodeError> {
-            Ok(None)
-        }
-        fn give_back(&mut self, slot: usize) -> Result<(), DecodeError> {
-            self.returned.push(slot);
-            Ok(())
-        }
-    }
 
     let pixels = [
         0x10u8, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0xff, 0x70, 0x80, 0x90, 0xff, 0xa0, 0xb0, 0xc0,
@@ -99,11 +99,28 @@ fn push_decoded_slot_recycles_shm_buffers_and_preserves_opaque_alpha() {
     let pusher = driver.with(|app| app.0.pusher());
     let (release_tx, _release_rx) = mpsc::channel();
     let pool = PixelBufferPool::new();
+    let mut dmabuf_slots = DmabufSlotCache::default();
 
     // Pushing two frames back-to-back supersedes the first and recycles its buffer immediately.
-    push_decoded_slot(&mut decoder, 0, 1, &pusher, &release_tx, &pool);
+    push_decoded_slot(
+        &mut decoder,
+        0,
+        1,
+        &pusher,
+        &release_tx,
+        &pool,
+        &mut dmabuf_slots,
+    );
     assert_eq!(pool.len(), 0);
-    push_decoded_slot(&mut decoder, 0, 1, &pusher, &release_tx, &pool);
+    push_decoded_slot(
+        &mut decoder,
+        0,
+        1,
+        &pusher,
+        &release_tx,
+        &pool,
+        &mut dmabuf_slots,
+    );
     let recycled_ptr = pool.inspect_buffers(|buffers| {
         assert_eq!(buffers.len(), 1);
         assert_eq!(buffers[0].as_slice(), &pixels);
@@ -112,7 +129,15 @@ fn push_decoded_slot_recycles_shm_buffers_and_preserves_opaque_alpha() {
     });
 
     // The next push reuses the pooled buffer allocation and supersedes the previous frame back into the pool.
-    push_decoded_slot(&mut decoder, 0, 1, &pusher, &release_tx, &pool);
+    push_decoded_slot(
+        &mut decoder,
+        0,
+        1,
+        &pusher,
+        &release_tx,
+        &pool,
+        &mut dmabuf_slots,
+    );
     driver.run_until("shm frame delivered", |d| {
         d.with(|app| app.0.size()) == Some((2, 2))
     });
@@ -170,7 +195,7 @@ fn shared_state_tracks_volume_rate_error_and_scrub() {
 }
 
 struct TestHarness {
-    _loop: meridian_loop::Loop,
+    event_loop: meridian_loop::Loop,
     sink: crate::image::FrameSink,
     cmd_tx: Sender<Command>,
     worker: PlaybackRunner<ContainerBackend<File>>,
@@ -235,7 +260,7 @@ fn make_test_worker(
         audio_buf: Vec::new(),
     };
     TestHarness {
-        _loop: event_loop,
+        event_loop,
         sink,
         cmd_tx,
         worker: PlaybackRunner::new(core, backend),
@@ -716,4 +741,166 @@ fn container_backend_falls_back_to_cpu_when_hardware_decoder_fails() {
     assert!(frame.is_some(), "CPU fallback must deliver the first frame");
     assert!(!harness.worker.backend.decoder.is_hardware());
     assert!(!harness.worker.core.shared.has_error());
+}
+
+struct DmabufStubDecoder {
+    buffers: Vec<meridian_media::gpu::Planes>,
+}
+
+impl Decoder for DmabufStubDecoder {
+    fn ready_on(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+    fn ready_for(&self) -> PollFlags {
+        PollFlags::empty()
+    }
+    fn feed(&mut self, _: u64, _: &[u8]) -> Result<Fed, DecodeError> {
+        Ok(Fed::Accepted)
+    }
+    fn buffers(&self) -> DecodeBuffers<'_> {
+        DecodeBuffers::Dmabuf(&self.buffers)
+    }
+    fn take(&mut self) -> Result<Option<(usize, u64)>, DecodeError> {
+        Ok(None)
+    }
+    fn give_back(&mut self, _: usize) -> Result<(), DecodeError> {
+        Ok(())
+    }
+}
+
+fn make_dmabuf_plane(
+    width: u32,
+    height: u32,
+) -> (std::os::unix::net::UnixStream, meridian_media::gpu::Planes) {
+    let (reader, writer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    reader.set_nonblocking(true).expect("nonblocking reader");
+    let planes = meridian_media::gpu::Planes {
+        fourcc: drm_fourcc::DrmFourcc::Nv12 as u32,
+        modifier: 0,
+        width,
+        height,
+        planes: vec![(std::os::fd::OwnedFd::from(writer), 0, width)],
+    };
+    (reader, planes)
+}
+
+#[test]
+fn dmabuf_slot_reuses_registration_without_duplicating_fds() {
+    use std::io::Read;
+
+    let (mut reader, planes) = make_dmabuf_plane(64, 48);
+    let mut harness = make_test_worker(
+        Vec::new(),
+        Box::new(DmabufStubDecoder {
+            buffers: vec![planes],
+        }),
+    );
+    let decoder_gen = harness.worker.core.decoder_gen;
+
+    harness.worker.push_slot(0);
+    harness
+        .event_loop
+        .turn_until(|| harness.sink.size() == Some((64, 48)));
+    assert_eq!(
+        harness.worker.core.release_rx.try_recv().ok(),
+        Some((decoder_gen, 0))
+    );
+
+    // Queue a second frame from the same slot without turning the main loop yet.
+    harness.worker.push_slot(0);
+    // Drop only the decoder's buffer FD while the frame is still queued in FramePusher.
+    harness.worker.backend.decoder = ActiveDecoder::Hardware(Box::new(DmabufStubDecoder {
+        buffers: Vec::new(),
+    }));
+    let mut byte = [0u8; 1];
+    assert!(
+        matches!(reader.read(&mut byte), Ok(0)),
+        "repeated presentation of an already-registered dmabuf slot must not duplicate plane FDs"
+    );
+
+    harness
+        .event_loop
+        .turn_until(|| harness.worker.core.release_rx.try_recv().ok() == Some((decoder_gen, 0)));
+}
+
+#[test]
+fn dmabuf_slot_retires_stale_registrations_on_reallocation_and_teardown() {
+    use std::io::Read;
+
+    let (mut reader_one, planes_one) = make_dmabuf_plane(64, 48);
+    let mut harness = make_test_worker(
+        Vec::new(),
+        Box::new(DmabufStubDecoder {
+            buffers: vec![planes_one],
+        }),
+    );
+    let first_gen = harness.worker.core.decoder_gen;
+    let first_key = first_gen << 16;
+
+    harness.worker.push_slot(0);
+    harness
+        .event_loop
+        .turn_until(|| harness.sink.size() == Some((64, 48)));
+    assert_eq!(
+        harness.worker.core.release_rx.try_recv().ok(),
+        Some((first_gen, 0))
+    );
+
+    // In-place decoder buffer reallocation without bumping decoder_gen must re-register.
+    let (mut reader_two, planes_two) = make_dmabuf_plane(96, 72);
+    harness.worker.backend.decoder = ActiveDecoder::Hardware(Box::new(DmabufStubDecoder {
+        buffers: vec![planes_two],
+    }));
+    let mut byte = [0u8; 1];
+    assert!(
+        matches!(reader_one.read(&mut byte), Ok(0)),
+        "reallocated slot must not leak FDs from the previous buffer"
+    );
+    harness.worker.push_slot(0);
+    harness
+        .event_loop
+        .turn_until(|| harness.sink.size() == Some((96, 72)));
+    assert_eq!(
+        harness.worker.core.release_rx.try_recv().ok(),
+        Some((first_gen, 0))
+    );
+    harness.worker.push_slot(0);
+    harness.worker.backend.decoder = ActiveDecoder::Hardware(Box::new(DmabufStubDecoder {
+        buffers: Vec::new(),
+    }));
+    assert!(
+        matches!(reader_two.read(&mut byte), Ok(0)),
+        "reallocated slot must reuse registration without duplicating FDs"
+    );
+    harness
+        .event_loop
+        .turn_until(|| harness.worker.core.release_rx.try_recv().ok() == Some((first_gen, 0)));
+
+    // Generation bump (seek/reopen) retires old registrations and registers fresh ones.
+    let (_reader_three, planes_three) = make_dmabuf_plane(128, 96);
+    harness.worker.backend.decoder = ActiveDecoder::Hardware(Box::new(DmabufStubDecoder {
+        buffers: vec![planes_three],
+    }));
+    harness.worker.core.bump_decoder_gen();
+    let second_gen = harness.worker.core.decoder_gen;
+    let second_key = second_gen << 16;
+    harness.worker.push_slot(0);
+    harness
+        .event_loop
+        .turn_until(|| harness.sink.size() == Some((128, 96)));
+    assert!(
+        !harness
+            .sink
+            .pusher()
+            .present_dmabuf_slot(first_key, None, || {}),
+        "previous decoder generation slot must be retired after generation bump"
+    );
+
+    // Worker teardown must retire active slot registrations on the shared pusher.
+    let pusher = harness.sink.pusher();
+    drop(harness.worker);
+    assert!(
+        !pusher.present_dmabuf_slot(second_key, None, || {}),
+        "worker teardown must invalidate registered dmabuf slots"
+    );
 }
