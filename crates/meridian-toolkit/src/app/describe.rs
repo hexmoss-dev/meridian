@@ -383,6 +383,7 @@ pub(super) fn placement<M>(
     parent_size: (i32, i32),
     typesetter: &mut Typesetter,
     touch: bool,
+    clamp_to_parent: bool,
 ) -> Placement {
     let width = whole(popover.root.measure(Axis::Across, None, typesetter).1);
     let height = whole(
@@ -429,14 +430,18 @@ pub(super) fn placement<M>(
         Side::Top | Side::Bottom => (x, y - gap, w, h + 2 * gap),
         Side::Left | Side::Right => (x - gap, y, w + 2 * gap, h),
     };
-    let (align, offset) = clamp_anchored_placement(
-        (x, w),
-        width,
-        parent_size.0,
-        popover.side,
-        popover.options.align,
-        offset,
-    );
+    let (align, offset) = if clamp_to_parent {
+        clamp_anchored_placement(
+            (x, w),
+            width,
+            parent_size.0,
+            popover.side,
+            popover.options.align,
+            offset,
+        )
+    } else {
+        (popover.options.align, offset)
+    };
     Placement {
         anchor,
         size: (width, height),

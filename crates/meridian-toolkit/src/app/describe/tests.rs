@@ -396,6 +396,7 @@ fn anchored_popover_clamps_within_parent_window_edges() {
         (480, 720),
         &mut typesetter,
         false,
+        true,
     );
     assert_eq!(
         right.align,
@@ -416,6 +417,7 @@ fn anchored_popover_clamps_within_parent_window_edges() {
         (480, 720),
         &mut typesetter,
         false,
+        true,
     );
     assert_eq!(
         left.align,
@@ -423,4 +425,34 @@ fn anchored_popover_clamps_within_parent_window_edges() {
         "centered popover near left edge must align to start inside parent window"
     );
     assert_eq!(left.offset, (0, 0));
+}
+
+#[test]
+fn anchored_popover_skips_parent_clamp_for_non_window_surfaces() {
+    use crate::{
+        WidgetLayout,
+        view::{Align, empty},
+    };
+
+    let mut typesetter = Typesetter::default();
+    let mut node = Node::new(
+        empty::<()>()
+            .min_size(48.0, 28.0)
+            .popover(Side::Bottom, empty().min_size(404.0, 320.0)),
+    );
+    let popover = node.popover.as_deref_mut().expect("popover");
+    let layer = placement(
+        popover,
+        (904, 4, 48, 28),
+        (960, 36),
+        &mut typesetter,
+        false,
+        false,
+    );
+    assert_eq!(
+        layer.align,
+        Align::Center,
+        "layer popovers rely on compositor output sliding without parent-width clamping"
+    );
+    assert_eq!(layer.offset, (0, 0));
 }

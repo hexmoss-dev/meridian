@@ -433,8 +433,14 @@ fn placement_applies_touch_clearance_for_point_menus() {
             None,
             false,
         );
-        let pointer_place =
-            describe::placement(&mut pointer_pop, anchor, (800, 600), &mut typesetter, false);
+        let pointer_place = describe::placement(
+            &mut pointer_pop,
+            anchor,
+            (800, 600),
+            &mut typesetter,
+            false,
+            true,
+        );
         assert_eq!(
             pointer_place.anchor,
             (
@@ -453,8 +459,14 @@ fn placement_applies_touch_clearance_for_point_menus() {
         Some(crate::view::Finger::Touch(0)),
         false,
     );
-    let touch_place =
-        describe::placement(&mut touch_pop, anchor, (800, 600), &mut typesetter, true);
+    let touch_place = describe::placement(
+        &mut touch_pop,
+        anchor,
+        (800, 600),
+        &mut typesetter,
+        true,
+        true,
+    );
     assert_eq!(
         touch_place.anchor,
         (
@@ -493,6 +505,7 @@ fn pointer_menu_flips_inward_near_parent_edges() {
         (800, 600),
         &mut typesetter,
         false,
+        true,
     );
     assert_eq!((center.align, center.side), (Align::Start, Side::Bottom));
 
@@ -503,6 +516,7 @@ fn pointer_menu_flips_inward_near_parent_edges() {
         (800, 600),
         &mut typesetter,
         false,
+        true,
     );
     assert_eq!(
         (near_right.align, near_right.side),
@@ -516,6 +530,7 @@ fn pointer_menu_flips_inward_near_parent_edges() {
         (800, 600),
         &mut typesetter,
         false,
+        true,
     );
     assert_eq!(
         (near_bottom_right.align, near_bottom_right.side),
@@ -529,6 +544,7 @@ fn pointer_menu_flips_inward_near_parent_edges() {
         (200, 160),
         &mut typesetter,
         false,
+        true,
     );
     assert_eq!((narrow.align, narrow.side), (Align::Start, Side::Bottom));
 
@@ -542,6 +558,7 @@ fn pointer_menu_flips_inward_near_parent_edges() {
         (800, 600),
         &mut typesetter,
         false,
+        true,
     );
     assert_eq!(
         (near_top_left.align, near_top_left.side),

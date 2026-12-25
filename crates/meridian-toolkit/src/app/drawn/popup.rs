@@ -372,6 +372,7 @@ impl Drawn {
         popover: &mut Popover<M>,
         ctx: &mut DrawContext<'_>,
     ) -> (&mut Popup, Placement) {
+        let clamp_to_parent = matches!(parent, Parent::Window(_));
         let fallback_size = (
             ctx.parent_size.0.max(1) as f32,
             ctx.parent_size.1.max(1) as f32,
@@ -391,6 +392,7 @@ impl Drawn {
                 ctx.parent_size,
                 ctx.typesetter,
                 popup.touch_placed,
+                clamp_to_parent,
             );
             if popup.placement != placement {
                 popup.surface.reposition(placement);
@@ -417,7 +419,14 @@ impl Drawn {
         let touch_placed = touch_finger.is_some();
         let deferred_touch = touch_finger
             .filter(|&finger| self.fingers.is_pressed(finger) && !self.fingers.moved_away(finger));
-        let placement = placement(popover, rect, ctx.parent_size, ctx.typesetter, touch_placed);
+        let placement = placement(
+            popover,
+            rect,
+            ctx.parent_size,
+            ctx.typesetter,
+            touch_placed,
+            clamp_to_parent,
+        );
         let mut opened = Popup::new(
             anchor,
             placement,
