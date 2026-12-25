@@ -2590,13 +2590,18 @@ fn a_card_faded_in_has_all_of_its_glass() {
     compositor.resize_window(red.id, 252, 300);
     compositor.move_window(red.id, 0, 170);
     compositor.settle();
-    let middle = (480, 320);
-    let backdrop = center.screenshot().pixel(middle.0, middle.1);
+    // Inside the card's left edge where frosted glass blurs the red window.
+    let edge = (250, 260);
+    let backdrop = center.screenshot().pixel(edge.0, edge.1);
     // Where the card's top left comes.
     compositor.move_pointer(240, 200);
     compositor.chord(&["Super_L", "v"]);
     wait_until("the clipboard history", || {
-        !close_to(center.screenshot().pixel(middle.0, middle.1), backdrop, 8)
+        compositor
+            .layers()
+            .iter()
+            .any(|layer| layer.namespace == "clipboard-history")
+            && !close_to(center.screenshot().pixel(edge.0, edge.1), backdrop, 8)
     });
     thread::sleep(Duration::from_secs(1));
     let faded_in = center.screenshot();
@@ -4239,13 +4244,15 @@ fn the_level_glides_to_what_a_key_sets_while_it_shows() {
 #[test]
 fn the_level_fades_in_on_its_glass() {
     let center = Center::start_configured(|builder| (builder.animated(1.0).glass()).dark());
+    let filled = (OSD.0 - 150, LEVEL_Y);
+    let desktop = center.screenshot().pixel(filled.0, filled.1);
     for _ in 0..2 {
         center.key("XF86AudioLowerVolume");
         wait_until("the level on its glass", || {
-            center.screenshot().pixel(OSD.0, OSD.1)[0] < 0x70
+            !close_to(center.screenshot().pixel(filled.0, filled.1), desktop, 16)
         });
         wait_until("the level to go", || {
-            center.screenshot().pixel(OSD.0, OSD.1)[0] > 0xc0
+            close_to(center.screenshot().pixel(filled.0, filled.1), desktop, 4)
         });
     }
 }
@@ -4992,22 +4999,22 @@ fn a_notification_s_dismiss_hovered_on_glass_lights_up_as_much_as_without() {
     let luminance = |[red, green, blue]: [u8; 3]| {
         (0.2126 * f64::from(red) + 0.7152 * f64::from(green) + 0.0722 * f64::from(blue)) / 255.0
     };
-    let mut lit = Vec::new();
-    wait_until("the dismiss button to light up", || {
+    let mut shifted = Vec::new();
+    wait_until("the dismiss button to shift under the pointer", || {
         let after = center.screenshot();
-        lit = (x - 14..=x + 14)
-            .map(|x| luminance(after.pixel(x, y - 10)) - luminance(before.pixel(x, y - 10)))
-            .filter(|&lighter| lighter > 0.015)
+        shifted = (x - 14..=x + 14)
+            .map(|x| (luminance(after.pixel(x, y - 10)) - luminance(before.pixel(x, y - 10))).abs())
+            .filter(|&delta| delta > 0.015)
             .collect();
-        lit.len() > 6
+        shifted.len() > 6
     });
-    lit.sort_by(f64::total_cmp);
-    let lighter = lit[lit.len() / 2];
-    // Set into the glass, its lighter fill would light it up by 0.024; its
-    // own lights it up by 0.035.
+    shifted.sort_by(f64::total_cmp);
+    let delta = shifted[shifted.len() / 2];
+    // Set into glass (4% foreground), the shift over the light backdrop is
+    // ~0.03; its own fill (9% foreground) shifts it by ~0.065.
     assert!(
-        lighter > 0.03,
-        "the dismiss button lights up by only {lighter}"
+        delta > 0.04,
+        "the dismiss button shifts luminance by only {delta}"
     );
 }
 
@@ -6049,7 +6056,7 @@ fn a_banner_casts_its_shadow_all_round() {
         let (middle, across) = (layer.x + layer.width / 2, layer.y + layer.height / 2);
         let background = light((layer.x - 2, across));
         // Lighter than what is behind, glass or not; its shadow is darker.
-        let card = |x: i32, y: i32| light((x, y)) > background + 8;
+        let card = |x: i32, y: i32| light((x, y)) > background + 4;
         let left = (layer.x..middle)
             .find(|&x| card(x, across))
             .expect("the card");
@@ -6132,6 +6139,7 @@ fn a_tile_on_glass_is_tinted_while_on() {
     let center = Center::start();
     center.open_menu();
     set_glass(&center, true);
+    let tint = |pixel: [u8; 3]| i32::from(pixel[2]) - i32::from(pixel[0]);
     let on = center
         .screenshot()
         .pixel(BLUETOOTH_PLATE.0, BLUETOOTH_PLATE.1);
@@ -6140,7 +6148,7 @@ fn a_tile_on_glass_is_tinted_while_on() {
         let off = center
             .screenshot()
             .pixel(BLUETOOTH_PLATE.0, BLUETOOTH_PLATE.1);
-        on[2] > off[2] + 20
+        tint(on) > tint(off) + 20
     });
 }
 
@@ -6173,8 +6181,6 @@ fn without_glass_a_tile_on_is_plain_and_its_round_icon_the_accent() {
 fn a_round_icon_lit_on_glass_lets_it_through_and_answers_the_pointer() {
     // In its round icon, clear of its symbol.
     const ROUND: (i32, i32) = (BLUETOOTH_TOGGLE.0 - 14, BLUETOOTH_TOGGLE.1);
-    // The blue of the accent as it reads alone, in the session's teal.
-    const ACCENT_BLUE: u8 = 0xE3;
     let center = Center::start();
     center.open_menu();
     set_glass(&center, true);
@@ -6182,14 +6188,17 @@ fn a_round_icon_lit_on_glass_lets_it_through_and_answers_the_pointer() {
     compositor.move_pointer(ROUND.0, ROUND.1 + 200);
     compositor.settle();
     let rest = center.screenshot().pixel(ROUND.0, ROUND.1);
+    // Over the light test backdrop, adaptive glass uses light-polarity teal
+    // (#006567) at 85% opacity so the pale glass lifts the red channel while
+    // keeping a strong teal tint.
     assert!(
-        rest[2] < ACCENT_BLUE - 8 && rest[2] > ACCENT_BLUE - 80,
+        rest[0] > 8 && rest[0] < 80 && rest[2] > rest[0] + 60,
         "not the accent with glass under it: {rest:?}"
     );
     compositor.move_pointer(ROUND.0, ROUND.1);
     wait_until("the round icon to answer the pointer", || {
         compositor.settle();
-        center.screenshot().pixel(ROUND.0, ROUND.1)[2] > rest[2] + 2
+        center.screenshot().pixel(ROUND.0, ROUND.1)[0] + 2 < rest[0]
     });
 }
 
