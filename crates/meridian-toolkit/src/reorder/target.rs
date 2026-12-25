@@ -20,6 +20,7 @@ pub(super) struct GroupLayout<K> {
     pub(super) place: Option<Placed>,
     pub(super) children: Vec<CardChild<K>>,
     pub(super) row_sizes: HashMap<K, (f32, f32)>,
+    pub(super) default_row_height: Option<f32>,
 }
 
 impl<K> Default for GroupLayout<K> {
@@ -28,6 +29,7 @@ impl<K> Default for GroupLayout<K> {
             place: None,
             children: Vec::new(),
             row_sizes: HashMap::new(),
+            default_row_height: None,
         }
     }
 }
@@ -64,7 +66,17 @@ impl<K: Eq + Hash> ReorderLayout<K> {
     }
 
     pub(super) fn set_group_place(&mut self, group: usize, place: Placed) {
-        self.ensure_group(group).place = Some(place);
+        let entry = self.ensure_group(group);
+        if entry.default_row_height.is_some()
+            && entry
+                .place
+                .is_some_and(|prev| prev.width.to_bits() != place.width.to_bits())
+        {
+            // LazyRows clears off-screen cached heights on width changes; drop
+            // cached sizes so unmeasured spans stay aligned with lazy_list.
+            entry.row_sizes.clear();
+        }
+        entry.place = Some(place);
     }
 
     pub(super) fn group_place(&self, group: usize) -> Option<Placed> {
@@ -75,8 +87,13 @@ impl<K: Eq + Hash> ReorderLayout<K> {
         if let Some(place) = self.manual_rows.get(id) {
             return place.height;
         }
-        if let Some((_, height)) = self.groups.get(group).and_then(|g| g.row_sizes.get(id)) {
-            return *height;
+        if let Some(entry) = self.groups.get(group) {
+            if let Some((_, height)) = entry.row_sizes.get(id) {
+                return *height;
+            }
+            if let Some(estimated) = entry.default_row_height {
+                return estimated;
+            }
         }
         self.groups
             .iter()
@@ -112,6 +129,7 @@ impl<K: Eq + Hash> ReorderLayout<K> {
         }
         let entry = self.groups.get(group)?;
         let gp = entry.place?;
+        let fallback_h = entry.default_row_height.unwrap_or(default_h);
         let mut idx = cursor.index;
         let mut y = cursor.offset_y;
         while let Some(child) = entry.children.get(idx) {
@@ -121,7 +139,7 @@ impl<K: Eq + Hash> ReorderLayout<K> {
                 CardChild::Slot(height) => y += *height,
                 CardChild::Row(key) => {
                     let size = entry.row_sizes.get(key).copied();
-                    let height = size.map_or(default_h, |(_, h)| h);
+                    let height = size.map_or(fallback_h, |(_, h)| h);
                     if key == id {
                         cursor.index = idx;
                         cursor.offset_y = y + height;
@@ -143,6 +161,7 @@ impl<K: Eq + Hash> ReorderLayout<K> {
     fn scan_card_row(&self, group: usize, id: &K, default_h: f32) -> Option<Placed> {
         let entry = self.groups.get(group)?;
         let gp = entry.place?;
+        let fallback_h = entry.default_row_height.unwrap_or(default_h);
         let mut y = 0.0_f32;
         for child in &entry.children {
             match child {
@@ -150,7 +169,7 @@ impl<K: Eq + Hash> ReorderLayout<K> {
                 CardChild::Slot(height) => y += *height,
                 CardChild::Row(key) => {
                     let size = entry.row_sizes.get(key).copied();
-                    let height = size.map_or(default_h, |(_, h)| h);
+                    let height = size.map_or(fallback_h, |(_, h)| h);
                     if key == id {
                         let (width, height) = size?;
                         return Some(Placed {

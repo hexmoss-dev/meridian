@@ -12,7 +12,7 @@ cargo run -p meridian-toolkit-book --bin guide-data
 
 `lazy_list` builds variable-height rows only while they intersect an enclosing `scroll` viewport, using an estimated row height for unmeasured items. `lazy_grid` does the same for fixed-size cells and adapts column counts automatically with `.fit_columns(min, max)`.
 
-Scroll viewports propagate through vertical `col!`, `overlay!`, and `stack` containers inside a `scroll`, so a `lazy_list` and `lazy_grid` can sit below a header in one scroll view and still virtualize cleanly:
+Scroll viewports propagate through vertical `col!`, `overlay!`, `stack`, `form`, and `sections` containers inside a `scroll`, so a `lazy_list` and `lazy_grid` can sit below a header or inside `Page::scrolled(sections(...))` and still virtualize cleanly:
 
 ```rust,ignore
 {{#include ../../../crates/meridian-toolkit-book/src/bin/guide-data.rs:lazy_scroll}}
@@ -35,7 +35,7 @@ Give every `scroll` view (or its enclosing page) bounded height via `.expand()`,
 
 ## Reorderable cards
 
-`Reorder<K>` handles drag-by-handle row reordering with recessed drop slots and spring shuffling. Place `drag_handle()` at the start of each row, render the group with `reorder.card(...)`, overlay `reorder.lifted(...)` with `Page::over`, and process events with `reorder.update_list(&event, &order)` (or `reorder.update` for multi-group and container targets):
+`Reorder<K>` handles drag-by-handle row reordering with recessed drop slots and spring shuffling. Place `drag_handle()` at the start of each row, render the group with `reorder.card(...)` (or `reorder.lazy_card(...)` inside a `scroll` view for large virtualized lists), overlay `reorder.lifted(...)` with `Page::over`, and process events with `reorder.update_list(&event, &order)` (or `reorder.update` for multi-group and container targets):
 
 ```rust,ignore
 {{#include ../../../crates/meridian-toolkit-book/src/bin/guide-data.rs:reorder}}

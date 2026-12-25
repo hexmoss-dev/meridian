@@ -6,7 +6,6 @@ use std::sync::LazyLock;
 use meridian_motion::Spring;
 use meridian_style::Scheme;
 
-use super::target::ActiveDrag;
 use crate::{
     Align, Insets, Paint, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
     WidgetMotion,
@@ -88,12 +87,13 @@ impl LiveLifted {
 
 #[track_caller]
 pub(super) fn recessed_slot<K: Clone + Eq + Hash + 'static, M: 'static>(
-    drag: &ActiveDrag<K>,
+    item: K,
+    height: f32,
     visible: bool,
 ) -> View<M> {
     let slot = crate::overlay![empty().margin(Insets::x(ROW_SIDES))]
-        .min_size(0.0, drag.height)
-        .key(("reorder-slot", drag.item.clone()));
+        .min_size(0.0, height)
+        .key(("reorder-slot", item));
     if visible {
         slot.background(Paint::Foreground(SLOT_FILL)).into()
     } else {

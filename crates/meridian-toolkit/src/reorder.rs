@@ -2,6 +2,7 @@
 //! spring-shuffle neighbors around a clean recessed slot, auto-scroll at
 //! scroll edges, and drop into a new position or container row.
 
+mod lazy;
 mod preview;
 mod target;
 
@@ -12,6 +13,7 @@ use std::rc::Rc;
 
 use meridian_motion::Spring;
 
+use self::lazy::{build_lazy_entry_view, build_lazy_plan};
 use self::preview::{LiveLifted, floating_preview, recessed_slot, round_card_ends, separator_view};
 pub(crate) use self::preview::{is_lifted_key, live_lifted_position};
 use self::target::{
@@ -21,12 +23,12 @@ use self::target::{
     reconcile_list,
 };
 use crate::{
-    Align, Cursor, Drag, DragPhase, Insets, IntoView, Placed, View, Widget, WidgetInput,
+    Align, Cursor, Drag, DragPhase, Insets, IntoView, Length, Placed, View, Widget, WidgetInput,
     WidgetLayout, WidgetLook, WidgetMotion,
     controls::{LIST_RADIUS, cast, count_badge},
     paint,
-    rows::ROW_SIDES,
-    view::{column, empty, icon},
+    rows::{ROW_SIDES, row_height},
+    view::{column, empty, icon, lazy_list},
 };
 
 const HANDLE_ICON: f32 = 16.0;
@@ -45,15 +47,16 @@ pub fn drag_handle<M>() -> View<M> {
 
 /// Events routed from reorderable rows and cards into [`Reorder::update`].
 ///
-/// [`Reorder::card`] records row and group geometry automatically; construct
-/// [`ReorderEvent::RowPlaced`] and [`ReorderEvent::GroupPlaced`] only when
-/// driving [`Reorder`] from a custom manual layout.
+/// [`Reorder::card`] and [`Reorder::lazy_card`] record row and group geometry
+/// automatically; construct [`ReorderEvent::RowPlaced`] and
+/// [`ReorderEvent::GroupPlaced`] only when driving [`Reorder`] from a custom
+/// manual layout.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReorderEvent<K> {
-    /// Manual-layout hook reporting a row's bounding box; [`Reorder::card`] tracks this internally.
+    /// Manual-layout hook reporting a row's bounding box; [`Reorder::card`] and [`Reorder::lazy_card`] track this internally.
     RowPlaced(K, Placed),
-    /// Manual-layout hook reporting a group card's bounding box; [`Reorder::card`] tracks this internally.
+    /// Manual-layout hook reporting a group card's bounding box; [`Reorder::card`] and [`Reorder::lazy_card`] track this internally.
     GroupPlaced(usize, Placed),
     /// Handle drag movement or completion forwarded from a reorderable group.
     Dragged(Drag),
@@ -509,7 +512,7 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
                 && !slot_emitted
                 && at == target_at
             {
-                lined.push(recessed_slot(d, slot_visible));
+                lined.push(recessed_slot(d.item.clone(), d.height, slot_visible));
                 card_children.push(CardChild::Slot(d.height));
                 slot_emitted = true;
                 prev_was_slot = true;
@@ -528,12 +531,12 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
         if let (Some(d), Some(_)) = (dragged, active_slot)
             && !slot_emitted
         {
-            lined.push(recessed_slot(d, slot_visible));
+            lined.push(recessed_slot(d.item.clone(), d.height, slot_visible));
             card_children.push(CardChild::Slot(d.height));
             at += 1;
         }
 
-        self.record_card_structure(group, card_children, &live_ids);
+        self.record_card_structure(group, card_children, &live_ids, None);
         let has_rows = at > 0;
         if lined.is_empty() {
             lined.push(empty().margin(Insets::x(ROW_SIDES)));
@@ -541,10 +544,82 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
             round_card_ends(&mut lined);
         }
 
+        self.finish_card_view(group, View::from(column(lined)), has_rows, on_event)
+    }
+
+    /// Renders a virtualized reorderable group card backed by [`lazy_list`].
+    ///
+    /// Only rows intersecting the enclosing [`scroll`](crate::scroll) viewport
+    /// call `build_row`, while drop slots, row heights, separators, end radii,
+    /// container highlights, multi-select drags, keyboard focus, and spring
+    /// shuffling match [`Reorder::card`].
+    ///
+    /// Pass `estimated_height` matching the typical row height (excluding the
+    /// 1 px separator) so unmeasured off-screen spans align with the virtual
+    /// scroll offsets. Wrap the card inside a vertical [`scroll`](crate::scroll)
+    /// (or [`Page::scrolled`](crate::Page::scrolled) / [`sections`](crate::sections))
+    /// so it receives viewport bounds.
+    #[track_caller]
+    pub fn lazy_card<M: 'static, W: IntoView<M>>(
+        &self,
+        group: usize,
+        count: usize,
+        estimated_height: impl Into<Length>,
+        id_at: impl Fn(usize) -> K,
+        build_row: impl Fn(usize, &K) -> W + 'static,
+        on_event: impl Fn(ReorderEvent<K>) -> M + 'static,
+    ) -> View<M>
+    where
+        K: 'static,
+    {
+        let estimated = estimated_height.into().0;
+        let est_row = if estimated.is_finite() {
+            estimated.max(1.0)
+        } else {
+            row_height()
+        };
+        let (active_slot, slot_visible, into_target) = self.slot_state_for_group(group);
+        let plan = build_lazy_plan(
+            count,
+            id_at,
+            self.dragging.as_ref(),
+            active_slot,
+            slot_visible,
+            into_target,
+        );
+        self.record_card_structure(group, plan.children, &plan.live_ids, Some(est_row));
+
+        let has_rows = !plan.entries.is_empty();
+        let content: View<M> = if has_rows {
+            let entries = Rc::new(plan.entries);
+            let layout = Rc::clone(&self.layout);
+            let build_row = Rc::new(build_row);
+            let entry_count = entries.len();
+            // Non-first rows include a 1 px top separator inside each lazy slot.
+            let slot_estimate = est_row + 1.0;
+            View::from(lazy_list(entry_count, slot_estimate, move |visual_at| {
+                build_lazy_entry_view(&entries[visual_at], group, &layout, build_row.as_ref())
+            }))
+        } else {
+            View::from(column([empty().margin(Insets::x(ROW_SIDES))]))
+        };
+        self.finish_card_view(group, content, has_rows, on_event)
+    }
+
+    #[track_caller]
+    fn finish_card_view<M: 'static>(
+        &self,
+        group: usize,
+        content: View<M>,
+        has_rows: bool,
+        on_event: impl Fn(ReorderEvent<K>) -> M + 'static,
+    ) -> View<M>
+    where
+        K: 'static,
+    {
         let layout = Rc::clone(&self.layout);
         let live = Rc::clone(&self.live);
-        let on_drag = on_event;
-        View::from(column(lined))
+        content
             .radius(LIST_RADIUS)
             .clip()
             .styled(move |look, style| {
@@ -563,7 +638,7 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
                 layout.root_origin = root_origin;
                 live.set_root_origin(root_origin);
             })
-            .on_drag_by_handle(move |drag| on_drag(ReorderEvent::Dragged(drag)))
+            .on_drag_by_handle(move |drag| on_event(ReorderEvent::Dragged(drag)))
     }
 
     fn slot_state_for_group(&self, group: usize) -> (Option<usize>, bool, Option<&K>) {
@@ -590,10 +665,12 @@ impl<K: Clone + Eq + Hash> Reorder<K> {
         group: usize,
         children: Vec<CardChild<K>>,
         live_ids: &HashSet<K>,
+        default_row_height: Option<f32>,
     ) {
         let mut layout = self.layout.borrow_mut();
         let entry = layout.ensure_group(group);
         entry.children = children;
+        entry.default_row_height = default_row_height;
         entry
             .row_sizes
             .retain(|id, _| live_ids.contains(id) || self.is_dragging(id));

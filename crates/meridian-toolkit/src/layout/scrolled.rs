@@ -1,5 +1,6 @@
 //! Scroll views laid out, their pages, and the cells of lazy grids in them.
 
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use meridian_motion::Spring;
@@ -8,7 +9,7 @@ use meridian_text::Typesetter;
 use super::largest;
 use crate::{
     tree::{Lazy, LazyRows, MAX_SCROLL_ANCHORS, Node, Place, ScrollAnchor, Scrolled, Shown},
-    view::{Axis, ScrollOffsetTarget, ScrollTo},
+    view::{Axis, Key, ScrollOffsetTarget, ScrollTo},
 };
 
 /// Minimum item count before a lazy view laid out without a scroll viewport
@@ -784,6 +785,11 @@ fn realize_lazy_rows<M>(
         }
         return false;
     }
+    let rebuild = std::mem::take(&mut lazy.rebuild);
+    if rebuild {
+        reconcile_rebuilt_lazy_rows(lazy, children, dropped, wanted, width, typesetter);
+        return true;
+    }
     let (mut kept, left): (Vec<_>, Vec<_>) = lazy
         .built
         .drain(..)
@@ -791,16 +797,10 @@ fn realize_lazy_rows<M>(
         .partition(|(at, _)| wanted.contains(at));
     kept.sort_by_key(|(at, _)| *at);
     dropped.extend(left.into_iter().map(|(_, node)| node));
-    let rebuild = std::mem::take(&mut lazy.rebuild);
     let mut kept = kept.into_iter().peekable();
     for at in wanted {
         let mut node = match kept.next_if(|(index, _)| *index == at) {
-            Some((_, mut node)) => {
-                if rebuild {
-                    node.update((lazy.build)(at), dropped);
-                }
-                node
-            }
+            Some((_, node)) => node,
             None => Node::new((lazy.build)(at)),
         };
         let h = node.measure(Axis::Down, Some(width), typesetter).1;
@@ -809,6 +809,47 @@ fn realize_lazy_rows<M>(
         children.push(node);
     }
     true
+}
+
+fn reconcile_rebuilt_lazy_rows<M>(
+    lazy: &mut LazyRows<M>,
+    children: &mut Vec<Node<M>>,
+    dropped: &mut Vec<Node<M>>,
+    wanted: std::ops::Range<usize>,
+    width: f32,
+    typesetter: &mut Typesetter,
+) {
+    let mut old_by_key: HashMap<Key, VecDeque<Node<M>>> = HashMap::new();
+    let mut old_by_index: HashMap<usize, Node<M>> = HashMap::new();
+    for (at, node) in lazy.built.drain(..).zip(children.drain(..)) {
+        if let Some(key) = node.key {
+            old_by_key.entry(key).or_default().push_back(node);
+        } else {
+            old_by_index.insert(at, node);
+        }
+    }
+    for at in wanted {
+        let view = (lazy.build)(at);
+        let reused = match view.key {
+            Some(key) => old_by_key.get_mut(&key).and_then(VecDeque::pop_front),
+            None => old_by_index.remove(&at),
+        };
+        let mut node = match reused {
+            Some(mut existing) => {
+                existing.update(view, dropped);
+                existing
+            }
+            None => Node::new(view),
+        };
+        let h = node.measure(Axis::Down, Some(width), typesetter).1;
+        lazy.set_height(at, h);
+        lazy.built.push(at);
+        children.push(node);
+    }
+    for queue in old_by_key.into_values() {
+        dropped.extend(queue);
+    }
+    dropped.extend(old_by_index.into_values());
 }
 
 impl<M> Node<M> {
