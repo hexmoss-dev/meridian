@@ -1,5 +1,8 @@
 use super::send_image;
-use crate::control::Image;
+use crate::{
+    control::Image,
+    handlers::tests::{headless_state, spawn_shm_window, turn_until},
+};
 
 #[test]
 fn zero_dimension_or_mismatched_image_is_not_sent() {
@@ -90,5 +93,73 @@ fn resolve_popup_rect_avoids_double_scaling_and_falls_back_when_window_geometry_
     assert_eq!(
         resolve_popup_rect(origin, offset, empty, None, None, 2.0),
         None
+    );
+}
+
+#[test]
+fn minimize_without_dock_icon_subscribers_skips_cpu_preview_readback() {
+    let (mut event_loop, mut state) = headless_state(1, (640, 480), false);
+    let _client = spawn_shm_window(&mut state, (200, 150), None, 0xFF30_60C0);
+    turn_until(&mut state, &mut event_loop, |state| {
+        state
+            .shell
+            .windows
+            .first()
+            .is_some_and(|window| window.mapped)
+    });
+
+    assert!(state.dock.icons.is_empty());
+    let id = state.shell.windows[0].id;
+    state.set_minimized(id, true);
+    state.frame();
+
+    let window = state.shell.window(id).expect("window");
+    assert!(window.minimized);
+    assert!(
+        window.preview.is_none(),
+        "minimizing without WindowIcon subscribers must skip synchronous CPU preview readback"
+    );
+}
+
+#[test]
+fn ensure_preview_reuses_magic_lamp_snapshot_without_repainting() {
+    use crate::{geometry::Rectangle, render::lamp::Lamp};
+
+    let (mut event_loop, mut state) = headless_state(1, (800, 600), false);
+    let _blue = spawn_shm_window(&mut state, (300, 200), None, 0xFF30_60C0);
+    turn_until(&mut state, &mut event_loop, |state| {
+        state.shell.windows.len() == 1 && state.shell.windows[0].mapped
+    });
+    let blue_id = state.shell.windows[0].id;
+
+    let _green = spawn_shm_window(&mut state, (300, 200), None, 0xFF60_C030);
+    turn_until(&mut state, &mut event_loop, |state| {
+        state.shell.windows.len() == 2 && state.shell.windows.iter().all(|window| window.mapped)
+    });
+    let green_id = state
+        .shell
+        .windows
+        .iter()
+        .find(|window| window.id != blue_id)
+        .expect("green window")
+        .id;
+    let blue_snapshot = state
+        .backend
+        .gpu_mut()
+        .glazed_snapshot(&mut state.shell, blue_id)
+        .expect("blue lamp snapshot");
+    state.shell.window_mut(green_id).expect("green window").lamp = Some(Lamp::new(
+        blue_snapshot,
+        Rectangle::from_size((48.0, 48.0).into()),
+    ));
+
+    let preview = state
+        .ensure_preview(green_id, (256, 200).into())
+        .expect("reused preview");
+    let mid = ((preview.height / 2) * preview.width + preview.width / 2) as usize * 4;
+    assert_eq!(
+        &preview.pixels[mid..mid + 4],
+        &[0x30, 0x60, 0xC0, 0xFF],
+        "ensure_preview must downsample the Magic Lamp snapshot instead of repainting the window"
     );
 }

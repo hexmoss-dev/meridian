@@ -482,7 +482,7 @@ fn minimized_windows_draw_on_for_docks_when_set() {
     let (client, window) = session.open_window(Solid::new("live", 0x3060C0).hearing_frames());
     session.minimize(window.id, Switch::On);
     dock.heard()
-        .wait_for("a preview", |told| matches!(told, Told::Preview { .. }));
+        .wait_for("a live preview", |told| matches!(told, Told::Live { .. }));
     session.settle();
     let mark = client.heard().mark();
     session.request(Request::Resize {

@@ -401,7 +401,11 @@ impl State {
             self.wake_frame_at(again);
         }
         self.attach_dialogs();
-        self.shell.dim_blocked(now);
+        if self.shell.windows.iter().any(|window| {
+            (window.mapped && window.modal()) || window.dimmed.target().abs() > f64::EPSILON
+        }) {
+            self.shell.dim_blocked(now);
+        }
         self.answer_titlebar_buttons(now);
         self.draw_switcher();
         self.draw_overview();
@@ -507,7 +511,9 @@ impl State {
             .cloned()
             .collect();
         let next = if showing {
-            let hidden = self.tell_drawn(live, &taking);
+            let mut hidden = std::mem::take(&mut self.out_of_sight);
+            hidden.clear();
+            self.tell_drawn(live, &taking, &mut hidden);
             self.tell_x11_menus_drawn(&taking);
             let next = self.tell_hidden(&hidden);
             self.out_of_sight = hidden;
@@ -578,40 +584,45 @@ impl State {
 
     fn tell_taken(&mut self, later: &[Output]) {
         let draws = self.shell.performance.draws(Instant::now());
-        let taking: Vec<Output> = self
-            .shell
-            .outputs
-            .iter()
-            .filter(|output| {
-                !later.contains(output)
-                    && (!self.backend.awaits_frame_on(output)
-                        || self.backend.draws_ahead_on(output, draws))
-            })
-            .cloned()
-            .collect();
-        let times: Vec<(Output, Duration)> = taking
-            .into_iter()
-            .map(|output| {
+        let mut times: Vec<(Output, Duration)> = Vec::new();
+        for index in 0..self.shell.outputs.len() {
+            let output = &self.shell.outputs[index];
+            if !later.contains(output)
+                && (!self.backend.awaits_frame_on(output)
+                    || self.backend.draws_ahead_on(output, draws))
+            {
+                let output = output.clone();
                 let time = self.callback_time(&output);
-                (output, time)
-            })
-            .collect();
+                times.push((output, time));
+            }
+        }
         let time_on = |output: &Output| {
             times
                 .iter()
                 .find(|(taking, _)| taking == output)
                 .map(|&(_, time)| time)
         };
-        let (told, _) = self.told_windows(false);
-        for (window, home) in &told {
-            if let Some(time) = home.as_ref().and_then(time_on) {
+        let pictured = self
+            .shell
+            .overview
+            .as_ref()
+            .is_some_and(|overview| overview.active);
+        let first = self.shell.outputs.first();
+        for window in self
+            .shell
+            .windows
+            .iter()
+            .filter(|window| window.mapped && self.is_told_window(window, pictured))
+        {
+            let home = self.home_of(window);
+            if let Some(time) = home.as_ref().or(first).and_then(time_on) {
                 window.send_frame(time);
             }
         }
         for (output, time) in &times {
-            for surface in self.output_surfaces(output) {
-                crate::scene::frame_done(&surface, *time);
-            }
+            self.visit_output_surfaces(output, |surface| {
+                crate::scene::frame_done(surface, *time);
+            });
         }
         let time = times.first().map_or_else(clock::now, |&(_, time)| time);
         for surface in self.pointer_surfaces() {
@@ -619,6 +630,13 @@ impl State {
         }
     }
 
+    fn is_told_window(&self, window: &Window, pictured: bool) -> bool {
+        self.shell.shows(window) && !self.shell.covered(window) && self.on_lit(window)
+            || pictured && window.shown()
+            || self.captured(window.id)
+    }
+
+    #[cfg(test)]
     pub(crate) fn told_windows(
         &self,
         live: bool,
@@ -628,24 +646,18 @@ impl State {
             .overview
             .as_ref()
             .is_some_and(|overview| overview.active);
-        let (told, hidden): (Vec<&Window>, Vec<&Window>) = self
-            .shell
-            .windows
-            .iter()
-            .filter(|window| {
-                window.mapped && !(live && window.minimized && !self.captured(window.id))
-            })
-            .partition(|window| {
-                self.shell.shows(window) && !self.shell.covered(window) && self.on_lit(window)
-                    || pictured && window.shown()
-                    || self.captured(window.id)
-            });
-        let hidden = hidden.iter().map(|window| window.id).collect();
         let first = self.shell.outputs.first();
-        let told = told
-            .into_iter()
-            .map(|window| (window, self.home_of(window).or_else(|| first.cloned())))
-            .collect();
+        let mut told = Vec::new();
+        let mut hidden = Vec::new();
+        for window in self.shell.windows.iter().filter(|window| {
+            window.mapped && !(live && window.minimized && !self.captured(window.id))
+        }) {
+            if self.is_told_window(window, pictured) {
+                told.push((window, self.home_of(window).or_else(|| first.cloned())));
+            } else {
+                hidden.push(window.id);
+            }
+        }
         (told, hidden)
     }
 
@@ -659,24 +671,21 @@ impl State {
                 .any(|output| self.lit(output) && frame.overlaps(output_area(output)))
     }
 
-    fn output_surfaces(&self, output: &Output) -> Vec<WlSurface> {
-        let mut surfaces = Vec::new();
+    fn visit_output_surfaces(&self, output: &Output, mut visit: impl FnMut(&WlSurface)) {
         for layer in map_of(output).layers() {
-            surfaces.push(layer.wl_surface().clone());
-            surfaces.extend(
-                crate::xdg::popups_of(layer.wl_surface())
-                    .into_iter()
-                    .map(|(popup, _)| popup.wl_surface().clone()),
-            );
+            visit(layer.wl_surface());
+            for (popup, _) in crate::xdg::popups_of(layer.wl_surface()) {
+                visit(popup.wl_surface());
+            }
         }
-        surfaces.extend(
-            self.shell
-                .locked
-                .as_ref()
-                .and_then(|locked| locked.surface_on(output))
-                .cloned(),
-        );
-        surfaces
+        if let Some(surface) = self
+            .shell
+            .locked
+            .as_ref()
+            .and_then(|locked| locked.surface_on(output))
+        {
+            visit(surface);
+        }
     }
 
     fn pointer_surfaces(&self) -> impl Iterator<Item = &WlSurface> {
@@ -694,7 +703,22 @@ impl State {
         icon.into_iter().chain(cursor).chain(method)
     }
 
-    fn tell_drawn(&mut self, live: bool, taking: &[Output]) -> Vec<WindowId> {
+    fn init_feedbacks(&self, taking: &[Output]) -> Vec<(Output, Presented)> {
+        self.shell
+            .outputs
+            .iter()
+            .filter(|output| taking.contains(output))
+            .map(|output| {
+                let mut feedback = Presented::new(output);
+                if let Some(window) = self.shell.refresh_follows(output) {
+                    feedback.paced_by(window.wl_surface());
+                }
+                (output.clone(), feedback)
+            })
+            .collect()
+    }
+
+    fn tell_drawn(&mut self, live: bool, taking: &[Output], hidden: &mut Vec<WindowId>) {
         if live {
             let time = clock::now();
             for window in self
@@ -706,40 +730,41 @@ impl State {
                 window.send_frame(time);
             }
         }
-        let (told, hidden) = self.told_windows(live);
-        let mut feedbacks = Vec::new();
+        let mut feedbacks = self.init_feedbacks(taking);
         // Commits since a frame still waiting to be shown go with the next
         // one drawn there.
-        for output in self
+        let pictured = self
             .shell
-            .outputs
-            .iter()
-            .filter(|output| taking.contains(output))
-        {
-            let mut feedback = Presented::new(output);
-            if let Some(window) = self.shell.refresh_follows(output) {
-                feedback.paced_by(window.wl_surface());
+            .overview
+            .as_ref()
+            .is_some_and(|overview| overview.active);
+        let first = self.shell.outputs.first();
+        for window in self.shell.windows.iter().filter(|window| {
+            window.mapped && !(live && window.minimized && !self.captured(window.id))
+        }) {
+            if self.is_told_window(window, pictured) {
+                let home = self.home_of(window);
+                if let Some(target) = home.as_ref().or(first)
+                    && let Some((_, feedback)) =
+                        feedbacks.iter_mut().find(|(output, _)| output == target)
+                {
+                    window.take_presentation_feedback(feedback);
+                }
+            } else {
+                hidden.push(window.id);
             }
-            for (window, _) in told
-                .iter()
-                .filter(|(_, home)| home.as_ref() == Some(output))
-            {
-                window.take_presentation_feedback(&mut feedback);
-            }
-            for surface in self.output_surfaces(output) {
-                feedback.take(&surface);
-            }
+        }
+        for (output, feedback) in &mut feedbacks {
+            self.visit_output_surfaces(output, |surface| feedback.take(surface));
             for surface in self.pointer_surfaces() {
                 feedback.take(surface);
             }
-            feedbacks.push((output.clone(), feedback));
         }
         for (output, feedback) in feedbacks {
             if let Some(feedback) = self.backend.hold_feedback(&output, feedback) {
                 self.present_unchanged(&output, feedback);
             }
         }
-        hidden
     }
 
     fn present_unchanged(&self, output: &Output, feedback: Presented) {

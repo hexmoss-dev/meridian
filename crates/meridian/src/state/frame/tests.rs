@@ -104,3 +104,30 @@ fn frame_imminent_defers_only_for_asked_or_soon_frames() {
         now
     ));
 }
+
+#[test]
+fn tell_drawn_matches_told_windows_and_reuses_out_of_sight_buffer() {
+    use crate::handlers::tests::{headless_state, spawn_shm_window, turn_until};
+
+    let (mut event_loop, mut state) = headless_state(1, (800, 600), false);
+    let _visible = spawn_shm_window(&mut state, (200, 150), None, 0xFF30_60C0);
+    let _minimized = spawn_shm_window(&mut state, (200, 150), None, 0xFF60_C030);
+    turn_until(&mut state, &mut event_loop, |state| {
+        state.shell.windows.len() == 2 && state.shell.windows.iter().all(|window| window.mapped)
+    });
+
+    let hidden_id = state.shell.windows[1].id;
+    state.set_minimized(hidden_id, true);
+    state.out_of_sight = Vec::with_capacity(8);
+    let initial_ptr = state.out_of_sight.as_ptr();
+    state.frame();
+
+    let (_, expected_hidden) = state.told_windows(false);
+    assert_eq!(state.out_of_sight, expected_hidden);
+    assert_eq!(state.out_of_sight, vec![hidden_id]);
+    assert_eq!(
+        state.out_of_sight.as_ptr(),
+        initial_ptr,
+        "tell_drawn must reuse out_of_sight capacity across frames"
+    );
+}
