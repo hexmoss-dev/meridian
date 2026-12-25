@@ -430,7 +430,7 @@ fn edits_are_undone_a_word_at_a_time_and_made_again() {
     );
     assert_eq!(undo(&mut field, &mut typesetter).1, "ab");
     assert_eq!(undo(&mut field, &mut typesetter).1, "");
-    assert_eq!(undo(&mut field, &mut typesetter).0, Struck::Passed);
+    assert_eq!(undo(&mut field, &mut typesetter).0, Struck::Handled);
     key(
         &mut field,
         Keysym::z,
@@ -445,7 +445,7 @@ fn edits_are_undone_a_word_at_a_time_and_made_again() {
     field.key(&press(Keysym::x, "x", NONE), &mut typesetter);
     assert_eq!(
         key(&mut field, Keysym::y, CONTROL, &mut typesetter),
-        Struck::Passed
+        Struck::Handled
     );
     assert!(field.paste(&Secret::from("!")));
     assert_eq!(undo(&mut field, &mut typesetter).1, "abx");
@@ -458,7 +458,7 @@ fn nothing_of_a_secret_is_kept_to_undo() {
     field.key(&press(Keysym::a, "pw", NONE), &mut typesetter);
     assert_eq!(
         key(&mut field, Keysym::z, CONTROL, &mut typesetter),
-        Struck::Passed
+        Struck::Handled
     );
     assert_eq!(field.text.as_str(), "pw");
 }
@@ -756,7 +756,7 @@ fn undo_history_evicts_oldest_snapshot_at_cap() {
     assert_eq!(entry.text.as_str(), "aaaaa");
     assert_eq!(
         entry.key(&press(Keysym::z, "", CONTROL), &mut typesetter),
-        Struck::Passed
+        Struck::Handled
     );
 }
 

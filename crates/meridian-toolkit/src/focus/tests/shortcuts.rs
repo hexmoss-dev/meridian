@@ -336,3 +336,104 @@ fn unhandled_navigation_keys_fall_through_to_shortcuts_outside_arrow_containers(
         [Told::Pressed(11)]
     );
 }
+
+fn undo_redo_container(field: View<Told>) -> View<Told> {
+    crate::column![field]
+        .shortcut("<Control>z", Told::Pressed(1))
+        .shortcut("<Control><Shift>z", Told::Pressed(2))
+        .shortcut("<Control>y", Told::Pressed(3))
+        .into()
+}
+
+fn tap_ctrl(
+    focus: &mut Focus,
+    root: &mut crate::tree::Node<Told>,
+    keysym: Keysym,
+    shift: bool,
+) -> Vec<Told> {
+    let mut typesetter = Typesetter::default();
+    let mut told = Vec::new();
+    for pressed in [true, false] {
+        let keystroke = Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                shift,
+                ..Modifiers::default()
+            },
+            ..struck(keysym, pressed, shift)
+        };
+        focus.key(root, &keystroke, &mut typesetter, &mut told);
+    }
+    told
+}
+
+#[test]
+fn focused_editable_entry_consumes_empty_undo_and_redo_shortcuts() {
+    let mut root = drawn(
+        undo_redo_container(entry("hello").on_input(Told::Typed).into()),
+        100.0,
+        30.0,
+    );
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    assert_eq!(focus.node, id_of(&root.children[0]));
+
+    assert_eq!(tap_ctrl(&mut focus, &mut root, Keysym::z, false), []);
+    assert_eq!(tap_ctrl(&mut focus, &mut root, Keysym::z, true), []);
+    assert_eq!(tap_ctrl(&mut focus, &mut root, Keysym::y, false), []);
+
+    let mut typesetter = Typesetter::default();
+    let mut typed = Vec::new();
+    let exclam = Keystroke {
+        text: "!".to_owned(),
+        ..struck(Keysym::exclam, true, false)
+    };
+    focus.key(&mut root, &exclam, &mut typesetter, &mut typed);
+    assert_eq!(typed, [Told::Typed("!".to_owned())]);
+
+    assert_eq!(
+        tap_ctrl(&mut focus, &mut root, Keysym::z, false),
+        [Told::Typed("hello".to_owned())]
+    );
+    assert_eq!(tap_ctrl(&mut focus, &mut root, Keysym::z, false), []);
+    assert_eq!(
+        tap_ctrl(&mut focus, &mut root, Keysym::z, true),
+        [Told::Typed("!".to_owned())]
+    );
+    assert_eq!(tap_ctrl(&mut focus, &mut root, Keysym::z, true), []);
+    assert_eq!(tap_ctrl(&mut focus, &mut root, Keysym::y, false), []);
+    assert_eq!(
+        tap_ctrl(&mut focus, &mut root, Keysym::z, false),
+        [Told::Typed("hello".to_owned())]
+    );
+    assert_eq!(
+        tap_ctrl(&mut focus, &mut root, Keysym::y, false),
+        [Told::Typed("!".to_owned())]
+    );
+    assert_eq!(tap_ctrl(&mut focus, &mut root, Keysym::y, false), []);
+}
+
+#[test]
+fn focused_read_only_entry_passes_undo_and_redo_shortcuts() {
+    let mut root = drawn(
+        undo_redo_container(entry::<Told>("hello").read_only().into()),
+        100.0,
+        30.0,
+    );
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    assert_eq!(
+        tap_ctrl(&mut focus, &mut root, Keysym::z, false),
+        [Told::Pressed(1)]
+    );
+    assert_eq!(
+        tap_ctrl(&mut focus, &mut root, Keysym::z, true),
+        [Told::Pressed(2)]
+    );
+    assert_eq!(
+        tap_ctrl(&mut focus, &mut root, Keysym::y, false),
+        [Told::Pressed(3)]
+    );
+}
