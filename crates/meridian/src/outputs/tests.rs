@@ -190,3 +190,453 @@ fn switch_hdr_off_succeeds_even_if_restoring_eight_bit_fails() {
     );
     assert!(failed_hdr.is_err());
 }
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TestWindowSpec {
+    pub(crate) app_id: &'static str,
+    pub(crate) size: (i32, i32),
+    pub(crate) min_size: Option<(i32, i32)>,
+    pub(crate) max_size: Option<(i32, i32)>,
+    pub(crate) decorated: bool,
+    pub(crate) parent: Option<usize>,
+    pub(crate) modal: bool,
+}
+
+impl Default for TestWindowSpec {
+    fn default() -> Self {
+        Self {
+            app_id: "org.example.Test",
+            size: (200, 160),
+            min_size: None,
+            max_size: None,
+            decorated: true,
+            parent: None,
+            modal: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct HarnessClientState {
+    configured: Vec<bool>,
+    configures: Vec<Vec<(i32, i32)>>,
+    bounds: Vec<Vec<(i32, i32)>>,
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_client::protocol::wl_registry::WlRegistry,
+        wayland_client::globals::GlobalListContents,
+    > for HarnessClientState
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+macro_rules! noop_harness_dispatch {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl wayland_client::Dispatch<$ty, ()> for HarnessClientState {
+                fn event(
+                    _: &mut Self,
+                    _: &$ty,
+                    _: <$ty as wayland_client::Proxy>::Event,
+                    (): &(),
+                    _: &wayland_client::Connection,
+                    _: &wayland_client::QueueHandle<Self>,
+                ) {
+                }
+            }
+        )+
+    };
+}
+
+noop_harness_dispatch!(
+    wayland_client::protocol::wl_compositor::WlCompositor,
+    wayland_client::protocol::wl_surface::WlSurface,
+    wayland_client::protocol::wl_shm::WlShm,
+    wayland_client::protocol::wl_shm_pool::WlShmPool,
+    wayland_client::protocol::wl_buffer::WlBuffer,
+    wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+    wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+    wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1,
+    wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
+);
+
+impl wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase, ()>
+    for HarnessClientState
+{
+    fn event(
+        _: &mut Self,
+        wm: &wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase,
+        event: wayland_protocols::xdg::shell::client::xdg_wm_base::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::xdg::shell::client::xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface, usize>
+    for HarnessClientState
+{
+    fn event(
+        state: &mut Self,
+        surface: &wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface,
+        event: wayland_protocols::xdg::shell::client::xdg_surface::Event,
+        &index: &usize,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::xdg::shell::client::xdg_surface::Event::Configure { serial } =
+            event
+        {
+            surface.ack_configure(serial);
+            state.configured[index] = true;
+        }
+    }
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
+        usize,
+    > for HarnessClientState
+{
+    fn event(
+        state: &mut Self,
+        _: &wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
+        event: wayland_protocols::xdg::shell::client::xdg_toplevel::Event,
+        &index: &usize,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        use wayland_protocols::xdg::shell::client::xdg_toplevel::Event;
+        match event {
+            Event::Configure { width, height, .. } => {
+                state.configures[index].push((width, height));
+            }
+            Event::ConfigureBounds { width, height } => {
+                state.bounds[index].push((width, height));
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) type SyncedEvents = (Vec<Vec<(i32, i32)>>, Vec<Vec<(i32, i32)>>);
+
+enum HarnessCommand {
+    Sync(std::sync::mpsc::Sender<SyncedEvents>),
+    Quit,
+}
+
+fn create_shm_buffer(
+    shm: &wayland_client::protocol::wl_shm::WlShm,
+    qh: &wayland_client::QueueHandle<HarnessClientState>,
+    (w, h): (i32, i32),
+) -> (
+    wayland_client::protocol::wl_shm_pool::WlShmPool,
+    wayland_client::protocol::wl_buffer::WlBuffer,
+    std::fs::File,
+) {
+    use std::os::fd::AsFd;
+    let bytes = (w * h * 4) as u64;
+    let file = tempfile::tempfile().expect("shm file");
+    file.set_len(bytes).expect("set len");
+    let pool = shm.create_pool(file.as_fd(), bytes as i32, qh, ());
+    let buffer = pool.create_buffer(
+        0,
+        w,
+        h,
+        w * 4,
+        wayland_client::protocol::wl_shm::Format::Argb8888,
+        qh,
+        (),
+    );
+    (pool, buffer, file)
+}
+
+fn run_harness_client(
+    client_end: std::os::unix::net::UnixStream,
+    specs: Vec<TestWindowSpec>,
+    ready_tx: &std::sync::mpsc::Sender<()>,
+    cmd_rx: std::sync::mpsc::Receiver<HarnessCommand>,
+) {
+    use wayland_client::{
+        Connection,
+        globals::registry_queue_init,
+        protocol::{wl_compositor::WlCompositor, wl_shm::WlShm},
+    };
+    use wayland_protocols::xdg::{
+        decoration::zv1::client::{
+            zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::Mode,
+        },
+        dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1,
+        shell::client::xdg_wm_base::XdgWmBase,
+    };
+
+    let count = specs.len();
+    let conn = Connection::from_socket(client_end).expect("wayland connection");
+    let (globals, mut queue) =
+        registry_queue_init::<HarnessClientState>(&conn).expect("registry init");
+    let qh = queue.handle();
+    let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+    let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+    let wm_base: XdgWmBase = globals.bind(&qh, 1..=7, ()).expect("xdg_wm_base");
+    let decorations: ZxdgDecorationManagerV1 =
+        globals.bind(&qh, 1..=2, ()).expect("xdg_decoration");
+    let dialogs: XdgWmDialogV1 = globals.bind(&qh, 1..=1, ()).expect("xdg_dialog");
+
+    let mut client = HarnessClientState {
+        configured: vec![false; count],
+        configures: vec![Vec::new(); count],
+        bounds: vec![Vec::new(); count],
+    };
+    let mut held = Vec::with_capacity(count);
+    let mut toplevels = Vec::with_capacity(count);
+
+    for (index, spec) in specs.into_iter().enumerate() {
+        let surface = compositor.create_surface(&qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, index);
+        let toplevel = xdg_surface.get_toplevel(&qh, index);
+        toplevel.set_app_id(spec.app_id.to_owned());
+        if let Some((w, h)) = spec.min_size {
+            toplevel.set_min_size(w, h);
+        }
+        if let Some((w, h)) = spec.max_size {
+            toplevel.set_max_size(w, h);
+        }
+        if let Some(parent_index) = spec.parent {
+            toplevel.set_parent(Some(&toplevels[parent_index]));
+        }
+        let decoration = decorations.get_toplevel_decoration(&toplevel, &qh, ());
+        decoration.set_mode(if spec.decorated {
+            Mode::ServerSide
+        } else {
+            Mode::ClientSide
+        });
+        let dialog = spec.modal.then(|| {
+            let dialog = dialogs.get_xdg_dialog(&toplevel, &qh, ());
+            dialog.set_modal();
+            dialog
+        });
+        surface.commit();
+        while !client.configured[index] {
+            queue.blocking_dispatch(&mut client).expect("configure");
+        }
+        let (pool, buffer, file) = create_shm_buffer(&shm, &qh, spec.size);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut client).expect("mapped");
+        toplevels.push(toplevel);
+        held.push((surface, xdg_surface, decoration, dialog, pool, buffer, file));
+    }
+    ready_tx.send(()).expect("ready");
+
+    for cmd in cmd_rx {
+        match cmd {
+            HarnessCommand::Sync(reply) => {
+                queue.roundtrip(&mut client).expect("sync");
+                let _ = reply.send((client.configures.clone(), client.bounds.clone()));
+            }
+            HarnessCommand::Quit => break,
+        }
+    }
+    drop(held);
+    drop(toplevels);
+}
+
+pub(crate) struct MappedHarness {
+    cmd_tx: std::sync::mpsc::Sender<HarnessCommand>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MappedHarness {
+    pub(crate) fn spawn(
+        state: &mut crate::state::State,
+        event_loop: &mut calloop::EventLoop<'static, crate::state::State>,
+        specs: Vec<TestWindowSpec>,
+    ) -> (Self, Vec<crate::window::WindowId>) {
+        use std::{
+            os::unix::net::UnixStream,
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+
+        let existing = state.shell.windows.len();
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let thread =
+            std::thread::spawn(move || run_harness_client(client_end, specs, &ready_tx, cmd_rx));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ready_rx.try_recv().is_err() {
+            assert!(Instant::now() < deadline, "timed out mapping test windows");
+            state
+                .turn(event_loop, Some(Duration::from_millis(5)))
+                .expect("turn");
+        }
+        let ids = state.shell.windows[existing..]
+            .iter()
+            .map(|window| window.id)
+            .collect();
+        (
+            Self {
+                cmd_tx,
+                thread: Some(thread),
+            },
+            ids,
+        )
+    }
+
+    pub(crate) fn sync(
+        &self,
+        state: &mut crate::state::State,
+        event_loop: &mut calloop::EventLoop<'static, crate::state::State>,
+    ) -> SyncedEvents {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let (tx, rx) = mpsc::channel();
+        self.cmd_tx.send(HarnessCommand::Sync(tx)).expect("sync");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(result) = rx.try_recv() {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "timed out syncing test client");
+            state
+                .turn(event_loop, Some(Duration::from_millis(5)))
+                .expect("turn");
+        }
+    }
+}
+
+impl Drop for MappedHarness {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(HarnessCommand::Quit);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub(crate) fn headless_state_with(
+    outputs: usize,
+    size: (i32, i32),
+    animated: bool,
+) -> (
+    calloop::EventLoop<'static, crate::state::State>,
+    crate::state::State,
+) {
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+        state::State,
+    };
+
+    let mut event_loop = calloop::EventLoop::try_new().expect("event loop");
+    let mut config = Config {
+        backend: BackendKind::Headless { outputs },
+        output_size: Some(Size::from(size)),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    config.desktop.animations.enabled = animated;
+    let state = State::new(&config, &mut event_loop, false).expect("headless state");
+    (event_loop, state)
+}
+
+#[test]
+fn outputs_changed_rescues_offscreen_window_and_clears_stale_snapping_and_snap_layouts() {
+    use std::time::Instant;
+
+    use super::Setting;
+    use crate::{
+        geometry::{Point, Rectangle},
+        settings::{Animations, TileGaps, WindowButton},
+        tiling::{Snap, Snapping, Tile},
+        titlebar::Titlebar,
+    };
+
+    let (mut event_loop, mut state) = headless_state_with(2, (800, 600), false);
+    state.shell.desktop.look.buttons.right = vec![WindowButton::Close, WindowButton::Maximize];
+    let second = state.shell.outputs[1].clone();
+    let (_client, ids) = MappedHarness::spawn(
+        &mut state,
+        &mut event_loop,
+        vec![
+            TestWindowSpec {
+                app_id: "offscreen",
+                size: (200, 160),
+                ..TestWindowSpec::default()
+            },
+            TestWindowSpec {
+                app_id: "on-second",
+                size: (300, 200),
+                ..TestWindowSpec::default()
+            },
+        ],
+    );
+    let (offscreen, on_second) = (ids[0], ids[1]);
+    state.move_to(offscreen, Point::from((-1000, -1000)));
+    state.move_to(on_second, Point::from((900, 100)));
+
+    let frame = state.shell.window(on_second).expect("window").frame();
+    state.shell.snapping = Some(Snapping::new(
+        on_second,
+        second.clone(),
+        Snap::Tile(Tile::LEFT),
+        TileGaps::default(),
+        frame,
+        Instant::now(),
+        Animations::default(),
+    ));
+    let button = Titlebar::button_area(
+        &state.shell.desktop.look,
+        frame.size.w,
+        true,
+        WindowButton::Maximize,
+    )
+    .expect("maximize button");
+    let hover = Point::from((
+        f64::from(frame.loc.x) + button.loc.x + button.size.w / 2.0,
+        f64::from(frame.loc.y) + button.loc.y + button.size.h / 2.0,
+    ));
+    state.snap_layouts_hover(hover);
+    assert!(state.shell.snap_layouts.is_some());
+
+    state
+        .configure_outputs(vec![(second, Setting::Disabled)], false)
+        .expect("disable second output");
+
+    let rescued = state.shell.window(offscreen).expect("offscreen window");
+    let first_area = Rectangle::from_size((800, 600).into());
+    assert!(
+        first_area.contains(rescued.location),
+        "offscreen window should be rescued onto remaining output, got {:?}",
+        rescued.location
+    );
+    assert!(
+        state.shell.snapping.is_none(),
+        "stale snapping targeting removed output must be cleared"
+    );
+    assert!(
+        state.shell.snap_layouts.is_none(),
+        "stale snap_layouts targeting removed output must be cleared"
+    );
+}

@@ -524,6 +524,7 @@ impl State {
                 .find(|output| output_area(output).to_f64().contains(point))
         };
         let output = on(point)?;
+        let window = self.shell.window(dragged)?;
         let snap = match tiling::snap_at(
             point,
             output_area(output),
@@ -531,9 +532,14 @@ impl State {
             by_touch,
             |beyond| on(beyond).is_some(),
         )? {
-            Snap::Tile(tile) => Snap::Tile(self.tile_beside(dragged, output, tile)),
+            Snap::Tile(tile) => {
+                let tile = self.tile_beside(dragged, output, tile);
+                if !self.can_tile_window(window, output, tile) {
+                    return None;
+                }
+                Snap::Tile(tile)
+            }
             Snap::Maximize => {
-                let window = self.shell.window(dragged)?;
                 if !self.can_maximize_window(window, Some(output)) {
                     return None;
                 }
@@ -580,7 +586,11 @@ impl State {
                 Fit::Maximized { output, from: None }
             }
             Snap::Tile(tile) => {
-                if self.shell.window(id).is_some_and(Window::is_fixed_size) {
+                if self
+                    .shell
+                    .window(id)
+                    .is_none_or(|window| !self.can_tile_window(window, &output, tile))
+                {
                     return;
                 }
                 Fit::Tiled { output, tile }

@@ -196,8 +196,8 @@ impl State {
         // Filled since it opened, it has no size of its own to keep.
         let size = match (window.floating, window.fitted()) {
             (Some(floating), _) => Some(Size::from((
-                floating.size.w,
-                floating.size.h - window.framed_titlebar_height(),
+                floating.size.w.max(1),
+                (floating.size.h - window.framed_titlebar_height()).max(1),
             ))),
             (None, false) => Some(window.geometry().size),
             (None, true) => self.shell.window_sizes.get(&app).and_then(|kept| kept.size),
@@ -214,9 +214,11 @@ impl State {
         let window = self.shell.window(id)?;
         let size = self.shell.window_sizes.get(&kept_app(window)?)?.size?;
         let area = zones_leave(&self.output_at(self.shell.pointer)?);
+        let max_w = area.size.w.max(1);
+        let max_h = (area.size.h - window.titlebar_height()).max(1);
         Some(Size::from((
-            size.w.min(area.size.w),
-            size.h.min(area.size.h - window.titlebar_height()),
+            size.w.min(max_w).max(1),
+            size.h.min(max_h).max(1),
         )))
     }
 

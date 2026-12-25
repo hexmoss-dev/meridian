@@ -336,7 +336,7 @@ impl Toplevel {
         let to_client = |size: Size<i32, Logical>| size.to_f64().upscale(scale).to_i32_round();
         if bounds_changed && version >= xdg_toplevel::EVT_CONFIGURE_BOUNDS_SINCE {
             let bounds = to_client(asked.bounds.unwrap_or_default());
-            object.configure_bounds(bounds.w, bounds.h);
+            object.configure_bounds(bounds.w.max(0), bounds.h.max(0));
         }
         if capabilities_changed && version >= xdg_toplevel::EVT_WM_CAPABILITIES_SINCE {
             use xdg_toplevel::WmCapabilities;
@@ -354,8 +354,14 @@ impl Toplevel {
                     .collect(),
             );
         }
-        let size = to_client(asked.size.unwrap_or_default());
-        object.configure(size.w, size.h, asked.states.wire(version));
+        let (width, height) = match asked.size {
+            Some(size) => {
+                let size = to_client(size);
+                (size.w.max(1), size.h.max(1))
+            }
+            None => (0, 0),
+        };
+        object.configure(width, height, asked.states.wire(version));
         self.0.xdg.configure(serial);
         serial
     }
@@ -508,6 +514,16 @@ impl Requests<XdgToplevel> for Toplevel {
                 // An unmapped parent is as good as none.
                 let parent = parent.filter(|parent| parent.committed().is_some());
                 self.set_parent(parent.map(|parent| parent.wl_surface().clone()));
+                if let Some(id) = state
+                    .shell
+                    .window_by_surface(self.wl_surface())
+                    .map(|window| window.id)
+                    && state.sync_window_capabilities(id)
+                    && let Some(window) =
+                        state.shell.window(id).filter(|window| window.configured())
+                {
+                    window.configure();
+                }
             }
             Request::SetTitle { title } => {
                 let changed = {

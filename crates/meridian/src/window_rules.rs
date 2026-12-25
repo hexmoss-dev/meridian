@@ -55,10 +55,17 @@ impl State {
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_asked(|state| state.decoration = Some(mode));
         }
-        match window.fitted() {
+        let fitted = window.fitted();
+        let configured = window.configured();
+        self.update_window_bounds(id);
+        match fitted {
             // What the client is asked to fill gains or loses the titlebar.
             true => self.refit(id),
-            false if window.configured() => window.configure(),
+            false if configured => {
+                if let Some(window) = self.shell.window(id) {
+                    window.configure();
+                }
+            }
             false => {}
         }
     }

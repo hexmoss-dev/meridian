@@ -4,7 +4,7 @@ use super::{output_area, placement::centered_on};
 use crate::{
     animation::{Kind, Pose},
     geometry::{Logical, Point, Rectangle, Size},
-    layers::{area_above_keys, usable_area},
+    layers::{area_above_keys, usable_area, zones_leave},
     outputs::Output,
     render::{lamp::Lamp, snapshot::Reshaped},
     settings::{MinimizeEffect, TileGaps},
@@ -20,6 +20,14 @@ impl State {
             window.location = location;
             window.resize_anchor = None;
             window.resize_ended = None;
+        }
+        if self
+            .shell
+            .snap_layouts
+            .as_ref()
+            .is_some_and(|layouts| layouts.window == id)
+        {
+            self.let_snap_layouts_go();
         }
     }
 
@@ -159,6 +167,10 @@ impl State {
         if !window.mapped || window.minimized {
             return;
         }
+        self.cancel_window_grabs(id);
+        let Some(window) = self.shell.window(id) else {
+            return;
+        };
         let surface = window.wl_surface().clone();
         self.dismiss_popups_of(&surface);
         let Some(window) = self.shell.window(id) else {
@@ -201,10 +213,14 @@ impl State {
         let Some(window) = self.shell.window(id).filter(|window| window.drawn()) else {
             return;
         };
-        if window.pending_reshape.is_some() {
+        if window.pending_reshape.is_some() && window.reshape_from.is_some() {
             return;
         }
-        let from = window.pose(Instant::now());
+        let now = Instant::now();
+        let from = window.pose(now);
+        let rate = window
+            .motion
+            .map(|going| going.rate(now, window.target_pose()));
         let pending = PendingReshape {
             location: window.location,
             fit: window.fit.clone(),
@@ -212,12 +228,21 @@ impl State {
             gapped: window.gapped,
             asked_size: window.asked_size(),
         };
-        self.queue_reshape(id, from, pending);
+        self.queue_reshape(id, from, rate, pending);
     }
 
-    fn queue_reshape(&mut self, id: WindowId, from: Pose, pending: PendingReshape) {
+    fn queue_reshape(
+        &mut self,
+        id: WindowId,
+        from: Pose,
+        rate: Option<[f64; 4]>,
+        pending: PendingReshape,
+    ) {
         let now = Instant::now();
-        let animated = self.shell.motion(Kind::Reshape, from, None).is_some();
+        let animated = self
+            .shell
+            .motion_at(Kind::Reshape, from, None, now)
+            .is_some();
         if let Some(window) = self.shell.window_mut(id) {
             window.set_out(None);
             // Played once the client draws at the new size, so what grows
@@ -225,6 +250,25 @@ impl State {
             window.reshape_from = animated.then_some((from, now));
             window.reshaped = None;
             window.pending_reshape = animated.then_some(pending);
+        }
+        self.shell
+            .set_reshape_rate(id, animated.then_some(rate).flatten());
+    }
+
+    fn cancel_noop_reshape(&mut self, id: WindowId) {
+        let noop = self.shell.reshape_rate(id).is_none()
+            && self.shell.window(id).is_some_and(|window| {
+                window
+                    .reshape_from
+                    .is_some_and(|(from, _)| window.target_pose() == from)
+            });
+        if noop {
+            if let Some(window) = self.shell.window_mut(id) {
+                window.pending_reshape = None;
+                window.reshape_from = None;
+                window.reshaped = None;
+            }
+            self.shell.take_reshape_rate(id);
         }
     }
 
@@ -279,12 +323,73 @@ impl State {
         }
     }
 
+    fn fitted_frame_size(&self, output: &Output, tile: Tile, gaps: TileGaps) -> Size<i32, Logical> {
+        let area = tile.area(usable_area(output), gaps);
+        let gapped = gaps != TileGaps::default();
+        let width = self
+            .shell
+            .desktop
+            .look
+            .border
+            .filter(|_| gapped)
+            .map_or(0, |border| border.width);
+        Size::from((
+            (area.size.w - 2 * width).max(1),
+            (area.size.h - 2 * width).max(1),
+        ))
+    }
+
+    pub(crate) fn can_tile_window(&self, window: &Window, output: &Output, tile: Tile) -> bool {
+        if self.is_attached_modal(window) {
+            return false;
+        }
+        let gaps = self.shell.desktop.behaviour.tile_gaps;
+        window.can_tile(self.fitted_frame_size(output, tile, gaps))
+    }
+
     pub(crate) fn can_maximize_window(&self, window: &Window, output: Option<&Output>) -> bool {
+        if self.is_attached_modal(window) {
+            return false;
+        }
+        let behaviour = &self.shell.desktop.behaviour;
+        let gaps = if behaviour.edge_tiling {
+            behaviour.tile_gaps
+        } else {
+            TileGaps::default()
+        };
         let work_area = output
             .cloned()
             .or_else(|| self.home_output(window))
-            .map(|output| usable_area(&output).size);
+            .map(|output| self.fitted_frame_size(&output, Tile::FULL, gaps));
         window.can_maximize(work_area)
+    }
+
+    pub(crate) fn update_window_bounds(&mut self, id: WindowId) -> bool {
+        let Some(window) = self.shell.window(id) else {
+            return false;
+        };
+        let Some(toplevel) = window.toplevel().cloned() else {
+            return false;
+        };
+        let Some(output) = self.home_output(window) else {
+            return false;
+        };
+        let area = zones_leave(&output).size;
+        let titlebar = window.titlebar_height();
+        let bounds = Some(Size::from((area.w.max(0), (area.h - titlebar).max(0))));
+        toplevel.with_asked(|state| {
+            let changed = state.bounds != bounds;
+            state.bounds = bounds;
+            changed
+        })
+    }
+
+    pub(crate) fn sync_window_bounds(&mut self, id: WindowId) {
+        if self.update_window_bounds(id)
+            && let Some(window) = self.shell.window(id).filter(|window| window.configured())
+        {
+            window.configure();
+        }
     }
 
     pub(crate) fn sync_window_capabilities(&mut self, id: WindowId) -> bool {
@@ -357,7 +462,10 @@ impl State {
     }
 
     pub(crate) fn tile(&mut self, id: WindowId, output: &Output, tile: Tile) {
-        if self.shell.window(id).is_some_and(Window::is_fixed_size) {
+        let Some(window) = self.shell.window(id) else {
+            return;
+        };
+        if !self.can_tile_window(window, output, tile) {
             return;
         }
         let fit = Fit::Tiled {
@@ -416,6 +524,12 @@ impl State {
         let Some(window) = self.shell.window(id) else {
             return;
         };
+        if fullscreen && self.is_attached_modal(window) {
+            if window.configured() {
+                window.configure_anyway();
+            }
+            return;
+        }
         let output = if fullscreen {
             let Some(output) = on.cloned().or_else(|| self.home_output(window)) else {
                 return;
@@ -466,6 +580,15 @@ impl State {
         window.fit = fit;
         window.fullscreen_on = fullscreen;
         self.lay(id);
+        self.cancel_noop_reshape(id);
+        if self
+            .shell
+            .snap_layouts
+            .as_ref()
+            .is_some_and(|layouts| layouts.window == id)
+        {
+            self.let_snap_layouts_go();
+        }
         if fullscreen_changed {
             self.tty_refresh_policy();
         }
@@ -499,7 +622,10 @@ impl State {
             None => window.fit.area(gaps).map(|area| {
                 Rectangle::new(
                     area.loc + Point::from((width, width)),
-                    area.size - Size::from((2 * width, 2 * width)),
+                    Size::from((
+                        (area.size.w - 2 * width).max(1),
+                        (area.size.h - 2 * width).max(1),
+                    )),
                 )
             }),
         };
@@ -514,7 +640,7 @@ impl State {
         window.resize_ended = None;
         window.resize_configure = false;
         let titlebar = window.titlebar_height();
-        let size = size.map(|size| Size::from((size.w, size.h - titlebar)));
+        let size = size.map(|size| Size::from((size.w.max(1), (size.h - titlebar).max(1))));
         window.ask_size(size);
         // Before its first configure, which carries all of this.
         let configured = window.configured();
@@ -531,8 +657,14 @@ impl State {
             .shell
             .window(id)
             .filter(|window| window.mapped && window.floating.is_none())?;
-        let area = usable_area(&self.output_at(center(window.frame()))?);
-        let size = Size::from((area.size.w * 2 / 3, area.size.h * 2 / 3));
+        let area = usable_area(&self.home_output(window)?);
+        let titlebar = window.framed_titlebar_height();
+        let raw = Size::from((
+            (area.size.w * 2 / 3).max(1),
+            (area.size.h * 2 / 3 - titlebar).max(1),
+        ));
+        let content = window.within_limits(raw);
+        let size = Size::from((content.w.max(1), content.h.max(1) + titlebar));
         let at = self
             .ruled_position(id)
             .map_or_else(|| centered_on(size, area), |position| area.loc + position);
@@ -557,6 +689,7 @@ impl State {
             window.pending_reshape = None;
             window.until_drawn = (!window.drawn_as_asked()).then_some((shown, now));
         }
+        self.shell.take_reshape_rate(id);
     }
 
     pub(crate) fn refit(&mut self, id: WindowId) {
@@ -567,9 +700,13 @@ impl State {
             return;
         }
         let before = window.target_frame();
+        let now = Instant::now();
         let capture = (window.drawn() && window.pending_reshape.is_none()).then(|| {
             (
-                window.pose(Instant::now()),
+                window.pose(now),
+                window
+                    .motion
+                    .map(|going| going.rate(now, window.target_pose())),
                 PendingReshape {
                     location: window.location,
                     fit: window.fit.clone(),
@@ -581,9 +718,13 @@ impl State {
         });
         self.lay(id);
         if self.shell.window(id).map(Window::target_frame) != Some(before)
-            && let Some((from, pending)) = capture
+            && let Some((from, rate, pending)) = capture
         {
-            self.queue_reshape(id, from, pending);
+            self.queue_reshape(id, from, rate, pending);
         }
+        self.cancel_noop_reshape(id);
     }
 }
+
+#[cfg(test)]
+mod tests;

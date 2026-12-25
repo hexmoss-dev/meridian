@@ -18,13 +18,14 @@ use crate::{
     backend::Backend,
     content_type::content_of,
     geometry::{Logical, Physical, Point, Raw, Rectangle, Size, Transform},
-    layers::map_of,
+    layers::{map_of, zones_leave},
     settings::{
         displays::{Identity, Kept, kept_in, layout_for},
         eight_bit, hdr_peak,
     },
     shell::output_area,
     state::State,
+    tiling::Fit,
     window::{Window, WindowId, center},
 };
 
@@ -326,11 +327,12 @@ impl State {
                 let home = self.home_of(window);
                 (
                     window.id,
-                    home.map(|home| (home.clone(), output_area(&home))),
+                    home.map(|home| (home.clone(), zones_leave(&home))),
                 )
             })
             .collect();
-        self.apply_backend_modes(&settings, &homes)?;
+        let before_outputs = self.snapshot_output_bounds();
+        self.apply_backend_modes(&settings, &homes, &before_outputs)?;
         for (output, setting) in settings {
             match setting {
                 Setting::Disabled => self.disable(&output),
@@ -350,7 +352,7 @@ impl State {
                 }
             }
         }
-        self.outputs_changed(&homes);
+        self.outputs_changed(&homes, &before_outputs);
         self.publish_outputs();
         Ok(())
     }
@@ -406,6 +408,7 @@ impl State {
         &mut self,
         settings: &[(Output, Setting)],
         homes: &[(WindowId, Option<Home>)],
+        before_outputs: &[OutputBounds],
     ) -> Result<(), ConfigureError> {
         let mut applied: Vec<(Output, Option<Mode>, Mode)> = Vec::new();
         for (output, setting) in settings {
@@ -430,7 +433,7 @@ impl State {
                     }
                 }
                 if desynced {
-                    self.outputs_changed(homes);
+                    self.outputs_changed(homes, before_outputs);
                     self.publish_outputs();
                 }
                 return Err(ConfigureError::Mode {
@@ -541,15 +544,217 @@ impl State {
         }
     }
 
-    fn outputs_changed(&mut self, homes: &[(WindowId, Option<Home>)]) {
+    fn snapshot_output_bounds(&self) -> Vec<OutputBounds> {
+        self.shell
+            .outputs
+            .iter()
+            .map(|output| (output.clone(), output_area(output), zones_leave(output)))
+            .collect()
+    }
+
+    fn rehome_layer_maps(&mut self) {
+        if let Some(home) = self.panel_output() {
+            let mut moving = std::mem::take(&mut self.shell.unplaced_layers);
+            for output in self.shell.outputs.clone() {
+                if output == home {
+                    continue;
+                }
+                let leaving: Vec<_> = {
+                    let mut map = map_of(&output);
+                    let leaving: Vec<_> = map
+                        .layers()
+                        .filter(|layer| layer.on_primary())
+                        .cloned()
+                        .collect();
+                    for layer in &leaving {
+                        map.unmap(layer, &output);
+                    }
+                    leaving
+                };
+                for layer in &leaving {
+                    self.dismiss_popups_of(layer.wl_surface());
+                }
+                moving.extend(leaving);
+            }
+            if !moving.is_empty() {
+                let mut map = map_of(&home);
+                for layer in moving.iter().filter(|layer| layer.alive()) {
+                    map.map(layer, &home);
+                }
+            }
+        }
         for output in self.shell.outputs.clone() {
             map_of(&output).arrange(&output);
         }
+    }
+
+    fn clear_stale_snap_overlays(&mut self, before_outputs: &[OutputBounds]) {
+        let outputs = &self.shell.outputs;
+        let stale = |output: &Output| {
+            !outputs.contains(output)
+                || before_outputs
+                    .iter()
+                    .find(|(other, _, _)| other == output)
+                    .is_none_or(|(_, area, zone)| {
+                        *area != output_area(output) || *zone != zones_leave(output)
+                    })
+        };
+        self.shell
+            .snapping
+            .take_if(|snapping| stale(&snapping.output));
+        if self
+            .shell
+            .snap_layouts
+            .as_ref()
+            .is_some_and(|layouts| stale(&layouts.output))
+        {
+            self.shell.snap_layouts = None;
+        }
+        self.shell
+            .snap_layouts_leaving
+            .take_if(|layouts| stale(&layouts.output));
+    }
+
+    fn clamp_frame_to_zone(
+        window: &Window,
+        size: Size<i32, Logical>,
+        zone: Size<i32, Logical>,
+        titlebar: i32,
+    ) -> Size<i32, Logical> {
+        if size.w <= zone.w && size.h <= zone.h {
+            return size;
+        }
+        let content = Size::from((
+            size.w.min(zone.w.max(1)).max(1),
+            (size.h.min(zone.h.max(1)) - titlebar).max(1),
+        ));
+        let content = window.within_limits(content);
+        Size::from((content.w.max(1), content.h.max(1) + titlebar))
+    }
+
+    pub(crate) fn relocate_window_to(
+        &mut self,
+        id: WindowId,
+        from: Option<Rectangle<i32, Logical>>,
+        target: &Output,
+    ) {
+        let to = zones_leave(target);
+        let Some((frame, was_fitted)) = self
+            .shell
+            .window(id)
+            .map(|window| (window.frame(), window.fitted()))
+        else {
+            return;
+        };
+        let on_any_output = self
+            .shell
+            .outputs
+            .iter()
+            .any(|output| output_area(output).to_f64().contains(center(frame)));
+        let from = from.filter(|&from| from != to);
+        let relocated = from.is_some() || !on_any_output;
+        let clamped_content = relocated
+            .then(|| self.apply_relocated_geometry(id, frame, from, to))
+            .flatten();
+        if let Some(window) = self.shell.window_mut(id) {
+            window.move_fit_to(target);
+        }
+        let bounds_changed = self.update_window_bounds(id);
+        let caps_changed = self.sync_window_capabilities(id);
+        self.finish_relocated_window(
+            id,
+            target,
+            was_fitted,
+            clamped_content,
+            bounds_changed || caps_changed,
+        );
+    }
+
+    fn apply_relocated_geometry(
+        &mut self,
+        id: WindowId,
+        frame: Rectangle<i32, Logical>,
+        from: Option<Rectangle<i32, Logical>>,
+        to: Rectangle<i32, Logical>,
+    ) -> Option<Size<i32, Logical>> {
+        let window = self.shell.window_mut(id)?;
+        let titlebar = window.titlebar_height();
+        let clamped = if window.fitted() {
+            None
+        } else {
+            let next = Self::clamp_frame_to_zone(window, frame.size, to.size, titlebar);
+            (next != frame.size).then(|| Size::from((next.w.max(1), (next.h - titlebar).max(1))))
+        };
+        let carried_size =
+            clamped.map_or(frame.size, |size| Size::from((size.w, size.h + titlebar)));
+        window.location = match from {
+            Some(from) => carried(frame.loc, carried_size, from, to),
+            None => to.loc,
+        };
+        if let Some(mut floating) = window.floating {
+            let framed_bar = window.framed_titlebar_height();
+            floating.size = Self::clamp_frame_to_zone(window, floating.size, to.size, framed_bar);
+            floating.loc = match from {
+                Some(from) => carried(floating.loc, floating.size, from, to),
+                None => to.loc,
+            };
+            window.floating = Some(floating);
+        }
+        clamped
+    }
+
+    fn finish_relocated_window(
+        &mut self,
+        id: WindowId,
+        target: &Output,
+        was_fitted: bool,
+        clamped_content: Option<Size<i32, Logical>>,
+        meta_changed: bool,
+    ) {
+        let fit_invalid = self
+            .shell
+            .window(id)
+            .is_some_and(|window| match window.fit {
+                Fit::Maximized { .. } => !self.can_maximize_window(window, Some(target)),
+                Fit::Tiled { tile, .. } => !self.can_tile_window(window, target, tile),
+                Fit::Floating => false,
+            });
+        if fit_invalid {
+            let fullscreen = self
+                .shell
+                .window(id)
+                .and_then(|window| window.fullscreen_on.clone());
+            self.arrange(id, Fit::Floating, fullscreen);
+        } else if was_fitted {
+            self.refit(id);
+        } else if let Some(content) = clamped_content {
+            if let Some(window) = self.shell.window(id) {
+                window.ask_size(Some(content));
+                if window.configured() {
+                    window.configure();
+                }
+            }
+        } else if meta_changed
+            && let Some(window) = self.shell.window(id).filter(|window| window.configured())
+        {
+            window.configure();
+        }
+    }
+
+    fn outputs_changed(
+        &mut self,
+        homes: &[(WindowId, Option<Home>)],
+        before_outputs: &[OutputBounds],
+    ) {
+        self.rehome_layer_maps();
+        self.clear_stale_snap_overlays(before_outputs);
         self.fit_lock();
         self.load_wallpaper();
         self.eis_outputs_changed();
         self.input_capture_outputs_changed();
         let Some(first) = self.shell.outputs.first().cloned() else {
+            self.update_keyboard_focus();
+            self.overview_sync();
             return;
         };
         for (id, home) in homes {
@@ -558,38 +763,11 @@ impl State {
                 .map(|(home, _)| home)
                 .filter(|home| self.enabled(home))
                 .cloned();
-            let Some(window) = self.shell.window(*id) else {
-                continue;
-            };
-            let frame = window.frame();
             let target = staying.unwrap_or_else(|| first.clone());
-            let area = output_area(&target);
-            let from = home
-                .as_ref()
-                .map(|&(_, from)| from)
-                .filter(|&from| from != area);
-            if let Some(from) = from {
-                if let Some(window) = self.shell.window_mut(*id) {
-                    window.location = carried(frame.loc, frame.size, from, area);
-                    if let Some(floating) = &mut window.floating {
-                        floating.loc = carried(floating.loc, floating.size, from, area);
-                    }
-                }
-            } else if self.output_at(center(frame)).is_none()
-                && let Some(window) = self.shell.window_mut(*id)
-            {
-                // Left where no display is: brought onto the first one.
-                window.location = area.loc;
-            }
-            if let Some(window) = self.shell.window_mut(*id) {
-                window.move_fit_to(&target);
-            }
-            self.refit(*id);
+            let from = home.as_ref().map(|&(_, from)| from);
+            self.relocate_window_to(*id, from, &target);
         }
-        self.rehome_layers();
-        for output in self.shell.outputs.clone() {
-            self.layers_changed(&output);
-        }
+        self.update_keyboard_focus();
         self.overview_sync();
     }
 }
@@ -614,6 +792,7 @@ fn apply_hdr_switch<T>(
 }
 
 type Home = (Output, Rectangle<i32, Logical>);
+type OutputBounds = (Output, Rectangle<i32, Logical>, Rectangle<i32, Logical>);
 
 pub(crate) fn carried(
     loc: Point<i32, Logical>,
@@ -690,4 +869,4 @@ fn kept_setting(output: &Output, kept: &Kept) -> Setting {
     reason = "float_cmp in tests differs across clippy versions"
 )]
 #[allow(clippy::float_cmp, reason = "the scales are whole numbers")]
-mod tests;
+pub(crate) mod tests;

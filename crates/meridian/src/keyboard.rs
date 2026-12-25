@@ -7,7 +7,6 @@ use tracing::warn;
 
 use crate::{
     control::{KeyAction, StyleAsk, Switch},
-    outputs::Output,
     protocols::shortcuts::meridian_shortcut_v1::MeridianShortcutV1,
     seat::{
         events::{InputTime, KeyState},
@@ -17,7 +16,7 @@ use crate::{
     settings::{Action, KeyboardLayout, Modifiers, ShellAction, Side, lower},
     state::State,
     tiling::Tile,
-    window::{Window, WindowId, center},
+    window::{Window, WindowId},
 };
 
 const KEYCODES: std::ops::RangeInclusive<u32> = 8..=767;
@@ -511,16 +510,14 @@ impl State {
             .is_some_and(|tile| tile.against(other))
         {
             self.float(id);
-        } else if let Some(output) = self.focused_output(id) {
+        } else if let Some(output) = self
+            .shell
+            .window(id)
+            .and_then(|window| self.home_output(window))
+        {
             let tile = self.tile_beside(id, &output, tile);
             self.tile(id, &output, tile);
         }
-    }
-
-    fn focused_output(&self, id: WindowId) -> Option<Output> {
-        self.shell
-            .window(id)
-            .and_then(|window| self.output_at(center(window.frame())))
     }
 
     pub(crate) fn inject_keysym(

@@ -145,6 +145,9 @@ pub struct Shell {
     pub pointer_hint: Option<(WlSurface, Point<f64, Logical>)>,
     /// What is being picked, and who asked for it.
     pub pick: Option<(crate::picking::Pick, Option<Reply>)>,
+    /// Mid-flight frame velocity carried from an interrupted motion into a
+    /// held reshape once the client commits at the new size.
+    pub(crate) reshape_rates: Vec<(WindowId, [f64; 4])>,
     pub(super) next_window: u32,
 }
 
@@ -220,16 +223,43 @@ impl Shell {
 
     /// A motion starting now, when animations are on.
     pub fn motion(&self, kind: Kind, from: Pose, to: Option<Pose>) -> Option<Motion> {
+        self.motion_at(kind, from, to, Instant::now())
+    }
+
+    /// A motion starting at `now`, when animations are on.
+    pub fn motion_at(
+        &self,
+        kind: Kind,
+        from: Pose,
+        to: Option<Pose>,
+        now: Instant,
+    ) -> Option<Motion> {
         self.desktop.animations.enabled.then(|| {
-            Motion::new(
-                kind,
-                from,
-                to,
-                Instant::now(),
-                self.desktop.animations.speed,
-            )
-            .calmed(self.desktop.animations.reduced)
+            Motion::new(kind, from, to, now, self.desktop.animations.speed)
+                .calmed(self.desktop.animations.reduced)
         })
+    }
+
+    pub(crate) fn set_reshape_rate(&mut self, id: WindowId, rate: Option<[f64; 4]>) {
+        self.reshape_rates.retain(|(other, _)| *other != id);
+        if let Some(rate) = rate {
+            self.reshape_rates.push((id, rate));
+        }
+    }
+
+    pub(crate) fn reshape_rate(&self, id: WindowId) -> Option<[f64; 4]> {
+        self.reshape_rates
+            .iter()
+            .find(|(other, _)| *other == id)
+            .map(|&(_, rate)| rate)
+    }
+
+    pub(crate) fn take_reshape_rate(&mut self, id: WindowId) -> Option<[f64; 4]> {
+        let index = self
+            .reshape_rates
+            .iter()
+            .position(|(other, _)| *other == id)?;
+        Some(self.reshape_rates.swap_remove(index).1)
     }
 
     /// Live animated corner scale while a corner-size spring is in flight.
@@ -250,7 +280,8 @@ impl Shell {
         self.moving(Self::canvases_animating)
     }
 
-    /// Earliest wakeup for overlays waiting out a delayed-show threshold.
+    /// Earliest wakeup for overlays waiting out a delayed-show threshold or
+    /// windows held waiting for a client commit.
     pub fn next_show_at(&self, now: Instant) -> Option<Instant> {
         let switcher = self
             .switcher
@@ -261,28 +292,40 @@ impl Shell {
             .as_ref()
             .and_then(|layouts| layouts.shows_at(now));
         let keyboard = self.on_screen_keyboard.probe_due(now);
-        [switcher, layouts, keyboard].into_iter().flatten().min()
+        let held = self
+            .windows
+            .iter()
+            .flat_map(|window| [window.until_drawn, window.reshape_from])
+            .flatten()
+            .map(|(_, since)| since + UNTIL_DRAWN)
+            .min();
+        [switcher, layouts, keyboard, held]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Whether anything is still on its way to rest; not what goes on
     /// until its client ends it, as a caret blinks or a spinner turns.
     pub fn settling(&self) -> bool {
         self.moving(Self::canvases_settling)
+            || self
+                .windows
+                .iter()
+                .any(|window| window.until_drawn.is_some() || window.reshape_from.is_some())
     }
 
     fn moving(&self, canvases: fn(&Self) -> bool) -> bool {
+        let now = Instant::now();
         !self.closing.is_empty()
             || !self.leaving.is_empty()
             || self.workspaces.sliding()
             || self
                 .overview
                 .as_ref()
-                .is_some_and(|overview| overview.animating(Instant::now()))
+                .is_some_and(|overview| overview.animating(now))
             || self.windows.iter().any(|window| {
-                let now = Instant::now();
                 window.motion.is_some()
-                    || window.until_drawn.is_some()
-                    || window.reshape_from.is_some()
                     || !window.in_use.done(now)
                     || !window.dimmed.done(now)
                     || window.buttons.iter().any(|button| !button.done(now))
@@ -290,34 +333,29 @@ impl Shell {
             || self
                 .snapping
                 .as_ref()
-                .is_some_and(|snapping| !snapping.settled(Instant::now()))
+                .is_some_and(|snapping| !snapping.settled(now))
             || [&self.switcher, &self.switcher_leaving]
                 .into_iter()
                 .flatten()
-                .any(|switcher| switcher.animating(Instant::now()))
+                .any(|switcher| switcher.animating(now))
             || [&self.snap_layouts, &self.snap_layouts_leaving]
                 .into_iter()
                 .flatten()
-                .any(|layouts| layouts.animating(Instant::now()))
-            || self.on_screen_keyboard.animating(Instant::now())
-            || self.bar_moving(Instant::now())
-            || self.text_loupe.animating(Instant::now())
-            || self.screen_loupe.animating(Instant::now())
+                .any(|layouts| layouts.animating(now))
+            || self.on_screen_keyboard.animating(now)
+            || self.bar_moving(now)
+            || self.text_loupe.animating(now)
+            || self.screen_loupe.animating(now)
             || canvases(self)
             || self.theme_fade.is_some()
-            || self
-                .corner_scale
-                .is_some_and(|scale| !scale.done(Instant::now()))
+            || self.corner_scale.is_some_and(|scale| !scale.done(now))
             || self.curtain.is_some()
-            || self
-                .idle_dim
-                .as_ref()
-                .is_some_and(|dim| dim.moving(Instant::now()))
+            || self.idle_dim.as_ref().is_some_and(|dim| dim.moving(now))
             || self.wallpaper_fade.is_some()
             || self
                 .locked
                 .as_ref()
-                .is_some_and(|locked| locked.coming(Instant::now()))
+                .is_some_and(|locked| locked.coming(now))
     }
 
     /// Draws the wallpaper as set, with the picture at `uri`, fading into
@@ -469,10 +507,10 @@ impl Shell {
             // A client that never draws at the size asked shows as it is.
             window
                 .until_drawn
-                .take_if(|(_, since)| now.duration_since(*since) > UNTIL_DRAWN);
+                .take_if(|(_, since)| now.duration_since(*since) >= UNTIL_DRAWN);
             // Asked no new size, or never drawing at it, it reshapes as it is.
             if window.reshape_from.is_some_and(|(_, since)| {
-                window.drawn_as_asked() || now.duration_since(since) > UNTIL_DRAWN
+                window.drawn_as_asked() || now.duration_since(since) >= UNTIL_DRAWN
             }) {
                 held.push(window.id);
             }
@@ -496,17 +534,30 @@ impl Shell {
         for id in held {
             self.play_held_reshape(id);
         }
+        self.reshape_rates.retain(|(id, _)| {
+            self.windows
+                .iter()
+                .any(|window| window.id == *id && window.reshape_from.is_some())
+        });
     }
 
     /// Plays the reshape a window was held for, from where it showed.
     pub fn play_held_reshape(&mut self, id: WindowId) {
-        let Some((from, _)) = self
-            .window_mut(id)
-            .and_then(|window| window.reshape_from.take())
-        else {
+        let Some((from, _)) = self.window_mut(id).and_then(|window| {
+            window.pending_reshape = None;
+            window.reshape_from.take()
+        }) else {
+            self.take_reshape_rate(id);
             return;
         };
-        let motion = self.motion(Kind::Reshape, from, None);
+        let rate = self.take_reshape_rate(id);
+        let now = Instant::now();
+        let motion = self
+            .motion_at(Kind::Reshape, from, None, now)
+            .map(|motion| match rate {
+                Some(rate) => motion.carrying(rate, now),
+                None => motion,
+            });
         if let Some(window) = self.window_mut(id) {
             window.motion = motion;
         }
@@ -555,3 +606,6 @@ fn drop_surface_and_popups(root: &WlSurface) {
         crate::scene::drop_gpu_caches(popup.wl_surface());
     }
 }
+
+#[cfg(test)]
+mod tests;
