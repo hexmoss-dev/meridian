@@ -442,3 +442,99 @@ fn overlapping_above_glass_elements_stay_merged_and_preserve_blend_order() {
     );
     assert!(blue_only[2] > blue_only[0], "blue region: {blue_only:?}");
 }
+
+#[test]
+fn split_sparse_clusters_bounds_disjoint_icon_grid_within_frame_budget() {
+    let all = Rectangle::from_size(Size::from((1000, 600)));
+    let elements: Vec<OutputElement> = (0..120)
+        .map(|i| {
+            let col = i % 15;
+            let row = i / 15;
+            Element::new(
+                Id::new(),
+                Rectangle::new((col * 48 + 8, row * 48 + 8).into(), (16, 16).into()),
+                Draw::Solid([0.2, 0.5, 0.9, 1.0]),
+            )
+        })
+        .collect();
+    let started = Instant::now();
+    let clusters = crate::canvas::surface::split_sparse_clusters(elements, all);
+    let elapsed = started.elapsed();
+    let total: usize = clusters.iter().map(Vec::len).sum();
+    assert_eq!(total, 120);
+    assert!(
+        elapsed < std::time::Duration::from_millis(5),
+        "120 disjoint icons took {elapsed:?}, exceeding 5 ms budget"
+    );
+}
+
+#[test]
+fn split_sparse_clusters_handles_512_disjoint_icons_fast_with_exact_sparse_geometry() {
+    // 512 disjoint icons in a 32x16 dense grid must complete in < 5 ms.
+    let grid_all = Rectangle::from_size(Size::from((2000, 1200)));
+    let grid: Vec<OutputElement> = (0..512)
+        .map(|i| {
+            let col = i % 32;
+            let row = i / 32;
+            Element::new(
+                Id::new(),
+                Rectangle::new((col * 48 + 8, row * 48 + 8).into(), (16, 16).into()),
+                Draw::Solid([0.2, 0.5, 0.9, 1.0]),
+            )
+        })
+        .collect();
+    let started = Instant::now();
+    let grid_clusters = crate::canvas::surface::split_sparse_clusters(grid, grid_all);
+    let elapsed = started.elapsed();
+    assert_eq!(grid_clusters.iter().map(Vec::len).sum::<usize>(), 512);
+    assert!(
+        elapsed < std::time::Duration::from_millis(5),
+        "512 disjoint icons took {elapsed:?}, exceeding 5 ms budget"
+    );
+
+    // 512 icons grouped into 4 well-separated corners must split into 4 exact
+    // disjoint clusters with identical bounding boxes and element counts.
+    let sparse_all = Rectangle::from_size(Size::from((2000, 2000)));
+    let corners = [(20, 20), (1700, 20), (20, 1700), (1700, 1700)];
+    let mut sparse = Vec::with_capacity(512);
+    for (ox, oy) in corners {
+        for i in 0..128 {
+            let col = i % 16;
+            let row = i / 16;
+            sparse.push(Element::new(
+                Id::new(),
+                Rectangle::new((ox + col * 14, oy + row * 14).into(), (10, 10).into()),
+                Draw::Solid([0.8, 0.4, 0.2, 1.0]),
+            ));
+        }
+    }
+    let started = Instant::now();
+    let split = crate::canvas::surface::split_sparse_clusters(sparse, sparse_all);
+    let sparse_elapsed = started.elapsed();
+    assert!(
+        sparse_elapsed < std::time::Duration::from_millis(5),
+        "512 sparse corner icons took {sparse_elapsed:?}"
+    );
+    assert_eq!(split.len(), 4, "4 sparse corners must yield 4 clusters");
+    for cluster in &split {
+        assert_eq!(cluster.len(), 128);
+    }
+    let mut boxes: Vec<Rectangle<i32, crate::geometry::Physical>> = split
+        .iter()
+        .map(|cluster| {
+            cluster
+                .iter()
+                .filter_map(Element::area)
+                .reduce(Rectangle::merge)
+                .expect("cluster bbox")
+        })
+        .collect();
+    boxes.sort_by_key(|rect| (rect.loc.x, rect.loc.y));
+    let expected = vec![
+        Rectangle::new((20, 20).into(), (220, 108).into()),
+        Rectangle::new((20, 1700).into(), (220, 108).into()),
+        Rectangle::new((1700, 20).into(), (220, 108).into()),
+        Rectangle::new((1700, 1700).into(), (220, 108).into()),
+    ];
+    assert_eq!(boxes, expected);
+}
