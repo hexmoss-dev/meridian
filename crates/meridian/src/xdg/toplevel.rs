@@ -246,6 +246,11 @@ impl Toplevel {
         change(&mut self.inner().asked)
     }
 
+    /// What the last sent configure told it, if any has been sent.
+    pub fn told(&self) -> Option<ToplevelState> {
+        self.inner().configures.told()
+    }
+
     /// What the configure its last commit answered told it, while it has
     /// a buffer.
     pub fn committed(&self) -> Option<ToplevelState> {

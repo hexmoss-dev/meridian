@@ -386,3 +386,53 @@ fn a_window_with_an_invalid_tag_is_not_kept_and_keeps_the_untagged_size_intact()
     let written = std::fs::read_to_string(&file).expect("read window sizes");
     assert!(!written.contains("bad]tag"), "unexpected group:\n{written}");
 }
+
+#[test]
+fn closing_main_window_while_child_window_is_open_keeps_main_size() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let file = folder.path().join("window-sizes");
+    let session = remembering(&file);
+
+    let client = session.open(kept().size(480, 360).with_child());
+    session.wait_count(2);
+    session.settle();
+
+    let windows = session.windows();
+    let main = windows
+        .iter()
+        .find(|window| window.title == "kept")
+        .expect("main window");
+    let child = windows
+        .iter()
+        .find(|window| window.title == "Dialog")
+        .expect("child window");
+
+    session.request(Request::Resize {
+        window: main.id,
+        width: 520,
+        height: 400,
+    });
+    session.request(Request::Resize {
+        window: child.id,
+        width: 320,
+        height: 240,
+    });
+    session.settle();
+
+    // Close parent first, then its orphaned child (matching main-window quit order).
+    session.request(Request::Close(main.id));
+    session.wait_count(1);
+    session.settle();
+    session.request(Request::Close(child.id));
+    session.wait_count(0);
+    session.settle();
+    drop(client);
+
+    let (_reopened_client, reopened) = session.open_window(kept());
+    session.settle();
+    assert_eq!(
+        frame(&session.window(reopened.id)),
+        centred(&session, (520, 400)),
+        "orphaned child window must not overwrite the main window's saved size"
+    );
+}

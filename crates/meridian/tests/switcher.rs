@@ -211,16 +211,37 @@ fn the_glass_has_a_rim() {
     let _windows = three(&session);
     for dark in [true, false] {
         let shot = glass_switcher(&session, dark);
+        let shot_ref = &shot;
         let rim = |rows: std::ops::RangeInclusive<i32>, x: i32| {
-            let rows = rows.map(|y| lightness(shot.pixel(x, y)));
+            let rows = rows.map(|y| lightness(shot_ref.pixel(x, y)));
             if dark { rows.max() } else { rows.min() }.unwrap_or(0)
         };
         let past = |rim: i32, inside: i32| if dark { rim - inside } else { inside - rim };
-        let (rim_at, inside) = (rim(207..=208, 480), lightness(shot.pixel(480, 214)));
-        assert!(
-            past(rim_at, inside) > 15,
-            "the rim {rim_at}, inside {inside}, dark {dark}"
-        );
+        // Panel spans (148, 207) size 664x226 with radius 42 (28 * 1.5 default
+        // corner_scale): continuous 45-degree arcs sit at (160, 219) on the lit
+        // top-left corner and (799, 219) on the shadowed top-right, with pure
+        // interior padding past the 5 px rim band at (165, 224) and (794, 224).
+        let lit_arc = (160..=161)
+            .flat_map(|x| (219..=220).map(move |y| lightness(shot_ref.pixel(x, y))))
+            .max()
+            .unwrap_or(0);
+        let lit_inside = lightness(shot_ref.pixel(165, 224));
+        let off_arc = (798..=799)
+            .flat_map(|x| (219..=220).map(move |y| lightness(shot_ref.pixel(x, y))))
+            .min()
+            .unwrap_or(0);
+        let off_inside = lightness(shot_ref.pixel(794, 224));
+        if dark {
+            assert!(
+                lit_arc - lit_inside > 15,
+                "lit bevel arc {lit_arc}, inside {lit_inside}, dark {dark}"
+            );
+        } else {
+            assert!(
+                lit_arc >= lit_inside && off_inside - off_arc > 15 && lit_arc > off_arc + 15,
+                "lit {lit_arc} vs {lit_inside}, off {off_arc} vs {off_inside}, dark {dark}"
+            );
+        }
         // The highlight around the second picture is a pane of its own.
         let highlight = rim(218..=220, SECOND.0);
         let in_it = lightness(shot.pixel(SECOND.0, 224));

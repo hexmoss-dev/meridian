@@ -1045,7 +1045,7 @@ fn client(options: Solid, stream: UnixStream, heard: Option<Sender<Heard>>) {
         compositor: globals.bind(&handle, 4..=6, ()).expect("wl_compositor"),
         subcompositor: globals.bind(&handle, 1..=1, ()).ok(),
         shm: globals.bind(&handle, 1..=1, ()).expect("wl_shm"),
-        wm_base: globals.bind(&handle, 1..=6, ()).expect("xdg_wm_base"),
+        wm_base: globals.bind(&handle, 1..=7, ()).expect("xdg_wm_base"),
         decorations: globals.bind(&handle, 1..=1, ()).ok(),
         layers: globals.bind(&handle, 1..=4, ()).ok(),
         tearing: globals.bind(&handle, 1..=1, ()).ok(),
@@ -2250,6 +2250,24 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Client {
                                 | TiledBottom
                         )
                     });
+                let mut tiled = false;
+                let mut constrained = false;
+                for state in states.as_chunks::<4>().0.iter().filter_map(|&state| {
+                    xdg_toplevel::State::try_from(u32::from_ne_bytes(state)).ok()
+                }) {
+                    match state {
+                        xdg_toplevel::State::TiledLeft
+                        | xdg_toplevel::State::TiledRight
+                        | xdg_toplevel::State::TiledTop
+                        | xdg_toplevel::State::TiledBottom => tiled = true,
+                        xdg_toplevel::State::ConstrainedLeft
+                        | xdg_toplevel::State::ConstrainedRight
+                        | xdg_toplevel::State::ConstrainedTop
+                        | xdg_toplevel::State::ConstrainedBottom => constrained = true,
+                        _ => {}
+                    }
+                }
+                client.hear(Heard::ConfigureStates { tiled, constrained });
                 client.hear(Heard::Configured(width, height));
                 if held || !client.options.held_sizes_only {
                     client.windows[index].configured = Some((width, height));

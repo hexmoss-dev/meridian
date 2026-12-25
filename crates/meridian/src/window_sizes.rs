@@ -158,6 +158,7 @@ fn kept_key(app: &str, tag: &str) -> Option<String> {
 fn kept_app(window: &Window) -> Option<String> {
     if window.x11().is_some()
         || window.parent().is_some()
+        || window.orphaned
         || window.modal()
         || window.picture_in_picture
     {

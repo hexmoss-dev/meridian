@@ -26,7 +26,7 @@ use crate::{
     presentation::Presented,
     render::{lamp::Lamp, shadow::SliceIds, snapshot::Reshaped},
     scene::{self, Id},
-    tiling::{Fit, TILED, Tile},
+    tiling::{CONSTRAINED, Fit, TILED, Tile},
     titlebar::Titlebar,
     workspaces::WorkspaceId,
     xdg::{self, Toplevel},
@@ -202,6 +202,8 @@ pub struct Window {
     pub reshaped: Option<Reshaped>,
     /// Pre-reshape layout state awaiting snapshot capture in the frame pass.
     pub pending_reshape: Option<PendingReshape>,
+    /// A transient child whose top-level parent closed while it was open.
+    pub(crate) orphaned: bool,
     /// Whether maximizing is disallowed by this window's size limits on its output.
     pub(crate) no_maximize: bool,
     /// Cached seamless per-app refresh-rate cap resolved from window rules.
@@ -317,6 +319,7 @@ impl Window {
             lamp: None,
             reshaped: None,
             pending_reshape: None,
+            orphaned: false,
             no_maximize: false,
             refresh_cap: None,
         }
@@ -636,7 +639,15 @@ impl Window {
         if self.x11().is_some() && asked.is_none() {
             return true;
         }
-        asked == self.taken_size()
+        let taken = self.taken_size();
+        if asked == taken {
+            return true;
+        }
+        asked.is_none()
+            && self
+                .toplevel()
+                .and_then(Toplevel::told)
+                .is_some_and(|told| told.size == taken)
     }
 
     /// Where the frame goes once the client has taken the size last asked of
@@ -756,12 +767,14 @@ impl Window {
     /// it. True when any of that changed.
     pub fn tell_states(&self) -> bool {
         let tiled = self.gets_shadow();
+        let constrained = self.fitted();
         let told = [
             (XdgState::Maximized, self.maximized()),
             (XdgState::Fullscreen, self.fullscreen()),
         ]
         .into_iter()
-        .chain(TILED.map(|edge| (edge, tiled)));
+        .chain(TILED.map(|edge| (edge, tiled)))
+        .chain(CONSTRAINED.map(|edge| (edge, constrained)));
         let mut changed = false;
         for (told, on) in told {
             changed |= self.ask_state(told, on);

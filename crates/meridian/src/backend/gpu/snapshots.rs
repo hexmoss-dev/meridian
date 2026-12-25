@@ -321,18 +321,36 @@ impl Gpu {
         id: WindowId,
     ) -> Option<(Image, Rectangle<i32, Physical>)> {
         let scale = largest_scale(shell);
-        let window = shell.windows.iter_mut().find(|window| window.id == id)?;
-        let snapshot = Snapshot::alone(
-            &mut self.renderer,
-            &self.assets,
-            (&shell.desktop.look, &shell.typesetter),
-            window,
-            false,
-            scale,
-            (&shell.glazed, &shell.canvases, shell.desktop.app_optics),
-        )
+        let snapshot = if shell.desktop.glass {
+            let (glazed, canvases) = {
+                let (glazed, canvases) = glass_surfaces(shell, None);
+                (glazed.into_owned(), canvases.into_owned())
+            };
+            let optics = shell.desktop.app_optics;
+            let window = shell.windows.iter_mut().find(|window| window.id == id)?;
+            Snapshot::alone(
+                &mut self.renderer,
+                &self.assets,
+                (&shell.desktop.look, &shell.typesetter),
+                window,
+                false,
+                scale,
+                (&glazed, &canvases, optics),
+            )
+        } else {
+            let window = shell.windows.iter_mut().find(|window| window.id == id)?;
+            Snapshot::take(
+                &mut self.renderer,
+                &self.assets,
+                (&shell.desktop.look, &shell.typesetter),
+                window,
+                false,
+                scale,
+            )
+        }
         .inspect_err(|error| warn_gpu("could not picture a window", error))
         .ok()?;
+        let window = shell.windows.iter().find(|window| window.id == id)?;
         let frame = Rectangle::new(
             Point::<i32, Logical>::from((0, 0)) - snapshot.area().loc,
             window.frame().size,

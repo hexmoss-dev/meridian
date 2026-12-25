@@ -210,15 +210,6 @@ impl State {
             }
             return;
         }
-        let capabilities_changed = self.sync_window_capabilities(id);
-        // Glass a window takes on after it opened gives it its own shape.
-        if let Some(window) = self
-            .shell
-            .window(id)
-            .filter(|window| window.tell_states() || capabilities_changed)
-        {
-            window.configure();
-        }
         self.forget_floating(id);
         if let Some(window) = self
             .shell
@@ -231,6 +222,16 @@ impl State {
             self.shell.play_held_reshape(id);
         }
         self.keep_resize_anchor(id);
+        self.clear_stale_asked_size(id);
+        let capabilities_changed = self.sync_window_capabilities(id);
+        // Glass a window takes on after it opened gives it its own shape.
+        if let Some(window) = self
+            .shell
+            .window(id)
+            .filter(|window| window.tell_states() || capabilities_changed)
+        {
+            window.configure();
+        }
         self.keep_opened(id);
         self.overview_sync();
         let has_buffer = scene::is_mapped(root);
@@ -262,6 +263,24 @@ impl State {
             .is_some_and(|output| self.follows_refresh(&output));
         if should_frame_early_on_commit(in_front, tearing, following) {
             self.frame_early(false);
+        }
+    }
+
+    fn clear_stale_asked_size(&mut self, id: WindowId) {
+        if let Some(window) = self.shell.window(id).filter(|window| {
+            window.toplevel().is_some()
+                && !window.fitted()
+                && !window.resizing()
+                && !window.resize_configure
+                && window.resize_anchor.is_none()
+                && window.until_drawn.is_none()
+                && window.pending_reshape.is_none()
+                && window.caught_up()
+                && window
+                    .asked_size()
+                    .is_some_and(|asked| asked != window.geometry().size)
+        }) {
+            window.ask_size(None);
         }
     }
 
@@ -477,6 +496,7 @@ impl State {
             window.in_use = Animated::at(0.0);
             window.pending_reshape = None;
             window.resize_configure = false;
+            window.orphaned = false;
         }
         self.forget_hidden_window(id);
         self.overview_forget(id);

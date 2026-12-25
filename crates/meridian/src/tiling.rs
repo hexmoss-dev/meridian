@@ -31,6 +31,14 @@ pub const TILED: [XdgState; 4] = [
     XdgState::TiledTop,
     XdgState::TiledBottom,
 ];
+
+/// The states telling a v7 client its edges are constrained by compositor layout.
+pub const CONSTRAINED: [XdgState; 4] = [
+    XdgState::ConstrainedLeft,
+    XdgState::ConstrainedRight,
+    XdgState::ConstrainedTop,
+    XdgState::ConstrainedBottom,
+];
 const PREVIEW_INSET: f64 = 8.0;
 
 /// Where one of a tile's edges cuts across what the output leaves windows
