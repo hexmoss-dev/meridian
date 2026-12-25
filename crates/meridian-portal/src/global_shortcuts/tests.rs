@@ -1,10 +1,11 @@
 use meridian_config::groups::{self, AppShortcut, CustomShortcut};
+use meridian_loop::bus::error;
 
 use crate::portal::{self, Properties};
 
 use super::{
-    Asked, ConflictSource, Held, Proposed, accelerator_of, accelerators_match, asked_of,
-    propose_shortcuts, question_shortcuts, sync_held_accelerators,
+    Asked, ConflictSource, Held, MAX_SESSIONS, Proposed, accelerator_of, accelerators_match,
+    asked_of, propose_shortcuts, question_shortcuts, sync_held_accelerators, validate_create,
 };
 
 fn asked(id: &str, description: &str, trigger: &str) -> Asked {
@@ -390,4 +391,18 @@ fn stored_control_byte_in_config_does_not_panic_during_matching() {
     assert!(!accelerators_match("<Control>a\0b", "<Control>a"));
     assert!(!accelerators_match("", "<Control>a"));
     assert!(accelerators_match("<Primary><Shift>C", "<Shift><Control>c"));
+}
+
+#[test]
+fn validate_create_enforces_max_sessions_and_duplicate_paths() {
+    assert!(validate_create(0, false, "/session/0").is_ok());
+    assert!(validate_create(MAX_SESSIONS - 1, false, "/session/last").is_ok());
+
+    let (kind, _) =
+        validate_create(MAX_SESSIONS, false, "/session/over").expect_err("full table must fail");
+    assert_eq!(kind, error::LIMITS_EXCEEDED);
+
+    let (kind, _) = validate_create(MAX_SESSIONS, true, "/session/dup")
+        .expect_err("duplicate path must return InvalidArgs");
+    assert_eq!(kind, error::INVALID_ARGS);
 }

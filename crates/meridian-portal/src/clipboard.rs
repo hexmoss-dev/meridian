@@ -5,13 +5,14 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     os::fd::{AsFd, OwnedFd},
     rc::{Rc, Weak},
     time::Duration,
 };
 
 use futures_util::StreamExt;
+use wayland_client::Proxy;
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
     ext_data_control_offer_v1::ExtDataControlOfferV1,
@@ -71,6 +72,8 @@ const MAX_TRANSFERS: usize = 32;
 // Bounds MIME types offered per SetSelection call so a client cannot flood
 // the Wayland data source with arbitrary offers.
 const MAX_MIME_TYPES: usize = 64;
+// Bounds unclaimed Wayland data offers so abandoned announcements cannot grow unboundedly.
+const MAX_PENDING_OFFERS: usize = 64;
 // Closes unanswered clipboard transfer pipes so local pasting applications
 // receive EOF instead of blocking indefinitely.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -174,7 +177,7 @@ struct Inner {
     session: String,
     hand_on: futures_channel::mpsc::UnboundedSender<Event>,
     device: Option<ExtDataControlDeviceV1>,
-    pending_offers: Vec<ExtDataControlOfferV1>,
+    pending_offers: VecDeque<ExtDataControlOfferV1>,
     selection: Option<(ExtDataControlOfferV1, Vec<String>)>,
     source: Option<(u64, ExtDataControlSourceV1)>,
     generation: u64,
@@ -211,7 +214,7 @@ impl SharedClipboard {
             session: session.to_owned(),
             hand_on: events,
             device: Some(device),
-            pending_offers: Vec::new(),
+            pending_offers: VecDeque::new(),
             selection: None,
             source: None,
             generation: 0,
@@ -298,7 +301,15 @@ impl Inner {
         use ext_data_control_device_v1::Event as Device;
         use ext_data_control_source_v1::Event as Source;
         match heard {
-            Event::Device(Device::DataOffer { id }) => self.pending_offers.push(id),
+            Event::Device(Device::DataOffer { id }) => {
+                if let Some(stale) = push_pending_offer(&mut self.pending_offers, id) {
+                    self.wayland.offer_types(&stale);
+                    if stale.is_alive() {
+                        stale.destroy();
+                        self.wayland.flush();
+                    }
+                }
+            }
             Event::Device(Device::Selection { id }) => {
                 if let Some(offer) = &id {
                     self.pending_offers.retain(|held| held != offer);
@@ -461,3 +472,16 @@ impl Inner {
         OwnedObjectPath::try_from(self.session.clone()).expect("a session is at an object path")
     }
 }
+
+fn push_pending_offer<T>(pending: &mut VecDeque<T>, offer: T) -> Option<T> {
+    let evicted = if pending.len() >= MAX_PENDING_OFFERS {
+        pending.pop_front()
+    } else {
+        None
+    };
+    pending.push_back(offer);
+    evicted
+}
+
+#[cfg(test)]
+mod tests;
