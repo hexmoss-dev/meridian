@@ -154,6 +154,7 @@ impl State {
             || self.shell.performance.panel.is_some()
             || self.shell.cursor.animated()
             || self.backend.gpu().renderer.running()
+            || self.dock.has_pending_previews()
             || !self.waits.windows.is_empty()
             || !self.waits.idle.is_empty()
     }
@@ -273,7 +274,9 @@ impl State {
         // Before the toplevels, so a dock has the picture of a window
         // minimized before its handle says so.
         self.publish_dock();
-        self.publish_toplevels();
+        if !self.dock.has_pending_previews() {
+            self.publish_toplevels();
+        }
         self.publish_workspaces();
         self.tell_changes();
         self.eis_windows_changed();
