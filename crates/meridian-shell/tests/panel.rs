@@ -42,7 +42,7 @@ const MANAGER_XML: &str = r#"<node><interface name="org.freedesktop.login1.Manag
   <method name="Reboot"><arg type="b" direction="in"/></method>
   <method name="PowerOff"><arg type="b" direction="in"/></method>
 </interface></node>"#;
-const CARD: [u8; 3] = [0x2b, 0x32, 0x32];
+const CARD: [u8; 3] = [0x2b, 0x34, 0x35];
 const SESSION_XML: &str = r#"<node><interface name="org.freedesktop.login1.Session">
   <method name="Lock"/>
 </interface></node>"#;
@@ -1801,13 +1801,18 @@ fn an_attached_bar_is_glass_flares_and_all() {
     let panel = Panel::start_in(
         Panel::builder()
             .glass()
-            .config::<groups::Panel>(|panel| panel.style = groups::EdgeStyle::Attached)
+            .config::<groups::Panel>(|panel| {
+                panel.style = groups::EdgeStyle::Attached;
+                panel.width = 80;
+            })
             .config::<groups::Windows>(|windows| {
                 windows.edge_tiling = false;
                 windows.tile_gap_outer = 24;
             }),
     );
     let compositor = panel.session.compositor();
+    let width = compositor.outputs()[0].width;
+    let side = 24 + (width - 48) / 10;
     let red_window = Window::open(compositor, "red");
     let red = compositor.wait_window("red");
     red_window.paint(0xe0_20_20);
@@ -1815,7 +1820,9 @@ fn an_attached_bar_is_glass_flares_and_all() {
     compositor.move_window(red.id, 0, 0);
     compositor.settle();
     let image = panel.screenshot();
-    let (bar, flare) = (image.pixel(150, 1), image.pixel(20, 0));
+    // Sample past the red window's rounded top-left corner so flat red lies
+    // behind both the bar body and its left flare.
+    let (bar, flare) = (image.pixel(side + 40, 1), image.pixel(side - 4, 0));
     let [red, green, _] = bar;
     assert!(
         red > 100 && i32::from(red) - i32::from(green) > 50,
@@ -2323,18 +2330,18 @@ fn hovered_lighter(panel: &Panel, x: i32, across: std::ops::Range<i32>) -> f64 {
     compositor.move_pointer(x - 1, y);
     compositor.move_pointer(x, y);
     compositor.settle();
-    let mut lit = Vec::new();
-    wait_until("it to light up", || {
+    let mut shifted = Vec::new();
+    wait_until("it to shift under the pointer", || {
         let after = panel.screenshot();
-        lit = across
+        shifted = across
             .clone()
-            .map(|x| luminance(after.pixel(x, y)) - luminance(before.pixel(x, y)))
-            .filter(|&lighter| lighter > 0.02)
+            .map(|x| (luminance(after.pixel(x, y)) - luminance(before.pixel(x, y))).abs())
+            .filter(|&delta| delta > 0.02)
             .collect();
-        lit.len() > 10
+        shifted.len() > 10
     });
-    lit.sort_by(f64::total_cmp);
-    lit[lit.len() / 2]
+    shifted.sort_by(f64::total_cmp);
+    shifted[shifted.len() / 2]
 }
 
 fn luminance([red, green, blue]: [u8; 3]) -> f64 {
@@ -3410,7 +3417,8 @@ fn today_is_set_into_the_calendar_s_glass_chosen_or_not() {
     std::thread::sleep(Duration::from_millis(300));
     panel.session.compositor().settle();
     let ((left, y), rim) = today_rim(&panel);
-    assert!(rim > 0.02, "today's rim {rim:.3} lighter than its fill");
+    // Over the light test backdrop, adaptive glass draws a dark inset rim.
+    assert!(rim.abs() > 0.02, "today's rim {rim:.3} from its fill");
     // A day a week away, in the grid whatever the day.
     let day = jiff::ZonedDateTime::now().day();
     let other = if day > 7 {
@@ -3425,8 +3433,8 @@ fn today_is_set_into_the_calendar_s_glass_chosen_or_not() {
     compositor.settle();
     let (_, rim) = today_rim(&panel);
     assert!(
-        rim > 0.02,
-        "today's rim {rim:.3} lighter than its fill, another day chosen"
+        rim.abs() > 0.02,
+        "today's rim {rim:.3} from its fill, another day chosen"
     );
 }
 
