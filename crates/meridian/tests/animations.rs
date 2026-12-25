@@ -529,6 +529,91 @@ fn a_menu_fading_out_stays_with_its_window_under_one_raised_over_it() {
     assert!(!close_to(going, RED), "{going:02x?}");
 }
 
+#[test]
+fn a_passive_popup_mapping_does_not_cancel_a_closing_menu_fade() {
+    use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+
+    let session = Session::start();
+    let mut win = support::xdg::Window::new(session.connect(), "popup-fade", (400, 300), false);
+    win.listen_pointer();
+    let info = session.wait_window("popup-fade");
+    session.move_window(info.id, 100, 100);
+    session.settle();
+
+    // Grabbed menu sits at (100 + 20 + 10, 100 + 20) = (130, 120), 120x80.
+    let sample = (190, 160);
+    let behind = session.screenshot().pixel(sample.0, sample.1);
+    session.click(150, 150);
+    session.settle();
+    let serial = win.last_press_serial().expect("press serial");
+    let menu = win.popup_colored(
+        (20, 20, 10, 10),
+        (120, 80),
+        ConstraintAdjustment::empty(),
+        [0xf0, 0xf0, 0xf0, 0xff],
+        Some(serial),
+        None,
+    );
+    session.settle();
+    assert_color(&session.screenshot(), sample, MENU);
+
+    session.change_settings(|desktop| {
+        desktop.animations = Animations {
+            enabled: true,
+            speed: 0.1,
+            ..Animations::default()
+        };
+    });
+
+    // Closing the grabbed menu starts a Leaving fade; immediately mapping an
+    // ungrabbed passive popup on the same root keeps the fade visible.
+    win.close_popup(&menu);
+    let passive = win.popup_colored(
+        (260, 20, 10, 10),
+        (80, 40),
+        ConstraintAdjustment::empty(),
+        [0x20, 0x20, 0xe0, 0xff],
+        None,
+        None,
+    );
+    let after_passive = session.screenshot().pixel(sample.0, sample.1);
+    assert!(
+        !close_to(after_passive, behind),
+        "passive popup canceled closing menu fade: {after_passive:02x?} == {behind:02x?}"
+    );
+    win.close_popup(&passive);
+    session.settle();
+
+    // Mapping a replacement grabbed menu on the same root clears the previous
+    // menu's leaving fade at once.
+    session.click(150, 150);
+    session.settle();
+    let serial = win.last_press_serial().expect("second press serial");
+    let first = win.popup_colored(
+        (20, 20, 10, 10),
+        (120, 80),
+        ConstraintAdjustment::empty(),
+        [0xf0, 0xf0, 0xf0, 0xff],
+        Some(serial),
+        None,
+    );
+    session.settle();
+    assert_color(&session.screenshot(), sample, MENU);
+    win.close_popup(&first);
+    session.click(350, 150);
+    let next_serial = win.last_press_serial().expect("replacement press serial");
+    let second = win.popup_colored(
+        (260, 20, 10, 10),
+        (80, 40),
+        ConstraintAdjustment::empty(),
+        [0x20, 0xe0, 0x20, 0xff],
+        Some(next_serial),
+        None,
+    );
+    assert_color(&session.screenshot(), sample, behind);
+    win.close_popup(&second);
+}
+
 fn calm() -> Session {
     Session::configured(|config| {
         config.desktop.animations = Animations {
