@@ -365,3 +365,48 @@ fn emptying_trash_removes_owned_read_only_subdirectories() {
         "empty() must remove owned read-only subdirectories in trash"
     );
 }
+
+#[test]
+fn put_back_rejects_oversized_and_non_regular_trashinfo() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let drive = root.path().join("drive");
+    let trash = drive.join(".Trash-1000");
+    fs::create_dir_all(trash.join("files")).expect("files dir");
+    fs::create_dir_all(trash.join("info")).expect("info dir");
+
+    let oversized = trash.join("files/oversized");
+    fs::write(&oversized, "payload").expect("write item");
+    let header = "[Trash Info]\nPath=oversized\nDeletionDate=2026-11-27T12:00:00\n#";
+    let mut huge_info = String::with_capacity(64 * 1024 + 1);
+    huge_info.push_str(header);
+    huge_info.extend(std::iter::repeat_n('x', 64 * 1024 + 1 - header.len()));
+    assert_eq!(huge_info.len(), 64 * 1024 + 1);
+    fs::write(trash.join("info/oversized.trashinfo"), &huge_info).expect("write huge info");
+    let err = put_back(&oversized).expect_err("oversized trashinfo must fail");
+    assert!(
+        matches!(&err, Error::PutBack { source, .. } if source.kind() == io::ErrorKind::InvalidData),
+        "{err:?}"
+    );
+    assert!(oversized.exists() && !drive.join("oversized").exists());
+
+    let exact = trash.join("files/exact");
+    fs::write(&exact, "payload").expect("write exact item");
+    let exact_header = "[Trash Info]\nPath=exact\nDeletionDate=2026-11-27T12:00:00\n#";
+    let mut exact_info = String::with_capacity(64 * 1024);
+    exact_info.push_str(exact_header);
+    exact_info.extend(std::iter::repeat_n('x', 64 * 1024 - exact_header.len()));
+    assert_eq!(exact_info.len(), 64 * 1024);
+    fs::write(trash.join("info/exact.trashinfo"), &exact_info).expect("write exact info");
+    let restored = put_back(&exact).expect("exact limit trashinfo should succeed");
+    assert_eq!(restored, drive.join("exact"));
+
+    let special = trash.join("files/devnull");
+    fs::write(&special, "payload").expect("write special item");
+    symlink("/dev/null", trash.join("info/devnull.trashinfo")).expect("symlink devnull");
+    let special_err = put_back(&special).expect_err("non-regular trashinfo must fail");
+    assert!(
+        matches!(&special_err, Error::PutBack { source, .. } if source.kind() == io::ErrorKind::InvalidInput),
+        "{special_err:?}"
+    );
+    assert!(special.exists());
+}
