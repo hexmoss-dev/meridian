@@ -8,8 +8,11 @@ use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::{
     animation::{Kind, Motion, Pose},
-    compositor::{BufferAssignment, SurfaceAttributes, with_states},
-    geometry::{Logical, Rectangle, Size},
+    compositor::{
+        BufferAssignment, Role, SurfaceAttributes, SurfaceData, TraversalAction,
+        with_surface_tree_downward,
+    },
+    geometry::{Logical, Point, Rectangle, Size},
     render::snapshot::{Reshaped, Resized},
     state::State,
     window::{Window, WindowId},
@@ -201,40 +204,67 @@ fn incoming_content_size(window: &Window, client_scale: f64) -> Option<Size<i32,
         return None;
     }
     let root = window.wl_surface();
-    let root_size = with_states(root, |states| {
-        match crate::canvas::incoming_size(states) {
-            crate::canvas::IncomingSize::Shown(size) => {
-                return Some(scaled_logical(states, size, client_scale));
+    let mut root_mapped = false;
+    let mut bbox = Rectangle::default();
+    with_surface_tree_downward(
+        root,
+        &Point::default(),
+        |surface, states, parent| match incoming_surface_size(states, client_scale) {
+            Some(size) => {
+                let offset = if states.role == Some(Role::Subsurface) {
+                    states.location
+                } else {
+                    Point::default()
+                };
+                if surface == root {
+                    root_mapped = true;
+                }
+                let at = *parent + offset;
+                bbox = bbox.merge(Rectangle::new(at, size));
+                TraversalAction::DoChildren(at)
             }
-            crate::canvas::IncomingSize::Hidden => return None,
-            crate::canvas::IncomingSize::NoCanvas => {}
-        }
-        let attached = {
-            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-            let attrs = attributes.current();
-            match &attrs.buffer {
-                Some(BufferAssignment::Removed) => return None,
-                Some(BufferAssignment::NewBuffer(buffer)) => Some(
-                    crate::buffers::dimensions(buffer)?
-                        .to_logical(attrs.buffer_scale.max(1), attrs.buffer_transform),
-                ),
-                None => None,
-            }
-        };
-        match attached {
-            Some(buffer_size) => Some(scaled_logical(states, buffer_size, client_scale)),
-            None => crate::scene::view_of(states).map(|view| {
-                crate::viewporter::viewport_of(states)
-                    .size()
-                    .unwrap_or(view.dst)
-            }),
-        }
-    })?;
-    let bbox = Rectangle::from_size(root_size);
+            None => TraversalAction::SkipChildren,
+        },
+        |_, _, _| {},
+        |_, _, _| true,
+    );
+    if !root_mapped {
+        return None;
+    }
     let geometry = crate::xdg::geometry_of(root)
         .and_then(|geometry| geometry.intersection(bbox))
         .unwrap_or(bbox);
     Some(geometry.size)
+}
+
+fn incoming_surface_size(states: &SurfaceData, client_scale: f64) -> Option<Size<i32, Logical>> {
+    match crate::canvas::incoming_size(states) {
+        crate::canvas::IncomingSize::Shown(size) => {
+            return Some(scaled_logical(states, size, client_scale));
+        }
+        crate::canvas::IncomingSize::Hidden => return None,
+        crate::canvas::IncomingSize::NoCanvas => {}
+    }
+    let attached = {
+        let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+        let attrs = attributes.current();
+        match &attrs.buffer {
+            Some(BufferAssignment::Removed) => return None,
+            Some(BufferAssignment::NewBuffer(buffer)) => Some(
+                crate::buffers::dimensions(buffer)?
+                    .to_logical(attrs.buffer_scale.max(1), attrs.buffer_transform),
+            ),
+            None => None,
+        }
+    };
+    match attached {
+        Some(buffer_size) => Some(scaled_logical(states, buffer_size, client_scale)),
+        None => crate::scene::view_of(states).map(|view| {
+            crate::viewporter::viewport_of(states)
+                .size()
+                .unwrap_or(view.dst)
+        }),
+    }
 }
 
 fn scaled_logical(
@@ -252,3 +282,6 @@ fn scaled_logical(
             .to_i32_round()
         })
 }
+
+#[cfg(test)]
+mod tests;

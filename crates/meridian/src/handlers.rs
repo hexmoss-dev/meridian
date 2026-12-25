@@ -53,6 +53,7 @@ impl State {
         }
         let self_resize = unsynced_root
             .as_ref()
+            .filter(|&root| root == surface)
             .and_then(|root| self.prepare_self_resize(root, client_scale));
         // A synced subsurface's state is taken with its parent's commit,
         // where the walk from the window finds it.
@@ -305,3 +306,6 @@ fn brings_buffer(surface: &WlSurface) -> bool {
     );
     brings
 }
+
+#[cfg(test)]
+pub(crate) mod tests;
