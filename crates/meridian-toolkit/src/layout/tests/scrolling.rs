@@ -824,3 +824,88 @@ fn preserve_anchor_anchors_outermost_keyed_row_across_child_changes() {
         m11_y_before
     );
 }
+
+#[test]
+fn lazy_list_and_lazy_grid_virtualize_inside_sections_and_scrolled_page() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::{
+        App, Body, Context, Page,
+        preferences::{section, sections},
+        testing::AppDriver,
+    };
+
+    struct ScrolledSectionsApp {
+        built: Rc<Cell<usize>>,
+    }
+
+    impl App for ScrolledSectionsApp {
+        type Message = ();
+        fn update(&mut self, (): ()) {}
+        fn body(&self, _cx: &Context) -> Body<()> {
+            let built = Rc::clone(&self.built);
+            Body::page(Page::scrolled(sections([section("Tasks").content(
+                crate::lazy_list(5_000, 40.0, move |_| {
+                    built.set(built.get() + 1);
+                    empty().min_size(0.0, 40.0)
+                }),
+            )])))
+        }
+    }
+
+    let list_built = Rc::new(Cell::new(0_usize));
+    let count_list = Rc::clone(&list_built);
+    let list_view =
+        sections([
+            section("Tasks").content(crate::lazy_list(5_000, 40.0, move |_| {
+                count_list.set(count_list.get() + 1);
+                empty::<()>().min_size(0.0, 40.0)
+            })),
+        ])
+        .scrolled();
+    let mut list_node = laid_out(list_view, 600.0, 300.0);
+    assert!(
+        list_built.get() < 30,
+        "lazy_list inside sections().scrolled() must virtualize, materialized {} rows",
+        list_built.get()
+    );
+
+    if let crate::tree::Shown::Scroll(scrolled) = &mut list_node.shown {
+        scrolled.offset = 20_000.0;
+    }
+    let place = list_node.place;
+    list_node.allocate_root(place, &mut Typesetter::default());
+    assert!(
+        list_built.get() < 60,
+        "scrolling lazy_list inside sections() must build only newly visible rows, total {}",
+        list_built.get()
+    );
+
+    let grid_built = Rc::new(Cell::new(0_usize));
+    let count_grid = Rc::clone(&grid_built);
+    let grid_view =
+        sections([
+            section("Items").content(lazy_grid(4, 4_000, (100.0, 50.0), move |_| {
+                count_grid.set(count_grid.get() + 1);
+                empty::<()>()
+            })),
+        ])
+        .scrolled();
+    let _grid_node = laid_out(grid_view, 600.0, 300.0);
+    assert!(
+        grid_built.get() < 60,
+        "lazy_grid inside sections().scrolled() must virtualize, materialized {} cells",
+        grid_built.get()
+    );
+
+    let page_built = Rc::new(Cell::new(0_usize));
+    let _driver = AppDriver::with_size(600.0, 300.0, |_| ScrolledSectionsApp {
+        built: Rc::clone(&page_built),
+    });
+    assert!(
+        page_built.get() < 30,
+        "lazy_list inside Page::scrolled(sections(...)) must virtualize, materialized {} rows",
+        page_built.get()
+    );
+}
