@@ -35,6 +35,7 @@ fn sources(dir: &Path) -> Vec<(String, Vec<u8>)> {
             path.extension().is_some_and(|extension| {
                 ["vert", "frag", "rs"].contains(&&*extension.to_string_lossy())
             }) && !path.ends_with("bindings.rs")
+                && !path.ends_with("tests.rs")
         })
         .map(|path| {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
