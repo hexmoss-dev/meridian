@@ -194,6 +194,8 @@ pub enum Heard {
         tiled: bool,
         constrained: bool,
     },
+    /// Whether the toplevel configure included `xdg_toplevel::State::Suspended`.
+    Suspended(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]

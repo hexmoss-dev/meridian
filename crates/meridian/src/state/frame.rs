@@ -388,6 +388,7 @@ impl State {
         self.shell.find_covering();
         self.tell_covered_layers();
         let now = Instant::now();
+        self.sync_suspended(now);
         self.last_frame = advance_frame_grid(self.last_frame, now, self.refresh());
         let scale = self
             .shell
@@ -483,6 +484,7 @@ impl State {
             self.tty_refresh_policy();
         }
         self.settle_canvases(settled);
+        self.sync_suspended(settled);
         let showing = self.backend.showing();
         let live = showing && self.draw_live_pictures();
         self.tell_outputs();

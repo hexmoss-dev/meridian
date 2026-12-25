@@ -181,6 +181,10 @@ impl Toplevel {
         self.object().is_some() && self.wl_surface().is_alive()
     }
 
+    pub fn version(&self) -> u32 {
+        self.object().as_ref().map_or(0, Resource::version)
+    }
+
     pub fn title(&self) -> Option<String> {
         self.inner().title.clone()
     }
