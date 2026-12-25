@@ -140,6 +140,28 @@ fn read_entries(connection: &zbus::blocking::Connection) -> Result<Vec<String>, 
     reply.body().deserialize()
 }
 
+fn action_enabled(session: &Session, action: &str) -> bool {
+    let connection = session.session_bus().connect();
+    let reply = connection
+        .call_method(
+            Some("org.hexmoss.meridian.Shell"),
+            "/org/hexmoss/meridian/Shell",
+            Some("org.gtk.Actions"),
+            "Describe",
+            &(action,),
+        )
+        .expect("Describe on org.gtk.Actions");
+    let (enabled, _, _): (
+        bool,
+        zbus::zvariant::Signature,
+        Vec<zbus::zvariant::OwnedValue>,
+    ) = reply
+        .body()
+        .deserialize()
+        .expect("org.gtk.Actions Describe reply");
+    enabled
+}
+
 #[test]
 fn only_the_on_screen_keyboard_is_told_what_was_copied() {
     let history = History::start();
@@ -375,9 +397,13 @@ fn with_the_history_off_nothing_copied_is_read_or_kept() {
     wait_until("what was kept forgotten", || {
         entries(&history.session).is_empty()
     });
+    assert!(!action_enabled(&history.session, "clipboard-history"));
     history.assert_stays_closed_after_copy("while off", "opened while off");
 
     history.set_history(true);
+    wait_until("clipboard history enabled", || {
+        action_enabled(&history.session, "clipboard-history")
+    });
     history.open();
     history.keys(&["Escape"]);
     wait_until("the history closed", || !history.shown());

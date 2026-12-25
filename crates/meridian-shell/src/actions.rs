@@ -14,7 +14,8 @@ use zbus::{
     Connection, MessageStream,
     fdo::{DBusProxy, RequestNameFlags, RequestNameReply},
     message::{Message, Type},
-    zvariant::OwnedValue,
+    names::MemberName,
+    zvariant::{OwnedValue, Signature},
 };
 
 pub const NAME: &str = "org.hexmoss.meridian.Shell";
@@ -23,6 +24,10 @@ const INTROSPECTION: &str = r#"<node><interface name="org.gtk.Actions">
   <method name="Activate">
     <arg type="s" direction="in"/><arg type="av" direction="in"/>
     <arg type="a{sv}" direction="in"/>
+  </method>
+  <method name="Describe">
+    <arg type="s" direction="in"/>
+    <arg type="(bgav)" direction="out"/>
   </method>
 </interface></node>"#;
 
@@ -176,6 +181,16 @@ impl Actions {
     }
 
     fn call_action(&self, call: &Message) -> Result<Return, Refusal> {
+        let header = call.header();
+        let method = header.member().map(MemberName::as_str).unwrap_or_default();
+        match method {
+            "Activate" => self.activate_call(call),
+            "Describe" => self.describe_call(call),
+            _ => Err((bus::error::UNKNOWN_METHOD, format!("no method {method}"))),
+        }
+    }
+
+    fn activate_call(&self, call: &Message) -> Result<Return, Refusal> {
         let (name, mut values, _) =
             bus::args::<(String, Vec<OwnedValue>, HashMap<String, OwnedValue>)>(call)?;
         let parameter = {
@@ -196,6 +211,27 @@ impl Actions {
         };
         self.activate(&name, parameter);
         Ok(Return::empty())
+    }
+
+    fn describe_call(&self, call: &Message) -> Result<Return, Refusal> {
+        let (name,) = bus::args::<(String,)>(call)?;
+        let (enabled, parameter) = {
+            let actions = self.0.actions.borrow();
+            let action = actions
+                .get(&name)
+                .ok_or_else(|| (bus::error::INVALID_ARGS, format!("no action {name}")))?;
+            (action.enabled, action.parameter)
+        };
+        let signature = match parameter {
+            Some(signature) => Signature::try_from(signature)
+                .expect("registered action parameter signatures are valid D-Bus signatures"),
+            None => Signature::Unit,
+        };
+        Ok(Return::with(((
+            enabled,
+            signature,
+            Vec::<OwnedValue>::new(),
+        ),)))
     }
 }
 
