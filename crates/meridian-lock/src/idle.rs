@@ -4,7 +4,7 @@
 //! compositor turns the displays on again at the first input on its own.
 //!
 //! It also follows whether every display is dark, whatever turned them
-//! off. This keeps a Wayland connection of its own beside GTK's.
+//! off.
 
 use std::{cell::RefCell, io::ErrorKind, os::fd::AsFd, rc::Rc};
 

@@ -6,6 +6,9 @@ use zbus::fdo::{self, RequestNameFlags};
 
 const NAME: &str = "org.hexmoss.meridian.Lock";
 const PATH: &str = "/org/hexmoss/meridian/Lock";
+/// Caps concurrent D-Bus callers waiting on unlock so a runaway client
+/// cannot grow the request channel or waiter queue without bound.
+pub const MAX_WAITING_LOCK_CALLERS: usize = 64;
 
 /// What a start of meridian-lock asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,10 +18,12 @@ pub enum Asked {
 }
 
 /// Why a request to the running `meridian-lock` instance failed.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InstanceError {
     #[error("meridian-lock is already running")]
     AlreadyRunning,
+    #[error("too many callers are waiting for unlock")]
+    LimitsExceeded,
     #[error("{0}")]
     Failed(String),
 }
@@ -93,14 +98,24 @@ impl Lock {
     async fn ask(&self, asked: Asked) -> fdo::Result<()> {
         let (answer, answered) = async_channel::bounded(1);
         let ended = || fdo::Error::Failed("meridian-lock ended".to_owned());
+        let too_many =
+            || fdo::Error::LimitsExceeded("too many callers are waiting for unlock".to_owned());
         self.requests
-            .send(Request { asked, answer })
-            .await
-            .map_err(|_| ended())?;
+            .try_send(Request { asked, answer })
+            .map_err(|error| match error {
+                async_channel::TrySendError::Full(_) => too_many(),
+                async_channel::TrySendError::Closed(_) => ended(),
+            })?;
         answered
             .recv()
             .await
             .map_err(|_| ended())?
-            .map_err(|error| fdo::Error::Failed(error.to_string()))
+            .map_err(|error| match error {
+                InstanceError::LimitsExceeded => too_many(),
+                error => fdo::Error::Failed(error.to_string()),
+            })
     }
 }
+
+#[cfg(test)]
+mod tests;

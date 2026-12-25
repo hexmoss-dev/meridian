@@ -95,3 +95,49 @@ fn sleep_prep_handles_already_locked_or_already_dark_and_woke() {
     assert!(!prep.lock_done());
     assert!(!prep.blank_done());
 }
+
+#[test]
+fn lock_for_caps_waiting_callers_and_reclaims_closed_waiters() {
+    use std::cell::{Cell, RefCell};
+
+    use super::{InstanceError, Locker, MAX_WAITING_LOCK_CALLERS};
+
+    let locker = Locker {
+        bus: None,
+        screen: RefCell::default(),
+        daemon: RefCell::default(),
+        waiting: RefCell::default(),
+        locked: Cell::new(false),
+        sleep_prep: RefCell::default(),
+        sleep_blank_wait: RefCell::default(),
+        exit_status: Cell::new(0),
+    };
+
+    let mut receivers = Vec::with_capacity(MAX_WAITING_LOCK_CALLERS);
+    for _ in 0..MAX_WAITING_LOCK_CALLERS {
+        let (tx, rx) = async_channel::bounded(1);
+        locker.lock_for(Some(tx));
+        assert!(rx.try_recv().is_err());
+        receivers.push(rx);
+    }
+    assert_eq!(locker.waiting.borrow().len(), MAX_WAITING_LOCK_CALLERS);
+
+    let (overflow_tx, overflow_rx) = async_channel::bounded(1);
+    locker.lock_for(Some(overflow_tx));
+    assert_eq!(
+        overflow_rx.try_recv(),
+        Ok(Err(InstanceError::LimitsExceeded)),
+        "65th waiting lock caller must be rejected immediately with LimitsExceeded"
+    );
+    assert_eq!(locker.waiting.borrow().len(), MAX_WAITING_LOCK_CALLERS);
+
+    // Dropping one disconnected caller frees its slot for a new caller.
+    drop(receivers.pop());
+    let (reclaimed_tx, reclaimed_rx) = async_channel::bounded(1);
+    locker.lock_for(Some(reclaimed_tx));
+    assert!(
+        reclaimed_rx.try_recv().is_err(),
+        "reclaimed slot must accept a new waiting caller"
+    );
+    assert_eq!(locker.waiting.borrow().len(), MAX_WAITING_LOCK_CALLERS);
+}

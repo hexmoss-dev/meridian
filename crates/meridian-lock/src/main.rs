@@ -44,7 +44,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (requesting, requests) = async_channel::unbounded();
+    let (requesting, requests) = async_channel::bounded(instance::MAX_WAITING_LOCK_CALLERS);
     let bus = match zbus::block_on(instance::serve(requesting)) {
         Ok(Served::Owner(bus)) => Some(bus),
         Ok(Served::Running(bus)) => {
