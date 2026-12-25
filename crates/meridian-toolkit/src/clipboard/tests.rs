@@ -1,9 +1,16 @@
 use std::{
     cell::RefCell,
+    os::fd::OwnedFd,
     time::{Duration, Instant},
 };
 
-use super::*;
+use rustix::io::Errno;
+use zeroize::Zeroizing;
+
+use super::{
+    pipe::{MAX_CONCURRENT_READS, append_bounded},
+    *,
+};
 
 #[test]
 fn copied_files_round_trip() {

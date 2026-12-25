@@ -19,40 +19,39 @@
 //! }
 //! ```
 
+mod dispatch;
+mod pipe;
+mod primary;
+
 use std::{
     cell::Cell,
     collections::VecDeque,
-    os::fd::{AsFd, OwnedFd},
+    os::fd::AsFd,
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
 };
 
-use rustix::{
-    fs::OFlags,
-    io::Errno,
-    pipe::{PipeFlags, pipe_with},
-};
+use rustix::pipe::{PipeFlags, pipe_with};
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, WEnum,
+    Proxy, QueueHandle,
     backend::ObjectId,
     protocol::{
-        wl_data_device::{self, WlDataDevice},
+        wl_data_device::WlDataDevice,
         wl_data_device_manager::{DndAction, WlDataDeviceManager},
-        wl_data_offer::{self, WlDataOffer},
-        wl_data_source::{self, WlDataSource},
+        wl_data_offer::WlDataOffer,
+        wl_data_source::WlDataSource,
         wl_seat::WlSeat,
     },
 };
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
-    zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
-    zwp_primary_selection_offer_v1::{self, ZwpPrimarySelectionOfferV1},
-    zwp_primary_selection_source_v1::{self, ZwpPrimarySelectionSourceV1},
+    zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
+    zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
+    zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
 };
-use zeroize::Zeroizing;
 
+use self::pipe::{ActiveRead, MAX_RECEIVED_BYTES, push_active_read, read_pipe};
 use crate::{
-    carry,
     display::{Display, Heard},
     entry::Secret,
     seat::{self, Input},
@@ -62,23 +61,6 @@ use crate::{
 pub(crate) const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 
 pub(crate) const COPIED_FILES: &str = "x-special/gnome-copied-files";
-
-const CHUNK: usize = 4096;
-/// How much of a paste is read per loop wake before yielding back to the
-/// loop: one Linux default pipe buffer keeps normal pastes in a single turn
-/// while preventing a non-stop sender from starving input.
-const MAX_PER_WAKE: usize = 64 * 1024;
-// Matches the 64 MiB encoded image limit so clipboard screenshots fit while
-// bounding memory against a peer that streams indefinitely.
-const MAX_RECEIVED_BYTES: usize = 64 * 1024 * 1024;
-// Caps simultaneous in-flight clipboard pipe reads so concurrent text/image/file
-// queries do not cancel each other while preventing unbounded fd retention.
-const MAX_CONCURRENT_READS: usize = 16;
-
-struct ActiveRead {
-    done: Rc<Cell<bool>>,
-    _source: meridian_loop::Source,
-}
 
 /// Files held on the clipboard: their URIs and whether the operation is a
 /// cut (false for copy).
@@ -156,12 +138,6 @@ pub(crate) fn text_of(offer: &WlDataOffer) -> Option<&'static str> {
     let offered = offer.data::<Mutex<Offered>>()?;
     let offered = offered.lock().unwrap_or_else(PoisonError::into_inner);
     first_text_type(&offered.types)
-}
-
-fn primary_text_of(offer: &ZwpPrimarySelectionOfferV1) -> Option<&'static str> {
-    let offered = offer.data::<Mutex<Vec<String>>>()?;
-    let offered = offered.lock().unwrap_or_else(PoisonError::into_inner);
-    first_text_type(&offered)
 }
 
 fn image_of(offer: &WlDataOffer) -> Option<String> {
@@ -264,19 +240,6 @@ impl Display {
         }));
     }
 
-    pub(crate) fn paste_primary(&self) {
-        let weak = Rc::downgrade(&self.0);
-        self.read_primary_text(move |text| {
-            let Some(text) = text else {
-                return;
-            };
-            let Some(shared) = weak.upgrade() else {
-                return;
-            };
-            Display(shared).pasted(text.as_bytes());
-        });
-    }
-
     pub(crate) fn receive(
         &self,
         offer: &WlDataOffer,
@@ -311,14 +274,6 @@ impl Display {
         let evicted = {
             let mut heard = self.shared().heard.borrow_mut();
             push_active_read(&mut heard.clipboard.reading, reading)
-        };
-        drop(evicted);
-    }
-
-    fn push_primary_reading(&self, reading: Option<ActiveRead>) {
-        let evicted = {
-            let mut heard = self.shared().heard.borrow_mut();
-            push_active_read(&mut heard.clipboard.primary_reading, reading)
         };
         drop(evicted);
     }
@@ -437,85 +392,6 @@ impl Display {
             });
         self.push_reading(reading.map(|source| ActiveRead {
             done: done_flag,
-            _source: source,
-        }));
-    }
-
-    /// Puts `text` on the primary selection, as the press or key last struck asks.
-    pub fn copy_primary(&self, text: impl Into<String>) {
-        let text = text.into();
-        let Some((_, serial)) = self.last_input() else {
-            #[cfg(debug_assertions)]
-            tracing::warn!(
-                "Display::copy_primary ignored because no pointer or keyboard input serial has been received yet"
-            );
-            return;
-        };
-        let shared = self.shared();
-        let mut heard = shared.heard.borrow_mut();
-        let bytes: Arc<[u8]> = Arc::from(text.as_bytes());
-        heard.clipboard.primary_own_text = Some(text);
-        let (Some(manager), Some(device)) = (
-            heard.clipboard.primary_manager.clone(),
-            heard.clipboard.primary_device.clone(),
-        ) else {
-            return;
-        };
-        let source = manager.create_source(&shared.handle, bytes);
-        for mime in TEXT {
-            source.offer(mime.to_owned());
-        }
-        device.set_selection(Some(&source), serial);
-        if let Some(old) = heard.clipboard.primary_source.replace(source) {
-            old.destroy();
-        }
-        drop(heard);
-        self.flush();
-    }
-
-    /// Whether the primary selection currently offers plain text.
-    pub fn has_primary_text(&self) -> bool {
-        let heard = self.shared().heard.borrow();
-        heard.clipboard.primary_own_text.is_some()
-            || heard
-                .clipboard
-                .primary_offer
-                .as_ref()
-                .is_some_and(|offer| primary_text_of(offer).is_some())
-    }
-
-    /// Reads plain text from the primary selection, calling `done` once it arrives.
-    pub fn read_primary_text(&self, done: impl FnOnce(Option<String>) + 'static) {
-        let shared = self.shared();
-        let (own, offer) = {
-            let heard = shared.heard.borrow();
-            (
-                heard.clipboard.primary_own_text.clone(),
-                heard.clipboard.primary_offer.clone(),
-            )
-        };
-        if let Some(text) = own {
-            done(Some(text));
-            return;
-        }
-        let Some((offer, mime)) =
-            offer.and_then(|offer| primary_text_of(&offer).map(|mime| (offer, mime)))
-        else {
-            done(None);
-            return;
-        };
-        let finished = Rc::new(Cell::new(false));
-        let mark = Rc::clone(&finished);
-        let reading = self.receive_pipe(
-            |fd| offer.receive(mime.to_owned(), fd),
-            "primary selection",
-            move |_, bytes| {
-                mark.set(true);
-                done(bytes.map(decode_utf8));
-            },
-        );
-        self.push_primary_reading(reading.map(|source| ActiveRead {
-            done: finished,
             _source: source,
         }));
     }
@@ -653,31 +529,6 @@ impl Display {
     }
 }
 
-fn push_active_read(
-    queue: &mut VecDeque<ActiveRead>,
-    reading: Option<ActiveRead>,
-) -> Vec<ActiveRead> {
-    let mut dropped = Vec::new();
-    let mut kept = VecDeque::with_capacity(queue.len() + usize::from(reading.is_some()));
-    for active in queue.drain(..) {
-        if active.done.get() {
-            dropped.push(active);
-        } else {
-            kept.push_back(active);
-        }
-    }
-    if let Some(reading) = reading {
-        while kept.len() >= MAX_CONCURRENT_READS {
-            if let Some(oldest) = kept.pop_front() {
-                dropped.push(oldest);
-            }
-        }
-        kept.push_back(reading);
-    }
-    *queue = kept;
-    dropped
-}
-
 fn decode_utf8(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
@@ -739,254 +590,6 @@ fn parse_uri_list(text: &str) -> Option<ClipboardFiles> {
         .map(str::to_owned)
         .collect();
     (!uris.is_empty()).then_some(ClipboardFiles { uris, cut: false })
-}
-
-struct PendingRead<F: FnOnce(Option<&[u8]>)> {
-    done: Option<F>,
-}
-
-impl<F: FnOnce(Option<&[u8]>)> PendingRead<F> {
-    fn new(done: F) -> Self {
-        Self { done: Some(done) }
-    }
-
-    fn finish(&mut self, bytes: Option<&[u8]>) {
-        if let Some(done) = self.done.take() {
-            done(bytes);
-        }
-    }
-}
-
-impl<F: FnOnce(Option<&[u8]>)> Drop for PendingRead<F> {
-    fn drop(&mut self) {
-        self.finish(None);
-    }
-}
-
-fn read_pipe(
-    read: OwnedFd,
-    name: &str,
-    max_bytes: usize,
-    done: impl FnOnce(Option<&[u8]>) + 'static,
-) -> Option<meridian_loop::Source> {
-    let mut pending = PendingRead::new(done);
-    // Only this end: the other is the app's that offers it.
-    if let Err(error) = rustix::fs::fcntl_setfl(&read, OFlags::NONBLOCK) {
-        tracing::warn!("cannot read a {name} as it comes: {error}");
-        return None;
-    }
-    let waited = match read.try_clone() {
-        Ok(waited) => waited,
-        Err(error) => {
-            tracing::warn!("cannot read a {name} as it comes: {error}");
-            return None;
-        }
-    };
-    let mut taken = Zeroizing::new(Vec::new());
-    let name = name.to_owned();
-    let source = meridian_loop::readable(waited, move || {
-        let mut chunk = Zeroizing::new([0; CHUNK]);
-        let mut read_this_wake = 0;
-        let read_out = loop {
-            match rustix::io::read(&read, &mut chunk[..]) {
-                Ok(0) => break true,
-                Ok(count) => {
-                    if !append_bounded(&mut taken, &chunk[..count], max_bytes) {
-                        tracing::warn!("{name} exceeded the {max_bytes}-byte limit");
-                        break false;
-                    }
-                    read_this_wake += count;
-                    if read_this_wake >= MAX_PER_WAKE {
-                        return true;
-                    }
-                }
-                Err(Errno::AGAIN) => return true,
-                Err(Errno::INTR) => {}
-                Err(error) => {
-                    tracing::warn!("cannot read the {name}: {error}");
-                    break false;
-                }
-            }
-        };
-        pending.finish(read_out.then_some(&taken[..]));
-        false
-    });
-    source
-        .inspect_err(|error| tracing::warn!("cannot read a paste as it comes: {error}"))
-        .ok()
-}
-
-fn append_bounded(pasted: &mut Zeroizing<Vec<u8>>, bytes: &[u8], limit: usize) -> bool {
-    let Some(needed) = pasted.len().checked_add(bytes.len()) else {
-        return false;
-    };
-    if needed > limit {
-        return false;
-    }
-    if pasted.capacity() - pasted.len() < bytes.len() {
-        let capacity = needed
-            .checked_next_power_of_two()
-            .map_or(limit, |grown| grown.min(limit));
-        let mut grown = Zeroizing::new(Vec::with_capacity(capacity));
-        grown.extend_from_slice(pasted);
-        *pasted = grown;
-    }
-    pasted.extend_from_slice(bytes);
-    true
-}
-
-wayland_client::delegate_noop!(Heard: ignore WlDataDeviceManager);
-
-impl Dispatch<WlDataDevice, ()> for Heard {
-    fn event(
-        heard: &mut Self,
-        _: &WlDataDevice,
-        event: wl_data_device::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_data_device::Event::Selection { id } = event {
-            if id.is_none() {
-                heard.clipboard.own_text = None;
-                heard.clipboard_files_lost |= heard.clipboard.own_files.take().is_some();
-            }
-            if let Some(offer) = std::mem::replace(&mut heard.clipboard.offer, id) {
-                offer.destroy();
-            }
-        } else {
-            carry::heard(heard, event);
-        }
-    }
-
-    wayland_client::event_created_child!(Heard, WlDataDevice, [
-        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, Mutex::default()),
-    ]);
-}
-
-impl Dispatch<WlDataOffer, Mutex<Offered>> for Heard {
-    fn event(
-        _: &mut Self,
-        _: &WlDataOffer,
-        event: wl_data_offer::Event,
-        offered: &Mutex<Offered>,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let mut offered = offered.lock().unwrap_or_else(PoisonError::into_inner);
-        match event {
-            wl_data_offer::Event::Offer { mime_type } => offered.types.push(mime_type),
-            wl_data_offer::Event::Action {
-                dnd_action: WEnum::Value(action),
-            } => offered.action = action,
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<WlDataSource, Copied> for Heard {
-    fn event(
-        heard: &mut Self,
-        source: &WlDataSource,
-        event: wl_data_source::Event,
-        copied: &Copied,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            wl_data_source::Event::Send { mime_type, fd } => {
-                let bytes = match copied {
-                    Copied::Text(text) => Arc::clone(text),
-                    Copied::Files(files) if mime_type == COPIED_FILES => {
-                        format_copied_files(files).into_bytes().into()
-                    }
-                    Copied::Files(files) if mime_type == FILES => {
-                        format_uri_list(&files.uris).into_bytes().into()
-                    }
-                    Copied::Files(files) => files_as_text(&files.uris).into_bytes().into(),
-                };
-                meridian_loop::write_fd(fd, bytes);
-            }
-            wl_data_source::Event::Cancelled => {
-                if heard.clipboard.source.as_ref() == Some(source) {
-                    heard.clipboard.source = None;
-                    heard.clipboard.own_text = None;
-                    heard.clipboard_files_lost |= heard.clipboard.own_files.take().is_some();
-                }
-                source.destroy();
-            }
-            _ => {}
-        }
-    }
-}
-
-wayland_client::delegate_noop!(Heard: ignore ZwpPrimarySelectionDeviceManagerV1);
-
-impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for Heard {
-    fn event(
-        heard: &mut Self,
-        _: &ZwpPrimarySelectionDeviceV1,
-        event: zwp_primary_selection_device_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let zwp_primary_selection_device_v1::Event::Selection { id } = event {
-            if id.is_none() {
-                heard.clipboard.primary_own_text = None;
-            }
-            if let Some(offer) = std::mem::replace(&mut heard.clipboard.primary_offer, id) {
-                offer.destroy();
-            }
-        }
-    }
-
-    wayland_client::event_created_child!(Heard, ZwpPrimarySelectionDeviceV1, [
-        zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => (ZwpPrimarySelectionOfferV1, Mutex::default()),
-    ]);
-}
-
-impl Dispatch<ZwpPrimarySelectionOfferV1, Mutex<Vec<String>>> for Heard {
-    fn event(
-        _: &mut Self,
-        _: &ZwpPrimarySelectionOfferV1,
-        event: zwp_primary_selection_offer_v1::Event,
-        offered: &Mutex<Vec<String>>,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let zwp_primary_selection_offer_v1::Event::Offer { mime_type } = event {
-            offered
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(mime_type);
-        }
-    }
-}
-
-impl Dispatch<ZwpPrimarySelectionSourceV1, Arc<[u8]>> for Heard {
-    fn event(
-        heard: &mut Self,
-        source: &ZwpPrimarySelectionSourceV1,
-        event: zwp_primary_selection_source_v1::Event,
-        text: &Arc<[u8]>,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwp_primary_selection_source_v1::Event::Send { fd, .. } => {
-                meridian_loop::write_fd(fd, Arc::clone(text));
-            }
-            zwp_primary_selection_source_v1::Event::Cancelled => {
-                if heard.clipboard.primary_source.as_ref() == Some(source) {
-                    heard.clipboard.primary_source = None;
-                    heard.clipboard.primary_own_text = None;
-                }
-                source.destroy();
-            }
-            _ => {}
-        }
-    }
 }
 
 #[cfg(test)]
