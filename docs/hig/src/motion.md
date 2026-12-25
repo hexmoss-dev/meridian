@@ -25,7 +25,7 @@ and narrowing with it, as told in
 pills materialize in place with a scaled fade on the quick spring while the
 floating bottom bar slides and fades from the bottom edge on the swift spring,
 and content-fitted sidebars spring back after item removals on the swift spring
-(switching to in-place crossfades or immediate snaps under reduced motion). Corner-size changes
+(switching to in-place crossfades or immediate snaps under reduced motion). When a floating window resizes itself programmatically, its frame and centered origin glide on the swift spring from a single commit while keeping anchored content unstretched, unveiling added area on expand and tucking away the previous picture on collapse, and snapping immediately under reduced motion. Corner-size changes
 morph smoothly on the GPU without freezing the screen, and grid or form-row
 reflows glide on springs across discrete resizes while continuous pointer
 resize drags stay snapped.

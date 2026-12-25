@@ -4,10 +4,13 @@
 mod focus;
 mod layout;
 mod placement;
+mod resize;
 
 use std::time::Instant;
 
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
+
+pub(crate) use self::resize::PendingSelfResize;
 
 #[cfg(test)]
 use self::focus::signal_kill;
@@ -183,7 +186,11 @@ impl State {
         self.tty_refresh_policy();
     }
 
-    pub(crate) fn toplevel_committed(&mut self, root: &WlSurface) {
+    pub(crate) fn toplevel_committed(
+        &mut self,
+        root: &WlSurface,
+        self_resize: Option<PendingSelfResize>,
+    ) {
         let Some(window) = self
             .shell
             .windows
@@ -222,6 +229,10 @@ impl State {
             self.shell.play_held_reshape(id);
         }
         self.keep_resize_anchor(id);
+        let compositor_asked_size = self
+            .shell
+            .window(id)
+            .is_some_and(|window| window.asked_size() == Some(window.geometry().size));
         self.clear_stale_asked_size(id);
         let capabilities_changed = self.sync_window_capabilities(id);
         // Glass a window takes on after it opened gives it its own shape.
@@ -238,6 +249,11 @@ impl State {
         match (was_mapped, has_buffer) {
             (false, true) => self.map(id),
             (true, false) => self.unmap(id),
+            (true, true) if !compositor_asked_size => {
+                if let Some(pending) = self_resize {
+                    self.finish_self_resize(pending);
+                }
+            }
             _ => {}
         }
         let (in_front, tearing) =
@@ -495,6 +511,7 @@ impl State {
             window.activated = false;
             window.in_use = Animated::at(0.0);
             window.pending_reshape = None;
+            window.resized = None;
             window.resize_configure = false;
             window.orphaned = false;
         }

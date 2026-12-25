@@ -155,7 +155,11 @@ impl Painter<'_> {
                 if !popups.is_empty() {
                     let mut pose = window.pose(self.now);
                     pose.alpha *= window.opacity;
-                    let framing = Framing::new(window, pose, self.live_corner_scale);
+                    let framing = if window.motion.is_some_and(|motion| motion.is_resize()) {
+                        Framing::unstretched(window, pose, self.live_corner_scale)
+                    } else {
+                        Framing::new(window, pose, self.live_corner_scale)
+                    };
                     let posing = window_posing(self.place, &framing);
                     let origin = window.content_origin();
                     for (popup, popup_offset) in popups {

@@ -806,3 +806,345 @@ fn magic_lamp_behind_window_sidebar_reflects_live_backdrop_changes_mid_animation
         "warped opaque green page must stay unchanged after backdrop swap: {blue_page:?}"
     );
 }
+
+fn paint_self_resize_canvas(
+    win: &mut support::canvas::Painted,
+    width: u32,
+    height: u32,
+    with_drawer: bool,
+) {
+    use std::num::NonZeroU32;
+
+    use meridian_canvas::{Edit, Group, NodeData, NodeId, Rect, Rectangle};
+
+    let node_id = |n: u32| NodeId(NonZeroU32::new(n).expect("non-zero node id"));
+    let band = |y: f32, h: f32, color: [f32; 4]| {
+        NodeData::Rectangle(Rectangle {
+            rect: Rect {
+                x: 0.0,
+                y,
+                width: width as f32,
+                height: h,
+            },
+            radii: [0.0; 4],
+            color,
+            bottom: None,
+            border: None,
+        })
+    };
+    let mut edits = vec![
+        Edit::Size { width, height },
+        Edit::Node {
+            id: node_id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: node_id(2),
+            node: band(0.0, 160.0, [1.0, 0.0, 0.0, 1.0]),
+        },
+        Edit::Node {
+            id: node_id(3),
+            node: band(160.0, 40.0, [0.0, 0.0, 1.0, 1.0]),
+        },
+    ];
+    let mut children = vec![node_id(2), node_id(3)];
+    if with_drawer && height > 200 {
+        edits.push(Edit::Node {
+            id: node_id(4),
+            node: band(200.0, (height - 200) as f32, [0.0, 1.0, 0.0, 1.0]),
+        });
+        children.push(node_id(4));
+    }
+    edits.push(Edit::Children {
+        group: node_id(1),
+        children,
+    });
+    edits.push(Edit::Root(Some(node_id(1))));
+    win.edit(&edits);
+}
+
+fn is_window_chroma(px: [u8; 3]) -> bool {
+    let hi = px[0].max(px[1]).max(px[2]);
+    let lo = px[0].min(px[1]).min(px[2]);
+    hi.saturating_sub(lo) > 120
+}
+
+fn painted_vertical_span(shot: &Image, x: i32, height: i32) -> Option<(i32, i32)> {
+    let mut first = None;
+    let mut last = None;
+    for y in 0..height {
+        if is_window_chroma(shot.pixel(x, y)) {
+            first.get_or_insert(y);
+            last = Some(y);
+        }
+    }
+    first.zip(last)
+}
+
+#[test]
+fn programmatic_self_resize_glides_unstretched_and_preserves_receding_content() {
+    let session = animated(0.15);
+    let mut win = support::canvas::Painted::window(session.connect(), "self-resize", 15);
+    paint_self_resize_canvas(&mut win, 360, 200, false);
+    let info = session.wait_window("self-resize");
+    session.move_window(info.id, 100, 80);
+    session.settle();
+
+    let mid_x = 100 + 180;
+    assert_color(&session.screenshot(), (mid_x, 80 + 180), [0x00, 0x00, 0xFF]);
+    assert_color(&session.screenshot(), (mid_x, 80 + 240), BACKGROUND);
+
+    // Expand 360x200 -> 360x440 on a single atomic commit.
+    paint_self_resize_canvas(&mut win, 360, 440, true);
+    let mut expanding_shot = None;
+    wait_until(
+        || {
+            let shot = session.screenshot();
+            if let Some((top, bottom)) = painted_vertical_span(&shot, mid_x, session.size.1) {
+                let vis_h = bottom - top + 1;
+                if (240..=400).contains(&vis_h) {
+                    expanding_shot = Some((shot, top, bottom));
+                    return true;
+                }
+            }
+            false
+        },
+        "expanding window mid-flight between 240 and 400 px",
+    );
+    let (expanding, top, bottom) = expanding_shot.expect("captured expanding mid-flight");
+    let vis_h = bottom - top + 1;
+    assert!(
+        vis_h > 215 && vis_h < 425,
+        "expanding window should animate smoothly between 200 and 440, got height {vis_h} ({top}..={bottom})"
+    );
+    // Anchored top content stays 1:1 unstretched (blue band remains at local y=160..200).
+    assert_color(&expanding, (mid_x, 80 + 180), [0x00, 0x00, 0xFF]);
+    assert_color(&expanding, (mid_x, bottom - 6), [0x00, 0xFF, 0x00]);
+
+    session.settle();
+    let expanded = session.screenshot();
+    let (_, expanded_bottom) =
+        painted_vertical_span(&expanded, mid_x, session.size.1).expect("expanded window");
+    assert!(
+        (expanded_bottom - (80 + 439)).abs() <= 2,
+        "{expanded_bottom}"
+    );
+
+    // Collapse 360x440 -> 360x200 on a single atomic commit (green drawer removed by client).
+    paint_self_resize_canvas(&mut win, 360, 200, false);
+    let mut collapsing_shot = None;
+    wait_until(
+        || {
+            let shot = session.screenshot();
+            if let Some((top, bottom)) = painted_vertical_span(&shot, mid_x, session.size.1) {
+                let vis_h = bottom - top + 1;
+                if (240..=400).contains(&vis_h) {
+                    collapsing_shot = Some((shot, top, bottom));
+                    return true;
+                }
+            }
+            false
+        },
+        "collapsing window mid-flight between 400 and 240 px",
+    );
+    let (collapsing, c_top, c_bottom) = collapsing_shot.expect("captured collapsing mid-flight");
+    let c_vis_h = c_bottom - c_top + 1;
+    assert!(
+        c_vis_h > 220 && c_vis_h < 425,
+        "collapsing window should animate smoothly between 440 and 200, got height {c_vis_h} ({c_top}..={c_bottom})"
+    );
+    // Live top content stays 1:1 unstretched while tucked region preserves previous green pixels.
+    assert_color(&collapsing, (mid_x, 80 + 180), [0x00, 0x00, 0xFF]);
+    assert_color(&collapsing, (mid_x, 80 + 210), [0x00, 0xFF, 0x00]);
+    assert_color(&collapsing, (mid_x, c_bottom - 6), [0x00, 0xFF, 0x00]);
+
+    session.settle();
+    let collapsed = session.screenshot();
+    let (_, collapsed_bottom) =
+        painted_vertical_span(&collapsed, mid_x, session.size.1).expect("collapsed window");
+    assert!(
+        (collapsed_bottom - (80 + 199)).abs() <= 2,
+        "{collapsed_bottom}"
+    );
+    assert!(
+        !is_window_chroma(collapsed.pixel(mid_x, 80 + 220)),
+        "expected no green content below collapsed edge"
+    );
+    assert_color(&collapsed, (mid_x, 80 + 360), BACKGROUND);
+}
+
+#[test]
+fn programmatic_self_resize_reverses_mid_flight_without_jumping() {
+    let session = animated(0.12);
+    let mut win = support::canvas::Painted::window(session.connect(), "self-resize-rev", 15);
+    paint_self_resize_canvas(&mut win, 360, 200, false);
+    let info = session.wait_window("self-resize-rev");
+    session.move_window(info.id, 100, 80);
+    session.settle();
+
+    let mid_x = 100 + 180;
+    paint_self_resize_canvas(&mut win, 360, 440, true);
+    let mut before_toggle_h = 0;
+    wait_until(
+        || {
+            let shot = session.screenshot();
+            if let Some((top, bottom)) = painted_vertical_span(&shot, mid_x, session.size.1) {
+                let h = bottom - top + 1;
+                if (250..=390).contains(&h) {
+                    before_toggle_h = h;
+                    return true;
+                }
+            }
+            false
+        },
+        "expanding window mid-flight",
+    );
+
+    // Reverse to 360x200 mid-flight.
+    paint_self_resize_canvas(&mut win, 360, 200, false);
+    let reversed = session.screenshot();
+    let (r_top, r_bottom) =
+        painted_vertical_span(&reversed, mid_x, session.size.1).expect("reversed window");
+    let after_toggle_h = r_bottom - r_top + 1;
+    assert!(
+        after_toggle_h > 225 && after_toggle_h.abs_diff(before_toggle_h) <= 55,
+        "mid-flight reversal jumped from {before_toggle_h} to {after_toggle_h}"
+    );
+    assert_color(&reversed, (mid_x, 80 + 210), [0x00, 0xFF, 0x00]);
+
+    session.settle();
+    let settled = session.screenshot();
+    let (s_top, s_bottom) =
+        painted_vertical_span(&settled, mid_x, session.size.1).expect("settled window");
+    assert!((s_bottom - s_top + 1 - 200).abs() <= 2);
+}
+
+#[test]
+fn centered_programmatic_self_resize_glides_origin_and_size_together() {
+    let session = Session::configured(|config| {
+        config.desktop.behaviour.cascade_windows = false;
+        config.desktop.animations = Animations {
+            enabled: true,
+            speed: 0.15,
+            ..Animations::default()
+        };
+    });
+    let mut win = support::canvas::Painted::window(session.connect(), "self-resize-mid", 15);
+    paint_self_resize_canvas(&mut win, 360, 200, false);
+    let opened = session.wait_window("self-resize-mid");
+    session.settle();
+
+    let mid_x = opened.x + opened.width / 2;
+    let initial_top = opened.y;
+    let initial_bottom = opened.y + opened.height - 1;
+    let initial_mid_y = i32::midpoint(initial_top, initial_bottom);
+
+    paint_self_resize_canvas(&mut win, 360, 440, true);
+    let target = session.window(opened.id);
+    assert!(
+        target.y < initial_top - 80,
+        "centered window target origin should move up: {} -> {}",
+        initial_top,
+        target.y
+    );
+
+    let mut mid_span = None;
+    wait_until(
+        || {
+            let shot = session.screenshot();
+            if let Some((cur_top, cur_bottom)) = painted_vertical_span(&shot, mid_x, session.size.1)
+                && cur_top > target.y + 15
+                && cur_top < initial_top - 15
+            {
+                mid_span = Some((cur_top, cur_bottom));
+                return true;
+            }
+            false
+        },
+        "centered window mid-flight glide",
+    );
+    let (cur_top, cur_bottom) = mid_span.expect("captured centered mid-flight span");
+    assert!(
+        cur_top > target.y + 8 && cur_top < initial_top - 8,
+        "top edge should glide smoothly between {initial_top} and {}, got {cur_top}",
+        target.y
+    );
+    assert!(
+        cur_bottom > initial_bottom + 8 && cur_bottom < target.y + target.height - 9,
+        "bottom edge should glide smoothly between {initial_bottom} and {}, got {cur_bottom}",
+        target.y + target.height - 1
+    );
+    let cur_mid_y = i32::midpoint(cur_top, cur_bottom);
+    assert!(
+        cur_mid_y.abs_diff(initial_mid_y) <= 4,
+        "midpoint drifted during centered glide: {initial_mid_y} -> {cur_mid_y}"
+    );
+
+    session.settle();
+    let settled = session.screenshot();
+    let (s_top, s_bottom) =
+        painted_vertical_span(&settled, mid_x, session.size.1).expect("settled centered window");
+    assert!((s_top - target.y).abs() <= 2, "{s_top} vs {}", target.y);
+    assert!(
+        (s_bottom - (target.y + target.height - 1)).abs() <= 2,
+        "{s_bottom} vs {}",
+        target.y + target.height - 1
+    );
+}
+
+#[test]
+fn reduced_motion_disables_programmatic_self_resize_travel() {
+    let session = Session::configured(|config| {
+        config.desktop.animations = Animations {
+            enabled: true,
+            speed: 0.1,
+            reduced: true,
+            ..Animations::default()
+        };
+    });
+    let mut win = support::canvas::Painted::window(session.connect(), "self-resize-calm", 15);
+    paint_self_resize_canvas(&mut win, 360, 200, false);
+    let info = session.wait_window("self-resize-calm");
+    session.move_window(info.id, 100, 80);
+    session.settle();
+
+    let mid_x = 100 + 180;
+    paint_self_resize_canvas(&mut win, 360, 440, true);
+    let expanded = session.screenshot();
+    assert_color(&expanded, (mid_x, 80 + 430), [0x00, 0xFF, 0x00]);
+
+    paint_self_resize_canvas(&mut win, 360, 200, false);
+    let collapsed = session.screenshot();
+    let (c_top, c_bottom) =
+        painted_vertical_span(&collapsed, mid_x, session.size.1).expect("collapsed window");
+    assert!(
+        (c_bottom - c_top + 1 - 200).abs() <= 2,
+        "reduced motion should snap collapse immediately: {c_top}..={c_bottom}"
+    );
+    assert_color(&collapsed, (mid_x, 80 + 360), BACKGROUND);
+}
+
+#[test]
+fn interactive_drag_resize_does_not_trigger_self_resize_animation() {
+    let session = animated(0.1);
+    let (_client, window) =
+        session.open_window(Solid::new("drag-no-anim", 0xFF0000).size(300, 200));
+    session.move_window(window.id, 100, 100);
+    session.settle();
+
+    let before = session.window(window.id);
+    let right_edge = before.x + before.width + 2;
+    let mid_y = before.y + before.height / 2;
+    session.drag((right_edge, mid_y), (right_edge + 160, mid_y));
+    wait_until(
+        || session.window(window.id).width >= before.width + 140,
+        "interactive drag resize committed",
+    );
+    let after = session.window(window.id);
+    let shot = session.screenshot();
+    assert_color(
+        &shot,
+        (after.x + after.width - 8, after.y + after.height / 2),
+        [0xFF, 0x00, 0x00],
+    );
+}

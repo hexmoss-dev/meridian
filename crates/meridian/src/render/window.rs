@@ -25,10 +25,24 @@ pub(super) struct Framing {
     surface_offset: Point<i32, Logical>,
     corners: i32,
     live_corners: f64,
+    pub(super) unstretched: bool,
 }
 
 impl Framing {
     pub(super) fn new(window: &Window, pose: Pose, live_corner_scale: Option<f32>) -> Self {
+        Self::build(window, pose, live_corner_scale, false)
+    }
+
+    pub(super) fn unstretched(window: &Window, pose: Pose, live_corner_scale: Option<f32>) -> Self {
+        Self::build(window, pose, live_corner_scale, true)
+    }
+
+    fn build(
+        window: &Window,
+        pose: Pose,
+        live_corner_scale: Option<f32>,
+        unstretched: bool,
+    ) -> Self {
         let real = window.frame();
         let scale = |shown: f64, real: i32| {
             if real > 0 {
@@ -37,9 +51,15 @@ impl Framing {
                 1.0
             }
         };
-        let decor = scale(pose.frame.size.w, real.size.w);
-        // As tall a share of the frame as at rest, as in a picture of it.
-        let titlebar = f64::from(window.titlebar_height()) * scale(pose.frame.size.h, real.size.h);
+        let (decor, titlebar) = if unstretched {
+            (1.0, f64::from(window.titlebar_height()))
+        } else {
+            (
+                scale(pose.frame.size.w, real.size.w),
+                // As tall a share of the frame as at rest, as in a picture of it.
+                f64::from(window.titlebar_height()) * scale(pose.frame.size.h, real.size.h),
+            )
+        };
         let geometry = window.geometry();
         let corners = window.corner_radius();
         let live_corners = live_corner_scale.map_or_else(
@@ -52,12 +72,13 @@ impl Framing {
             titlebar,
             content: Rectangle::new(
                 pose.frame.loc + Point::from((0.0, titlebar)),
-                (pose.frame.size.w, pose.frame.size.h - titlebar).into(),
+                (pose.frame.size.w, (pose.frame.size.h - titlebar).max(0.0)).into(),
             ),
             real_content: Rectangle::new(window.content_origin(), geometry.size),
             surface_offset: Point::default() - geometry.loc,
             corners,
             live_corners,
+            unstretched,
         }
     }
 
@@ -155,14 +176,24 @@ impl Painter<'_> {
         if let (Some(before), Some(share)) = (&window.reshaped, reshaping) {
             self.picture(before.element(self.place, pose, share as f32));
         }
-        let framing = Framing::new(window, pose, self.live_corner_scale);
+        let resizing = window.motion.is_some_and(|motion| motion.is_resize());
+        let framing = if resizing {
+            Framing::unstretched(window, pose, self.live_corner_scale)
+        } else {
+            Framing::new(window, pose, self.live_corner_scale)
+        };
         let covered = frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
         if dimmed > 0.0 {
             self.dim(window, &framing, dimmed);
         }
         let surfaces_start = self.elements.len();
-        self.surfaces(window, &framing);
-        self.record_window_cover(window, &framing, surfaces_start, reshaping.is_some());
+        self.surfaces(window, &framing, false);
+        self.record_window_cover(
+            window,
+            &framing,
+            surfaces_start,
+            reshaping.is_some() || resizing,
+        );
         // One drawn as a card casts none, as cards do.
         if window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none() {
             // Keep the canvas floor behind this window's own border and shadow
@@ -227,8 +258,23 @@ impl Painter<'_> {
         }
     }
 
+    /// Paints only `window`'s unstretched content (including any active
+    /// receding resize strips) with square corners and no titlebar, border, or
+    /// shadow for [`crate::render::snapshot::Resized`].
+    pub(super) fn window_content_snapshot(&mut self, window: &mut Window, pose: Pose, dimmed: f32) {
+        let framing = Framing::unstretched(window, pose, None);
+        if dimmed > 0.0 {
+            self.dim(window, &framing, dimmed);
+        }
+        self.surfaces(window, &framing, true);
+    }
+
     fn blacked_out(&mut self, window: &Window, pose: Pose) {
-        let framing = Framing::new(window, pose, self.live_corner_scale);
+        let framing = if window.motion.is_some_and(|motion| motion.is_resize()) {
+            Framing::unstretched(window, pose, self.live_corner_scale)
+        } else {
+            Framing::new(window, pose, self.live_corner_scale)
+        };
         let covered = frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
         self.shape(RoundedRect::new(
             window.ids.blackout,
@@ -280,7 +326,7 @@ impl Painter<'_> {
         ));
     }
 
-    fn surfaces(&mut self, window: &mut Window, framing: &Framing) {
+    fn surfaces(&mut self, window: &mut Window, framing: &Framing, skip_titlebar: bool) {
         let place = self.place;
         let alpha = framing.pose.alpha;
         let posing = window_posing(place, framing);
@@ -298,16 +344,22 @@ impl Painter<'_> {
             self.posed_surface_tree(popup.wl_surface(), origin, alpha, posing);
         }
 
-        self.titlebar(window, framing);
+        if !skip_titlebar {
+            self.titlebar(window, framing);
+        }
 
-        let in_place = posing.in_place();
+        let in_place = !framing.unstretched && posing.in_place();
         // A tile whose client has yet to take a smaller size asked of it is
         // cut to that size, not drawn over the tiles beside it.
         let asked = window
             .asked_content()
             .filter(|_| in_place)
             .and_then(|asked| framing.content.intersection(asked.to_f64()));
-        let shape = place.physical_rect(asked.unwrap_or(framing.content));
+        let shape = if framing.unstretched {
+            edges(place.physical_rect(framing.content)).to_f64()
+        } else {
+            place.physical_rect(asked.unwrap_or(framing.content))
+        };
         // A window with glass of its own draws its own shape and shadow.
         let own_shape = !window.gets_shadow() && self.rounded.is_none();
         let radii = if let Some(radius) = self.rounded {
@@ -320,14 +372,16 @@ impl Painter<'_> {
             Radii::all(framing.radius())
         }
         .scaled(place.scale.x);
+        let content_start = self.elements.len();
         let surfaces = self.shaped_tree(
             window.wl_surface(),
             surface_origin(framing.surface_offset),
             alpha,
             posing,
-            (!own_shape).then_some((shape, radii)),
+            (!own_shape || framing.unstretched).then_some((shape, radii)),
         );
-        let canvas_shaped = !own_shape && crate::canvas::is_canvas_only(window.wl_surface());
+        let canvas_shaped = (!own_shape || framing.unstretched)
+            && crate::canvas::is_canvas_only(window.wl_surface());
         let conversions = conversions(window.wl_surface(), self.target);
         let own = scene::surface_id(window.wl_surface());
         let content = edges(place.physical_rect(framing.content));
@@ -363,12 +417,54 @@ impl Painter<'_> {
             );
             // What a client draws outside its geometry, a shadow or a
             // margin of its own, is not shown.
-            self.elements.push(if own_shape || reaching_out {
-                element
-            } else {
-                element.clipped(clip)
-            });
+            self.elements
+                .push(if (own_shape && !framing.unstretched) || reaching_out {
+                    element
+                } else {
+                    element.clipped(clip)
+                });
         }
+        if framing.unstretched {
+            self.insert_resized_strips(window, framing, content_start, clip, radii);
+        }
+    }
+
+    fn insert_resized_strips(
+        &mut self,
+        window: &Window,
+        framing: &Framing,
+        content_start: usize,
+        clip: Rectangle<i32, Physical>,
+        radii: Radii,
+    ) {
+        let Some(resized) = &window.resized else {
+            return;
+        };
+        let strips: Vec<OutputElement> = resized
+            .elements(
+                self.place,
+                clip,
+                framing.real_content.size,
+                radii,
+                framing.pose.alpha,
+                self.look.simple_corners,
+                self.target.sdr,
+            )
+            .into_iter()
+            .flatten()
+            .collect();
+        if strips.is_empty() {
+            return;
+        }
+        let insert_at = crate::canvas::floor_ids(window.wl_surface())
+            .and_then(|(floor_id, _)| {
+                self.elements[content_start..]
+                    .iter()
+                    .rposition(|element| element.id == floor_id)
+                    .map(|offset| content_start + offset)
+            })
+            .unwrap_or(self.elements.len());
+        self.elements.splice(insert_at..insert_at, strips);
     }
 
     fn titlebar(&mut self, window: &mut Window, framing: &Framing) {
@@ -378,8 +474,13 @@ impl Painter<'_> {
         {
             return;
         }
+        let width = if framing.unstretched {
+            (framing.pose.frame.size.w.round() as i32).max(1)
+        } else {
+            framing.real_content.size.w
+        };
         let drawn = crate::titlebar::Content {
-            width: framing.real_content.size.w,
+            width,
             title: window.title(),
             active: window.in_use.value(self.now) as f32,
             maximized: window.maximized(),
@@ -391,7 +492,7 @@ impl Painter<'_> {
         let area = Rectangle::new(frame.loc, (frame.size.w, framing.titlebar).into());
         let bar = Size::from((f64::from(drawn.width), f64::from(crate::titlebar::HEIGHT)));
         let stretch = (area.size.w / bar.w, area.size.h / bar.h);
-        let posed = frame != window.frame().to_f64();
+        let posed = !framing.unstretched && frame != window.frame().to_f64();
         let typesetter = self.typesetter;
         let (paint, title) = window.titlebar.draw(self.look, &drawn, typesetter);
         if let Some((title, color)) = title {
@@ -569,13 +670,18 @@ pub(super) fn window_posing(place: Place, framing: &Framing) -> Posing {
     let real_origin = place
         .physical(framing.real_content.loc.to_f64())
         .to_i32_round();
-    let size = framing.real_content.size;
-    Posing {
-        origin: real_origin.to_f64(),
-        stretch: Scale::from((
+    let stretch = if framing.unstretched {
+        Scale::from((1.0, 1.0))
+    } else {
+        let size = framing.real_content.size;
+        Scale::from((
             framing.content.size.w / f64::from(size.w.max(1)),
             framing.content.size.h / f64::from(size.h.max(1)),
-        )),
+        ))
+    };
+    Posing {
+        origin: real_origin.to_f64(),
+        stretch,
         moved: (place.physical(framing.content.loc).to_i32_round() - real_origin).to_f64(),
     }
 }
