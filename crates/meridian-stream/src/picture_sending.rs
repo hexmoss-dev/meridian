@@ -114,6 +114,8 @@ impl PictureSending {
                     queue: taking,
                     room_wake: waking,
                     kept: VecDeque::new(),
+                    plain_buf: Vec::with_capacity(net::DATAGRAM),
+                    out_buf: Vec::with_capacity(net::DATAGRAM + 64),
                 }
                 .run();
                 meridian_realtime::leave(tid);
@@ -201,6 +203,17 @@ struct Sending {
     queue: Arc<Queue>,
     room_wake: Arc<OwnedFd>,
     kept: VecDeque<Sent>,
+    plain_buf: Vec<u8>,
+    out_buf: Vec<u8>,
+}
+
+fn loses_one(random: &mut u64, lost_hundredths: u32) -> bool {
+    let mut x = *random;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *random = x;
+    (x % 10_000) < u64::from(lost_hundredths)
 }
 
 impl Sending {
@@ -280,7 +293,6 @@ impl Sending {
     }
 
     fn repair(&mut self, repair: &Repair) {
-        let lost: Vec<bool> = repair.indices.iter().map(|_| self.loses_one()).collect();
         let Some(sent) = self
             .kept
             .iter()
@@ -289,16 +301,14 @@ impl Sending {
         else {
             return;
         };
-        let mut plain = Vec::with_capacity(net::DATAGRAM);
-        let mut out = Vec::with_capacity(net::DATAGRAM + 64);
         let mut again = 0;
-        for (&index, lost) in repair.indices.iter().zip(lost) {
+        for &index in &repair.indices {
             let index = usize::from(index);
             let (Some(header), Some(shard)) = (sent.headers.get(index), sent.shards.get(index))
             else {
                 continue;
             };
-            if lost {
+            if loses_one(&mut self.random, self.lost_hundredths) {
                 continue;
             }
             let header = ShardHeader {
@@ -306,15 +316,15 @@ impl Sending {
                 sent_us: clock_us(),
                 ..*header
             };
-            plain.clear();
-            header.write(&mut plain);
-            plain.extend_from_slice(shard);
+            self.plain_buf.clear();
+            header.write(&mut self.plain_buf);
+            self.plain_buf.extend_from_slice(shard);
             if let Err(error) = send_sealed(
                 &self.socket,
                 sent.address,
                 &sent.channel,
-                &plain,
-                &mut out,
+                &self.plain_buf,
+                &mut self.out_buf,
                 Carries::Pictures,
             ) {
                 tracing::warn!("cannot send shards again: {error}");
@@ -362,15 +372,6 @@ impl Sending {
         log.flush()
     }
 
-    fn loses_one(&mut self) -> bool {
-        let mut x = self.random;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.random = x;
-        (x % 10_000) < u64::from(self.lost_hundredths)
-    }
-
     fn send(&mut self, picture: Picture) -> Result<(Picture, usize, Duration), ServeError> {
         let cut = shards::cut(&picture.stream, picture.overhead, picture.shard_bytes)?;
         let counts = shards::counts(picture.stream.len(), picture.overhead, picture.shard_bytes);
@@ -385,8 +386,6 @@ impl Sending {
         );
         let started = Instant::now();
         let mut sent_bytes: u64 = 0;
-        let mut plain = Vec::with_capacity(net::DATAGRAM);
-        let mut out = Vec::with_capacity(net::DATAGRAM + 64);
         let headers: Vec<ShardHeader> = headers.collect();
         for (at, (header, shard)) in headers.iter().zip(&cut).enumerate() {
             if at % BURST == 0 {
@@ -397,22 +396,22 @@ impl Sending {
                 }
             }
             let mut header = *header;
-            if self.loses_one() {
+            if loses_one(&mut self.random, self.lost_hundredths) {
                 continue;
             }
             header.sent_us = clock_us();
-            plain.clear();
-            header.write(&mut plain);
-            plain.extend_from_slice(shard);
+            self.plain_buf.clear();
+            header.write(&mut self.plain_buf);
+            self.plain_buf.extend_from_slice(shard);
             send_sealed(
                 &self.socket,
                 picture.address,
                 &picture.channel,
-                &plain,
-                &mut out,
+                &self.plain_buf,
+                &mut self.out_buf,
                 Carries::Pictures,
             )?;
-            sent_bytes += out.len() as u64;
+            sent_bytes += self.out_buf.len() as u64;
         }
         let took = started.elapsed();
         let now = Instant::now();

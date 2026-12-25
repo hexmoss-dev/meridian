@@ -316,3 +316,31 @@ fn active_wait_skips_room_watch_when_no_encode_is_due() {
     assert_eq!(room_checks, 0);
     assert_eq!(action, WaitAction::Poll { watch_room: false });
 }
+
+#[test]
+fn send_sealed_and_pending_prune_reuse_scratch_buffer() {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("udp socket");
+    let peer = socket.local_addr().expect("local addr");
+    let channel = server_channel();
+    let mut out = Vec::with_capacity(net::DATAGRAM + 64);
+    let ptr = out.as_ptr();
+    let cap = out.capacity();
+    let mut pending = HashMap::new();
+    let now = Instant::now();
+
+    for _ in 0..8 {
+        prune_and_send_pending(&mut pending, &socket, now, &mut out)
+            .expect("empty pending prune succeeds");
+        send_sealed(
+            &socket,
+            peer,
+            &channel,
+            &[wire::PING, 1, 2, 3, 4],
+            &mut out,
+            Carries::Urgent,
+        )
+        .expect("send_sealed succeeds");
+    }
+    assert_eq!(out.as_ptr(), ptr);
+    assert_eq!(out.capacity(), cap);
+}
