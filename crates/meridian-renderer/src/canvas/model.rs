@@ -16,7 +16,7 @@ use meridian_canvas::{
 };
 use meridian_vulkan::Texture;
 
-use super::{GlassPane, Layer, Layers, Shapes, spinner::SpinnerClock};
+use super::{GlassPane, Layer, Layers, Shapes, reach::ReachScratch, spinner::SpinnerClock};
 use crate::{
     OutputElement,
     face::Face,
@@ -312,6 +312,7 @@ pub struct Model {
     pub stretched: bool,
     /// The pace animations and spinners play at.
     pub pace: Pace,
+    pub(super) reach_scratch: ReachScratch,
 }
 
 impl Default for Model {
@@ -334,6 +335,7 @@ impl Default for Model {
             content_stamp: None,
             stretched: false,
             pace: Pace::default(),
+            reach_scratch: ReachScratch::default(),
         }
     }
 }
@@ -516,6 +518,11 @@ impl Model {
         for motion in self.motions.values_mut() {
             motion.drawn_at(shown);
         }
+    }
+
+    /// Whether any channel motion is currently active on the tree.
+    pub(super) fn has_moving(&self) -> bool {
+        !self.motions.is_empty()
     }
 
     /// The nodes on their way somewhere.

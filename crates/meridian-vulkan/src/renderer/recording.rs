@@ -75,6 +75,7 @@ pub(crate) struct Recording {
     pub buffer: vk::CommandBuffer,
     waits: Vec<Semaphore>,
     pub(super) shared: Vec<(Texture, Access)>,
+    textures: Vec<Texture>,
     kept: Vec<Box<dyn Any>>,
     fenced: Vec<Box<dyn Fenced>>,
     saved_layouts: Vec<(Texture, ImageState)>,
@@ -130,7 +131,19 @@ impl Recording {
         self.kept.push(Box::new(value));
     }
 
-    pub fn hand_back(&mut self, values: Vec<Box<dyn Fenced>>) {
+    pub(crate) fn keep_texture(&mut self, texture: Texture) {
+        self.textures.push(texture);
+    }
+
+    pub(crate) fn keep_textures(&mut self, textures: impl IntoIterator<Item = Texture>) {
+        self.textures.extend(textures);
+    }
+
+    pub(crate) fn extend_kept(&mut self, values: impl IntoIterator<Item = Box<dyn Any>>) {
+        self.kept.extend(values);
+    }
+
+    pub fn hand_back(&mut self, values: impl IntoIterator<Item = Box<dyn Fenced>>) {
         self.fenced.extend(values);
     }
 }
@@ -253,7 +266,7 @@ impl Renderer {
 
     pub(crate) fn import_waits(
         &self,
-        sync_files: Vec<OwnedFd>,
+        sync_files: impl IntoIterator<Item = OwnedFd>,
     ) -> Result<Vec<Semaphore>, VulkanError> {
         sync_files
             .into_iter()
@@ -323,6 +336,7 @@ impl Renderer {
             buffer,
             waits,
             shared: Vec::new(),
+            textures: Vec::new(),
             kept: Vec::new(),
             fenced: Vec::new(),
             saved_layouts: Vec::new(),
@@ -558,6 +572,7 @@ impl Renderer {
         recording.saved_layouts.clear();
         let run = &mut self.runs[recording.run];
         run.commands.keep(std::mem::take(&mut recording.waits));
+        run.commands.keep(std::mem::take(&mut recording.textures));
         run.commands.keep(std::mem::take(&mut recording.kept));
         let shared = std::mem::take(&mut recording.shared);
         let fenced = std::mem::take(&mut recording.fenced);
