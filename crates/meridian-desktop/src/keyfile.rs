@@ -3,9 +3,17 @@
 //! language as `Key[lang_COUNTRY@MODIFIER]`. Changes keep every other
 //! line as it was written, comments and order with it.
 
-use std::{fmt, fs, io, path::Path};
+use std::{
+    fmt, fs,
+    io::{self, Read as _},
+    path::Path,
+};
 
 use meridian_files::{WriteOptions, write_whole};
+
+// Desktop entries and mimeapps.list files are kilobytes; 4 MiB stops a
+// huge or special file from exhausting memory on startup scans.
+const MAX_KEYFILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A file read, with what it says by group and key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -67,9 +75,9 @@ impl KeyFile {
     /// Reads the file at `path`.
     ///
     /// # Errors
-    /// When it cannot be read, or is not UTF-8.
+    /// When it cannot be read, is a directory, exceeds 4 MiB, or is not UTF-8.
     pub fn load(path: &Path) -> io::Result<Self> {
-        Ok(Self::parse(&fs::read_to_string(path)?))
+        Ok(Self::parse(&read_bounded_utf8(path, MAX_KEYFILE_BYTES)?))
     }
 
     /// Writes it to `path` in one step: a reader sees the old file or the
@@ -108,31 +116,28 @@ impl KeyFile {
         keys
     }
 
-    fn entries(&self, group: &str) -> Vec<(&str, Option<&str>, &str)> {
+    fn entries(&self, group: &str) -> impl Iterator<Item = (&str, Option<&str>, &str)> {
         let mut current: Option<&str> = None;
-        let mut entries = Vec::new();
-        for line in &self.lines {
-            match line {
-                Line::Group(name) => current = Some(name),
-                Line::Entry {
-                    key, locale, value, ..
-                } if current == Some(group) => {
-                    entries.push((key.as_str(), locale.as_deref(), value.as_str()));
-                }
-                _ => {}
+        self.lines.iter().filter_map(move |line| match line {
+            Line::Group(name) => {
+                current = Some(name.as_str());
+                None
             }
-        }
-        entries
+            Line::Entry {
+                key, locale, value, ..
+            } if current == Some(group) => Some((key.as_str(), locale.as_deref(), value.as_str())),
+            _ => None,
+        })
     }
 
     /// The value of `key` in `locale`, or not in any for none, as written:
     /// the last when it is there twice.
     pub fn raw(&self, group: &str, key: &str, locale: Option<&str>) -> Option<&str> {
         self.entries(group)
-            .into_iter()
-            .filter(|(name, written, _)| *name == key && *written == locale)
-            .map(|(_, _, value)| value)
-            .next_back()
+            .filter_map(|(name, written, value)| {
+                (name == key && written == locale).then_some(value)
+            })
+            .last()
     }
 
     pub fn string(&self, group: &str, key: &str) -> Option<String> {
@@ -289,6 +294,33 @@ impl fmt::Display for KeyFile {
         }
         Ok(())
     }
+}
+
+fn read_bounded_utf8(path: &Path, max_bytes: u64) -> io::Result<String> {
+    let file = fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is a directory", path.display()),
+        ));
+    }
+    if metadata.is_file() && metadata.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {max_bytes} bytes", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {max_bytes} bytes", path.display()),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 fn split_key(key: &str) -> (&str, Option<&str>) {
