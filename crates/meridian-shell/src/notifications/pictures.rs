@@ -9,7 +9,13 @@ use super::{Banner, Notification, Notifications};
 /// The longest side a notification's picture is kept at. It is shown no
 /// more than 32 pixels across, and this keeps it sharp at any display's
 /// scale; larger images are scaled down before encoding.
-const MAX_PICTURE_SIDE: u32 = 256;
+const KEPT_PICTURE_SIDE: u32 = 256;
+/// Caps incoming D-Bus `image-data` dimensions before downscaling so a
+/// sender cannot force multi-gigapixel iteration on the worker thread.
+const MAX_PICTURE_SIDE: u32 = 4096;
+/// Caps incoming D-Bus `image-data` pixel buffers and encoded PNGs (2048x2048
+/// RGBA = 16 MiB) before downscaling or storing them.
+const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) type Image = (i32, i32, i32, bool, i32, i32, Vec<u8>);
 
@@ -89,9 +95,16 @@ pub(super) fn forget_picture(notification: &Notification) {
 pub(super) fn png_of(
     (width, height, stride, alpha, bits, given, pixels): Image,
 ) -> Option<Vec<u8>> {
+    if pixels.len() > MAX_PICTURE_BYTES {
+        return None;
+    }
     let (width, height, stride) = (
-        u32::try_from(width).ok().filter(|&width| width > 0)?,
-        u32::try_from(height).ok().filter(|&height| height > 0)?,
+        u32::try_from(width)
+            .ok()
+            .filter(|&width| width > 0 && width <= MAX_PICTURE_SIDE)?,
+        u32::try_from(height)
+            .ok()
+            .filter(|&height| height > 0 && height <= MAX_PICTURE_SIDE)?,
         usize::try_from(stride).ok()?,
     );
     let channels: u8 = if alpha { 4 } else { 3 };
@@ -100,10 +113,15 @@ pub(super) fn png_of(
         .ok()?
         .checked_mul(usize::from(channels))?;
     let needed = stride.checked_mul(rows - 1)?.checked_add(row)?;
-    if bits != 8 || given != i32::from(channels) || stride < row || pixels.len() < needed {
+    if bits != 8
+        || given != i32::from(channels)
+        || stride < row
+        || needed > MAX_PICTURE_BYTES
+        || pixels.len() < needed
+    {
         return None;
     }
-    let factor = width.max(height).div_ceil(MAX_PICTURE_SIDE).max(1);
+    let factor = width.max(height).div_ceil(KEPT_PICTURE_SIDE).max(1);
     let (width, height, packed) = meridian_picture::shrunk_to(
         width,
         height,
@@ -124,6 +142,9 @@ pub(super) fn png_of(
     let mut writer = encoder.write_header().ok()?;
     writer.write_image_data(&packed).ok()?;
     writer.finish().ok()?;
+    if png.len() > MAX_PICTURE_BYTES {
+        return None;
+    }
     Some(png)
 }
 
@@ -241,3 +262,6 @@ impl Notifications {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

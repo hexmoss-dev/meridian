@@ -1,4 +1,4 @@
-use std::{path::PathBuf, rc::Rc};
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
 use futures_util::StreamExt;
 use meridian_config::groups;
@@ -12,6 +12,11 @@ use zbus::{
 
 use super::{Notification, Notifications, Reason, store::by_app};
 use crate::{config, control_center::alerts};
+
+/// Caps concurrent unknown senders awaiting D-Bus PID lookups.
+const MAX_HELD_SENDERS: usize = 64;
+/// Caps queued calls per sender while its initial PID lookup is in flight.
+const MAX_HELD_PER_SENDER: usize = 32;
 
 const PATH: &str = "/org/freedesktop/Notifications";
 const INTERFACE: &str = "org.freedesktop.Notifications";
@@ -147,6 +152,28 @@ pub(super) enum IconChoice {
     Dropped,
 }
 
+enum HoldOutcome {
+    StartLookup,
+    Queued,
+    SenderFull(Message),
+    SendersFull(Message),
+}
+
+fn hold_call(held: &mut HashMap<String, Vec<Message>>, sender: &str, call: Message) -> HoldOutcome {
+    if let Some(queue) = held.get_mut(sender) {
+        if queue.len() >= MAX_HELD_PER_SENDER {
+            return HoldOutcome::SenderFull(call);
+        }
+        queue.push(call);
+        return HoldOutcome::Queued;
+    }
+    if held.len() >= MAX_HELD_SENDERS {
+        return HoldOutcome::SendersFull(call);
+    }
+    held.insert(sender.to_owned(), vec![call]);
+    HoldOutcome::StartLookup
+}
+
 impl Notifications {
     pub(super) fn serve(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
@@ -162,22 +189,35 @@ impl Notifications {
         let Some(sender) = call.header().sender().map(ToString::to_string) else {
             return;
         };
-        if let Some(held) = self.held.borrow_mut().get_mut(&sender) {
-            held.push(call);
+        let known = self.posters.borrow().get(&sender).cloned();
+        if let Some(poster) = known {
+            self.answer(&call, Some(&sender), &poster);
             return;
         }
-        let known = self.posters.borrow().get(&sender).cloned();
-        match known {
-            Some(poster) => self.answer(&call, Some(&sender), &poster),
-            None => self.look_up(sender, call),
-        }
-    }
-
-    fn look_up(self: &Rc<Self>, sender: String, call: Message) {
         let Some(lookup) = self.lookup.borrow().clone() else {
             return;
         };
-        self.held.borrow_mut().insert(sender.clone(), vec![call]);
+        match hold_call(&mut self.held.borrow_mut(), &sender, call) {
+            HoldOutcome::StartLookup => self.look_up(sender, lookup),
+            HoldOutcome::Queued => {}
+            HoldOutcome::SenderFull(call) => {
+                self.refuse(
+                    &call,
+                    bus::error::LIMITS_EXCEEDED,
+                    format!("{sender} has {MAX_HELD_PER_SENDER} calls waiting"),
+                );
+            }
+            HoldOutcome::SendersFull(call) => {
+                self.refuse(
+                    &call,
+                    bus::error::LIMITS_EXCEEDED,
+                    format!("{MAX_HELD_SENDERS} notification senders are already waiting"),
+                );
+            }
+        }
+    }
+
+    fn look_up(self: &Rc<Self>, sender: String, lookup: DBusProxy<'static>) {
         self.looking_up.borrow_mut().start(&sender);
         let weak = Rc::downgrade(self);
         meridian_loop::spawn(async move {
@@ -205,6 +245,12 @@ impl Notifications {
                 notifications.answer(&call, Some(&sender), &poster);
             }
         });
+    }
+
+    fn refuse(&self, call: &Message, name: &'static str, detail: String) {
+        if let Some(outbox) = &*self.outbox.borrow() {
+            outbox.reply(call, Err((name, detail)));
+        }
     }
 
     fn left(&self, name: &str) {
@@ -371,3 +417,6 @@ async fn serve(notifications: std::rc::Weak<Notifications>) -> zbus::Result<()> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
