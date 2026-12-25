@@ -23,44 +23,40 @@ pub enum Contrast {
     Dark,
     /// Dark content goes over it: what shows through is kept light enough.
     Light,
-    /// Continuous optical glass that preserves vibrant backdrop color while
-    /// adapting rim contrast per pixel.
+    /// Continuous neutral optical transmission without dark-ceiling clamping
+    /// or milky lifting.
     Adaptive,
+    /// Unattenuated clear optical transmission for ink-free lenses and previews.
+    Clear,
 }
 
 impl Contrast {
     /// What keeps a blur drawn with no contrast within the bounds glass
     /// keeps, over any backdrop: black or white, premultiplied, laid over
-    /// it. Dark glass shows white at most 0.4 as bright, light
-    /// glass black at least 0.6 (glass.frag's `BRIGHTEST_UNDER_DARK` and
-    /// `DARKEST_UNDER_LIGHT`, encoded), which a veil of 0.6 keeps however
-    /// light or dark what is behind; heavier than glass over most
-    /// backdrops, which measures what it darkens or lightens.
+    /// it.
     pub fn veil(self) -> Option<[f32; 4]> {
         match self {
-            Self::None | Self::Adaptive => None,
+            Self::None | Self::Adaptive | Self::Clear => None,
             Self::Dark => Some([0.0, 0.0, 0.0, 0.6]),
             Self::Light => Some([0.6, 0.6, 0.6, 0.6]),
         }
     }
 }
 
-/// Which way the edge of glass bends what is behind into view.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Bend {
-    /// The edge folds what lies further in along the squircle bevel.
-    #[default]
-    Inward,
-    /// The edge shows what lies just outside it, compressed monotonically
-    /// into the band along it.
-    Outward,
+/// Physical inward crown-glass bevel refraction derived smoothly from clarity:
+/// gentle curvature at matte frost (`0.0`), lush bevel at default (`0.25`),
+/// up to full crown-glass crystal bevel and catchlight (`1.0`).
+#[must_use]
+pub fn derived_refraction(clarity: f32) -> f32 {
+    let c = clarity.clamp(0.0, 1.0);
+    0.15 + 0.85 * c
 }
 
-impl Bend {
-    /// Outward where `outward` is, inward otherwise.
-    pub fn outward_if(outward: bool) -> Self {
-        if outward { Self::Outward } else { Self::Inward }
-    }
+/// Optical Beer-Lambert thickness factor for `glass.frag`: lighter (`0.0`) for
+/// bar-level frost (`<= 2`), dense (`1.0`) for card and menu glass (`>= 3`).
+#[must_use]
+pub const fn glass_thickness(frost: u32) -> f32 {
+    if frost <= 2 { 0.0 } else { 1.0 }
 }
 
 /// How glass shows what is behind it, as the desktop's settings have it.
@@ -68,19 +64,19 @@ impl Bend {
 pub struct Optics {
     /// From 0, frosted, to 1, as clear as glass gets.
     pub clarity: f64,
-    /// From 0, straight through, to 1, how far its edges bend what is
-    /// behind, as [`Placed::bevel`] has it.
-    pub refraction: f64,
-    pub bend: Bend,
+}
+
+impl Optics {
+    /// Physical inward bevel refraction derived from [`Self::clarity`].
+    #[must_use]
+    pub fn refraction(self) -> f32 {
+        derived_refraction(self.clarity as f32)
+    }
 }
 
 impl Default for Optics {
     fn default() -> Self {
-        Self {
-            clarity: 0.25,
-            refraction: 0.25,
-            bend: Bend::Inward,
-        }
+        Self { clarity: 0.25 }
     }
 }
 
@@ -166,15 +162,12 @@ impl Placed {
     /// slab thickness, both in the output's pixels, scaled smoothly by a curved
     /// refraction response (zero thickness at `refraction == 0`).
     ///
-    /// Bent inward, 35% of its shorter side clamped to 4..=28 logical pixels
-    /// through 50% refraction (opening smoothly past 50% up to 40% / 34 logical
-    /// px at full refraction), with slab thickness up to `min(3.2 * bezel, 96)`
+    /// Spans 35% of the shorter side clamped to 4..=28 logical pixels through
+    /// 50% refraction (opening smoothly past 50% up to 40% / 34 logical px at
+    /// full refraction), with slab thickness up to `min(3.2 * bezel, 96)`
     /// logical px (opening to `min(3.8 * bezel, 112)` at full refraction)
-    /// scaled by `refraction^0.55`. Bent outward, 33% of its shorter side
-    /// clamped to 4..=24 logical pixels (up to 38% / 30 logical px at full
-    /// refraction), with slab thickness `1.8x..2.25x` bezel scaled by
-    /// `refraction^0.55`.
-    pub fn bevel(&self, refraction: f32, bend: Bend) -> (f64, f64) {
+    /// scaled by `refraction^0.55`.
+    pub fn bevel(&self, refraction: f32) -> (f64, f64) {
         let shorter = self.rect.size.w.min(self.rect.size.h);
         let scale = self.scale.max(f64::EPSILON);
         let logical = shorter / scale;
@@ -182,27 +175,16 @@ impl Placed {
         let u = ((amount - 0.5) * 2.0).clamp(0.0, 1.0);
         let hi = u * u * (3.0 - 2.0 * u);
         let curve = if amount > 0.0 { amount.powf(0.55) } else { 0.0 };
-        let (bezel, thickness) = match bend {
-            Bend::Inward => {
-                let bezel = ((logical * (0.35 + 0.05 * hi)).clamp(4.0, 28.0 + 6.0 * hi) * scale)
-                    .min(shorter * 0.5);
-                let thickness = (bezel * (3.2 + 0.6 * hi)).min((96.0 + 16.0 * hi) * scale) * curve;
-                (bezel, thickness)
-            }
-            Bend::Outward => {
-                let bezel = ((logical * (0.33 + 0.05 * hi)).clamp(4.0, 24.0 + 6.0 * hi) * scale)
-                    .min(shorter * 0.5);
-                let thickness = bezel * (1.8 + 0.45 * hi) * curve;
-                (bezel, thickness)
-            }
-        };
+        let bezel =
+            ((logical * (0.35 + 0.05 * hi)).clamp(4.0, 28.0 + 6.0 * hi) * scale).min(shorter * 0.5);
+        let thickness = (bezel * (3.2 + 0.6 * hi)).min((96.0 + 16.0 * hi) * scale) * curve;
         (bezel.max(0.0), thickness.max(0.0))
     }
 
     /// How far from where it is what its bent edge shows can lie, dispersion
     /// included, in the output's pixels.
-    pub fn bend_reach(&self, refraction: f32, bend: Bend) -> i32 {
-        let (bezel, thickness) = self.bevel(refraction, bend);
+    pub fn bend_reach(&self, refraction: f32) -> i32 {
+        let (bezel, thickness) = self.bevel(refraction);
         if thickness > 0.0 {
             // Convex squircle IOR 1.5 displacement peaks <= (T + 0.35*min(B, T)) * 1.12;
             // 1.19 adds clear-lens corner dispersion (+5%) margin.
@@ -213,13 +195,13 @@ impl Placed {
     }
 
     /// Minimum inward pixel distance from each free side (`[top, right, bottom, left]`)
-    /// sampled by primary refracted rays under [`Bend::Inward`].
+    /// sampled by primary refracted rays.
     #[must_use]
     pub fn inward_sample_margin(&self, refraction: f32) -> [i32; 4] {
         if self.opacity < 1.0 {
             return [0; 4];
         }
-        let (bezel, thickness) = self.bevel(refraction, Bend::Inward);
+        let (bezel, thickness) = self.bevel(refraction);
         if thickness <= 0.0 || bezel <= 0.0 {
             return [0; 4];
         }
@@ -251,13 +233,8 @@ impl Placed {
         ]
     }
 
-    fn inside(
-        &self,
-        refraction: f32,
-        bend: Bend,
-        rimmed: bool,
-    ) -> Option<Rectangle<i32, Physical>> {
-        let (bezel, bend) = self.bevel(refraction, bend);
+    fn inside(&self, refraction: f32, rimmed: bool) -> Option<Rectangle<i32, Physical>> {
+        let (bezel, bend) = self.bevel(refraction);
         let rim = if rimmed {
             5.0 * self.scale.max(1.0)
         } else {
@@ -288,11 +265,10 @@ impl Placed {
     fn inside_with_clip(
         &self,
         refraction: f32,
-        bend: Bend,
         rimmed: bool,
         clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
     ) -> Option<Rectangle<i32, Physical>> {
-        let inside = self.inside(refraction, bend, rimmed)?;
+        let inside = self.inside(refraction, rimmed)?;
         match clip {
             Some(clip) => trim_inside_for_clip(inside, clip),
             None => Some(inside),
@@ -394,7 +370,9 @@ pub struct Pane {
     /// From 0, straight through, to 1, how far its edge bends what is
     /// behind.
     pub refraction: f32,
-    pub bend: Bend,
+    /// Optical Beer-Lambert thickness: 0 for lighter bar glass, 1 for dense
+    /// card and menu glass.
+    pub thickness: f32,
     /// SDR white in the blur's light: 1, but for a display in HDR.
     pub white: f32,
     /// Whether the perimeter draws the optical glass rim.
@@ -431,7 +409,7 @@ impl Pane {
     fn params_for(&self, bt2020: bool) -> glass::Params {
         let origin = self.shape.rect.loc - self.area.loc.to_f64();
         let size = self.shape.rect.size;
-        let (bezel, bend) = self.shape.bevel(self.refraction, self.bend);
+        let (bezel, bend) = self.shape.bevel(self.refraction);
         let (clip_origin, clip_size, clip_radii) = match self.clip {
             Some((clip_rect, clip_radii)) => {
                 let clip_loc = clip_rect.loc - self.area.loc.to_f64();
@@ -451,12 +429,12 @@ impl Pane {
                 .runs_on()
                 .map(|runs_on| if runs_on { 1.0 } else { 0.0 }),
             upright: if self.shape.upright() { 1.0 } else { 0.0 },
-            bends_outward: if self.bend == Bend::Outward { 1.0 } else { 0.0 },
             scale: self.shape.scale.max(1.0) as f32,
             rimmed: if self.rimmed { 1.0 } else { 0.0 },
             lens: if self.lens { 1.0 } else { 0.0 },
             refraction: self.refraction.clamp(0.0, 1.0),
             normalize_alpha: if self.normalize_alpha { 1.0 } else { 0.0 },
+            thickness: self.thickness.clamp(0.0, 1.0),
             clip_origin,
             clip_size,
             clip_radii,
@@ -546,7 +524,7 @@ impl Pane {
         rimmed.hole = inside;
         rimmed.reach = self
             .shape
-            .bend_reach(self.refraction, self.bend)
+            .bend_reach(self.refraction)
             .max(self.magnification_reach());
         rimmed
     }
@@ -580,7 +558,7 @@ impl Pane {
         let params = self.params_for(bt2020);
         let inside = self
             .shape
-            .inside_with_clip(self.refraction, self.bend, self.rimmed, self.clip)
+            .inside_with_clip(self.refraction, self.rimmed, self.clip)
             .filter(|inside| geometry.contains_rect(*inside));
         let rimmed = self.rimmed_element(geometry, inside, &params);
         let inside = inside.map(|rect| self.inside_element(rect, &params));
@@ -677,6 +655,7 @@ pub fn pane_params_in(
         Contrast::Dark => 1.0,
         Contrast::Light => 2.0,
         Contrast::Adaptive => 3.0,
+        Contrast::Clear => 4.0,
     };
     let white = if bt2020 { -white.abs() } else { white };
     glass::Params {
@@ -692,12 +671,12 @@ pub fn pane_params_in(
         bend: 0.0,
         runs_on: [0.0; 4],
         upright: 0.0,
-        bends_outward: 0.0,
         scale: 1.0,
         rimmed: 0.0,
         lens: 0.0,
         refraction: 0.0,
         normalize_alpha: 0.0,
+        thickness: 1.0,
         clip_origin: [0.0; 2],
         clip_size: [0.0; 2],
         clip_radii: [0.0; 4],

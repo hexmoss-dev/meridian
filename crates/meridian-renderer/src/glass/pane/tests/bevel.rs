@@ -32,18 +32,13 @@ fn the_inside_keeps_clear_of_the_corners_at_the_ends_of_each_side() {
         scale: 1.0,
         at_edge: [false; 4],
     };
-    let inside = shape.inside(0.5, Bend::Inward, false).expect("an inside");
-    // Rounded at the top, square below: in by the bevel (28 inward, 24 outward)
-    // and top corners (24) plus 1 px AA.
+    let inside = shape.inside(0.5, false).expect("an inside");
+    // Rounded at the top, square below: in by the bevel (28) and top corners
+    // (24) plus 1 px AA.
     assert_eq!(
         inside,
         Rectangle::new((40, 49).into(), (341, 242).into()),
         "{inside:?}"
-    );
-    // Bent outward, the band is 24 deep.
-    assert_eq!(
-        shape.inside(0.5, Bend::Outward, false),
-        Some(Rectangle::new((36, 45).into(), (349, 250).into()))
     );
     let bar = Placed {
         rect: Rectangle::new((100.0, 0.0).into(), (400.0, 32.0).into()),
@@ -56,24 +51,24 @@ fn the_inside_keeps_clear_of_the_corners_at_the_ends_of_each_side() {
     // Flared at the top, its top corners are square, and its top edge
     // runs on into what is above and bends nothing.
     assert_eq!(
-        bar.inside(0.5, Bend::Outward, false),
+        bar.inside(0.5, false),
         Some(Rectangle::new((113, 1).into(), (374, 18).into()))
     );
     let small = placed(20.0, 16.0, 1.0);
-    assert_eq!(small.inside(0.5, Bend::Inward, false), None);
+    assert_eq!(small.inside(0.5, false), None);
     // Square corners still keep the band that bends out of the inside.
     assert_eq!(
-        placed(400.0, 0.0, 1.0).inside(0.5, Bend::Inward, false),
+        placed(400.0, 0.0, 1.0).inside(0.5, false),
         Some(Rectangle::new((29, 29).into(), (342, 342).into()))
     );
     // Glass that bends nothing and has no rim is all inside but the blended pixel.
     assert_eq!(
-        placed(400.0, 0.0, 1.0).inside(0.0, Bend::Inward, false),
+        placed(400.0, 0.0, 1.0).inside(0.0, false),
         Some(Rectangle::new((1, 1).into(), (398, 398).into()))
     );
     // Rimmed glass with no refraction keeps only the 5px optical rim band out of the inside.
     assert_eq!(
-        placed(400.0, 0.0, 1.0).inside(0.0, Bend::Inward, true),
+        placed(400.0, 0.0, 1.0).inside(0.0, true),
         Some(Rectangle::new((6, 6).into(), (388, 388).into()))
     );
     let scaled = Placed {
@@ -81,16 +76,16 @@ fn the_inside_keeps_clear_of_the_corners_at_the_ends_of_each_side() {
         ..placed(400.0, 0.0, 1.0)
     };
     assert_eq!(
-        scaled.inside(0.0, Bend::Inward, true),
+        scaled.inside(0.0, true),
         Some(Rectangle::new((11, 11).into(), (378, 378).into()))
     );
 }
 
-fn assert_bevel(shape: &Placed, refraction: f32, bend: Bend, expected: (f64, f64)) {
-    let bevel = shape.bevel(refraction, bend);
+fn assert_bevel(shape: &Placed, refraction: f32, expected: (f64, f64)) {
+    let bevel = shape.bevel(refraction);
     assert!(
         (bevel.0 - expected.0).abs() < 1e-9 && (bevel.1 - expected.1).abs() < 1e-9,
-        "{bevel:?} at {refraction} {bend:?}, not {expected:?}"
+        "{bevel:?} at {refraction}, not {expected:?}"
     );
 }
 
@@ -106,66 +101,20 @@ fn the_band_that_bends_inward_scales_with_the_shape_up_to_its_limit() {
     };
     let c50 = 0.5_f64.powf(0.55);
     let c25 = 0.25_f64.powf(0.55);
-    assert_bevel(&pill, 1.0, Bend::Inward, (36.0 * 0.40, 36.0 * 0.40 * 3.8));
-    assert_bevel(
-        &pill,
-        0.5,
-        Bend::Inward,
-        (36.0 * 0.35, 36.0 * 0.35 * 3.2 * c50),
-    );
-    assert_bevel(
-        &pill,
-        0.25,
-        Bend::Inward,
-        (36.0 * 0.35, 36.0 * 0.35 * 3.2 * c25),
-    );
-    let card = placed(400.0, 16.0, 1.0);
-    assert_bevel(&card, 1.0, Bend::Inward, (34.0, 112.0));
-    assert_bevel(&card, 0.5, Bend::Inward, (28.0, 28.0 * 3.2 * c50));
-    assert_bevel(&card, 0.0, Bend::Inward, (28.0, 0.0));
-}
-
-#[test]
-fn the_band_that_bends_outward_grows_with_the_glass_and_the_scale_up_to_a_limit() {
-    let pill = Placed {
-        rect: Rectangle::new((0.0, 0.0).into(), (200.0, 36.0).into()),
-        radii: [18.0; 4],
-        opacity: 1.0,
-        fade: 0.0,
-        scale: 1.0,
-        at_edge: [false; 4],
-    };
-    let c50 = 0.5_f64.powf(0.55);
-    let c25 = 0.25_f64.powf(0.55);
-    assert_bevel(&pill, 1.0, Bend::Outward, (36.0 * 0.38, 36.0 * 0.38 * 2.25));
-    assert_bevel(
-        &pill,
-        0.5,
-        Bend::Outward,
-        (36.0 * 0.33, 36.0 * 0.33 * 1.8 * c50),
-    );
-    assert_bevel(
-        &pill,
-        0.25,
-        Bend::Outward,
-        (36.0 * 0.33, 36.0 * 0.33 * 1.8 * c25),
-    );
+    assert_bevel(&pill, 1.0, (36.0 * 0.40, 36.0 * 0.40 * 3.8));
+    assert_bevel(&pill, 0.5, (36.0 * 0.35, 36.0 * 0.35 * 3.2 * c50));
+    assert_bevel(&pill, 0.25, (36.0 * 0.35, 36.0 * 0.35 * 3.2 * c25));
     let doubled = Placed {
         rect: Rectangle::new((0.0, 0.0).into(), (400.0, 72.0).into()),
         scale: 2.0,
         ..pill
     };
-    assert_bevel(
-        &doubled,
-        0.5,
-        Bend::Outward,
-        (72.0 * 0.33, 72.0 * 0.33 * 1.8 * c50),
-    );
+    assert_bevel(&doubled, 0.5, (72.0 * 0.35, 72.0 * 0.35 * 3.2 * c50));
     let card = placed(400.0, 16.0, 1.0);
-    assert_bevel(&card, 1.0, Bend::Outward, (30.0, 30.0 * 2.25));
-    assert_bevel(&card, 0.5, Bend::Outward, (24.0, 24.0 * 1.8 * c50));
-    assert_bevel(&card, 0.0, Bend::Outward, (24.0, 0.0));
-    assert!((placed(6.0, 0.0, 1.0).bevel(0.5, Bend::Outward).0 - 3.0).abs() < 1e-9);
+    assert_bevel(&card, 1.0, (34.0, 112.0));
+    assert_bevel(&card, 0.5, (28.0, 28.0 * 3.2 * c50));
+    assert_bevel(&card, 0.0, (28.0, 0.0));
+    assert!((placed(6.0, 0.0, 1.0).bevel(0.5).0 - 3.0).abs() < 1e-9);
 }
 
 #[test]
@@ -188,7 +137,7 @@ fn a_side_at_the_edge_of_the_display_or_by_a_flare_bends_nothing() {
     };
     assert_eq!(across.runs_on(), [true; 4]);
     assert_eq!(
-        across.inside(0.5, Bend::Inward, true),
+        across.inside(0.5, true),
         Some(Rectangle::new((1, 1).into(), (398, 398).into()))
     );
     // Fading out at its bottom, it runs on there.
@@ -267,7 +216,7 @@ fn flares_at_both_corners_of_a_side_go_past_the_top_and_bottom() {
     assert!(!bar.upright());
 }
 
-fn across_the_left_edge(renderer: &mut Renderer, bend: Bend) -> Vec<[u8; 4]> {
+fn across_the_left_edge(renderer: &mut Renderer) -> Vec<[u8; 4]> {
     const SIZE: u32 = 128;
     let bytes: Vec<u8> = (0..SIZE)
         .flat_map(|_| (0..SIZE).flat_map(|x| [(x * 2) as u8, (x * 2) as u8, (x * 2) as u8, 255]))
@@ -284,11 +233,10 @@ fn across_the_left_edge(renderer: &mut Renderer, bend: Bend) -> Vec<[u8; 4]> {
     let shown = crate::gpu::texture(renderer, "glass", (SIZE.cast_signed(), SIZE.cast_signed()))
         .expect("a target");
     let size = f64::from(SIZE);
-    let (bezel, reach) = placed(size, 0.0, 1.0).bevel(1.0, bend);
+    let (bezel, reach) = placed(size, 0.0, 1.0).bevel(1.0);
     let params = glass::Params {
         bezel: bezel as f32,
         bend: reach as f32,
-        bends_outward: if bend == Bend::Outward { 1.0 } else { 0.0 },
         ..pane_params(
             (size, size).into(),
             (0.0, 0.0),
@@ -317,24 +265,20 @@ fn across_the_left_edge(renderer: &mut Renderer, bend: Bend) -> Vec<[u8; 4]> {
 }
 
 #[test]
-fn outward_stays_in_order_and_inward_folds_the_bevel() {
+fn inward_bevel_folds_interior_brightness_toward_the_edge() {
     let mut renderer = renderer();
-    let inward = across_the_left_edge(&mut renderer, Bend::Inward);
-    let outward = across_the_left_edge(&mut renderer, Bend::Outward);
-    // Outward stays strictly monotonic across every color channel.
-    for channel in 0..3 {
-        for (at, pair) in outward.windows(2).enumerate().skip(1) {
-            assert!(
-                pair[1][channel] >= pair[0][channel],
-                "Outward: channel {channel} turns back at {at}: {outward:?}"
-            );
-        }
-    }
+    let inward = across_the_left_edge(&mut renderer);
     // Inward Snell fold pulls bright interior pixels out to the edge,
     // so the outer edge is brighter than the inner edge of the bevel.
     assert!(inward[1][1] > inward[15][1], "{inward:?}");
-    assert!(inward[1][1] > outward[1][1], "{inward:?} {outward:?}");
-    assert_eq!(inward[30], outward[30]);
+    assert!(inward[1][1] > 10, "{inward:?}");
+    // Past the 34 px bevel, the interior stays unbent (linear ramp x*2 gamma-2.2 encoded).
+    let expected_35 = ((35.5_f32 * 2.0 / 255.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+    assert!(
+        inward[35][1].abs_diff(expected_35) <= 2,
+        "x=35 should match unbent interior {expected_35}: got {:?} ({inward:?})",
+        inward[35]
+    );
 }
 
 fn assert_uniform_bevel_parity(
@@ -345,7 +289,7 @@ fn assert_uniform_bevel_parity(
     size: u32,
 ) {
     let size_f = f64::from(size);
-    let (bezel, bend) = placed(size_f, 0.0, 1.0).bevel(1.0, Bend::Inward);
+    let (bezel, bend) = placed(size_f, 0.0, 1.0).bevel(1.0);
     let shown_blur = crate::gpu::texture(
         renderer,
         "bevel_parity_blur",
@@ -529,7 +473,7 @@ fn single_texture_bevel_preserves_stripe_clarity_and_matches_inside_at_split_bou
     let stripes = vertical_stripes(&mut renderer, WIDTH);
 
     let dim = f64::from(WIDTH);
-    let (bezel, bend) = placed(dim, 0.0, 1.0).bevel(0.8, Bend::Inward);
+    let (bezel, bend) = placed(dim, 0.0, 1.0).bevel(0.8);
     let target_glass = crate::gpu::texture(&mut renderer, "glass_stripes", extent).expect("glass");
     let target_inside =
         crate::gpu::texture(&mut renderer, "inside_stripes", extent).expect("inside");
@@ -628,7 +572,7 @@ fn bevel_radial_aa_glides_smoothly_over_thin_scrolling_strokes() {
     let extent = (SIZE.cast_signed(), SIZE.cast_signed());
     let whole = Rectangle::from_size(extent.into());
     let dim = f64::from(SIZE);
-    let (bezel, bend) = placed(dim, 0.0, 1.0).bevel(0.8, Bend::Inward);
+    let (bezel, bend) = placed(dim, 0.0, 1.0).bevel(0.8);
     let params = glass::Params {
         bezel: bezel as f32,
         bend: bend as f32,
@@ -731,7 +675,7 @@ fn pane_always_emits_single_texture_glass_across_clarity_range() {
             contrast: Contrast::Dark,
             clarity,
             refraction: 0.8,
-            bend: Bend::Inward,
+            thickness: 1.0,
             white: 1.0,
             rimmed: true,
             lens: false,
@@ -765,7 +709,7 @@ fn steep_meniscus_and_slab_magnification_match_inside_seamlessly_across_optics()
     let target_inside = crate::gpu::texture(&mut renderer, "m_inside", extent).expect("inside");
 
     for refraction in [0.0_f32, 0.5, 1.0] {
-        let (bezel, bend) = placed(dim, 0.0, 1.0).bevel(refraction, Bend::Inward);
+        let (bezel, bend) = placed(dim, 0.0, 1.0).bevel(refraction);
         let seam_region = Region {
             x: 30,
             y: bezel.ceil() as u32,
@@ -929,7 +873,7 @@ fn fading_pane_edge_luma(
         contrast: Contrast::None,
         clarity: 0.5,
         refraction: 1.0,
-        bend: Bend::Inward,
+        thickness: 1.0,
         white: 1.0,
         rimmed: false,
         lens: false,
@@ -993,7 +937,7 @@ fn fading_frosted_bevel_relaxes_refraction_with_alpha() {
 #[test]
 fn convex_squircle_bevel_refracts_smoothly_across_mid_bezel_without_outer_cliff() {
     let mut renderer = renderer();
-    let inward = across_the_left_edge(&mut renderer, Bend::Inward);
+    let inward = across_the_left_edge(&mut renderer);
     // For a 128px pane at refraction=1.0, bezel=28 and bend=116. At x=10 (t ~ 0.375),
     // the unbent ramp value is 21, while the convex squircle bevel pulls significantly
     // further inward than the old steep n=5 + u^1.15 cliff and tapers smoothly to match
@@ -1054,7 +998,7 @@ fn thin_pill_inward_refraction_clamps_without_center_axis_inversion() {
         scale: 1.0,
         at_edge: [false; 4],
     };
-    let (bezel, bend) = shape.bevel(1.0, Bend::Inward);
+    let (bezel, bend) = shape.bevel(1.0);
     let params = glass::Params {
         bezel: bezel as f32,
         bend: bend as f32,

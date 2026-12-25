@@ -240,15 +240,24 @@ fn build_rows<M: Clone + 'static>(
     rows
 }
 
+fn menu_dim_opacity(look: &mut crate::view::Look, style: &meridian_style::Style) {
+    look.opacity = if crate::view::widget::material::app_glass_active(style) {
+        meridian_style::Glass::DIM_OPACITY
+    } else {
+        meridian_style::DIM
+    };
+}
+
 #[track_caller]
 fn heading_row<M>(text: String, widest: Option<f32>, slot: (usize, usize)) -> View<M> {
     let key = ("heading", slot, text.clone());
-    let title = label(text).font(Font::SMALL).opacity(crate::style::DIM);
+    let title = label(text).font(Font::SMALL);
     let title = match widest {
         Some(widest) => title.ellipsize().max_text_width(widest),
         None => title,
     };
-    title
+    View::from(title)
+        .styled(menu_dim_opacity)
         .align(Align::Start, Align::Center)
         .margin(Insets {
             top: 6.0,
@@ -257,7 +266,6 @@ fn heading_row<M>(text: String, widest: Option<f32>, slot: (usize, usize)) -> Vi
             left: ITEM_SIDES,
         })
         .key(key)
-        .into()
 }
 
 #[track_caller]
@@ -363,9 +371,8 @@ fn item_row<M: Clone + 'static>(
     let shortcut = item.shortcut.map(|accel| {
         let shown = crate::accelerator::label(&accel);
         let shown = if shown.is_empty() { accel } else { shown };
-        label(shown)
-            .font(Font::SMALL)
-            .opacity(meridian_style::DIM)
+        View::from(label(shown).font(Font::SMALL))
+            .styled(menu_dim_opacity)
             .align(Align::End, Align::Center)
             .expand_width()
             .margin(Insets {

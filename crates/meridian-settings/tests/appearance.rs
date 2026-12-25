@@ -702,12 +702,6 @@ fn glass_clear_and_tinted() {
     settings.click(x, y);
     wait_until("clear app glass", || glass(&settings).apps_clarity > 0.9);
     assert!(glass(&settings).clarity < 0.6);
-    let (x, y) = slider_end(&settings, "App Refraction");
-    settings.click(x, y);
-    wait_until("app glass bending the most", || {
-        glass(&settings).apps_refraction > 0.9
-    });
-    assert!(glass(&settings).refraction < 0.6);
     settings.click_on(Role::ToggleButton, "App Glass");
     wait_until("app glass off", || !glass(&settings).apps);
     settings.click_on(Role::ToggleButton, "App Glass");
@@ -715,16 +709,6 @@ fn glass_clear_and_tinted() {
     let (x, y) = slider_end(&settings, "Clarity");
     settings.click(x, y);
     wait_until("clear glass", || glass(&settings).clarity > 0.9);
-    let (x, y) = slider_end(&settings, "Refraction");
-    settings.click(x, y);
-    wait_until("glass bending the most", || {
-        glass(&settings).refraction > 0.9
-    });
-    assert!(!glass(&settings).refraction_outward);
-    settings.click_on(Role::ToggleButton, "Bend Outward");
-    wait_until("glass bending outward", || {
-        glass(&settings).refraction_outward
-    });
     assert!(!glass(&settings).tint);
     settings.click_on(Role::ToggleButton, "Tint with Accent");
     wait_until("tinted glass", || glass(&settings).tint);

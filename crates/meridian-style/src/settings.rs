@@ -46,10 +46,7 @@ pub fn choices(
         glass_tint: glass_tint(glass.tint, glass.tint_strength),
         surface_tint: surface_tint(surfaces.tint, surfaces.tint_strength),
         glass_clarity: glass.clarity as f32,
-        glass_refraction: glass.refraction as f32,
         glass_apps_clarity: glass.apps_clarity as f32,
-        glass_apps_refraction: glass.apps_refraction as f32,
-        glass_refraction_outward: glass.refraction_outward,
         shell_dark: appearance.shell_dark,
         corner_scale: appearance.corners.scale(),
         simple_corners: appearance.simple_corners,
@@ -136,7 +133,7 @@ const MERIDIAN_GLASS: &str = "org.hexmoss.meridian.glass";
 const MERIDIAN_MOTION: &str = "org.hexmoss.meridian.motion";
 const MERIDIAN_PANEL: &str = "org.hexmoss.meridian.panel";
 const MERIDIAN_SURFACES: &str = "org.hexmoss.meridian.surfaces";
-const LOOK_KEYS: [&str; 28] = [
+const LOOK_KEYS: [&str; 25] = [
     "color-scheme",
     "accent-color",
     "font-name",
@@ -157,10 +154,7 @@ const LOOK_KEYS: [&str; 28] = [
     "apps",
     "apps-active-only",
     "apps-clarity",
-    "apps-refraction",
     "clarity",
-    "refraction",
-    "refraction-outward",
     "tint",
     "tint-strength",
     "shadows",
@@ -607,10 +601,7 @@ impl Portal {
             glass_tint: glass_tint(glass.tint, glass.tint_strength),
             surface_tint,
             glass_clarity: glass.clarity as f32,
-            glass_refraction: glass.refraction as f32,
             glass_apps_clarity: glass.apps_clarity as f32,
-            glass_apps_refraction: glass.apps_refraction as f32,
-            glass_refraction_outward: glass.refraction_outward,
             corner_scale,
             simple_corners,
             shadows,
@@ -720,12 +711,7 @@ impl Portal {
             .value(MERIDIAN_GLASS, "apps-active-only")
             .and_then(|value| bool::try_from(value).ok());
         let apps_clarity = clamped("apps-clarity");
-        let apps_refraction = clamped("apps-refraction");
         let clarity = clamped("clarity");
-        let refraction = clamped("refraction");
-        let refraction_outward = self
-            .value(MERIDIAN_GLASS, "refraction-outward")
-            .and_then(|value| bool::try_from(value).ok());
         let tint = self
             .value(MERIDIAN_GLASS, "tint")
             .and_then(|value| bool::try_from(value).ok());
@@ -737,10 +723,7 @@ impl Portal {
             && apps.is_none()
             && apps_active_only.is_none()
             && apps_clarity.is_none()
-            && apps_refraction.is_none()
             && clarity.is_none()
-            && refraction.is_none()
-            && refraction_outward.is_none()
             && tint.is_none()
             && tint_strength.is_none()
         {
@@ -752,10 +735,7 @@ impl Portal {
             apps: apps.unwrap_or(defaults.apps),
             apps_active_only: apps_active_only.unwrap_or(defaults.apps_active_only),
             apps_clarity: apps_clarity.unwrap_or(defaults.apps_clarity),
-            apps_refraction: apps_refraction.unwrap_or(defaults.apps_refraction),
             clarity: clarity.unwrap_or(defaults.clarity),
-            refraction: refraction.unwrap_or(defaults.refraction),
-            refraction_outward: refraction_outward.unwrap_or(defaults.refraction_outward),
             tint: tint.unwrap_or(defaults.tint),
             tint_strength: tint_strength.unwrap_or(defaults.tint_strength),
         }

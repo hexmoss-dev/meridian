@@ -287,7 +287,7 @@ fn close<M: 'static>(tooltip: String, pressed: M) -> View<M> {
     overlay![icon("window-close-symbolic", SYMBOL).align(Align::Center, Align::Center)]
         .min_size(DISMISS, DISMISS)
         .radius(meridian_toolkit::style::control_radius(DISMISS))
-        .item_control(false)
+        .item_control(true)
         .tooltip(tooltip)
         .on_press(pressed)
         .into()

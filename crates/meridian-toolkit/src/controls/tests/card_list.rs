@@ -178,6 +178,7 @@ fn a_menu_floats_as_an_overlay_in_both_apps_and_the_shell() {
     let app = Style::new(Choices {
         scheme: Scheme::Dark,
         app: true,
+        glass_apps: false,
         shadows: true,
         ..Choices::default()
     });
@@ -801,5 +802,92 @@ fn bar_glass_hover_emits_adaptive_glass_on_hover_and_open_only() {
         !nodes(&opaque_edits)
             .iter()
             .any(|node| matches!(node, NodeData::Glass(_)))
+    );
+}
+
+#[test]
+fn app_glass_controls_tooltip_and_paint_tokens_match_shell_glass() {
+    use meridian_style::Tier;
+
+    use crate::{
+        button, paint,
+        surface::WidgetMaterial,
+        view::{Paint, View},
+    };
+
+    let app_glass = app_style(true, Scheme::Dark).for_glass_polarity(true);
+    let shades = app_glass.controls(true);
+
+    let tip = super::super::tooltip::<()>("Info").styled_in(&app_glass);
+    assert!(
+        tip.look.glass.is_some(),
+        "controls::tooltip must emit glass when app_glass() is active"
+    );
+
+    let menu_part = empty::<()>().part(Tier::Menu).styled_in(&app_glass);
+    assert!(
+        menu_part.look.glass.is_some(),
+        "part(Tier::Menu) must emit glass when app_glass() is active"
+    );
+
+    let portal_dialog = empty::<()>().dialog().styled_in(&app_glass);
+    assert!(
+        portal_dialog.look.glass.is_none(),
+        "app dialog() must stay solid so portal prompts never turn glass"
+    );
+
+    let ctrl = empty::<()>().control(true).styled_in(&app_glass);
+    assert_eq!(ctrl.look.fill, Some(Paint::Foreground(shades.fill).into()));
+    assert_eq!(ctrl.look.border, Some((1.0, app_glass.inset().rim.into())));
+
+    let inset_box = empty::<()>().inset().styled_in(&app_glass);
+    assert_eq!(
+        inset_box.look.border,
+        Some((1.0, app_glass.inset().rim.into()))
+    );
+
+    let on_glass_btn = View::from(button::<()>("Tab").on_glass()).styled_in(&app_glass);
+    assert_eq!(
+        on_glass_btn.look.fill,
+        Some(Paint::Foreground(shades.fill).into())
+    );
+    assert_eq!(
+        on_glass_btn.look.border,
+        Some((1.0, app_glass.inset().rim.into()))
+    );
+
+    let on_glass_suggested =
+        View::from(button::<()>("Apply").suggested().on_glass()).styled_in(&app_glass);
+    assert_eq!(
+        on_glass_suggested.look.fill,
+        Some(app_glass.app_glass_surface(Tier::Card).accent.into())
+    );
+
+    let on_glass_destructive =
+        View::from(button::<()>("Remove").destructive().on_glass()).styled_in(&app_glass);
+    assert_eq!(
+        on_glass_destructive.look.fill,
+        Some(app_glass.app_glass_surface(Tier::Card).destructive.into())
+    );
+
+    assert_eq!(
+        paint::GLASS_CONTROL.in_style(&app_glass),
+        Paint::Foreground(shades.fill)
+    );
+    assert_eq!(
+        paint::GLASS_CONTROL_HOVER.in_style(&app_glass),
+        Paint::Foreground(shades.hover)
+    );
+    assert_eq!(
+        paint::GLASS_CONTROL_PRESSED.in_style(&app_glass),
+        Paint::Foreground(shades.pressed)
+    );
+    assert_eq!(
+        paint::GLASS_ACCENT.in_style(&app_glass),
+        Paint::Color(app_glass.app_glass_surface(Tier::Card).accent)
+    );
+    assert_eq!(
+        paint::GLASS_DESTRUCTIVE.in_style(&app_glass),
+        Paint::Color(app_glass.app_glass_surface(Tier::Card).destructive)
     );
 }

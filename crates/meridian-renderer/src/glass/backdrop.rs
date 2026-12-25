@@ -312,9 +312,39 @@ impl Backdrop {
         halvings: u32,
         fourcc: DrmFourcc,
     ) -> Result<Self, VulkanError> {
+        Self::halved_in_space(renderer, area, size, halvings, fourcc, false)
+    }
+
+    /// As [`Self::halved_with_format`], halving directly in display-encoded
+    /// perceptual space so spatial frequency does not skew lightness readings.
+    ///
+    /// # Errors
+    /// When the GPU has no memory for its pictures.
+    pub fn halved_perceptual_with_format(
+        renderer: &mut Renderer,
+        area: Rectangle<i32, Physical>,
+        size: Size<i32, Physical>,
+        halvings: u32,
+        fourcc: DrmFourcc,
+    ) -> Result<Self, VulkanError> {
+        Self::halved_in_space(renderer, area, size, halvings, fourcc, true)
+    }
+
+    fn halved_in_space(
+        renderer: &mut Renderer,
+        area: Rectangle<i32, Physical>,
+        size: Size<i32, Physical>,
+        halvings: u32,
+        fourcc: DrmFourcc,
+        perceptual: bool,
+    ) -> Result<Self, VulkanError> {
         let size = Size::from((size.w.max(1), size.h.max(1)));
         let behind = gpu::texture_of(renderer, "gauge backdrop", fourcc, (size.w, size.h))?;
-        let chain = Some(Chain::halving(renderer, size, halvings)?);
+        let chain = if perceptual {
+            Chain::halving_perceptual(renderer, size, halvings)?
+        } else {
+            Chain::halving(renderer, size, halvings)?
+        };
         Ok(Self {
             area,
             halvings,
@@ -322,7 +352,7 @@ impl Backdrop {
             storage: Storage::Full {
                 damage: Box::default(),
                 behind,
-                chain,
+                chain: Some(chain),
             },
             behind_history: Rc::new(History::default()),
             drawn: false,

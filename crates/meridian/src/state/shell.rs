@@ -98,6 +98,8 @@ pub struct Shell {
     pub dock_reach: i32,
     /// When a gauge measuring what is behind a canvas wants a frame.
     pub gauge_due: Option<Instant>,
+    /// Live backdrop polarities and crossfade springs for compositor glass panels.
+    pub panel_polarities: crate::glass::PanelPolarities,
     /// Surfaces with glass, whether or not any of them is glass now.
     pub glazed: Vec<WlSurface>,
     /// Surfaces given a canvas, whether or not they still have it.
@@ -299,7 +301,8 @@ impl Shell {
             .flatten()
             .map(|(_, since)| since + UNTIL_DRAWN)
             .min();
-        [switcher, layouts, keyboard, held]
+        let panels = self.panel_polarities.next_wake();
+        [switcher, layouts, keyboard, held, panels]
             .into_iter()
             .flatten()
             .min()
@@ -346,6 +349,7 @@ impl Shell {
             || self.bar_moving(now)
             || self.text_loupe.animating(now)
             || self.screen_loupe.animating(now)
+            || self.panel_polarities.animating(now)
             || canvases(self)
             || self.theme_fade.is_some()
             || self.corner_scale.is_some_and(|scale| !scale.done(now))

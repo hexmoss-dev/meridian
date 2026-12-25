@@ -303,7 +303,11 @@ impl Drawn {
 
     pub(super) fn tooltips<M: 'static>(&mut self, root: &mut Node<M>, style: &Style) {
         self.fingers.prune_tooltips(root);
-        if self.fingers.rests() {
+        let has_open_tooltip = self
+            .popups
+            .iter()
+            .any(|popup| is_tooltip_anchor(root, popup.anchor));
+        if self.fingers.rests() || has_open_tooltip {
             tooltips_with(root, style, &self.popups);
         }
     }
@@ -523,17 +527,28 @@ impl Drawn {
                 return;
             }
         }
+        if popup.glass_polarity.measured().is_none() {
+            popup.glass_polarity.mark_revealed();
+        }
         on.snap_glass_ink = std::mem::take(&mut popup.glass_snap);
         let popup_style = popup.glass_polarity.style_for(ctx.style);
-        popup.drawn.draw_in(
+        let gauge = crate::app::drawn::GaugeSync {
+            active: (ctx.style.glass || ctx.style.app_glass())
+                && !popup.dismissed
+                && !popup.surface.closed(),
+            gauged: &mut popup.glass_gauged,
+            polarity: &mut popup.glass_polarity,
+            snap: &mut popup.glass_snap,
+        };
+        popup.drawn.draw_with_gauge(
             on,
             &mut popover.root,
             &mut popover.gone,
             None,
             ctx.display,
             ctx.typesetter,
-            &popup_style,
-            ctx.style,
+            (&popup_style, ctx.style),
+            Some(gauge),
         );
     }
 }
@@ -710,14 +725,7 @@ fn tooltips_with<M: 'static>(node: &mut Node<M>, style: &Style, popups: &[Popup]
     let anchor = node.sent.group.as_ref().map(|(id, _)| *id);
     let tip_style = crate::app::glass::popup_style_for(popups, anchor, style);
     let tip = |text: &str| {
-        let mut tip = controls::tooltip(text).styled(|look, style| {
-            crate::view::widget::material::app_part(
-                look,
-                style,
-                meridian_style::Tier::Menu,
-                style.floating,
-            );
-        });
+        let mut tip = controls::tooltip(text);
         tip.in_style(&tip_style);
         tip
     };
@@ -729,9 +737,10 @@ fn tooltips_with<M: 'static>(node: &mut Node<M>, style: &Style, popups: &[Popup]
     match (text, &mut node.tooltip) {
         (Some(text), Some(tooltip)) => {
             tooltip.root.update(tip(text), &mut tooltip.gone);
+            tooltip.styled_with = Some(Box::new(tip_style));
         }
         (Some(text), tooltip) => {
-            *tooltip = Some(Popover::tooltip(tip(text)));
+            *tooltip = Some(Popover::tooltip(tip(text)).with_style(Some(&tip_style)));
         }
         (None, tooltip) => *tooltip = None,
     }

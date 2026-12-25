@@ -104,18 +104,19 @@ impl Drawn {
             let mut asking = self.pictures.ask_more(&mut pictures);
             let prev_style = self.style.replace(*style);
             let transition = style_transition(prev_style.as_ref(), style, on.snap_glass_ink);
+            let (signals, link) = draw_signals_and_link(style);
             let mut drawing = Drawing {
                 typesetter: &mut *typesetter,
                 fonts: &mut *fonts,
                 pictures: &mut asking,
                 ids: &mut self.ids,
                 edits: &mut edits,
-                signals: [style.success.color, style.warning.color, style.error.color],
+                signals,
                 foreground: style.card.foreground,
                 focus_ring: style.focus_ring(),
                 selection: style.selection(),
-                link: style.accent.color,
-                default_link: style.accent.color,
+                link,
+                default_link: link,
                 transition: transition
                     .corner_morph
                     .filter(|_| !resized && !snap_reshape),
@@ -205,6 +206,24 @@ impl Drawn {
         if self.text_input.tell(root, &self.focus, typesetter) {
             display.flush();
         }
+    }
+}
+
+fn draw_signals_and_link(style: &Style) -> ([meridian_canvas::Color; 3], meridian_canvas::Color) {
+    if style.glass {
+        (
+            [
+                style.glass_success().color,
+                style.glass_warning().color,
+                style.glass_destructive().color,
+            ],
+            style.glass_accent().color,
+        )
+    } else {
+        (
+            [style.success.color, style.warning.color, style.error.color],
+            style.accent.color,
+        )
     }
 }
 

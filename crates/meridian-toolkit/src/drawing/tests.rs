@@ -400,9 +400,7 @@ fn look_uses_app_glass_optics_when_app_glass_enabled_and_shell_optics_otherwise(
     let base = meridian_style::Choices {
         glass: true,
         glass_clarity: 0.72,
-        glass_refraction: 0.81,
         glass_apps_clarity: 0.19,
-        glass_apps_refraction: 0.37,
         ..meridian_style::Choices::default()
     };
 
@@ -416,7 +414,6 @@ fn look_uses_app_glass_optics_when_app_glass_enabled_and_shell_optics_otherwise(
         crate::view::widget::material::surface_glass(&app_style, meridian_style::Tier::Card).fill;
     let app_look = Look::of(&rendering, app_fill, &app_on);
     assert_eq!(app_look.clarity, 0.19);
-    assert_eq!(app_look.refraction, 0.37);
     assert_eq!(
         app_fill,
         app_style.app_glass_surface(meridian_style::Tier::Card).fill
@@ -433,7 +430,6 @@ fn look_uses_app_glass_optics_when_app_glass_enabled_and_shell_optics_otherwise(
         crate::view::widget::material::surface_glass(&shell_style, meridian_style::Tier::Card).fill;
     let shell_look = Look::of(&rendering, shell_fill, &shell);
     assert_eq!(shell_look.clarity, 0.72);
-    assert_eq!(shell_look.refraction, 0.81);
     assert_eq!(
         shell_fill,
         shell_style.glass(meridian_style::Tier::Card).fill
@@ -446,7 +442,6 @@ fn look_uses_app_glass_optics_when_app_glass_enabled_and_shell_optics_otherwise(
     };
     let app_off_look = Look::of(&rendering, [0.5; 4], &app_off);
     assert_eq!(app_off_look.clarity, 0.72);
-    assert_eq!(app_off_look.refraction, 0.81);
 }
 
 #[test]

@@ -622,7 +622,11 @@ fn steps<M: Clone + 'static>(
         }
         .small()
         .radius_within(capsule_radius(), CAPSULE_ROOM);
-        let step = if at == last { step } else { step.flat() };
+        let step = if at == last {
+            step.on_glass()
+        } else {
+            step.flat()
+        };
         let step = step.on_press(crumb.open.clone()).key(at);
         let step: View<M> = match menu {
             Some(menu) => {

@@ -2,12 +2,12 @@ use std::time::{Duration, Instant};
 
 use crate::{Color, Scheme, Shadow, Signal, Style, WHITE, alpha, black, rgb, shadow, white};
 
-/// Backdrop lightness (`0..=255`, ~0.62) at or above which dynamic glass
+/// Backdrop lightness (`0..=255`, ~0.65) at or above which dynamic glass
 /// flips to dark ink (`#121212`) over bright backdrops.
-pub const GLASS_DARK_INK_THRESHOLD: u8 = 158;
-/// Backdrop lightness (`0..=255`, ~0.48) at or below which dynamic glass
+pub const GLASS_DARK_INK_THRESHOLD: u8 = 166;
+/// Backdrop lightness (`0..=255`, ~0.54) at or below which dynamic glass
 /// flips to white ink (`#ffffff`) over dark, mid, or vivid backdrops.
-pub const GLASS_LIGHT_INK_THRESHOLD: u8 = 122;
+pub const GLASS_LIGHT_INK_THRESHOLD: u8 = 138;
 /// Minimum settle interval after a polarity switch before another live flip
 /// commits, preventing rapid back-and-forth flicker when scrolling or dragging
 /// windows behind glass.
@@ -41,7 +41,7 @@ impl PolarityChange {
 /// Resolves whether a dynamic glass surface uses dark ink (`true`) or
 /// white ink (`false`) for a measured backdrop `light` (`0..=255`).
 ///
-/// Inside `123..=157`, `previous` is held so moving windows or animations do
+/// Inside `139..=165`, `previous` is held so moving windows or animations do
 /// not flicker across the midpoint; before any reading (`previous == None`),
 /// `default_dark_ink` seeds the band.
 #[must_use]
@@ -71,6 +71,7 @@ pub struct BackdropPolarity {
     dark_ink: Option<bool>,
     last_flip: Option<Instant>,
     pending: Option<bool>,
+    revealed: bool,
 }
 
 impl BackdropPolarity {
@@ -80,15 +81,24 @@ impl BackdropPolarity {
             dark_ink: None,
             last_flip: None,
             pending: None,
+            revealed: false,
         }
     }
 
-    /// Clears the last measured polarity and any pending settle flip so the
-    /// surface falls back to the static theme until a fresh reading arrives.
+    /// Clears the last measured polarity, revealed state, and any pending
+    /// settle flip so the surface falls back to the static theme until a fresh
+    /// reading arrives.
     pub fn reset(&mut self) {
         self.dark_ink = None;
         self.last_flip = None;
         self.pending = None;
+        self.revealed = false;
+    }
+
+    /// Marks that the surface has already displayed a visible frame so a late
+    /// first backdrop reading crossfades (`snap: false`) instead of popping.
+    pub fn mark_revealed(&mut self) {
+        self.revealed = true;
     }
 
     /// Last measured ink polarity, if any reading has arrived while glass was on.
@@ -132,7 +142,9 @@ impl BackdropPolarity {
             self.pending = None;
             if next != theme_dark_ink {
                 self.last_flip = Some(now);
-                return PolarityChange::Changed { snap: true };
+                return PolarityChange::Changed {
+                    snap: !self.revealed,
+                };
             }
             self.last_flip = None;
             return PolarityChange::Unchanged;
@@ -324,13 +336,6 @@ impl Style {
         }
     }
 
-    /// Constant neutral whisper glass fill independent of backdrop ink
-    /// polarity, shared across adaptive glass plates.
-    #[must_use]
-    pub fn neutral_glass_fill(&self) -> Color {
-        unified_glass_fill(self.glass_clarity, self.accent_rgb, self.glass_tint)
-    }
-
     pub fn glass(&self, tier: Tier) -> Glass {
         let light = self.glass_dark_ink();
         let fill = match tier {
@@ -359,7 +364,7 @@ impl Style {
                 )
             }
             Tier::Bar | Tier::Card | Tier::Menu => {
-                unified_glass_fill(self.glass_clarity, self.accent_rgb, self.glass_tint)
+                unified_glass_fill(tier, self.glass_clarity, self.accent_rgb, self.glass_tint)
             }
         };
         Glass {
@@ -402,7 +407,12 @@ impl Style {
         if matches!(tier, Tier::Dialog | Tier::Backdrop) {
             return glass;
         }
-        glass.fill = unified_glass_fill(self.glass_apps_clarity, self.accent_rgb, self.glass_tint);
+        glass.fill = unified_glass_fill(
+            tier,
+            self.glass_apps_clarity,
+            self.accent_rgb,
+            self.glass_tint,
+        );
         glass
     }
 
@@ -509,8 +519,8 @@ impl Style {
 /// dark and light glass allow so that text reads on tinted glass as it does on
 /// plain glass. Darkened, it keeps its hue; lightened, it takes in white.
 pub(crate) fn within_glass(accent: Color, light: bool) -> Color {
-    const BRIGHTEST_UNDER_DARK: f32 = 0.44;
-    const DARKEST_UNDER_LIGHT: f32 = 0.80;
+    const BRIGHTEST_UNDER_DARK: f32 = 0.40;
+    const DARKEST_UNDER_LIGHT: f32 = 0.60;
     let [red, green, blue, opacity] = accent;
     let linear = [red, green, blue].map(|channel| channel.max(0.0).powf(2.2));
     let luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
@@ -547,8 +557,12 @@ fn mixed(base: Color, over: Color, amount: f32) -> Color {
     [channel(0), channel(1), channel(2), alpha]
 }
 
-fn unified_glass_fill(clarity: f32, accent_rgb: u32, glass_tint: f32) -> Color {
-    let base = rgb(0xf2f4f8, 0.08 - 0.05 * clarity);
+fn unified_glass_fill(tier: Tier, clarity: f32, accent_rgb: u32, glass_tint: f32) -> Color {
+    let alpha = match tier {
+        Tier::Bar | Tier::Dialog | Tier::Backdrop => 0.08 - 0.05 * clarity,
+        Tier::Card | Tier::Menu => 0.11 - 0.08 * clarity,
+    };
+    let base = rgb(0xf2f4f8, alpha);
     tinted(base, rgb(accent_rgb, 1.0), glass_tint * 1.25)
 }
 

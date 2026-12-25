@@ -580,6 +580,8 @@ fn zero_scale_ancestor_disables_resize_without_nan() {
         stuck: Vec::new(),
         reach: Reach::new(&model, later),
         in_tiles: false,
+        glass_coverage: crate::ink_shadow::GlassCoverage::default(),
+        group_opacity: 1.0,
     };
     for ancestor_scale in [(0.0, 1.0), (1.0, 0.0)] {
         let placing = Placing {

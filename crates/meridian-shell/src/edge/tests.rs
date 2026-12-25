@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use meridian_toolkit::{
     Context, Widget, WidgetLayout, empty,
-    style::{Choices, SWITCH_SETTLE, Scheme, Style},
+    style::{Choices, SWITCH_SETTLE, Scheme, Style, Tier},
     surface::{Component, Surface, WindowOptions, window},
     testing::Driver,
 };
@@ -27,24 +27,24 @@ fn plateless_shade_tracker_enforces_hysteresis_and_settle_cooldown() {
     assert_eq!(tracker.shade(), Shade::Dark);
 
     // Mid-band below threshold stays dark and seeds the hysteresis band.
-    assert_eq!(tracker.update_at(157.0 / 255.0, t0), (false, None));
+    assert_eq!(tracker.update_at(165.0 / 255.0, t0), (false, None));
     assert_eq!(tracker.shade(), Shade::Dark);
 
-    // Crossing 158 flips to light immediately with no pending wake.
+    // Crossing 166 flips to light immediately with no pending wake.
     let t1 = t0 + Duration::from_millis(50);
-    assert_eq!(tracker.update_at(158.0 / 255.0, t1), (true, None));
+    assert_eq!(tracker.update_at(166.0 / 255.0, t1), (true, None));
     assert_eq!(tracker.shade(), Shade::Light);
 
-    // Inside hysteresis band (123..=157) holds light without flicker.
+    // Inside hysteresis band (139..=165) holds light without flicker.
     assert_eq!(
-        tracker.update_at(123.0 / 255.0, t1 + Duration::from_millis(100)),
+        tracker.update_at(139.0 / 255.0, t1 + Duration::from_millis(100)),
         (false, None)
     );
     assert_eq!(tracker.shade(), Shade::Light);
 
     // Reversal within SWITCH_SETTLE is deferred with a wake duration and
     // cancels if the backdrop returns bright before 500 ms.
-    let (changed, wake) = tracker.update_at(122.0 / 255.0, t1 + Duration::from_millis(100));
+    let (changed, wake) = tracker.update_at(138.0 / 255.0, t1 + Duration::from_millis(100));
     assert!(!changed);
     assert_eq!(wake, Some(Duration::from_millis(400)));
     assert_eq!(tracker.shade(), Shade::Light);
@@ -54,7 +54,7 @@ fn plateless_shade_tracker_enforces_hysteresis_and_settle_cooldown() {
     );
 
     // Sustained reversal commits via tick_at once SWITCH_SETTLE elapses.
-    let (changed, wake) = tracker.update_at(122.0 / 255.0, t1 + Duration::from_millis(250));
+    let (changed, wake) = tracker.update_at(138.0 / 255.0, t1 + Duration::from_millis(250));
     assert!(!changed);
     assert_eq!(wake, Some(Duration::from_millis(250)));
     assert_eq!(
@@ -101,7 +101,7 @@ fn across_uses_unified_glass_fill_and_attached_respects_shadows() {
     let bg = driver
         .drawn_background_of_key("across-bar")
         .expect("across fill");
-    assert_eq!(bg.color, glass_style.neutral_glass_fill());
+    assert_eq!(bg.color, glass_style.glass(Tier::Bar).fill);
 
     let opaque_choices = Choices {
         scheme: Scheme::Dark,

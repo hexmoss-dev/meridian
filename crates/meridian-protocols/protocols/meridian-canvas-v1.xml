@@ -22,7 +22,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="meridian_canvas_manager_v1" version="15">
+  <interface name="meridian_canvas_manager_v1" version="16">
     <description summary="surfaces drawn by the compositor from a tree of nodes">
       A canvas gives a surface its content as a tree of nodes the compositor
       keeps and draws: rectangles, shadows, glass, text, icons, images and

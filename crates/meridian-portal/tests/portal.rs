@@ -342,9 +342,10 @@ mod settings {
         assert_eq!(get::<bool>(&glass["apps"]), Some(true));
         assert_eq!(get::<bool>(&glass["apps-active-only"]), Some(false));
         assert_eq!(get::<f64>(&glass["apps-clarity"]), Some(0.25));
-        assert_eq!(get::<f64>(&glass["apps-refraction"]), Some(0.25));
         assert_eq!(get::<f64>(&glass["clarity"]), Some(0.25));
-        assert_eq!(get::<f64>(&glass["refraction"]), Some(0.25));
+        assert!(!glass.contains_key("refraction"));
+        assert!(!glass.contains_key("apps-refraction"));
+        assert!(!glass.contains_key("refraction-outward"));
         assert_eq!(get::<f64>(&glass["tint-strength"]), Some(0.25));
         assert_eq!(get::<bool>(&glass["tint"]), Some(false));
         assert_eq!(
@@ -401,7 +402,7 @@ mod settings {
                 glass.apps = false;
                 glass.apps_active_only = true;
                 glass.apps_clarity = 0.6;
-                glass.apps_refraction = 0.75;
+                glass.clarity = 0.75;
             })
             .expect("the glass written");
         wait_until("the glass keys signalled", || {
@@ -433,7 +434,7 @@ mod settings {
             has_bool("apps", false)
                 && has_bool("apps-active-only", true)
                 && has_f64("apps-clarity", 0.6)
-                && has_f64("apps-refraction", 0.75)
+                && has_f64("clarity", 0.75)
         });
         portal.appearance(|appearance| appearance.colored_window_buttons = true);
         wait_until("colored-window-buttons signalled", || {

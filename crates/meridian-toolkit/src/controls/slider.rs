@@ -301,11 +301,16 @@ fn track_and_knob<M: 'static>(
     let mut knob = empty()
         .min_size(knob_size, knob_size)
         .radius(meridian_style::control_radius(knob_size))
-        .background(Paint::styled(|style| Paint::Color(style.glass_knob())))
+        .background(paint::KNOB)
         .hover_background(Paint::Color(WHITE))
         .color_transition(Spring::QUICK)
         .styled(|look, style| {
-            let (ring, drop) = if style.glass_dark_ink() {
+            let light = if style.glass {
+                style.glass_dark_ink()
+            } else {
+                style.scheme == meridian_style::Scheme::Light
+            };
+            let (ring, drop) = if light {
                 (KNOB_RING.0, 0.14)
             } else {
                 (KNOB_RING.1, 0.3)

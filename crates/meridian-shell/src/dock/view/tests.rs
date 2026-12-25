@@ -498,7 +498,7 @@ fn input_area_is_empty_while_under_popup_with_no_edge_reveal_strip() {
 }
 
 #[test]
-fn dock_plates_keep_neutral_fill_across_polarity_flips_while_dots_follow_ink() {
+fn dock_plates_keep_neutral_glass_fill_while_dots_follow_ink() {
     use meridian_toolkit::{
         Context,
         style::{Choices, Scheme, Style},
@@ -544,15 +544,16 @@ fn dock_plates_keep_neutral_fill_across_polarity_flips_while_dots_follow_ink() {
     });
     let flipped_light = base_dark.for_glass_polarity(true);
 
-    // Unified glass fill stays strictly invariant across backdrop polarity flips.
+    // Dock plates use one seamless neutral fill independent of ink polarity.
     assert_eq!(
         base_dark.glass(Tier::Bar).fill,
         flipped_light.glass(Tier::Bar).fill,
-        "dock plate fill must not shift when backdrop polarity flips"
+        "dock glass fill must stay neutral across polarity flips"
     );
-    assert_eq!(
-        base_dark.glass(Tier::Bar).fill,
-        base_dark.neutral_glass_fill()
+    assert!(
+        base_dark.glass(Tier::Bar).fill[0] > 0.90 && base_dark.glass(Tier::Bar).fill[3] <= 0.08,
+        "dock glass fill must stay light neutral frost mist: {:?}",
+        base_dark.glass(Tier::Bar).fill
     );
     assert_ne!(
         base_dark.glass(Tier::Bar).foreground,

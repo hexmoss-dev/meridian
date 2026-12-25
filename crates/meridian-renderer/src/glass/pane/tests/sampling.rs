@@ -150,31 +150,31 @@ fn sample_glass(
 #[test]
 fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
     let mut renderer = renderer();
-    // Pure white under dark glass stays smoked & WCAG AA at 0%-50% clarity
-    // and opens smoothly toward clear crystal at 75%-100%.
+    // Pure white under dark glass stays smoked & WCAG AA across the full
+    // 0%-100% clarity range while brightening monotonically.
     let white_dark_frosted = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.0);
     let white_dark_default = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.5);
     let white_dark_three_quarter =
         sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.75);
     let white_dark_clear = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
     assert!(
-        white_dark_frosted[0] <= 86
-            && (108..=118).contains(&white_dark_default[0])
-            && (186..=204).contains(&white_dark_clear[0])
+        white_dark_frosted[0] <= 78
+            && (82..=92).contains(&white_dark_default[0])
+            && (96..=106).contains(&white_dark_clear[0])
             && white_dark_frosted[0] < white_dark_default[0]
             && white_dark_default[0] < white_dark_three_quarter[0]
             && white_dark_three_quarter[0] < white_dark_clear[0],
-        "white under dark glass should scale smoothly from frosted to crystal: {white_dark_frosted:?} {white_dark_default:?} {white_dark_three_quarter:?} {white_dark_clear:?}"
+        "white under dark glass should scale smoothly while keeping AA ceiling: {white_dark_frosted:?} {white_dark_default:?} {white_dark_three_quarter:?} {white_dark_clear:?}"
     );
     // Warm cream under frosted dark glass stays clean without muddying or
     // exceeding readable contrast.
     let warm_dark = sample_glass(&mut renderer, [252, 236, 196, 255], Contrast::Dark, 0.0);
     assert!(
-        warm_dark[0] <= 104 && warm_dark[0].abs_diff(warm_dark[2]) <= 40,
+        warm_dark[0] <= 90 && warm_dark[0].abs_diff(warm_dark[2]) <= 40,
         "warm cream under dark glass should stay clean smoked: {warm_dark:?}"
     );
-    // Black under light glass lifts into luminous pearl frost at 0%-50%
-    // clarity and opens cleanly toward translucent crystal at 75%-100%.
+    // Black under light glass lifts into luminous pearl frost across the full
+    // clarity range while descending monotonically.
     let black_light_frosted = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.0);
     let black_light_default = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Light, 0.5);
     let black_light_three_quarter =
@@ -185,19 +185,19 @@ fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
         "frosted light glass over black should read luminous frost: {black_light_frosted:?}"
     );
     assert!(
-        (126..=142).contains(&black_light_default[0])
+        (180..=194).contains(&black_light_default[0])
             && black_light_default[0] < black_light_frosted[0],
-        "balanced light glass over black should read airy translucent: {black_light_default:?} vs {black_light_frosted:?}"
+        "balanced light glass over black should stay pearly and legible: {black_light_default:?} vs {black_light_frosted:?}"
     );
     assert!(
-        (56..=72).contains(&black_light_clear[0])
+        (164..=178).contains(&black_light_clear[0])
             && black_light_clear[0] < black_light_three_quarter[0]
             && black_light_three_quarter[0] < black_light_default[0],
-        "clear light glass over black should open monotonically into crystal: {black_light_clear:?} < {black_light_three_quarter:?} < {black_light_default:?}"
+        "clear light glass over black should open monotonically while keeping AA floor: {black_light_clear:?} < {black_light_three_quarter:?} < {black_light_default:?}"
     );
     // Vivid purple (sRGB #6c28c8 -> linear [38, 4, 150]) and sky blue
     // (sRGB #4fa3f7 -> linear [19, 95, 238]) preserve rich chroma through
-    // dark glass and glow brightly through crystal dark glass at 100%.
+    // dark glass without flattening into gray.
     let purple_dark = sample_glass(&mut renderer, [38, 4, 150, 255], Contrast::Dark, 0.5);
     assert!(
         purple_dark[2] > purple_dark[1].saturating_add(130)
@@ -206,8 +206,8 @@ fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
     );
     let sky_dark = sample_glass(&mut renderer, [19, 95, 238, 255], Contrast::Dark, 1.0);
     assert!(
-        sky_dark[2] > 220 && sky_dark[1] > 140 && sky_dark[2] > sky_dark[0].saturating_add(140),
-        "clear dark glass over blue sky must glow luminous azure: {sky_dark:?}"
+        sky_dark[2] > 150 && sky_dark[1] > 90 && sky_dark[2] > sky_dark[0].saturating_add(120),
+        "clear dark glass over blue sky must stay vivid azure while preserving white-ink contrast: {sky_dark:?}"
     );
 }
 
@@ -215,7 +215,7 @@ fn opposite_polarity_backdrops_stay_clean_smoked_and_pearly_frosted() {
 fn light_glass_stays_monotonic_across_backdrop_luminances() {
     let mut renderer = renderer();
     let levels = [0.0f32, 0.15, 0.30, 0.42, 0.50, 0.65, 0.80, 1.0];
-    let cases = [(0.0f32, 196u8, 232u8), (0.5, 128, 218), (1.0, 56, 210)];
+    let cases = [(0.0f32, 196u8, 232u8), (0.5, 180, 220), (1.0, 164, 214)];
     for (clarity, min_floor, max_bright) in cases {
         let samples: Vec<(f32, [u8; 4])> = levels
             .iter()
@@ -408,11 +408,8 @@ fn expected_light_glass_with_luma(
     let enc = linear.map(|c| (c / white).clamp(0.0, 1.0).powf(1.0 / 2.2));
     let el = luma[0] * enc[0] + luma[1] * enc[1] + luma[2] * enc[2];
     let c = clarity.clamp(0.0, 1.0);
-    let u = ((c - 0.5) * 2.0).clamp(0.0, 1.0);
-    let hi_c = u * u * (3.0 - 2.0 * u);
-    let bright_curve_t = c * (0.28 + 0.72 * c);
-    let floor_l = 0.80 + (0.225 - 0.80) * c;
-    let bright_veil = 0.06 + (0.01 - 0.06) * bright_curve_t + (0.005 - 0.01) * hi_c;
+    let floor_l = 0.80 + (0.67 - 0.80) * c;
+    let bright_veil = 0.06 + (0.005 - 0.06) * c;
     let floor_curve = floor_l + 0.10 * el;
     let bright_curve = el + (1.0 - el) * bright_veil;
     let h = (0.10 - (floor_curve - bright_curve).abs()).max(0.0) / 0.10;
@@ -500,13 +497,13 @@ fn wcag_contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
 }
 
 #[test]
-fn cross_polarity_frosted_and_default_keep_wcag_aa_while_crystal_opens() {
+fn cross_polarity_keeps_wcag_aa_across_clarity_while_preserving_chroma() {
     let mut renderer = renderer();
     let dark_ink = [0x10u8, 0x12, 0x16];
     let light_ink = [0xffu8, 0xff, 0xff];
 
-    // Strictly >= 4.5:1 WCAG AA at 0% (frosted) and 50% (midpoint).
-    for clarity in [0.0_f32, 0.5] {
+    // Strictly >= 4.5:1 WCAG AA across the entire 0%-100% clarity range.
+    for clarity in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
         let teal_light = sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, clarity);
         let teal_cr = wcag_contrast(dark_ink, [teal_light[0], teal_light[1], teal_light[2]]);
         assert!(
@@ -533,41 +530,38 @@ fn cross_polarity_frosted_and_default_keep_wcag_aa_while_crystal_opens() {
         );
     }
 
-    // Above 50%, clarity opens monotonically toward crystal transmission.
-    let teal_50 = sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, 0.5);
+    // Higher clarity still transmits more vivid crystal color without breaking AA.
+    let teal_0 = sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, 0.0);
     let teal_100 = sample_glass(&mut renderer, [1, 24, 30, 255], Contrast::Light, 1.0);
     assert!(
-        teal_100[2] < teal_50[2].saturating_sub(45) && teal_100[2] > teal_100[0].saturating_add(45),
-        "light glass at 100% clarity should transmit rich crystal teal: c50={teal_50:?}, c100={teal_100:?}"
+        teal_100[2] < teal_0[2].saturating_sub(20) && teal_100[2] > teal_100[0].saturating_add(60),
+        "light glass at 100% clarity should transmit richer teal than frosted: c0={teal_0:?}, c100={teal_100:?}"
     );
-    let white_50 = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.5);
+    let white_0 = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 0.0);
     let white_100 = sample_glass(&mut renderer, [255, 255, 255, 255], Contrast::Dark, 1.0);
     assert!(
-        white_100[1] > white_50[1].saturating_add(65),
-        "dark glass at 100% clarity should open cleanly above 50%: c50={white_50:?}, c100={white_100:?}"
+        white_100[1] > white_0[1].saturating_add(20),
+        "dark glass at 100% clarity should brighten smoothly over frosted: c0={white_0:?}, c100={white_100:?}"
     );
 }
 
 #[test]
-fn adaptive_glass_transmits_black_white_and_vibrant_color_without_clamping() {
+fn adaptive_and_clear_glass_transmit_unattenuated_and_match_inside() {
     const SIZE: u32 = 32;
     let mut renderer = renderer();
-    for clarity in [0.0_f32, 0.5, 1.0] {
-        let black = sample_glass(&mut renderer, [0, 0, 0, 255], Contrast::Adaptive, clarity);
-        let white = sample_glass(
-            &mut renderer,
-            [255, 255, 255, 255],
-            Contrast::Adaptive,
-            clarity,
-        );
-        assert!(
-            black[0] <= 2 && black[1] <= 2 && black[2] <= 2,
-            "adaptive glass at clarity={clarity} must not milky-lift black: {black:?}"
-        );
-        assert!(
-            white[0] >= 253 && white[1] >= 253 && white[2] >= 253,
-            "adaptive glass at clarity={clarity} must not ceiling-clamp white: {white:?}"
-        );
+    for contrast in [Contrast::Adaptive, Contrast::Clear] {
+        for clarity in [0.0_f32, 0.5, 1.0] {
+            let black = sample_glass(&mut renderer, [0, 0, 0, 255], contrast, clarity);
+            let white = sample_glass(&mut renderer, [255, 255, 255, 255], contrast, clarity);
+            assert!(
+                black[0] <= 2 && black[1] <= 2 && black[2] <= 2,
+                "{contrast:?} at clarity={clarity} must not milky-lift black: {black:?}"
+            );
+            assert!(
+                white[0] >= 253 && white[1] >= 253 && white[2] >= 253,
+                "{contrast:?} at clarity={clarity} must not ceiling-clamp white: {white:?}"
+            );
+        }
     }
     let muted_blue = [40u8, 80, 140, 255];
     let plain = sample_glass(&mut renderer, muted_blue, Contrast::None, 0.5);
@@ -579,7 +573,6 @@ fn adaptive_glass_transmits_black_white_and_vibrant_color_without_clamping() {
         "adaptive glass should boost vibrancy over Contrast::None without shifting luma or clipping: plain={plain:?} out={out:?}"
     );
 
-    // Interior fast-path (`glass_inside`) must match `glass` seamlessly at depth >= bezel.
     let bytes = muted_blue.repeat((SIZE * SIZE) as usize);
     let behind = renderer
         .import_memory(
@@ -591,17 +584,19 @@ fn adaptive_glass_transmits_black_white_and_vibrant_color_without_clamping() {
         )
         .expect("color uploads");
     let size = f64::from(SIZE);
-    let params = pane_params(
-        (size, size).into(),
-        (0.0, 0.0),
-        (size, size),
-        ([0.0; 4], 0.0),
-        Contrast::Adaptive,
-        0.5,
-        1.0,
-    );
-    let sample_shader =
-        |renderer: &mut Renderer, shader: &'static meridian_vulkan::Shader| -> [u8; 4] {
+    for contrast in [Contrast::Adaptive, Contrast::Clear] {
+        let params = pane_params(
+            (size, size).into(),
+            (0.0, 0.0),
+            (size, size),
+            ([0.0; 4], 0.0),
+            contrast,
+            0.5,
+            1.0,
+        );
+        let sample_shader = |renderer: &mut Renderer,
+                             shader: &'static meridian_vulkan::Shader|
+         -> [u8; 4] {
             let target = crate::gpu::texture(renderer, "adaptive_match", (32, 32)).expect("target");
             crate::scene::pass(renderer, shader, &params, Some(&behind), &target).expect("draws");
             let px = renderer
@@ -618,10 +613,11 @@ fn adaptive_glass_transmits_black_white_and_vibrant_color_without_clamping() {
                 .expect("reads");
             [px[0], px[1], px[2], px[3]]
         };
-    let outer = sample_shader(&mut renderer, &glass::SHADER);
-    let inside = sample_shader(&mut renderer, &glass_inside::SHADER);
-    assert_eq!(
-        outer, inside,
-        "adaptive glass and glass_inside must match seamlessly"
-    );
+        let outer = sample_shader(&mut renderer, &glass::SHADER);
+        let inside = sample_shader(&mut renderer, &glass_inside::SHADER);
+        assert_eq!(
+            outer, inside,
+            "{contrast:?} glass and glass_inside must match seamlessly"
+        );
+    }
 }

@@ -52,7 +52,13 @@ pub const ACCENT: Paint = Paint::styled(|style| Paint::Color(style.accent.backgr
 /// Contrasting foreground ink drawn on [`ACCENT`].
 pub const ON_ACCENT: Paint = Paint::styled(|style| Paint::Color(style.accent.foreground));
 /// Accent color tuned for legible text and symbolic icons.
-pub const ACCENT_TEXT: Paint = Paint::styled(|style| Paint::Color(style.accent.color));
+pub const ACCENT_TEXT: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass_accent().color
+    } else {
+        style.accent.color
+    })
+});
 /// Soft translucent accent tint for washes and selected items.
 pub const ACCENT_SOFT: Paint = Paint::styled(|style| Paint::Color(style.accent.soft));
 
@@ -61,7 +67,13 @@ pub const DESTRUCTIVE: Paint = Paint::styled(|style| Paint::Color(style.destruct
 /// Contrasting foreground ink drawn on [`DESTRUCTIVE`].
 pub const ON_DESTRUCTIVE: Paint = Paint::styled(|style| Paint::Color(style.destructive.foreground));
 /// Destructive color tuned for legible text and symbolic icons.
-pub const DESTRUCTIVE_TEXT: Paint = Paint::styled(|style| Paint::Color(style.destructive.color));
+pub const DESTRUCTIVE_TEXT: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass_destructive().color
+    } else {
+        style.destructive.color
+    })
+});
 /// Soft translucent destructive tint for washes and warnings.
 pub const DESTRUCTIVE_SOFT: Paint = Paint::styled(|style| Paint::Color(style.destructive.soft));
 
@@ -70,21 +82,39 @@ pub const SUCCESS: Paint = Paint::styled(|style| Paint::Color(style.success.back
 /// Contrasting foreground ink drawn on [`SUCCESS`].
 pub const ON_SUCCESS: Paint = Paint::styled(|style| Paint::Color(style.success.foreground));
 /// Success color tuned for legible text and symbolic icons.
-pub const SUCCESS_TEXT: Paint = Paint::styled(|style| Paint::Color(style.success.color));
+pub const SUCCESS_TEXT: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass_success().color
+    } else {
+        style.success.color
+    })
+});
 
 /// Solid warning background fill.
 pub const WARNING: Paint = Paint::styled(|style| Paint::Color(style.warning.background));
 /// Contrasting foreground ink drawn on [`WARNING`].
 pub const ON_WARNING: Paint = Paint::styled(|style| Paint::Color(style.warning.foreground));
 /// Warning color tuned for legible text and symbolic icons.
-pub const WARNING_TEXT: Paint = Paint::styled(|style| Paint::Color(style.warning.color));
+pub const WARNING_TEXT: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass_warning().color
+    } else {
+        style.warning.color
+    })
+});
 
 /// Solid error background fill.
 pub const ERROR: Paint = Paint::styled(|style| Paint::Color(style.error.background));
 /// Contrasting foreground ink drawn on [`ERROR`].
 pub const ON_ERROR: Paint = Paint::styled(|style| Paint::Color(style.error.foreground));
 /// Error color tuned for legible text and symbolic icons.
-pub const ERROR_TEXT: Paint = Paint::styled(|style| Paint::Color(style.error.color));
+pub const ERROR_TEXT: Paint = Paint::styled(|style| {
+    Paint::Color(if style.glass {
+        style.glass_destructive().color
+    } else {
+        style.error.color
+    })
+});
 
 /// Resting fill of a plain control on an opaque surface.
 pub const CONTROL: Paint = Paint::styled(|style| Paint::Foreground(style.controls(false).fill));
@@ -96,14 +126,29 @@ pub const CONTROL_PRESSED: Paint =
     Paint::styled(|style| Paint::Foreground(style.controls(false).pressed));
 
 /// Resting fill of a control on glass, letting the backdrop show through.
-pub const GLASS_CONTROL: Paint =
-    Paint::styled(|style| Paint::Foreground(style.controls(style.glass).fill));
+pub const GLASS_CONTROL: Paint = Paint::styled(|style| {
+    Paint::Foreground(
+        style
+            .controls(crate::view::widget::material::app_glass_active(style))
+            .fill,
+    )
+});
 /// Hovered fill of a control on glass.
-pub const GLASS_CONTROL_HOVER: Paint =
-    Paint::styled(|style| Paint::Foreground(style.controls(style.glass).hover));
+pub const GLASS_CONTROL_HOVER: Paint = Paint::styled(|style| {
+    Paint::Foreground(
+        style
+            .controls(crate::view::widget::material::app_glass_active(style))
+            .hover,
+    )
+});
 /// Pressed fill of a control on glass.
-pub const GLASS_CONTROL_PRESSED: Paint =
-    Paint::styled(|style| Paint::Foreground(style.controls(style.glass).pressed));
+pub const GLASS_CONTROL_PRESSED: Paint = Paint::styled(|style| {
+    Paint::Foreground(
+        style
+            .controls(crate::view::widget::material::app_glass_active(style))
+            .pressed,
+    )
+});
 
 /// Hover fill for a generic list row.
 pub const ROW_HOVER: Paint = Paint::styled(|style| Paint::Foreground(style.row_hover()));
@@ -146,16 +191,16 @@ pub const SELECTION: Paint = Paint::styled(|style| Paint::Color(style.selection(
 
 /// Accent tint for a glass card, falling back to [`ACCENT`] when glass is off.
 pub const GLASS_ACCENT: Paint = Paint::styled(|style| {
-    Paint::Color(if style.glass {
-        style.glass(Tier::Card).accent
+    Paint::Color(if crate::view::widget::material::app_glass_active(style) {
+        crate::view::widget::material::surface_glass(style, Tier::Card).accent
     } else {
         style.accent.background
     })
 });
 /// Destructive tint for a glass card, falling back to [`DESTRUCTIVE`] when glass is off.
 pub const GLASS_DESTRUCTIVE: Paint = Paint::styled(|style| {
-    Paint::Color(if style.glass {
-        style.glass(Tier::Card).destructive
+    Paint::Color(if crate::view::widget::material::app_glass_active(style) {
+        crate::view::widget::material::surface_glass(style, Tier::Card).destructive
     } else {
         style.destructive.background
     })

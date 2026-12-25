@@ -214,6 +214,9 @@ fn neutral_button_backdrop(
     }
 }
 
+pub(crate) const GLASS_AT_REST: f32 = 0.78;
+const GLASS_UNFOCUSED: f32 = 0.50;
+
 fn style_neutral_button(
     look: &mut Look,
     style: &meridian_style::Style,
@@ -226,7 +229,12 @@ fn style_neutral_button(
     let (neutral_hover, neutral_pressed) =
         neutral_button_backdrop(look, style, backdrop, app_glass, shares);
     look.hovered_border = None;
-    look.foreground = Some(Paint::Foreground(if active { AT_REST } else { UNFOCUSED }));
+    let (rest, unfocused) = if app_glass {
+        (GLASS_AT_REST, GLASS_UNFOCUSED)
+    } else {
+        (AT_REST, UNFOCUSED)
+    };
+    look.foreground = Some(Paint::Foreground(if active { rest } else { unfocused }));
     if button == WindowButton::Close {
         let (hover_fill, hover_fg) = if app_glass && !style.glass_dark_ink() {
             let destructive = style.app_glass_destructive();
@@ -295,3 +303,6 @@ fn window_button<M: Clone>(
         WindowButton::Close => close.clone().attach_press(circle),
     }
 }
+
+#[cfg(test)]
+mod tests;

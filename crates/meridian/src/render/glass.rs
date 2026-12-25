@@ -14,7 +14,7 @@ use std::{cell::RefCell, time::Instant};
 use foldhash::{HashMap, HashSet};
 use meridian_renderer::glass::{
     grown,
-    pane::{Bend, Optics, pane_params},
+    pane::{Optics, pane_params},
 };
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 use wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
@@ -23,7 +23,7 @@ use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 pub use meridian_renderer::glass::pane::{Contrast, Placed, Shape};
 
 pub use self::{
-    backdrop::{gauge, tint},
+    backdrop::{gauge, measure_panels, tint},
     panels::panels,
     panes::Panes,
 };
@@ -595,29 +595,26 @@ fn clipped_extent(
 }
 
 /// Outward pixels beyond `shape.extent()` sampled by `glass.frag` on `[top, right, bottom, left]`.
-fn outward_sample(shape: &Placed, refraction: f32, bend: Bend) -> [i32; 4] {
-    let (bezel, bend_px) = shape.bevel(refraction, bend);
+fn outward_sample(shape: &Placed, refraction: f32) -> [i32; 4] {
+    let (bezel, bend_px) = shape.bevel(refraction);
     if bend_px <= 0.0 || bezel <= 0.0 {
         return [0; 4];
     }
-    let extra = match bend {
-        Bend::Outward => shape.bend_reach(refraction, bend),
-        // Inward bevel rays fold back into the pane; only edge spill (4 logical px)
-        // plus bilinear and 4-tap supersampling footprint reach outside.
-        Bend::Inward => (4.0 * shape.scale.max(1.0)).ceil() as i32 + 2,
-    };
+    // Inward bevel rays fold back into the pane; only edge spill (4 logical px)
+    // plus bilinear and 4-tap supersampling footprint reach outside.
+    let extra = (4.0 * shape.scale.max(1.0)).ceil() as i32 + 2;
     shape
         .runs_on()
         .map(|runs_on| if runs_on { 0 } else { extra })
 }
 
-fn side_capture_pad(shape: &Placed, blur_reach: i32, (refraction, bend): (f32, Bend)) -> [i32; 4] {
-    let outward = outward_sample(shape, refraction, bend);
-    if blur_reach <= 0 || bend != Bend::Inward {
-        return outward.map(|extra| extra + blur_reach);
+fn side_capture_pad(shape: &Placed, blur_reach: i32, refraction: f32) -> [i32; 4] {
+    let outward = outward_sample(shape, refraction);
+    if blur_reach <= 0 {
+        return outward;
     }
     let inward = shape.inward_sample_margin(refraction);
-    let bend_reach = shape.bend_reach(refraction, Bend::Inward);
+    let bend_reach = shape.bend_reach(refraction);
     let overshoot_y = (bend_reach - shape.rect.size.h.floor() as i32).max(0);
     let overshoot_x = (bend_reach - shape.rect.size.w.floor() as i32).max(0);
     let overshoots = [overshoot_y, overshoot_x, overshoot_y, overshoot_x];
@@ -641,13 +638,13 @@ fn needed_area_clipped(
     clip: Option<Rectangle<i32, Physical>>,
     room: Option<Rectangle<i32, Physical>>,
     blur_reach: i32,
-    (refraction, bend): (f32, Bend),
+    refraction: f32,
     whole: Rectangle<i32, Physical>,
 ) -> Option<Rectangle<i32, Physical>> {
     let mut max_pad = blur_reach;
     let mut merged: Option<Rectangle<i32, Physical>> = None;
     for shape in placed {
-        let [top, right, bottom, left] = side_capture_pad(shape, blur_reach, (refraction, bend));
+        let [top, right, bottom, left] = side_capture_pad(shape, blur_reach, refraction);
         max_pad = max_pad.max(top).max(right).max(bottom).max(left);
         let Some(ext) = clipped_extent(shape.extent().to_i32_up(), clip) else {
             continue;

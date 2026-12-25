@@ -629,7 +629,7 @@ fn glass_polarity_live_flip_glides_text_keeping_card_fill_steady_while_first_ope
     assert_eq!(
         glass_recolor_count(&live_edits),
         1,
-        "live flip must glide label text via GLASS_RECOLOR while keeping card fill steady: {live_edits:?}"
+        "live flip must glide label text via GLASS_RECOLOR while keeping neutral card fill steady: {live_edits:?}"
     );
 
     let snap_edits = redraw(
@@ -640,10 +640,11 @@ fn glass_polarity_live_flip_glides_text_keeping_card_fill_steady_while_first_ope
         &dark,
     );
     assert!(
-        !snap_edits
-            .iter()
-            .any(|edit| matches!(edit, Edit::Animate(anim) if anim.channel == Channel::Color)),
-        "first-open snap must not emit Channel::Color animations: {snap_edits:?}"
+        !snap_edits.iter().any(|edit| matches!(
+            edit,
+            Edit::Animate(anim) if Channel::RECOLOR.contains(&anim.channel)
+        )),
+        "first-open snap must not emit any recolor animations: {snap_edits:?}"
     );
 
     drop((drawn, showing, display));
@@ -713,13 +714,153 @@ fn glass_polarity_live_flip_overrides_widget_quick_color_transition() {
     assert_eq!(
         color_anims.len(),
         2,
-        "expected quick child background and child text to animate while card fill stays steady: {live_edits:?}"
+        "expected quick child background and child text to animate via GLASS_RECOLOR while neutral card fill stays steady: {live_edits:?}"
     );
     assert!(
         color_anims
             .iter()
             .all(|&response| (response - expected).abs() < 1e-4),
         "live polarity flip must use GLASS_RECOLOR ({expected}) everywhere, not Spring::QUICK: {color_anims:?}"
+    );
+
+    drop((drawn, showing, display));
+    server.join().expect("server thread");
+}
+
+fn build_recolor_scene(style: &meridian_style::Style) -> crate::View<()> {
+    use crate::{Widget, WidgetLayout, WidgetLook, surface::WidgetMaterial};
+
+    let rimmed = crate::empty()
+        .min_size(60.0, 24.0)
+        .background(crate::paint::GLASS_CONTROL)
+        .inset()
+        .key("rimmed");
+    let gradient = crate::empty()
+        .min_size(60.0, 24.0)
+        .background(crate::Fill::Gradient {
+            top: style.glass_accent().color,
+            bottom: style.glass_destructive().color,
+        })
+        .key("gradient");
+    let vector = crate::path(
+        [
+            crate::Segment::Move(0.0, 0.0),
+            crate::Segment::Line(1.0, 1.0),
+        ],
+        crate::Trace::Line(2.0, crate::Paint::Foreground(1.0)),
+    )
+    .min_size(16.0, 16.0)
+    .key("path");
+    let symbol = crate::icon("dialog-information-symbolic", 16.0).key("icon");
+    crate::View::from(
+        crate::overlay![crate::column![rimmed, gradient, vector, symbol]]
+            .min_size(200.0, 80.0)
+            .part(meridian_style::Tier::Card)
+            .key("card"),
+    )
+    .styled_in(style)
+}
+
+#[test]
+fn glass_polarity_live_flip_glides_all_recolor_channels_and_snaps_on_first_open() {
+    use meridian_canvas::{Channel, Curve, Edit};
+    use meridian_style::{Choices, Scheme, Style};
+    use meridian_text::Typesetter;
+
+    use crate::{
+        app::{Drawn, On},
+        display::Display,
+        focus::touch_tests::spawn_loupe_stub_server,
+        tree::Node,
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, _, server) = spawn_loupe_stub_server(meridian_canvas::WIRE_PROTOCOL_VERSION);
+    let display = Display::from_socket(client).expect("display");
+    let dark = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let light = dark.for_glass_polarity(true);
+
+    let mut typesetter = Typesetter::default();
+    let showing = RecordingShowing::new(&display);
+    let mut drawn = Drawn::default();
+    let mut gone = Vec::new();
+    let mut root = Node::new(build_recolor_scene(&dark));
+    let on = polarity_on(&showing);
+    let _ = drawn.draw(
+        on,
+        &mut root,
+        &mut gone,
+        None,
+        &display,
+        &mut typesetter,
+        &dark,
+    );
+
+    root.update(build_recolor_scene(&light), &mut gone);
+    showing.edits.borrow_mut().clear();
+    let _ = drawn.draw(
+        on,
+        &mut root,
+        &mut gone,
+        None,
+        &display,
+        &mut typesetter,
+        &light,
+    );
+    let live_edits = std::mem::take(&mut *showing.edits.borrow_mut());
+
+    let expected = crate::app::drawn::measure::GLASS_RECOLOR.response as f32;
+    let mut seen_channels = Vec::new();
+    for edit in &live_edits {
+        if let Edit::Animate(anim) = edit
+            && Channel::RECOLOR.contains(&anim.channel)
+        {
+            match anim.curve {
+                Curve::Spring { response } => assert!(
+                    (response - expected).abs() < 1e-4,
+                    "recolor channel {:?} used wrong spring {response} (expected {expected})",
+                    anim.channel
+                ),
+                other => panic!(
+                    "recolor channel {:?} used non-spring curve {other:?}",
+                    anim.channel
+                ),
+            }
+            seen_channels.push(anim.channel);
+        }
+    }
+    for required in Channel::RECOLOR {
+        assert!(
+            seen_channels.contains(&required),
+            "expected GLASS_RECOLOR animation on {required:?}; saw {seen_channels:?}"
+        );
+    }
+
+    root.update(build_recolor_scene(&dark), &mut gone);
+    showing.edits.borrow_mut().clear();
+    let _ = drawn.draw(
+        On {
+            snap_glass_ink: true,
+            ..on
+        },
+        &mut root,
+        &mut gone,
+        None,
+        &display,
+        &mut typesetter,
+        &dark,
+    );
+    let snap_edits = std::mem::take(&mut *showing.edits.borrow_mut());
+    assert!(
+        !snap_edits.iter().any(|edit| matches!(
+            edit,
+            Edit::Animate(anim) if Channel::RECOLOR.contains(&anim.channel)
+        )),
+        "snap_glass_ink must snap all recolor channels cleanly: {snap_edits:?}"
     );
 
     drop((drawn, showing, display));

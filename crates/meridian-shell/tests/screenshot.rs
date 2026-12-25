@@ -845,7 +845,7 @@ fn the_bar_is_glass_over_the_display_frozen() {
         let [red, green, _] = image.pixel(x, y);
         i32::from(green) - i32::from(red)
     };
-    let (near, far) = (greener(edge - 4), greener(edge - 60));
+    let (near, far) = (greener(edge - 2), greener(edge - 60));
     assert!(
         near > far + 12,
         "the green is not blurred into the bar: {near} greener by it, {far} away"

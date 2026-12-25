@@ -6,7 +6,7 @@ use crate::{
     glass::{
         backdrop::Backdrop,
         blur_unit,
-        pane::{Bend, Contrast, Pane, Placed},
+        pane::{Contrast, Pane, Placed},
         reach,
     },
     gpu::testing::Gpu,
@@ -154,7 +154,7 @@ fn assert_pane_matches_standalone(
             contrast: Contrast::None,
             clarity: 0.5,
             refraction: 0.0,
-            bend: Bend::Inward,
+            thickness: 1.0,
             white: 1.0,
             rimmed: false,
             lens: false,

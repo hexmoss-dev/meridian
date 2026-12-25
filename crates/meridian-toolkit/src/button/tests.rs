@@ -262,7 +262,7 @@ fn app_glass_lifts_plain_suggested_destructive_and_active_buttons_across_schemes
             .styled_in(&app_on)
             .look;
         assert!(active.glass.is_some());
-        assert_eq!(active.foreground, Some(app_on.accent.color.into()));
+        assert_eq!(active.foreground, Some(app_on.glass_accent().color.into()));
         assert!(active.border.is_none() && active.box_shadow.is_some());
 
         for (btn, token) in [

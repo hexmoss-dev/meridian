@@ -68,11 +68,12 @@ fn appearance_search_matches_density_and_submenus() {
         .map(|r| r.key)
         .collect();
     assert_eq!(app_clarity_rows, ["glass-apps-clarity"]);
-    let app_refraction_rows: Vec<&str> = appearance
-        .rows_found("app refraction")
+    let removed_rows: Vec<&str> = appearance
+        .rows_found("refraction")
+        .chain(appearance.rows_found("bend outward"))
         .map(|r| r.key)
         .collect();
-    assert_eq!(app_refraction_rows, ["glass-apps-refraction"]);
+    assert_eq!(removed_rows, [] as [&str; 0]);
     let translucent_rows: Vec<&str> = appearance
         .rows_found("translucent")
         .map(|r| r.key)
@@ -106,8 +107,6 @@ fn indexed_rows_resolve_to_their_pages_and_keys() {
         ("displays", "variable refresh", "variable-refresh-rate"),
         ("displays", "hdr", "hdr"),
         ("appearance", "clarity", "glass-clarity"),
-        ("appearance", "refraction", "glass-refraction"),
-        ("appearance", "bend outward", "glass-refraction-outward"),
         ("appearance", "tint strength", "glass-tint-strength"),
         (
             "appearance",

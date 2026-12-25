@@ -10,7 +10,30 @@ use meridian_toolkit::{
     WidgetLook, WidgetMotion, empty, overlay, paint, row,
 };
 
-use crate::wayland::{Wayland, Workspace};
+use crate::{
+    edge::{Look, Shade},
+    wayland::{Wayland, Workspace},
+};
+
+const PLATELESS_DARK_ACCENT: Paint =
+    Paint::styled(|style| Paint::Color(style.for_glass_polarity(false).glass_accent().color));
+const PLATELESS_LIGHT_ACCENT: Paint =
+    Paint::styled(|style| Paint::Color(style.for_glass_polarity(true).glass_accent().color));
+
+pub(super) fn accent_for(look: Look, shade: Shade, tinted: bool) -> Paint {
+    match look {
+        Look::Transparent => match shade {
+            Shade::Dark => PLATELESS_DARK_ACCENT,
+            Shade::Light => PLATELESS_LIGHT_ACCENT,
+        },
+        Look::AppColor if !tinted => match shade {
+            Shade::Dark => PLATELESS_DARK_ACCENT,
+            Shade::Light => PLATELESS_LIGHT_ACCENT,
+        },
+        Look::AppColor | Look::Solid(_) => Paint::Foreground(1.0),
+        Look::Scheme | Look::Floating | Look::FloatingBar | Look::Attached => paint::ACCENT_TEXT,
+    }
+}
 
 const SIZE: f32 = 6.0;
 const GAP: f32 = 2.0;
@@ -36,8 +59,11 @@ pub(super) fn first_stream_index(workspaces: &[Workspace]) -> Option<usize> {
         .filter(|&index| index > 0)
 }
 
-pub(super) fn stream_dot<M: 'static>(workspace: &Workspace, inactive_fill: Paint) -> View<M> {
-    let accent = paint::ACCENT_TEXT;
+pub(super) fn stream_dot<M: 'static>(
+    workspace: &Workspace,
+    inactive_fill: Paint,
+    accent: Paint,
+) -> View<M> {
     let (width, fill) = if workspace.active {
         (STREAM_PILL, accent)
     } else {
@@ -62,13 +88,14 @@ pub(super) fn stream_dot<M: 'static>(workspace: &Workspace, inactive_fill: Paint
 pub(super) fn view<M: Clone + 'static>(
     workspaces: &[Workspace],
     tall: f32,
+    accent: Paint,
     rested: impl Fn(&str) -> M,
 ) -> View<M> {
     let length = long_length(workspaces.len());
     let first_stream = first_stream_index(workspaces);
     row(workspaces.iter().enumerate().map(|(index, workspace)| {
         let body = if workspace.stream {
-            stream_dot(workspace, Paint::Foreground(FAINT))
+            stream_dot(workspace, Paint::Foreground(FAINT), accent)
                 .align(Align::Center, Align::Center)
                 .margin(Insets {
                     top: 0.0,
@@ -78,7 +105,7 @@ pub(super) fn view<M: Clone + 'static>(
                 })
         } else {
             let fill = if workspace.urgent {
-                paint::ACCENT_TEXT
+                accent
             } else if workspace.active {
                 Paint::Foreground(1.0)
             } else {
@@ -223,3 +250,6 @@ pub fn step_on(wayland: &Wayland, connector: Option<&str>, by: i32) {
         wayland.activate_workspace(next);
     }
 }
+
+#[cfg(test)]
+mod tests;

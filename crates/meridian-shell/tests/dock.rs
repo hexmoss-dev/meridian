@@ -3581,21 +3581,31 @@ fn a_menu_keeps_its_glass_as_it_fades_away() {
         let [red, green, _] = image.pixel(x + 4, y);
         i32::from(red) - i32::from(green)
     };
-    let tint = |image: &Image, y: i32| i32::from(image.pixel(x - 30, y)[1]) - 0x20;
+    let inside_red = |image: &Image, y: i32| {
+        let [red, green, _] = image.pixel(x - 30, y);
+        i32::from(red) - i32::from(green)
+    };
+    let card_delta = |image: &Image, y: i32| {
+        let [red, green, blue] = image.pixel(x - 30, y);
+        (i32::from(red) - 0xe0).abs()
+            + (i32::from(green) - 0x20).abs()
+            + (i32::from(blue) - 0x20).abs()
+    };
     // A plain glass row well inside the card, where the red spills past the edge.
     let open = dock.screenshot();
     let rows: Vec<i32> = (icon.y - 300..icon.y)
-        .filter(|&y| spill(&open, y) > 25 && (7..=24).contains(&tint(&open, y)))
+        .filter(|&y| spill(&open, y) > 15 && inside_red(&open, y) > 20 && card_delta(&open, y) > 15)
         .collect();
     let y = *rows
         .get(rows.len() / 2)
         .expect("the red blurred into the card");
+    let open_delta = card_delta(&open, y);
 
     compositor.key("Escape", KeyAction::Tap);
     let mut fading = 0;
     for _ in 0..20 {
         let image = dock.screenshot();
-        if tint(&image, y) <= 3 {
+        if card_delta(&image, y) <= (open_delta / 5).max(6) {
             break;
         }
         fading += 1;

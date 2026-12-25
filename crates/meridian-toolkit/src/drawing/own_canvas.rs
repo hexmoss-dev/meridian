@@ -407,7 +407,7 @@ impl OwnCanvas {
         self.update_viewport((width, height), scale)
     }
 
-    fn elements(
+    pub(super) fn elements(
         &self,
         model: &mut Model,
         renderer: &mut Renderer,
@@ -458,7 +458,7 @@ impl OwnCanvas {
         };
         let window = shape.map_or(Rectangle::from_size(size), |(rect, _)| rect.to_i32_round());
         self.frost(&mut elements, &model.glass, renderer, window, spot.scale.x);
-        elements.extend(self.glass(&model.glass, spot.scale));
+        elements.extend(self.glass(&elements, &model.glass, spot.scale));
         if let Some(frame) = frame {
             let painting = Painting {
                 shape: None,

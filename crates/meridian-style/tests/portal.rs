@@ -110,14 +110,10 @@ fn the_look_is_read_and_followed_through_the_portal() {
         PORTAL_PATH,
         SETTINGS,
         "SettingChanged",
-        &(
-            "org.hexmoss.meridian.glass",
-            "apps-refraction",
-            value(0.75_f64),
-        ),
+        &("org.hexmoss.meridian.glass", "clarity", value(0.75_f64)),
     );
     running.turn_until(|| told.get() > before);
-    assert!((session.choices().glass_apps_refraction - 0.75).abs() < 1e-6);
+    assert!((session.choices().glass_clarity - 0.75).abs() < 1e-6);
 }
 
 #[test]

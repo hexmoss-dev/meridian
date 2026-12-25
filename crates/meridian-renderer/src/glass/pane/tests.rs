@@ -1,4 +1,6 @@
 mod bevel;
+mod contrast;
+mod lens;
 mod optics;
 mod sampling;
 

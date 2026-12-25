@@ -6189,10 +6189,10 @@ fn a_round_icon_lit_on_glass_lets_it_through_and_answers_the_pointer() {
     compositor.settle();
     let rest = center.screenshot().pixel(ROUND.0, ROUND.1);
     // Over the light test backdrop, adaptive glass uses light-polarity teal
-    // (#006567) at 85% opacity so the pale glass lifts the red channel while
+    // (#006567) at 85% opacity so the neutral glass lifts the red channel while
     // keeping a strong teal tint.
     assert!(
-        rest[0] > 8 && rest[0] < 80 && rest[2] > rest[0] + 60,
+        rest[0] > 8 && rest[0] < 80 && rest[2] >= rest[0] + 60,
         "not the accent with glass under it: {rest:?}"
     );
     compositor.move_pointer(ROUND.0, ROUND.1);

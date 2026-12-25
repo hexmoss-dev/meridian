@@ -9,10 +9,9 @@ use super::{
 use crate::{
     IntoView, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
     access::Role,
-    paint,
     view::{
-        Align, Axis, Insets, Kind, Paint, Side, View, column, desktop_icon, icon, label, row,
-        scroll,
+        Align, Axis, Insets, Kind, Side, View, WidgetMaterial, column, desktop_icon, icon, label,
+        row, scroll,
     },
 };
 
@@ -66,11 +65,10 @@ pub(super) fn choice_menu<M: 'static>(
                     left: MENU_ROW_SIDES,
                 })
             ]
-            .min_size(0.0, crate::menu::item_height()),
+            .min_size(0.0, crate::menu::item_height())
+            .item_control(true),
         )
         .styled(crate::menu::item_corners)
-        .hover_background(paint::ROW_HOVER)
-        .pressed_background(paint::LIST_ROW_PRESSED)
         .color_transition(Spring::QUICK)
         .on_press(picked(at))
         .accessible_name(choice.clone())
@@ -236,12 +234,10 @@ impl<M: 'static> From<Dropdown<M>> for View<M> {
         button.styling[0] = Box::new(move |_, look, style| {
             if !flat && !on_toolbar && style.app_glass() {
                 crate::controls::app_glass_interactive(look, style);
+            } else if flat {
+                crate::controls::flat(look, style);
             } else {
-                if !flat {
-                    look.fill = Some(Paint::Foreground(0.08).into());
-                }
-                look.hovered = Some(paint::ROW_HOVER.into());
-                look.pressed = Some(paint::LIST_ROW_PRESSED.into());
+                crate::controls::control(look, style, false);
             }
         });
         size_control_pill(button, small, on_toolbar)
@@ -485,11 +481,10 @@ fn search_combo_menu<M: 'static>(
                         bottom: 0.0,
                         left: MENU_ROW_SIDES,
                     })]
-                    .min_size(0.0, crate::menu::item_height()),
+                    .min_size(0.0, crate::menu::item_height())
+                    .item_control(true),
                 )
                 .styled(crate::menu::item_corners)
-                .hover_background(paint::ROW_HOVER)
-                .pressed_background(paint::LIST_ROW_PRESSED)
                 .color_transition(Spring::QUICK)
                 .on_press(picked(at))
                 .accessible_name(choice.name.clone())

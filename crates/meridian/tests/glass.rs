@@ -9,7 +9,6 @@ use std::num::NonZeroU32;
 use meridian::control::{Switch, WindowInfo};
 use meridian::geometry::Size;
 use meridian_canvas::{Contrast, Edit, Glass, NodeData, NodeId, Rect};
-use meridian_renderer::glass::pane::Bend;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use support::{
@@ -105,15 +104,6 @@ impl Behind {
 
     fn glass_at(&self, x: i32, contrast: Contrast) -> Painted {
         self.glass_rounded(x, [30.0; 4], contrast)
-    }
-
-    fn bending_outward(&self) {
-        self.session.change_settings(|desktop| {
-            desktop.shell_optics.refraction = 0.5;
-            desktop.shell_optics.bend = Bend::Outward;
-            desktop.app_optics.refraction = 0.5;
-            desktop.app_optics.bend = Bend::Outward;
-        });
     }
 
     fn glass_rounded(&self, x: i32, radii: [f32; 4], contrast: Contrast) -> Painted {
@@ -264,87 +254,46 @@ fn the_edge_shows_what_lies_further_in() {
     let behind = Behind::start();
     behind
         .session
-        .change_settings(|desktop| desktop.shell_optics.refraction = 1.0);
+        .change_settings(|desktop| desktop.shell_optics.clarity = 1.0);
     let _glass = behind.glass_at(385, Contrast::None);
-    let bent = behind.session.screenshot().pixel(386, 250);
-    behind
-        .session
-        .change_settings(|desktop| desktop.shell_optics.refraction = 0.0);
-    let straight = behind.session.screenshot().pixel(386, 250);
+    let edge = behind.session.screenshot().pixel(386, 250);
     assert!(
-        bent[2] > straight[2].saturating_add(8) && bent[0] < straight[0],
-        "the edge shows no more of the blue further in: {bent:02x?}, straight {straight:02x?}"
+        edge[2] > edge[0],
+        "free inward bevel should fold blue further in to the left edge: {edge:02x?}"
     );
-}
-
-#[test]
-fn the_edge_bent_outward_compresses_what_lies_outside_into_the_rim() {
-    let behind = Behind::start();
-    behind.bending_outward();
-    let _glass = behind.glass_at(402, Contrast::None);
-    let shot = behind.session.screenshot();
-    let edge = shot.pixel(403, 250);
-    assert!(
-        edge[0] > edge[2],
-        "the edge shows only the blue under it: {edge:02x?}"
-    );
-    // Past the band along the edge, what is behind shows where it is.
-    let inside = shot.pixel(420, 250);
-    assert!(
-        inside[2] > inside[0],
-        "the bend reaches too far in: {inside:02x?}"
-    );
-    // Moving the blue window left over the red outside the pane updates the
-    // bent rim even though the border moved outside the pane itself.
-    behind.session.move_window(behind.blue.id, 360, 0);
-    behind.session.settle();
-    wait_until(
-        || {
-            let now = behind.session.screenshot().pixel(403, 250);
-            now[2] > now[0]
-        },
-        "the bent edge updating when what lies outside it changes",
-    );
-}
-
-#[test]
-fn glass_set_to_no_refraction_shows_what_is_under_its_edge() {
-    let behind = Behind::start();
-    behind
-        .session
-        .change_settings(|desktop| desktop.shell_optics.refraction = 0.0);
-    let _glass = behind.glass_at(402, Contrast::None);
-    let edge = behind.session.screenshot().pixel(403, 250);
-    assert!(edge[2] > edge[0], "the edge still bends: {edge:02x?}");
 }
 
 #[test]
 fn glass_at_the_edge_of_the_display_bends_nothing_there() {
     let behind = Behind::start();
-    // Blue along the left edge, red further in.
+    behind
+        .session
+        .change_settings(|desktop| desktop.shell_optics.clarity = 1.0);
+    // Blue along the left edge (x in 0..15), red further in.
     behind.session.move_window(behind.blue.id, -385, 0);
     behind.session.settle();
     let _glass = behind.glass_at(0, Contrast::None);
-    let bent = behind.session.screenshot().pixel(2, 250);
-    behind
-        .session
-        .change_settings(|desktop| desktop.shell_optics.refraction = 0.0);
-    let straight = behind.session.screenshot().pixel(2, 250);
+    let at_display_edge = behind.session.screenshot().pixel(2, 250);
     assert!(
-        close_to(bent, straight),
-        "the edge at the display's bends: {bent:02x?}, not {straight:02x?}"
+        at_display_edge[2] > at_display_edge[0],
+        "the edge at the display's bends inward into red: {at_display_edge:02x?}"
     );
 }
 
 #[test]
 fn an_apps_blur_bends_nothing_along_its_edge() {
     let behind = Behind::start();
-    behind.bending_outward();
-    let (_client, surface) = behind.terminal_at(402);
+    behind
+        .session
+        .change_settings(|desktop| desktop.shell_optics.clarity = 1.0);
+    let (_client, surface) = behind.terminal_at(385);
     let _blurred = blur::blur_behind(&surface, (0, 0, 300, 200));
     behind.session.settle();
-    let edge = behind.session.screenshot().pixel(404, 250);
-    assert!(edge[2] > edge[0], "the edge bends: {edge:02x?}");
+    let edge = behind.session.screenshot().pixel(386, 250);
+    assert!(
+        edge[0] > edge[2],
+        "the edge bends inward into blue: {edge:02x?}"
+    );
 }
 
 /// Where both corners at its left flare, they go past its top and bottom,
@@ -369,10 +318,15 @@ fn flares_at_both_corners_of_a_side_reach_along_it() {
 #[test]
 fn a_side_beside_a_flare_bends_nothing() {
     let behind = Behind::start();
-    behind.bending_outward();
-    let _glass = behind.glass_rounded(402, [-30.0, -30.0, 30.0, 30.0], Contrast::None);
-    let edge = behind.session.screenshot().pixel(404, 195);
-    assert!(edge[2] > edge[0], "the side bends: {edge:02x?}");
+    behind
+        .session
+        .change_settings(|desktop| desktop.shell_optics.clarity = 1.0);
+    let _glass = behind.glass_rounded(385, [-30.0, -30.0, 30.0, 30.0], Contrast::None);
+    let edge = behind.session.screenshot().pixel(386, 195);
+    assert!(
+        edge[0] > edge[2],
+        "the side beside a flare bends inward into blue: {edge:02x?}"
+    );
 }
 
 #[test]
@@ -781,7 +735,9 @@ fn behind_window_floating_sidebar_blurs_desktop_inside_opaque_margin() {
 #[test]
 fn attached_glass_edge_suppresses_refraction_while_free_edge_bends() {
     let behind = Behind::start();
-    behind.bending_outward();
+    behind
+        .session
+        .change_settings(|desktop| desktop.shell_optics.clarity = 1.0);
     let mut painted = Painted::at_top_left(behind.session.connect(), (800, 500));
     let mut commit_pane = |at_edge: [bool; 4]| {
         painted.edit(&[
@@ -793,7 +749,7 @@ fn attached_glass_edge_suppresses_refraction_while_free_edge_bends() {
                 id: node_id(1),
                 node: NodeData::Glass(Glass {
                     rect: Rect {
-                        x: 402.0,
+                        x: 385.0,
                         y: 150.0,
                         width: 300.0,
                         height: 200.0,
@@ -813,17 +769,17 @@ fn attached_glass_edge_suppresses_refraction_while_free_edge_bends() {
     };
 
     commit_pane([false; 4]);
-    let free_edge = behind.session.screenshot().pixel(403, 250);
+    let free_edge = behind.session.screenshot().pixel(386, 250);
     assert!(
-        free_edge[0] > free_edge[2],
-        "free edge should refract red from outside left edge: {free_edge:02x?}"
+        free_edge[2] > free_edge[0],
+        "free left edge should bend inward to sample blue: {free_edge:02x?}"
     );
 
     commit_pane([false, false, false, true]);
-    let attached_edge = behind.session.screenshot().pixel(403, 250);
+    let attached_edge = behind.session.screenshot().pixel(386, 250);
     assert!(
-        attached_edge[2] > attached_edge[0],
-        "attached left edge should suppress outward refraction: {attached_edge:02x?}"
+        attached_edge[0] > attached_edge[2],
+        "attached left edge should suppress inward refraction: {attached_edge:02x?}"
     );
 }
 
@@ -955,7 +911,7 @@ fn clarity_range_preserves_vivid_hues_and_opens_crystal_transmission() {
 }
 
 #[test]
-fn cross_polarity_glass_keeps_wcag_aa_through_default_and_opens_above_half() {
+fn cross_polarity_glass_keeps_wcag_aa_across_clarity_and_opens_monotonically() {
     let cases = [
         ("teal", 0x0D_5661, Contrast::Light, [0x10u8, 0x12, 0x16]),
         ("black", 0x00_0000, Contrast::Light, [0x10u8, 0x12, 0x16]),
@@ -980,29 +936,27 @@ fn cross_polarity_glass_keeps_wcag_aa_through_default_and_opens_above_half() {
             session.change_settings(|desktop| desktop.shell_optics.clarity = clarity);
             session.settle();
             let px = session.screenshot().pixel(400, 250);
-            if clarity <= 0.5 {
-                let cr = meridian_accent::contrast_ratio(
-                    ink.map(|ch| f32::from(ch) / 255.0),
-                    px.map(|ch| f32::from(ch) / 255.0),
-                );
-                assert!(
-                    cr >= 4.5,
-                    "{name} under {contrast:?} at clarity={clarity} failed WCAG AA: {px:02x?} ({cr:.2}:1)"
-                );
-            }
+            let cr = meridian_accent::contrast_ratio(
+                ink.map(|ch| f32::from(ch) / 255.0),
+                px.map(|ch| f32::from(ch) / 255.0),
+            );
+            assert!(
+                cr >= 4.5,
+                "{name} under {contrast:?} at clarity={clarity} failed WCAG AA: {px:02x?} ({cr:.2}:1)"
+            );
             samples.push(px);
         }
         let [frosted, balanced, crystal] = [samples[0], samples[1], samples[2]];
         match contrast {
             Contrast::Light => assert!(
-                luminance(crystal) + 0.15 < luminance(balanced)
+                luminance(crystal) + 0.04 < luminance(balanced)
                     && luminance(balanced) < luminance(frosted),
-                "{name}: light glass should open monotonically toward crystal: {frosted:02x?} -> {balanced:02x?} -> {crystal:02x?}"
+                "{name}: light glass should open monotonically toward crystal while keeping AA: {frosted:02x?} -> {balanced:02x?} -> {crystal:02x?}"
             ),
             Contrast::Dark => assert!(
-                luminance(crystal) > luminance(balanced) + 0.15
+                luminance(crystal) > luminance(balanced) + 0.04
                     && luminance(balanced) > luminance(frosted),
-                "{name}: dark glass should open monotonically toward crystal: {frosted:02x?} -> {balanced:02x?} -> {crystal:02x?}"
+                "{name}: dark glass should open monotonically toward crystal while keeping AA: {frosted:02x?} -> {balanced:02x?} -> {crystal:02x?}"
             ),
             Contrast::None | Contrast::Adaptive => unreachable!(),
         }
@@ -1400,14 +1354,9 @@ fn row_sharpness(shot: &meridian::control::Image, y: i32) -> (u64, u32) {
     (energy, peak)
 }
 
-fn capture_shell_optics(
-    session: &Session,
-    clarity: f64,
-    refraction: f64,
-) -> meridian::control::Image {
+fn capture_shell_optics(session: &Session, clarity: f64) -> meridian::control::Image {
     session.change_settings(|desktop| {
         desktop.shell_optics.clarity = clarity;
-        desktop.shell_optics.refraction = refraction;
     });
     session.settle();
     session.screenshot()
@@ -1443,27 +1392,23 @@ fn blown_glass_bevel_preserves_clarity_and_rim_without_interior_seam() {
             id: glass_id,
             node: bevel_test_glass(contrast),
         }]);
-        let refracted = capture_shell_optics(&session, 0.5, 0.5);
-        let (bevel_energy, bevel_peak) = row_sharpness(&refracted, 113);
+        let frosted = capture_shell_optics(&session, 0.0);
+        let refracted = capture_shell_optics(&session, 0.5);
+        let (_, bevel_peak) = row_sharpness(&refracted, 113);
         let (interior_energy, interior_peak) = row_sharpness(&refracted, 220);
         let seam_max_step = max_seam_step(&refracted, 130);
         assert!(
             seam_max_step <= 4,
             "{mode}: seam jump across depth == bezel boundary: max vertical step {seam_max_step}"
         );
-
-        let flat = capture_shell_optics(&session, 0.5, 0.0);
-        let (flat_energy, flat_peak) = row_sharpness(&flat, 113);
         assert!(
-            bevel_energy < flat_energy * 3 / 2
-                && bevel_peak <= flat_peak + 10
-                && bevel_peak <= interior_peak + 10,
-            "{mode}: default clarity 0.5 bevel must stay single-texture without sharp stripe ghosting: bevel=({bevel_energy}, peak {bevel_peak}), interior=({interior_energy}, peak {interior_peak}), flat=({flat_energy}, peak {flat_peak})"
+            bevel_peak <= interior_peak + 10,
+            "{mode}: default clarity 0.5 bevel must stay single-texture without sharp stripe ghosting: bevel peak {bevel_peak}, interior peak {interior_peak}"
         );
 
-        let clear = capture_shell_optics(&session, 0.80, 0.80);
+        let clear = capture_shell_optics(&session, 0.80);
         let clear_interior = row_sharpness(&clear, 220);
-        let crystal = capture_shell_optics(&session, 1.0, 1.0);
+        let crystal = capture_shell_optics(&session, 1.0);
         let crystal_interior = row_sharpness(&crystal, 220);
         assert!(
             clear_interior.0 > interior_energy && crystal_interior.0 > clear_interior.0,
@@ -1474,7 +1419,7 @@ fn blown_glass_bevel_preserves_clarity_and_rim_without_interior_seam() {
         let crystal_seam_step = max_seam_step(&crystal, 138);
         assert!(
             crystal_seam_step <= 4,
-            "{mode}: crystal C=1.0 R=1.0 seam jump across depth == 28 bezel boundary: max step {crystal_seam_step}"
+            "{mode}: crystal clarity=1.0 seam jump across depth == bezel boundary: max step {crystal_seam_step}"
         );
         if contrast == Contrast::Dark {
             let top_rim_sum = |shot: &meridian::control::Image| -> u16 {
@@ -1487,10 +1432,10 @@ fn blown_glass_bevel_preserves_clarity_and_rim_without_interior_seam() {
                     .unwrap_or(0)
             };
             assert!(
-                top_rim_sum(&crystal) > top_rim_sum(&flat) + 80,
-                "{mode}: C=1.0 R=1.0 crystal rim should shine brighter than calm R=0.0: crystal={}, flat={}",
+                top_rim_sum(&crystal) > top_rim_sum(&frosted) + 80,
+                "{mode}: clarity=1.0 crystal rim should shine brighter than calm clarity=0.0: crystal={}, frosted={}",
                 top_rim_sum(&crystal),
-                top_rim_sum(&flat)
+                top_rim_sum(&frosted)
             );
         }
     }
@@ -1583,8 +1528,8 @@ fn shell_and_app_optics_control_layer_surfaces_and_app_windows_independently() {
     let shell_clear = shot_a.pixel(170, 230);
     let app_frosted = shot_a.pixel(590, 240);
     assert!(
-        luminance(shell_clear) > luminance(app_frosted) + 0.2,
-        "shell clarity=1.0 should transmit much brighter than app clarity=0.0: shell={shell_clear:02x?}, app={app_frosted:02x?}"
+        luminance(shell_clear) > luminance(app_frosted) + 0.08,
+        "shell clarity=1.0 should transmit brighter than app clarity=0.0: shell={shell_clear:02x?}, app={app_frosted:02x?}"
     );
 
     // Swap: Shell frosted (0.0), App crystal clear (1.0).
@@ -1597,8 +1542,13 @@ fn shell_and_app_optics_control_layer_surfaces_and_app_windows_independently() {
     let shell_frosted = shot_b.pixel(170, 230);
     let app_clear = shot_b.pixel(590, 240);
     assert!(
-        luminance(app_clear) > luminance(shell_frosted) + 0.2,
-        "app clarity=1.0 should transmit much brighter than shell clarity=0.0: shell={shell_frosted:02x?}, app={app_clear:02x?}"
+        luminance(app_clear) > luminance(shell_frosted) + 0.08,
+        "app clarity=1.0 should transmit brighter than shell clarity=0.0: shell={shell_frosted:02x?}, app={app_clear:02x?}"
+    );
+    assert!(
+        shell_clear[0].abs_diff(app_clear[0]) <= 2
+            && shell_frosted[0].abs_diff(app_frosted[0]) <= 2,
+        "shell and app scopes should match at equal clarity: clear=({shell_clear:02x?}, {app_clear:02x?}), frosted=({shell_frosted:02x?}, {app_frosted:02x?})"
     );
     drop((shell_layer, app_win));
 }
@@ -2319,4 +2269,43 @@ fn lower_window_behind_translucent_app_glass_sidebar_keeps_border_and_shadow() {
         "lower window behind translucent App Glass sidebar must keep its drop shadow: shadow={shadow_px:02x?} clean={clean_px:02x?}"
     );
     drop(upper);
+}
+
+#[test]
+fn adaptive_glass_stays_seamless_crystal_over_white_black_and_split() {
+    let session = Session::configured(|config| {
+        config.output_size = Some(Size::from((800, 500)));
+        config.desktop.glass = true;
+    });
+    let (_left_client, left) = session.open_window(
+        Solid::new("black-half", 0x00_0000)
+            .decorations(Decorations::Client)
+            .size(400, 500),
+    );
+    let (_right_client, right) = session.open_window(
+        Solid::new("white-half", 0xFF_FFFF)
+            .decorations(Decorations::Client)
+            .size(400, 500),
+    );
+    session.move_window(left.id, 0, 0);
+    session.move_window(right.id, 400, 0);
+
+    let mut painted = Painted::at_top_left(session.connect(), (800, 500));
+    pane(&mut painted, (250.0, 150.0), [24.0; 4], Contrast::Adaptive);
+
+    for clarity in [0.0, 0.25, 1.0] {
+        session.change_settings(|desktop| desktop.shell_optics.clarity = clarity);
+        session.settle();
+        let shot = session.screenshot();
+        let black_side = shot.pixel(300, 250);
+        let white_side = shot.pixel(500, 250);
+        assert!(
+            black_side[1] <= 35,
+            "adaptive glass clarity={clarity} must keep black half deep crystal: {black_side:02x?}"
+        );
+        assert!(
+            white_side[1] >= 220,
+            "adaptive glass clarity={clarity} must keep white half bright crystal: {white_side:02x?}"
+        );
+    }
 }

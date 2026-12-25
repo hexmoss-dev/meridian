@@ -1,4 +1,5 @@
 mod glass;
+mod optics;
 mod palette;
 
 use super::*;

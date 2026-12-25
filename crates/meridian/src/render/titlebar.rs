@@ -2,14 +2,15 @@
 //! the bar, its top corners and its buttons, whose icons come from the icon
 //! theme and are colored there too.
 
+use meridian_renderer::ink_shadow::{self, InkShadow};
 use meridian_style::window_buttons::CIRCLE;
 use meridian_vulkan::Texture;
 
 use super::{OutputElement, rounded::unit_space};
 use crate::{
     geometry::{Logical, Physical, Rectangle, Scale, Size, Transform},
-    renderer::programs::{symbolic, titlebar},
-    scene::{Draw, Element, Id, Input, Sampled},
+    renderer::programs::titlebar,
+    scene::{Draw, Element, Id, Sampled},
     titlebar::{Paint, SYMBOL},
 };
 
@@ -65,17 +66,32 @@ pub fn icon(
     color: [f32; 4],
     alpha: f32,
 ) -> OutputElement {
+    icon_with_shadow(id, texture, (area, scale), color, None, alpha)
+}
+
+/// A symbolic icon in `color`, over `area` relative to an output at `scale`,
+/// with an optional single-pass legibility shadow behind it.
+pub fn icon_with_shadow(
+    id: Id,
+    texture: Texture,
+    (area, scale): (Rectangle<f64, Logical>, Scale<f64>),
+    color: [f32; 4],
+    shadow: Option<InkShadow>,
+    alpha: f32,
+) -> OutputElement {
     let (width, height) = texture.size();
-    let input = Input::Texture(Sampled {
+    let sampled = Sampled {
         image: texture,
         src: Rectangle::from_size((f64::from(width), f64::from(height)).into()),
         transform: Transform::Normal,
         content: None,
-    });
-    let mut element = Element::new(
+    };
+    let mut element = ink_shadow::symbolic_icon(
         id,
         area.to_physical_precise_round(scale),
-        Draw::effect(&symbolic::SHADER, &symbolic::Params { color }, input),
+        sampled,
+        color,
+        shadow,
     );
     element.alpha = alpha;
     element

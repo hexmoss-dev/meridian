@@ -4,7 +4,7 @@ use super::{composite_over, dark, near, untinted};
 #[test]
 fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
     let plain = Style::new(untinted(Scheme::Light)).glass(Tier::Card);
-    assert!(near(plain.fill, rgb(0xf2f4f8, 0.0675)));
+    assert!(near(plain.fill, rgb(0xf2f4f8, 0.09)));
     assert!(plain.dark_content);
     assert_eq!(plain.depth, Some(shadow(4.0, 16.0, black(0.2))));
     let default_card = Style::new(Choices::default()).glass(Tier::Card);
@@ -17,18 +17,19 @@ fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
         ..Choices::default()
     })
     .glass(Tier::Bar);
-    // Source-over wash of raw accent at 1.25x glass_tint over #f2f4f8 @ 0.08.
+    // Source-over wash of the accent at 1.25x glass_tint over neutral #f2f4f8 @ 0.08.
     let base_alpha = 0.08_f32;
     let wash = 0.125_f32;
     let out_alpha = wash + base_alpha * (1.0 - wash);
     let base = rgb(0xf2f4f8, 1.0);
+    let accent = rgb(0xff0000, 1.0);
     let base_weight = base_alpha * (1.0 - wash);
     assert!(near(
         tinted.fill,
         [
-            (wash + base[0] * base_weight) / out_alpha,
-            (base[1] * base_weight) / out_alpha,
-            (base[2] * base_weight) / out_alpha,
+            (accent[0] * wash + base[0] * base_weight) / out_alpha,
+            (accent[1] * wash + base[1] * base_weight) / out_alpha,
+            (accent[2] * wash + base[2] * base_weight) / out_alpha,
             out_alpha,
         ]
     ));
@@ -52,10 +53,10 @@ fn an_accent_over_glass_is_kept_as_light_or_dark_as_the_glass_keeps_what_is_behi
     let pale_yellow = rgb(0xfff080, 1.0);
     let navy = rgb(0x1a2a6c, 1.0);
     let darkened = within_glass(yellow, false);
-    assert!((luminance(darkened) - 0.44_f32.powf(2.2)).abs() < 1e-4);
+    assert!((luminance(darkened) - 0.40_f32.powf(2.2)).abs() < 1e-4);
     // Its hue kept: red and green in the same proportion.
     assert!((darkened[0] / darkened[1] - yellow[0] / yellow[1]).abs() < 1e-3);
-    assert!((luminance(within_glass(navy, true)) - 0.80_f32.powf(2.2)).abs() < 1e-4);
+    assert!((luminance(within_glass(navy, true)) - 0.60_f32.powf(2.2)).abs() < 1e-4);
     // What already reads as the glass would have it is left as it is.
     assert_eq!(within_glass(navy, false), navy);
     assert_eq!(within_glass(pale_yellow, true), pale_yellow);
@@ -72,13 +73,14 @@ fn cross_polarity_glass_keeps_primary_text_readable_across_clarity_range() {
         ]
     };
     // Representative adaptive dark/bright backdrops across clarity 0..=1 keep
-    // primary text >= 4.5:1 and Glass::dimmed_foreground() >= 3.5:1 (>= 4.0:1 at 0%).
+    // primary text >= 4.5:1 and Glass::dimmed_foreground() >= 3.5:1 over
+    // neutral frosted mist.
     assert_eq!(Glass::DIM_OPACITY, 0.72);
     for (clarity, dark_sh, light_sh, min_dim) in [
-        (0.0_f32, 0.320_f32, 0.800_f32, 4.0_f32),
-        (0.25, 0.385, 0.660, 3.5),
-        (0.5, 0.385, f32::from(GLASS_DARK_INK_THRESHOLD) / 255.0, 3.5),
-        (1.0, 0.385, f32::from(GLASS_DARK_INK_THRESHOLD) / 255.0, 3.5),
+        (0.0_f32, 0.280_f32, 0.800_f32, 4.0_f32),
+        (0.25, 0.300, 0.700, 3.5),
+        (0.5, 0.320, f32::from(GLASS_DARK_INK_THRESHOLD) / 255.0, 3.5),
+        (1.0, 0.340, f32::from(GLASS_DARK_INK_THRESHOLD) / 255.0, 3.5),
     ] {
         for glass_tint in [0.0, meridian_accent::glass_tint(0.5)] {
             for (scheme, shade) in [(Scheme::Dark, dark_sh), (Scheme::Light, light_sh)] {
@@ -177,9 +179,7 @@ fn app_glass_gates_on_master_glass_and_exposes_lens_tokens() {
     assert!(defaults.glass_apps);
     assert!(!defaults.glass_apps_active_only);
     assert_eq!(defaults.glass_clarity, 0.25);
-    assert_eq!(defaults.glass_refraction, 0.25);
     assert_eq!(defaults.glass_apps_clarity, 0.25);
-    assert_eq!(defaults.glass_apps_refraction, 0.25);
     assert_eq!(defaults.glass_tint, 0.0);
     assert_eq!(defaults.surface_tint, meridian_accent::surface_tint(0.25));
     assert!(!defaults.colored_window_buttons);
@@ -244,7 +244,7 @@ fn shell_style_never_enables_app_glass_even_when_glass_apps_on() {
 }
 
 #[test]
-fn app_glass_surface_uses_unified_whisper_fill_and_delegates_dialog_backdrop() {
+fn app_glass_surface_uses_neutral_fill_and_delegates_dialog_backdrop() {
     let dark_untinted = Style::new(Choices {
         scheme: Scheme::Dark,
         app: true,
@@ -308,13 +308,13 @@ fn app_glass_surface_and_header_keep_aa_contrast_across_clarity_and_tint() {
         (
             Scheme::Dark,
             0.53_f32..=0.71_f32,
-            [0.320_f32, 0.385, 0.385],
+            [0.280_f32, 0.300, 0.320],
             [1.0; 4],
         ),
         (
             Scheme::Light,
             0.51..=0.69,
-            [0.800, 0.660, light_threshold],
+            [0.800, 0.700, light_threshold],
             [0.0, 0.0, 0.0, 1.0],
         ),
     ];
@@ -475,8 +475,8 @@ fn app_glass_toned_keeps_aa_contrast_for_all_accents_and_destructive() {
 
 #[test]
 fn glass_polarity_hysteresis_holds_midband_and_flips_at_thresholds() {
-    assert_eq!(GLASS_LIGHT_INK_THRESHOLD, 122);
-    assert_eq!(GLASS_DARK_INK_THRESHOLD, 158);
+    assert_eq!(GLASS_LIGHT_INK_THRESHOLD, 138);
+    assert_eq!(GLASS_DARK_INK_THRESHOLD, 166);
     // Initial readings seed the hysteresis band from the active theme polarity.
     for light in (GLASS_LIGHT_INK_THRESHOLD + 1)..GLASS_DARK_INK_THRESHOLD {
         assert!(!glass_polarity(None, light, false));
@@ -520,33 +520,33 @@ fn backdrop_polarity_enforces_hysteresis_and_settle_cooldown() {
 
     // Mid-band initial reading keeps Dark theme polarity without flash.
     assert_eq!(
-        polarity.update_at(&dark_glass, 140, t0),
+        polarity.update_at(&dark_glass, 150, t0),
         PolarityChange::Unchanged
     );
     assert_eq!(polarity.measured(), Some(false));
 
-    // Crossing 158 after a same-polarity seed flips smoothly (snap: false).
+    // Crossing 166 after a same-polarity seed flips smoothly (snap: false).
     let t1 = t0 + Duration::from_millis(50);
     assert_eq!(
-        polarity.update_at(&dark_glass, 158, t1),
+        polarity.update_at(&dark_glass, 166, t1),
         PolarityChange::Changed { snap: false }
     );
     assert!(polarity.dark_ink(&dark_glass));
 
     // Mid-band readings hold dark ink without flicker.
     assert_eq!(
-        polarity.update_at(&dark_glass, 123, t1 + Duration::from_millis(100)),
+        polarity.update_at(&dark_glass, 139, t1 + Duration::from_millis(100)),
         PolarityChange::Unchanged
     );
     assert_eq!(
-        polarity.update_at(&dark_glass, 157, t1 + Duration::from_millis(200)),
+        polarity.update_at(&dark_glass, 165, t1 + Duration::from_millis(200)),
         PolarityChange::Unchanged
     );
 
-    // Brief excursion past 122 within SWITCH_SETTLE defers via next_wake and
+    // Brief excursion past 138 within SWITCH_SETTLE defers via next_wake and
     // cancels cleanly if the backdrop returns before 500 ms.
     assert_eq!(
-        polarity.update_at(&dark_glass, 122, t1 + Duration::from_millis(200)),
+        polarity.update_at(&dark_glass, 138, t1 + Duration::from_millis(200)),
         PolarityChange::Unchanged
     );
     assert!(polarity.dark_ink(&dark_glass));
@@ -557,9 +557,9 @@ fn backdrop_polarity_enforces_hysteresis_and_settle_cooldown() {
     );
     assert_eq!(polarity.next_wake(), None);
 
-    // Sustained excursion past 122 commits smoothly once SWITCH_SETTLE elapses.
+    // Sustained excursion past 138 commits smoothly once SWITCH_SETTLE elapses.
     assert_eq!(
-        polarity.update_at(&dark_glass, 122, t1 + Duration::from_millis(350)),
+        polarity.update_at(&dark_glass, 138, t1 + Duration::from_millis(350)),
         PolarityChange::Unchanged
     );
     assert_eq!(
@@ -678,16 +678,9 @@ fn for_glass_polarity_adapts_glass_tokens_without_mutating_scheme_or_neutral_fil
     assert!(!flipped_dark.lens().dark_content);
     assert_eq!(flipped_light.lens().fill, flipped_dark.lens().fill);
     assert_eq!(light_card.fill, dark_card.fill);
-    assert_eq!(light_card.fill, flipped_dark.neutral_glass_fill());
-    assert!(near(light_card.fill, rgb(0xf2f4f8, 0.055)));
+    assert!(near(light_card.fill, rgb(0xf2f4f8, 0.07)));
 
-    // Neutral fill stays bit-identical across backdrop polarity flips.
-    assert_eq!(
-        flipped_light.neutral_glass_fill(),
-        flipped_dark.neutral_glass_fill()
-    );
-
-    // Crystal clarity tapers shell neutral fill cleanly.
+    // Crystal clarity tapers shell neutral mist smoothly to 0.03 across tiers.
     let crystal = Style::new(Choices {
         scheme: Scheme::Dark,
         glass: true,
@@ -697,6 +690,7 @@ fn for_glass_polarity_adapts_glass_tokens_without_mutating_scheme_or_neutral_fil
     })
     .for_glass_polarity(true);
     assert!((crystal.glass(Tier::Bar).fill[3] - 0.03).abs() < 1e-6);
+    assert!((crystal.glass(Tier::Card).fill[3] - 0.03).abs() < 1e-6);
 
     // Opt-in accent glass tint adds a visible wash across polarity flips.
     let tinted = Style::new(Choices {
@@ -754,10 +748,10 @@ fn for_glass_polarity_updates_shell_and_app_signals_and_ignores_opaque() {
     assert_eq!(app_light_ink.accent, app.accent);
     assert_eq!(app_light_ink.destructive, app.destructive);
     assert_eq!(app_light_ink.error, app.error);
-    assert_eq!(app_light_ink.glass_accent(), light_reference.accent);
+    assert_eq!(app_light_ink.glass_accent(), light_reference.glass_accent());
     assert_eq!(
         app_light_ink.glass_destructive(),
-        light_reference.destructive
+        light_reference.glass_destructive()
     );
     assert_eq!(app_light_ink.lit(), light_reference.lit());
     assert_eq!(app_light_ink.tile_on(), light_reference.tile_on());
@@ -840,7 +834,7 @@ fn lit_tile_on_and_glass_signals_keep_aa_contrast_across_cross_scheme_flips() {
 }
 
 #[test]
-fn glass_tint_applies_visible_accent_wash_and_neutral_dock_fill_invariance() {
+fn glass_tint_applies_visible_accent_wash_across_tiers_and_clarity() {
     let premul_delta = |a: [f32; 4], b: [f32; 4]| {
         let dr = a[0] * a[3] - b[0] * b[3];
         let dg = a[1] * a[3] - b[1] * b[3];
@@ -860,7 +854,6 @@ fn glass_tint_applies_visible_accent_wash_and_neutral_dock_fill_invariance() {
             });
             let mut prev_card = 0.0_f32;
             let mut prev_app = 0.0_f32;
-            let mut prev_dock = 0.0_f32;
             for strength in [0.0, 0.5, 1.0] {
                 let tinted = Style::new(Choices {
                     scheme,
@@ -879,8 +872,6 @@ fn glass_tint_applies_visible_accent_wash_and_neutral_dock_fill_invariance() {
                     tinted.app_glass_surface(Tier::Bar).fill,
                     untinted.app_glass_surface(Tier::Bar).fill,
                 );
-                let dock_delta =
-                    premul_delta(tinted.neutral_glass_fill(), untinted.neutral_glass_fill());
                 assert!(
                     card_delta > prev_card + 0.01,
                     "{scheme:?} cl={clarity} strength={strength}: shell tint wash too weak ({card_delta} <= {prev_card})"
@@ -889,16 +880,8 @@ fn glass_tint_applies_visible_accent_wash_and_neutral_dock_fill_invariance() {
                     app_delta > prev_app + 0.01,
                     "{scheme:?} cl={clarity} strength={strength}: app tint wash too weak ({app_delta} <= {prev_app})"
                 );
-                assert!(
-                    dock_delta > prev_dock + 0.01,
-                    "{scheme:?} cl={clarity} strength={strength}: dock tint wash too weak ({dock_delta} <= {prev_dock})"
-                );
                 prev_card = card_delta;
                 prev_app = app_delta;
-                prev_dock = dock_delta;
-                // Neutral dock fill stays identical across polarity flips even when tinted.
-                let flipped = tinted.for_glass_polarity(!tinted.glass_dark_ink());
-                assert_eq!(tinted.neutral_glass_fill(), flipped.neutral_glass_fill());
             }
         }
         // Clarity still tapers tinted glass alpha smoothly from frosted to clear.
@@ -920,79 +903,73 @@ fn glass_tint_applies_visible_accent_wash_and_neutral_dock_fill_invariance() {
         });
         assert!(clear.glass(Tier::Card).fill[3] < frosted.glass(Tier::Card).fill[3]);
     }
-    let light_tinted = Style::new(Choices {
-        scheme: Scheme::Light,
-        accent: 0x2f6fed,
-        glass: true,
-        glass_tint: meridian_accent::glass_tint(1.0),
-        ..Choices::default()
-    });
-    let dark_tinted = Style::new(Choices {
-        scheme: Scheme::Dark,
-        accent: 0x2f6fed,
-        glass: true,
-        glass_tint: meridian_accent::glass_tint(1.0),
-        ..Choices::default()
-    });
-    assert_eq!(
-        light_tinted.neutral_glass_fill(),
-        dark_tinted.neutral_glass_fill()
-    );
 }
 
 #[test]
-fn adaptive_glass_fills_are_polarity_invariant_across_tiers_clarity_and_tint() {
+fn adaptive_glass_fills_match_resolved_polarity_independent_of_app_scheme() {
     let adaptive_tiers = [Tier::Bar, Tier::Card, Tier::Menu];
-    for scheme in [Scheme::Light, Scheme::Dark] {
-        for clarity in [0.0_f32, 0.25, 0.5, 1.0] {
-            for glass_tint in [
-                0.0,
-                meridian_accent::glass_tint(0.25),
-                meridian_accent::glass_tint(1.0),
-            ] {
-                let shell = Style::new(Choices {
-                    scheme,
-                    accent: 0x2f6fed,
-                    glass: true,
-                    glass_clarity: clarity,
-                    glass_apps_clarity: clarity,
-                    glass_tint,
-                    ..Choices::default()
-                });
-                let app = Style::new(Choices {
-                    scheme,
-                    accent: 0x2f6fed,
-                    app: true,
-                    glass: true,
-                    glass_apps: true,
-                    glass_clarity: clarity,
-                    glass_apps_clarity: clarity,
-                    glass_tint,
-                    ..Choices::default()
-                });
-                let shell_dark_ink = shell.for_glass_polarity(true);
-                let shell_white_ink = shell.for_glass_polarity(false);
-                let app_dark_ink = app.for_glass_polarity(true);
-                let app_white_ink = app.for_glass_polarity(false);
+    for clarity in [0.0_f32, 0.25, 0.5, 1.0] {
+        for glass_tint in [
+            0.0,
+            meridian_accent::glass_tint(0.25),
+            meridian_accent::glass_tint(1.0),
+        ] {
+            let light_shell = Style::new(Choices {
+                scheme: Scheme::Light,
+                accent: 0x2f6fed,
+                glass: true,
+                glass_clarity: clarity,
+                glass_apps_clarity: clarity,
+                glass_tint,
+                ..Choices::default()
+            });
+            let dark_shell = Style::new(Choices {
+                scheme: Scheme::Dark,
+                accent: 0x2f6fed,
+                glass: true,
+                glass_clarity: clarity,
+                glass_apps_clarity: clarity,
+                glass_tint,
+                ..Choices::default()
+            });
+            let light_app = Style::new(Choices {
+                scheme: Scheme::Light,
+                accent: 0x2f6fed,
+                app: true,
+                glass: true,
+                glass_apps: true,
+                glass_clarity: clarity,
+                glass_apps_clarity: clarity,
+                glass_tint,
+                ..Choices::default()
+            });
+            let dark_app = Style::new(Choices {
+                scheme: Scheme::Dark,
+                accent: 0x2f6fed,
+                app: true,
+                glass: true,
+                glass_apps: true,
+                glass_clarity: clarity,
+                glass_apps_clarity: clarity,
+                glass_tint,
+                ..Choices::default()
+            });
 
-                for tier in adaptive_tiers {
-                    let s_dark = shell_dark_ink.glass(tier);
-                    let s_white = shell_white_ink.glass(tier);
-                    assert_eq!(s_dark.fill, s_white.fill);
-                    assert_eq!(s_dark.fill, shell.neutral_glass_fill());
-                    assert_eq!(s_dark.foreground, rgb(0x121212, 1.0));
-                    assert_eq!(s_white.foreground, WHITE);
-                    assert!(s_dark.dark_content);
-                    assert!(!s_white.dark_content);
-
-                    let a_dark = app_dark_ink.app_glass_surface(tier);
-                    let a_white = app_white_ink.app_glass_surface(tier);
-                    assert_eq!(a_dark.fill, a_white.fill);
-                    assert_eq!(a_dark.fill, s_dark.fill);
-                    assert_eq!(a_dark.foreground, rgb(0x121212, 1.0));
-                    assert_eq!(a_white.foreground, WHITE);
-                    assert!(a_dark.dark_content);
-                    assert!(!a_white.dark_content);
+            for tier in adaptive_tiers {
+                for dark_ink in [true, false] {
+                    let s_from_light = light_shell.for_glass_polarity(dark_ink).glass(tier);
+                    let s_from_dark = dark_shell.for_glass_polarity(dark_ink).glass(tier);
+                    let a_from_light = light_app
+                        .for_glass_polarity(dark_ink)
+                        .app_glass_surface(tier);
+                    let a_from_dark = dark_app
+                        .for_glass_polarity(dark_ink)
+                        .app_glass_surface(tier);
+                    assert_eq!(s_from_light.fill, s_from_dark.fill);
+                    assert_eq!(a_from_light.fill, a_from_dark.fill);
+                    assert_eq!(s_from_light.fill, a_from_light.fill);
+                    assert_eq!(s_from_light.foreground, s_from_dark.foreground);
+                    assert_eq!(s_from_light.dark_content, dark_ink);
                 }
             }
         }

@@ -533,7 +533,12 @@ fn pane_uniforms(panes: &[BackdropPane], scale: Scale<f64>) -> PaneUniforms {
             (pane.rect.size.h * scale.y) as f32,
         ];
         radii[i] = pane.radii.map(|radius| (radius * scale.x) as f32);
-        meta[i] = [pane.opacity, contrast_code(pane.contrast), 0.0, 0.0];
+        meta[i] = [
+            pane.opacity,
+            contrast_code(pane.contrast),
+            meridian_renderer::glass::pane::glass_thickness(pane.frost),
+            0.0,
+        ];
     }
     PaneUniforms {
         count: count as f32,
@@ -553,6 +558,7 @@ fn contrast_code(contrast: Contrast) -> f32 {
         Contrast::Dark => 1.0,
         Contrast::Light => 2.0,
         Contrast::Adaptive => 3.0,
+        Contrast::Clear => 4.0,
     }
 }
 

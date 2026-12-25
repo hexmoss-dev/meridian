@@ -145,11 +145,9 @@ impl<A: Default> Tree<A> {
                     return Err(Invalid::Kind(id.0.get()));
                 }
                 for channel in Channel::ALL {
-                    let (Some(was), Some(is)) = (node.data.channel(channel), data.channel(channel))
-                    else {
-                        continue;
-                    };
-                    if was.map(f32::to_bits) != is.map(f32::to_bits) {
+                    let was = node.data.channel(channel).map(|v| v.map(f32::to_bits));
+                    let is = data.channel(channel).map(|v| v.map(f32::to_bits));
+                    if was != is {
                         effects.push(Effect::Set { node: id, channel });
                     }
                 }
@@ -304,6 +302,15 @@ impl NodeData {
             (NodeData::Text(text), Channel::Color) => text.color,
             (NodeData::Icon(icon), Channel::Color) => icon.palette[0],
             (NodeData::Spinner(spinner), Channel::Color) => spinner.color,
+            (NodeData::Path(path), Channel::Color) => match &path.paint {
+                crate::Paint::Fill { color, .. } => *color,
+                crate::Paint::Stroke(stroke) => stroke.color,
+            },
+            (NodeData::Rectangle(shape), Channel::BorderColor) => shape.border.as_ref()?.color,
+            (NodeData::Rectangle(shape), Channel::BottomColor) => shape.bottom?,
+            (NodeData::Icon(icon), Channel::SuccessColor) => icon.palette[1],
+            (NodeData::Icon(icon), Channel::WarningColor) => icon.palette[2],
+            (NodeData::Icon(icon), Channel::ErrorColor) => icon.palette[3],
             (NodeData::Group(group), Channel::Radii) => group.clip.as_ref()?.radii,
             (NodeData::Rectangle(shape), Channel::Radii) => shape.radii,
             (NodeData::Shadow(shadow), Channel::Radii) => shadow.radii,
@@ -350,6 +357,23 @@ impl NodeData {
             (NodeData::Text(text), Channel::Color) => text.color = values,
             (NodeData::Icon(icon), Channel::Color) => icon.palette[0] = values,
             (NodeData::Spinner(spinner), Channel::Color) => spinner.color = values,
+            (NodeData::Path(path), Channel::Color) => match &mut path.paint {
+                crate::Paint::Fill { color, .. } => *color = values,
+                crate::Paint::Stroke(stroke) => stroke.color = values,
+            },
+            (NodeData::Rectangle(shape), Channel::BorderColor) => {
+                if let Some(border) = &mut shape.border {
+                    border.color = values;
+                }
+            }
+            (NodeData::Rectangle(shape), Channel::BottomColor) => {
+                if let Some(bottom) = &mut shape.bottom {
+                    *bottom = values;
+                }
+            }
+            (NodeData::Icon(icon), Channel::SuccessColor) => icon.palette[1] = values,
+            (NodeData::Icon(icon), Channel::WarningColor) => icon.palette[2] = values,
+            (NodeData::Icon(icon), Channel::ErrorColor) => icon.palette[3] = values,
             (NodeData::Group(group), Channel::Radii) => {
                 if let Some(clip) = &mut group.clip {
                     clip.radii = radii;

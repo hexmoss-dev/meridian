@@ -10,6 +10,7 @@ pub mod geometry;
 pub mod glass;
 pub mod gpu;
 pub mod icon;
+pub mod ink_shadow;
 pub mod raster;
 pub mod rounded;
 pub mod scene;

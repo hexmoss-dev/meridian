@@ -465,10 +465,7 @@ fn the_portal_reads_glass_settings() {
         ("apps", true.into()),
         ("apps-active-only", true.into()),
         ("apps-clarity", 0.15_f64.into()),
-        ("apps-refraction", 0.85_f64.into()),
         ("clarity", 0.25_f64.into()),
-        ("refraction", 0.75_f64.into()),
-        ("refraction-outward", true.into()),
         ("tint", true.into()),
         ("tint-strength", 1.0_f64.into()),
     ]);
@@ -481,10 +478,7 @@ fn the_portal_reads_glass_settings() {
     assert!(chosen.glass_apps);
     assert!(chosen.glass_apps_active_only);
     assert!((chosen.glass_apps_clarity - 0.15).abs() < 1e-6);
-    assert!((chosen.glass_apps_refraction - 0.85).abs() < 1e-6);
     assert!((chosen.glass_clarity - 0.25).abs() < 1e-6);
-    assert!((chosen.glass_refraction - 0.75).abs() < 1e-6);
-    assert!(chosen.glass_refraction_outward);
     assert!((chosen.glass_tint - 0.16).abs() < 1e-6);
 }
 
@@ -514,10 +508,7 @@ fn the_portal_falls_back_to_local_surface_and_glass_settings_when_absent() {
             glass.apps = true;
             glass.apps_active_only = true;
             glass.apps_clarity = 0.3;
-            glass.apps_refraction = 0.7;
             glass.clarity = 0.2;
-            glass.refraction = 0.8;
-            glass.refraction_outward = true;
             glass.tint = true;
             glass.tint_strength = 1.0;
         })
@@ -530,10 +521,7 @@ fn the_portal_falls_back_to_local_surface_and_glass_settings_when_absent() {
     assert!(chosen.glass_apps);
     assert!(chosen.glass_apps_active_only);
     assert!((chosen.glass_apps_clarity - 0.3).abs() < 1e-6);
-    assert!((chosen.glass_apps_refraction - 0.7).abs() < 1e-6);
     assert!((chosen.glass_clarity - 0.2).abs() < 1e-6);
-    assert!((chosen.glass_refraction - 0.8).abs() < 1e-6);
-    assert!(chosen.glass_refraction_outward);
     assert!((chosen.glass_tint - 0.16).abs() < 1e-6);
 }
 

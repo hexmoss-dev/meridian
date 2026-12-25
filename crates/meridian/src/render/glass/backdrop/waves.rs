@@ -6,7 +6,6 @@ use meridian_renderer::glass::{
     atlas::{AtlasRegion, MIN_ATLAS_REGIONS, PackedSlot, can_batch, pack_regions, slot_pad},
     backdrop::{elements_match, snapshot_below},
     grown,
-    pane::Bend,
 };
 use meridian_vulkan::Renderer;
 
@@ -390,17 +389,13 @@ fn glass_overshoot_fits_pad(cluster: &Cluster, capture_area: Rectangle<i32, Phys
     cluster.members.iter().all(|member| {
         member.found.placed.iter().all(|placed| {
             let ext = placed.extent().to_i32_up();
-            let spill = if member.found.glass.bends && cluster.optics.refraction > 0.0 {
+            let spill = if member.found.glass.bends && cluster.optics.refraction() > 0.0 {
                 (4.0 * placed.scale.max(1.0)).ceil() as i32 + 2
             } else {
                 2
             };
-            let outward_bend = if cluster.optics.bend == Bend::Outward {
-                placed.bend_reach(member.refraction, Bend::Outward)
-            } else {
-                let shorter = placed.rect.size.w.min(placed.rect.size.h).floor() as i32;
-                (placed.bend_reach(member.refraction, Bend::Inward) - shorter).max(0)
-            };
+            let shorter = placed.rect.size.w.min(placed.rect.size.h).floor() as i32;
+            let outward_bend = (placed.bend_reach(member.refraction) - shorter).max(0);
             safe_bounds.contains_rect(grown(ext, spill.max(outward_bend)))
         })
     })

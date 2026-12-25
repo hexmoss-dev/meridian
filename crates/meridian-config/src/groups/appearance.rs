@@ -326,25 +326,14 @@ pub struct Glass {
     /// Renders app glass only on the focused window to reduce GPU and memory
     /// usage on slower devices.
     pub apps_active_only: bool,
-    /// From 0, frosted, to 1, clear: app glass blurs what is behind less and
-    /// tapers its fill so more shows through.
+    /// From 0, frosted, to 1, clear: app glass blurs what is behind less,
+    /// tapers its matte backing, and increases convex edge bevel curvature.
     #[key(range = 0.0..=1.0)]
     pub apps_clarity: f64,
-    /// From 0, straight through, to 1: how far app glass bends what is behind
-    /// it along its edges, 0.5 as far as a convex glass edge would.
-    #[key(range = 0.0..=1.0)]
-    pub apps_refraction: f64,
-    /// From 0, frosted, to 1, clear: shell glass blurs what is behind less and
-    /// tapers its fill so more shows through.
+    /// From 0, frosted, to 1, clear: shell glass blurs what is behind less,
+    /// tapers its matte backing, and increases convex edge bevel curvature.
     #[key(range = 0.0..=1.0)]
     pub clarity: f64,
-    /// From 0, straight through, to 1: how far glass bends what is behind
-    /// it along its edges, 0.5 as far as a convex glass edge would.
-    #[key(range = 0.0..=1.0)]
-    pub refraction: f64,
-    /// The edges show what lies just outside the glass, compressed into
-    /// them; otherwise what lies further in, pulled smoothly across the bevel.
-    pub refraction_outward: bool,
     /// Mixes the accent color slightly into shell, compositor, and app glass
     /// fills; text stays neutral while optical rims tint from the backdrop.
     pub tint: bool,
@@ -361,10 +350,7 @@ impl Default for Glass {
             apps: true,
             apps_active_only: false,
             apps_clarity: 0.25,
-            apps_refraction: 0.25,
             clarity: 0.25,
-            refraction: 0.25,
-            refraction_outward: false,
             tint: false,
             tint_strength: 0.25,
         }

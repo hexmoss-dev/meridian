@@ -234,10 +234,7 @@ fn build_pane_emits_single_texture_glass_and_tracks_blur_in_bake_key() {
     assert!(is_single_texture(
         &frosted_view,
         &frosted_glass,
-        Optics {
-            clarity: 0.8,
-            ..optics
-        },
+        Optics { clarity: 0.8 },
     ));
     assert!(is_single_texture(&lens_view, &lens_glass, optics));
 
@@ -298,8 +295,8 @@ fn render_full_blur_pill_rgba(
         },
         contrast: Contrast::Light,
         clarity: optics.app.clarity as f32,
-        refraction: optics.app.refraction as f32,
-        bend: optics.app.bend,
+        refraction: optics.app.refraction(),
+        thickness: 1.0,
         white: 1.0,
         rimmed: true,
         lens: false,
@@ -1008,14 +1005,8 @@ fn wallpaper_fade_and_gaussian_clear_glass_fall_back_to_dynamic_backdrop() {
     )];
     elements.extend(settled_els);
     let clear_optics = GlassOptics {
-        shell: Optics {
-            clarity: 1.0,
-            ..Optics::default()
-        },
-        app: Optics {
-            clarity: 1.0,
-            ..Optics::default()
-        },
+        shell: Optics { clarity: 1.0 },
+        app: Optics { clarity: 1.0 },
     };
     glaze_all(
         &mut renderer,

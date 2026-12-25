@@ -122,7 +122,7 @@ pub trait WidgetMaterial: Widget {
     fn held_control(self, on_glass: bool, pressed: bool) -> Self {
         self.with_view(move |view| {
             view.styled(move |look, style| {
-                let shades = style.controls(on_glass && style.glass);
+                let shades = style.controls(on_glass && app_glass_active(style));
                 let fill = if pressed { shades.pressed } else { shades.fill };
                 controls::set_in(look, style, on_glass, fill);
             })
@@ -150,7 +150,7 @@ pub trait WidgetMaterial: Widget {
     fn bar_control(self, on_glass: bool, open: bool) -> Self {
         self.with_view(move |view| {
             view.styled(move |look, style| {
-                let on_glass = on_glass && style.glass;
+                let on_glass = on_glass && app_glass_active(style);
                 let shades = style.controls(on_glass);
                 controls::shaded(
                     look,
@@ -198,10 +198,10 @@ pub trait WidgetMaterial: Widget {
     fn item_control(self, on_glass: bool) -> Self {
         self.with_view(move |view| {
             view.styled(move |look, style| {
-                let on_glass = on_glass && style.glass;
+                let on_glass = on_glass && app_glass_active(style);
                 let shades = style.controls(on_glass);
-                controls::shaded(look, None, shades.fill, shades.hover);
-                look.focused = Some(Paint::Foreground(shades.fill).into());
+                controls::shaded(look, None, shades.hover, shades.pressed);
+                look.focused = Some(Paint::Foreground(shades.hover).into());
                 look.ringless = true;
                 if on_glass {
                     look.touched_only = true;
@@ -219,7 +219,7 @@ pub trait WidgetMaterial: Widget {
     fn icon_control(self, chosen: bool) -> Self {
         self.with_view(move |view| {
             view.styled(move |look, style| {
-                let shades = style.controls(style.glass);
+                let shades = style.controls(app_glass_active(style));
                 if chosen {
                     look.fill = Some(Paint::Foreground(shades.pressed).into());
                 } else {
@@ -247,7 +247,7 @@ pub trait WidgetMaterial: Widget {
     fn tile_on(self) -> Self {
         self.with_view(move |view| {
             view.styled(|look, style| {
-                if !style.glass {
+                if !app_glass_active(style) {
                     controls::control(look, style, true);
                     return;
                 }
@@ -267,7 +267,7 @@ pub trait WidgetMaterial: Widget {
     fn lit(self) -> Self {
         self.with_view(move |view| {
             view.styled(|look, style| {
-                if !style.glass {
+                if !app_glass_active(style) {
                     controls::chosen(look, style, false);
                     return;
                 }

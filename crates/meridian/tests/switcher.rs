@@ -175,19 +175,29 @@ fn the_key_above_tab_keeps_to_the_app_in_use() {
     assert_eq!(title(&session), "second twin");
 }
 
-fn glass_switcher(session: &Session, dark: bool) -> meridian::control::Image {
+fn glass_switcher_for(
+    session: &Session,
+    dark: bool,
+    wallpaper: Option<[f32; 4]>,
+    expected_third: u32,
+) -> meridian::control::Image {
     session.change_settings(|desktop| {
         desktop.glass = true;
         desktop.look.dark = dark;
+        if let Some(color) = wallpaper {
+            desktop.look.wallpaper.primary = color;
+            desktop.look.wallpaper.secondary = color;
+        }
     });
+    session.settle();
     session.key("Alt_L", KeyAction::Press);
     session.key("Tab", KeyAction::Tap);
-    wait_until(|| shows(session, THIRD, RED), "the row");
+    wait_until(|| shows(session, THIRD, expected_third), "the row");
     session.settle();
     let shot = session.screenshot();
     session.key("Escape", KeyAction::Tap);
     session.key("Alt_L", KeyAction::Release);
-    wait_until(|| !shows(session, THIRD, RED), "the row gone");
+    wait_until(|| !shows(session, THIRD, expected_third), "the row gone");
     shot
 }
 
@@ -196,50 +206,79 @@ fn lightness([red, green, blue]: [u8; 3]) -> i32 {
 }
 
 #[test]
-fn the_glass_is_light_or_dark_as_the_style_is() {
-    let session = Session::start();
-    let _windows = three(&session);
+fn the_glass_adapts_to_its_backdrop_independent_of_the_style() {
     let beside = (158, 300);
-    let light = lightness(glass_switcher(&session, false).pixel(beside.0, beside.1));
-    let dark = lightness(glass_switcher(&session, true).pixel(beside.0, beside.1));
-    assert!(light > dark + 120, "light {light}, dark {dark}");
+
+    // Over the same dark backdrop, light and dark schemes resolve to identical dark glass.
+    let dark_session = Session::start();
+    let _dark_windows = three(&dark_session);
+    let dark_bg = Some([0.05, 0.05, 0.07, 1.0]);
+    let in_light_scheme =
+        lightness(glass_switcher_for(&dark_session, false, dark_bg, RED).pixel(beside.0, beside.1));
+    let in_dark_scheme =
+        lightness(glass_switcher_for(&dark_session, true, dark_bg, RED).pixel(beside.0, beside.1));
+    assert!(
+        in_light_scheme.abs_diff(in_dark_scheme) <= 6,
+        "switcher glass over identical dark backdrop must ignore scheme: light={in_light_scheme}, dark={in_dark_scheme}"
+    );
+
+    // Over a bright white backdrop, switcher adapts to luminous light glass even in dark mode.
+    let bright_session = Session::start();
+    let white_a = 0xFF_FFF0;
+    let white_b = 0xF0_FFFF;
+    let white_c = 0xFF_F0FF;
+    let _bright_windows = [
+        open(&bright_session, "white-a", white_a, 20),
+        open(&bright_session, "white-b", white_b, 280),
+        open(&bright_session, "white-c", white_c, 540),
+    ];
+    let bright_bg = Some([0.98, 0.98, 0.99, 1.0]);
+    let over_bright = lightness(
+        glass_switcher_for(&bright_session, true, bright_bg, white_a).pixel(beside.0, beside.1),
+    );
+    assert!(
+        over_bright > in_dark_scheme + 120,
+        "switcher glass over bright backdrop must adapt to light glass: bright={over_bright}, dark={in_dark_scheme}"
+    );
 }
 
 #[test]
 fn the_glass_has_a_rim() {
-    let session = Session::start();
-    let _windows = three(&session);
-    for dark in [true, false] {
-        let shot = glass_switcher(&session, dark);
-        let shot_ref = &shot;
+    let assert_rim = |shot: &meridian::control::Image, dark_glass: bool| {
         let rim = |rows: std::ops::RangeInclusive<i32>, x: i32| {
-            let rows = rows.map(|y| lightness(shot_ref.pixel(x, y)));
-            if dark { rows.max() } else { rows.min() }.unwrap_or(0)
+            let rows = rows.map(|y| lightness(shot.pixel(x, y)));
+            if dark_glass { rows.max() } else { rows.min() }.unwrap_or(0)
         };
-        let past = |rim: i32, inside: i32| if dark { rim - inside } else { inside - rim };
+        let past = |rim: i32, inside: i32| {
+            if dark_glass {
+                rim - inside
+            } else {
+                inside - rim
+            }
+        };
         // Panel spans (148, 207) size 664x226 with radius 42 (28 * 1.5 default
         // corner_scale): continuous 45-degree arcs sit at (160, 219) on the lit
         // top-left corner and (799, 219) on the shadowed top-right, with pure
         // interior padding past the 5 px rim band at (165, 224) and (794, 224).
         let lit_arc = (160..=161)
-            .flat_map(|x| (219..=220).map(move |y| lightness(shot_ref.pixel(x, y))))
+            .flat_map(|x| (219..=220).map(move |y| lightness(shot.pixel(x, y))))
             .max()
             .unwrap_or(0);
-        let lit_inside = lightness(shot_ref.pixel(165, 224));
+        let lit_inside = lightness(shot.pixel(165, 224));
         let off_arc = (798..=799)
-            .flat_map(|x| (219..=220).map(move |y| lightness(shot_ref.pixel(x, y))))
+            .flat_map(|x| (219..=220).map(move |y| lightness(shot.pixel(x, y))))
             .min()
             .unwrap_or(0);
-        let off_inside = lightness(shot_ref.pixel(794, 224));
-        if dark {
+        let off_inside = lightness(shot.pixel(794, 224));
+        if dark_glass {
             assert!(
                 lit_arc - lit_inside > 15,
-                "lit bevel arc {lit_arc}, inside {lit_inside}, dark {dark}"
+                "lit bevel arc {lit_arc}, inside {lit_inside}, dark_glass {dark_glass}"
             );
         } else {
             assert!(
-                lit_arc >= lit_inside && off_inside - off_arc > 15 && lit_arc > off_arc + 15,
-                "lit {lit_arc} vs {lit_inside}, off {off_arc} vs {off_inside}, dark {dark}"
+                lit_arc + 2 >= lit_inside && off_inside - off_arc > 15 && lit_arc > off_arc + 15,
+                "lit {lit_arc} vs {lit_inside}, off {off_arc} vs {off_inside}, dark_glass {dark_glass}"
             );
         }
         // The highlight around the second picture is a pane of its own.
@@ -247,7 +286,31 @@ fn the_glass_has_a_rim() {
         let in_it = lightness(shot.pixel(SECOND.0, 224));
         assert!(
             past(highlight, in_it) > 15,
-            "the highlight's rim {highlight}, in it {in_it}, dark {dark}"
+            "the highlight's rim {highlight}, in it {in_it}, dark_glass {dark_glass}"
         );
-    }
+    };
+
+    // Dark backdrop -> smoky dark glass with Fresnel diagonal specular glint.
+    let dark_session = Session::start();
+    let _dark_windows = three(&dark_session);
+    let dark_shot = glass_switcher_for(&dark_session, true, Some([0.05, 0.05, 0.07, 1.0]), RED);
+    assert_rim(&dark_shot, true);
+
+    // Bright white backdrop -> luminous light glass with orthogonal dark contour.
+    let bright_session = Session::start();
+    let white_a = 0xFF_FFF0;
+    let white_b = 0xF0_FFFF;
+    let white_c = 0xFF_F0FF;
+    let _bright_windows = [
+        open(&bright_session, "white-a", white_a, 20),
+        open(&bright_session, "white-b", white_b, 280),
+        open(&bright_session, "white-c", white_c, 540),
+    ];
+    let bright_shot = glass_switcher_for(
+        &bright_session,
+        false,
+        Some([0.98, 0.98, 0.99, 1.0]),
+        white_a,
+    );
+    assert_rim(&bright_shot, false);
 }

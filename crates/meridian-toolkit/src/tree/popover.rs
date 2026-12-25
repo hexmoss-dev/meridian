@@ -23,6 +23,7 @@ pub(crate) struct Popover<M> {
     pub(crate) at: Option<(f32, f32)>,
     pub(crate) lazy: bool,
     pub(crate) builtin_text: bool,
+    pub(crate) styled_with: Option<Box<Style>>,
     pub(crate) touch_finger: Option<crate::view::Finger>,
 }
 
@@ -43,6 +44,7 @@ impl<M> Popover<M> {
             at: None,
             lazy: false,
             builtin_text: false,
+            styled_with: None,
             touch_finger: None,
         })
     }
@@ -63,6 +65,7 @@ impl<M> Popover<M> {
             at: None,
             lazy: true,
             builtin_text: false,
+            styled_with: None,
             touch_finger: None,
         })
     }
@@ -91,6 +94,7 @@ impl<M> Popover<M> {
             at: Some(at),
             lazy: true,
             builtin_text,
+            styled_with: None,
             touch_finger: touch,
         })
     }
@@ -109,8 +113,14 @@ impl<M> Popover<M> {
             at: None,
             lazy: false,
             builtin_text: false,
+            styled_with: None,
             touch_finger: None,
         })
+    }
+
+    pub(crate) fn with_style(mut self: Box<Self>, style: Option<&Style>) -> Box<Self> {
+        self.styled_with = style.copied().map(Box::new);
+        self
     }
 }
 
@@ -219,6 +229,7 @@ impl<M> Node<M> {
             };
             if let Some(popover) = &mut self.popover {
                 popover.root.update(view, &mut popover.gone);
+                popover.styled_with = Some(Box::new(*style));
                 self.sent.subtree_clean = false;
                 self.sum();
                 return true;
@@ -228,6 +239,32 @@ impl<M> Node<M> {
         self.children
             .iter_mut()
             .any(|child| child.restyle_lazy_popover(anchor, style, text_actions))
+    }
+
+    /// Rebuilds an open tooltip at `anchor` in `style` when its backdrop
+    /// polarity changes while visible.
+    pub(crate) fn restyle_tooltip(&mut self, anchor: NodeId, style: &Style) -> bool
+    where
+        M: 'static,
+    {
+        if crate::input::id_of(self) == Some(anchor) {
+            let Some(text) = self.handlers.tooltip() else {
+                return false;
+            };
+            let Some(tooltip) = &mut self.tooltip else {
+                return false;
+            };
+            let mut rebuilt = crate::controls::tooltip(text);
+            rebuilt.in_style(style);
+            tooltip.root.update(rebuilt, &mut tooltip.gone);
+            tooltip.styled_with = Some(Box::new(*style));
+            self.sent.subtree_clean = false;
+            self.sum();
+            return true;
+        }
+        self.children
+            .iter_mut()
+            .any(|child| child.restyle_tooltip(anchor, style))
     }
 
     pub(crate) fn open_context_menu(&mut self, menu: crate::input::ContextMenuOpen) -> bool {
@@ -275,19 +312,21 @@ impl<M> Node<M> {
             built.in_style(style);
         }
         let mut view = Some(built);
-        self.install_text_context_menu(menu, &mut view)
+        self.install_text_context_menu(menu, &mut view, style)
     }
 
     fn install_text_context_menu(
         &mut self,
         menu: crate::input::ContextMenuOpen,
         view: &mut Option<View<M>>,
+        styled_with: Option<&Style>,
     ) -> bool {
         let opened = if crate::input::id_of(self) == Some(menu.id) {
             if let Some(built) = view.take() {
-                self.popover = Some(Popover::context_menu(
-                    built, menu.local, menu.keyed, menu.touch, true,
-                ));
+                self.popover = Some(
+                    Popover::context_menu(built, menu.local, menu.keyed, menu.touch, true)
+                        .with_style(styled_with),
+                );
                 true
             } else {
                 false
@@ -295,7 +334,7 @@ impl<M> Node<M> {
         } else {
             self.children
                 .iter_mut()
-                .any(|child| child.install_text_context_menu(menu, view))
+                .any(|child| child.install_text_context_menu(menu, view, styled_with))
         };
         if opened {
             self.sent.subtree_clean = false;

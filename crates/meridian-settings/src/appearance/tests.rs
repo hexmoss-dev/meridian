@@ -149,7 +149,10 @@ fn glass_section_gates_app_glass_and_hides_translucent_sidebars() {
     assert!(app.shows("App Glass"));
     assert!(app.shows("Active Window Only"));
     assert!(app.shows("App Clarity"));
-    assert!(app.shows("App Refraction"));
+    assert!(app.shows("Clarity"));
+    assert!(!app.shows("App Refraction"));
+    assert!(!app.shows("Refraction"));
+    assert!(!app.shows("Bend Outward"));
     assert!(!app.shows("Translucent Sidebars"));
 
     app.send(groups::Glass {
@@ -160,7 +163,7 @@ fn glass_section_gates_app_glass_and_hides_translucent_sidebars() {
     assert!(app.shows("App Glass"));
     assert!(app.shows("Active Window Only"));
     assert!(app.shows("App Clarity"));
-    assert!(app.shows("App Refraction"));
+    assert!(!app.shows("App Refraction"));
     assert!(!app.shows("Translucent Sidebars"));
 
     app.send(groups::Glass {
@@ -312,54 +315,6 @@ fn corner_size_slider_tracks_continuous_share_while_dragging_and_snaps_on_releas
 }
 
 #[test]
-fn bend_outward_stays_enabled_when_only_app_refraction_is_active() {
-    use meridian_config::groups;
-
-    let mut app = AppDriver::new(|_| GlassHarness {
-        glass: groups::Glass {
-            enabled: true,
-            refraction: 0.0,
-            apps: false,
-            apps_refraction: 0.5,
-            ..groups::Glass::default()
-        },
-        ui: crate::window::Ui::default(),
-    });
-    assert!(
-        !focusable_names(&mut app)
-            .iter()
-            .any(|n| n == "Bend Outward")
-    );
-
-    app.send(groups::Glass {
-        enabled: true,
-        refraction: 0.0,
-        apps: true,
-        apps_refraction: 0.5,
-        ..groups::Glass::default()
-    });
-    assert!(
-        focusable_names(&mut app)
-            .iter()
-            .any(|n| n == "Bend Outward"),
-        "Bend Outward must be enabled when App Glass refraction is active"
-    );
-
-    app.send(groups::Glass {
-        enabled: true,
-        refraction: 0.0,
-        apps: true,
-        apps_refraction: 0.0,
-        ..groups::Glass::default()
-    });
-    assert!(
-        !focusable_names(&mut app)
-            .iter()
-            .any(|n| n == "Bend Outward")
-    );
-}
-
-#[test]
 fn default_glass_enables_app_controls_and_gates_tint_strength_until_opted_in() {
     use meridian_config::groups;
 
@@ -369,7 +324,10 @@ fn default_glass_enables_app_controls_and_gates_tint_strength_until_opted_in() {
     });
     let defaults = focusable_names(&mut app);
     assert!(defaults.iter().any(|n| n == "App Clarity"));
-    assert!(defaults.iter().any(|n| n == "App Refraction"));
+    assert!(defaults.iter().any(|n| n == "Clarity"));
+    assert!(!defaults.iter().any(|n| n == "App Refraction"));
+    assert!(!defaults.iter().any(|n| n == "Refraction"));
+    assert!(!defaults.iter().any(|n| n == "Bend Outward"));
     assert!(
         !defaults.iter().any(|n| n == "Tint Strength"),
         "Tint Strength must be disabled by default while glass.tint is false"

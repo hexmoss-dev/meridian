@@ -16,7 +16,7 @@ pub use self::decode::Decoder;
 /// rendering on newer compositors. Add new visual features as new opcodes and
 /// bump this constant so newer toolkits fall back to client-side drawing on
 /// older compositors instead of sending unrecognized edits.
-pub const WIRE_PROTOCOL_VERSION: u32 = 15;
+pub const WIRE_PROTOCOL_VERSION: u32 = 16;
 
 const SIZE: u8 = 1;
 const ROOT: u8 = 2;
@@ -56,6 +56,11 @@ fn byte_of(channel: Channel) -> u8 {
         Channel::Color => 4,
         Channel::Turn => 5,
         Channel::Radii => 6,
+        Channel::BorderColor => 7,
+        Channel::BottomColor => 8,
+        Channel::SuccessColor => 9,
+        Channel::WarningColor => 10,
+        Channel::ErrorColor => 11,
     }
 }
 
@@ -69,7 +74,13 @@ fn bounds(channel: Channel, index: usize) -> (f32, f32, &'static str) {
         Channel::Translation => COORDINATE,
         Channel::Scale => (0.0, limits::SCALE, "a scale is out of bounds"),
         Channel::Turn => (-limits::TURN, limits::TURN, "a turn is out of bounds"),
-        Channel::Opacity | Channel::Color => (0.0, 1.0, "a share is not from 0 to 1"),
+        Channel::Opacity
+        | Channel::Color
+        | Channel::BorderColor
+        | Channel::BottomColor
+        | Channel::SuccessColor
+        | Channel::WarningColor
+        | Channel::ErrorColor => (0.0, 1.0, "a share is not from 0 to 1"),
         Channel::Bounds if index < 2 => COORDINATE,
         Channel::Bounds => (0.0, limits::COORDINATE, "a length is out of bounds"),
         Channel::Radii => (0.0, limits::COORDINATE, "a radius is out of bounds"),

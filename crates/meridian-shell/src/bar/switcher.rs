@@ -74,7 +74,12 @@ struct Resident {
 }
 
 impl Bars {
-    pub(super) fn switcher_view(&self, on_glass: bool, spot: &Spot) -> Option<View<Message>> {
+    pub(super) fn switcher_view(
+        &self,
+        on_glass: bool,
+        accent: Paint,
+        spot: &Spot,
+    ) -> Option<View<Message>> {
         if !self.shell.wayland.has_workspaces() {
             return None;
         }
@@ -123,7 +128,7 @@ impl Bars {
                             None => workspace.active,
                         };
                     let body = if workspace.stream {
-                        dots::stream_dot(workspace, Paint::Foreground(HOLDING))
+                        dots::stream_dot(workspace, Paint::Foreground(HOLDING), accent)
                     } else if opened {
                         let least = if workspace.active { 0.0 } else { shown_width };
                         self.capsule(on_glass, spot, workspace, residents, least)
@@ -134,7 +139,7 @@ impl Bars {
                             .as_ref()
                             .is_some_and(|(on, id)| on == output && id == workspace.key());
                         let long = residents.is_empty() && (workspace.active || pointed);
-                        dot(workspace, !residents.is_empty(), long)
+                        dot(workspace, !residents.is_empty(), long, accent)
                     };
                     // Pointing at an empty one leaves open what is open.
                     let opens = !workspace.stream && (workspace.active || !residents.is_empty());
@@ -426,9 +431,9 @@ fn segment(
         .into()
 }
 
-fn dot(workspace: &Workspace, holding: bool, long: bool) -> View<Message> {
+fn dot(workspace: &Workspace, holding: bool, long: bool, accent: Paint) -> View<Message> {
     let fill = if workspace.active || workspace.urgent {
-        paint::ACCENT_TEXT
+        accent
     } else if holding {
         Paint::Foreground(HOLDING)
     } else {

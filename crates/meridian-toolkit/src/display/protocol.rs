@@ -450,7 +450,7 @@ impl Dispatch<XdgWmBase, ()> for Heard {
 }
 
 pub(super) const CANVAS_MIN_VERSION: u32 = meridian_canvas::WIRE_PROTOCOL_VERSION;
-pub(super) const CANVAS_MAX_VERSION: u32 = 15;
+pub(super) const CANVAS_MAX_VERSION: u32 = 16;
 
 pub(super) fn negotiated_canvas_version(advertised: u32) -> Option<u32> {
     (advertised >= CANVAS_MIN_VERSION).then(|| advertised.min(CANVAS_MAX_VERSION))

@@ -110,11 +110,8 @@ fn text_loupe_optical_pill_passes_refraction_uniform() {
         pill: Rectangle::new((80.0, 40.0).into(), (120.0, 36.0).into()),
         alpha: 1.0,
     };
-    let optics = Optics {
-        clarity: 0.6,
-        refraction: 0.75,
-        bend: Bend::Inward,
-    };
+    let optics = Optics { clarity: 0.6 };
+    let refraction = optics.refraction();
     let pill_phys = view.pill.to_physical(Scale::from(1.0));
     let radius = view.pill.size.h / 2.0;
     let placed = Placed {
@@ -125,23 +122,22 @@ fn text_loupe_optical_pill_passes_refraction_uniform() {
         scale: 1.0,
         at_edge: [false; 4],
     };
-    let (bezel, bend) = placed.bevel(0.75, Bend::Inward);
+    let (bezel, bend) = placed.bevel(refraction);
     let expected = glass::Params {
         bezel: bezel as f32,
         bend: bend as f32,
         runs_on: [0.0; 4],
         upright: 0.0,
-        bends_outward: 0.0,
         scale: 1.0,
         rimmed: 1.0,
         lens: 1.0,
-        refraction: 0.75,
+        refraction,
         ..pane_params_in(
             (120.0, 36.0).into(),
             (0.0, 0.0),
             (120.0, 36.0),
             ([radius; 4], 0.0),
-            Contrast::Adaptive,
+            Contrast::Clear,
             0.6,
             1.0,
             false,
@@ -172,7 +168,7 @@ fn text_loupe_optical_pill_passes_refraction_uniform() {
         assert_eq!(
             &params[..],
             &expected_bytes[..],
-            "optical_pill (dark={dark}) must emit Contrast::Adaptive with optics refraction"
+            "optical_pill (dark={dark}) must emit Contrast::Clear with clarity-derived refraction"
         );
     }
 }

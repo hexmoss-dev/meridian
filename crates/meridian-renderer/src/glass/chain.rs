@@ -15,7 +15,7 @@ use crate::{
     geometry::{Physical, Rectangle, Size},
     gpu::{
         self,
-        programs::{blur_down, blur_first, blur_up},
+        programs::{blur_down, blur_first, blur_up, halved},
     },
     scene,
 };
@@ -50,6 +50,7 @@ enum Passes {
         spread: f32,
         whole: bool,
         box_only: bool,
+        perceptual: bool,
         half_gaussian: Option<(Texture, Texture, Box<GaussianKernel>)>,
         down_dirty: bool,
     },
@@ -130,6 +131,7 @@ impl Chain {
                 spread,
                 whole,
                 box_only: false,
+                perceptual: false,
                 half_gaussian: None,
                 down_dirty: false,
             },
@@ -164,6 +166,7 @@ impl Chain {
                 spread: 1.0,
                 whole: false,
                 box_only: false,
+                perceptual: false,
                 half_gaussian: None,
                 down_dirty: false,
             },
@@ -179,6 +182,28 @@ impl Chain {
         renderer: &mut Renderer,
         size: Size<i32, Physical>,
         halvings: u32,
+    ) -> Result<Self, VulkanError> {
+        Self::halving_in_space(renderer, size, halvings, false)
+    }
+
+    /// Halvings alone in display-encoded perceptual space so spatial frequency
+    /// (e.g. fine text vs. macro splits) does not skew lightness measurements.
+    ///
+    /// # Errors
+    /// When the GPU has no memory for its pictures.
+    pub fn halving_perceptual(
+        renderer: &mut Renderer,
+        size: Size<i32, Physical>,
+        halvings: u32,
+    ) -> Result<Self, VulkanError> {
+        Self::halving_in_space(renderer, size, halvings, true)
+    }
+
+    fn halving_in_space(
+        renderer: &mut Renderer,
+        size: Size<i32, Physical>,
+        halvings: u32,
+        perceptual: bool,
     ) -> Result<Self, VulkanError> {
         let base_size = Size::from((size.w.max(1), size.h.max(1)));
         let levels = halvings.clamp(1, 16);
@@ -197,6 +222,7 @@ impl Chain {
                 spread: 0.0,
                 whole: false,
                 box_only: true,
+                perceptual,
                 half_gaussian: None,
                 down_dirty: false,
             },
@@ -345,6 +371,7 @@ impl Chain {
             up,
             spread,
             box_only,
+            perceptual,
             ..
         } = &mut self.passes
         else {
@@ -371,7 +398,12 @@ impl Chain {
                 gpu::texture_of(renderer, "blur", DrmFourcc::Abgr16161616f, (dims.w, dims.h))?;
             if populated {
                 let prev = &down[down.len() - 1];
-                pass_down(renderer, prev, &tex, down_spread, &[Rect::from_size(dims)])?;
+                let rect = [Rect::from_size(dims)];
+                if *perceptual {
+                    scene::pass_over(renderer, &halved::SHADER, &(), Some(prev), &tex, &rect)?;
+                } else {
+                    pass_down(renderer, prev, &tex, down_spread, &rect)?;
+                }
             }
             down.push(tex);
         }
@@ -392,6 +424,7 @@ impl Chain {
             spread,
             whole,
             box_only,
+            perceptual,
             half_gaussian,
             down_dirty,
             ..
@@ -418,13 +451,24 @@ impl Chain {
             for index in 1..down.len() {
                 let (w, h) = down[index].size();
                 let rect = Rect::from_size((w.cast_signed(), h.cast_signed()).into());
-                pass_down(
-                    renderer,
-                    &down[index - 1],
-                    &down[index],
-                    down_spread,
-                    &[rect],
-                )?;
+                if *perceptual {
+                    scene::pass_over(
+                        renderer,
+                        &halved::SHADER,
+                        &(),
+                        Some(&down[index - 1]),
+                        &down[index],
+                        &[rect],
+                    )?;
+                } else {
+                    pass_down(
+                        renderer,
+                        &down[index - 1],
+                        &down[index],
+                        down_spread,
+                        &[rect],
+                    )?;
+                }
             }
             *down_dirty = false;
         }
@@ -627,6 +671,7 @@ impl Chain {
                 spread,
                 whole,
                 box_only,
+                perceptual,
                 down_dirty,
                 ..
             } => {
@@ -641,7 +686,13 @@ impl Chain {
                     renderer,
                     picture,
                     (down, up),
-                    (*active_halvings, *spread, *whole, *box_only),
+                    PyramidBlur {
+                        active_halvings: *active_halvings,
+                        spread: *spread,
+                        whole: *whole,
+                        box_only: *box_only,
+                        perceptual: *perceptual,
+                    },
                     whole_rect.as_ref().map_or(changed, |r| r.as_slice()),
                 )
             }
@@ -743,29 +794,40 @@ pub(super) fn halved(size: Size<i32, Physical>, times: u32) -> Size<i32, Physica
     (w, h).into()
 }
 
+#[derive(Clone, Copy)]
+struct PyramidBlur {
+    active_halvings: u32,
+    spread: f32,
+    whole: bool,
+    box_only: bool,
+    perceptual: bool,
+}
+
 fn blur_pyramid(
     renderer: &mut Renderer,
     picture: &Texture,
     (down, up): (&[Texture], &[Texture]),
-    (active_halvings, spread, whole, box_only): (u32, f32, bool, bool),
+    params: PyramidBlur,
     changed: &[Rect],
 ) -> Result<Vec<Rect>, VulkanError> {
     // Clamp positive down-pass spread to at least 1.0 so the prefilter always
     // spans the full 2x decimation footprint even at high clarity.
-    let down_spread = if box_only {
+    let down_spread = if params.box_only {
         0.0
-    } else if spread > 0.0 {
-        spread.max(1.0)
+    } else if params.spread > 0.0 {
+        params.spread.max(1.0)
     } else {
         0.0
     };
-    let active = (active_halvings as usize).clamp(1, down.len());
+    let active = (params.active_halvings as usize).clamp(1, down.len());
     let mut from = picture.clone();
     let mut rects = changed.to_vec();
     let mut active_rects = Vec::new();
     for (index, level) in down.iter().enumerate() {
         rects = reached(&rects, level, |rect| halved_out(grown(rect, READS)));
-        if index == 0 {
+        if params.perceptual {
+            scene::pass_over(renderer, &halved::SHADER, &(), Some(&from), level, &rects)?;
+        } else if index == 0 {
             pass_blur(
                 renderer,
                 &blur_first::SHADER,
@@ -782,7 +844,7 @@ fn blur_pyramid(
         }
         from = level.clone();
     }
-    let up_end = up_count(active, whole).min(up.len());
+    let up_end = up_count(active, params.whole).min(up.len());
     if up_end == 0 {
         return Ok(active_rects);
     }
@@ -790,7 +852,14 @@ fn blur_pyramid(
     let mut up_rects = active_rects;
     for level in up[..up_end].iter().rev() {
         up_rects = reached(&up_rects, level, |rect| doubled(grown(rect, READS)));
-        pass_blur(renderer, &blur_up::SHADER, &from, level, spread, &up_rects)?;
+        pass_blur(
+            renderer,
+            &blur_up::SHADER,
+            &from,
+            level,
+            params.spread,
+            &up_rects,
+        )?;
         from = level.clone();
     }
     Ok(up_rects)

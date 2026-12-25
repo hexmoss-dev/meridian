@@ -4,7 +4,7 @@
 //! there larger in a pill with a card's rim and shadow.
 
 use meridian_kms::drm::buffer::DrmFourcc;
-use meridian_renderer::glass::pane::{Bend, Contrast, Optics, Placed, pane_params_in};
+use meridian_renderer::glass::pane::{Contrast, Optics, Placed, pane_params_in};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
 use super::{
@@ -248,7 +248,8 @@ fn optical_pill(
         scale: scale.x,
         at_edge: [false; 4],
     };
-    let (bezel, bend) = placed.bevel(optics.refraction as f32, optics.bend);
+    let refraction = optics.refraction();
+    let (bezel, bend) = placed.bevel(refraction);
     let origin = pill_phys.loc - dst.loc.to_f64();
     let bt2020 = target.description.named == Some(NamedPrimaries::Bt2020)
         || target.description.primaries == NamedPrimaries::Bt2020.primaries();
@@ -257,21 +258,16 @@ fn optical_pill(
         bend: bend as f32,
         runs_on: [0.0; 4],
         upright: 0.0,
-        bends_outward: if optics.bend == Bend::Outward {
-            1.0
-        } else {
-            0.0
-        },
         scale: scale.x.max(1.0) as f32,
         rimmed: 1.0,
         lens: 1.0,
-        refraction: optics.refraction.clamp(0.0, 1.0) as f32,
+        refraction,
         ..pane_params_in(
             dst.size.to_f64(),
             (origin.x, origin.y),
             (pill_phys.size.w, pill_phys.size.h),
             (radii, 0.0),
-            Contrast::Adaptive,
+            Contrast::Clear,
             optics.clarity as f32,
             target.white(),
             bt2020,

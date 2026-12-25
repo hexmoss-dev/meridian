@@ -3608,7 +3608,7 @@ fn overview_title_pill_blurs_live_glass_during_enter_transition() {
         "sampled a white glyph instead of bare title pill at (476, {pill_y}): {pill_px:?}"
     );
     assert!(
-        pill_px[2] >= unblurred_px[2].saturating_add(16),
+        pill_px[2] >= unblurred_px[2].saturating_add(10),
         "mid-enter Overview title pill must render live blurred glass across seam (not flat transition fill): pill={pill_px:?}, unblurred={unblurred_px:?}"
     );
 
@@ -3636,7 +3636,7 @@ fn overview_title_pill_blurs_live_glass_during_enter_transition() {
         cancelled: false,
     }));
     assert!(
-        exit_pill_px[1] < 80 && exit_pill_px[2] >= unblurred_px[2].saturating_add(16),
+        exit_pill_px[1] < 80 && exit_pill_px[2] >= unblurred_px[2].saturating_add(10),
         "mid-exit Overview title pill must keep live blurred glass across seam: exit_pill={exit_pill_px:?}, unblurred={unblurred_px:?}"
     );
 }

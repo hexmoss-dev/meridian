@@ -360,9 +360,31 @@ impl Gpu {
         }
         if !shell.desktop.glass {
             panes.clear_backdrops();
+            shell.panel_polarities.clear();
             return painted;
         }
         let drawn_panels = glass::panels(shell, output, now);
+        if measure {
+            glass::measure_panels(
+                &mut self.renderer,
+                (output, target),
+                &drawn_panels,
+                clear,
+                panes,
+                &painted.elements,
+                (&shell.desktop.look, shell.desktop.animations),
+                &mut shell.panel_polarities,
+                now,
+            );
+            shell.gauge_due = [
+                shell.gauge_due,
+                panes.gauge_due(),
+                shell.panel_polarities.next_wake(),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+        }
         let pictured: Vec<Pictured<'_>> = shell
             .leaving
             .iter()
@@ -378,7 +400,7 @@ impl Gpu {
                 })
             })
             .chain(drawn_panels.iter().map(|panel| Pictured {
-                id: *panel.id,
+                id: panel.id,
                 glass: &panel.glass,
                 surface: Point::default(),
                 size: panel.size,

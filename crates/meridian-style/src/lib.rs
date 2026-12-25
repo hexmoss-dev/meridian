@@ -153,18 +153,9 @@ pub struct Choices {
     /// How clear glass is, from 0, frosted, to 1, as clear as keeps what is
     /// over it readable.
     pub glass_clarity: f32,
-    /// How far the edges of glass bend what is behind, from 0 for not at
-    /// all to 1.
-    pub glass_refraction: f32,
     /// How clear app glass is, from 0, frosted, to 1, as clear as keeps what
     /// is over it readable.
     pub glass_apps_clarity: f32,
-    /// How far the edges of app glass bend what is behind, from 0 for not at
-    /// all to 1.
-    pub glass_apps_refraction: f32,
-    /// The edges of glass show what lies just outside them, not what lies
-    /// further in.
-    pub glass_refraction_outward: bool,
     /// Whether the shell stays in the dark style whichever the session's
     /// is.
     pub shell_dark: bool,
@@ -229,10 +220,7 @@ impl Default for Choices {
             glass_tint: 0.0,
             surface_tint: meridian_accent::surface_tint(0.25),
             glass_clarity: 0.25,
-            glass_refraction: 0.25,
             glass_apps_clarity: 0.25,
-            glass_apps_refraction: 0.25,
-            glass_refraction_outward: false,
             shell_dark: false,
             corner_scale: 1.5,
             simple_corners: false,
@@ -484,6 +472,9 @@ pub struct Style {
 // read on its own soft tint and on the sidebar.
 const ACCENT_INK: (f32, f32) = (0.45, 0.85);
 const SIGNAL_INK: (f32, f32) = (0.5, 0.78);
+// Oklab lightness bounds for semantic ink over translucent glass so colored
+// text meets >= 4.5:1 across the full protected glass luminance window.
+const GLASS_INK: (f32, f32) = (0.33, 0.92);
 
 pub(crate) fn accent_signal(accent: u32, scheme: Scheme) -> Signal {
     Signal {
@@ -492,15 +483,30 @@ pub(crate) fn accent_signal(accent: u32, scheme: Scheme) -> Signal {
     }
 }
 
+pub(crate) fn glass_accent_signal(accent: u32, scheme: Scheme) -> Signal {
+    Signal {
+        foreground: meridian_accent::foreground_rgba(accent),
+        ..Signal::new(accent, WHITE, scheme, GLASS_INK)
+    }
+}
+
 pub(crate) fn status_signals(scheme: Scheme) -> (Signal, Signal, Signal) {
+    status_signals_with(scheme, SIGNAL_INK)
+}
+
+pub(crate) fn glass_status_signals(scheme: Scheme) -> (Signal, Signal, Signal) {
+    status_signals_with(scheme, GLASS_INK)
+}
+
+fn status_signals_with(scheme: Scheme, ink: (f32, f32)) -> (Signal, Signal, Signal) {
     let (danger, green, yellow) = match scheme {
         Scheme::Dark => (0xd73431, 0x26a269, 0xcd9309),
         Scheme::Light => (0xd6362f, 0x2ec27e, 0xe5a50a),
     };
     (
-        Signal::new(danger, WHITE, scheme, SIGNAL_INK),
-        Signal::new(green, WHITE, scheme, SIGNAL_INK),
-        Signal::new(yellow, black(0.8), scheme, SIGNAL_INK),
+        Signal::new(danger, WHITE, scheme, ink),
+        Signal::new(green, WHITE, scheme, ink),
+        Signal::new(yellow, black(0.8), scheme, ink),
     )
 }
 
@@ -703,48 +709,28 @@ impl Style {
         }
     }
 
-    /// Accent signal tuned for the resolved glass ink polarity.
+    /// Accent signal tuned for WCAG AA contrast over the resolved glass polarity.
     #[must_use]
     pub fn glass_accent(&self) -> Signal {
-        let scheme = self.glass_polarity_scheme();
-        if self.glass || scheme == self.scheme {
-            self.accent
-        } else {
-            accent_signal(self.accent_rgb, scheme)
-        }
+        glass_accent_signal(self.accent_rgb, self.glass_polarity_scheme())
     }
 
-    /// Destructive and error signal tuned for the resolved glass ink polarity.
+    /// Destructive and error signal tuned for WCAG AA contrast over the resolved glass polarity.
     #[must_use]
     pub fn glass_destructive(&self) -> Signal {
-        let scheme = self.glass_polarity_scheme();
-        if self.glass || scheme == self.scheme {
-            self.destructive
-        } else {
-            status_signals(scheme).0
-        }
+        glass_status_signals(self.glass_polarity_scheme()).0
     }
 
-    /// Success signal tuned for the resolved glass ink polarity.
+    /// Success signal tuned for WCAG AA contrast over the resolved glass polarity.
     #[must_use]
     pub fn glass_success(&self) -> Signal {
-        let scheme = self.glass_polarity_scheme();
-        if self.glass || scheme == self.scheme {
-            self.success
-        } else {
-            status_signals(scheme).1
-        }
+        glass_status_signals(self.glass_polarity_scheme()).1
     }
 
-    /// Warning signal tuned for the resolved glass ink polarity.
+    /// Warning signal tuned for WCAG AA contrast over the resolved glass polarity.
     #[must_use]
     pub fn glass_warning(&self) -> Signal {
-        let scheme = self.glass_polarity_scheme();
-        if self.glass || scheme == self.scheme {
-            self.warning
-        } else {
-            status_signals(scheme).2
-        }
+        glass_status_signals(self.glass_polarity_scheme()).2
     }
 
     /// Switch or slider knob fill tuned for the resolved glass ink polarity.
@@ -767,16 +753,14 @@ impl Style {
         }
     }
 
-    /// How a tile that is on is tinted, in the accent as it reads alone: an
-    /// accent's own color can be as dark as the glass, which is tinted with
-    /// it too.
+    /// How a tile that is on is tinted, keeping primary ink at WCAG AA contrast
+    /// across the protected glass luminance window in either polarity.
     pub fn tile_on(&self) -> TileOn {
-        let (rest, rim) = if self.glass_dark_ink() {
-            (0.32, black(0.1))
+        let (rest, rim, accent) = if self.glass_dark_ink() {
+            (0.32, black(0.1), self.accent.background)
         } else {
-            (0.42, white(0.3))
+            (0.42, white(0.3), self.accent.button)
         };
-        let accent = self.glass_accent().color;
         let shade = |more: f32| alpha(accent, rest + more);
         TileOn {
             fill: shade(0.0),
