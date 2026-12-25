@@ -759,3 +759,115 @@ fn undo_history_evicts_oldest_snapshot_at_cap() {
         Struck::Passed
     );
 }
+
+#[test]
+fn modified_navigation_keys_pass_through_to_ancestor_shortcuts() {
+    let mut typesetter = Typesetter::default();
+    let alt = Modifiers { alt: true, ..NONE };
+    let logo = Modifiers { logo: true, ..NONE };
+    let alt_shift = Modifiers {
+        alt: true,
+        shift: true,
+        ..NONE
+    };
+
+    let mut single = field("hello world", false);
+    single.go(5, false);
+    for (keysym, mods) in [
+        (Keysym::Left, alt),
+        (Keysym::Right, alt),
+        (Keysym::Home, alt),
+        (Keysym::End, alt),
+        (Keysym::Left, logo),
+        (Keysym::Right, logo),
+        (Keysym::Home, logo),
+        (Keysym::End, logo),
+        (Keysym::Left, alt_shift),
+        (Keysym::Right, alt_shift),
+    ] {
+        assert_eq!(
+            key(&mut single, keysym, mods, &mut typesetter),
+            Struck::Passed,
+            "single-line entry must pass {keysym:?} with {mods:?}"
+        );
+        assert_eq!(single.selection(), 5..5);
+    }
+
+    let mut multi = field("line one\nline two\nline three", false);
+    multi.lines = true;
+    multi.go(12, false);
+    for (keysym, mods) in [
+        (Keysym::Up, alt),
+        (Keysym::Down, alt),
+        (Keysym::Up, CONTROL),
+        (Keysym::Down, CONTROL),
+        (Keysym::Up, logo),
+        (Keysym::Down, logo),
+        (Keysym::Left, alt),
+        (Keysym::Right, alt),
+        (Keysym::Home, alt),
+        (Keysym::End, alt),
+        (Keysym::Home, logo),
+        (Keysym::End, logo),
+    ] {
+        assert_eq!(
+            key(&mut multi, keysym, mods, &mut typesetter),
+            Struck::Passed,
+            "multiline entry must pass {keysym:?} with {mods:?}"
+        );
+        assert_eq!(multi.selection(), 12..12);
+    }
+}
+
+#[test]
+fn ctrl_shift_and_ctrl_alt_or_logo_editing_shortcuts_pass_through() {
+    let mut typesetter = Typesetter::default();
+    let ctrl_shift = Modifiers {
+        control: true,
+        shift: true,
+        ..NONE
+    };
+    let ctrl_alt = Modifiers {
+        control: true,
+        alt: true,
+        ..NONE
+    };
+    let ctrl_logo = Modifiers {
+        control: true,
+        logo: true,
+        ..NONE
+    };
+
+    let mut entry = field("hello", false);
+    entry.key(&press(Keysym::exclam, "!", NONE), &mut typesetter);
+    entry.select_all();
+    assert_eq!(entry.selection(), 0..6);
+
+    for (keysym, mods) in [
+        (Keysym::c, ctrl_shift),
+        (Keysym::C, ctrl_shift),
+        (Keysym::a, ctrl_shift),
+        (Keysym::v, ctrl_shift),
+        (Keysym::x, ctrl_shift),
+        (Keysym::Insert, ctrl_shift),
+        (Keysym::c, ctrl_alt),
+        (Keysym::a, ctrl_alt),
+        (Keysym::v, ctrl_alt),
+        (Keysym::x, ctrl_alt),
+        (Keysym::c, ctrl_logo),
+        (Keysym::a, ctrl_logo),
+        (Keysym::v, ctrl_logo),
+        (Keysym::x, ctrl_logo),
+        (Keysym::z, ctrl_logo),
+        (Keysym::y, ctrl_logo),
+        (Keysym::y, ctrl_shift),
+    ] {
+        assert_eq!(
+            key(&mut entry, keysym, mods, &mut typesetter),
+            Struck::Passed,
+            "entry must pass {keysym:?} with {mods:?}"
+        );
+        assert_eq!(entry.text.as_str(), "hello!");
+        assert_eq!(entry.selection(), 0..6);
+    }
+}
