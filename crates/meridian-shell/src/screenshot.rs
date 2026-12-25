@@ -7,7 +7,6 @@
 //! recording is stopped.
 
 mod bars;
-mod marks;
 mod recording;
 mod tool;
 

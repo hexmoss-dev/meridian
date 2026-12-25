@@ -29,6 +29,7 @@ impl Dispatch<WlDataDevice, ()> for Heard {
         if let wl_data_device::Event::Selection { id } = event {
             if id.is_none() {
                 heard.clipboard.own_text = None;
+                heard.clipboard.own_image = None;
                 heard.clipboard_files_lost |= heard.clipboard.own_files.take().is_some();
             }
             if let Some(offer) = std::mem::replace(&mut heard.clipboard.offer, id) {
@@ -76,7 +77,7 @@ impl Dispatch<WlDataSource, Copied> for Heard {
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
                 let bytes = match copied {
-                    Copied::Text(text) => Arc::clone(text),
+                    Copied::Text(text) | Copied::Image(text) => Arc::clone(text),
                     Copied::Files(files) if mime_type == COPIED_FILES => {
                         format_copied_files(files).into_bytes().into()
                     }
@@ -91,6 +92,7 @@ impl Dispatch<WlDataSource, Copied> for Heard {
                 if heard.clipboard.source.as_ref() == Some(source) {
                     heard.clipboard.source = None;
                     heard.clipboard.own_text = None;
+                    heard.clipboard.own_image = None;
                     heard.clipboard_files_lost |= heard.clipboard.own_files.take().is_some();
                 }
                 source.destroy();

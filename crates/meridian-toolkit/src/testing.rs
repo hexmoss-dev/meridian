@@ -351,6 +351,12 @@ impl<C: Component + 'static> Driver<C> {
         self.primary_text = text.map(Into::into);
     }
 
+    /// Returns the last image copied via [`Sender::copy_image`] or seeded via
+    /// [`Self::set_clipboard_image`].
+    pub fn clipboard_image(&self) -> Option<&ClipboardImage> {
+        self.clipboard_image.as_ref()
+    }
+
     /// Seeds an image on the test clipboard for [`Sender::read_clipboard_image`].
     pub fn set_clipboard_image(&mut self, image: Option<ClipboardImage>) {
         self.clipboard_image = image;
@@ -622,6 +628,7 @@ impl<C: Component + 'static> Driver<C> {
                     self.apply_driver_resize(Some(key), width, height);
                 }
                 Command::CopyText(text) => self.clipboard_text = Some(text),
+                Command::CopyImage(image) => self.clipboard_image = Some(image),
                 Command::ReadClipboardText(done) => done(self.clipboard_text.clone()),
                 Command::ReadClipboardImage(done) => done(self.clipboard_image.clone()),
                 Command::ReadClipboardFiles(done) => done(self.clipboard_files.clone()),

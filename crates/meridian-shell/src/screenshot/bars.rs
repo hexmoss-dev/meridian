@@ -3,16 +3,14 @@
 
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, Insets, Paint, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, empty, entry,
-    icon, label, overlay, row,
+    Align, Insets, Paint, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
+    annotate::{Brush, COLORS, Size, brush_icon},
+    empty, entry, icon, label, overlay, row,
     style::{Style, Tier},
     surface::WidgetMaterial,
 };
 
-use super::{
-    marks::{self, Brush, Size},
-    tool::{Message, Mode, Tool},
-};
+use super::tool::{Message, Mode, Tool};
 use crate::screenshot::Keep;
 
 pub(super) const BAR_SHADOW: i32 = 12;
@@ -30,7 +28,7 @@ pub(super) const TOOL_BAR_HEIGHT: i32 = (BUTTON + 2.0 * PADDING) as i32 + BAR_SH
 /// colors, sizes, undo and redo, copy and save, and the lines between
 /// them.
 pub(super) const PAINT_BAR_SIZE: (i32, i32) = {
-    let buttons = (Brush::ALL.len() + marks::COLORS.len() + Size::ALL.len() + 4) as f32;
+    let buttons = (Brush::ALL.len() + COLORS.len() + Size::ALL.len() + 4) as f32;
     let separators = 4.0;
     let gaps = buttons + separators - 1.0;
     (
@@ -222,9 +220,7 @@ pub(super) fn paint_bar(tool: &Tool) -> View<Message> {
                 Brush::Step => (tr!("numbered-step"), "N"),
             };
             button(
-                meridian_toolkit::with_style(move |style| {
-                    marks::icon(brush, bar_foreground(style))
-                }),
+                meridian_toolkit::with_style(move |style| brush_icon(brush, bar_foreground(style))),
                 0.0,
                 tool.brush == Some(brush),
                 Message::Brush(brush),
@@ -233,14 +229,15 @@ pub(super) fn paint_bar(tool: &Tool) -> View<Message> {
         })
         .collect();
     buttons.push(separator(SEPARATOR_SIDES));
-    for (index, (name, color)) in marks::COLORS.into_iter().enumerate() {
+    for (index, palette) in COLORS.into_iter().enumerate() {
         let swatch = empty()
             .min_size(SWATCH, SWATCH)
             .radius(meridian_toolkit::style::control_radius(SWATCH))
-            .background(color)
+            .background(palette.color)
             .border(1.0, Paint::Foreground(0.3));
         buttons.push(
-            button(swatch, 0.0, tool.color == index, Message::Color(index)).tooltip(tr!(name)),
+            button(swatch, 0.0, tool.color == index, Message::Color(index))
+                .tooltip(color_label(palette.name)),
         );
     }
     buttons.push(separator(SEPARATOR_SIDES));
@@ -304,4 +301,14 @@ pub(super) fn text_field(text: &str) -> View<Message> {
     ]
     .margin(Insets::all(PADDING))
     .into()
+}
+
+fn color_label(name: &str) -> String {
+    match name {
+        "red" => tr!("red"),
+        "yellow" => tr!("yellow"),
+        "green" => tr!("green"),
+        "blue" => tr!("blue"),
+        _ => tr!("black"),
+    }
 }

@@ -80,3 +80,16 @@ fn from_png_rejects_oversized_dimensions_and_byte_budget() {
         Err(PngError::TooManyBytes)
     ));
 }
+
+#[test]
+fn from_straight_rgba_round_trips_and_rejects_short_buffers() {
+    let rgba = [0xFF, 0, 0, 0x80, 0, 0x80, 0xFF, 0xFF];
+    let pixels = Pixels::from_straight_rgba(2, 1, &rgba).expect("valid RGBA");
+    assert_eq!(pixels.stride, 8);
+    assert_eq!(pixels.straight(), rgba);
+
+    assert!(matches!(
+        Pixels::from_straight_rgba(2, 1, &[0; 4]),
+        Err(PngError::Decode(_))
+    ));
+}
