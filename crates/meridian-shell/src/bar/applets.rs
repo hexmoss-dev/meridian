@@ -378,15 +378,17 @@ impl Bars {
                 }
                 let workspaces = self.shell.wayland.workspaces_on(Some(&spot.output));
                 let output = spot.output.clone();
+                let wheel_end = spot.output.clone();
+                let hover_out = spot.output.clone();
                 let resting = spot.output.clone();
                 let dots = dots::view(&workspaces, Self::button_height(), |id| {
                     Message::Rested(resting.clone(), id.to_owned())
                 });
                 button(dots, SIDES)
                     .accessible_name(tr!("workspaces"))
-                    .on_wheel(move |dx, dy| {
-                        Message::Wheel(output.clone(), if dy == 0.0 { dx } else { dy })
-                    })
+                    .on_scroll(move |delta| Message::Wheel(output.clone(), delta))
+                    .on_scroll_end(Message::WheelEnd(wheel_end))
+                    .on_hover(move |inside| Message::WheelHover(hover_out.clone(), inside))
             }
             "window" => self.window_view(surface, spot)?,
             "clock" => {

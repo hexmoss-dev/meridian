@@ -64,17 +64,12 @@ impl Row {
             self.launch(key, false);
             return;
         }
-        // The app's windows come forward together, the one used last on
-        // top; if all are minimized only that one comes back. A click never
-        // puts an app away, nor starts another copy of it: New Window is in
-        // its menu.
-        let shown: Vec<_> = windows.iter().filter(|window| !window.minimized).collect();
-        if shown.is_empty() {
-            wayland.activate(windows[0].id);
-            return;
-        }
-        for window in shown.iter().rev() {
-            wayland.activate(window.id);
+        // The app's windows on the target workspace come forward together, the
+        // one used last on top; if all are minimized only that one comes back.
+        // A click never puts an app away, nor starts another copy of it: New
+        // Window is in its menu.
+        for id in windows_to_activate(&windows) {
+            wayland.activate(id);
         }
     }
 
@@ -183,6 +178,7 @@ impl Row {
 
     pub(super) fn pointed(&mut self, at: Option<f32>) -> (bool, bool) {
         let Some(x) = at else {
+            self.wheel.reset();
             if !std::mem::take(&mut self.pointer_inside) {
                 return (false, false);
             }
@@ -231,9 +227,19 @@ impl Row {
         (entered, entered)
     }
 
-    fn step(&self, dx: f32, dy: f32) {
-        let by = if dy == 0.0 { dx } else { dy };
-        dots::step_on(&self.shell.wayland, self.output.as_deref(), by);
+    pub(super) fn step(&mut self, delta: meridian_toolkit::ScrollDelta) {
+        if dock_wheel_blocked(self.over_apps, self.menu.is_some(), self.sunk) {
+            self.wheel.reset();
+            return;
+        }
+        let Some(output) = self.output.as_deref() else {
+            self.wheel.reset();
+            return;
+        };
+        let steps = self.wheel.push(delta);
+        if steps != 0 {
+            dots::step_on(&self.shell.wayland, Some(output), steps);
+        }
     }
 
     pub(super) fn applet_settings_changed(&mut self) {
@@ -319,7 +325,8 @@ impl Row {
                 Some(Kind::Program) => self.press_program(&key, 2),
                 _ => {}
             },
-            Message::Wheel(dx, dy) => self.step(dx, dy),
+            Message::Wheel(delta) => self.step(delta),
+            Message::WheelEnd => self.wheel.reset(),
             Message::MenuClosed | Message::FileDragged(meridian_toolkit::DragPhase::Began) => {
                 self.menu_closed();
             }
@@ -344,6 +351,35 @@ impl Row {
             _ => {}
         }
     }
+}
+
+pub(super) fn dock_wheel_blocked(over_apps: bool, menu_open: bool, sunk: f32) -> bool {
+    over_apps || menu_open || sunk > 0.5
+}
+
+pub(super) fn windows_to_activate(windows: &[crate::wayland::Window]) -> Vec<u32> {
+    let shown: Vec<&crate::wayland::Window> =
+        windows.iter().filter(|window| !window.minimized).collect();
+    if shown.is_empty() {
+        return windows
+            .first()
+            .map(|window| window.id)
+            .into_iter()
+            .collect();
+    }
+    let target = shown[0].workspace.as_ref();
+    shown
+        .iter()
+        .rev()
+        .filter(|window| match (target, window.workspace.as_ref()) {
+            (None, _) => true,
+            (Some((out, ws)), Some((win_out, win_ws))) => {
+                out == win_out && (win_ws == ws || win_ws == "*")
+            }
+            (Some(_), None) => false,
+        })
+        .map(|window| window.id)
+        .collect()
 }
 
 pub(super) fn zoom_remaining(

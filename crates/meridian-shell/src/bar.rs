@@ -225,7 +225,9 @@ enum Message {
     Secondary(String, String),
     LeftOut(String, Lane, usize, Vec<String>),
     More(String, Lane),
-    Wheel(String, f32),
+    Wheel(String, meridian_toolkit::ScrollDelta),
+    WheelEnd(String),
+    WheelHover(String, bool),
     Rested(String, String),
     Switcher(switcher::Event),
     MenuClosed,
@@ -290,6 +292,7 @@ struct Bars {
     tray: Tray,
     center: Center,
     switcher: switcher::Switcher,
+    wheels: dots::Wheels,
 }
 
 fn merge_detected_availability(
@@ -396,6 +399,7 @@ impl Bars {
             tray,
             center,
             switcher: switcher::Switcher::default(),
+            wheels: dots::Wheels::default(),
         }
     }
 
@@ -616,6 +620,7 @@ impl Bars {
             .retain(|name, _| self.outputs.iter().any(|shown| shown.name == *name));
         self.shades
             .retain(|name, _| self.outputs.iter().any(|shown| shown.name == *name));
+        self.wheels.retain_outputs(&self.outputs);
         self.sync_awake_surface();
         self.place();
     }
@@ -834,6 +839,20 @@ impl Component for Bars {
             Message::Center(event) => return self.center_heard(event),
             Message::Behind(output, light) => return self.behind(output, light),
             Message::ShadeSettle(output) => return self.shade_settle(&output),
+            Message::Wheel(output, delta) => {
+                self.wheels.step(&self.shell.wayland, &output, delta);
+                return false;
+            }
+            Message::WheelEnd(output) => {
+                self.wheels.reset(&output);
+                return false;
+            }
+            Message::WheelHover(output, inside) => {
+                if !inside {
+                    self.wheels.reset(&output);
+                }
+                return false;
+            }
             other => self.update(other),
         }
         true
@@ -905,8 +924,14 @@ impl Component for Bars {
             Message::Secondary(output, instance) => {
                 self.press_program(Spot { output, instance }, 3);
             }
-            Message::Wheel(output, by) => {
-                dots::step_on(&self.shell.wayland, Some(&output), by);
+            Message::Wheel(output, delta) => {
+                self.wheels.step(&self.shell.wayland, &output, delta);
+            }
+            Message::WheelEnd(output) => self.wheels.reset(&output),
+            Message::WheelHover(output, inside) => {
+                if !inside {
+                    self.wheels.reset(&output);
+                }
             }
             Message::Rested(output, name) => dots::go_to(&self.shell.wayland, &output, &name),
             Message::LeftOut(output, lane, run, left) => self.left_out(&output, lane, run, left),

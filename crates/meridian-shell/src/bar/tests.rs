@@ -190,3 +190,46 @@ fn bar_glass_hover_shows_pill_fill_on_hover_and_open_only() {
             && (open_bg.color[3] - glass_style.controls(true).pressed).abs() < 1e-4
     );
 }
+
+#[test]
+fn workspace_wheel_uses_60px_continuous_threshold_dominant_axis_and_reset() {
+    use meridian_toolkit::{ScrollDelta, ScrollSource};
+
+    let mut wheel = super::dots::Wheel::default();
+
+    // Continuous touchpad scroll below 60 px does not switch workspaces.
+    assert_eq!(
+        wheel.push(ScrollDelta::new(0.0, 45.0).source(ScrollSource::Finger)),
+        0
+    );
+    // Reset on scroll end or pointer leave discards partial residue.
+    wheel.reset();
+    assert_eq!(
+        wheel.push(ScrollDelta::new(0.0, 45.0).source(ScrollSource::Finger)),
+        0
+    );
+    assert_eq!(
+        wheel.push(ScrollDelta::new(0.0, 20.0).source(ScrollSource::Finger)),
+        1
+    );
+
+    // Dominant axis selects horizontal when |dx| > |dy|.
+    wheel.reset();
+    assert_eq!(
+        wheel.push(ScrollDelta::new(-65.0, 10.0).source(ScrollSource::Finger)),
+        -1
+    );
+
+    // High-resolution discrete notches (15/120 = 0.125) accumulate to 1 full step.
+    wheel.reset();
+    for _ in 0..7 {
+        assert_eq!(
+            wheel.push(ScrollDelta::new(0.0, 15.0 / 120.0).notches(true)),
+            0
+        );
+    }
+    assert_eq!(
+        wheel.push(ScrollDelta::new(0.0, 15.0 / 120.0).notches(true)),
+        1
+    );
+}

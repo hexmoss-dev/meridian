@@ -132,6 +132,71 @@ pub(crate) fn dot<M>(shown: bool, length: f32, fill: Paint) -> View<M> {
         })
 }
 
+// Matches the compositor's WORKSPACE_SCROLL threshold so touchpad scrolling
+// over shell surfaces never switches faster than Super+scroll.
+const CONTINUOUS_STEP: f32 = 60.0;
+const SNAP: f32 = 1e-5;
+
+#[derive(Debug, Default)]
+pub struct Wheel {
+    accumulated: f32,
+}
+
+impl Wheel {
+    pub fn reset(&mut self) {
+        self.accumulated = 0.0;
+    }
+
+    pub fn push(&mut self, delta: meridian_toolkit::ScrollDelta) -> i32 {
+        let primary = if delta.dy.abs() >= delta.dx.abs() {
+            delta.dy
+        } else {
+            delta.dx
+        };
+        if primary == 0.0 {
+            return 0;
+        }
+        let step = if delta.notches {
+            primary
+        } else {
+            primary / CONTINUOUS_STEP
+        };
+        self.accumulated += step;
+        let whole = (self.accumulated + self.accumulated.signum() * SNAP).trunc();
+        if whole == 0.0 {
+            return 0;
+        }
+        self.accumulated -= whole;
+        if self.accumulated.abs() < SNAP {
+            self.accumulated = 0.0;
+        }
+        whole as i32
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Wheels(std::collections::HashMap<String, Wheel>);
+
+impl Wheels {
+    pub fn step(&mut self, wayland: &Wayland, output: &str, delta: meridian_toolkit::ScrollDelta) {
+        let steps = self.0.entry(output.to_owned()).or_default().push(delta);
+        if steps != 0 {
+            step_on(wayland, Some(output), steps);
+        }
+    }
+
+    pub fn reset(&mut self, output: &str) {
+        if let Some(wheel) = self.0.get_mut(output) {
+            wheel.reset();
+        }
+    }
+
+    pub fn retain_outputs(&mut self, outputs: &[meridian_toolkit::surface::Output]) {
+        self.0
+            .retain(|name, _| outputs.iter().any(|shown| shown.name == *name));
+    }
+}
+
 /// Goes to the workspace identified by `id` on the display named `connector`.
 pub fn go_to(wayland: &Wayland, connector: &str, id: &str) {
     let workspaces = wayland.workspaces_on(Some(connector));
@@ -142,19 +207,17 @@ pub fn go_to(wayland: &Wayland, connector: &str, id: &str) {
 
 /// Goes to the workspace after the one shown on the display named
 /// `connector`, or before it, as `by` is more than nothing or less.
-pub fn step_on(wayland: &Wayland, connector: Option<&str>, by: f32) {
+pub fn step_on(wayland: &Wayland, connector: Option<&str>, by: i32) {
     let workspaces = wayland.workspaces_on(connector);
     let Some(active) = workspaces.iter().position(|workspace| workspace.active) else {
         return;
     };
-    let next = if by > 0.0 {
-        workspaces.get(active + 1)
-    } else if by < 0.0 {
-        active
+    let next = match by.cmp(&0) {
+        std::cmp::Ordering::Greater => workspaces.get(active + 1),
+        std::cmp::Ordering::Less => active
             .checked_sub(1)
-            .and_then(|index| workspaces.get(index))
-    } else {
-        None
+            .and_then(|index| workspaces.get(index)),
+        std::cmp::Ordering::Equal => None,
     };
     if let Some(next) = next {
         wayland.activate_workspace(next);

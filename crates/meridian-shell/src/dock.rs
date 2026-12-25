@@ -34,7 +34,9 @@ use meridian_toolkit::{
 use wayland_client::protocol::wl_surface::WlSurface;
 
 #[cfg(test)]
-use self::interaction::{bounce_leaps_for, bounce_remaining_for, zoom_remaining};
+use self::interaction::{
+    bounce_leaps_for, bounce_remaining_for, dock_wheel_blocked, windows_to_activate, zoom_remaining,
+};
 use self::{
     hiding::Visibility,
     items::{Item, Kind},
@@ -240,7 +242,8 @@ enum Message {
     Pressed(String),
     Secondary(String),
     Middle(String),
-    Wheel(f32, f32),
+    Wheel(meridian_toolkit::ScrollDelta),
+    WheelEnd,
     MenuClosed,
     Chose(String, Choice),
     Overview(bool),
@@ -326,6 +329,7 @@ struct Row {
     busy_devices: devices::BusyDevices,
     device_prompts: devices::DevicePrompts,
     pending_removals: devices::PendingRemovals,
+    wheel: crate::bar::dots::Wheel,
 }
 
 impl Row {
@@ -398,6 +402,7 @@ impl Row {
             busy_devices: devices::BusyDevices::default(),
             device_prompts: devices::DevicePrompts::default(),
             pending_removals: devices::PendingRemovals::default(),
+            wheel: crate::bar::dots::Wheel::default(),
         };
         row.refresh();
         row
@@ -750,6 +755,14 @@ impl Component for Row {
             Message::Hovered(key, over) => (self.hovered(key, over), false),
             Message::Behind(light) => (self.behind(light), false),
             Message::ShadeSettle => (self.shade_settle(), false),
+            Message::Wheel(delta) => {
+                self.step(delta);
+                return false;
+            }
+            Message::WheelEnd => {
+                self.wheel.reset();
+                return false;
+            }
             Message::FileDragged(phase) if phase != meridian_toolkit::DragPhase::Began => {
                 return false;
             }

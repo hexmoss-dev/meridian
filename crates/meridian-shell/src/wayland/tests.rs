@@ -35,3 +35,15 @@ fn awake_drops_late_sleep_inhibitor_after_toggled_off() {
     assert!(awake.finish_sleep_inhibit(next, Some(fd)));
     assert!(awake.sleep_lock.is_some());
 }
+
+#[test]
+fn named_connector_without_matching_group_does_not_fall_back_to_first_display() {
+    let groups = [("group-1", vec!["DP-1"]), ("group-2", vec!["DP-2"])];
+    assert_eq!(
+        select_workspace_group(&groups, Some(&"DP-2"), true),
+        Some(1)
+    );
+    assert_eq!(select_workspace_group(&groups, Some(&"DP-3"), true), None);
+    assert_eq!(select_workspace_group(&groups, None, true), None);
+    assert_eq!(select_workspace_group(&groups, None, false), Some(0));
+}
