@@ -239,3 +239,86 @@ fn changes_recovers_after_runtime_folder_is_removed_and_recreated() {
     );
     second.join().expect("second server");
 }
+
+#[test]
+fn changes_reconnects_when_stream_closes_without_recreating_socket() {
+    use std::{
+        io::{BufRead, Write},
+        os::unix::net::UnixListener,
+        time::Duration,
+    };
+
+    let folder = tempfile::tempdir().expect("temp dir");
+    let socket = folder.path().join("tailscaled.sock");
+    let listener = UnixListener::bind(&socket).expect("bind socket");
+
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            std::io::BufReader::new(&conn)
+                .read_line(&mut line)
+                .expect("read request");
+            assert!(line.starts_with("GET /localapi/v0/watch-ipn-bus"));
+            conn.write_all(b"HTTP/1.0 200 OK\r\n\r\n{}\n")
+                .expect("write notice");
+        }
+    });
+
+    let mut changes = follow_at(socket);
+    // 1: initial Tell, 2: HTTP header end, 3: first notice, 4: first stream EOF.
+    for step in 0..4 {
+        assert_eq!(
+            wait_within(std::pin::pin!(changes.next()), Duration::from_secs(1)),
+            Ok(Some(())),
+            "initial stream step {step}"
+        );
+    }
+    // 5: reconnects on the same socket path and receives second stream header/notice.
+    assert_eq!(
+        wait_within(std::pin::pin!(changes.next()), Duration::from_secs(1)),
+        Ok(Some(())),
+        "must reconnect when watch-ipn-bus closes without unlinking socket"
+    );
+    server.join().expect("server finishes both connections");
+}
+
+#[test]
+fn changes_wakes_on_socket_chmod_after_permission_denied() {
+    use std::{
+        os::unix::{fs::PermissionsExt, net::UnixListener},
+        time::Duration,
+    };
+
+    let folder = tempfile::tempdir().expect("temp dir");
+    let socket = folder.path().join("tailscaled.sock");
+    let listener = UnixListener::bind(&socket).expect("bind socket");
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000))
+        .expect("restrict socket mode");
+
+    let mut changes = follow_at(socket.clone());
+    assert_eq!(
+        wait_within(std::pin::pin!(changes.next()), Duration::from_secs(1)),
+        Ok(Some(()))
+    );
+
+    let chmod_path = socket.clone();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        std::fs::set_permissions(&chmod_path, std::fs::Permissions::from_mode(0o600))
+            .expect("restore socket mode");
+    });
+    let server = serve_one_notice(listener);
+
+    // Must wake promptly on IN_ATTRIB (Tell), then connect and deliver the notice.
+    assert_eq!(
+        wait_within(std::pin::pin!(changes.next()), Duration::from_secs(1)),
+        Ok(Some(()))
+    );
+    assert_eq!(
+        wait_within(std::pin::pin!(changes.next()), Duration::from_secs(1)),
+        Ok(Some(()))
+    );
+    releaser.join().expect("chmod thread");
+    server.join().expect("server thread");
+}
