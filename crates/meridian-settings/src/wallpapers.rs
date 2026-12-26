@@ -2,15 +2,20 @@
 //! programs find them too, and pictures made smaller.
 
 use std::{
-    io::Cursor,
+    fs::File,
+    io::{BufReader, Cursor, Read as _},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+
+use rustix::fs::{Mode, OFlags, openat};
 
 /// Thumbnails are made as the cache's x-large ones: 512 pixels at most
 /// either way, enough for a tile on a display at 2x.
 const THUMBNAIL: u32 = 512;
 const CACHE: &str = "thumbnails/x-large";
+// Far above 512 px thumbnail PNGs while bounding cached thumbnail reads.
+const MAX_THUMBNAIL_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Why a picture was not made smaller and kept.
 #[derive(Debug, thiserror::Error)]
@@ -105,10 +110,23 @@ pub async fn thumbnail(uri: &str) -> Result<PathBuf, PictureError> {
 }
 
 fn is_thumbnail_of(cached: &Path, (uri, modified): &(String, String)) -> bool {
-    let Ok(file) = std::fs::File::open(cached) else {
+    let Ok(fd) = openat(
+        rustix::fs::CWD,
+        cached,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
         return false;
     };
-    let Ok(reader) = png::Decoder::new(std::io::BufReader::new(file)).read_info() else {
+    let file = File::from(fd);
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() > MAX_THUMBNAIL_BYTES {
+        return false;
+    }
+    let Ok(reader) = png::Decoder::new(BufReader::new(file.take(MAX_THUMBNAIL_BYTES))).read_info()
+    else {
         return false;
     };
     let text = |keyword: &str| {
@@ -147,3 +165,6 @@ fn keep(
     meridian_files::write_whole(cached, &png, meridian_files::WriteOptions::PRIVATE)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
