@@ -25,6 +25,7 @@ pub struct Lexicon {
     words: Vec<Word>,
     folded: Vec<usize>,
     contractions: HashMap<String, usize>,
+    max_word_len: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +71,7 @@ impl Lexicon {
             words,
             folded: Vec::new(),
             contractions: HashMap::new(),
+            max_word_len: 0,
         };
         lexicon.sort();
         lexicon
@@ -179,7 +181,9 @@ impl Lexicon {
             },
         );
         self.contractions.clear();
+        self.max_word_len = 0;
         for (index, word) in self.words.iter().enumerate() {
+            self.max_word_len = self.max_word_len.max(word.length);
             if !word.folded.contains('\'') {
                 continue;
             }
