@@ -5,7 +5,7 @@
 //! has a PIN, mdm keeping it, the lock asks for that first.
 
 use meridian_locale::tr;
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use std::{path::PathBuf, rc::Rc, sync::mpsc, time::Duration};
 
 use meridian_config::{Group, Store, groups};
 use meridian_dm::pin;
@@ -39,6 +39,9 @@ const FROST: Filter = Filter {
     saturation: 1.3,
 };
 const WALLPAPER_SCALE: f32 = 1.1;
+// Bounds how long standalone meridian-lock waits on exit for a background PIN
+// reset so a stalled PAM stack never blocks process shutdown indefinitely.
+const PIN_RESET_EXIT_WAIT: Duration = Duration::from_secs(2);
 
 pub struct Handlers {
     /// The compositor has covered every output.
@@ -120,6 +123,7 @@ pub struct Screen {
     wallpaper_wait: Option<Timer>,
     blank_on_release: bool,
     sleeping: bool,
+    pending_reset: Option<mpsc::Receiver<()>>,
 }
 
 impl Screen {
@@ -160,6 +164,7 @@ impl Screen {
             wallpaper_wait: None,
             blank_on_release: false,
             sleeping: false,
+            pending_reset: None,
         };
         screen.follow_wallpaper_settings();
         screen
@@ -452,22 +457,39 @@ impl Screen {
         let sender = self.sender.clone();
         // The password lets the PIN be tried again after wrong ones.
         let reset = self.pin.is_some_and(|(_, left)| left < pin::TRIES);
+        let reset_done = if reset {
+            let (done_tx, done_rx) = mpsc::channel();
+            self.pending_reset = Some(done_rx);
+            Some(done_tx)
+        } else {
+            None
+        };
         meridian_loop::spawn(async move {
-            let verdict = meridian_loop::off_thread(move || {
+            let outcome = meridian_loop::off_thread(move || {
                 let verdict = pam::authenticate(SERVICE, &user, &password);
-                if verdict.accepted && reset {
-                    let reset = pin::Request::Reset { password };
-                    if let Err(error) = pin::ask(&reset) {
-                        tracing::warn!("the PIN's tries are not counted again: {error}");
-                    }
-                }
-                verdict
+                (verdict, password)
             })
-            .await
-            .unwrap_or(pam::Verdict {
-                accepted: false,
-                message: None,
-            });
+            .await;
+            let verdict = match outcome {
+                Ok((verdict, password)) => {
+                    if verdict.accepted && reset {
+                        meridian_loop::spawn_off_thread(move || {
+                            let request = pin::Request::Reset { password };
+                            if let Err(error) = pin::ask(&request) {
+                                tracing::warn!("the PIN's tries are not counted again: {error}");
+                            }
+                            if let Some(done) = reset_done {
+                                let _ = done.send(());
+                            }
+                        });
+                    }
+                    verdict
+                }
+                Err(_) => pam::Verdict {
+                    accepted: false,
+                    message: None,
+                },
+            };
             sender.send(Message::Checked(generation, Rc::new(verdict)));
         });
     }
@@ -638,6 +660,14 @@ impl Screen {
                 .opacity(opacity)
                 .animate(Spring::SLOW),
         )
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        if let Some(done) = self.pending_reset.take() {
+            let _ = done.recv_timeout(PIN_RESET_EXIT_WAIT);
+        }
     }
 }
 

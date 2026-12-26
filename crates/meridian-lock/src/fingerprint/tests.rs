@@ -32,6 +32,7 @@ fn test_reader(prior: u32) -> (Rc<Reader>, Rc<Counts>) {
         stopped: Cell::new(prior >= TRIES),
         misses: Cell::new(prior),
         claimed: RefCell::default(),
+        gate: Rc::new(futures_util::lock::Mutex::new(())),
     });
     (reader, counts)
 }

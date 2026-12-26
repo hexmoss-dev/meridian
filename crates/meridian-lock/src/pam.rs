@@ -24,17 +24,17 @@ pub struct Verdict {
 
 struct Attempt<'a> {
     user: &'a str,
-    password: &'a Zeroizing<String>,
+    password: Option<Zeroizing<String>>,
     messages: &'a mut Vec<String>,
 }
 
 impl Conversation for Attempt<'_> {
     fn ask(&mut self, _text: &str, secret: bool) -> Option<Zeroizing<String>> {
-        Some(if secret {
-            self.password.clone()
+        if secret {
+            self.password.take()
         } else {
-            Zeroizing::new(self.user.to_owned())
-        })
+            Some(Zeroizing::new(self.user.to_owned()))
+        }
     }
 
     fn tell(&mut self, text: &str, _error: bool) {
@@ -44,9 +44,9 @@ impl Conversation for Attempt<'_> {
     }
 }
 
-/// Asks PAM whether `password` is `user`'s, answering every hidden prompt
-/// of `service` with it and every visible one with the user name. It
-/// blocks, a wrong password for seconds.
+/// Asks PAM whether `password` is `user`'s, answering the first hidden prompt
+/// of `service` with it and visible prompts with the user name. It blocks, a
+/// wrong password for seconds.
 pub fn authenticate(service: &str, user: &str, password: &Zeroizing<String>) -> Verdict {
     let refused = |message: &str| Verdict {
         accepted: false,
@@ -61,7 +61,7 @@ pub fn authenticate(service: &str, user: &str, password: &Zeroizing<String>) -> 
     let mut messages = Vec::new();
     let mut attempt: Box<dyn Conversation + '_> = Box::new(Attempt {
         user,
-        password,
+        password: Some(password.clone()),
         messages: &mut messages,
     });
     let mut conversation = meridian_dm::pam::asking(&mut attempt);
@@ -110,3 +110,6 @@ pub fn authenticate(service: &str, user: &str, password: &Zeroizing<String>) -> 
         message: messages.pop().or(described),
     }
 }
+
+#[cfg(test)]
+mod tests;

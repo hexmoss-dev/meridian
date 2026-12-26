@@ -59,12 +59,16 @@ fn test_message(member: &str, sender: &str) -> zbus::Message {
         .expect("message")
 }
 
+fn allow_all() -> super::CallerAllowed {
+    std::sync::Arc::new(|_| Box::pin(std::future::ready(true)))
+}
+
 #[test]
 fn concurrent_inhibit_and_un_inhibit_keep_event_order() {
     use std::sync::{Arc, Barrier, atomic::AtomicBool};
 
     const ROUNDS: u32 = 5_000;
-    let (shared, events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)));
+    let (shared, events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)), allow_all());
     let iface_inhibit = super::ScreenSaverIface(Arc::clone(&shared));
     let iface_release = super::ScreenSaverIface(Arc::clone(&shared));
     let start = Arc::new(Barrier::new(2));
@@ -113,7 +117,7 @@ fn simulate_user_activity_coalesces_bursts_and_enforces_min_interval() {
         time::{Duration, Instant},
     };
 
-    let (shared, events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)));
+    let (shared, events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)), allow_all());
     let start = Instant::now();
 
     for _ in 0..100 {
@@ -144,11 +148,12 @@ fn lock_burst_coalesces_to_single_pending_event_and_channel_is_bounded() {
         atomic::{AtomicBool, Ordering},
     };
 
-    let (shared, events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)));
+    let (shared, events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)), allow_all());
     let iface = super::ScreenSaverIface(Arc::clone(&shared));
+    let msg = test_message("Lock", ":1.10");
 
     for _ in 0..100 {
-        iface.lock();
+        zbus::block_on(iface.lock(msg.header())).expect("lock allowed");
     }
     assert_eq!(events_rx.len(), 1);
     let event = events_rx.try_recv().expect("single lock event");
@@ -162,4 +167,56 @@ fn lock_burst_coalesces_to_single_pending_event_and_channel_is_bounded() {
     }
     assert_eq!(events_rx.len(), super::MAX_EVENTS);
     assert!(shared.inhibit_dirty.load(Ordering::Acquire));
+}
+
+#[test]
+fn simulate_user_activity_is_ignored_while_locked_and_rate_limited() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let locked = Arc::new(AtomicBool::new(true));
+    let (shared, events_rx) = super::Shared::new(Arc::clone(&locked), allow_all());
+    let iface = super::ScreenSaverIface(shared);
+    let msg = test_message("SimulateUserActivity", ":1.10");
+
+    zbus::block_on(iface.simulate_user_activity(msg.header())).expect("unsandboxed allowed");
+    assert!(
+        events_rx.try_recv().is_err(),
+        "SimulateUserActivity must be ignored while locked"
+    );
+
+    locked.store(false, std::sync::atomic::Ordering::Release);
+    zbus::block_on(iface.simulate_user_activity(msg.header())).expect("first allowed");
+    zbus::block_on(iface.simulate_user_activity(msg.header())).expect("second rate-limited ok");
+    assert_eq!(events_rx.try_recv().ok(), Some(super::Event::Activity));
+    assert!(
+        events_rx.try_recv().is_err(),
+        "second immediate SimulateUserActivity must be rate-limited"
+    );
+}
+
+#[test]
+fn sandboxed_caller_is_denied_lock_and_activity() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let (shared, events_rx) = super::Shared::new(
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|sender| Box::pin(std::future::ready(sender == ":1.trusted"))),
+    );
+    let iface = super::ScreenSaverIface(shared);
+
+    let sandboxed_lock = test_message("Lock", ":1.sandboxed");
+    assert!(matches!(
+        zbus::block_on(iface.lock(sandboxed_lock.header())),
+        Err(zbus::fdo::Error::AccessDenied(_))
+    ));
+    let sandboxed_activity = test_message("SimulateUserActivity", ":1.sandboxed");
+    assert!(matches!(
+        zbus::block_on(iface.simulate_user_activity(sandboxed_activity.header())),
+        Err(zbus::fdo::Error::AccessDenied(_))
+    ));
+    assert!(events_rx.try_recv().is_err());
+
+    let trusted_lock = test_message("Lock", ":1.trusted");
+    zbus::block_on(iface.lock(trusted_lock.header())).expect("trusted lock allowed");
+    assert_eq!(events_rx.try_recv().ok(), Some(super::Event::Lock));
 }
