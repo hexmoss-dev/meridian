@@ -215,6 +215,48 @@ fn bluez_internal_capture_filter_matches_wireplumber_loopback_only() {
 }
 
 #[test]
+fn bluez_internal_capture_is_excluded_from_recording_stream_classification() {
+    let mut nodes = HashMap::new();
+    nodes.insert(
+        1_u32,
+        (
+            NodeFacts {
+                media_class: SOURCE.to_owned(),
+                ..NodeFacts::default()
+            },
+            true,
+        ),
+    );
+    nodes.insert(
+        2_u32,
+        (
+            NodeFacts {
+                name: Some("bluez_capture_internal.AA_BB_CC".to_owned()),
+                media_class: "Stream/Input/Audio/Internal".to_owned(),
+                bluez5_loopback: true,
+                ..NodeFacts::default()
+            },
+            true,
+        ),
+    );
+    nodes.insert(
+        3_u32,
+        (
+            NodeFacts {
+                name: Some("voice-recorder".to_owned()),
+                media_class: RECORDING.to_owned(),
+                ..NodeFacts::default()
+            },
+            true,
+        ),
+    );
+    let links = [(1, 2), (1, 3)];
+    let lookup = |id: u32| nodes.get(&id).map(|(facts, running)| (facts, *running));
+    assert_eq!(stream_class_in(2, false, &links, lookup), None);
+    assert_eq!(stream_class_in(3, false, &links, lookup), Some(RECORDING));
+}
+
+#[test]
 fn stream_keeps_awake_filters_notification_and_event_roles() {
     assert!(stream_keeps_awake(PLAYING, None));
     assert!(stream_keeps_awake(PLAYING, Some("Music")));

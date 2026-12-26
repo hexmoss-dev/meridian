@@ -32,18 +32,27 @@ impl Backlight {
     pub(super) fn find(sysfs: &Path) -> Option<Self> {
         const TYPES: [&str; 3] = ["firmware", "platform", "raw"];
         let backlights = sysfs.join("class/backlight");
-        let name = fs::read_dir(&backlights)
+        let (name, max) = fs::read_dir(&backlights)
             .ok()?
             .filter_map(Result::ok)
             .filter_map(|entry| {
-                let kind = read(&entry.path().join("type"))?;
+                let path = entry.path();
+                let kind = read(&path.join("type"))?;
                 let rank = TYPES.iter().position(|known| *known == kind)?;
-                Some((rank, entry.file_name().into_string().ok()?))
+                if read(&path.join("device/enabled")).as_deref() == Some("disabled") {
+                    return None;
+                }
+                let max = number(&path.join("max_brightness")).filter(|&value| value > 0)?;
+                let readable = number(&path.join("actual_brightness")).is_some()
+                    || number(&path.join("brightness")).is_some();
+                if !readable {
+                    return None;
+                }
+                Some((rank, entry.file_name().into_string().ok()?, max))
             })
-            .min()?
-            .1;
-        let max = number(&backlights.join(&name).join("max_brightness"))?;
-        (max > 0).then(|| Self {
+            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+            .map(|(_, name, max)| (name, max))?;
+        Some(Self {
             name,
             max,
             connector: built_in_connector(sysfs).unwrap_or_else(|| BUILT_IN.to_owned()),
@@ -97,6 +106,34 @@ pub(super) fn number(path: &Path) -> Option<u32> {
     read(path)?.parse().ok()
 }
 
+pub(super) fn poll_actual_file(poller: impl AsFd, file: &mut File, contents: &mut Vec<u8>) -> bool {
+    let mut events = Vec::with_capacity(1);
+    if epoll::wait(
+        poller,
+        rustix::buffer::spare_capacity(&mut events),
+        Some(&rustix::time::Timespec::default()),
+    )
+    .is_err()
+    {
+        return false;
+    }
+    let errored = events.iter().any(|event| {
+        let flags = event.flags;
+        flags.intersects(epoll::EventFlags::ERR | epoll::EventFlags::HUP)
+    });
+    contents.clear();
+    if file
+        .rewind()
+        .and_then(|()| file.read_to_end(contents))
+        .is_err()
+    {
+        return false;
+    }
+    // `sysfs_notify` delivers `EPOLLPRI | EPOLLERR` with non-empty digits;
+    // an error or hangup with no payload means the device is gone.
+    !errored || !contents.is_empty()
+}
+
 /// Watches `actual_brightness`, whose pollers the kernel wakes with a
 /// priority event when the firmware changes it. The loop waits only for
 /// files to read, so it waits for this one through an epoll of its own,
@@ -117,24 +154,20 @@ pub(super) fn watch(shared: &Rc<Shared>) -> Option<Source> {
     let readable = poller.as_fd().try_clone_to_owned().ok()?;
     let shared = Rc::downgrade(shared);
     let watching = meridian_loop::readable(readable, move || {
-        let mut events = Vec::with_capacity(1);
-        let _ = epoll::wait(
-            &poller,
-            rustix::buffer::spare_capacity(&mut events),
-            Some(&rustix::time::Timespec::default()),
-        );
-        contents.clear();
-        let _ = file.rewind().and_then(|()| file.read_to_end(&mut contents));
-        if let Some(shared) = shared.upgrade() {
-            // With no level on its way, it was not set from here: the
-            // firmware's own keys, or another program.
-            let elsewhere = !shared.backlight_queue.is_busy();
-            if shared.refresh()
-                && elsewhere
-                && let Some(backlight) = shared.backlight()
-            {
-                shared.tell_set_by_hand(shared.backlight_level(backlight));
-            }
+        let Some(shared) = shared.upgrade() else {
+            return false;
+        };
+        if !poll_actual_file(&poller, &mut file, &mut contents) {
+            return false;
+        }
+        // With no level on its way, it was not set from here: the
+        // firmware's own keys, or another program.
+        let elsewhere = !shared.backlight_queue.is_busy();
+        if shared.refresh()
+            && elsewhere
+            && let Some(backlight) = shared.backlight()
+        {
+            shared.tell_set_by_hand(shared.backlight_level(backlight));
         }
         true
     });
