@@ -162,6 +162,14 @@ fn action_enabled(session: &Session, action: &str) -> bool {
     enabled
 }
 
+fn shortcut_bound(session: &Session, action: &str) -> bool {
+    session
+        .compositor()
+        .shortcuts()
+        .iter()
+        .any(|shortcut| shortcut.action == action)
+}
+
 #[test]
 fn only_the_on_screen_keyboard_is_told_what_was_copied() {
     let history = History::start();
@@ -398,11 +406,15 @@ fn with_the_history_off_nothing_copied_is_read_or_kept() {
         entries(&history.session).is_empty()
     });
     assert!(!action_enabled(&history.session, "clipboard-history"));
+    wait_until("clipboard history shortcut unbound", || {
+        !shortcut_bound(&history.session, "clipboard-history")
+    });
     history.assert_stays_closed_after_copy("while off", "opened while off");
 
     history.set_history(true);
     wait_until("clipboard history enabled", || {
         action_enabled(&history.session, "clipboard-history")
+            && shortcut_bound(&history.session, "clipboard-history")
     });
     history.open();
     history.keys(&["Escape"]);
