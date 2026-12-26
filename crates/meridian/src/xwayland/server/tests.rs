@@ -34,3 +34,85 @@ fn a_sockets_folder_is_made_open_to_all_and_never_through_a_link() {
     let mode = users.metadata().unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o700, "the folder linked to changed");
 }
+
+#[test]
+fn readiness_fd_transfers_to_event_loop_and_unregisters_cleanly() {
+    use std::os::fd::AsFd;
+
+    use calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic};
+    use rustix::pipe::pipe_with;
+
+    let (ready_read, ready_write) =
+        pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).expect("ready pipe");
+    let (_wm_theirs, wm_ours) = UnixStream::pair().expect("wm pair");
+    let mut server = Server {
+        started: None,
+        ready: Some(ready_read),
+        wm: Some(wm_ours),
+    };
+    let fd = server.take_ready_fd().expect("ready fd transferred");
+    assert!(
+        server.take_ready_fd().is_none(),
+        "sole ready fd ownership must move to the event loop"
+    );
+
+    let mut event_loop: EventLoop<'static, (Server, Option<bool>)> =
+        EventLoop::try_new().expect("event loop");
+    event_loop
+        .handle()
+        .insert_source(
+            Generic::new(fd, Interest::READ, Mode::Level),
+            |_, fd, (server, outcome)| match server.readiness(fd.as_fd()) {
+                Readiness::Waiting => Ok(PostAction::Continue),
+                Readiness::Ready(_) => {
+                    *outcome = Some(true);
+                    Ok(PostAction::Remove)
+                }
+                Readiness::Failed => {
+                    *outcome = Some(false);
+                    Ok(PostAction::Remove)
+                }
+            },
+        )
+        .expect("insert ready source");
+
+    let mut state = (server, None);
+    rustix::io::write(&ready_write, b"0\n").expect("write display number");
+    event_loop
+        .dispatch(Some(Duration::from_millis(50)), &mut state)
+        .expect("dispatch ready");
+    assert_eq!(state.1, Some(true));
+
+    // Closing the write end without a newline reports Failed and removes cleanly.
+    let (eof_read, eof_write) =
+        pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).expect("eof pipe");
+    let mut failed_server = Server {
+        started: None,
+        ready: Some(eof_read),
+        wm: None,
+    };
+    let eof_fd = failed_server.take_ready_fd().expect("eof fd transferred");
+    event_loop
+        .handle()
+        .insert_source(
+            Generic::new(eof_fd, Interest::READ, Mode::Level),
+            |_, fd, (server, outcome)| match server.readiness(fd.as_fd()) {
+                Readiness::Waiting => Ok(PostAction::Continue),
+                Readiness::Ready(_) => {
+                    *outcome = Some(true);
+                    Ok(PostAction::Remove)
+                }
+                Readiness::Failed => {
+                    *outcome = Some(false);
+                    Ok(PostAction::Remove)
+                }
+            },
+        )
+        .expect("insert eof source");
+    let mut failed_state = (failed_server, None);
+    drop(eof_write);
+    event_loop
+        .dispatch(Some(Duration::from_millis(50)), &mut failed_state)
+        .expect("dispatch eof");
+    assert_eq!(failed_state.1, Some(false));
+}
