@@ -11,12 +11,15 @@ use std::{
 use zbus::zvariant::OwnedValue;
 
 use crate::{
-    keyring::{self, KeyringError},
+    keyring::{self, Keyring, KeyringError},
     prompter::{Prompter, Reply, Stopper, Text},
-    service::{self, ChangeError, DEFAULT_ALIAS, Daemon, LOGIN_ID, PROMPT},
+    service::{self, ChangeError, DEFAULT_ALIAS, Daemon, LOGIN_ID, PROMPT, ROOT},
     sessions::owned,
+    sys::Locked,
     unlocking::LOGIN_LABEL,
 };
+
+const SECRET_SERVICE: &str = "org.freedesktop.Secret.Service";
 
 pub enum Action {
     /// Unlock these keyrings; `objects` are the paths the client named.
@@ -68,17 +71,25 @@ impl Prompt {
     }
 
     async fn run(&self, daemon: &Rc<Daemon>) -> Option<OwnedValue> {
-        let mut prompter = match Prompter::begin(daemon, daemon.fresh_number()).await {
+        let mut prompter = match Prompter::begin_cancellable(
+            daemon,
+            daemon.fresh_number(),
+            &self.stopper,
+            &self.done,
+        )
+        .await
+        {
             Ok(prompter) => prompter,
             Err(error) => {
+                self.stopper.replace(None);
                 tracing::warn!("cannot ask the user: {error}");
                 return None;
             }
         };
         if self.done.get() {
+            self.stopper.replace(None);
             return None;
         }
-        self.stopper.replace(Some(prompter.stopper()));
         let result = match &self.action {
             Action::Unlock { ids, objects } => unlock(daemon, &mut prompter, ids, objects).await,
             Action::Create { label, alias } => create(daemon, &mut prompter, label, alias).await,
@@ -156,11 +167,22 @@ async fn unlock(
             meridian_loop::sleep(daemon.backoff(id)).await;
             warning = match daemon.unlock_keyring(id, password).await {
                 Ok(()) => {
-                    if previous
-                        && let Some(current) = daemon.login_password.take()
-                        && let Err(error) = daemon.rewrap(LOGIN_ID, current).await
-                    {
-                        tracing::warn!("cannot wrap the login keyring anew: {error}");
+                    if previous {
+                        let current = daemon
+                            .login_password
+                            .borrow()
+                            .as_deref()
+                            .and_then(|bytes| Locked::try_from_slice(bytes).ok());
+                        if let Some(current) = current {
+                            match daemon.rewrap(LOGIN_ID, current).await {
+                                Ok(()) => {
+                                    daemon.login_password.take();
+                                }
+                                Err(error) => {
+                                    tracing::warn!("cannot wrap the login keyring anew: {error}");
+                                }
+                            }
+                        }
                     }
                     break;
                 }
@@ -214,28 +236,74 @@ fn unlock_text(label: &str, login: bool, previous: bool, warning: String) -> Tex
 }
 
 async fn start_over(daemon: &Rc<Daemon>) -> Result<(), ChangeError> {
-    let Some(password) = daemon.login_password.take() else {
-        return Err(ChangeError::NoLoginPassword);
+    start_over_with(daemon, async |replacement| {
+        daemon.store.save_off_thread(replacement).await
+    })
+    .await
+}
+
+async fn start_over_with(
+    daemon: &Rc<Daemon>,
+    save: impl AsyncFnOnce(&Keyring) -> std::io::Result<()>,
+) -> Result<(), ChangeError> {
+    let password = {
+        let kept = daemon.login_password.borrow();
+        let Some(kept) = kept.as_deref() else {
+            return Err(ChangeError::NoLoginPassword);
+        };
+        Locked::try_from_slice(kept).map_err(|_| ChangeError::Derivation)?
     };
+    let path = daemon.store.path(LOGIN_ID);
+    let replacement = meridian_loop::off_thread(move || {
+        Keyring::create(LOGIN_ID.to_owned(), path, LOGIN_LABEL.to_owned(), &password)
+    })
+    .await
+    .map_err(|_| ChangeError::Derivation)??;
     let removed = {
         let mut keyrings = daemon.keyrings.borrow_mut();
         let at = keyrings.iter().position(|keyring| keyring.id() == LOGIN_ID);
         at.map(|at| keyrings.remove(at))
     };
-    if let Some(old) = &removed {
-        match daemon.store.set_aside(old) {
-            Ok(aside) => tracing::info!("the old login keyring is kept as {}", aside.display()),
+    let Some(reserved) = daemon.reserve_keyring(LOGIN_ID) else {
+        daemon.keyrings.borrow_mut().extend(removed);
+        return Err(ChangeError::Exists(LOGIN_ID.to_owned()));
+    };
+    let aside = match &removed {
+        Some(old) => match daemon.store.set_aside(old) {
+            Ok(aside) => {
+                tracing::info!("the old login keyring is kept as {}", aside.display());
+                old.file().map(|original| (aside, original.to_path_buf()))
+            }
             Err(error) => {
+                drop(reserved);
                 daemon.keyrings.borrow_mut().extend(removed);
-                daemon.login_password.replace(Some(password));
                 return Err(ChangeError::SetAside(error));
             }
+        },
+        None => None,
+    };
+    if let Err(error) = save(&replacement).await {
+        drop(reserved);
+        if let Some((aside, original)) = aside
+            && let Err(restore_error) = daemon.store.restore_aside(&aside, &original)
+        {
+            tracing::warn!("cannot restore old login keyring: {restore_error}");
         }
+        daemon.keyrings.borrow_mut().extend(removed);
+        daemon.sync_objects();
+        return Err(ChangeError::Save(error));
     }
-    daemon.sync_objects();
-    daemon
-        .create_keyring(LOGIN_ID.to_owned(), LOGIN_LABEL.to_owned(), password)
-        .await?;
+    drop(reserved);
+    daemon.login_password.take();
+    if removed.is_some() {
+        daemon.emit(
+            ROOT,
+            SECRET_SERVICE,
+            "CollectionDeleted",
+            &(service::object_path(&service::collection_path(LOGIN_ID)),),
+        );
+    }
+    daemon.add_keyring(replacement);
     daemon.set_alias(DEFAULT_ALIAS, Some(LOGIN_ID))
 }
 
@@ -382,3 +450,6 @@ async fn change_password(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

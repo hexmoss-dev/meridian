@@ -12,7 +12,7 @@ use std::{
 
 use rustix::fs::{FlockOperation, Mode, OFlags, fchmod, flock, openat};
 
-use crate::{format, keyring::Keyring};
+use crate::{crypto::Key, format, keyring::Keyring};
 
 const EXTENSION: &str = "keyring";
 const ALIASES: &str = "aliases";
@@ -128,55 +128,36 @@ impl Store {
     }
 
     /// Writes `keyring`'s file so that a crash at any point leaves the old
-    /// one or the new one whole: a temporary file, synced, checked, then
-    /// renamed over. The old one is kept as `.old` until the new one reads
-    /// back. A broken keyring is never written.
+    /// one or the new one whole: a temporary file, synced, verified, then
+    /// renamed over. A broken keyring is never written.
     pub fn save(&self, keyring: &Keyring) -> io::Result<()> {
-        if keyring.is_broken() {
-            return Err(io::Error::other(format!(
-                "{} does not read, so it is left as it is",
-                keyring.id()
-            )));
-        }
-        let (Some(bytes), Some(master), Some(path)) =
-            (keyring.encode(), keyring.master(), keyring.file())
-        else {
+        let Some((bytes, master, path)) = prepare_save(keyring)? else {
             return Ok(());
         };
-        let temporary = write_temp_synced(&self.directory, keyring.id(), &bytes)?;
-        let old = path.with_extension(format!("{EXTENSION}.old"));
-        let check = |file: &Path| -> io::Result<()> {
-            let read = read_regular_bounded(file, format::MAX_FILE as u64)?;
-            if read != bytes || format::read_contents(&read, master).is_err() {
-                return Err(io::Error::other(format!(
-                    "{} did not read back as written",
-                    file.display()
-                )));
-            }
-            Ok(())
+        save_encoded(
+            &self.directory,
+            &self.lock,
+            keyring.id(),
+            &path,
+            &bytes,
+            &master,
+        )
+    }
+
+    /// Saves `keyring` on a background worker thread without blocking the main
+    /// loop on file verification or `fsync`.
+    pub async fn save_off_thread(&self, keyring: &Keyring) -> io::Result<()> {
+        let Some((bytes, master, path)) = prepare_save(keyring)? else {
+            return Ok(());
         };
-        if let Err(error) = check(&temporary) {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        if path.exists() {
-            let _ = fs::remove_file(&old);
-            if let Err(error) = fs::hard_link(path, &old) {
-                let _ = fs::remove_file(&temporary);
-                return Err(error);
-            }
-        }
-        if let Err(error) = fs::rename(&temporary, path) {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        self.lock.sync_all()?;
-        check(path)?;
-        if old.exists() {
-            fs::remove_file(&old)?;
-            self.lock.sync_all()?;
-        }
-        Ok(())
+        let directory = self.directory.clone();
+        let lock = self.lock.try_clone()?;
+        let id = keyring.id().to_owned();
+        meridian_loop::off_thread(move || {
+            save_encoded(&directory, &lock, &id, &path, &bytes, &master)
+        })
+        .await
+        .map_err(|_| io::Error::other("keyring save worker panicked"))?
     }
 
     /// Moves `keyring`'s file aside, out of the store, keeping it:
@@ -200,6 +181,12 @@ impl Store {
         fs::rename(path, &aside)?;
         self.lock.sync_all()?;
         Ok(aside)
+    }
+
+    /// Restores a keyring file moved aside by [`Store::set_aside`].
+    pub fn restore_aside(&self, aside: &Path, original: &Path) -> io::Result<()> {
+        fs::rename(aside, original)?;
+        self.lock.sync_all()
     }
 
     /// The aliases, as `name=id` lines say.
@@ -284,6 +271,65 @@ pub(crate) fn read_regular_bounded(path: &Path, max_bytes: u64) -> io::Result<Ve
         ));
     }
     Ok(bytes)
+}
+
+fn prepare_save(keyring: &Keyring) -> io::Result<Option<(Vec<u8>, Key, PathBuf)>> {
+    if keyring.is_broken() {
+        return Err(io::Error::other(format!(
+            "{} does not read, so it is left as it is",
+            keyring.id()
+        )));
+    }
+    let (Some(bytes), Some(master), Some(path)) =
+        (keyring.encode(), keyring.master(), keyring.file())
+    else {
+        return Ok(None);
+    };
+    Ok(Some((bytes, master.duplicate(), path.to_path_buf())))
+}
+
+fn save_encoded(
+    directory: &Path,
+    lock: &File,
+    id: &str,
+    path: &Path,
+    bytes: &[u8],
+    master: &Key,
+) -> io::Result<()> {
+    let temporary = write_temp_synced(directory, id, bytes)?;
+    let old = path.with_extension(format!("{EXTENSION}.old"));
+    let check = |file: &Path| -> io::Result<()> {
+        let read = read_regular_bounded(file, format::MAX_FILE as u64)?;
+        if read != bytes || format::read_contents(&read, master).is_err() {
+            return Err(io::Error::other(format!(
+                "{} did not read back as written",
+                file.display()
+            )));
+        }
+        Ok(())
+    };
+    if let Err(error) = check(&temporary) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if path.exists() {
+        let _ = fs::remove_file(&old);
+        if let Err(error) = fs::hard_link(path, &old) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    lock.sync_all()?;
+    check(path)?;
+    if old.exists() {
+        fs::remove_file(&old)?;
+        lock.sync_all()?;
+    }
+    Ok(())
 }
 
 fn write_temp_synced(directory: &Path, stem: &str, bytes: &[u8]) -> io::Result<PathBuf> {

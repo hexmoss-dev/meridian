@@ -49,3 +49,30 @@ fn other_text_is_refused() {
         Err(ExchangeError::Peer(_))
     ));
 }
+
+#[test]
+fn malformed_or_half_present_secret_is_refused() {
+    let mut prompter = Exchange::new();
+    let mut client = Exchange::new();
+    let pub_header = prompter.begin();
+    assert!(client.receive(&pub_header).unwrap().is_none());
+    let _ = prompter.receive(&client.send(None).unwrap()).unwrap();
+
+    let bad_secret = format!("{pub_header}secret=!!!not-base64!!!\niv=AAAAAAAAAAAAAAAAAAAAAA==\n");
+    assert_eq!(
+        client.receive(&bad_secret).unwrap_err(),
+        ExchangeError::Malformed
+    );
+
+    let secret_only = format!("{pub_header}secret=AAAA\n");
+    assert_eq!(
+        client.receive(&secret_only).unwrap_err(),
+        ExchangeError::Malformed
+    );
+
+    let iv_only = format!("{pub_header}iv=AAAAAAAAAAAAAAAAAAAAAA==\n");
+    assert_eq!(
+        client.receive(&iv_only).unwrap_err(),
+        ExchangeError::Malformed
+    );
+}
