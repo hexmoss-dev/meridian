@@ -9,6 +9,8 @@
 mod sessions;
 
 use std::{
+    collections::BTreeSet,
+    io,
     mem::MaybeUninit,
     os::fd::AsFd,
     path::{Path, PathBuf},
@@ -16,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use meridian_dmem::{Places, children, lift_users_clamps, set_up_users};
+use meridian_dmem::{Places, Region, children, lift_users_clamps, set_up_users};
 use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::inotify,
@@ -101,17 +103,59 @@ fn poll_readable(fd: impl AsFd) -> rustix::io::Result<()> {
     poll(&mut fds, None).map(|_| ())
 }
 
+struct CycleState<P> {
+    regions: Vec<Region>,
+    protector: Option<P>,
+}
+
+impl<P> CycleState<P> {
+    fn new(places: &Places, protector: Option<P>) -> Self {
+        Self {
+            regions: places.regions(),
+            protector,
+        }
+    }
+
+    fn sync_pass(
+        &mut self,
+        places: &Places,
+        mut set_up: impl FnMut(
+            &Places,
+            &[Region],
+            Option<&BTreeSet<(u32, String)>>,
+        ) -> io::Result<Vec<PathBuf>>,
+        mut lift_clamps: impl FnMut(&Places) -> bool,
+        mut connect: impl FnMut() -> Option<P>,
+        mut sync_protector: impl FnMut(&mut P, &Places) -> (Option<BTreeSet<(u32, String)>>, bool),
+    ) {
+        if self.regions.is_empty() {
+            self.regions = places.regions();
+        }
+        if self.protector.is_none() {
+            self.protector = connect();
+        }
+        let active_sessions = if let Some(protector) = &mut self.protector {
+            let (active, connected) = sync_protector(protector, places);
+            if !connected {
+                self.protector = None;
+            }
+            active
+        } else {
+            None
+        };
+        if !self.regions.is_empty()
+            && let Err(error) = set_up(places, &self.regions, active_sessions.as_ref())
+        {
+            tracing::warn!("cannot turn the controller on for users: {error}");
+        }
+        lift_clamps(places);
+    }
+}
+
 fn main() -> ExitCode {
     meridian_log::init();
     let places = Places::system();
-    let regions = places.regions();
-    let mut protector = SessionProtector::connect();
-    if regions.is_empty() && !lift_users_clamps(&places) && protector.is_none() {
-        tracing::warn!(
-            "dmem.capacity lists no VRAM, the CPU has no clamps, and no system bus is reachable; nothing to prioritize"
-        );
-        return ExitCode::SUCCESS;
-    }
+    let mut state = CycleState::new(&places, SessionProtector::connect());
     let watcher =
         match inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK) {
             Ok(watcher) => watcher,
@@ -128,16 +172,16 @@ fn main() -> ExitCode {
     let mut buffer = [MaybeUninit::uninit(); 4096];
     let mut events = inotify::Reader::new(&watcher, &mut buffer);
     loop {
-        let active_sessions = protector
-            .as_mut()
-            .and_then(|protector| protector.sync(&places));
-        if !regions.is_empty()
-            && let Err(error) = set_up_users(&places, &regions, active_sessions)
-        {
-            tracing::warn!("cannot turn the controller on for users: {error}");
-            return ExitCode::FAILURE;
-        }
-        lift_users_clamps(&places);
+        state.sync_pass(
+            &places,
+            set_up_users,
+            lift_users_clamps,
+            SessionProtector::connect,
+            |protector, places| {
+                let active = protector.sync(places).cloned();
+                (active, !protector.is_disconnected())
+            },
+        );
         register_watches(&watcher, &users);
         let last_sync = Instant::now();
         if let Err(error) = wait_debounced(

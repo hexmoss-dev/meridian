@@ -126,6 +126,7 @@ pub struct SessionProtector {
     users: HashMap<u32, SavedUser>,
     scopes: HashMap<String, SavedScope>,
     active_sessions: Option<BTreeSet<(u32, String)>>,
+    disconnected: bool,
 }
 
 impl SessionProtector {
@@ -157,15 +158,27 @@ impl SessionProtector {
             users: HashMap::new(),
             scopes: HashMap::new(),
             active_sessions: None,
+            disconnected: false,
         }
+    }
+
+    pub fn is_disconnected(&self) -> bool {
+        self.disconnected
     }
 
     /// Reconciles active Meridian graphical sessions with runtime systemd
     /// `MemoryLow` and `ManagedOOMPreference=avoid`, preserving higher values
     /// and restoring prior settings once a session ends.
     pub fn sync(&mut self, places: &Places) -> Option<&BTreeSet<(u32, String)>> {
-        let Some(active) = active_meridian_sessions(&self.bus, places) else {
-            return self.active_sessions.as_ref();
+        let active = match active_meridian_sessions(&self.bus, places) {
+            Ok(active) => {
+                self.disconnected = false;
+                active
+            }
+            Err(disconnected) => {
+                self.disconnected = disconnected;
+                return self.active_sessions.as_ref();
+            }
         };
         let mut by_user: HashMap<u32, Vec<String>> = HashMap::new();
         for (uid, scope) in active {
@@ -454,7 +467,7 @@ fn remove_saved_low(state_dir: &Path, unit: &str) {
 
 type SessionEntry = (String, u32, String, String, OwnedObjectPath);
 
-fn active_meridian_sessions(bus: &Connection, places: &Places) -> Option<Vec<(u32, String)>> {
+fn active_meridian_sessions(bus: &Connection, places: &Places) -> Result<Vec<(u32, String)>, bool> {
     let reply = match bus.call_method(
         Some(LOGIN1),
         LOGIN1_PATH,
@@ -464,15 +477,16 @@ fn active_meridian_sessions(bus: &Connection, places: &Places) -> Option<Vec<(u3
     ) {
         Ok(reply) => reply,
         Err(error) => {
+            let disconnected = matches!(error, zbus::Error::InputOutput(_));
             warn!("could not list login sessions: {error}");
-            return None;
+            return Err(disconnected);
         }
     };
     let sessions = match reply.body().deserialize::<Vec<SessionEntry>>() {
         Ok(sessions) => sessions,
         Err(error) => {
             warn!("could not decode login sessions: {error}");
-            return None;
+            return Err(false);
         }
     };
     let mut found = Vec::new();
@@ -496,7 +510,7 @@ fn active_meridian_sessions(bus: &Connection, places: &Places) -> Option<Vec<(u3
             found.push((uid, scope));
         }
     }
-    Some(found)
+    Ok(found)
 }
 
 fn session_string(bus: &Connection, path: &OwnedObjectPath, property: &str) -> Option<String> {

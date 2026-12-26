@@ -755,3 +755,19 @@ fn closing_session_restores_protection_while_online_stays_protected() {
     assert_eq!(guard.memory_low.get("user-1000.slice"), Some(&0));
     assert_eq!(guard.memory_low.get("user.slice"), Some(&0));
 }
+
+#[test]
+fn sync_marks_protector_disconnected_when_bus_drops() {
+    let state = Arc::new(Mutex::new(FakeState::default()));
+    let (bus, server, client) = setup_bus(&state);
+    let (_dir, places, state_dir) = fake_places();
+    let mut protector = test_protector(client, 100, state_dir);
+
+    protector.sync(&places);
+    assert!(!protector.is_disconnected());
+
+    drop(server);
+    drop(bus);
+    protector.sync(&places);
+    assert!(protector.is_disconnected());
+}
