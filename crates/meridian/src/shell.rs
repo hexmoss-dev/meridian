@@ -358,12 +358,17 @@ impl State {
         window.configure_anyway();
     }
 
+    fn map_area(&self, id: WindowId) -> Option<Rectangle<i32, Logical>> {
+        let window = self.shell.window(id)?;
+        let covering_output = (window.bare() && !window.fitted())
+            .then(|| self.output_matching(window.x11()?.last_configure()))
+            .flatten();
+        let output = covering_output.or_else(|| self.output_at(self.shell.pointer))?;
+        Some(room_for(window, &output))
+    }
+
     fn map(&mut self, id: WindowId) {
-        let pointer = self.shell.pointer;
-        let area = self
-            .output_at(pointer)
-            .zip(self.shell.window(id))
-            .map(|(output, window)| room_for(window, &output));
+        let area = self.map_area(id);
         let parent = self.shell.window(id).and_then(|window| {
             let parent = self
                 .shell
