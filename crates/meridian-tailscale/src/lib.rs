@@ -12,11 +12,12 @@ use std::{
         unix::{ffi::OsStrExt, net::UnixStream},
     },
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
 use async_io::Async;
-use futures_util::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, StreamExt, io::BufReader};
+use futures_util::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, io::BufReader};
 use rustix::fs::inotify;
 use serde::Deserialize;
 
@@ -192,10 +193,11 @@ pub async fn read() -> Option<Tailnet> {
         .await
         .and_then(|body| Ok(serde_json::from_slice(&body)?))
         .unwrap_or_default();
+    let user = cached_user_name().await.unwrap_or_default();
     Some(tailnet(
         status,
         &prefs,
-        &user_name().unwrap_or_default(),
+        user,
         rustix::process::getuid().is_root(),
     ))
 }
@@ -232,9 +234,34 @@ async fn connect() -> io::Result<Async<UnixStream>> {
     Async::<UnixStream>::connect(socket()).await
 }
 
-fn user_name() -> Option<String> {
-    meridian_desktop::system::account_of(rustix::process::getuid().as_raw())
-        .map(|account| account.login)
+static USER_NAME: OnceLock<Option<String>> = OnceLock::new();
+
+async fn cached_user_name() -> Option<&'static str> {
+    if let Some(cached) = USER_NAME.get() {
+        return cached.as_deref();
+    }
+    let uid = rustix::process::getuid().as_raw();
+    let Ok((reader, writer)) = UnixStream::pair() else {
+        return None;
+    };
+    if reader.set_nonblocking(true).is_err() {
+        return None;
+    }
+    let Ok(ready) = Async::new(reader) else {
+        return None;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("tailscale-user".to_owned())
+        .spawn(move || {
+            let login = meridian_desktop::system::account_of(uid).map(|account| account.login);
+            let _ = USER_NAME.set(login);
+            drop(writer);
+        });
+    if spawned.is_err() {
+        return None;
+    }
+    let _ = ready.readable().await;
+    USER_NAME.get().and_then(|cached| cached.as_deref())
 }
 
 /// The head of a request to `path`. HTTP/1.0, so that the body comes
@@ -244,9 +271,11 @@ fn head(method: &str, path: &str, length: usize) -> String {
 }
 
 // Bounds local tailscaled HTTP round-trips so a hung daemon cannot stall callers.
-const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 // Caps localapi HTTP response buffering so a corrupt stream cannot exhaust memory.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+// Caps a single watch-ipn-bus header or notice line to bound heap growth.
+const MAX_NOTICE_LINE_BYTES: usize = 1024 * 1024;
 
 async fn request(method: &str, path: &str, body: Option<&str>) -> Result<Vec<u8>, Error> {
     let exchange = async {
@@ -323,12 +352,19 @@ struct SocketWatch {
     watched: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeaderStage {
+    Status,
+    Headers,
+    Body,
+}
+
 enum Stage {
     Tell,
     Listen,
     Notices {
-        lines: futures_util::io::Lines<BufReader<Async<UnixStream>>>,
-        in_head: bool,
+        reader: BufReader<Async<UnixStream>>,
+        header: HeaderStage,
     },
     Gone,
 }
@@ -487,12 +523,12 @@ impl Changes {
                     if let Some(watch) = &mut self.made {
                         watch.poll_socket(&self.socket);
                     }
-                    self.stage = match listen(&self.socket).await {
-                        Ok(lines) => {
+                    self.stage = match listen(&self.socket, REQUEST_TIMEOUT).await {
+                        Ok(reader) => {
                             self.retry_delay = RETRY_BASE;
                             Stage::Notices {
-                                lines,
-                                in_head: true,
+                                reader,
+                                header: HeaderStage::Status,
                             }
                         }
                         Err(_) => Stage::Gone,
@@ -500,14 +536,32 @@ impl Changes {
                 }
                 // Once the head is in, notices come of every change, but none
                 // of one made while it connected, so its end is told too.
-                Stage::Notices { lines, in_head } => {
-                    let Some(Ok(line)) = lines.next().await else {
+                Stage::Notices { reader, header } => {
+                    let Ok(Some(line)) = read_bounded_line(reader, MAX_NOTICE_LINE_BYTES).await
+                    else {
                         self.stage = Stage::Gone;
                         return Some(());
                     };
-                    *in_head = *in_head && !line.trim_end().is_empty();
-                    if !*in_head {
-                        return Some(());
+                    match *header {
+                        HeaderStage::Status => {
+                            let status = line
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|code| code.parse::<u16>().ok())
+                                .unwrap_or(0);
+                            if !(200..300).contains(&status) {
+                                self.stage = Stage::Gone;
+                                return Some(());
+                            }
+                            *header = HeaderStage::Headers;
+                        }
+                        HeaderStage::Headers => {
+                            if line.trim_end().is_empty() {
+                                *header = HeaderStage::Body;
+                                return Some(());
+                            }
+                        }
+                        HeaderStage::Body => return Some(()),
                     }
                 }
                 Stage::Gone => {
@@ -561,13 +615,55 @@ impl Changes {
     }
 }
 
-async fn listen(
-    socket: &Path,
-) -> io::Result<futures_util::io::Lines<BufReader<Async<UnixStream>>>> {
-    let mut connection = Async::<UnixStream>::connect(socket).await?;
-    let request = head("GET", "/localapi/v0/watch-ipn-bus?mask=0", 0);
-    connection.write_all(request.as_bytes()).await?;
-    Ok(BufReader::new(connection).lines())
+async fn listen(socket: &Path, timeout: Duration) -> io::Result<BufReader<Async<UnixStream>>> {
+    let setup = async {
+        let mut connection = Async::<UnixStream>::connect(socket).await?;
+        let request = head("GET", "/localapi/v0/watch-ipn-bus?mask=0", 0);
+        connection.write_all(request.as_bytes()).await?;
+        Ok(BufReader::new(connection))
+    };
+    futures_util::pin_mut!(setup);
+    let deadline = async_io::Timer::after(timeout);
+    futures_util::pin_mut!(deadline);
+    match futures_util::future::select(setup, deadline).await {
+        futures_util::future::Either::Left((result, _)) => result,
+        futures_util::future::Either::Right(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "tailscaled watch handshake timed out",
+        )),
+    }
+}
+
+async fn read_bounded_line(
+    reader: &mut BufReader<Async<UnixStream>>,
+    limit: usize,
+) -> io::Result<Option<String>> {
+    let mut bytes = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let newline = available.iter().position(|&byte| byte == b'\n');
+        let take = newline.map_or(available.len(), |index| index + 1);
+        if bytes.len().saturating_add(take) > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tailscaled notice line exceeded size limit",
+            ));
+        }
+        bytes.extend_from_slice(&available[..take]);
+        reader.consume_unpin(take);
+        if newline.is_some() {
+            break;
+        }
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "tailscaled notice is not UTF-8"))
 }
 
 #[cfg(test)]
