@@ -5,6 +5,8 @@
 
 use std::{
     collections::HashSet,
+    io::{self, Read as _},
+    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     sync::{
         LazyLock, Mutex, PoisonError,
@@ -17,6 +19,8 @@ use meridian_desktop::{DesktopEntry, Icon, KeyFile};
 const GROUP: &str = "App";
 /// The size the icon is looked up at, for one of its larger files.
 const ICON_SIZE: u32 = 64;
+/// Caps copied app icon files so special files or huge assets cannot fill the cache.
+const MAX_ICON_BYTES: u64 = 16 * 1024 * 1024;
 
 static WRITING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
@@ -118,9 +122,10 @@ pub fn theme_name() -> String {
 
 fn write(folder: &Path, file: &str, name: &str, icon: Option<&Path>) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
+    let previous_icon = read(folder, file).and_then(|kept| kept.icon);
     let mut keyfile = KeyFile::new();
     keyfile.set_string(GROUP, "Name", name);
-    if let Some(icon) = icon {
+    let new_copy = if let Some(icon) = icon {
         let extension = icon
             .extension()
             .and_then(|extension| extension.to_str())
@@ -130,13 +135,40 @@ fn write(folder: &Path, file: &str, name: &str, icon: Option<&Path>) -> std::io:
         copy_atomically(icon, folder, file, &copy)?;
         keyfile.set_string(GROUP, "Icon", &copy.to_string_lossy());
         keyfile.set_string(GROUP, "From", &icon.to_string_lossy());
+        Some(copy)
+    } else {
+        None
+    };
+    keyfile.save(&folder.join(format!("{file}.ini")))?;
+    if let Some(old) = previous_icon
+        && Some(old.as_path()) != new_copy.as_deref()
+        && old.parent() == Some(folder)
+    {
+        let _ = std::fs::remove_file(&old);
     }
-    keyfile.save(&folder.join(format!("{file}.ini")))
+    Ok(())
 }
 
 fn copy_atomically(from: &Path, folder: &Path, file: &str, to: &Path) -> std::io::Result<()> {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    let mut source = std::fs::File::open(from)?;
+    // O_NONBLOCK prevents FIFOs from hanging the worker thread in open(2).
+    let source = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(from)?;
+    let metadata = source.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "icon path is not a regular file",
+        ));
+    }
+    if metadata.len() > MAX_ICON_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "icon exceeds size limit",
+        ));
+    }
     let temp = folder.join(format!(
         ".{file}.{}.{}.tmp",
         std::process::id(),
@@ -146,9 +178,19 @@ fn copy_atomically(from: &Path, folder: &Path, file: &str, to: &Path) -> std::io
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    let written = std::io::copy(&mut source, &mut dest);
+    let mut limited = source.take(MAX_ICON_BYTES + 1);
+    let copied = io::copy(&mut limited, &mut dest);
     drop(dest);
-    if let Err(error) = written.and_then(|_| std::fs::rename(&temp, to)) {
+    let finish = copied.and_then(|bytes| {
+        if bytes > MAX_ICON_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "icon exceeds size limit",
+            ));
+        }
+        std::fs::rename(&temp, to)
+    });
+    if let Err(error) = finish {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }

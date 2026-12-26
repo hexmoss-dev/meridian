@@ -156,3 +156,81 @@ fn icon_cache_update_replaces_file_atomically_and_leaves_no_temp_files() {
     std::fs::remove_dir_all(&folder).expect("remove temp dir");
     assert!(temps.is_empty(), "leftover temp files: {temps:?}");
 }
+
+#[test]
+fn write_rejects_fifo_and_oversized_icon_without_hanging_or_leaking_temp() {
+    let dir = std::env::temp_dir().join(format!("meridian-apps-bounds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+
+    // A FIFO posing as an icon must fail immediately instead of blocking the worker.
+    let fifo = dir.join("trap.png");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success(), "mkfifo failed");
+    let dir_clone = dir.clone();
+    let fifo_clone = fifo.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let res = write(&dir_clone, "org.example.Fifo", "Fifo", Some(&fifo_clone));
+        let _ = tx.send(res.is_err());
+    });
+    let outcome = rx.recv_timeout(std::time::Duration::from_millis(250));
+    if outcome.is_err() {
+        let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+        let _ = worker.join();
+        let _ = std::fs::remove_dir_all(&dir);
+        panic!("write must reject FIFO icon without blocking");
+    }
+    worker.join().expect("worker");
+    assert!(outcome.expect("channel"), "FIFO icon must return Err");
+
+    // An oversized regular file must fail without leaving target or temp files.
+    let huge = dir.join("huge.png");
+    let file = std::fs::File::create(&huge).expect("create huge file");
+    file.set_len(16 * 1024 * 1024 + 1).expect("set_len");
+    drop(file);
+    assert!(
+        write(&dir, "org.example.Huge", "Huge", Some(&huge)).is_err(),
+        "icon past 16 MiB cap must return Err"
+    );
+    assert!(!dir.join("org.example.Huge.png").exists());
+    let temps: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+        })
+        .collect();
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    assert!(temps.is_empty(), "leftover temp files: {temps:?}");
+}
+
+#[test]
+fn write_removes_previous_cached_icon_when_extension_changes() {
+    let dir = std::env::temp_dir().join(format!("meridian-apps-ext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+
+    let png = dir.join("icon.png");
+    let svg = dir.join("icon.svg");
+    std::fs::write(&png, b"png").expect("png");
+    std::fs::write(&svg, b"<svg/>").expect("svg");
+
+    write(&dir, "org.example.Swap", "Swap", Some(&png)).expect("first write");
+    assert!(dir.join("org.example.Swap.png").is_file());
+
+    write(&dir, "org.example.Swap", "Swap", Some(&svg)).expect("second write");
+    assert!(dir.join("org.example.Swap.svg").is_file());
+    assert!(
+        !dir.join("org.example.Swap.png").exists(),
+        "stale old-extension icon copy must be removed"
+    );
+
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
