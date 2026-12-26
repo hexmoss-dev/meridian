@@ -39,6 +39,12 @@ const H264: u32 = u32::from_le_bytes(*b"H264");
 const NV12: u32 = u32::from_le_bytes(*b"NV12");
 const MOD_LINEAR: u64 = 0;
 const OUTPUT_BUFFERS: u32 = 4;
+// Stateful decoders allocate a small ring of bitstream buffers; cap kernel-granted counts.
+const MAX_OUTPUT_BUFFERS: u32 = 32;
+// V4L2_BUF_FLAG_LAST signals the final buffer of a stateful decoder drain.
+const BUF_FLAG_LAST: u32 = 0x0010_0000;
+// Cap consecutive zero-byte capture dequeues per `take()` if a driver omits BUF_FLAG_LAST.
+const MAX_ZERO_BYTE_REQUEUES: usize = 32;
 const SPARE_CAPTURE_BUFFERS: u32 = 3;
 // V4L2 VIDEO_MAX_FRAME is 32; 64 gives driver headroom without unbounded allocations.
 const MAX_CAPTURE_BUFFERS: u32 = 64;
@@ -473,7 +479,9 @@ impl V4l2 {
             ..zeroed()
         };
         request_buffers(&self.file, &mut asked).map_err(self.failed("asking for input buffers"))?;
-        for index in 0..asked.count {
+        let count =
+            validated_output_count(asked.count).map_err(self.failed("asking for input buffers"))?;
+        for index in 0..count {
             let mut planes = [zeroed(); 8];
             let mut buffer = Buffer {
                 index,
@@ -483,7 +491,8 @@ impl V4l2 {
             };
             buffer_call(&self.file, QUERYBUF, &mut buffer, &mut planes)
                 .map_err(self.failed("asking of an input buffer"))?;
-            let length = planes[0].length as usize;
+            let length = validated_output_plane_length(planes[0].length)
+                .map_err(self.failed("mapping an input buffer"))?;
             // SAFETY: mapping what the kernel just said the file holds at this
             // offset; the file outlives the mapping, as the struct's fields
             // drop in order and the kernel keeps the buffer while it is mapped.
@@ -701,15 +710,7 @@ impl V4l2 {
     }
 
     fn queue_capture(&self, index: u32) -> Result<(), DecodeError> {
-        let mut planes = [zeroed(); 8];
-        let mut buffer = Buffer {
-            index,
-            kind: CAPTURE,
-            memory: MEMORY_MMAP,
-            ..zeroed()
-        };
-        buffer_call(&self.file, QBUF, &mut buffer, &mut planes)
-            .map_err(self.failed("giving a buffer to decode into"))
+        queue_capture_fd(&self.file, &self.path, index)
     }
     fn feed_picture(&mut self, number: u64, picture: &[u8]) -> Result<Fed, DecodeError> {
         let Some(&index) = self.output_free.last() else {
@@ -780,28 +781,46 @@ impl Decoder for V4l2 {
         if !self.capture_on {
             return Ok(None);
         }
-        loop {
-            let mut planes = [zeroed(); 8];
-            let mut buffer = Buffer {
-                kind: CAPTURE,
-                memory: MEMORY_MMAP,
-                ..zeroed()
-            };
-            match buffer_call(&self.file, DQBUF, &mut buffer, &mut planes) {
-                Ok(()) if planes[0].bytes_used == 0 => self.queue_capture(buffer.index)?,
-                Ok(()) => {
-                    let number = v4l2_timestamp_us(buffer.seconds, buffer.microseconds);
-                    return Ok(Some((buffer.index as usize, number)));
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
-                Err(error) if error.raw_os_error() == Some(libc::EPIPE) => return Ok(None),
-                Err(error) => return Err(self.failed("taking a decoded picture")(error)),
-            }
-        }
+        let file = &self.file;
+        let path = &self.path;
+        take_capture_with(
+            self.capture.len(),
+            path,
+            || {
+                let mut planes = [zeroed(); 8];
+                let mut buffer = Buffer {
+                    kind: CAPTURE,
+                    memory: MEMORY_MMAP,
+                    ..zeroed()
+                };
+                buffer_call(file, DQBUF, &mut buffer, &mut planes)?;
+                Ok((buffer, planes[0].bytes_used))
+            },
+            |index| queue_capture_fd(file, path, index),
+        )
     }
 
     fn give_back(&mut self, buffer: usize) -> Result<(), DecodeError> {
-        self.queue_capture(u32::try_from(buffer).unwrap_or(u32::MAX))
+        let Ok(index) = u32::try_from(buffer) else {
+            return Err(self.failed("giving a buffer to decode into")(
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("capture buffer index {buffer} out of range"),
+                ),
+            ));
+        };
+        if buffer >= self.capture.len() {
+            return Err(self.failed("giving a buffer to decode into")(
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "capture buffer index {buffer} out of range ({})",
+                        self.capture.len()
+                    ),
+                ),
+            ));
+        }
+        self.queue_capture(index)
     }
 
     fn flush(&mut self) -> Result<(), DecodeError> {
@@ -865,6 +884,91 @@ impl Drop for V4l2 {
                 let _ = request_buffers(&self.file, &mut release);
             }
         });
+    }
+}
+
+fn queue_capture_fd(file: &File, path: &Path, index: u32) -> Result<(), DecodeError> {
+    let mut planes = [zeroed(); 8];
+    let mut buffer = Buffer {
+        index,
+        kind: CAPTURE,
+        memory: MEMORY_MMAP,
+        ..zeroed()
+    };
+    buffer_call(file, QBUF, &mut buffer, &mut planes).map_err(|error| DecodeError::Device {
+        what: "giving a buffer to decode into",
+        device: path.display().to_string(),
+        error,
+    })
+}
+
+fn validated_output_count(count: u32) -> io::Result<u32> {
+    if (1..=MAX_OUTPUT_BUFFERS).contains(&count) {
+        Ok(count)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("output buffer count {count} out of range 1..={MAX_OUTPUT_BUFFERS}"),
+        ))
+    }
+}
+
+fn validated_output_plane_length(length: u32) -> io::Result<usize> {
+    if length == 0 {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "zero-length output buffer",
+        ))
+    } else {
+        Ok(length as usize)
+    }
+}
+
+fn take_capture_with(
+    capture_len: usize,
+    path: &Path,
+    mut dqbuf: impl FnMut() -> io::Result<(Buffer, u32)>,
+    mut requeue: impl FnMut(u32) -> Result<(), DecodeError>,
+) -> Result<Option<(usize, u64)>, DecodeError> {
+    let mut zero_byte_requeues = 0usize;
+    loop {
+        match dqbuf() {
+            Ok((buffer, bytes_used)) => {
+                let slot = buffer.index as usize;
+                if slot >= capture_len {
+                    return Err(DecodeError::Device {
+                        what: "taking a decoded picture",
+                        device: path.display().to_string(),
+                        error: io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("capture buffer index {slot} out of range ({capture_len})"),
+                        ),
+                    });
+                }
+                if bytes_used == 0 {
+                    if buffer.flags & BUF_FLAG_LAST != 0 {
+                        return Ok(None);
+                    }
+                    requeue(buffer.index)?;
+                    zero_byte_requeues += 1;
+                    if zero_byte_requeues >= MAX_ZERO_BYTE_REQUEUES {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+                let number = v4l2_timestamp_us(buffer.seconds, buffer.microseconds);
+                return Ok(Some((slot, number)));
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(error) if error.raw_os_error() == Some(libc::EPIPE) => return Ok(None),
+            Err(error) => {
+                return Err(DecodeError::Device {
+                    what: "taking a decoded picture",
+                    device: path.display().to_string(),
+                    error,
+                });
+            }
+        }
     }
 }
 

@@ -408,9 +408,17 @@ impl Drop for VpxDecoder {
 }
 
 fn planes_from_vpx_image(img: &VpxImage) -> Result<Planes<'_>, VpxError> {
-    let depth = match img.fmt {
-        VPX_IMG_FMT_I420 | VPX_IMG_FMT_YV12 => 8u8,
-        VPX_IMG_FMT_I42016 => u8::try_from(img.bit_depth).unwrap_or(10),
+    let (depth, bytes_per_sample) = match img.fmt {
+        VPX_IMG_FMT_I420 | VPX_IMG_FMT_YV12 => (8u8, 1usize),
+        VPX_IMG_FMT_I42016 => match img.bit_depth {
+            10 => (10u8, 2usize),
+            12 => (12u8, 2usize),
+            other => {
+                return Err(VpxError::Decode(format!(
+                    "unsupported 16-bit depth {other}"
+                )));
+            }
+        },
         other => {
             return Err(VpxError::Decode(format!(
                 "unsupported pixel format {other:#x}"
@@ -419,25 +427,49 @@ fn planes_from_vpx_image(img: &VpxImage) -> Result<Planes<'_>, VpxError> {
     };
     let width = img.d_w;
     let height = img.d_h;
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+    if width == 0
+        || height == 0
+        || width > MAX_DIMENSION
+        || height > MAX_DIMENSION
+        || width > img.w
+        || height > img.h
+    {
         return Err(VpxError::Dimensions(width, height));
     }
-    let x_div = 1u32
-        .checked_shl(img.x_chroma_shift)
-        .ok_or_else(|| VpxError::Decode("invalid chroma shift".to_owned()))?;
-    let y_div = 1u32
-        .checked_shl(img.y_chroma_shift)
-        .ok_or_else(|| VpxError::Decode("invalid chroma shift".to_owned()))?;
-    let uv_width = width.div_ceil(x_div);
-    let uv_height = height.div_ceil(y_div);
+    let layout = match (img.x_chroma_shift, img.y_chroma_shift) {
+        (1, 1) => Chroma::Half,
+        (1, 0) => Chroma::HalfWidth,
+        (0, 0) => Chroma::Full,
+        _ => return Err(VpxError::Decode("invalid chroma shift".to_owned())),
+    };
+    let uv_width = width.div_ceil(1u32 << img.x_chroma_shift);
+    let uv_height = height.div_ceil(1u32 << img.y_chroma_shift);
     let (u_idx, v_idx) = if img.fmt == VPX_IMG_FMT_YV12 {
         (2, 1)
     } else {
         (1, 2)
     };
-    let luma = plane_slice(img.planes[0], img.stride[0], width, height)?;
-    let u = plane_slice(img.planes[u_idx], img.stride[u_idx], uv_width, uv_height)?;
-    let v = plane_slice(img.planes[v_idx], img.stride[v_idx], uv_width, uv_height)?;
+    let luma = plane_slice(
+        img.planes[0],
+        img.stride[0],
+        width,
+        height,
+        bytes_per_sample,
+    )?;
+    let u = plane_slice(
+        img.planes[u_idx],
+        img.stride[u_idx],
+        uv_width,
+        uv_height,
+        bytes_per_sample,
+    )?;
+    let v = plane_slice(
+        img.planes[v_idx],
+        img.stride[v_idx],
+        uv_width,
+        uv_height,
+        bytes_per_sample,
+    )?;
     let matrix = match img.cs {
         1 => 6,
         2 => 1,
@@ -447,7 +479,7 @@ fn planes_from_vpx_image(img: &VpxImage) -> Result<Planes<'_>, VpxError> {
     Ok(Planes {
         luma,
         chroma: Some([u, v]),
-        layout: Chroma::Half,
+        layout,
         depth,
         siting: Siting::Left,
         colour: Colour {
@@ -464,6 +496,7 @@ fn plane_slice<'a>(
     stride: c_int,
     width: u32,
     height: u32,
+    bytes_per_sample: usize,
 ) -> Result<Plane<'a>, VpxError> {
     if ptr.is_null() || stride <= 0 {
         return Err(VpxError::Decode(
@@ -472,6 +505,12 @@ fn plane_slice<'a>(
     }
     let stride_usize =
         usize::try_from(stride).map_err(|_| VpxError::Decode("bad stride".to_owned()))?;
+    let row_bytes = (width as usize)
+        .checked_mul(bytes_per_sample)
+        .ok_or_else(|| VpxError::Decode("plane row size overflow".to_owned()))?;
+    if stride_usize < row_bytes {
+        return Err(VpxError::Decode("plane stride smaller than row".to_owned()));
+    }
     // SAFETY: libvpx guarantees each non-null plane holds `stride * height` readable bytes
     // until the next `vpx_codec_decode` or `vpx_codec_destroy`.
     let plane = unsafe { Plane::of(ptr.cast_const(), stride_usize, width, height) };

@@ -219,3 +219,173 @@ fn vpx_image_and_cx_packet_match_64bit_linux_abi() {
     );
     assert_eq!(std::mem::offset_of!(VpxEncCfgPrefix, kf_min_dist), 164);
 }
+
+fn synthetic_vpx_image(
+    fmt: c_uint,
+    bit_depth: c_uint,
+    allocated: (c_uint, c_uint),
+    display: (c_uint, c_uint),
+    chroma_shift: (c_uint, c_uint),
+    planes: [*mut u8; 4],
+    stride: [c_int; 4],
+) -> VpxImage {
+    VpxImage {
+        fmt,
+        cs: VPX_CS_BT_709,
+        range: 0,
+        w: allocated.0,
+        h: allocated.1,
+        bit_depth,
+        d_w: display.0,
+        d_h: display.1,
+        r_w: display.0,
+        r_h: display.1,
+        x_chroma_shift: chroma_shift.0,
+        y_chroma_shift: chroma_shift.1,
+        planes,
+        stride,
+        bps: 12,
+        user_priv: ptr::null_mut(),
+        img_data: ptr::null_mut(),
+        img_data_owner: 0,
+        self_allocd: 0,
+        fb_priv: ptr::null_mut(),
+    }
+}
+
+#[test]
+fn planes_from_vpx_image_rejects_out_of_bounds_display_and_short_stride() {
+    let mut y = vec![0u8; 64 * 64 * 2];
+    let mut u = vec![0u8; 64 * 64 * 2];
+    let mut v = vec![0u8; 64 * 64 * 2];
+    let ptrs = [
+        y.as_mut_ptr(),
+        u.as_mut_ptr(),
+        v.as_mut_ptr(),
+        ptr::null_mut(),
+    ];
+
+    let oob_w = synthetic_vpx_image(
+        VPX_IMG_FMT_I420,
+        8,
+        (8, 16),
+        (16, 16),
+        (1, 1),
+        ptrs,
+        [16, 8, 8, 0],
+    );
+    assert!(
+        planes_from_vpx_image(&oob_w).is_err(),
+        "d_w > w must be rejected"
+    );
+
+    let oob_h = synthetic_vpx_image(
+        VPX_IMG_FMT_I420,
+        8,
+        (16, 8),
+        (16, 16),
+        (1, 1),
+        ptrs,
+        [16, 8, 8, 0],
+    );
+    assert!(
+        planes_from_vpx_image(&oob_h).is_err(),
+        "d_h > h must be rejected"
+    );
+
+    let short_stride_16 = synthetic_vpx_image(
+        VPX_IMG_FMT_I42016,
+        10,
+        (16, 16),
+        (16, 16),
+        (1, 1),
+        ptrs,
+        [16, 8, 8, 0],
+    );
+    assert!(
+        planes_from_vpx_image(&short_stride_16).is_err(),
+        "I42016 with stride < width * 2 must be rejected"
+    );
+
+    let short_stride_8 = synthetic_vpx_image(
+        VPX_IMG_FMT_I420,
+        8,
+        (16, 16),
+        (16, 16),
+        (1, 1),
+        ptrs,
+        [8, 8, 8, 0],
+    );
+    assert!(
+        planes_from_vpx_image(&short_stride_8).is_err(),
+        "I420 with stride < width must be rejected"
+    );
+}
+
+#[test]
+fn planes_from_vpx_image_validates_depth_and_chroma_shift() {
+    let mut y = vec![0u8; 64 * 64 * 2];
+    let mut u = vec![0u8; 64 * 64 * 2];
+    let mut v = vec![0u8; 64 * 64 * 2];
+    let ptrs = [
+        y.as_mut_ptr(),
+        u.as_mut_ptr(),
+        v.as_mut_ptr(),
+        ptr::null_mut(),
+    ];
+
+    for bad_depth in [0, 1, 8, 16, 255] {
+        let bad = synthetic_vpx_image(
+            VPX_IMG_FMT_I42016,
+            bad_depth,
+            (16, 16),
+            (16, 16),
+            (1, 1),
+            ptrs,
+            [32, 16, 16, 0],
+        );
+        assert!(
+            planes_from_vpx_image(&bad).is_err(),
+            "I42016 bit_depth {bad_depth} must be rejected"
+        );
+    }
+
+    let bad_shift = synthetic_vpx_image(
+        VPX_IMG_FMT_I420,
+        8,
+        (16, 16),
+        (16, 16),
+        (2, 2),
+        ptrs,
+        [16, 8, 8, 0],
+    );
+    assert!(
+        planes_from_vpx_image(&bad_shift).is_err(),
+        "unsupported chroma shift (2, 2) must be rejected"
+    );
+
+    let full_chroma = synthetic_vpx_image(
+        VPX_IMG_FMT_I420,
+        8,
+        (16, 16),
+        (16, 16),
+        (0, 0),
+        ptrs,
+        [16, 16, 16, 0],
+    );
+    let planes = planes_from_vpx_image(&full_chroma).expect("4:4:4 shift");
+    assert_eq!(planes.layout, Chroma::Full);
+
+    let valid_10 = synthetic_vpx_image(
+        VPX_IMG_FMT_I42016,
+        10,
+        (16, 16),
+        (16, 16),
+        (1, 1),
+        ptrs,
+        [32, 16, 16, 0],
+    );
+    let planes_10 = planes_from_vpx_image(&valid_10).expect("valid 10-bit I42016");
+    assert_eq!(planes_10.depth, 10);
+    assert_eq!(planes_10.layout, Chroma::Half);
+}
