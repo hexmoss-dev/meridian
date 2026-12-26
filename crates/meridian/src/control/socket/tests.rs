@@ -106,3 +106,282 @@ fn nonblocking_socket_drains_large_burst_via_write_queue() {
     }
     assert_eq!(received, expected);
 }
+
+fn test_state() -> (calloop::EventLoop<'static, State>, State) {
+    let mut event_loop = calloop::EventLoop::try_new().expect("event loop");
+    let config = crate::config::Config {
+        backend: crate::config::BackendKind::Headless { outputs: 1 },
+        output_size: Some(crate::geometry::Size::from((64, 48))),
+        settings: crate::config::SettingsSource::Fixed,
+        ..crate::config::Config::default()
+    };
+    let state = State::new(&config, &mut event_loop, false).expect("headless state");
+    (event_loop, state)
+}
+
+fn dispatch_rounds(
+    event_loop: &mut calloop::EventLoop<'static, State>,
+    state: &mut State,
+    rounds: usize,
+) {
+    for _ in 0..rounds {
+        event_loop
+            .dispatch(Some(std::time::Duration::from_millis(2)), state)
+            .expect("dispatch");
+    }
+}
+
+fn read_available(
+    stream: &mut UnixStream,
+    event_loop: &mut calloop::EventLoop<'static, State>,
+    state: &mut State,
+) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut buf = [0_u8; 4096];
+    let mut closed = false;
+    for _ in 0..20 {
+        dispatch_rounds(event_loop, state, 1);
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => {
+                    closed = true;
+                    break;
+                }
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
+                    ) =>
+                {
+                    closed = true;
+                    break;
+                }
+                Err(error) => panic!("read failed: {error}"),
+            }
+        }
+        if closed || out.ends_with(b"\n") {
+            break;
+        }
+    }
+    (out, closed)
+}
+
+#[test]
+fn listen_sets_socket_permissions_to_0600() {
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("control.sock");
+    let (event_loop, _state) = test_state();
+    let _socket = ControlSocket::listen(&path, &event_loop.handle()).expect("listen");
+
+    let mode = std::fs::metadata(&path)
+        .expect("socket metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "control socket must have 0o600 permissions");
+}
+
+#[test]
+fn newline_terminated_oversized_line_is_rejected_without_running() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("control.sock");
+    let (mut event_loop, mut state) = test_state();
+    let _socket = ControlSocket::listen(&path, &event_loop.handle()).expect("listen");
+
+    let mut client = UnixStream::connect(&path).expect("connect");
+    client.set_nonblocking(true).expect("nonblocking");
+    let mut oversized = b"version".to_vec();
+    oversized.resize(MAX_LINE + 1, b' ');
+    oversized.push(b'\n');
+
+    let mut written = 0;
+    while written < oversized.len() {
+        match client.write(&oversized[written..]) {
+            Ok(0) => break,
+            Ok(n) => written += n,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                dispatch_rounds(&mut event_loop, &mut state, 1);
+            }
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => break,
+            Err(error) => panic!("write failed: {error}"),
+        }
+    }
+    let (reply, closed) = read_available(&mut client, &mut event_loop, &mut state);
+    assert!(
+        closed && reply.is_empty(),
+        "oversized line must close connection without running, closed={closed} reply={:?}",
+        String::from_utf8_lossy(&reply)
+    );
+}
+
+#[test]
+fn connections_past_cap_are_rejected_and_release_on_disconnect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("control.sock");
+    let (mut event_loop, mut state) = test_state();
+    let _socket = ControlSocket::listen(&path, &event_loop.handle()).expect("listen");
+
+    let mut held = Vec::new();
+    for _ in 0..64 {
+        let stream = UnixStream::connect(&path).expect("connect within cap");
+        stream.set_nonblocking(true).expect("nonblocking");
+        held.push(stream);
+    }
+    dispatch_rounds(&mut event_loop, &mut state, 4);
+
+    let mut extra = UnixStream::connect(&path).expect("connect past cap");
+    extra.set_nonblocking(true).expect("nonblocking");
+    let _ = extra.write_all(b"version\n");
+    let (reply, closed) = read_available(&mut extra, &mut event_loop, &mut state);
+    assert!(
+        closed && reply.is_empty(),
+        "65th connection must be rejected, closed={closed} reply={:?}",
+        String::from_utf8_lossy(&reply)
+    );
+
+    drop(held.pop());
+    dispatch_rounds(&mut event_loop, &mut state, 4);
+
+    let mut recovered = UnixStream::connect(&path).expect("connect after release");
+    recovered.set_nonblocking(true).expect("nonblocking");
+    recovered.write_all(b"version\n").expect("write");
+    let (reply, _) = read_available(&mut recovered, &mut event_loop, &mut state);
+    assert!(
+        String::from_utf8_lossy(&reply).contains("\"ok\":true"),
+        "connection slot must release on disconnect, got {:?}",
+        String::from_utf8_lossy(&reply)
+    );
+}
+
+#[test]
+fn subscriptions_are_capped_per_connection_and_globally() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("control.sock");
+    let (mut event_loop, mut state) = test_state();
+    let _socket = ControlSocket::listen(&path, &event_loop.handle()).expect("listen");
+
+    let mut first = UnixStream::connect(&path).expect("connect");
+    first.set_nonblocking(true).expect("nonblocking");
+    for index in 0..5 {
+        first.write_all(b"event window\n").expect("subscribe");
+        let (reply, _) = read_available(&mut first, &mut event_loop, &mut state);
+        let text = String::from_utf8_lossy(&reply);
+        if index < 4 {
+            assert!(text.contains("\"ok\":true"), "sub {index}: {text}");
+        } else {
+            assert!(
+                text.contains("\"ok\":false"),
+                "5th subscription on one connection must fail: {text}"
+            );
+        }
+    }
+    assert_eq!(state.subscribers.len(), 4);
+
+    let mut clients = vec![first];
+    for _ in 1..16 {
+        let mut client = UnixStream::connect(&path).expect("connect");
+        client.set_nonblocking(true).expect("nonblocking");
+        for _ in 0..4 {
+            client.write_all(b"event window\n").expect("subscribe");
+            let (reply, _) = read_available(&mut client, &mut event_loop, &mut state);
+            assert!(String::from_utf8_lossy(&reply).contains("\"ok\":true"));
+        }
+        clients.push(client);
+    }
+    assert_eq!(state.subscribers.len(), 64);
+
+    let mut overflow = UnixStream::connect(&path).expect("connect");
+    overflow.set_nonblocking(true).expect("nonblocking");
+    overflow.write_all(b"event window\n").expect("subscribe");
+    let (reply, _) = read_available(&mut overflow, &mut event_loop, &mut state);
+    assert!(
+        String::from_utf8_lossy(&reply).contains("\"ok\":false"),
+        "65th global subscriber must fail: {}",
+        String::from_utf8_lossy(&reply)
+    );
+    assert_eq!(state.subscribers.len(), 64);
+
+    // Dropping a client prunes its closed subscribers and frees slots.
+    drop(clients.pop());
+    dispatch_rounds(&mut event_loop, &mut state, 4);
+    overflow.write_all(b"event window\n").expect("resubscribe");
+    let (reply, _) = read_available(&mut overflow, &mut event_loop, &mut state);
+    assert!(
+        String::from_utf8_lossy(&reply).contains("\"ok\":true"),
+        "pruned closed subscribers must free global slots: {}",
+        String::from_utf8_lossy(&reply)
+    );
+}
+
+#[test]
+fn screenshot_slot_caps_concurrent_workers_and_releases_on_drop() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let mut held = Vec::new();
+    for _ in 0..MAX_SCREENSHOT_WORKERS {
+        held.push(ScreenshotSlot::try_acquire(&active).expect("slot within cap"));
+    }
+    assert!(
+        ScreenshotSlot::try_acquire(&active).is_none(),
+        "screenshot worker past cap must be rejected"
+    );
+    drop(held.pop());
+    let recovered = ScreenshotSlot::try_acquire(&active).expect("slot released on drop");
+    drop(recovered);
+    drop(held);
+    assert_eq!(active.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn screenshot_job_replies_with_error_when_channel_or_worker_start_fails() {
+    let (mut event_loop, mut state) = test_state();
+    let handle = event_loop.handle();
+    let screenshots = Arc::new(AtomicUsize::new(0));
+
+    let (server, mut client) = UnixStream::pair().expect("unix stream pair");
+    server.set_nonblocking(true).expect("nonblocking");
+    client.set_nonblocking(true).expect("nonblocking");
+    let writer = ConnectionWriter::new(server);
+
+    start_screenshot_job(
+        &writer,
+        &handle,
+        &screenshots,
+        |_, _| None,
+        |_| Ok(()),
+        || serde_json::json!({ "ok": true }),
+    );
+    let (reply, _) = read_available(&mut client, &mut event_loop, &mut state);
+    let text = String::from_utf8_lossy(&reply);
+    assert!(
+        text.contains("\"ok\":false") && text.contains("reply channel"),
+        "channel registration failure must send error reply: {text}"
+    );
+    assert_eq!(screenshots.load(Ordering::Acquire), 0);
+
+    start_screenshot_job(
+        &writer,
+        &handle,
+        &screenshots,
+        |rx, writer_for_reply| {
+            handle
+                .insert_source(rx, move |event, (), state| {
+                    if let channel::Event::Msg(answer) = event {
+                        writer_for_reply.send(&answer, &state.loop_handle);
+                    }
+                })
+                .ok()
+        },
+        |_| Err(io::Error::other("thread limit")),
+        || serde_json::json!({ "ok": true }),
+    );
+    let (reply, _) = read_available(&mut client, &mut event_loop, &mut state);
+    let text = String::from_utf8_lossy(&reply);
+    assert!(
+        text.contains("\"ok\":false") && text.contains("thread limit"),
+        "worker spawn failure must send error reply: {text}"
+    );
+    assert_eq!(screenshots.load(Ordering::Acquire), 0);
+}
