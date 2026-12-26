@@ -25,6 +25,9 @@ const BLOCK_BYTES: u64 = 256 << 10;
 const CACHE_BYTES: u64 = 16 << 20;
 const CACHE_BLOCKS: usize = (CACHE_BYTES / BLOCK_BYTES) as usize;
 const PREFETCH_BLOCKS: u64 = CACHE_BLOCKS as u64 / 2;
+/// Leaves headroom above the highest seekable offset so block index and
+/// prefetch window arithmetic cannot overflow `u64`.
+const MAX_SEEK_OFFSET: u64 = u64::MAX - BLOCK_BYTES * PREFETCH_BLOCKS;
 /// Bytes read from a connection per call, so closing is noticed between reads.
 const READ_CHUNK: usize = 64 << 10;
 /// Consecutive failed attempts at one position before the stream fails:
@@ -51,6 +54,8 @@ const DEFAULT_MAX_HEADER_BYTES: usize = 64 << 10;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum HttpError {
+    #[error("invalid stream URL {0:?}")]
+    InvalidUrl(String),
     #[error("{0} mirrors listed, at most {MAX_MIRRORS} are allowed")]
     TooManyMirrors(usize),
     #[error("{0} custom headers listed, at most {MAX_HEADERS} are allowed")]
@@ -119,6 +124,14 @@ pub struct StreamSource {
     pub max_header_bytes: usize,
 }
 
+fn validate_http_url(raw: &str) -> Result<(), HttpError> {
+    let parsed = url::Url::parse(raw).map_err(|_| HttpError::InvalidUrl(raw.to_owned()))?;
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
+        return Err(HttpError::InvalidUrl(raw.to_owned()));
+    }
+    Ok(())
+}
+
 impl StreamSource {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
@@ -133,16 +146,26 @@ impl StreamSource {
         }
     }
 
-    /// Checks the mirror and header bounds and that every header is valid.
+    /// Checks URL schemes, mirror and header bounds, and header validity.
     ///
     /// # Errors
-    /// When a bound is exceeded or a header name or value is malformed.
+    /// When a URL is not HTTP(S), a bound is exceeded, or a header is malformed.
     pub fn validate(&self) -> Result<(), HttpError> {
+        validate_http_url(&self.url)?;
         if self.mirrors.len() > MAX_MIRRORS {
             return Err(HttpError::TooManyMirrors(self.mirrors.len()));
         }
+        for mirror in &self.mirrors {
+            validate_http_url(mirror)?;
+        }
         if self.headers.custom.len() > MAX_HEADERS {
             return Err(HttpError::TooManyHeaders(self.headers.custom.len()));
+        }
+        if self.start > MAX_SEEK_OFFSET {
+            return Err(HttpError::Range {
+                url: self.url.clone(),
+                asked: self.start,
+            });
         }
         let fixed = [
             ("Referer", self.headers.referer.as_deref()),
@@ -341,7 +364,7 @@ impl State {
 
     fn insert(&mut self, index: u64, bytes: Vec<u8>) {
         while self.blocks.len() >= CACHE_BLOCKS {
-            let window = self.wanted..self.wanted + PREFETCH_BLOCKS;
+            let window = self.wanted..self.wanted.saturating_add(PREFETCH_BLOCKS);
             let oldest = self
                 .blocks
                 .iter()
@@ -358,11 +381,13 @@ impl State {
 
     /// The first block of the prefetch window not yet cached.
     fn missing(&self) -> Option<u64> {
-        (self.wanted..self.wanted + PREFETCH_BLOCKS).find(|index| {
+        (self.wanted..self.wanted.saturating_add(PREFETCH_BLOCKS)).find(|index| {
             !self.blocks.contains_key(index)
-                && self
-                    .length
-                    .is_none_or(|length| index * BLOCK_BYTES < length)
+                && self.length.is_none_or(|length| {
+                    index
+                        .checked_mul(BLOCK_BYTES)
+                        .is_some_and(|offset| offset < length)
+                })
         })
     }
 }
@@ -577,7 +602,7 @@ impl Read for HttpReader {
                 let available = bytes.get(offset..).unwrap_or_default();
                 let count = available.len().min(buf.len());
                 buf[..count].copy_from_slice(&available[..count]);
-                self.position += count as u64;
+                self.position = self.position.saturating_add(count as u64);
                 return Ok(count);
             }
             if let Some(failure) = &state.failure {
@@ -592,8 +617,8 @@ impl Seek for HttpReader {
     /// Seeking from the end needs the length the server stated; without it
     /// the seek fails with [`io::ErrorKind::Unsupported`].
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "seek before byte 0");
-        self.position = match pos {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "seek offset out of range");
+        let target = match pos {
             SeekFrom::Start(offset) => offset,
             SeekFrom::Current(delta) => self
                 .position
@@ -606,6 +631,10 @@ impl Seek for HttpReader {
                 length.checked_add_signed(delta).ok_or_else(invalid)?
             }
         };
+        if target > MAX_SEEK_OFFSET {
+            return Err(invalid());
+        }
+        self.position = target;
         Ok(self.position)
     }
 }
@@ -719,7 +748,9 @@ impl Fetcher {
     }
 
     fn fill(&mut self, index: u64) -> Result<Fill, HttpError> {
-        let start = index * BLOCK_BYTES;
+        let Some(start) = index.checked_mul(BLOCK_BYTES) else {
+            return Ok(Fill::End);
+        };
         let reusable = match &self.connection {
             Some(connection) if connection.position == start => true,
             // Without ranges, reading on is the only way forward.
@@ -867,7 +898,12 @@ impl Fetcher {
             }
         }
         block.truncate(filled);
-        let at = connection.position + filled as u64;
+        let Some(at) = connection.position.checked_add(filled as u64) else {
+            return Err(HttpError::TooLarge {
+                url: connection.url.clone(),
+                largest: u64::MAX,
+            });
+        };
         if filled < BLOCK_BYTES as usize
             && let Some(length) = length
             && at < length

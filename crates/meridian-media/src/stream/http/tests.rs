@@ -359,3 +359,34 @@ fn open_with_cancel_aborts_stalled_handshake_immediately() {
         "open cancel took {elapsed:?}"
     );
 }
+
+#[test]
+fn non_http_urls_and_overflowing_seeks_are_rejected() {
+    for bad in [
+        "file:///etc/passwd",
+        "ftp://example.com/video.mp4",
+        "data:text/plain,hi",
+    ] {
+        assert!(
+            matches!(
+                StreamSource::new(bad).validate(),
+                Err(HttpError::InvalidUrl(_))
+            ),
+            "expected InvalidUrl for {bad}"
+        );
+    }
+
+    let mut mirrored = StreamSource::new("https://example.com/video.mp4");
+    mirrored.mirrors.push("file:///etc/shadow".to_owned());
+    assert!(matches!(mirrored.validate(), Err(HttpError::InvalidUrl(_))));
+
+    let server = Loopback::serve(|_| Reply::Bytes {
+        body: media(1024),
+        ranges: true,
+    });
+    let mut reader = HttpReader::open(StreamSource::new(server.url("/media"))).expect("opens");
+    let err = reader
+        .seek(SeekFrom::Start(u64::MAX))
+        .expect_err("u64::MAX seek must fail");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}

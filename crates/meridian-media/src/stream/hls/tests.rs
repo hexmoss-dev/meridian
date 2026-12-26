@@ -321,3 +321,35 @@ fn rejects_overflowing_byte_range_and_media_sequence() {
         Err(HlsError::Malformed { .. })
     ));
 }
+
+#[test]
+fn session_key_between_stream_inf_and_uri_and_non_http_uris_are_rejected() {
+    let interleaved = "#EXTM3U\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=1000000\n\
+        #EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"https://media.example/key\"\n\
+        low.m3u8\n";
+    assert!(matches!(
+        parse_playlist(interleaved, BASE),
+        Err(HlsError::Encrypted { method }) if method == "AES-128"
+    ));
+
+    let file_segment =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nfile:///etc/passwd\n#EXT-X-ENDLIST\n";
+    assert!(matches!(
+        parse_playlist(file_segment, BASE),
+        Err(HlsError::Url { .. })
+    ));
+
+    let file_variant = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nfile:///etc/passwd\n";
+    assert!(matches!(
+        parse_playlist(file_variant, BASE),
+        Err(HlsError::Url { .. })
+    ));
+
+    let relative_on_file_base =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg.ts\n#EXT-X-ENDLIST\n";
+    assert!(matches!(
+        parse_playlist(relative_on_file_base, "file:///tmp/master.m3u8"),
+        Err(HlsError::Url { .. })
+    ));
+}
