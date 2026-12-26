@@ -189,6 +189,14 @@ impl State {
         true
     }
 
+    pub(crate) fn stream_monitor_unplugged(&mut self, output: &Output) {
+        let Some(session) = &mut self.stream_session else {
+            return;
+        };
+        session.monitors.retain(|(monitor, _)| monitor != output);
+        session.homes.retain(|home| home.output != *output);
+    }
+
     pub(crate) fn stream_left(&mut self, output: &Output) {
         if self.shell.stream_display.as_ref() == Some(output) {
             self.set_lit(output, false);
@@ -260,7 +268,12 @@ impl State {
         let Some(session) = &self.stream_session else {
             return;
         };
-        let monitors = session.monitors.clone();
+        let monitors: Vec<(Output, Change)> = session
+            .monitors
+            .iter()
+            .filter(|(monitor, _)| self.heads.iter().any(|head| head.output == *monitor))
+            .cloned()
+            .collect();
         let right = output_area(&session.display);
         let min_x = monitors
             .iter()
@@ -268,7 +281,7 @@ impl State {
             .min()
             .unwrap_or(0);
         let offset_x = right.size.w - min_x;
-        let settings = monitors
+        let settings: Vec<(Output, Setting)> = monitors
             .into_iter()
             .map(|(monitor, mut change)| {
                 // Beside the display, where the stream's pointer cannot reach.
@@ -277,7 +290,9 @@ impl State {
                 (monitor, Setting::Enabled(change))
             })
             .collect();
-        if let Err(error) = self.configure_outputs(settings, false) {
+        if !settings.is_empty()
+            && let Err(error) = self.configure_outputs(settings, false)
+        {
             tracing::warn!("the monitors stay dark: {error}");
         }
         self.init_pc_pointer();
@@ -314,12 +329,15 @@ impl State {
             return;
         };
         session.awake_until = None;
-        let settings = session
+        let settings: Vec<(Output, Setting)> = session
             .monitors
             .iter()
+            .filter(|(monitor, _)| self.heads.iter().any(|head| head.output == *monitor))
             .map(|(monitor, _)| (monitor.clone(), Setting::Disabled))
             .collect();
-        if let Err(error) = self.configure_outputs(settings, false) {
+        if !settings.is_empty()
+            && let Err(error) = self.configure_outputs(settings, false)
+        {
             tracing::warn!("the monitors stay lit: {error}");
         }
         if self
@@ -651,12 +669,15 @@ impl State {
             return;
         };
         self.shell.stream_display = None;
-        let settings = session
+        let settings: Vec<(Output, Setting)> = session
             .monitors
             .iter()
+            .filter(|(monitor, _)| self.heads.iter().any(|head| head.output == *monitor))
             .map(|(monitor, change)| (monitor.clone(), Setting::Enabled(change.clone())))
             .collect();
-        if let Err(error) = self.configure_outputs(settings, false) {
+        if !settings.is_empty()
+            && let Err(error) = self.configure_outputs(settings, false)
+        {
             tracing::warn!("the monitors did not come back as they were: {error}");
         }
         if let Err(error) = self.remove_output(&session.display) {

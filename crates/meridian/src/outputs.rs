@@ -192,6 +192,7 @@ impl State {
             fade.pictures.retain(|picture| picture.output != *output);
         }
         self.heads.retain(|head| head.output != *output);
+        self.stream_monitor_unplugged(output);
         info!(name = output.name(), "output removed");
         self.restore_layout();
         self.publish_outputs();
