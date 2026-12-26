@@ -59,18 +59,7 @@ impl State {
                     .surface_under(to)
                     .is_some_and(|(under, _)| under == *surface)
         };
-        Point::from((
-            if inside(from + Point::from((delta.x, 0.0))) {
-                delta.x
-            } else {
-                0.0
-            },
-            if inside(from + Point::from((0.0, delta.y))) {
-                delta.y
-            } else {
-                0.0
-            },
-        ))
+        clamp_confined_delta(from, delta, inside)
     }
 
     pub(crate) fn take_hold(&mut self) {
@@ -121,6 +110,61 @@ impl State {
         }
     }
 
+    pub(crate) fn active_locked_hit(&self) -> Option<SurfaceHit> {
+        if self.overview_active() || self.switcher_shown() {
+            return None;
+        }
+        let (surface, origin) = self.seat.pointer.focus_hit()?;
+        if !self.in_use(surface) || !crate::scene::is_mapped(surface) {
+            return None;
+        }
+        let constraint = self.constraint_of(surface).filter(|constraint| {
+            constraint.is_active() && matches!(constraint.object, Object::Locked(_))
+        })?;
+        let origin = self.on_window(surface, Point::default()).unwrap_or(*origin);
+        let at = (self.shell.pointer - origin).to_i32_round();
+        constraint
+            .region
+            .as_ref()
+            .is_none_or(|region| region.contains(at))
+            .then(|| (surface.clone(), origin))
+    }
+
+    pub(crate) fn constraint_region_changed(&mut self, surface: &WlSurface) {
+        let Some((active, object, region)) = self.constraint_of(surface).map(|constraint| {
+            (
+                constraint.is_active(),
+                constraint.object.clone(),
+                constraint.region.clone(),
+            )
+        }) else {
+            return;
+        };
+        if !active {
+            self.take_hold();
+            return;
+        }
+        let origin = self.on_window(surface, Point::default()).or_else(|| {
+            self.seat
+                .pointer
+                .focus_hit()
+                .filter(|(focused, _)| focused == surface)
+                .map(|(_, origin)| *origin)
+        });
+        let inside = origin.is_some_and(|origin| {
+            let at = (self.shell.pointer - origin).to_i32_round();
+            region.as_ref().is_none_or(|region| region.contains(at))
+        });
+        if !inside {
+            self.deactivate_constraint(surface);
+            self.backend
+                .log_event("input", format_args!("constraint off={}", object.kind()));
+            if matches!(object, Object::Locked(_)) {
+                self.unlock_at_hint(surface);
+            }
+        }
+    }
+
     fn in_use(&self, surface: &WlSurface) -> bool {
         if self.locked() {
             return false;
@@ -131,7 +175,7 @@ impl State {
         }
         self.focused()
             .and_then(|id| self.shell.window(id))
-            .is_some_and(|window| *window.wl_surface() == root)
+            .is_some_and(|window| *window.wl_surface() == root && self.shell.shows(window))
     }
 
     fn on_window(
@@ -139,9 +183,17 @@ impl State {
         surface: &WlSurface,
         at: Point<f64, Logical>,
     ) -> Option<Point<f64, Logical>> {
-        let window = self.shell.window_by_surface(surface)?;
+        let mut offset = Point::<i32, Logical>::default();
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            offset += crate::compositor::with_states(&root, |states| {
+                crate::scene::view_of(states).map_or(states.location, |view| view.offset)
+            });
+            root = parent;
+        }
+        let window = self.shell.window_by_surface(&root)?;
         let geometry = window.geometry();
-        Some((window.content_origin() - geometry.loc).to_f64() + at)
+        Some((window.content_origin() - geometry.loc + offset).to_f64() + at)
     }
 }
 
@@ -245,3 +297,66 @@ impl State {
         self.queue_frame();
     }
 }
+
+fn clamp_axis(
+    from: Point<f64, Logical>,
+    span: f64,
+    horizontal: bool,
+    inside: &impl Fn(Point<f64, Logical>) -> bool,
+) -> f64 {
+    let step = |scale: f64| {
+        if horizontal {
+            Point::from((span * scale, 0.0))
+        } else {
+            Point::from((0.0, span * scale))
+        }
+    };
+    if span.abs() <= f64::EPSILON {
+        return 0.0;
+    }
+    if inside(from + step(1.0)) {
+        return span;
+    }
+    let mut low = 0.0_f64;
+    let mut high = 1.0_f64;
+    // 24 halvings converges within 0.001 px across multi-output pointer jumps.
+    for _ in 0..24 {
+        let mid = f64::midpoint(low, high);
+        if inside(from + step(mid)) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+        if (high - low) * span.abs() <= 0.001 {
+            break;
+        }
+    }
+    span * low
+}
+
+fn clamp_confined_delta(
+    from: Point<f64, Logical>,
+    delta: Point<f64, Logical>,
+    inside: impl Fn(Point<f64, Logical>) -> bool,
+) -> Point<f64, Logical> {
+    if !delta.x.is_finite() || !delta.y.is_finite() || !inside(from) {
+        return Point::default();
+    }
+    if inside(from + delta) {
+        return delta;
+    }
+    let clamped_x = clamp_axis(from, delta.x, true, &inside);
+    let clamped_y = clamp_axis(from, delta.y, false, &inside);
+    let combined = Point::from((clamped_x, clamped_y));
+    if inside(from + combined) {
+        return combined;
+    }
+    if clamped_x.abs() >= clamped_y.abs() {
+        Point::from((clamped_x, 0.0))
+    } else {
+        Point::from((0.0, clamped_y))
+    }
+}
+
+#[cfg(test)]
+mod tests;
