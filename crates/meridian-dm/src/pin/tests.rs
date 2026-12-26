@@ -1,3 +1,8 @@
+use std::{
+    os::unix::fs::PermissionsExt,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
 use super::*;
 
 const UID: u32 = 1000;
@@ -451,4 +456,113 @@ fn pin_write_ignores_preexisting_dot_new_directory() {
     let pins = Pins::new(&store);
     assert_eq!(set(&pins, "4711"), Reply::Done);
     assert_eq!(check(&pins, "4711"), Reply::Right);
+}
+
+#[test]
+fn pin_read_rejects_symlink() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let target_store = directory.path().join("target");
+    let target_pins = Pins::new(&target_store);
+    assert_eq!(set(&target_pins, "4711"), Reply::Done);
+
+    let store = directory.path().join("pins");
+    fs::create_dir_all(&store).expect("store dir creates");
+    std::os::unix::fs::symlink(
+        target_store.join(UID.to_string()),
+        store.join(UID.to_string()),
+    )
+    .expect("symlink creates");
+
+    let pins = Pins::new(&store);
+    assert_eq!(
+        ask(&pins, Request::State),
+        Reply::State {
+            length: None,
+            left: 0,
+        },
+        "symlinked PIN file must be ignored"
+    );
+}
+
+#[test]
+fn pin_write_refuses_symlinked_directory_without_chmodding_target() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let target = directory.path().join("outside");
+    fs::create_dir_all(&target).expect("outside dir creates");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("set 0755");
+
+    let store = directory.path().join("pins");
+    std::os::unix::fs::symlink(&target, &store).expect("symlink dir creates");
+
+    let pins = Pins::new(&store);
+    let reply = set(&pins, "4711");
+    assert!(
+        matches!(reply, Reply::Failed { .. }),
+        "writing through a symlinked PIN directory must fail, got {reply:?}"
+    );
+    let mode = fs::metadata(&target)
+        .expect("stat target")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o755, "symlink target directory mode must not change");
+}
+
+#[test]
+fn sandboxed_peer_is_rejected_without_checking_user_or_mutating_pin() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let socket = directory.path().join("pin");
+    let listener = UnixListener::bind(&socket).expect("listener binds");
+    let pins = Pins::new(directory.path().join("pins"));
+    let me = own_uid();
+    assert_eq!(
+        pins.answer(
+            me,
+            "me",
+            Request::Set {
+                password: secret("hunter2"),
+                pin: secret("4711"),
+            },
+            right,
+        ),
+        Reply::Done
+    );
+
+    let person_called = Arc::new(AtomicBool::new(false));
+    let person_flag = Arc::clone(&person_called);
+    let server_pins = pins.clone();
+    thread::spawn(move || {
+        serve_with_gate(
+            &listener,
+            &server_pins,
+            |_, _| false,
+            move |_| {
+                person_flag.store(true, Ordering::Relaxed);
+                Some("me".to_owned())
+            },
+            right,
+        );
+    });
+
+    let stream = UnixStream::connect(&socket).expect("client connects");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("read timeout sets");
+    let reply = protocol::receive::<Reply>(&mut BufReader::new(&stream))
+        .expect("sandboxed peer gets refusal");
+    assert!(
+        matches!(reply, Some(Reply::Failed { .. })),
+        "expected Failed refusal, got {reply:?}"
+    );
+    assert!(
+        !person_called.load(Ordering::Relaxed),
+        "person lookup must not run for a rejected sandboxed peer"
+    );
+    assert_eq!(
+        pins.answer(me, "me", Request::State, right),
+        Reply::State {
+            length: Some(4),
+            left: TRIES,
+        }
+    );
 }

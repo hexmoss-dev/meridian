@@ -18,7 +18,7 @@ use std::{
     process::ExitCode,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -34,6 +34,7 @@ use meridian_dm::{
     worker::{self, Seat, Session, WorkerLogin},
 };
 use meridian_motion::Spring;
+use rustix::fs::{Mode, OFlags};
 use zeroize::Zeroizing;
 
 const GREETER: &str = "meridian-greeter";
@@ -133,7 +134,7 @@ fn manage() -> Result<(), ManageError> {
         .find(|account| account.name == GREETER)
         .ok_or(ManageError::NoGreeter)?;
     let runtime = Path::new(RUNTIME);
-    fs::create_dir_all(runtime).map_err(ManageError::Runtime)?;
+    ensure_runtime_dir(runtime).map_err(ManageError::Runtime)?;
     if let Err(error) = listen_for_pins(&program) {
         tracing::warn!("PINs do not unlock: {error}");
     }
@@ -151,17 +152,7 @@ fn manage() -> Result<(), ManageError> {
         {
             vt::wait_for_switch(Duration::from_secs(1));
         }
-        let _ = fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).map_err(|source| ManageError::Listen {
-            path: socket.clone(),
-            source,
-        })?;
-        std::os::unix::fs::chown(&socket, Some(greeter.uid), Some(greeter.gid))
-            .and_then(|()| fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)))
-            .map_err(|source| ManageError::HandOver {
-                path: socket.clone(),
-                source,
-            })?;
+        let listener = bind_greeter_socket(&socket, greeter.uid, greeter.gid)?;
         // In front before the login screen's session opens, which is then
         // the active one, and gets the displays at once.
         if let Err(error) = vt::activate(GREETER_VT) {
@@ -248,15 +239,45 @@ fn serve(
     }
 }
 
+fn ensure_runtime_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    let dir_fd = rustix::fs::open(
+        path,
+        OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
+        Mode::empty(),
+    )?;
+    rustix::fs::fchmod(&dir_fd, Mode::from_raw_mode(0o755))?;
+    Ok(())
+}
+
+fn bind_greeter_socket(path: &Path, uid: u32, gid: u32) -> Result<UnixListener, ManageError> {
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new(RUNTIME));
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".greeter-{}-{seq}", std::process::id()));
+    let (listener, _) = meridian_desktop::system::listen_unix(&temp, 0o600).map_err(|source| {
+        ManageError::Listen {
+            path: path.to_owned(),
+            source,
+        }
+    })?;
+    let publish = std::os::unix::fs::chown(&temp, Some(uid), Some(gid))
+        .and_then(|()| fs::set_permissions(&temp, fs::Permissions::from_mode(0o600)))
+        .and_then(|()| fs::rename(&temp, path));
+    if let Err(source) = publish {
+        let _ = fs::remove_file(&temp);
+        return Err(ManageError::HandOver {
+            path: path.to_owned(),
+            source,
+        });
+    }
+    Ok(listener)
+}
+
 fn listen_for_pins(program: &Path) -> Result<(), ManageError> {
     let path = Path::new(pin::SOCKET);
-    let _ = fs::remove_file(path);
-    let listener = UnixListener::bind(path).map_err(|source| ManageError::Listen {
-        path: path.to_owned(),
-        source,
-    })?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o666)).map_err(|source| {
-        ManageError::HandOver {
+    let (listener, _) = meridian_desktop::system::listen_unix(path, 0o666).map_err(|source| {
+        ManageError::Listen {
             path: path.to_owned(),
             source,
         }

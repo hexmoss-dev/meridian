@@ -2982,6 +2982,7 @@ dependencies = [
  "getrandom 0.4.4",
  "libc",
  "libpam-sys",
+ "meridian-desktop",
  "meridian-dirs",
  "meridian-files",
  "meridian-log",

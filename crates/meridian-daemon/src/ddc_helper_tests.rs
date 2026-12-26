@@ -271,3 +271,26 @@ fn different_connectors_run_concurrently_without_blocking_each_other() {
     assert_eq!(dp1.lock().unwrap().display.brightness, 60);
     assert_eq!(dp2.lock().unwrap().display.brightness, 85);
 }
+
+#[test]
+fn unauthorized_peer_is_rejected_without_consuming_slot_or_spawning_worker() {
+    let (server, mut client) = std::os::unix::net::UnixStream::pair().expect("socketpair");
+    let peers = Arc::new(super::PeerSlots::default());
+    let cache = Arc::new(ConnectorCache::new(FakeBackend::new()));
+
+    let spawned = super::accept_peer(server, &peers, &cache, |_, _| false);
+    assert!(
+        !spawned,
+        "unauthorized peer must be rejected before acquiring a slot or spawning a worker"
+    );
+    assert!(peers.is_idle(), "unauthorized peer must not consume a slot");
+
+    let line = meridian_daemon::ddc_protocol::read_bounded_line(&mut client)
+        .expect("unauthorized peer gets refusal reply");
+    let response: Response = serde_json::from_str(&line).expect("parse response");
+    assert!(!response.ok);
+    assert_eq!(
+        response.into_io_error().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+}

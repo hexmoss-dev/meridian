@@ -36,6 +36,10 @@ use crate::{
 const PATH: &str = "/usr/local/bin:/usr/bin";
 // Grace period for PAM modules to release hardware on SIGTERM before SIGKILL.
 const CANCEL_GRACE: Duration = Duration::from_millis(200);
+// Bounds `getpwnam_r` ERANGE growth on systems with unusually long passwd records.
+const MAX_PASSWD_BUFFER: usize = 256 * 1024;
+// Marks descriptors close-on-exec so Rust's pre_exec error pipe stays open until exec.
+const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
 
 #[derive(Debug, thiserror::Error)]
 enum WorkError {
@@ -210,14 +214,45 @@ fn prepare(
 
 #[expect(
     unsafe_code,
-    reason = "the worker drops its privileges between fork and exec"
+    reason = "marks inherited non-stdio file descriptors close-on-exec between fork and exec"
 )]
-fn spawn(
+fn close_extra_fds() -> io::Result<()> {
+    // SAFETY: `SYS_close_range` with `CLOSE_RANGE_CLOEXEC` is async-signal-safe and
+    // marks all descriptors >= 3 close-on-exec without closing Rust's exec pipe early.
+    let rc = unsafe { libc::syscall(libc::SYS_close_range, 3_u32, u32::MAX, CLOSE_RANGE_CLOEXEC) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if !matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL)) {
+        return Err(error);
+    }
+    // SAFETY: `sysconf(_SC_OPEN_MAX)` is async-signal-safe.
+    let open_max = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+    let limit = if open_max > 3 {
+        libc::c_int::try_from(open_max.min(65_536)).unwrap_or(65_536)
+    } else {
+        1024
+    };
+    for fd in 3..limit {
+        // SAFETY: setting `FD_CLOEXEC` is async-signal-safe and ignores closed slots.
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+    }
+    Ok(())
+}
+
+#[expect(
+    unsafe_code,
+    reason = "registers a pre_exec hook to prevent non-stdio descriptor inheritance"
+)]
+fn configure_shell(
     account: &Account,
     command: &str,
     environment: Vec<(String, String)>,
     vt: Option<u32>,
-) -> io::Result<Child> {
+) -> io::Result<(Command, bool)> {
     let mut shell = if users::is_login_shell(&account.shell) {
         let mut shell = Command::new(&account.shell);
         shell.arg("-l");
@@ -241,12 +276,35 @@ fn spawn(
         None => None,
     };
     let controlling = terminal.is_some();
-    if let Some(terminal) = terminal {
-        shell.stdin(Stdio::from(terminal));
+    match terminal {
+        Some(terminal) => {
+            shell.stdin(Stdio::from(terminal));
+        }
+        None => {
+            shell.stdin(Stdio::null());
+        }
     }
     // Standard output is the worker's to mdm; what the session prints goes
     // to the log with its errors.
     shell.stdout(Stdio::from(io::stderr().as_fd().try_clone_to_owned()?));
+    // SAFETY: `close_extra_fds` invokes only async-signal-safe syscalls.
+    unsafe {
+        shell.pre_exec(close_extra_fds);
+    }
+    Ok((shell, controlling))
+}
+
+#[expect(
+    unsafe_code,
+    reason = "the worker drops its privileges between fork and exec"
+)]
+fn spawn(
+    account: &Account,
+    command: &str,
+    environment: Vec<(String, String)>,
+    vt: Option<u32>,
+) -> io::Result<Child> {
+    let (mut shell, controlling) = configure_shell(account, command, environment, vt)?;
     let (uid, gid, groups) = (account.uid, account.gid, account.groups.clone());
     let home = CString::new(account.home.as_str()).ok();
     // SAFETY: only calls that are safe between fork and exec.
@@ -287,43 +345,65 @@ struct Account {
     shell: String,
 }
 
+#[expect(
+    unsafe_code,
+    reason = "converts validated non-null passwd C string pointers"
+)]
+unsafe fn passwd_strings(
+    pw_dir: *const libc::c_char,
+    pw_shell: *const libc::c_char,
+) -> Option<(String, String)> {
+    if pw_dir.is_null() || pw_shell.is_null() {
+        return None;
+    }
+    // SAFETY: caller guarantees non-null pointers point to NUL-terminated strings.
+    let home = unsafe { CStr::from_ptr(pw_dir) }
+        .to_string_lossy()
+        .into_owned();
+    // SAFETY: caller guarantees non-null pointers point to NUL-terminated strings.
+    let shell = unsafe { CStr::from_ptr(pw_shell) }
+        .to_string_lossy()
+        .into_owned();
+    Some((home, shell))
+}
+
 impl Account {
     #[expect(unsafe_code, reason = "the account comes from getpwnam_r")]
     fn named(name: &str) -> Option<Self> {
         let name = CString::new(name).ok()?;
-        // SAFETY: a passwd of nulls and zeros is valid, and filled below.
-        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
-        let mut found: *mut libc::passwd = std::ptr::null_mut();
-        let mut buffer = vec![0 as libc::c_char; 16 * 1024];
-        // SAFETY: the entry points into the buffer, both kept until read.
-        let result = unsafe {
-            libc::getpwnam_r(
-                name.as_ptr(),
-                &raw mut entry,
-                buffer.as_mut_ptr(),
-                buffer.len(),
-                &raw mut found,
-            )
-        };
-        if result != 0 || found.is_null() {
-            return None;
+        let mut size = 16 * 1024;
+        loop {
+            // SAFETY: a passwd of nulls and zeros is valid, and filled below.
+            let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+            let mut found: *mut libc::passwd = std::ptr::null_mut();
+            let mut buffer = vec![0 as libc::c_char; size];
+            // SAFETY: the entry points into the buffer, both kept until read.
+            let result = unsafe {
+                libc::getpwnam_r(
+                    name.as_ptr(),
+                    &raw mut entry,
+                    buffer.as_mut_ptr(),
+                    buffer.len(),
+                    &raw mut found,
+                )
+            };
+            if result == libc::ERANGE && size < MAX_PASSWD_BUFFER {
+                size = size.saturating_mul(2).min(MAX_PASSWD_BUFFER);
+                continue;
+            }
+            if result != 0 || found.is_null() {
+                return None;
+            }
+            // SAFETY: getpwnam_r succeeded and filled valid NUL-terminated strings or nulls.
+            let (home, shell) = unsafe { passwd_strings(entry.pw_dir, entry.pw_shell) }?;
+            return Some(Self {
+                uid: entry.pw_uid,
+                gid: entry.pw_gid,
+                groups: groups(&name, entry.pw_gid),
+                home,
+                shell,
+            });
         }
-        // SAFETY: getpwnam_r filled the entry with strings in the buffer.
-        let (home, shell) = unsafe {
-            (
-                CStr::from_ptr(entry.pw_dir).to_string_lossy().into_owned(),
-                CStr::from_ptr(entry.pw_shell)
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-        };
-        Some(Self {
-            uid: entry.pw_uid,
-            gid: entry.pw_gid,
-            groups: groups(&name, entry.pw_gid),
-            home,
-            shell,
-        })
     }
 }
 

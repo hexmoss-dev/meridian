@@ -10,7 +10,7 @@ use std::{
     fs,
     io::{self, BufReader, Read, Write},
     os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
+        fs::OpenOptionsExt,
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -21,6 +21,7 @@ use std::{
 };
 
 use meridian_files::WriteOptions;
+use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -209,10 +210,10 @@ impl Pins {
 
     fn read(&self, uid: u32) -> Option<Kept> {
         let path = self.path(uid);
-        // O_NONBLOCK prevents a FIFO at the PIN path from blocking in open(2).
+        // O_NONBLOCK avoids blocking on a FIFO and O_NOFOLLOW refuses symlinks.
         let file = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
             .open(&path)
             .ok()?;
         let metadata = file.metadata().ok()?;
@@ -238,10 +239,19 @@ impl Pins {
     }
 
     fn write(&self, uid: u32, kept: &Kept) -> io::Result<()> {
-        if let Ok(meta) = fs::metadata(&self.directory)
-            && (meta.permissions().mode() & 0o077) != 0
-        {
-            fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700))?;
+        match rustix::fs::open(
+            &self.directory,
+            OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
+            Mode::empty(),
+        ) {
+            Ok(dir_fd) => {
+                let stat = rustix::fs::fstat(&dir_fd)?;
+                if (stat.st_mode & 0o077) != 0 {
+                    rustix::fs::fchmod(&dir_fd, Mode::from_raw_mode(0o700))?;
+                }
+            }
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(io::Error::from(error)),
         }
         let bytes = serde_json::to_vec(kept)?;
         meridian_files::write_whole(&self.path(uid), &bytes, WriteOptions::PRIVATE_SYNCED)
@@ -452,15 +462,35 @@ pub fn serve(
     person: impl Fn(u32) -> Option<String> + Sync,
     password_right: impl Fn(&str, &str) -> bool + Sync,
 ) {
+    serve_with_gate(
+        listener,
+        pins,
+        |_, pid| !meridian_desktop::access::sandboxed(pid),
+        person,
+        password_right,
+    );
+}
+
+fn serve_with_gate(
+    listener: &UnixListener,
+    pins: &Pins,
+    peer_allowed: impl Fn(u32, u32) -> bool + Sync,
+    person: impl Fn(u32) -> Option<String> + Sync,
+    password_right: impl Fn(&str, &str) -> bool + Sync,
+) {
     let slots = Arc::new(Mutex::new(Slots::default()));
     thread::scope(|scope| {
         for stream in listener.incoming() {
             let Ok(stream) = stream else {
                 continue;
             };
-            let Ok(uid) = peer_uid(&stream) else {
+            let Ok((uid, pid)) = peer_credentials(&stream) else {
                 continue;
             };
+            if !peer_allowed(uid, pid) {
+                reject(&stream, "sandboxed callers may not use PINs".to_owned());
+                continue;
+            }
             let Some(user) = person(uid) else {
                 reject(&stream, format!("{uid} is no one who logs in here"));
                 continue;
@@ -501,9 +531,10 @@ fn answer_one(
     protocol::send(&mut &*stream, &reply)
 }
 
-fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+fn peer_credentials(stream: &UnixStream) -> io::Result<(u32, u32)> {
     let credentials = rustix::net::sockopt::socket_peercred(stream)?;
-    Ok(credentials.uid.as_raw())
+    let pid = credentials.pid.as_raw_nonzero().get().cast_unsigned();
+    Ok((credentials.uid.as_raw(), pid))
 }
 
 /// Whether `password` is `user`'s, asked of `program --verify`, which PAM

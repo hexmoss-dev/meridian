@@ -17,12 +17,13 @@ argon2.workspace = true
 getrandom.workspace = true
 libc.workspace = true
 libpam-sys.workspace = true
+meridian-desktop.workspace = true
 meridian-dirs.workspace = true
 meridian-files.workspace = true
 meridian-log.workspace = true
 meridian-malloc.workspace = true
 meridian-motion.workspace = true
-rustix = { workspace = true, features = ["net", "process"] }
+rustix = { workspace = true, features = ["fs", "net", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
