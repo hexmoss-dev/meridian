@@ -4,7 +4,7 @@ use crate::support;
 use meridian::geometry::Size;
 use meridian::{
     config::BackendKind,
-    control::{Image, KeyAction, Shot, WindowInfo},
+    control::{Image, KeyAction, Request, Response, Shot, Switch, WindowInfo},
 };
 use wayland_client::protocol::wl_output::Transform;
 use wayland_protocols_wlr::layer_shell::v1::client::{
@@ -788,5 +788,197 @@ fn disable_and_reenable_output_while_locked_accepts_new_lock_surface_without_dup
     wait_until(
         || close_to(session.screenshot().pixel(0, 0), BACKGROUND),
         "the desktop back",
+    );
+}
+
+#[test]
+fn locked_session_rejects_toplevel_and_layer_popup_grabs() {
+    let session = Session::start();
+    let mut window = support::xdg::Window::new(session.connect(), "xdg", (200, 200), true);
+    window.listen_pointer();
+    let info = session.wait_window("xdg");
+    session.move_window(info.id, 100, 100);
+    session.settle();
+    session.click(140, 150);
+    let serial = window.last_press_serial().expect("window press serial");
+
+    let mut bar = support::layer_shell::Placed::new(
+        session.connect(),
+        "panel",
+        Layer::Top,
+        support::layer_shell::Asked {
+            size: (200, 32),
+            anchor: Anchor::Top,
+            ..Default::default()
+        },
+    );
+    bar.draw((200, 32));
+    session.settle();
+
+    let locker = Locker::lock(session.connect(), AMBER);
+    locker.wait_locked();
+    wait_shown(&session, rgb(AMBER));
+
+    let app_popup = window.try_grab_popup((10, 10, 20, 20), (80, 60), serial);
+    assert!(
+        window.dismissed(&app_popup),
+        "toplevel popup grab must be dismissed while locked"
+    );
+    let layer_popup = bar.try_grab_popup((80, 60), 0);
+    assert!(
+        bar.popup_done(&layer_popup),
+        "layer popup grab must be dismissed while locked"
+    );
+
+    let mark = locker.heard().mark();
+    session.click(120, 120);
+    locker
+        .heard()
+        .wait_since(mark, "lock surface still receives clicks", |heard| {
+            *heard == Locking::Button
+        });
+}
+
+#[test]
+fn overview_and_switcher_reject_toplevel_popup_grabs() {
+    let session = Session::start();
+    let (_other, _) = session.open_window(Solid::new("other", 0x0000FF));
+    let mut window = support::xdg::Window::new(session.connect(), "xdg", (200, 200), true);
+    window.listen_pointer();
+    let info = session.wait_window("xdg");
+    session.move_window(info.id, 100, 100);
+    session.settle();
+    session.click(140, 150);
+    let serial = window.last_press_serial().expect("window press serial");
+
+    session.request(Request::Overview(Some(Switch::On)));
+    session.settle();
+    let overview_popup = window.try_grab_popup((10, 10, 20, 20), (80, 60), serial);
+    assert!(
+        window.dismissed(&overview_popup),
+        "toplevel popup grab must be dismissed while overview is active"
+    );
+    session.request(Request::Overview(Some(Switch::Off)));
+    session.settle();
+
+    let mut bar = support::layer_shell::Placed::new(
+        session.connect(),
+        "panel",
+        Layer::Top,
+        support::layer_shell::Asked {
+            size: (200, 32),
+            anchor: Anchor::Top,
+            ..Default::default()
+        },
+    );
+    bar.draw((200, 32));
+    session.settle();
+
+    session.key("Alt_L", KeyAction::Press);
+    session.key("Tab", KeyAction::Tap);
+    session.settle();
+    let switcher_popup = window.try_grab_popup((10, 10, 20, 20), (80, 60), serial);
+    assert!(
+        window.dismissed(&switcher_popup),
+        "toplevel popup grab must be dismissed while switcher is open"
+    );
+    let layer_popup = bar.try_grab_popup((80, 60), 0);
+    assert!(
+        bar.popup_done(&layer_popup),
+        "layer popup grab must be dismissed while switcher is open"
+    );
+    session.key("Alt_L", KeyAction::Release);
+    session.settle();
+}
+
+#[test]
+fn locked_session_blocks_activation_foreign_toplevel_and_pick() {
+    let session = Session::start();
+    let (first_client, first) =
+        session.open_window(Solid::new("first", 0xFF0000).size(200, 200).with_input());
+    session.move_window(first.id, 40, 40);
+    let (second_client, second) =
+        session.open_window(Solid::new("second", 0x0000FF).size(200, 200).with_input());
+    session.move_window(second.id, 300, 40);
+    session.settle();
+
+    let Heard::Opened {
+        surface: first_surface,
+        ..
+    } = first_client.heard().wait_for("first opened", |heard| {
+        matches!(heard, Heard::Opened { .. })
+    })
+    else {
+        unreachable!()
+    };
+    let Heard::Opened {
+        surface: second_surface,
+        ..
+    } = second_client.heard().wait_for("second opened", |heard| {
+        matches!(heard, Heard::Opened { .. })
+    })
+    else {
+        unreachable!()
+    };
+
+    session.click(350, 100);
+    let Heard::Pressed { serial, .. } = second_client.heard().wait_for("second pressed", |heard| {
+        matches!(heard, Heard::Pressed { .. })
+    }) else {
+        unreachable!()
+    };
+    let token = support::handoff::token(&second_surface, Some(serial));
+
+    let dock = support::toplevels::Dock::new(session.connect());
+    dock.heard().wait_for("second listed", |heard| {
+        matches!(heard, support::toplevels::Told::Toplevel(t) if t.app_id == "second" && t.states.activated)
+    });
+
+    let locker = Locker::lock(session.connect(), AMBER);
+    locker.wait_locked();
+    wait_shown(&session, rgb(AMBER));
+
+    support::handoff::activate(&first_surface, &token);
+    dock.ask("first", support::toplevels::Ask::Activate);
+    dock.ask("second", support::toplevels::Ask::Minimize);
+    dock.ask("second", support::toplevels::Ask::Maximize);
+    dock.ask("second", support::toplevels::Ask::Close);
+    session.settle();
+
+    let pick_reply = session.ask(Request::PickColor);
+    assert!(
+        matches!(
+            pick_reply.recv_timeout(Duration::from_secs(5)),
+            Ok(Response::Error(_))
+        ),
+        "pick must return an immediate error while locked"
+    );
+
+    let mark = locker.heard().mark();
+    session.click(120, 120);
+    locker.heard().wait_since(
+        mark,
+        "lock surface receives clicks after pick refusal",
+        |heard| *heard == Locking::Button,
+    );
+
+    locker.unlock();
+    session.settle();
+    let after_second = session.window(second.id);
+    assert!(
+        after_second.focused,
+        "second window must keep focus after lock"
+    );
+    assert!(
+        !after_second.minimized,
+        "second window must not be minimized while locked"
+    );
+    assert!(
+        !after_second.maximized,
+        "second window must not be maximized while locked"
+    );
+    assert!(
+        !session.window(first.id).focused,
+        "first window must not steal focus while locked"
     );
 }

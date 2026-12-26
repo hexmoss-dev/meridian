@@ -514,6 +514,10 @@ impl State {
         let Some(id) = self.known_x11(window).and_then(|x11| self.x11_window(&x11)) else {
             return;
         };
+        if self.locked() {
+            self.want_attention(id);
+            return;
+        }
         let from_focused = active.is_some_and(|active| {
             self.focused()
                 .and_then(|id| self.shell.window(id))

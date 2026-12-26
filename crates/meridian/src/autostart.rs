@@ -245,7 +245,7 @@ impl State {
     }
 
     pub(crate) fn autostart_activated_app(&mut self, app_id: &str) -> bool {
-        if app_id.is_empty() {
+        if app_id.is_empty() || self.locked() {
             return false;
         }
         self.autostart.cancel_pending(app_id, Instant::now());

@@ -68,6 +68,10 @@ impl State {
 
     pub(crate) fn grab_menu(&mut self, popup: Popup, serial: Serial) {
         self.seat.dismissed_menus.retain(Popup::alive);
+        if self.locked() || self.switcher_open() {
+            self.dismiss_popup(&popup);
+            return;
+        }
         let Some(parent) = popup.parent() else {
             self.dismiss_popup(&popup);
             return;
@@ -95,6 +99,14 @@ impl State {
             return;
         };
         let layer = self.layer_of(&root).map(|(_, layer)| layer);
+        if self.overview_active()
+            && !layer
+                .as_ref()
+                .is_some_and(|layer| crate::layers::ABOVE.contains(&layer.asked().layer))
+        {
+            self.dismiss_popup(&popup);
+            return;
+        }
         let kept = nested
             && self
                 .open_menus()
