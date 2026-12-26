@@ -313,3 +313,54 @@ fn shard_with_mismatched_counts_or_bytes_is_rejected_without_poisoning() {
         .expect("picture completes");
     assert_eq!(whole.bytes, content);
 }
+
+#[test]
+fn fitting_bounds_huge_budget_without_overflow_or_long_loop() {
+    let started = Instant::now();
+    let fit = fitting(usize::MAX, OVERHEAD_SOME, SHARD_BYTES);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "fitting took {:?}",
+        started.elapsed()
+    );
+    assert!(fit <= MAX_SHARDS * SHARD_BYTES);
+    assert_eq!(fitting(10_000, OVERHEAD_SOME, 0), 0);
+}
+
+#[test]
+fn assembler_bounds_aggregate_incomplete_bytes() {
+    let mut assembler = Assembler::default();
+    let now = Instant::now();
+    let shard = vec![0xAB_u8; SHARD_BYTES];
+    let originals = 30_000_u16;
+    let total_bytes = u32::from(originals) * SHARD_BYTES as u32;
+    // Feed 3 large incomplete pictures (each ~40 MiB); aggregate held bytes
+    // must remain capped at 64 MiB.
+    for number in 0..3_u32 {
+        for index in 0..29_000_u16 {
+            let header = ShardHeader {
+                number,
+                refers_to: None,
+                refines: false,
+                again: false,
+                bytes: total_bytes,
+                index,
+                originals,
+                recovery: 0,
+                told_us: 0,
+                sent_us: 0,
+                after_input: 0,
+            };
+            assert!(assembler.take(&header, &shard, now).unwrap().is_none());
+        }
+    }
+    let held: usize = assembler
+        .coming
+        .values()
+        .map(|coming| coming.shards.len() * coming.shard)
+        .sum();
+    assert!(
+        held <= 64 * 1024 * 1024,
+        "assembler held {held} bytes (> 64 MiB)"
+    );
+}

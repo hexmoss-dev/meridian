@@ -25,6 +25,8 @@ pub const REPAIR: u8 = 11;
 pub const VERSION: u16 = 8;
 pub const CODEC_H265: u32 = 1;
 pub const CODEC_H264: u32 = 2;
+/// Maximum display dimension accepted from a remote peer (16K).
+pub const MAX_DIMENSION: u32 = 16_384;
 
 /// The part of a shard before its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -660,14 +662,22 @@ impl Message {
             1 => Self::AskPassword,
             2 => Self::Password(Zeroizing::new(reader.0.to_vec())),
             3 => Self::WrongPassword { left: reader.u8()? },
-            4 => Self::Accepted(Accepted {
-                codec: reader.u32()?,
-                width: reader.u32()?,
-                height: reader.u32()?,
-                rate: reader.u32()?,
-                turn: reader.u16()?,
-                qualities: reader.u8()? != 0,
-            }),
+            4 => {
+                let codec = reader.u32()?;
+                let width = reader.u32()?;
+                let height = reader.u32()?;
+                if !(1..=MAX_DIMENSION).contains(&width) || !(1..=MAX_DIMENSION).contains(&height) {
+                    return None;
+                }
+                Self::Accepted(Accepted {
+                    codec,
+                    width,
+                    height,
+                    rate: reader.u32()?,
+                    turn: reader.u16()?,
+                    qualities: reader.u8()? != 0,
+                })
+            }
             5 => Self::Bye(readable(reader.0)),
             6 => Self::Shape {
                 look: reader.u64()?,

@@ -26,6 +26,8 @@ const MAX_SHARDS: usize = 32_000;
 /// Pictures still coming at once: past this the oldest is hopeless anyway, and
 /// memory is not the PC's to fill.
 const MAX_COMING: usize = 64;
+/// Aggregate shard payload bytes held across incomplete pictures.
+const MAX_COMING_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShardError {
@@ -64,7 +66,9 @@ fn fitted(bytes: usize, most: usize) -> usize {
 /// shard at most `most` long in a datagram of its own.
 pub fn sent_bytes(bytes: usize, recovery: Recovery, most: usize) -> usize {
     let (originals, recovering) = counts(bytes, recovery, most);
-    (originals + recovering) * (fitted(bytes, most) + SEALING + ShardHeader::SIZE)
+    originals
+        .saturating_add(recovering)
+        .saturating_mul(fitted(bytes, most).saturating_add(SEALING + ShardHeader::SIZE))
 }
 
 /// The bytes of a picture of `bytes` that got through, of which `came` of
@@ -76,7 +80,8 @@ pub fn bytes_through(bytes: usize, came: u16, recovery: Recovery, most: usize) -
     if usize::from(came) >= originals {
         sent_bytes(bytes, recovery, most)
     } else {
-        usize::from(came) * (fitted(bytes, most) + SEALING + ShardHeader::SIZE)
+        usize::from(came)
+            .saturating_mul(fitted(bytes, most).saturating_add(SEALING + ShardHeader::SIZE))
     }
 }
 
@@ -84,14 +89,23 @@ pub fn bytes_through(bytes: usize, came: u16, recovery: Recovery, most: usize) -
 /// `budget`. One just over a whole number of shards can take less than one
 /// just under, its shards each shorter, so every count of them is tried.
 pub fn fitting(budget: usize, recovery: Recovery, most: usize) -> usize {
+    if most == 0 {
+        return 0;
+    }
     let around = SEALING + ShardHeader::SIZE;
-    (1..=budget / most + 1)
+    let max_originals = (budget / most).saturating_add(1).min(MAX_SHARDS);
+    (1..=max_originals)
         .filter_map(|originals| {
-            let (_, recovering) = counts(originals * most, recovery, most);
-            let shard = (budget / (originals + recovering)).saturating_sub(around) & !1;
-            let bytes = originals * shard.min(most);
+            let full = originals.checked_mul(most)?;
+            let (_, recovering) = counts(full, recovery, most);
+            let total = originals.checked_add(recovering)?;
+            if total > MAX_SHARDS {
+                return None;
+            }
+            let shard = (budget / total).saturating_sub(around) & !1;
+            let bytes = originals.checked_mul(shard.min(most))?;
             // Fewer bytes go in fewer shards, as counted for another count.
-            (originals == 1 || bytes > (originals - 1) * most).then_some(bytes)
+            (originals == 1 || bytes > (originals - 1).checked_mul(most)?).then_some(bytes)
         })
         .max()
         .unwrap_or(0)
@@ -143,6 +157,12 @@ struct Coming {
     last: Instant,
 }
 
+impl Coming {
+    fn held_bytes(&self) -> usize {
+        self.shards.len().saturating_mul(self.shard)
+    }
+}
+
 /// A picture whole again.
 #[derive(Debug)]
 pub struct Whole {
@@ -186,6 +206,7 @@ struct Tally {
 #[derive(Default)]
 pub struct Assembler {
     coming: BTreeMap<u32, Coming>,
+    coming_bytes: usize,
     finished: BTreeSet<u32>,
     tallies: BTreeMap<u32, Tally>,
     tallied_before: u32,
@@ -239,8 +260,25 @@ impl Assembler {
         if header.number < self.next || self.finished.contains(&header.number) {
             return Ok(None);
         }
-        if !self.coming.contains_key(&header.number) && self.coming.len() >= MAX_COMING {
-            self.coming.pop_first();
+        let already_have = self
+            .coming
+            .get(&header.number)
+            .is_some_and(|coming| coming.shards.contains_key(&header.index));
+        if !already_have {
+            if !self.coming.contains_key(&header.number) && self.coming.len() >= MAX_COMING {
+                self.pop_oldest_coming();
+            }
+            while self.coming_bytes.saturating_add(shard) > MAX_COMING_BYTES {
+                if self
+                    .coming
+                    .first_key_value()
+                    .is_some_and(|(&oldest, _)| oldest < header.number)
+                {
+                    self.pop_oldest_coming();
+                } else {
+                    return Ok(None);
+                }
+            }
         }
         let coming = self.coming.entry(header.number).or_insert_with(|| Coming {
             refers_to: header.refers_to,
@@ -259,16 +297,18 @@ impl Assembler {
         if !header.again {
             coming.last = now;
         }
-        coming
-            .shards
-            .entry(header.index)
-            .or_insert_with(|| bytes.to_vec());
+        if let std::collections::btree_map::Entry::Vacant(slot) = coming.shards.entry(header.index)
+        {
+            slot.insert(bytes.to_vec());
+            self.coming_bytes = self.coming_bytes.saturating_add(shard);
+        }
         if coming.shards.len() < coming.originals {
             return Ok(None);
         }
         let Some(coming) = self.coming.remove(&header.number) else {
             return Ok(None);
         };
+        self.coming_bytes = self.coming_bytes.saturating_sub(coming.held_bytes());
         let own = coming.shards.range(..header.originals).count();
         self.repaired += (coming.originals - own) as u64;
         self.finished.insert(header.number);
@@ -287,6 +327,12 @@ impl Assembler {
             shards: u16::try_from(coming.shards.len()).unwrap_or(u16::MAX),
             bytes: restored(&coming)?,
         }))
+    }
+
+    fn pop_oldest_coming(&mut self) {
+        if let Some((_, dropped)) = self.coming.pop_first() {
+            self.coming_bytes = self.coming_bytes.saturating_sub(dropped.held_bytes());
+        }
     }
 
     fn tally(&mut self, number: u32, sent: u16) {
@@ -338,6 +384,7 @@ impl Assembler {
             self.given_up += (coming.originals - coming.shards.len()) as u64;
         }
         self.coming = kept;
+        self.coming_bytes = self.coming.values().map(Coming::held_bytes).sum();
         self.finished = self.finished.split_off(&number);
         self.next = self.next.max(number);
     }

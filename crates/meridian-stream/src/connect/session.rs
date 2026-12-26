@@ -5,7 +5,7 @@ use std::{
     os::fd::OwnedFd,
     sync::{
         PoisonError,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, Sender, SyncSender},
     },
     thread,
     time::{Duration, Instant},
@@ -55,6 +55,8 @@ const GOOD_REMEMBERED: usize = 512;
 /// Complete pictures kept waiting on an earlier one: matches `MAX_COMING` in
 /// `net::shards`, bounding reorder memory even while waiting on a repair.
 const MAX_WHOLE: usize = 64;
+/// Bounds messages queued from the network thread to the player thread.
+const MAX_FROM_NETWORK: usize = 64;
 
 pub(super) struct Arrived {
     pub(super) number: u32,
@@ -110,7 +112,7 @@ struct Listening {
     offset_us: i64,
     quickest_ping_us: u64,
     signal: Signal,
-    pictures: Sender<FromNetwork>,
+    pictures: SyncSender<FromNetwork>,
     wake: OwnedFd,
     plain_scratch: Vec<u8>,
     sealed_scratch: Vec<u8>,
@@ -224,9 +226,15 @@ impl Listening {
         }
     }
 
-    fn pass_on(&mut self, arrived: Arrived) {
-        let _ = self.pictures.send(FromNetwork::Picture(arrived));
-        let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
+    fn pass_on(&mut self, arrived: Arrived) -> bool {
+        let sent = self
+            .pictures
+            .try_send(FromNetwork::Picture(arrived))
+            .is_ok();
+        if sent {
+            let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
+        }
+        sent
     }
 
     fn take_shard(&mut self, plain: &[u8], now: Instant) -> Result<(), ConnectError> {
@@ -283,22 +291,26 @@ impl Listening {
             if let Some(arrived) = self.whole.remove(&expected) {
                 let refers_to = self.refers.remove(&expected).flatten();
                 if refers_to.is_none_or(|to| self.good.contains(&to)) {
-                    self.good.insert(expected);
-                    while self.good.len() > GOOD_REMEMBERED {
-                        self.good.pop_first();
+                    let arrival = (!arrived.refines).then(|| Arrival {
+                        number: arrived.number,
+                        first_sent_us: arrived.first_sent_us,
+                        first_came_us: arrived.first_us,
+                        last_came_us: arrived.last_us,
+                        bytes: u32::try_from(arrived.bytes.len()).unwrap_or(u32::MAX),
+                        shards: arrived.shards,
+                    });
+                    if self.pass_on(arrived) {
+                        self.good.insert(expected);
+                        while self.good.len() > GOOD_REMEMBERED {
+                            self.good.pop_first();
+                        }
+                        self.lost = None;
+                        if let Some(arrival) = arrival {
+                            self.last_arrival = Some(arrival);
+                        }
+                    } else {
+                        self.lost = Some(expected);
                     }
-                    self.lost = None;
-                    if !arrived.refines {
-                        self.last_arrival = Some(Arrival {
-                            number: arrived.number,
-                            first_sent_us: arrived.first_sent_us,
-                            first_came_us: arrived.first_us,
-                            last_came_us: arrived.last_us,
-                            bytes: u32::try_from(arrived.bytes.len()).unwrap_or(u32::MAX),
-                            shards: arrived.shards,
-                        });
-                    }
-                    self.pass_on(arrived);
                 }
                 self.expected += 1;
                 if self
@@ -681,8 +693,14 @@ impl Listening {
     }
 
     fn tell_player(&self, what: FromNetwork) {
-        let _ = self.pictures.send(what);
-        let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
+        let sent = if matches!(what, FromNetwork::Accepted(..)) {
+            self.pictures.send(what).is_ok()
+        } else {
+            self.pictures.try_send(what).is_ok()
+        };
+        if sent {
+            let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
+        }
     }
 
     fn input_heard(&self, through: u32, applied: u64) {
@@ -694,12 +712,17 @@ impl Listening {
             .heard(through);
         if let Some(pushed_us) = pushed {
             let applied_us = (applied.cast_signed() - self.offset_us).cast_unsigned();
-            let _ = self.pictures.send(FromNetwork::InputHeard {
-                through,
-                pushed_us,
-                applied_us,
-            });
-            let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
+            if self
+                .pictures
+                .try_send(FromNetwork::InputHeard {
+                    through,
+                    pushed_us,
+                    applied_us,
+                })
+                .is_ok()
+            {
+                let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
+            }
         }
     }
 
@@ -760,7 +783,7 @@ pub(super) fn start_listening(
     kept: Kept,
     wake: OwnedFd,
 ) -> Receiver<FromNetwork> {
-    let (pictures, from_network) = mpsc::channel();
+    let (pictures, from_network) = mpsc::sync_channel(MAX_FROM_NETWORK);
     let speakers = Speakers::start()
         .inspect_err(|error| tracing::warn!("the PC's sound does not play here: {error}"))
         .ok();

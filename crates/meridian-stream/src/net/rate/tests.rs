@@ -450,3 +450,69 @@ fn skipped_pictures_across_a_stall_do_not_collapse_the_rate() {
     }
     assert!(rate.bits() >= START / 2, "{}", rate.bits());
 }
+
+#[test]
+fn extreme_reports_do_not_panic_or_freeze_rate_control() {
+    let start = Instant::now();
+    let mut rate = RateControl::new(START, START * 2, PERIOD, SHARD, start);
+    let mut now = start;
+    // Extreme timestamps and byte counts that trigger overruns and huge
+    // throughput ratios must stay overflow-free and bounded in runtime.
+    let started = Instant::now();
+    for i in 0..4_u32 {
+        let report = Report {
+            good: Some(i),
+            shards_got: u64::from(i + 1) * u64::from(u16::MAX),
+            shards_lost: 0,
+            shards_given_up: 0,
+            arrival: Some(Arrival {
+                number: i,
+                first_sent_us: if i == 0 { 10 } else { 0 },
+                first_came_us: if i == 0 { 0 } else { i64::MAX as u64 },
+                last_came_us: (i64::MAX as u64) + u64::from(i),
+                bytes: u32::MAX,
+                shards: u16::MAX,
+            }),
+            ..Report::default()
+        };
+        now += Duration::from_micros(1);
+        rate.report(&report, now);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "rate control took {:?}",
+        started.elapsed()
+    );
+    assert!(rate.bits() <= START * 2);
+}
+
+#[test]
+fn repeated_timestamp_reports_bound_history_deques() {
+    let now = Instant::now();
+    let mut rate = RateControl::new(START, START * 2, PERIOD, SHARD, now);
+    for i in 0..1_000_u32 {
+        let report = Report {
+            good: Some(i),
+            shards_got: u64::from(i) + 1,
+            arrival: Some(Arrival {
+                number: i,
+                first_sent_us: 1_000_000,
+                first_came_us: 5_000_000 + u64::from(i) * 10_000,
+                last_came_us: 5_000_500 + u64::from(i) * 10_000,
+                bytes: 8_000,
+                shards: 8,
+            }),
+            ..Report::default()
+        };
+        // Keep `last_came_us` monotonic within the 250 ms window or constant
+        // on `losses`/`delays` by not advancing `now`.
+        let mut pinned = report;
+        if let Some(arrival) = &mut pinned.arrival {
+            arrival.last_came_us = 6_000_000;
+        }
+        rate.report(&pinned, now);
+    }
+    assert!(rate.delays.len() <= 512, "delays: {}", rate.delays.len());
+    assert!(rate.through.len() <= 512, "through: {}", rate.through.len());
+    assert!(rate.losses.len() <= 512, "losses: {}", rate.losses.len());
+}

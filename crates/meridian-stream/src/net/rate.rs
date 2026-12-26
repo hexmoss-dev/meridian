@@ -42,6 +42,8 @@ const NEAR_OVER: f64 = 1.1;
 const CUT_REMEMBERED_FOR: Duration = Duration::from_secs(5);
 const SHORTEST_FOR: Duration = Duration::from_secs(10);
 const MIN_BITS: u64 = 250_000;
+/// Bounds per-peer rate-history queues against repeated timestamps.
+const MAX_RATE_SAMPLES: usize = 512;
 
 const TELL_UNDER: f64 = 0.92;
 const TELL_OVER: f64 = 1.15;
@@ -142,7 +144,7 @@ impl RateControl {
 
     fn cut_to(&mut self, bits: u64, took: u64, now: Instant) {
         if bits < self.bits {
-            self.bits = bits.max(MIN_BITS);
+            self.bits = bits.clamp(MIN_BITS.min(self.most), self.most);
             self.cut = Some((now, took));
             self.last_rise = now;
         }
@@ -175,7 +177,7 @@ impl RateControl {
     }
 
     fn arrived(&mut self, arrival: &Arrival, now: Instant) {
-        let delay = arrival.first_came_us.cast_signed() - arrival.first_sent_us.cast_signed();
+        let delay = signed_delta(arrival.first_came_us, arrival.first_sent_us);
         while self
             .delays
             .front()
@@ -187,11 +189,13 @@ impl RateControl {
             self.delays.pop_back();
         }
         self.delays.push_back((now, delay));
-        let queued = delay - self.delays.front().map_or(delay, |(_, shortest)| *shortest);
-        let busy = arrival
-            .last_came_us
-            .saturating_sub(arrival.first_came_us)
-            .cast_signed();
+        while self.delays.len() > MAX_RATE_SAMPLES {
+            self.delays.pop_front();
+        }
+        let queued =
+            delay.saturating_sub(self.delays.front().map_or(delay, |(_, shortest)| *shortest));
+        let busy = i64::try_from(arrival.last_came_us.saturating_sub(arrival.first_came_us))
+            .unwrap_or(i64::MAX);
 
         let queue_limit = (self.period_us / 2).max(QUEUE_CUT_FLOOR_US);
         let span_limit = self.period_us.max(QUEUE_CUT_FLOOR_US * 3 / 2);
@@ -202,47 +206,15 @@ impl RateControl {
         let draining_burst = self
             .last_came_us
             .is_some_and(|prev| arrival.last_came_us.saturating_sub(prev) < period_u64 / 2)
-            && queued < self.last_queued_us - 1_000
+            && queued < self.last_queued_us.saturating_sub(1_000)
             && busy < self.period_us;
         self.last_came_us = Some(arrival.last_came_us);
         self.last_queued_us = queued;
-        let queued_up = queued > queue_limit || queued + busy > span_limit;
+        let queued_up = queued > queue_limit || queued.saturating_add(busy) > span_limit;
         let overran = queued_up && !draining_burst;
         self.queueing = queued_up;
         if overran {
-            let gap_limit = period_u64 * 3;
-            if let Some(&(prev_num, prev_sent, prev_came, _)) = self.through.back() {
-                if arrival.number == prev_num.saturating_add(1)
-                    && arrival.first_sent_us.saturating_sub(prev_sent) > gap_limit
-                {
-                    self.through.clear();
-                    self.overruns = 0;
-                } else if arrival.number > prev_num.saturating_add(1)
-                    && arrival.first_came_us.saturating_sub(prev_came) > gap_limit
-                {
-                    self.through.clear();
-                }
-            }
-            let sent = shards::bytes_through(
-                arrival.bytes as usize,
-                arrival.shards,
-                self.overhead(),
-                self.shard,
-            );
-            self.through.push_back((
-                arrival.number,
-                arrival.first_sent_us,
-                arrival.last_came_us,
-                u32::try_from(sent).unwrap_or(u32::MAX),
-            ));
-            let over = u64::try_from(GOT_THROUGH_OVER.as_micros()).unwrap_or(u64::MAX);
-            while self
-                .through
-                .front()
-                .is_some_and(|&(_, _, came, _)| arrival.last_came_us.saturating_sub(came) > over)
-            {
-                self.through.pop_front();
-            }
+            self.record_overrun(arrival, period_u64);
         } else {
             self.through.clear();
         }
@@ -250,7 +222,7 @@ impl RateControl {
             return;
         }
         if overran {
-            self.overruns += 1;
+            self.overruns = self.overruns.saturating_add(1);
             if self.overruns >= OVERRUNS_TO_CUT {
                 self.overruns = 0;
                 if let Some(through) = self.got_through() {
@@ -271,28 +243,71 @@ impl RateControl {
         }
     }
 
-    fn pictures_going_in(&self, sent: u64) -> u64 {
-        let period_us = self.period_us.unsigned_abs();
-        let budget = sent * period_us / 8 / 1_000_000;
-        let picture = shards::fitting(
-            usize::try_from(budget).unwrap_or(usize::MAX),
+    fn record_overrun(&mut self, arrival: &Arrival, period_u64: u64) {
+        let gap_limit = period_u64.saturating_mul(3);
+        if let Some(&(prev_num, prev_sent, prev_came, _)) = self.through.back() {
+            if arrival.number == prev_num.saturating_add(1)
+                && arrival.first_sent_us.saturating_sub(prev_sent) > gap_limit
+            {
+                self.through.clear();
+                self.overruns = 0;
+            } else if arrival.number > prev_num.saturating_add(1)
+                && arrival.first_came_us.saturating_sub(prev_came) > gap_limit
+            {
+                self.through.clear();
+            }
+        }
+        let sent = shards::bytes_through(
+            arrival.bytes as usize,
+            arrival.shards,
             self.overhead(),
             self.shard,
         );
-        picture as u64 * 8 * 1_000_000 / period_us
+        self.through.push_back((
+            arrival.number,
+            arrival.first_sent_us,
+            arrival.last_came_us,
+            u32::try_from(sent).unwrap_or(u32::MAX),
+        ));
+        let over = u64::try_from(GOT_THROUGH_OVER.as_micros()).unwrap_or(u64::MAX);
+        while self
+            .through
+            .front()
+            .is_some_and(|&(_, _, came, _)| arrival.last_came_us.saturating_sub(came) > over)
+        {
+            self.through.pop_front();
+        }
+        while self.through.len() > MAX_RATE_SAMPLES {
+            self.through.pop_front();
+        }
+    }
+
+    fn pictures_going_in(&self, sent: u64) -> u64 {
+        let period_us = u128::from(self.period_us.unsigned_abs());
+        let max_picture = u128::from(self.most).saturating_mul(period_us) / 8 / 1_000_000;
+        let max_budget = usize::try_from(max_picture)
+            .ok()
+            .map_or(usize::MAX, |bytes| {
+                shards::sent_bytes(bytes.saturating_add(1), self.overhead(), self.shard)
+                    .saturating_mul(2)
+            });
+        let budget = (u128::from(sent).saturating_mul(period_us) / 8 / 1_000_000)
+            .min(max_budget as u128) as usize;
+        let picture = shards::fitting(budget, self.overhead(), self.shard);
+        u64::try_from((picture as u128) * 8 * 1_000_000 / period_us).unwrap_or(u64::MAX)
     }
 
     fn got_through(&self) -> Option<u64> {
         let &(_, _, from, _) = self.through.front()?;
         let &(_, _, to, _) = self.through.back()?;
-        let took = to.checked_sub(from).filter(|took| *took > 0)?;
-        let bytes: u64 = self
+        let took = u128::from(to.checked_sub(from).filter(|took| *took > 0)?);
+        let bytes: u128 = self
             .through
             .iter()
             .skip(1)
-            .map(|&(_, _, _, bytes)| u64::from(bytes))
+            .map(|&(_, _, _, bytes)| u128::from(bytes))
             .sum();
-        Some(bytes * 8 * 1_000_000 / took)
+        Some(u64::try_from(bytes * 8 * 1_000_000 / took).unwrap_or(u64::MAX))
     }
 
     fn rise(&mut self, bytes: u32, now: Instant) {
@@ -312,10 +327,10 @@ impl RateControl {
             bits >= took * NEAR_UNDER && bits <= took * NEAR_OVER && carried <= took * NEAR_OVER
         });
         let raised = match near {
-            Some((_, took)) => self.bits + (took as f64 * RISE_NEAR) as u64,
+            Some((_, took)) => self.bits.saturating_add((took as f64 * RISE_NEAR) as u64),
             None => (self.bits as f64 * RISE_FAR) as u64,
         };
-        self.bits = (raised + 1).min(self.most);
+        self.bits = raised.saturating_add(1).min(self.most);
     }
 
     fn count_losses(&mut self, report: &Report, now: Instant) {
@@ -336,11 +351,14 @@ impl RateControl {
         {
             self.losses.pop_front();
         }
+        while self.losses.len() > MAX_RATE_SAMPLES {
+            self.losses.pop_front();
+        }
         let (got_lately, lost_lately) = self
             .losses
             .iter()
-            .fold((0, 0), |(got, lost), (_, more, less)| {
-                (got + more, lost + less)
+            .fold((0_u64, 0_u64), |(got, lost), (_, more, less)| {
+                (got.saturating_add(*more), lost.saturating_add(*less))
             });
         self.lossy = share(lost_lately, got_lately) > SHARDS_LOST_MANY;
         if share(given_up, got) > SHARDS_GIVEN_UP_TOO_MANY {
@@ -349,11 +367,17 @@ impl RateControl {
     }
 }
 
+fn signed_delta(after: u64, before: u64) -> i64 {
+    let fallback = if after >= before { i64::MAX } else { i64::MIN };
+    i64::try_from(i128::from(after) - i128::from(before)).unwrap_or(fallback)
+}
+
 fn share(part: u64, rest: u64) -> f32 {
-    if part + rest == 0 {
+    let total = part.saturating_add(rest);
+    if total == 0 {
         0.0
     } else {
-        part as f32 / (part + rest) as f32
+        part as f32 / total as f32
     }
 }
 

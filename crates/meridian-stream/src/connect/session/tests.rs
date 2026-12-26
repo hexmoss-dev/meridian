@@ -17,7 +17,7 @@ fn test_listening() -> (Listening, Receiver<FromNetwork>, UdpSocket) {
     let (told, _from_pc) = PeerEvents::for_test();
     let (_pads_tx, pads) = mpsc::channel();
     let (_said_tx, said) = mpsc::channel();
-    let (pictures, from_network) = mpsc::channel();
+    let (pictures, from_network) = mpsc::sync_channel(MAX_FROM_NETWORK);
     let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("wake eventfd");
     let listening = Listening {
         link,
@@ -173,4 +173,22 @@ fn report_and_send_reuse_scratch_buffers_across_frames() {
     assert_eq!(listening.plain_scratch.capacity(), plain_cap);
     assert_eq!(listening.sealed_scratch.as_ptr(), sealed_ptr);
     assert_eq!(listening.sealed_scratch.capacity(), sealed_cap);
+}
+
+#[test]
+fn full_player_channel_drops_new_pictures_and_marks_lost() {
+    let (mut listening, _rx, _peer) = test_listening();
+    let now = Instant::now();
+    // Fill the bounded channel without draining on the player side.
+    for number in 0..(MAX_FROM_NETWORK as u32 + 5) {
+        let shard = single_shard(number, None);
+        listening
+            .take_shard(&shard, now)
+            .expect("take_shard succeeds");
+        listening.advance(now).expect("advance succeeds");
+    }
+    assert!(
+        listening.lost.is_some(),
+        "overflowing from_network must mark picture lost instead of blocking"
+    );
 }
