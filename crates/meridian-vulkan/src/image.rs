@@ -83,11 +83,14 @@ impl Ycbcr {
     ) -> Option<Self> {
         let midpoint = features.contains(vk::FormatFeatureFlags2::MIDPOINT_CHROMA_SAMPLES);
         let cosited = features.contains(vk::FormatFeatureFlags2::COSITED_CHROMA_SAMPLES);
+        let linear = features.contains(
+            vk::FormatFeatureFlags2::SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER
+                | vk::FormatFeatureFlags2::SAMPLED_IMAGE_FILTER_LINEAR,
+        );
         (midpoint || cosited).then_some(Self {
             format,
             encoding,
-            linear: features
-                .contains(vk::FormatFeatureFlags2::SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER),
+            linear,
             midpoint,
         })
     }

@@ -531,3 +531,131 @@ fn upload_batches_groups_distinct_textures_and_splits_repeat_targets() {
         vec![0..3, 3..5]
     );
 }
+
+#[test]
+fn renderer_drop_does_not_race_concurrent_queue_submits() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
+    let worker_device = Arc::clone(&device);
+    let worker = std::thread::spawn(move || {
+        let timeline = crate::Timeline::new(&worker_device).expect("worker timeline");
+        let commands =
+            crate::Commands::new(&worker_device, worker_device.graphics, &timeline).expect("cmds");
+        while !worker_stop.load(Ordering::Relaxed) {
+            commands.begin().expect("begin");
+            commands.submit(&[], &[]).expect("submit");
+            commands.wait(None).expect("wait");
+        }
+    });
+
+    for _ in 0..24 {
+        let mut renderer = Renderer::new(&device).expect("a renderer");
+        let target = renderer
+            .create_texture(ABGR, (8, 8), "drop-race")
+            .expect("a target");
+        let mut frame = renderer.frame(&target, (8, 8)).expect("a frame");
+        frame.solid(
+            [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+            &[[0.0, 0.0, 8.0, 8.0]],
+            [0.5; 4],
+            false,
+        );
+        frame.finish().expect("finish");
+        renderer.flush().expect("flush");
+        drop(renderer);
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    worker.join().expect("worker joined");
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn split_effect_defers_conversion_until_finish() {
+    const R8: u32 = u32::from_le_bytes(*b"R8  ");
+    const GR88: u32 = u32::from_le_bytes(*b"GR88");
+    const NV12: u32 = u32::from_le_bytes(*b"NV12");
+    const TEST_TEX: crate::Shader = crate::Shader {
+        name: "test-split-effect",
+        spirv: include_bytes!("../../shaders/texture.frag.spv"),
+        sampled: true,
+        second: false,
+        params: 0,
+    };
+
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    renderer.register(&TEST_TEX).expect("register shader");
+    let luma = renderer
+        .create_texture(R8, (8, 8), "split-luma")
+        .expect("luma");
+    let chroma = renderer
+        .create_texture(GR88, (4, 4), "split-chroma")
+        .expect("chroma");
+    let split = super::Texture(Arc::new(super::TextureInner {
+        counted: renderer.held.count("split test", 0),
+        storage: super::Storage::Split {
+            format: crate::format_of(NV12).expect("NV12 format"),
+            luma,
+            chroma,
+            block: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        },
+        y_inverted: false,
+    }));
+    let target = renderer
+        .create_texture(ABGR, (8, 8), "split-target")
+        .expect("target");
+    let standard = crate::Standard {
+        matrix: [[2.0 / 8.0, 0.0], [0.0, 2.0 / 8.0], [-1.0, -1.0]],
+        tex_matrix: [[1.0 / 8.0, 0.0], [0.0, 1.0 / 8.0], [0.0, 0.0]],
+        alpha: 1.0,
+        ..crate::Standard::default()
+    };
+
+    // Recording an effect on a split YUV texture and dropping Frame without
+    // finishing must not record or submit any GPU work.
+    {
+        let mut frame = renderer.frame(&target, (8, 8)).expect("dropped frame");
+        frame
+            .effect(
+                &TEST_TEX,
+                &(),
+                Some(&split),
+                standard,
+                &[[0.0, 0.0, 8.0, 8.0]],
+                false,
+            )
+            .expect("effect recorded");
+    }
+    assert!(
+        renderer.open.is_none(),
+        "dropping an unfinished Frame must not leave a recorded split pass open"
+    );
+    assert_eq!(
+        renderer.timeline.last(),
+        0,
+        "dropping an unfinished Frame must not submit GPU work"
+    );
+
+    // Finishing the frame executes the deferred split conversion and effect cleanly.
+    let mut frame = renderer.frame(&target, (8, 8)).expect("finished frame");
+    frame
+        .effect(
+            &TEST_TEX,
+            &(),
+            Some(&split),
+            standard,
+            &[[0.0, 0.0, 8.0, 8.0]],
+            false,
+        )
+        .expect("effect recorded");
+    frame.finish().expect("finish");
+    renderer.flush().expect("flush");
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
