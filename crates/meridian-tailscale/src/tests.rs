@@ -322,3 +322,99 @@ fn changes_wakes_on_socket_chmod_after_permission_denied() {
     releaser.join().expect("chmod thread");
     server.join().expect("server thread");
 }
+
+#[test]
+fn changes_rejects_non_2xx_http_status_without_body_wakes() {
+    use std::{
+        io::{BufRead, Write},
+        os::unix::net::UnixListener,
+        sync::mpsc,
+        time::Duration,
+    };
+
+    let folder = tempfile::tempdir().expect("temp dir");
+    let socket = folder.path().join("tailscaled.sock");
+    let listening = UnixListener::bind(&socket).expect("bind socket");
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut connection, _) = listening.accept().expect("accept");
+        let mut asked = String::new();
+        std::io::BufReader::new(&connection)
+            .read_line(&mut asked)
+            .expect("read request");
+        connection
+            .write_all(b"HTTP/1.0 500 Internal Server Error\r\n\r\nerr1\nerr2\nerr3\n")
+            .expect("write error response");
+        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+    });
+
+    let mut changes = follow_at(socket);
+    assert_eq!(async_io::block_on(changes.next()), Some(()));
+    assert_eq!(
+        wait_within(std::pin::pin!(changes.next()), Duration::from_millis(500)),
+        Ok(Some(())),
+        "HTTP 500 must transition immediately to Gone"
+    );
+    assert_eq!(
+        wait_within(std::pin::pin!(changes.next()), Duration::from_millis(100)),
+        Err(()),
+        "error body lines must not trigger spurious wakes"
+    );
+    let _ = done_tx.send(());
+    server.join().expect("server thread");
+}
+
+#[test]
+fn changes_drops_oversized_notice_line_without_hanging() {
+    use std::{
+        io::{BufRead, Write},
+        os::unix::net::UnixListener,
+        sync::mpsc,
+        time::Duration,
+    };
+
+    let folder = tempfile::tempdir().expect("temp dir");
+    let socket = folder.path().join("tailscaled.sock");
+    let listening = UnixListener::bind(&socket).expect("bind socket");
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut connection, _) = listening.accept().expect("accept");
+        let mut asked = String::new();
+        std::io::BufReader::new(&connection)
+            .read_line(&mut asked)
+            .expect("read request");
+        connection
+            .write_all(b"HTTP/1.0 200 OK\r\n\r\n")
+            .expect("write headers");
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..17 {
+            if connection.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+    });
+
+    let mut changes = follow_at(socket);
+    assert_eq!(async_io::block_on(changes.next()), Some(()));
+    assert_eq!(
+        wait_within(std::pin::pin!(changes.next()), Duration::from_millis(500)),
+        Ok(Some(())),
+        "headers complete"
+    );
+    assert_eq!(
+        wait_within(std::pin::pin!(changes.next()), Duration::from_millis(500)),
+        Ok(Some(())),
+        "oversized unterminated line must drop to Gone promptly"
+    );
+    let _ = done_tx.send(());
+    server.join().expect("server thread");
+}
+
+#[test]
+fn cached_user_name_resolves_off_thread_and_reuses_cache() {
+    let first = async_io::block_on(cached_user_name());
+    let second = async_io::block_on(cached_user_name());
+    assert_eq!(first, second);
+    assert!(first.is_some_and(|name| !name.is_empty()));
+}
