@@ -580,15 +580,24 @@ fn register_background(socket: Option<&Path>, entry: &DesktopEntry, mode: Startu
     let (Some(socket), Some(mode_name)) = (socket, mode.as_key_value()) else {
         return;
     };
+    let app_id = entry.app_id();
     let wm_class = entry.startup_wm_class();
+    let wm_class_word = wm_class.as_deref().unwrap_or("-");
+    if !valid_control_word(app_id) || !valid_control_word(wm_class_word) {
+        warn!(
+            "skipping autostart background registration for {}: control character in desktop entry field",
+            entry.path().display()
+        );
+        return;
+    }
     tell_compositor(
         socket,
         &[
             "autostart-background",
             "register",
             mode_name,
-            entry.app_id(),
-            wm_class.as_deref().unwrap_or("-"),
+            app_id,
+            wm_class_word,
             "0",
             "-",
         ],
@@ -605,16 +614,19 @@ fn attach_background(
     let Some(socket) = socket.filter(|_| mode != StartupWindowMode::Normal) else {
         return;
     };
+    let app_id = entry.app_id();
+    let scope_word = scope.unwrap_or("-");
+    if !valid_control_word(app_id) || !valid_control_word(scope_word) {
+        warn!(
+            "skipping autostart background attach for {}: control character in desktop entry or scope",
+            entry.path().display()
+        );
+        return;
+    }
     let pid = pid.to_string();
     tell_compositor(
         socket,
-        &[
-            "autostart-background",
-            "attach",
-            entry.app_id(),
-            &pid,
-            scope.unwrap_or("-"),
-        ],
+        &["autostart-background", "attach", app_id, &pid, scope_word],
     );
 }
 
@@ -628,7 +640,15 @@ fn control_socket_in(environment: &[(String, Option<String>)]) -> Option<PathBuf
         .map(PathBuf::from)
 }
 
+fn valid_control_word(word: &str) -> bool {
+    !word.is_empty() && !word.chars().any(char::is_control)
+}
+
 fn tell_compositor(socket: &Path, words: &[&str]) {
+    if words.is_empty() || words.iter().any(|word| !valid_control_word(word)) {
+        warn!("autostart compositor registration skipped: invalid control word");
+        return;
+    }
     let timeout = Some(std::time::Duration::from_secs(1));
     let line = format!("{}\n", words.join("\u{1f}"));
     let sent = UnixStream::connect(socket).and_then(|mut stream| {

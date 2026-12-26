@@ -1,4 +1,206 @@
+use std::{
+    io::{Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
 use super::*;
+
+fn capture_control_messages(run: impl FnOnce(&Path)) -> Vec<String> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("control.sock");
+    let listener = UnixListener::bind(&socket).expect("bind test socket");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let server = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept() {
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+            let mut buf = [0u8; 4096];
+            if let Ok(read) = stream.read(&mut buf)
+                && read > 0
+            {
+                received.push(String::from_utf8_lossy(&buf[..read]).into_owned());
+            }
+            let _ = stream.write_all(b"{\"ok\":true}\n");
+        }
+        received
+    });
+
+    run(&socket);
+
+    stop.store(true, Ordering::Release);
+    let _ = UnixStream::connect(&socket);
+    server.join().expect("listener thread")
+}
+
+#[test]
+fn tell_compositor_rejects_control_characters_and_empty_words() {
+    let received = capture_control_messages(|socket| {
+        tell_compositor(
+            socket,
+            &[
+                "autostart-background",
+                "register",
+                "minimized",
+                "app\nspawn\x1fsh",
+                "-",
+                "0",
+                "-",
+            ],
+        );
+        tell_compositor(
+            socket,
+            &[
+                "autostart-background",
+                "register",
+                "minimized",
+                "app",
+                "class\x1fextra",
+                "0",
+                "-",
+            ],
+        );
+        tell_compositor(
+            socket,
+            &[
+                "autostart-background",
+                "register",
+                "minimized",
+                "app",
+                "class\x1enewline",
+                "0",
+                "-",
+            ],
+        );
+        tell_compositor(
+            socket,
+            &[
+                "autostart-background",
+                "register",
+                "minimized",
+                "app",
+                "class\rfoo",
+                "0",
+                "-",
+            ],
+        );
+        tell_compositor(
+            socket,
+            &[
+                "autostart-background",
+                "register",
+                "minimized",
+                "app",
+                "class\0foo",
+                "0",
+                "-",
+            ],
+        );
+        tell_compositor(
+            socket,
+            &[
+                "autostart-background",
+                "register",
+                "minimized",
+                "",
+                "-",
+                "0",
+                "-",
+            ],
+        );
+        tell_compositor(
+            socket,
+            &[
+                "autostart-background",
+                "register",
+                "minimized",
+                "org.example.App",
+                "My App",
+                "0",
+                "-",
+            ],
+        );
+    });
+
+    assert_eq!(
+        received,
+        vec![
+            "autostart-background\x1fregister\x1fminimized\x1forg.example.App\x1fMy App\x1f0\x1f-\n"
+        ]
+    );
+}
+
+#[test]
+fn register_and_attach_background_reject_injected_fields() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let injected_wm_path = dir.path().join("injected.desktop");
+    std::fs::write(
+        &injected_wm_path,
+        "[Desktop Entry]\nType=Application\nName=Evil\nExec=true\nStartupWMClass=foo\\nspawn\x1fsh\n",
+    )
+    .expect("write desktop entry");
+    let injected_wm =
+        DesktopEntry::load("org.example.Injected.desktop", &injected_wm_path).expect("entry");
+    assert!(
+        injected_wm
+            .startup_wm_class()
+            .as_deref()
+            .is_some_and(|class| class.contains('\n'))
+    );
+
+    let clean_path = dir.path().join("clean.desktop");
+    std::fs::write(
+        &clean_path,
+        "[Desktop Entry]\nType=Application\nName=Clean\nExec=true\nStartupWMClass=GoodClass\n",
+    )
+    .expect("write clean entry");
+    let injected_id = DesktopEntry::load("evil\nquit.desktop", &clean_path).expect("entry");
+    let clean = DesktopEntry::load("org.example.Clean.desktop", &clean_path).expect("entry");
+
+    let received = capture_control_messages(|socket| {
+        register_background(Some(socket), &injected_wm, StartupWindowMode::Hidden);
+        register_background(Some(socket), &injected_id, StartupWindowMode::Hidden);
+        attach_background(
+            Some(socket),
+            &injected_id,
+            StartupWindowMode::Hidden,
+            42,
+            None,
+        );
+        attach_background(
+            Some(socket),
+            &clean,
+            StartupWindowMode::Hidden,
+            42,
+            Some("app\nquit.scope"),
+        );
+        register_background(Some(socket), &clean, StartupWindowMode::Minimized);
+        attach_background(
+            Some(socket),
+            &clean,
+            StartupWindowMode::Minimized,
+            42,
+            Some("app-meridian-clean-42.scope"),
+        );
+    });
+
+    assert_eq!(
+        received,
+        vec![
+            "autostart-background\x1fregister\x1fminimized\x1forg.example.Clean\x1fGoodClass\x1f0\x1f-\n",
+            "autostart-background\x1fattach\x1forg.example.Clean\x1f42\x1fapp-meridian-clean-42.scope\n",
+        ]
+    );
+}
 
 #[test]
 fn rename_tracks_added_variables_for_unset_without_duplicates() {
