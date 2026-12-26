@@ -84,3 +84,38 @@ fn machine_read_rejects_oversized_file() {
     fs::write(&file, oversized).unwrap();
     assert_eq!(Machine::read(file), None);
 }
+
+#[test]
+fn machines_in_skips_dotfiles_and_temp_staging_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let kept = Machine::new(
+        file_of(directory.path(), List::Pcs, "deadbeef"),
+        "Workstation",
+        "10.0.0.2",
+    );
+    kept.keep().unwrap();
+    let pcs_dir = directory.path().join(List::Pcs.directory());
+    fs::write(
+        pcs_dir.join(".deadbeef.1234.0.tmp"),
+        "Workstation\n10.0.0.2\n",
+    )
+    .unwrap();
+    fs::write(pcs_dir.join("stale.tmp"), "Stale\n10.0.0.3\n").unwrap();
+
+    let found = machines_in(directory.path(), List::Pcs);
+    assert_eq!(found, [kept]);
+}
+
+#[test]
+fn machine_read_sanitizes_control_characters_in_name_and_address() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = file_of(directory.path(), List::Pcs, "beef");
+    make_private_directory(file.parent().unwrap()).unwrap();
+    let long_prefix = "A".repeat(NAME_LENGTH + 20);
+    fs::write(&file, format!("{long_prefix}\x07\x1b\n 10.0.0.9\x07 \n")).unwrap();
+
+    let read_back = Machine::read(file).unwrap();
+    assert_eq!(read_back.name.chars().count(), NAME_LENGTH);
+    assert!(read_back.name.chars().all(|ch| !ch.is_control()));
+    assert_eq!(read_back.address, "10.0.0.9");
+}
