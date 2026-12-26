@@ -28,8 +28,8 @@ use zbus::{
 use self::{
     item::{Caller, DBUSMENU, Described, Icon, Item, Owner, describe, key, menu_items},
     watcher::{
-        ITEM, ITEM_PATH, MAX_ITEMS, MAX_ITEMS_PER_SENDER, Served, WATCHER, WATCHER_PATH, caller_of,
-        follow_item, send_token, serve, tell_tray_add, tell_tray_remove,
+        ITEM, MAX_ITEMS, MAX_ITEMS_PER_SENDER, Served, WATCHER, WATCHER_PATH, caller_of,
+        follow_item, parse_item, send_token, serve, tell_tray_add, tell_tray_remove,
     },
 };
 #[cfg(test)]
@@ -38,7 +38,7 @@ use self::{
         LARGEST_PIXMAP, MAX_MENU_DEPTH, MAX_MENU_ITEMS, MAX_TEXT_BYTES, described_items, icon_of,
         pixels_of, tooltip_of, without_mnemonics,
     },
-    watcher::refusal,
+    watcher::{item_owner_matches, refusal, reserve_registration},
 };
 use super::{
     Bars, Message, Spot,
@@ -60,7 +60,8 @@ const BEHIND_BUTTON: f32 = 24.0;
 #[derive(Debug, Clone)]
 pub(super) enum Event {
     Registered(String, String),
-    Read(u64, String, Caller, Described),
+    Read(u64, u64, String, Caller, Described),
+    ReadFailed(u64, String),
     OwnerChanged(String, String),
     Changed(String),
     Gone(String),
@@ -210,9 +211,10 @@ impl Bars {
     pub(super) fn tray_heard(&mut self, event: Event) {
         match event {
             Event::Registered(sender, registered) => self.register(&sender, &registered),
-            Event::Read(generation, key, caller, described) => {
-                self.described(generation, &key, caller, described);
+            Event::Read(owner_generation, read_generation, key, caller, described) => {
+                self.described(owner_generation, read_generation, &key, caller, described);
             }
+            Event::ReadFailed(read_generation, key) => self.read_failed(read_generation, &key),
             Event::OwnerChanged(key, owner) => self.owner_changed(&key, owner),
             Event::Changed(key) => self.read_icon(&key),
             Event::Gone(key) => self.icon_gone(&key),
@@ -251,21 +253,27 @@ impl Bars {
     }
 
     fn register(&mut self, sender: &str, registered: &str) {
-        let (service, path) = if registered.starts_with('/') {
-            (sender.to_owned(), registered.to_owned())
-        } else {
-            (registered.to_owned(), ITEM_PATH.to_owned())
-        };
-        let key = key(&service, &path);
-        let Some(connection) = self.tray.connection() else {
+        let Ok((service, path)) = parse_item(sender, registered) else {
             return;
         };
+        let key = key(&service, &path);
         if self.tray.item(&key).is_some() {
             return;
         }
+        let Some(connection) = self.tray.connection() else {
+            self.tray
+                .registered
+                .borrow_mut()
+                .retain(|(kept, _)| kept != &key);
+            return;
+        };
         // Registrations answered before the first of them is taken.
         if self.tray.items.len() >= MAX_ITEMS {
             tracing::debug!("{key} is not shown: the tray holds {MAX_ITEMS} icons");
+            self.tray
+                .registered
+                .borrow_mut()
+                .retain(|(kept, _)| kept != &key);
             return;
         }
         if self
@@ -279,6 +287,10 @@ impl Bars {
             tracing::debug!(
                 "{key} is not shown: {sender} holds {MAX_ITEMS_PER_SENDER} icons already"
             );
+            self.tray
+                .registered
+                .borrow_mut()
+                .retain(|(kept, _)| kept != &key);
             return;
         }
         let told = self.sender.clone();
@@ -294,15 +306,20 @@ impl Bars {
             path,
             owner: initial_owner,
             owner_generation: 0,
+            read_generation: 0,
+            reading: false,
+            reread: false,
             app: Owner::Unasked,
             described: Described::default(),
             face: None,
             _following: following,
         });
-        self.tray
-            .registered
-            .borrow_mut()
-            .push((key.clone(), sender.to_owned()));
+        {
+            let mut registered = self.tray.registered.borrow_mut();
+            if !registered.iter().any(|(existing, _)| existing == &key) {
+                registered.push((key.clone(), sender.to_owned()));
+            }
+        }
         self.tray.emit("StatusNotifierItemRegistered", &key);
         self.read_icon(&key);
     }
@@ -319,20 +336,18 @@ impl Bars {
         }
     }
 
-    fn read_icon(&self, key: &str) {
-        let (Some(connection), Some(dbus), Some(item)) = (
-            self.tray.connection(),
-            self.tray.dbus_proxy(),
-            self.tray.item(key),
-        ) else {
+    fn read_icon(&mut self, key: &str) {
+        let (Some(connection), Some(dbus)) = (self.tray.connection(), self.tray.dbus_proxy())
+        else {
             return;
         };
-        let (service, path, known, generation) = (
-            item.service.clone(),
-            item.path.clone(),
-            item.app.clone(),
-            item.owner_generation,
-        );
+        let Some(item) = self.tray.items.iter_mut().find(|item| item.key() == key) else {
+            return;
+        };
+        let Some((owner_generation, read_generation)) = item.begin_read() else {
+            return;
+        };
+        let (service, path, known) = (item.service.clone(), item.path.clone(), item.app.clone());
         let theme = config::get::<groups::Themes>().icons;
         let (told, key) = (self.sender.clone(), key.to_owned());
         meridian_loop::spawn(async move {
@@ -354,7 +369,11 @@ impl Bars {
                 Ok((properties,)) => {
                     let described = describe(&properties, theme, caller.allow_host_paths).await;
                     told.send(Message::Tray(Event::Read(
-                        generation, key, caller, described,
+                        owner_generation,
+                        read_generation,
+                        key,
+                        caller,
+                        described,
                     )));
                 }
                 // Gone before the tray heard it go.
@@ -363,43 +382,60 @@ impl Bars {
                 {
                     told.send(Message::Tray(Event::Gone(key)));
                 }
-                Err(_) => {}
+                Err(_) => {
+                    told.send(Message::Tray(Event::ReadFailed(read_generation, key)));
+                }
             }
         });
     }
 
-    fn described(&mut self, generation: u64, key: &str, caller: Caller, described: Described) {
-        let Some(current) = self
+    fn read_failed(&mut self, read_generation: u64, key: &str) {
+        let reread = self
             .tray
             .items
-            .iter()
+            .iter_mut()
             .find(|item| item.key() == key)
-            .map(|item| item.owner_generation)
-        else {
-            return;
-        };
-        if current != generation {
-            return;
+            .is_some_and(|item| item.finish_read(read_generation));
+        if reread {
+            self.read_icon(key);
         }
-        let face = match &described.icon {
-            Icon::None => None,
-            Icon::Named(name) => Some(Face::Named(name.clone())),
-            Icon::File(file) => Some(Face::Picture(file.clone())),
-            Icon::Pixels(width, height, pixels) => self
-                .shell
-                .display
-                .image_from_pixels(*width, *height, width * 4, pixels)
-                .map(Face::Image),
-        };
+    }
+
+    fn described(
+        &mut self,
+        owner_generation: u64,
+        read_generation: u64,
+        key: &str,
+        caller: Caller,
+        described: Described,
+    ) {
         let Some(item) = self.tray.items.iter_mut().find(|item| item.key() == key) else {
             return;
         };
-        let caller_changed = !matches!(&item.app, Owner::Asked(existing) if *existing == caller);
-        if item.apply_read(generation, caller, described, face)
-            && caller_changed
-            && let Owner::Asked(caller) = &item.app
-        {
-            tell_tray_add(key, caller);
+        let accepted = item.accepts_read(owner_generation, read_generation);
+        let reread = item.finish_read(read_generation);
+        if accepted {
+            let face = match &described.icon {
+                Icon::None => None,
+                Icon::Named(name) => Some(Face::Named(name.clone())),
+                Icon::File(file) => Some(Face::Picture(file.clone())),
+                Icon::Pixels(width, height, pixels) => self
+                    .shell
+                    .display
+                    .image_from_pixels(*width, *height, width * 4, pixels)
+                    .map(Face::Image),
+            };
+            let caller_changed =
+                !matches!(&item.app, Owner::Asked(existing) if *existing == caller);
+            if item.apply_read(owner_generation, read_generation, caller, described, face)
+                && caller_changed
+                && let Owner::Asked(caller) = &item.app
+            {
+                tell_tray_add(key, caller);
+            }
+        }
+        if reread {
+            self.read_icon(key);
         }
     }
 

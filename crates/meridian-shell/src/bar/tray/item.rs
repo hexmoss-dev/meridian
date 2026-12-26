@@ -67,6 +67,9 @@ pub(super) struct Item {
     pub(super) path: String,
     pub(super) owner: Option<String>,
     pub(super) owner_generation: u64,
+    pub(super) read_generation: u64,
+    pub(super) reading: bool,
+    pub(super) reread: bool,
     pub(super) app: Owner,
     pub(super) described: Described,
     pub(super) face: Option<Face>,
@@ -95,14 +98,38 @@ impl Item {
         true
     }
 
+    pub(super) fn begin_read(&mut self) -> Option<(u64, u64)> {
+        if self.reading {
+            self.reread = true;
+            return None;
+        }
+        self.reading = true;
+        self.reread = false;
+        self.read_generation = self.read_generation.wrapping_add(1);
+        Some((self.owner_generation, self.read_generation))
+    }
+
+    pub(super) fn finish_read(&mut self, read_generation: u64) -> bool {
+        if read_generation != self.read_generation {
+            return false;
+        }
+        self.reading = false;
+        std::mem::take(&mut self.reread)
+    }
+
+    pub(super) fn accepts_read(&self, owner_generation: u64, read_generation: u64) -> bool {
+        owner_generation == self.owner_generation && read_generation == self.read_generation
+    }
+
     pub(super) fn apply_read(
         &mut self,
-        generation: u64,
+        owner_generation: u64,
+        read_generation: u64,
         caller: Caller,
         described: Described,
         face: Option<Face>,
     ) -> bool {
-        if generation != self.owner_generation {
+        if !self.accepts_read(owner_generation, read_generation) {
             return false;
         }
         self.app = Owner::Asked(caller);

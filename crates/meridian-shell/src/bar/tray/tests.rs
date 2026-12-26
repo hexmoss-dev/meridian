@@ -4,8 +4,8 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use super::{
     Caller, Described, Icon, Item, LARGEST_PIXMAP, MAX_ITEMS, MAX_ITEMS_PER_SENDER, MAX_MENU_DEPTH,
-    MAX_MENU_ITEMS, MAX_TEXT_BYTES, Owner, Tray, described_items, icon_of, pixels_of, refusal,
-    tooltip_of, without_mnemonics,
+    MAX_MENU_ITEMS, MAX_TEXT_BYTES, Owner, Tray, described_items, icon_of, item_owner_matches,
+    pixels_of, refusal, reserve_registration, tooltip_of, without_mnemonics,
 };
 
 #[test]
@@ -207,6 +207,34 @@ fn one_sender_cannot_register_more_than_its_tray_icon_cap() {
 }
 
 #[test]
+fn refusal_rejects_invalid_bus_name_path_and_control_characters() {
+    let oversized = format!("/{}", "a".repeat(600));
+    for invalid in [
+        "bad\nspawn\u{1f}sh",
+        "/bad\npath",
+        "/bad\rpath",
+        "/bad\0path",
+        "/bad\u{1f}path",
+        "",
+        "not a bus name",
+        "//bad",
+        oversized.as_str(),
+    ] {
+        assert!(
+            refusal(&[], ":1.42", invalid).is_some(),
+            "invalid tray item {invalid:?} must be refused"
+        );
+    }
+    assert!(
+        refusal(&[], "", "/StatusNotifierItem").is_some(),
+        "missing sender must be refused"
+    );
+    assert!(refusal(&[], ":1.42", "/StatusNotifierItem").is_none());
+    assert!(refusal(&[], ":1.42", ":1.42").is_none());
+    assert!(refusal(&[], ":1.42", "org.kde.StatusNotifierItem-1-1").is_none());
+}
+
+#[test]
 fn tray_menu_request_generation_invalidates_stale_reads_on_close() {
     let _loop = meridian_loop::Loop::new().expect("loop");
     let mut tray = Tray {
@@ -231,6 +259,62 @@ fn tray_menu_request_generation_invalidates_stale_reads_on_close() {
 }
 
 #[test]
+fn watcher_rejects_pipelined_registrations_past_per_sender_limit() {
+    let mut registered = Vec::new();
+    for at in 0..MAX_ITEMS_PER_SENDER {
+        assert!(reserve_registration(&mut registered, ":1.42", &format!("/item/{at}")).is_ok());
+    }
+    assert!(
+        reserve_registration(&mut registered, ":1.42", "/item/overflow").is_err(),
+        "synchronous reservation must block pipelined 9th item before UI loop drains"
+    );
+    assert!(
+        reserve_registration(&mut registered, ":1.42", "/item/0").is_ok(),
+        "re-registering an existing item remains idempotent"
+    );
+    assert_eq!(registered.len(), MAX_ITEMS_PER_SENDER);
+
+    for slot in MAX_ITEMS_PER_SENDER..MAX_ITEMS {
+        let caller = format!(":1.{}", 100 + slot);
+        assert!(reserve_registration(&mut registered, &caller, "/StatusNotifierItem").is_ok());
+    }
+    assert!(
+        reserve_registration(&mut registered, ":1.999", "/StatusNotifierItem").is_err(),
+        "synchronous reservation must enforce global MAX_ITEMS cap"
+    );
+}
+
+#[test]
+fn verify_item_owner_rejects_cross_pid_bus_name() {
+    assert!(item_owner_matches(":1.42", Some(":1.42"), None, None));
+    assert!(item_owner_matches(
+        ":1.42",
+        Some(":1.43"),
+        Some(1234),
+        Some(1234)
+    ));
+    assert!(!item_owner_matches(
+        ":1.42",
+        Some(":1.43"),
+        Some(1234),
+        Some(5678)
+    ));
+    assert!(!item_owner_matches(
+        ":1.42",
+        Some(":1.43"),
+        Some(1234),
+        None
+    ));
+    assert!(!item_owner_matches(
+        ":1.42",
+        Some(":1.43"),
+        None,
+        Some(1234)
+    ));
+    assert!(!item_owner_matches(":1.42", None, Some(1234), Some(1234)));
+}
+
+#[test]
 fn owner_cache_invalidates_only_when_unique_owner_changes() {
     let _loop = meridian_loop::Loop::new().expect("loop");
     let mut item = Item {
@@ -239,6 +323,9 @@ fn owner_cache_invalidates_only_when_unique_owner_changes() {
         path: "/StatusNotifierItem".to_owned(),
         owner: None,
         owner_generation: 0,
+        read_generation: 0,
+        reading: false,
+        reread: false,
         app: Owner::Asked(Caller {
             pid: None,
             app: Some("app.desktop".to_owned()),
@@ -262,7 +349,7 @@ fn owner_cache_invalidates_only_when_unique_owner_changes() {
         matches!(item.app, Owner::Asked(_)),
         "same unique owner must preserve cached caller metadata"
     );
-    let stale_generation = item.owner_generation;
+    let (stale_owner_gen, first_read_gen) = item.begin_read().expect("first read starts");
     assert!(item.set_owner(":1.99".to_owned()));
     assert!(
         matches!(item.app, Owner::Unasked),
@@ -270,7 +357,8 @@ fn owner_cache_invalidates_only_when_unique_owner_changes() {
     );
     assert!(
         !item.apply_read(
-            stale_generation,
+            stale_owner_gen,
+            first_read_gen,
             Caller {
                 pid: None,
                 app: Some("host.desktop".to_owned()),
@@ -289,8 +377,11 @@ fn owner_cache_invalidates_only_when_unique_owner_changes() {
         matches!(item.app, Owner::Unasked),
         "stale read must not re-cache previous owner's allow_host_paths"
     );
+    assert!(!item.finish_read(first_read_gen));
+    let (current_owner_gen, second_read_gen) = item.begin_read().expect("second read starts");
     assert!(item.apply_read(
-        item.owner_generation,
+        current_owner_gen,
+        second_read_gen,
         Caller {
             pid: None,
             app: Some("org.example.Sandbox".to_owned()),
@@ -310,4 +401,83 @@ fn owner_cache_invalidates_only_when_unique_owner_changes() {
             ..
         })
     ));
+}
+
+#[test]
+fn item_read_coalesces_concurrent_requests_and_drops_stale_generation() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let mut item = Item {
+        sender: ":1.42".to_owned(),
+        service: ":1.42".to_owned(),
+        path: "/StatusNotifierItem".to_owned(),
+        owner: Some(":1.42".to_owned()),
+        owner_generation: 0,
+        read_generation: 0,
+        reading: false,
+        reread: false,
+        app: Owner::Unasked,
+        described: Described::default(),
+        face: None,
+        _following: meridian_toolkit::Task::start(std::future::pending()),
+    };
+
+    let (first_owner, first_read) = item.begin_read().expect("initial read starts");
+    assert!(item.begin_read().is_none(), "second read coalesces");
+    assert!(item.begin_read().is_none(), "third read coalesces");
+
+    let caller = Caller {
+        pid: Some(42),
+        app: Some("app.desktop".to_owned()),
+        scope: None,
+        allow_host_paths: false,
+    };
+    assert!(item.apply_read(
+        first_owner,
+        first_read,
+        caller.clone(),
+        Described {
+            id: "v1".to_owned(),
+            ..Described::default()
+        },
+        None,
+    ));
+    assert!(
+        item.finish_read(first_read),
+        "coalesced signals must request a single follow-up read"
+    );
+
+    let (second_owner, second_read) = item.begin_read().expect("follow-up read starts");
+    assert_eq!(second_owner, first_owner);
+    assert_ne!(second_read, first_read);
+    assert!(
+        !item.apply_read(
+            first_owner,
+            first_read,
+            caller.clone(),
+            Described {
+                id: "stale".to_owned(),
+                ..Described::default()
+            },
+            None,
+        ),
+        "stale read generation must not overwrite newer state"
+    );
+    assert!(
+        !item.finish_read(first_read),
+        "stale finish must not clear active read"
+    );
+    assert!(item.reading);
+
+    assert!(item.apply_read(
+        second_owner,
+        second_read,
+        caller,
+        Described {
+            id: "v2".to_owned(),
+            ..Described::default()
+        },
+        None,
+    ));
+    assert!(!item.finish_read(second_read));
+    assert_eq!(item.described.id, "v2");
 }
