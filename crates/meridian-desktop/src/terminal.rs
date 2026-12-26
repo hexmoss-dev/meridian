@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use crate::{DesktopEntry, defaults::config_folders, entry::current_desktops};
 
 const LIST: &str = "xdg-terminals.list";
+// Bounds terminal preference lists so malformed files cannot exhaust memory.
+const MAX_TERMINAL_LIST_BYTES: u64 = 64 * 1024;
 
 /// The lists that may name terminals, the one that decides first: the
 /// config folders, then the data folders' `xdg-terminal-exec`, each with
@@ -56,7 +58,7 @@ pub fn preferred_in<'a>(
     let installed = |id: &str| apps.iter().find(|app| app.id() == id && is_terminal(app));
     let mut excluded: Vec<String> = Vec::new();
     for list in lists {
-        let Ok(text) = std::fs::read_to_string(list) else {
+        let Ok(text) = meridian_files::read_text_bounded(list, MAX_TERMINAL_LIST_BYTES) else {
             continue;
         };
         for line in text.lines().map(str::trim) {
@@ -126,7 +128,11 @@ pub fn set_preferred(id: &str) -> std::io::Result<()> {
 /// # Errors
 /// When the list cannot be written.
 pub fn set_preferred_in(path: &std::path::Path, id: &str) -> std::io::Result<()> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = match meridian_files::read_text_bounded(path, MAX_TERMINAL_LIST_BYTES) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
     let mut lines: Vec<&str> = text
         .lines()
         .filter(|line| {

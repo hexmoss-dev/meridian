@@ -26,6 +26,8 @@ pub const SOCKET: &str = "inode/socket";
 pub const SNIFFED: usize = 4096;
 const TEXT_SNIFFED: usize = 128;
 const SURE: u32 = 80;
+// Bounds shared-mime-info table files read from user and system data directories.
+const MAX_MIME_TABLE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// The database, read once from the data folders.
 #[derive(Debug, Default)]
@@ -138,7 +140,7 @@ impl Database {
         self.magic.get_or_init(|| {
             let mut rules = Vec::new();
             for path in &self.magic_paths {
-                if let Ok(bytes) = fs::read(path) {
+                if let Ok(bytes) = meridian_files::read_bounded(path, MAX_MIME_TABLE_BYTES) {
                     rules.extend(parse_magic(&bytes));
                 }
             }
@@ -456,7 +458,7 @@ fn looks_like_text(bytes: &[u8]) -> bool {
 }
 
 fn read_globs(path: &Path) -> Vec<Glob> {
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(text) = meridian_files::read_text_bounded(path, MAX_MIME_TABLE_BYTES) else {
         return Vec::new();
     };
     text.lines()
@@ -480,7 +482,7 @@ fn read_globs(path: &Path) -> Vec<Glob> {
 }
 
 fn read_pairs(path: &Path, separator: char) -> Vec<(String, String)> {
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(text) = meridian_files::read_text_bounded(path, MAX_MIME_TABLE_BYTES) else {
         return Vec::new();
     };
     text.lines()

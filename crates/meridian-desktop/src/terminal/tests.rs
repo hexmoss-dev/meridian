@@ -82,3 +82,58 @@ fn the_lists_then_the_fallbacks_choose_the_terminal() {
         Some("one.desktop")
     );
 }
+
+#[test]
+fn preferred_in_skips_oversized_and_fifo_terminal_lists() {
+    use std::{os::unix::fs::OpenOptionsExt as _, sync::mpsc, time::Duration};
+
+    let root = tempfile::tempdir().unwrap();
+    let apps = [
+        app(
+            "one.desktop",
+            "Exec=one\nCategories=System;TerminalEmulator;\n",
+        ),
+        app(
+            "two.desktop",
+            "Exec=two\nCategories=System;TerminalEmulator;\n",
+        ),
+    ];
+    let oversized = root.path().join("oversized.list");
+    let mut text = "# ".to_owned();
+    text.push_str(&"a".repeat(64 * 1024 + 64));
+    text.push_str("\none.desktop\n");
+    fs::write(&oversized, text).unwrap();
+    assert_eq!(
+        preferred_in(&[oversized], &apps, &["two.desktop"]).map(DesktopEntry::id),
+        Some("two.desktop")
+    );
+
+    let fifo = root.path().join("fifo.list");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let fifo_for_thread = fifo.clone();
+    let handle = std::thread::spawn(move || {
+        let chosen = preferred_in(&[fifo_for_thread], &apps, &["two.desktop"])
+            .map(|app| app.id().to_owned());
+        let _ = tx.send(chosen);
+    });
+    let received = rx.recv_timeout(Duration::from_millis(300));
+    if received.is_err() {
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(&fifo);
+    }
+    let _ = handle.join();
+    assert_eq!(
+        received
+            .expect("preferred_in must not block on FIFO")
+            .as_deref(),
+        Some("two.desktop")
+    );
+}
