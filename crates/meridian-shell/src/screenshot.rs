@@ -602,7 +602,7 @@ async fn picture_window(
         ));
     };
     let read = part.clone();
-    let png = match meridian_loop::off_thread(move || std::fs::read(&read))
+    let png = match meridian_loop::off_thread(move || read_screenshot_png(&read))
         .await
         .map_err(|_| std::io::Error::other("screenshot read panicked"))
         .and_then(|res| res)
@@ -736,6 +736,13 @@ async fn write_aside(png: Arc<[u8]>, folder: &Path) -> Result<Written, ShotError
     Ok(Written { png, part })
 }
 
+// Covers large high-resolution PNG screenshots while capping temporary file reads.
+const MAX_SCREENSHOT_BYTES: u64 = 128 * 1024 * 1024;
+
+fn read_screenshot_png(path: &Path) -> std::io::Result<Vec<u8>> {
+    state::read_regular_bytes(path, MAX_SCREENSHOT_BYTES)
+}
+
 fn write_part_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -749,3 +756,6 @@ fn write_part_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -6,27 +6,62 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
-    fs, io,
+    fs::{self, OpenOptions},
+    io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
 use meridian_files::{WriteOptions, write_whole};
 use serde::{Serialize, de::DeserializeOwned};
 
+// Shell JSON state files stay small; 1 MiB bounds off-thread worker memory.
+const MAX_STATE_BYTES: u64 = 1024 * 1024;
+
 fn path(name: &str) -> PathBuf {
     meridian_dirs::state_home().join("meridian").join(name)
 }
 
+pub(crate) fn read_regular_bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    // O_NONBLOCK prevents FIFOs from blocking an off-thread worker in open(2).
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    if metadata.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {limit} bytes", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {limit} bytes", path.display()),
+        ));
+    }
+    Ok(bytes)
+}
+
 fn read_from_path<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
+    let bytes = match read_regular_bytes(path, MAX_STATE_BYTES) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return T::default(),
         Err(error) => {
             tracing::warn!("{} could not be read: {error}", path.display());
             return T::default();
         }
     };
-    match serde_json::from_str(&text) {
+    match serde_json::from_slice(&bytes) {
         Ok(value) => value,
         Err(error) => {
             tracing::warn!("{} could not be parsed: {error}", path.display());
@@ -116,4 +151,4 @@ pub fn remove(name: &str) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
