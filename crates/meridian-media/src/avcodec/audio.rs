@@ -307,9 +307,25 @@ impl AvcodecAudio {
     }
 
     /// Decodes one packet, appending interleaved samples to `out`.
+    #[cfg(test)]
     pub(crate) fn decode(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Result<(), AvcodecError> {
+        let mut frame = Vec::new();
+        self.decode_each(packet, &mut frame, |samples, _| {
+            out.extend_from_slice(samples);
+        })
+    }
+
+    /// Decodes one packet and invokes `on_frame` with each frame's interleaved
+    /// samples and that frame's channel count so mid-stream channel changes are
+    /// downmixed per frame.
+    pub(crate) fn decode_each(
+        &mut self,
+        packet: &[u8],
+        scratch: &mut Vec<f32>,
+        mut on_frame: impl FnMut(&[f32], usize),
+    ) -> Result<(), AvcodecError> {
         if self.session.send(AV_NOPTS_VALUE, packet)? == SendStatus::Full {
-            self.drain(out)?;
+            self.drain(scratch, &mut on_frame)?;
             if self.session.send(AV_NOPTS_VALUE, packet)? == SendStatus::Full {
                 return Err(AvcodecError::Call {
                     what: "avcodec_send_packet",
@@ -317,7 +333,7 @@ impl AvcodecAudio {
                 });
             }
         }
-        self.drain(out)
+        self.drain(scratch, &mut on_frame)
     }
 
     /// Clears decoder history after a seek.
@@ -325,11 +341,19 @@ impl AvcodecAudio {
         self.session.flush();
     }
 
-    fn drain(&mut self, out: &mut Vec<f32>) -> Result<(), AvcodecError> {
+    fn drain(
+        &mut self,
+        scratch: &mut Vec<f32>,
+        on_frame: &mut impl FnMut(&[f32], usize),
+    ) -> Result<(), AvcodecError> {
         while self.session.receive()? {
-            let appended = self.append_frame(out);
+            scratch.clear();
+            let appended = self.append_frame(scratch);
             self.session.unref_frame();
             appended?;
+            if !scratch.is_empty() {
+                on_frame(scratch, self.channels);
+            }
         }
         Ok(())
     }

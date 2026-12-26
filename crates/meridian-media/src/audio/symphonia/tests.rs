@@ -328,3 +328,46 @@ fn time_to_duration_clamps_negative_times_to_zero() {
     let positive = Time::try_new(2, 250_000_000).expect("valid nanos");
     assert_eq!(time_to_duration(positive), Duration::new(2, 250_000_000));
 }
+
+#[test]
+fn pcm_codec_parameters_handles_empty_sample_table() {
+    let samples = ramp(16);
+    let bytes: Vec<u8> = samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    let pcm_track = AudioTrack {
+        codec: AudioCodec::Pcm {
+            bits: 16,
+            float: false,
+            big_endian: false,
+        },
+        sample_rate: RATE,
+        channels: 1,
+        pre_skip: 0,
+        timescale: RATE,
+        samples: Vec::new(),
+        language: None,
+        title: None,
+    };
+    let params = codec_parameters(&pcm_track).expect("streaming PCM track must open");
+    assert!(params.max_frames_per_packet.is_some_and(|n| n > 0));
+    let mut decoder = PacketDecoder::open(&pcm_track).expect("streaming PCM decoder opens");
+    let mut out = Vec::new();
+    decoder
+        .decode(&bytes, &mut out)
+        .expect("streaming PCM decodes");
+    assert_samples_eq(&out, &as_f32(&samples));
+}
+
+#[test]
+fn select_track_clears_pending_seek_target() {
+    let mut file = AudioFile::open(Cursor::new(wav(&ramp(16))), Some("wav")).expect("opens");
+    file.seek(Duration::from_millis(1)).expect("seeks");
+    assert!(file.seek_target.is_some());
+    file.select_track(0).expect("select track");
+    assert_eq!(
+        file.seek_target, None,
+        "select_track must clear stale seek_target"
+    );
+}
