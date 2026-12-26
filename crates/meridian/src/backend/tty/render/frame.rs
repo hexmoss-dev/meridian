@@ -326,9 +326,8 @@ pub(super) fn queue_screen_frame(
             drawing,
             view,
         );
-        if !ok && on_plane && screen.is_failing() && screen.cursor_shown() {
+        if screen.fallback_without_cursor_plane(ok, on_plane) {
             // Cursor-plane placement was rejected by the card; fall back to compositing it.
-            screen.disable_cursor_plane();
             let fallback = Drawing {
                 at: plan.at,
                 cursor: Some(true),

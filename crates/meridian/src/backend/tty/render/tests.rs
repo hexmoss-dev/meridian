@@ -2,7 +2,11 @@ use std::time::Instant;
 
 use meridian_kms as kms;
 
-use super::frame::{FrameAction, apply_turn_off, record_drawn_for};
+use super::{
+    super::screen::{CursorShown, prepare_cursor_fallback},
+    frame::{FrameAction, apply_turn_off, record_drawn_for},
+};
+use crate::geometry::Point;
 
 #[test]
 fn held_vrr_frame_lets_subsequent_client_commit_through() {
@@ -41,4 +45,35 @@ fn apply_turn_off_marks_screen_dark_on_success() {
     let retry = apply_turn_off(&mut dark, Ok(()), "DSI-1");
     assert!(!retry);
     assert!(dark);
+}
+
+#[test]
+fn cursor_plane_fallback_clears_promoted_overlays_before_primary_retry() {
+    let mut wanted_cursor = CursorShown::At(0, Point::from((120, 80)));
+    let mut overlays = [Some("video"), None, Some("game")];
+
+    assert!(prepare_cursor_fallback(
+        false,
+        true,
+        true,
+        &mut wanted_cursor,
+        overlays.iter_mut(),
+    ));
+    assert_eq!(wanted_cursor, CursorShown::Off);
+    assert!(
+        overlays.iter().all(Option::is_none),
+        "promoted overlay planes must clear before primary-composited cursor fallback"
+    );
+
+    let mut untouched_cursor = CursorShown::At(0, Point::from((120, 80)));
+    let mut untouched_overlays = [Some("video")];
+    assert!(!prepare_cursor_fallback(
+        true,
+        true,
+        true,
+        &mut untouched_cursor,
+        untouched_overlays.iter_mut(),
+    ));
+    assert_eq!(untouched_cursor, CursorShown::At(0, Point::from((120, 80))));
+    assert_eq!(untouched_overlays, [Some("video")]);
 }

@@ -1,11 +1,14 @@
 use super::{
-    commit::{crtc_color_resets, plane_rotation_reset, signal_needs_modeset},
+    commit::{
+        crtc_color_resets, plane_rotation_reset, signal_needs_modeset, try_vrr_modeset_fallback,
+    },
     cursor::{
         CursorFit, FitResult, cursor_cache_matches, cursor_hold_active, cursor_in_bounds,
         cursor_moved_in_bounds, cursor_plane_allowed, cursor_size_for, cursor_sizes,
         fit_cursor_state, unheld_cursor_moved,
     },
-    direct::direct_source_rect,
+    direct::{DirectChanges, DirectMode, direct_source_rect, submit_direct_commit},
+    frame::{CompositedChanges, composited_queue_outcome},
     swapchain::{CandidateError, raw_damage_bounds, select_swapchain},
     *,
 };
@@ -827,4 +830,162 @@ fn modeset_resets_mutable_plane_rotation_and_crtc_color_properties() {
         prop(4, "DEGAMMA_LUT", property::ValueType::Blob, false),
     ]);
     assert_eq!(crtc_color_resets(&crtc_props), vec!["CTM"]);
+}
+
+#[test]
+fn signal_only_direct_scanout_commit_reports_queued_flip() {
+    let signal_only = DirectChanges {
+        same_buffer: true,
+        signal_changed: true,
+        cursor_changed: false,
+        overlays_changed: false,
+    };
+    let mut torn = true;
+    let mut async_refused = false;
+    let mut commits = Vec::new();
+    let queued = submit_direct_commit(
+        signal_only,
+        DirectMode {
+            tearing: true,
+            can_immediate: true,
+        },
+        &mut torn,
+        &mut async_refused,
+        "DP-1",
+        |immediate| {
+            commits.push(immediate);
+            Ok(())
+        },
+    )
+    .expect("signal-only direct commit succeeds");
+    assert_eq!(commits, vec![false]);
+    assert!(!torn);
+    assert!(
+        queued,
+        "signal-only direct-scanout KMS commit must report a queued flip"
+    );
+
+    let unchanged = DirectChanges {
+        same_buffer: true,
+        signal_changed: false,
+        cursor_changed: false,
+        overlays_changed: false,
+    };
+    let mut skipped_commits = 0;
+    let mut still_torn = true;
+    let skipped = submit_direct_commit(
+        unchanged,
+        DirectMode {
+            tearing: false,
+            can_immediate: true,
+        },
+        &mut still_torn,
+        &mut async_refused,
+        "DP-1",
+        |_| {
+            skipped_commits += 1;
+            Ok(())
+        },
+    )
+    .expect("unchanged direct check succeeds");
+    assert_eq!(skipped_commits, 0);
+    assert!(!skipped);
+    assert!(!still_torn);
+}
+
+#[test]
+fn signal_only_composited_commit_reports_queued_flip() {
+    let signal_only = CompositedChanges {
+        changed: false,
+        cursor_moves: false,
+        overlays_changed: false,
+        from_client: false,
+        signal_changed: true,
+    };
+    let mut committed = false;
+    let queued = composited_queue_outcome(signal_only, || {
+        committed = true;
+        Ok(())
+    })
+    .expect("signal-only composited commit succeeds");
+    assert!(committed);
+    assert!(
+        queued,
+        "signal-only composited KMS commit must report a queued flip"
+    );
+
+    let unchanged = CompositedChanges {
+        changed: false,
+        cursor_moves: false,
+        overlays_changed: false,
+        from_client: false,
+        signal_changed: false,
+    };
+    let mut skipped_commit = false;
+    let skipped = composited_queue_outcome(unchanged, || {
+        skipped_commit = true;
+        Ok(())
+    })
+    .expect("unchanged composited check succeeds");
+    assert!(!skipped_commit);
+    assert!(!skipped);
+}
+
+#[test]
+fn vrr_modeset_revert_records_rejected_target_on_permanent_failure() {
+    struct MockVrr {
+        wanted: bool,
+        needs_modeset: bool,
+        rejected: Option<bool>,
+    }
+
+    let invalid = || KmsError::Call("commit", std::io::Error::from_raw_os_error(libc::EINVAL));
+    let busy = || KmsError::Call("commit", std::io::Error::from_raw_os_error(libc::EBUSY));
+
+    let mut permanent = MockVrr {
+        wanted: true,
+        needs_modeset: false,
+        rejected: None,
+    };
+    let mut attempts = Vec::new();
+    let recovered = try_vrr_modeset_fallback(
+        &mut permanent,
+        Some(false),
+        |state| &mut state.wanted,
+        |state| &mut state.needs_modeset,
+        |state| &mut state.rejected,
+        |state, modeset| {
+            attempts.push((modeset, state.wanted));
+            if modeset { Err(invalid()) } else { Ok(()) }
+        },
+    );
+    assert!(recovered);
+    assert!(!permanent.wanted);
+    assert!(!permanent.needs_modeset);
+    assert_eq!(attempts, vec![(true, true), (false, false)]);
+    assert_eq!(
+        permanent.rejected,
+        Some(true),
+        "permanent modeset rejection must record rejected VRR target"
+    );
+
+    let mut transient = MockVrr {
+        wanted: true,
+        needs_modeset: false,
+        rejected: None,
+    };
+    let recovered_transient = try_vrr_modeset_fallback(
+        &mut transient,
+        Some(false),
+        |state| &mut state.wanted,
+        |state| &mut state.needs_modeset,
+        |state| &mut state.rejected,
+        |_, modeset| if modeset { Err(busy()) } else { Ok(()) },
+    );
+    assert!(recovered_transient);
+    assert!(!transient.wanted);
+    assert_eq!(
+        transient.rejected, None,
+        "transient modeset error must allow later retry"
+    );
 }

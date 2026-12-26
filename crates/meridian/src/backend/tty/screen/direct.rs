@@ -1,6 +1,6 @@
 use std::{os::fd::AsFd, rc::Rc};
 
-use meridian_kms::{Device, DmabufPlane, Framebuffer};
+use meridian_kms::{Device, DmabufPlane, Framebuffer, KmsError};
 
 use super::{
     super::{overlay::Overlay, yuv},
@@ -77,9 +77,8 @@ impl Screen {
 
     /// Queues the client buffer `element` shows on the primary plane as it
     /// is, with what changed of the signal and of the cursor, at once where
-    /// `tearing` and the card can; whether what the display shows changes,
-    /// none where the card does not take the buffer, for it to be drawn
-    /// instead.
+    /// `tearing` and the card can; whether a flip was queued, none where the
+    /// card does not take the buffer, for it to be drawn instead.
     pub fn queue_direct(
         &mut self,
         device: &Device,
@@ -106,11 +105,15 @@ impl Screen {
         });
         let signal_changed = self.committed.as_ref() != Some(&self.wanted);
         let cursor_changed = self.cursor.is_some() && self.committed_cursor != self.wanted_cursor;
-        for overlay in &mut self.overlays {
-            overlay.wanted = None;
-        }
+        self.clear_overlay_planes();
         let overlays_changed = self.overlays.iter().any(Overlay::changed);
-        if same && !signal_changed && !cursor_changed && !overlays_changed {
+        let changes = DirectChanges {
+            same_buffer: same,
+            signal_changed,
+            cursor_changed,
+            overlays_changed,
+        };
+        if !changes.needs_commit() {
             if !tearing {
                 self.torn = false;
             }
@@ -127,36 +130,36 @@ impl Screen {
         };
         // A flip at once may change the buffer alone, for one laid out as
         // the one shown.
-        let primary_only = !same && !signal_changed && !cursor_changed && !overlays_changed;
-        let immediate = tearing
-            && device.caps().async_flips
+        let primary_only = changes.primary_only();
+        let can_immediate = device.caps().async_flips
             && !self.async_refused
-            && primary_only
             && self.plane.flips_at_once(dmabuf.format())
             && match (&primary, &self.direct_shown) {
                 (Primary::Client(next), Some(shown)) => next.laid_out_as(shown),
                 _ => false,
             };
-        let mut committed = self.commit(device, &primary, None, false, immediate, None);
-        let mut async_flip = immediate;
-        if immediate && let Err(error) = &committed {
-            async_flip = false;
-            if !is_transient_kms_error(error, true) {
-                tracing::info!("{} waits for the refresh: {error}", self.output.name());
-                self.async_refused = true;
-            }
-            committed = self.commit(device, &primary, None, false, false, None);
+        let output = self.output.name();
+        let mut async_torn = self.torn;
+        let mut refused_async = false;
+        let committed = submit_direct_commit(
+            changes,
+            DirectMode {
+                tearing,
+                can_immediate,
+            },
+            &mut async_torn,
+            &mut refused_async,
+            &output,
+            |immediate| self.commit(device, &primary, None, false, immediate, None),
+        );
+        self.torn = async_torn;
+        if refused_async {
+            self.async_refused = true;
         }
         match committed {
-            Ok(()) => {
-                self.torn = async_flip;
-                Some(!same || cursor_changed || overlays_changed)
-            }
+            Ok(queued) => Some(queued),
             Err(error) => {
-                tracing::debug!(
-                    "{} could not show a client's buffer as it is: {error}",
-                    self.output.name()
-                );
+                tracing::debug!("{output} could not show a client's buffer as it is: {error}");
                 if primary_only && !is_transient_kms_error(&error, true) {
                     self.unscannable.retain(|weak| !weak.is_gone());
                     self.unscannable.push(dmabuf.weak());
@@ -215,6 +218,61 @@ impl Screen {
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DirectChanges {
+    pub(super) same_buffer: bool,
+    pub(super) signal_changed: bool,
+    pub(super) cursor_changed: bool,
+    pub(super) overlays_changed: bool,
+}
+
+impl DirectChanges {
+    pub(super) fn needs_commit(self) -> bool {
+        !self.same_buffer || self.signal_changed || self.cursor_changed || self.overlays_changed
+    }
+
+    pub(super) fn primary_only(self) -> bool {
+        !self.same_buffer && !self.signal_changed && !self.cursor_changed && !self.overlays_changed
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DirectMode {
+    pub(super) tearing: bool,
+    pub(super) can_immediate: bool,
+}
+
+pub(super) fn submit_direct_commit(
+    changes: DirectChanges,
+    mode: DirectMode,
+    torn: &mut bool,
+    async_refused: &mut bool,
+    output: &str,
+    mut commit: impl FnMut(bool) -> Result<(), KmsError>,
+) -> Result<bool, KmsError> {
+    if !changes.needs_commit() {
+        if !mode.tearing {
+            *torn = false;
+        }
+        return Ok(false);
+    }
+    let immediate = mode.tearing && mode.can_immediate && changes.primary_only();
+    let mut committed = commit(immediate);
+    let mut async_flip = immediate;
+    if immediate && let Err(error) = &committed {
+        async_flip = false;
+        if !is_transient_kms_error(error, true) {
+            tracing::info!("{output} waits for the refresh: {error}");
+            *async_refused = true;
+        }
+        committed = commit(false);
+    }
+    committed.map(|()| {
+        *torn = async_flip;
+        changes.needs_commit()
+    })
 }
 
 /// KMS 16.16 fixed-point `[src_x, src_y, src_w, src_h]` for direct scanout of

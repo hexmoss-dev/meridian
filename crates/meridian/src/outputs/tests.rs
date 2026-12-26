@@ -640,3 +640,88 @@ fn outputs_changed_rescues_offscreen_window_and_clears_stale_snapping_and_snap_l
         "stale snap_layouts targeting removed output must be cleared"
     );
 }
+
+#[test]
+fn follow_refresh_rates_in_prepare_frame_does_not_queue_redundant_frame() {
+    use std::time::{Duration, Instant};
+
+    use crate::geometry::Point;
+
+    let (mut event_loop, mut state) = headless_state_with(1, (800, 600), false);
+    let (_client, ids) = MappedHarness::spawn(
+        &mut state,
+        &mut event_loop,
+        vec![TestWindowSpec {
+            app_id: "still-game",
+            size: (800, 600),
+            decorated: false,
+            ..TestWindowSpec::default()
+        }],
+    );
+    let id = ids[0];
+    state.move_to(id, Point::from((0, 0)));
+    let still_since = Instant::now()
+        .checked_sub(Duration::from_secs(2))
+        .expect("2 seconds before now");
+    state.shell.window_mut(id).expect("window").committed = still_since;
+    state.heads[0].variable_refresh_rate = true;
+    state.heads[0].refresh_following = true;
+    state.clear_scheduled_frame();
+
+    state.prepare_frame();
+
+    assert!(
+        !state.heads[0].refresh_following,
+        "VRR must disengage once covering window stays still"
+    );
+    assert!(
+        !state.frame_queued(),
+        "prepare_frame must not queue a redundant follow-up frame on a free output"
+    );
+    assert!(
+        state.next_frame_due_at().is_none(),
+        "prepare_frame must not arm next_frame for a VRR-off transition on a free output"
+    );
+}
+
+#[test]
+fn follow_refresh_rates_reconciles_reverted_vrr_and_queues_only_when_busy() {
+    // Reverted VRR-on commit: backend stayed false while head was true; refused retry keeps head false.
+    let mut head_following = true;
+    let (changed, queue_followup) =
+        super::update_refresh_following(&mut head_following, Some(false), true, false, |_| false);
+    assert!(!head_following);
+    assert!(changed);
+    assert!(!queue_followup);
+
+    // Reverted VRR-off commit: backend stayed true while head was false; refused retry keeps head true.
+    let mut head_following = false;
+    let (changed, queue_followup) =
+        super::update_refresh_following(&mut head_following, Some(true), false, false, |_| false);
+    assert!(head_following);
+    assert!(changed);
+    assert!(!queue_followup);
+
+    // Free output turning VRR off does not schedule a redundant follow-up frame.
+    let mut head_following = true;
+    let (changed, queue_followup) =
+        super::update_refresh_following(&mut head_following, Some(true), false, false, |_| true);
+    assert!(!head_following);
+    assert!(changed);
+    assert!(!queue_followup);
+
+    // Busy output with an in-flight flip queues a follow-up frame for both VRR off and VRR on.
+    let mut head_following = true;
+    let (changed, queue_followup) =
+        super::update_refresh_following(&mut head_following, Some(true), false, true, |_| true);
+    assert!(!head_following);
+    assert!(changed);
+    assert!(queue_followup);
+
+    let mut head_following = false;
+    let (changed, queue_followup) =
+        super::update_refresh_following(&mut head_following, Some(false), true, true, |_| true);
+    assert!(head_following);
+    assert!(changed);
+    assert!(queue_followup);
+}

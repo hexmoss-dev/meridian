@@ -478,19 +478,35 @@ impl State {
             {
                 again = Some(again.map_or(at, |again| again.min(at)));
             }
-            if on != self.heads[index].refresh_following
-                && self.backend.use_variable_refresh_rate(&output, on)
-            {
-                self.heads[index].refresh_following = on;
-                info!(name = output.name(), following = on, "refresh rate");
-                // Nothing on screen changes as a window goes still, and the
-                // change is committed with a frame.
-                if !on && still_at.is_some() {
-                    self.queue_frame();
-                }
+            let actual_vrr = self.backend.variable_refresh_rate(&output);
+            let awaits_frame = self.backend.awaits_frame_on(&output);
+            let (changed, queue_followup) = update_refresh_following(
+                &mut self.heads[index].refresh_following,
+                actual_vrr,
+                on,
+                awaits_frame,
+                |enable| self.backend.use_variable_refresh_rate(&output, enable),
+            );
+            if changed {
+                let following = self.heads[index].refresh_following;
+                info!(name = output.name(), following, "refresh rate");
+            }
+            if queue_followup {
+                self.queue_frame();
             }
         }
         again
+    }
+
+    pub(crate) fn sync_refresh_following(&mut self) {
+        for head in &mut self.heads {
+            if let Some(following) = self.backend.variable_refresh_rate(&head.output)
+                && head.refresh_following != following
+            {
+                head.refresh_following = following;
+                info!(name = head.output.name(), following, "refresh rate");
+            }
+        }
     }
 
     pub(crate) fn follows_refresh(&self, output: &Output) -> bool {
@@ -770,6 +786,24 @@ impl State {
         self.update_keyboard_focus();
         self.overview_sync();
     }
+}
+
+fn update_refresh_following(
+    head_following: &mut bool,
+    actual_vrr: Option<bool>,
+    wanted_on: bool,
+    awaits_frame: bool,
+    use_vrr: impl FnOnce(bool) -> bool,
+) -> (bool, bool) {
+    let before = *head_following;
+    if let Some(actual) = actual_vrr {
+        *head_following = actual;
+    }
+    let applied = wanted_on != *head_following && use_vrr(wanted_on);
+    if applied {
+        *head_following = wanted_on;
+    }
+    (*head_following != before, applied && awaits_frame)
 }
 
 fn apply_hdr_switch<T>(

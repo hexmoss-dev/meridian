@@ -30,9 +30,7 @@ impl Screen {
             .iter()
             .filter_map(Overlay::committed_id)
             .collect();
-        for overlay in &mut self.overlays {
-            overlay.wanted = None;
-        }
+        self.clear_overlay_planes();
         if self.overlays.is_empty() {
             return;
         }
