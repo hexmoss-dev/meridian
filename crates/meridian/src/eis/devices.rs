@@ -14,6 +14,7 @@ use crate::{
     geometry::{Logical, Point, Rectangle},
     shell::output_area,
     state::State,
+    window::WindowId,
 };
 
 impl State {
@@ -108,7 +109,8 @@ impl State {
                 let (identifier, mapping) = window.as_ref()?;
                 let window = self
                     .shell
-                    .window(self.toplevels.window_by_identifier(identifier)?)?;
+                    .window(self.toplevels.window_by_identifier(identifier)?)
+                    .filter(|window| window.mapped)?;
                 let geometry = window.geometry().size;
                 size = (geometry.w, geometry.h);
                 let area = Rectangle::from_size((geometry.w.max(1), geometry.h.max(1)).into());
@@ -202,6 +204,44 @@ impl State {
         Some((origin, regions))
     }
 
+    pub(super) fn eis_window_accepts_point(&self, id: WindowId, at: Point<f64, Logical>) -> bool {
+        if self.locked() || self.overview_active() || self.switcher_open() {
+            return false;
+        }
+        let Some(window) = self.shell.window(id) else {
+            return false;
+        };
+        if !self.shell.shows(window) {
+            return false;
+        }
+        if self.shell.x11_menu_under(at).is_some()
+            || self.snap_layouts_under(at)
+            || self.layer_above_over_popups(at).is_some()
+            || self.layer_above(at).is_some()
+        {
+            return false;
+        }
+        if let Some((popup_window, _)) = self.window_popup_under(at) {
+            return popup_window == id;
+        }
+        self.window_under(at)
+            .is_some_and(|(hit_id, _)| hit_id == id)
+    }
+
+    pub(super) fn eis_pointer_on_window(&self, device: &Device) -> bool {
+        if device.kind != Kind::Window {
+            return true;
+        }
+        let Some(id) = device
+            .window
+            .as_deref()
+            .and_then(|identifier| self.toplevels.window_by_identifier(identifier))
+        else {
+            return false;
+        };
+        self.eis_window_accepts_point(id, self.shell.pointer)
+    }
+
     pub(super) fn eis_to_layout(
         &self,
         session: SessionId,
@@ -226,10 +266,10 @@ impl State {
                     .then_some(at)
             }
             Kind::Window => {
-                let window = self.shell.window(
-                    self.toplevels
-                        .window_by_identifier(device.window.as_deref()?)?,
-                )?;
+                let id = self
+                    .toplevels
+                    .window_by_identifier(device.window.as_deref()?)?;
+                let window = self.shell.window(id)?;
                 let size = window.geometry().size;
                 // A capture of the window shows its surface, under the
                 // titlebar.
@@ -237,7 +277,8 @@ impl State {
                     at.x.clamp(0.0, f64::from((size.w - 1).max(0))),
                     at.y.clamp(0.0, f64::from((size.h - 1).max(0))),
                 ));
-                Some(window.content_origin().to_f64() + inside)
+                let global = window.content_origin().to_f64() + inside;
+                self.eis_window_accepts_point(id, global).then_some(global)
             }
             _ => None,
         }
@@ -287,20 +328,27 @@ impl State {
         let mut stale = Vec::new();
         for (&session, held) in &self.eis.sessions {
             for connected in &held.connections {
-                let resized = connected.devices.iter().any(|device| {
-                    device.kind == Kind::Window
-                        && device.holds_nothing()
-                        && device
-                            .window
-                            .as_deref()
-                            .and_then(|identifier| self.toplevels.window_by_identifier(identifier))
-                            .and_then(|window| self.shell.window(window))
-                            .is_some_and(|window| {
+                let changed = connected.devices.iter().any(|device| {
+                    if device.kind != Kind::Window {
+                        return false;
+                    }
+                    let window = device
+                        .window
+                        .as_deref()
+                        .and_then(|identifier| self.toplevels.window_by_identifier(identifier))
+                        .and_then(|window| self.shell.window(window))
+                        .filter(|window| window.mapped);
+                    match window {
+                        None => true,
+                        Some(window) => {
+                            device.holds_nothing() && {
                                 let size = window.geometry().size;
                                 (size.w, size.h) != device.size
-                            })
+                            }
+                        }
+                    }
                 });
-                if resized {
+                if changed {
                     stale.push((session, connected.id));
                 }
             }

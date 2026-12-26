@@ -736,3 +736,116 @@ fn held_keys_and_keysyms_are_capped_per_device() {
         "releasing a held keysym must free a slot: {heard:?}"
     );
 }
+
+#[test]
+fn window_scoped_eis_does_not_inject_into_occluding_or_hidden_windows() {
+    let probe = Probe::start();
+    let probe_id = probe.session.windows()[0].id;
+    let identifier = probe.identifier();
+    let mut emulator = probe.emulator(
+        Granted::Pointer | Granted::Touchscreen,
+        &[Target::Toplevel(&identifier, "window")],
+    );
+
+    let (bystander, bystander_info) = probe.session.open_window(
+        Solid::new("bystander", 0xFF0000)
+            .size(WIDTH, HEIGHT)
+            .hearing_pointer(),
+    );
+    probe.session.move_window(bystander_info.id, 100, 100);
+    probe.session.focus(bystander_info.id);
+    probe.session.settle();
+
+    let mark = bystander.heard().mark();
+    assert!(emulator.move_to(50.0, 50.0, Some("window")));
+    assert!(emulator.click_on("window", BTN_LEFT));
+    assert!(emulator.scroll_on("window", 0.0, 10.0));
+    assert!(emulator.touch_down(1, 50.0, 50.0, Some("window")));
+    assert!(emulator.touch_up(1));
+    probe.session.settle();
+    let bystander_heard = bystander.heard().heard().split_off(mark);
+    assert!(
+        pointing(&bystander_heard).is_empty() && touches(&bystander_heard).is_empty(),
+        "occluded window-scoped EIS leaked input into bystander: {bystander_heard:?}"
+    );
+
+    // Move bystander off the shared window and confirm input reaches the shared window.
+    probe.session.move_window(bystander_info.id, 520, 100);
+    probe.session.settle();
+    let probe_mark = probe.client.heard().mark();
+    assert!(emulator.move_to(60.0, 60.0, Some("window")));
+    assert!(emulator.click_on("window", BTN_LEFT));
+    let probe_heard = pointing(&probe.heard_since(probe_mark));
+    assert!(
+        probe_heard.contains(&Pointing::Button {
+            button: BTN_LEFT,
+            pressed: true,
+        }),
+        "visible shared window must still receive clicks: {probe_heard:?}"
+    );
+
+    // Minimize shared window and move bystander back to its old coordinates.
+    probe
+        .session
+        .minimize(probe_id, meridian::control::Switch::On);
+    probe.session.move_window(bystander_info.id, 100, 100);
+    probe.session.focus(bystander_info.id);
+    probe.session.settle();
+
+    let mark = bystander.heard().mark();
+    assert!(emulator.move_to(60.0, 60.0, Some("window")));
+    assert!(emulator.click_on("window", BTN_LEFT));
+    assert!(emulator.touch_down(2, 60.0, 60.0, Some("window")));
+    assert!(emulator.touch_up(2));
+    probe.session.settle();
+    let bystander_heard = bystander.heard().heard().split_off(mark);
+    assert!(
+        pointing(&bystander_heard).is_empty() && touches(&bystander_heard).is_empty(),
+        "minimized window-scoped EIS leaked input into bystander: {bystander_heard:?}"
+    );
+}
+
+#[test]
+fn closed_shared_window_removes_eis_device_and_resize_syncs_after_release() {
+    let probe = Probe::start();
+    let id = probe.session.windows()[0].id;
+    let identifier = probe.identifier();
+    let mut emulator = probe.emulator(Granted::Pointer, &[Target::Toplevel(&identifier, "window")]);
+    assert_eq!(absolute(&emulator.devices()).len(), 1);
+
+    // Place pointer on the shared window and hold a button across a resize.
+    assert!(emulator.move_to(40.0, 40.0, Some("window")));
+    assert!(emulator.button_on("window", BTN_LEFT, true));
+    let before = probe.session.window(id);
+    probe.session.request(meridian::control::Request::Resize {
+        window: id,
+        width: before.width + 80,
+        height: before.height + 40,
+    });
+    probe.session.settle();
+    assert!(emulator.button_on("window", BTN_LEFT, false));
+
+    let wanted = ((WIDTH + 80).unsigned_abs(), (HEIGHT + 40).unsigned_abs());
+    support::wait_until(
+        || {
+            emulator.settle();
+            absolute(&emulator.devices()).first().is_some_and(|device| {
+                device
+                    .regions
+                    .first()
+                    .is_some_and(|region| region.1 == wanted)
+            })
+        },
+        "window EIS device re-syncs size after button release",
+    );
+
+    probe.session.request(meridian::control::Request::Close(id));
+    probe.session.wait_count(0);
+    support::wait_until(
+        || {
+            emulator.settle();
+            absolute(&emulator.devices()).is_empty()
+        },
+        "closed shared window removes its EIS device",
+    );
+}

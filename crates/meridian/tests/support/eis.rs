@@ -318,6 +318,48 @@ impl Emulator {
         self.button(button, true) && self.button(button, false)
     }
 
+    pub fn button_on(&mut self, mapping: &str, button: u32, pressed: bool) -> bool {
+        let Some(device) = self.find(DeviceCapability::Button, Some(mapping)) else {
+            return false;
+        };
+        if pressed {
+            self.start(&device);
+        }
+        if let Some(buttons) = device.interface::<ei::Button>() {
+            let state = if pressed {
+                ei::button::ButtonState::Press
+            } else {
+                ei::button::ButtonState::Released
+            };
+            buttons.button(button, state);
+        }
+        self.frame(&device);
+        if !pressed {
+            let serial = self.converter.connection().serial();
+            device.device().stop_emulating(serial);
+        }
+        self.settle();
+        true
+    }
+
+    pub fn click_on(&mut self, mapping: &str, button: u32) -> bool {
+        self.emulate(DeviceCapability::Button, Some(mapping), |device| {
+            if let Some(buttons) = device.interface::<ei::Button>() {
+                buttons.button(button, ei::button::ButtonState::Press);
+                buttons.button(button, ei::button::ButtonState::Released);
+            }
+        })
+    }
+
+    pub fn scroll_on(&mut self, mapping: &str, dx: f32, dy: f32) -> bool {
+        self.emulate(DeviceCapability::Scroll, Some(mapping), |device| {
+            if let Some(scroll) = device.interface::<ei::Scroll>() {
+                scroll.scroll(dx, dy);
+                scroll.scroll_stop(u32::from(dx != 0.0), u32::from(dy != 0.0), 0);
+            }
+        })
+    }
+
     /// Presses or lets go of a key by its evdev code.
     pub fn key(&mut self, key: u32, pressed: bool) -> bool {
         self.key_sequence(&[(key, pressed)])
