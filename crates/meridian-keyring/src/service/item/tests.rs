@@ -73,6 +73,26 @@ fn get_secrets_rejects_items_exceeding_max_items() {
 }
 
 #[test]
+fn unlock_and_lock_reject_objects_exceeding_max_items() {
+    let harness = Harness::new();
+    let objects = vec![
+        "/org/freedesktop/secrets/collection/session/1".to_owned();
+        crate::format::MAX_ITEMS + 1
+    ];
+    let Err(refusal) = harness.daemon.unlock(harness.sender, objects) else {
+        panic!("unlock must reject object lists larger than MAX_ITEMS");
+    };
+    assert_eq!(refusal.name, INVALID_ARGS);
+
+    let item = OwnedObjectPath::try_from("/org/freedesktop/secrets/collection/session/1").unwrap();
+    let lock_objects = vec![item; crate::format::MAX_ITEMS + 1];
+    let Err(refusal) = harness.daemon.lock_objects(&lock_objects) else {
+        panic!("lock must reject object lists larger than MAX_ITEMS");
+    };
+    assert_eq!(refusal.name, INVALID_ARGS);
+}
+
+#[test]
 fn create_item_rejects_oversized_draft_before_sealing_or_lookup() {
     let harness = Harness::new();
     let secret = harness.plain_secret(b"hunter2", "text/plain");

@@ -39,3 +39,65 @@ fn keys_are_those_with_a_private_half() {
     assert_eq!(keys[0].path, directory.path().join("id_ed25519"));
     assert_eq!(keys[0].name(), "me@host");
 }
+
+#[test]
+fn keys_ignores_symlinked_oversized_and_fifo_public_keys_without_blocking() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let public = "ssh-ed25519 \
+        AAAAC3NzaC1lZDI1NTE5AAAAIN3SvaipDwiyYTAcyWyXFhMzzwotumUSXZJ0Soc2BaIb me@host\n";
+    let padded = format!("{public}{}", " ".repeat(MAX_PUBLIC_KEY as usize + 64));
+    let huge_target = outside.path().join("huge.pub");
+    std::fs::write(&huge_target, padded).unwrap();
+    std::fs::write(directory.path().join("huge"), "private").unwrap();
+    symlink(&huge_target, directory.path().join("huge.pub")).unwrap();
+
+    let fifo_target = outside.path().join("fifo.pub");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo_target,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
+    std::fs::write(directory.path().join("pipe"), "private").unwrap();
+    symlink(&fifo_target, directory.path().join("pipe.pub")).unwrap();
+
+    let dir_path = directory.path().to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = tx.send(keys(&dir_path));
+    });
+    if let Ok(found) = rx.recv_timeout(Duration::from_millis(500)) {
+        worker.join().unwrap();
+        assert_eq!(
+            found.len(),
+            0,
+            "symlinked huge/FIFO public keys must be ignored"
+        );
+    } else {
+        let _ = std::fs::OpenOptions::new().write(true).open(&fifo_target);
+        let _ = worker.join();
+        panic!("keys() blocked reading a symlinked FIFO");
+    }
+}
+
+#[test]
+fn ssh_call_guard_caps_concurrent_dbus_tasks_and_releases_on_drop() {
+    let active = Rc::new(Cell::new(0usize));
+    let mut guards = Vec::new();
+    for _ in 0..MAX_CONCURRENT_SSH_CALLS {
+        guards.push(SshCallGuard::acquire(&active).expect("slot available"));
+    }
+    assert_eq!(active.get(), MAX_CONCURRENT_SSH_CALLS);
+    assert!(SshCallGuard::acquire(&active).is_none());
+
+    guards.pop();
+    assert_eq!(active.get(), MAX_CONCURRENT_SSH_CALLS - 1);
+    assert!(SshCallGuard::acquire(&active).is_some());
+    drop(guards);
+    assert_eq!(active.get(), 0);
+}

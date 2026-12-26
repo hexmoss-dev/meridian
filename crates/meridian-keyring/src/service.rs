@@ -542,6 +542,15 @@ impl Daemon {
             }
             "Unlock" => {
                 let (objects,) = call.args::<(Vec<OwnedObjectPath>,)>()?;
+                if objects.len() > crate::format::MAX_ITEMS {
+                    return Err(Refusal::new(
+                        INVALID_ARGS,
+                        format!(
+                            "at most {} objects may be unlocked at once",
+                            crate::format::MAX_ITEMS
+                        ),
+                    ));
+                }
                 let objects: Vec<String> = objects
                     .iter()
                     .map(|path| path.as_str().to_owned())
@@ -559,7 +568,7 @@ impl Daemon {
                     return Err(access_denied());
                 }
                 let (objects,) = call.args::<(Vec<OwnedObjectPath>,)>()?;
-                Ok(Return::with(self.lock_objects(&objects)))
+                self.lock_objects(&objects)
             }
             "LockService" => {
                 if app_id.is_some() {

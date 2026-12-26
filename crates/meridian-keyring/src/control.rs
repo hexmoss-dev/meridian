@@ -47,8 +47,8 @@ pub const FAILED: u8 = 2;
 pub const REFUSED: u8 = 3;
 
 const MAX_PASSWORD: usize = 1024;
-/// Requests read at once, each on a thread of its own so that a client slow
-/// to send holds up nothing else.
+/// Maximum in-flight control requests held across socket reads and async
+/// daemon handling so waiting connections cannot exhaust FDs or `mlock`.
 const MAX_READING: usize = 16;
 /// Names the user id the tests hand logins over from, as they cannot be
 /// root. Whoever can set the daemon's environment can as well run another
@@ -110,6 +110,50 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
+struct InFlightGuard(Arc<AtomicUsize>);
+
+impl InFlightGuard {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Option<Self> {
+        let mut current = counter.load(Ordering::SeqCst);
+        loop {
+            if current >= MAX_READING {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(Self(Arc::clone(counter))),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn allow_control_peer(
+    peer: rustix::net::UCred,
+    login: bool,
+    is_sandboxed: impl FnOnce(u32) -> bool,
+) -> bool {
+    if login || peer.uid.as_raw() == 0 {
+        return true;
+    }
+    !is_sandboxed(peer.pid.as_raw_nonzero().get().cast_unsigned())
+}
+
+enum ReadOutcome {
+    Refused,
+    Request(Result<Request, RequestError>),
+}
+
 fn take(mut stream: UnixStream, daemon: &Rc<Daemon>, reading: &Arc<AtomicUsize>) {
     let own = rustix::process::getuid().as_raw();
     let Some(peer) = rustix::net::sockopt::socket_peercred(&stream)
@@ -120,40 +164,43 @@ fn take(mut stream: UnixStream, daemon: &Rc<Daemon>, reading: &Arc<AtomicUsize>)
         return;
     };
     let login = is_login_peer(peer, login_uid());
-    if reading.fetch_add(1, Ordering::SeqCst) >= MAX_READING {
-        reading.fetch_sub(1, Ordering::SeqCst);
+    let Some(guard) = InFlightGuard::acquire(reading) else {
         write_reply(&mut stream, FAILED);
         return;
-    }
+    };
     let (read, request) = futures_channel::oneshot::channel();
-    let counted = Arc::clone(reading);
     let spawned = thread::Builder::new()
         .name("keyring control".to_owned())
         .spawn(move || {
-            let request = stream
-                .set_nonblocking(false)
-                .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(2))))
-                .map_err(RequestError::Read)
-                .and_then(|()| read_request(&mut stream));
-            counted.fetch_sub(1, Ordering::SeqCst);
-            let _ = read.send((request, stream));
+            let outcome = if allow_control_peer(peer, login, meridian_desktop::access::sandboxed) {
+                let request = stream
+                    .set_nonblocking(false)
+                    .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(2))))
+                    .map_err(RequestError::Read)
+                    .and_then(|()| read_request(&mut stream));
+                ReadOutcome::Request(request)
+            } else {
+                tracing::warn!("sandboxed control socket peer refused");
+                ReadOutcome::Refused
+            };
+            let _ = read.send((outcome, stream, guard));
         });
     if spawned.is_err() {
-        reading.fetch_sub(1, Ordering::SeqCst);
         return;
     }
     let daemon = Rc::clone(daemon);
     meridian_loop::spawn(async move {
-        let Ok((request, mut stream)) = request.await else {
+        let Ok((outcome, mut stream, _guard)) = request.await else {
             return;
         };
-        let answer = match request {
-            Ok(Request::Login(_) | Request::Change { .. }) if !login => {
+        let answer = match outcome {
+            ReadOutcome::Refused => REFUSED,
+            ReadOutcome::Request(Ok(Request::Login(_) | Request::Change { .. })) if !login => {
                 tracing::warn!("a login handed over by a program that is not the login");
                 REFUSED
             }
-            Ok(request) => daemon.control(request).await,
-            Err(error) => {
+            ReadOutcome::Request(Ok(request)) => daemon.control(request).await,
+            ReadOutcome::Request(Err(error)) => {
                 tracing::warn!("a control request did not read: {error}");
                 FAILED
             }
