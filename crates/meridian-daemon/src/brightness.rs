@@ -304,6 +304,7 @@ impl Shared {
         let picture = Picture::connect(move || {
             if let Some(shared) = shared.upgrade() {
                 shared.note_hdr_switches();
+                shared.scan_once();
                 shared.announce();
             }
         });
@@ -354,7 +355,7 @@ impl Shared {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
-                let moved = {
+                let (moved, done) = {
                     let mut switched = shared.switched.borrow_mut();
                     // Set meanwhile, it is what it was set to.
                     let Some(state) = switched.get_mut(&name) else {
@@ -364,8 +365,11 @@ impl Shared {
                     if done {
                         switched.remove(&name);
                     }
-                    moved
+                    (moved, done)
                 };
+                if done {
+                    shared.sync_scan_timer();
+                }
                 if moved {
                     shared.announce();
                 }
@@ -610,7 +614,7 @@ impl Shared {
         }
     }
 
-    fn missed(&self, connector: &str, error: &io::Error) {
+    fn missed(self: &Rc<Self>, connector: &str, error: &io::Error) {
         let misses = {
             let mut misses = self.misses.borrow_mut();
             let count = misses.entry(connector.to_owned()).or_default();
@@ -625,13 +629,16 @@ impl Shared {
             self.plugged
                 .borrow_mut()
                 .retain(|found| found.connector != connector);
+            self.sync_scan_timer();
             return;
         }
+        self.misses.borrow_mut().remove(connector);
         let again = self
             .given_up
             .borrow_mut()
             .insert(connector.to_owned(), Instant::now())
             .is_some();
+        self.sync_scan_timer();
         if again {
             tracing::debug!("still no brightness for {connector}: {error}");
             return;
@@ -644,8 +651,8 @@ impl Shared {
         tracing::warn!("no brightness for {connector} over DDC/CI: {error}{hint}");
     }
 
-    /// Looks for displays plugged in by cable now and every little while,
-    /// while their brightness is to be set; forgets them otherwise.
+    /// Looks for displays plugged in by cable and arms a follow-up timer only
+    /// while probes, HDR queries, retries, or compositor reconnection need one.
     fn start_scanning(self: &Rc<Self>) {
         self.scan.take();
         self.plugged.borrow_mut().clear();
@@ -659,24 +666,54 @@ impl Shared {
             return;
         }
         self.scan_once();
-        let shared = Rc::downgrade(self);
-        self.scan
-            .replace(Some(meridian_loop::every(SCAN_INTERVAL, move || {
+    }
+
+    fn sync_scan_timer(self: &Rc<Self>) {
+        if !self.displays.borrow().external_brightness {
+            self.scan.take();
+            return;
+        }
+        let picture_connected = self
+            .picture
+            .borrow()
+            .as_ref()
+            .is_some_and(|picture| !picture.lost());
+        let pending_probes = !self.misses.borrow().is_empty();
+        let switched_active = !self.switched.borrow().is_empty();
+        let delay = next_scan_delay(
+            picture_connected,
+            pending_probes,
+            switched_active,
+            &self.given_up.borrow(),
+            Instant::now(),
+        );
+        self.scan.replace(delay.map(|delay| {
+            let shared = Rc::downgrade(self);
+            meridian_loop::after(delay, move || {
                 if let Some(shared) = shared.upgrade() {
+                    shared.scan.take();
                     shared.scan_once();
                 }
-            })));
+            })
+        }));
     }
 
     fn scan_once(self: &Rc<Self>) {
         self.follow_picture();
         self.ask_switched();
-        for connector in due(&self.given_up.borrow(), Instant::now()) {
+        let now = Instant::now();
+        for connector in due(&self.given_up.borrow(), now) {
             self.misses.borrow_mut().remove(&connector);
             self.plugged
                 .borrow_mut()
                 .retain(|found| found.connector != connector);
+            self.given_up.borrow_mut().insert(connector, now);
         }
+        self.probe_plugged();
+        self.sync_scan_timer();
+    }
+
+    fn probe_plugged(self: &Rc<Self>) {
         let found: Vec<Found> = ddc::find(&self.sysfs.join("class/drm"), &devices())
             .into_iter()
             .filter(|found| !self.left_alone(&found.connector))
@@ -685,6 +722,9 @@ impl Shared {
             return;
         }
         self.misses
+            .borrow_mut()
+            .retain(|connector, _| found.iter().any(|found| found.connector == *connector));
+        self.given_up
             .borrow_mut()
             .retain(|connector, _| found.iter().any(|found| found.connector == *connector));
         let new: Vec<Found> = found
@@ -712,7 +752,9 @@ impl Shared {
                 };
                 let external = match probed {
                     Ok(external) => {
+                        shared.misses.borrow_mut().remove(&connector);
                         shared.given_up.borrow_mut().remove(&connector);
+                        shared.sync_scan_timer();
                         external
                     }
                     Err(error) => {
@@ -754,6 +796,22 @@ fn due(given_up: &HashMap<String, Instant>, now: Instant) -> Vec<String> {
         .filter(|&(_, &at)| now.duration_since(at) >= ASK_AGAIN)
         .map(|(connector, _)| connector.clone())
         .collect()
+}
+
+fn next_scan_delay(
+    picture_connected: bool,
+    pending_probes: bool,
+    switched_active: bool,
+    given_up: &HashMap<String, Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    if !picture_connected || pending_probes || switched_active {
+        return Some(SCAN_INTERVAL);
+    }
+    given_up
+        .values()
+        .map(|&at| ASK_AGAIN.saturating_sub(now.saturating_duration_since(at)))
+        .min()
 }
 
 #[cfg(test)]
