@@ -184,6 +184,12 @@ pub fn parse_playlist(text: &str, base: &str) -> Result<Playlist, HlsError> {
         uri: String::new(),
         base: base.to_owned(),
     })?;
+    if !matches!(base.scheme(), "http" | "https") || !base.has_host() {
+        return Err(HlsError::Url {
+            uri: String::new(),
+            base: base.to_string(),
+        });
+    }
     let lines: Vec<(usize, &str)> = lines.filter(|(_, line)| !line.is_empty()).collect();
     if lines
         .iter()
@@ -196,10 +202,17 @@ pub fn parse_playlist(text: &str, base: &str) -> Result<Playlist, HlsError> {
 }
 
 fn resolve(base: &Url, uri: &str) -> Result<String, HlsError> {
-    base.join(uri).map(String::from).map_err(|_| HlsError::Url {
+    let url = base.join(uri).map_err(|_| HlsError::Url {
         uri: uri.to_owned(),
         base: base.to_string(),
-    })
+    })?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err(HlsError::Url {
+            uri: uri.to_owned(),
+            base: base.to_string(),
+        });
+    }
+    Ok(url.into())
 }
 
 /// `KEY=value` pairs of an attribute list, quoted values unquoted.
@@ -250,13 +263,19 @@ fn parse_master(lines: &[(usize, &str)], base: &Url) -> Result<MasterPlaylist, H
         }
         if let Some(list) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             let pairs = attributes(list, number)?;
-            let &(_, uri) = lines
-                .by_ref()
-                .find(|(_, line)| !line.starts_with('#'))
-                .ok_or(HlsError::Malformed {
-                    line: number,
-                    reason: "variant without a URI",
-                })?;
+            let mut uri = None;
+            for &(next_line, candidate) in lines.by_ref() {
+                if let Some(key_list) = candidate.strip_prefix("#EXT-X-SESSION-KEY:") {
+                    reject_encryption(&attributes(key_list, next_line)?)?;
+                } else if !candidate.starts_with('#') {
+                    uri = Some(candidate);
+                    break;
+                }
+            }
+            let uri = uri.ok_or(HlsError::Malformed {
+                line: number,
+                reason: "variant without a URI",
+            })?;
             master
                 .variants
                 .push(variant(&pairs, resolve(base, uri)?, number)?);

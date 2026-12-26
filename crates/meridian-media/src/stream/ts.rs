@@ -558,26 +558,44 @@ fn opus_frame(bytes: &[u8]) -> Result<Option<AudioFrame<'_>>, TsError> {
     if u16::from_be_bytes([*high, *low]) >> 5 != 0x3ff {
         return Err(TsError::Malformed("Opus control header"));
     }
-    let mut at = 2;
+    let mut at = 2usize;
     let mut size = 0usize;
+    let mut terminated = false;
     for &byte in rest {
-        at += 1;
-        size += usize::from(byte);
+        at = at
+            .checked_add(1)
+            .ok_or(TsError::Malformed("Opus access unit size"))?;
+        size = size
+            .checked_add(usize::from(byte))
+            .ok_or(TsError::Malformed("Opus access unit size"))?;
         if byte != 0xff {
+            terminated = true;
             break;
         }
     }
+    if !terminated {
+        return Err(TsError::Malformed("Opus access unit size"));
+    }
     let trims = usize::from(low & 0x10 != 0) * 2 + usize::from(low & 0x08 != 0) * 2;
-    at += trims;
+    at = at
+        .checked_add(trims)
+        .ok_or(TsError::Malformed("Opus access unit size"))?;
     if low & 0x04 != 0 {
-        at += 1 + usize::from(
+        let ext = usize::from(
             *bytes
                 .get(at)
                 .ok_or(TsError::Malformed("Opus control extension"))?,
         );
+        at = at
+            .checked_add(1)
+            .and_then(|next| next.checked_add(ext))
+            .ok_or(TsError::Malformed("Opus access unit size"))?;
     }
+    let end = at
+        .checked_add(size)
+        .ok_or(TsError::Malformed("Opus access unit size"))?;
     let payload = bytes
-        .get(at..at + size)
+        .get(at..end)
         .ok_or(TsError::Malformed("Opus access unit size"))?;
     Ok(Some(AudioFrame {
         codec: AudioCodec::Opus,
@@ -585,7 +603,7 @@ fn opus_frame(bytes: &[u8]) -> Result<Option<AudioFrame<'_>>, TsError> {
         channels: 2,
         samples: opus_packet_samples(payload),
         payload,
-        consumed: at + size,
+        consumed: end,
     }))
 }
 

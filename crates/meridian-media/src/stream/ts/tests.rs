@@ -256,3 +256,15 @@ fn repeated_backward_pts_steps_do_not_underflow() {
         pts = pts.wrapping_sub(step) & (PTS_WRAP - 1);
     }
 }
+
+#[test]
+fn truncated_opus_length_run_is_rejected() {
+    assert!(matches!(
+        opus_frame(&[0x7f, 0xe0]),
+        Err(TsError::Malformed(_))
+    ));
+    assert!(matches!(
+        opus_frame(&[0x7f, 0xe0, 0xff, 0xff]),
+        Err(TsError::Malformed(_))
+    ));
+}
