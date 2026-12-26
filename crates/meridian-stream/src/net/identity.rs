@@ -2,7 +2,7 @@
 //! a file of the user's alone. A key taken from it still needs the account's
 //! password to connect.
 
-use std::{fs, io, path::PathBuf};
+use std::{io, path::PathBuf};
 
 use meridian_paired::{List, Machine, make_private_directory, write_private};
 use zeroize::Zeroizing;
@@ -36,16 +36,23 @@ impl Identity {
     /// When it cannot be read or written.
     pub fn load() -> Result<Self, IdentityError> {
         let directory = meridian_paired::directory().ok_or(IdentityError::NoHome)?;
+        Self::load_in(directory)
+    }
+
+    fn load_in(directory: PathBuf) -> Result<Self, IdentityError> {
         make_private_directory(&directory)
             .map_err(|error| IdentityError::Files(directory.clone(), error))?;
         let path = directory.join("identity");
-        let private = match fs::read(&path) {
+        let private = match meridian_files::read_bounded(&path, KEY as u64) {
             Ok(bytes) => {
                 let bytes = Zeroizing::new(bytes);
                 if bytes.len() != KEY {
                     return Err(IdentityError::NotAKey(path));
                 }
                 bytes
+            }
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                return Err(IdentityError::NotAKey(path));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let made = secure::new_key()?;
@@ -99,3 +106,6 @@ impl Identity {
             .map_err(|error| IdentityError::Files(file, error))
     }
 }
+
+#[cfg(test)]
+mod tests;

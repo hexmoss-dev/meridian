@@ -3734,6 +3734,7 @@ dependencies = [
  "meridian-dirs",
  "meridian-dm",
  "meridian-eis",
+ "meridian-files",
  "meridian-locale",
  "meridian-log",
  "meridian-loop",
