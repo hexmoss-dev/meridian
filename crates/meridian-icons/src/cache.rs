@@ -15,7 +15,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use super::{Directory, Folder, IconTheme, Kind, MAX_WATCHED_PATHS, Spec, Theme, modified};
+use super::{
+    Directory, Folder, IconTheme, Kind, MAX_WATCHED_PATHS, Spec, Theme, is_relative_subpath,
+    is_single_filename, modified,
+};
 
 const MAGIC: &[u8; 8] = b"MRICNIDX";
 const SCHEMA_VERSION: u32 = 1;
@@ -356,12 +359,12 @@ fn decode(
     let theme_count = reader.count(MAX_THEMES, 8)?;
     let mut themes = Vec::with_capacity(theme_count);
     for _ in 0..theme_count {
-        themes.push(decode_theme(&mut reader)?);
+        themes.push(decode_theme(&mut reader, &base_paths)?);
     }
     let root_folder_count = reader.count(MAX_BASE_PATHS, 8)?;
     let mut bases = Vec::with_capacity(root_folder_count);
     for _ in 0..root_folder_count {
-        bases.push(decode_folder(&mut reader)?);
+        bases.push(decode_folder(&mut reader, &base_paths)?);
     }
     if !reader.0.is_empty() {
         return None;
@@ -375,7 +378,7 @@ fn decode(
     })
 }
 
-fn decode_theme(reader: &mut Reader<'_>) -> Option<Theme> {
+fn decode_theme(reader: &mut Reader<'_>, expected_bases: &[PathBuf]) -> Option<Theme> {
     let spec_count = reader.count(MAX_SPECS_PER_THEME, 25)?;
     let mut specs = Vec::with_capacity(spec_count);
     for _ in 0..spec_count {
@@ -388,7 +391,7 @@ fn decode_theme(reader: &mut Reader<'_>) -> Option<Theme> {
         let folder_count = reader.count(MAX_FOLDERS_PER_DIR, 8)?;
         let mut folders = Vec::with_capacity(folder_count);
         for _ in 0..folder_count {
-            folders.push(decode_folder(reader)?);
+            folders.push(decode_folder(reader, expected_bases)?);
         }
         directories.push(Directory { spec, folders });
     }
@@ -397,6 +400,9 @@ fn decode_theme(reader: &mut Reader<'_>) -> Option<Theme> {
 
 fn decode_spec(reader: &mut Reader<'_>) -> Option<Spec> {
     let path = reader.string()?;
+    if !is_relative_subpath(Path::new(&path)) {
+        return None;
+    }
     let size = reader.u32()?;
     let scale = reader.u32()?;
     let kind = match reader.u8()? {
@@ -419,12 +425,31 @@ fn decode_spec(reader: &mut Reader<'_>) -> Option<Spec> {
     })
 }
 
-fn decode_folder(reader: &mut Reader<'_>) -> Option<Folder> {
+fn is_under_bases(path: &Path, expected_bases: &[PathBuf]) -> bool {
+    if path.as_os_str().as_bytes().contains(&0) {
+        return false;
+    }
+    expected_bases.iter().any(|base| {
+        path.strip_prefix(base).is_ok_and(|rel| {
+            rel.components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)))
+        })
+    })
+}
+
+fn decode_folder(reader: &mut Reader<'_>, expected_bases: &[PathBuf]) -> Option<Folder> {
     let path = reader.path()?;
+    if !is_under_bases(&path, expected_bases) {
+        return None;
+    }
     let entry_count = reader.count(MAX_ENTRIES_PER_FOLDER, 4)?;
     let mut entries = HashSet::with_capacity(entry_count);
     for _ in 0..entry_count {
-        entries.insert(OsString::from_vec(reader.bytes()?.to_vec()));
+        let entry = reader.bytes()?;
+        if !is_single_filename(entry) {
+            return None;
+        }
+        entries.insert(OsString::from_vec(entry.to_vec()));
     }
     Some(Folder {
         path,
