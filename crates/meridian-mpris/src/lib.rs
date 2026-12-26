@@ -48,6 +48,8 @@ const MAX_UNMATCHED_APPS: usize = 128;
 pub struct Playing {
     /// The player's name on the bus.
     pub player: String,
+    /// The player's unique D-Bus connection name, pinned when discovered.
+    pub owner: String,
     /// The player's resolved display name.
     pub identity: String,
     /// The player's desktop entry without ".desktop", if it says or resolves to one.
@@ -82,6 +84,17 @@ impl Playing {
             1.0
         } else {
             f64::from(self.rate_millis) / 1000.0
+        }
+    }
+
+    /// Bus peer name to pass to [`cover::file`], preferring the immutable
+    /// unique connection name when known.
+    #[must_use]
+    pub fn cover_peer(&self) -> &str {
+        if self.owner.is_empty() {
+            &self.player
+        } else {
+            &self.owner
         }
     }
 }
@@ -447,6 +460,7 @@ impl Players {
         let is_playing = player.playing();
         Some(Playing {
             player: player.name.clone(),
+            owner: player.owner.clone().unwrap_or_default(),
             identity: resolved.identity.clone(),
             desktop_entry: resolved.desktop_entry,
             track_id: metadata
@@ -466,7 +480,7 @@ impl Players {
                 })
                 .unwrap_or_default()),
             art_url: text("mpris:artUrl")
-                .filter(|url| url.len() <= MAX_ART_URL_BYTES)
+                .filter(|url| art_url_allowed(url))
                 .unwrap_or_default(),
             playing: is_playing,
             can_go_previous: player.flag("CanGoPrevious"),
@@ -825,6 +839,7 @@ impl Players {
             Rc::downgrade(self),
             bus.clone(),
             name.clone(),
+            owner.clone(),
         ));
         self.players.borrow_mut().push(Player {
             name,
@@ -982,6 +997,18 @@ async fn lookup_name_owner(bus: &Connection, name: &str) -> Option<String> {
 fn is_player(name: &str) -> bool {
     name.strip_prefix(PREFIX)
         .is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn art_url_allowed(url: &str) -> bool {
+    let is_data = url
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"data:"));
+    if is_data {
+        url.len() <= cover::MAX_DATA_URL_BYTES
+    } else {
+        url.len() <= MAX_ART_URL_BYTES
+    }
 }
 
 fn cut(mut text: String) -> String {

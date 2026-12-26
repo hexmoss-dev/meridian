@@ -12,8 +12,12 @@ fn a_data_address_holds_its_bytes_unless_too_many() {
     assert_eq!(data("data:,"), None);
     let large = format!("data:,{}", "a".repeat(LARGEST + 1));
     assert_eq!(data(&large), None);
+    let oversized_percent = format!("data:,{}", "%41".repeat(LARGEST + 1));
+    assert_eq!(data(&oversized_percent), None);
     let huge_base64 = format!("data:image/png;base64,{}", "A".repeat(LARGEST * 4 / 3 + 8));
     assert_eq!(data(&huge_base64), None);
+    let inline_16k = format!("data:image/png;base64,{}", "AAAA".repeat(4 * 1024));
+    assert_eq!(data(&inline_16k).map(|bytes| bytes.len()), Some(12 * 1024));
 }
 
 #[test]
@@ -51,6 +55,13 @@ fn a_cover_is_read_beneath_its_folder_alone() {
     for named in ["../secret", "out", "pipe"] {
         assert!(read_beneath(&shared, Path::new(named)).is_err(), "{named}");
     }
+
+    let root_link = folder.path().join("shared-link");
+    std::os::unix::fs::symlink(&shared, &root_link).expect("symlinked root");
+    assert!(
+        read_beneath(&root_link, Path::new("cover.png")).is_err(),
+        "open_beneath must reject a symlinked root folder"
+    );
 }
 
 #[test]

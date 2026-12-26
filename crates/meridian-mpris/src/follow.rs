@@ -8,7 +8,7 @@ use zbus::{
 };
 
 use super::{
-    DBUS_CALL_TIMEOUT, MAX_ART_URL_BYTES, MAX_TEXT_BYTES, PATH, PLAYER, PREFIX, Players, cut,
+    DBUS_CALL_TIMEOUT, MAX_TEXT_BYTES, PATH, PLAYER, PREFIX, Players, art_url_allowed, cut,
     identity,
 };
 
@@ -92,16 +92,25 @@ async fn load_initial_properties(
     }
 }
 
-pub(super) async fn follow(players: Weak<Players>, bus: Connection, name: String) {
-    let mut said = match bus::signals_of(&bus, &name).await {
+pub(super) async fn follow(
+    players: Weak<Players>,
+    bus: Connection,
+    name: String,
+    known_owner: Option<String>,
+) {
+    let Some(owner) = resolve_owner(&bus, &name, known_owner).await else {
+        tracing::debug!("{name} has no bus owner");
+        return;
+    };
+    let mut said = match bus::signals_of(&bus, &owner).await {
         Ok(said) => Box::pin(said),
         Err(error) => {
-            tracing::debug!("{name} is not followed: {error}");
+            tracing::debug!("{name} ({owner}) is not followed: {error}");
             return;
         }
     };
-    let initial = load_initial_properties(&bus, &name, &mut said).await;
-    let peer = lookup_peer(&bus, &name).await;
+    let initial = load_initial_properties(&bus, &owner, &mut said).await;
+    let peer = lookup_peer(&bus, &owner).await;
     let Some(followed) = players.upgrade() else {
         return;
     };
@@ -110,6 +119,7 @@ pub(super) async fn follow(players: Weak<Players>, bus: Connection, name: String
     }
     followed.jumps.set(followed.jumps.get() + initial.jumps);
     followed.update(&name, |followed| {
+        followed.owner = Some(owner);
         followed.application = initial.application;
         followed.peer = peer;
         followed.told(initial.player);
@@ -162,6 +172,28 @@ pub(super) async fn follow(players: Weak<Players>, bus: Connection, name: String
             }
         }
     }
+}
+
+async fn resolve_owner(
+    bus: &Connection,
+    name: &str,
+    known_owner: Option<String>,
+) -> Option<String> {
+    if let Some(owner) = known_owner.filter(|owner| !owner.is_empty()) {
+        return Some(owner);
+    }
+    let lookup = async {
+        let bus_name = zbus::names::BusName::try_from(name).ok()?;
+        let proxy = zbus::fdo::DBusProxy::new(bus).await.ok()?;
+        proxy
+            .get_name_owner(bus_name)
+            .await
+            .ok()
+            .map(|unique| unique.to_string())
+    };
+    meridian_loop::within(DBUS_CALL_TIMEOUT, lookup)
+        .await
+        .flatten()
 }
 
 async fn lookup_peer(bus: &Connection, name: &str) -> identity::PeerInfo {
@@ -262,7 +294,7 @@ fn sanitize_metadata(raw: Properties) -> Properties {
             "xesam:artist" => sanitize_artists(value),
             "mpris:artUrl" => String::try_from(value)
                 .ok()
-                .filter(|url| url.len() <= MAX_ART_URL_BYTES)
+                .filter(|url| art_url_allowed(url))
                 .and_then(|url| Value::from(url).try_into().ok()),
             "mpris:length" => {
                 let len = i64::try_from(&value)
