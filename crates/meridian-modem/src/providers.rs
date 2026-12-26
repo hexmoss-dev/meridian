@@ -1,9 +1,37 @@
 //! The access points operators give out, from the database of
 //! mobile-broadband-provider-info where it is installed.
 
-use std::path::PathBuf;
+use std::{
+    fs::OpenOptions,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
 
 const DATABASE: &str = "mobile-broadband-provider-info/serviceproviders.xml";
+// Bounds reads of user-writable provider XML databases; upstream XML is under 1 MiB.
+const MAX_PROVIDER_DB_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = {
+    #[cfg(any(target_arch = "mips", target_arch = "mips64"))]
+    {
+        0x80
+    }
+    #[cfg(any(target_arch = "sparc", target_arch = "sparc64"))]
+    {
+        0x4000
+    }
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    )))]
+    {
+        0o4000
+    }
+};
 
 /// A way onto the internet an operator gives out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -86,26 +114,76 @@ pub fn access_points(database: &str, code: &str, operator: &str) -> Vec<AccessPo
     points
 }
 
-fn installed() -> Option<PathBuf> {
-    meridian_dirs::data_folders()
-        .into_iter()
-        .map(|directory| directory.join(DATABASE))
-        .find(|database| database.is_file())
+fn read_database(database: &Path) -> Option<String> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(database)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!("{} is not read: {error}", database.display());
+            return None;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            tracing::warn!("{} is not read: {error}", database.display());
+            return None;
+        }
+    };
+    if !metadata.is_file() || metadata.len() > MAX_PROVIDER_DB_BYTES as u64 {
+        tracing::warn!(
+            "{} is not a regular file within {MAX_PROVIDER_DB_BYTES} bytes",
+            database.display()
+        );
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let limit = (MAX_PROVIDER_DB_BYTES as u64).saturating_add(1);
+    if let Err(error) = file.take(limit).read_to_end(&mut bytes) {
+        tracing::warn!("{} is not read: {error}", database.display());
+        return None;
+    }
+    if bytes.len() > MAX_PROVIDER_DB_BYTES {
+        tracing::warn!(
+            "{} exceeds {MAX_PROVIDER_DB_BYTES} bytes",
+            database.display()
+        );
+        return None;
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            tracing::warn!("{} is not valid UTF-8: {error}", database.display());
+            None
+        }
+    }
+}
+
+fn installed_access_points_in(
+    directories: &[PathBuf],
+    code: &str,
+    operator: &str,
+) -> Vec<AccessPoint> {
+    for directory in directories {
+        let database = directory.join(DATABASE);
+        if database.symlink_metadata().is_ok() {
+            return read_database(&database)
+                .map(|text| access_points(&text, code, operator))
+                .unwrap_or_default();
+        }
+    }
+    Vec::new()
 }
 
 /// As [`access_points`], from the database installed; none without one. It
 /// reads a file of some hundred kilobytes, which is for a thread of its own.
 pub fn installed_access_points(code: &str, operator: &str) -> Vec<AccessPoint> {
-    let Some(database) = installed() else {
-        return Vec::new();
-    };
-    match std::fs::read_to_string(&database) {
-        Ok(text) => access_points(&text, code, operator),
-        Err(error) => {
-            tracing::warn!("{} is not read: {error}", database.display());
-            Vec::new()
-        }
-    }
+    let directories = meridian_dirs::data_folders();
+    installed_access_points_in(&directories, code, operator)
 }
 
 #[cfg(test)]

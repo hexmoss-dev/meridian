@@ -628,6 +628,34 @@ fn invalidate_for_notice(sims: &Sims, notice: &Notice) {
     }
 }
 
+const COALESCE_DELAY: Duration = Duration::from_millis(20);
+
+fn notice_from_signal(signal: &zbus::Message) -> Option<Notice> {
+    let header = signal.header();
+    let path = header.path()?.as_str();
+    if path != PATH
+        && !path
+            .strip_prefix(PATH)
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return None;
+    }
+    let interface = header.interface()?.as_str();
+    let member = header.member()?.as_str();
+    match (interface, member) {
+        (meridian_loop::bus::OBJECT_MANAGER, "InterfacesAdded" | "InterfacesRemoved") => {
+            Some(Notice::Signal(path.to_owned()))
+        }
+        (meridian_loop::bus::PROPERTIES, "PropertiesChanged") => {
+            let (changed_interface, _, _): (String, Properties, Vec<String>) =
+                signal.body().deserialize().ok()?;
+            matches!(changed_interface.as_str(), MODEM | MODEM_3GPP | SIM)
+                .then(|| Notice::Signal(path.to_owned()))
+        }
+        _ => None,
+    }
+}
+
 /// The modems each time they are other than last told: once they are read,
 /// then as `ModemManager` comes and goes, and whatever it says changed while
 /// it runs.
@@ -636,6 +664,7 @@ pub struct Changes {
     told: Told,
     last: Option<Vec<Modem>>,
     sims: Sims,
+    dirty: bool,
 }
 
 /// Follows `ModemManager` over `connection`, which is to the system bus.
@@ -645,17 +674,7 @@ pub struct Changes {
 pub async fn follow(connection: &Connection) -> zbus::Result<Changes> {
     let said = meridian_loop::bus::signals_of(connection, SERVICE)
         .await?
-        .filter_map(|signal| {
-            let path = signal.header().path().and_then(|path| {
-                let path = path.as_str();
-                (path == PATH
-                    || path
-                        .strip_prefix(PATH)
-                        .is_some_and(|rest| rest.starts_with('/')))
-                .then(|| Notice::Signal(path.to_owned()))
-            });
-            std::future::ready(path)
-        });
+        .filter_map(|signal| std::future::ready(notice_from_signal(&signal)));
     let came_or_went = meridian_loop::bus::presence(connection, SERVICE)
         .await?
         .map(|_| Notice::Presence);
@@ -664,6 +683,7 @@ pub async fn follow(connection: &Connection) -> zbus::Result<Changes> {
         told: Box::pin(futures_util::stream::select(came_or_went, said)),
         last: None,
         sims: Sims::default(),
+        dirty: false,
     })
 }
 
@@ -672,19 +692,37 @@ impl Changes {
     /// gone.
     pub async fn next(&mut self) -> Option<Vec<Modem>> {
         loop {
-            let notice = self.told.next().await?;
-            invalidate_for_notice(&self.sims, &notice);
-            // Read again from the start while more is told meanwhile.
-            let modems = loop {
-                let reading = pin!(read_with(
+            if self.dirty {
+                self.dirty = false;
+                let mut delay = pin!(async_io::Timer::after(COALESCE_DELAY));
+                loop {
+                    match futures_util::future::select(delay.as_mut(), self.told.next()).await {
+                        Either::Left(_) => break,
+                        Either::Right((Some(notice), _)) => {
+                            invalidate_for_notice(&self.sims, &notice);
+                        }
+                        Either::Right((None, _)) => return None,
+                    }
+                }
+            } else {
+                let notice = self.told.next().await?;
+                invalidate_for_notice(&self.sims, &notice);
+            }
+            let modems = {
+                let mut reading = pin!(read_with(
                     &self.connection,
                     &self.sims,
                     self.last.as_deref()
                 ));
-                match futures_util::future::select(reading, self.told.next()).await {
-                    Either::Left((modems, _)) => break modems,
-                    Either::Right((Some(notice), _)) => invalidate_for_notice(&self.sims, &notice),
-                    Either::Right((None, _)) => return None,
+                loop {
+                    match futures_util::future::select(reading.as_mut(), self.told.next()).await {
+                        Either::Left((modems, _)) => break modems,
+                        Either::Right((Some(notice), _)) => {
+                            invalidate_for_notice(&self.sims, &notice);
+                            self.dirty = true;
+                        }
+                        Either::Right((None, _)) => return None,
+                    }
                 }
             };
             if self.last.as_ref() != Some(&modems) {

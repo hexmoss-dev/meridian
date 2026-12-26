@@ -144,3 +144,42 @@ fn a_connection_moved_to_an_access_point_without_a_password_has_none() {
         made.settings["connection"]["uuid"]
     );
 }
+
+#[test]
+fn settings_for_omits_sim_id_when_iccid_is_empty() {
+    let (_, point) = home();
+    let settings = Gsm::settings_for(&Sim::default(), &point, "Mobile Data");
+    assert!(
+        !settings["gsm"].contains_key("sim-id"),
+        "empty sim-id must be omitted from gsm settings"
+    );
+}
+
+#[test]
+fn moved_to_strips_stale_password_flags() {
+    let (sim, point) = home();
+    let mut settings = Gsm::settings_for(&sim, &point, "");
+    settings
+        .get_mut("gsm")
+        .expect("gsm section")
+        .insert("password-flags".to_owned(), owned(1_u32));
+    let original = Gsm {
+        path: String::new(),
+        settings,
+    };
+
+    let plain = AccessPoint {
+        apn: "web".to_owned(),
+        ..AccessPoint::default()
+    };
+    let moved_plain = original.moved_to(&plain);
+    assert!(!moved_plain["gsm"].contains_key("password-flags"));
+    assert!(!moved_plain["gsm"].contains_key("password"));
+
+    let moved_secret = original.moved_to(&point);
+    assert!(!moved_secret["gsm"].contains_key("password-flags"));
+    assert_eq!(
+        get::<String>(&moved_secret["gsm"], "password").as_deref(),
+        Some("word")
+    );
+}

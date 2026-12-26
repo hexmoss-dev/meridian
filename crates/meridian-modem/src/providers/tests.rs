@@ -79,3 +79,55 @@ fn the_sim_s_own_operator_comes_before_those_sharing_its_network() {
 fn a_database_that_is_not_xml_gives_none() {
     assert_eq!(access_points("<serviceproviders", "26201", ""), []);
 }
+
+fn test_dir(label: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "meridian-modem-providers-{label}-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("mobile-broadband-provider-info"))
+        .expect("create provider dir");
+    dir
+}
+
+#[test]
+fn installed_access_points_rejects_fifo_and_oversized_database() {
+    let valid_dir = test_dir("valid");
+    std::fs::write(valid_dir.join(super::DATABASE), DATABASE).expect("write valid db");
+    assert_eq!(
+        installed_access_points_in(std::slice::from_ref(&valid_dir), "26201", "").len(),
+        3
+    );
+
+    let fifo_dir = test_dir("fifo");
+    let fifo_path = fifo_dir.join(super::DATABASE);
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo_path)
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success(), "mkfifo failed");
+    assert_eq!(
+        installed_access_points_in(&[fifo_dir.clone(), valid_dir.clone()], "26201", ""),
+        []
+    );
+
+    let big_dir = test_dir("oversized");
+    let big_path = big_dir.join(super::DATABASE);
+    let mut big = String::with_capacity(MAX_PROVIDER_DB_BYTES + 256);
+    big.push_str(DATABASE);
+    big.push_str("<!--");
+    big.extend(std::iter::repeat_n('x', MAX_PROVIDER_DB_BYTES));
+    big.push_str("-->");
+    std::fs::write(&big_path, big).expect("write oversized db");
+    assert_eq!(
+        installed_access_points_in(&[big_dir.clone(), valid_dir.clone()], "26201", ""),
+        []
+    );
+
+    let _ = std::fs::remove_dir_all(valid_dir);
+    let _ = std::fs::remove_dir_all(fifo_dir);
+    let _ = std::fs::remove_dir_all(big_dir);
+}

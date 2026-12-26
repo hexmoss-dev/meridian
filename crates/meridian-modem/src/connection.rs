@@ -52,10 +52,10 @@ impl Gsm {
             .into_iter()
             .find(|name| !name.is_empty())
             .unwrap_or_default();
-        let mut gsm = Properties::from([
-            ("home-only".to_owned(), owned(true)),
-            ("sim-id".to_owned(), owned(sim.iccid.as_str())),
-        ]);
+        let mut gsm = Properties::from([("home-only".to_owned(), owned(true))]);
+        if !sim.iccid.is_empty() {
+            gsm.insert("sim-id".to_owned(), owned(sim.iccid.as_str()));
+        }
         reach(&mut gsm, point);
         HashMap::from([
             (
@@ -144,6 +144,7 @@ fn uuid() -> OwnedValue {
 
 fn reach(gsm: &mut Properties, point: &AccessPoint) {
     gsm.insert("apn".to_owned(), owned(point.apn.as_str()));
+    gsm.remove("password-flags");
     for (key, value) in [("username", &point.username), ("password", &point.password)] {
         if value.is_empty() {
             gsm.remove(key);
