@@ -25,7 +25,9 @@ use self::playback::{
 };
 #[cfg(test)]
 use self::{
-    decode::{FALLBACK_THEME, INDEX, MAX_SAMPLES, find, most_samples, themes, two_channels},
+    decode::{
+        FALLBACK_THEME, INDEX, MAX_SAMPLES, find, most_samples, read_index, themes, two_channels,
+    },
     playback::{CUT_FADE_PER_SECOND, KEY_STREAM_IDLE_SECS, VoiceMixer},
 };
 use crate::mixer::Core;

@@ -211,6 +211,37 @@ fn what_is_not_a_file_is_not_played() {
 }
 
 #[test]
+fn read_index_rejects_fifo_without_blocking() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let folders = Folders::new();
+    let fifo = folders.base("index.theme");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success(), "mkfifo failed");
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let target = fifo.clone();
+    let reader = std::thread::spawn(move || {
+        let _ = done_tx.send(read_index(&target));
+    });
+
+    if let Ok(result) = done_rx.recv_timeout(Duration::from_millis(300)) {
+        reader.join().expect("reader thread exits");
+        assert_eq!(result, None, "FIFO index.theme must be rejected");
+    } else {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(&fifo);
+        let _ = reader.join();
+        panic!("read_index blocked on FIFO");
+    }
+}
+
+#[test]
 fn sound_and_theme_names_cannot_escape_the_theme_folder() {
     let folders = Folders::new();
     let bases = [folders.base("system")];
