@@ -661,9 +661,7 @@ impl Wm {
             Asked::Own {
                 selection,
                 mime_types,
-            } => self
-                .selections
-                .own(&self.conn, &self.atoms, selection, mime_types),
+            } => self.selections.own(&self.conn, selection, mime_types),
             Asked::Read {
                 selection,
                 mime_type,
