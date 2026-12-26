@@ -95,3 +95,17 @@ fn dock_activation_filters_multi_workspace_windows_to_target_workspace() {
     ];
     assert_eq!(windows_to_activate(&all_min), vec![10]);
 }
+
+#[test]
+fn covered_dock_clears_hover_and_under_state() {
+    let mut hovered = Some("app:org.example.App".to_owned());
+    let mut under = Some("app:org.example.App".to_owned());
+
+    apply_covered_hover(false, &mut hovered, &mut under);
+    assert_eq!(hovered.as_deref(), Some("app:org.example.App"));
+    assert_eq!(under.as_deref(), Some("app:org.example.App"));
+
+    apply_covered_hover(true, &mut hovered, &mut under);
+    assert!(hovered.is_none());
+    assert!(under.is_none());
+}

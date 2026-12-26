@@ -845,6 +845,7 @@ impl Component for Row {
             }
             Message::Covered(covered) => {
                 self.covered = covered;
+                apply_covered_hover(covered, &mut self.hovered, &mut self.under);
                 for applet in self.programs.values() {
                     applet.program().set_visible(!covered);
                 }
@@ -863,6 +864,13 @@ impl Component for Row {
     fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         let style = cx.style();
         vec![self.surface_view(style)]
+    }
+}
+
+fn apply_covered_hover(covered: bool, hovered: &mut Option<String>, under: &mut Option<String>) {
+    if covered {
+        *hovered = None;
+        *under = None;
     }
 }
 
