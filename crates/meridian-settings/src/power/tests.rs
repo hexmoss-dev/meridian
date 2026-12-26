@@ -313,11 +313,11 @@ fn stale_mode_failure_does_not_overwrite_newer_choice() {
     let ui = Ui::default();
     let stale = Shown::Power(Message::ModeResult {
         request: first,
-        applied: Err(Some("balanced".to_owned())),
+        outcome: ModeOutcome::Reverted(Some("balanced".to_owned())),
     });
     let latest = Shown::Power(Message::ModeResult {
         request: second,
-        applied: Err(None),
+        outcome: ModeOutcome::Reverted(None),
     });
     app.with(|harness| assert_eq!(harness.page.active.as_deref(), Some("power-saver")));
     // Deliver out-of-order results directly so the background fake bus cannot race.
@@ -361,7 +361,7 @@ fn stale_limit_failure_does_not_overwrite_newer_choice() {
         &ui,
         &Shown::Power(Message::LimitResult {
             request: first,
-            applied: Err(Some(true)),
+            outcome: LimitOutcome::Reverted(Some(true)),
         }),
     );
     assert_eq!(
@@ -372,7 +372,7 @@ fn stale_limit_failure_does_not_overwrite_newer_choice() {
         &ui,
         &Shown::Power(Message::LimitResult {
             request: second,
-            applied: Ok(false),
+            outcome: LimitOutcome::Applied(false),
         }),
     );
     assert_eq!(page.confirmed_limit, Some(false));
@@ -380,7 +380,7 @@ fn stale_limit_failure_does_not_overwrite_newer_choice() {
         &ui,
         &Shown::Power(Message::LimitResult {
             request: second,
-            applied: Err(Some(true)),
+            outcome: LimitOutcome::Reverted(Some(true)),
         }),
     );
     assert_eq!(

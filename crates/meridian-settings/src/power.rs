@@ -99,6 +99,18 @@ pub struct Health {
     limit: Option<(bool, u32, u32)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModeOutcome {
+    Applied(String),
+    Reverted(Option<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitOutcome {
+    Applied(bool),
+    Reverted(Option<bool>),
+}
+
 #[derive(Clone)]
 pub enum Message {
     Snapshot(Rc<Snapshot>),
@@ -114,12 +126,12 @@ pub enum Message {
     SetMode(&'static str),
     ModeResult {
         request: u64,
-        applied: Result<String, Option<String>>,
+        outcome: ModeOutcome,
     },
     LimitCharging(bool),
     LimitResult {
         request: u64,
-        applied: Result<bool, Option<bool>>,
+        outcome: LimitOutcome,
     },
     LidSwitch(bool),
     HistoryRange(HistoryRange),
@@ -313,12 +325,12 @@ impl Page for Power {
             &Message::OnBattery(on_battery) => self.on_battery = on_battery,
             Message::Device(device, health) => self.on_device_changed(device, health),
             &Message::LimitCharging(on) => self.request_limit(on),
-            Message::LimitResult { request, applied } if *request == self.limit_request => {
-                self.apply_limit_result(*applied);
+            Message::LimitResult { request, outcome } if *request == self.limit_request => {
+                self.apply_limit_result(*outcome);
             }
             &Message::SetMode(mode) => self.request_mode(mode),
-            Message::ModeResult { request, applied } if *request == self.mode_request => {
-                self.apply_mode_result(applied);
+            Message::ModeResult { request, outcome } if *request == self.mode_request => {
+                self.apply_mode_result(outcome);
             }
             &Message::LidSwitch(has_lid) => self.has_lid = has_lid,
             &Message::HistoryRange(range) => self.select_history_range(range),
@@ -555,21 +567,21 @@ impl Power {
         );
     }
 
-    fn apply_mode_result(&mut self, applied: &Result<String, Option<String>>) {
-        match applied {
-            Ok(mode) => self.confirmed_active = Some(mode.clone()),
-            Err(Some(actual)) => {
+    fn apply_mode_result(&mut self, outcome: &ModeOutcome) {
+        match outcome {
+            ModeOutcome::Applied(mode) => self.confirmed_active = Some(mode.clone()),
+            ModeOutcome::Reverted(Some(actual)) => {
                 self.confirmed_active = Some(actual.clone());
                 self.active = Some(actual.clone());
             }
-            Err(None) => self.active.clone_from(&self.confirmed_active),
+            ModeOutcome::Reverted(None) => self.active.clone_from(&self.confirmed_active),
         }
     }
 
-    fn apply_limit_result(&mut self, applied: Result<bool, Option<bool>>) {
-        match applied {
-            Ok(on) => self.confirmed_limit = Some(on),
-            Err(actual) => {
+    fn apply_limit_result(&mut self, outcome: LimitOutcome) {
+        match outcome {
+            LimitOutcome::Applied(on) => self.confirmed_limit = Some(on),
+            LimitOutcome::Reverted(actual) => {
                 if let Some(actual) = actual {
                     self.confirmed_limit = Some(actual);
                 }
