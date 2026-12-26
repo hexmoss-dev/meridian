@@ -592,3 +592,106 @@ fn keep_in_background_skips_present_for_paths_and_honors_bare_launch_and_runtime
     compositor.chord(&["Control_L", "w"]);
     assert!(other.wait().success(), "{:?}", other.heard());
 }
+
+fn run_sandboxed_dbus_script(dir: &std::path::Path, bus_address: &str, script: &str) {
+    let info = dir.join("sandbox-flatpak-info");
+    std::fs::write(&info, "[Application]\nname=org.example.Sandboxed\n").expect("flatpak-info");
+    let socket_dir = bus_address
+        .strip_prefix("unix:path=")
+        .and_then(|rest| rest.split(',').next())
+        .map(std::path::Path::new)
+        .and_then(std::path::Path::parent)
+        .expect("bus socket directory");
+    let output = Command::new("bwrap")
+        .args(["--die-with-parent"])
+        .args(["--ro-bind", "/usr", "/usr"])
+        .args(["--symlink", "usr/lib64", "/lib64"])
+        .args(["--symlink", "usr/lib", "/lib"])
+        .args(["--symlink", "usr/bin", "/bin"])
+        .args(["--proc", "/proc", "--dev", "/dev"])
+        .arg("--bind")
+        .args([socket_dir, socket_dir])
+        .arg("--ro-bind")
+        .arg(&info)
+        .arg("/.flatpak-info")
+        .env("DBUS_SESSION_BUS_ADDRESS", bus_address)
+        .args(["python3", "-c", script])
+        .output()
+        .expect("bwrap runs");
+    assert!(
+        output.status.success(),
+        "sandboxed CommandLine check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn sandboxed_caller_is_denied_command_line_and_oversized_args_are_rejected() {
+    let session = Session::start();
+    let mut first = session.client(started(&session, &[]));
+    wait_until("its window", || !session.compositor().windows().is_empty());
+
+    let script = r"
+import sys
+import gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+try:
+    bus.call_sync(
+        'org.hexmoss.meridian.ToolkitTest',
+        '/org/hexmoss/meridian/ToolkitTest',
+        'org.hexmoss.meridian.Program',
+        'CommandLine',
+        GLib.Variant('(asa{sv})', (['close'], {})),
+        None,
+        Gio.DBusCallFlags.NONE,
+        5000,
+        None,
+    )
+    sys.exit('CommandLine unexpectedly succeeded from sandbox')
+except GLib.Error as err:
+    assert 'AccessDenied' in err.message, err.message
+";
+    run_sandboxed_dbus_script(session.directory(), session.session_bus().address(), script);
+    assert_eq!(session.compositor().windows().len(), 1);
+
+    let bus = session.session_bus().connect();
+    let empty_options: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
+        std::collections::HashMap::new();
+    let too_many_args: Vec<&str> = vec!["arg"; 1025];
+    let arg_error = bus
+        .call_method(
+            Some(ID),
+            "/org/hexmoss/meridian/ToolkitTest",
+            Some("org.hexmoss.meridian.Program"),
+            "CommandLine",
+            &(too_many_args, &empty_options),
+        )
+        .expect_err("oversized CommandLine argument list must fail");
+    assert!(arg_error.to_string().contains("InvalidArgs"), "{arg_error}");
+
+    let too_many_uris: Vec<&str> = vec!["file:///tmp/a"; 1025];
+    let uri_error = bus
+        .call_method(
+            Some(ID),
+            "/org/hexmoss/meridian/ToolkitTest",
+            Some("org.freedesktop.Application"),
+            "Open",
+            &(too_many_uris, &empty_options),
+        )
+        .expect_err("oversized Open URI list must fail");
+    assert!(uri_error.to_string().contains("InvalidArgs"), "{uri_error}");
+
+    bus.call_method(
+        Some(ID),
+        "/org/hexmoss/meridian/ToolkitTest",
+        Some("org.hexmoss.meridian.Program"),
+        "CommandLine",
+        &(vec!["close"], &empty_options),
+    )
+    .expect("unsandboxed CommandLine succeeds");
+    assert!(first.wait().success(), "{:?}", first.heard());
+}
