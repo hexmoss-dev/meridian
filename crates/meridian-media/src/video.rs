@@ -50,7 +50,7 @@ fn slot_index(slot: usize) -> i32 {
     i32::try_from(slot).unwrap_or(0)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Reference {
     slot: usize,
     /// Its order since the last picture decoded on its own.
@@ -285,43 +285,36 @@ impl VideoEncoder {
         keep: &[u32],
         at: Duration,
     ) -> Result<u32, GpuError> {
-        let reference = from.and_then(|from| self.kept.iter().find(|kept| kept.order == from));
-        let reference = reference.copied();
-        let order = if reference.is_some() {
+        let reference = from
+            .and_then(|from| self.kept.iter().find(|kept| kept.order == from))
+            .copied();
+        let candidate_order = if reference.is_some() {
             self.order + 1
         } else {
             0
         };
-        if reference.is_none() {
-            self.kept.clear();
-        }
-        let wanted: Vec<_> = self
-            .kept
-            .iter()
-            .filter(|kept| {
-                keep.contains(&kept.order)
-                    || reference.is_some_and(|reference| reference.order == kept.order)
-            })
-            .copied()
-            .collect();
         // What fits beside the picture being encoded, the one predicted from
         // above all.
         let room = self.slot_views.len() - 1;
-        let mut kept = Vec::with_capacity(room);
-        kept.extend(reference);
-        for picture in wanted {
-            if kept.len() < room && !kept.iter().any(|at: &Reference| at.order == picture.order) {
-                kept.push(picture);
-            }
-        }
-        kept.sort_by_key(|picture| std::cmp::Reverse(picture.order));
-        self.kept = kept;
+        let (reference, mut next_kept) = plan_kept_references(
+            self.codec,
+            &self.kept,
+            reference,
+            keep,
+            candidate_order,
+            room,
+        );
+        let order = if reference.is_some() {
+            candidate_order
+        } else {
+            0
+        };
         let slot = (0..self.slot_views.len())
-            .find(|slot| !self.kept.iter().any(|kept| kept.slot == *slot))
+            .find(|slot| !next_kept.iter().any(|kept| kept.slot == *slot))
             .unwrap_or(0);
         match self.codec {
-            Codec::H265 => self.encode_h265(reference, slot, order)?,
-            Codec::H264 => self.encode_h264(reference, slot, order)?,
+            Codec::H265 => self.encode_h265(&next_kept, reference, slot, order)?,
+            Codec::H264 => self.encode_h264(&next_kept, reference, slot, order)?,
         }
         let queue = self.queue();
         let flight = &mut self.flights[self.next];
@@ -332,11 +325,17 @@ impl VideoEncoder {
                 .commands
                 .run(queue, std::slice::from_ref(&ready), &[])?;
         }
+        self.started = true;
+        self.told_rate = self.rate;
+        if let Some((_, written)) = &mut flight.deltas {
+            *written = false;
+        }
         flight.encoding = Some((at, reference.is_none()));
         if reference.is_none() {
             self.keys += 1;
         }
-        self.kept.insert(0, Reference { slot, order });
+        next_kept.insert(0, Reference { slot, order });
+        self.kept = next_kept;
         self.order = order;
         self.next = 1 - self.next;
         Ok(order)
@@ -378,11 +377,11 @@ impl VideoEncoder {
         // writing to `flight.bitstream`.
         let bytes = unsafe { flight.bitstream.bytes() };
         let start = (offset as usize).min(bytes.len());
-        let end = (start + written as usize).min(bytes.len());
+        let range = encoded_slice_range(start, written as usize, bytes.len());
         Ok(Some((
             at,
             Encoded {
-                sample: nal::sample(self.codec, &bytes[start..end]),
+                sample: nal::sample(self.codec, &bytes[range]),
                 key,
             },
         )))
@@ -406,6 +405,7 @@ impl VideoEncoder {
 
     fn encode_h265(
         &mut self,
+        kept_refs: &[Reference],
         reference: Option<Reference>,
         slot: usize,
         order: u32,
@@ -425,15 +425,20 @@ impl VideoEncoder {
         }
         // Every picture kept is said, or the decoder lets it go; only the one
         // predicted from is said to be used.
-        let mut before = order;
-        for (at, kept) in self.kept.iter().enumerate() {
-            rps.delta_poc_s0_minus1[at] = (before.cast_unsigned() - kept.order - 1) as u16;
-            before = kept.order.cast_signed();
+        let mut before = order.cast_unsigned();
+        for (at, kept) in kept_refs.iter().enumerate() {
+            let delta = before
+                .checked_sub(kept.order)
+                .and_then(|diff| diff.checked_sub(1))
+                .and_then(|diff| u16::try_from(diff).ok())
+                .unwrap_or(u16::MAX);
+            rps.delta_poc_s0_minus1[at] = delta;
+            before = kept.order;
             if reference.is_some_and(|reference| reference.order == kept.order) {
                 rps.used_by_curr_pic_s0_flag |= 1 << at;
             }
         }
-        rps.num_negative_pics = self.kept.len() as u8;
+        rps.num_negative_pics = kept_refs.len() as u8;
         let mut info: StdVideoEncodeH265PictureInfo = zeroed();
         info.flags.set_is_reference(1);
         info.flags.set_pic_output_flag(1);
@@ -484,11 +489,19 @@ impl VideoEncoder {
             theirs.PicOrderCntVal = reference.order.cast_signed();
             theirs_slot = theirs_slot.std_reference_info(&theirs);
         }
-        self.record(reference, slot, &mut picture, &mut own, &mut theirs_slot)
+        self.record(
+            kept_refs,
+            reference,
+            slot,
+            &mut picture,
+            &mut own,
+            &mut theirs_slot,
+        )
     }
 
     fn encode_h264(
         &mut self,
+        kept_refs: &[Reference],
         reference: Option<Reference>,
         slot: usize,
         order: u32,
@@ -548,11 +561,19 @@ impl VideoEncoder {
             theirs.PicOrderCnt = (2 * reference.order).cast_signed();
             theirs_slot = theirs_slot.std_reference_info(&theirs);
         }
-        self.record(reference, slot, &mut picture, &mut own, &mut theirs_slot)
+        self.record(
+            kept_refs,
+            reference,
+            slot,
+            &mut picture,
+            &mut own,
+            &mut theirs_slot,
+        )
     }
 
     fn record<P, S>(
         &mut self,
+        kept_refs: &[Reference],
         reference: Option<Reference>,
         slot: usize,
         picture: &mut P,
@@ -590,12 +611,11 @@ impl VideoEncoder {
                     .push_next(theirs),
             );
         }
-        let kept_pictures: Vec<_> = self
-            .kept
+        let kept_pictures: Vec<_> = kept_refs
             .iter()
             .map(|kept| self.picture(kept.slot))
             .collect();
-        let bound = self.bound_slots(&kept_pictures, &own_picture);
+        let bound = bound_slots(kept_refs, &kept_pictures, &own_picture);
         let (mut h265_told, mut h265_asked) = (self.h265_floor(), self.h265_floor());
         let (mut h264_told, mut h264_asked) = (self.h264_floor(), self.h264_floor());
         let told_layers = self.layers(self.told_rate, &mut h265_told, &mut h264_told);
@@ -651,37 +671,7 @@ impl VideoEncoder {
             device.cmd_end_query(commands, self.feedback, query);
             (video.fp().cmd_end_video_coding_khr)(commands, &vk::VideoEndCodingInfoKHR::default());
         }
-        self.started = true;
-        self.told_rate = self.rate;
-        if let Some((_, written)) = &mut self.flights[self.next].deltas {
-            *written = false;
-        }
         Ok(())
-    }
-
-    fn bound_slots<'a>(
-        &self,
-        kept_pictures: &'a [vk::VideoPictureResourceInfoKHR<'a>],
-        own_picture: &'a vk::VideoPictureResourceInfoKHR<'a>,
-    ) -> Vec<vk::VideoReferenceSlotInfoKHR<'a>> {
-        // Every picture kept stays bound, then the slot written, which is not
-        // yet active while coding.
-        let mut bound: Vec<_> = self
-            .kept
-            .iter()
-            .zip(kept_pictures)
-            .map(|(kept, picture)| {
-                vk::VideoReferenceSlotInfoKHR::default()
-                    .slot_index(slot_index(kept.slot))
-                    .picture_resource(picture)
-            })
-            .collect();
-        bound.push(
-            vk::VideoReferenceSlotInfoKHR::default()
-                .slot_index(-1)
-                .picture_resource(own_picture),
-        );
-        bound
     }
 
     fn dpb_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {
@@ -705,3 +695,82 @@ impl VideoEncoder {
         .subresource_range(crate::gpu::color_range().layer_count(self.slot_views.len() as u32))
     }
 }
+
+fn bound_slots<'a>(
+    kept_refs: &[Reference],
+    kept_pictures: &'a [vk::VideoPictureResourceInfoKHR<'a>],
+    own_picture: &'a vk::VideoPictureResourceInfoKHR<'a>,
+) -> Vec<vk::VideoReferenceSlotInfoKHR<'a>> {
+    // Every picture kept stays bound, then the slot written, which is not
+    // yet active while coding.
+    let mut bound: Vec<_> = kept_refs
+        .iter()
+        .zip(kept_pictures)
+        .map(|(kept, picture)| {
+            vk::VideoReferenceSlotInfoKHR::default()
+                .slot_index(slot_index(kept.slot))
+                .picture_resource(picture)
+        })
+        .collect();
+    bound.push(
+        vk::VideoReferenceSlotInfoKHR::default()
+            .slot_index(-1)
+            .picture_resource(own_picture),
+    );
+    bound
+}
+
+fn encoded_slice_range(start: usize, written: usize, len: usize) -> std::ops::Range<usize> {
+    let start = start.min(len);
+    let end = start.saturating_add(written).min(len);
+    start..end
+}
+
+fn plan_kept_references(
+    codec: Codec,
+    current: &[Reference],
+    reference: Option<Reference>,
+    keep: &[u32],
+    order: u32,
+    room: usize,
+) -> (Option<Reference>, Vec<Reference>) {
+    let Some(picked) = reference else {
+        return (None, Vec::new());
+    };
+    let wanted: Vec<_> = current
+        .iter()
+        .filter(|kept| keep.contains(&kept.order) || picked.order == kept.order)
+        .copied()
+        .collect();
+    let mut kept = Vec::with_capacity(room);
+    kept.push(picked);
+    for picture in wanted {
+        if kept.len() < room && !kept.iter().any(|at: &Reference| at.order == picture.order) {
+            kept.push(picture);
+        }
+    }
+    kept.sort_by_key(|picture| std::cmp::Reverse(picture.order));
+    if codec == Codec::H265 {
+        let mut filtered = Vec::with_capacity(kept.len());
+        let mut before = order;
+        for entry in kept {
+            let valid_delta = before
+                .checked_sub(entry.order)
+                .and_then(|diff| diff.checked_sub(1))
+                .is_some_and(|diff| u16::try_from(diff).is_ok());
+            if !valid_delta {
+                break;
+            }
+            filtered.push(entry);
+            before = entry.order;
+        }
+        if !filtered.iter().any(|entry| entry.order == picked.order) {
+            return (None, Vec::new());
+        }
+        kept = filtered;
+    }
+    (Some(picked), kept)
+}
+
+#[cfg(test)]
+mod tests;

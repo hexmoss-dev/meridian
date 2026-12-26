@@ -345,9 +345,13 @@ impl VideoDecoder {
 
     /// Lets a buffer taken be decoded into again.
     pub fn give_back(&mut self, buffer: usize) {
-        if buffer < self.outputs.len() && !self.free.contains(&buffer) {
-            self.free.push(buffer);
-        }
+        let _ = return_output_slot(
+            buffer,
+            self.outputs.len(),
+            &mut self.free,
+            &self.done,
+            &self.reorder,
+        );
     }
 
     /// Drains any buffered B-frames into the output queue in POC order.
@@ -420,14 +424,14 @@ impl VideoDecoder {
                 .ok_or(h265::H265Error::Unsupported("more references than it said"))?;
             (header, refs)
         };
-        if references.missing {
-            tracing::warn!(poc = references.poc, "a picture's reference was lost");
-            self.lost = true;
-        }
-        if self.lost && !header.is_irap() {
+        if should_skip_after_loss(
+            &mut self.lost,
+            references.missing,
+            header.is_irap(),
+            references.poc,
+        ) {
             return Ok(DecodeStatus::Skipped);
         }
-        self.lost = false;
         let (offsets, bytes) = self
             .bitstream
             .fill(&slices)
@@ -475,6 +479,14 @@ impl VideoDecoder {
                 .ok_or(h264::H264Error::Unsupported("more references than it said"))?;
             (header, sps.id, refs)
         };
+        if should_skip_after_loss(
+            &mut self.lost,
+            references.missing,
+            header.is_idr,
+            references.poc,
+        ) {
+            return Ok(DecodeStatus::Skipped);
+        }
         let (offsets, bytes) = self
             .bitstream
             .fill(&slices)
@@ -707,6 +719,36 @@ impl Drop for VideoDecoder {
     }
 }
 
+fn should_skip_after_loss(lost: &mut bool, missing: bool, is_recovery: bool, poc: i32) -> bool {
+    if missing {
+        tracing::warn!(poc, "a picture's reference was lost");
+        *lost = true;
+    }
+    if *lost && !is_recovery {
+        return true;
+    }
+    *lost = false;
+    false
+}
+
+fn return_output_slot(
+    buffer: usize,
+    output_count: usize,
+    free: &mut Vec<usize>,
+    done: &VecDeque<(usize, u64)>,
+    reorder: &ReorderQueue,
+) -> bool {
+    if buffer >= output_count
+        || free.contains(&buffer)
+        || done.iter().any(|&(queued, _)| queued == buffer)
+        || reorder.contains(buffer)
+    {
+        return false;
+    }
+    free.push(buffer);
+    true
+}
+
 struct ReorderQueue {
     depth: usize,
     pending: Vec<(usize, u64, i32)>,
@@ -718,6 +760,10 @@ impl ReorderQueue {
             depth,
             pending: Vec::with_capacity(depth + 1),
         }
+    }
+
+    fn contains(&self, slot: usize) -> bool {
+        self.pending.iter().any(|&(queued, _, _)| queued == slot)
     }
 
     fn push(&mut self, slot: usize, number: u64, poc: i32, out: &mut VecDeque<(usize, u64)>) {

@@ -21,6 +21,7 @@ pub struct PictureReferences {
     pub is_reference: bool,
     pub is_intra: bool,
     pub long_term: bool,
+    pub missing: bool,
     /// References active in the DPB while decoding this picture.
     pub kept: Vec<KeptRef>,
 }
@@ -29,6 +30,8 @@ pub struct PictureReferences {
 #[derive(Default)]
 pub struct References {
     kept: Vec<KeptRef>,
+    started: bool,
+    prev_ref_frame_num: u32,
     prev_poc_msb: i32,
     prev_poc_lsb: i32,
     prev_frame_num: u32,
@@ -46,11 +49,35 @@ impl References {
         slot_count: usize,
     ) -> Option<PictureReferences> {
         let max_frame_num = 1i32 << (u32::from(sps.log2_max_frame_num_minus4) + 4);
+        let expected_frame_num = (self.prev_ref_frame_num + 1) % max_frame_num.cast_unsigned();
+        let missing = !header.is_idr
+            && !header.is_intra()
+            && (self.kept.is_empty()
+                || (self.started
+                    && !sps.gaps_in_frame_num_allowed
+                    && u32::from(header.frame_num) != expected_frame_num));
+        if missing {
+            return Some(PictureReferences {
+                slot: 0,
+                poc: self.prev_poc_msb.wrapping_add(self.prev_poc_lsb),
+                frame_num: header.frame_num,
+                long_term_frame_idx: 0,
+                is_idr: false,
+                is_reference: header.is_reference(),
+                is_intra: false,
+                long_term: false,
+                missing: true,
+                kept: self.kept.clone(),
+            });
+        }
+
         let poc = self.compute_poc(header, sps, max_frame_num);
 
         // An IDR clears prior references before decoding this picture.
         if header.is_idr {
             self.kept.clear();
+            self.started = true;
+            self.prev_ref_frame_num = 0;
             self.max_long_term_frame_idx = header.long_term_reference_flag.then_some(0);
         }
 
@@ -71,7 +98,14 @@ impl References {
 
         let active_refs = self.kept.clone();
         let (current_long_term, current_lt_idx) = if header.is_reference() {
-            self.mark_reference(header, sps, slot, poc, max_frame_num)
+            let marked = self.mark_reference(header, sps, slot, poc, max_frame_num);
+            self.started = true;
+            self.prev_ref_frame_num = if header.has_mmco5() {
+                0
+            } else {
+                u32::from(header.frame_num)
+            };
+            marked
         } else {
             (false, 0)
         };
@@ -86,6 +120,7 @@ impl References {
             is_reference: header.is_reference(),
             is_intra: header.is_intra(),
             long_term: current_long_term,
+            missing: false,
             kept: active_refs,
         })
     }

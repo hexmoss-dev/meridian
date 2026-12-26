@@ -574,3 +574,61 @@ fn reset_and_flush_work_on_av1_and_openh264_backends() {
         openh264.flush().expect("OpenH264 flush succeeds");
     }
 }
+
+#[test]
+fn bt2020_yuv_conversion_matches_bt2020_matrix() {
+    let bt2020_limited = Colour {
+        primaries: 9,
+        transfer: 16,
+        matrix: 9,
+        full_range: false,
+    };
+    let convert = |y: u8, u: u8, v: u8, colour: Colour| -> [u8; 4] {
+        let y_buf = [y; 4];
+        let u_buf = [u];
+        let v_buf = [v];
+        let planes = Planes {
+            luma: Plane {
+                samples: &y_buf,
+                stride: 2,
+                width: 2,
+                height: 2,
+            },
+            chroma: Some([
+                Plane {
+                    samples: &u_buf,
+                    stride: 1,
+                    width: 1,
+                    height: 1,
+                },
+                Plane {
+                    samples: &v_buf,
+                    stride: 1,
+                    width: 1,
+                    height: 1,
+                },
+            ]),
+            layout: Chroma::Half,
+            depth: 8,
+            siting: crate::planes::Siting::Left,
+            colour,
+        };
+        let mut dst = [0u8; 16];
+        yuv_planes_to_bgrx(&planes, &mut dst, (2, 2)).expect("converts");
+        [dst[0], dst[1], dst[2], dst[3]]
+    };
+
+    // Pure limited-range BT.2020 green (R=0, G=255, B=0): Y=164, Cb=47, Cr=25.
+    let green = convert(164, 47, 25, bt2020_limited);
+    assert!(
+        green[2] <= 2 && green[1] >= 253 && green[0] <= 2,
+        "BT.2020 green must decode near (R=0,G=255,B=0), got BGRX={green:?}"
+    );
+
+    // Pure limited-range BT.2020 red (R=255, G=0, B=0): Y=74, Cb=97, Cr=240.
+    let red = convert(74, 97, 240, bt2020_limited);
+    assert!(
+        red[2] >= 253 && red[1] <= 2 && red[0] <= 2,
+        "BT.2020 red must decode near (R=255,G=0,B=0), got BGRX={red:?}"
+    );
+}
