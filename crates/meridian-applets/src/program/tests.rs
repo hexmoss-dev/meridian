@@ -83,6 +83,31 @@ fn an_icon_shipped_in_the_folder_is_found_there() {
 }
 
 #[test]
+fn empty_exec_is_refused_and_empty_icon_uses_fallback() {
+    let folder = folder_with("[Applet]\nId=someone/x\nName=X\nExec=\n");
+    assert!(
+        matches!(
+            Manifest::read(folder.path()),
+            Err(ManifestError::Outside { .. })
+        ),
+        "empty Exec= must be rejected instead of resolving to the applet folder"
+    );
+
+    for blank in ["", "   "] {
+        std::fs::write(
+            folder.path().join(MANIFEST),
+            format!("[Applet]\nId=someone/x\nName=X\nIcon={blank}\nExec=run\n"),
+        )
+        .expect("the manifest");
+        let manifest = Manifest::read(folder.path()).expect("valid manifest");
+        assert_eq!(
+            manifest.icon, "application-x-executable-symbolic",
+            "blank Icon={blank:?} must fall back to default icon"
+        );
+    }
+}
+
+#[test]
 fn a_manifest_for_a_later_protocol_is_refused() {
     let manifest = |protocol: &str| {
         let folder = folder_with(&format!(

@@ -9,8 +9,10 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
+    io::Read,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
 };
 
 use futures_channel::oneshot;
@@ -201,18 +203,27 @@ pub async fn remove_unused_checkouts(panel: Panel, in_use: impl Fn(&Path) -> boo
         if source.kind != Kind::Git {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(checkouts_folder(&source.name)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            // Not one being made, whose name is not a commit's yet.
-            let Some(commit) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
+        let folder = checkouts_folder(&source.name);
+        let entries = meridian_loop::off_thread(move || {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                return Vec::new();
             };
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    // Not one being made, whose name is not a commit's yet.
+                    let commit = entry.file_name().to_str()?.to_owned();
+                    Some((commit, entry.path()))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        for (commit, path) in entries {
             let approved =
                 (enabled.values()).any(|(from, at)| *from == source.name && *at == commit);
-            if is_commit(&commit) && !approved && !in_use(&entry.path()) {
-                delete(entry.path()).await;
+            if is_commit(&commit) && !approved && !in_use(&path) {
+                delete(path).await;
             }
         }
     }
@@ -300,6 +311,8 @@ pub enum SourceError {
     NotCheckedOut(PathBuf),
     #[error("invalid commit: {0}")]
     InvalidCommit(String),
+    #[error("git output exceeded {0} bytes")]
+    OutputTooLarge(usize),
 }
 
 fn validate_commit(commit: &str) -> Result<(), SourceError> {
@@ -351,12 +364,69 @@ async fn git(folder: Option<&Path>, args: &[&OsStr]) -> Result<String, SourceErr
     git_with(folder, Transport::None, args).await
 }
 
+// Cap git stdout so a large diff or commit log cannot exhaust memory.
+const MAX_GIT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+// Cap captured git stderr while still draining the pipe so git never blocks.
+const MAX_GIT_STDERR_BYTES: usize = 1024 * 1024;
+
 async fn git_with(
     folder: Option<&Path>,
     transport: Transport,
     args: &[&OsStr],
 ) -> Result<String, SourceError> {
-    let mut launcher = async_process::Command::new("git");
+    git_with_limit(folder, transport, args, MAX_GIT_OUTPUT_BYTES).await
+}
+
+async fn git_with_limit(
+    folder: Option<&Path>,
+    transport: Transport,
+    args: &[&OsStr],
+    max_stdout: usize,
+) -> Result<String, SourceError> {
+    let owned_folder = folder.map(Path::to_owned);
+    let owned_args: Vec<OsString> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    meridian_loop::off_thread(move || {
+        run_git_bounded(owned_folder.as_deref(), transport, &owned_args, max_stdout)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(SourceError::Run(std::io::Error::other(
+            "git worker stopped",
+        )))
+    })
+}
+
+fn read_bounded(
+    mut reader: impl Read,
+    limit: usize,
+    drain_on_overflow: bool,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut collected = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    let mut overflowed = false;
+    loop {
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        if !overflowed {
+            let remaining = limit.saturating_sub(collected.len());
+            if read > remaining {
+                collected.extend_from_slice(&chunk[..remaining]);
+                overflowed = true;
+                if !drain_on_overflow {
+                    break;
+                }
+            } else {
+                collected.extend_from_slice(&chunk[..read]);
+            }
+        }
+    }
+    Ok((collected, overflowed))
+}
+
+fn build_git_command(folder: Option<&Path>, transport: Transport, args: &[OsString]) -> Command {
+    let mut launcher = Command::new("git");
     launcher.env("GIT_TERMINAL_PROMPT", "0");
     launcher.env("GIT_ASKPASS", "");
     launcher.env_remove("SSH_ASKPASS");
@@ -396,18 +466,57 @@ async fn git_with(
         OsStr::new("-c"),
         OsStr::new("core.attributesFile=/dev/null"),
     ];
-    // Read as bytes: `-z` lists end each path with a NUL, where a C string
-    // would end, and a path need not be UTF-8.
-    let output = launcher
+    launcher
         .args(command)
         .args(args)
-        .output()
-        .await
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    launcher
+}
+
+fn run_git_bounded(
+    folder: Option<&Path>,
+    transport: Transport,
+    args: &[OsString],
+    max_stdout: usize,
+) -> Result<String, SourceError> {
+    // Read as bytes: `-z` lists end each path with a NUL, where a C string
+    // would end, and a path need not be UTF-8.
+    let mut child = build_git_command(folder, transport, args)
+        .spawn()
         .map_err(SourceError::Run)?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| SourceError::Run(std::io::Error::other("missing git stdout pipe")))?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| SourceError::Run(std::io::Error::other("missing git stderr pipe")))?;
+    let (stdout_result, stderr_result, status) = std::thread::scope(|scope| {
+        let stderr_task =
+            scope.spawn(move || read_bounded(stderr_pipe, MAX_GIT_STDERR_BYTES, true));
+        let stdout_result = read_bounded(stdout_pipe, max_stdout, false);
+        if !matches!(stdout_result, Ok((_, false))) {
+            let _ = child.kill();
+        }
+        let status = child.wait();
+        let stderr_result = stderr_task
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("stderr reader thread panicked")));
+        (stdout_result, stderr_result, status)
+    });
+    let (stdout_bytes, overflowed) = stdout_result.map_err(SourceError::Run)?;
+    if overflowed {
+        return Err(SourceError::OutputTooLarge(max_stdout));
+    }
+    let status = status.map_err(SourceError::Run)?;
+    let (stderr_bytes, _) = stderr_result.map_err(SourceError::Run)?;
+    if status.success() {
+        Ok(String::from_utf8_lossy(&stdout_bytes).into_owned())
     } else {
-        let err = String::from_utf8_lossy(&output.stderr);
+        let err = String::from_utf8_lossy(&stderr_bytes);
         Err(SourceError::Git(
             err.lines()
                 .rfind(|line| !line.trim().is_empty())

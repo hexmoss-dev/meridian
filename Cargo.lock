@@ -2821,7 +2821,6 @@ dependencies = [
 name = "meridian-applets"
 version = "0.9.0"
 dependencies = [
- "async-process",
  "futures-channel",
  "jiff",
  "meridian-config",

@@ -9,7 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-async-process.workspace = true
 futures-channel.workspace = true
 jiff.workspace = true
 meridian-config.workspace = true
