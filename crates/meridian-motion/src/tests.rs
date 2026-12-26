@@ -115,3 +115,30 @@ fn a_value_at_rest_sent_where_it_is_stays_done() {
     assert!(value.done(start));
     assert!((value.value(start) - 5.0).abs() < f64::EPSILON);
 }
+
+#[test]
+fn spring_handles_nan_subnormal_and_huge_response_without_hanging_or_panicking() {
+    let start = Instant::now();
+    let (away, vel) = Spring::new(f64::NAN).after(1.0, 0.0, 0.1);
+    assert!(away.is_finite() && vel.is_finite());
+
+    let (away, vel) = Spring::SMOOTH.after(1.0, 0.0, f64::NAN);
+    assert!(away.is_finite() && vel.is_finite());
+
+    // Huge response must not panic on Instant overflow in ends().
+    let huge = Animated::let_go(0.0, 0.0, 1.0, Spring::new(1e18), start);
+    let _ = huge.ends();
+    assert!(huge.value(start).is_finite());
+
+    // Subnormal response where step == 0.0 must terminate immediately.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let sub = Animated::let_go(0.0, 0.0, 1.0, Spring::new(f64::from_bits(1)), start);
+        let _ = tx.send(sub.done(start));
+    });
+    let done = rx
+        .recv_timeout(Duration::from_millis(200))
+        .expect("subnormal spring settling must terminate");
+    assert!(done);
+    handle.join().expect("spring thread");
+}

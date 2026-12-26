@@ -35,12 +35,22 @@ impl Shake {
     /// `now` at `speed` times the usual pace: at rest at once at an
     /// infinite one.
     pub fn new(value: f64, to: f64, swing: f64, now: Instant, speed: f64) -> Self {
+        let length = if speed.is_finite() {
+            SHAKE.div_f64(speed.max(0.01))
+        } else {
+            Duration::ZERO
+        };
+        let length = if now.checked_add(length).is_some() {
+            length
+        } else {
+            Duration::ZERO
+        };
         Self {
             from: value,
             to,
             swing,
             start: now,
-            length: SHAKE.div_f64(speed.max(0.01)),
+            length,
         }
     }
 
@@ -55,7 +65,7 @@ impl Shake {
 
     /// When it comes to rest.
     pub fn ends(&self) -> Instant {
-        self.start + self.length
+        self.start.checked_add(self.length).unwrap_or(self.start)
     }
 
     pub fn done(&self, now: Instant) -> bool {

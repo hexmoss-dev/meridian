@@ -361,9 +361,61 @@ impl Editable {
     /// The place nearest `x` on the line above `index`, or below it when
     /// `down`; none from its first line up or its last down.
     pub fn vertical(&self, index: usize, x: f32, down: bool) -> Option<usize> {
-        let (_, top, height) = self.caret_place(index);
-        let y = if down { top + height + 1.0 } else { top - 1.0 };
-        (y >= 0.0 && y < self.content_height).then(|| self.index_at_point(x, y))
+        let p_idx = self.paragraph_for_byte(index);
+        let para = &self.paragraphs[p_idx];
+        if !para.text.is_empty()
+            && let Some(line_idx) = Self::adjacent_line_in(para, index, down)
+            && let Some(line) = para.layout.get(line_idx)
+        {
+            let metrics = line.metrics();
+            let local_y = f32::midpoint(metrics.block_min_coord, metrics.block_max_coord);
+            return Some(para.byte_start + Cursor::from_point(&para.layout, x, local_y).index());
+        }
+        let next_p_idx = if down {
+            p_idx
+                .checked_add(1)
+                .filter(|&next| next < self.paragraphs.len())?
+        } else {
+            p_idx.checked_sub(1)?
+        };
+        let target = &self.paragraphs[next_p_idx];
+        if target.text.is_empty() {
+            return Some(target.byte_start);
+        }
+        let target_line = if down {
+            0
+        } else {
+            target.layout.len().saturating_sub(1)
+        };
+        let local_y = target.layout.get(target_line).map_or(0.0, |line| {
+            let metrics = line.metrics();
+            f32::midpoint(metrics.block_min_coord, metrics.block_max_coord)
+        });
+        Some(target.byte_start + Cursor::from_point(&target.layout, x, local_y).index())
+    }
+
+    fn adjacent_line_in(para: &Paragraph, index: usize, down: bool) -> Option<usize> {
+        let line_count = para.layout.len();
+        if line_count == 0 {
+            return None;
+        }
+        let place = Self::cursor_in(para, index).geometry(&para.layout, 0.0);
+        let mid = f64::midpoint(place.y0, place.y1);
+        let current = para
+            .layout
+            .lines()
+            .enumerate()
+            .find(|(_, line)| {
+                let metrics = line.metrics();
+                mid >= f64::from(metrics.block_min_coord)
+                    && mid <= f64::from(metrics.block_max_coord)
+            })
+            .map_or(0, |(idx, _)| idx);
+        if down {
+            current.checked_add(1).filter(|&next| next < line_count)
+        } else {
+            current.checked_sub(1)
+        }
     }
 
     /// Where the line `index` is on starts and ends, as Home and End move.
@@ -493,35 +545,42 @@ impl Editable {
     pub fn right(&self, index: usize) -> usize {
         let p_idx = self.paragraph_for_byte(index);
         let para = &self.paragraphs[p_idx];
-        let para_end = para.byte_start + para.text.len();
-        if index >= para_end {
-            return if p_idx + 1 < self.paragraphs.len() {
-                para_end + 1
-            } else {
-                para_end
-            };
+        if !para.text.is_empty() {
+            let cursor = Self::cursor_in(para, index);
+            let next = cursor.next_visual(&para.layout);
+            if next.index() != cursor.index() {
+                return para.byte_start + next.index();
+            }
         }
-        para.byte_start
-            + Self::cursor_in(para, index)
-                .next_visual(&para.layout)
-                .index()
+        self.paragraphs.get(p_idx + 1).map_or_else(
+            || index.min(self.text.len()),
+            |next| Self::visual_edge(next, true),
+        )
     }
 
     pub fn left(&self, index: usize) -> usize {
         let p_idx = self.paragraph_for_byte(index);
         let para = &self.paragraphs[p_idx];
-        if index <= para.byte_start {
-            return if p_idx > 0 {
-                let prev = &self.paragraphs[p_idx - 1];
-                prev.byte_start + prev.text.len()
-            } else {
-                0
-            };
+        if !para.text.is_empty() {
+            let cursor = Self::cursor_in(para, index);
+            let prev = cursor.previous_visual(&para.layout);
+            if prev.index() != cursor.index() {
+                return para.byte_start + prev.index();
+            }
         }
-        para.byte_start
-            + Self::cursor_in(para, index)
-                .previous_visual(&para.layout)
-                .index()
+        p_idx.checked_sub(1).map_or_else(
+            || index.min(self.text.len()),
+            |prev| Self::visual_edge(&self.paragraphs[prev], false),
+        )
+    }
+
+    fn visual_edge(para: &Paragraph, left: bool) -> usize {
+        if para.text.is_empty() {
+            return para.byte_start;
+        }
+        let x = if left { 0.0 } else { f32::MAX };
+        let y = if left { 0.0 } else { para.height };
+        para.byte_start + Cursor::from_point(&para.layout, x, y).index()
     }
 
     fn clamp_index(&self, index: usize) -> usize {

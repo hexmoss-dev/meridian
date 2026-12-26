@@ -68,8 +68,13 @@ impl Hand {
     }
 
     fn push(&mut self, at: Instant, place: [f32; 4]) {
-        if at < self.places[self.count - 1].0 {
+        let last = self.places[self.count - 1].0;
+        if at < last {
             *self = Self::new(at, place);
+            return;
+        }
+        if at == last {
+            self.places[self.count - 1].1 = place;
             return;
         }
         if self.count == PLACES {
@@ -164,7 +169,11 @@ impl Hand {
         for pair in places.windows(2).rev() {
             let [(from_at, from), (to_at, to)] = [pair[0], pair[1]];
             if from_at <= sample {
-                let share = (sample - from_at).div_duration_f64(to_at - from_at);
+                let span = to_at.saturating_duration_since(from_at);
+                if span.is_zero() {
+                    return Some(to);
+                }
+                let share = (sample - from_at).div_duration_f64(span);
                 return Some(between(from, to, share));
             }
         }

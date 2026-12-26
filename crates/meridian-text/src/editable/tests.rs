@@ -308,3 +308,94 @@ fn rewrap_and_width_only_update_match_fresh_shaping_without_reshaping() {
         }
     }
 }
+
+#[test]
+fn rtl_paragraphs_move_visually_left_and_right_across_newlines() {
+    let mut typesetter = Typesetter::default();
+    let text = "مرحبا\nعالم";
+    let editable = typesetter.editable_in(text, &Font::BODY, None);
+    let para0_end = "مرحبا".len();
+    let para1_start = para0_end + 1;
+
+    // On an RTL paragraph, logical para0_end is the visual left edge:
+    // pressing Right must move visually rightward into paragraph 0, not jump to paragraph 1.
+    let after_right = editable.right(para0_end);
+    assert!(
+        after_right < para0_end,
+        "right() at visual left edge of RTL paragraph must enter paragraph, got {after_right} (para0_end={para0_end})"
+    );
+
+    // At the visual right edge of paragraph 0 (logical byte 0), pressing Right
+    // must cross into paragraph 1.
+    let crossed_right = editable.right(0);
+    assert!(
+        crossed_right >= para1_start,
+        "right() at visual right edge of RTL paragraph 0 must cross into paragraph 1, got {crossed_right}"
+    );
+
+    // At logical start of RTL paragraph 1 (visual right edge), pressing Left
+    // must move visually leftward into paragraph 1, not jump back to paragraph 0.
+    let after_left = editable.left(para1_start);
+    assert!(
+        after_left > para1_start,
+        "left() at visual right edge of RTL paragraph 1 must move into paragraph 1, got {after_left}"
+    );
+}
+
+#[test]
+fn vertical_navigation_does_not_skip_shorter_styled_line() {
+    let mut typesetter = Typesetter::default();
+    let base = Font::BODY.size(32.0);
+
+    // Wrapped lines inside one paragraph styled smaller than base line_height:
+    // caret_place clamps height up to self.line_height, so stepping by caret height
+    // skips line 2 entirely.
+    let wrapped = "aaaa bbbb cccc dddd eeee ffff";
+    let wrapped_spans = [StyleSpan {
+        range: 0..wrapped.len(),
+        weight: None,
+        italic: false,
+        monospace: false,
+        font_family: None,
+        font_size: Some(6.0),
+    }];
+    let wrapped_ed = typesetter.editable_in_styled(wrapped, &base, Some(22.0), &wrapped_spans);
+    let line_ranges: Vec<(std::ops::Range<usize>, f32, f32)> = wrapped_ed.paragraphs[0]
+        .layout
+        .lines()
+        .map(|line| {
+            let m = line.metrics();
+            (line.text_range(), m.block_min_coord, m.block_max_coord)
+        })
+        .collect();
+    assert!(
+        line_ranges.len() >= 3,
+        "expected >=3 wrapped lines, got {line_ranges:?}"
+    );
+    let (x, _, _) = wrapped_ed.caret_place(0);
+    let down1 = wrapped_ed
+        .vertical(0, x, true)
+        .expect("line 2 must be reachable from line 1");
+    assert!(
+        line_ranges[1].0.contains(&down1),
+        "vertical down from line 0 must land on line 1 ({:?}), got {down1}; lines={line_ranges:?}, line_h={}",
+        line_ranges[1].0,
+        wrapped_ed.line_height(),
+    );
+    let down2 = wrapped_ed
+        .vertical(down1, x, true)
+        .expect("line 3 must be reachable from line 2");
+    assert!(
+        line_ranges[2].0.contains(&down2),
+        "second vertical down must land on line 2 ({:?}), got {down2}; lines={line_ranges:?}",
+        line_ranges[2].0,
+    );
+    let up1 = wrapped_ed
+        .vertical(down2, x, false)
+        .expect("line 2 must be reachable going up from line 3");
+    assert!(
+        line_ranges[1].0.contains(&up1),
+        "vertical up from line 2 must land on line 1 ({:?}), got {up1}",
+        line_ranges[1].0,
+    );
+}
