@@ -71,6 +71,7 @@ pub enum Damage {
 #[derive(Debug)]
 pub struct SurfaceAttributes {
     pub buffer: Option<BufferAssignment>,
+    pub explicit_sync: bool,
     pub buffer_delta: Option<Point<i32, Logical>>,
     pub buffer_scale: i32,
     pub buffer_transform: Transform,
@@ -84,6 +85,7 @@ impl Default for SurfaceAttributes {
     fn default() -> Self {
         Self {
             buffer: None,
+            explicit_sync: false,
             buffer_delta: None,
             buffer_scale: 1,
             buffer_transform: Transform::Normal,
@@ -99,6 +101,7 @@ impl Cacheable for SurfaceAttributes {
     fn commit(&mut self) -> Self {
         Self {
             buffer: self.buffer.take(),
+            explicit_sync: std::mem::take(&mut self.explicit_sync),
             buffer_delta: self.buffer_delta.take(),
             buffer_scale: self.buffer_scale,
             buffer_transform: self.buffer_transform,
@@ -110,11 +113,14 @@ impl Cacheable for SurfaceAttributes {
     }
 
     fn merge_into(self, into: &mut Self) {
-        if let Some(buffer) = self.buffer
-            && let Some(BufferAssignment::NewBuffer(replaced)) = into.buffer.replace(buffer)
-            && !matches!(&into.buffer, Some(BufferAssignment::NewBuffer(new)) if *new == replaced)
-        {
-            replaced.release();
+        if let Some(buffer) = self.buffer {
+            let replaced_explicit = std::mem::replace(&mut into.explicit_sync, self.explicit_sync);
+            if let Some(BufferAssignment::NewBuffer(replaced)) = into.buffer.replace(buffer)
+                && !replaced_explicit
+                && !matches!(&into.buffer, Some(BufferAssignment::NewBuffer(new)) if *new == replaced)
+            {
+                replaced.release();
+            }
         }
         into.buffer_delta = match (into.buffer_delta, self.buffer_delta) {
             (Some(before), Some(after)) => Some(before + after),
@@ -501,8 +507,11 @@ fn destroyed(state: &mut State, surface: &WlSurface) {
             let mut attributes = inner.data.cached_state.get::<SurfaceAttributes>();
             // A buffer only attached was never the surface's to give back.
             attributes.pending().buffer = None;
+            attributes.pending().explicit_sync = false;
             attributes.each(|attributes| {
+                let explicit = std::mem::take(&mut attributes.explicit_sync);
                 if let Some(BufferAssignment::NewBuffer(buffer)) = attributes.buffer.take()
+                    && !explicit
                     && !buffers.contains(&buffer)
                 {
                     buffers.push(buffer);

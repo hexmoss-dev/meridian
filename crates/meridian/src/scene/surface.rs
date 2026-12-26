@@ -53,11 +53,14 @@ const MAX_OPAQUE: usize = 32;
 struct Attached {
     buffer: WlBuffer,
     release: RefCell<Option<Release>>,
+    explicit_sync: bool,
 }
 
 impl Drop for Attached {
     fn drop(&mut self) {
-        self.buffer.release();
+        if !self.explicit_sync {
+            self.buffer.release();
+        }
     }
 }
 
@@ -207,6 +210,8 @@ impl State {
         let new_buffer = match attributes.buffer.take() {
             Some(BufferAssignment::NewBuffer(buffer)) => {
                 let release = syncobj::take_release(states);
+                let explicit_sync =
+                    std::mem::take(&mut attributes.explicit_sync) || release.is_some();
                 self.ahead = shm::take_read_ahead(states);
                 let Some((kind, size, alpha)) = kind_of(&buffer) else {
                     warn!("a client attached a buffer that cannot be shown");
@@ -222,10 +227,12 @@ impl State {
                 self.attached = Some(Rc::new(Attached {
                     buffer,
                     release: RefCell::new(release),
+                    explicit_sync,
                 }));
                 true
             }
             Some(BufferAssignment::Removed) => {
+                attributes.explicit_sync = false;
                 self.unmap();
                 return;
             }

@@ -184,6 +184,7 @@ impl ClientBuffer {
             keep: Rc::new(Attached {
                 buffer,
                 release: RefCell::new(None),
+                explicit_sync: false,
             }),
             dmabuf,
             encoding: Encoding::default(),

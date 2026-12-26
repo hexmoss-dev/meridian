@@ -103,15 +103,15 @@ fn check_commit(state: &mut State, surface: &WlSurface) {
             let mut syncing = syncing(states);
             (syncing.acquire.take(), syncing.release.take())
         };
-        let assigned = match &states
-            .cached_state
-            .get::<SurfaceAttributes>()
-            .pending()
-            .buffer
-        {
-            Some(BufferAssignment::NewBuffer(buffer)) => Some(Some(buffer.clone())),
-            Some(BufferAssignment::Removed) => Some(None),
-            None => None,
+        let assigned = {
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            let pending = attributes.pending();
+            pending.explicit_sync = false;
+            match &pending.buffer {
+                Some(BufferAssignment::NewBuffer(buffer)) => Some(Some(buffer.clone())),
+                Some(BufferAssignment::Removed) => Some(None),
+                None => None,
+            }
         };
         let mut committed = states.cached_state.get::<Committed>();
         let committed = committed.pending();
@@ -132,6 +132,11 @@ fn check_commit(state: &mut State, surface: &WlSurface) {
             ),
             (Some(buffer), (Some(acquire), Some(release))) => {
                 committed.release = Some(Release::new(release));
+                states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .pending()
+                    .explicit_sync = true;
                 return dmabuf_of(&buffer).map(|dmabuf| (acquire, dmabuf.clone()));
             }
         };
