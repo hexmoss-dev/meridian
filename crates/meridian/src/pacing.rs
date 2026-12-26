@@ -191,7 +191,7 @@ impl State {
             let output = surface_output(surface, &roots, first);
             let target = state.timed_target(output.as_ref(), instant);
             let wake = wake_for(left, instant, target);
-            state.come_back_for_timed(wake);
+            state.arm_timed_wake(wake);
         });
     }
 
@@ -205,13 +205,13 @@ impl State {
         }
         let roots = self.client_roots();
         let first = self.shell.outputs.first().cloned();
-        let (clock, instant) = (clock::now(), Instant::now());
+        let (clock, instant) = (clock::now(), Instant::now().max(now));
         let mut released: Vec<Client> = Vec::new();
         let mut wake: Option<Instant> = None;
         let mut signalled = false;
         for timed in std::mem::take(&mut self.timed) {
             let output = surface_output(&timed.surface, &roots, first.as_ref());
-            let target = self.timed_target(output.as_ref(), now);
+            let target = self.timed_target(output.as_ref(), instant);
             // One whose surface is gone goes, not to hold up those after it.
             if timed.surface.is_alive() && !is_due(timed.due, clock, instant, target) {
                 let left = timed.due.saturating_sub(clock);
@@ -249,6 +249,12 @@ impl State {
             .refresh_target(output, now, draws, self.cursor_only_expected())
     }
 
+    pub(crate) fn arm_timed_wake(&mut self, wake: Option<Instant>) {
+        if let Some(wake) = wake {
+            self.timed_wake = Some(self.timed_wake.map_or(wake, |at| at.min(wake)));
+        }
+    }
+
     pub(crate) fn set_timed_wake(&mut self, wake: Option<Instant>) {
         self.timed_wake = None;
         self.come_back_for_timed(wake);
@@ -259,7 +265,10 @@ impl State {
             Some(wake) if wake > Instant::now() => {
                 self.timed_wake = Some(self.timed_wake.map_or(wake, |at| at.min(wake)));
             }
-            Some(_) => self.queue_frame(),
+            Some(_) => {
+                self.backend.update_let_through();
+                self.queue_frame();
+            }
             None => {}
         }
     }

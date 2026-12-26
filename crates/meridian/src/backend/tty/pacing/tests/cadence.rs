@@ -324,3 +324,28 @@ fn after_a_rest_ignores_steady_60hz_and_30hz_cadences_on_high_refresh_panels() {
     ));
     assert!(after_a_rest(&wake, at + 50 * MS, period_120));
 }
+
+#[test]
+fn vrr_noop_drawn_for_defers_until_let_through_clears_it() {
+    let prev_shown = Instant::now();
+    let now = prev_shown + 4 * MS;
+    let lead = Lead {
+        ahead: 2 * MS,
+        least: MS,
+    };
+    let mut drawn = DrawnFor::default();
+    drawn.drawn(prev_shown + PERIOD, false);
+
+    assert_eq!(
+        deadline(now, prev_shown, drawn.refresh(), PERIOD, lead, true, false),
+        prev_shown + PERIOD * 2,
+        "un-cleared no-op DrawnFor defers VRR frame by an extra full period"
+    );
+
+    drawn.let_through();
+    assert_eq!(
+        deadline(now, prev_shown, drawn.refresh(), PERIOD, lead, true, false),
+        now,
+        "clearing no-op DrawnFor via let_through restores immediate VRR deadline"
+    );
+}
