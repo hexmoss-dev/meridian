@@ -520,6 +520,7 @@ fn draw_with_gauge_stages_resized_glass_bounds_in_single_commit() {
             (&style, &style),
             Some(crate::app::drawn::GaugeSync {
                 active: true,
+                preserve_polarity: false,
                 gauged: &mut gauged,
                 polarity: &mut polarity,
                 snap: &mut snap,
@@ -640,9 +641,41 @@ fn active_glass_bounds_excludes_touched_only_and_disconnected_gaps() {
     );
 }
 
+fn write_covered_events(
+    server: &mut std::os::unix::net::UnixStream,
+    canvases: &[u32],
+    covered_cmd: Option<&std::sync::atomic::AtomicU8>,
+) {
+    use std::{io::Write, sync::atomic::Ordering};
+
+    let Some(cmd) = covered_cmd else {
+        return;
+    };
+    let next = cmd.swap(0, Ordering::AcqRel);
+    if next != 1 && next != 2 {
+        return;
+    }
+    let covered = u32::from(next == 1);
+    for &canvas in canvases {
+        let mut event = Vec::with_capacity(12);
+        event.extend_from_slice(&canvas.to_ne_bytes());
+        event.extend_from_slice(&((12_u32 << 16) | 2).to_ne_bytes());
+        event.extend_from_slice(&covered.to_ne_bytes());
+        let _ = server.write_all(&event);
+    }
+}
+
 fn spawn_layer_probe_stub(
     layer_size: (u32, u32),
     behind_light: u32,
+) -> (std::os::unix::net::UnixStream, std::thread::JoinHandle<()>) {
+    spawn_layer_probe_stub_with_cover(layer_size, behind_light, None)
+}
+
+fn spawn_layer_probe_stub_with_cover(
+    layer_size: (u32, u32),
+    behind_light: u32,
+    covered_cmd: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
 ) -> (std::os::unix::net::UnixStream, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
 
@@ -692,6 +725,7 @@ fn spawn_layer_probe_stub(
                 send_global(3, "zwlr_layer_shell_v1", 4);
                 send_global(4, "xdg_wm_base", 3);
             } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+                write_covered_events(&mut server, &canvases, covered_cmd.as_deref());
                 let cb = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
                 let mut reply = Vec::with_capacity(24);
                 reply.extend_from_slice(&cb.to_ne_bytes());
@@ -915,6 +949,179 @@ fn probe_timeout_marks_revealed_so_late_reading_crossfades_without_snap() {
         !shown.glass_snap,
         "post-timeout behind reading must crossfade smoothly instead of hard-snapping"
     );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn mapped_layer_keeps_glass_probe_done_and_polarity_across_covered_toggle() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    };
+
+    use crate::{
+        app::Shell,
+        surface::{LayerOptions, LayerSurface},
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let covered_cmd = Arc::new(AtomicU8::new(0));
+    let (client, server) =
+        spawn_layer_probe_stub_with_cover((1000, 800), 220, Some(Arc::clone(&covered_cmd)));
+    let display = Display::from_socket(client).expect("display");
+    let dark_style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let options = LayerOptions::new();
+    let layer = LayerSurface::new(&display, &options);
+    display.roundtrip();
+
+    let bar = empty()
+        .min_size(300.0, 40.0)
+        .part(Tier::Bar)
+        .align(Align::Center, Align::Start);
+    let mut view: View<()> = overlay![bar].into();
+    view.in_style(&dark_style);
+    let mut shown = make_test_layer_shown("mapped-bar", options, layer, view);
+
+    let mut typesetter = Typesetter::default();
+    let t0 = Instant::now();
+    shown.draw(&display, &mut typesetter, &dark_style, &dark_style, t0);
+    assert!(shown.glass_probe.is_pending());
+
+    display.roundtrip();
+    let t1 = t0 + Duration::from_millis(16);
+    let _ = super::poll_shown_glass(&mut shown, &dark_style, t1);
+    shown.draw(&display, &mut typesetter, &dark_style, &dark_style, t1);
+    assert_eq!(shown.glass_probe, GlassProbe::Done);
+    let root_before = shown.drawn.root.expect("mapped layer root");
+    let measured_before = shown.glass_polarity.measured();
+    assert!(measured_before.is_some());
+
+    covered_cmd.store(1, Ordering::Release);
+    display.roundtrip();
+    let is_covered = matches!(&shown.surface, Shell::Layer { surface, .. } if surface.covered());
+    assert!(is_covered, "layer must observe covered(true)");
+
+    let t2 = t1 + Duration::from_millis(16);
+    assert_eq!(
+        super::poll_shown_glass(&mut shown, &dark_style, t2),
+        (false, None)
+    );
+    super::sync_shown_glass_gauge(&mut shown, &dark_style);
+    assert!(
+        shown.glass_gauged.is_none(),
+        "covered mapped layer must pause compositor backdrop gauge"
+    );
+    assert_eq!(
+        shown.glass_probe,
+        GlassProbe::Done,
+        "covered mapped layer must keep GlassProbe::Done"
+    );
+    assert_eq!(
+        shown.glass_polarity.measured(),
+        measured_before,
+        "covered mapped layer must keep measured polarity across poll and gauge sync"
+    );
+
+    covered_cmd.store(2, Ordering::Release);
+    display.roundtrip();
+    let t3 = t2 + Duration::from_millis(16);
+    let _ = super::poll_shown_glass(&mut shown, &dark_style, t3);
+    shown.draw(&display, &mut typesetter, &dark_style, &dark_style, t3);
+    super::sync_shown_glass_gauge(&mut shown, &dark_style);
+    assert_eq!(
+        shown.glass_probe,
+        GlassProbe::Done,
+        "uncovered mapped layer must not re-probe with an empty root"
+    );
+    assert_eq!(shown.drawn.root, Some(root_before));
+    assert!(
+        shown.glass_gauged.is_some(),
+        "uncovered mapped layer must re-arm its backdrop gauge"
+    );
+
+    drop(shown);
+    drop(display);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn unrevealed_or_hidden_layer_still_resets_glass_probe_when_inactive() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    };
+
+    use crate::surface::{LayerOptions, LayerSurface};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let covered_cmd = Arc::new(AtomicU8::new(0));
+    let (client, server) =
+        spawn_layer_probe_stub_with_cover((1000, 800), 220, Some(Arc::clone(&covered_cmd)));
+    let display = Display::from_socket(client).expect("display");
+    let dark_style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let options = LayerOptions::new();
+    let layer = LayerSurface::new(&display, &options);
+    display.roundtrip();
+
+    let bar = empty()
+        .min_size(300.0, 40.0)
+        .part(Tier::Bar)
+        .align(Align::Center, Align::Start);
+    let mut view: View<()> = overlay![bar].into();
+    view.in_style(&dark_style);
+    let mut shown = make_test_layer_shown("unrevealed-bar", options, layer, view);
+
+    let mut typesetter = Typesetter::default();
+    let t0 = Instant::now();
+    shown.draw(&display, &mut typesetter, &dark_style, &dark_style, t0);
+    assert!(shown.glass_probe.is_pending());
+    assert!(shown.drawn.root.is_none());
+
+    covered_cmd.store(1, Ordering::Release);
+    display.roundtrip();
+    let t1 = t0 + Duration::from_millis(16);
+    assert_eq!(
+        super::poll_shown_glass(&mut shown, &dark_style, t1),
+        (false, None)
+    );
+    assert!(
+        shown.glass_probe.is_ready(),
+        "covered unrevealed layer must abort Pending probe into Ready so the empty probe node is retired"
+    );
+    assert!(shown.glass_polarity.measured().is_none());
+
+    covered_cmd.store(2, Ordering::Release);
+    display.roundtrip();
+    let t2 = t1 + Duration::from_millis(16);
+    shown.draw(&display, &mut typesetter, &dark_style, &dark_style, t2);
+    display.roundtrip();
+    let t3 = t2 + Duration::from_millis(16);
+    let _ = super::poll_shown_glass(&mut shown, &dark_style, t3);
+    shown.draw(&display, &mut typesetter, &dark_style, &dark_style, t3);
+    assert_eq!(shown.glass_probe, GlassProbe::Done);
+    assert!(shown.drawn.root.is_some());
+
+    shown.hidden = true;
+    let t4 = t3 + Duration::from_millis(16);
+    assert_eq!(
+        super::poll_shown_glass(&mut shown, &dark_style, t4),
+        (false, None)
+    );
+    super::sync_shown_glass_gauge(&mut shown, &dark_style);
+    assert_eq!(shown.glass_probe, GlassProbe::Idle);
+    assert!(shown.glass_polarity.measured().is_none());
+    assert!(shown.glass_gauged.is_none());
 
     drop(shown);
     drop(display);

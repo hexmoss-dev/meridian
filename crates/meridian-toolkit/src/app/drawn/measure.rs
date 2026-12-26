@@ -20,6 +20,7 @@ pub(crate) const GLASS_RECOLOR: meridian_motion::Spring = meridian_motion::Sprin
 
 pub(in crate::app) struct GaugeSync<'a> {
     pub(in crate::app) active: bool,
+    pub(in crate::app) preserve_polarity: bool,
     pub(in crate::app) gauged: &'a mut Option<crate::app::glass::GaugeRect>,
     pub(in crate::app) polarity: &'a mut meridian_style::BackdropPolarity,
     pub(in crate::app) snap: &'a mut bool,
@@ -345,7 +346,9 @@ fn stage_adaptive_gauge<M>(
         surface.stage_gauge_rect(wanted);
         *sync.gauged = wanted;
         if wanted.is_none() {
-            sync.polarity.reset();
+            if !sync.preserve_polarity {
+                sync.polarity.reset();
+            }
             *sync.snap = false;
         }
     }

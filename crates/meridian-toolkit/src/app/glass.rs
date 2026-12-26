@@ -602,6 +602,27 @@ pub(crate) fn gauge_rect_drifted(current: Option<GaugeRect>, wanted: Option<Gaug
     }
 }
 
+fn surface_inactive<M>(shown: &Shown<M>) -> bool {
+    match &shown.surface {
+        Shell::Layer { surface, .. } => surface.covered(),
+        Shell::Window { surface, .. } => surface.state().suspended,
+        Shell::Lock { .. } | Shell::Copy { .. } => false,
+    }
+}
+
+fn surface_structurally_eligible<M>(shown: &Shown<M>, base_style: &Style) -> bool {
+    surface_uses_dynamic_glass(&shown.surface, base_style)
+        && !shown.hidden
+        && shown.leaving.is_none()
+        && !shown.surface.closed()
+}
+
+pub(crate) fn preserves_polarity_while_inactive<M>(shown: &Shown<M>, base_style: &Style) -> bool {
+    surface_structurally_eligible(shown, base_style)
+        && surface_inactive(shown)
+        && shown.drawn.root.is_some()
+}
+
 /// Polls incoming `behind(light)` readings and pending settle timers on `shown`
 /// and all open popups, updating per-surface ink polarity. Returns whether a
 /// fresh describe pass is needed plus the next settle deadline if any surface
@@ -611,20 +632,17 @@ pub(crate) fn poll_shown_glass<M: Clone + 'static>(
     base_style: &Style,
     now: Instant,
 ) -> (bool, Option<Instant>) {
-    let inactive = match &shown.surface {
-        Shell::Layer { surface, .. } => surface.covered(),
-        Shell::Window { surface, .. } => surface.state().suspended,
-        Shell::Lock { .. } | Shell::Copy { .. } => false,
-    };
-    let eligible = surface_uses_dynamic_glass(&shown.surface, base_style)
-        && !shown.hidden
-        && shown.leaving.is_none()
-        && !inactive
-        && !shown.surface.closed();
-    if !eligible {
+    let eligible = surface_structurally_eligible(shown, base_style);
+    let inactive = surface_inactive(shown);
+    if !eligible || (inactive && shown.drawn.root.is_none()) {
         shown.glass_polarity.reset();
         shown.glass_snap = false;
         shown.glass_probe.reset_for_inactive();
+        reset_popup_polarities(&mut shown.drawn.popups);
+        return (false, None);
+    }
+    if inactive {
+        shown.glass_snap = false;
         reset_popup_polarities(&mut shown.drawn.popups);
         return (false, None);
     }
@@ -750,19 +768,7 @@ pub(crate) fn shown_glass_gauge_active<M>(shown: &Shown<M>, base_style: &Style) 
         shown.surface,
         Shell::Layer { .. } | Shell::Lock { .. } | Shell::Window { .. }
     );
-    if !supports_glass {
-        return false;
-    }
-    let inactive = match &shown.surface {
-        Shell::Layer { surface, .. } => surface.covered(),
-        Shell::Window { surface, .. } => surface.state().suspended,
-        Shell::Lock { .. } | Shell::Copy { .. } => false,
-    };
-    surface_uses_dynamic_glass(&shown.surface, base_style)
-        && !shown.hidden
-        && shown.leaving.is_none()
-        && !inactive
-        && !shown.surface.closed()
+    supports_glass && surface_structurally_eligible(shown, base_style) && !surface_inactive(shown)
 }
 
 /// Synchronizes `meridian-canvas-v1` `gauge` rectangles for `shown` and all of
@@ -777,6 +783,7 @@ pub(crate) fn sync_shown_glass_gauge<M>(shown: &mut Shown<M>, base_style: &Style
         return;
     }
     let active = shown_glass_gauge_active(shown, base_style);
+    let preserve_polarity = preserves_polarity_while_inactive(shown, base_style);
     if shown.told_behind.is_none() {
         let wanted = active
             .then(|| {
@@ -790,7 +797,9 @@ pub(crate) fn sync_shown_glass_gauge<M>(shown: &mut Shown<M>, base_style: &Style
             shown.surface.showing().gauge_rect(wanted);
             shown.glass_gauged = wanted;
             if wanted.is_none() {
-                shown.glass_polarity.reset();
+                if !preserve_polarity {
+                    shown.glass_polarity.reset();
+                }
                 shown.glass_snap = false;
             }
         }

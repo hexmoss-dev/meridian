@@ -536,6 +536,7 @@ impl Drawn {
             active: (ctx.style.glass || ctx.style.app_glass())
                 && !popup.dismissed
                 && !popup.surface.closed(),
+            preserve_polarity: false,
             gauged: &mut popup.glass_gauged,
             polarity: &mut popup.glass_polarity,
             snap: &mut popup.glass_snap,
