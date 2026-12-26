@@ -308,6 +308,26 @@ fn updates_in_fifo_go_on_for_a_window_on_another_workspace() {
 }
 
 #[test]
+fn updates_in_fifo_for_a_covered_window_pace_about_once_a_second() {
+    let session = Session::start();
+    let (bg_client, _) = session.open_window(Solid::new("bg-fifo", 0x3060C0).with_input());
+    let (_game_client, game) = session.open_window(Solid::new("game", 0x30C060));
+    session.fullscreen(game.id, Switch::On);
+    session.settle();
+    let started = Instant::now();
+    let shown = pacing::fifo_commits(&surface(&bg_client), 3);
+    assert_eq!((shown.presented, shown.discarded), (0, 3), "{shown:?}");
+    let took = shown
+        .last
+        .expect("discarded")
+        .saturating_duration_since(started);
+    assert!(
+        took >= Duration::from_millis(1500),
+        "covered FIFO commits must pace at ~1 Hz, completed 3 in {took:?}"
+    );
+}
+
+#[test]
 fn an_update_to_a_window_on_another_workspace_is_told_it_was_not_shown() {
     let session = Session::configured(|config| {
         config.desktop.workspaces = WorkspaceCount::Fixed(2);

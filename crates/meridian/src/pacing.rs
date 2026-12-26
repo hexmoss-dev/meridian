@@ -1,11 +1,11 @@
 //! Content updates held back until they are due: until the update before
 //! is shown (fifo), as games presenting in FIFO mode ask, or until a time
 //! (commit-timing), as video players and Vulkan's FIFO mode ask. Fifo
-//! updates are let through as each frame is drawn, for windows not shown
-//! too, whose apps would otherwise stall; timed ones as the first frame
-//! shown no sooner than their time is drawn. Windows out of sight are let
-//! to draw too, only about once a second, as is every surface while the
-//! session's terminal is switched away.
+//! updates on shown surfaces are let through as each frame is drawn; timed
+//! ones as the first frame shown no sooner than their time is drawn.
+//! Windows out of sight are let to draw and lower their fifo barriers about
+//! once a second, as is every surface while the session's terminal is
+//! switched away.
 
 use std::{
     sync::{
@@ -85,18 +85,19 @@ impl TimedRelease {
 }
 
 impl State {
-    pub(crate) fn release_due_updates(&mut self, taking: &[Output]) -> bool {
+    fn lower_fifo_roots(&mut self, roots: &[WlSurface]) -> TimedRelease {
         if self.fifo_surfaces == 0 {
-            return false;
+            return TimedRelease {
+                wake: None,
+                applied: false,
+                signalled: false,
+            };
         }
         let mut released: Vec<Client> = Vec::new();
         let mut signalled_on = Vec::new();
-        for (root, output) in self.client_roots() {
-            if output.is_some_and(|output| !taking.contains(&output)) {
-                continue;
-            }
+        for root in roots {
             with_surface_tree_downward(
-                &root,
+                root,
                 &(),
                 |_, _, ()| TraversalAction::DoChildren(()),
                 |surface, states, ()| {
@@ -123,13 +124,29 @@ impl State {
         for client in released {
             applied |= crate::compositor::blocker_cleared(self, &client);
         }
-        let release = TimedRelease {
+        TimedRelease {
             wake: None,
             applied,
             signalled,
-        };
+        }
+    }
+
+    pub(crate) fn release_due_updates(&mut self, taking: &[Output]) -> bool {
+        if self.fifo_surfaces == 0 || !self.backend.showing() {
+            return false;
+        }
+        let roots: Vec<WlSurface> = self
+            .client_roots_excluding(&self.out_of_sight)
+            .into_iter()
+            .filter_map(|(root, output)| {
+                output
+                    .is_none_or(|output| taking.contains(&output))
+                    .then_some(root)
+            })
+            .collect();
+        let release = self.lower_fifo_roots(&roots);
         let queue = release.queues_frame(!self.unfinished.is_empty());
-        if queue && !applied {
+        if queue && !release.applied {
             self.backend.update_let_through();
         }
         queue
@@ -259,25 +276,30 @@ impl State {
 
     pub(crate) fn tell_hidden(&mut self, hidden: &[WindowId]) -> Option<Instant> {
         let output = self.shell.outputs.first()?.clone();
-        let windows = || {
-            self.shell
-                .windows
-                .iter()
-                .filter(|window| hidden.contains(&window.id))
-        };
         let now = Instant::now();
         if now >= self.hidden_told + HIDDEN_PACE {
             self.hidden_told = now;
             let time = clock::now();
             let mut feedback = Presented::new(&output);
-            for window in windows() {
+            let mut roots = Vec::new();
+            for window in self
+                .shell
+                .windows
+                .iter()
+                .filter(|window| hidden.contains(&window.id))
+            {
                 window.send_frame(time);
                 window.take_presentation_feedback(&mut feedback);
+                roots.extend(window.surface_trees());
             }
             feedback.discarded();
+            self.lower_fifo_roots(&roots);
         }
-        windows()
-            .any(|window| awaits_frame(window.wl_surface()))
+        self.shell
+            .windows
+            .iter()
+            .filter(|window| hidden.contains(&window.id))
+            .any(|window| window.surface_trees().any(|surface| awaits_frame(&surface)))
             .then_some(self.hidden_told + HIDDEN_PACE)
     }
 
@@ -295,6 +317,8 @@ impl State {
                 feedback.take(root);
                 feedback.discarded();
             }
+            let surfaces: Vec<WlSurface> = roots.iter().map(|(root, _)| root.clone()).collect();
+            self.lower_fifo_roots(&surfaces);
         }
         roots
             .iter()
@@ -303,10 +327,15 @@ impl State {
     }
 
     fn client_roots(&self) -> Vec<(WlSurface, Option<Output>)> {
+        self.client_roots_excluding(&[])
+    }
+
+    fn client_roots_excluding(&self, excluded: &[WindowId]) -> Vec<(WlSurface, Option<Output>)> {
         let mut roots: Vec<(WlSurface, Option<Output>)> = self
             .shell
             .windows
             .iter()
+            .filter(|window| !excluded.contains(&window.id))
             .map(|window| (window.wl_surface().clone(), self.home_of(window)))
             .collect();
         for output in &self.shell.outputs {
