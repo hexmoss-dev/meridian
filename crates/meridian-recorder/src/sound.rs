@@ -28,7 +28,7 @@ const RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 /// 20 ms, which Opus encodes best.
 pub const PACKET_SAMPLES: usize = 960;
-const PACKET_DURATION: Duration = Duration::from_millis(20);
+pub const PACKET_DURATION: Duration = Duration::from_millis(20);
 const MAX_AHEAD: usize = RATE as usize / 10;
 /// `PipeWire` callback jitter allowance (2 Opus packets = 40 ms) before treating
 /// a paused stream as a suspension gap or flushing an active dual-source stream

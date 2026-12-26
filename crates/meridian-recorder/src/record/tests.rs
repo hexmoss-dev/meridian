@@ -195,3 +195,153 @@ fn modifier_retry_bails_out_when_gbm_returns_unlisted_modifier() {
     assert_eq!(fatal_outcome, None);
     assert_eq!(fatal_attempts, 1);
 }
+
+#[test]
+fn frame_clock_anchors_to_first_frame_and_drops_duplicate_stale_shown() {
+    let started_at = Duration::from_secs(10);
+    let mut clock = FrameClock::new(started_at, 60);
+    let pre_start_shown = started_at.saturating_sub(Duration::from_millis(10));
+    let frame_step = Duration::from_micros(16_670);
+
+    assert_eq!(
+        clock.accept(Some(pre_start_shown), started_at),
+        Some(Duration::ZERO),
+        "first frame must anchor the timeline at zero"
+    );
+    assert_eq!(
+        clock.align_sound(started_at),
+        Some(Duration::from_millis(10)),
+        "sound must align against the anchored first-frame origin"
+    );
+    assert_eq!(
+        clock.accept(
+            Some(pre_start_shown),
+            started_at + Duration::from_millis(20)
+        ),
+        None,
+        "duplicate stale presentation timestamp must be dropped"
+    );
+    assert_eq!(
+        clock.accept(
+            Some(pre_start_shown + frame_step),
+            started_at + Duration::from_millis(25)
+        ),
+        Some(frame_step),
+        "next frame one interval after pre-start origin must be accepted at its true delta"
+    );
+    assert_eq!(
+        clock.accept(
+            Some(pre_start_shown + frame_step),
+            started_at + Duration::from_millis(80)
+        ),
+        None,
+        "repeating the last shown timestamp even after a long pause must be dropped"
+    );
+}
+
+#[test]
+fn frame_clock_keeps_vrr_spacing_bounded_and_preserves_fractional_cadence() {
+    let started_at = Duration::from_secs(10);
+    let rate = 60;
+    let interval = Duration::from_secs(1) / rate;
+    let min_step = interval / 2;
+    let mut clock = FrameClock::new(started_at, rate);
+
+    let first = clock
+        .accept(Some(started_at), started_at)
+        .expect("frame 0 accepted");
+    assert_eq!(first, Duration::ZERO);
+
+    let late_offset = Duration::from_millis(28);
+    let second = clock
+        .accept(Some(started_at + late_offset), started_at + late_offset)
+        .expect("late frame accepted");
+    assert_eq!(second, late_offset);
+
+    let mut accepted = vec![first, second];
+    let vrr_tick = Duration::from_micros(4_167);
+    for step in 1..=40 {
+        let raw = started_at + late_offset + vrr_tick * step;
+        if let Some(at) = clock.accept(Some(raw), raw) {
+            accepted.push(at);
+        }
+    }
+    assert!(
+        accepted.len() >= 8,
+        "expected ongoing 60 fps capture from 240 Hz VRR"
+    );
+    for pair in accepted.windows(2) {
+        assert!(
+            pair[1] > pair[0] && pair[1].saturating_sub(pair[0]) >= min_step,
+            "consecutive accepted timestamps must be spaced by at least {min_step:?}: {pair:?}"
+        );
+    }
+
+    // 144 Hz recorded at 60 fps alternates 2- and 3-refresh steps to average 60 fps.
+    let mut clock_144 = FrameClock::new(started_at, 60);
+    let mut kept_144 = Vec::new();
+    for refresh in 0..288u64 {
+        let raw = started_at + Duration::from_nanos(refresh * 1_000_000_000 / 144);
+        if let Some(at) = clock_144.accept(Some(raw), raw) {
+            kept_144.push(at);
+        }
+    }
+    let span = kept_144
+        .last()
+        .expect("last")
+        .saturating_sub(*kept_144.first().expect("first"));
+    let fps = (kept_144.len() - 1) as f64 / span.as_secs_f64();
+    assert!(
+        (fps - 60.0).abs() < 1.0,
+        "144 Hz -> 60 fps got {fps:.2} fps"
+    );
+}
+
+#[test]
+fn pre_origin_audio_is_bounded_and_dropped_before_first_video_frame_anchor() {
+    let started_at = Duration::from_secs(10);
+    let mut clock = FrameClock::new(started_at, 60);
+    let mut pending = PreOriginAudio::default();
+
+    for step in 1..=25u64 {
+        pending.push(sound::Packet {
+            at: started_at + Duration::from_millis(step * 20),
+            data: vec![step as u8],
+        });
+    }
+    assert!(
+        pending.drain_aligned(&clock).is_empty(),
+        "audio must wait until the first video frame anchors the origin"
+    );
+    assert_eq!(pending.packets.len(), 25);
+
+    pending.push(sound::Packet {
+        at: started_at + Duration::from_millis(510),
+        data: vec![0xAA],
+    });
+    pending.push(sound::Packet {
+        at: started_at + Duration::from_millis(540),
+        data: vec![0xBB],
+    });
+
+    let origin = started_at + Duration::from_millis(520);
+    assert_eq!(clock.accept(Some(origin), origin), Some(Duration::ZERO));
+    let aligned = pending.drain_aligned(&clock);
+    assert_eq!(
+        aligned,
+        vec![
+            (Duration::ZERO, vec![0xAA]),
+            (Duration::from_millis(20), vec![0xBB]),
+        ],
+        "pre-origin audio ending at or before frame 0 must be dropped"
+    );
+
+    let mut capped = PreOriginAudio::default();
+    for step in 0..(MAX_PRE_VIDEO_AUDIO_PACKETS + 10) {
+        capped.push(sound::Packet {
+            at: started_at + Duration::from_millis(step as u64 * 20),
+            data: Vec::new(),
+        });
+    }
+    assert_eq!(capped.packets.len(), MAX_PRE_VIDEO_AUDIO_PACKETS);
+}
