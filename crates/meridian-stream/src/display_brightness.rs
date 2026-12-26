@@ -6,8 +6,12 @@ use std::{io, os::fd::OwnedFd, sync::mpsc::Sender, thread};
 
 use meridian_loop::Loop;
 use zbus::{
-    fdo::{RequestNameFlags, RequestNameReply},
+    Connection,
+    fdo::{self, DBusProxy, RequestNameFlags, RequestNameReply},
+    message::Header,
+    names::{BusName, UniqueName},
     object_server::SignalEmitter,
+    proxy::CacheProperties,
 };
 
 const NAME: &str = "org.hexmoss.meridian.StreamDisplay";
@@ -32,6 +36,7 @@ impl DisplayBrightness {
             level: f64::from(level),
             set,
             wake,
+            is_sandboxed: meridian_desktop::access::sandboxed,
         };
         let thread = thread::Builder::new()
             .name("brightness".to_owned())
@@ -104,22 +109,71 @@ struct StreamDisplay {
     level: f64,
     set: Sender<f32>,
     wake: OwnedFd,
+    is_sandboxed: fn(u32) -> bool,
+}
+
+impl StreamDisplay {
+    fn apply_brightness(&mut self, brightness: f64) -> fdo::Result<()> {
+        if !brightness.is_finite() {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "{brightness} is not finite"
+            )));
+        }
+        self.level = brightness.clamp(0.0, 1.0);
+        if self.set.send(self.level as f32).is_ok() {
+            let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
+        }
+        Ok(())
+    }
+}
+
+async fn require_unsandboxed(
+    connection: &Connection,
+    header: &Header<'_>,
+    is_sandboxed: fn(u32) -> bool,
+) -> fdo::Result<()> {
+    let sender = header
+        .sender()
+        .map(UniqueName::as_str)
+        .filter(|sender| !sender.is_empty())
+        .ok_or_else(|| fdo::Error::AccessDenied("missing bus sender".to_owned()))?;
+    let name = BusName::try_from(sender)
+        .map_err(|error| fdo::Error::AccessDenied(format!("invalid bus sender: {error}")))?;
+    let dbus = DBusProxy::builder(connection)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+        .map_err(|error| fdo::Error::AccessDenied(format!("cannot verify caller: {error}")))?;
+    let pid = dbus
+        .get_connection_unix_process_id(name)
+        .await
+        .map_err(|error| fdo::Error::AccessDenied(format!("cannot identify caller: {error}")))?;
+    let sandboxed = meridian_loop::off_thread(move || is_sandboxed(pid))
+        .await
+        .unwrap_or(true);
+    if sandboxed {
+        return Err(fdo::Error::AccessDenied(
+            "sandboxed callers are not permitted".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 #[zbus::interface(name = "org.hexmoss.meridian.StreamDisplay")]
 impl StreamDisplay {
     async fn set_brightness(
         &mut self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
         brightness: f64,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) {
-        self.level = brightness.clamp(0.0, 1.0);
+    ) -> fdo::Result<()> {
+        require_unsandboxed(connection, &header, self.is_sandboxed).await?;
+        self.apply_brightness(brightness)?;
         if let Err(error) = self.brightness_changed(&emitter).await {
             tracing::warn!("the PC is not told the client's brightness: {error}");
         }
-        if self.set.send(self.level as f32).is_ok() {
-            let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
-        }
+        Ok(())
     }
 
     #[zbus(property)]
@@ -132,3 +186,6 @@ impl StreamDisplay {
         self.level
     }
 }
+
+#[cfg(test)]
+mod tests;
