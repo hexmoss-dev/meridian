@@ -81,7 +81,11 @@ impl SlotPool {
     }
 
     fn can_accept_frame(&self) -> bool {
-        !self.free.is_empty() && (!self.auto_resize || self.done.is_empty())
+        if self.auto_resize {
+            self.free.len() == BUFFERS && self.done.is_empty()
+        } else {
+            !self.free.is_empty()
+        }
     }
 
     fn prepare_slot(&mut self, actual: (u32, u32)) -> Result<Option<usize>, DecodeError> {
@@ -89,12 +93,14 @@ impl SlotPool {
             if !self.auto_resize {
                 return Err(DecodeError::SizeChanged);
             }
+            if self.free.len() != BUFFERS || !self.done.is_empty() {
+                return Ok(None);
+            }
             let (buffers, mapped) = allocate_shm_buffers(actual, self.device)?;
             self.size = actual;
             self.buffers = buffers;
             self.mapped = mapped;
             self.free = (0..BUFFERS).rev().collect();
-            self.done.clear();
         }
         Ok(self.free.last().copied())
     }
@@ -239,8 +245,20 @@ impl CpuDecoder {
 
     /// Resets internal decoder buffers and drops queued output slots (used on seek).
     pub fn reset(&mut self) {
-        if let Backend::Avcodec(decoder) = &mut self.backend {
-            decoder.flush();
+        match &mut self.backend {
+            Backend::Avcodec(decoder) => decoder.flush(),
+            Backend::H265(decoder) => decoder.reset(),
+            Backend::Av1(decoder) => decoder.flush(),
+            Backend::Vpx(decoder) => {
+                if let Err(error) = decoder.reset() {
+                    tracing::warn!(%error, "failed to reset VPX decoder");
+                }
+            }
+            Backend::H264Openh264(decoder) => {
+                if let Err(error) = decoder.reset() {
+                    tracing::warn!(%error, "failed to reset OpenH264 decoder");
+                }
+            }
         }
         self.slots.clear_queued();
     }
@@ -876,7 +894,15 @@ impl Decoder for CpuDecoder {
                 decoder.flush()?;
                 self.drain_de265()?;
             }
-            Backend::H264Openh264(_) | Backend::Av1(_) | Backend::Vpx(_) => {}
+            Backend::Av1(decoder) => {
+                while self.slots.can_accept_frame() {
+                    let Some(frame) = decoder.drain_picture()? else {
+                        break;
+                    };
+                    self.slots.write_planes(&frame.planes(), 0)?;
+                }
+            }
+            Backend::H264Openh264(_) | Backend::Vpx(_) => {}
         }
         Ok(())
     }

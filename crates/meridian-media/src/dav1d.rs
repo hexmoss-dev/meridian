@@ -167,6 +167,7 @@ struct Api {
     send_data: unsafe extern "C" fn(*mut Context, *mut Data) -> c_int,
     get_picture: unsafe extern "C" fn(*mut Context, *mut Picture) -> c_int,
     picture_unref: unsafe extern "C" fn(*mut Picture),
+    flush: unsafe extern "C" fn(*mut Context),
     abi: Abi,
     _library: libloading::Library,
 }
@@ -216,6 +217,7 @@ fn load_api() -> Result<Api, Dav1dError> {
             send_data: *library.get(b"dav1d_send_data\0").map_err(failed)?,
             get_picture: *library.get(b"dav1d_get_picture\0").map_err(failed)?,
             picture_unref: *library.get(b"dav1d_picture_unref\0").map_err(failed)?,
+            flush: *library.get(b"dav1d_flush\0").map_err(failed)?,
             abi,
             _library: library,
         })
@@ -317,6 +319,35 @@ impl Dav1d {
         };
         decoded.strides = strides(&decoded.picture)?;
         Ok(decoded)
+    }
+
+    /// Discards buffered OBUs, reference frames, and delayed pictures (used on seek).
+    pub fn flush(&mut self) {
+        // SAFETY: `self.context` is live and no `Dav1dPicture` borrows it while `&mut self` is held.
+        unsafe { (self.api.flush)(self.context.as_ptr()) };
+    }
+
+    /// Drains one buffered picture at end of stream without sending new data.
+    ///
+    /// # Errors
+    /// When dav1d reports a decode error or an invalid stride.
+    pub fn drain_picture(&mut self) -> Result<Option<Dav1dPicture<'_>>, Dav1dError> {
+        // SAFETY: zeroed is an empty Dav1dPicture.
+        let mut picture: Box<Picture> = Box::new(unsafe { std::mem::zeroed() });
+        // SAFETY: `self.context` is live and `&mut *picture` is valid output storage.
+        match unsafe { (self.api.get_picture)(self.context.as_ptr(), &raw mut *picture) } {
+            0 => {
+                let mut decoded = Dav1dPicture {
+                    decoder: self,
+                    picture,
+                    strides: [0; 2],
+                };
+                decoded.strides = strides(&decoded.picture)?;
+                Ok(Some(decoded))
+            }
+            AGAIN => Ok(None),
+            failed => Err(Dav1dError::Decode(failed)),
+        }
     }
 }
 

@@ -35,6 +35,7 @@ struct Api {
     free_decoder: unsafe extern "C" fn(*mut Context) -> c_int,
     push_nal: unsafe extern "C" fn(*mut Context, *const c_void, c_int, i64, *mut c_void) -> c_int,
     flush_data: unsafe extern "C" fn(*mut Context) -> c_int,
+    reset: unsafe extern "C" fn(*mut Context),
     decode: unsafe extern "C" fn(*mut Context, *mut c_int) -> c_int,
     peek_next_picture: unsafe extern "C" fn(*mut Context) -> *const Image,
     release_next_picture: unsafe extern "C" fn(*mut Context),
@@ -103,6 +104,7 @@ fn load_api() -> Result<Api, De265Error> {
             free_decoder: *library.get(b"de265_free_decoder\0").map_err(failed)?,
             push_nal: *library.get(b"de265_push_NAL\0").map_err(failed)?,
             flush_data: *library.get(b"de265_flush_data\0").map_err(failed)?,
+            reset: *library.get(b"de265_reset\0").map_err(failed)?,
             decode: *library.get(b"de265_decode\0").map_err(failed)?,
             peek_next_picture: *library.get(b"de265_peek_next_picture\0").map_err(failed)?,
             release_next_picture: *library
@@ -188,6 +190,12 @@ impl De265 {
             )
         };
         self.api.checked(pushed)
+    }
+
+    /// Discards queued NAL units, reference frames, and buffered pictures (used on seek).
+    pub fn reset(&mut self) {
+        // SAFETY: `self.context` is live and no `De265Picture` borrows it while `&mut self` is held.
+        unsafe { (self.api.reset)(self.context.as_ptr()) };
     }
 
     /// Has the units taken decoded through to the last, which no more

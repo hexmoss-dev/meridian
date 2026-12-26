@@ -319,6 +319,7 @@ fn enc_cfg_prefix_mut(cfg: &mut [u64; ENC_CFG_WORDS]) -> &mut VpxEncCfgPrefix {
 /// Decodes VP8 or VP9 compressed frames on the CPU via `libvpx`.
 pub struct VpxDecoder {
     api: &'static Api,
+    codec: VpxCodec,
     ctx: Box<[u64; CTX_WORDS]>,
 }
 
@@ -346,7 +347,16 @@ impl VpxDecoder {
         if status != VPX_CODEC_OK {
             return Err(VpxError::Decode(codec_error(api, &ctx, status)));
         }
-        Ok(Self { api, ctx })
+        Ok(Self { api, codec, ctx })
+    }
+
+    /// Resets the decoder context, discarding buffered references (used on seek).
+    ///
+    /// # Errors
+    /// When `libvpx` rejects re-initialization.
+    pub fn reset(&mut self) -> Result<(), VpxError> {
+        *self = Self::new(self.codec)?;
+        Ok(())
     }
 
     /// Decodes one compressed VP8/VP9 frame and invokes `on_frame` for each

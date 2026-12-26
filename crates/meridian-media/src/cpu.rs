@@ -471,6 +471,15 @@ impl Openh264Decoder {
         Ok(Self { decoder })
     }
 
+    /// Recreates the `OpenH264` decoder, discarding buffered references (used on seek).
+    ///
+    /// # Errors
+    /// When `libopenh264` cannot be re-initialized.
+    pub fn reset(&mut self) -> Result<(), CpuError> {
+        *self = Self::new()?;
+        Ok(())
+    }
+
     /// Decodes an Annex B H.264 picture and invokes `on_frame` with its 8-bit
     /// 4:2:0 YUV planes when a picture is produced.
     ///
