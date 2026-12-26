@@ -542,3 +542,120 @@ fn a_hidpi_window_is_captured_at_output_scale_with_cursor() {
         "stale cursor left at previous window coordinates"
     );
 }
+
+fn draw_intra_glass_window(painted: &mut support::canvas::Painted) {
+    use std::num::NonZeroU32;
+
+    use meridian_canvas::{Contrast, Edit, Glass, Group, NodeData, NodeId, Rect, Rectangle};
+
+    let id = |raw: u32| NodeId(NonZeroU32::new(raw).expect("non-zero node id"));
+    painted.edit(&[
+        Edit::Size {
+            width: 300,
+            height: 200,
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: NodeData::Rectangle(Rectangle {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 150.0,
+                    height: 200.0,
+                },
+                radii: [0.0; 4],
+                color: [1.0, 0.0, 0.0, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: id(3),
+            node: NodeData::Rectangle(Rectangle {
+                rect: Rect {
+                    x: 150.0,
+                    y: 0.0,
+                    width: 150.0,
+                    height: 200.0,
+                },
+                radii: [0.0; 4],
+                color: [0.0, 0.0, 1.0, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: id(4),
+            node: NodeData::Glass(Glass {
+                rect: Rect {
+                    x: 50.0,
+                    y: 40.0,
+                    width: 200.0,
+                    height: 120.0,
+                },
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [false; 4],
+                behind_window: false,
+            }),
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2), id(3), id(4)],
+        },
+        Edit::Root(Some(id(1))),
+    ]);
+}
+
+#[test]
+fn window_capture_glazes_intra_window_glass_panes() {
+    let session = Session::configured(|config| {
+        config.desktop.animations.enabled = false;
+        config.desktop.glass = true;
+    });
+    let mut painted = support::canvas::Painted::window(session.connect(), "glass-app", 0);
+    draw_intra_glass_window(&mut painted);
+    session.wait_count(1);
+    session.settle();
+
+    let captured = Capture::new(session.connect(), &Source::Window("glass-app"))
+        .take()
+        .image();
+    assert_eq!((captured.width, captured.height), (300, 200));
+
+    let left_out = captured.pixel(142, 10);
+    let right_out = captured.pixel(158, 10);
+    assert!(
+        left_out[0] > 230 && left_out[2] < 10,
+        "left unglazed pixel should stay sharp red, got {left_out:?}"
+    );
+    assert!(
+        right_out[2] > 230 && right_out[0] < 10,
+        "right unglazed pixel should stay sharp blue, got {right_out:?}"
+    );
+
+    let left_in = captured.pixel(142, 100);
+    let right_in = captured.pixel(158, 100);
+    assert!(
+        left_in[2] > 20 && right_in[0] > 20,
+        "intra-window glass pane must blur the red/blue seam in window capture: left={left_in:?}, right={right_in:?}"
+    );
+
+    session.change_settings(|desktop| desktop.glass = false);
+    session.settle();
+    let unglazed = Capture::new(session.connect(), &Source::Window("glass-app"))
+        .take()
+        .image();
+    let left_off = unglazed.pixel(142, 100);
+    assert!(
+        left_off[0] > 230 && left_off[2] < 10,
+        "disabling glass must skip blur in window capture, got {left_off:?}"
+    );
+}

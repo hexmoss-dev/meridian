@@ -577,29 +577,30 @@ impl Gpu {
     }
 
     /// What a window's client drew, without what Meridian draws around it,
-    /// minimized or covered as it may be: all of it, or only what shows
-    /// within `area` of it.
+    /// minimized or covered as it may be, with intra-window glass glazed when
+    /// enabled on `shell`.
     pub fn window_elements(
         &mut self,
+        shell: &Shell,
         window: &Window,
+        size: Size<i32, Physical>,
         scale: f64,
-        area: Option<Rectangle<i32, Physical>>,
     ) -> Vec<OutputElement> {
         let geometry = window.geometry();
-        let scale = Scale::from(scale);
+        let scale_factor = Scale::from(scale);
         let origin =
             Point::<f64, Logical>::from((-f64::from(geometry.loc.x), -f64::from(geometry.loc.y)))
-                .to_physical(scale);
-        scene::surface_elements(
+                .to_physical(scale_factor);
+        let mut elements = scene::surface_elements(
             &mut self.renderer,
             window.wl_surface(),
             origin,
-            scale,
+            scale_factor,
             1.0,
             crate::render::canvas::Painting {
                 now: std::time::Instant::now(),
                 target: &crate::render::target::Target::SDR,
-                area,
+                area: None,
                 glyphs: &self.assets.glyphs,
                 icons: &self.assets.theme_icons,
                 raster: &self.assets.raster,
@@ -607,7 +608,20 @@ impl Gpu {
                 stretch: Scale::from(1.0),
                 display: false,
             },
-        )
+        );
+        if shell.desktop.glass {
+            let (glazed, canvases) = glass_surfaces(shell, None);
+            crate::render::glass::frost_alone(
+                &mut self.renderer,
+                &crate::render::target::Target::SDR,
+                size,
+                scale,
+                (&glazed, &canvases),
+                shell.desktop.app_optics,
+                &mut elements,
+            );
+        }
+        elements
     }
 }
 
