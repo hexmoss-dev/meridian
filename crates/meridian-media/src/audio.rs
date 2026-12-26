@@ -358,9 +358,9 @@ impl AudioDecoder {
             #[cfg(feature = "symphonia")]
             AudioDecoderInner::Symphonia(decoder) => decoder.decode(packet, out),
             AudioDecoderInner::Avcodec { decoder, scratch } => {
-                scratch.clear();
-                decoder.decode(packet, scratch)?;
-                append_downmixed(scratch, decoder.channels(), out, |sample| sample);
+                decoder.decode_each(packet, scratch, |frame, channels| {
+                    append_downmixed(frame, channels, out, |sample| sample);
+                })?;
                 Ok(())
             }
         }
@@ -450,10 +450,21 @@ fn open_multichannel_opus(track: &AudioTrack) -> Result<AudioDecoderInner, Audio
     open_multichannel_opus_head(track, &head)
 }
 
+fn is_plain_aac_lc(config: &[u8]) -> bool {
+    if config.len() < 2 || config[0] >> 3 != AAC_LC {
+        return false;
+    }
+    let sf_index = ((config[0] & 0x07) << 1) | (config[1] >> 7);
+    let base_len = if sf_index == 15 { 5 } else { 2 };
+    // Trailing bytes past the base AudioSpecificConfig carry SBR/PS extensions
+    // (explicit backward-compatible HE-AAC) that libfdk-aac/libavcodec decode.
+    config.len() == base_len
+}
+
 /// AAC-LC decodes in pure Rust when the build has it; HE-AAC, and AAC-LC
 /// without it, through `libfdk-aac` and then `libavcodec`.
 fn open_aac(track: &AudioTrack, config: &[u8]) -> Result<AudioDecoderInner, AudioError> {
-    if config.first().map(|byte| byte >> 3) == Some(AAC_LC)
+    if is_plain_aac_lc(config)
         && let Some(decoder) = open_symphonia(track)
     {
         return Ok(decoder);

@@ -357,3 +357,28 @@ fn smpte_and_vorbis_51_downmix_route_surround_and_skip_lfe() {
     );
     assert!((out[0] - 0.3).abs() < 1e-6 && out[1].abs() < 1e-6);
 }
+
+#[test]
+fn he_aac_backward_compatible_config_skips_symphonia() {
+    assert!(is_plain_aac_lc(&[0x12, 0x08]));
+    assert!(is_plain_aac_lc(&[0x11, 0xb0]));
+    // Explicit backward-compatible HE-AAC: AOT=2 + 0x2b7 SBR extension.
+    assert!(!is_plain_aac_lc(&[0x12, 0x10, 0x56, 0xe5, 0x00]));
+    // Explicit SBR (AOT=5) and empty configs.
+    assert!(!is_plain_aac_lc(&[0x2b, 0x92, 0x08, 0x00]));
+    assert!(!is_plain_aac_lc(&[]));
+}
+
+#[test]
+fn fdk_stream_info_rejects_zero_channels_and_clamps_sample_rate() {
+    assert_eq!(fdk::validated_stream_info(48_000, 1024, 0, 4096), None);
+    assert_eq!(fdk::validated_stream_info(48_000, 0, 2, 4096), None);
+    assert_eq!(
+        fdk::validated_stream_info(1_000, 1024, 2, 4096),
+        Some((Some(8_000), 2, 1024))
+    );
+    assert_eq!(
+        fdk::validated_stream_info(1_000_000, 1024, 2, 4096),
+        Some((Some(384_000), 2, 1024))
+    );
+}

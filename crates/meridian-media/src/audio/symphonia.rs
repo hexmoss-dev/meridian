@@ -87,6 +87,10 @@ fn append_decoded(
     (rate, channels)
 }
 
+// Default packet-frame budget for PCM tracks without a prebuilt sample table
+// (fragmented MP4, streaming, or Matroska).
+const DEFAULT_PCM_MAX_FRAMES: u64 = 65_536;
+
 fn codec_parameters(track: &AudioTrack) -> Option<AudioCodecParameters> {
     let mut params = AudioCodecParameters::new();
     params
@@ -117,11 +121,18 @@ fn codec_parameters(track: &AudioTrack) -> Option<AudioCodecParameters> {
             big_endian,
         } => {
             let frame_bytes = usize::from(bits / 8) * usize::from(track.channels.max(1));
-            let largest = track.samples.iter().map(|sample| sample.size).max()?;
+            let max_frames = track
+                .samples
+                .iter()
+                .map(|sample| sample.size)
+                .max()
+                .map_or(DEFAULT_PCM_MAX_FRAMES, |largest| {
+                    ((largest as usize) / frame_bytes.max(1)).max(1) as u64
+                });
             params
                 .for_codec(pcm_codec(bits, float, big_endian)?)
                 .with_bits_per_coded_sample(u32::from(bits))
-                .with_max_frames_per_packet((largest as usize / frame_bytes.max(1)) as u64);
+                .with_max_frames_per_packet(max_frames);
         }
         AudioCodec::Opus
         | AudioCodec::OpusMultistream { .. }
@@ -241,6 +252,7 @@ impl AudioFile {
         self.decoder = open_decoder(self.format.tracks(), id)?;
         self.track = index;
         self.samples.clear();
+        self.seek_target = None;
         self.refresh_format();
         Ok(())
     }
@@ -357,6 +369,7 @@ impl AudioFile {
         let first = self.tracks.first().ok_or(AudioError::NoTrack(0))?;
         self.decoder = open_decoder(self.format.tracks(), first.id)?;
         self.samples.clear();
+        self.seek_target = None;
         self.refresh_format();
         Ok(())
     }
