@@ -103,7 +103,7 @@ fn load_opens_file_off_main_thread() {
     };
 
     let missing = Path::new("/nonexistent/meridian-picture-off-thread-check");
-    let mut fut = pin!(super::written(missing, &[]));
+    let mut fut = pin!(super::load_frames(missing, None));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(
         matches!(fut.as_mut().poll(&mut cx), Poll::Pending),
@@ -237,6 +237,23 @@ fn open_regular_file_rejects_missing_and_directory_off_thread() {
 }
 
 #[test]
+fn frames_taken_rejects_frame_count_past_cap() {
+    let count = 4097_u32;
+    let mut written: Vec<u8> = [1_u32, 1, 0, count, 1, 1]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    for _ in 0..count {
+        written.extend_from_slice(&40_u32.to_le_bytes());
+        written.extend_from_slice(&[1, 2, 3, 4]);
+    }
+    assert!(
+        matches!(frames_taken(&written), Err(LoadError::Short { .. })),
+        "frame counts past MAX_ANIMATION_FRAMES must be rejected"
+    );
+}
+
+#[test]
 fn frames_taken_rejects_overflowing_dimensions() {
     let written: Vec<u8> = [0x8000_0000_u32, 0x8000_0000, 0, 1, 1, 1, 40]
         .iter()
@@ -247,8 +264,8 @@ fn frames_taken_rejects_overflowing_dimensions() {
         Err(LoadError::Short {
             width: 0x8000_0000,
             height: 0x8000_0000,
-            length,
-        }) if length == written.len()
+            length: 24,
+        })
     ));
 }
 
@@ -265,8 +282,8 @@ fn frames_taken_rejects_zero_dimensions() {
                 Err(LoadError::Short {
                     width: got_width,
                     height: got_height,
-                    length,
-                }) if got_width == width && got_height == height && length == written.len()
+                    length: 24,
+                }) if got_width == width && got_height == height
             ),
             "{width}x{height} should be rejected"
         );
@@ -341,6 +358,7 @@ fn loader_resolution_respects_precedence_and_trusts_only_safe_executables() {
             env_override: Some(OsStr::new("/custom/loader")),
             flatpak_libexec: Some(&flatpak_dir),
             libexec_dir: &libexec_dir,
+            fallback_libexec_dirs: &[],
             current_exe: Some(&current_exe),
             path_env: None,
             euid,
@@ -353,6 +371,7 @@ fn loader_resolution_respects_precedence_and_trusts_only_safe_executables() {
             env_override: Some(OsStr::new("")),
             flatpak_libexec: Some(&flatpak_dir),
             libexec_dir: &libexec_dir,
+            fallback_libexec_dirs: &[],
             current_exe: Some(&current_exe),
             path_env: None,
             euid,
@@ -365,6 +384,7 @@ fn loader_resolution_respects_precedence_and_trusts_only_safe_executables() {
             env_override: None,
             flatpak_libexec: None,
             libexec_dir: &libexec_dir,
+            fallback_libexec_dirs: &[],
             current_exe: Some(&current_exe),
             path_env: None,
             euid,
@@ -377,6 +397,7 @@ fn loader_resolution_respects_precedence_and_trusts_only_safe_executables() {
             env_override: None,
             flatpak_libexec: None,
             libexec_dir: &empty_dir,
+            fallback_libexec_dirs: &[],
             current_exe: Some(&current_exe),
             path_env: None,
             euid,
@@ -389,12 +410,76 @@ fn loader_resolution_respects_precedence_and_trusts_only_safe_executables() {
             env_override: None,
             flatpak_libexec: None,
             libexec_dir: &empty_dir,
+            fallback_libexec_dirs: &[],
             current_exe: None,
             path_env: None,
             euid,
         }),
         empty_dir.join(super::LOADER_NAME)
     );
+
+    let first_fallback = root.subdir("usr-lib-meridian", 0o755);
+    let second_fallback = root.subdir("usr-lib", 0o755);
+    let second_loader = TestDir::write_loader(&second_fallback, 0o755);
+    assert_eq!(
+        super::loader_from(&super::LoaderEnv {
+            env_override: None,
+            flatpak_libexec: None,
+            libexec_dir: &empty_dir,
+            fallback_libexec_dirs: &[first_fallback.as_path(), second_fallback.as_path()],
+            current_exe: None,
+            path_env: None,
+            euid,
+        }),
+        second_loader
+    );
+    let first_loader = TestDir::write_loader(&first_fallback, 0o755);
+    assert_eq!(
+        super::loader_from(&super::LoaderEnv {
+            env_override: None,
+            flatpak_libexec: None,
+            libexec_dir: &empty_dir,
+            fallback_libexec_dirs: &[first_fallback.as_path(), second_fallback.as_path()],
+            current_exe: None,
+            path_env: None,
+            euid,
+        }),
+        first_loader
+    );
+}
+
+#[test]
+fn run_loader_bounds_stderr_from_spamming_loader() {
+    use std::{cell::RefCell, os::unix::fs::PermissionsExt as _, rc::Rc};
+
+    let dir = TestDir::new("stderr-cap");
+    let script = dir.0.join("spam-loader.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ntrap '' PIPE\nhead -c 262144 /dev/zero | tr '\\0' 'x' >&2\nexit 1\n",
+    )
+    .expect("script written");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("script executable");
+    let input_path = dir.0.join("in.bin");
+    std::fs::write(&input_path, b"dummy").expect("input written");
+
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let result: Rc<RefCell<Option<Result<std::fs::File, LoadError>>>> = Rc::new(RefCell::new(None));
+    let slot = Rc::clone(&result);
+    meridian_loop::spawn(async move {
+        let file = std::fs::File::open(&input_path).expect("open input");
+        let outcome = super::run_loader_with(script, file, &[]).await;
+        *slot.borrow_mut() = Some(outcome);
+    });
+    running.turn_until(|| result.borrow().is_some());
+    match result.borrow_mut().take().expect("result") {
+        Err(LoadError::Refused(detail)) => {
+            assert_eq!(detail.len(), super::MAX_LOADER_STDERR_BYTES);
+            assert!(detail.bytes().all(|b| b == b'x'));
+        }
+        other => panic!("expected capped LoadError::Refused, got {other:?}"),
+    }
 }
 
 #[test]
@@ -427,6 +512,7 @@ fn loader_path_fallback_skips_relative_world_writable_and_non_executable_entries
             env_override: None,
             flatpak_libexec: None,
             libexec_dir: &empty_dir,
+            fallback_libexec_dirs: &[],
             current_exe: None,
             path_env: Some(path_env.as_os_str()),
             euid,
@@ -439,6 +525,7 @@ fn loader_path_fallback_skips_relative_world_writable_and_non_executable_entries
             env_override: None,
             flatpak_libexec: None,
             libexec_dir: &empty_dir,
+            fallback_libexec_dirs: &[],
             current_exe: None,
             path_env: Some(strict_dir.as_os_str()),
             euid,
