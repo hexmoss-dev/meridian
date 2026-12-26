@@ -139,3 +139,29 @@ fn spare_semaphores_are_capped_and_excess_are_destroyed() {
     assert_eq!(pooled, cap);
     assert_eq!(device.validation_errors(), 0);
 }
+
+#[test]
+fn drop_timeout_leaks_timeline_and_device() {
+    let _lock = crate::device::test_lock();
+    let device = super::Device::open(None, crate::Priority::Normal, true).expect("a Vulkan device");
+    let timeline = Timeline::new(&device).expect("a timeline");
+    let commands = Commands::new(&device, device.graphics, &timeline).expect("commands");
+    let weak_timeline = Arc::downgrade(&timeline);
+    let weak_device = Arc::downgrade(&device);
+
+    // Simulate an in-flight submission whose timeline ticket never signals within
+    // the drop timeout while the logical device is still alive.
+    commands.ticket.set(Some(999));
+    drop(timeline);
+    drop(device);
+    drop(commands);
+
+    assert!(
+        weak_timeline.strong_count() > 0,
+        "timed-out Commands::drop must keep its Timeline semaphore alive"
+    );
+    assert!(
+        weak_device.strong_count() > 0,
+        "timed-out Commands::drop must keep its logical Device alive"
+    );
+}

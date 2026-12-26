@@ -294,9 +294,9 @@ impl Frame<'_> {
     }
 
     fn sampled_by_effects(&mut self, texture: &Texture) -> Result<Texture, VulkanError> {
-        let Some((luma, chroma, block)) = texture.split() else {
+        if texture.split().is_none() {
             return Ok(texture.clone());
-        };
+        }
         if let Some((_, picture)) = self
             .scratch
             .pictured
@@ -306,26 +306,9 @@ impl Frame<'_> {
             return Ok(picture.clone());
         }
         let size = texture.size();
-        let (width, height) = (size.0 as f32, size.1 as f32);
         let picture =
             self.renderer
                 .create_texture(u32::from_le_bytes(*b"XB30"), size, "YUV drawn as RGB")?;
-        let mut frame = self.renderer.frame(&picture, size)?;
-        let whole = Standard {
-            matrix: [[2.0 / width, 0.0], [0.0, 2.0 / height], [-1.0, -1.0]],
-            tex_matrix: [[1.0 / width, 0.0], [0.0, 1.0 / height], [0.0, 0.0]],
-            alpha: 1.0,
-            ..Standard::default()
-        };
-        frame.planes(
-            luma,
-            chroma,
-            *block,
-            whole,
-            &[[0.0, 0.0, width, height]],
-            false,
-        )?;
-        frame.finish()?;
         self.scratch
             .pictured
             .push((texture.clone(), picture.clone()));
@@ -561,6 +544,8 @@ impl Frame<'_> {
             area,
             scratch,
         } = &mut self;
+        let pictured = std::mem::take(&mut scratch.pictured);
+        record_split_conversions(renderer, pictured, &mut scratch.waits)?;
         resolve_pipelines(
             renderer,
             target.format().vk,
@@ -611,6 +596,38 @@ impl Frame<'_> {
         recording.hand_back(scratch.fenced.drain(..));
         renderer.end_frame(recording, submit_shared)
     }
+}
+
+fn record_split_conversions(
+    renderer: &mut Renderer,
+    pictured: Vec<(Texture, Texture)>,
+    waits: &mut Vec<OwnedFd>,
+) -> Result<(), VulkanError> {
+    for (split, picture) in pictured {
+        let Some((luma, chroma, block)) = split.split() else {
+            continue;
+        };
+        let split_size = split.size();
+        let (width, height) = (split_size.0 as f32, split_size.1 as f32);
+        let mut frame = renderer.frame(&picture, split_size)?;
+        frame.scratch.waits.append(waits);
+        let whole = Standard {
+            matrix: [[2.0 / width, 0.0], [0.0, 2.0 / height], [-1.0, -1.0]],
+            tex_matrix: [[1.0 / width, 0.0], [0.0, 1.0 / height], [0.0, 0.0]],
+            alpha: 1.0,
+            ..Standard::default()
+        };
+        frame.planes(
+            luma,
+            chroma,
+            *block,
+            whole,
+            &[[0.0, 0.0, width, height]],
+            false,
+        )?;
+        frame.record()?;
+    }
+    Ok(())
 }
 
 fn resolve_pipelines(

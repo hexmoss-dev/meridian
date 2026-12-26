@@ -240,6 +240,17 @@ impl Timeline {
             return Ok(());
         }
         self.device.ensure_alive("waiting for the GPU")?;
+        self.wait_raw(value, nanos)
+    }
+
+    pub(crate) fn wait_for_drop(&self, value: u64, nanos: u64) -> Result<(), VulkanError> {
+        if self.known_reached(value) {
+            return Ok(());
+        }
+        self.wait_raw(value, nanos)
+    }
+
+    fn wait_raw(&self, value: u64, nanos: u64) -> Result<(), VulkanError> {
         let semaphores = [self.semaphore];
         let values = [value];
         let info = vk::SemaphoreWaitInfo::default()
@@ -586,6 +597,18 @@ impl Commands {
         Ok(())
     }
 
+    pub(crate) fn wait_for_drop(&self, timeout: Option<Duration>) -> Result<(), VulkanError> {
+        let Some(ticket) = self.ticket.get() else {
+            return Ok(());
+        };
+        let nanos = timeout.map_or(u64::MAX, |timeout| {
+            u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX)
+        });
+        self.timeline.wait_for_drop(ticket, nanos)?;
+        self.ended();
+        Ok(())
+    }
+
     fn ended(&self) {
         self.ticket.set(None);
         self.kept.borrow_mut().clear();
@@ -597,11 +620,13 @@ impl Drop for Commands {
         // Resources still referenced by a hung GPU stay leaked instead of freed
         // in flight. Once the logical device is lost, execution has stopped so kept
         // resources and pools are destroyed cleanly instead of leaking Device.
-        if let Err(error) = self.wait(Some(Duration::from_secs(1)))
+        if let Err(error) = self.wait_for_drop(Some(Duration::from_secs(1)))
             && !error.is_device_lost()
             && !self.device.is_lost()
         {
             std::mem::forget(std::mem::take(self.kept.get_mut()));
+            std::mem::forget(Arc::clone(&self.timeline));
+            std::mem::forget(Arc::clone(&self.device));
             return;
         }
         self.kept.get_mut().clear();

@@ -301,17 +301,25 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        // SAFETY: waiting for the device to go idle needs nothing.
-        let _ = unsafe { self.device.device.device_wait_idle() };
-        // Release pending command buffers before destroying samplers so no
-        // live command buffer references them.
+        // Wait only on this renderer's timeline runs so dropping one Renderer
+        // never races concurrent queue submissions on a shared Arc<Device>.
         self.open = None;
-        self.runs.clear();
+        let mut all_idle = true;
+        for run in self.runs.drain(..) {
+            if let Err(error) = run.commands.wait_for_drop(Some(Duration::from_secs(1)))
+                && !error.is_device_lost()
+                && !self.device.is_lost()
+            {
+                all_idle = false;
+            }
+        }
         self.uploads.clear();
-        // SAFETY: the GPU is idle and no command buffers remain.
-        unsafe {
-            for sampler in self.samplers {
-                self.device.device.destroy_sampler(sampler, None);
+        if all_idle || self.device.is_lost() {
+            // SAFETY: every run of this renderer finished or the device is lost.
+            unsafe {
+                for sampler in self.samplers {
+                    self.device.device.destroy_sampler(sampler, None);
+                }
             }
         }
     }

@@ -18,6 +18,31 @@ fn a_flush_covers_the_atoms_written_and_runs_to_the_end_past_the_buffer() {
 }
 
 #[test]
+fn ycbcr_linear_requires_sampled_image_filter_linear() {
+    let chroma_only = vk::FormatFeatureFlags2::MIDPOINT_CHROMA_SAMPLES
+        | vk::FormatFeatureFlags2::SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER;
+    let ycbcr = Ycbcr::of(
+        vk::Format::G8_B8R8_2PLANE_420_UNORM,
+        Encoding::default(),
+        chroma_only,
+    )
+    .expect("midpoint chroma supported");
+    assert!(
+        !ycbcr.linear,
+        "linear sampler filtering must require SAMPLED_IMAGE_FILTER_LINEAR"
+    );
+
+    let both = chroma_only | vk::FormatFeatureFlags2::SAMPLED_IMAGE_FILTER_LINEAR;
+    let ycbcr = Ycbcr::of(
+        vk::Format::G8_B8R8_2PLANE_420_UNORM,
+        Encoding::default(),
+        both,
+    )
+    .expect("both filter flags supported");
+    assert!(ycbcr.linear);
+}
+
+#[test]
 fn spares_are_let_go_of_a_while_after_they_were_kept() {
     let spares = Spares::default();
     assert_eq!(spares.until(), None);
