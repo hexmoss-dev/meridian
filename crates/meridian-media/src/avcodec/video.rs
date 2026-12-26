@@ -497,7 +497,8 @@ impl AvcodecH264 {
         }
         let head = self.video.session.frame_fields();
         let plane_bufs = frame_plane_buffers(&self.video.session);
-        let res = match build_picture(&self.video.session.api.pix, &head, plane_bufs) {
+        let metadata = FrameColourMetadata::from_session(&self.video.session);
+        let res = match build_picture(&self.video.session.api.pix, &head, plane_bufs, metadata) {
             Ok((AvcodecPicture::Yuv(planes), pts)) => {
                 let resolved_pts = if pts == AV_NOPTS_VALUE {
                     fallback_pts
@@ -538,7 +539,8 @@ fn emit_current_picture<T, E>(
 ) -> Result<Result<T, E>, AvcodecError> {
     let head = session.frame_fields();
     let plane_bufs = frame_plane_buffers(session);
-    let (picture, raw_pts) = build_picture(&session.api.pix, &head, plane_bufs)?;
+    let metadata = FrameColourMetadata::from_session(session);
+    let (picture, raw_pts) = build_picture(&session.api.pix, &head, plane_bufs, metadata)?;
     let pts = if raw_pts == AV_NOPTS_VALUE {
         fallback_pts
     } else {
@@ -553,6 +555,67 @@ fn frame_plane_buffers(session: &Session) -> [Option<(*const u8, usize)>; 3] {
         frame_plane_buffer(session, 1),
         frame_plane_buffer(session, 2),
     ]
+}
+
+#[derive(Clone, Copy, Default)]
+struct FrameColourMetadata {
+    primaries: Option<i64>,
+    transfer: Option<i64>,
+    colorspace: Option<i64>,
+    color_range: Option<i64>,
+    chroma_location: Option<i64>,
+}
+
+impl FrameColourMetadata {
+    fn from_session(session: &Session) -> Self {
+        Self {
+            primaries: session.ctx_opt_int(c"color_primaries"),
+            transfer: session.ctx_opt_int(c"color_trc"),
+            colorspace: session.ctx_opt_int(c"colorspace"),
+            color_range: session.ctx_opt_int(c"color_range"),
+            chroma_location: session.ctx_opt_int(c"chroma_sample_location"),
+        }
+    }
+
+    fn resolve(self, height: u32, format_full_range: bool) -> (Colour, Siting) {
+        let fallback = default_colour(height, format_full_range);
+        let primaries = self
+            .primaries
+            .and_then(|val| u8::try_from(val).ok())
+            .filter(|&val| val != 0 && val != 2)
+            .unwrap_or(fallback.primaries);
+        let transfer = self
+            .transfer
+            .and_then(|val| u8::try_from(val).ok())
+            .filter(|&val| val != 0 && val != 2)
+            .unwrap_or(fallback.transfer);
+        let matrix = self
+            .colorspace
+            .and_then(|val| u8::try_from(val).ok())
+            .filter(|&val| val != 2)
+            .unwrap_or(fallback.matrix);
+        // AVColorRange: 0 = unspecified, 1 = MPEG (limited), 2 = JPEG (full).
+        let full_range = match self.color_range {
+            Some(2) => true,
+            Some(1) => false,
+            _ => fallback.full_range,
+        };
+        // AVChromaLocation: 1 = left, 2 = center, 3 = topleft.
+        let siting = match self.chroma_location {
+            Some(2) => Siting::Centre,
+            Some(3) => Siting::TopLeft,
+            _ => Siting::Left,
+        };
+        (
+            Colour {
+                primaries,
+                transfer,
+                matrix,
+                full_range,
+            },
+            siting,
+        )
+    }
 }
 
 fn frame_plane_buffer(session: &Session, plane: c_int) -> Option<(*const u8, usize)> {
@@ -570,6 +633,7 @@ fn build_picture<'a>(
     pix: &PixFmts,
     head: &FrameFields,
     plane_bufs: [Option<(*const u8, usize)>; 3],
+    metadata: FrameColourMetadata,
 ) -> Result<(AvcodecPicture<'a>, i64), AvcodecError> {
     let dims = validated_dimensions(head.width, head.height, head.format)?;
     let picture = match resolve_pix_spec(pix, head.format)? {
@@ -577,9 +641,13 @@ fn build_picture<'a>(
             layout,
             depth,
             full_range,
-        } => build_planar_yuv(head, dims, layout, depth, full_range, plane_bufs)?,
+        } => {
+            let (colour, siting) = metadata.resolve(dims.1, full_range);
+            build_planar_yuv(head, dims, layout, depth, colour, siting, plane_bufs)?
+        }
         PixSpec::SemiPlanar { swap_uv, msb_u16 } => {
-            build_semi_planar(head, dims, swap_uv, msb_u16, plane_bufs)?
+            let (colour, _) = metadata.resolve(dims.1, false);
+            build_semi_planar(head, dims, swap_uv, msb_u16, colour, plane_bufs)?
         }
         PixSpec::PlanarGbr { depth } => build_planar_gbr(head, dims, depth, plane_bufs)?,
         PixSpec::PackedRgb(layout) => {
@@ -606,7 +674,8 @@ fn build_planar_yuv<'a>(
     (width, height): (u32, u32),
     layout: Chroma,
     depth: u8,
-    full_range: bool,
+    colour: Colour,
+    siting: Siting,
     plane_bufs: [Option<(*const u8, usize)>; 3],
 ) -> Result<AvcodecPicture<'a>, AvcodecError> {
     let bps = if depth > 8 { 2usize } else { 1usize };
@@ -625,8 +694,8 @@ fn build_planar_yuv<'a>(
         chroma,
         layout,
         depth,
-        siting: Siting::Left,
-        colour: default_colour(height, full_range),
+        siting,
+        colour,
     }))
 }
 
@@ -635,6 +704,7 @@ fn build_semi_planar<'a>(
     (width, height): (u32, u32),
     swap_uv: bool,
     msb_u16: bool,
+    colour: Colour,
     plane_bufs: [Option<(*const u8, usize)>; 3],
 ) -> Result<AvcodecPicture<'a>, AvcodecError> {
     let bps = if msb_u16 { 2usize } else { 1usize };
@@ -661,7 +731,7 @@ fn build_semi_planar<'a>(
         uv,
         swap_uv,
         msb_u16,
-        colour: default_colour(height, false),
+        colour,
     })
 }
 

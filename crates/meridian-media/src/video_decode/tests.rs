@@ -185,3 +185,91 @@ fn finish_after_decode_waits_for_decode_even_when_copy_fails() {
     assert!(both_failed_waited);
     assert!(matches!(err, Err(GpuError::Call("copy", _))));
 }
+
+#[test]
+fn give_back_rejects_slots_queued_in_done_or_reorder() {
+    let mut free = vec![2usize, 3];
+    let mut done = VecDeque::from([(0usize, 10u64)]);
+    let mut reorder = ReorderQueue::new(2);
+    reorder.push(1, 20, 2, &mut done);
+
+    assert!(
+        !return_output_slot(0, 4, &mut free, &done, &reorder),
+        "slot still in done queue must not be returned to free"
+    );
+    assert!(
+        !return_output_slot(1, 4, &mut free, &done, &reorder),
+        "slot still in reorder queue must not be returned to free"
+    );
+    assert_eq!(free, vec![2, 3]);
+
+    assert_eq!(done.pop_front(), Some((0, 10)));
+    assert!(return_output_slot(0, 4, &mut free, &done, &reorder));
+    assert_eq!(free, vec![2, 3, 0]);
+}
+
+#[test]
+fn h264_missing_reference_is_reported_on_frame_num_gap_or_empty_dpb() {
+    let sps = h264::Sps {
+        id: 0,
+        profile_idc: 100,
+        constraint_flags: 0,
+        level_idc: 40,
+        chroma_format_idc: 1,
+        bit_depth_luma_minus8: 0,
+        bit_depth_chroma_minus8: 0,
+        qpprime_y_zero_transform_bypass: false,
+        scaling_lists: None,
+        log2_max_frame_num_minus4: 0,
+        pic_order_cnt_type: 0,
+        log2_max_pic_order_cnt_lsb_minus4: 0,
+        delta_pic_order_always_zero: false,
+        offset_for_non_ref_pic: 0,
+        offset_for_top_to_bottom_field: 0,
+        offset_for_ref_frame: Vec::new(),
+        max_num_ref_frames: 4,
+        gaps_in_frame_num_allowed: false,
+        pic_width_in_mbs_minus1: 3,
+        pic_height_in_map_units_minus1: 3,
+        frame_mbs_only: true,
+        mb_adaptive_frame_field: false,
+        direct_8x8_inference: true,
+        crop: None,
+        signal: h265::Signal::default(),
+        max_num_reorder_frames: None,
+        max_dec_frame_buffering: None,
+    };
+    let slice = |is_idr: bool, slice_type: u8, frame_num: u16, poc_lsb: u32| h264::SliceHeader {
+        nal_ref_idc: 3,
+        is_idr,
+        slice_type,
+        pps_id: 0,
+        frame_num,
+        idr_pic_id: 0,
+        pic_order_cnt_lsb: poc_lsb,
+        delta_pic_order_cnt: [0, 0],
+        long_term_reference_flag: false,
+        mmco: Vec::new(),
+    };
+
+    // P-slice before any IDR (empty DPB) must report missing reference.
+    let mut fresh = h264::References::default();
+    let orphan = fresh
+        .picture(&slice(false, 0, 1, 2), &sps, 5)
+        .expect("orphan picture");
+    assert!(orphan.missing, "P-slice with empty DPB must report missing");
+
+    // IDR (frame_num=0) followed by P-slice with frame_num=2 (gap at 1) must report missing.
+    let mut refs = h264::References::default();
+    let idr = refs
+        .picture(&slice(true, 2, 0, 0), &sps, 5)
+        .expect("IDR picture");
+    assert!(!idr.missing);
+    let skipped_p = refs
+        .picture(&slice(false, 0, 2, 4), &sps, 5)
+        .expect("gap P picture");
+    assert!(
+        skipped_p.missing,
+        "P-slice after frame_num gap must report missing"
+    );
+}

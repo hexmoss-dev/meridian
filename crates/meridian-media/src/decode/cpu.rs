@@ -379,13 +379,15 @@ fn yuv_coefficients(colour: Colour) -> YuvCoefficients {
     } else {
         (16, 298)
     };
-    let bt709 = colour.matrix == 1 || colour.matrix == 2;
-    let (red_from_v, green_from_u, green_from_v, blue_from_u) = match (bt709, colour.full_range) {
-        (true, false) => (459, 55, 136, 541),
-        (true, true) => (403, 48, 120, 475),
-        (false, false) => (409, 100, 208, 516),
-        (false, true) => (359, 88, 183, 454),
-    };
+    let (red_from_v, green_from_u, green_from_v, blue_from_u) =
+        match (colour.matrix, colour.full_range) {
+            (1 | 2, false) => (459, 55, 136, 541),
+            (1 | 2, true) => (403, 48, 120, 475),
+            (9 | 10, false) => (430, 48, 167, 548),
+            (9 | 10, true) => (377, 42, 146, 482),
+            (_, false) => (409, 100, 208, 516),
+            (_, true) => (359, 88, 183, 454),
+        };
     YuvCoefficients {
         luma_offset,
         luma_scale,

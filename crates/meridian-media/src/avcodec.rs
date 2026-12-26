@@ -184,6 +184,8 @@ struct Api {
     frame_free: unsafe extern "C" fn(*mut *mut c_void),
     #[cfg(feature = "video")]
     frame_get_plane_buffer: unsafe extern "C" fn(*const c_void, c_int) -> *const AvBufferRefHead,
+    #[cfg(feature = "video")]
+    opt_get_int: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut i64) -> c_int,
 }
 
 // SAFETY: `Api` holds function pointers resolved from a process-lifetime shared library.
@@ -244,6 +246,8 @@ fn try_load_library(name: &str) -> Result<Api, AvcodecError> {
         frame_free: load_symbol(&lib, b"av_frame_free\0")?,
         #[cfg(feature = "video")]
         frame_get_plane_buffer: load_symbol(&lib, b"av_frame_get_plane_buffer\0")?,
+        #[cfg(feature = "video")]
+        opt_get_int: load_symbol(&lib, b"av_opt_get_int\0")?,
         _lib: lib,
     })
 }
@@ -481,6 +485,15 @@ impl Session {
     fn unref_frame(&mut self) {
         // SAFETY: releases the buffers of the frame filled by `receive`.
         unsafe { (self.api.frame_unref)(self.frame) };
+    }
+
+    #[cfg(feature = "video")]
+    fn ctx_opt_int(&self, name: &CStr) -> Option<i64> {
+        let mut value = 0i64;
+        // SAFETY: `self.ctx` is an open `AVCodecContext` (an AVOptions-enabled struct)
+        // and `name` is a valid NUL-terminated C string.
+        let status = unsafe { (self.api.opt_get_int)(self.ctx, name.as_ptr(), 0, &raw mut value) };
+        (status >= 0).then_some(value)
     }
 
     fn frame_fields(&self) -> FrameFields {

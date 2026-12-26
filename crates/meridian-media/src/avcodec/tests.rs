@@ -269,3 +269,65 @@ fn packet_and_frame_heads_match_64bit_linux_abi() {
     );
     assert_eq!(std::mem::offset_of!(AvFrameHeadV60, pts), 136);
 }
+
+#[test]
+#[cfg(feature = "video")]
+fn avcodec_video_preserves_bt2020_and_full_range_colour_metadata() {
+    let Ok(mut decoder) = AvcodecVideo::open_by_name(c"h264") else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let clip = dir.path().join("bt2020_pq_full.h264");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=64x64:d=0.04:r=25",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "pc",
+            "-x264-params",
+            "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+            "-frames:v",
+            "1",
+            "-f",
+            "h264",
+        ])
+        .arg(&clip)
+        .status();
+    if !status.is_ok_and(|s| s.success()) {
+        return;
+    }
+    let bytes = std::fs::read(&clip).expect("read h264");
+    let mut got_colour = None;
+    decoder
+        .send_packet(0, &bytes)
+        .expect("send packet succeeds");
+    decoder.send_eof().expect("send_eof succeeds");
+    while decoder
+        .receive_picture(0, |pic, _| {
+            if let AvcodecPicture::Yuv(planes) = pic {
+                got_colour = Some(planes.colour);
+            }
+            Ok::<_, ()>(())
+        })
+        .expect("receive succeeds")
+        .is_some()
+    {}
+    let colour = got_colour.expect("decoded YUV picture");
+    assert_eq!(
+        colour.primaries, 9,
+        "BT.2020 primaries expected: {colour:?}"
+    );
+    assert_eq!(colour.transfer, 16, "PQ transfer expected: {colour:?}");
+    assert_eq!(colour.matrix, 9, "BT.2020nc matrix expected: {colour:?}");
+    assert!(colour.full_range, "full range expected: {colour:?}");
+}
