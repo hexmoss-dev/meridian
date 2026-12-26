@@ -37,6 +37,9 @@ const COOKIE_NAME: &[u8] = b"MIT-MAGIC-COOKIE-1";
 const COOKIE_LEN: usize = 16;
 const FAMILY_LOCAL: u16 = 256;
 const FAMILY_WILD: u16 = 65535;
+/// X11 lock files store a 10-digit PID and newline; 64 bytes permits padding
+/// while preventing unbounded reads from crafted files in `/tmp`.
+const MAX_LOCK_BYTES: u64 = 64;
 
 /// A display taken: its lock file, which says whose it is, and its socket
 /// in the file system, both removed with it.
@@ -177,11 +180,32 @@ fn socket_path(number: u32) -> PathBuf {
 }
 
 fn holder_runs(path: &Path) -> bool {
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed())
+        .open(path)
+    else {
+        return true;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return true;
+    };
+    if !metadata.is_file() || metadata.len() > MAX_LOCK_BYTES {
+        return true;
+    }
     let mut written = String::new();
-    let read = fs::File::open(path).and_then(|mut file| file.read_to_string(&mut written));
-    let pid = read
+    if file
+        .take(MAX_LOCK_BYTES + 1)
+        .read_to_string(&mut written)
+        .is_err()
+        || written.len() as u64 > MAX_LOCK_BYTES
+    {
+        return true;
+    }
+    let pid = written
+        .trim()
+        .parse::<i32>()
         .ok()
-        .and_then(|_| written.trim().parse::<i32>().ok())
         .and_then(rustix::process::Pid::from_raw);
     // Treats an unreadable lock file as held (fails closed).
     pid.is_none_or(|pid| rustix::process::test_kill_process(pid) != Err(Errno::SRCH))
