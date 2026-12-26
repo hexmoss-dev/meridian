@@ -128,6 +128,7 @@ without setup.
 | [Reel](https://github.com/hexmoss-dev/reel) | Video player |
 | [Pulse](https://github.com/hexmoss-dev/pulse) | Audio player |
 | [Agora](https://github.com/hexmoss-dev/agora) | Software manager |
+| [Tally](https://github.com/hexmoss-dev/tally) | Calculator |
 
 ## Building
 
