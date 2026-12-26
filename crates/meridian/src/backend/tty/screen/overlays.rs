@@ -1,4 +1,4 @@
-use meridian_kms::{Commit, Device, Request};
+use meridian_kms::{Commit, Device, Format, Plane, Request};
 
 use super::{
     super::{
@@ -10,7 +10,7 @@ use super::{
 use crate::{
     geometry::{Physical, Rectangle, Size},
     render::{OutputElement, target::Target},
-    scene::{self, Draw, Id},
+    scene::{self, ClientBuffer, Draw, Id},
 };
 
 impl Screen {
@@ -75,18 +75,14 @@ impl Screen {
             let Some(on_plane) = self.on_plane(device, element) else {
                 continue;
             };
-            let free = |overlay: &Overlay| {
-                overlay.wanted.is_none()
-                    && overlay.plane.takes(on_plane.format)
-                    && overlay
-                        .committed_id()
-                        .is_none_or(|shown| shown == id || !promoted.contains(&shown))
-            };
-            let index = self
-                .overlays
-                .iter()
-                .position(|overlay| overlay.committed_id() == Some(id) && free(overlay))
-                .or_else(|| self.overlays.iter().position(free));
+            let index = choose_overlay(
+                &self.overlays,
+                id,
+                &promoted,
+                on_plane.format,
+                device.caps().fixed_bt601,
+                &on_plane.held,
+            );
             if let Some(index) = index {
                 self.overlays[index].wanted = Some(on_plane);
             }
@@ -136,10 +132,7 @@ impl Screen {
                 .iter()
                 .any(|region| region.contains_rect(element.geometry));
         !element.geometry.is_empty()
-            && self
-                .overlays
-                .iter()
-                .all(|overlay| yuv::reads_rightly(&overlay.plane, device.caps().fixed_bt601, held))
+            && any_overlay_fits(&self.overlays, format, device.caps().fixed_bt601, held)
             && whole.contains_rect(element.geometry)
             && element.alpha.to_bits() == 1.0f32.to_bits()
             && element
@@ -182,3 +175,42 @@ impl Screen {
         })
     }
 }
+
+fn overlay_takes(plane: &Plane, format: Format, fixed_bt601: bool, held: &ClientBuffer) -> bool {
+    plane.takes(format) && yuv::reads_rightly(plane, fixed_bt601, held)
+}
+
+fn any_overlay_fits(
+    overlays: &[Overlay],
+    format: Format,
+    fixed_bt601: bool,
+    held: &ClientBuffer,
+) -> bool {
+    overlays
+        .iter()
+        .any(|overlay| overlay_takes(&overlay.plane, format, fixed_bt601, held))
+}
+
+fn choose_overlay(
+    overlays: &[Overlay],
+    id: Id,
+    promoted: &[Id],
+    format: Format,
+    fixed_bt601: bool,
+    held: &ClientBuffer,
+) -> Option<usize> {
+    let free = |overlay: &Overlay| {
+        overlay.wanted.is_none()
+            && overlay_takes(&overlay.plane, format, fixed_bt601, held)
+            && overlay
+                .committed_id()
+                .is_none_or(|shown| shown == id || !promoted.contains(&shown))
+    };
+    overlays
+        .iter()
+        .position(|overlay| overlay.committed_id() == Some(id) && free(overlay))
+        .or_else(|| overlays.iter().position(free))
+}
+
+#[cfg(test)]
+mod tests;
