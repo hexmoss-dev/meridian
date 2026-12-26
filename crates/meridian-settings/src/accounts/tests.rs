@@ -176,3 +176,23 @@ fn failed_rollback_preserves_original_set_password_error() {
     assert_eq!(state.created, vec!["ada"]);
     assert_eq!(state.deleted, vec![(1005, true)]);
 }
+
+#[test]
+fn write_shaped_picture_writes_private_0600_png_without_temp_residue() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let dir = tempfile::tempdir().unwrap();
+    let pixels = vec![255u8; 4 * 2 * 4];
+    let path = write_shaped_picture_in(dir.path(), 4, 2, &pixels).unwrap();
+
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "cropped avatar must be written with 0o600 private permissions"
+    );
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
+    let reader = decoder.read_info().unwrap();
+    assert_eq!((reader.info().width, reader.info().height), (2, 2));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
