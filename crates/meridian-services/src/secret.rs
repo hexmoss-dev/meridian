@@ -226,7 +226,7 @@ pub async fn unlock(
     collection: &str,
     active_prompt: Option<&RefCell<Option<String>>>,
 ) -> Result<(), SecretError> {
-    let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = call(
+    let (unlocked, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = call(
         bus,
         SERVICE_PATH,
         SERVICE_IFACE,
@@ -234,10 +234,20 @@ pub async fn unlock(
         &(vec![object_path(collection)],),
     )
     .await?;
-    if prompt.as_str() != "/" {
-        prompted_tracked(bus, prompt.as_str(), active_prompt).await?;
+    let unlocked = if prompt.as_str() == "/" {
+        unlocked
+    } else {
+        let completed = prompted_tracked(bus, prompt.as_str(), active_prompt).await?;
+        Vec::<OwnedObjectPath>::try_from(completed)
+            .map_err(|_| SecretError::Failed("prompt returned invalid unlocked list".to_owned()))?
+    };
+    if unlocked.iter().any(|path| path.as_str() == collection) {
+        Ok(())
+    } else {
+        Err(SecretError::Failed(format!(
+            "collection {collection} was not unlocked"
+        )))
     }
-    Ok(())
 }
 
 /// Searches `collection` for items matching `attributes`.

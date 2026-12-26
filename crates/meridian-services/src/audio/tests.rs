@@ -162,3 +162,63 @@ fn play_key_message_sets_no_reply_and_no_auto_start_flags() {
         assert!((body.1 - volume).abs() < f64::EPSILON);
     }
 }
+
+#[test]
+fn slider_holds_prunes_expired_entries_on_set() {
+    let mut holds = SliderHolds::default();
+    for id in 0..10_u32 {
+        holds.set(id, 0.5, false, at(1_000));
+    }
+    holds.set(99, 0.9, true, at(1_000));
+    holds.set(100, 0.7, false, at(1_000) + HELD);
+
+    assert_eq!(holds.entries.len(), 2);
+    assert!((holds.shown(&99, 0.0, at(1_000) + HELD) - 0.9).abs() <= f64::EPSILON);
+    assert!((holds.shown(&100, 0.0, at(1_000) + HELD) - 0.7).abs() <= f64::EPSILON);
+}
+
+#[test]
+fn call_queue_caps_pending_entries() {
+    let _running = meridian_loop::Loop::new().expect("loop");
+    let queue = super::CallQueue::new();
+    for idx in 0..100_u32 {
+        queue.call("SetVolume", (idx, 0.5_f64));
+    }
+    assert_eq!(queue.0.borrow().pending.len(), super::MAX_PENDING_CALLS);
+}
+
+#[test]
+fn call_queue_clears_cached_connection_on_transport_error() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(directory.path());
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let address = bus.address().to_owned();
+    let mut connect = std::pin::pin!(async {
+        zbus::connection::Builder::address(address.as_str())
+            .expect("address")
+            .build()
+            .await
+            .expect("connected")
+    });
+    let waker = std::task::Waker::noop();
+    let connection = loop {
+        if let std::task::Poll::Ready(conn) = connect
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            break conn;
+        }
+        running
+            .turn(Some(Duration::from_millis(5)))
+            .expect("loop turns");
+    };
+    drop(bus);
+
+    let queue = super::CallQueue::on(connection);
+    queue.call("SetVolume", (0.5_f64,));
+    running.turn_until(|| !queue.0.borrow().running);
+    assert!(
+        queue.0.borrow().connection.is_none(),
+        "expected cached connection to be cleared after bus drop"
+    );
+}

@@ -1,9 +1,9 @@
 //! Shared `NetworkManager` D-Bus constants, snapshot readers, Wi-Fi join
 //! helpers, and signal-bar calculation.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, future::Future};
 
-use futures_util::future::{join, join_all};
+use futures_util::{StreamExt, future::join, stream};
 use meridian_locale::tr;
 use meridian_loop::bus::{self, Properties, get, object_path, owned, path_of, paths_of};
 use zbus::{Connection, zvariant::OwnedObjectPath};
@@ -37,6 +37,11 @@ pub const AP_PRIVACY: u32 = 0x1;
 pub const AP_SEC_KEY_MGMT_PSK: u32 = 0x100;
 pub const AP_SEC_KEY_MGMT_802_1X: u32 = 0x200;
 pub const AP_SEC_KEY_MGMT_SAE: u32 = 0x400;
+pub const AP_SEC_KEY_MGMT_OWE: u32 = 0x800;
+pub const AP_SEC_KEY_MGMT_OWE_TM: u32 = 0x1000;
+
+// Stays well below dbus-daemon's default 128 pending replies per connection.
+const MAX_IN_FLIGHT_CALLS: usize = 16;
 
 /// Minimum signal strength for each bar, with hysteresis margin so a signal
 /// hovering at a boundary does not flicker icons.
@@ -57,6 +62,7 @@ pub enum WifiSecurity {
     Open,
     Psk,
     Sae,
+    Enterprise,
 }
 
 impl WifiSecurity {
@@ -65,7 +71,21 @@ impl WifiSecurity {
         if flags & AP_PRIVACY == 0 && wpa == 0 && rsn == 0 {
             return Self::Open;
         }
-        if rsn & AP_SEC_KEY_MGMT_SAE != 0 && (rsn | wpa) & AP_SEC_KEY_MGMT_PSK == 0 {
+        let combined = wpa | rsn;
+        let has_psk = combined & AP_SEC_KEY_MGMT_PSK != 0;
+        let has_sae = rsn & AP_SEC_KEY_MGMT_SAE != 0;
+        let has_eap = combined & AP_SEC_KEY_MGMT_802_1X != 0;
+        if !has_psk
+            && !has_sae
+            && !has_eap
+            && rsn & (AP_SEC_KEY_MGMT_OWE | AP_SEC_KEY_MGMT_OWE_TM) != 0
+        {
+            return Self::Open;
+        }
+        if has_eap && !has_psk && !has_sae {
+            return Self::Enterprise;
+        }
+        if has_sae && !has_psk {
             return Self::Sae;
         }
         Self::Psk
@@ -82,6 +102,7 @@ impl WifiSecurity {
             Self::Open => None,
             Self::Psk => Some("wpa-psk"),
             Self::Sae => Some("sae"),
+            Self::Enterprise => Some("wpa-eap"),
         }
     }
 }
@@ -287,12 +308,11 @@ async fn read_device(connection: &Connection, path: &str) -> Option<ReadDevice> 
 /// Reads managed non-Wi-Fi links and selects the best managed Wi-Fi device
 /// across `device_paths`.
 pub async fn read_devices(connection: &Connection, device_paths: &[String]) -> Devices {
-    let read = join_all(
-        device_paths
-            .iter()
-            .map(|path| read_device(connection, path)),
-    )
-    .await;
+    let read: Vec<Option<ReadDevice>> = stream::iter(device_paths)
+        .map(|path| read_device(connection, path))
+        .buffered(MAX_IN_FLIGHT_CALLS)
+        .collect()
+        .await;
     let mut devices = Devices::default();
     for entry in read.into_iter().flatten() {
         match entry {
@@ -333,6 +353,36 @@ async fn link_kind(
     }
 }
 
+fn non_root_path(path: String) -> Option<String> {
+    (!path.is_empty() && path != "/").then_some(path)
+}
+
+fn decode_ssid(raw: &[u8]) -> Option<String> {
+    if raw.is_empty() || raw.iter().all(|&byte| byte == 0) {
+        return None;
+    }
+    let cleaned: String = String::from_utf8_lossy(raw)
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+async fn map_bounded<T, U, F>(
+    items: impl IntoIterator<Item = T>,
+    work: impl FnMut(T) -> F,
+) -> Vec<U>
+where
+    F: Future<Output = Option<U>>,
+{
+    stream::iter(items)
+        .map(work)
+        .buffer_unordered(MAX_IN_FLIGHT_CALLS)
+        .filter_map(std::future::ready)
+        .collect()
+        .await
+}
+
 async fn active_connection(
     connection: &Connection,
     device: &Properties,
@@ -341,14 +391,14 @@ async fn active_connection(
     if state != ACTIVATED {
         return (None, None);
     }
-    let active = bus::properties(
-        connection,
-        SERVICE,
-        &path_of(device, "ActiveConnection"),
-        ACTIVE,
+    let Some(active_path) = non_root_path(path_of(device, "ActiveConnection")) else {
+        return (None, None);
+    };
+    let active = bus::properties(connection, SERVICE, &active_path, ACTIVE).await;
+    (
+        get(&active, "Id"),
+        non_root_path(path_of(&active, "Connection")),
     )
-    .await;
-    (get(&active, "Id"), Some(path_of(&active, "Connection")))
 }
 
 /// Reads the active access point path and all visible access points for the
@@ -360,14 +410,14 @@ pub async fn read_access_points(
     let wireless = bus::properties(connection, SERVICE, wireless_path, WIRELESS).await;
     let active_point = path_of(&wireless, "ActiveAccessPoint");
     let point_paths = paths_of(&wireless, "AccessPoints");
-    let in_reach = join_all(point_paths.into_iter().map(|point_path| async move {
+    let in_reach = map_bounded(point_paths, |point_path| async move {
         let point = bus::properties(connection, SERVICE, &point_path, ACCESS_POINT).await;
-        let ssid = get::<Vec<u8>>(&point, "Ssid")?;
+        let ssid = decode_ssid(&get::<Vec<u8>>(&point, "Ssid")?)?;
         let flag = |key: &str| get::<u32>(&point, key).unwrap_or(0);
         let strength = get(&point, "Strength").unwrap_or(0);
         Some(AccessPoint {
             path: point_path,
-            ssid: String::from_utf8_lossy(&ssid).into_owned(),
+            ssid,
             strength,
             bars: signal_bars(strength),
             security: WifiSecurity::from_ap_flags(
@@ -376,11 +426,8 @@ pub async fn read_access_points(
                 flag("RsnFlags"),
             ),
         })
-    }))
-    .await
-    .into_iter()
-    .flatten()
-    .collect();
+    })
+    .await;
     (active_point, in_reach)
 }
 
@@ -396,7 +443,10 @@ pub fn strongest_access_points(in_reach: &[AccessPoint], active: &str) -> Vec<Ac
     });
     let mut points: Vec<AccessPoint> = Vec::new();
     for point in sorted {
-        if !point.ssid.is_empty() && !points.iter().any(|seen| seen.ssid == point.ssid) {
+        if !point.ssid.is_empty()
+            && !point.ssid.chars().all(char::is_control)
+            && !points.iter().any(|seen| seen.ssid == point.ssid)
+        {
             points.push(point.clone());
         }
     }
@@ -421,7 +471,7 @@ pub async fn saved_connections(
     let Ok((paths,)) = listed else {
         return Vec::new();
     };
-    join_all(paths.into_iter().map(|path| async move {
+    map_bounded(paths, |path| async move {
         let settings = connection
             .call_method(
                 Some(SERVICE),
@@ -435,11 +485,8 @@ pub async fn saved_connections(
         settings
             .ok()
             .map(|(settings,)| (path.to_string(), settings))
-    }))
+    })
     .await
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
 #[cfg(test)]

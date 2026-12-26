@@ -142,3 +142,193 @@ fn join_settings_selects_sae_psk_or_open() {
 
     assert!(join_settings(WifiSecurity::Open, None).is_empty());
 }
+
+#[test]
+fn owe_and_enterprise_ap_flags_classify_accurately() {
+    assert_eq!(
+        WifiSecurity::from_ap_flags(AP_PRIVACY, 0, 0x88 | AP_SEC_KEY_MGMT_OWE),
+        WifiSecurity::Open
+    );
+    assert_eq!(
+        WifiSecurity::from_ap_flags(AP_PRIVACY, 0, 0x88 | AP_SEC_KEY_MGMT_OWE_TM),
+        WifiSecurity::Open
+    );
+    let enterprise = WifiSecurity::from_ap_flags(AP_PRIVACY, 0, 0x88 | AP_SEC_KEY_MGMT_802_1X);
+    assert_eq!(enterprise, WifiSecurity::Enterprise);
+    assert!(enterprise.is_secured());
+    assert_eq!(enterprise.key_mgmt(), Some("wpa-eap"));
+}
+
+#[test]
+fn map_bounded_limits_in_flight_concurrency_without_dropping_items() {
+    let active = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let peak = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let results = run_future(map_bounded(0..200_usize, |item| {
+        let active = std::rc::Rc::clone(&active);
+        let peak = std::rc::Rc::clone(&peak);
+        async move {
+            let now = active.get() + 1;
+            active.set(now);
+            peak.set(peak.get().max(now));
+            meridian_loop::yield_now().await;
+            active.set(active.get() - 1);
+            Some(item)
+        }
+    }));
+    assert_eq!(results.len(), 200);
+    assert!(
+        peak.get() <= MAX_IN_FLIGHT_CALLS,
+        "peak concurrency {} exceeded {MAX_IN_FLIGHT_CALLS}",
+        peak.get()
+    );
+}
+
+#[test]
+fn strongest_access_points_skips_nul_filled_ssids() {
+    let points = vec![AccessPoint {
+        path: "/ap/nuls".to_owned(),
+        ssid: "\0\0\0\0".to_owned(),
+        strength: 95,
+        bars: 4,
+        security: WifiSecurity::Open,
+    }];
+    assert_eq!(strongest_access_points(&points, ""), []);
+}
+
+fn run_future<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut future = std::pin::pin!(future);
+    let waker = std::task::Waker::noop();
+    loop {
+        if let std::task::Poll::Ready(done) = future
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            return done;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        running
+            .turn(Some(std::time::Duration::from_millis(5)))
+            .expect("loop turns");
+    }
+}
+
+#[test]
+fn read_access_points_handles_many_aps_and_sanitizes_ssids() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(directory.path());
+    let wireless_xml = format!(r#"<node><interface name="{WIRELESS}"/></node>"#);
+    let ap_xml = format!(r#"<node><interface name="{ACCESS_POINT}"/></node>"#);
+
+    let mut ap_paths = Vec::new();
+    let mut builder = meridian_testing::Service::builder(SERVICE);
+    for idx in 0..160_usize {
+        let path = format!("/org/freedesktop/NetworkManager/AccessPoint/{idx}");
+        let ssid: Vec<u8> = match idx {
+            0 => vec![0, 0, 0, 0],
+            1 => b"Cafe\x1b\nNet".to_vec(),
+            _ => format!("Net-{idx}").into_bytes(),
+        };
+        builder = builder.properties(
+            &path,
+            &ap_xml,
+            [
+                ("Ssid", owned(ssid)),
+                ("Strength", owned(70_u8)),
+                ("Flags", owned(0_u32)),
+                ("WpaFlags", owned(0_u32)),
+                ("RsnFlags", owned(0_u32)),
+            ],
+        );
+        ap_paths.push(object_path(&path));
+    }
+    let _nm = builder
+        .properties(
+            "/org/freedesktop/NetworkManager/Devices/0",
+            &wireless_xml,
+            [
+                ("ActiveAccessPoint", owned(object_path("/"))),
+                ("AccessPoints", owned(ap_paths)),
+            ],
+        )
+        .start(bus.address());
+
+    let (_, aps) = run_future(async {
+        let connection = zbus::connection::Builder::address(bus.address())
+            .expect("address")
+            .build()
+            .await
+            .expect("connected");
+        read_access_points(&connection, "/org/freedesktop/NetworkManager/Devices/0").await
+    });
+    assert_eq!(aps.len(), 159);
+    assert!(aps.iter().all(|ap| !ap.ssid.contains('\0')));
+    assert!(aps.iter().any(|ap| ap.ssid == "CafeNet"));
+}
+
+#[test]
+fn read_devices_ignores_root_active_connection_path() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(directory.path());
+    let device_xml = format!(r#"<node><interface name="{DEVICE}"/></node>"#);
+    let active_xml = format!(r#"<node><interface name="{ACTIVE}"/></node>"#);
+
+    let _nm = meridian_testing::Service::builder(SERVICE)
+        .properties(
+            "/org/freedesktop/NetworkManager/Devices/1",
+            &device_xml,
+            [
+                ("Managed", owned(true)),
+                ("State", owned(ACTIVATED)),
+                ("Udi", owned("/sys/devices/pci0/eth0")),
+                ("DeviceType", owned(ETHERNET)),
+                ("ActiveConnection", owned(object_path("/"))),
+            ],
+        )
+        .properties(
+            "/org/freedesktop/NetworkManager/Devices/2",
+            &device_xml,
+            [
+                ("Managed", owned(true)),
+                ("State", owned(ACTIVATED)),
+                ("Udi", owned("/sys/devices/pci0/eth1")),
+                ("DeviceType", owned(ETHERNET)),
+                (
+                    "ActiveConnection",
+                    owned(object_path(
+                        "/org/freedesktop/NetworkManager/ActiveConnection/2",
+                    )),
+                ),
+            ],
+        )
+        .properties(
+            "/org/freedesktop/NetworkManager/ActiveConnection/2",
+            &active_xml,
+            [
+                ("Id", owned("Wired")),
+                ("Connection", owned(object_path("/"))),
+            ],
+        )
+        .start(bus.address());
+
+    let devices = run_future(async {
+        let connection = zbus::connection::Builder::address(bus.address())
+            .expect("address")
+            .build()
+            .await
+            .expect("connected");
+        read_devices(
+            &connection,
+            &[
+                "/org/freedesktop/NetworkManager/Devices/1".to_owned(),
+                "/org/freedesktop/NetworkManager/Devices/2".to_owned(),
+            ],
+        )
+        .await
+    });
+    assert_eq!(devices.links.len(), 2);
+    assert_eq!(devices.links[0].saved, None);
+    assert_eq!(devices.links[1].connection.as_deref(), Some("Wired"));
+    assert_eq!(devices.links[1].saved, None);
+}
