@@ -303,3 +303,48 @@ fn scaled_icon_pixels_uses_canonical_power_of_two_buckets() {
         double
     );
 }
+
+#[test]
+fn resolve_file_rejects_oversized_and_fifo_icons() {
+    use std::{os::unix::fs::OpenOptionsExt as _, sync::mpsc, time::Duration};
+
+    let dir = tempfile::tempdir().unwrap();
+    let oversized = dir.path().join("huge.svg");
+    let mut svg_text =
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><!--"#
+            .to_owned();
+    svg_text.push_str(&"a".repeat(4 * 1024 * 1024 + 64));
+    svg_text.push_str(r#"--><rect width="16" height="16" fill="black"/></svg>"#);
+    std::fs::write(&oversized, svg_text).unwrap();
+    assert!(
+        worker::resolve_file(&oversized, false, at_one((16, 16)), 0, None).is_none(),
+        "oversized icon file must be rejected"
+    );
+
+    let fifo = dir.path().join("pipe.svg");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let fifo_for_thread = fifo.clone();
+    let handle = std::thread::spawn(move || {
+        let resolved =
+            worker::resolve_file(&fifo_for_thread, false, at_one((16, 16)), 0, None).is_some();
+        let _ = tx.send(resolved);
+    });
+    let received = rx.recv_timeout(Duration::from_millis(300));
+    if received.is_err() {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(&fifo);
+    }
+    let _ = handle.join();
+    assert!(
+        !received.expect("resolve_file must not block on FIFO"),
+        "FIFO icon file must be rejected"
+    );
+}
