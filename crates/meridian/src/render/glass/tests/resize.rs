@@ -156,6 +156,112 @@ fn active_resize_quantizes_to_128_and_holds_shrink_after_grace() {
         panes.surfaces[&key].id, big_id,
         "oversized backdrop must shrink once SHRINK_AFTER elapses after resize ends"
     );
+    assert!(
+        panes.spare.is_empty(),
+        "expired oversized backdrop must drop immediately instead of staying in spare"
+    );
+}
+
+#[test]
+fn oversized_backdrop_within_large_window_shrinks_after_grace() {
+    let mut renderer = renderer::open_test_software();
+    let output = Rectangle::from_size((2880, 1800).into());
+    let window = Rectangle::new((80, 80).into(), (800, 600).into());
+    let blur = thinned(4, 0.5, 1.75);
+    let t0 = Instant::now();
+    let mut panes = Panes::default();
+    let key = Id::new();
+
+    let large = Rectangle::new((100, 100).into(), (512, 200).into());
+    panes
+        .fit_in(
+            &mut renderer,
+            key,
+            FitContext {
+                needed: large,
+                whole: window,
+                move_bounds: output,
+                blur,
+                fourcc: DrmFourcc::Abgr8888,
+                allow_oversize: true,
+                intra_window: true,
+                stretched: false,
+                resizing: false,
+                last_within: Some(window),
+                min_backdrop: None,
+                now: t0,
+            },
+        )
+        .expect("fit large backdrop inside window");
+    let big_id = panes.surfaces[&key].id;
+
+    let small = Rectangle::new((100, 100).into(), (120, 120).into());
+    let small_ctx = |now| FitContext {
+        needed: small,
+        whole: window,
+        move_bounds: output,
+        blur,
+        fourcc: DrmFourcc::Abgr8888,
+        allow_oversize: true,
+        intra_window: true,
+        stretched: false,
+        resizing: false,
+        last_within: Some(window),
+        min_backdrop: None,
+        now,
+    };
+
+    panes
+        .fit_in(&mut renderer, key, small_ctx(t0 + Duration::from_secs(1)))
+        .expect("hold oversized backdrop inside grace");
+    assert_eq!(panes.surfaces[&key].id, big_id);
+    assert!(
+        panes.spare_until().is_some(),
+        "oversized backdrop inside larger window must schedule shrink deadline"
+    );
+
+    panes
+        .fit_in(&mut renderer, key, small_ctx(t0 + Duration::from_secs(7)))
+        .expect("shrink oversized backdrop inside larger window after grace");
+    assert_ne!(
+        panes.surfaces[&key].id, big_id,
+        "oversized backdrop must shrink past 4x ratio even when contained in whole"
+    );
+    assert!(panes.spare.is_empty());
+
+    // Idle expiry also drops an expired oversized surface directly without
+    // leaving a stale deadline in spare_until().
+    let mut idle_panes = Panes::default();
+    idle_panes
+        .fit_in(
+            &mut renderer,
+            key,
+            FitContext {
+                needed: large,
+                whole: window,
+                move_bounds: output,
+                blur,
+                fourcc: DrmFourcc::Abgr8888,
+                allow_oversize: true,
+                intra_window: true,
+                stretched: false,
+                resizing: false,
+                last_within: Some(window),
+                min_backdrop: None,
+                now: t0 + Duration::from_secs(10),
+            },
+        )
+        .expect("re-allocate large backdrop");
+    idle_panes
+        .fit_in(&mut renderer, key, small_ctx(t0 + Duration::from_secs(11)))
+        .expect("mark oversized inside grace");
+    let expire_at = idle_panes
+        .spare_until()
+        .expect("oversized surface exposes SHRINK_AFTER deadline");
+    assert!(idle_panes.let_go_of_spare(expire_at + Duration::from_secs(1)));
+    assert!(idle_panes.surfaces.is_empty());
+    assert!(idle_panes.spare.is_empty());
+    assert!(idle_panes.spare_until().is_none());
 }
 
 struct BlurClient;

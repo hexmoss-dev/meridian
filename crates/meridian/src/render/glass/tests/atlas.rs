@@ -446,3 +446,168 @@ fn dependent_upper_glass_runs_in_later_wave_after_lower_atlas_batch_splices() {
         "dependent upper glass must defer to Wave 2 and glaze over Wave 1's spliced glass"
     );
 }
+
+#[test]
+fn underutilized_blur_atlas_retires_after_grace_when_windows_close() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((1200, 800).into());
+    let specs = contrasting_windows(4, 4);
+    let mut panes = Panes::default();
+
+    let (found4, mut els4) = build_multi_window_scene(&specs, 2.0);
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 2.0),
+        found4,
+        ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut els4,
+    );
+    assert_eq!(panes.atlases.len(), 1);
+    assert_eq!(panes.atlas_surfaces.len(), 4);
+    assert!(panes.spare_until().is_none());
+    let gen1 = panes.atlases[0].atlas.generation();
+
+    // Closing 2 of 4 windows leaves 2 surviving slots (< MIN_ATLAS_REGIONS):
+    // reuse cleanly on the close frame, then retire once SHRINK_AFTER elapses.
+    let (found2, mut els2) = build_multi_window_scene(&specs[..2], 2.0);
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 2.0),
+        found2,
+        ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut els2,
+    );
+    assert_eq!(panes.atlases.len(), 1);
+    assert_eq!(panes.atlas_surfaces.len(), 2);
+    assert_eq!(
+        panes.atlases[0].atlas.generation(),
+        gen1,
+        "surviving windows must reuse existing atlas slots without re-blur on close frame"
+    );
+    let retire_at = panes
+        .spare_until()
+        .expect("under-utilized atlas must schedule retirement after grace");
+
+    assert!(
+        !panes.let_go_of_spare(
+            retire_at
+                .checked_sub(Duration::from_secs(1))
+                .expect("deadline after 1s"),
+        ),
+        "under-utilized atlas stays live during SHRINK_AFTER grace"
+    );
+    assert_eq!(panes.atlases.len(), 1);
+    assert_eq!(panes.atlas_surfaces.len(), 2);
+
+    assert!(
+        panes.let_go_of_spare(retire_at + Duration::from_secs(1)),
+        "retiring an active under-utilized atlas must request a replacement frame"
+    );
+    assert!(
+        panes.atlases.is_empty(),
+        "under-utilized atlas must retire once SHRINK_AFTER elapses"
+    );
+    assert!(panes.atlas_surfaces.is_empty());
+    assert!(panes.spare_until().is_none());
+
+    // Subsequent frame renders the 2 surviving windows onto tight standalone backdrops.
+    let (found2_after, mut els2_after) = build_multi_window_scene(&specs[..2], 2.0);
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 2.0),
+        found2_after,
+        ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut els2_after,
+    );
+    assert!(panes.atlases.is_empty());
+    assert!(panes.atlas_surfaces.is_empty());
+    assert_eq!(panes.surfaces.len(), 2);
+}
+
+#[test]
+fn oversized_blur_atlas_repacks_smaller_when_three_or_more_windows_survive() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((2400, 1600).into());
+    let specs: Vec<WindowSpec> = (0_i32..8)
+        .map(|idx| {
+            let col = idx % 4;
+            let row = idx / 4;
+            let win_rect =
+                Rectangle::new((40 + col * 560, 40 + row * 400).into(), (520, 360).into());
+            let pill_rect = Rectangle::new(
+                (win_rect.loc.x + 48, win_rect.loc.y + 48).into(),
+                (360, 180).into(),
+            );
+            WindowSpec {
+                marker_id: Id::new(),
+                stripe_id: Id::new(),
+                floor_id: Id::new(),
+                win_rect,
+                pill_rect,
+                base_color: [0.2, 0.3, 0.6, 1.0],
+                stripe_color: [0.9, 0.5, 0.2, 1.0],
+                frost: 4,
+            }
+        })
+        .collect();
+    let mut panes = Panes::default();
+
+    let (found8, mut els8) = build_multi_window_scene(&specs, 1.0);
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 1.0),
+        found8,
+        ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut els8,
+    );
+    assert_eq!(panes.atlases.len(), 1);
+    let large_size = panes.atlases[0].atlas.size();
+    let large_px = i64::from(large_size.w) * i64::from(large_size.h);
+
+    // Close 5 of 8 windows, leaving 3 surviving slots that pack much smaller.
+    let (found3, mut els3) = build_multi_window_scene(&specs[..3], 1.0);
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 1.0),
+        found3,
+        ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut els3,
+    );
+    let retire_at = panes
+        .spare_until()
+        .expect("oversized 8-window atlas serving 3 windows must schedule retirement");
+    panes.let_go_of_spare(retire_at + Duration::from_secs(1));
+    assert!(panes.atlases.is_empty());
+
+    let (found3_repacked, mut els3_repacked) = build_multi_window_scene(&specs[..3], 1.0);
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 1.0),
+        found3_repacked,
+        ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut els3_repacked,
+    );
+    assert_eq!(panes.atlases.len(), 1);
+    let small_size = panes.atlases[0].atlas.size();
+    let small_px = i64::from(small_size.w) * i64::from(small_size.h);
+    assert!(
+        small_px < large_px,
+        "repacked 3-window atlas ({small_size:?}) must be smaller than 8-window atlas ({large_size:?})"
+    );
+    assert!(
+        panes.spare_until().is_none(),
+        "tightly repacked atlas must not schedule further retirement"
+    );
+}
