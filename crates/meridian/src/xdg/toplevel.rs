@@ -448,27 +448,33 @@ impl Toplevel {
         inner.modal = false;
     }
 
-    pub(super) fn set_modal(&self, dialog: &XdgDialogV1, modal: bool) {
+    pub(super) fn set_modal(&self, dialog: &XdgDialogV1, modal: bool) -> bool {
         let mut inner = self.inner();
         if inner
             .dialog
             .as_ref()
             .is_some_and(|ours| ours.id() == dialog.id())
         {
+            let changed = inner.modal != modal;
             inner.modal = modal;
+            return changed;
         }
+        false
     }
 
-    pub(super) fn dialog_gone(&self, dialog: &XdgDialogV1) {
+    pub(super) fn dialog_gone(&self, dialog: &XdgDialogV1) -> bool {
         let mut inner = self.inner();
         if inner
             .dialog
             .as_ref()
             .is_some_and(|ours| ours.id() == dialog.id())
         {
+            let was_modal = inner.modal;
             inner.dialog = None;
             inner.modal = false;
+            return was_modal;
         }
+        false
     }
 
     pub(super) fn is_current(&self) -> bool {

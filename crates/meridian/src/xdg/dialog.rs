@@ -77,7 +77,7 @@ struct Dialog(Option<Toplevel>);
 impl Requests<XdgDialogV1> for Dialog {
     fn request(
         &self,
-        _state: &mut State,
+        state: &mut State,
         _client: &Client,
         resource: &XdgDialogV1,
         request: xdg_dialog_v1::Request,
@@ -87,16 +87,21 @@ impl Requests<XdgDialogV1> for Dialog {
         let Some(toplevel) = &self.0 else {
             return;
         };
-        match request {
+        let changed = match request {
             xdg_dialog_v1::Request::SetModal => toplevel.set_modal(resource, true),
             xdg_dialog_v1::Request::UnsetModal => toplevel.set_modal(resource, false),
-            _ => {}
+            _ => false,
+        };
+        if changed {
+            state.dialog_modal_changed(toplevel);
         }
     }
 
-    fn destroyed(&self, _state: &mut State, _client: ClientId, resource: &XdgDialogV1) {
-        if let Some(toplevel) = &self.0 {
-            toplevel.dialog_gone(resource);
+    fn destroyed(&self, state: &mut State, _client: ClientId, resource: &XdgDialogV1) {
+        if let Some(toplevel) = &self.0
+            && toplevel.dialog_gone(resource)
+        {
+            state.dialog_modal_changed(toplevel);
         }
     }
 }
