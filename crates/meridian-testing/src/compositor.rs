@@ -4,7 +4,7 @@ use meridian::{
     Config, Instance, WindowId,
     control::{
         Fake, Image, KeyAction, LayerInfo, LayoutSwitch, OutputInfo, PointerAction, Request,
-        Response, Shot, Switch, TouchAction, WindowInfo, WorkspaceTarget,
+        Response, ShortcutInfo, Shot, Switch, TouchAction, WindowInfo, WorkspaceTarget,
     },
 };
 
@@ -93,6 +93,13 @@ impl Compositor {
         match self.request(Request::Layers) {
             Response::Layers(layers) => layers,
             other => panic!("layers: {other:?}"),
+        }
+    }
+
+    pub fn shortcuts(&self) -> Vec<ShortcutInfo> {
+        match self.request(Request::Shortcuts) {
+            Response::Shortcuts(shortcuts) => shortcuts,
+            other => panic!("shortcuts: {other:?}"),
         }
     }
 
