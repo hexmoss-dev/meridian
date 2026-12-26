@@ -35,6 +35,7 @@ enum FakeUdisksError {
     NotAuthorized(String),
     NotAuthorizedDismissed(String),
     AlreadyMounted(String),
+    NotMounted(String),
 }
 
 #[derive(Clone)]
@@ -94,6 +95,7 @@ impl Drop for PrivateBus {
 struct FakeFs {
     log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     busy: bool,
+    not_mounted: bool,
     mount_behavior: FakeMountBehavior,
 }
 
@@ -147,6 +149,9 @@ impl FakeFs {
             .lock()
             .unwrap()
             .push(if forced { "Unmount(force)" } else { "Unmount" }.to_owned());
+        if self.not_mounted {
+            return Err(FakeUdisksError::NotMounted("not mounted".to_owned()));
+        }
         if self.busy && !forced {
             return Err(FakeUdisksError::DeviceBusy("target is busy".to_owned()));
         }
@@ -301,6 +306,7 @@ fn fake_udisks_bus_with(
                 FakeFs {
                     log: std::sync::Arc::clone(&log),
                     busy: fs_busy,
+                    not_mounted: false,
                     mount_behavior,
                 },
             )

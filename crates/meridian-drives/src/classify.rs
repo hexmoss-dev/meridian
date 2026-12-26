@@ -435,6 +435,26 @@ fn mount_points(filesystem: &Properties) -> Vec<PathBuf> {
         .collect()
 }
 
+// Bounds volume display names from untrusted removable-media labels.
+const MAX_VOLUME_NAME_CHARS: usize = 128;
+
+fn is_bidi_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn sanitize_name(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|&ch| !ch.is_control() && !is_bidi_format(ch))
+        .take(MAX_VOLUME_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
 fn name_of(
     block: &Properties,
     drive: Option<&Properties>,
@@ -452,13 +472,17 @@ fn name_of(
         })
         .unwrap_or_default();
     let candidates = [text(block, "IdLabel"), text(block, "HintName"), model];
-    if let Some(found) = candidates.into_iter().find(|name| !name.trim().is_empty()) {
-        return found.trim().to_owned();
+    if let Some(found) = candidates
+        .into_iter()
+        .map(|name| sanitize_name(&name))
+        .find(|name| !name.is_empty())
+    {
+        return found;
     }
     mount_point
         .and_then(Path::file_name)
         .or_else(|| device.file_name())
-        .map(|name| name.to_string_lossy().into_owned())
+        .map(|name| sanitize_name(&name.to_string_lossy()))
         .unwrap_or_default()
 }
 
