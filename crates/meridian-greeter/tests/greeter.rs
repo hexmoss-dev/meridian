@@ -147,12 +147,15 @@ impl Dm {
                         Request::Cancel => continue,
                     }
                 };
+                let failed = replies
+                    .iter()
+                    .any(|reply| matches!(reply, Reply::Failed { .. }));
                 for reply in replies {
                     if protocol::send(&mut output, &reply).is_err() {
                         return;
                     }
                 }
-                if starting {
+                if starting && !failed {
                     let _ = released.recv();
                     return;
                 }
@@ -800,4 +803,67 @@ fn stale_replies_after_vt_switch_cancel_are_ignored() {
     });
     dm.let_go();
     wait_until("the login screen exited", || !login.running());
+}
+
+#[test]
+fn session_exit_after_start_recovers_login_screen() {
+    let session = Session::builder().start();
+    session.compositor().settle();
+    let desktop = middle(&session);
+    let mut starts = 0u32;
+    let (dm, socket) =
+        Dm::start_with_replies(&session, people(None), move |request| match request {
+            Request::Start { .. } => {
+                starts += 1;
+                if starts == 1 {
+                    Some(vec![
+                        Reply::Started,
+                        Reply::Failed {
+                            text: "the session of ada ended at once".to_owned(),
+                        },
+                    ])
+                } else {
+                    Some(vec![Reply::Started])
+                }
+            }
+            _ => None,
+        });
+    let mut login = greeter(&session, &socket);
+    dm.wait_for(&log_in_as_ada());
+    wait_until("the login screen", || middle(&session) != desktop);
+    let compositor = session.compositor();
+    compositor.settle();
+
+    compositor.type_text(PASSWORD);
+    compositor.tap("Return");
+    wait_until("mdm asked to log in again after session exit", || {
+        dm.heard()
+            .iter()
+            .filter(|request| **request == log_in_as_ada())
+            .count()
+            == 2
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert!(login.running());
+    assert!(
+        says_what_went_wrong(&session),
+        "session failure status should appear after curtain lifts"
+    );
+
+    compositor.type_text(PASSWORD);
+    compositor.tap("Return");
+    wait_until("second start request after recovery", || {
+        dm.heard()
+            .iter()
+            .filter(|request| {
+                **request
+                    == Request::Start {
+                        session: "meridian".to_owned(),
+                    }
+            })
+            .count()
+            == 2
+    });
+    dm.let_go();
+    assert_eq!(login.wait().code(), Some(0), "it said {:?}", login.heard());
 }

@@ -455,6 +455,11 @@ impl Greeter {
             Reply::Users { users } => self.set_users(users),
             Reply::Sessions { sessions } => self.set_sessions(sessions),
             Reply::Started => self.session_started(),
+            Reply::Failed { text } => {
+                if self.talking || self.started {
+                    self.turned_down(text);
+                }
+            }
             _ if !self.talking => {}
             Reply::Prompt { text, secret } => self.ask(&text, secret),
             Reply::Message { text, error } => self.show_message(text, error),
@@ -463,7 +468,6 @@ impl Greeter {
                 self.turned_down(text);
                 self.face.refuse();
             }
-            Reply::Failed { text } => self.turned_down(text),
         }
     }
 
@@ -608,6 +612,7 @@ impl Greeter {
     }
 
     fn turned_down(&mut self, text: String) {
+        self.started = false;
         self.curtained = false;
         self.sync_input_disabled();
         let text = refusal_text(text);
