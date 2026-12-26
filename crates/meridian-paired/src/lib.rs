@@ -172,6 +172,14 @@ pub fn machines_in(directory: &Path, list: List) -> Vec<Machine> {
     };
     let mut machines: Vec<Machine> = listing
         .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                !name.starts_with('.')
+                    && !Path::new(name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            })
+        })
         .filter_map(|entry| Machine::read(entry.path()))
         .collect();
     machines.sort_by_cached_key(|machine| machine.name.to_lowercase());
@@ -281,8 +289,8 @@ impl Machine {
             (line(), line(), line(), line(), line(), line());
         Some(Self {
             file,
-            name,
-            address,
+            name: clean_name(&name),
+            address: clean_address(&address),
             size: Size::parse(&size).unwrap_or_default(),
             millihertz: millihertz.parse().ok(),
             quality: Quality::parse(&quality).unwrap_or_default(),
