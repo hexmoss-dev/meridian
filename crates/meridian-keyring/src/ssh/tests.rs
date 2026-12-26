@@ -101,3 +101,43 @@ fn ssh_call_guard_caps_concurrent_dbus_tasks_and_releases_on_drop() {
     drop(guards);
     assert_eq!(active.get(), 0);
 }
+
+#[test]
+fn read_client_message_times_out_partial_frames_and_idle_peers() {
+    let (mut server, mut client) = UnixStream::pair().expect("socket pair");
+    io::Write::write_all(&mut client, &[0x00]).expect("write partial prefix");
+    let err = read_client_message(
+        &mut server,
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+    )
+    .expect_err("partial frame must time out");
+    assert!(matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ));
+
+    let (mut server, _idle_client) = UnixStream::pair().expect("socket pair");
+    let err = read_client_message(
+        &mut server,
+        Duration::from_millis(50),
+        Duration::from_secs(5),
+    )
+    .expect_err("idle peer must time out");
+    assert!(matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ));
+}
+
+#[test]
+fn merge_identities_caps_serialized_answer_at_max_message() {
+    let extra = (0..32u8).map(|index| Identity {
+        blob: vec![index; 10 * 1024],
+        comment: vec![b'c'; 2 * 1024],
+    });
+    let merged = agent::merge_identities(Vec::new(), extra);
+    let encoded = agent::identities_answer(&merged);
+    assert!(encoded.len() <= agent::MAX_MESSAGE);
+    assert!(merged.len() < 32 && !merged.is_empty());
+}
