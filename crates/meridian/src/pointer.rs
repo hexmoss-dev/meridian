@@ -231,9 +231,15 @@ impl State {
             self.capture_motion(delta, time);
             return;
         }
-        let under = self.surface_under(self.shell.pointer);
+        let locked = self.active_locked_hit();
+        let is_locked = locked.is_some();
+        let under = locked.or_else(|| self.surface_under(self.shell.pointer));
         self.pointer_relative_motion(under.as_ref(), delta, unaccelerated, time);
-        let hold = under.as_ref().and_then(|hit| Some((hit, self.hold(hit)?)));
+        let hold = if is_locked {
+            under.as_ref().map(|hit| (hit, Hold::Locked))
+        } else {
+            under.as_ref().and_then(|hit| Some((hit, self.hold(hit)?)))
+        };
         let kind = match &hold {
             Some((_, Hold::Locked)) => "locked",
             Some((_, Hold::Confined(_))) => "confined",
@@ -353,7 +359,10 @@ impl State {
     /// gone or moved under it since it last moved; checked as each frame is
     /// drawn, which is when what is under it changes on screen.
     pub(crate) fn repick(&mut self) {
-        if self.seat.pointer.is_grabbed() || self.input_capture.taken() {
+        if self.seat.pointer.is_grabbed()
+            || self.input_capture.taken()
+            || self.active_locked_hit().is_some()
+        {
             return;
         }
         let (under, _) = self.pointed_at(self.shell.pointer);

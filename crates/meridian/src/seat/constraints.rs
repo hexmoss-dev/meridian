@@ -147,6 +147,7 @@ impl State {
 
     pub(crate) fn constraints_committed(&mut self, surface: &WlSurface) {
         let mut hinted = None;
+        let mut region_changed = false;
         for constraint in self
             .seat
             .constraints
@@ -160,13 +161,18 @@ impl State {
             let pending = std::mem::take(&mut *pending.0.lock().expect("a constraint's state"));
             if let RegionChange::To(region) = pending.region {
                 constraint.region = region;
+                region_changed = true;
             }
             if let Some(hint) = pending.hint {
                 hinted = Some(hint);
             }
         }
         if let Some(hint) = hinted {
-            self.cursor_position_hinted(surface, hint);
+            let scale = crate::compositor::client_scale_of(surface);
+            self.cursor_position_hinted(surface, hint.downscale(scale));
+        }
+        if region_changed {
+            self.constraint_region_changed(surface);
         }
     }
 
