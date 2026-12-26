@@ -516,3 +516,60 @@ fn index_theme_rejects_fifo_and_oversized_files() {
         "index.theme past 2 MiB cap must be rejected"
     );
 }
+
+#[test]
+fn in_folder_and_theme_loading_reject_path_traversal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let outside = dir.path().join("outside");
+    let folder = dir.path().join("icons/tray");
+    let icons_base = dir.path().join("icons/themes");
+    let child_root = icons_base.join("Child");
+    let escaped_theme = dir.path().join("escaped-theme");
+
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&child_root).unwrap();
+    std::fs::create_dir_all(escaped_theme.join("a")).unwrap();
+    std::fs::write(outside.join("secret.png"), "png").unwrap();
+    std::fs::write(outside.join("secret.svg"), "<svg/>").unwrap();
+    std::fs::write(
+        escaped_theme.join("index.theme"),
+        "[Icon Theme]\nName=Escaped\nDirectories=a\n[a]\nSize=16\n",
+    )
+    .unwrap();
+    std::fs::write(escaped_theme.join("a/leaked.svg"), "<svg/>").unwrap();
+
+    // `in_folder` must reject relative traversal and absolute icon paths.
+    let abs_icon = outside.join("secret");
+    assert_eq!(in_folder(&folder, "../../outside/secret", 16, 1), None);
+    assert_eq!(
+        in_folder(&folder, abs_icon.to_str().expect("utf8 path"), 16, 1),
+        None
+    );
+
+    // `IconTheme::load_in` must reject traversal or absolute theme names.
+    assert_eq!(
+        IconTheme::load_in(vec![icons_base.clone()], "../../escaped-theme").find("leaked", 16, 1),
+        None
+    );
+    assert_eq!(
+        IconTheme::load_in(
+            vec![icons_base.clone()],
+            escaped_theme.to_str().expect("utf8 path"),
+        )
+        .find("leaked", 16, 1),
+        None
+    );
+
+    // `Inherits=` must reject relative traversal and absolute theme paths.
+    std::fs::write(
+        child_root.join("index.theme"),
+        format!(
+            "[Icon Theme]\nName=Child\nInherits=../../escaped-theme,{}\nDirectories=\n",
+            escaped_theme.display()
+        ),
+    )
+    .unwrap();
+    let child = IconTheme::load_in(vec![icons_base], "Child");
+    assert_eq!(child.find("leaked", 16, 1), None);
+}

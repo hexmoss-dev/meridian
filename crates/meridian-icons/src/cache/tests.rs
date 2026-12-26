@@ -211,3 +211,79 @@ fn ensure_cache_dir_warns_when_set_permissions_fails_and_tightens_existing_dir()
         );
     }
 }
+
+#[test]
+fn decode_rejects_traversal_entries_and_spec_paths_in_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let icons = root.path().join("icons");
+    let outside = root.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("escape.png"), "png").unwrap();
+    make_theme_tree(&icons);
+    let bases = vec![icons.clone()];
+
+    // Craft a cache with a traversal filename in a cached folder's entries.
+    let mut poisoned_entry = Vec::new();
+    poisoned_entry.extend_from_slice(MAGIC);
+    push_u32(&mut poisoned_entry, SCHEMA_VERSION);
+    push_bytes(&mut poisoned_entry, b"Sample");
+    push_len(&mut poisoned_entry, 1);
+    push_bytes(&mut poisoned_entry, icons.as_os_str().as_bytes());
+    push_len(&mut poisoned_entry, 0); // watched
+    push_len(&mut poisoned_entry, 0); // themes
+    push_len(&mut poisoned_entry, 1); // bases
+    push_bytes(&mut poisoned_entry, icons.as_os_str().as_bytes());
+    push_len(&mut poisoned_entry, 1);
+    push_bytes(&mut poisoned_entry, b"../outside/escape.png");
+    assert!(
+        decode(&poisoned_entry, "Sample", &bases, 0).is_none(),
+        "cache with traversal entry filename must be rejected"
+    );
+
+    // Craft a cache with a traversal Spec::path.
+    let mut poisoned_spec = Vec::new();
+    poisoned_spec.extend_from_slice(MAGIC);
+    push_u32(&mut poisoned_spec, SCHEMA_VERSION);
+    push_bytes(&mut poisoned_spec, b"Sample");
+    push_len(&mut poisoned_spec, 1);
+    push_bytes(&mut poisoned_spec, icons.as_os_str().as_bytes());
+    push_len(&mut poisoned_spec, 0); // watched
+    push_len(&mut poisoned_spec, 1); // themes
+    push_len(&mut poisoned_spec, 1); // specs
+    encode_spec(
+        &mut poisoned_spec,
+        &Spec {
+            path: "../outside".to_owned(),
+            size: 16,
+            scale: 1,
+            kind: Kind::Fixed,
+            min: 16,
+            max: 16,
+            threshold: 2,
+        },
+    );
+    push_len(&mut poisoned_spec, 0); // directories
+    push_len(&mut poisoned_spec, 0); // bases
+    assert!(
+        decode(&poisoned_spec, "Sample", &bases, 0).is_none(),
+        "cache with traversal Spec::path must be rejected"
+    );
+
+    // Craft a cache with a folder path outside expected_bases.
+    let mut poisoned_folder = Vec::new();
+    poisoned_folder.extend_from_slice(MAGIC);
+    push_u32(&mut poisoned_folder, SCHEMA_VERSION);
+    push_bytes(&mut poisoned_folder, b"Sample");
+    push_len(&mut poisoned_folder, 1);
+    push_bytes(&mut poisoned_folder, icons.as_os_str().as_bytes());
+    push_len(&mut poisoned_folder, 0); // watched
+    push_len(&mut poisoned_folder, 0); // themes
+    push_len(&mut poisoned_folder, 1); // bases
+    push_bytes(&mut poisoned_folder, outside.as_os_str().as_bytes());
+    push_len(&mut poisoned_folder, 1);
+    push_bytes(&mut poisoned_folder, b"escape.png");
+    assert!(
+        decode(&poisoned_folder, "Sample", &bases, 0).is_none(),
+        "cache with folder path outside base_paths must be rejected"
+    );
+}

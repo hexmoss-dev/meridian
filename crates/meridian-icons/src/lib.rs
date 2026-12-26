@@ -98,6 +98,9 @@ impl Folder {
     }
 
     fn file(&self, icon: &str) -> Option<PathBuf> {
+        if !is_single_component(icon) {
+            return None;
+        }
         let entries = self.populate_entries();
         let mut name = String::with_capacity(icon.len() + 4);
         for extension in EXTENSIONS {
@@ -234,9 +237,12 @@ impl IconTheme {
         let mut themes = Vec::new();
         let mut theme_roots = Vec::new();
         let mut seen = HashSet::new();
-        let mut pending = vec![name.to_owned()];
+        let mut pending = Vec::new();
+        if is_single_component(name) {
+            pending.push(name.to_owned());
+        }
         while let Some(name) = pending.pop() {
-            if !seen.insert(name.clone()) {
+            if !is_single_component(&name) || !seen.insert(name.clone()) {
                 continue;
             }
             for base in &base_paths {
@@ -330,6 +336,9 @@ impl IconTheme {
 /// icon can: in the folder itself, or laid out under it as the hicolor
 /// theme lays its icons out.
 pub fn in_folder(folder: &Path, icon: &str, size: u32, scale: u32) -> Option<PathBuf> {
+    if !is_single_component(icon) {
+        return None;
+    }
     EXTENSIONS
         .iter()
         .map(|extension| folder.join(format!("{icon}.{extension}")))
@@ -377,6 +386,9 @@ fn read_index_theme(path: &Path) -> Option<String> {
 
 impl Theme {
     fn read(bases: &[PathBuf], name: &str) -> Option<(Self, Vec<String>, PathBuf, Vec<PathBuf>)> {
+        if !is_single_component(name) {
+            return None;
+        }
         let roots: Vec<PathBuf> = bases
             .iter()
             .map(|base| base.join(name))
@@ -521,9 +533,28 @@ fn watch_theme_folders(
     }
 }
 
+fn is_single_filename(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes != b"."
+        && bytes != b".."
+        && !bytes.contains(&b'/')
+        && !bytes.contains(&0)
+}
+
+fn is_single_component(name: &str) -> bool {
+    is_single_filename(name.as_bytes())
+}
+
 fn is_relative_subpath(path: &Path) -> bool {
-    path.components()
-        .all(|component| matches!(component, Component::Normal(_)))
+    use std::os::unix::ffi::OsStrExt;
+    if path.as_os_str().as_bytes().contains(&0) {
+        return false;
+    }
+    let mut components = path.components();
+    components
+        .next()
+        .is_some_and(|first| matches!(first, Component::Normal(_)))
+        && components.all(|component| matches!(component, Component::Normal(_)))
 }
 
 fn nearest_existing_ancestor(root: &Path, target: &Path) -> Option<PathBuf> {
@@ -596,7 +627,10 @@ fn parse_index(text: &str) -> (Vec<Spec>, Vec<String>) {
             })
         })
         .collect();
-    let inherits = list("Inherits").map(ToOwned::to_owned).collect();
+    let inherits = list("Inherits")
+        .filter(|name| is_single_component(name))
+        .map(ToOwned::to_owned)
+        .collect();
     (directories, inherits)
 }
 
