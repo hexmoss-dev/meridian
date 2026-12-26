@@ -43,6 +43,9 @@ const MAX_DRAWN: u32 = 16_384;
 /// The most bytes of frames a moving picture is read to, as scaled: the
 /// frames past it are left out.
 const MAX_FRAMES: usize = 256 << 20;
+/// Caps animated image frame count so tiny 1x1 animations cannot multiply
+/// per-frame allocations.
+const MAX_ANIMATION_FRAMES: usize = 4096;
 /// Maximum encoded input accepted per request in `--batch` mode (4 MiB).
 const BATCH_MAX_INPUT: usize = 4 << 20;
 /// Maximum decoded RGBA bytes produced per request in `--batch` mode (16 MiB).
@@ -660,6 +663,9 @@ fn collect_frames(
     let mut own = (0, 0);
     let mut taken = 0_usize;
     for frame in moving {
+        if frames.len() >= MAX_ANIMATION_FRAMES {
+            break;
+        }
         let frame = frame?;
         let (numerator, denominator) = frame.delay().numer_denom_ms();
         let delay = numerator / denominator.max(1);

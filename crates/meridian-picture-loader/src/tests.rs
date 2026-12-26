@@ -228,6 +228,28 @@ fn collect_frames_rejects_oversized_first_frame_and_truncates_later_frames() {
 }
 
 #[test]
+fn collect_frames_caps_tiny_animation_frame_count() {
+    use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+
+    let mut gif_bytes = Vec::new();
+    {
+        let mut encoder = GifEncoder::new(&mut gif_bytes);
+        let pixel = RgbaImage::from_pixel(1, 1, Rgba([10, 20, 30, 255]));
+        let frames = (0..4150)
+            .map(|_| Frame::from_parts(pixel.clone(), 0, 0, Delay::from_numer_denom_ms(10, 1)));
+        encoder.encode_frames(frames).expect("encoded 1x1 gif");
+    }
+
+    let frames_iter = super::moving(&gif_bytes)
+        .expect("gif opens")
+        .expect("gif is animated");
+    let (own, kept) = super::collect_frames(frames_iter, &Asked::default(), 1, super::MAX_FRAMES)
+        .expect("capped frames");
+    assert_eq!(own, (1, 1));
+    assert_eq!(kept.len(), 4096);
+}
+
+#[test]
 fn checked_decoded_bytes_validates_channels_overflow_and_rgba_cap() {
     assert!(matches!(
         super::checked_decoded_bytes(4, 4, 0),
