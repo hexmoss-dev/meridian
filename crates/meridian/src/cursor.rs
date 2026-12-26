@@ -3,6 +3,10 @@
 
 use std::{
     collections::HashMap,
+    fs::File,
+    io::Read as _,
+    os::unix::fs::OpenOptionsExt as _,
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -19,6 +23,14 @@ use crate::{
 
 /// How large the cursor is when nothing says otherwise.
 const SIZE: u32 = 24;
+// Covers HiDPI cursor themes up to 256 logical pixels without overflowing
+// scaled pixel dimensions.
+const MAX_CURSOR_SIZE: u32 = 256;
+// Caps integer output scale multiplier for cursor lookup arithmetic.
+const MAX_CURSOR_SCALE: i32 = 64;
+// Covers multi-size animated Xcursor files while keeping main-thread reads
+// bounded against oversized or non-regular files.
+const MAX_CURSOR_FILE_BYTES: u64 = 8 << 20;
 
 /// What a client has the pointer show over its surfaces.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +48,7 @@ pub struct Cursor {
     theme_name: String,
     size: u32,
     scale: i32,
-    shapes: HashMap<CursorIcon, Shape>,
+    shapes: HashMap<CursorIcon, Option<Shape>>,
     started: Instant,
     away: bool,
     resting: bool,
@@ -76,6 +88,7 @@ fn theme_size(size: u32) -> u32 {
                 .filter(|&size| size > 0)
         })
         .unwrap_or(SIZE)
+        .min(MAX_CURSOR_SIZE)
 }
 
 impl Default for Cursor {
@@ -160,13 +173,22 @@ impl Cursor {
         };
         self.shapes
             .get(&icon)
-            .or_else(|| self.shapes.get(&CursorIcon::Default))
+            .and_then(Option::as_ref)
+            .or_else(|| {
+                self.shapes
+                    .get(&CursorIcon::Default)
+                    .and_then(Option::as_ref)
+            })
             .is_some_and(|shape| shape.frames.len() > 1)
     }
 
     /// Loads the shapes again when the outputs' largest scale changes.
     pub fn set_scale(&mut self, scale: f64) {
-        let scale = (scale.ceil() as i32).max(1);
+        let scale = if scale.is_finite() {
+            (scale.ceil() as i32).clamp(1, MAX_CURSOR_SCALE)
+        } else {
+            1
+        };
         if scale != self.scale {
             self.scale = scale;
             self.reload();
@@ -193,7 +215,7 @@ impl Cursor {
     /// Drops cached GPU textures for every loaded cursor shape so they upload
     /// again on a recreated device.
     pub fn drop_gpu_caches(&self) {
-        for shape in self.shapes.values() {
+        for shape in self.shapes.values().flatten() {
             for frame in &shape.frames {
                 frame.buffer.drop_texture();
             }
@@ -215,7 +237,12 @@ impl Cursor {
         let shape = self
             .shapes
             .get(&icon)
-            .or_else(|| self.shapes.get(&CursorIcon::Default))?;
+            .and_then(Option::as_ref)
+            .or_else(|| {
+                self.shapes
+                    .get(&CursorIcon::Default)
+                    .and_then(Option::as_ref)
+            })?;
         let length: Duration = shape.frames.iter().map(|frame| frame.delay).sum();
         if length.is_zero() {
             return shape.frames.first();
@@ -236,23 +263,46 @@ impl Cursor {
         if self.shapes.contains_key(&icon) {
             return;
         }
-        let pixels = self.size * self.scale.unsigned_abs();
+        let pixels = self.size.saturating_mul(self.scale.unsigned_abs());
         let images = std::iter::once(icon.name())
             .chain(icon.alt_names().iter().copied())
             .find_map(|name| self.theme.load_icon(name))
-            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|path| read_cursor_file(&path))
             .and_then(|content| xcursor::parser::parse_xcursor(&content))
             .filter(|images| !images.is_empty());
-        let frames = match images {
-            Some(images) => frames(&images, self.size, pixels, self.scale),
+        let shape = match images {
+            Some(images) => Some(Shape {
+                frames: frames(&images, self.size, pixels, self.scale),
+            }),
             None if icon == CursorIcon::Default => {
                 warn!("the cursor theme has no arrow; drawing one");
-                vec![arrow(self.size, pixels, self.scale)]
+                Some(Shape {
+                    frames: vec![arrow(self.size, pixels, self.scale)],
+                })
             }
-            None => return,
+            None => None,
         };
-        self.shapes.insert(icon, Shape { frames });
+        self.shapes.insert(icon, shape);
     }
+}
+
+fn read_cursor_file(path: &Path) -> Option<Vec<u8>> {
+    // O_NONBLOCK prevents opening a FIFO under ~/.icons from blocking the
+    // compositor main loop.
+    let file = File::options()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_CURSOR_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CURSOR_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_CURSOR_FILE_BYTES).then_some(bytes)
 }
 
 fn frames(
