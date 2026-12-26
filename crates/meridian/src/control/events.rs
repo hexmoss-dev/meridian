@@ -169,15 +169,29 @@ pub const EVENT_KINDS: [&str; 9] = [
 
 pub(crate) struct Subscriber {
     kinds: Vec<String>,
+    open: Box<dyn Fn() -> bool>,
     tell: Box<dyn FnMut(&Event) -> bool>,
 }
 
 impl Subscriber {
     pub fn new(kinds: Vec<String>, tell: impl FnMut(&Event) -> bool + 'static) -> Self {
+        Self::with_open(kinds, || true, tell)
+    }
+
+    pub fn with_open(
+        kinds: Vec<String>,
+        open: impl Fn() -> bool + 'static,
+        tell: impl FnMut(&Event) -> bool + 'static,
+    ) -> Self {
         Self {
             kinds,
+            open: Box::new(open),
             tell: Box::new(tell),
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        (self.open)()
     }
 
     pub fn tell(&mut self, event: &Event) -> bool {
