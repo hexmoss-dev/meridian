@@ -670,6 +670,9 @@ impl<M: 'static> Shown<M> {
             .is_none()
             .then_some(super::drawn::GaugeSync {
                 active: gauge_active,
+                preserve_polarity: super::glass::preserves_polarity_while_inactive(
+                    self, base_style,
+                ),
                 gauged: &mut self.glass_gauged,
                 polarity: &mut self.glass_polarity,
                 snap: &mut self.glass_snap,
