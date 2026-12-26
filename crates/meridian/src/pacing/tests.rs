@@ -569,3 +569,39 @@ fn unseen_session_paces_fifo_updates_at_hidden_pace() {
 
     harness.finish();
 }
+
+#[test]
+fn arm_timed_wake_records_immediate_due_wake_for_same_tick_release() {
+    use calloop::EventLoop;
+
+    use crate::{
+        config::{BackendKind, Config, SettingsSource},
+        geometry::Size,
+        state::State,
+    };
+
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some(Size::from((64, 48))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+
+    let now = Instant::now();
+    state.arm_timed_wake(Some(now));
+    assert_eq!(
+        state.timed_wake,
+        Some(now),
+        "immediately due timed commit must arm timed_wake so tick releases it in the same turn"
+    );
+
+    let later = now + Duration::from_millis(5);
+    state.arm_timed_wake(Some(later));
+    assert_eq!(state.timed_wake, Some(now));
+
+    let earlier = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
+    state.arm_timed_wake(Some(earlier));
+    assert_eq!(state.timed_wake, Some(earlier));
+}
