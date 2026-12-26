@@ -253,6 +253,7 @@ pub struct Notifications {
     held: RefCell<HashMap<String, Vec<Message>>>,
     looking_up: RefCell<Lookups>,
     lookup: RefCell<Option<DBusProxy<'static>>>,
+    inflight_images: Rc<Cell<usize>>,
 }
 
 impl Notifications {
@@ -276,6 +277,7 @@ impl Notifications {
             held: RefCell::default(),
             looking_up: RefCell::default(),
             lookup: RefCell::default(),
+            inflight_images: Rc::new(Cell::new(0)),
         });
         let weak = Rc::downgrade(&notifications);
         let following = config::follow::<groups::Notifications>(move |_| {
@@ -383,11 +385,7 @@ impl Notifications {
         } else {
             self.last_id.set(notification.id);
             self.notifications_mut().push(notification.clone());
-            let over = self.notifications.borrow().len().saturating_sub(MAX_KEPT);
-            let oldest: Vec<u32> = self.notifications.borrow()[..over]
-                .iter()
-                .map(|kept| kept.id)
-                .collect();
+            let oldest = eviction_ids(&self.notifications.borrow(), Some(poster), MAX_KEPT);
             for id in oldest {
                 self.close(id, Reason::Expired);
             }
@@ -627,6 +625,44 @@ impl Notifications {
             self.close(id, Reason::Expired);
         }
     }
+}
+
+fn eviction_ids(
+    notifications: &[Notification],
+    incoming_owner: Option<&Poster>,
+    limit: usize,
+) -> Vec<u32> {
+    let over = notifications.len().saturating_sub(limit);
+    if over == 0 {
+        return Vec::new();
+    }
+    let same_owner = |notification: &Notification| {
+        incoming_owner.is_some_and(|owner| notification.owner.as_ref() == Some(owner))
+    };
+    let mut ranked: Vec<(u8, usize, u32)> = notifications
+        .iter()
+        .enumerate()
+        .map(|(index, notification)| {
+            let tier = match (
+                notification.critical,
+                same_owner(notification),
+                notification.low,
+            ) {
+                (false, true, true) => 0,
+                (false, true, false) => 1,
+                (false, false, true) => 2,
+                (false, false, false) => 3,
+                (true, true, _) => 4,
+                (true, false, _) => 5,
+            };
+            (tier, index, notification.id)
+        })
+        .collect();
+    if limit > 0 {
+        ranked.pop();
+    }
+    ranked.sort_by_key(|&(tier, index, _)| (tier, index));
+    ranked.into_iter().take(over).map(|(_, _, id)| id).collect()
 }
 
 fn clear_poster(notifications: &mut [Notification], name: &str) {

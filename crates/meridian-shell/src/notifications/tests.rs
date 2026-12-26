@@ -615,3 +615,27 @@ fn non_critical_banner_timeout_is_clamped_to_ceiling() {
     notification.critical = true;
     assert_eq!(Notice::of(&notification).stays, Stay::UntilDismissed);
 }
+
+#[test]
+fn low_urgency_flood_from_one_sender_does_not_evict_other_apps_critical_alert() {
+    let victim = Poster::App(Some("org.example.Alarm".to_owned()));
+    let flooder = Poster::App(Some("org.example.Spam".to_owned()));
+    let mut list = vec![Notification {
+        owner: Some(victim),
+        critical: true,
+        ..from(1, "Alarm")
+    }];
+    for id in 2..=105_u32 {
+        list.push(Notification {
+            owner: Some(flooder.clone()),
+            low: true,
+            ..from(id, "Spam")
+        });
+    }
+    let evicted = eviction_ids(&list, Some(&flooder), MAX_KEPT);
+    assert_eq!(evicted.len(), 5);
+    assert!(
+        !evicted.contains(&1),
+        "critical alert from another app must not be evicted by low-urgency flood: {evicted:?}"
+    );
+}

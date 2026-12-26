@@ -1,22 +1,29 @@
-use std::{collections::HashMap, path::PathBuf, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    pin::pin,
+    rc::{Rc, Weak},
+};
 
 use futures_util::StreamExt;
 use meridian_config::groups;
-use meridian_loop::bus::{self, Outbox, Properties, Return};
+use meridian_loop::bus::{self, Outbox, Properties, Return, SignalEvent};
 use serde::Serialize;
 use zbus::{
-    Message, MessageStream,
+    Connection, Message, MessageStream,
     fdo::{DBusProxy, RequestNameReply},
     zvariant::DynamicType,
 };
 
-use super::{Notification, Notifications, Reason, store::by_app};
+use super::{Notification, Notifications, Reason};
 use crate::{config, control_center::alerts};
 
 /// Caps concurrent unknown senders awaiting D-Bus PID lookups.
 const MAX_HELD_SENDERS: usize = 64;
 /// Caps queued calls per sender while its initial PID lookup is in flight.
 const MAX_HELD_PER_SENDER: usize = 32;
+/// Caps cached D-Bus sender identities against connection-churn leaks.
+const MAX_CACHED_POSTERS: usize = 256;
 
 const PATH: &str = "/org/freedesktop/Notifications";
 const INTERFACE: &str = "org.freedesktop.Notifications";
@@ -165,6 +172,62 @@ enum HoldOutcome {
     SendersFull(Message),
 }
 
+fn cache_poster(posters: &mut HashMap<String, Poster>, sender: String, poster: Poster) {
+    if let Some(existing) = posters.get_mut(&sender) {
+        *existing = poster;
+    } else if posters.len() < MAX_CACHED_POSTERS {
+        posters.insert(sender, poster);
+    }
+}
+
+fn lock_screen_entries(
+    notifications: &[Notification],
+    allow: impl Fn(&str) -> bool,
+) -> Vec<(String, String, u32)> {
+    let mut groups: Vec<(String, String, String, u32)> = Vec::new();
+    for notification in notifications
+        .iter()
+        .rev()
+        .filter(|notification| !notification.transient && allow(&notification.settings))
+    {
+        match groups.iter_mut().find(|(settings, app, _, _)| {
+            *settings == notification.settings && *app == notification.app
+        }) {
+            Some((_, _, _, count)) => *count = count.saturating_add(1),
+            None => groups.push((
+                notification.settings.clone(),
+                notification.app.clone(),
+                notification.icon.clone(),
+                1,
+            )),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(_, app, icon, count)| (app, icon, count))
+        .collect()
+}
+
+fn departed_senders(
+    posters: &HashMap<String, Poster>,
+    notifications: &[Notification],
+    live_names: &HashSet<String>,
+) -> Vec<String> {
+    let mut departed: HashSet<String> = posters
+        .keys()
+        .filter(|name| !live_names.contains(*name))
+        .cloned()
+        .collect();
+    for notification in notifications {
+        if let Some(poster) = &notification.poster
+            && !live_names.contains(poster)
+        {
+            departed.insert(poster.clone());
+        }
+    }
+    departed.into_iter().collect()
+}
+
 fn hold_call(held: &mut HashMap<String, Vec<Message>>, sender: &str, call: Message) -> HoldOutcome {
     if let Some(queue) = held.get_mut(sender) {
         if queue.len() >= MAX_HELD_PER_SENDER {
@@ -247,7 +310,11 @@ impl Notifications {
                 }
                 return;
             };
-            (notifications.posters.borrow_mut()).insert(sender.clone(), poster.clone());
+            cache_poster(
+                &mut notifications.posters.borrow_mut(),
+                sender.clone(),
+                poster.clone(),
+            );
             for call in held {
                 notifications.answer(&call, Some(&sender), &poster);
             }
@@ -314,14 +381,7 @@ impl Notifications {
         if !config::get::<groups::Notifications>().on_lock_screen {
             return Vec::new();
         }
-        by_app(&self.notifications.borrow())
-            .into_iter()
-            .filter(|(_, group)| alerts::on_lock_screen(&group[0].settings))
-            .map(|(app, group)| {
-                let count = u32::try_from(group.len()).unwrap_or(u32::MAX);
-                (app, group[0].icon.clone(), count)
-            })
-            .collect()
+        lock_screen_entries(&self.notifications.borrow(), alerts::on_lock_screen)
     }
 
     pub(super) fn emit(
@@ -347,7 +407,72 @@ impl Notifications {
     }
 }
 
-async fn serve(notifications: std::rc::Weak<Notifications>) -> zbus::Result<()> {
+async fn reconcile_posters(notifications: &Notifications, lookup: &DBusProxy<'_>) {
+    match lookup.list_names().await {
+        Ok(names) => {
+            let live: HashSet<String> = names.into_iter().map(|name| name.to_string()).collect();
+            let gone = departed_senders(
+                &notifications.posters.borrow(),
+                &notifications.notifications.borrow(),
+                &live,
+            );
+            for name in gone {
+                notifications.left(&name);
+            }
+        }
+        Err(error) => {
+            tracing::warn!("could not reconcile notification senders after bus overflow: {error}");
+            notifications.posters.borrow_mut().clear();
+        }
+    }
+}
+
+async fn watch_departures(
+    connection: Connection,
+    lookup: DBusProxy<'static>,
+    notifications: Weak<Notifications>,
+) {
+    let owners = match bus::signals_with_overflow(
+        &connection,
+        (None, "/org/freedesktop/DBus", "org.freedesktop.DBus"),
+        Some("NameOwnerChanged"),
+    )
+    .await
+    {
+        Ok(owners) => owners,
+        Err(error) => {
+            tracing::warn!("cannot follow notification sender disconnects: {error}");
+            return;
+        }
+    };
+    let mut owners = pin!(owners);
+    while let Some(event) = owners.next().await {
+        let Some(notifications) = notifications.upgrade() else {
+            return;
+        };
+        match event {
+            SignalEvent::Overflow => reconcile_posters(&notifications, &lookup).await,
+            SignalEvent::Message(signal) => {
+                let header = signal.header();
+                let from_bus = header
+                    .sender()
+                    .is_some_and(|sender| sender == "org.freedesktop.DBus")
+                    && header
+                        .member()
+                        .is_some_and(|member| member == "NameOwnerChanged");
+                if let Some((name, _, owner)) = from_bus
+                    .then(|| bus::body::<(String, String, String)>(&signal))
+                    .flatten()
+                    && owner.is_empty()
+                {
+                    notifications.left(&name);
+                }
+            }
+        }
+    }
+}
+
+async fn serve(notifications: Weak<Notifications>) -> zbus::Result<()> {
     let connection = zbus::connection::Builder::session()?.build().await?;
     // Read from now on, so that no call made once the name is taken is
     // missed.
@@ -364,21 +489,20 @@ async fn serve(notifications: std::rc::Weak<Notifications>) -> zbus::Result<()> 
     // Asked of the bus itself: the connection's own asking expects an
     // object server, and the calls here are read without one.
     let names = DBusProxy::new(&connection).await?;
-    // Callers leaving the bus are heard among the calls.
-    let leaving = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .sender("org.freedesktop.DBus")?
-        .interface("org.freedesktop.DBus")?
-        .member("NameOwnerChanged")?
-        .build();
-    names.add_match_rule(leaving).await?;
-    let lookup = zbus::connection::Builder::session()?.build().await?;
-    let lookup = DBusProxy::builder(&lookup)
+    let lookup_connection = zbus::connection::Builder::session()?.build().await?;
+    let lookup = DBusProxy::builder(&lookup_connection)
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await?;
     if let Some(kept) = notifications.upgrade() {
-        kept.lookup.replace(Some(lookup));
+        kept.lookup.replace(Some(lookup.clone()));
+        kept.serving
+            .borrow_mut()
+            .push(meridian_loop::Task::start(watch_departures(
+                lookup_connection,
+                lookup,
+                Weak::clone(&notifications),
+            )));
     }
     #[expect(
         clippy::default_trait_access,
@@ -401,25 +525,8 @@ async fn serve(notifications: std::rc::Weak<Notifications>) -> zbus::Result<()> 
         let Ok(call) = call else {
             continue;
         };
-        match call.message_type() {
-            zbus::message::Type::MethodCall => notifications.called(call),
-            zbus::message::Type::Signal => {
-                let header = call.header();
-                let from_bus = header
-                    .sender()
-                    .is_some_and(|sender| sender == "org.freedesktop.DBus")
-                    && header
-                        .member()
-                        .is_some_and(|member| member == "NameOwnerChanged");
-                if let Some((name, _, owner)) = from_bus
-                    .then(|| bus::body::<(String, String, String)>(&call))
-                    .flatten()
-                    && owner.is_empty()
-                {
-                    notifications.left(&name);
-                }
-            }
-            _ => {}
+        if call.message_type() == zbus::message::Type::MethodCall {
+            notifications.called(call);
         }
     }
     Ok(())
