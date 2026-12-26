@@ -769,13 +769,13 @@ impl Shared {
     fn scan_once(self: &Rc<Self>) {
         self.follow_picture();
         self.ask_switched();
-        let now = Instant::now();
-        for connector in due(&self.given_up.borrow(), now) {
+        let ready = due(&self.given_up.borrow(), Instant::now());
+        for connector in ready {
+            self.given_up.borrow_mut().remove(&connector);
             self.misses.borrow_mut().remove(&connector);
             self.plugged
                 .borrow_mut()
                 .retain(|found| found.connector != connector);
-            self.given_up.borrow_mut().insert(connector, now);
         }
         self.probe_plugged();
         self.sync_scan_timer();

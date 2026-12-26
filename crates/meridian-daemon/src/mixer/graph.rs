@@ -289,10 +289,7 @@ impl Graph {
         let mut streams: Vec<Stream> = self
             .nodes
             .iter()
-            .filter(|&(&id, node)| {
-                self.stream_class(id) == Some(class)
-                    && !(class == RECORDING && is_bluez_internal_capture(&node.facts))
-            })
+            .filter(|&(&id, _)| self.stream_class(id) == Some(class))
             .filter_map(|(&id, node)| {
                 let (_, volume) = self.volume(id)?;
                 let client = node
@@ -712,7 +709,10 @@ pub(super) fn stream_class_in<'a>(
             && output != id
             && node(output).is_some_and(|(facts, _)| is_audio_input(&facts.media_class))
     });
-    if hears_input && !recorded_further_in(id, links.iter().copied(), &node) {
+    if hears_input
+        && !is_bluez_internal_capture(facts)
+        && !recorded_further_in(id, links.iter().copied(), &node)
+    {
         return Some(RECORDING);
     }
     (facts.media_class == PLAYING && facts.link_group.is_none()).then_some(PLAYING)
