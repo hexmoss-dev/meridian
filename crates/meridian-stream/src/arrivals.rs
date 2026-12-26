@@ -457,7 +457,8 @@ impl Reading {
         let Some(through) = through else {
             return Ok(());
         };
-        self.inputs.store(through + 1, Ordering::Relaxed);
+        self.inputs
+            .store(through.wrapping_add(1), Ordering::Relaxed);
         let heard = input::heard_datagram(through, clock_us());
         send_sealed(
             &self.socket,

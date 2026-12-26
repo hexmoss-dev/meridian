@@ -149,20 +149,24 @@ fn a_cut_datagram_is_refused() {
         None
     );
 }
-
 #[test]
-fn sequence_number_overflow_is_refused_without_panicking() {
-    let mut datagram = Vec::with_capacity(HEADER + 2 * EVENT);
-    datagram.push(INPUT);
-    datagram.extend_from_slice(&u32::MAX.to_le_bytes());
-    datagram.push(2);
-    datagram.extend_from_slice(&0_u64.to_le_bytes());
-    for _ in 0..2 {
-        let (kind, a, b, c) = Input::LetGo.parts();
-        datagram.push(kind);
-        datagram.extend_from_slice(&a.to_le_bytes());
-        datagram.extend_from_slice(&b.to_le_bytes());
-        datagram.extend_from_slice(&c.to_le_bytes());
-    }
-    assert_eq!(Receiving::default().take(&datagram), None);
+fn input_sequence_wraps_past_u32_max_without_panicking() {
+    let mut sending = Sending {
+        first: u32::MAX,
+        unheard: VecDeque::new(),
+    };
+    sending.push(KEY);
+    sending.push(to(0.5));
+    let datagram = sending.datagram(0).expect("datagram");
+    let mut receiving = Receiving {
+        next: u32::MAX,
+        ..Receiving::default()
+    };
+    let (got, through) = receiving.take(&datagram).expect("take wrapping datagram");
+    assert_eq!(got, [KEY, to(0.5)]);
+    assert_eq!(through, Some(0));
+
+    assert!(sending.heard(u32::MAX).is_some());
+    assert!(sending.heard(0).is_some());
+    assert!(!sending.has_unheard());
 }

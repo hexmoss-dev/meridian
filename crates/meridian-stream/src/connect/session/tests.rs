@@ -37,6 +37,7 @@ fn test_listening() -> (Listening, Receiver<FromNetwork>, UdpSocket) {
         refers: HashMap::new(),
         expected: 0,
         good: BTreeSet::new(),
+        good_order: VecDeque::new(),
         lost: None,
         newest_seen: None,
         last_sent_us: 0,
@@ -174,7 +175,6 @@ fn report_and_send_reuse_scratch_buffers_across_frames() {
     assert_eq!(listening.sealed_scratch.as_ptr(), sealed_ptr);
     assert_eq!(listening.sealed_scratch.capacity(), sealed_cap);
 }
-
 #[test]
 fn full_player_channel_drops_new_pictures_and_marks_lost() {
     let (mut listening, _rx, _peer) = test_listening();
@@ -191,4 +191,51 @@ fn full_player_channel_drops_new_pictures_and_marks_lost() {
         listening.lost.is_some(),
         "overflowing from_network must mark picture lost instead of blocking"
     );
+}
+
+#[test]
+fn max_sequence_shard_and_extreme_pong_timestamps_do_not_panic_or_stall() {
+    let (mut listening, rx, _peer) = test_listening();
+    let now = Instant::now();
+
+    // Extreme remote pong timestamp must not overflow offset calculation.
+    let mut pong = vec![wire::PONG];
+    pong.extend_from_slice(&100u64.to_le_bytes());
+    pong.extend_from_slice(&(i64::MIN as u64).to_le_bytes());
+    listening.heard_pong(&pong);
+
+    // Malicious u32::MAX shard while expecting 0 must neither panic nor stall frame 0.
+    let max_shard = single_shard(u32::MAX, None);
+    listening
+        .take_shard(&max_shard, now)
+        .expect("u32::MAX shard handled");
+    listening.advance(now).expect("advance after u32::MAX");
+    let frame_zero = single_shard(0, None);
+    listening
+        .take_shard(&frame_zero, now)
+        .expect("frame 0 handled");
+    listening.advance(now).expect("advance frame 0");
+    assert!(
+        matches!(rx.try_recv(), Ok(FromNetwork::Picture(pic)) if pic.number == 0),
+        "frame 0 must still be delivered cleanly"
+    );
+
+    // Wraparound from u32::MAX to 0 must advance seamlessly without panic.
+    let (mut wrap, wrap_rx, _wrap_peer) = test_listening();
+    wrap.expected = u32::MAX;
+    wrap.take_shard(&single_shard(u32::MAX, None), now)
+        .expect("wrap u32::MAX");
+    wrap.advance(now).expect("advance u32::MAX");
+    wrap.take_shard(&single_shard(0, None), now)
+        .expect("wrap 0");
+    wrap.advance(now).expect("advance 0");
+    assert_eq!(wrap.expected, 1);
+    assert!(matches!(
+        wrap_rx.try_recv(),
+        Ok(FromNetwork::Picture(pic)) if pic.number == u32::MAX
+    ));
+    assert!(matches!(
+        wrap_rx.try_recv(),
+        Ok(FromNetwork::Picture(pic)) if pic.number == 0
+    ));
 }

@@ -207,37 +207,15 @@ impl Server<'_> {
     }
 
     fn first_message(&mut self, message: &[u8], from: SocketAddr) -> Result<(), ServeError> {
-        if let Some(Pending::Greeting(_, second, _)) = self.pending.get(&from) {
-            return send_datagram(&self.socket, from, second, Carries::Urgent);
-        }
-        let now = Instant::now();
-        if !self.greetings.one_more(now) {
-            return Ok(());
-        }
-        // Anyone can greet, and nobody can push out a paired device still authenticating.
-        if self.pending.len() >= MAX_PENDING {
-            match evictable_pending(&self.pending) {
-                Some(evicted) => {
-                    self.pending.remove(&evicted);
-                }
-                None => return Ok(()),
-            }
-        }
-        let mut noise = secure::handshake(SESSION, &self.identity.private, None, false)?;
-        let mut read = vec![0; secure::NOISE_MESSAGE];
-        // No larger answer than what asked for it, so that nobody gets it sent
-        // to someone else for less than it costs them.
-        if message.len() < secure::MIN_GREETING || noise.read_message(message, &mut read).is_err() {
-            return Ok(());
-        }
-        let mut second = vec![wire::HANDSHAKE, 1];
-        second.resize(2 + secure::NOISE_MESSAGE, 0);
-        let written = noise.write_message(&[], &mut second[2..])?;
-        second.truncate(2 + written);
-        send_datagram(&self.socket, from, &second, Carries::Urgent)?;
-        self.pending
-            .insert(from, Pending::Greeting(Box::new(noise), second, now));
-        Ok(())
+        handle_first_message(
+            &mut self.pending,
+            &mut self.greetings,
+            &self.identity.private,
+            &self.socket,
+            message,
+            from,
+            Instant::now(),
+        )
     }
 
     fn third_message(&mut self, message: &[u8], from: SocketAddr) -> Result<(), ServeError> {
@@ -580,6 +558,52 @@ impl Server<'_> {
         self.pending
             .insert(address, Pending::Refusing(Box::new(refusing)));
     }
+}
+
+pub(super) fn handle_first_message(
+    pending: &mut HashMap<SocketAddr, Pending>,
+    greetings: &mut GreetingsLately,
+    private_key: &[u8],
+    socket: &UdpSocket,
+    message: &[u8],
+    from: SocketAddr,
+    now: Instant,
+) -> Result<(), ServeError> {
+    if let Some(Pending::Greeting(_, second, _)) = pending.get(&from) {
+        return send_datagram(socket, from, second, Carries::Urgent);
+    }
+    // No larger answer than what asked for it, so that nobody gets it sent
+    // to someone else for less than it costs them.
+    if message.len() < secure::MIN_GREETING {
+        return Ok(());
+    }
+    // Anyone can greet, and nobody can push out a paired device still authenticating.
+    if pending.len() >= MAX_PENDING && evictable_pending(pending).is_none() {
+        return Ok(());
+    }
+    if !greetings.one_more(now) {
+        return Ok(());
+    }
+    let mut noise = secure::handshake(SESSION, private_key, None, false)?;
+    let mut read = vec![0; secure::NOISE_MESSAGE];
+    if noise.read_message(message, &mut read).is_err() {
+        return Ok(());
+    }
+    if pending.len() >= MAX_PENDING {
+        match evictable_pending(pending) {
+            Some(evicted) => {
+                pending.remove(&evicted);
+            }
+            None => return Ok(()),
+        }
+    }
+    let mut second = vec![wire::HANDSHAKE, 1];
+    second.resize(2 + secure::NOISE_MESSAGE, 0);
+    let written = noise.write_message(&[], &mut second[2..])?;
+    second.truncate(2 + written);
+    send_datagram(socket, from, &second, Carries::Urgent)?;
+    pending.insert(from, Pending::Greeting(Box::new(noise), second, now));
+    Ok(())
 }
 
 pub(super) fn prune_and_send_pending(

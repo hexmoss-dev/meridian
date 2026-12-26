@@ -113,11 +113,28 @@ fn exchange(
     out: &[u8],
     wanted: &[u8],
 ) -> Result<(u8, Vec<u8>), PairError> {
-    socket.set_read_timeout(Some(AGAIN_AFTER))?;
     let mut buffer = vec![0; secure::NOISE_MESSAGE];
     let started = Instant::now();
+    let mut last_sent: Option<Instant> = None;
     loop {
-        socket.send_to(out, to)?;
+        let now = Instant::now();
+        let Some(remaining_total) = GIVE_UP_AFTER.checked_sub(now.duration_since(started)) else {
+            return Err(PairError::NoAnswer);
+        };
+        let remaining_resend = match last_sent {
+            None => Duration::ZERO,
+            Some(sent) => AGAIN_AFTER.saturating_sub(now.duration_since(sent)),
+        };
+        let wait = if remaining_resend.is_zero() {
+            socket.send_to(out, to)?;
+            last_sent = Some(now);
+            AGAIN_AFTER
+        } else {
+            remaining_resend
+        };
+        socket.set_read_timeout(Some(
+            wait.min(remaining_total).max(Duration::from_millis(1)),
+        ))?;
         let answered = socket.recv_from(&mut buffer);
         if started.elapsed() > GIVE_UP_AFTER {
             return Err(PairError::NoAnswer);
@@ -224,6 +241,11 @@ struct PairingHost<'a> {
     read_out: Vec<u8>,
 }
 
+enum Noise3Outcome {
+    Finished(String),
+    Invalid(Box<HandshakeState>),
+}
+
 impl PairingHost<'_> {
     fn handle_noise_1(
         &mut self,
@@ -259,9 +281,9 @@ impl PairingHost<'_> {
         from: SocketAddr,
         mut noise: Box<HandshakeState>,
         bytes: &[u8],
-    ) -> Result<Option<String>, PairError> {
+    ) -> Result<Noise3Outcome, PairError> {
         let Ok(named) = noise.read_message(bytes, &mut self.read_out) else {
-            return Ok(None);
+            return Ok(Noise3Outcome::Invalid(noise));
         };
         let name = String::from_utf8_lossy(&self.read_out[..named]).into_owned();
         let name = meridian_paired::clean_name(&name);
@@ -274,7 +296,7 @@ impl PairingHost<'_> {
             .remember(List::Devices, &client_key, &name, None)?;
         self.socket.send_to(&done, from)?;
         linger(self.socket, from, &done, &mut self.read_out)?;
-        Ok(Some(name))
+        Ok(Noise3Outcome::Finished(name))
     }
 }
 
@@ -365,9 +387,12 @@ pub fn with_client(
                 socket.send_to(&second, from)?;
                 peer = Some((address, Trying::Noise(noise, second, done)));
             }
-            (STEP_NOISE_3, Some((_, Trying::Noise(noise, _, None)))) => {
-                if let Some(name) = host.finish_noise_3(from, noise, bytes)? {
-                    return Ok(name);
+            (STEP_NOISE_3, Some((address, Trying::Noise(noise, second, None)))) => {
+                match host.finish_noise_3(from, noise, bytes)? {
+                    Noise3Outcome::Finished(name) => return Ok(name),
+                    Noise3Outcome::Invalid(noise) => {
+                        peer = Some((address, Trying::Noise(noise, second, None)));
+                    }
                 }
             }
             (_, kept) => peer = kept,
