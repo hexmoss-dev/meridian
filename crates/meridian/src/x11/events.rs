@@ -7,7 +7,7 @@ use x11rb::protocol::xproto::Window as XWindow;
 use crate::{
     compositor::{self, RegionAttributes, SurfaceAttributes},
     control::WindowChange,
-    geometry::{Point, Size},
+    geometry::{Logical, Point, Rectangle, Size},
     outputs::Output,
     seat::pointer::PointerGrab,
     serial::Serial,
@@ -32,11 +32,24 @@ impl State {
         let (fullscreen, maximized) = (x11.is_fullscreen(), x11.is_maximized());
         let parent = self.x11_parent(&x11);
         let wants_frame = !x11.frameless() && !x11.is_override_redirect();
+        let covering_output = if filled.is_none()
+            && !fullscreen
+            && !maximized
+            && x11.frameless()
+            && !x11.is_override_redirect()
+        {
+            self.output_matching(x11.last_configure())
+        } else {
+            None
+        };
         let workspace = self.current_workspace();
         let mut window = Window::new_x11(id, x11, surface.clone(), workspace);
         window.x11_parent = parent;
         window.wants_frame = wants_frame;
         window.corner_scale = self.shell.desktop.look.corner_scale;
+        if let Some(output) = covering_output {
+            window.location = output_area(&output).loc;
+        }
         self.shell.windows.push(window);
         self.sync_window_refresh_cap(id);
         // States it set itself before it was shown, as a game opening
@@ -53,16 +66,57 @@ impl State {
         self.toplevel_committed(surface, None);
     }
 
-    fn x11_filled_output(&self, x11: &X11Window) -> Option<Output> {
-        if !x11.is_override_redirect() {
-            return None;
-        }
-        let place = x11.last_configure();
+    pub(crate) fn output_matching(&self, area: Rectangle<i32, Logical>) -> Option<Output> {
         self.shell
             .outputs
             .iter()
-            .find(|output| output_area(output) == place)
+            .find(|output| output_area(output) == area)
             .cloned()
+    }
+
+    fn x11_filled_output(&self, x11: &X11Window) -> Option<Output> {
+        x11.is_override_redirect()
+            .then(|| self.output_matching(x11.last_configure()))
+            .flatten()
+    }
+
+    fn x11_covering_target(
+        &self,
+        shown: &Window,
+        x: Option<i32>,
+        y: Option<i32>,
+        size: Size<i32, Logical>,
+    ) -> Option<Output> {
+        if let (Some(rx), Some(ry)) = (x, y) {
+            return self.output_matching(Rectangle::new(Point::from((rx, ry)), size));
+        }
+        self.home_of(shown).filter(|output| {
+            let whole = output_area(output);
+            whole.size == size
+                && x.is_none_or(|rx| rx == whole.loc.x)
+                && y.is_none_or(|ry| ry == whole.loc.y)
+        })
+    }
+
+    fn snap_bare_x11_to_output(&mut self, id: WindowId) {
+        let target_loc = self
+            .shell
+            .window(id)
+            .filter(|shown| !shown.fitted() && shown.bare())
+            .and_then(|shown| {
+                let output = self.home_of(shown)?;
+                let whole = output_area(&output);
+                (shown.frame().size == whole.size || shown.asked_size() == Some(whole.size))
+                    .then_some(whole.loc)
+            });
+        if let Some(target_loc) = target_loc
+            && let Some(shown) = self.shell.window_mut(id)
+        {
+            shown.location = target_loc;
+            shown.opened = None;
+            shown.configure_anyway();
+            self.shell.find_covering();
+        }
     }
 
     fn x11_window(&self, x11: &X11Window) -> Option<WindowId> {
@@ -288,12 +342,28 @@ impl State {
             return;
         };
         let floating = !shown.fitted() && !shown.fullscreen();
+        let had = shown.asked_size().unwrap_or(shown.geometry().size);
+        let requested_size = Size::from((width.unwrap_or(had.w), height.unwrap_or(had.h)));
+        let cover_target = if floating && shown.bare() {
+            self.x11_covering_target(shown, x, y, requested_size)
+        } else {
+            None
+        };
+        if let Some(output) = cover_target {
+            let target_loc = output_area(&output).loc;
+            if let Some(shown) = self.shell.window_mut(id) {
+                shown.location = target_loc;
+                shown.opened = None;
+                if width.is_some() || height.is_some() {
+                    shown.ask_size(Some(requested_size));
+                }
+                shown.configure_anyway();
+            }
+            self.shell.find_covering();
+            return;
+        }
         if floating && (width.is_some() || height.is_some()) {
-            let had = shown.asked_size().unwrap_or(shown.geometry().size);
-            shown.ask_size(Some(Size::from((
-                width.unwrap_or(had.w),
-                height.unwrap_or(had.h),
-            ))));
+            shown.ask_size(Some(requested_size));
         }
         shown.configure_anyway();
     }
@@ -356,6 +426,7 @@ impl State {
         {
             shown.wants_frame = !x11.frameless();
             self.apply_titlebar_rule(id);
+            self.snap_bare_x11_to_output(id);
         }
         if x11.transient_for() != had.transient_for {
             let parent = self.x11_parent(x11);

@@ -1628,3 +1628,239 @@ fn minimized_x11_window_syncs_net_wm_state_hidden() {
     compositor.focus(window.id);
     wait_until("_NET_WM_STATE_HIDDEN cleared", || !has_hidden());
 }
+
+fn create_managed_x11_window(
+    connection: &x11rb::rust_connection::RustConnection,
+    screen: &x11rb::protocol::xproto::Screen,
+    title: &str,
+    geometry: (i16, i16, u16, u16),
+    frameless: bool,
+) -> u32 {
+    use x11rb::{connection::Connection as _, protocol::xproto::*, wrapper::ConnectionExt as _};
+
+    let (x, y, width, height) = geometry;
+    let window = connection.generate_id().expect("window id");
+    connection
+        .create_window(
+            screen.root_depth,
+            window,
+            screen.root,
+            x,
+            y,
+            width,
+            height,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new().background_pixel(0),
+        )
+        .expect("create window");
+    set_x11_name_and_transient(connection, window, title, None);
+    if frameless {
+        let motif = connection
+            .intern_atom(false, b"_MOTIF_WM_HINTS")
+            .expect("intern motif")
+            .reply()
+            .expect("motif reply")
+            .atom;
+        connection
+            .change_property32(PropMode::REPLACE, window, motif, motif, &[2, 0, 0, 0, 0])
+            .expect("set motif hints");
+    }
+    connection.map_window(window).expect("map window");
+    connection.flush().expect("flush");
+    window
+}
+
+#[test]
+fn moved_frameless_x11_configure_request_snaps_to_cover_output() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{ConfigureWindowAux, ConnectionExt as _},
+    };
+
+    let session = Session::builder().x11().size(800, 600).start();
+    let compositor = session.compositor();
+    let (connection, screen_index) = x11_connection(&session);
+    let screen = connection.setup().roots[screen_index].clone();
+
+    let xid = create_managed_x11_window(
+        &connection,
+        &screen,
+        "borderless-move",
+        (0, 0, 320, 200),
+        true,
+    );
+    let window = compositor.wait_window("borderless-move");
+    compositor.move_window(window.id, 100, 80);
+    compositor.settle();
+
+    connection
+        .configure_window(
+            xid,
+            &ConfigureWindowAux::new().x(0).y(0).width(800).height(600),
+        )
+        .expect("configure explicit full output");
+    connection.flush().expect("flush");
+    wait_until("resized to full output", || {
+        let info = compositor.window(window.id);
+        (info.width, info.height) == (800, 600)
+    });
+    compositor.settle();
+    let covered = compositor.window(window.id);
+    assert_eq!(
+        (covered.x, covered.y, covered.width, covered.height),
+        (0, 0, 800, 600),
+        "ConfigureRequest(0, 0, 800, 600) after move must snap onto output origin"
+    );
+
+    connection
+        .configure_window(xid, &ConfigureWindowAux::new().width(320).height(200))
+        .expect("shrink back");
+    connection.flush().expect("flush");
+    wait_until("shrunk back", || {
+        let info = compositor.window(window.id);
+        (info.width, info.height) == (320, 200)
+    });
+    compositor.move_window(window.id, 120, 90);
+    compositor.settle();
+
+    connection
+        .configure_window(xid, &ConfigureWindowAux::new().width(800).height(600))
+        .expect("configure size-only full output");
+    connection.flush().expect("flush");
+    wait_until("resized size-only to full output", || {
+        let info = compositor.window(window.id);
+        (info.width, info.height) == (800, 600)
+    });
+    compositor.settle();
+    let covered_size_only = compositor.window(window.id);
+    assert_eq!(
+        (
+            covered_size_only.x,
+            covered_size_only.y,
+            covered_size_only.width,
+            covered_size_only.height,
+        ),
+        (0, 0, 800, 600),
+        "size-only ConfigureRequest(800, 600) after move must snap onto home output origin"
+    );
+}
+
+#[test]
+fn frameless_x11_configure_request_to_second_output_covers_it() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{ConfigureWindowAux, ConnectionExt as _},
+    };
+
+    let session = Session::builder().x11().outputs(2).size(800, 600).start();
+    let compositor = session.compositor();
+    let (connection, screen_index) = x11_connection(&session);
+    let screen = connection.setup().roots[screen_index].clone();
+
+    let xid = create_managed_x11_window(
+        &connection,
+        &screen,
+        "borderless-mon2",
+        (0, 0, 320, 200),
+        true,
+    );
+    let window = compositor.wait_window("borderless-mon2");
+    compositor.settle();
+
+    connection
+        .configure_window(
+            xid,
+            &ConfigureWindowAux::new().x(800).y(0).width(800).height(600),
+        )
+        .expect("configure second output");
+    connection.flush().expect("flush");
+    wait_until("resized for second output", || {
+        let info = compositor.window(window.id);
+        (info.width, info.height) == (800, 600)
+    });
+    compositor.settle();
+    let covered = compositor.window(window.id);
+    assert_eq!(
+        (covered.x, covered.y, covered.width, covered.height),
+        (800, 0, 800, 600),
+        "ConfigureRequest targeting second output must move and cover that output"
+    );
+}
+
+#[test]
+fn frameless_x11_window_preconfigured_for_second_output_maps_covering_it() {
+    use x11rb::connection::Connection as _;
+
+    let session = Session::builder().x11().outputs(2).size(800, 600).start();
+    let compositor = session.compositor();
+    let (connection, screen_index) = x11_connection(&session);
+    let screen = connection.setup().roots[screen_index].clone();
+
+    let _xid = create_managed_x11_window(
+        &connection,
+        &screen,
+        "preconf-mon2",
+        (800, 0, 800, 600),
+        true,
+    );
+    let window = compositor.wait_window("preconf-mon2");
+    compositor.settle();
+    let mapped = compositor.window(window.id);
+    assert_eq!(
+        (mapped.x, mapped.y, mapped.width, mapped.height),
+        (800, 0, 800, 600),
+        "bare X11 window pre-configured for second output must map covering that output"
+    );
+}
+
+#[test]
+fn decorated_x11_window_dropping_motif_frame_at_output_size_snaps_to_cover() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, PropMode},
+        wrapper::ConnectionExt as _,
+    };
+
+    let session = Session::builder().x11().size(800, 600).start();
+    let compositor = session.compositor();
+    let (connection, screen_index) = x11_connection(&session);
+    let screen = connection.setup().roots[screen_index].clone();
+
+    let xid =
+        create_managed_x11_window(&connection, &screen, "drop-frame", (0, 0, 320, 200), false);
+    let window = compositor.wait_window("drop-frame");
+    compositor.move_window(window.id, 60, 60);
+    compositor.settle();
+
+    connection
+        .configure_window(xid, &ConfigureWindowAux::new().width(800).height(600))
+        .expect("resize to output size");
+    connection.flush().expect("flush");
+    wait_until("resized to output width", || {
+        compositor.window(window.id).width == 800
+    });
+
+    let motif = connection
+        .intern_atom(false, b"_MOTIF_WM_HINTS")
+        .expect("intern motif")
+        .reply()
+        .expect("motif reply")
+        .atom;
+    connection
+        .change_property32(PropMode::REPLACE, xid, motif, motif, &[2, 0, 0, 0, 0])
+        .expect("drop frame via motif hints");
+    connection.flush().expect("flush");
+    wait_until("titlebar dropped", || {
+        compositor.window(window.id).height == 600
+    });
+    compositor.settle();
+
+    let covered = compositor.window(window.id);
+    assert_eq!(
+        (covered.x, covered.y, covered.width, covered.height),
+        (0, 0, 800, 600),
+        "dropping decorations on an output-sized X11 window must snap to cover the output"
+    );
+}
