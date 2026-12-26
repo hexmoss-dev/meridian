@@ -6,10 +6,7 @@ use std::{
     io::{Seek, SeekFrom},
     os::{
         fd::{AsFd, OwnedFd},
-        unix::{
-            fs::{FileExt, MetadataExt},
-            net::UnixStream,
-        },
+        unix::{fs::FileExt, net::UnixStream},
     },
 };
 
@@ -75,8 +72,6 @@ pub enum Asked {
     MadeTwice,
     /// A plane added after the buffer was made.
     AddedAfter,
-    /// A device that is no `dev_t`.
-    ShortDevice,
     /// An interlaced picture.
     Interlaced,
 }
@@ -153,15 +148,6 @@ pub fn ask(stream: UnixStream, version: u32, asked: Asked, immediately: bool) ->
         Asked::NoWidth => width = 0,
         Asked::UnknownFormat => format = 0x1234_5678,
         Asked::UnofferedFormat => format = GbmFormat::C8 as u32,
-        Asked::Rightly => params.set_sampling_device(
-            device
-                .metadata()
-                .expect("the render node")
-                .rdev()
-                .to_ne_bytes()
-                .to_vec(),
-        ),
-        Asked::ShortDevice => params.set_sampling_device(vec![0; 3]),
         Asked::Interlaced => flags = Flags::Interlaced,
         _ => {}
     }
@@ -258,6 +244,19 @@ pub fn offered(stream: UnixStream, version: u32) -> Vec<(u32, Option<u64>)> {
     let mut asking = Asking::default();
     queue.roundtrip(&mut asking).expect("the formats");
     asking.offered
+}
+
+/// The highest `zwp_linux_dmabuf_v1` global version advertised by the compositor.
+pub fn advertised_version(stream: UnixStream) -> u32 {
+    let connection = Connection::from_socket(stream).expect("a connection");
+    let (globals, _queue) = registry_queue_init::<Asking>(&connection).expect("the globals");
+    globals
+        .contents()
+        .clone_list()
+        .into_iter()
+        .find(|global| global.interface == ZwpLinuxDmabufV1::interface().name)
+        .expect("zwp_linux_dmabuf_v1 advertised")
+        .version
 }
 
 /// On a connection of its own, the default feedback, or that of a surface
