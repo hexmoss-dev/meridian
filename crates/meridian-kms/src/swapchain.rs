@@ -61,8 +61,10 @@ impl Slot {
         let Memory::Gpu(bo) = &self.memory else {
             return Err(KmsError::Missing("planes of a buffer in memory"));
         };
-        (0..bo.plane_count().cast_signed())
-            .map(|plane| {
+        let count = validated_plane_count(bo.plane_count())?;
+        export_planes(
+            count,
+            |plane| {
                 Ok(Plane {
                     fd: bo.fd_for_plane(plane).map_err(|error| {
                         KmsError::Call("exporting a buffer", std::io::Error::other(error))
@@ -70,9 +72,39 @@ impl Slot {
                     offset: bo.offset(plane),
                     stride: bo.stride_for_plane(plane),
                 })
-            })
-            .collect()
+            },
+            || {
+                Ok(Plane {
+                    fd: bo.fd().map_err(|error| {
+                        KmsError::Call("exporting a buffer", std::io::Error::other(error))
+                    })?,
+                    offset: 0,
+                    stride: bo.stride(),
+                })
+            },
+        )
     }
+}
+
+fn validated_plane_count(raw: u32) -> Result<i32, KmsError> {
+    i32::try_from(raw)
+        .ok()
+        .filter(|&count| count > 0)
+        .ok_or(KmsError::Missing("a valid buffer plane count"))
+}
+
+fn export_planes<F, G>(count: i32, mut per_plane: F, fallback: G) -> Result<Vec<Plane>, KmsError>
+where
+    F: FnMut(i32) -> Result<Plane, KmsError>,
+    G: FnOnce() -> Result<Plane, KmsError>,
+{
+    if count == 1 {
+        return match per_plane(0) {
+            Ok(plane) => Ok(vec![plane]),
+            Err(_) => Ok(vec![fallback()?]),
+        };
+    }
+    (0..count).map(per_plane).collect()
 }
 
 #[derive(Debug)]

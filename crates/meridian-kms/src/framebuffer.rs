@@ -137,7 +137,6 @@ impl Device {
         }
         let format = DrmFourcc::try_from(fourcc)
             .map_err(|_| KmsError::Missing("a fourcc the card knows"))?;
-        let card = self.importing()?;
         let mut described = Described {
             size,
             format,
@@ -151,6 +150,10 @@ impl Device {
             Some(_) if self.caps().modifiers => FbCmd2Flags::MODIFIERS,
             Some(_) => return Err(KmsError::Missing("framebuffers with modifiers")),
         };
+        // Hold the import lock across prime import, addfb, and handle close so
+        // concurrent callers cannot close a shared GEM handle mid-import.
+        let imports = self.lock_imports()?;
+        let card = &imports.card;
         let mut handles = Vec::with_capacity(planes.len());
         let mut imported = Ok(());
         for (index, plane) in planes.iter().enumerate() {
@@ -180,8 +183,10 @@ impl Device {
                 tracing::warn!("a dmabuf's handle stays open: {error}");
             }
         }
+        let card = Arc::clone(card);
+        drop(imports);
         Ok(Framebuffer {
-            card: Arc::clone(card),
+            card,
             handle: made?,
             left: Cell::new(false),
         })

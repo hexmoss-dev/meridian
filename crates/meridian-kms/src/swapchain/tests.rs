@@ -110,3 +110,49 @@ fn copy_rows_handles_empty_out_of_bounds_and_clipped_writes() {
     assert_eq!(&mapping[0..16], &[0; 16]);
     assert_eq!(&mapping[48..64], &[0; 16]);
 }
+
+#[test]
+fn plane_count_validation_rejects_zero_and_negative_error_values() {
+    assert!(validated_plane_count(0).is_err());
+    assert!(validated_plane_count(u32::MAX).is_err());
+    assert!(validated_plane_count(i32::MAX as u32 + 1).is_err());
+    assert_eq!(validated_plane_count(1).expect("single plane"), 1);
+    assert_eq!(validated_plane_count(4).expect("four planes"), 4);
+}
+
+#[test]
+fn single_plane_export_falls_back_to_bo_fd_when_fd_for_plane_fails() {
+    let fallback_fd = OwnedFd::from(File::open("/dev/null").expect("fallback fd"));
+    let planes = export_planes(
+        1,
+        |_| {
+            Err(KmsError::Call(
+                "exporting a buffer",
+                std::io::Error::from_raw_os_error(libc::ENOSYS),
+            ))
+        },
+        || {
+            Ok(Plane {
+                fd: fallback_fd,
+                offset: 0,
+                stride: 256,
+            })
+        },
+    )
+    .expect("single-plane fallback succeeds");
+    assert_eq!(planes.len(), 1);
+    assert_eq!(planes[0].offset, 0);
+    assert_eq!(planes[0].stride, 256);
+
+    let multi = export_planes(
+        2,
+        |_| {
+            Err(KmsError::Call(
+                "exporting a buffer",
+                std::io::Error::from_raw_os_error(libc::ENOSYS),
+            ))
+        },
+        || unreachable!("multi-plane buffers must not use single-plane fallback"),
+    );
+    assert!(multi.is_err());
+}
