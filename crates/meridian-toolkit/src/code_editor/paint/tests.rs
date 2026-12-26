@@ -519,3 +519,221 @@ fn send_code_editor_reuses_visible_matches_and_updates_active_match_outline() {
     );
     assert_eq!(active_match_borders(&switched), 1);
 }
+
+fn paint_snapshot_nodes(
+    root: &mut Node<()>,
+    style: &Style,
+    place: Place,
+    (ids, typesetter, fonts): (&mut Ids, &mut Typesetter, &mut GenerationalFonts),
+) -> Vec<NodeData> {
+    let mut snap_edits = Vec::new();
+    let mut pictures = EmptyPictures;
+    let mut drawing = Drawing {
+        typesetter,
+        fonts,
+        pictures: &mut pictures,
+        ids,
+        edits: &mut snap_edits,
+        signals: [style.success.color, style.warning.color, style.error.color],
+        foreground: style.dialog.foreground,
+        focus_ring: style.focus_ring(),
+        selection: style.selection(),
+        link: style.accent.color,
+        default_link: style.accent.color,
+        transition: None,
+        recolor: None,
+        parent_fade: None,
+        held: false,
+        hover_revealed: false,
+        afresh: false,
+        leaving: Leaving::Allowed,
+        mode: DrawMode::default(),
+        scale: 1.0,
+        now: Instant::now(),
+        blinks_until: None,
+        surface: None,
+    };
+    let crate::tree::Shown::CodeEditor(editor) = &mut root.shown else {
+        panic!("expected CodeEditor");
+    };
+    super::paint_code_editor(&mut drawing, editor, false, place)
+}
+
+fn assert_gutter_span_at(
+    root: &mut Node<()>,
+    edits: &[Edit],
+    style: &Style,
+    place: Place,
+    (top_inset, scroll_y): (f32, f32),
+    ctx: (&mut Ids, &mut Typesetter, &mut GenerationalFonts),
+) {
+    let expected_y = (top_inset - scroll_y).max(0.0);
+    let expected_h = (place.height - expected_y).max(0.0);
+    let (fill, rule) = root
+        .sent
+        .code_editor
+        .as_deref()
+        .and_then(super::SentCodeEditor::gutter_rects)
+        .expect("sent gutter rects");
+    assert!(
+        (fill.y - expected_y).abs() < 0.01 && (fill.height - expected_h).abs() < 0.01,
+        "scroll_y={scroll_y}: live gutter_fill {fill:?}, expected y={expected_y} h={expected_h}"
+    );
+    assert!(
+        (rule.y - expected_y).abs() < 0.01 && (rule.height - expected_h).abs() < 0.01,
+        "scroll_y={scroll_y}: live gutter_rule {rule:?}, expected y={expected_y} h={expected_h}"
+    );
+    let clip_rect = edits
+        .iter()
+        .find_map(|edit| match edit {
+            Edit::Node {
+                node: NodeData::Group(group),
+                ..
+            } => group.clip.and_then(|clip| {
+                (clip.rect.x.abs() < 0.01 && (clip.rect.width - fill.width).abs() < 0.01)
+                    .then_some(clip.rect)
+            }),
+            _ => None,
+        })
+        .expect("gutter clip edit");
+    assert!(
+        (clip_rect.y - expected_y).abs() < 0.01 && (clip_rect.height - expected_h).abs() < 0.01,
+        "scroll_y={scroll_y}: live gutter_clip {clip_rect:?}, expected y={expected_y} h={expected_h}"
+    );
+
+    let nodes = paint_snapshot_nodes(root, style, place, ctx);
+    let snap_fill = nodes
+        .iter()
+        .find_map(|node| match node {
+            NodeData::Rectangle(r)
+                if r.rect.x.abs() < 0.01 && (r.rect.width - fill.width).abs() < 0.01 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("snapshot gutter fill");
+    let snap_rule = nodes
+        .iter()
+        .find_map(|node| match node {
+            NodeData::Rectangle(r)
+                if (r.rect.x - rule.x).abs() < 0.01 && (r.rect.width - 1.0).abs() < 0.01 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("snapshot gutter rule");
+    assert!(
+        (snap_fill.y - expected_y).abs() < 0.01 && (snap_fill.height - expected_h).abs() < 0.01,
+        "scroll_y={scroll_y}: snapshot gutter_fill {snap_fill:?}"
+    );
+    assert!(
+        (snap_rule.y - expected_y).abs() < 0.01 && (snap_rule.height - expected_h).abs() < 0.01,
+        "scroll_y={scroll_y}: snapshot gutter_rule {snap_rule:?}"
+    );
+}
+
+struct GutterDriverHost {
+    handle: CodeEditorHandle,
+    top_inset: f32,
+}
+
+impl crate::app::Component for GutterDriverHost {
+    type Message = ();
+
+    fn update(&mut self, (): ()) {}
+
+    fn view(&self, _: &crate::app::Context) -> Vec<crate::surface::Surface<()>> {
+        use crate::Widget;
+
+        vec![crate::surface::window(
+            "main",
+            crate::surface::WindowOptions::default(),
+            code_editor(&self.handle)
+                .show_line_numbers(true)
+                .word_wrap(false)
+                .scroll_insets(self.top_inset, 0.0)
+                .key("editor"),
+        )]
+    }
+}
+
+#[test]
+fn code_editor_gutter_respects_top_inset_and_slides_up_with_scroll() {
+    const TOP_INSET: f32 = 52.0;
+    const WIDTH: f32 = 400.0;
+    const HEIGHT: f32 = 240.0;
+
+    let doc = (0..40)
+        .map(|i| format!("line {i:02} alpha beta"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let handle = CodeEditorHandle::from_str(&doc);
+    let style = Style::new(Choices::default());
+    let (mut typesetter, mut ids) = (Typesetter::default(), Ids::default());
+    let mut fonts = GenerationalFonts {
+        next_id: Cell::new(1),
+        calls: Cell::new(0),
+    };
+    let place = Place {
+        x: 0.0,
+        y: 0.0,
+        width: WIDTH,
+        height: HEIGHT,
+    };
+
+    let mut view: View<()> = code_editor(&handle)
+        .show_line_numbers(true)
+        .word_wrap(false)
+        .scroll_insets(TOP_INSET, 0.0)
+        .into();
+    view.in_style(&style);
+    let mut root = Node::new(view);
+    root.allocate(place, &mut typesetter);
+
+    for scroll_y in [0.0_f32, 20.0, 60.0] {
+        handle.set_scroll_offset(0.0, scroll_y);
+        let edits = draw_code_editor(
+            &mut root,
+            &style,
+            &mut ids,
+            &mut typesetter,
+            &mut fonts,
+            true,
+        );
+        assert_gutter_span_at(
+            &mut root,
+            &edits,
+            &style,
+            place,
+            (TOP_INSET, scroll_y),
+            (&mut ids, &mut typesetter, &mut fonts),
+        );
+    }
+
+    let driver_handle = CodeEditorHandle::from_str(&doc);
+    let mut driver = crate::testing::Driver::with_size(WIDTH, HEIGHT, move |_| GutterDriverHost {
+        handle: driver_handle,
+        top_inset: TOP_INSET,
+    });
+    let (rest_fill, rest_rule) = driver
+        .drawn_code_editor_gutter_of_key("editor")
+        .expect("driver gutter at rest");
+    assert!((rest_fill.y - TOP_INSET).abs() < 0.01 && (rest_rule.y - TOP_INSET).abs() < 0.01);
+    assert!((rest_fill.height - (HEIGHT - TOP_INSET)).abs() < 0.01);
+
+    driver.scroll(20.0);
+    let (mid_fill, mid_rule) = driver
+        .drawn_code_editor_gutter_of_key("editor")
+        .expect("driver gutter scrolled 20");
+    assert!((mid_fill.y - (TOP_INSET - 20.0)).abs() < 0.01);
+    assert!((mid_rule.y - (TOP_INSET - 20.0)).abs() < 0.01);
+
+    driver.scroll(40.0);
+    let (top_fill, top_rule) = driver
+        .drawn_code_editor_gutter_of_key("editor")
+        .expect("driver gutter scrolled 60");
+    assert!(top_fill.y.abs() < 0.01 && top_rule.y.abs() < 0.01);
+    assert!((top_fill.height - HEIGHT).abs() < 0.01);
+}

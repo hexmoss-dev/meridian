@@ -79,10 +79,17 @@ fn gutter_font_sig<M>(
     }
 }
 
+pub(super) fn gutter_vertical_span(metrics: ViewportMetrics, scroll_y: f32) -> (f32, f32) {
+    let top = (metrics.top_inset - scroll_y).max(0.0);
+    let height = (metrics.height - top).max(0.0);
+    (top, height)
+}
+
 fn send_gutter_chrome(
     drawing: &mut Drawing<'_>,
     sent: &mut SentCodeEditor,
     rule_x: f32,
+    (gutter_top, gutter_height): (f32, f32),
     metrics: ViewportMetrics,
     ids: &mut Vec<NodeId>,
 ) {
@@ -91,9 +98,9 @@ fn send_gutter_chrome(
         solid_rect(
             Rect {
                 x: 0.0,
-                y: 0.0,
+                y: gutter_top,
                 width: metrics.gutter_width,
-                height: metrics.height,
+                height: gutter_height,
             },
             0.0,
             alpha(drawing.foreground, GUTTER_FILL_ALPHA),
@@ -104,9 +111,9 @@ fn send_gutter_chrome(
         solid_rect(
             Rect {
                 x: rule_x,
-                y: 0.0,
+                y: gutter_top,
                 width: 1.0,
-                height: metrics.height,
+                height: gutter_height,
             },
             0.0,
             alpha(drawing.foreground, GUTTER_DIVIDER_ALPHA),
@@ -128,7 +135,15 @@ pub(super) fn sync_gutter_layer<M>(
         return;
     }
     let rule_x = (metrics.gutter_width - 1.0).floor();
-    send_gutter_chrome(drawing, sent, rule_x, metrics, ids);
+    let (gutter_top, gutter_height) = gutter_vertical_span(metrics, scroll_y);
+    send_gutter_chrome(
+        drawing,
+        sent,
+        rule_x,
+        (gutter_top, gutter_height),
+        metrics,
+        ids,
+    );
     retain_visible_lines(drawing, &mut sent.gutter_lines, &visible);
     let dim_color = alpha(text_color, GUTTER_DIM_ALPHA);
     let font_sig = gutter_font_sig(editor, metrics, drawing.typesetter);
@@ -173,9 +188,9 @@ pub(super) fn sync_gutter_layer<M>(
         &mut sent.gutter_clip,
         clip_group(Rect {
             x: 0.0,
-            y: 0.0,
+            y: gutter_top,
             width: metrics.gutter_width,
-            height: metrics.height,
+            height: gutter_height,
         }),
     );
     drawing.set_children(clip_id, &mut sent.gutter_clip_children, vec![scroll_id]);

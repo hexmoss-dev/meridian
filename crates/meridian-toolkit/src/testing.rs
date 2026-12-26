@@ -310,6 +310,20 @@ impl<C: Component + 'static> Driver<C> {
             .map(|laid| laid.size)
     }
 
+    /// Drawn line-number gutter `(fill, divider_rule)` rectangles of the
+    /// visible [`CodeEditor`](crate::CodeEditor) keyed `key` (or inside a
+    /// subtree keyed `key`), in surface coordinates.
+    #[must_use]
+    pub fn drawn_code_editor_gutter_of_key(
+        &self,
+        key: impl std::hash::Hash,
+    ) -> Option<(meridian_canvas::Rect, meridian_canvas::Rect)> {
+        let key = Key::of(key);
+        self.surfaces.iter().find_map(|laid| {
+            find_code_editor_gutter_of_key(&laid.root, crate::input::Frame::SURFACE, key, false)
+        })
+    }
+
     /// Opens none of what the component asks to open from here on, as a
     /// session with no app for it, so that what tells so can be tested.
     pub fn open_nothing(&mut self) {
@@ -714,6 +728,42 @@ fn layout_popovers<M>(node: &mut Node<M>, typesetter: &mut Typesetter, ids: &mut
     for child in &mut node.children {
         layout_popovers(child, typesetter, ids);
     }
+}
+
+fn find_code_editor_gutter_of_key<M>(
+    node: &Node<M>,
+    frame: crate::input::Frame,
+    key: Key,
+    in_keyed: bool,
+) -> Option<(meridian_canvas::Rect, meridian_canvas::Rect)> {
+    let here = frame.of(node);
+    let matched = in_keyed || node.key == Some(key);
+    if matched
+        && let Some(editor) = node.sent.code_editor.as_deref()
+        && let Some((fill, rule)) = editor.gutter_rects()
+    {
+        let translate = |mut rect: meridian_canvas::Rect| {
+            rect.x = here.x + rect.x * here.scale;
+            rect.y = here.y + rect.y * here.scale;
+            rect.width *= here.scale;
+            rect.height *= here.scale;
+            rect
+        };
+        return Some((translate(fill), translate(rule)));
+    }
+    for (index, child) in node.children.iter().enumerate() {
+        if !node.shown.shows(child) {
+            continue;
+        }
+        if let Some(found) =
+            find_code_editor_gutter_of_key(child, here.within_child(node, index), key, matched)
+        {
+            return Some(found);
+        }
+    }
+    node.popover.as_ref().and_then(|popover| {
+        find_code_editor_gutter_of_key(&popover.root, crate::input::Frame::SURFACE, key, matched)
+    })
 }
 
 #[cfg(test)]

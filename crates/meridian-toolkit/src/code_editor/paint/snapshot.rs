@@ -8,7 +8,7 @@ use super::{
     MATCH_ACTIVE_BORDER_WIDTH, MATCH_PASSIVE_ALPHA, VisibleMatches,
     chrome::{
         GUTTER_DIM_ALPHA, GUTTER_DIVIDER_ALPHA, GUTTER_FILL_ALPHA, format_line_number,
-        scrollbar_nodes,
+        gutter_vertical_span, scrollbar_nodes,
     },
     clipped_rect, collect_visible_lines, emit_line_boxes, emit_painted_runs,
     emit_painted_underlines, line_selection_slice, solid_rect,
@@ -385,12 +385,13 @@ fn paint_gutter(
     text_color: Color,
     nodes: &mut Vec<NodeData>,
 ) {
+    let (gutter_top, gutter_height) = gutter_vertical_span(metrics, scroll_y);
     nodes.push(solid_rect(
         Rect {
             x: 0.0,
-            y: 0.0,
+            y: gutter_top,
             width: metrics.gutter_width,
-            height: metrics.height,
+            height: gutter_height,
         },
         0.0,
         alpha(foreground, GUTTER_FILL_ALPHA),
@@ -399,9 +400,9 @@ fn paint_gutter(
     nodes.push(solid_rect(
         Rect {
             x: rule_x,
-            y: 0.0,
+            y: gutter_top,
             width: 1.0,
-            height: metrics.height,
+            height: gutter_height,
         },
         0.0,
         alpha(foreground, GUTTER_DIVIDER_ALPHA),
@@ -425,7 +426,7 @@ fn paint_gutter(
     let num_font = layout.font().clone().tabular();
     for &(line_idx, top, _) in line_tops {
         let y = top - scroll_y;
-        if y + metrics.line_height < 0.0 || y > metrics.height {
+        if y + metrics.line_height < gutter_top || y > metrics.height {
             continue;
         }
         let label = (line_idx + 1).to_string();
@@ -465,11 +466,12 @@ fn paint_gutter_fast(
     };
     let mut dim_glyphs = Vec::with_capacity(line_tops.len() * 5);
     let mut active_glyphs = Vec::with_capacity(8);
+    let gutter_top = gutter_vertical_span(metrics, scroll_y).0;
     let y_pad = ((metrics.line_height - digits.height) * 0.5).floor();
     let mut buf = [0_u8; 20];
     for &(line_idx, top, _) in line_tops {
         let y = top - scroll_y;
-        if y + metrics.line_height < 0.0 || y > metrics.height {
+        if y + metrics.line_height < gutter_top || y > metrics.height {
             continue;
         }
         let slice = format_line_number(line_idx + 1, &mut buf);
