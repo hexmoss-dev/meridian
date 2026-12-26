@@ -220,3 +220,25 @@ fn sandboxed_caller_is_denied_lock_and_activity() {
     zbus::block_on(iface.lock(trusted_lock.header())).expect("trusted lock allowed");
     assert_eq!(events_rx.try_recv().ok(), Some(super::Event::Lock));
 }
+
+#[test]
+fn poisoned_mutex_recovers_without_panicking() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let (shared, _events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)), allow_all());
+    let poison_target = Arc::clone(&shared);
+    let _ = std::thread::spawn(move || {
+        let _guard = poison_target.state.lock().unwrap();
+        panic!("poison mutex");
+    })
+    .join();
+
+    let cookie = shared.add(":1.50".to_owned()).expect("add recovers poison");
+    assert!(shared.is_inhibited());
+    shared
+        .remove(cookie, ":1.50")
+        .expect("remove recovers poison");
+    assert!(!shared.is_inhibited());
+    shared.remove_sender(":1.50");
+    shared.prune_senders(&[":1.50".to_owned()]);
+}
