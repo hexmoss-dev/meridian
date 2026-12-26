@@ -12,6 +12,7 @@ use std::{
         unix::{ffi::OsStrExt, net::UnixStream},
     },
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use async_io::Async;
@@ -303,12 +304,18 @@ pub struct Changes {
     socket: PathBuf,
     made: Option<SocketWatch>,
     stage: Stage,
+    retry_delay: Duration,
 }
 
 const WATCH_MASK: inotify::WatchFlags = inotify::WatchFlags::CREATE
     .union(inotify::WatchFlags::MOVED_TO)
+    .union(inotify::WatchFlags::ATTRIB)
     .union(inotify::WatchFlags::DELETE_SELF)
     .union(inotify::WatchFlags::MOVE_SELF);
+// Exponential backoff for reconnecting when tailscaled's socket path already
+// exists (for example after a transient stream close or bind-before-listen race).
+const RETRY_BASE: Duration = Duration::from_millis(100);
+const RETRY_MAX: Duration = Duration::from_secs(5);
 
 struct SocketWatch {
     fd: Async<OwnedFd>,
@@ -339,6 +346,7 @@ fn follow_at(socket: PathBuf) -> Changes {
         socket,
         made,
         stage: Stage::Tell,
+        retry_delay: RETRY_BASE,
     }
 }
 
@@ -480,10 +488,13 @@ impl Changes {
                         watch.poll_socket(&self.socket);
                     }
                     self.stage = match listen(&self.socket).await {
-                        Ok(lines) => Stage::Notices {
-                            lines,
-                            in_head: true,
-                        },
+                        Ok(lines) => {
+                            self.retry_delay = RETRY_BASE;
+                            Stage::Notices {
+                                lines,
+                                in_head: true,
+                            }
+                        }
                         Err(_) => Stage::Gone,
                     };
                 }
@@ -501,16 +512,48 @@ impl Changes {
                 }
                 Stage::Gone => {
                     let made = self.made.as_ref().filter(|watch| watch.wd.is_some())?;
-                    if made.fd.readable().await.is_err() {
-                        self.made = None;
-                        return None;
-                    }
-                    if self
-                        .made
-                        .as_mut()
-                        .is_some_and(|watch| watch.poll_socket(&self.socket))
-                    {
-                        self.stage = Stage::Tell;
+                    if self.socket.symlink_metadata().is_ok() {
+                        let outcome = {
+                            let readable = std::pin::pin!(made.fd.readable());
+                            let retry = async_io::Timer::after(self.retry_delay);
+                            match futures_util::future::select(readable, retry).await {
+                                futures_util::future::Either::Left((ready, _)) => Some(ready),
+                                futures_util::future::Either::Right(_) => None,
+                            }
+                        };
+                        match outcome {
+                            Some(Err(_)) => {
+                                self.made = None;
+                                return None;
+                            }
+                            Some(Ok(())) => {
+                                if self
+                                    .made
+                                    .as_mut()
+                                    .is_some_and(|watch| watch.poll_socket(&self.socket))
+                                {
+                                    self.retry_delay = RETRY_BASE;
+                                    self.stage = Stage::Tell;
+                                }
+                            }
+                            None => {
+                                self.retry_delay = (self.retry_delay * 2).min(RETRY_MAX);
+                                self.stage = Stage::Listen;
+                            }
+                        }
+                    } else {
+                        self.retry_delay = RETRY_BASE;
+                        if made.fd.readable().await.is_err() {
+                            self.made = None;
+                            return None;
+                        }
+                        if self
+                            .made
+                            .as_mut()
+                            .is_some_and(|watch| watch.poll_socket(&self.socket))
+                        {
+                            self.stage = Stage::Tell;
+                        }
                     }
                 }
             }
