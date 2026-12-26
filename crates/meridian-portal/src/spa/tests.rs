@@ -31,3 +31,27 @@ fn metadata_not_aligned_for_what_it_holds_is_left_alone() {
     }
     assert_eq!(room, [0; 8], "a transform one byte in is not written");
 }
+
+#[test]
+fn trigger_done_catches_panics_without_unwinding_across_ffi() {
+    let callback: Box<Box<dyn FnMut()>> = Box::new(Box::new(|| {
+        panic!("simulated callback panic");
+    }));
+    let raw = Box::into_raw(callback);
+    // SAFETY: `raw` points to a valid `Box<dyn FnMut()>` for the duration of the call.
+    unsafe {
+        trigger_done(raw.cast());
+        drop(Box::from_raw(raw));
+    }
+}
+
+#[test]
+fn cursor_has_room_rejects_overflowing_and_short_buffers() {
+    let fixed = size_of::<spa_sys::spa_meta_cursor>() + size_of::<spa_sys::spa_meta_bitmap>();
+    assert!(cursor_has_room(fixed, 0));
+    assert!(cursor_has_room(fixed + 16, 16));
+    assert!(!cursor_has_room(fixed + 15, 16));
+    assert!(!cursor_has_room(fixed.saturating_sub(1), 0));
+    assert!(!cursor_has_room(fixed + 64, usize::MAX));
+    assert!(!cursor_has_room(fixed + 64, usize::MAX - fixed + 1));
+}

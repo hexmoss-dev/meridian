@@ -2,7 +2,7 @@
 //! streams, for an app the user has picked them for.
 
 use meridian_locale::tr;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, future::Future, rc::Rc, time::Duration};
 
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
@@ -63,6 +63,12 @@ const RESTORE_VERSION: u32 = 1;
 /// Caps restored screencast sources per token so a caller cannot feed
 /// unbounded target lists into restore matching.
 const MAX_RESTORE_TARGETS: usize = 32;
+/// Caps concurrent PipeWire streams per session so multi-source sharing
+/// cannot exhaust GPU buffers or file descriptors.
+const MAX_STREAMS_PER_SESSION: usize = 8;
+/// Bounds how long ScreenCast.Start waits for a PipeWire stream to reach
+/// Paused so a stalled graph cannot hang the session indefinitely.
+const STREAM_READY_TIMEOUT: Duration = Duration::from_secs(10);
 type RestoreEntry = (u32, String, String, String);
 
 pub struct ScreenCast {
@@ -474,7 +480,18 @@ impl Recorder {
             let selection = session.selection.borrow();
             (selection.types, selection.multiple, selection.persist_mode)
         };
-        let who = question::app_name(&start.app_id);
+        let mut app_ids = vec![start.app_id.clone()];
+        app_ids.extend(
+            offered
+                .iter()
+                .filter(|target| target.kind == SOURCE_WINDOW)
+                .map(|target| target.subtitle.clone()),
+        );
+        let names = question::app_names(app_ids).await;
+        let who = names
+            .get(&start.app_id)
+            .cloned()
+            .unwrap_or_else(|| tr!("an-application"));
         let text = if session.remote {
             let mut body = match device_names(grant.devices) {
                 Some(devices) => {
@@ -513,7 +530,10 @@ impl Recorder {
             }
         };
         let sources = Sources {
-            offered: offered.iter().map(source).collect(),
+            offered: offered
+                .iter()
+                .map(|target| source(target, &names))
+                .collect(),
             multiple,
             remember: remembering(persist, session.remote),
         };
@@ -568,6 +588,7 @@ impl Recorder {
         if chosen.is_empty() {
             return Ok(Vec::new());
         }
+        validate_stream_count(chosen.len())?;
         let pipewire = self.pipewire().ok_or(Response::Other)?;
         let cursor = match session.selection.borrow().cursor_mode {
             CURSOR_EMBEDDED => CursorMode::Embedded,
@@ -602,12 +623,32 @@ impl Recorder {
             });
         }
         for each in &shared {
-            if !each.stream.ready().await || !valid_stream_node(each.stream.node()) {
+            if !await_stream_ready(each.stream.ready(), STREAM_READY_TIMEOUT).await {
+                tracing::warn!(
+                    "PipeWire stream did not become ready within {STREAM_READY_TIMEOUT:?}"
+                );
+                return Err(Response::Other);
+            }
+            if !valid_stream_node(each.stream.node()) {
                 return Err(Response::Other);
             }
         }
         Ok(shared)
     }
+}
+
+fn validate_stream_count(count: usize) -> Result<(), Response> {
+    if count > MAX_STREAMS_PER_SESSION {
+        tracing::warn!(
+            "requested {count} streams, exceeding per-session limit {MAX_STREAMS_PER_SESSION}"
+        );
+        return Err(Response::Other);
+    }
+    Ok(())
+}
+
+async fn await_stream_ready(ready: impl Future<Output = bool>, timeout: Duration) -> bool {
+    meridian_loop::within(timeout, ready).await.unwrap_or(false)
 }
 
 fn offered(wayland: &Wayland, selection: &Selection) -> Vec<Target> {
@@ -749,9 +790,12 @@ pub fn restore(data: Value<'_>) -> OwnedValue {
     portal::owned((RESTORE_VENDOR, RESTORE_VERSION, data))
 }
 
-fn source(target: &Target) -> Source {
+fn source(target: &Target, names: &HashMap<String, String>) -> Source {
     let subtitle = match target.kind {
-        SOURCE_WINDOW => question::app_name(&target.subtitle),
+        SOURCE_WINDOW => names
+            .get(&target.subtitle)
+            .cloned()
+            .unwrap_or_else(|| target.subtitle.clone()),
         // A screen named by its connector alone needs it only once.
         _ if target.title == target.subtitle => String::new(),
         _ => target.subtitle.clone(),

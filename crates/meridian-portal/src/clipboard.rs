@@ -72,6 +72,9 @@ const MAX_TRANSFERS: usize = 32;
 // Bounds MIME types offered per SetSelection call so a client cannot flood
 // the Wayland data source with arbitrary offers.
 const MAX_MIME_TYPES: usize = 64;
+// Caps each MIME type string so interior NULs or oversized strings cannot break
+// Wayland wire framing.
+const MAX_MIME_TYPE_BYTES: usize = 256;
 // Bounds unclaimed Wayland data offers so abandoned announcements cannot grow unboundedly.
 const MAX_PENDING_OFFERS: usize = 64;
 // Closes unanswered clipboard transfer pipes so local pasting applications
@@ -114,11 +117,12 @@ fn answer(sessions: &Sessions, call: &Call) -> Result<Return, Refusal> {
     match method.as_str() {
         "SetSelection" => call
             .args::<(OwnedObjectPath, Properties)>()
-            .map(|(_, options)| {
-                clipboard.set_selection(
-                    &options::option::<Vec<String>>(&options, "mime_types").unwrap_or_default(),
-                );
-                Return::empty()
+            .and_then(|(_, options)| {
+                let mime_types =
+                    options::option::<Vec<String>>(&options, "mime_types").unwrap_or_default();
+                validate_mime_types(&mime_types)?;
+                clipboard.set_selection(&mime_types);
+                Ok(Return::empty())
             }),
         "SelectionWrite" => call
             .args::<(OwnedObjectPath, u32)>()
@@ -182,6 +186,8 @@ struct Inner {
     source: Option<(u64, ExtDataControlSourceV1)>,
     generation: u64,
     settling: usize,
+    sync_pending: bool,
+    sync_needed: bool,
     transfers: HashMap<u32, PendingTransfer>,
     next_serial: u32,
 }
@@ -219,6 +225,8 @@ impl SharedClipboard {
             source: None,
             generation: 0,
             settling: 0,
+            sync_pending: false,
+            sync_needed: false,
             transfers: HashMap::new(),
             next_serial: 1,
         }));
@@ -380,9 +388,17 @@ impl Inner {
                 self.transfers.remove(&serial);
             }
             Event::Settled => {
-                self.settling -= 1;
-                if self.settling == 0 {
-                    self.announce();
+                if std::mem::take(&mut self.sync_needed) {
+                    let settled = self.hand_on.clone();
+                    self.wayland.sync(Sink::new(move |_| {
+                        let _ = settled.unbounded_send(Event::Settled);
+                    }));
+                } else {
+                    self.sync_pending = false;
+                    self.settling = self.settling.saturating_sub(1);
+                    if self.settling == 0 {
+                        self.announce();
+                    }
                 }
             }
             _ => {}
@@ -456,20 +472,49 @@ impl Inner {
                 let _ = events.unbounded_send(Event::Source(generation, event));
             }),
         );
-        for mime_type in mime_types.iter().take(MAX_MIME_TYPES) {
+        for mime_type in mime_types
+            .iter()
+            .filter(|mime_type| valid_mime_type(mime_type))
+            .take(MAX_MIME_TYPES)
+        {
             source.offer(mime_type.clone());
         }
         device.set_selection(Some(&source));
         self.source = Some((generation, source));
-        self.settling += 1;
-        let settled = self.hand_on.clone();
-        self.wayland.sync(Sink::new(move |_| {
-            let _ = settled.unbounded_send(Event::Settled);
-        }));
+        if self.sync_pending {
+            self.sync_needed = true;
+            self.wayland.flush();
+        } else {
+            self.sync_pending = true;
+            self.settling = self.settling.saturating_add(1);
+            let settled = self.hand_on.clone();
+            self.wayland.sync(Sink::new(move |_| {
+                let _ = settled.unbounded_send(Event::Settled);
+            }));
+        }
     }
 
     fn path(&self) -> OwnedObjectPath {
         OwnedObjectPath::try_from(self.session.clone()).expect("a session is at an object path")
+    }
+}
+
+fn valid_mime_type(mime_type: &str) -> bool {
+    !mime_type.is_empty()
+        && mime_type.len() <= MAX_MIME_TYPE_BYTES
+        && !mime_type
+            .bytes()
+            .any(|byte| byte == 0 || byte.is_ascii_control())
+}
+
+fn validate_mime_types(mime_types: &[String]) -> Result<(), Refusal> {
+    if mime_types
+        .iter()
+        .all(|mime_type| valid_mime_type(mime_type))
+    {
+        Ok(())
+    } else {
+        Err(portal::invalid("invalid clipboard MIME type"))
     }
 }
 

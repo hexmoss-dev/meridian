@@ -15,8 +15,8 @@ use std::{
 };
 
 use pipewire::{
-    spa::{self, sys as spa_sys},
-    stream::Stream,
+    spa::sys as spa_sys,
+    stream::{Stream, StreamRc},
     sys as pw_sys,
 };
 
@@ -222,7 +222,7 @@ impl RawBuffer {
                 image,
             } => (*position, *hotspot, image.as_ref()),
         };
-        if image.is_some_and(|image| size < header + bitmap + image.pixels.len()) {
+        if image.is_some_and(|image| !cursor_has_room(size, image.pixels.len())) {
             return false;
         }
         let point = |(x, y): (i32, i32)| spa_sys::spa_point { x, y };
@@ -336,16 +336,21 @@ pub struct TriggerDone {
     hook: Pin<Box<spa_sys::spa_hook>>,
     _events: Pin<Box<pw_sys::pw_stream_events>>,
     callback: NonNull<Box<dyn FnMut()>>,
+    // Keeps the pw_stream listener list head alive until after `Drop::drop`
+    // unlinks `hook`.
+    _stream: StreamRc,
 }
 
 unsafe extern "C" fn trigger_done(data: *mut c_void) {
-    // SAFETY: the data is the callback, alive until the hook is removed.
-    let callback = unsafe { &mut *data.cast::<Box<dyn FnMut()>>() };
-    callback();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the data is the callback, alive until the hook is removed.
+        let callback = unsafe { &mut *data.cast::<Box<dyn FnMut()>>() };
+        callback();
+    }));
 }
 
 impl TriggerDone {
-    pub fn listen(stream: &Stream, callback: impl FnMut() + 'static) -> Self {
+    pub fn listen(stream: &StreamRc, callback: impl FnMut() + 'static) -> Self {
         // SAFETY: both are plain C structures, valid when zeroed.
         let mut hook: Pin<Box<spa_sys::spa_hook>> = Box::pin(unsafe { std::mem::zeroed() });
         // SAFETY: as above.
@@ -356,7 +361,8 @@ impl TriggerDone {
         let callback: Box<Box<dyn FnMut()>> = Box::new(Box::new(callback));
         let callback = NonNull::from(Box::leak(callback));
         // SAFETY: the hook and the events are pinned, and they and the
-        // callback outlive the listener, which is removed on drop.
+        // callback outlive the listener, which is removed on drop while
+        // `_stream` still keeps the underlying pw_stream alive.
         unsafe {
             pw_sys::pw_stream_add_listener(
                 stream.as_raw_ptr(),
@@ -369,16 +375,27 @@ impl TriggerDone {
             hook,
             _events: events,
             callback,
+            _stream: stream.clone(),
         }
     }
 }
 
 impl Drop for TriggerDone {
     fn drop(&mut self) {
-        spa::utils::hook::remove(*self.hook);
-        // SAFETY: leaked in `listen`, and no longer called once removed.
-        drop(unsafe { Box::from_raw(self.callback.as_ptr()) });
+        // SAFETY: `hook` is pinned and `_stream` keeps the pw_stream alive
+        // until fields drop after `Drop::drop`; `callback` is never called
+        // after unlinking.
+        unsafe {
+            spa_sys::spa_hook_remove(self.hook.as_mut().get_unchecked_mut());
+            drop(Box::from_raw(self.callback.as_ptr()));
+        }
     }
+}
+
+fn cursor_has_room(size: usize, pixel_len: usize) -> bool {
+    let fixed = size_of::<spa_sys::spa_meta_cursor>() + size_of::<spa_sys::spa_meta_bitmap>();
+    size.checked_sub(fixed)
+        .is_some_and(|room| room >= pixel_len)
 }
 
 #[cfg(test)]

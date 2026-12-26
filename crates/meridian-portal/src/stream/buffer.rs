@@ -59,6 +59,10 @@ enum AllocateError {
     ShareTimeline(#[source] std::io::Error),
 }
 
+// Caps accumulated damage rectangles per frame before collapsing to one
+// bounding box so a burst of damage events cannot grow memory unboundedly.
+const MAX_FRAME_DAMAGE: usize = params::DAMAGE_REGIONS * 4;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Damage {
     pub(super) x1: i32,
@@ -68,8 +72,26 @@ pub(super) struct Damage {
 }
 
 impl Damage {
+    pub(super) fn from_rect(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            x1: x,
+            y1: y,
+            x2: x.saturating_add(width.max(0)),
+            y2: y.saturating_add(height.max(0)),
+        }
+    }
+
     pub(super) fn empty(self) -> bool {
         self.x1 >= self.x2 || self.y1 >= self.y2
+    }
+
+    pub(super) fn size(self) -> (u32, u32) {
+        let width = i64::from(self.x2) - i64::from(self.x1);
+        let height = i64::from(self.y2) - i64::from(self.y1);
+        (
+            u32::try_from(width.max(0)).unwrap_or(u32::MAX),
+            u32::try_from(height.max(0)).unwrap_or(u32::MAX),
+        )
     }
 
     pub(super) fn add(&mut self, other: Self) {
@@ -603,12 +625,8 @@ impl Inner {
         let regions: Vec<_> = changed
             .iter()
             .map(|rectangle| {
-                (
-                    rectangle.x1,
-                    rectangle.y1,
-                    (rectangle.x2 - rectangle.x1).unsigned_abs(),
-                    (rectangle.y2 - rectangle.y1).unsigned_abs(),
-                )
+                let (width, height) = rectangle.size();
+                (rectangle.x1, rectangle.y1, width, height)
             })
             .collect();
         raw.set_damage(&regions);
@@ -640,6 +658,21 @@ fn cursor_update(pointer: Option<&Pointer>, sent_image: u64) -> Option<(Cursor<'
         },
         new.then_some(image.serial),
     ))
+}
+pub(super) fn push_damage(damage: &mut Vec<Damage>, rect: Damage) {
+    if rect.empty() {
+        return;
+    }
+    if damage.len() >= MAX_FRAME_DAMAGE {
+        let mut around = Damage::default();
+        for existing in damage.drain(..) {
+            around.add(existing);
+        }
+        around.add(rect);
+        damage.push(around);
+        return;
+    }
+    damage.push(rect);
 }
 
 #[cfg(test)]
