@@ -533,3 +533,17 @@ fn polkitd_restart_cancels_pending_dialogs_and_reregisters() {
     refused_with(&after, CANCELLED);
     wait_until("the dialog gone", || setup.dialogs() == 0);
 }
+
+#[test]
+fn queue_cap_rejects_excess_begin_authentication_requests() {
+    let setup = Setup::start();
+    let mut queued = Vec::new();
+    for index in 0..32 {
+        queued.push(setup.begin(&format!("cookie-{index}")));
+    }
+    setup.wait_dialog();
+
+    let overflow = setup.begin("cookie-overflow");
+    refused_with(&overflow, "org.freedesktop.PolicyKit1.Error.Failed");
+    drop(queued);
+}

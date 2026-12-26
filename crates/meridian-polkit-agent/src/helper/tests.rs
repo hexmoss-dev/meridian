@@ -114,6 +114,15 @@ fn escapes_are_undone() {
 }
 
 #[test]
+fn said_parse_requires_exact_success_and_unescape_rejects_overflow_octal() {
+    assert_eq!(Said::parse("SUCCESS"), Said::Done(true));
+    assert_eq!(Said::parse("SUCCESS\r"), Said::Done(true));
+    assert_eq!(Said::parse("SUCCESS_ERROR"), Said::Done(false));
+    assert_eq!(Said::parse("SUCCESSFUL"), Said::Done(false));
+    assert_eq!(unescape(r"\441"), "\u{FFFD}");
+}
+
+#[test]
 fn helper_path_prefers_override_then_existing_fallback() {
     let dir = tempfile::tempdir().expect("tempdir");
     let missing = dir.path().join("missing");

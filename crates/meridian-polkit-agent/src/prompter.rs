@@ -55,6 +55,10 @@ const MAX_WAITING: usize = 32;
 const MAX_WAITING_PER_SENDER: usize = 4;
 // Caps cached caller authorization entries across transient bus connections.
 const MAX_CACHED_CALLERS: usize = 256;
+// Caps concurrent D-Bus calls dispatched across all callers and per sender so
+// unauthorized floods cannot starve or head-of-line block legitimate prompts.
+const MAX_IN_FLIGHT_CALLS: usize = 64;
+const MAX_IN_FLIGHT_PER_SENDER: usize = 8;
 // A caller holding the screen after BeginPrompting has no dialog on screen
 // for the user to dismiss, so reclaim the lock if PerformPrompt does not arrive.
 const PERFORM_WITHIN: Duration = Duration::from_secs(5);
@@ -77,12 +81,18 @@ struct Callback {
 
 struct Active {
     callback: Callback,
-    exchange: Exchange,
+    exchange: Option<Exchange>,
     received: bool,
     ready: bool,
     properties: Properties,
     dialog: Option<Rc<Dialog>>,
     idle_timeout: Option<meridian_loop::Task>,
+}
+
+#[derive(Default)]
+struct PendingCalls {
+    total: usize,
+    per_sender: HashMap<String, VecDeque<Message>>,
 }
 
 pub struct Prompter {
@@ -153,6 +163,7 @@ struct Shared {
     active: RefCell<Option<Active>>,
     readying: RefCell<HashMap<NonZeroU32, Callback>>,
     callers: RefCell<Callers>,
+    pending_calls: RefCell<PendingCalls>,
 }
 
 impl Prompter {
@@ -187,6 +198,7 @@ impl Prompter {
             active: RefCell::default(),
             readying: RefCell::default(),
             callers: RefCell::default(),
+            pending_calls: RefCell::default(),
         });
         shared.tasks.borrow_mut().extend([
             meridian_loop::Task::start(sending),
@@ -235,7 +247,7 @@ async fn answer(shared: Weak<Shared>, mut calls: MessageStream) {
             continue;
         };
         match message.message_type() {
-            zbus::message::Type::MethodCall => shared.call(&message).await,
+            zbus::message::Type::MethodCall => shared.enqueue_call(message),
             zbus::message::Type::MethodReturn | zbus::message::Type::Error => {
                 shared.replied(&message);
             }
@@ -315,6 +327,74 @@ impl Shared {
             self.stop(&callback, false);
         }
     }
+
+    fn enqueue_call(self: &Rc<Self>, message: Message) {
+        let sender = message
+            .header()
+            .sender()
+            .map(|name| name.as_str().to_owned())
+            .unwrap_or_default();
+        let start_worker = {
+            let mut pending = self.pending_calls.borrow_mut();
+            if pending.total >= MAX_IN_FLIGHT_CALLS
+                || pending
+                    .per_sender
+                    .get(&sender)
+                    .is_some_and(|queue| queue.len() >= MAX_IN_FLIGHT_PER_SENDER)
+            {
+                drop(pending);
+                self.outbox.reply(
+                    &message,
+                    Err((
+                        bus::error::LIMITS_EXCEEDED,
+                        "too many concurrent prompter calls".to_owned(),
+                    )),
+                );
+                return;
+            }
+            let start = !pending.per_sender.contains_key(&sender);
+            pending
+                .per_sender
+                .entry(sender.clone())
+                .or_default()
+                .push_back(message);
+            pending.total += 1;
+            start
+        };
+        if !start_worker {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        meridian_loop::spawn(async move {
+            loop {
+                let next = {
+                    let Some(shared) = weak.upgrade() else {
+                        return;
+                    };
+                    let mut pending = shared.pending_calls.borrow_mut();
+                    let next = pending
+                        .per_sender
+                        .get_mut(&sender)
+                        .and_then(VecDeque::pop_front);
+                    if next.is_none() {
+                        pending.per_sender.remove(&sender);
+                        return;
+                    }
+                    next
+                };
+                let Some(call) = next else {
+                    return;
+                };
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                shared.call(&call).await;
+                let mut pending = shared.pending_calls.borrow_mut();
+                pending.total = pending.total.saturating_sub(1);
+            }
+        });
+    }
+
     async fn call(self: &Rc<Self>, call: &Message) {
         if let Some(answer) = bus::standard(call, PATH, INTROSPECTION) {
             self.outbox.reply(call, answer);
@@ -408,6 +488,7 @@ impl Shared {
                 let (object_path, kind, changed, text) =
                     bus::args::<(OwnedObjectPath, String, bus::Properties, String)>(call)?;
                 self.perform(&callback_of(object_path), &kind, changed, &text)
+                    .await
             }
             "StopPrompting" => {
                 let (object_path,) = bus::args::<(OwnedObjectPath,)>(call)?;
@@ -477,7 +558,7 @@ impl Shared {
         Ok(())
     }
 
-    fn perform(
+    async fn perform(
         self: &Rc<Self>,
         callback: &Callback,
         kind: &str,
@@ -489,6 +570,34 @@ impl Shared {
             "confirm" => Kind::Confirm,
             other => return Err((INVALID_ARGS, format!("no prompt type {other}"))),
         };
+        let (mut exchange, was_received) = {
+            let mut active = self.active.borrow_mut();
+            let Some(active) = active
+                .as_mut()
+                .filter(|active| active.callback == *callback)
+            else {
+                return Err((FAILED, "not begun prompting for this callback".to_owned()));
+            };
+            if !active.ready {
+                return Err((
+                    FAILED,
+                    "already performing a prompt for this callback".to_owned(),
+                ));
+            }
+            let Some(exchange) = active.exchange.take() else {
+                return Err((FAILED, "prompt exchange is still initializing".to_owned()));
+            };
+            active.ready = false;
+            active.idle_timeout = None;
+            (exchange, active.received)
+        };
+        let text = text.to_owned();
+        let (exchange, outcome) = meridian_loop::off_thread(move || {
+            let outcome = exchange.receive(&text);
+            (exchange, outcome)
+        })
+        .await
+        .map_err(|_| (FAILED, "secret exchange task failed".to_owned()))?;
         let mut active = self.active.borrow_mut();
         let Some(active) = active
             .as_mut()
@@ -496,19 +605,18 @@ impl Shared {
         else {
             return Err((FAILED, "not begun prompting for this callback".to_owned()));
         };
-        if !active.ready {
-            return Err((
-                FAILED,
-                "already performing a prompt for this callback".to_owned(),
-            ));
+        active.exchange = Some(exchange);
+        if let Err(error) = outcome {
+            active.ready = true;
+            let within = if was_received {
+                FOLLOW_UP_WITHIN
+            } else {
+                PERFORM_WITHIN
+            };
+            active.idle_timeout = Some(self.arm_idle_timeout(callback.clone(), within));
+            return Err((INVALID_ARGS, format!("invalid secret exchange: {error}")));
         }
-        active
-            .exchange
-            .receive(text)
-            .map_err(|error| (INVALID_ARGS, format!("invalid secret exchange: {error}")))?;
         active.received = true;
-        active.ready = false;
-        active.idle_timeout = None;
         active.properties.update(changed);
         let dialog = active.dialog.get_or_insert_with(|| {
             let (weak, given_up) = (Rc::downgrade(self), Rc::downgrade(self));
@@ -564,10 +672,13 @@ impl Shared {
             else {
                 return;
             };
+            let Some(exchange) = active.exchange.as_ref() else {
+                return;
+            };
             let (text, within) = if active.received {
-                (active.exchange.send(secret), FOLLOW_UP_WITHIN)
+                (exchange.send(secret), FOLLOW_UP_WITHIN)
             } else {
-                (Ok(active.exchange.begin()), PERFORM_WITHIN)
+                (Ok(exchange.begin()), PERFORM_WITHIN)
             };
             active.ready = true;
             active.idle_timeout = Some(self.arm_idle_timeout(callback.clone(), within));
@@ -634,14 +745,36 @@ impl Shared {
         };
         self.active.replace(Some(Active {
             callback: callback.clone(),
-            exchange: Exchange::new(),
+            exchange: None,
             received: false,
             ready: false,
             properties: Properties::default(),
             dialog: None,
             idle_timeout: None,
         }));
-        self.send_ready(&callback, "", None, &bus::Properties::new());
+        let weak = Rc::downgrade(self);
+        meridian_loop::spawn(async move {
+            let exchange = meridian_loop::off_thread(Exchange::new).await.ok();
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let Some(exchange) = exchange else {
+                shared.stop(&callback, true);
+                return;
+            };
+            let still_active = {
+                let mut active = shared.active.borrow_mut();
+                if let Some(active) = active.as_mut().filter(|a| a.callback == callback) {
+                    active.exchange = Some(exchange);
+                    true
+                } else {
+                    false
+                }
+            };
+            if still_active {
+                shared.send_ready(&callback, "", None, &bus::Properties::new());
+            }
+        });
     }
 
     fn arm_idle_timeout(
