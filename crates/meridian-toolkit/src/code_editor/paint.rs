@@ -93,6 +93,17 @@ impl SentCodeEditor {
         }
         ids
     }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn gutter_rects(&self) -> Option<(Rect, Rect)> {
+        let (_, NodeData::Rectangle(fill)) = self.gutter_fill.as_ref()? else {
+            return None;
+        };
+        let (_, NodeData::Rectangle(rule)) = self.gutter_rule.as_ref()? else {
+            return None;
+        };
+        Some((fill.rect, rule.rect))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
