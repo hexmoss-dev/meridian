@@ -17,6 +17,11 @@ use reis::{
     handshake::EiHandshaker,
 };
 
+/// Maximum concurrent touch contacts kept by one EIS sender: matches reis's
+/// 16-touch server ceiling so excess slots neither grow `touches` unboundedly
+/// nor disconnect the EIS session with `TooManyTouches`.
+const MAX_ACTIVE_TOUCHES: usize = 16;
+
 /// Why what the EIS server sent over the connection could not be handled.
 #[derive(Debug, thiserror::Error)]
 pub enum DispatchError {
@@ -107,13 +112,15 @@ impl Sender {
             match event {
                 EiEvent::SeatAdded(added) => added.seat.bind_capabilities(BitFlags::all()),
                 EiEvent::DeviceResumed(device) => {
-                    self.sequence += 1;
+                    self.sequence = self.sequence.wrapping_add(1);
                     let serial = self.serial();
                     device
                         .device
                         .device()
                         .start_emulating(serial, self.sequence);
-                    self.devices.push(device.device);
+                    if !self.devices.contains(&device.device) {
+                        self.devices.push(device.device);
+                    }
                     resumed = true;
                 }
                 EiEvent::DevicePaused(paused) => self.forget(&paused.device),
@@ -207,6 +214,9 @@ impl Sender {
         if self.touches.contains_key(&slot) {
             return true;
         }
+        if self.touches.len() >= MAX_ACTIVE_TOUCHES {
+            return false;
+        }
         let Some((device, area)) = self.mapped(DeviceCapability::Touch, mapping) else {
             return false;
         };
@@ -214,6 +224,9 @@ impl Sender {
             return false;
         };
         let (x, y) = position(area);
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
         touchscreen.down(slot, x, y);
         self.frame(device);
         let device = device.clone();
@@ -235,6 +248,9 @@ impl Sender {
             )
         {
             let (x, y) = position(area);
+            if !x.is_finite() || !y.is_finite() {
+                return;
+            }
             touchscreen.motion(slot, x, y);
             self.frame(device);
         }
