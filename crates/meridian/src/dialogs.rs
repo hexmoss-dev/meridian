@@ -57,9 +57,68 @@ impl State {
         let dialog = self
             .shell
             .window(id)
-            .filter(|window| window.mapped && window.modal())?;
+            .filter(|window| window.mapped && !window.minimized && window.modal())?;
         let parent = self.shell.window_by_surface(&dialog.parent()?)?;
-        parent.mapped.then_some(parent.id)
+        (parent.mapped && !parent.minimized).then_some(parent.id)
+    }
+
+    pub(crate) fn modal_root(&self, mut id: WindowId) -> WindowId {
+        for _ in 0..self.shell.windows.len() {
+            let Some(parent) = self
+                .shell
+                .window(id)
+                .filter(|window| window.mapped && window.modal())
+                .and_then(Window::parent)
+                .and_then(|surface| self.shell.window_by_surface(&surface))
+                .filter(|parent| parent.mapped)
+                .map(|parent| parent.id)
+            else {
+                break;
+            };
+            id = parent;
+        }
+        id
+    }
+
+    pub(crate) fn modal_family(&self, root: WindowId) -> Vec<WindowId> {
+        let mut family = vec![root];
+        while let Some(child) = self.shell.windows.iter().find(|window| {
+            window.mapped
+                && window.modal()
+                && !family.contains(&window.id)
+                && window
+                    .parent()
+                    .and_then(|parent| self.shell.window_by_surface(&parent))
+                    .is_some_and(|parent| family.contains(&parent.id))
+        }) {
+            family.push(child.id);
+        }
+        family
+    }
+
+    pub(crate) fn dialog_modal_changed(&mut self, toplevel: &crate::xdg::Toplevel) {
+        let Some(id) = self
+            .shell
+            .window_by_surface(toplevel.wl_surface())
+            .map(|window| window.id)
+        else {
+            return;
+        };
+        if self.sync_window_capabilities(id)
+            && let Some(window) = self.shell.window(id).filter(|window| window.configured())
+        {
+            window.configure();
+        }
+        if !self.shell.window(id).is_some_and(|window| window.mapped) {
+            return;
+        }
+        self.attach_dialogs();
+        if let Some(parent) = self.attached_to(id)
+            && self.focused() == Some(parent)
+        {
+            self.focus(Some(id));
+        }
+        self.queue_frame();
     }
 
     pub(crate) fn place_over(&self, dialog: &Window, parent: &Window) -> Point<i32, Logical> {

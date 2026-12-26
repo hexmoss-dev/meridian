@@ -372,19 +372,59 @@ impl State {
         windows: Vec<(WindowId, Rectangle<i32, Logical>)>,
         area: Rectangle<i32, Logical>,
     ) -> (Vec<Spread>, Vec<Spread>) {
-        let (dialogs, windows): (Vec<_>, Vec<_>) = windows
+        let (dialogs, mut base): (Vec<_>, Vec<_>) = windows
             .into_iter()
             .partition(|&(id, _)| self.attached_to(id).is_some());
-        let placed = lay_out(&windows, area);
-        let over_parents = dialogs
-            .into_iter()
-            .filter_map(|(id, dialog)| {
-                let parent = self.attached_to(id)?;
-                let (_, placed, row) = placed.iter().find(|(placed, ..)| *placed == parent)?;
-                let real = self.shell.window(parent)?.frame();
-                Some((id, over_placed_parent(dialog, real, *placed), *row))
-            })
-            .collect();
+        let all_ids: Vec<WindowId> = base.iter().chain(&dialogs).map(|&(id, _)| id).collect();
+        let mut attached = Vec::new();
+        for entry in dialogs {
+            let mut ancestor = self.attached_to(entry.0);
+            let mut has_base = false;
+            for _ in 0..all_ids.len() {
+                let Some(parent) = ancestor else {
+                    break;
+                };
+                if base.iter().any(|&(id, _)| id == parent) {
+                    has_base = true;
+                    break;
+                }
+                if !all_ids.contains(&parent) {
+                    break;
+                }
+                ancestor = self.attached_to(parent);
+            }
+            if has_base {
+                attached.push(entry);
+            } else {
+                base.push(entry);
+            }
+        }
+        let placed = lay_out(&base, area);
+        let mut over_parents: Vec<Spread> = Vec::with_capacity(attached.len());
+        let mut remaining = attached;
+        while !remaining.is_empty() {
+            let before = remaining.len();
+            let mut next = Vec::new();
+            for (id, dialog) in remaining {
+                let parent_placed = self.attached_to(id).and_then(|parent| {
+                    let (_, rect, row) = placed
+                        .iter()
+                        .chain(&over_parents)
+                        .find(|(placed_id, ..)| *placed_id == parent)?;
+                    let real = self.shell.window(parent)?.frame();
+                    Some((over_placed_parent(dialog, real, *rect), *row))
+                });
+                if let Some((rect, row)) = parent_placed {
+                    over_parents.push((id, rect, row));
+                } else {
+                    next.push((id, dialog));
+                }
+            }
+            if next.len() == before {
+                break;
+            }
+            remaining = next;
+        }
         (placed, over_parents)
     }
 

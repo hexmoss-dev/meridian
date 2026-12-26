@@ -89,17 +89,28 @@ impl State {
     }
 
     pub(super) fn unminimize(&mut self, id: WindowId) {
+        let root = self.modal_root(id);
+        let members = self.modal_family(root);
+        let mut restored = false;
+        for member in members {
+            restored |= self.unminimize_one(member);
+        }
+        if restored {
+            self.tidy_workspaces();
+        }
+    }
+
+    fn unminimize_one(&mut self, id: WindowId) -> bool {
         self.forget_hidden_window(id);
         if !self.shell.window(id).is_some_and(|window| window.minimized) {
-            return;
+            return false;
         }
         if self.turn_back(id) {
             if let Some(window) = self.shell.window_mut(id) {
                 window.minimized = false;
                 window.sync_x11_hidden();
             }
-            self.tidy_workspaces();
-            return;
+            return true;
         }
         let now = Instant::now();
         let (from, lamp) = match self.shell.window(id) {
@@ -118,7 +129,7 @@ impl State {
             window.lamp = lamp.filter(|_| motion.is_some());
             window.set_out(motion.as_ref());
         }
-        self.tidy_workspaces();
+        true
     }
 
     fn lamp(&mut self, id: WindowId) -> Option<Lamp> {
@@ -161,20 +172,43 @@ impl State {
             self.unminimize(id);
             return;
         }
-        let Some(window) = self.shell.window(id) else {
+        let root = self.modal_root(id);
+        let members = self.modal_family(root);
+        let mut minimized_any = false;
+        let mut focused_member = None;
+        for member in members.into_iter().rev() {
+            if self.minimize_one(member) {
+                minimized_any = true;
+                if self.focused() == Some(member) {
+                    focused_member = Some(member);
+                }
+            }
+        }
+        if !minimized_any {
             return;
+        }
+        if let Some(focused) = focused_member {
+            self.set_activated(focused, false);
+            self.focus_front();
+        }
+        self.tidy_workspaces();
+    }
+
+    fn minimize_one(&mut self, id: WindowId) -> bool {
+        let Some(window) = self.shell.window(id) else {
+            return false;
         };
         if !window.mapped || window.minimized {
-            return;
+            return false;
         }
         self.cancel_window_grabs(id);
         let Some(window) = self.shell.window(id) else {
-            return;
+            return false;
         };
         let surface = window.wl_surface().clone();
         self.dismiss_popups_of(&surface);
         let Some(window) = self.shell.window(id) else {
-            return;
+            return false;
         };
         let from = window.drawn().then(|| window.pose(Instant::now()));
         self.take_preview(id);
@@ -194,19 +228,14 @@ impl State {
             }
         }
         let Some(window) = self.shell.window_mut(id) else {
-            return;
+            return false;
         };
         window.minimized = true;
         window.sync_x11_hidden();
         self.overview_forget(id);
-        let was_focused = self.focused() == Some(id);
         self.shell.focus_order.retain(|&other| other != id);
         self.shell.focus_order.push(id);
-        if was_focused {
-            self.set_activated(id, false);
-            self.focus_front();
-        }
-        self.tidy_workspaces();
+        true
     }
 
     pub(crate) fn reshape(&mut self, id: WindowId) {

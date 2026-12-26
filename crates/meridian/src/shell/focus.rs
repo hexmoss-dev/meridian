@@ -147,12 +147,17 @@ impl State {
         self.fetch_minimized(id);
         self.show_workspace_of(id);
         self.heed(id);
+        let restoring = self.shell.window(id).is_some_and(|window| window.minimized);
         // Bounded, should parents ever be set in a loop.
         for _ in 0..self.shell.windows.len() {
-            let Some(dialog) = self.shell.modal_child(id) else {
+            let dialog = if restoring {
+                self.shell.modal_child_any(id)
+            } else {
+                self.shell.modal_child(id)
+            };
+            let Some(dialog) = dialog else {
                 break;
             };
-            self.unminimize(id);
             id = dialog;
             self.heed(id);
         }
