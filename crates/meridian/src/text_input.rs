@@ -15,7 +15,9 @@ use method::Method;
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{
     ChangeCause, ContentHint, ContentPurpose,
 };
-use wayland_server::{DisplayHandle, Resource, backend::ObjectId, protocol::wl_surface::WlSurface};
+use wayland_server::{
+    Client, DisplayHandle, Resource, backend::ObjectId, protocol::wl_surface::WlSurface,
+};
 
 use crate::{
     compositor::{client_scale_of, from_client_rect},
@@ -24,6 +26,14 @@ use crate::{
 };
 
 pub use method::Popup;
+
+// Caps text-input objects per client and globally so focus scans stay bounded.
+pub(super) const MAX_FIELDS_PER_CLIENT: usize = 32;
+pub(super) const MAX_FIELDS: usize = 256;
+// Caps active candidate/input-method popup surfaces on the active method.
+pub(super) const MAX_INPUT_POPUPS: usize = 16;
+// Caps action entries in text-input-v3 SetAvailableActions.
+pub(super) const MAX_AVAILABLE_ACTIONS: usize = 64;
 
 /// The text fields of every app, and the input method.
 #[derive(Debug, Default)]
@@ -42,6 +52,16 @@ pub fn create_globals(display: &DisplayHandle) {
 }
 
 impl TextInput {
+    pub(super) fn can_register_field(&self, client: &Client) -> bool {
+        crate::selection::within_client_limits(
+            &self.fields,
+            client,
+            MAX_FIELDS_PER_CLIENT,
+            MAX_FIELDS,
+            |field| field.object.client(),
+        )
+    }
+
     fn field(&self, id: &ObjectId) -> Option<&Field> {
         self.fields.iter().find(|field| field.object.id() == *id)
     }
@@ -103,6 +123,13 @@ impl Object {
         match self {
             Self::V3(object) => object.id(),
             Self::V1(object) => object.id(),
+        }
+    }
+
+    fn client(&self) -> Option<Client> {
+        match self {
+            Self::V3(object) => object.client(),
+            Self::V1(object) => object.client(),
         }
     }
 
@@ -386,3 +413,6 @@ impl Field {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

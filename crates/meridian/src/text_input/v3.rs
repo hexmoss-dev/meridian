@@ -45,7 +45,7 @@ impl Requests<ZwpTextInputManagerV3> for Manager {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         _resource: &ZwpTextInputManagerV3,
         request: zwp_text_input_manager_v3::Request,
         _display: &DisplayHandle,
@@ -55,6 +55,14 @@ impl Requests<ZwpTextInputManagerV3> for Manager {
             return;
         };
         let object = data_init.init(id, FieldData);
+        if !state.shell.text_input.can_register_field(client) {
+            tracing::warn!(
+                per_client = super::MAX_FIELDS_PER_CLIENT,
+                total = super::MAX_FIELDS,
+                "text-input-v3 field limit reached"
+            );
+            return;
+        }
         let field = Field::new(Object::V3(object));
         if let Some(focus) = &state.shell.text_input.focus {
             field.enter(focus);
@@ -116,21 +124,31 @@ impl Requests<ZwpTextInputV3> for FieldData {
                 state.field_committed(&id);
             }
             zwp_text_input_v3::Request::SetAvailableActions { available_actions } => {
-                let actions: Vec<u32> = available_actions
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|bytes| u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-                    .collect();
-                let repeated = actions
-                    .iter()
-                    .enumerate()
-                    .any(|(at, action)| actions[..at].contains(action));
-                if actions.contains(&0) || repeated {
+                let chunks = available_actions.as_chunks::<4>().0;
+                if chunks.len() > super::MAX_AVAILABLE_ACTIONS {
                     resource.post_error(
                         zwp_text_input_v3::Error::InvalidAction,
-                        format!("actions none or repeated: {actions:?}"),
+                        format!(
+                            "too many available actions: {} exceeds {}",
+                            chunks.len(),
+                            super::MAX_AVAILABLE_ACTIONS
+                        ),
                     );
+                    return;
+                }
+                let mut seen = foldhash::HashSet::with_capacity_and_hasher(
+                    chunks.len(),
+                    foldhash::fast::RandomState::default(),
+                );
+                for bytes in chunks {
+                    let action = u32::from_ne_bytes(*bytes);
+                    if action == 0 || !seen.insert(action) {
+                        resource.post_error(
+                            zwp_text_input_v3::Error::InvalidAction,
+                            format!("action none or repeated: {action}"),
+                        );
+                        return;
+                    }
                 }
             }
             _ => {}

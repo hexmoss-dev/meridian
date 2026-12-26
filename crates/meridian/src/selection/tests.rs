@@ -18,6 +18,12 @@ use wayland_client::{
         wl_seat::WlSeat,
     },
 };
+use wayland_protocols::ext::data_control::v1::client::{
+    ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
+    ext_data_control_manager_v1::ExtDataControlManagerV1,
+    ext_data_control_offer_v1::ExtDataControlOfferV1,
+    ext_data_control_source_v1::{self, ExtDataControlSourceV1},
+};
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
     zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
@@ -73,7 +79,40 @@ noop_selection_dispatch!(
     WlDataOffer,
     ZwpPrimarySelectionDeviceManagerV1,
     ZwpPrimarySelectionOfferV1,
+    ExtDataControlManagerV1,
+    ExtDataControlOfferV1,
 );
+
+impl Dispatch<ExtDataControlDeviceV1, ()> for SelectionClientData {
+    fn event(
+        _: &mut Self,
+        _: &ExtDataControlDeviceV1,
+        _: ext_data_control_device_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    event_created_child!(SelectionClientData, ExtDataControlDeviceV1, [
+        ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ExtDataControlOfferV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtDataControlSourceV1, ()> for SelectionClientData {
+    fn event(
+        data: &mut Self,
+        _: &ExtDataControlSourceV1,
+        event: ext_data_control_source_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, ext_data_control_source_v1::Event::Cancelled) {
+            data.cancelled += 1;
+        }
+    }
+}
 
 impl Dispatch<WlDataDevice, ()> for SelectionClientData {
     fn event(
@@ -387,4 +426,70 @@ fn data_devices_are_capped_per_client_and_globally() {
 #[test]
 fn primary_devices_are_capped_per_client_and_globally() {
     assert_device_caps::<PrimaryPeer>();
+}
+
+struct ExtControlPeer {
+    queue: EventQueue<SelectionClientData>,
+    data: SelectionClientData,
+    seat: WlSeat,
+    manager: ExtDataControlManagerV1,
+}
+
+impl DeviceKind for ExtControlPeer {
+    type Device = ExtDataControlDeviceV1;
+    type Source = ExtDataControlSourceV1;
+
+    fn connect(stream: UnixStream) -> Self {
+        let conn = Connection::from_socket(stream).expect("connect");
+        let (globals, mut queue) = registry_queue_init::<SelectionClientData>(&conn).expect("init");
+        let qh = queue.handle();
+        let seat: WlSeat = globals.bind(&qh, 1..=9, ()).expect("seat");
+        let manager: ExtDataControlManagerV1 =
+            globals.bind(&qh, 1..=1, ()).expect("ext data control");
+        let mut data = SelectionClientData::default();
+        queue.roundtrip(&mut data).expect("bind");
+        Self {
+            queue,
+            data,
+            seat,
+            manager,
+        }
+    }
+
+    fn bind_many(&mut self, count: usize) -> Vec<Self::Device> {
+        let qh = self.queue.handle();
+        let devices: Vec<_> = (0..count)
+            .map(|_| self.manager.get_data_device(&self.seat, &qh, ()))
+            .collect();
+        self.roundtrip("bind control devices");
+        devices
+    }
+
+    fn set_empty_selection(&mut self, device: &Self::Device) -> Self::Source {
+        let source = self.manager.create_data_source(&self.queue.handle(), ());
+        device.set_selection(Some(&source));
+        self.roundtrip("set control selection");
+        source
+    }
+
+    fn destroy_device(device: Self::Device) {
+        device.destroy();
+    }
+
+    fn roundtrip(&mut self, label: &str) {
+        self.queue.roundtrip(&mut self.data).expect(label);
+    }
+
+    fn cancelled(&self) -> usize {
+        self.data.cancelled
+    }
+
+    fn tracked_len(state: &State) -> usize {
+        state.selections.controls.len()
+    }
+}
+
+#[test]
+fn control_devices_are_capped_per_client_and_globally() {
+    assert_device_caps::<ExtControlPeer>();
 }

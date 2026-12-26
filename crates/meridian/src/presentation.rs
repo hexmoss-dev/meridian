@@ -1,7 +1,7 @@
 //! presentation-time: when what a surface committed was shown, told to the
 //! clients that ask, as the display flips to the frame that holds it.
 
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use wayland_server::{
     Client, DataInit, DisplayHandle, New, Resource, Weak, backend::ObjectId,
@@ -40,7 +40,7 @@ pub enum Refresh {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Feedbacks(Vec<WpPresentationFeedback>);
+pub(crate) struct Feedbacks(VecDeque<WpPresentationFeedback>);
 
 impl Cacheable for Feedbacks {
     fn commit(&mut self) -> Self {
@@ -218,6 +218,9 @@ impl Binds<WpPresentation> for Presentation {
     }
 }
 
+// Covers deep swapchains while bounding pending presentation callbacks per surface.
+const MAX_PENDING_FEEDBACKS: usize = 64;
+
 impl Requests<WpPresentation> for Presentation {
     fn request(
         &self,
@@ -232,14 +235,22 @@ impl Requests<WpPresentation> for Presentation {
             return;
         };
         let feedback = data_init.init(callback, Asked);
-        with_states(&surface, |states| {
-            states
-                .cached_state
-                .get::<Feedbacks>()
-                .pending()
-                .0
-                .push(feedback);
+        // Evict the oldest initialized feedback because sending a destructor event on
+        // the new callback inside its request precedes wayland-backend object registration.
+        let evicted = with_states(&surface, |states| {
+            let mut feedbacks = states.cached_state.get::<Feedbacks>();
+            let pending = &mut feedbacks.pending().0;
+            let evicted = if pending.len() >= MAX_PENDING_FEEDBACKS {
+                pending.pop_front()
+            } else {
+                None
+            };
+            pending.push_back(feedback);
+            evicted
         });
+        if let Some(evicted) = evicted {
+            evicted.discarded();
+        }
     }
 }
 

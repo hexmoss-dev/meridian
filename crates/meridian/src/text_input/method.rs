@@ -281,6 +281,13 @@ impl Requests<ZwpInputMethodV2> for MethodData {
             }
             zwp_input_method_v2::Request::GetInputPopupSurface { id, surface } => {
                 let role = data_init.init(id, PopupData);
+                if method.popups.len() >= super::MAX_INPUT_POPUPS {
+                    tracing::warn!(
+                        limit = super::MAX_INPUT_POPUPS,
+                        "input method popup limit reached"
+                    );
+                    return;
+                }
                 if compositor::give_role(&surface, Role::InputPopup).is_err()
                     && compositor::get_role(&surface) != Some(Role::InputPopup)
                 {
