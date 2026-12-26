@@ -194,7 +194,8 @@ impl VideoDecoder {
             setup.signal,
             OUTPUTS + setup.reorder_depth,
         )?;
-        let bitstream_size = largest.next_multiple_of(4096) + 4096;
+        let bitstream_size = checked_bitstream_size(largest, setup.capabilities.alignment)
+            .ok_or(GpuError::NoMemory("the bitstream buffer"))?;
         let bitstream = Bitstream::new(gpu, bitstream_size, setup.profile)?;
         let decoding_commands = Commands::new(gpu, decoding.family)?;
         let copying_commands = Commands::new(gpu, gpu.family)?;
@@ -575,9 +576,13 @@ impl VideoDecoder {
                 .image_view_binding(apart.view),
             None => resources[slot],
         };
+        let src_buffer_range = (bytes as u64)
+            .checked_next_multiple_of(self.alignment)
+            .filter(|&range| range <= self.bitstream.size as u64)
+            .ok_or(GpuError::NoMemory("the bitstream range"))?;
         let decode = vk::VideoDecodeInfoKHR::default()
             .src_buffer(self.bitstream.buffer)
-            .src_buffer_range((bytes as u64).next_multiple_of(self.alignment))
+            .src_buffer_range(src_buffer_range)
             .dst_picture_resource(destination)
             .setup_reference_slot(setup)
             .reference_slots(read_slots)
@@ -735,6 +740,11 @@ impl ReorderQueue {
             out.push_back((slot, number));
         }
     }
+}
+
+fn checked_bitstream_size(largest: usize, alignment: u64) -> Option<usize> {
+    let align = usize::try_from(alignment).ok()?.max(4096);
+    largest.checked_next_multiple_of(align)?.checked_add(align)
 }
 
 #[cfg(test)]

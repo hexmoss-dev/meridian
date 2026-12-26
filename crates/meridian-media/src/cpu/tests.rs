@@ -120,3 +120,15 @@ fn vp9_software_fallback_encodes_and_emits_vpcc_config() {
         .expect("vp9 decode");
     assert!(saw_picture);
 }
+
+#[test]
+fn encode_annex_b_rejects_undersized_nv12_without_panicking() {
+    if !available() {
+        return;
+    }
+    let mut encoder = Openh264::new_bitrate((64, 48), 250_000, 30).expect("openh264 opens");
+    let err = encoder
+        .encode_annex_b(&[0u8; 16], 64, 48, Duration::ZERO, true)
+        .expect_err("undersized NV12 buffer must return Err");
+    assert!(matches!(err, CpuError::Encode(_)));
+}

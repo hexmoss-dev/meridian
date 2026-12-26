@@ -526,7 +526,16 @@ impl V4l2 {
                 ..zeroed()
             };
             match buffer_call(&self.file, DQBUF, &mut buffer, &mut planes) {
-                Ok(()) => self.output_free.push(buffer.index),
+                Ok(()) => {
+                    let index = buffer.index as usize;
+                    if index >= self.output.len() {
+                        return Err(self.failed("taking back an input buffer")(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("V4L2 returned out-of-range output buffer index {index}"),
+                        )));
+                    }
+                    self.output_free.push(buffer.index);
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                 // Its queue is stopped only as it ends.
                 Err(error) if error.raw_os_error() == Some(libc::EPIPE) => return Ok(()),
@@ -639,7 +648,13 @@ impl V4l2 {
             ..zeroed()
         };
         export_buffer(&self.file, &mut export).map_err(self.failed("sharing a buffer"))?;
-        // SAFETY: the kernel just made this descriptor for the caller.
+        if export.fd < 0 {
+            return Err(self.failed("sharing a buffer")(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("V4L2 EXPBUF returned negative fd {}", export.fd),
+            )));
+        }
+        // SAFETY: `export.fd >= 0` was just verified and created for the caller.
         Ok(unsafe { OwnedFd::from_raw_fd(export.fd) })
     }
 
@@ -658,7 +673,12 @@ impl V4l2 {
         let Some(&index) = self.output_free.last() else {
             return Ok(Fed::Full);
         };
-        let target = &self.output[index as usize];
+        let Some(target) = self.output.get(index as usize) else {
+            return Err(self.failed("feeding a picture")(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("V4L2 output buffer index {index} out of range"),
+            )));
+        };
         if picture.len() > target.length {
             return Err(DecodeError::TooLarge(picture.len(), target.length));
         }

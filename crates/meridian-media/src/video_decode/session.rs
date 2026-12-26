@@ -348,8 +348,11 @@ pub(super) fn prepare_h265(
     let profile = Profile::H265(depth);
     let capabilities = capabilities(gpu, decoding, profile)?;
     let coded = (sps.width, sps.height);
+    if !coded_in_bounds(coded, &capabilities) {
+        return Err(GpuError::TooLarge(coded));
+    }
     let slot_count = sps.references().min(capabilities.dpb_slots as usize);
-    let layout = Layout::of(&sps);
+    let layout = Layout::of(&sps).ok_or(GpuError::TooLarge(coded))?;
     let reorder_depth =
         usize::from(sps.buffering.max_reorder[usize::from(sps.sub_layers_minus1)]).min(16);
     let signal = sps.signal;
@@ -420,7 +423,11 @@ pub(super) fn prepare_h264(
         })
         .ok_or(GpuError::NoDecoder)?;
     let coded = sps.coded_size();
+    if !coded_in_bounds(coded, &capabilities) {
+        return Err(GpuError::TooLarge(coded));
+    }
     let slot_count = sps.dpb_slots().min(capabilities.dpb_slots as usize);
+    let layout = Layout::of_h264(&sps).ok_or(GpuError::TooLarge(coded))?;
     Ok(StreamSetup {
         codec: CodecState::H264 {
             told,
@@ -430,7 +437,7 @@ pub(super) fn prepare_h264(
         capabilities,
         coded,
         depth: Depth::Eight,
-        layout: Layout::of_h264(&sps),
+        layout,
         slot_count,
         reorder_depth: sps.reorder_depth(),
         signal: sps.signal,

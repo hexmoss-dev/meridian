@@ -189,7 +189,7 @@ impl Openh264 {
             .vui(VuiConfig::bt709());
         let encoder = Encoder::with_api_config(api, config)
             .map_err(|error| CpuError::Encode(error.to_string()))?;
-        let chroma = (size.0 / 2 * size.1 / 2) as usize;
+        let chroma = checked_chroma_len(size)?;
         Ok(Self {
             encoder,
             size,
@@ -207,7 +207,7 @@ impl Openh264 {
     /// When the library is missing or refuses the size.
     pub fn new_bitrate(size: (u32, u32), bits: u64, rate: u32) -> Result<Self, CpuError> {
         let encoder = make_bitrate_encoder(bits, rate)?;
-        let chroma = (size.0 / 2 * size.1 / 2) as usize;
+        let chroma = checked_chroma_len(size)?;
         Ok(Self {
             encoder,
             size,
@@ -240,14 +240,23 @@ impl Openh264 {
         key: bool,
     ) -> Result<(Vec<u8>, bool), CpuError> {
         let (width, height) = (self.size.0 as usize, self.size.1 as usize);
-        let chroma = &nv12[stride * coded_height..];
+        let invalid = || CpuError::Encode("NV12 buffer too small for picture layout".to_owned());
+        if stride < width || coded_height < height {
+            return Err(invalid());
+        }
+        let luma_len = stride.checked_mul(height).ok_or_else(invalid)?;
+        let chroma_offset = stride.checked_mul(coded_height).ok_or_else(invalid)?;
+        let y = nv12.get(..luma_len).ok_or_else(invalid)?;
+        let chroma = nv12.get(chroma_offset..).ok_or_else(invalid)?;
         for (row, (u, v)) in self
             .u
             .chunks_exact_mut(width / 2)
             .zip(self.v.chunks_exact_mut(width / 2))
             .enumerate()
         {
-            let pairs = &chroma[row * stride..row * stride + width];
+            let row_start = row.checked_mul(stride).ok_or_else(invalid)?;
+            let row_end = row_start.checked_add(width).ok_or_else(invalid)?;
+            let pairs = chroma.get(row_start..row_end).ok_or_else(invalid)?;
             for (index, pair) in pairs.as_chunks::<2>().0.iter().enumerate() {
                 u[index] = pair[0];
                 v[index] = pair[1];
@@ -256,7 +265,7 @@ impl Openh264 {
         let picture = Picture {
             size: self.size,
             stride,
-            y: &nv12[..stride * height],
+            y,
             u: &self.u,
             v: &self.v,
         };
@@ -556,6 +565,16 @@ pub fn convert(bgrx: &[u8], size: (u32, u32), place: &Place, coded: (u32, u32), 
             chroma_plane[at + 1] = byte(128.0 + 224.0 * (sum[0] - y) / 1.5748);
         }
     }
+}
+
+fn checked_chroma_len(size: (u32, u32)) -> Result<usize, CpuError> {
+    let half_w = usize::try_from(size.0 / 2)
+        .map_err(|_| CpuError::Encode("picture dimensions overflow".to_owned()))?;
+    let half_h = usize::try_from(size.1 / 2)
+        .map_err(|_| CpuError::Encode("picture dimensions overflow".to_owned()))?;
+    half_w
+        .checked_mul(half_h)
+        .ok_or_else(|| CpuError::Encode("picture dimensions overflow".to_owned()))
 }
 
 #[cfg(test)]

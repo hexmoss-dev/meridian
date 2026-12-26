@@ -31,7 +31,7 @@ pub(super) struct Bitstream {
     pub(super) buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     mapped: *mut u8,
-    size: usize,
+    pub(super) size: usize,
 }
 
 impl Bitstream {
@@ -82,7 +82,9 @@ impl Bitstream {
     }
 
     pub(super) fn fill(&mut self, units: &[&[u8]]) -> Option<(Vec<u32>, usize)> {
-        let needed: usize = units.iter().map(|unit| unit.len() + START_CODE.len()).sum();
+        let needed = units.iter().try_fold(0usize, |acc, unit| {
+            acc.checked_add(unit.len())?.checked_add(START_CODE.len())
+        })?;
         if needed > self.size {
             return None;
         }
@@ -232,24 +234,33 @@ pub(super) fn h265_crop_offset(sps: &h265::Sps) -> (u32, u32) {
 }
 
 impl Layout {
-    fn of_parts(shown: (u32, u32), offset: (u32, u32), bytes: u32) -> Self {
-        let stride = (shown.0 * bytes).next_multiple_of(ROW_ALIGNMENT);
-        let chroma_at = (stride * shown.1).next_multiple_of(PLANE_ALIGNMENT);
-        Self {
+    pub(super) fn of_parts(shown: (u32, u32), offset: (u32, u32), bytes: u32) -> Option<Self> {
+        if shown.0 == 0 || shown.1 == 0 {
+            return None;
+        }
+        let stride = shown
+            .0
+            .checked_mul(bytes)?
+            .checked_next_multiple_of(ROW_ALIGNMENT)?;
+        let luma_bytes = stride.checked_mul(shown.1)?;
+        let chroma_at = luma_bytes.checked_next_multiple_of(PLANE_ALIGNMENT)?;
+        let chroma_bytes = u64::from(stride).checked_mul(u64::from(shown.1.div_ceil(2)))?;
+        let size = u64::from(chroma_at).checked_add(chroma_bytes)?;
+        Some(Self {
             shown,
             bytes,
             offset,
             stride,
             chroma_at,
-            size: u64::from(chroma_at) + u64::from(stride * shown.1 / 2),
-        }
+            size,
+        })
     }
 
-    pub(super) fn of(sps: &h265::Sps) -> Self {
+    pub(super) fn of(sps: &h265::Sps) -> Option<Self> {
         Self::of_parts(sps.shown_size(), h265_crop_offset(sps), sps.depth().bytes())
     }
 
-    pub(super) fn of_h264(sps: &h264::Sps) -> Self {
+    pub(super) fn of_h264(sps: &h264::Sps) -> Option<Self> {
         Self::of_parts(sps.shown_size(), sps.crop_offset(), 1)
     }
 }
@@ -361,14 +372,20 @@ pub(super) fn make_outputs(
     count: usize,
 ) -> Result<Outputs, GpuError> {
     let (width, height) = layout.shown;
-    let rgb_stride = (width * 4).next_multiple_of(ROW_ALIGNMENT);
+    let rgb_stride = width
+        .checked_mul(4)
+        .and_then(|row| row.checked_next_multiple_of(ROW_ALIGNMENT))
+        .ok_or(GpuError::TooLarge(layout.shown))?;
+    let rgb_size = u64::from(rgb_stride)
+        .checked_mul(u64::from(height))
+        .ok_or(GpuError::TooLarge(layout.shown))?;
     let (size, usage) = match output {
         Output::Yuv => (
             layout.size,
             vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
         ),
         Output::Rgb => (
-            u64::from(rgb_stride) * u64::from(height),
+            rgb_size,
             vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC,
         ),
     };

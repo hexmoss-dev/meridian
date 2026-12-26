@@ -496,7 +496,8 @@ impl AvcodecH264 {
             return Ok(None);
         }
         let head = self.video.session.frame_fields();
-        let res = match build_picture(&self.video.session.api.pix, &head, None) {
+        let plane_bufs = frame_plane_buffers(&self.video.session);
+        let res = match build_picture(&self.video.session.api.pix, &head, plane_bufs) {
             Ok((AvcodecPicture::Yuv(planes), pts)) => {
                 let resolved_pts = if pts == AV_NOPTS_VALUE {
                     fallback_pts
@@ -536,14 +537,22 @@ fn emit_current_picture<T, E>(
     on_frame: impl FnOnce(&AvcodecPicture<'_>, i64) -> Result<T, E>,
 ) -> Result<Result<T, E>, AvcodecError> {
     let head = session.frame_fields();
-    let plane0_buf = frame_plane_buffer(session, 0);
-    let (picture, raw_pts) = build_picture(&session.api.pix, &head, plane0_buf)?;
+    let plane_bufs = frame_plane_buffers(session);
+    let (picture, raw_pts) = build_picture(&session.api.pix, &head, plane_bufs)?;
     let pts = if raw_pts == AV_NOPTS_VALUE {
         fallback_pts
     } else {
         raw_pts
     };
     Ok(on_frame(&picture, pts))
+}
+
+fn frame_plane_buffers(session: &Session) -> [Option<(*const u8, usize)>; 3] {
+    [
+        frame_plane_buffer(session, 0),
+        frame_plane_buffer(session, 1),
+        frame_plane_buffer(session, 2),
+    ]
 }
 
 fn frame_plane_buffer(session: &Session, plane: c_int) -> Option<(*const u8, usize)> {
@@ -560,7 +569,7 @@ fn frame_plane_buffer(session: &Session, plane: c_int) -> Option<(*const u8, usi
 fn build_picture<'a>(
     pix: &PixFmts,
     head: &FrameFields,
-    plane0_buf: Option<(*const u8, usize)>,
+    plane_bufs: [Option<(*const u8, usize)>; 3],
 ) -> Result<(AvcodecPicture<'a>, i64), AvcodecError> {
     let dims = validated_dimensions(head.width, head.height, head.format)?;
     let picture = match resolve_pix_spec(pix, head.format)? {
@@ -568,11 +577,11 @@ fn build_picture<'a>(
             layout,
             depth,
             full_range,
-        } => build_planar_yuv(head, dims, layout, depth, full_range)?,
+        } => build_planar_yuv(head, dims, layout, depth, full_range, plane_bufs)?,
         PixSpec::SemiPlanar { swap_uv, msb_u16 } => {
-            build_semi_planar(head, dims, swap_uv, msb_u16)?
+            build_semi_planar(head, dims, swap_uv, msb_u16, plane_bufs)?
         }
-        PixSpec::PlanarGbr { depth } => build_planar_gbr(head, dims, depth)?,
+        PixSpec::PlanarGbr { depth } => build_planar_gbr(head, dims, depth, plane_bufs)?,
         PixSpec::PackedRgb(layout) => {
             let (plane, flipped) = slice_packed_rgb_plane(
                 head.data[0],
@@ -580,7 +589,7 @@ fn build_picture<'a>(
                 dims,
                 layout.bytes_per_pixel(),
                 head.format,
-                plane0_buf,
+                plane_bufs[0],
             )?;
             AvcodecPicture::PackedRgb {
                 plane,
@@ -598,6 +607,7 @@ fn build_planar_yuv<'a>(
     layout: Chroma,
     depth: u8,
     full_range: bool,
+    plane_bufs: [Option<(*const u8, usize)>; 3],
 ) -> Result<AvcodecPicture<'a>, AvcodecError> {
     let bps = if depth > 8 { 2usize } else { 1usize };
     let luma = slice_plane(
@@ -607,8 +617,9 @@ fn build_planar_yuv<'a>(
         height,
         bps,
         head.format,
+        plane_bufs[0],
     )?;
-    let chroma = slice_chroma_planes(head, (width, height), layout, bps)?;
+    let chroma = slice_chroma_planes(head, (width, height), layout, bps, plane_bufs)?;
     Ok(AvcodecPicture::Yuv(Planes {
         luma,
         chroma,
@@ -624,6 +635,7 @@ fn build_semi_planar<'a>(
     (width, height): (u32, u32),
     swap_uv: bool,
     msb_u16: bool,
+    plane_bufs: [Option<(*const u8, usize)>; 3],
 ) -> Result<AvcodecPicture<'a>, AvcodecError> {
     let bps = if msb_u16 { 2usize } else { 1usize };
     let luma = slice_plane(
@@ -633,6 +645,7 @@ fn build_semi_planar<'a>(
         height,
         bps,
         head.format,
+        plane_bufs[0],
     )?;
     let uv = slice_plane(
         head.data[1],
@@ -641,6 +654,7 @@ fn build_semi_planar<'a>(
         height.div_ceil(2),
         bps * 2,
         head.format,
+        plane_bufs[1],
     )?;
     Ok(AvcodecPicture::SemiPlanar {
         luma,
@@ -655,6 +669,7 @@ fn build_planar_gbr<'a>(
     head: &FrameFields,
     (width, height): (u32, u32),
     depth: u8,
+    plane_bufs: [Option<(*const u8, usize)>; 3],
 ) -> Result<AvcodecPicture<'a>, AvcodecError> {
     let bps = if depth > 8 { 2usize } else { 1usize };
     let green = slice_plane(
@@ -664,6 +679,7 @@ fn build_planar_gbr<'a>(
         height,
         bps,
         head.format,
+        plane_bufs[0],
     )?;
     let blue = slice_plane(
         head.data[1],
@@ -672,6 +688,7 @@ fn build_planar_gbr<'a>(
         height,
         bps,
         head.format,
+        plane_bufs[1],
     )?;
     let red = slice_plane(
         head.data[2],
@@ -680,6 +697,7 @@ fn build_planar_gbr<'a>(
         height,
         bps,
         head.format,
+        plane_bufs[2],
     )?;
     Ok(AvcodecPicture::PlanarGbr {
         green,
@@ -703,6 +721,7 @@ fn slice_chroma_planes<'a>(
     (width, height): (u32, u32),
     layout: Chroma,
     bytes_per_sample: usize,
+    plane_bufs: [Option<(*const u8, usize)>; 3],
 ) -> Result<Option<[Plane<'a>; 2]>, AvcodecError> {
     if layout == Chroma::Mono {
         return Ok(None);
@@ -719,6 +738,7 @@ fn slice_chroma_planes<'a>(
         ch,
         bytes_per_sample,
         head.format,
+        plane_bufs[1],
     )?;
     let v = slice_plane(
         head.data[2],
@@ -727,6 +747,7 @@ fn slice_chroma_planes<'a>(
         ch,
         bytes_per_sample,
         head.format,
+        plane_bufs[2],
     )?;
     Ok(Some([u, v]))
 }
@@ -766,29 +787,95 @@ pub(super) fn slice_packed_rgb_plane<'a>(
     plane_buf: Option<(*const u8, usize)>,
 ) -> Result<(Plane<'a>, bool), AvcodecError> {
     if stride_i >= 0 {
-        let plane = slice_plane(ptr, stride_i, width, height, bytes_per_pixel, format)?;
+        let plane = slice_plane(
+            ptr,
+            stride_i,
+            width,
+            height,
+            bytes_per_pixel,
+            format,
+            plane_buf,
+        )?;
         return Ok((plane, false));
     }
-    if ptr.is_null() {
+    if ptr.is_null() || width == 0 || height == 0 {
         return Err(AvcodecError::UnsupportedFrame(format));
     }
     let stride = stride_i.unsigned_abs() as usize;
+    let back_offset = stride
+        .checked_mul((height as usize) - 1)
+        .ok_or(AvcodecError::UnsupportedFrame(format))?;
+    let (buf_data, _) = plane_buf.ok_or(AvcodecError::UnsupportedFrame(format))?;
+    let base_addr = (ptr as usize)
+        .checked_sub(back_offset)
+        .ok_or(AvcodecError::UnsupportedFrame(format))?;
+    if base_addr < buf_data as usize {
+        return Err(AvcodecError::UnsupportedFrame(format));
+    }
+    // SAFETY: `base_addr >= buf_data` keeps the subtracted pointer inside the
+    // `AVBufferRef` allocation; `slice_bounded_plane` validates the full span.
+    let top_row = unsafe { ptr.sub(back_offset).cast_const() };
+    let plane = slice_bounded_plane(
+        top_row,
+        stride,
+        width,
+        height,
+        bytes_per_pixel,
+        format,
+        plane_buf,
+    )?;
+    Ok((plane, true))
+}
+
+pub(super) fn slice_plane<'a>(
+    ptr: *mut u8,
+    stride_i: c_int,
+    width: u32,
+    height: u32,
+    bytes_per_sample: usize,
+    format: c_int,
+    plane_buf: Option<(*const u8, usize)>,
+) -> Result<Plane<'a>, AvcodecError> {
+    if stride_i <= 0 {
+        return Err(AvcodecError::UnsupportedFrame(format));
+    }
+    slice_bounded_plane(
+        ptr.cast_const(),
+        stride_i as usize,
+        width,
+        height,
+        bytes_per_sample,
+        format,
+        plane_buf,
+    )
+}
+
+fn slice_bounded_plane<'a>(
+    base_ptr: *const u8,
+    stride: usize,
+    width: u32,
+    height: u32,
+    bytes_per_sample: usize,
+    format: c_int,
+    plane_buf: Option<(*const u8, usize)>,
+) -> Result<Plane<'a>, AvcodecError> {
+    if base_ptr.is_null() || width == 0 || height == 0 {
+        return Err(AvcodecError::UnsupportedFrame(format));
+    }
     let row_bytes = (width as usize)
-        .checked_mul(bytes_per_pixel)
+        .checked_mul(bytes_per_sample)
         .ok_or(AvcodecError::UnsupportedFrame(format))?;
     if stride < row_bytes {
         return Err(AvcodecError::UnsupportedFrame(format));
     }
+    // Only the last row's active pixels must reside inside the buffer; trailing
+    // stride padding after the final row is not required by FFmpeg allocations.
     let len = stride
-        .checked_mul(height as usize)
-        .ok_or(AvcodecError::UnsupportedFrame(format))?;
-    let back_offset = stride
-        .checked_mul((height as usize).saturating_sub(1))
+        .checked_mul((height as usize) - 1)
+        .and_then(|rows| rows.checked_add(row_bytes))
         .ok_or(AvcodecError::UnsupportedFrame(format))?;
     let (buf_data, buf_size) = plane_buf.ok_or(AvcodecError::UnsupportedFrame(format))?;
-    let base_addr = (ptr as usize)
-        .checked_sub(back_offset)
-        .ok_or(AvcodecError::UnsupportedFrame(format))?;
+    let base_addr = base_ptr as usize;
     let buf_start = buf_data as usize;
     let buf_end = buf_start
         .checked_add(buf_size)
@@ -800,42 +887,7 @@ pub(super) fn slice_packed_rgb_plane<'a>(
         return Err(AvcodecError::UnsupportedFrame(format));
     }
     // SAFETY: `base_addr..needed_end` lies within the frame's validated `AVBufferRef`.
-    let samples = unsafe { std::slice::from_raw_parts(ptr.sub(back_offset).cast_const(), len) };
-    Ok((
-        Plane {
-            samples,
-            stride,
-            width,
-            height,
-        },
-        true,
-    ))
-}
-
-pub(super) fn slice_plane<'a>(
-    ptr: *mut u8,
-    stride_i: c_int,
-    width: u32,
-    height: u32,
-    bytes_per_sample: usize,
-    format: c_int,
-) -> Result<Plane<'a>, AvcodecError> {
-    if ptr.is_null() || stride_i <= 0 {
-        return Err(AvcodecError::UnsupportedFrame(format));
-    }
-    let stride = stride_i as usize;
-    let row_bytes = (width as usize)
-        .checked_mul(bytes_per_sample)
-        .ok_or(AvcodecError::UnsupportedFrame(format))?;
-    if stride < row_bytes {
-        return Err(AvcodecError::UnsupportedFrame(format));
-    }
-    let len = stride
-        .checked_mul(height as usize)
-        .ok_or(AvcodecError::UnsupportedFrame(format))?;
-    // SAFETY: `ptr` points to an `AVFrame` plane valid until `av_frame_unref`, with
-    // `stride * height` readable bytes.
-    let samples = unsafe { std::slice::from_raw_parts(ptr.cast_const(), len) };
+    let samples = unsafe { std::slice::from_raw_parts(base_ptr, len) };
     Ok(Plane {
         samples,
         stride,

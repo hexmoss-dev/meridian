@@ -73,7 +73,7 @@ fn test_h265_sps(crop: Option<[u32; 4]>, log2_max_poc_lsb_minus4: u8) -> h265::S
 #[test]
 fn h265_parameter_changes_detect_crop_and_update_poc_lsb() {
     let initial = test_h265_sps(Some([0, 4, 0, 4]), 4);
-    let layout = Layout::of(&initial);
+    let layout = Layout::of(&initial).expect("valid layout");
     let coded = (initial.width, initial.height);
     let depth = initial.depth();
 
@@ -142,4 +142,16 @@ fn failed_decode_restores_output_slot() {
         vec![0, 1, 2],
         "failed decode must restore the popped output slot"
     );
+}
+
+#[test]
+fn layout_and_bitstream_size_reject_zero_and_overflow() {
+    assert!(Layout::of_parts((0, 64), (0, 0), 1).is_none());
+    assert!(Layout::of_parts((64, 0), (0, 0), 1).is_none());
+    assert!(Layout::of_parts((65536, 65536), (0, 0), 2).is_none());
+    assert!(Layout::of_parts((0xFFFF_FFF0, 16), (0, 0), 1).is_none());
+    assert!(Layout::of_parts((1920, 1080), (0, 0), 1).is_some());
+
+    assert_eq!(checked_bitstream_size(usize::MAX, 4096), None);
+    assert_eq!(checked_bitstream_size(100, 65536), Some(131_072));
 }

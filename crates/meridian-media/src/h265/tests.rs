@@ -592,3 +592,79 @@ fn large_signed_golomb_and_long_term_cycle_do_not_overflow() {
     assert_eq!(pic.after, vec![None]);
     assert_eq!(pic.long_term, vec![None]);
 }
+
+#[test]
+fn parse_sps_rejects_zero_or_oversized_dimensions_and_slice_caps_long_term() {
+    let build_sps_with_size = |width: u32, height: u32| {
+        let mut bits = Writer::default();
+        bits.put(0, 4).put(0, 3).flag(true).put(0, 96);
+        bits.golomb(0)
+            .golomb(1)
+            .golomb(width)
+            .golomb(height)
+            .flag(false)
+            .golomb(0)
+            .golomb(0)
+            .golomb(4)
+            .flag(true)
+            .golomb(4)
+            .golomb(0)
+            .golomb(0);
+        for size in [0, 1, 0, 0] {
+            bits.golomb(size);
+        }
+        bits.golomb(0)
+            .golomb(0)
+            .flag(false)
+            .flag(false)
+            .flag(false)
+            .flag(false)
+            .golomb(0)
+            .flag(false)
+            .flag(false)
+            .flag(false)
+            .flag(false);
+        bits.unit(SPS)
+    };
+
+    for (width, height) in [
+        (0, 64),
+        (64, 0),
+        (16385, 64),
+        (64, 16385),
+        (0xFFFF_FFF0, 64),
+    ] {
+        assert_eq!(
+            out_of_range(parse_sps(&build_sps_with_size(width, height))),
+            "pic_size_in_luma_samples",
+            "dims=({width}, {height})"
+        );
+    }
+
+    let sps = parse_sps(
+        &Fields {
+            long_term_present: true,
+            ..Fields::default()
+        }
+        .sps(),
+    )
+    .expect("valid SPS");
+    let pps = parse_pps(&pps(0, 0, None)).expect("valid PPS");
+    let mut lt_slice = Writer::default();
+    lt_slice
+        .flag(true)
+        .golomb(0)
+        .golomb(1)
+        .put(0, 8)
+        .flag(false)
+        .golomb(0)
+        .golomb(0)
+        .golomb(17);
+    assert_eq!(
+        out_of_range(parse_slice(&lt_slice.unit(1), |_| Some((
+            pps.clone(),
+            sps.clone()
+        )))),
+        "num_long_term_pics"
+    );
+}

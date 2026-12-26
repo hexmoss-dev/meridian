@@ -130,9 +130,17 @@ impl Api {
         if unsafe { (self.is_ok)(error) } != 0 {
             return Ok(());
         }
-        // SAFETY: as above; the text is static.
-        let text = unsafe { CStr::from_ptr((self.error_text)(error)) };
-        Err(De265Error::Decode(text.to_string_lossy().into_owned()))
+        // SAFETY: `error_text` takes any status code and returns static text or null.
+        let text = unsafe { (self.error_text)(error) };
+        let message = if text.is_null() {
+            "unknown libde265 error".to_owned()
+        } else {
+            // SAFETY: `text` is a non-null static C string returned by libde265.
+            unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        Err(De265Error::Decode(message))
     }
 }
 
