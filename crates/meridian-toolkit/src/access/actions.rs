@@ -170,9 +170,10 @@ fn resolve_action<M: Clone>(
                 .and_then(|h| h.input.as_ref())
                 .map(|edited| (Asked::Told(vec![edited(text)]), None))
         }
-        (Action::SetValue, Some(ActionData::NumericValue(number))) => {
-            value.map(|value| (Asked::Told(vec![value.set(*number)]), None))
-        }
+        (Action::SetValue, Some(ActionData::NumericValue(number))) => number
+            .is_finite()
+            .then(|| value.map(|value| (Asked::Told(vec![value.set(*number)]), None)))
+            .flatten(),
         (Action::Increment, _) => value.map(|value| (Asked::Told(vec![value.stepped(1.0)]), None)),
         (Action::Decrement, _) => value.map(|value| (Asked::Told(vec![value.stepped(-1.0)]), None)),
         _ => None,

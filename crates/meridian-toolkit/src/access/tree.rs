@@ -26,7 +26,8 @@ pub(super) fn access_id<M>(node: &Node<M>, space: u32) -> Option<AccessId> {
 
 pub(crate) fn popup_space(space: u32, anchor: Option<NodeId>) -> u32 {
     let anchor = anchor.map_or(0, |anchor| anchor.0.get());
-    (space.wrapping_mul(0x9e37_79b9) ^ anchor) % 0xff_ffff + 1
+    // 23-bit space keeps bit 63 clear in `id_in`, reserving it for synthetic run ids.
+    (space.wrapping_mul(0x9e37_79b9) ^ anchor) % 0x7f_ffff + 1
 }
 
 fn drawn_within<M>(node: &Node<M>) -> Option<(u32, NodeId)> {
@@ -372,6 +373,16 @@ fn apply_fallback_labels<M>(
     }
 }
 
+fn terminal_run_id(terminal_id: AccessId, index: usize) -> AccessId {
+    // Mix all 64 bits of terminal_id so popup space bits are never discarded,
+    // set bit 63 to stay disjoint from widget ids, and keep index in the low 16 bits.
+    let mut mixed = terminal_id.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    mixed ^= mixed >> 31;
+    AccessId((1_u64 << 63) | ((mixed & 0x7fff_ffff_ffff) << 16) | (index as u64 & 0xffff))
+}
+
 fn append_terminal_runs(
     terminal: AccessibleTerminal,
     id: AccessId,
@@ -385,12 +396,11 @@ fn append_terminal_runs(
     }
     let scale = f64::from(frame.scale);
     let run_count = terminal.runs.len().min(0x1_0000);
-    let run_id = |index: usize| {
-        AccessId((1_u64 << 63) | ((id.0 & 0x7fff_ffff_ffff) << 16) | (index as u64 & 0xffff))
-    };
     let scale_f32 = scale as f32;
+    let mut char_counts = Vec::with_capacity(run_count);
     for (index, run) in terminal.runs.into_iter().take(run_count).enumerate() {
-        let child_id = run_id(index);
+        let child_id = terminal_run_id(id, index);
+        char_counts.push(run.character_lengths.len());
         let mut run_node = Described::new(accesskit::Role::TextRun);
         run_node.set_value(run.text);
         let [rx, ry, rw, rh] = run.bounds;
@@ -417,16 +427,20 @@ fn append_terminal_runs(
         children.push(child_id);
     }
     if let Some((anchor, focus)) = terminal.selection
-        && anchor.run_index < run_count
-        && focus.run_index < run_count
+        && let (Some(&anchor_len), Some(&focus_len)) = (
+            char_counts.get(anchor.run_index),
+            char_counts.get(focus.run_index),
+        )
+        && anchor.character_index <= anchor_len
+        && focus.character_index <= focus_len
     {
         described.set_text_selection(TextSelection {
             anchor: TextPosition {
-                node: run_id(anchor.run_index),
+                node: terminal_run_id(id, anchor.run_index),
                 character_index: anchor.character_index,
             },
             focus: TextPosition {
-                node: run_id(focus.run_index),
+                node: terminal_run_id(id, focus.run_index),
                 character_index: focus.character_index,
             },
         });

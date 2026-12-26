@@ -263,7 +263,25 @@ pub(crate) struct Value<M> {
 
 impl<M> Value<M> {
     pub(crate) fn set(&self, value: f64) -> M {
-        (self.set)(value.clamp(self.lower.min(self.upper), self.upper.max(self.lower)))
+        let lower = if self.lower.is_finite() {
+            self.lower
+        } else {
+            0.0
+        };
+        let upper = if self.upper.is_finite() {
+            self.upper
+        } else {
+            lower
+        };
+        let (lo, hi) = (lower.min(upper), lower.max(upper));
+        let clamped = if value.is_finite() {
+            value.clamp(lo, hi)
+        } else if self.now.is_finite() {
+            self.now.clamp(lo, hi)
+        } else {
+            lo
+        };
+        (self.set)(clamped)
     }
 
     pub(crate) fn stepped(&self, steps: f64) -> M {

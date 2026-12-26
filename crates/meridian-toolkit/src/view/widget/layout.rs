@@ -286,8 +286,13 @@ pub trait WidgetLayout: Widget {
     /// it, whatever it would take otherwise: the filled part of a level.
     #[must_use]
     fn width_fraction(self, share: f32) -> Self {
+        let share = if share.is_finite() {
+            share.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         self.with_view(move |mut view| {
-            view.layout.share = Some(share.clamp(0.0, 1.0));
+            view.layout.share = Some(share);
             view
         })
     }

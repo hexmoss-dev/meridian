@@ -233,7 +233,11 @@ pub(super) fn lay_out_scrolled<M>(
     let was_offset = scrolled.offset;
     scrolled.shown = shown;
     let overflow = length - shown;
-    scrolled.most = if overflow < 0.5 { 0.0 } else { overflow };
+    scrolled.most = if overflow.is_finite() && overflow >= 0.5 {
+        overflow
+    } else {
+        0.0
+    };
     let pending_target = (shown > 0.0)
         .then_some(scrolled.scroll_to)
         .flatten()
@@ -430,7 +434,11 @@ fn converge_lazy<M>(
         }
         length = (content.measure(scrolled.axis, Some(across), typesetter).1 + pinned_h).max(shown);
         let overflow = length - shown;
-        scrolled.most = if overflow < 0.5 { 0.0 } else { overflow };
+        scrolled.most = if overflow.is_finite() && overflow >= 0.5 {
+            overflow
+        } else {
+            0.0
+        };
         let next = target
             .map_or(scrolled.offset, |(target, _)| {
                 sanitize_offset(target.offset)

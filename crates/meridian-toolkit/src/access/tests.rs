@@ -786,3 +786,96 @@ fn live_frame_sink_is_exposed_as_image_only_when_named() {
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].label(), Some("Camera preview"));
 }
+
+#[test]
+fn non_finite_numeric_action_and_value_bounds_do_not_forward_nan_or_panic() {
+    let slider = crate::slider(0.5, |value, _| Told::Picked((value * 100.0) as usize))
+        .accessible_name("Volume")
+        .styled_in(&style());
+    let (mut root, _) = described(slider);
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            asked(
+                &mut root,
+                Kind::Slider,
+                Action::SetValue,
+                Some(ActionData::NumericValue(invalid)),
+            ),
+            None,
+            "non-finite NumericValue({invalid}) must be rejected"
+        );
+    }
+
+    let value = super::Value {
+        now: 0.5,
+        lower: f64::NAN,
+        upper: f64::NAN,
+        step: 0.1,
+        set: std::rc::Rc::new(|v| v),
+    };
+    let clamped = value.set(f64::NAN);
+    assert!(
+        clamped.is_finite(),
+        "Value::set must return finite value even with NaN bounds/input, got {clamped}"
+    );
+}
+
+#[test]
+fn terminal_runs_validate_character_index_and_preserve_popup_space_bits() {
+    let handle = super::AccessHandle::new();
+    let view = crate::empty::<Told>()
+        .min_size(120.0, 40.0)
+        .accessible_terminal(handle, move || super::AccessibleTerminal {
+            name: Some("Shell".to_owned()),
+            runs: vec![super::AccessibleTextRun {
+                text: "hi".to_owned(),
+                bounds: [0.0, 0.0, 20.0, 16.0],
+                character_lengths: vec![1, 1],
+                character_positions: vec![0.0, 10.0],
+                character_widths: vec![10.0, 10.0],
+            }],
+            selection: Some((
+                super::AccessibleTextPosition {
+                    run_index: 0,
+                    character_index: 0,
+                },
+                super::AccessibleTextPosition {
+                    run_index: 0,
+                    character_index: 99,
+                },
+            )),
+        });
+    let root = drawn(view.styled_in(&style()), 120.0, 40.0);
+    let update = tree(&root, (Role::Window, ""), None, &[]);
+    let terminal = update
+        .nodes
+        .iter()
+        .find_map(|(_, n)| (n.role() == Kind::Terminal).then_some(n))
+        .expect("terminal node");
+    assert_eq!(
+        terminal.text_selection(),
+        None,
+        "out-of-range character_index must not produce a TextSelection"
+    );
+
+    let walk_in_space = |space: u32| {
+        let mut nodes = Vec::new();
+        let mut listed = Vec::new();
+        let mut toggle = None;
+        let within = Within {
+            space,
+            ..Within::SURFACE
+        };
+        super::walk(&root, within, &mut toggle, &mut nodes, &mut listed);
+        nodes
+            .into_iter()
+            .find_map(|(id, n)| (n.role() == Kind::TextRun).then_some(id))
+            .expect("text run id")
+    };
+    let run_a = walk_in_space(0x0010_0001);
+    let run_b = walk_in_space(0x0020_0001);
+    assert_ne!(
+        run_a, run_b,
+        "terminal run AccessIds must stay distinct when upper popup space bits differ"
+    );
+}
