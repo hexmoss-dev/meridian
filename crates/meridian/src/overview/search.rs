@@ -62,7 +62,12 @@ impl State {
         handoff_key(keysym, typed).is_some()
     }
 
-    pub(crate) fn search_handoff_key(&mut self, keysym: Keysym, typed: Option<char>) -> bool {
+    pub(crate) fn search_handoff_key(
+        &mut self,
+        keysym: Keysym,
+        typed: Option<char>,
+        repeat: bool,
+    ) -> bool {
         if !self.search_handoff_active() {
             return false;
         }
@@ -74,7 +79,8 @@ impl State {
             .activate_with("search-key", Some(key_variant.clone()));
         match key.as_str() {
             "Escape" | "Return" => self.clear_search_handoff(),
-            _ => self.repeat_action("search-key", Some(key_variant)),
+            _ if repeat => self.repeat_action("search-key", Some(key_variant)),
+            _ => {}
         }
         true
     }

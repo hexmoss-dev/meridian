@@ -160,3 +160,49 @@ fn media_keys_split_pause_stop_and_guard_avrcp_play_cd() {
     assert!(sound_key(Keycode::new(PLAY)));
     assert!(sound_key(Keycode::new(MEDIA)));
 }
+
+#[test]
+fn non_keymap_text_injection_in_overview_arms_no_repeating_timer() {
+    let (_event_loop, mut state) = crate::handlers::tests::headless_state(1, (800, 600), false);
+    state.toggle_overview();
+    assert!(state.overview_active());
+
+    state
+        .inject_text("при", KeyOrigin::Local)
+        .expect("inject non-keymap text in overview");
+    assert!(
+        state.shell_actions.repeat.is_none(),
+        "synthetic text injection must not arm repeating search-key timers"
+    );
+}
+
+#[test]
+fn super_tap_is_ignored_while_picking() {
+    let (_event_loop, mut state) = crate::handlers::tests::headless_state(1, (800, 600), false);
+    let super_code = state
+        .seat
+        .keyboard
+        .keycode_for_keysym(Keysym::Super_L)
+        .expect("Super_L keycode");
+
+    state.start_kill_window();
+    assert!(state.picking());
+
+    let now = InputTime::now();
+    state.key(super_code, KeyState::Pressed, now, KeyOrigin::Local);
+    state.key(super_code, KeyState::Released, now, KeyOrigin::Local);
+    assert!(
+        !state.overview_active(),
+        "tapping Super while picking must not open Overview"
+    );
+
+    state.give_up_pick(now);
+    assert!(!state.picking());
+
+    state.key(super_code, KeyState::Pressed, now, KeyOrigin::Local);
+    state.key(super_code, KeyState::Released, now, KeyOrigin::Local);
+    assert!(
+        state.overview_active(),
+        "tapping Super after picking ends should open Overview"
+    );
+}
