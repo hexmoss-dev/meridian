@@ -141,3 +141,49 @@ fn lock_for_caps_waiting_callers_and_reclaims_closed_waiters() {
     );
     assert_eq!(locker.waiting.borrow().len(), MAX_WAITING_LOCK_CALLERS);
 }
+
+#[test]
+fn daemon_exit_status_stays_zero_after_transient_lock_refusal() {
+    use std::cell::{Cell, RefCell};
+
+    use super::{Daemon, Locker, SleepBackoff, SleepPrep};
+
+    let _loop = meridian_loop::Loop::new().expect("main loop");
+    let locker = Locker {
+        bus: None,
+        screen: RefCell::default(),
+        daemon: RefCell::new(Some(Daemon {
+            power: RefCell::default(),
+            device: Cell::new(meridian_device::Device::Desktop),
+            on_battery: Cell::new(false),
+            _following_power: meridian_loop::Task::start(std::future::pending()),
+            audio_active: Cell::new(false),
+            _following_audio: meridian_loop::Task::start(std::future::pending()),
+            idle: None,
+            suspend_due: Cell::new(false),
+            suspending: Cell::new(false),
+            retry_suspend: Cell::new(false),
+            dark: Cell::new(false),
+            dark_long: Cell::new(false),
+            dark_wait: RefCell::default(),
+            dark_lock_wait: RefCell::default(),
+            sleep_backoff: RefCell::new(SleepBackoff::default()),
+            unused: Cell::new(false),
+            players: meridian_mpris::Players::watch(|| {}),
+            logind: RefCell::default(),
+            screensaver: None,
+        })),
+        waiting: RefCell::default(),
+        locked: Cell::new(false),
+        sleep_prep: RefCell::new(SleepPrep::default()),
+        sleep_blank_wait: RefCell::default(),
+        exit_status: Cell::new(0),
+    };
+
+    locker.on_ended(true);
+    assert_eq!(
+        locker.exit_status(),
+        0,
+        "transient lock refusal in daemon mode must not leave exit_status non-zero"
+    );
+}

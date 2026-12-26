@@ -7,7 +7,7 @@ use std::{
     future::Future,
     pin::{Pin, pin},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -143,6 +143,10 @@ impl Shared {
         (shared, events_rx)
     }
 
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     async fn require_unsandboxed(&self, header: &Header<'_>) -> fdo::Result<()> {
         let sender = header
             .sender()
@@ -168,7 +172,7 @@ impl Shared {
     }
 
     fn add(&self, sender: String) -> fdo::Result<u32> {
-        let mut state = self.state.lock().expect("screen saver state");
+        let mut state = self.state();
         let (cookie, started) = state.add(sender)?;
         if started {
             self.emit_inhibited(true);
@@ -177,7 +181,7 @@ impl Shared {
     }
 
     fn remove(&self, cookie: u32, sender: &str) -> fdo::Result<()> {
-        let mut state = self.state.lock().expect("screen saver state");
+        let mut state = self.state();
         if state.remove(cookie, sender)? {
             self.emit_inhibited(false);
         }
@@ -185,14 +189,14 @@ impl Shared {
     }
 
     fn remove_sender(&self, sender: &str) {
-        let mut state = self.state.lock().expect("screen saver state");
+        let mut state = self.state();
         if state.remove_sender(sender) {
             self.emit_inhibited(false);
         }
     }
 
     fn prune_senders(&self, gone: &[String]) {
-        let mut state = self.state.lock().expect("screen saver state");
+        let mut state = self.state();
         if state.prune_senders(gone) {
             self.emit_inhibited(false);
         }
@@ -214,7 +218,7 @@ impl Shared {
     }
 
     fn request_activity_at(&self, now: Instant) -> bool {
-        let mut state = self.state.lock().expect("screen saver state");
+        let mut state = self.state();
         if state
             .last_activity
             .is_some_and(|last| now.saturating_duration_since(last) < ACTIVITY_MIN_INTERVAL)
@@ -254,12 +258,7 @@ impl Shared {
     }
 
     fn is_inhibited(&self) -> bool {
-        !self
-            .state
-            .lock()
-            .expect("screen saver state")
-            .entries
-            .is_empty()
+        !self.state().entries.is_empty()
     }
 }
 
@@ -409,11 +408,7 @@ fn disconnected_sender<'a>(name: &str, old: &'a str, new: &str) -> Option<&'a st
 }
 
 async fn reconcile_senders(bus: &Connection, shared: &Arc<Shared>) {
-    let tracked = shared
-        .state
-        .lock()
-        .expect("screen saver state")
-        .tracked_senders();
+    let tracked = shared.state().tracked_senders();
     if tracked.is_empty() {
         return;
     }

@@ -809,9 +809,12 @@ impl Locker {
         if self.sleep_prep.borrow_mut().lock_done() {
             self.allow_sleep();
         }
+        let one_shot = self.daemon.borrow().is_none();
         if failed {
             tracing::warn!("{REFUSED}");
-            self.exit_status.set(1);
+            if one_shot {
+                self.exit_status.set(1);
+            }
         }
         let answer = if failed {
             Err(InstanceError::Failed(REFUSED.to_owned()))
@@ -821,7 +824,7 @@ impl Locker {
         for told in self.waiting.take() {
             let _ = told.try_send(answer.clone());
         }
-        if self.daemon.borrow().is_none() {
+        if one_shot {
             meridian_loop::quit();
         }
     }

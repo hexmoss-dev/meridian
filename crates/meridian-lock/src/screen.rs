@@ -81,6 +81,7 @@ pub enum Message {
     Fingers(u32, Fingers),
     Media(media::MediaEvent),
     Waiting(Vec<App>),
+    Avatar(Option<PathBuf>),
 }
 
 /// Events from the fingerprint reader.
@@ -104,6 +105,7 @@ pub struct Screen {
     handlers: Handlers,
     user: String,
     name: String,
+    avatar: Option<PathBuf>,
     outputs: Vec<Output>,
     active: bool,
     lock: Option<SessionLock>,
@@ -146,6 +148,7 @@ impl Screen {
             handlers,
             user,
             name,
+            avatar: None,
             active: false,
             lock: None,
             locked: false,
@@ -167,7 +170,20 @@ impl Screen {
             pending_reset: None,
         };
         screen.follow_wallpaper_settings();
+        screen.load_avatar();
         screen
+    }
+
+    fn load_avatar(&self) {
+        let sender = self.sender.clone();
+        let path = PathBuf::from(ICONS).join(&self.user);
+        meridian_loop::spawn(async move {
+            let avatar = meridian_loop::off_thread(move || path.is_file().then_some(path))
+                .await
+                .ok()
+                .flatten();
+            sender.send(Message::Avatar(avatar));
+        });
     }
 
     fn follow_wallpaper_settings(&self) {
@@ -198,7 +214,7 @@ impl Screen {
         self.finger_tries.reset();
         let mut face = Face::new(Power::Suspend, &self.display, &self.sender, Message::Face);
         face.name.clone_from(&self.name);
-        face.picture = Some(PathBuf::from(ICONS).join(&self.user)).filter(|path| path.is_file());
+        face.picture.clone_from(&self.avatar);
         self.face = Some(face);
         let (sender, generation) = (self.sender.clone(), self.generation);
         meridian_loop::spawn(async move {
@@ -700,6 +716,12 @@ impl Component for Screen {
                 }
             }
             Message::Waiting(apps) => self.apps = apps,
+            Message::Avatar(avatar) => {
+                self.avatar.clone_from(&avatar);
+                if let Some(face) = &mut self.face {
+                    face.picture = avatar;
+                }
+            }
         }
     }
 
