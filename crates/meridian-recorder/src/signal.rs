@@ -18,20 +18,14 @@ use std::{
 
 use rustix::event::{EventfdFlags, eventfd};
 
-const SIGINT: c_int = 2;
-const SIGTERM: c_int = 15;
-const SIG_IGN: usize = 1;
-const SIG_ERR: usize = usize::MAX;
-
 static WAKE_FD: OnceLock<OwnedFd> = OnceLock::new();
 static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
 static TERMINATED: AtomicBool = AtomicBool::new(false);
 
-unsafe extern "C" {
-    fn signal(signum: c_int, handler: usize) -> usize;
-}
-
 extern "C" fn on_termination(_signum: c_int) {
+    // SAFETY: `__errno_location` returns the thread-local errno pointer; saving
+    // and restoring it prevents a signal handler from clobbering interrupted syscalls.
+    let saved_errno = unsafe { *libc::__errno_location() };
     TERMINATED.store(true, Ordering::Release);
     let raw = SIGNAL_FD.load(Ordering::Acquire);
     if raw >= 0 {
@@ -40,6 +34,10 @@ extern "C" fn on_termination(_signum: c_int) {
         // is async-signal-safe and `EAGAIN` on counter overflow is harmless.
         let fd = unsafe { BorrowedFd::borrow_raw(raw) };
         let _ = rustix::io::write(fd, &1u64.to_ne_bytes());
+    }
+    // SAFETY: restoring thread-local errno captured on entry.
+    unsafe {
+        *libc::__errno_location() = saved_errno;
     }
 }
 
@@ -56,17 +54,27 @@ pub fn install() -> io::Result<()> {
             SIGNAL_FD.store(raw, Ordering::Release);
         }
     }
-    let handler = on_termination as *const () as usize;
-    for sig in [SIGTERM, SIGINT] {
-        // SAFETY: `on_termination` is an `extern "C" fn(c_int)` using only
-        // async-signal-safe atomic operations and `write(2)` on a live eventfd.
-        let prev = unsafe { signal(sig, handler) };
-        if prev == SIG_ERR {
-            return Err(io::Error::last_os_error());
+    for sig in [libc::SIGTERM, libc::SIGINT] {
+        if sig == libc::SIGINT {
+            // SAFETY: zeroed sigaction is valid output storage for querying old disposition.
+            let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+            // SAFETY: querying current SIGINT disposition with NULL new action.
+            if unsafe { libc::sigaction(libc::SIGINT, std::ptr::null(), &raw mut old) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if old.sa_sigaction == libc::SIG_IGN {
+                continue;
+            }
         }
-        if sig == SIGINT && prev == SIG_IGN {
-            // SAFETY: restoring inherited `SIG_IGN` disposition for `SIGINT`.
-            let _ = unsafe { signal(SIGINT, SIG_IGN) };
+        // SAFETY: zeroed sigaction is valid; `sa_flags = 0` omits `SA_RESTART`
+        // so blocking stdin reads return `EINTR` immediately on termination.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = on_termination as *const () as libc::sighandler_t;
+        action.sa_flags = 0;
+        // SAFETY: `on_termination` uses only async-signal-safe operations and
+        // preserves errno; `action` lives through the call.
+        if unsafe { libc::sigaction(sig, &raw const action, std::ptr::null_mut()) } != 0 {
+            return Err(io::Error::last_os_error());
         }
     }
     Ok(())
@@ -79,3 +87,6 @@ pub fn requested() -> bool {
 pub fn wake_fd() -> Option<BorrowedFd<'static>> {
     WAKE_FD.get().map(OwnedFd::as_fd)
 }
+
+#[cfg(test)]
+mod tests;
