@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.8.3
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -691,6 +691,13 @@ test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Sat Dec 26 2026 sachesi <xsachesi@pm.me> - 0.9.0-1
+- Unify shell, compositor, and application glass onto a single clarity slider per scope with derived inward crown-glass bevel refraction, neutral adaptive fills, per-panel glass for overview, switcher, snap layouts, performance overlay, and stream cards, foreground legibility shadows behind text and monochrome icons on translucent glass, scheme-matched ink inside opaque modal dialogs, and meridian-canvas-v1 v16 recolor animation
+- Add a shared image annotation engine, virtualized Reorder::lazy_card and block reorder with edge scrolling, background handoff, live programmatic resize, SidebarItem, Button badge modifiers, floating circular icon buttons, and PixelBufferPool to meridian-toolkit, along with 320 px menu width caps, touch drag lifts after long-press menus, CodeEditor top-inset gutter clearance, batched live video presents with DMABUF slot reuse, and complex-scripts line breaking in meridian-text
+- Emit xdg_toplevel suspended state for hidden windows, animate floating programmatic resizes, separate tiling states, read Magic Lamp glass previews asynchronously, restore cover culling with pooled frame and damage scratch buffers in meridian-renderer, pack Vulkan shared heap blocks oldest-first and retire underutilized blur atlases and oversized glass panes to reclaim transient GPU memory, and transfer single-plane linear DMABUF buffers in meridian-pipewire
+- Expand Meridian symbolic icon aliases, add Russian and Ukrainian session desktop comments, load the shell app catalog and torch sysfs reads off the main loop, stop idle clock, marquee, and schedule timers when inactive, serve org.gtk.Actions Describe, and pin blocking below 1.7.0 so idle worker threads exit
+- Warn on desktop and custom shortcut conflicts in meridian-portal, enforce explicit queue, session, and file-read bounds across the compositor, portal, shell, stream, lock, dm, keyring, desktop, files, and icons crates, use nonblocking keyring socket replies and atomic PIN writes, and configure a global HTTP timeout with cached TLS state in meridian-network
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.8.3-1
 - Apply DRM connector panel orientation at startup before accelerometer readings arrive and compose auto-rotation relative to the panel's base orientation
 - Unify adaptive shell and application glass fills across light and dark backdrops, use a convex squircle bevel with transmitted-only orthogonal dark contours and linear chroma-amplified diagonal glints, and lower default opaque surface accent tint strength to 25%
