@@ -30,6 +30,13 @@ fn this_test_is_not_sandboxed_and_a_flatpak_root_is() {
         "[Application]\nname=org.example.App\n",
     )
     .unwrap();
+    assert!(sandboxed_at(process.path()));
+    assert_eq!(app_id_at(process.path()), None);
+    std::fs::write(
+        process.path().join("mountinfo"),
+        "38 35 98:0 / /.flatpak-info ro,nosuid,nodev - tmpfs tmpfs rw\n",
+    )
+    .unwrap();
     assert_eq!(
         app_id_at(process.path()).as_deref(),
         Some("org.example.App")
@@ -231,5 +238,87 @@ fn scope_unit_in_extracts_meridian_and_flatpak_scopes() {
                  meridian-shell.service\n"
         ),
         None
+    );
+}
+
+#[test]
+fn app_id_rejects_unmounted_writable_symlink_mismatched_and_traversal_flatpak_info() {
+    let process = host_proc_dir();
+    std::fs::write(
+        process.path().join("status"),
+        "Name:\tapp\nNSpid:\t100\t1\n",
+    )
+    .unwrap();
+    std::fs::create_dir(process.path().join("root")).unwrap();
+    std::fs::write(
+        process.path().join("root/.flatpak-info"),
+        "[Application]\nname=org.victim.App\n",
+    )
+    .unwrap();
+    assert!(sandboxed_at(process.path()));
+    assert_eq!(
+        app_id_at(process.path()),
+        None,
+        "writable rootfs .flatpak-info without ro mount must not grant an app id"
+    );
+
+    std::fs::write(
+        process.path().join("mountinfo"),
+        "38 35 98:0 / /.flatpak-info rw,nosuid,nodev - tmpfs tmpfs rw\n",
+    )
+    .unwrap();
+    assert!(sandboxed_at(process.path()));
+    assert_eq!(
+        app_id_at(process.path()),
+        None,
+        "rw .flatpak-info mount must not grant an app id"
+    );
+
+    std::fs::write(
+        process.path().join("mountinfo"),
+        "38 35 98:0 / /.flatpak-info ro,nosuid,nodev - tmpfs tmpfs rw\n",
+    )
+    .unwrap();
+    std::fs::write(
+        process.path().join("root/.flatpak-info"),
+        "[Application]\nname=../etc\n",
+    )
+    .unwrap();
+    assert_eq!(
+        app_id_at(process.path()),
+        None,
+        "traversal app id in .flatpak-info must be rejected"
+    );
+
+    std::fs::write(
+        process.path().join("root/.flatpak-info"),
+        "[Application]\nname=org.example.Fake\n",
+    )
+    .unwrap();
+    std::fs::write(
+        process.path().join("cgroup"),
+        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
+             app-flatpak-org.example.Real-42.scope\n",
+    )
+    .unwrap();
+    assert_eq!(
+        app_id_at(process.path()),
+        None,
+        "mismatched cgroup and .flatpak-info must fail closed"
+    );
+
+    std::fs::write(
+        process.path().join("cgroup"),
+        "0::/user.slice/user-1000.slice/user@1000.service/session.slice/app.service\n",
+    )
+    .unwrap();
+    let target = process.path().join("real-info");
+    std::fs::write(&target, "[Application]\nname=org.example.Linked\n").unwrap();
+    std::fs::remove_file(process.path().join("root/.flatpak-info")).unwrap();
+    std::os::unix::fs::symlink(&target, process.path().join("root/.flatpak-info")).unwrap();
+    assert_eq!(
+        app_id_at(process.path()),
+        None,
+        "symlinked .flatpak-info must be rejected"
     );
 }
