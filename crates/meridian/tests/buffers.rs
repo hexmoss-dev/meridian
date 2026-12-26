@@ -689,10 +689,9 @@ fn a_buffer_on_the_gpu_asked_for_wrongly_ends_its_client() {
         (dmabuf::Asked::LastRowOnly, ParamsError::OutOfBounds),
         (dmabuf::Asked::MadeTwice, ParamsError::AlreadyUsed),
         (dmabuf::Asked::AddedAfter, ParamsError::AlreadyUsed),
-        (dmabuf::Asked::ShortDevice, ParamsError::InvalidDevTSize),
     ] {
         for immediately in [false, true] {
-            let outcome = dmabuf::ask(session.connect(), 6, asked, immediately);
+            let outcome = dmabuf::ask(session.connect(), 5, asked, immediately);
             assert_eq!(
                 ended(&outcome),
                 Some(error as u32),
@@ -701,7 +700,7 @@ fn a_buffer_on_the_gpu_asked_for_wrongly_ends_its_client() {
         }
     }
     for immediately in [false, true] {
-        let outcome = dmabuf::ask(session.connect(), 6, dmabuf::Asked::Rightly, immediately);
+        let outcome = dmabuf::ask(session.connect(), 5, dmabuf::Asked::Rightly, immediately);
         assert!(matches!(outcome, Outcome::Created), "{outcome:?}");
     }
 }
@@ -758,9 +757,9 @@ fn a_buffer_on_the_gpu_is_checked_as_its_version_asks() {
 #[test]
 fn an_interlaced_buffer_on_the_gpu_is_refused() {
     let session = Session::start();
-    let outcome = dmabuf::ask(session.connect(), 6, dmabuf::Asked::Interlaced, false);
+    let outcome = dmabuf::ask(session.connect(), 5, dmabuf::Asked::Interlaced, false);
     assert!(matches!(outcome, Outcome::Failed), "{outcome:?}");
-    let outcome = dmabuf::ask(session.connect(), 6, dmabuf::Asked::Interlaced, true);
+    let outcome = dmabuf::ask(session.connect(), 5, dmabuf::Asked::Interlaced, true);
     assert_eq!(
         ended(&outcome),
         Some(ParamsError::InvalidWlBuffer as u32),
@@ -780,18 +779,17 @@ fn clients_are_told_to_make_their_buffers_on_the_gpu_drawing_them() {
         .rdev()
         .to_ne_bytes()
         .to_vec();
-    for (version, of_surface) in [(4, false), (5, false), (6, false), (5, true), (6, true)] {
+    for (version, of_surface) in [(4, false), (5, false), (5, true)] {
         let told = dmabuf::feedback(session.connect(), version, of_surface);
         let at = format!("version {version}, of a surface: {of_surface}");
-        assert_eq!(told.main_device, (version < 6).then(|| gpu.clone()), "{at}");
+        assert_eq!(told.main_device, Some(gpu.clone()), "{at}");
         assert!(told.sealed, "{at}");
         assert!(told.table.contains(&(ARGB8888, LINEAR)), "{at}");
         let [tranche] = told.tranches.as_slice() else {
             panic!("{at}: {:?}", told.tranches);
         };
         assert_eq!(tranche.device, gpu, "{at}");
-        // Sampling, a flag since version 6.
-        assert_eq!(tranche.flags, if version < 6 { 0 } else { 2 }, "{at}");
+        assert_eq!(tranche.flags, 0, "{at}");
         let mut indices = tranche.indices.clone();
         indices.sort_unstable();
         assert_eq!(
@@ -803,9 +801,29 @@ fn clients_are_told_to_make_their_buffers_on_the_gpu_drawing_them() {
 }
 
 #[test]
+fn dmabuf_global_advertises_v5_so_surface_feedback_includes_main_device() {
+    use std::os::unix::fs::MetadataExt;
+
+    let session = Session::start();
+    let version = dmabuf::advertised_version(session.connect());
+    assert_eq!(
+        version, 5,
+        "zwp_linux_dmabuf_v1 must advertise version 5 so clients receive main_device"
+    );
+    let gpu = support::solid::render_node_file()
+        .metadata()
+        .expect("the render node")
+        .rdev()
+        .to_ne_bytes()
+        .to_vec();
+    let told = dmabuf::feedback(session.connect(), version, true);
+    assert_eq!(told.main_device, Some(gpu));
+}
+
+#[test]
 fn clients_from_before_feedback_are_told_the_formats_as_they_bind() {
     let session = Session::start();
-    let mut table = dmabuf::feedback(session.connect(), 6, false).table;
+    let mut table = dmabuf::feedback(session.connect(), 5, false).table;
     table.sort_unstable();
     let mut modifiers = dmabuf::offered(session.connect(), 3);
     modifiers.sort_unstable();

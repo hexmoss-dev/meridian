@@ -33,8 +33,8 @@ use crate::{
 
 mod buffer;
 
-const VERSION: u32 = 6;
-const SAMPLING_SINCE: u32 = 6;
+// Version 5 sends main_device in surface feedback so clients accept scanout tranches.
+const VERSION: u32 = 5;
 /// The version before feedback, whose clients are told the formats as
 /// they bind.
 const WITHOUT_FEEDBACK: u32 = 3;
@@ -134,7 +134,7 @@ impl Feedback {
         let preferred = scanout
             .into_iter()
             .map(|(device, formats)| (device, TrancheFlags::Scanout, formats))
-            .chain([(main, TrancheFlags::Sampling, pairs(formats))]);
+            .chain([(main, TrancheFlags::empty(), pairs(formats))]);
         let mut entries: Vec<(u32, u64)> = Vec::new();
         let mut tranches = Vec::new();
         for (device, flags, formats) in preferred {
@@ -169,19 +169,11 @@ impl Feedback {
 
     fn tell(&self, feedback: &ZwpLinuxDmabufFeedbackV1) {
         let preferences = &self.0;
-        let version = feedback.version();
-        if version < SAMPLING_SINCE {
-            feedback.main_device(preferences.main.to_ne_bytes().to_vec());
-        }
+        feedback.main_device(preferences.main.to_ne_bytes().to_vec());
         feedback.format_table(preferences.table.as_fd(), preferences.table_size);
         for tranche in &preferences.tranches {
             feedback.tranche_target_device(tranche.device.to_ne_bytes().to_vec());
-            let flags = if version < SAMPLING_SINCE {
-                tranche.flags.difference(TrancheFlags::Sampling)
-            } else {
-                tranche.flags
-            };
-            feedback.tranche_flags(flags);
+            feedback.tranche_flags(tranche.flags);
             feedback.tranche_formats(tranche.indices.clone());
             feedback.tranche_done();
         }
@@ -638,16 +630,6 @@ impl Requests<ZwpLinuxBufferParamsV1> for Params {
                 };
                 if let Err((error, message)) = self.add(version, plane) {
                     resource.post_error(error, message);
-                }
-            }
-            // Meridian reads buffers on one GPU, whichever device is asked
-            // for.
-            Request::SetSamplingDevice { device } => {
-                if device.len() != size_of::<libc::dev_t>() {
-                    resource.post_error(
-                        Error::InvalidDevTSize,
-                        format!("a device of {} bytes", device.len()),
-                    );
                 }
             }
             Request::Create {
