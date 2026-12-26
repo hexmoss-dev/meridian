@@ -126,14 +126,6 @@ fn up_down_home_and_end_move_the_focus_within_what_has_the_arrows() {
 }
 
 #[test]
-#[expect(
-    clippy::allow_attributes,
-    reason = "float_cmp in tests differs across clippy versions"
-)]
-#[allow(
-    clippy::float_cmp,
-    reason = "layout on whole pixels gives exact offsets"
-)]
 fn the_scroll_view_the_keyboard_moves_the_focus_in_shows_it() {
     let buttons = (0..10).map(|at| empty().min_size(10.0, 10.0).on_press(Told::Pressed(at)));
     let mut root = drawn(

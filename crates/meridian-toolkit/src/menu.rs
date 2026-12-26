@@ -206,9 +206,4 @@ pub fn menu_at<M: Clone + 'static>(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::allow_attributes,
-    reason = "float_cmp in tests differs across clippy versions"
-)]
-#[allow(clippy::float_cmp, reason = "sizes laid out from whole numbers")]
 mod tests;

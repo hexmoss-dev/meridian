@@ -144,9 +144,5 @@ fn initials_size(size: f32) -> f32 {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::allow_attributes,
-    reason = "float_cmp in tests differs across clippy versions"
-)]
-#[allow(clippy::float_cmp, reason = "sizes are compared as they were given")]
+#[expect(clippy::float_cmp, reason = "sizes are compared as they were given")]
 mod tests;

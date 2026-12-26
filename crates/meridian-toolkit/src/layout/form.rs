@@ -392,10 +392,6 @@ struct LaidRow {
 
 #[cfg(test)]
 #[expect(
-    clippy::allow_attributes,
-    reason = "float_cmp in tests differs across clippy versions"
-)]
-#[allow(
     clippy::float_cmp,
     reason = "layout on whole pixels gives exact places"
 )]
