@@ -43,6 +43,10 @@ impl State {
         if self.shell.pick.is_some() {
             return reply.send(Response::error("something is being picked already"));
         }
+        if self.locked() || self.desktop_held() || self.overview_active() || self.switcher_open() {
+            return reply.send(Response::error("cannot pick while the screen is held"));
+        }
+        self.release_menus(InputTime::now());
         self.begin_pick(pick, Some(reply));
     }
 

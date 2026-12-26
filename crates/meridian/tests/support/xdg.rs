@@ -623,6 +623,25 @@ impl Window {
         popup
     }
 
+    pub fn try_grab_popup(
+        &mut self,
+        anchor: (i32, i32, i32, i32),
+        size: (i32, i32),
+        serial: u32,
+    ) -> Popup {
+        let positioner = self
+            .client
+            .positioner_at(anchor, size, ConstraintAdjustment::empty());
+        let (surface, xdg, popup) =
+            self.client
+                .popup_with_grab(&self.xdg, &positioner, Some(serial));
+        Popup {
+            surface,
+            xdg,
+            popup,
+        }
+    }
+
     pub fn close_popup(&mut self, popup: &Popup) {
         popup.popup.destroy();
         popup.xdg.destroy();

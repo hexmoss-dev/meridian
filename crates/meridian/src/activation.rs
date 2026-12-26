@@ -94,6 +94,9 @@ impl State {
     }
 
     pub(crate) fn take_layer_grant(&mut self, id: WindowId) -> bool {
+        if self.locked() {
+            return false;
+        }
         let window_app = self
             .shell
             .window(id)
@@ -121,6 +124,9 @@ impl State {
     }
 
     pub(crate) fn activate_window(&mut self, id: WindowId) {
+        if self.locked() {
+            return;
+        }
         if self.overview_active() {
             self.close_overview(Some(id));
         } else {
@@ -143,6 +149,12 @@ impl State {
         else {
             return;
         };
+        if self.locked() {
+            if token.is_some() {
+                self.want_attention(id);
+            }
+            return;
+        }
         match token {
             Some(token) if token.for_input && token.made.elapsed() < TOKEN_LIFETIME => {
                 self.activate_window(id);
@@ -249,7 +261,10 @@ impl Requests<XdgActivationTokenV1> for Asking {
                     .then_some(serial)
                     .flatten()
                     .and_then(|serial| state.layer_press(resource, serial));
-                if for_input && let Some(app_id) = app_id.as_deref() {
+                if !state.locked()
+                    && for_input
+                    && let Some(app_id) = app_id.as_deref()
+                {
                     state.autostart_activated_app(app_id);
                 }
                 let name = unguessable_name();

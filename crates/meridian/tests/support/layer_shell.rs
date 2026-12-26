@@ -23,6 +23,7 @@ use wayland_client::{
         wl_buffer::WlBuffer,
         wl_compositor::WlCompositor,
         wl_registry,
+        wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
@@ -402,6 +403,32 @@ impl Placed {
         (LayerPopup { xdg, popup }, configured)
     }
 
+    pub fn try_grab_popup(&mut self, size: (i32, i32), serial: u32) -> LayerPopup {
+        let surface = self
+            .client
+            .compositor
+            .create_surface(&self.client.handle, ());
+        let xdg = self
+            .client
+            .wm_base
+            .get_xdg_surface(&surface, &self.client.handle, ());
+        let positioner = self
+            .client
+            .wm_base
+            .create_positioner(&self.client.handle, ());
+        positioner.set_size(size.0, size.1);
+        positioner.set_anchor_rect(0, 0, 10, 10);
+        positioner.set_anchor(PopupAnchor::TopRight);
+        positioner.set_gravity(Gravity::BottomRight);
+        let popup = xdg.get_popup(None, &positioner, &self.client.handle, ());
+        positioner.destroy();
+        self.object.get_popup(&popup);
+        popup.grab(&self.client.seat, serial);
+        surface.commit();
+        self.client.roundtrip();
+        LayerPopup { xdg, popup }
+    }
+
     pub fn unmap(&mut self) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
@@ -427,6 +454,7 @@ struct Client {
     handle: QueueHandle<Told>,
     compositor: WlCompositor,
     shm: WlShm,
+    seat: WlSeat,
     shell: ZwlrLayerShellV1,
     wm_base: XdgWmBase,
     told: Told,
@@ -448,6 +476,7 @@ impl Client {
         Self {
             compositor: globals.bind(&handle, 1..=6, ()).expect("wl_compositor"),
             shm: globals.bind(&handle, 1..=1, ()).expect("wl_shm"),
+            seat: globals.bind(&handle, 1..=9, ()).expect("wl_seat"),
             shell: globals
                 .bind(&handle, version..=version, ())
                 .expect("zwlr_layer_shell_v1"),
@@ -578,6 +607,7 @@ macro_rules! ignore_events {
 ignore_events!(
     WlCompositor,
     WlSurface,
+    WlSeat,
     WlShm,
     WlShmPool,
     WlBuffer,

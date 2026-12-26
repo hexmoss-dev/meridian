@@ -208,6 +208,9 @@ impl State {
         if !self.shell.window(id).is_some_and(|window| window.mapped) {
             return;
         }
+        if self.locked() && !matches!(request, Request::Icon(..)) {
+            return;
+        }
         match request {
             // A window asked for over the overview is gone back to, as one
             // chosen there is.
