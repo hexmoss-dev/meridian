@@ -110,7 +110,6 @@ fn v4l2_size_guard_allows_alignment_and_rejects_clamped_sizes() {
     assert!(!v4l2_size_accepted((7680, 4320), (3840, 2160)));
     assert!(!v4l2_size_accepted((32, 32), (128, 128)));
 }
-
 #[test]
 fn validate_capture_count_rejects_zero_and_oversized_counts() {
     assert!(validate_capture_count(0).is_err());
@@ -173,4 +172,155 @@ fn push_free_output_rejects_duplicates_and_out_of_range_indices() {
     assert!(!push_free_output(&mut free, 4, 4));
     assert!(push_free_output(&mut free, 4, 3));
     assert_eq!(free, vec![1, 2, 3]);
+}
+
+#[test]
+fn take_capture_stops_on_eos_last_flag_and_bounds_zero_byte_requeues() {
+    const V4L2_BUF_FLAG_LAST: u32 = 0x0010_0000;
+    let path = Path::new("/dev/video-test");
+
+    // Zero-byte EOS buffer with V4L2_BUF_FLAG_LAST must return Ok(None) without requeuing.
+    let mut dqbuf_calls = 0usize;
+    let mut requeued = Vec::new();
+    let result = take_capture_with(
+        4,
+        path,
+        || {
+            dqbuf_calls += 1;
+            if dqbuf_calls > 1 {
+                return Err(io::Error::other("infinite loop on EOS LAST buffer"));
+            }
+            Ok((
+                Buffer {
+                    index: 0,
+                    flags: V4L2_BUF_FLAG_LAST,
+                    ..zeroed()
+                },
+                0,
+            ))
+        },
+        |idx| {
+            requeued.push(idx);
+            Ok(())
+        },
+    );
+    assert!(
+        matches!(result, Ok(None)),
+        "zero-byte LAST buffer must return Ok(None), got {result:?}"
+    );
+    assert!(
+        requeued.is_empty(),
+        "zero-byte LAST buffer must not be requeued"
+    );
+
+    // Repeated zero-byte buffers without LAST must stop instead of looping forever.
+    let mut zero_calls = 0usize;
+    let bounded = take_capture_with(
+        4,
+        path,
+        || {
+            zero_calls += 1;
+            if zero_calls > 100 {
+                return Err(io::Error::other("unbounded zero-byte requeue loop"));
+            }
+            Ok((
+                Buffer {
+                    index: 0,
+                    ..zeroed()
+                },
+                0,
+            ))
+        },
+        |_| Ok(()),
+    );
+    assert!(
+        matches!(bounded, Ok(None)),
+        "repeated zero-byte buffers must terminate cleanly, got {bounded:?}"
+    );
+}
+
+#[test]
+fn take_capture_and_give_back_reject_out_of_range_buffer_index() {
+    let path = Path::new("/dev/video-test");
+    let oob_take = take_capture_with(
+        4,
+        path,
+        || {
+            Ok((
+                Buffer {
+                    index: 4,
+                    ..zeroed()
+                },
+                1024,
+            ))
+        },
+        |_| Ok(()),
+    );
+    assert!(
+        matches!(
+            oob_take,
+            Err(DecodeError::Device {
+                what: "taking a decoded picture",
+                ..
+            })
+        ),
+        "DQBUF index >= capture.len() must return Err, got {oob_take:?}"
+    );
+
+    let oob_zero = take_capture_with(
+        4,
+        path,
+        || {
+            Ok((
+                Buffer {
+                    index: 99,
+                    ..zeroed()
+                },
+                0,
+            ))
+        },
+        |_| Ok(()),
+    );
+    assert!(
+        matches!(
+            oob_zero,
+            Err(DecodeError::Device {
+                what: "taking a decoded picture",
+                ..
+            })
+        ),
+        "zero-byte DQBUF with index >= capture.len() must return Err, got {oob_zero:?}"
+    );
+
+    let mut decoder = test_decoder(64);
+    let err = decoder.give_back(0);
+    assert!(
+        matches!(
+            err,
+            Err(DecodeError::Device {
+                what: "giving a buffer to decode into",
+                ref error,
+                ..
+            }) if error.kind() == io::ErrorKind::InvalidInput
+        ),
+        "give_back with index >= capture.len() must fail with InvalidInput, got {err:?}"
+    );
+}
+
+#[test]
+fn output_buffer_validation_rejects_zero_and_excessive_counts() {
+    assert!(validated_output_count(0).is_err());
+    assert!(validated_output_count(MAX_OUTPUT_BUFFERS + 1).is_err());
+    assert_eq!(validated_output_count(1).unwrap(), 1);
+    assert_eq!(
+        validated_output_count(OUTPUT_BUFFERS).unwrap(),
+        OUTPUT_BUFFERS
+    );
+    assert_eq!(
+        validated_output_count(MAX_OUTPUT_BUFFERS).unwrap(),
+        MAX_OUTPUT_BUFFERS
+    );
+
+    assert!(validated_output_plane_length(0).is_err());
+    assert_eq!(validated_output_plane_length(4096).unwrap(), 4096);
 }
