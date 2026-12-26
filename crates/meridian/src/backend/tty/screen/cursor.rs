@@ -155,25 +155,22 @@ impl Screen {
         else {
             return;
         };
-        let origin = Point::default() - area.loc;
-        let image: Vec<OutputElement> = shown
-            .iter()
-            .map(|element| element.bare().moved(origin))
-            .collect();
         let turn = self.output.current_transform();
-        if !cursor_cache_matches(cursor.turn, turn, cursor.target, self.target)
-            || !unchanged(&cursor.images[slot], &image)
-        {
-            return;
-        }
         let (width, height) = cursor.swapchain.size();
         let side = turn.transform_size(Size::<i32, Physical>::from((
             width.cast_signed(),
             height.cast_signed(),
         )));
-        let (across, down) = mode.size();
-        let display = Size::from((i32::from(across), i32::from(down)));
-        self.feed.moved(on_panel(area.loc, side, turn, display));
+        let Some((box_loc, at)) = clamped_cursor_box(area.loc, side, turn, mode.size()) else {
+            return;
+        };
+        let (_, image) = cursor_image(shown, box_loc);
+        if !cursor_cache_matches(cursor.turn, turn, cursor.target, self.target)
+            || !unchanged(&cursor.images[slot], &image)
+        {
+            return;
+        }
+        self.feed.moved(at);
     }
 
     pub(super) fn record_cursor_commit(&mut self, unheld: bool, cursor_changed: bool, at: Instant) {
@@ -330,11 +327,9 @@ impl Screen {
         if area.size.w > side.w || area.size.h > side.h {
             return false;
         }
-        let origin = Point::default() - area.loc;
-        let image: Vec<OutputElement> = shown
-            .iter()
-            .map(|element| element.bare().moved(origin))
-            .collect();
+        let (box_loc, at) = clamped_cursor_box(area.loc, side, turn, mode.size())
+            .unwrap_or_else(|| unclamped_cursor_box(area.loc, side, turn, mode.size()));
+        let (origin, image) = cursor_image(shown, box_loc);
         let slot = if let Some(slot) = cursor
             .images
             .iter()
@@ -373,9 +368,6 @@ impl Screen {
             cursor.images[slot] = image;
             slot
         };
-        let (across, down) = mode.size();
-        let display = Size::from((i32::from(across), i32::from(down)));
-        let at = on_panel(area.loc, side, turn, display);
         if !cursor_in_bounds(at, (width, height), mode.size()) {
             let accepted = self.committed.is_some()
                 && takes_cursor_at(
@@ -423,17 +415,11 @@ impl Screen {
         if area.size.w > side.w || area.size.h > side.h {
             return None;
         }
-        let origin = Point::default() - area.loc;
-        let image: Vec<OutputElement> = shown
-            .iter()
-            .map(|element| element.bare().moved(origin))
-            .collect();
+        let (box_loc, at) = clamped_cursor_box(area.loc, side, turn, mode.size())?;
+        let (_, image) = cursor_image(shown, box_loc);
         if !unchanged(&cursor.images[slot], &image) {
             return None;
         }
-        let (across, down) = mode.size();
-        let display = Size::from((i32::from(across), i32::from(down)));
-        let at = on_panel(area.loc, side, turn, display);
         cursor_in_bounds(at, (width, height), mode.size()).then_some(CursorShown::At(slot, at))
     }
 
@@ -704,3 +690,46 @@ pub(super) fn cursor_cache_matches(
 ) -> bool {
     cached_turn == turn && cached_target == target
 }
+
+fn unclamped_cursor_box(
+    area_loc: Point<i32, Physical>,
+    side: Size<i32, Physical>,
+    turn: Transform,
+    mode_size: (u16, u16),
+) -> (Point<i32, Physical>, Point<i32, Physical>) {
+    let display = Size::from((i32::from(mode_size.0), i32::from(mode_size.1)));
+    (area_loc, on_panel(area_loc, side, turn, display))
+}
+
+pub(super) fn clamped_cursor_box(
+    area_loc: Point<i32, Physical>,
+    side: Size<i32, Physical>,
+    turn: Transform,
+    mode_size: (u16, u16),
+) -> Option<(Point<i32, Physical>, Point<i32, Physical>)> {
+    let display = Size::from((i32::from(mode_size.0), i32::from(mode_size.1)));
+    let output_size = turn.transform_size(display);
+    if side.w > output_size.w || side.h > output_size.h {
+        return None;
+    }
+    let box_loc = Point::from((
+        area_loc.x.clamp(0, output_size.w - side.w),
+        area_loc.y.clamp(0, output_size.h - side.h),
+    ));
+    Some((box_loc, on_panel(box_loc, side, turn, display)))
+}
+
+fn cursor_image(
+    shown: &[OutputElement],
+    box_loc: Point<i32, Physical>,
+) -> (Point<i32, Physical>, Vec<OutputElement>) {
+    let origin = Point::default() - box_loc;
+    let image = shown
+        .iter()
+        .map(|element| element.bare().moved(origin))
+        .collect();
+    (origin, image)
+}
+
+#[cfg(test)]
+mod tests;
