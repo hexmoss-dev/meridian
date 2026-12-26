@@ -113,6 +113,17 @@ impl Stack {
         operations: &[&str],
         password: &str,
     ) -> Output {
+        self.run_with_old(desktop, service, operations, PASSWORD, password)
+    }
+
+    fn run_with_old(
+        &self,
+        desktop: Option<&str>,
+        service: &str,
+        operations: &[&str],
+        old_password: &str,
+        password: &str,
+    ) -> Output {
         let input = if operations.contains(&"chauthtok") {
             format!("{PASSWORD}\n{password}\n{password}\n")
         } else {
@@ -136,7 +147,7 @@ impl Stack {
             )
             .env("XDG_RUNTIME_DIR", self.directory.path().join("runtime"))
             .env("PAM_AUTHTOK", password)
-            .env("PAM_OLDAUTHTOK", PASSWORD)
+            .env("PAM_OLDAUTHTOK", old_password)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -364,5 +375,49 @@ fn insecure_runtime_dir_is_never_given_the_password() {
         stack.heard(),
         None,
         "password was handed over through a mode 0755 XDG_RUNTIME_DIR"
+    );
+}
+
+#[test]
+fn setcred_without_establish_refresh_or_reinitialize_does_not_unlock() {
+    let stack = Stack::new();
+    let output = stack.run(
+        "meridian-lock",
+        &["authenticate", "setcred(PAM_SILENT)"],
+        PASSWORD,
+    );
+    assert!(succeeded(&output), "{output:?}");
+    assert_eq!(
+        stack.heard(),
+        None,
+        "setcred without establish/refresh/reinitialize must not send UNLOCK"
+    );
+    let output = stack.run(
+        "meridian-lock",
+        &["authenticate", "setcred(PAM_REFRESH_CRED)"],
+        PASSWORD,
+    );
+    assert!(succeeded(&output), "{output:?}");
+    assert_eq!(
+        stack.heard(),
+        Some((control::UNLOCK, vec![PASSWORD.as_bytes().to_vec()]))
+    );
+}
+
+#[test]
+fn chauthtok_with_empty_old_password_does_not_send_change() {
+    let stack = Stack::new();
+    let output = stack.run_with_old(
+        None,
+        "meridian-login",
+        &["chauthtok", "open_session"],
+        "",
+        "battery staple",
+    );
+    assert!(succeeded(&output), "{output:?}");
+    assert_eq!(
+        stack.heard(),
+        Some((control::START, Vec::new())),
+        "empty PAM_OLDAUTHTOK must not emit CHANGE"
     );
 }
