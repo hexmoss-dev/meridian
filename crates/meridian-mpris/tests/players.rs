@@ -125,6 +125,7 @@ fn the_player_shown_is_followed_and_asked() {
     controls_specific_players_and_snapshots(&mut running, &bus);
     resets_vanished_choice(&mut running, &bus, &players);
     tolerates_hung_player_without_blocking_others(&mut running, &bus, &players);
+    single_owner_name_flood_and_noop_signals(&mut running, &bus, &players);
 }
 
 fn follows_and_controls_primary_player(running: &mut Loop, bus: &Bus, players: &Players) {
@@ -794,4 +795,92 @@ fn told_too_long(running: &mut Loop, players: &Players, player: &Service) {
     assert!(shown.title.len() <= 1024, "{} bytes", shown.title.len());
     assert!(shown.title.len() > 1000);
     assert_eq!(shown.art_url, "");
+}
+
+fn single_owner_name_flood_and_noop_signals(running: &mut Loop, bus: &Bus, players: &Players) {
+    use std::{cell::Cell, rc::Rc};
+
+    // One connection claiming 64 MPRIS names must not exhaust MAX_PLAYERS for other peers.
+    let spammer = bus.connect();
+    for i in 0..64 {
+        spammer
+            .request_name(format!("org.mpris.MediaPlayer2.spam{i}"))
+            .expect("spam name requested");
+    }
+    idle(running);
+    assert!(
+        players.snapshots().len() <= 4,
+        "single bus owner must be capped below MAX_PLAYERS, tracked {}",
+        players.snapshots().len()
+    );
+
+    let legit = start_simple_player(
+        bus,
+        "org.mpris.MediaPlayer2.legit",
+        "Legit Player",
+        "legit",
+        "Playing",
+        "Legit Song",
+    );
+    wait(
+        running,
+        "legit player accepted despite single-owner flood",
+        || {
+            players
+                .shown()
+                .is_some_and(|shown| shown.title == "Legit Song")
+        },
+    );
+
+    // Emitting PropertiesChanged with only unknown keys or unchanged values must not wake followers.
+    let wakes = Rc::new(Cell::new(0u32));
+    let wakes_cb = Rc::clone(&wakes);
+    let sub = players.follow(move || wakes_cb.set(wakes_cb.get() + 1));
+
+    let bogus_conn = bus.connect();
+    let _ = legit;
+    let emitter = Service::builder("org.mpris.MediaPlayer2.nooptest")
+        .object_with_properties(
+            PATH,
+            APPLICATION_XML,
+            [("Identity", value("Noop"))],
+            |_, _| Ok(Reply::empty()),
+        )
+        .object_with_properties(
+            PATH,
+            PLAYER_XML,
+            [
+                ("PlaybackStatus", value("Playing")),
+                (
+                    "Metadata",
+                    value(HashMap::from([("xesam:title", value("Noop Song"))])),
+                ),
+            ],
+            |_, _| Ok(Reply::empty()),
+        )
+        .start(bus.address());
+    wait(running, "nooptest player", || {
+        players
+            .snapshots()
+            .iter()
+            .any(|p| p.player == "org.mpris.MediaPlayer2.nooptest")
+    });
+    idle(running);
+    wakes.set(0);
+
+    // Setting the same PlaybackStatus again must not trigger changed().
+    emitter
+        .properties_of(PATH, PLAYER)
+        .set("PlaybackStatus", value("Playing"));
+    idle(running);
+    assert_eq!(
+        wakes.get(),
+        0,
+        "unchanged PropertiesChanged must not invoke changed() callbacks"
+    );
+
+    players.unfollow(sub);
+    drop(emitter);
+    drop(bogus_conn);
+    drop(spammer);
 }

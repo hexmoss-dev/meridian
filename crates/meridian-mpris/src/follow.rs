@@ -1,10 +1,19 @@
-use std::{rc::Weak, time::Instant};
+use std::{collections::HashMap, rc::Weak, time::Instant};
 
 use futures_util::StreamExt;
 use meridian_loop::bus::{self, Properties};
-use zbus::Connection;
+use zbus::{
+    Connection,
+    zvariant::{ObjectPath, OwnedValue, Value},
+};
 
-use super::{DBUS_CALL_TIMEOUT, PATH, PLAYER, PREFIX, Players, identity};
+use super::{
+    DBUS_CALL_TIMEOUT, MAX_ART_URL_BYTES, MAX_TEXT_BYTES, PATH, PLAYER, PREFIX, Players, cut,
+    identity,
+};
+
+// Tracks credit at most a handful of artists; cap array length before copying.
+const MAX_ARTISTS: usize = 32;
 
 struct InitialState {
     application: Properties,
@@ -39,7 +48,8 @@ async fn load_initial_properties(
     .await
     {
         application_cut.answered(&answer);
-        application = bus::properties_in(answer, name, PATH, PREFIX);
+        let raw = bus::properties_in(answer, name, PATH, PREFIX);
+        take_in_application(&mut application, raw, &[]);
     } else {
         tracing::debug!("{name} {PREFIX} GetAll timed out");
     }
@@ -50,7 +60,7 @@ async fn load_initial_properties(
             Some(Event::Changed(of, changed, invalidated))
                 if of == PREFIX && application_cut.passes(&signal) =>
             {
-                take_in(&mut application, changed, &invalidated);
+                take_in_application(&mut application, changed, &invalidated);
             }
             Some(Event::Seeked(pos)) => {
                 jumps += 1;
@@ -64,7 +74,10 @@ async fn load_initial_properties(
     .await
     {
         player_cut.answered(&answer);
-        bus::properties_in(answer, name, PATH, PLAYER)
+        let mut sanitized = Properties::new();
+        let raw = bus::properties_in(answer, name, PATH, PLAYER);
+        take_in(&mut sanitized, raw, &[]);
+        sanitized
     } else {
         tracing::debug!("{name} {PLAYER} GetAll timed out");
         Properties::new()
@@ -92,6 +105,9 @@ pub(super) async fn follow(players: Weak<Players>, bus: Connection, name: String
     let Some(followed) = players.upgrade() else {
         return;
     };
+    if !followed.enforce_pid_limit(&name, peer.pid) {
+        return;
+    }
     followed.jumps.set(followed.jumps.get() + initial.jumps);
     followed.update(&name, |followed| {
         followed.application = initial.application;
@@ -103,6 +119,7 @@ pub(super) async fn follow(players: Weak<Players>, bus: Connection, name: String
         if followed.playing() {
             followed.last_played = Some(Instant::now());
         }
+        true
     });
     followed.maybe_refresh_apps(&name);
     drop(followed);
@@ -126,10 +143,11 @@ pub(super) async fn follow(players: Weak<Players>, bus: Connection, name: String
                 players.update(&name, |player| {
                     if of == PLAYER {
                         let mut now = std::mem::take(&mut player.player);
-                        take_in(&mut now, changed, &invalidated);
+                        let mutated = take_in(&mut now, changed, &invalidated);
                         player.told(now);
+                        mutated
                     } else {
-                        take_in(&mut player.application, changed, &invalidated);
+                        take_in_application(&mut player.application, changed, &invalidated)
                     }
                 });
             }
@@ -139,6 +157,7 @@ pub(super) async fn follow(players: Weak<Players>, bus: Connection, name: String
                     if let Some(pos) = position {
                         player.seeked_position = Some((pos, Instant::now()));
                     }
+                    true
                 });
             }
         }
@@ -185,9 +204,176 @@ fn heard(signal: &zbus::Message) -> Option<Event> {
     }
 }
 
-fn take_in(now: &mut Properties, changed: Properties, invalidated: &[String]) {
-    for gone in invalidated {
-        now.remove(gone);
-    }
-    now.extend(changed);
+fn is_application_key(key: &str) -> bool {
+    matches!(key, "Identity" | "DesktopEntry" | "CanRaise")
 }
+
+fn is_player_key(key: &str) -> bool {
+    matches!(
+        key,
+        "PlaybackStatus"
+            | "Metadata"
+            | "CanControl"
+            | "CanPlay"
+            | "CanPause"
+            | "CanGoNext"
+            | "CanGoPrevious"
+            | "CanSeek"
+            | "Rate"
+            | "Shuffle"
+            | "LoopStatus"
+    )
+}
+
+fn sanitize_string(value: OwnedValue) -> Option<OwnedValue> {
+    let text = String::try_from(value).ok()?;
+    Value::from(cut(text)).try_into().ok()
+}
+
+fn sanitize_bool(value: OwnedValue) -> Option<OwnedValue> {
+    let flag = bool::try_from(value).ok()?;
+    Value::from(flag).try_into().ok()
+}
+
+fn sanitize_artists(value: OwnedValue) -> Option<OwnedValue> {
+    let raw = Vec::<String>::try_from(value).ok()?;
+    let mut kept = Vec::new();
+    let mut remaining = MAX_TEXT_BYTES;
+    for entry in raw.into_iter().take(MAX_ARTISTS) {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() || remaining == 0 {
+            continue;
+        }
+        let end = trimmed.floor_char_boundary(remaining);
+        if end == 0 {
+            break;
+        }
+        kept.push(trimmed[..end].to_owned());
+        remaining = remaining.saturating_sub(end);
+    }
+    Value::from(kept).try_into().ok()
+}
+
+fn sanitize_metadata(raw: Properties) -> Properties {
+    let mut clean = HashMap::new();
+    for (key, value) in raw {
+        let accepted = match key.as_str() {
+            "xesam:title" => sanitize_string(value),
+            "xesam:artist" => sanitize_artists(value),
+            "mpris:artUrl" => String::try_from(value)
+                .ok()
+                .filter(|url| url.len() <= MAX_ART_URL_BYTES)
+                .and_then(|url| Value::from(url).try_into().ok()),
+            "mpris:length" => {
+                let len = i64::try_from(&value)
+                    .ok()
+                    .or_else(|| {
+                        u64::try_from(&value)
+                            .ok()
+                            .and_then(|v| i64::try_from(v).ok())
+                    })
+                    .or_else(|| u32::try_from(&value).ok().map(i64::from))
+                    .or_else(|| i32::try_from(&value).ok().map(i64::from));
+                len.and_then(|v| Value::from(v).try_into().ok())
+            }
+            "mpris:trackid" => sanitize_track_id(value),
+            _ => None,
+        };
+        if let Some(val) = accepted {
+            clean.insert(key, val);
+        }
+    }
+    clean
+}
+
+fn sanitize_track_id(value: OwnedValue) -> Option<OwnedValue> {
+    match &*value {
+        Value::ObjectPath(path) if path.len() <= MAX_TEXT_BYTES => Some(value),
+        Value::Str(text) if text.len() <= MAX_TEXT_BYTES => {
+            let path = ObjectPath::try_from(text.as_str()).ok()?;
+            Value::from(path.to_owned()).try_into().ok()
+        }
+        _ => None,
+    }
+}
+
+fn sanitize_application_entry(key: &str, value: OwnedValue) -> Option<OwnedValue> {
+    match key {
+        "Identity" | "DesktopEntry" => sanitize_string(value),
+        "CanRaise" => sanitize_bool(value),
+        _ => None,
+    }
+}
+
+fn sanitize_player_entry(key: &str, value: OwnedValue) -> Option<OwnedValue> {
+    match key {
+        "PlaybackStatus" | "LoopStatus" => sanitize_string(value),
+        "CanControl" | "CanPlay" | "CanPause" | "CanGoNext" | "CanGoPrevious" | "CanSeek"
+        | "Shuffle" => sanitize_bool(value),
+        "Rate" => f64::try_from(value)
+            .ok()
+            .filter(|rate| rate.is_finite())
+            .and_then(|rate| Value::from(rate).try_into().ok()),
+        "Metadata" => Properties::try_from(value)
+            .ok()
+            .and_then(|raw| Value::from(sanitize_metadata(raw)).try_into().ok()),
+        _ => None,
+    }
+}
+
+fn take_in_with(
+    now: &mut Properties,
+    changed: Properties,
+    invalidated: &[String],
+    is_known: impl Fn(&str) -> bool,
+    sanitize: impl Fn(&str, OwnedValue) -> Option<OwnedValue>,
+) -> bool {
+    let mut mutated = false;
+    for gone in invalidated {
+        if is_known(gone) && now.remove(gone).is_some() {
+            mutated = true;
+        }
+    }
+    for (key, value) in changed {
+        if !is_known(&key) {
+            continue;
+        }
+        match sanitize(&key, value) {
+            Some(clean) => {
+                if now.get(&key) != Some(&clean) {
+                    now.insert(key, clean);
+                    mutated = true;
+                }
+            }
+            None => {
+                if now.remove(&key).is_some() {
+                    mutated = true;
+                }
+            }
+        }
+    }
+    mutated
+}
+
+fn take_in(now: &mut Properties, changed: Properties, invalidated: &[String]) -> bool {
+    take_in_with(
+        now,
+        changed,
+        invalidated,
+        is_player_key,
+        sanitize_player_entry,
+    )
+}
+
+fn take_in_application(now: &mut Properties, changed: Properties, invalidated: &[String]) -> bool {
+    take_in_with(
+        now,
+        changed,
+        invalidated,
+        is_application_key,
+        sanitize_application_entry,
+    )
+}
+
+#[cfg(test)]
+mod tests;
