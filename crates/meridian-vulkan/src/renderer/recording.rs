@@ -1,6 +1,7 @@
 use std::{
     any::Any,
     fmt,
+    ops::Range,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::Arc,
     time::{Duration, Instant},
@@ -209,6 +210,28 @@ impl Ended {
     }
 }
 
+pub(super) fn upload_batches<T>(
+    uploads: &[T],
+    same_target: impl Fn(&T, &T) -> bool,
+) -> Vec<Range<usize>> {
+    if uploads.is_empty() {
+        return Vec::new();
+    }
+    let mut batches = Vec::new();
+    let mut start = 0;
+    for index in 0..uploads.len() {
+        if uploads[start..index]
+            .iter()
+            .any(|prev| same_target(prev, &uploads[index]))
+        {
+            batches.push(start..index);
+            start = index;
+        }
+    }
+    batches.push(start..uploads.len());
+    batches
+}
+
 impl Renderer {
     /// Each run that ended since this was last asked, in submission order,
     /// with its timeline ticket and GPU time; none where the queue keeps no
@@ -349,22 +372,29 @@ impl Renderer {
     fn record_uploads(&mut self, recording: &mut Recording) {
         let buffer = recording.buffer;
         let uploads = std::mem::take(&mut self.uploads);
-        // One barrier before each copy: two uploads to one texture write
-        // it one after the other.
-        for upload in &uploads {
-            if let Some(barrier) = before(recording, &upload.texture, Use::CopyTarget) {
-                self.barriers(buffer, &[barrier]);
+        // Batch barriers across distinct textures while splitting batches on
+        // repeated targets to preserve write-after-write ordering.
+        let mut barriers = Vec::new();
+        for range in upload_batches(&uploads, |a, b| a.texture.same(&b.texture)) {
+            barriers.clear();
+            for upload in &uploads[range.clone()] {
+                if let Some(barrier) = before(recording, &upload.texture, Use::CopyTarget) {
+                    barriers.push(barrier);
+                }
             }
-            // SAFETY: the buffer is recording; the texture is in the layout
-            // copies write to, the staging buffer holds every region.
-            unsafe {
-                self.device.device.cmd_copy_buffer_to_image(
-                    buffer,
-                    upload.staging.buffer,
-                    upload.texture.image(),
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &upload.regions,
-                );
+            self.barriers(buffer, &barriers);
+            for upload in &uploads[range] {
+                // SAFETY: the buffer is recording; the texture is in the layout
+                // copies write to, the staging buffer holds every region.
+                unsafe {
+                    self.device.device.cmd_copy_buffer_to_image(
+                        buffer,
+                        upload.staging.buffer,
+                        upload.texture.image(),
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        &upload.regions,
+                    );
+                }
             }
         }
         if !uploads.is_empty() {

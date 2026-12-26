@@ -511,3 +511,23 @@ fn shared_dmabuf_always_emits_acquire_and_release_barriers() {
     drop(renderer);
     assert_eq!(device.validation_errors(), 0);
 }
+
+#[test]
+fn upload_batches_groups_distinct_textures_and_splits_repeat_targets() {
+    use super::recording::upload_batches;
+
+    assert_eq!(upload_batches::<u32>(&[], |a, b| a == b), Vec::new());
+    assert_eq!(upload_batches(&[1_u32, 2, 3], |a, b| a == b), vec![0..3]);
+    assert_eq!(
+        upload_batches(&[1_u32, 2, 1, 3], |a, b| a == b),
+        vec![0..2, 2..4]
+    );
+    assert_eq!(
+        upload_batches(&[1_u32, 1, 1], |a, b| a == b),
+        vec![0..1, 1..2, 2..3]
+    );
+    assert_eq!(
+        upload_batches(&[1_u32, 2, 3, 2, 1], |a, b| a == b),
+        vec![0..3, 3..5]
+    );
+}
