@@ -771,7 +771,12 @@ impl State {
             (Vec::new(), [0.0, 0.0, 0.0, 1.0])
         } else {
             let mut elements = cursor_elements;
-            elements.extend(gpu.window_elements(window, geometry.scale, None));
+            elements.extend(gpu.window_elements(
+                &self.shell,
+                window,
+                geometry.size,
+                geometry.scale,
+            ));
             (elements, [0.0; 4])
         };
         match gpu.copy(&asked.buffer, &seen, elements, clear) {
