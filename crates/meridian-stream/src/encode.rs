@@ -159,6 +159,56 @@ struct Setup {
     geometry: FrameGeometry,
 }
 
+fn select_gpu_codec<S, E, T>(
+    setup: S,
+    codecs: u32,
+    mut make_encoder: impl FnMut(&S, nal::Codec) -> Result<E, EncodeError>,
+    mut finish_gpu: impl FnMut(S, E) -> Result<T, (Option<S>, EncodeError)>,
+) -> Result<T, (Option<S>, EncodeError)> {
+    let mut setup = Some(setup);
+    let mut last_error = None;
+    for (bit, codec) in [
+        (wire::CODEC_H265, nal::Codec::H265),
+        (wire::CODEC_H264, nal::Codec::H264),
+    ] {
+        if codecs & bit == 0 {
+            continue;
+        }
+        let Some(current) = setup.take() else {
+            break;
+        };
+        let encoder = match make_encoder(&current, codec) {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                tracing::info!("not encoding {codec:?} on the GPU: {error}");
+                last_error = Some(error);
+                setup = Some(current);
+                continue;
+            }
+        };
+        match finish_gpu(current, encoder) {
+            Ok(ready) => return Ok(ready),
+            Err((returned, error)) => {
+                tracing::info!("not setting up {codec:?} on the GPU: {error}");
+                last_error = Some(error);
+                setup = returned;
+            }
+        }
+    }
+    Err((setup, last_error.unwrap_or(EncodeError::NoCodec)))
+}
+
+fn finish_gpu_encode_step<O, W>(
+    encode: impl FnOnce() -> Result<O, EncodeError>,
+    wait_converted: impl FnOnce() -> Result<W, EncodeError>,
+) -> Result<(O, W), EncodeError> {
+    let encode_result = encode();
+    let wait_result = wait_converted();
+    let order = encode_result?;
+    let waited = wait_result?;
+    Ok((order, waited))
+}
+
 impl Encoder {
     /// An encoder of `images` on the GPU numbered `device`, falling back from
     /// Vulkan Video H.265 to Vulkan Video H.264 to openh264 on the CPU within
@@ -229,44 +279,39 @@ impl Encoder {
             kept: asked.kept,
             quality_level: if asked.sharper { BEST_LEVEL } else { 0 },
         };
-        let mut gpu_error = None;
-        for (bit, codec) in [
-            (wire::CODEC_H265, nal::Codec::H265),
-            (wire::CODEC_H264, nal::Codec::H264),
-        ] {
-            if asked.codecs & bit == 0 {
-                continue;
-            }
-            match VideoEncoder::new_codec(&setup.gpu, codec, setup.geometry.picture, settings) {
-                Ok(encoder) => {
-                    return Self::with_gpu(setup.gpu, setup.imported, setup.geometry, encoder)
-                        .map_err(|error| (None, error));
-                }
-                Err(error) => {
-                    tracing::info!("not encoding {codec:?} on the GPU: {error}");
-                    gpu_error = Some(error);
-                }
-            }
-        }
-        Err((
-            Some(setup),
-            gpu_error.map_or(EncodeError::NoCodec, EncodeError::Gpu),
-        ))
+        select_gpu_codec(
+            setup,
+            asked.codecs,
+            |setup, codec| {
+                VideoEncoder::new_codec(&setup.gpu, codec, setup.geometry.picture, settings)
+                    .map_err(EncodeError::Gpu)
+            },
+            Self::with_gpu,
+        )
     }
 
-    fn with_gpu(
-        gpu: Rc<Gpu>,
-        images: Vec<Imported>,
-        geometry: FrameGeometry,
-        encoder: VideoEncoder,
-    ) -> Result<Self, EncodeError> {
+    fn with_gpu(setup: Setup, encoder: VideoEncoder) -> Result<Self, (Option<Setup>, EncodeError)> {
         tracing::info!(
             "encoding {:?} on the GPU at {:?}, quality level {} of {}",
             encoder.codec,
-            geometry.picture,
+            setup.geometry.picture,
             encoder.quality_level(),
             encoder.quality_levels(),
         );
+        let resources = (|| -> Result<_, EncodeError> {
+            let mut converter = Converter::new(&setup.gpu, encoder.coded, encoder.depth)?;
+            if let Some(map) = encoder.delta_map() {
+                converter.work_out_deltas(map)?;
+            }
+            let commands = Commands::new(&setup.gpu, setup.gpu.family)?;
+            let fence = SyncFile::new(&setup.gpu)?;
+            let timeline = Timeline::new(&setup.gpu)?;
+            Ok((converter, commands, fence, timeline))
+        })();
+        let (converter, commands, fence, timeline) = match resources {
+            Ok(parts) => parts,
+            Err(error) => return Err((Some(setup), error)),
+        };
         let mut sets = nal::ParameterSets::default();
         sets.hear(nal::Codec::H265, &encoder.parameter_sets());
         let sets = sets
@@ -275,26 +320,27 @@ impl Encoder {
             .zip(sets.sps.as_deref())
             .filter(|_| encoder.codec == nal::Codec::H265)
             .and_then(|(pps, sps)| Some((h265::parse_pps(pps).ok()?, h265::parse_sps(sps).ok()?)));
-        let mut converter = Converter::new(&gpu, encoder.coded, encoder.depth)?;
-        if let Some(map) = encoder.delta_map() {
-            converter.work_out_deltas(map)?;
-        }
         let depth = encoder.depth;
         Ok(Self {
-            place: place::place(geometry.from_panel, geometry.size, None, geometry.picture)
-                .by(MATRIX)
-                .in_range(geometry.range, depth),
+            place: place::place(
+                setup.geometry.from_panel,
+                setup.geometry.size,
+                None,
+                setup.geometry.picture,
+            )
+            .by(MATRIX)
+            .in_range(setup.geometry.range, depth),
             converter,
-            commands: Commands::new(&gpu, gpu.family)?,
-            fence: SyncFile::new(&gpu)?,
-            images,
+            commands,
+            fence,
+            images: setup.imported,
             backend: Backend::Gpu {
-                converted: Timeline::new(&gpu)?,
+                converted: timeline,
                 frames: 0,
                 encoder,
                 sets,
             },
-            gpu,
+            gpu: setup.gpu,
         })
     }
 
@@ -475,7 +521,7 @@ impl Encoder {
                 #[expect(unsafe_code, reason = "submits Vulkan copy and encode commands")]
                 // SAFETY: `recording` is active on `self.gpu`'s family, all handles
                 // belong to `self.gpu`, and prior encode flights finished via `encoder.finish()`.
-                let order = unsafe {
+                unsafe {
                     self.converter.copy_to_image(
                         recording,
                         encoder.source(),
@@ -492,15 +538,24 @@ impl Encoder {
                         &waits,
                         &[timeline.at(*frames, vk::PipelineStageFlags2::ALL_COMMANDS)],
                     )?;
-                    let ready = timeline.at(*frames, vk::PipelineStageFlags2::VIDEO_ENCODE_KHR);
-                    match plan {
-                        Some(plan) => encoder.encode_from(ready, plan.from, &plan.keep, at)?,
-                        None => encoder.encode_from_last(ready, at)?,
-                    }
-                };
+                }
+                let ready = timeline.at(*frames, vk::PipelineStageFlags2::VIDEO_ENCODE_KHR);
+                let (order, (converted_at, fenced)) = finish_gpu_encode_step(
+                    || {
+                        #[expect(unsafe_code, reason = "submits Vulkan Video encode commands")]
+                        // SAFETY: `ready` signals after conversion finishes on `self.gpu`, and
+                        // prior encode flights completed via `encoder.finish()`.
+                        let res = unsafe {
+                            match plan {
+                                Some(plan) => encoder.encode_from(ready, plan.from, &plan.keep, at),
+                                None => encoder.encode_from_last(ready, at),
+                            }
+                        };
+                        res.map_err(EncodeError::Gpu)
+                    },
+                    || Self::wait_converted(&mut self.commands, kept, converted),
+                )?;
                 let key = order == 0;
-                let (converted_at, fenced) =
-                    Self::wait_converted(&mut self.commands, kept, converted)?;
                 let mut stream = if key {
                     encoder.parameter_sets()
                 } else {
@@ -587,9 +642,10 @@ impl Encoder {
         kept: Option<OwnedFd>,
         converted: impl FnOnce(),
     ) -> Result<(Instant, Option<Instant>), EncodeError> {
-        commands.wait()?;
+        let wait_result = commands.wait();
         let converted_at = Instant::now();
         converted();
+        wait_result?;
         let fenced = kept.and_then(|fence| meridian_vulkan::signalled_at(fence.as_fd()));
         Ok((converted_at, fenced))
     }
@@ -733,3 +789,6 @@ pub fn run(cli: &EncodeArgs) -> Result<(), RunError> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

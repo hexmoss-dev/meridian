@@ -6,6 +6,7 @@ use std::{
     io::{self, BufWriter, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -109,9 +110,69 @@ impl Times {
     }
 }
 
-pub(crate) fn available_codecs() -> u32 {
+#[derive(Debug, Default, Clone, Copy)]
+struct DecodeCapabilities {
+    vulkan_h265: bool,
+    vulkan_h264: bool,
+    v4l2_h265: bool,
+    v4l2_h264: bool,
+    cpu_h265: bool,
+    cpu_h264: bool,
+}
+
+fn codecs_from_capabilities(caps: DecodeCapabilities) -> u32 {
     let mut codecs = 0;
-    let has_vulkan_h265 = std::fs::read_dir("/dev/dri")
+    if caps.vulkan_h265 || caps.v4l2_h265 || caps.cpu_h265 {
+        codecs |= wire::CODEC_H265;
+    }
+    if caps.vulkan_h264 || caps.v4l2_h264 || caps.cpu_h264 {
+        codecs |= wire::CODEC_H264;
+    }
+    if codecs == 0 {
+        wire::CODEC_H265
+    } else {
+        codecs
+    }
+}
+
+fn select_decoder<D>(
+    codec: nal::Codec,
+    allow_vulkan: bool,
+    allow_v4l2: bool,
+    try_vulkan: impl FnOnce() -> Result<D, DecodeError>,
+    try_v4l2: impl FnOnce() -> Result<D, DecodeError>,
+    try_cpu: impl FnOnce() -> Result<D, DecodeError>,
+) -> Result<D, PlayError> {
+    if allow_vulkan {
+        match try_vulkan() {
+            Ok(decoder) => return Ok(decoder),
+            Err(error) => tracing::info!("not decoding {codec:?} through Vulkan Video: {error}"),
+        }
+    }
+    if allow_v4l2 {
+        match try_v4l2() {
+            Ok(decoder) => {
+                tracing::info!("decoding {codec:?} through V4L2");
+                return Ok(decoder);
+            }
+            Err(error) => tracing::info!("not decoding {codec:?} through V4L2: {error}"),
+        }
+    }
+    tracing::info!("decoding {codec:?} on the CPU");
+    Ok(try_cpu()?)
+}
+
+fn cpu_h265_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        meridian_media::de265::available()
+            || meridian_media::avcodec::AvcodecVideo::open_by_name(c"hevc").is_ok()
+    })
+}
+
+pub(crate) fn available_codecs() -> u32 {
+    let mut caps = DecodeCapabilities::default();
+    for entry in std::fs::read_dir("/dev/dri")
         .ok()
         .into_iter()
         .flatten()
@@ -122,25 +183,23 @@ pub(crate) fn available_codecs() -> u32 {
                 .to_str()
                 .is_some_and(|name| name.starts_with("renderD"))
         })
-        .any(|entry| {
-            use std::os::unix::fs::MetadataExt;
-            entry
-                .metadata()
-                .ok()
-                .and_then(|meta| Gpu::open(meta.rdev()).ok())
-                .is_some_and(|gpu| gpu.decoding.as_ref().is_some_and(|d| d.h265))
-        });
-    if has_vulkan_h265 || V4l2::supports(nal::Codec::H265) {
-        codecs |= wire::CODEC_H265;
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(gpu) = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| Gpu::open(meta.rdev()).ok())
+            && let Some(d) = gpu.decoding.as_ref()
+        {
+            caps.vulkan_h265 |= d.h265;
+            caps.vulkan_h264 |= d.h264;
+        }
     }
-    if V4l2::supports(nal::Codec::H264) || meridian_media::cpu::available() {
-        codecs |= wire::CODEC_H264;
-    }
-    if codecs == 0 {
-        wire::CODEC_H265
-    } else {
-        codecs
-    }
+    caps.v4l2_h265 = V4l2::supports(nal::Codec::H265);
+    caps.v4l2_h264 = V4l2::supports(nal::Codec::H264);
+    caps.cpu_h265 = cpu_h265_available();
+    caps.cpu_h264 = meridian_media::avcodec::h264_available() || meridian_media::cpu::available();
+    codecs_from_capabilities(caps)
 }
 
 pub(crate) fn decoder(
@@ -151,38 +210,32 @@ pub(crate) fn decoder(
     largest: usize,
     rgb: bool,
 ) -> Result<Box<dyn Decoder>, PlayError> {
-    if codec == nal::Codec::H265 {
-        let output = if !rgb && window.takes(NV12, LINEAR) {
-            Some(Output::Yuv)
-        } else if window.takes(XRGB8888, LINEAR) {
-            Some(Output::Rgb)
-        } else {
-            None
-        };
-        if let (Some(device), Some(output)) = (window.main_device(), output) {
-            match Gpu::open(device).and_then(|gpu| VideoDecoder::new(&gpu, first, largest, output))
-            {
-                Ok(decoder) => {
-                    tracing::info!("decoding on the GPU through Vulkan Video, as {output:?}");
-                    return Ok(Box::new(decoder));
-                }
-                Err(error) => tracing::info!("not decoding through Vulkan Video: {error}"),
-            }
-        }
-        tracing::info!("decoding H.265 through V4L2");
-        return Ok(Box::new(V4l2::open(nal::Codec::H265, size, largest)?));
-    }
-    if !rgb && window.takes(NV12, LINEAR) {
-        match V4l2::open(nal::Codec::H264, size, largest) {
-            Ok(decoder) => {
-                tracing::info!("decoding H.264 through V4L2");
-                return Ok(Box::new(decoder));
-            }
-            Err(error) => tracing::info!("not decoding H.264 through V4L2: {error}"),
-        }
-    }
-    tracing::info!("decoding H.264 on the CPU through openh264");
-    Ok(Box::new(CpuDecoder::new(size)?))
+    let output = if !rgb && window.takes(NV12, LINEAR) {
+        Some(Output::Yuv)
+    } else if window.takes(XRGB8888, LINEAR) {
+        Some(Output::Rgb)
+    } else {
+        None
+    };
+    let device = window.main_device();
+    let allow_vulkan = device.is_some() && output.is_some();
+    let allow_v4l2 = !rgb && window.takes(NV12, LINEAR);
+    select_decoder(
+        codec,
+        allow_vulkan,
+        allow_v4l2,
+        || {
+            let (Some(device), Some(output)) = (device, output) else {
+                return Err(DecodeError::NoDecoder);
+            };
+            let gpu = Gpu::open(device)?;
+            let dec = VideoDecoder::new_for(codec, &gpu, first, largest, output)?;
+            tracing::info!("decoding {codec:?} on the GPU through Vulkan Video, as {output:?}");
+            Ok(Box::new(dec) as Box<dyn Decoder>)
+        },
+        || Ok(Box::new(V4l2::open(codec, size, largest)?) as Box<dyn Decoder>),
+        || Ok(Box::new(CpuDecoder::open(codec, size)?) as Box<dyn Decoder>),
+    )
 }
 
 /// Plays the stream at `path` fullscreen, its pictures turned by `turn`.
@@ -284,3 +337,6 @@ pub fn play(path: &Path, turn: Transform, rgb: bool, log: Option<&Path>) -> Resu
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
