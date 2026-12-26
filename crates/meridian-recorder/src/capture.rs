@@ -2,7 +2,13 @@
 //! ext-image-copy-capture a frame at a time. The compositor answers a frame
 //! only once the source has changed, so a still screen costs nothing.
 
-use std::{collections::VecDeque, fs::File, io, os::fd::AsFd, time::Duration};
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io,
+    os::fd::AsFd,
+    time::{Duration, Instant},
+};
 
 use meridian_media::gpu::Planes;
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -370,6 +376,7 @@ impl Capture {
     /// # Errors
     /// When the compositor is gone.
     pub fn wait(&mut self, timeout: Option<Duration>) -> Result<CaptureEvent, CaptureError> {
+        let deadline = timeout.map(|duration| Instant::now() + duration);
         loop {
             if crate::signal::requested() {
                 return Ok(CaptureEvent::Signal);
@@ -395,10 +402,14 @@ impl Capture {
                     .map_err(|_| CaptureError::Lost)?;
                 continue;
             };
-            let timeout = timeout.map(|timeout| Timespec {
-                tv_sec: i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
-                tv_nsec: i64::from(timeout.subsec_nanos()),
-            });
+            let poll_timeout = match poll_wait_for(deadline, Instant::now()) {
+                PollWait::Forever => None,
+                PollWait::Until(spec) => Some(spec),
+                PollWait::Expired => {
+                    drop(guard);
+                    return Ok(CaptureEvent::Nothing);
+                }
+            };
             let (wayland, input, signaled) = {
                 let connection = guard.connection_fd();
                 let stdin = rustix::stdio::stdin();
@@ -409,13 +420,13 @@ impl Capture {
                         PollFd::new(&stdin, PollFlags::IN),
                         PollFd::new(wake, PollFlags::IN),
                     ];
-                    poll_capture_fds(&mut fds, timeout.as_ref())?
+                    poll_capture_fds(&mut fds, poll_timeout.as_ref())?
                 } else {
                     let mut fds = [
                         PollFd::new(&connection, PollFlags::IN),
                         PollFd::new(&stdin, PollFlags::IN),
                     ];
-                    poll_capture_fds(&mut fds, timeout.as_ref())?
+                    poll_capture_fds(&mut fds, poll_timeout.as_ref())?
                 }
             };
             if signaled || crate::signal::requested() {
@@ -456,6 +467,28 @@ pub(crate) fn shared_buffer_layout(width: u32, height: u32) -> Option<(i32, i32,
     let stride = width.checked_mul(4)?;
     let size = stride.checked_mul(height)?;
     Some((width, height, stride, size))
+}
+
+enum PollWait {
+    Forever,
+    Until(Timespec),
+    Expired,
+}
+
+fn poll_wait_for(deadline: Option<Instant>, now: Instant) -> PollWait {
+    let Some(end) = deadline else {
+        return PollWait::Forever;
+    };
+    let Some(remaining) = end.checked_duration_since(now) else {
+        return PollWait::Expired;
+    };
+    if remaining.is_zero() {
+        return PollWait::Expired;
+    }
+    PollWait::Until(Timespec {
+        tv_sec: i64::try_from(remaining.as_secs()).unwrap_or(i64::MAX),
+        tv_nsec: i64::from(remaining.subsec_nanos()),
+    })
 }
 
 fn poll_capture_fds(

@@ -3547,6 +3547,7 @@ dependencies = [
  "drm",
  "gbm",
  "hound",
+ "libc",
  "meridian-media",
  "meridian-pipewire",
  "meridian-testing",

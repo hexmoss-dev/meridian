@@ -35,6 +35,9 @@ const MAX_AHEAD: usize = RATE as usize / 10;
 /// whose peer is silent.
 const SILENCE_GAP: Duration = Duration::from_millis(40);
 const BITRATE: i32 = 160_000;
+/// Bounded encoded packet backlog (~10 s of 20 ms Opus packets) so a stalled
+/// video capture loop cannot grow audio memory without bound.
+const MAX_QUEUED_PACKETS: usize = 512;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SoundError {
@@ -66,7 +69,7 @@ impl Sound {
     /// # Errors
     /// When PipeWire or Opus cannot be started.
     pub fn start(output: bool, input: bool) -> Result<Self, SoundError> {
-        let (packets, heard) = mpsc::channel();
+        let (packets, heard) = mpsc::sync_channel(MAX_QUEUED_PACKETS);
         let (started, starting) = mpsc::channel();
         let (stop, stopping) = pipewire::channel::channel();
         let thread = thread::Builder::new()
@@ -126,7 +129,7 @@ struct Mixer {
     last_heard: Vec<Option<Duration>>,
     started_at: Option<Duration>,
     encoder: opus::Encoder,
-    packets: mpsc::Sender<Packet>,
+    packets: mpsc::SyncSender<Packet>,
     next_at: Option<Duration>,
 }
 
@@ -135,7 +138,7 @@ impl Mixer {
         self.heard_at(source, monotonic(), samples);
     }
 
-    fn heard_at(&mut self, source: usize, now: Duration, samples: impl Iterator<Item = f32>) {
+    fn heard_at(&mut self, source: usize, now: Duration, mut samples: impl Iterator<Item = f32>) {
         if let Some(expected_end) = self.expected_timeline_end()
             && now.saturating_sub(expected_end) > SILENCE_GAP
         {
@@ -145,7 +148,11 @@ impl Mixer {
         self.started_at.get_or_insert(now);
         self.next_at.get_or_insert(now);
         self.last_heard[source] = Some(now);
-        self.queues[source].extend(samples);
+        // Push only complete stereo pairs so an odd chunk cannot invert L/R.
+        while let (Some(left), Some(right)) = (samples.next(), samples.next()) {
+            self.queues[source].push_back(left);
+            self.queues[source].push_back(right);
+        }
         let packet = PACKET_SAMPLES * CHANNELS;
         loop {
             let longest = self.queues.iter().map(VecDeque::len).max().unwrap_or(0);
@@ -193,23 +200,32 @@ impl Mixer {
         for queue in &mut self.queues {
             let taken = queue.len().min(packet);
             for (sum, sample) in mixed.iter_mut().zip(queue.drain(..taken)) {
-                *sum += sample;
+                if sample.is_finite() {
+                    *sum += sample;
+                }
             }
         }
         for sample in &mut mixed {
-            *sample = sample.clamp(-1.0, 1.0);
+            *sample = if sample.is_finite() {
+                sample.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
         }
         mixed
     }
 
     fn encode(&mut self, mixed: &[f32]) {
+        let at = self.next_at.unwrap_or_else(monotonic);
+        self.next_at = Some(at + PACKET_DURATION);
         let mut data = vec![0u8; 4000];
         match self.encoder.encode_float(mixed, &mut data) {
             Ok(length) => {
                 data.truncate(length);
-                let at = self.next_at.unwrap_or_else(monotonic);
-                self.next_at = Some(at + PACKET_DURATION);
-                let _ = self.packets.send(Packet { at, data });
+                if let Err(mpsc::TrySendError::Full(_)) = self.packets.try_send(Packet { at, data })
+                {
+                    tracing::warn!("sound packet queue full; dropping audio packet");
+                }
             }
             Err(error) => tracing::warn!("cannot encode sound: {error}"),
         }
@@ -224,7 +240,7 @@ fn frames_duration(frames: usize) -> Duration {
 fn run(
     output: bool,
     input: bool,
-    packets: &mpsc::Sender<Packet>,
+    packets: &mpsc::SyncSender<Packet>,
     started: &mpsc::Sender<Result<u16, SoundError>>,
     stopping: pipewire::channel::Receiver<()>,
 ) -> Result<(), SoundError> {

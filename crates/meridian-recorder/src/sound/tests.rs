@@ -6,7 +6,7 @@ use std::sync::{
 use super::*;
 
 fn test_mixer(sources: usize, start: Option<Duration>) -> (Mixer, mpsc::Receiver<Packet>) {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(MAX_QUEUED_PACKETS);
     let encoder = opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio)
         .expect("opus encoder");
     let mixer = Mixer {
@@ -314,4 +314,39 @@ fn gap_flush_advances_monotonically_past_flushed_tail() {
     assert_eq!(packets[0].at, origin + Duration::from_millis(40));
     assert_eq!(packets[1].at, resumed_at);
     assert!(packets[1].at >= packets[0].at + PACKET_DURATION);
+}
+
+#[test]
+fn nan_samples_odd_chunks_and_encode_errors_preserve_audio_invariants() {
+    let (mut mixer, _rx) = test_mixer(2, Some(Duration::from_secs(1)));
+
+    // Source 0 has a NaN sample; source 1 has valid stereo samples.
+    // Mixed output must be finite and preserve source 1's audio.
+    mixer.queues[0].extend([f32::NAN, 0.2, f32::INFINITY, f32::NEG_INFINITY]);
+    mixer.queues[1].extend([0.5, 0.25, -0.5, 0.1]);
+    let samples = mixer.mix_packet_samples();
+    assert!(
+        samples.iter().all(|s| s.is_finite()),
+        "mixed samples must not contain NaN or infinity: {:?}",
+        &samples[..4]
+    );
+    assert!((samples[0] - 0.5).abs() < 1e-6);
+
+    // Pushing an odd-length sample chunk must keep queue aligned to CHANNELS (2).
+    let (mut aligned, _rx2) = test_mixer(1, Some(Duration::from_secs(1)));
+    aligned.heard_at(0, Duration::from_secs(1), [0.1, 0.2, 0.3].into_iter());
+    assert_eq!(
+        aligned.queues[0].len() % CHANNELS,
+        0,
+        "odd sample chunk must be truncated to whole stereo frames"
+    );
+
+    // A failed encode (wrong frame length) must still advance next_at by PACKET_DURATION.
+    let (mut failing, _rx3) = test_mixer(1, Some(Duration::from_secs(5)));
+    failing.encode(&[0.0f32; 7]);
+    assert_eq!(
+        failing.next_at,
+        Some(Duration::from_secs(5) + PACKET_DURATION),
+        "encode failure must still advance next_at to prevent permanent A/V drift"
+    );
 }

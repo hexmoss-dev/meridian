@@ -65,3 +65,28 @@ fn stale_ready_and_failed_after_constraints_are_ignored() {
     ));
     assert_eq!(active, None);
 }
+
+#[test]
+fn poll_timeout_shrinks_against_deadline_and_expires() {
+    let start = Instant::now();
+    let deadline = Some(start + Duration::from_millis(250));
+
+    let PollWait::Until(mid) = poll_wait_for(deadline, start + Duration::from_millis(200)) else {
+        panic!("50 ms should remain before deadline");
+    };
+    assert_eq!(mid.tv_sec, 0);
+    assert!(
+        mid.tv_nsec <= 50_000_000,
+        "remaining timeout must shrink to <= 50 ms, got {} ns",
+        mid.tv_nsec
+    );
+
+    assert!(
+        matches!(
+            poll_wait_for(deadline, start + Duration::from_millis(250)),
+            PollWait::Expired
+        ),
+        "elapsed deadline must expire so wait returns CaptureEvent::Nothing"
+    );
+    assert!(matches!(poll_wait_for(None, start), PollWait::Forever));
+}

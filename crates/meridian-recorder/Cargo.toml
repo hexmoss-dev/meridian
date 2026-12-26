@@ -17,6 +17,7 @@ ash.workspace = true
 clap.workspace = true
 drm.workspace = true
 gbm.workspace = true
+libc.workspace = true
 meridian-pipewire.workspace = true
 meridian-media.workspace = true
 opus.workspace = true
