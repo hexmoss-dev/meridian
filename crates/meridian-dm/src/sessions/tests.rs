@@ -79,3 +79,27 @@ fn hidden_desktops_and_those_not_installed_are_left_out() {
     let ids: Vec<&str> = found.iter().map(|desktop| desktop.id.as_str()).collect();
     assert_eq!(ids, ["here"]);
 }
+
+#[test]
+fn oversized_desktop_entry_is_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("wayland-sessions");
+    let mut content = String::from("[Desktop Entry]\nName=Big\nExec=big\n#");
+    content.extend(std::iter::repeat_n('a', 64 * 1024));
+    write(&directory, "big.desktop", &content);
+    assert_eq!(find(&[directory], |_| true), Vec::<Desktop>::new());
+}
+
+#[test]
+fn fifo_desktop_entry_is_skipped_without_blocking() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("wayland-sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let fifo = directory.join("hung.desktop");
+    let dir_clone = directory.clone();
+    let found = crate::desktops_picked::tests::run_against_fifo(&fifo, move |_| {
+        find(&[dir_clone], |_| true)
+    })
+    .expect("scanning a FIFO .desktop entry must not block");
+    assert_eq!(found, Vec::<Desktop>::new());
+}
