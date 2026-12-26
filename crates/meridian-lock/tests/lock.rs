@@ -2399,3 +2399,198 @@ fn screensaver_simulate_user_activity_wakes_dark_displays() {
         !daemon.powered().contains(&false)
     });
 }
+
+fn serve_serialized_fprintd(
+    address: &str,
+    ready_tx: &std::sync::mpsc::Sender<()>,
+    starts: &AtomicUsize,
+    overlaps: &AtomicUsize,
+) {
+    let connection = zbus::blocking::connection::Builder::address(address)
+        .expect("valid bus address")
+        .build()
+        .expect("serialized fprintd connects");
+    let messages = zbus::blocking::MessageIterator::from(&connection);
+    connection
+        .request_name(FPRINT)
+        .expect("serialized fprintd takes name");
+    let _ = ready_tx.send(());
+    let mut claimed = false;
+    for message in messages {
+        let Ok(message) = message else {
+            break;
+        };
+        if message.message_type() != zbus::message::Type::MethodCall {
+            continue;
+        }
+        let member = message
+            .header()
+            .member()
+            .map(|name| name.as_str().to_owned())
+            .unwrap_or_default();
+        match member.as_str() {
+            "GetDefaultDevice" => {
+                let path = zbus::zvariant::ObjectPath::from_static_str_unchecked(READER_PATH);
+                let _ = connection.reply(&message.header(), &(path,));
+            }
+            "ListEnrolledFingers" => {
+                let _ = connection.reply(&message.header(), &(vec!["right-index-finger"],));
+            }
+            "Get" => {
+                let value = zbus::zvariant::Value::from("press");
+                let _ = connection.reply(&message.header(), &(value,));
+            }
+            "Claim" => {
+                if claimed {
+                    overlaps.fetch_add(1, Ordering::SeqCst);
+                    let _ = connection.reply_error(
+                        &message.header(),
+                        "net.reactivated.Fprint.Error.AlreadyInUse",
+                        &"device still claimed",
+                    );
+                } else {
+                    claimed = true;
+                    let _ = connection.reply(&message.header(), &());
+                }
+            }
+            "VerifyStart" => {
+                starts.fetch_add(1, Ordering::SeqCst);
+                let _ = connection.reply(&message.header(), &());
+            }
+            "VerifyStop" => {
+                let conn = connection.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(120));
+                    let _ = conn.reply(&message.header(), &());
+                });
+            }
+            "Release" => {
+                claimed = false;
+                let _ = connection.reply(&message.header(), &());
+            }
+            _ => {
+                let _ = connection.reply(&message.header(), &());
+            }
+        }
+    }
+}
+
+#[test]
+fn rapid_relock_serializes_fprintd_release_before_next_claim() {
+    let Some(daemon) = Daemon::start(0, 0) else {
+        return;
+    };
+    let address = daemon.locking.session.system_bus().address().to_owned();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let verify_starts = Arc::new(AtomicUsize::new(0));
+    let overlaps = Arc::new(AtomicUsize::new(0));
+    let starts = Arc::clone(&verify_starts);
+    let overlap_count = Arc::clone(&overlaps);
+
+    let _server = thread::spawn(move || {
+        serve_serialized_fprintd(&address, &ready_tx, &starts, &overlap_count);
+    });
+    ready_rx
+        .recv_timeout(PATIENCE)
+        .expect("serialized fprintd ready");
+
+    daemon.emit_to_session("Lock");
+    daemon.locking.wait_screen(Screen::Locked);
+    wait_until("initial fingerprint verify started", || {
+        verify_starts.load(Ordering::SeqCst) == 1
+    });
+
+    // Rapid sleep/wake drops and restarts the fingerprint reader back-to-back.
+    daemon
+        .logind
+        .emit(MANAGER_PATH, MANAGER, "PrepareForSleep", &(true,));
+    thread::sleep(Duration::from_millis(30));
+    daemon
+        .logind
+        .emit(MANAGER_PATH, MANAGER, "PrepareForSleep", &(false,));
+
+    wait_until("second fingerprint verify started after release", || {
+        verify_starts.load(Ordering::SeqCst) == 2
+    });
+    assert_eq!(
+        overlaps.load(Ordering::SeqCst),
+        0,
+        "Claim arrived before prior Release finished"
+    );
+}
+
+#[test]
+fn password_unlock_does_not_wait_for_slow_pin_reset() {
+    let Some(mut locking) = Setup::start(Session::builder().system_bus()) else {
+        return;
+    };
+    let socket = locking.session.directory().join("pin");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let pins = Pins::new(locking.session.directory().join("pins"));
+    let user = current_user();
+    let uid = rustix::process::getuid().as_raw();
+    let set = pin::Request::Set {
+        password: PASSWORD.to_owned().into(),
+        pin: "4711".to_owned().into(),
+    };
+    assert_eq!(
+        pins.answer(uid, &user, set, |_, pw| pw == PASSWORD),
+        pin::Reply::Done
+    );
+    let (unblock_tx, unblock_rx) = std::sync::mpsc::channel::<()>();
+    let unblock_rx = Arc::new(Mutex::new(unblock_rx));
+    let served = pins.clone();
+    thread::spawn(move || {
+        pin::serve(
+            &listener,
+            &served,
+            move |asking| (asking == uid).then(|| user.clone()),
+            move |_, password| {
+                let _ = unblock_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                password == PASSWORD
+            },
+        );
+    });
+    locking
+        .pam
+        .push((pin::SOCKET_VARIABLE, socket.display().to_string()));
+
+    let _daemon = locking.lock(&["--daemon"]);
+    wait_until("daemon ready on session bus", || {
+        let bus = locking.session.session_bus().connect();
+        locking
+            .session
+            .session_bus()
+            .has_owner(&bus, "org.hexmoss.meridian.Lock")
+    });
+    let trigger = locking.lock(&[]);
+    locking.wait_screen(Screen::Locked);
+    locking.session.compositor().settle();
+    thread::sleep(Duration::from_millis(400));
+
+    for tried in 1..=pin::TRIES {
+        locking.session.compositor().type_text("0000");
+        wait_until("wrong PIN counted", || {
+            Setup::pin_tries_left(&pins) == pin::TRIES - tried
+        });
+        thread::sleep(Duration::from_millis(200));
+    }
+
+    let started = Instant::now();
+    locking.enter(PASSWORD);
+    locking.wait_screen(Screen::Desktop);
+    let unlock_elapsed = started.elapsed();
+    let _ = unblock_tx.send(());
+    drop(trigger);
+
+    assert!(
+        unlock_elapsed < Duration::from_secs(2),
+        "password unlock blocked {unlock_elapsed:?} waiting for PIN reset"
+    );
+    wait_until("background PIN reset finished", || {
+        Setup::pin_tries_left(&pins) == pin::TRIES
+    });
+}

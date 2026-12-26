@@ -4,7 +4,8 @@
 
 use std::{
     collections::HashMap,
-    pin::pin,
+    future::Future,
+    pin::{Pin, pin},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -34,6 +35,8 @@ const MAX_EVENTS: usize = 64;
 /// Throttles `SimulateUserActivity` forwards so D-Bus bursts cannot flood the
 /// compositor control socket.
 const ACTIVITY_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+type CallerAllowed = Arc<dyn Fn(&str) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 /// Events delivered from D-Bus callers to the main loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,23 +119,41 @@ struct Shared {
     state: Mutex<State>,
     locked: Arc<AtomicBool>,
     events: async_channel::Sender<Event>,
+    caller_allowed: CallerAllowed,
     lock_pending: AtomicBool,
     activity_pending: AtomicBool,
     inhibit_dirty: AtomicBool,
 }
 
 impl Shared {
-    fn new(locked: Arc<AtomicBool>) -> (Arc<Self>, async_channel::Receiver<Event>) {
+    fn new(
+        locked: Arc<AtomicBool>,
+        caller_allowed: CallerAllowed,
+    ) -> (Arc<Self>, async_channel::Receiver<Event>) {
         let (events_tx, events_rx) = async_channel::bounded(MAX_EVENTS);
         let shared = Arc::new(Self {
             state: Mutex::default(),
             locked,
             events: events_tx,
+            caller_allowed,
             lock_pending: AtomicBool::new(false),
             activity_pending: AtomicBool::new(false),
             inhibit_dirty: AtomicBool::new(false),
         });
         (shared, events_rx)
+    }
+
+    async fn require_unsandboxed(&self, header: &Header<'_>) -> fdo::Result<()> {
+        let sender = header
+            .sender()
+            .map(zbus::names::UniqueName::as_str)
+            .ok_or_else(|| fdo::Error::AccessDenied("missing bus sender".to_owned()))?;
+        if !(self.caller_allowed)(sender).await {
+            return Err(fdo::Error::AccessDenied(
+                "sandboxed callers cannot control the screen saver".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn emit_inhibited(&self, inhibited: bool) {
@@ -284,15 +305,21 @@ impl ScreenSaverIface {
     }
 
     fn get_active(&self) -> bool {
-        self.0.locked.load(Ordering::Relaxed)
+        self.0.locked.load(Ordering::Acquire)
     }
 
-    fn lock(&self) {
+    async fn lock(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        self.0.require_unsandboxed(&header).await?;
         self.0.request_lock();
+        Ok(())
     }
 
-    fn simulate_user_activity(&self) {
-        self.0.request_activity_at(Instant::now());
+    async fn simulate_user_activity(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        self.0.require_unsandboxed(&header).await?;
+        if !self.0.locked.load(Ordering::Acquire) {
+            self.0.request_activity_at(Instant::now());
+        }
+        Ok(())
     }
 
     #[zbus(signal)]
@@ -313,7 +340,13 @@ pub struct ScreenSaver {
 impl ScreenSaver {
     pub fn start(bus: Connection, locked: bool, on_event: impl Fn(Event) + 'static) -> Self {
         let locked = Arc::new(AtomicBool::new(locked));
-        let (shared, events_rx) = Shared::new(Arc::clone(&locked));
+        let check_bus = bus.clone();
+        let caller_allowed: CallerAllowed = Arc::new(move |sender| {
+            let bus = check_bus.clone();
+            let sender = sender.to_owned();
+            Box::pin(caller_unsandboxed(bus, sender))
+        });
+        let (shared, events_rx) = Shared::new(Arc::clone(&locked), caller_allowed);
         let watch = meridian_loop::Task::start(serve_and_watch(bus.clone(), Arc::clone(&shared)));
         let dispatch = meridian_loop::Task::start(async move {
             while let Ok(event) = events_rx.recv().await {
@@ -332,7 +365,7 @@ impl ScreenSaver {
     }
 
     pub fn set_locked(&self, locked: bool) {
-        if self.locked.swap(locked, Ordering::Relaxed) == locked {
+        if self.locked.swap(locked, Ordering::AcqRel) == locked {
             return;
         }
         let bus = self.bus.clone();
@@ -350,6 +383,25 @@ impl ScreenSaver {
             }
         });
     }
+}
+
+async fn caller_unsandboxed(bus: Connection, sender: String) -> bool {
+    let Ok(name) = zbus::names::BusName::try_from(sender.as_str()) else {
+        return false;
+    };
+    let Ok(dbus) = fdo::DBusProxy::builder(&bus)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+    else {
+        return false;
+    };
+    let Ok(pid) = dbus.get_connection_unix_process_id(name).await else {
+        return false;
+    };
+    meridian_loop::off_thread(move || !meridian_desktop::access::sandboxed(pid))
+        .await
+        .unwrap_or(false)
 }
 
 fn disconnected_sender<'a>(name: &str, old: &'a str, new: &str) -> Option<&'a str> {

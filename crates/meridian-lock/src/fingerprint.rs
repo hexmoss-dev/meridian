@@ -9,7 +9,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use futures_util::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt, lock::Mutex as AsyncMutex};
 use meridian_loop::bus;
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
@@ -44,12 +44,17 @@ pub struct Handlers {
     pub done: Box<dyn Fn()>,
 }
 
+thread_local! {
+    static DEVICE_GATE: Rc<AsyncMutex<()>> = Rc::new(AsyncMutex::new(()));
+}
+
 /// A reader claimed for one lock, and let go when it ends.
 pub struct Reader {
     handlers: Handlers,
     stopped: Cell<bool>,
     misses: Cell<u32>,
     claimed: RefCell<Option<Claimed>>,
+    gate: Rc<AsyncMutex<()>>,
 }
 
 struct Claimed {
@@ -68,6 +73,7 @@ impl Reader {
             stopped: Cell::new(exhausted),
             misses: Cell::new(misses),
             claimed: RefCell::default(),
+            gate: DEVICE_GATE.with(Rc::clone),
         });
         if exhausted {
             return reader;
@@ -110,25 +116,40 @@ impl Reader {
         if self.stopped.get() {
             return Ok(());
         }
-        call::<()>(&bus, &device, DEVICE, "Claim", &(user,)).await?;
-        let listening =
-            meridian_loop::Task::start(listen(Rc::downgrade(self), device.clone(), signals));
-        self.claimed.replace(Some(Claimed {
-            bus: bus.clone(),
-            device: device.clone(),
-            _listening: listening,
-        }));
-        // Claimed after the lock ended.
-        if self.stopped.get() {
-            self.release();
-            return Ok(());
+        {
+            let _guard = self.gate.lock().await;
+            if self.stopped.get() {
+                return Ok(());
+            }
+            call::<()>(&bus, &device, DEVICE, "Claim", &(user,)).await?;
+            if self.stopped.get() {
+                release_device(&bus, &device).await;
+                return Ok(());
+            }
+            let listening =
+                meridian_loop::Task::start(listen(Rc::downgrade(self), device.clone(), signals));
+            self.claimed.replace(Some(Claimed {
+                bus: bus.clone(),
+                device: device.clone(),
+                _listening: listening,
+            }));
         }
         let scan = scan_type(&bus, &device).await;
         if self.stopped.get() {
             self.release();
             return Ok(());
         }
-        if let Err(error) = verify(&bus, &device).await {
+        let verified = {
+            let _guard = self.gate.lock().await;
+            if self.stopped.get() {
+                if let Some(claimed) = self.claimed.take() {
+                    release_device(&claimed.bus, &claimed.device).await;
+                }
+                return Ok(());
+            }
+            verify(&bus, &device).await
+        };
+        if let Err(error) = verified {
             self.give_up();
             return Err(error);
         }
@@ -177,12 +198,19 @@ impl Reader {
         };
         let reader = Rc::clone(self);
         meridian_loop::spawn(async move {
-            // A finished verification is stopped before the next starts.
-            let _ = call::<()>(&bus, &device, DEVICE, "VerifyStop", &()).await;
-            if reader.stopped.get() {
-                return;
-            }
-            if let Err(error) = verify(&bus, &device).await {
+            let outcome = {
+                let _guard = reader.gate.lock().await;
+                if reader.stopped.get() {
+                    return;
+                }
+                // A finished verification is stopped before the next starts.
+                let _ = call::<()>(&bus, &device, DEVICE, "VerifyStop", &()).await;
+                if reader.stopped.get() {
+                    return;
+                }
+                verify(&bus, &device).await
+            };
+            if let Err(error) = outcome {
                 tracing::debug!("the fingerprint reader stopped: {error}");
                 reader.give_up();
             }
@@ -201,14 +229,20 @@ impl Reader {
             return;
         };
         let (bus, device) = (claimed.bus.clone(), claimed.device.clone());
+        let gate = Rc::clone(&self.gate);
         drop(claimed);
         // A reader still verifying is stopped before it is let go.
         meridian_loop::spawn(async move {
-            let _ = call::<()>(&bus, &device, DEVICE, "VerifyStop", &()).await;
-            if let Err(error) = call::<()>(&bus, &device, DEVICE, "Release", &()).await {
-                tracing::debug!("the fingerprint reader was not let go: {error}");
-            }
+            let _guard = gate.lock().await;
+            release_device(&bus, &device).await;
         });
+    }
+}
+
+async fn release_device(bus: &Connection, device: &str) {
+    let _ = call::<()>(bus, device, DEVICE, "VerifyStop", &()).await;
+    if let Err(error) = call::<()>(bus, device, DEVICE, "Release", &()).await {
+        tracing::debug!("the fingerprint reader was not let go: {error}");
     }
 }
 
