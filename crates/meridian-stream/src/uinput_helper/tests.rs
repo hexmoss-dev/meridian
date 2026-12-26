@@ -19,3 +19,35 @@ fn active_slot_releases_on_worker_panic_and_enforces_limit() {
     drop(reacquired);
     assert_eq!(active.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn unauthorized_peer_is_rejected_before_acquiring_slot_or_spawning() {
+    let (server, mut client) = UnixStream::pair().expect("socketpair");
+    let active = Arc::new(AtomicUsize::new(0));
+    let mut spawned = false;
+
+    dispatch_peer(
+        server,
+        &active,
+        MAX_ACTIVE_PADS,
+        |_, _| false,
+        |_, _, _, _| {
+            spawned = true;
+        },
+    );
+
+    assert!(
+        !spawned,
+        "unauthorized peer must be rejected before spawning a worker"
+    );
+    assert_eq!(
+        active.load(Ordering::Acquire),
+        0,
+        "unauthorized peer must not consume an active pad slot"
+    );
+    let reply = uinput_protocol::read_reply(&mut client);
+    assert!(
+        reply.is_err(),
+        "unauthorized peer must receive an error reply"
+    );
+}

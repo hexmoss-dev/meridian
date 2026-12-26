@@ -75,3 +75,35 @@ fn validate_pad_caps_name_bytes_for_evdev_limit() {
         valid_utf8.name.len()
     );
 }
+
+#[test]
+fn validate_pad_rejects_inverted_axis_range_and_negative_tolerances() {
+    let mut inverted = basic_pad();
+    inverted.axes[0].minimum = 100;
+    inverted.axes[0].maximum = -100;
+    assert!(
+        validate_pad(&inverted).is_err(),
+        "minimum > maximum must be rejected"
+    );
+
+    let mut neg_fuzz = basic_pad();
+    neg_fuzz.axes[0].fuzz = -1;
+    assert!(
+        validate_pad(&neg_fuzz).is_err(),
+        "negative fuzz must be rejected"
+    );
+
+    let mut neg_flat = basic_pad();
+    neg_flat.axes[0].flat = -1;
+    assert!(
+        validate_pad(&neg_flat).is_err(),
+        "negative flat must be rejected"
+    );
+
+    let mut neg_res = basic_pad();
+    neg_res.axes[0].resolution = -1;
+    assert!(
+        validate_pad(&neg_res).is_err(),
+        "negative resolution must be rejected"
+    );
+}

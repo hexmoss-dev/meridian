@@ -328,30 +328,60 @@ fn main() -> ExitCode {
             }
         }
         match listener.accept() {
-            Ok((mut stream, _)) => {
-                let Some(guard) = PeerSlots::try_acquire(&peers) else {
-                    let _ = stream.set_nonblocking(true);
-                    let busy = io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "too many concurrent DDC requests",
-                    );
-                    let _ = ddc_protocol::write_line(&mut stream, &Response::err(&busy));
-                    continue;
-                };
-                let cache = Arc::clone(&cache);
-                let spawned = thread::Builder::new()
-                    .name("ddc-peer".to_owned())
-                    .spawn(move || {
-                        let _guard = guard;
-                        handle_peer(&mut stream, &cache);
-                    });
-                if let Err(error) = spawned {
-                    tracing::warn!("DDC helper could not spawn peer thread: {error}");
-                }
+            Ok((stream, _)) => {
+                accept_peer(
+                    stream,
+                    &peers,
+                    &cache,
+                    meridian_desktop::access::allow_seat_peer,
+                );
             }
             Err(error) => tracing::warn!("DDC helper accept failed: {error}"),
         }
     }
+}
+
+fn accept_peer<B: BusBackend + 'static>(
+    mut stream: UnixStream,
+    peers: &Arc<PeerSlots>,
+    cache: &Arc<ConnectorCache<B>>,
+    allow_peer: fn(u32, u32) -> bool,
+) -> bool {
+    let allowed = sockopt::socket_peercred(stream.as_fd()).is_ok_and(|cred| {
+        let pid = cred.pid.as_raw_nonzero().get().cast_unsigned();
+        let uid = cred.uid.as_raw();
+        allow_peer(pid, uid)
+    });
+    if !allowed {
+        let _ = stream.set_nonblocking(true);
+        let error = io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "caller is not an unsandboxed active seat session",
+        );
+        let _ = ddc_protocol::write_line(&mut stream, &Response::err(&error));
+        return false;
+    }
+    let Some(guard) = PeerSlots::try_acquire(peers) else {
+        let _ = stream.set_nonblocking(true);
+        let busy = io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "too many concurrent DDC requests",
+        );
+        let _ = ddc_protocol::write_line(&mut stream, &Response::err(&busy));
+        return false;
+    };
+    let cache = Arc::clone(cache);
+    let spawned = thread::Builder::new()
+        .name("ddc-peer".to_owned())
+        .spawn(move || {
+            let _guard = guard;
+            handle_peer(&mut stream, &cache);
+        });
+    if let Err(error) = spawned {
+        tracing::warn!("DDC helper could not spawn peer thread: {error}");
+        return false;
+    }
+    true
 }
 
 fn handle_peer<B: BusBackend>(stream: &mut UnixStream, cache: &ConnectorCache<B>) {
@@ -360,19 +390,6 @@ fn handle_peer<B: BusBackend>(stream: &mut UnixStream, cache: &ConnectorCache<B>
         .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))))
     {
         tracing::warn!("DDC helper could not set socket timeouts: {error}");
-        return;
-    }
-    let allowed = sockopt::socket_peercred(stream.as_fd()).is_ok_and(|cred| {
-        let pid = cred.pid.as_raw_nonzero().get().cast_unsigned();
-        let uid = cred.uid.as_raw();
-        meridian_desktop::access::allow_seat_peer(pid, uid)
-    });
-    if !allowed {
-        let error = io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "caller is not an unsandboxed active seat session",
-        );
-        let _ = ddc_protocol::write_line(stream, &Response::err(&error));
         return;
     }
     let response = match ddc_protocol::read_bounded_line(stream).and_then(|line| {

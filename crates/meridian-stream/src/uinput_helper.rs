@@ -95,46 +95,75 @@ fn main() -> ExitCode {
         }
         match listener.accept() {
             Ok((stream, _)) => {
-                let Some(slot) = ActiveSlot::acquire(&active, MAX_ACTIVE_PADS) else {
-                    let mut stream = stream;
-                    let _ = write_reply(&mut stream, Err("too many active virtual gamepads"));
-                    continue;
-                };
-                if let Err(error) =
-                    thread::Builder::new()
-                        .name("uinput-pad".to_owned())
-                        .spawn(move || {
-                            let _slot = slot;
-                            serve_pad(stream);
-                        })
-                {
-                    tracing::warn!("uinput helper could not spawn worker: {error}");
-                }
+                dispatch_peer(
+                    stream,
+                    &active,
+                    MAX_ACTIVE_PADS,
+                    meridian_desktop::access::allow_seat_peer,
+                    |stream, pid, uid, slot| {
+                        if let Err(error) = thread::Builder::new()
+                            .name("uinput-pad".to_owned())
+                            .spawn(move || {
+                                let _slot = slot;
+                                serve_pad(stream, pid, uid);
+                            })
+                        {
+                            tracing::warn!("uinput helper could not spawn worker: {error}");
+                        }
+                    },
+                );
             }
             Err(error) => tracing::warn!("uinput helper accept failed: {error}"),
         }
     }
 }
 
-fn serve_pad(mut stream: UnixStream) {
+fn authenticate_peer(
+    stream: &mut UnixStream,
+    allow_peer: impl Fn(u32, u32) -> bool,
+) -> Option<(u32, u32)> {
+    let Ok(cred) = sockopt::socket_peercred(stream.as_fd()) else {
+        let _ = stream.set_nonblocking(true);
+        let _ = write_reply(stream, Err("cannot identify peer"));
+        return None;
+    };
+    let pid = cred.pid.as_raw_nonzero().get().cast_unsigned();
+    let uid = cred.uid.as_raw();
+    if !allow_peer(pid, uid) {
+        let _ = stream.set_nonblocking(true);
+        let _ = write_reply(
+            stream,
+            Err("caller is not an unsandboxed active seat session"),
+        );
+        return None;
+    }
+    Some((pid, uid))
+}
+
+fn dispatch_peer(
+    mut stream: UnixStream,
+    active: &Arc<AtomicUsize>,
+    limit: usize,
+    allow_peer: impl Fn(u32, u32) -> bool,
+    on_accepted: impl FnOnce(UnixStream, u32, u32, ActiveSlot),
+) {
+    let Some((pid, uid)) = authenticate_peer(&mut stream, allow_peer) else {
+        return;
+    };
+    let Some(slot) = ActiveSlot::acquire(active, limit) else {
+        let _ = stream.set_nonblocking(true);
+        let _ = write_reply(&mut stream, Err("too many active virtual gamepads"));
+        return;
+    };
+    on_accepted(stream, pid, uid, slot);
+}
+
+fn serve_pad(mut stream: UnixStream, pid: u32, uid: u32) {
     if let Err(error) = stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))))
     {
         tracing::warn!("uinput helper could not set socket timeouts: {error}");
-        return;
-    }
-    let Ok(cred) = sockopt::socket_peercred(stream.as_fd()) else {
-        let _ = write_reply(&mut stream, Err("cannot identify peer"));
-        return;
-    };
-    let pid = cred.pid.as_raw_nonzero().get().cast_unsigned();
-    let uid = cred.uid.as_raw();
-    if !meridian_desktop::access::allow_seat_peer(pid, uid) {
-        let _ = write_reply(
-            &mut stream,
-            Err("caller is not an unsandboxed active seat session"),
-        );
         return;
     }
     let config = match read_handshake(&mut stream) {

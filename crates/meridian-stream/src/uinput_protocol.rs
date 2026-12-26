@@ -95,6 +95,8 @@ pub enum PadValidationError {
     NotGamepad(String),
     #[error("{0} has no gamepad capabilities")]
     NoCapabilities(String),
+    #[error("invalid range or tolerance on axis {0}")]
+    InvalidAxis(u16),
 }
 
 /// Strips control characters and caps `raw` to [`MAX_PAD_NAME`] UTF-8 bytes on
@@ -137,8 +139,14 @@ pub fn validate_pad(config: &PadConfig) -> Result<ValidatedPad, PadValidationErr
     let mut axes = Vec::new();
     let mut axis_set = HashSet::new();
     for axis in &config.axes {
-        if is_a_pads_axis(axis.code) && axis_set.insert(axis.code) {
-            axes.push(axis.clone());
+        if is_a_pads_axis(axis.code) {
+            if axis.minimum > axis.maximum || axis.fuzz < 0 || axis.flat < 0 || axis.resolution < 0
+            {
+                return Err(PadValidationError::InvalidAxis(axis.code));
+            }
+            if axis_set.insert(axis.code) {
+                axes.push(axis.clone());
+            }
         }
     }
     let filtered_axes: Vec<u16> = axes.iter().map(|axis| axis.code).collect();
