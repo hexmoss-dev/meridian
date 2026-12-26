@@ -255,11 +255,17 @@ fn notify(recorder: &Recorder, call: &Call) -> Result<(), Refusal> {
 }
 
 fn finite_pair(x: f64, y: f64) -> Result<(f64, f64), Refusal> {
-    if x.is_finite() && y.is_finite() {
+    if (x as f32).is_finite() && (y as f32).is_finite() {
         Ok((x, y))
     } else {
         Err(portal::invalid("input coordinates must be finite"))
     }
+}
+
+fn stream_mapping(started: &Started, stream: u32) -> Result<String, Refusal> {
+    started
+        .mapping(stream)
+        .ok_or_else(|| portal::invalid(format!("unknown stream {stream}")))
 }
 
 fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal> {
@@ -280,7 +286,7 @@ fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal
             let (_, _, stream, x, y) =
                 call.args::<(OwnedObjectPath, Properties, u32, f64, f64)>()?;
             let (x, y) = finite_pair(x, y)?;
-            let mapping = started.mapping(stream);
+            let mapping = stream_mapping(started, stream)?;
             (DEVICE_POINTER, Notify::MotionAbsolute { mapping, x, y })
         }
         "NotifyPointerButton" => {
@@ -330,7 +336,7 @@ fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal
         "NotifyTouchDown" => {
             let (_, _, stream, slot, x, y) = call.args::<Touch>()?;
             let (x, y) = finite_pair(x, y)?;
-            let mapping = started.mapping(stream);
+            let mapping = stream_mapping(started, stream)?;
             (
                 DEVICE_TOUCHSCREEN,
                 Notify::TouchDown {
@@ -344,7 +350,7 @@ fn parse_notify(started: &Started, call: &Call) -> Result<(u32, Notify), Refusal
         "NotifyTouchMotion" => {
             let (_, _, stream, slot, x, y) = call.args::<Touch>()?;
             let (x, y) = finite_pair(x, y)?;
-            let mapping = started.mapping(stream);
+            let mapping = stream_mapping(started, stream)?;
             (
                 DEVICE_TOUCHSCREEN,
                 Notify::TouchMotion {

@@ -83,30 +83,12 @@ impl Component for Desktop {
         if self.told.is_none() || self.pictures.iter().any(Option::is_none) {
             return Vec::new();
         }
-        let left = self
+        let rects: Vec<(i32, i32, i32, i32)> = self
             .outputs
             .iter()
-            .map(|output| output.x)
-            .min()
-            .unwrap_or(0);
-        let top = self
-            .outputs
-            .iter()
-            .map(|output| output.y)
-            .min()
-            .unwrap_or(0);
-        let right = self
-            .outputs
-            .iter()
-            .map(|output| output.x + output.width)
-            .max()
-            .unwrap_or(0);
-        let bottom = self
-            .outputs
-            .iter()
-            .map(|output| output.y + output.height)
-            .max()
-            .unwrap_or(0);
+            .map(|output| (output.x, output.y, output.width, output.height))
+            .collect();
+        let (left, top, size) = desktop_bounds(&rects);
         let scale = self
             .outputs
             .iter()
@@ -122,12 +104,11 @@ impl Component for Desktop {
                     image(picture)
                         .min_size(output.width as f32, output.height as f32)
                         .align(Align::Start, Align::Start)
-                        .position((output.x - left) as f32, (output.y - top) as f32)
+                        .position(
+                            output.x.saturating_sub(left) as f32,
+                            output.y.saturating_sub(top) as f32,
+                        )
                 });
-        let size = (
-            u32::try_from(right - left).unwrap_or(1),
-            u32::try_from(bottom - top).unwrap_or(1),
-        );
         vec![copy(
             "desktop",
             size,
@@ -137,3 +118,28 @@ impl Component for Desktop {
         )]
     }
 }
+
+fn desktop_bounds(outputs: &[(i32, i32, i32, i32)]) -> (i32, i32, (u32, u32)) {
+    let left = outputs.iter().map(|&(x, _, _, _)| x).min().unwrap_or(0);
+    let top = outputs.iter().map(|&(_, y, _, _)| y).min().unwrap_or(0);
+    let right = outputs
+        .iter()
+        .map(|&(x, _, width, _)| x.saturating_add(width))
+        .max()
+        .unwrap_or(0);
+    let bottom = outputs
+        .iter()
+        .map(|&(_, y, _, height)| y.saturating_add(height))
+        .max()
+        .unwrap_or(0);
+    let width = u32::try_from(right.saturating_sub(left))
+        .unwrap_or(1)
+        .max(1);
+    let height = u32::try_from(bottom.saturating_sub(top))
+        .unwrap_or(1)
+        .max(1);
+    (left, top, (width, height))
+}
+
+#[cfg(test)]
+mod tests;

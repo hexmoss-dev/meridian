@@ -12,6 +12,12 @@ use crate::{
 };
 
 const NAME: &str = "org.freedesktop.impl.portal.Access";
+/// Bounds choice groups in one access dialog so a caller cannot exhaust memory.
+const MAX_CHOICES: usize = 16;
+/// Bounds options per choice group in one access dialog.
+const MAX_CHOICE_OPTIONS: usize = 64;
+/// Bounds individual text fields in an access dialog.
+const MAX_TEXT_BYTES: usize = 2048;
 const INTERFACE: &str = r#"<node>
   <interface name="org.freedesktop.impl.portal.Access">
     <method name="AccessDialog">
@@ -50,6 +56,16 @@ impl Dialog {
             String,
             Properties,
         ) = call.args()?;
+        let deny_label = options::text(&options, "deny_label");
+        let grant_label = options::text(&options, "grant_label");
+        let icon = options::text(&options, "icon");
+        validate_text("parent_window", &parent_window)?;
+        validate_text("title", &title)?;
+        validate_text("subtitle", &subtitle)?;
+        validate_text("body", &body)?;
+        validate_text("deny_label", &deny_label)?;
+        validate_text("grant_label", &grant_label)?;
+        validate_text("icon", &icon)?;
         Ok(Self {
             handle,
             parent_window,
@@ -57,12 +73,12 @@ impl Dialog {
                 title,
                 subtitle,
                 body,
-                deny_label: options::text(&options, "deny_label"),
-                grant_label: options::text(&options, "grant_label"),
-                icon: options::text(&options, "icon"),
+                deny_label,
+                grant_label,
+                icon,
                 modal: options::flag(&options, "modal", true),
             },
-            choices: choices(&options),
+            choices: parse_choices(&options)?,
         })
     }
 }
@@ -119,15 +135,47 @@ async fn ask(bus: &Bus, dialog: Dialog) -> Result<Return, Refusal> {
     Ok(portal::response(response, results))
 }
 
-fn choices(options: &Properties) -> Vec<Choice> {
-    options::option::<Vec<(String, String, Vec<(String, String)>, String)>>(options, "choices")
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(id, label, options, initial)| Choice {
+fn validate_text(field: &str, value: &str) -> Result<(), Refusal> {
+    if value.len() > MAX_TEXT_BYTES {
+        return Err(portal::invalid(format!(
+            "access dialog {field} exceeds {MAX_TEXT_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_choices(options: &Properties) -> Result<Vec<Choice>, Refusal> {
+    let raw =
+        options::option::<Vec<(String, String, Vec<(String, String)>, String)>>(options, "choices")
+            .unwrap_or_default();
+    if raw.len() > MAX_CHOICES {
+        return Err(portal::invalid(format!(
+            "access dialog choices exceed {MAX_CHOICES}"
+        )));
+    }
+    let mut parsed = Vec::with_capacity(raw.len());
+    for (id, label, items, initial) in raw {
+        validate_text("choice id", &id)?;
+        validate_text("choice label", &label)?;
+        validate_text("choice initial", &initial)?;
+        if items.len() > MAX_CHOICE_OPTIONS {
+            return Err(portal::invalid(format!(
+                "access dialog choice options exceed {MAX_CHOICE_OPTIONS}"
+            )));
+        }
+        for (option_id, option_label) in &items {
+            validate_text("option id", option_id)?;
+            validate_text("option label", option_label)?;
+        }
+        parsed.push(Choice {
             id,
             label,
-            options,
+            options: items,
             initial,
-        })
-        .collect()
+        });
+    }
+    Ok(parsed)
 }
+
+#[cfg(test)]
+mod tests;

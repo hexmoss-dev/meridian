@@ -233,6 +233,7 @@ impl Wayland {
                 Ok(()) => true,
                 Err(error) => {
                     tracing::warn!("{error}");
+                    meridian_loop::quit();
                     false
                 }
             }
