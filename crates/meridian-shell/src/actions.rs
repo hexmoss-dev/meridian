@@ -5,21 +5,29 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
+    pin::pin,
     rc::{Rc, Weak},
 };
 
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use meridian_loop::bus::{self, Outbox, Refusal, Return};
 use zbus::{
     Connection, MessageStream,
     fdo::{DBusProxy, RequestNameFlags, RequestNameReply},
     message::{Message, Type},
     names::MemberName,
+    proxy::CacheProperties,
     zvariant::{OwnedValue, Signature},
 };
 
 pub const NAME: &str = "org.hexmoss.meridian.Shell";
 const PATH: &str = "/org/hexmoss/meridian/Shell";
+/// Caps cached caller trust entries so unique-name churn cannot grow memory without bound.
+const MAX_CACHED_SENDERS: usize = 256;
+/// Caps concurrent unknown senders awaiting D-Bus PID lookups.
+const MAX_HELD_SENDERS: usize = 64;
+/// Caps queued calls per sender while its initial PID lookup is in flight.
+const MAX_HELD_PER_SENDER: usize = 32;
 const INTROSPECTION: &str = r#"<node><interface name="org.gtk.Actions">
   <method name="Activate">
     <arg type="s" direction="in"/><arg type="av" direction="in"/>
@@ -56,10 +64,100 @@ pub struct Actions(Rc<Shared>);
 
 struct Shared {
     connection: Connection,
+    lookup: DBusProxy<'static>,
     outbox: Outbox,
     actions: RefCell<HashMap<String, Action>>,
     objects: RefCell<HashMap<&'static str, (&'static str, Answering)>>,
-    answering: RefCell<Option<meridian_loop::Task>>,
+    gate: RefCell<CallerGate>,
+    tasks: RefCell<Vec<meridian_loop::Task>>,
+}
+
+#[derive(Default)]
+struct CallerGate {
+    allowed: HashMap<String, bool>,
+    held: HashMap<String, Vec<Message>>,
+    looking_up: HashMap<String, u64>,
+    next_generation: u64,
+}
+
+enum GateDecision {
+    Allow(Message),
+    Deny(Message),
+    StartLookup { sender: String, generation: u64 },
+    Queued,
+    LimitsExceeded(Message, String),
+}
+
+impl CallerGate {
+    fn admit(&mut self, call: Message) -> GateDecision {
+        let Some(sender) = call.header().sender().map(ToString::to_string) else {
+            return GateDecision::Deny(call);
+        };
+        if let Some(&allowed) = self.allowed.get(&sender) {
+            return if allowed {
+                GateDecision::Allow(call)
+            } else {
+                GateDecision::Deny(call)
+            };
+        }
+        if let Some(queue) = self.held.get_mut(&sender) {
+            if queue.len() >= MAX_HELD_PER_SENDER {
+                return GateDecision::LimitsExceeded(
+                    call,
+                    format!("{sender} has {MAX_HELD_PER_SENDER} calls waiting"),
+                );
+            }
+            queue.push(call);
+            return GateDecision::Queued;
+        }
+        if self.held.len() >= MAX_HELD_SENDERS {
+            return GateDecision::LimitsExceeded(
+                call,
+                format!("{MAX_HELD_SENDERS} action senders are already waiting"),
+            );
+        }
+        self.held.insert(sender.clone(), vec![call]);
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
+        self.looking_up.insert(sender.clone(), generation);
+        GateDecision::StartLookup { sender, generation }
+    }
+
+    fn finish_lookup(
+        &mut self,
+        sender: &str,
+        generation: u64,
+        allowed: bool,
+    ) -> (bool, Vec<Message>) {
+        let held = self.held.remove(sender).unwrap_or_default();
+        let current = self.looking_up.get(sender).copied() == Some(generation);
+        if !current {
+            return (false, held);
+        }
+        self.looking_up.remove(sender);
+        if self.allowed.len() < MAX_CACHED_SENDERS {
+            self.allowed.insert(sender.to_owned(), allowed);
+        }
+        (allowed, held)
+    }
+
+    fn sender_disconnected(&mut self, sender: &str) {
+        self.allowed.remove(sender);
+        self.looking_up.remove(sender);
+    }
+
+    fn clear_cache(&mut self) {
+        self.allowed.clear();
+        self.looking_up.clear();
+    }
+}
+
+fn allow_pid_lookup(pid: &zbus::fdo::Result<u32>, is_sandboxed: impl FnOnce(u32) -> bool) -> bool {
+    matches!(*pid, Ok(pid) if !is_sandboxed(pid))
+}
+
+fn disconnected_sender<'a>(name: &str, old: &'a str, new: &str) -> Option<&'a str> {
+    (name.starts_with(':') && new.is_empty() && !old.is_empty()).then_some(old)
 }
 
 impl Actions {
@@ -74,8 +172,17 @@ impl Actions {
         // Read from now on, so that no call made once the name is taken is
         // missed.
         let calls = MessageStream::from(&connection);
-        let names = DBusProxy::new(&connection).await?;
-        let owned = names
+        let lookup = DBusProxy::builder(&connection)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        let owners = bus::signals_with_overflow(
+            &connection,
+            (None, "/org/freedesktop/DBus", "org.freedesktop.DBus"),
+            Some("NameOwnerChanged"),
+        )
+        .await?;
+        let owned = lookup
             .request_name(
                 NAME.try_into().expect("the shell's name"),
                 RequestNameFlags::DoNotQueue.into(),
@@ -88,12 +195,15 @@ impl Actions {
         let actions = Self(Rc::new(Shared {
             outbox: Outbox::new(&connection),
             connection,
+            lookup,
             actions: RefCell::default(),
             objects: RefCell::default(),
-            answering: RefCell::default(),
+            gate: RefCell::default(),
+            tasks: RefCell::default(),
         }));
         let answering = meridian_loop::Task::start(answer(Rc::downgrade(&actions.0), calls));
-        actions.0.answering.replace(Some(answering));
+        let watching = meridian_loop::Task::start(watch_owners(Rc::downgrade(&actions.0), owners));
+        *actions.0.tasks.borrow_mut() = vec![answering, watching];
         Ok(actions)
     }
 
@@ -180,6 +290,65 @@ impl Actions {
         &self.0.connection
     }
 
+    fn call_gated_action(&self, call: Message) {
+        match self.0.gate.borrow_mut().admit(call) {
+            GateDecision::Allow(call) => self.reply(&call, self.call_action(&call)),
+            GateDecision::Deny(call) => self.deny_action(&call),
+            GateDecision::StartLookup { sender, generation } => {
+                self.look_up_caller(sender, generation);
+            }
+            GateDecision::Queued => {}
+            GateDecision::LimitsExceeded(call, detail) => {
+                self.reply(&call, Err((bus::error::LIMITS_EXCEEDED, detail)));
+            }
+        }
+    }
+
+    fn deny_action(&self, call: &Message) {
+        self.reply(
+            call,
+            Err((
+                bus::error::ACCESS_DENIED,
+                "only unsandboxed session callers may invoke shell actions".to_owned(),
+            )),
+        );
+    }
+
+    fn look_up_caller(&self, sender: String, generation: u64) {
+        let weak = Rc::downgrade(&self.0);
+        let lookup = self.0.lookup.clone();
+        meridian_loop::spawn(async move {
+            let pid = match zbus::names::BusName::try_from(sender.as_str()) {
+                Ok(name) => lookup.get_connection_unix_process_id(name).await,
+                Err(error) => Err(zbus::fdo::Error::InvalidArgs(error.to_string())),
+            };
+            let allowed = match pid {
+                Ok(pid) => meridian_loop::off_thread(move || {
+                    allow_pid_lookup(&Ok(pid), meridian_desktop::access::sandboxed)
+                })
+                .await
+                .unwrap_or(false),
+                Err(error) => allow_pid_lookup(&Err(error), |_| true),
+            };
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let actions = Actions(shared);
+            let (allowed, held) = actions
+                .0
+                .gate
+                .borrow_mut()
+                .finish_lookup(&sender, generation, allowed);
+            for call in held {
+                if allowed {
+                    actions.reply(&call, actions.call_action(&call));
+                } else {
+                    actions.deny_action(&call);
+                }
+            }
+        });
+    }
+
     fn call_action(&self, call: &Message) -> Result<Return, Refusal> {
         let header = call.header();
         let method = header.member().map(MemberName::as_str).unwrap_or_default();
@@ -259,10 +428,39 @@ async fn answer(shared: Weak<Shared>, mut calls: MessageStream) {
                 Some(answered) => actions.reply(&call, answered),
                 None => answer(&actions, call),
             }
-        } else {
-            let answered = bus::standard(&call, PATH, INTROSPECTION)
-                .unwrap_or_else(|| actions.call_action(&call));
+        } else if let Some(answered) = bus::standard(&call, PATH, INTROSPECTION) {
             actions.reply(&call, answered);
+        } else {
+            actions.call_gated_action(call);
         }
     }
 }
+
+async fn watch_owners(shared: Weak<Shared>, owners: impl Stream<Item = bus::SignalEvent>) {
+    let mut owners = pin!(owners);
+    while let Some(event) = owners.next().await {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        match event {
+            bus::SignalEvent::Overflow => shared.gate.borrow_mut().clear_cache(),
+            bus::SignalEvent::Message(signal) => {
+                if signal
+                    .header()
+                    .sender()
+                    .is_none_or(|sender| sender.as_str() != "org.freedesktop.DBus")
+                {
+                    continue;
+                }
+                if let Some((name, old, new)) = bus::body::<(String, String, String)>(&signal)
+                    && let Some(departed) = disconnected_sender(&name, &old, &new)
+                {
+                    shared.gate.borrow_mut().sender_disconnected(departed);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

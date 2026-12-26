@@ -9,6 +9,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt as _;
@@ -28,6 +29,11 @@ const MAX_INHIBITS: usize = 256;
 /// Caps active cookies per bus connection so one misbehaving client cannot
 /// exhaust the session's table.
 const MAX_INHIBITS_PER_CALLER: usize = 64;
+/// Caps queued screen saver events from D-Bus callers to the main loop.
+const MAX_EVENTS: usize = 64;
+/// Throttles `SimulateUserActivity` forwards so D-Bus bursts cannot flood the
+/// compositor control socket.
+const ACTIVITY_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Events delivered from D-Bus callers to the main loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +48,7 @@ struct State {
     next_cookie: u32,
     entries: HashMap<u32, String>,
     per_sender: HashMap<String, usize>,
+    last_activity: Option<Instant>,
 }
 
 impl State {
@@ -109,14 +116,41 @@ struct Shared {
     state: Mutex<State>,
     locked: Arc<AtomicBool>,
     events: async_channel::Sender<Event>,
+    lock_pending: AtomicBool,
+    activity_pending: AtomicBool,
+    inhibit_dirty: AtomicBool,
 }
 
 impl Shared {
+    fn new(locked: Arc<AtomicBool>) -> (Arc<Self>, async_channel::Receiver<Event>) {
+        let (events_tx, events_rx) = async_channel::bounded(MAX_EVENTS);
+        let shared = Arc::new(Self {
+            state: Mutex::default(),
+            locked,
+            events: events_tx,
+            lock_pending: AtomicBool::new(false),
+            activity_pending: AtomicBool::new(false),
+            inhibit_dirty: AtomicBool::new(false),
+        });
+        (shared, events_rx)
+    }
+
+    fn emit_inhibited(&self, inhibited: bool) {
+        if let Err(async_channel::TrySendError::Full(_)) =
+            self.events.try_send(Event::Inhibited(inhibited))
+        {
+            self.inhibit_dirty.store(true, Ordering::Release);
+            // Retry once after publishing `inhibit_dirty` so a consumer that
+            // drained the channel in between cannot park without seeing it.
+            let _ = self.events.try_send(Event::Inhibited(inhibited));
+        }
+    }
+
     fn add(&self, sender: String) -> fdo::Result<u32> {
         let mut state = self.state.lock().expect("screen saver state");
         let (cookie, started) = state.add(sender)?;
         if started {
-            let _ = self.events.try_send(Event::Inhibited(true));
+            self.emit_inhibited(true);
         }
         Ok(cookie)
     }
@@ -124,7 +158,7 @@ impl Shared {
     fn remove(&self, cookie: u32, sender: &str) -> fdo::Result<()> {
         let mut state = self.state.lock().expect("screen saver state");
         if state.remove(cookie, sender)? {
-            let _ = self.events.try_send(Event::Inhibited(false));
+            self.emit_inhibited(false);
         }
         Ok(())
     }
@@ -132,14 +166,69 @@ impl Shared {
     fn remove_sender(&self, sender: &str) {
         let mut state = self.state.lock().expect("screen saver state");
         if state.remove_sender(sender) {
-            let _ = self.events.try_send(Event::Inhibited(false));
+            self.emit_inhibited(false);
         }
     }
 
     fn prune_senders(&self, gone: &[String]) {
         let mut state = self.state.lock().expect("screen saver state");
         if state.prune_senders(gone) {
-            let _ = self.events.try_send(Event::Inhibited(false));
+            self.emit_inhibited(false);
+        }
+    }
+
+    fn request_lock(&self) -> bool {
+        if self
+            .lock_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        if self.events.try_send(Event::Lock).is_err() {
+            self.lock_pending.store(false, Ordering::Release);
+            return false;
+        }
+        true
+    }
+
+    fn request_activity_at(&self, now: Instant) -> bool {
+        let mut state = self.state.lock().expect("screen saver state");
+        if state
+            .last_activity
+            .is_some_and(|last| now.saturating_duration_since(last) < ACTIVITY_MIN_INTERVAL)
+        {
+            return false;
+        }
+        if self
+            .activity_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        if self.events.try_send(Event::Activity).is_err() {
+            self.activity_pending.store(false, Ordering::Release);
+            return false;
+        }
+        state.last_activity = Some(now);
+        true
+    }
+
+    fn clear_dispatched(&self, event: Event) -> Event {
+        match event {
+            Event::Inhibited(_) => {
+                self.inhibit_dirty.store(false, Ordering::Release);
+                Event::Inhibited(self.is_inhibited())
+            }
+            Event::Lock => {
+                self.lock_pending.store(false, Ordering::Release);
+                Event::Lock
+            }
+            Event::Activity => {
+                self.activity_pending.store(false, Ordering::Release);
+                Event::Activity
+            }
         }
     }
 
@@ -199,11 +288,11 @@ impl ScreenSaverIface {
     }
 
     fn lock(&self) {
-        let _ = self.0.events.try_send(Event::Lock);
+        self.0.request_lock();
     }
 
     fn simulate_user_activity(&self) {
-        let _ = self.0.events.try_send(Event::Activity);
+        self.0.request_activity_at(Instant::now());
     }
 
     #[zbus(signal)]
@@ -224,21 +313,14 @@ pub struct ScreenSaver {
 impl ScreenSaver {
     pub fn start(bus: Connection, locked: bool, on_event: impl Fn(Event) + 'static) -> Self {
         let locked = Arc::new(AtomicBool::new(locked));
-        let (events_tx, events_rx) = async_channel::unbounded();
-        let shared = Arc::new(Shared {
-            state: Mutex::default(),
-            locked: Arc::clone(&locked),
-            events: events_tx,
-        });
+        let (shared, events_rx) = Shared::new(Arc::clone(&locked));
         let watch = meridian_loop::Task::start(serve_and_watch(bus.clone(), Arc::clone(&shared)));
         let dispatch = meridian_loop::Task::start(async move {
             while let Ok(event) = events_rx.recv().await {
-                let event = match event {
-                    Event::Inhibited(_) => Event::Inhibited(shared.is_inhibited()),
-                    Event::Lock => Event::Lock,
-                    Event::Activity => Event::Activity,
-                };
-                on_event(event);
+                on_event(shared.clear_dispatched(event));
+                if shared.inhibit_dirty.swap(false, Ordering::AcqRel) {
+                    on_event(Event::Inhibited(shared.is_inhibited()));
+                }
             }
         });
         Self {

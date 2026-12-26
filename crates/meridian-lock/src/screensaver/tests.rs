@@ -61,15 +61,10 @@ fn test_message(member: &str, sender: &str) -> zbus::Message {
 
 #[test]
 fn concurrent_inhibit_and_un_inhibit_keep_event_order() {
-    use std::sync::{Arc, Barrier, Mutex, atomic::AtomicBool};
+    use std::sync::{Arc, Barrier, atomic::AtomicBool};
 
     const ROUNDS: u32 = 5_000;
-    let (events_tx, events_rx) = async_channel::unbounded();
-    let shared = Arc::new(super::Shared {
-        state: Mutex::default(),
-        locked: Arc::new(AtomicBool::new(false)),
-        events: events_tx,
-    });
+    let (shared, events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)));
     let iface_inhibit = super::ScreenSaverIface(Arc::clone(&shared));
     let iface_release = super::ScreenSaverIface(Arc::clone(&shared));
     let start = Arc::new(Barrier::new(2));
@@ -109,4 +104,62 @@ fn concurrent_inhibit_and_un_inhibit_keep_event_order() {
         );
     }
     uninhibitor.join().expect("uninhibitor thread exits");
+}
+
+#[test]
+fn simulate_user_activity_coalesces_bursts_and_enforces_min_interval() {
+    use std::{
+        sync::{Arc, atomic::AtomicBool},
+        time::{Duration, Instant},
+    };
+
+    let (shared, events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)));
+    let start = Instant::now();
+
+    for _ in 0..100 {
+        shared.request_activity_at(start);
+    }
+    let first = events_rx.try_recv().expect("first activity queued");
+    assert_eq!(first, super::Event::Activity);
+    assert!(events_rx.try_recv().is_err());
+
+    // Even after the interval elapses, an undispatched activity stays coalesced.
+    assert!(!shared.request_activity_at(start + Duration::from_secs(2)));
+    assert_eq!(shared.clear_dispatched(first), super::Event::Activity);
+
+    // Within ACTIVITY_MIN_INTERVAL after start, activity is dropped.
+    assert!(!shared.request_activity_at(start + Duration::from_millis(500)));
+    assert!(events_rx.try_recv().is_err());
+
+    // Once ACTIVITY_MIN_INTERVAL elapses after dispatch, a second event queues.
+    assert!(shared.request_activity_at(start + Duration::from_secs(1)));
+    assert_eq!(events_rx.try_recv(), Ok(super::Event::Activity));
+    assert!(events_rx.try_recv().is_err());
+}
+
+#[test]
+fn lock_burst_coalesces_to_single_pending_event_and_channel_is_bounded() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let (shared, events_rx) = super::Shared::new(Arc::new(AtomicBool::new(false)));
+    let iface = super::ScreenSaverIface(Arc::clone(&shared));
+
+    for _ in 0..100 {
+        iface.lock();
+    }
+    assert_eq!(events_rx.len(), 1);
+    let event = events_rx.try_recv().expect("single lock event");
+    assert_eq!(event, super::Event::Lock);
+    assert!(events_rx.try_recv().is_err());
+    assert_eq!(shared.clear_dispatched(event), super::Event::Lock);
+
+    // Filling the bounded queue caps memory at MAX_EVENTS and records inhibit_dirty.
+    for _ in 0..super::MAX_EVENTS + 16 {
+        shared.emit_inhibited(true);
+    }
+    assert_eq!(events_rx.len(), super::MAX_EVENTS);
+    assert!(shared.inhibit_dirty.load(Ordering::Acquire));
 }
