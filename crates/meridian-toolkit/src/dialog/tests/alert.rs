@@ -208,21 +208,24 @@ fn narrow_alert_dialog_and_form_dialog_scroll_content_and_stack_form_buttons() {
     );
 }
 
+fn shown_keyed<M>(
+    node: &crate::tree::Node<M>,
+    target: crate::view::Key,
+) -> Option<&crate::tree::Node<M>> {
+    if node.key == Some(target) {
+        return Some(node);
+    }
+    node.children
+        .iter()
+        .filter(|child| node.shown.shows(child))
+        .find_map(|child| shown_keyed(child, target))
+}
+
 #[test]
 fn alert_and_form_buttons_use_app_glass_while_banner_action_stays_non_nested() {
     use crate::view::Key;
     use meridian_canvas::Contrast;
     use meridian_style::{Choices, Scheme, Style};
-
-    fn shown_keyed<M>(node: &crate::tree::Node<M>, target: Key) -> Option<&crate::tree::Node<M>> {
-        if node.key == Some(target) {
-            return Some(node);
-        }
-        node.children
-            .iter()
-            .filter(|child| node.shown.shows(child))
-            .find_map(|child| shown_keyed(child, target))
-    }
 
     for scheme in [Scheme::Light, Scheme::Dark] {
         let app_on = Style::new(Choices {
@@ -274,6 +277,123 @@ fn alert_and_form_buttons_use_app_glass_while_banner_action_stays_non_nested() {
             action.look.glass.is_none(),
             "banner action button must not nest glass inside banner"
         );
+    }
+}
+
+fn assert_scheme_plain_ink<M>(
+    root: &crate::tree::Node<M>,
+    key: crate::view::Key,
+    scheme_style: &Style,
+    label: &str,
+) {
+    let button = shown_keyed(root, key).expect(label);
+    let expected_ink = scheme_style
+        .app_glass_surface(meridian_style::Tier::Bar)
+        .foreground;
+    let Some(crate::view::Paint::Color(fg)) = button.look.foreground else {
+        panic!(
+            "{label}: expected resolved foreground color, got {:?}",
+            button.look.foreground
+        );
+    };
+    assert_eq!(
+        fg, expected_ink,
+        "{label}: foreground must follow dialog scheme"
+    );
+    let ratio = meridian_style::contrast_ratio(fg, scheme_style.dialog.background);
+    assert!(
+        ratio >= 4.5,
+        "{label}: contrast {ratio:.2} against opaque dialog surface must be >= 4.5"
+    );
+}
+
+fn assert_dialogs_follow_scheme_ink(
+    base: &Style,
+    flipped: &Style,
+    (width, height): (f32, f32),
+    layout_name: &str,
+) {
+    use crate::{Widget, WidgetLayout, button::button, view::Key};
+
+    let scheme = base.scheme;
+    let alert_view: View<u8> = super::super::alert("Unsaved Edits")
+        .body("You have unsaved edits.")
+        .content(button("Secondary").expand_width().key("extra"))
+        .answer("Save a Copy", super::super::Answer::Suggested, 1)
+        .answer("Discard", super::super::Answer::Destructive, 2)
+        .answer("Keep Editing", super::super::Answer::Plain, 0)
+        .into();
+    let alert_root = crate::draw::drawn_in_style(alert_view, flipped, width, height);
+    assert_scheme_plain_ink(
+        &alert_root,
+        Key::of(("answer", 2_usize)),
+        base,
+        &format!("{scheme:?} {layout_name} Alert plain answer"),
+    );
+    assert_scheme_plain_ink(
+        &alert_root,
+        Key::of("extra"),
+        base,
+        &format!("{scheme:?} {layout_name} Alert content plain button"),
+    );
+
+    let form_view: View<u8> =
+        super::super::form_dialog("Rename", button("More").expand_width().key("form-extra"))
+            .cancel("Cancel", 0)
+            .confirm("Save", Some(1))
+            .into();
+    let form_root = crate::draw::drawn_in_style(form_view, flipped, width, height);
+    assert_scheme_plain_ink(
+        &form_root,
+        Key::of("cancel"),
+        base,
+        &format!("{scheme:?} {layout_name} FormDialog cancel"),
+    );
+    assert_scheme_plain_ink(
+        &form_root,
+        Key::of("form-extra"),
+        base,
+        &format!("{scheme:?} {layout_name} FormDialog content plain button"),
+    );
+
+    let busy_view: View<u8> = super::super::busy_dialog("Working", "Please wait")
+        .cancel("Cancel", 0)
+        .into();
+    let busy_root = crate::draw::drawn_in_style(busy_view, flipped, width, height);
+    assert_scheme_plain_ink(
+        &busy_root,
+        Key::of("cancel"),
+        base,
+        &format!("{scheme:?} {layout_name} BusyDialog cancel"),
+    );
+}
+
+#[test]
+fn opaque_modal_dialogs_keep_scheme_plain_button_ink_under_flipped_glass_polarity() {
+    use crate::button::button;
+    use meridian_style::{Scheme, Tier};
+
+    for (scheme, flipped_dark_ink) in [(Scheme::Dark, true), (Scheme::Light, false)] {
+        let base = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Choices::default()
+        });
+        let flipped = base.for_glass_polarity(flipped_dark_ink);
+        assert_ne!(flipped.glass_dark_ink(), base.glass_dark_ink());
+
+        let outside = View::from(button::<()>("Outside")).styled_in(&flipped);
+        assert_eq!(
+            outside.look.foreground,
+            Some(flipped.app_glass_surface(Tier::Bar).foreground.into()),
+            "{scheme:?}: controls outside opaque dialogs keep flipped backdrop polarity"
+        );
+
+        assert_dialogs_follow_scheme_ink(&base, &flipped, (600.0, 500.0), "wide");
+        assert_dialogs_follow_scheme_ink(&base, &flipped, (360.0, 500.0), "narrow");
     }
 }
 

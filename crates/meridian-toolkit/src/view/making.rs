@@ -1,6 +1,6 @@
 use std::{any::Any, rc::Rc};
 
-use meridian_style::Style;
+use meridian_style::{Scheme, Style};
 
 use super::{Axis, Kind, Paint, Trace, View, empty};
 
@@ -125,6 +125,13 @@ impl<M: 'static> View<M> {
     }
 
     fn in_style_with(&mut self, style: &Style, under_glass_header: bool, defer_popovers: bool) {
+        let scoped_style;
+        let style = if self.look.scheme_glass_polarity {
+            scoped_style = style.for_glass_polarity(matches!(style.scheme, Scheme::Light));
+            &scoped_style
+        } else {
+            style
+        };
         let under_glass_header = under_glass_header
             || (!matches!(self.kind, Kind::Scroll(_))
                 && self.handlers.get().is_some_and(|h| {
