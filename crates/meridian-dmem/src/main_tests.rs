@@ -107,3 +107,107 @@ fn wait_debounced_coalesces_bursts_within_min_interval() {
     assert_eq!(skipped_sleep, Vec::<Duration>::new());
     assert_eq!(drained_old, 0);
 }
+
+#[test]
+fn sync_pass_recovers_late_regions_transient_errors_and_bus_reconnect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let places = Places {
+        cgroups: dir.path().join("cgroup"),
+        processes: dir.path().join("proc"),
+    };
+    std::fs::create_dir_all(&places.cgroups).expect("create cgroup root");
+
+    let mut state: CycleState<u32> = CycleState::new(&places, None);
+    assert_eq!(state.regions, []);
+    assert!(state.protector.is_none());
+
+    let mut setup_calls = 0;
+    let mut clamp_calls = 0;
+    let mut connect_attempts = 0;
+    let mut synced_ids = Vec::new();
+
+    // Pass 1: GPU regions absent, system bus unavailable.
+    state.sync_pass(
+        &places,
+        |_, _, _| {
+            setup_calls += 1;
+            Ok(Vec::new())
+        },
+        |_| {
+            clamp_calls += 1;
+            true
+        },
+        || {
+            connect_attempts += 1;
+            None
+        },
+        |id, _| {
+            synced_ids.push(*id);
+            (None, true)
+        },
+    );
+    assert_eq!(setup_calls, 0);
+    assert_eq!(clamp_calls, 1);
+    assert_eq!(connect_attempts, 1);
+    assert_eq!(synced_ids, [] as [u32; 0]);
+
+    // GPU finishes probing after boot and system bus comes up, but set_up hits EBUSY.
+    std::fs::write(
+        places.cgroups.join("dmem.capacity"),
+        "drm/0000:01:00.0/vram0 4294967296\n",
+    )
+    .expect("write dmem.capacity");
+    state.sync_pass(
+        &places,
+        |_, regions, _| {
+            setup_calls += 1;
+            assert_eq!(regions.len(), 1);
+            Err(io::Error::from(rustix::io::Errno::BUSY))
+        },
+        |_| {
+            clamp_calls += 1;
+            true
+        },
+        || {
+            connect_attempts += 1;
+            Some(connect_attempts)
+        },
+        |id, _| {
+            synced_ids.push(*id);
+            (None, false)
+        },
+    );
+    assert_eq!(setup_calls, 1);
+    assert_eq!(clamp_calls, 2);
+    assert_eq!(synced_ids, [2]);
+    assert!(
+        state.protector.is_none(),
+        "disconnected protector must be dropped for lazy reconnect"
+    );
+
+    // Pass 3: set_up succeeds and protector reconnects with a fresh connection.
+    state.sync_pass(
+        &places,
+        |_, regions, _| {
+            setup_calls += 1;
+            assert_eq!(regions.len(), 1);
+            Ok(Vec::new())
+        },
+        |_| {
+            clamp_calls += 1;
+            true
+        },
+        || {
+            connect_attempts += 1;
+            Some(connect_attempts)
+        },
+        |id, _| {
+            synced_ids.push(*id);
+            (None, true)
+        },
+    );
+    assert_eq!(setup_calls, 2);
+    assert_eq!(clamp_calls, 3);
+    assert_eq!(synced_ids, [2, 3]);
+    assert_eq!(state.protector, Some(3));
+}
