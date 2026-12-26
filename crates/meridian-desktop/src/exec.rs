@@ -205,18 +205,34 @@ fn program_name(program: &str) -> Option<&str> {
         .and_then(std::ffi::OsStr::to_str)
 }
 
-fn skip_env(words: &[Word]) -> usize {
+#[derive(Clone, Copy)]
+enum EnvScan {
+    Program(usize),
+    SplitString(usize),
+}
+
+fn scan_env(words: &[Word]) -> EnvScan {
     if words.first().and_then(|word| program_name(word.text())) != Some("env") {
-        return 0;
+        return EnvScan::Program(0);
     }
     let mut at = 1;
     while let Some(arg) = words.get(at).map(Word::text) {
-        if matches!(arg, "-i" | "--ignore-environment")
+        if matches!(
+            arg,
+            "-i" | "--ignore-environment" | "-v" | "--debug" | "-0" | "--null"
+        ) || arg.starts_with("--unset=")
+            || arg.starts_with("--chdir=")
+            || (arg.starts_with("-u") && arg.len() > 2)
+            || (arg.starts_with("-C") && arg.len() > 2)
             || (!arg.starts_with('-') && arg.contains('='))
         {
             at += 1;
         } else if matches!(arg, "-u" | "--unset" | "-C" | "--chdir") {
             at += 2;
+        } else if matches!(arg, "-S" | "--split-string") {
+            return EnvScan::SplitString(at + 1);
+        } else if arg.starts_with("-S") || arg.starts_with("--split-string=") {
+            return EnvScan::SplitString(at);
         } else {
             if arg == "--" {
                 at += 1;
@@ -224,39 +240,68 @@ fn skip_env(words: &[Word]) -> usize {
             break;
         }
     }
-    at
+    EnvScan::Program(at)
 }
 
-fn shell_script_index(words: &[Word]) -> Option<usize> {
-    let program = skip_env(words);
+fn shell_script_index(words: &[Word], env_scan: EnvScan) -> Option<usize> {
+    let EnvScan::Program(program) = env_scan else {
+        return None;
+    };
     if !matches!(
         words
             .get(program)
             .and_then(|word| program_name(word.text())),
-        Some("sh" | "dash" | "bash" | "zsh" | "ksh" | "ash" | "mksh")
+        Some("sh" | "dash" | "bash" | "zsh" | "ksh" | "ash" | "mksh" | "fish")
     ) {
         return None;
     }
     let mut flag = program + 1;
     while let Some(arg) = words.get(flag).map(Word::text) {
-        let flags = arg.strip_prefix('-')?;
-        if flags.is_empty() || flags == "-" {
+        if arg == "--" || arg == "-" || arg == "+" {
             return None;
         }
-        if flags == "c"
-            || (!flags.starts_with('-')
-                && flags.chars().all(|char| char.is_ascii_alphabetic())
-                && flags.contains('c'))
-        {
-            return (flag + 1 < words.len()).then_some(flag + 1);
+        if matches!(arg, "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file") {
+            flag += 2;
+            continue;
         }
-        flag += if arg == "-o" { 2 } else { 1 };
+        if let Some(flags) = arg.strip_prefix('-') {
+            if flags == "c"
+                || (!flags.starts_with('-')
+                    && flags.chars().all(|char| char.is_ascii_alphabetic())
+                    && flags.contains('c'))
+            {
+                let mut script = flag + 1;
+                if words.get(script).map(Word::text) == Some("--") {
+                    script += 1;
+                }
+                return (script < words.len()).then_some(script);
+            }
+            flag += 1;
+        } else if arg.starts_with('+') {
+            flag += 1;
+        } else {
+            return None;
+        }
     }
     None
 }
 
 fn expand(words: &[Word], targets: &[Target], fields: Fields<'_>) -> Vec<String> {
-    let script_index = shell_script_index(words);
+    expand_inner(words, targets, fields, true)
+}
+
+fn expand_inner(
+    words: &[Word],
+    targets: &[Target],
+    fields: Fields<'_>,
+    allow_split: bool,
+) -> Vec<String> {
+    let env_scan = scan_env(words);
+    let script_index = shell_script_index(words, env_scan);
+    let split_index = match env_scan {
+        EnvScan::SplitString(index) => Some(index),
+        EnvScan::Program(_) => None,
+    };
     let mut expanded = Vec::new();
     for (index, word) in words.iter().enumerate() {
         let argument = word.text();
@@ -275,7 +320,9 @@ fn expand(words: &[Word], targets: &[Target], fields: Fields<'_>) -> Vec<String>
                 }
             }
             _ => {
-                let filled = if script_index == Some(index) {
+                let filled = if split_index == Some(index) {
+                    fill_env_split(argument, targets, fields, allow_split)
+                } else if script_index == Some(index) {
                     fill_shell(argument, targets.first(), fields)
                 } else {
                     fill_plain(argument, targets.first(), fields)
@@ -289,6 +336,35 @@ fn expand(words: &[Word], targets: &[Target], fields: Fields<'_>) -> Vec<String>
         }
     }
     expanded
+}
+
+fn fill_env_split(
+    argument: &str,
+    targets: &[Target],
+    fields: Fields<'_>,
+    allow_split: bool,
+) -> String {
+    let (prefix, inner) = if let Some(rest) = argument.strip_prefix("--split-string=") {
+        ("--split-string=", rest)
+    } else if let Some(rest) = argument.strip_prefix("-S") {
+        ("-S", rest)
+    } else {
+        ("", argument)
+    };
+    let Some(parsed) = allow_split.then(|| words(inner)).flatten() else {
+        return format!("{prefix}{}", fill_shell(inner, targets.first(), fields));
+    };
+    let expanded = expand_inner(&parsed, targets, fields, false);
+    let mut joined = String::from(prefix);
+    for (index, token) in expanded.iter().enumerate() {
+        if index > 0 {
+            joined.push(' ');
+        }
+        joined.push('\'');
+        joined.push_str(&token.replace('\'', "'\"'\"'"));
+        joined.push('\'');
+    }
+    joined
 }
 
 fn field_value(code: char, target: Option<&Target>, fields: Fields<'_>) -> Option<String> {
@@ -325,22 +401,37 @@ fn fill_plain(part: &str, target: Option<&Target>, fields: Fields<'_>) -> String
     filled
 }
 
-#[derive(Clone, Copy)]
-enum ShellQuote {
-    None,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShellContext {
+    Unquoted,
     Single,
+    AnsiC,
     Double,
+    Subshell,
+    Backtick,
 }
 
-fn push_shell_value(filled: &mut String, value: &str, quote: ShellQuote) {
-    match quote {
-        ShellQuote::None => {
+fn push_shell_value(filled: &mut String, value: &str, context: ShellContext) {
+    match context {
+        ShellContext::Unquoted | ShellContext::Subshell | ShellContext::Backtick => {
             filled.push('\'');
             filled.push_str(&value.replace('\'', r"'\''"));
             filled.push('\'');
         }
-        ShellQuote::Single => filled.push_str(&value.replace('\'', r"'\''")),
-        ShellQuote::Double => {
+        ShellContext::Single => filled.push_str(&value.replace('\'', r"'\''")),
+        ShellContext::AnsiC => {
+            for char in value.chars() {
+                match char {
+                    '\\' => filled.push_str(r"\\"),
+                    '\'' => filled.push_str(r"\'"),
+                    '\n' => filled.push_str(r"\n"),
+                    '\r' => filled.push_str(r"\r"),
+                    '\0' => filled.push_str(r"\0"),
+                    _ => filled.push(char),
+                }
+            }
+        }
+        ShellContext::Double => {
             for char in value.chars() {
                 if matches!(char, '\\' | '"' | '$' | '`') {
                     filled.push('\\');
@@ -351,45 +442,96 @@ fn push_shell_value(filled: &mut String, value: &str, quote: ShellQuote) {
     }
 }
 
+fn advance_shell_context(
+    stack: &mut Vec<ShellContext>,
+    char: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    filled: &mut String,
+) {
+    let current = stack.last().copied().unwrap_or(ShellContext::Unquoted);
+    match (current, char) {
+        (
+            ShellContext::Unquoted
+            | ShellContext::Subshell
+            | ShellContext::Backtick
+            | ShellContext::Double
+            | ShellContext::AnsiC,
+            '\\',
+        ) => {
+            filled.push('\\');
+            if let Some(escaped) = chars.next() {
+                filled.push(escaped);
+            }
+        }
+        (ShellContext::Unquoted | ShellContext::Subshell | ShellContext::Backtick, '\'') => {
+            stack.push(ShellContext::Single);
+            filled.push('\'');
+        }
+        (ShellContext::Single | ShellContext::AnsiC, '\'') => {
+            stack.pop();
+            filled.push('\'');
+        }
+        (ShellContext::Unquoted | ShellContext::Subshell | ShellContext::Backtick, '"') => {
+            stack.push(ShellContext::Double);
+            filled.push('"');
+        }
+        (ShellContext::Double, '"') => {
+            stack.pop();
+            filled.push('"');
+        }
+        (
+            ShellContext::Unquoted
+            | ShellContext::Subshell
+            | ShellContext::Backtick
+            | ShellContext::Double,
+            '$',
+        ) if chars.peek() == Some(&'(') => {
+            chars.next();
+            stack.push(ShellContext::Subshell);
+            filled.push_str("$(");
+        }
+        (ShellContext::Unquoted | ShellContext::Subshell | ShellContext::Backtick, '$')
+            if chars.peek() == Some(&'\'') =>
+        {
+            chars.next();
+            stack.push(ShellContext::AnsiC);
+            filled.push_str("$'");
+        }
+        (ShellContext::Subshell, ')') => {
+            stack.pop();
+            filled.push(')');
+        }
+        (ShellContext::Backtick, '`') => {
+            stack.pop();
+            filled.push('`');
+        }
+        (ShellContext::Unquoted | ShellContext::Subshell | ShellContext::Double, '`') => {
+            stack.push(ShellContext::Backtick);
+            filled.push('`');
+        }
+        (_, other) => filled.push(other),
+    }
+}
+
 fn fill_shell(script: &str, target: Option<&Target>, fields: Fields<'_>) -> String {
     let mut filled = String::with_capacity(script.len());
-    let mut quote = ShellQuote::None;
-    let mut chars = script.chars();
+    let mut stack = Vec::new();
+    let mut chars = script.chars().peekable();
     while let Some(char) = chars.next() {
-        match (quote, char) {
-            (ShellQuote::None | ShellQuote::Double, '\\') => {
-                filled.push('\\');
-                if let Some(escaped) = chars.next() {
-                    filled.push(escaped);
-                }
-            }
-            (ShellQuote::None, '\'') => {
-                quote = ShellQuote::Single;
-                filled.push('\'');
-            }
-            (ShellQuote::Single, '\'') => {
-                quote = ShellQuote::None;
-                filled.push('\'');
-            }
-            (ShellQuote::None, '"') => {
-                quote = ShellQuote::Double;
-                filled.push('"');
-            }
-            (ShellQuote::Double, '"') => {
-                quote = ShellQuote::None;
-                filled.push('"');
-            }
-            (_, '%') => match chars.next() {
+        if char == '%' {
+            match chars.next() {
                 Some('%') => filled.push('%'),
                 Some(code) => {
                     if let Some(value) = field_value(code, target, fields) {
-                        push_shell_value(&mut filled, &value, quote);
+                        let current = stack.last().copied().unwrap_or(ShellContext::Unquoted);
+                        push_shell_value(&mut filled, &value, current);
                     }
                 }
                 None => {}
-            },
-            (_, char) => filled.push(char),
+            }
+            continue;
         }
+        advance_shell_context(&mut stack, char, &mut chars, &mut filled);
     }
     filled
 }

@@ -195,3 +195,69 @@ fn path_of_uri_handles_case_insensitive_scheme_and_rejects_nul() {
     assert_eq!(path_of_uri("file:///tmp/bad%00name"), None);
     assert_eq!(path_of_uri("file://other-host/tmp/a"), None);
 }
+
+#[test]
+fn shell_quoting_covers_env_flags_shell_options_double_dash_and_fish() {
+    let target = [Target::Path(PathBuf::from("/tmp/a; id"))];
+    for exec in [
+        "sh -c -- 'open %f'",
+        "env --unset=FOO -v -C/tmp sh -c 'open %f'",
+        "env -uFOO --chdir=/tmp --null sh -c 'open %f'",
+        "bash --rcfile /dev/null -c 'open %f'",
+        "bash --init-file /dev/null -O extglob -c 'open %f'",
+        "sh +o noglob -c 'open %f'",
+        "fish -c 'open %f'",
+    ] {
+        let parsed = read(exec);
+        let expanded = commands(&parsed, &target, fields());
+        let script = expanded[0].last().expect("script argument");
+        assert_eq!(
+            script, "open '/tmp/a; id'",
+            "{exec}: expected quoted script argument, got {:?}",
+            expanded[0]
+        );
+    }
+}
+
+#[test]
+fn shell_quoting_guards_subshell_backtick_and_ansi_c_quotes() {
+    let subshell_target = [Target::Path(PathBuf::from("/tmp/a); id; echo (b"))];
+    let subshell_words = read(r#"sh -c 'open "$(dirname %f)"'"#);
+    assert_eq!(
+        commands(&subshell_words, &subshell_target, fields()),
+        [vec![
+            "sh",
+            "-c",
+            r#"open "$(dirname '/tmp/a); id; echo (b')""#,
+        ]]
+    );
+
+    let backtick_target = [Target::Path(PathBuf::from("/tmp/a`; id; echo `b"))];
+    let backtick_words = read(r#"sh -c 'open "`dirname %f`"'"#);
+    assert_eq!(
+        commands(&backtick_words, &backtick_target, fields()),
+        [vec![
+            "sh",
+            "-c",
+            r#"open "`dirname '/tmp/a`; id; echo `b'`""#,
+        ]]
+    );
+
+    let ansi_target = [Target::Path(PathBuf::from("\\';id #\n\r\0"))];
+    let ansi_words = read(r#"bash -c "open $'%f'""#);
+    assert_eq!(
+        commands(&ansi_words, &ansi_target, fields()),
+        [vec!["bash", "-c", r"open $'\\\';id #\n\r\0'"]]
+    );
+
+    let split_target = [Target::Path(PathBuf::from("/tmp/a; id"))];
+    let split_words = read(r#"env -S "sh -c 'open %f'""#);
+    assert_eq!(
+        commands(&split_words, &split_target, fields()),
+        [vec![
+            "env",
+            "-S",
+            r#"'sh' '-c' 'open '"'"'/tmp/a; id'"'"''"#
+        ]]
+    );
+}
