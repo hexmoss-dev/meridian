@@ -385,3 +385,37 @@ fn screenshot_job_replies_with_error_when_channel_or_worker_start_fails() {
     );
     assert_eq!(screenshots.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn peer_gate_rejects_mismatched_uid_and_sandboxed_peers_and_closes_stream() {
+    assert!(peer_decision(1000, 1000, false));
+    assert!(!peer_decision(1001, 1000, false));
+    assert!(!peer_decision(0, 1000, false));
+    assert!(!peer_decision(1000, 1000, true));
+
+    let (server, mut client) = UnixStream::pair().expect("socket pair");
+    assert!(peer_allowed(&server));
+
+    let event_loop: calloop::EventLoop<'static, State> =
+        calloop::EventLoop::try_new().expect("event loop");
+    let connections = Rc::new(Cell::new(0_usize));
+    let screenshots = Arc::new(AtomicUsize::new(0));
+    client.write_all(b"version\n").expect("write version");
+    accept_with(
+        server,
+        &event_loop.handle(),
+        &connections,
+        &screenshots,
+        |_| false,
+    );
+    assert_eq!(connections.get(), 0);
+
+    let mut reply = Vec::new();
+    let result = client.read_to_end(&mut reply);
+    assert!(
+        matches!(result, Ok(0))
+            || matches!(&result, Err(err) if err.kind() == ErrorKind::ConnectionReset),
+        "rejected peer must close without reply, got {result:?}"
+    );
+    assert_eq!(reply, b"");
+}
