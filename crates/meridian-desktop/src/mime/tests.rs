@@ -259,3 +259,42 @@ fn magic_rules_parse_lazily_on_first_content_sniff() {
         "application/x-ambiguous-b"
     );
 }
+
+#[test]
+fn load_from_skips_oversized_and_fifo_mime_tables() {
+    use std::{os::unix::fs::OpenOptionsExt as _, sync::mpsc, time::Duration};
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let mut oversized = "# ".to_owned();
+    oversized.push_str(&"a".repeat(2 * 1024 * 1024 + 128));
+    oversized.push_str("\n50:application/x-oversized:*.ovz\n");
+    fs::write(dir.join("globs2"), oversized).unwrap();
+
+    let fifo = dir.join("aliases");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let dir_for_thread = dir.clone();
+    let handle = std::thread::spawn(move || {
+        let db = Database::load_from(&[dir_for_thread]);
+        let _ = tx.send(db.by_name("sample.ovz"));
+    });
+    let received = rx.recv_timeout(Duration::from_millis(500));
+    if received.is_err() {
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(&fifo);
+    }
+    let _ = handle.join();
+    let matched = received.expect("Database::load_from must not block on FIFO");
+    assert!(
+        matched.is_empty(),
+        "oversized globs2 table must be skipped, got {matched:?}"
+    );
+}
