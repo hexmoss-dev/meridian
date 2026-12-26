@@ -355,3 +355,222 @@ fn planar_gbr_and_packed_rgb_preserve_channel_order() {
         [0xcc, 0xbb, 0xaa, 0xff, 0x33, 0x22, 0x11, 0xff]
     );
 }
+
+fn annex_b(units: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for unit in units {
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(unit);
+    }
+    out
+}
+
+#[test]
+fn reset_clears_de265_reordered_pictures_before_post_seek_keyframe() {
+    const VPS: &[u8] = &[
+        0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x03, 0x00, 0x1e, 0x95, 0x90, 0x09,
+    ];
+    const SPS: &[u8] = &[
+        0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00,
+        0x03, 0x00, 0x1e, 0xa0, 0x20, 0x81, 0x05, 0x96, 0x56, 0x49, 0x24, 0xca, 0xf0, 0x16, 0x80,
+        0x80, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x0f, 0x04,
+    ];
+    const PPS: &[u8] = &[0x44, 0x01, 0xc1, 0x72, 0xb4, 0x22, 0x40];
+    const IDR: &[u8] = &[
+        0x28, 0x01, 0xaf, 0x08, 0x60, 0xf9, 0x2a, 0x5c, 0xf3, 0x65, 0x62, 0xe8,
+    ];
+    const B_30: &[u8] = &[
+        0x02, 0x01, 0xd0, 0x19, 0x5f, 0x84, 0x31, 0x84, 0x10, 0xfb, 0x8c,
+    ];
+    if !crate::de265::available() {
+        return;
+    }
+
+    let mut decoder = CpuDecoder::open(VideoCodec::H265, (64, 64)).expect("H.265 CPU decoder");
+    let key_au = annex_b(&[VPS, SPS, PPS, IDR]);
+    let b_au = annex_b(&[B_30]);
+    decoder.feed(10, &key_au).expect("feed keyframe");
+    decoder.feed(30, &b_au).expect("feed b-frame");
+    decoder.reset();
+
+    decoder.feed(999, &key_au).expect("feed post-seek keyframe");
+    decoder.flush().expect("flush");
+    let mut pts_list = Vec::new();
+    while let Some((slot, pts)) = decoder.take().expect("take") {
+        pts_list.push(pts);
+        decoder.give_back(slot).expect("give_back");
+    }
+    assert_eq!(
+        pts_list,
+        vec![999],
+        "stale pre-reset H.265 pictures leaked after reset(): {pts_list:?}"
+    );
+}
+
+#[test]
+fn reset_clears_vpx_reference_state_before_post_seek_keyframe() {
+    if !crate::vpx::available() {
+        return;
+    }
+    let mut encoder = crate::vpx::VpxEncoder::new(VpxCodec::Vp9, 64, 48, 30, 300_000).expect("enc");
+    let y = vec![128u8; 64 * 48];
+    let u = vec![100u8; 32 * 24];
+    let v = vec![150u8; 32 * 24];
+    let (key_pkt, is_key) = encoder
+        .encode_i420(&y, &u, &v, 64, 32, 0, true)
+        .expect("kf");
+    assert!(is_key);
+    let (inter_pkt, is_key2) = encoder
+        .encode_i420(&y, &u, &v, 64, 32, 1, false)
+        .expect("inter");
+    assert!(!is_key2);
+
+    let mut decoder = CpuDecoder::open(VideoCodec::Vp9, (64, 48)).expect("VP9 CPU decoder");
+    decoder.feed(100, &key_pkt).expect("feed kf");
+    while let Some((slot, _)) = decoder.take().expect("take") {
+        decoder.give_back(slot).expect("give_back");
+    }
+    decoder.reset();
+
+    // After reset(), a P-frame without a preceding keyframe must not decode from stale references.
+    let after_reset = decoder.feed(200, &inter_pkt);
+    let leaked_inter = after_reset.is_ok() && decoder.take().expect("take").is_some();
+    assert!(
+        !leaked_inter,
+        "VP9 P-frame decoded from stale pre-reset reference frame after reset()"
+    );
+
+    // A fresh keyframe after reset() decodes cleanly.
+    decoder.feed(777, &key_pkt).expect("feed post-reset kf");
+    let (slot, pts) = decoder
+        .take()
+        .expect("take")
+        .expect("post-reset keyframe must decode");
+    assert_eq!(pts, 777);
+    decoder.give_back(slot).expect("give_back");
+}
+
+#[test]
+fn auto_resize_does_not_alias_caller_held_slot_on_resolution_change() {
+    if !crate::vpx::available() {
+        return;
+    }
+    let mut enc_small =
+        crate::vpx::VpxEncoder::new(VpxCodec::Vp8, 64, 48, 30, 300_000).expect("enc small");
+    let mut enc_big =
+        crate::vpx::VpxEncoder::new(VpxCodec::Vp8, 128, 96, 30, 600_000).expect("enc big");
+    let (pkt_small, _) = enc_small
+        .encode_i420(
+            &vec![120; 64 * 48],
+            &vec![128; 32 * 24],
+            &vec![128; 32 * 24],
+            64,
+            32,
+            0,
+            true,
+        )
+        .expect("small kf");
+    let (pkt_big, _) = enc_big
+        .encode_i420(
+            &vec![200; 128 * 96],
+            &vec![128; 64 * 48],
+            &vec![128; 64 * 48],
+            128,
+            64,
+            1,
+            true,
+        )
+        .expect("big kf");
+
+    let mut decoder = CpuDecoder::open(VideoCodec::Vp8, (64, 48))
+        .expect("VP8 CPU decoder")
+        .with_auto_resize(true);
+    assert_eq!(
+        decoder.feed(1, &pkt_small).expect("feed small"),
+        Fed::Accepted
+    );
+    let (held_slot, pts) = decoder.take().expect("take").expect("small frame");
+    assert_eq!(pts, 1);
+
+    // While caller still holds `held_slot`, feeding a new resolution must not reallocate or alias.
+    let fed = decoder.feed(2, &pkt_big).expect("feed big while slot held");
+    assert_eq!(
+        fed,
+        Fed::Full,
+        "auto_resize must not reallocate pool while caller holds slot {held_slot}"
+    );
+
+    decoder.give_back(held_slot).expect("return held slot");
+    assert_eq!(
+        decoder.feed(2, &pkt_big).expect("feed big after return"),
+        Fed::Accepted
+    );
+    let (new_slot, new_pts) = decoder.take().expect("take").expect("big frame");
+    assert_eq!(new_pts, 2);
+    decoder.give_back(new_slot).expect("return new slot");
+}
+
+#[test]
+fn slot_pool_preserves_queued_frame_on_mid_packet_resize() {
+    let mut pool = SlotPool::new((2, 2), "test").expect("pool");
+    pool.auto_resize = true;
+    let y2 = [128u8; 4];
+    let p2 = Planes {
+        luma: Plane {
+            samples: &y2,
+            stride: 2,
+            width: 2,
+            height: 2,
+        },
+        chroma: None,
+        layout: Chroma::Mono,
+        depth: 8,
+        siting: crate::planes::Siting::Left,
+        colour: Colour::default(),
+    };
+    let y4 = [128u8; 16];
+    let p4 = Planes {
+        luma: Plane {
+            samples: &y4,
+            stride: 4,
+            width: 4,
+            height: 4,
+        },
+        chroma: None,
+        layout: Chroma::Mono,
+        depth: 8,
+        siting: crate::planes::Siting::Left,
+        colour: Colour::default(),
+    };
+
+    assert!(pool.write_planes(&p2, 100).expect("write first frame"));
+    // A second frame at a different size inside the same packet must not wipe `done`.
+    let second = pool.write_planes(&p4, 200).expect("second frame handled");
+    assert!(!second, "resize while done is non-empty must defer");
+    assert_eq!(
+        pool.done.front().map(|&(_, pts)| pts),
+        Some(100),
+        "already-queued frame 100 must not be dropped by mid-packet resize"
+    );
+}
+
+#[test]
+fn reset_and_flush_work_on_av1_and_openh264_backends() {
+    if crate::dav1d::load().is_ok() {
+        let mut av1 = CpuDecoder::open(VideoCodec::Av1, (64, 64)).expect("AV1 CPU decoder");
+        av1.reset();
+        av1.flush().expect("AV1 flush succeeds");
+        assert!(av1.take().expect("AV1 take").is_none());
+    }
+    if crate::cpu::available() {
+        let mut openh264 = CpuDecoder {
+            backend: Backend::H264Openh264(Box::new(
+                Openh264Decoder::new().expect("OpenH264 decoder"),
+            )),
+            slots: SlotPool::new((64, 48), "openh264").expect("slots"),
+        };
+        openh264.reset();
+        openh264.flush().expect("OpenH264 flush succeeds");
+    }
+}
