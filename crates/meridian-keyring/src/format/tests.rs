@@ -146,3 +146,55 @@ fn other_files_are_not_keyrings() {
     later.extend_from_slice(&2u16.to_le_bytes());
     assert_eq!(read_header(&later).unwrap_err(), FormatError::Version(2));
 }
+
+#[test]
+fn read_contents_rejects_duplicate_item_ids_and_handles_large_keyrings() {
+    let (header, master, _) = keyring();
+    let items: Vec<Item> = (1..=2_000)
+        .map(|id| Item {
+            id,
+            label: format!("item-{id}"),
+            created: 1,
+            modified: 1,
+            attributes: BTreeMap::new(),
+            content_type: "text/plain".to_owned(),
+            secret: Sealed::new(b"x"),
+        })
+        .collect();
+    let large = Contents {
+        next_id: 2_001,
+        items,
+    };
+    let file = write(&header, &master, &large);
+    let (_, back) = read_contents(&file, &master).unwrap();
+    assert_eq!(back.items.len(), 2_000);
+
+    let dup = Contents {
+        next_id: 5,
+        items: vec![
+            Item {
+                id: 1,
+                label: "a".to_owned(),
+                created: 1,
+                modified: 1,
+                attributes: BTreeMap::new(),
+                content_type: "text/plain".to_owned(),
+                secret: Sealed::new(b"x"),
+            },
+            Item {
+                id: 1,
+                label: "b".to_owned(),
+                created: 1,
+                modified: 1,
+                attributes: BTreeMap::new(),
+                content_type: "text/plain".to_owned(),
+                secret: Sealed::new(b"y"),
+            },
+        ],
+    };
+    let dup_file = write(&header, &master, &dup);
+    assert!(matches!(
+        read_contents(&dup_file, &master),
+        Err(FormatError::Malformed(_))
+    ));
+}

@@ -3,12 +3,18 @@
 //! back encrypted.
 
 use std::{
+    cell::{Cell, RefCell},
     collections::HashMap,
+    pin::pin,
     rc::{Rc, Weak},
+    time::Duration,
 };
 
-use futures_channel::mpsc;
-use futures_util::StreamExt;
+use futures_channel::{mpsc, oneshot};
+use futures_util::{
+    StreamExt,
+    future::{Either, select},
+};
 use meridian_loop::bus::Outbox;
 use zbus::{
     Connection, Message, Proxy,
@@ -36,6 +42,10 @@ const INTROSPECTION: &str = r#"<interface name="org.gnome.keyring.internal.Promp
 const CALLBACK: &str = "org.gnome.keyring.internal.Prompter.Callback";
 /// Only Meridian's prompter shows it: a third button, answered "other".
 pub const OTHER_LABEL: &str = "meridian-other-label";
+/// Bounded callback queue between the D-Bus loop and a running prompt.
+const MAX_PROMPTER_EVENTS: usize = 16;
+/// Maximum time to wait for `BeginPrompting` and the initial `PromptReady`.
+const BEGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum PrompterError {
@@ -126,21 +136,42 @@ pub struct Prompter {
     prompter: String,
     path: String,
     exchange: Exchange,
-    events_tx: mpsc::UnboundedSender<Event>,
-    events: mpsc::UnboundedReceiver<Event>,
-    stopped: bool,
+    events_tx: mpsc::Sender<Event>,
+    events: mpsc::Receiver<Event>,
+    cancel_tx: Rc<RefCell<Option<oneshot::Sender<()>>>>,
+    stopped: Rc<Cell<bool>>,
 }
 
 impl Prompter {
     /// Asks the prompter for the screen, and waits until it gives it.
     pub async fn begin(daemon: &Rc<Daemon>, number: u64) -> Result<Self, PrompterError> {
-        Self::begin_with(daemon, number, meridian_desktop::access::sandboxed).await
+        Self::begin_within(daemon, number, None, None, BEGIN_TIMEOUT).await
     }
 
-    async fn begin_with(
+    /// Asks the prompter for the screen while registering `stopper` before
+    /// awaiting `BeginPrompting` and `PromptReady`.
+    pub async fn begin_cancellable(
         daemon: &Rc<Daemon>,
         number: u64,
-        is_sandboxed: impl FnOnce(u32) -> bool + Send + 'static,
+        stopper: &RefCell<Option<Stopper>>,
+        cancelled: &Cell<bool>,
+    ) -> Result<Self, PrompterError> {
+        Self::begin_within(
+            daemon,
+            number,
+            Some(stopper),
+            Some(cancelled),
+            BEGIN_TIMEOUT,
+        )
+        .await
+    }
+
+    pub(crate) async fn begin_within(
+        daemon: &Rc<Daemon>,
+        number: u64,
+        stopper: Option<&RefCell<Option<Stopper>>>,
+        cancelled: Option<&Cell<bool>>,
+        timeout: Duration,
     ) -> Result<Self, PrompterError> {
         let bus = daemon.bus.clone();
         let dbus = zbus::fdo::DBusProxy::builder(&bus)
@@ -151,12 +182,15 @@ impl Prompter {
             .get_name_owner(NAME.try_into().map_err(zbus::Error::from)?)
             .await
             .map_err(|_| PrompterError::Missing)?;
+        if cancelled.is_some_and(Cell::get) {
+            return Err(PrompterError::Stopped);
+        }
         let pid = dbus
             .get_connection_unix_process_id(owner.as_ref().into())
             .await;
         let verified = match pid {
             Ok(pid) => meridian_loop::off_thread(move || {
-                verify_prompter_pid(&Ok(pid), is_sandboxed).is_ok()
+                verify_prompter_pid(&Ok(pid), meridian_desktop::access::sandboxed).is_ok()
             })
             .await
             .unwrap_or(false),
@@ -166,52 +200,13 @@ impl Prompter {
             tracing::warn!(owner = %owner, "refused sandboxed or unverified system prompter");
             return Err(PrompterError::Refused);
         }
+        if cancelled.is_some_and(Cell::get) {
+            return Err(PrompterError::Stopped);
+        }
         let prompter = owner.to_string();
         let path = format!("/org/hexmoss/meridian/keyring/prompt/p{number}");
-        let (sender, events) = mpsc::unbounded();
-        let events_tx = sender.clone();
-        let cancel_tx = sender.clone();
-        let heard = prompter.clone();
-        let answer = move |call: &Call<'_>| -> Answer {
-            if call.sender != heard {
-                return Err(Refusal::new(
-                    ACCESS_DENIED,
-                    "only the system prompter answers here".to_owned(),
-                ));
-            }
-            let event = match call.member {
-                "PromptReady" => {
-                    let (reply, properties, exchange) =
-                        call.args::<(String, HashMap<String, OwnedValue>, String)>()?;
-                    Event::Ready {
-                        reply,
-                        properties,
-                        exchange,
-                    }
-                }
-                "PromptDone" => Event::Done,
-                member => {
-                    return Err(Refusal::new(
-                        crate::service::UNKNOWN_METHOD,
-                        format!("no method {member}"),
-                    ));
-                }
-            };
-            let _ = sender.unbounded_send(event);
-            Ok(Return::empty())
-        };
-        daemon.put_object(
-            &path,
-            Other {
-                interface: CALLBACK,
-                introspection: INTROSPECTION,
-                answer: Rc::new(answer),
-                owner: Some(prompter.clone()),
-                on_owner_lost: Some(Rc::new(move || {
-                    let _ = cancel_tx.unbounded_send(Event::Done);
-                })),
-            },
-        );
+        let (events_tx, events, cancel_tx, cancel_recv) =
+            register_callback(daemon, &path, &prompter);
         let mut this = Self {
             bus,
             outbox: daemon.outbox.clone(),
@@ -221,18 +216,36 @@ impl Prompter {
             exchange: Exchange::new(),
             events_tx,
             events,
-            stopped: false,
+            cancel_tx,
+            stopped: Rc::new(Cell::new(false)),
         };
-        this.call("BeginPrompting", &(this.object(),)).await?;
-        match this.events.next().await {
-            Some(Event::Ready { exchange, .. }) => {
-                this.exchange
-                    .receive(&exchange)
-                    .map_err(|_| PrompterError::Exchange)?;
-                Ok(this)
-            }
-            _ => Err(PrompterError::Stopped),
+        if let Some(slot) = stopper {
+            slot.replace(Some(this.stopper()));
         }
+        if cancelled.is_some_and(Cell::get) {
+            return Err(PrompterError::Stopped);
+        }
+        let mut deadline = pin!(meridian_loop::sleep(timeout));
+        let mut cancel_recv = pin!(cancel_recv);
+        let wait_result = {
+            let begin = pin!(async {
+                this.call("BeginPrompting", &(this.object(),)).await?;
+                match this.events.next().await {
+                    Some(Event::Ready { exchange, .. }) => Ok(exchange),
+                    _ => Err(PrompterError::Stopped),
+                }
+            });
+            let abort = pin!(select(cancel_recv.as_mut(), deadline.as_mut()));
+            match select(begin, abort).await {
+                Either::Left((outcome, _)) => outcome,
+                Either::Right(_) => Err(PrompterError::Stopped),
+            }
+        };
+        let exchange = wait_result?;
+        this.exchange
+            .receive(&exchange)
+            .map_err(|_| PrompterError::Exchange)?;
+        Ok(this)
     }
 
     fn object(&self) -> OwnedObjectPath {
@@ -273,7 +286,7 @@ impl Prompter {
             exchange,
         }) = self.events.next().await
         else {
-            self.stopped = true;
+            self.stopped.set(true);
             return Err(PrompterError::Stopped);
         };
         let choice = properties
@@ -300,15 +313,14 @@ impl Prompter {
             prompter: self.prompter.clone(),
             path: self.path.clone(),
             events_tx: self.events_tx.clone(),
+            cancel_tx: Rc::clone(&self.cancel_tx),
+            stopped: Rc::clone(&self.stopped),
         }
     }
 
     /// Lets the screen go; the prompter takes the card down.
     pub fn stop(&mut self) {
-        if !self.stopped {
-            self.stopped = true;
-            self.stopper().stop();
-        }
+        self.stopper().stop();
     }
 }
 
@@ -326,15 +338,25 @@ pub struct Stopper {
     outbox: Outbox,
     prompter: String,
     path: String,
-    events_tx: mpsc::UnboundedSender<Event>,
+    events_tx: mpsc::Sender<Event>,
+    cancel_tx: Rc<RefCell<Option<oneshot::Sender<()>>>>,
+    stopped: Rc<Cell<bool>>,
 }
 
 impl Stopper {
     /// Asks the prompter to stop, before anything the daemon sends after:
     /// a client told its prompt completed finds the card already going.
     pub fn stop(&self) {
+        if let Some(cancel) = self.cancel_tx.borrow_mut().take() {
+            let _ = cancel.send(());
+        }
+        let mut events_tx = self.events_tx.clone();
+        if self.stopped.replace(true) {
+            let _ = events_tx.try_send(Event::Done);
+            return;
+        }
         let Ok(path) = OwnedObjectPath::try_from(self.path.as_str()) else {
-            let _ = self.events_tx.unbounded_send(Event::Done);
+            let _ = events_tx.try_send(Event::Done);
             return;
         };
         let message = Message::method_call(PATH, "StopPrompting")
@@ -347,8 +369,69 @@ impl Stopper {
             Ok(message) => self.outbox.send(message),
             Err(error) => tracing::warn!("cannot ask the prompter to stop: {error}"),
         }
-        let _ = self.events_tx.unbounded_send(Event::Done);
+        let _ = events_tx.try_send(Event::Done);
     }
+}
+
+type CallbackChannels = (
+    mpsc::Sender<Event>,
+    mpsc::Receiver<Event>,
+    Rc<RefCell<Option<oneshot::Sender<()>>>>,
+    oneshot::Receiver<()>,
+);
+
+fn register_callback(daemon: &Rc<Daemon>, path: &str, prompter: &str) -> CallbackChannels {
+    let (sender, events) = mpsc::channel(MAX_PROMPTER_EVENTS);
+    let events_tx = sender.clone();
+    let (cancel_send, cancel_recv) = oneshot::channel();
+    let cancel_tx = Rc::new(RefCell::new(Some(cancel_send)));
+    let owner_cancel = Rc::clone(&cancel_tx);
+    let owner_events = sender.clone();
+    let heard = prompter.to_owned();
+    let answer = move |call: &Call<'_>| -> Answer {
+        if call.sender != heard {
+            return Err(Refusal::new(
+                ACCESS_DENIED,
+                "only the system prompter answers here".to_owned(),
+            ));
+        }
+        let event = match call.member {
+            "PromptReady" => {
+                let (reply, properties, exchange) =
+                    call.args::<(String, HashMap<String, OwnedValue>, String)>()?;
+                Event::Ready {
+                    reply,
+                    properties,
+                    exchange,
+                }
+            }
+            "PromptDone" => Event::Done,
+            member => {
+                return Err(Refusal::new(
+                    crate::service::UNKNOWN_METHOD,
+                    format!("no method {member}"),
+                ));
+            }
+        };
+        let _ = sender.clone().try_send(event);
+        Ok(Return::empty())
+    };
+    daemon.put_object(
+        path,
+        Other {
+            interface: CALLBACK,
+            introspection: INTROSPECTION,
+            answer: Rc::new(answer),
+            owner: Some(prompter.to_owned()),
+            on_owner_lost: Some(Rc::new(move || {
+                if let Some(cancel) = owner_cancel.borrow_mut().take() {
+                    let _ = cancel.send(());
+                }
+                let _ = owner_events.clone().try_send(Event::Done);
+            })),
+        },
+    );
+    (events_tx, events, cancel_tx, cancel_recv)
 }
 
 async fn ask<B>(bus: &Connection, prompter: &str, method: &str, arguments: &B) -> zbus::Result<()>

@@ -206,6 +206,7 @@ pub fn read_contents(
     let next_id = input.u32()?;
     let count = input.count(MAX_ITEMS)?;
     let mut items = Vec::with_capacity(count);
+    let mut seen_ids = std::collections::HashSet::with_capacity(count);
     for _ in 0..count {
         let id = input.u32()?;
         let label = input.string()?;
@@ -220,7 +221,7 @@ pub fn read_contents(
         let content_type = input.string()?;
         let length = input.length(MAX_SECRET)?;
         let secret = Sealed::new(input.take(length)?);
-        if id >= next_id || items.iter().any(|item: &Item| item.id == id) {
+        if id >= next_id || !seen_ids.insert(id) {
             return Err(FormatError::Malformed("an item id out of place"));
         }
         items.push(Item {

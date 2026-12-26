@@ -69,20 +69,27 @@ impl Exchange {
     /// it sent one.
     pub fn receive(&mut self, text: &str) -> Result<Option<Locked>, ExchangeError> {
         let fields = parse(text)?;
-        let field = |name: &str| {
+        let raw = |name: &str| {
             fields
                 .iter()
                 .find(|(key, _)| *key == name)
-                .and_then(|(_, value)| crypto::base64_decode(value))
+                .map(|(_, value)| *value)
         };
-        let public = field("public").ok_or(ExchangeError::NoPublicKey)?;
+        let public = raw("public")
+            .and_then(crypto::base64_decode)
+            .ok_or(ExchangeError::NoPublicKey)?;
         let shared = self.pair.shared(&public)?;
         let key = self
             .key
             .insert(dh::aes_key(&shared).map_err(|_| ExchangeError::Memory)?);
-        match (field("secret"), field("iv")) {
-            (Some(secret), Some(iv)) => Ok(Some(dh::decrypt(key, &iv, &secret)?)),
-            _ => Ok(None),
+        match (raw("secret"), raw("iv")) {
+            (None, None) => Ok(None),
+            (Some(secret), Some(iv)) => {
+                let secret = crypto::base64_decode(secret).ok_or(ExchangeError::Malformed)?;
+                let iv = crypto::base64_decode(iv).ok_or(ExchangeError::Malformed)?;
+                Ok(Some(dh::decrypt(key, &iv, &secret)?))
+            }
+            _ => Err(ExchangeError::Malformed),
         }
     }
 
