@@ -58,3 +58,25 @@ fn a_wave_at_an_infinite_pace_rests_where_it_goes_about() {
     assert_eq!(wave.ends(), Some(start));
     assert_eq!(Wave::new(0.0, 10.0, 4.0, SINES, start, 1.0).ends(), None);
 }
+
+#[test]
+fn a_wave_clamps_non_positive_speed_and_guards_non_finite_inputs() {
+    let start = Instant::now();
+    let neg = Wave::new(0.0, 10.0, 4.0, SINES, start, -1.0);
+    let at_later = neg.value(later(start, 100.0));
+    assert!(
+        at_later.is_finite() && at_later.abs() < 100.0,
+        "negative speed must not blow up exponentially: {at_later}"
+    );
+
+    let zero = Wave::new(0.0, 10.0, 4.0, SINES, start, 0.0);
+    let moved = zero.value(later(start, 100.0));
+    assert!(
+        (moved - 0.0).abs() > 1.0 && moved.is_finite(),
+        "zero speed must clamp like other curves instead of freezing at 0: {moved}"
+    );
+
+    let nan_wave = Wave::new(f64::NAN, 10.0, 4.0, SINES, start, 1.0);
+    assert!(nan_wave.value(later(start, 1.0)).is_finite());
+    assert_eq!(nan_wave.ends(), Some(start));
+}

@@ -71,16 +71,24 @@ impl Spring {
     /// How far from its end a value is, and how fast it goes, `after`
     /// seconds of starting `away` from it at `velocity` a second.
     pub fn after(self, away: f64, velocity: f64, after: f64) -> (f64, f64) {
-        if self.response <= 0.0 {
+        if !self.response.is_finite()
+            || self.response <= 0.0
+            || !away.is_finite()
+            || !velocity.is_finite()
+            || !after.is_finite()
+        {
             return (0.0, 0.0);
         }
         let pull = TAU / self.response;
         let decay = (-pull * after).exp();
         let drift = velocity + pull * away;
-        (
-            (away + drift * after) * decay,
-            (velocity - pull * drift * after) * decay,
-        )
+        let pos = (away + drift * after) * decay;
+        let vel = (velocity - pull * drift * after) * decay;
+        if pos.is_finite() && vel.is_finite() {
+            (pos, vel)
+        } else {
+            (0.0, 0.0)
+        }
     }
 
     fn within(self, away: f64, velocity: f64, after: f64) -> f64 {
@@ -94,14 +102,25 @@ impl Spring {
 
     fn settling(self, away: f64, velocity: f64) -> Duration {
         let reach = self.reach(away, velocity);
-        if !self.response.is_finite() || self.response <= 0.0 || !reach.is_finite() || reach == 0.0
+        let step = self.response / 16.0;
+        let limit = self.response * 20.0;
+        if !self.response.is_finite()
+            || self.response <= 0.0
+            || !step.is_finite()
+            || step <= 0.0
+            || !limit.is_finite()
+            || !reach.is_finite()
+            || reach == 0.0
         {
             return Duration::ZERO;
         }
-        let step = self.response / 16.0;
         let mut after = step;
-        while self.within(away, velocity, after) > NEAR * reach && after < self.response * 20.0 {
-            after += step;
+        while self.within(away, velocity, after) > NEAR * reach && after < limit {
+            let next = after + step;
+            if next <= after {
+                break;
+            }
+            after = next;
         }
         Duration::try_from_secs_f64(after).unwrap_or(Duration::ZERO)
     }
@@ -147,13 +166,19 @@ impl Animated {
     /// Let go at `value` going `velocity` a second, and pulled to `to`.
     pub fn let_go(value: f64, velocity: f64, to: f64, spring: Spring, now: Instant) -> Self {
         let away = value - to;
+        let settled = spring.settling(away, velocity);
+        let length = if now.checked_add(settled).is_some() {
+            settled
+        } else {
+            Duration::ZERO
+        };
         Self {
             spring,
             to,
             away,
             velocity,
             start: now,
-            length: spring.settling(away, velocity),
+            length,
         }
     }
 
@@ -161,6 +186,9 @@ impl Animated {
     /// brings it to `to` without going past: what goes past and comes back
     /// looks late.
     pub fn landing(value: f64, velocity: f64, to: f64, spring: Spring, now: Instant) -> Self {
+        if !spring.response.is_finite() || spring.response <= 0.0 {
+            return Self::let_go(value, 0.0, to, spring, now);
+        }
         let away = value - to;
         let most = || TAU / spring.response * away.abs();
         let velocity = if away < 0.0 {
@@ -202,7 +230,7 @@ impl Animated {
 
     /// When it comes to rest.
     pub fn ends(&self) -> Instant {
-        self.start + self.length
+        self.start.checked_add(self.length).unwrap_or(self.start)
     }
 
     /// Whether it has come to rest where it goes.

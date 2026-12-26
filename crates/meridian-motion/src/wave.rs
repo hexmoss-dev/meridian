@@ -39,13 +39,31 @@ impl Wave {
         now: Instant,
         speed: f64,
     ) -> Self {
+        let valid_sines = sines.iter().all(|sine| {
+            sine.frequency.is_finite() && sine.amplitude.is_finite() && sine.phase.is_finite()
+        });
+        if !value.is_finite()
+            || !to.is_finite()
+            || !swing.is_finite()
+            || !valid_sines
+            || !speed.is_finite()
+        {
+            return Self {
+                to: if to.is_finite() { to } else { 0.0 },
+                swing: 0.0,
+                sines,
+                gap: 0.0,
+                start: now,
+                speed: f64::INFINITY,
+            };
+        }
         let mut wave = Self {
             to,
             swing,
             sines,
             gap: 0.0,
             start: now,
-            speed,
+            speed: speed.max(0.01),
         };
         wave.gap = value - wave.moving(now).0;
         wave
