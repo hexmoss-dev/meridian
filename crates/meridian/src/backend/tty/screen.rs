@@ -320,6 +320,8 @@ pub(super) struct Screen {
     async_refused: bool,
     /// Whether the display driver requires `ALLOW_MODESET` when toggling `VRR_ENABLED`.
     vrr_needs_modeset: bool,
+    /// VRR target state refused even with `ALLOW_MODESET` on the current display setup.
+    pub(super) vrr_rejected: Option<bool>,
     /// The frame queued is shown at once, torn, not at the next refresh.
     pub torn: bool,
     /// The overlay planes it has, and how long each window fit for one has
@@ -446,6 +448,7 @@ impl Screen {
             direct_shown: None,
             async_refused: false,
             vrr_needs_modeset: false,
+            vrr_rejected: None,
             torn: false,
             wanted_cursor: CursorShown::Off,
             committed_cursor: CursorShown::Unknown,
@@ -740,6 +743,7 @@ impl Screen {
         self.committed = None;
         self.committed_cursor = CursorShown::Unknown;
         self.async_refused = false;
+        self.vrr_rejected = None;
         reset_for_wake(&mut self.wanted, &mut self.refresh_policy);
         self.grid.forget();
         if let Some(swapchain) = &mut self.swapchain {
@@ -747,14 +751,23 @@ impl Screen {
         }
     }
 
-    /// Whether the most recent atomic commit failed.
-    pub fn is_failing(&self) -> bool {
-        self.failing
+    /// Takes every overlay off its hardware plane for the next commit.
+    pub fn clear_overlay_planes(&mut self) {
+        for overlay in &mut self.overlays {
+            overlay.wanted = None;
+        }
     }
 
-    /// Takes the cursor off its hardware plane for the next commit.
-    pub fn disable_cursor_plane(&mut self) {
-        self.wanted_cursor = CursorShown::Off;
+    /// Takes the cursor and any promoted overlays off their hardware planes
+    /// when a cursor-plane commit fails, returning whether to retry composited.
+    pub fn fallback_without_cursor_plane(&mut self, ok: bool, on_plane: bool) -> bool {
+        prepare_cursor_fallback(
+            ok,
+            on_plane,
+            self.failing,
+            &mut self.wanted_cursor,
+            self.overlays.iter_mut().map(|overlay| &mut overlay.wanted),
+        )
     }
 
     /// Takes up what `objects`, read as the session came back, say of its
@@ -938,6 +951,23 @@ pub(super) fn nominal_period_for(
     fallback: Duration,
 ) -> Duration {
     mode_period(committed.or(wanted)).unwrap_or(fallback)
+}
+
+pub(super) fn prepare_cursor_fallback<'a, T: 'a>(
+    ok: bool,
+    on_plane: bool,
+    failing: bool,
+    wanted_cursor: &mut CursorShown,
+    overlay_wanted: impl IntoIterator<Item = &'a mut Option<T>>,
+) -> bool {
+    if ok || !on_plane || !failing || !matches!(*wanted_cursor, CursorShown::At(..)) {
+        return false;
+    }
+    *wanted_cursor = CursorShown::Off;
+    for wanted in overlay_wanted {
+        *wanted = None;
+    }
+    true
 }
 
 pub(super) fn finish_mode_change(

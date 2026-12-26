@@ -132,6 +132,17 @@ impl State {
         frame_asked_by(self.frame_asked, Instant::now())
     }
 
+    #[cfg(test)]
+    pub(crate) fn clear_scheduled_frame(&mut self) {
+        self.frame_asked = None;
+        self.next_frame = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn next_frame_due_at(&self) -> Option<Instant> {
+        self.next_frame
+    }
+
     pub(crate) fn refresh(&self) -> Duration {
         self.shell
             .outputs
@@ -385,7 +396,7 @@ impl State {
         }
     }
 
-    fn prepare_frame(&mut self) -> Instant {
+    pub(crate) fn prepare_frame(&mut self) -> Instant {
         self.carry_window();
         self.repick();
         self.shell.find_covering();
@@ -495,6 +506,7 @@ impl State {
         self.sync_suspended(settled);
         let showing = self.backend.showing();
         let live = showing && self.draw_live_pictures();
+        self.sync_refresh_following();
         self.tell_outputs();
         if self.backend.take_hdr_changed() {
             self.hdr_refresh();

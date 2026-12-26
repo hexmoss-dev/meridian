@@ -18,7 +18,8 @@ use super::{
         pacing::{fence_deadline, shown_at, vrr_fence_deadline},
         yuv,
     },
-    CursorShown, LayoutCheck, Pending, Primary, Queued, Screen, Signal, raw,
+    CursorShown, LayoutCheck, Pending, Primary, Queued, Screen, Signal, is_transient_kms_error,
+    raw,
 };
 
 impl Screen {
@@ -241,6 +242,13 @@ impl Screen {
         if self
             .committed
             .as_ref()
+            .is_some_and(|before| self.wanted.modeset_from(before))
+        {
+            self.vrr_rejected = None;
+        }
+        if self
+            .committed
+            .as_ref()
             .is_some_and(|before| before.mode != self.wanted.mode)
         {
             self.grid.forget();
@@ -322,30 +330,15 @@ impl Screen {
         fence: Option<BorrowedFd<'_>>,
         shown: Option<Instant>,
     ) -> bool {
-        let Some(before_vrr) = self
-            .committed
-            .as_ref()
-            .map(|before| before.vrr)
-            .filter(|&before| before != self.wanted.vrr)
-        else {
-            return false;
-        };
-        if self
-            .commit(device, primary, fence, true, false, shown)
-            .is_ok()
-        {
-            self.vrr_needs_modeset = true;
-            return true;
-        }
-        self.wanted.vrr = before_vrr;
-        if self
-            .commit(device, primary, fence, false, false, shown)
-            .is_ok()
-        {
-            return true;
-        }
-        self.wanted.vrr = !before_vrr;
-        false
+        let committed_vrr = self.committed.as_ref().map(|before| before.vrr);
+        try_vrr_modeset_fallback(
+            self,
+            committed_vrr,
+            |screen| &mut screen.wanted.vrr,
+            |screen| &mut screen.vrr_needs_modeset,
+            |screen| &mut screen.vrr_rejected,
+            |screen, modeset| screen.commit(device, primary, fence, modeset, false, shown),
+        )
     }
 
     fn held_back(
@@ -614,6 +607,37 @@ pub(super) fn reset_crtc_color(
         request.set(crtc, props, name, 0)?;
     }
     Ok(())
+}
+
+pub(super) fn try_vrr_modeset_fallback<T>(
+    state: &mut T,
+    committed_vrr: Option<bool>,
+    wanted_vrr: fn(&mut T) -> &mut bool,
+    vrr_needs_modeset: fn(&mut T) -> &mut bool,
+    vrr_rejected: fn(&mut T) -> &mut Option<bool>,
+    mut commit: impl FnMut(&mut T, bool) -> Result<(), KmsError>,
+) -> bool {
+    let target_vrr = *wanted_vrr(state);
+    let Some(before_vrr) = committed_vrr.filter(|&before| before != target_vrr) else {
+        return false;
+    };
+    let modeset_error = match commit(state, true) {
+        Ok(()) => {
+            *vrr_needs_modeset(state) = true;
+            *vrr_rejected(state) = None;
+            return true;
+        }
+        Err(error) => error,
+    };
+    *wanted_vrr(state) = before_vrr;
+    if commit(state, false).is_ok() {
+        if !is_transient_kms_error(&modeset_error, true) {
+            *vrr_rejected(state) = Some(target_vrr);
+        }
+        return true;
+    }
+    *wanted_vrr(state) = target_vrr;
+    false
 }
 
 pub(super) fn signal_needs_modeset(

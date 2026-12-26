@@ -637,6 +637,15 @@ impl Backend {
         }
     }
 
+    /// Actual backend VRR state for `output`, when tracked separately from
+    /// `Head::refresh_following`.
+    pub fn variable_refresh_rate(&self, output: &Output) -> Option<bool> {
+        match self {
+            Self::Headless(_) | Self::Nested(_) => None,
+            Self::Tty(tty) => tty.variable_refresh_rate(output),
+        }
+    }
+
     /// Lets an output's refresh rate follow what is drawn, or not. False
     /// when it cannot.
     pub fn use_variable_refresh_rate(&mut self, output: &Output, on: bool) -> bool {

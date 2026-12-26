@@ -46,6 +46,34 @@ impl Screen {
         }
     }
 
+    fn finish_queue_commit(
+        &mut self,
+        primary: &Primary,
+        changes: CompositedChanges,
+        target: &Texture,
+        drawing: Drawing,
+        view: Option<scene::View>,
+    ) -> bool {
+        let Some(swapchain) = &mut self.swapchain else {
+            return false;
+        };
+        match primary {
+            Primary::Slot(slot) if changes.changed => swapchain.queue(*slot),
+            // Flipped to as it is, it holds the frame the tracker
+            // last counted for it.
+            Primary::Slot(slot) => swapchain.queue_kept(*slot),
+            Primary::Kept | Primary::Client(_) => {}
+        }
+        if changes.changed || changes.from_client {
+            let transform = self.output.current_transform();
+            self.keep_frame(target, drawing, changes.from_client, transform);
+            self.frames.set_view(view);
+        }
+        self.torn = false;
+        self.proven = true;
+        true
+    }
+
     fn handle_queue_error(&mut self, slot: usize, changed: bool, error: &KmsError) {
         let Some(swapchain) = &mut self.swapchain else {
             return;
@@ -73,8 +101,8 @@ impl Screen {
     }
 
     /// Draws what changed into a free buffer and queues it, with what
-    /// changed of the signal and of the cursor on its plane; whether what
-    /// the display shows changes.
+    /// changed of the signal and of the cursor on its plane; whether a flip
+    /// was queued.
     #[expect(
         clippy::too_many_arguments,
         reason = "frame queue inputs carry display, scene, clear color, and viewport"
@@ -114,8 +142,14 @@ impl Screen {
         let changed = !drawn.is_empty();
         (self.submitted, self.ticket) = (None, None);
         (self.areas, self.largest) = logging.then(|| picture::logged(&drawn)).unzip();
-        let shows = changed || cursor_moves || overlays_changed || from_client;
-        if !shows && !signal_changed {
+        let frame_changes = CompositedChanges {
+            changed,
+            cursor_moves,
+            overlays_changed,
+            from_client,
+            signal_changed,
+        };
+        if !frame_changes.needs_commit() {
             return false;
         }
         let ended = if changed {
@@ -160,26 +194,12 @@ impl Screen {
             Primary::Kept
         };
         let fence = ended.as_ref().and_then(vulkan::Ended::sync_file);
-        let committed = self.commit(device, &primary, fence, modeset, false, Some(drawing.at));
+        let committed = composited_queue_outcome(frame_changes, || {
+            self.commit(device, &primary, fence, modeset, false, Some(drawing.at))
+        });
         match committed {
-            Ok(()) => {
-                let Some(swapchain) = &mut self.swapchain else {
-                    return false;
-                };
-                match primary {
-                    Primary::Slot(slot) if changed => swapchain.queue(slot),
-                    // Flipped to as it is, it holds the frame the tracker
-                    // last counted for it.
-                    Primary::Slot(slot) => swapchain.queue_kept(slot),
-                    Primary::Kept | Primary::Client(_) => {}
-                }
-                if changed || from_client {
-                    self.keep_frame(&target, drawing, from_client, transform);
-                    self.frames.set_view(view);
-                }
-                self.torn = false;
-                self.proven = true;
-                shows
+            Ok(queued) => {
+                self.finish_queue_commit(&primary, frame_changes, &target, drawing, view) && queued
             }
             Err(error) => {
                 self.handle_queue_error(slot, changed, &error);
@@ -354,6 +374,36 @@ impl Screen {
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CompositedChanges {
+    pub(super) changed: bool,
+    pub(super) cursor_moves: bool,
+    pub(super) overlays_changed: bool,
+    pub(super) from_client: bool,
+    pub(super) signal_changed: bool,
+}
+
+impl CompositedChanges {
+    pub(super) fn shows(self) -> bool {
+        self.changed || self.cursor_moves || self.overlays_changed || self.from_client
+    }
+
+    pub(super) fn needs_commit(self) -> bool {
+        self.shows() || self.signal_changed
+    }
+}
+
+pub(super) fn composited_queue_outcome(
+    changes: CompositedChanges,
+    commit: impl FnOnce() -> Result<(), KmsError>,
+) -> Result<bool, KmsError> {
+    if !changes.needs_commit() {
+        return Ok(false);
+    }
+    commit()?;
+    Ok(changes.needs_commit())
 }
 
 #[expect(

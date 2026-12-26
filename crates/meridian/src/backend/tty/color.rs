@@ -102,6 +102,11 @@ impl Tty {
         })
     }
 
+    /// Whether an output currently wants or uses variable refresh rate.
+    pub fn variable_refresh_rate(&self, output: &Output) -> Option<bool> {
+        self.screen(output).map(|screen| screen.wanted.vrr)
+    }
+
     /// Lets an output's refresh rate follow what is drawn from its next
     /// frame on, or not. False when it cannot.
     pub fn use_variable_refresh_rate(&mut self, output: &Output, on: bool) -> bool {
@@ -111,6 +116,9 @@ impl Tty {
         let Some(screen) = self.screen_mut(output) else {
             return false;
         };
+        if screen.vrr_rejected == Some(on) {
+            return false;
+        }
         screen.wanted.vrr = on;
         true
     }
