@@ -16,6 +16,11 @@ fn id(n: u32) -> NodeId {
     NodeId(NonZeroU32::new(n).unwrap())
 }
 
+fn icon_accent(accent: u32) -> [u8; 3] {
+    let base = meridian_accent::icon_tones(accent).base;
+    [(base >> 16) as u8, (base >> 8) as u8, base as u8]
+}
+
 fn near(one: [u8; 3], other: [u8; 3]) -> bool {
     one.iter()
         .zip(other)
@@ -64,15 +69,15 @@ fn a_folder_is_drawn_in_the_accent_and_again_when_it_changes() {
         },
         Edit::Root(Some(id(1))),
     ]);
-    // The middle of the folder's front, which is the accent itself.
+    // The middle of the folder's front, drawn in the accent's icon base tone.
     let front = || session.screenshot().pixel(52, 66);
     wait_until(
-        || near(front(), [0xe6, 0x2d, 0x42]),
+        || near(front(), icon_accent(0xe6_2d_42)),
         "the folder drawn in the accent",
     );
     session.change_settings(|desktop| desktop.look.accent = 0x3a_94_4a);
     wait_until(
-        || near(front(), [0x3a, 0x94, 0x4a]),
+        || near(front(), icon_accent(0x3a_94_4a)),
         "the folder drawn again in the new accent",
     );
 }
