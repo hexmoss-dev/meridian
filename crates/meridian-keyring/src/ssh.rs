@@ -53,6 +53,11 @@ const MAX_CLIENTS: usize = 64;
 const MAX_KEYS: usize = 64;
 const MAX_PUBLIC_KEY: u64 = 16 * 1024;
 const AGENT_WITHIN: Duration = Duration::from_mins(5);
+// Bounds stalled or abandoned SSH clients so stuck peers cannot hold all
+// proxy worker threads indefinitely.
+const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const CLIENT_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn socket_path(runtime: &Path) -> PathBuf {
     runtime.join("meridian").join("keyring").join("ssh")
@@ -137,8 +142,38 @@ pub fn keys(directory: &Path) -> Vec<Key> {
 pub fn held(socket: &Path) -> Option<Vec<Identity>> {
     let mut agent = UnixStream::connect(socket).ok()?;
     agent.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    agent.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
     let answer = exchange(&mut agent, &[agent::REQUEST_IDENTITIES]).ok()?;
     agent::parse_identities(&answer)
+}
+
+fn read_client_message(
+    client: &mut UnixStream,
+    idle_timeout: Duration,
+    frame_timeout: Duration,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    client.set_read_timeout(Some(idle_timeout))?;
+    let mut length = [0u8; 4];
+    loop {
+        match io::Read::read(client, &mut length[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    client.set_read_timeout(Some(frame_timeout))?;
+    io::Read::read_exact(client, &mut length[1..])?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length == 0 || length > agent::MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("an agent message of {length} bytes"),
+        ));
+    }
+    let mut message = Zeroizing::new(vec![0; length]);
+    io::Read::read_exact(client, &mut message)?;
+    Ok(Some(message))
 }
 
 fn exchange(agent: &mut UnixStream, message: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
@@ -205,10 +240,18 @@ impl Proxy {
     }
 
     fn serve(&self, mut client: UnixStream) {
+        if client
+            .set_write_timeout(Some(CLIENT_WRITE_TIMEOUT))
+            .is_err()
+        {
+            return;
+        }
         let Some(mut agent) = self.connect() else {
             return;
         };
-        while let Ok(Some(message)) = agent::read_message(&mut client) {
+        while let Ok(Some(message)) =
+            read_client_message(&mut client, CLIENT_IDLE_TIMEOUT, CLIENT_FRAME_TIMEOUT)
+        {
             let reply = match message[0] {
                 agent::REQUEST_IDENTITIES => self.identities(&mut agent, &message),
                 agent::SIGN_REQUEST => {
@@ -242,18 +285,14 @@ impl Proxy {
 
     fn identities(&self, agent: &mut UnixStream, message: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
         let answer = exchange(agent, message)?;
-        let Some(mut identities) = agent::parse_identities(&answer) else {
+        let Some(identities) = agent::parse_identities(&answer) else {
             return Ok(answer);
         };
-        for key in keys(&self.keys) {
-            if !identities
-                .iter()
-                .any(|identity| identity.blob == key.identity.blob)
-            {
-                identities.push(key.identity);
-            }
-        }
-        Ok(Zeroizing::new(agent::identities_answer(&identities)))
+        let merged = agent::merge_identities(
+            identities,
+            keys(&self.keys).into_iter().map(|key| key.identity),
+        );
+        Ok(Zeroizing::new(agent::identities_answer(&merged)))
     }
 
     fn load_for(&self, agent: &mut UnixStream, message: &[u8]) {
@@ -328,6 +367,7 @@ pub struct Ssh {
     askpass_socket: PathBuf,
     keys: PathBuf,
     agent: RefCell<Option<Child>>,
+    starting_agent: Mutex<()>,
     load: RefCell<Option<Load>>,
     loading: Mutex<()>,
     askpass_active: std::cell::Cell<usize>,
@@ -360,6 +400,7 @@ impl Ssh {
             askpass_socket,
             keys: keys.clone(),
             agent: RefCell::default(),
+            starting_agent: Mutex::new(()),
             load: RefCell::default(),
             loading: Mutex::new(()),
             askpass_active: std::cell::Cell::new(0),
@@ -431,6 +472,7 @@ impl Ssh {
     }
 
     async fn run_agent(&self) -> bool {
+        let _turn = self.starting_agent.lock().await;
         if UnixStream::connect(&self.agent_socket).is_ok() {
             return true;
         }
@@ -945,6 +987,7 @@ fn lock_key(keys: &Path, agent: &Path, path: Option<&str>) -> Result<(), LockKey
         return Ok(());
     };
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let answer = exchange(&mut stream, &agent::remove_identity(&key.identity.blob))?;
     // A key the agent does not hold is locked already.
     match answer.first() {

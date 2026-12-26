@@ -106,6 +106,40 @@ pub fn parse_identities(message: &[u8]) -> Option<Vec<Identity>> {
     reader.0.is_empty().then_some(identities)
 }
 
+fn identity_wire_len(identity: &Identity) -> usize {
+    8usize
+        .saturating_add(identity.blob.len())
+        .saturating_add(identity.comment.len())
+}
+
+/// Appends distinct identities from `extra` that fit within `MAX_MESSAGE`.
+pub fn merge_identities(
+    mut identities: Vec<Identity>,
+    extra: impl IntoIterator<Item = Identity>,
+) -> Vec<Identity> {
+    let mut size = 5usize.saturating_add(
+        identities
+            .iter()
+            .map(identity_wire_len)
+            .fold(0usize, usize::saturating_add),
+    );
+    for candidate in extra {
+        if identities.len() >= MAX_IDENTITIES as usize {
+            break;
+        }
+        if identities.iter().any(|held| held.blob == candidate.blob) {
+            continue;
+        }
+        let next = size.saturating_add(identity_wire_len(&candidate));
+        if next > MAX_MESSAGE {
+            continue;
+        }
+        size = next;
+        identities.push(candidate);
+    }
+    identities
+}
+
 pub fn identities_answer(identities: &[Identity]) -> Vec<u8> {
     let mut message = vec![IDENTITIES_ANSWER];
     message.extend_from_slice(&(identities.len() as u32).to_be_bytes());

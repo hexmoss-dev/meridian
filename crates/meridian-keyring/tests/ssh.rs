@@ -427,3 +427,102 @@ fn ssh_key_calls_do_not_stall_a_pending_confirmation() {
     );
     assert_eq!(loaded(&home), 0);
 }
+
+#[test]
+fn large_disk_public_keys_stay_within_agent_message_limit() {
+    let home = ssh_home();
+    let ssh = home.path("home").join(".ssh");
+    let comment = "c".repeat(12 * 1024);
+    for index in 0..25usize {
+        let name = format!("large_{index:02}");
+        let key_path = ssh.join(&name);
+        let made = home
+            .command("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-C", "seed", "-N", "", "-f"])
+            .arg(&key_path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let pub_path = key_path.with_extension("pub");
+        let generated = fs::read_to_string(&pub_path).unwrap();
+        let mut parts = generated.split_whitespace();
+        let kind = parts.next().unwrap();
+        let blob = parts.next().unwrap();
+        fs::write(&pub_path, format!("{kind} {blob} {index:02}-{comment}\n")).unwrap();
+    }
+    let mut stream = std::os::unix::net::UnixStream::connect(home.ssh_socket()).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    meridian_keyring::agent::write_message(
+        &mut stream,
+        &[meridian_keyring::agent::REQUEST_IDENTITIES],
+    )
+    .unwrap();
+    let reply = meridian_keyring::agent::read_message(&mut stream)
+        .expect("agent reply reads")
+        .expect("agent reply present");
+    assert_eq!(
+        reply.first().copied(),
+        Some(meridian_keyring::agent::IDENTITIES_ANSWER),
+        "expected IDENTITIES_ANSWER, got {:?}",
+        reply.first()
+    );
+    assert!(reply.len() <= meridian_keyring::agent::MAX_MESSAGE);
+    let parsed =
+        meridian_keyring::agent::parse_identities(&reply).expect("valid identities answer");
+    assert!(parsed.len() < 27 && !parsed.is_empty());
+}
+
+#[test]
+fn stalled_partial_frame_client_is_disconnected_after_timeout() {
+    use std::io::{Read, Write};
+
+    let home = ssh_home();
+    let mut stream = std::os::unix::net::UnixStream::connect(home.ssh_socket()).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(4)))
+        .unwrap();
+    stream.write_all(&[0x00]).unwrap();
+    let mut byte = [0u8; 1];
+    let outcome = stream.read(&mut byte);
+    assert!(
+        matches!(outcome, Ok(0)),
+        "expected proxy to close stalled partial-frame client, got {outcome:?}"
+    );
+}
+
+#[test]
+fn concurrent_initial_connections_succeed_without_agent_race() {
+    let home = ssh_home();
+    let socket = home.ssh_socket();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let socket = socket.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                meridian_keyring::agent::write_message(
+                    &mut stream,
+                    &[meridian_keyring::agent::REQUEST_IDENTITIES],
+                )
+                .unwrap();
+                let reply = meridian_keyring::agent::read_message(&mut stream)
+                    .expect("reply reads")
+                    .expect("reply present");
+                assert_eq!(
+                    reply.first().copied(),
+                    Some(meridian_keyring::agent::IDENTITIES_ANSWER)
+                );
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().expect("concurrent ssh client succeeded");
+    }
+}
