@@ -71,6 +71,7 @@ impl Drop for TestBus {
 #[derive(Clone, Default)]
 struct FakeState {
     sessions: Vec<(String, u32, String, String, String)>,
+    session_states: HashMap<String, String>,
     memory_low: HashMap<String, u64>,
     oom_pref: HashMap<String, String>,
     fail_reads: HashSet<String>,
@@ -127,6 +128,17 @@ impl FakeSession {
     #[zbus(property)]
     fn desktop(&self) -> String {
         self.field(2)
+    }
+
+    #[zbus(property)]
+    fn state(&self) -> String {
+        self.state
+            .lock()
+            .unwrap()
+            .session_states
+            .get(&self.id)
+            .cloned()
+            .unwrap_or_else(|| "active".to_owned())
     }
 }
 
@@ -692,4 +704,54 @@ fn state_reader_refuses_symlinks() {
     fs::write(&outside, "9999").unwrap();
     std::os::unix::fs::symlink(&outside, state_dir.join("user.slice.memory-low")).unwrap();
     assert_eq!(read_saved_low(&state_dir, "user.slice"), None);
+}
+
+#[test]
+fn closing_session_restores_protection_while_online_stays_protected() {
+    let state = Arc::new(Mutex::new(FakeState::default()));
+    {
+        let mut guard = state.lock().unwrap();
+        guard.sessions.push((
+            "s1".to_owned(),
+            1000,
+            "session-1.scope".to_owned(),
+            "wayland".to_owned(),
+            "meridian".to_owned(),
+        ));
+        guard
+            .session_states
+            .insert("s1".to_owned(), "online".to_owned());
+    }
+    let (_bus, _server, client) = setup_bus(&state);
+    let (_dir, places, state_dir) = fake_places();
+    let mut protector = test_protector(client, 100, state_dir);
+
+    protector.sync(&places);
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.memory_low.get("session-1.scope"), Some(&100));
+        assert_eq!(
+            guard.oom_pref.get("session-1.scope").map(String::as_str),
+            Some("avoid")
+        );
+        assert_eq!(guard.memory_low.get("user@1000.service"), Some(&100));
+        assert_eq!(guard.memory_low.get("user-1000.slice"), Some(&200));
+        assert_eq!(guard.memory_low.get("user.slice"), Some(&200));
+    }
+
+    state
+        .lock()
+        .unwrap()
+        .session_states
+        .insert("s1".to_owned(), "closing".to_owned());
+    protector.sync(&places);
+    let guard = state.lock().unwrap();
+    assert_eq!(guard.memory_low.get("session-1.scope"), Some(&0));
+    assert_eq!(
+        guard.oom_pref.get("session-1.scope").map(String::as_str),
+        Some("none")
+    );
+    assert_eq!(guard.memory_low.get("user@1000.service"), Some(&0));
+    assert_eq!(guard.memory_low.get("user-1000.slice"), Some(&0));
+    assert_eq!(guard.memory_low.get("user.slice"), Some(&0));
 }

@@ -85,11 +85,18 @@ fn root_turns_the_controller_on_down_to_each_users_slice_and_not_inside_it() {
             fs::write(cgroup.join(file), "").unwrap();
         }
     }
+    fs::write(session.join("cgroup.procs"), "500\n").unwrap();
+    fs::create_dir_all(places.processes.join("500")).unwrap();
+    std::os::unix::fs::symlink(
+        "/usr/libexec/meridian-compositor",
+        places.processes.join("500/exe"),
+    )
+    .unwrap();
     let regions = [Region {
         name: "drm/card/vram0".to_owned(),
         bytes: 1000,
     }];
-    let slices = set_up_users(&places, &regions).unwrap();
+    let slices = set_up_users(&places, &regions, None).unwrap();
     assert_eq!(slices, [manager.parent().unwrap()]);
     let read = |cgroup: &Path, file: &str| fs::read_to_string(cgroup.join(file)).unwrap();
     for cgroup in [
@@ -393,4 +400,118 @@ fn tty_session_caps_scanned_pids_and_cmdline_bytes() {
         !is_meridian_session(&places, 1000, "session-10.scope", "tty", "", "seat0"),
         "cmdline beyond MAX_PROC_READ_BYTES must not be read"
     );
+}
+
+#[test]
+fn non_graphical_sessions_receive_zero_dmem_min_and_aggregate_is_capped() {
+    let (_directory, places) = tree();
+    let files = ["cgroup.subtree_control", "dmem.low", "dmem.min"];
+    let user_slice = places.cgroups.join("user.slice");
+    let slice = user_slice.join("user-1000.slice");
+    let manager = places.user_manager(1000);
+    for cgroup in [&places.cgroups, &user_slice, &slice, &manager] {
+        fs::create_dir_all(cgroup).unwrap();
+        for file in files {
+            fs::write(cgroup.join(file), "").unwrap();
+        }
+    }
+    let mut scopes = Vec::new();
+    for index in 1..=20 {
+        let scope = slice.join(format!("session-{index}.scope"));
+        fs::create_dir_all(&scope).unwrap();
+        for file in files {
+            fs::write(scope.join(file), "").unwrap();
+        }
+        scopes.push(scope);
+    }
+    let region = Region {
+        name: "drm/card/vram0".to_owned(),
+        bytes: 4 << 30,
+    };
+    set_up_users(&places, std::slice::from_ref(&region), None).unwrap();
+    let read_min = |cgroup: &Path| {
+        let text = fs::read_to_string(cgroup.join("dmem.min")).unwrap();
+        text.split_once(' ')
+            .and_then(|(_, bytes)| bytes.trim().parse::<u64>().ok())
+            .unwrap()
+    };
+    for scope in &scopes {
+        assert_eq!(
+            read_min(scope),
+            0,
+            "non-graphical scope {scope:?} must hold 0 dmem.min"
+        );
+    }
+    assert!(
+        read_min(&user_slice) <= region.bytes / 2,
+        "user.slice dmem.min exceeded half of VRAM"
+    );
+
+    let active = BTreeSet::from([(1000, "session-1.scope".to_owned())]);
+    set_up_users(&places, std::slice::from_ref(&region), Some(&active)).unwrap();
+    assert_eq!(read_min(&scopes[0]), held_for_session(&region));
+    for scope in &scopes[1..] {
+        assert_eq!(read_min(scope), 0);
+    }
+    assert_eq!(read_min(&manager), held_for_session(&region));
+    assert_eq!(read_min(&user_slice), held_for_session(&region) * 2);
+}
+
+#[test]
+fn per_user_and_aggregate_dmem_min_holders_are_capped() {
+    let (_directory, places) = tree();
+    let files = ["cgroup.subtree_control", "dmem.low", "dmem.min"];
+    let user_slice = places.cgroups.join("user.slice");
+    for cgroup in [&places.cgroups, &user_slice] {
+        fs::create_dir_all(cgroup).unwrap();
+        for file in files {
+            fs::write(cgroup.join(file), "").unwrap();
+        }
+    }
+    let mut next_pid = 1000u32;
+    for uid in [1000u32, 1001u32] {
+        let slice = user_slice.join(format!("user-{uid}.slice"));
+        let manager = places.user_manager(uid);
+        for cgroup in [&slice, &manager] {
+            fs::create_dir_all(cgroup).unwrap();
+            for file in files {
+                fs::write(cgroup.join(file), "").unwrap();
+            }
+        }
+        for index in 1..=6 {
+            let scope = slice.join(format!("session-{index}.scope"));
+            fs::create_dir_all(&scope).unwrap();
+            for file in files {
+                fs::write(scope.join(file), "").unwrap();
+            }
+            let pid = next_pid;
+            next_pid += 1;
+            fs::write(scope.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+            let proc_dir = places.processes.join(pid.to_string());
+            fs::create_dir_all(&proc_dir).unwrap();
+            std::os::unix::fs::symlink("/usr/libexec/meridian-compositor", proc_dir.join("exe"))
+                .unwrap();
+        }
+    }
+    let region = Region {
+        name: "drm/card/vram0".to_owned(),
+        bytes: 4 << 30,
+    };
+    set_up_users(&places, std::slice::from_ref(&region), None).unwrap();
+    let read_min = |cgroup: &Path| {
+        let text = fs::read_to_string(cgroup.join("dmem.min")).unwrap();
+        text.split_once(' ')
+            .and_then(|(_, bytes)| bytes.trim().parse::<u64>().ok())
+            .unwrap()
+    };
+    let expected_user_cap = held_for_session(&region) * 4;
+    for uid in [1000u32, 1001u32] {
+        let slice = user_slice.join(format!("user-{uid}.slice"));
+        assert_eq!(read_min(&slice), expected_user_cap);
+        let held_scopes = (1..=6)
+            .filter(|index| read_min(&slice.join(format!("session-{index}.scope"))) > 0)
+            .count();
+        assert_eq!(held_scopes, 3);
+    }
+    assert_eq!(read_min(&user_slice), region.bytes / 2);
 }

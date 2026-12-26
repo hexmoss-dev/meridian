@@ -2,7 +2,7 @@
 //! sessions, excluding SSH and plain TTY logins.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     io::{self, Read, Write},
     os::{fd::OwnedFd, unix::fs::DirBuilderExt},
@@ -125,6 +125,7 @@ pub struct SessionProtector {
     user_slice: HolderFloor,
     users: HashMap<u32, SavedUser>,
     scopes: HashMap<String, SavedScope>,
+    active_sessions: Option<BTreeSet<(u32, String)>>,
 }
 
 impl SessionProtector {
@@ -155,27 +156,33 @@ impl SessionProtector {
             user_slice: HolderFloor::default(),
             users: HashMap::new(),
             scopes: HashMap::new(),
+            active_sessions: None,
         }
     }
 
     /// Reconciles active Meridian graphical sessions with runtime systemd
     /// `MemoryLow` and `ManagedOOMPreference=avoid`, preserving higher values
     /// and restoring prior settings once a session ends.
-    pub fn sync(&mut self, places: &Places) {
+    pub fn sync(&mut self, places: &Places) -> Option<&BTreeSet<(u32, String)>> {
         let Some(active) = active_meridian_sessions(&self.bus, places) else {
-            return;
+            return self.active_sessions.as_ref();
         };
         let mut by_user: HashMap<u32, Vec<String>> = HashMap::new();
         for (uid, scope) in active {
             by_user.entry(uid).or_default().push(scope);
         }
         let mut active_scopes = HashSet::new();
-        for scopes in by_user.values_mut() {
+        let mut verified = BTreeSet::new();
+        for (&uid, scopes) in &mut by_user {
             scopes.sort_unstable();
             scopes.dedup();
             scopes.truncate(MAX_PROTECTED_SCOPES_PER_USER);
-            active_scopes.extend(scopes.iter().cloned());
+            for scope in scopes.iter() {
+                verified.insert((uid, scope.clone()));
+                active_scopes.insert(scope.clone());
+            }
         }
+        self.active_sessions = Some(verified);
 
         self.restore_gone_scopes(&active_scopes);
         self.restore_gone_users(&by_user);
@@ -185,7 +192,7 @@ impl SessionProtector {
         if by_user.is_empty() {
             self.user_slice
                 .restore(&self.bus, &self.state_dir, "user.slice");
-            return;
+            return self.active_sessions.as_ref();
         }
 
         let mut total_holders: u64 = 0;
@@ -208,6 +215,7 @@ impl SessionProtector {
             SYSTEMD_SLICE,
             wanted,
         );
+        self.active_sessions.as_ref()
     }
 
     fn protect_user(&mut self, uid: u32, holders: u64) {
@@ -469,6 +477,12 @@ fn active_meridian_sessions(bus: &Connection, places: &Places) -> Option<Vec<(u3
     };
     let mut found = Vec::new();
     for (_, uid, _, seat, path) in sessions {
+        let Some(state) = session_string(bus, &path, "State") else {
+            continue;
+        };
+        if !matches!(state.as_str(), "active" | "online") {
+            continue;
+        }
         let Some(scope) = session_string(bus, &path, "Scope") else {
             continue;
         };

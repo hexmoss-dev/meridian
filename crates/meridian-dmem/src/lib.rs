@@ -14,6 +14,7 @@
 pub mod xattr;
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -196,12 +197,24 @@ fn is_meridian_session_with(
     if scope.is_empty() || scope.contains('/') || scope == "." || scope == ".." {
         return false;
     }
-    let procs_path = places
+    let scope_dir = places
         .cgroups
         .join("user.slice")
         .join(format!("user-{uid}.slice"))
-        .join(scope)
-        .join("cgroup.procs");
+        .join(scope);
+    scope_has_meridian_compositor_with(places, &scope_dir, trusted_exes)
+}
+
+fn scope_has_meridian_compositor(places: &Places, scope_dir: &Path) -> bool {
+    scope_has_meridian_compositor_with(places, scope_dir, TRUSTED_COMPOSITOR_EXES)
+}
+
+fn scope_has_meridian_compositor_with(
+    places: &Places,
+    scope_dir: &Path,
+    trusted_exes: &[&str],
+) -> bool {
+    let procs_path = scope_dir.join("cgroup.procs");
     let Some(bytes) = read_bounded_bytes(&procs_path, MAX_PROC_READ_BYTES) else {
         return false;
     };
@@ -373,44 +386,111 @@ pub fn held_for_session(region: &Region) -> u64 {
     (region.bytes / 10).min(512 << 20)
 }
 
+/// Maximum per-user `dmem.min` holders (`user@{uid}.service` plus active
+/// Meridian graphical `session-*.scope` units).
+pub const MAX_DMEM_HOLDERS_PER_USER: usize = 4;
+
 /// Root's part, for every user there is: the controller on down to each
-/// user's slice, never inside their systemd, and all of each region kept for their slice, their
-/// systemd and their login sessions, next to the system's services. Each
-/// login session holds [`held_for_session`] outright, and so does each
-/// user's systemd, for the session's parts it runs in session.slice, as far
-/// as their parents hold that much for all of theirs. Answers with the
-/// users' slices, to follow for systemds and sessions to come.
+/// user's slice, never inside their systemd, and all of each region kept for
+/// their slice, their systemd and verified Meridian graphical sessions, next
+/// to the system's services. Each verified graphical session and its user's
+/// systemd hold [`held_for_session`] outright up to
+/// [`MAX_DMEM_HOLDERS_PER_USER`] per user, while aggregate `dmem.min` is
+/// capped at half of each region. Answers with the users' slices, to follow
+/// for systemds and sessions to come.
 ///
 /// # Errors
 /// When the controller cannot be turned on for the users.
-pub fn set_up_users(places: &Places, regions: &[Region]) -> io::Result<Vec<PathBuf>> {
+pub fn set_up_users(
+    places: &Places,
+    regions: &[Region],
+    active_sessions: Option<&BTreeSet<(u32, String)>>,
+) -> io::Result<Vec<PathBuf>> {
     let users = places.cgroups.join("user.slice");
     turn_on_below(&places.cgroups)?;
     turn_on_below(&users)?;
     keep(&users, regions, 1.0)?;
     let mut slices = Vec::new();
-    let mut all_holders = 0;
+    let mut all_holders: usize = 0;
     for slice in children(&users, "user-", ".slice") {
         let (Ok(()), Ok(())) = (turn_on_below(&slice), keep(&slice, regions, 1.0)) else {
             continue;
         };
-        let holders: Vec<PathBuf> = children(&slice, "user@", ".service")
-            .into_iter()
-            .chain(children(&slice, "session-", ".scope"))
-            .collect();
-        for holder in &holders {
-            // Gone meanwhile, when the user logs out.
-            let _ = keep(holder, regions, 1.0).and_then(|()| hold(holder, regions, 1));
-        }
-        let _ = hold(&slice, regions, holders.len());
-        all_holders += holders.len();
+        all_holders =
+            all_holders.saturating_add(set_up_user_slice(places, &slice, regions, active_sessions));
         slices.push(slice);
     }
     hold(&users, regions, all_holders)?;
     Ok(slices)
 }
 
-/// Holds outright, in `dmem.min`, what `holders` login sessions hold.
+fn parse_user_slice_uid(slice: &Path) -> Option<u32> {
+    slice
+        .file_name()?
+        .to_str()?
+        .strip_prefix("user-")?
+        .strip_suffix(".slice")?
+        .parse()
+        .ok()
+}
+
+fn is_verified_session_scope(
+    places: &Places,
+    uid: Option<u32>,
+    scope: &Path,
+    active_sessions: Option<&BTreeSet<(u32, String)>>,
+) -> bool {
+    if let Some(active) = active_sessions {
+        let Some(uid) = uid else {
+            return false;
+        };
+        let Some(name) = scope.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        return active.contains(&(uid, name.to_owned()));
+    }
+    scope_has_meridian_compositor(places, scope)
+}
+
+fn set_up_user_slice(
+    places: &Places,
+    slice: &Path,
+    regions: &[Region],
+    active_sessions: Option<&BTreeSet<(u32, String)>>,
+) -> usize {
+    let uid = parse_user_slice_uid(slice);
+    let mut managers = children(slice, "user@", ".service");
+    managers.sort();
+    let mut scopes = children(slice, "session-", ".scope");
+    scopes.sort();
+    let verified: Vec<bool> = scopes
+        .iter()
+        .map(|scope| is_verified_session_scope(places, uid, scope, active_sessions))
+        .collect();
+    let has_session = verified.iter().any(|&ok| ok);
+    let mut user_holders = 0;
+    for manager in &managers {
+        // Gone meanwhile, when the user logs out.
+        let _ = keep(manager, regions, 1.0);
+        let hold_count = usize::from(has_session && user_holders < MAX_DMEM_HOLDERS_PER_USER);
+        let _ = hold(manager, regions, hold_count);
+        user_holders += hold_count;
+    }
+    for (scope, is_meridian) in scopes.iter().zip(verified) {
+        if is_meridian && user_holders < MAX_DMEM_HOLDERS_PER_USER {
+            let _ = keep(scope, regions, 1.0).and_then(|()| hold(scope, regions, 1));
+            user_holders += 1;
+        } else {
+            let _ = hold(scope, regions, 0);
+        }
+    }
+    let _ = hold(slice, regions, user_holders);
+    user_holders
+}
+
+/// Holds outright, in `dmem.min`, what `holders` login sessions hold,
+/// capped at half of each region so unreclaimable holds cannot starve
+/// active workloads.
 ///
 /// # Errors
 /// When `cgroup` has no such file, as it has not while the controller is
@@ -418,7 +498,9 @@ pub fn set_up_users(places: &Places, regions: &[Region]) -> io::Result<Vec<PathB
 pub fn hold(cgroup: &Path, regions: &[Region], holders: usize) -> io::Result<()> {
     let file = cgroup.join("dmem.min");
     for region in regions {
-        let bytes = held_for_session(region).saturating_mul(holders as u64);
+        let bytes = held_for_session(region)
+            .saturating_mul(holders as u64)
+            .min(region.bytes / 2);
         write(&file, &format!("{} {bytes}", region.name))?;
     }
     Ok(())

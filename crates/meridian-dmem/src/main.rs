@@ -128,16 +128,16 @@ fn main() -> ExitCode {
     let mut buffer = [MaybeUninit::uninit(); 4096];
     let mut events = inotify::Reader::new(&watcher, &mut buffer);
     loop {
+        let active_sessions = protector
+            .as_mut()
+            .and_then(|protector| protector.sync(&places));
         if !regions.is_empty()
-            && let Err(error) = set_up_users(&places, &regions)
+            && let Err(error) = set_up_users(&places, &regions, active_sessions)
         {
             tracing::warn!("cannot turn the controller on for users: {error}");
             return ExitCode::FAILURE;
         }
         lift_users_clamps(&places);
-        if let Some(protector) = &mut protector {
-            protector.sync(&places);
-        }
         register_watches(&watcher, &users);
         let last_sync = Instant::now();
         if let Err(error) = wait_debounced(
