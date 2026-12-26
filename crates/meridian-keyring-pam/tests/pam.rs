@@ -156,12 +156,17 @@ impl Stack {
 }
 
 fn module() -> PathBuf {
-    let deps = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
-    deps.join("libpam_meridian_keyring.so")
+    const MODULE: &str = "libpam_meridian_keyring.so";
+    let exe = std::env::current_exe().unwrap();
+    // Test binaries live under `target/<profile>/deps/` or
+    // `target/<profile>/build/<pkg>/<hash>/out/`, while the cdylib sits in
+    // `target/<profile>/`.
+    exe.ancestors()
+        .skip(1)
+        .take(5)
+        .map(|dir| dir.join(MODULE))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| exe.parent().unwrap().join(MODULE))
 }
 
 fn user_name() -> String {
