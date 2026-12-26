@@ -9,7 +9,7 @@ use crate::{sessions::Session, store::Store};
 
 struct Harness {
     _looping: Loop,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     _bus: Bus,
     daemon: Rc<Daemon>,
     sender: &'static str,
@@ -39,7 +39,7 @@ impl Harness {
         daemon.sessions.borrow_mut().push(session);
         Self {
             _looping: looping,
-            _dir: dir,
+            dir,
             _bus: bus,
             daemon,
             sender,
@@ -216,4 +216,108 @@ fn seal_draft_validates_bounds_before_invoking_seal() {
     };
     assert_eq!(calls.get(), 1);
     assert_eq!(&*draft.secret.reveal(), b"valid");
+}
+
+#[test]
+fn get_secrets_deduplicates_paths_and_caps_total_bytes() {
+    let harness = Harness::new();
+    let payload = vec![b's'; crate::format::MAX_SECRET];
+    let mut keyring = Keyring::create(
+        "bulk".to_owned(),
+        harness.dir.path().join("bulk.keyring"),
+        "Bulk".to_owned(),
+        b"pw",
+    )
+    .expect("create bulk keyring");
+    let mut paths = Vec::new();
+    for index in 0..17usize {
+        let (id, _) = keyring
+            .create_item(
+                Draft {
+                    label: format!("item-{index}"),
+                    attributes: Attributes::from([("n".to_owned(), index.to_string())]),
+                    content_type: "application/octet-stream".to_owned(),
+                    secret: Sealed::new(&payload),
+                },
+                false,
+            )
+            .expect("add bulk item");
+        paths.push(object_path(&item_path("bulk", id)));
+    }
+    harness.daemon.add_keyring(keyring);
+
+    // Repeating the same 1 MiB item 20 times must deduplicate and succeed.
+    let duplicates = vec![paths[0].clone(); 20];
+    assert!(
+        harness
+            .daemon
+            .get_secrets(harness.sender, None, &duplicates, &harness.session_path)
+            .is_ok(),
+        "duplicate item paths must be deduplicated instead of counting multiple times"
+    );
+
+    // Requesting 17 distinct 1 MiB items exceeds the 16 MiB response cap.
+    let Err(refusal) =
+        harness
+            .daemon
+            .get_secrets(harness.sender, None, &paths, &harness.session_path)
+    else {
+        panic!("get_secrets must reject responses exceeding 16 MiB");
+    };
+    assert_eq!(refusal.name, super::super::LIMITS_EXCEEDED);
+}
+
+#[test]
+fn global_session_and_prompt_caps_reject_excess_callers() {
+    let harness = Harness::new();
+    let message = zbus::Message::method_call(super::super::ROOT, "OpenSession")
+        .expect("method call builder")
+        .build(&())
+        .expect("dummy message");
+    // Harness::new already pushed 1 session; push 255 more across 5 callers.
+    for index in 1..256usize {
+        let sender = format!(":1.{}", 100 + index / 64);
+        assert!(
+            harness
+                .daemon
+                .open_session(&sender, crate::sessions::PLAIN, &Value::from(""), &message)
+                .is_ok(),
+            "session {index} should fit within global cap"
+        );
+    }
+    let Err(refusal) =
+        harness
+            .daemon
+            .open_session(":1.999", crate::sessions::PLAIN, &Value::from(""), &message)
+    else {
+        panic!("257th open session across callers must be rejected");
+    };
+    assert_eq!(refusal.name, super::super::LIMITS_EXCEEDED);
+
+    for index in 0..64usize {
+        let sender = format!(":1.{}", 200 + index / 16);
+        assert!(
+            harness
+                .daemon
+                .new_prompt(
+                    &sender,
+                    crate::prompt::Action::Create {
+                        label: format!("k{index}"),
+                        alias: String::new(),
+                    },
+                )
+                .is_ok(),
+            "prompt {index} should fit within global cap"
+        );
+    }
+    let Err(refusal) = harness.daemon.new_prompt(
+        ":1.999",
+        crate::prompt::Action::Create {
+            label: "overflow".to_owned(),
+            alias: String::new(),
+        },
+    ) else {
+        panic!("65th open prompt across callers must be rejected");
+    };
+    assert_eq!(refusal.name, super::super::LIMITS_EXCEEDED);
 }

@@ -50,7 +50,7 @@ fn keys_outside_the_group_are_refused() {
         .wrapping_sub(&Uint::ONE)
         .to_be_bytes();
     for peer in [&[][..], &[0], &[1], &prime[..], &less_one[..], &[0xFF; 129]] {
-        assert_eq!(pair.shared(peer).unwrap_err(), BadPeer, "{peer:?}");
+        assert_eq!(pair.shared(peer).unwrap_err(), DhError::BadPeer, "{peer:?}");
     }
     assert!(pair.shared(&[2]).is_ok());
 }
@@ -58,7 +58,7 @@ fn keys_outside_the_group_are_refused() {
 #[test]
 fn the_aes_key_matches_rfc_5869() {
     // Test case 3: SHA-256 with no salt and no info, cut to 16 bytes.
-    let key = aes_key(&[0x0b; 22]);
+    let key = aes_key(&[0x0b; 22]).unwrap();
     assert_eq!(
         crate::crypto::tests::hex(&key),
         "8da4e775a563c18f715f802a063c5a31"
@@ -89,7 +89,7 @@ fn aes_cbc_matches_sp_800_38a() {
 #[test]
 fn secrets_round_trip_and_bad_padding_is_refused() {
     let key = [7; 16];
-    let (iv, ciphertext) = encrypt(&key, b"hunter2");
+    let (iv, ciphertext) = encrypt(&key, b"hunter2").unwrap();
     assert_eq!(ciphertext.len(), 16);
     assert_eq!(&*decrypt(&key, &iv, &ciphertext).unwrap(), b"hunter2");
     assert_eq!(

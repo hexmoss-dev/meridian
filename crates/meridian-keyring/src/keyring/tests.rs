@@ -75,12 +75,46 @@ fn a_change_the_file_has_no_room_for_leaves_the_item_as_it_was() {
 }
 
 #[test]
-fn the_session_collection_kept_in_memory_has_no_such_bound() {
+fn the_session_collection_is_bounded_to_max_session_bytes() {
     let mut keyring = Keyring::session();
-    for number in 0..5 {
-        keyring.create_item(large(number), false).unwrap();
+    keyring.create_item(large(0), false).unwrap();
+    let before = (keyring.item_ids(), file_len(&keyring));
+    assert!(before.1 <= MAX_SESSION_BYTES);
+    assert!(matches!(
+        keyring.create_item(large(1), false),
+        Err(KeyringError::TooLarge(_))
+    ));
+    assert_eq!((keyring.item_ids(), file_len(&keyring)), before);
+}
+
+#[test]
+fn sandboxed_app_items_are_capped_at_max_app_bytes() {
+    let mut keyring = kept();
+    let payload = vec![b'a'; format::MAX_SECRET];
+    let make_app_draft = |app: &str, number: usize| Draft {
+        label: format!("{app}-{number}"),
+        attributes: Attributes::from([
+            (crate::service::APP_ATTRIBUTE.to_owned(), app.to_owned()),
+            ("n".to_owned(), number.to_string()),
+        ]),
+        content_type: "application/octet-stream".to_owned(),
+        secret: Sealed::new(&payload),
+    };
+    for number in 0..3 {
+        keyring
+            .create_item(make_app_draft("org.example.AppA", number), false)
+            .unwrap();
     }
-    assert!(file_len(&keyring) > format::MAX_FILE);
+    assert!(matches!(
+        keyring.create_item(make_app_draft("org.example.AppA", 3), false),
+        Err(KeyringError::TooLarge(_))
+    ));
+    assert!(
+        keyring
+            .create_item(make_app_draft("org.example.AppB", 0), false)
+            .is_ok()
+    );
+    assert!(keyring.create_item(small(0), false).is_ok());
 }
 
 #[test]

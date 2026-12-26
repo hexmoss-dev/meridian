@@ -127,7 +127,19 @@ impl Daemon {
                     return control::FAILED;
                 }
             },
-            Some(false) => {}
+            Some(false) => {
+                if old.is_empty() {
+                    return control::WRONG_PASSWORD;
+                }
+                match self.check_password(LOGIN_ID, old).await {
+                    Ok(()) => {}
+                    Err(KeyringError::WrongPassword) => return control::WRONG_PASSWORD,
+                    Err(error) => {
+                        tracing::warn!("cannot check the login keyring password: {error}");
+                        return control::FAILED;
+                    }
+                }
+            }
         }
         match self.rewrap(LOGIN_ID, new).await {
             Ok(()) => control::DONE,
@@ -221,6 +233,7 @@ impl Daemon {
         label: String,
         password: Locked,
     ) -> Result<(), ChangeError> {
+        let _slot = UnlockSlot::acquire(self).ok_or(ChangeError::Busy)?;
         let _reserved = self
             .reserve_keyring(&id)
             .ok_or_else(|| ChangeError::Exists(id.clone()))?;
@@ -237,6 +250,7 @@ impl Daemon {
     /// Wraps unlocked keyring `id`'s master key under `password` and saves
     /// it.
     pub async fn rewrap(self: &Rc<Self>, id: &str, password: Locked) -> Result<(), ChangeError> {
+        let _slot = UnlockSlot::acquire(self).ok_or(ChangeError::Busy)?;
         let master = self
             .with_keyring(id, |keyring| keyring.master().map(Key::duplicate))
             .flatten()

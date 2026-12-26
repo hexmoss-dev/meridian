@@ -174,7 +174,7 @@ pub fn open(key: &[u8; KEY_LEN], sealed: &[u8], aad: &[u8]) -> Result<Locked, Un
     let (ciphertext, tag) = rest.split_at(rest.len() - TAG_LEN);
     let nonce = Nonce::<XChaCha20Poly1305>::try_from(nonce).map_err(|_| Unauthentic)?;
     let tag = Tag::<XChaCha20Poly1305>::try_from(tag).map_err(|_| Unauthentic)?;
-    let mut plaintext = Locked::from_slice(ciphertext);
+    let mut plaintext = Locked::try_from_slice(ciphertext).map_err(|_| Unauthentic)?;
     cipher
         .decrypt_inout_detached(&nonce, aad, (&mut *plaintext).into(), &tag)
         .map_err(|_| Unauthentic)?;
@@ -207,8 +207,13 @@ impl Sealed {
         Self(seal(memory_key(), secret, &[]))
     }
 
+    pub fn try_reveal(&self) -> Result<Locked, Unauthentic> {
+        open(memory_key(), &self.0, &[])
+    }
+
     pub fn reveal(&self) -> Locked {
-        open(memory_key(), &self.0, &[]).expect("memory sealed by this process opens")
+        self.try_reveal()
+            .expect("memory sealed by this process opens")
     }
 
     pub fn len(&self) -> usize {

@@ -371,6 +371,23 @@ fn a_new_login_password_wraps_the_keyring_anew() {
 }
 
 #[test]
+fn change_password_verifies_old_password_while_login_keyring_is_unlocked() {
+    let mut home = Home::new();
+    assert_eq!(home.login("keyring-pw"), control::DONE);
+    assert_eq!(
+        home.control(control::CHANGE, &[b"wrong", b"new-pw"]),
+        control::WRONG_PASSWORD
+    );
+    assert_eq!(
+        home.control(control::CHANGE, &[b"", b"new-pw"]),
+        control::WRONG_PASSWORD
+    );
+    home.restart();
+    assert_eq!(home.login("new-pw"), control::WRONG_PASSWORD);
+    assert_eq!(home.login("keyring-pw"), control::DONE);
+}
+
+#[test]
 fn a_damaged_keyring_is_never_written_over() {
     let mut home = Home::empty();
     let damaged = b"MERIDIAN KEYRING\x01\x00 and then nothing that reads".to_vec();

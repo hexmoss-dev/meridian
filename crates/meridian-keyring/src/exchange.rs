@@ -29,9 +29,11 @@ pub enum ExchangeError {
     #[error("the exchange has no public key")]
     NoPublicKey,
     #[error(transparent)]
-    Peer(#[from] dh::BadPeer),
+    Peer(#[from] dh::DhError),
     #[error("nothing was received from the other side yet")]
     NotDerived,
+    #[error("cannot allocate locked memory for secret")]
+    Memory,
     #[error(transparent)]
     Ciphertext(#[from] dh::BadCiphertext),
 }
@@ -75,7 +77,9 @@ impl Exchange {
         };
         let public = field("public").ok_or(ExchangeError::NoPublicKey)?;
         let shared = self.pair.shared(&public)?;
-        let key = self.key.insert(dh::aes_key(&shared));
+        let key = self
+            .key
+            .insert(dh::aes_key(&shared).map_err(|_| ExchangeError::Memory)?);
         match (field("secret"), field("iv")) {
             (Some(secret), Some(iv)) => Ok(Some(dh::decrypt(key, &iv, &secret)?)),
             _ => Ok(None),
@@ -87,7 +91,7 @@ impl Exchange {
         let mut text = self.begin();
         if let Some(secret) = secret {
             let key = self.key.as_ref().ok_or(ExchangeError::NotDerived)?;
-            let (iv, ciphertext) = dh::encrypt(key, secret);
+            let (iv, ciphertext) = dh::encrypt(key, secret).map_err(|_| ExchangeError::Memory)?;
             let _ = write!(
                 text,
                 "secret={}\niv={}\n",

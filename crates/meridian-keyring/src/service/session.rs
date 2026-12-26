@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::{BTreeSet, HashMap, VecDeque},
     rc::Rc,
 };
@@ -17,14 +18,33 @@ use zbus::{
 };
 
 use super::{
-    ACCESS_DENIED, Answer, Call, Daemon, INVALID_ARGS, LIMITS_EXCEEDED, MAX_PENDING_CALLS,
-    MAX_PROMPTS, MAX_SESSIONS, NO_SESSION, NOT_SUPPORTED, ROOT, Refusal, Return, UNKNOWN_METHOD,
-    collection::object_path, no_such_object,
+    ACCESS_DENIED, Answer, Call, Daemon, FAILED, INVALID_ARGS, LIMITS_EXCEEDED, MAX_PENDING_CALLS,
+    MAX_PROMPTS, MAX_SESSIONS, MAX_TOTAL_PROMPTS, MAX_TOTAL_SESSIONS, NO_SESSION, NOT_SUPPORTED,
+    ROOT, Refusal, Return, UNKNOWN_METHOD, collection::object_path, no_such_object, reply_to,
 };
 use crate::{
     prompt::{Action, Prompt},
     sessions::{self, Session},
 };
+
+pub(super) struct OpeningSession {
+    sender: String,
+    canceled: Cell<bool>,
+}
+
+struct OpeningGuard {
+    daemon: Rc<Daemon>,
+    entry: Rc<OpeningSession>,
+}
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        self.daemon
+            .opening_sessions
+            .borrow_mut()
+            .retain(|entry| !Rc::ptr_eq(entry, &self.entry));
+    }
+}
 
 /// Who made a D-Bus call to the keyring.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,29 +199,89 @@ impl Daemon {
         sender: &str,
         algorithm: &str,
         input: &Value<'_>,
+        message: &Message,
     ) -> Answer {
+        let total = self.sessions.borrow().len() + self.opening_sessions.borrow().len();
+        if total >= MAX_TOTAL_SESSIONS {
+            return Err(Refusal::new(
+                LIMITS_EXCEEDED,
+                format!("at most {MAX_TOTAL_SESSIONS} sessions may be open"),
+            ));
+        }
         let open = self
             .sessions
             .borrow()
             .iter()
             .filter(|session| session.sender == sender)
-            .count();
+            .count()
+            + self
+                .opening_sessions
+                .borrow()
+                .iter()
+                .filter(|entry| !entry.canceled.get() && entry.sender == sender)
+                .count();
         if open >= MAX_SESSIONS {
             return Err(Refusal::new(
                 LIMITS_EXCEEDED,
                 format!("{sender} has {MAX_SESSIONS} sessions open"),
             ));
         }
-        let path = format!("{ROOT}/session/s{}", self.fresh_number());
-        let (session, output) = Session::open(sender.to_owned(), path.clone(), algorithm, input)
-            .map_err(|error| match error {
-                sessions::SessionError::Algorithm(_) => {
-                    Refusal::new(NOT_SUPPORTED, error.to_string())
-                }
-                _ => Refusal::new(INVALID_ARGS, error.to_string()),
-            })?;
-        self.sessions.borrow_mut().push(session);
-        Ok(Return::with((output, object_path(&path))))
+        match algorithm {
+            sessions::PLAIN => {
+                let path = format!("{ROOT}/session/s{}", self.fresh_number());
+                let (session, output) = Session::open_plain(sender.to_owned(), path.clone());
+                self.sessions.borrow_mut().push(session);
+                Ok(Return::with((output, object_path(&path))))
+            }
+            sessions::DH_AES => {
+                let peer = Session::dh_peer_bytes(input)
+                    .map_err(|error| Refusal::new(INVALID_ARGS, error.to_string()))?;
+                let path = format!("{ROOT}/session/s{}", self.fresh_number());
+                let entry = Rc::new(OpeningSession {
+                    sender: sender.to_owned(),
+                    canceled: Cell::new(false),
+                });
+                self.opening_sessions.borrow_mut().push(Rc::clone(&entry));
+                let guard = OpeningGuard {
+                    daemon: Rc::clone(self),
+                    entry: Rc::clone(&entry),
+                };
+                let sender = sender.to_owned();
+                let message = message.clone();
+                let weak = Rc::downgrade(self);
+                meridian_loop::spawn(async move {
+                    let _guard = guard;
+                    let opened = meridian_loop::off_thread({
+                        let path = path.clone();
+                        move || Session::open_dh(sender, path, &peer)
+                    })
+                    .await;
+                    let Some(daemon) = weak.upgrade() else {
+                        return;
+                    };
+                    if entry.canceled.get() {
+                        return;
+                    }
+                    let answer = match opened {
+                        Ok(Ok((session, output))) => {
+                            daemon.sessions.borrow_mut().push(session);
+                            Ok(Return::with((output, object_path(&path))))
+                        }
+                        Ok(Err(error)) => Err(session_refusal(&error)),
+                        Err(_) => Err(Refusal::new(
+                            FAILED,
+                            "Diffie-Hellman key agreement did not finish".to_owned(),
+                        )),
+                    };
+                    reply_to(&daemon.outbox, &message, answer);
+                });
+                Ok(Return::deferred())
+            }
+            other => Err(Refusal::new(
+                NOT_SUPPORTED,
+                sessions::SessionError::Algorithm(other.to_owned()).to_string(),
+            )),
+        }
     }
 
     pub(super) fn session_call(&self, call: &Call<'_>) -> Answer {
@@ -259,9 +339,14 @@ impl Daemon {
         sender: &str,
         action: Action,
     ) -> Result<String, Refusal> {
-        let open = self
-            .prompts
-            .borrow()
+        let prompts = self.prompts.borrow();
+        if prompts.len() >= MAX_TOTAL_PROMPTS {
+            return Err(Refusal::new(
+                LIMITS_EXCEEDED,
+                format!("at most {MAX_TOTAL_PROMPTS} prompts may be open"),
+            ));
+        }
+        let open = prompts
             .iter()
             .filter(|prompt| prompt.sender == sender)
             .count();
@@ -271,6 +356,7 @@ impl Daemon {
                 format!("{sender} has {MAX_PROMPTS} prompts open"),
             ));
         }
+        drop(prompts);
         let path = format!("{ROOT}/prompt/p{}", self.fresh_number());
         self.prompts
             .borrow_mut()
@@ -339,6 +425,9 @@ impl Daemon {
         for session in self.sessions.borrow().iter() {
             senders.insert(session.sender.clone());
         }
+        for opening in self.opening_sessions.borrow().iter() {
+            senders.insert(opening.sender.clone());
+        }
         for prompt in self.prompts.borrow().iter() {
             senders.insert(prompt.sender.clone());
         }
@@ -358,6 +447,11 @@ impl Daemon {
         self.pending.borrow_mut().remove(name);
         self.looking_up.borrow_mut().left(name);
         self.cancel_owner(name);
+        for opening in self.opening_sessions.borrow().iter() {
+            if opening.sender == name {
+                opening.canceled.set(true);
+            }
+        }
         self.sessions
             .borrow_mut()
             .retain(|session| session.sender != name);
@@ -371,6 +465,14 @@ impl Daemon {
         for prompt in prompts {
             prompt.dismiss(self);
         }
+    }
+}
+
+fn session_refusal(error: &sessions::SessionError) -> Refusal {
+    match error {
+        sessions::SessionError::Algorithm(_) => Refusal::new(NOT_SUPPORTED, error.to_string()),
+        sessions::SessionError::Memory(_) => Refusal::new(FAILED, error.to_string()),
+        _ => Refusal::new(INVALID_ARGS, error.to_string()),
     }
 }
 
