@@ -349,6 +349,16 @@ impl Backend {
         }
     }
 
+    /// Queues a capture onto `output` for the render pass about to run without
+    /// serving a previous drawn frame or queueing another render pass.
+    pub fn stage_capture(&mut self, output: &Output, capture: Capture) {
+        match self {
+            Self::Headless(headless) => headless.stage_capture(output, capture),
+            Self::Nested(nested) => nested.capture(output, capture),
+            Self::Tty(tty) => tty.stage_capture(output, capture),
+        }
+    }
+
     /// Takes in which outputs pictures are taken of frame after frame, and
     /// whether with the cursor.
     pub fn captured(&mut self, captured: &[(Output, bool)]) {

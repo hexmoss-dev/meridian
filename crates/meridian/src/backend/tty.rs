@@ -582,6 +582,25 @@ impl Tty {
         left
     }
 
+    pub fn stage_capture(&mut self, output: &Output, capture: Capture) {
+        if let Some(display) = self
+            .virtuals
+            .iter_mut()
+            .find(|display| display.screen.output == *output)
+        {
+            display.screen.stage_capture(capture);
+            return;
+        }
+        match self
+            .screens
+            .iter_mut()
+            .find(|screen| screen.output == *output)
+        {
+            Some(screen) => screen.captures.push(capture),
+            None => capture.fail("the output is gone"),
+        }
+    }
+
     /// Takes in which displays pictures are taken of frame after frame,
     /// and whether with the cursor.
     pub fn captured(&mut self, captured: &[(Output, bool)]) {

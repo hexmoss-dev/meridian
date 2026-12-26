@@ -288,6 +288,10 @@ impl MemoryScreen {
         left
     }
 
+    pub fn stage_capture(&mut self, capture: Capture) {
+        self.captures.push(capture);
+    }
+
     /// Takes in whether pictures of it are taken frame after frame, and
     /// whether with the cursor.
     pub fn captured(&mut self, captured: &[(Output, bool)]) {

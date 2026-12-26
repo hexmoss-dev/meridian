@@ -270,6 +270,17 @@ impl Headless {
         screen.capture(&mut self.gpu, capture, shell)
     }
 
+    pub fn stage_capture(&mut self, output: &Output, capture: Capture) {
+        match self
+            .outputs
+            .iter_mut()
+            .find(|screen| &screen.output == output)
+        {
+            Some(screen) => screen.stage_capture(capture),
+            None => capture.fail("the output is gone"),
+        }
+    }
+
     /// Takes in which outputs pictures are taken of frame after frame, and
     /// whether with the cursor.
     pub fn captured(&mut self, captured: &[(Output, bool)]) {
