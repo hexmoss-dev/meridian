@@ -29,11 +29,6 @@ fn a_spin_rows_buttons_are_round_in_a_row_of_two_lines() {
 }
 
 #[test]
-#[expect(
-    clippy::allow_attributes,
-    reason = "float_cmp in tests differs across clippy versions"
-)]
-#[allow(clippy::float_cmp, reason = "whole numbers")]
 fn steps_keep_a_value_within_them_or_bring_it_round() {
     let hours = Steps::new(0.0, 23.0, 1.0);
     assert_eq!(hours.within(24.0), 23.0);
@@ -46,11 +41,6 @@ fn steps_keep_a_value_within_them_or_bring_it_round() {
 }
 
 #[test]
-#[expect(
-    clippy::allow_attributes,
-    reason = "float_cmp in tests differs across clippy versions"
-)]
-#[allow(clippy::float_cmp, reason = "exact boundary values")]
 fn steps_within_handles_inverted_and_nan_bounds() {
     let inverted = Steps::new(10.0, 2.0, 1.0);
     assert_eq!(inverted.within(0.0), 2.0);
@@ -112,11 +102,6 @@ fn spin_submit(
 }
 
 #[test]
-#[expect(
-    clippy::allow_attributes,
-    reason = "float_cmp in tests differs across clippy versions"
-)]
-#[allow(clippy::float_cmp, reason = "exact finite values")]
 fn spin_controls_reject_non_finite_input_and_guard_steps_within() {
     let steps = Steps::new(1.0, 10.0, 1.0);
     assert_eq!(steps.within(f64::NAN), 1.0);
