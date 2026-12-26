@@ -161,3 +161,201 @@ fn menu_on_output_matches_partial_overlap_across_edges() {
     // Completely outside output 0.
     assert!(!menu_on_output(output_0, rect(1280, 100, 200, 120)));
 }
+
+fn setup_test_x11(
+    state: &mut crate::state::State,
+) -> (
+    std::sync::mpsc::Receiver<Asked>,
+    std::os::unix::net::UnixStream,
+) {
+    let (server_end, client_end) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let client = state
+        .display
+        .insert_client(
+            server_end,
+            std::sync::Arc::new(crate::state::ClientState {
+                xwayland: true,
+                ..crate::state::ClientState::default()
+            }),
+        )
+        .expect("xwayland client");
+    let (link, asked_rx) = crate::xwayland::wm::Link::test_pair();
+    let shared = std::rc::Rc::new(crate::xwayland::Shared::new());
+    shared.connect(link);
+    state.x11 = Some(super::Xwayland {
+        server: crate::xwayland::server::Server::empty(),
+        client,
+        shared,
+        spawning: None,
+        starting: None,
+        hearing: None,
+        windows: std::collections::HashMap::new(),
+        surfaces_by_serial: std::collections::HashMap::new(),
+        windows_by_serial: std::collections::HashMap::new(),
+        last_serial: 0,
+        started: std::time::Instant::now(),
+        icons: std::collections::HashMap::new(),
+    });
+    (asked_rx, client_end)
+}
+
+fn add_mapped_x11_window(
+    event_loop: &mut calloop::EventLoop<'static, crate::state::State>,
+    state: &mut crate::state::State,
+    xwin: x11rb::protocol::xproto::Window,
+    size: (i32, i32),
+    properties: crate::xwayland::wm::Properties,
+    parent: Option<wayland_server::protocol::wl_surface::WlSurface>,
+) -> (crate::shell::tests::TestClient, crate::window::WindowId) {
+    let (raw_client, surface) =
+        crate::shell::tests::TestClient::spawn_raw_surface(event_loop, state, size);
+    let shared = std::rc::Rc::clone(&state.x11.as_ref().expect("x11").shared);
+    let x11 = crate::xwayland::X11Window::new(
+        xwin,
+        &shared,
+        false,
+        crate::xwayland::wm::Geometry {
+            x: 100,
+            y: 100,
+            width: size.0.cast_unsigned(),
+            height: size.1.cast_unsigned(),
+        },
+        Box::new(properties),
+    );
+    state
+        .x11
+        .as_mut()
+        .expect("x11")
+        .windows
+        .insert(xwin, x11.clone());
+    let id = state.shell.next_window_id();
+    let workspace = state.ordinary_workspace();
+    let mut window = crate::window::Window::new_x11(id, x11, surface, workspace);
+    window.x11_parent = parent;
+    window.mapped = true;
+    window.placed = true;
+    window.location = (100, 100).into();
+    window.surfaces_committed();
+    state.shell.windows.push(window);
+    (raw_client, id)
+}
+
+#[test]
+fn csd_configure_request_subtracts_frame_extents_before_configuring() {
+    let (mut event_loop, mut state) = crate::shell::tests::headless_state((1280, 800), None);
+    let (asked_rx, _keep_client) = setup_test_x11(&mut state);
+    let properties = crate::xwayland::wm::Properties {
+        frameless: true,
+        frame_extents: crate::xwayland::wm::Extents {
+            left: 20,
+            right: 20,
+            top: 20,
+            bottom: 20,
+        },
+        ..crate::xwayland::wm::Properties::default()
+    };
+    let (client, id) = add_mapped_x11_window(
+        &mut event_loop,
+        &mut state,
+        10,
+        (440, 340),
+        properties,
+        None,
+    );
+    while asked_rx.try_recv().is_ok() {}
+
+    state.heard_from_x11(crate::xwayland::wm::WmEvent::ConfigureRequest {
+        window: 10,
+        x: None,
+        y: None,
+        width: Some(440),
+        height: Some(340),
+    });
+
+    let configured = asked_rx
+        .try_iter()
+        .find_map(|asked| match asked {
+            Asked::Configure {
+                window: 10,
+                geometry,
+            } => Some(geometry),
+            _ => None,
+        })
+        .expect("configure sent");
+    assert_eq!(
+        (configured.width, configured.height),
+        (440, 340),
+        "CSD ConfigureRequest must not double-add _GTK_FRAME_EXTENTS"
+    );
+    assert_eq!(
+        state.shell.window(id).expect("window").asked_size(),
+        Some(crate::geometry::Size::from((400, 300)))
+    );
+
+    client.finish(&mut event_loop, &mut state);
+}
+
+#[test]
+fn unmapping_x11_parent_clears_transient_link_and_live_modal_syncs_dialog() {
+    let (mut event_loop, mut state) = crate::shell::tests::headless_state((1280, 800), None);
+    let (_asked_rx, _keep_client) = setup_test_x11(&mut state);
+    let (parent_client, parent_id) = add_mapped_x11_window(
+        &mut event_loop,
+        &mut state,
+        20,
+        (400, 300),
+        crate::xwayland::wm::Properties::default(),
+        None,
+    );
+    state.move_to(parent_id, (300, 200).into());
+    let parent_surface = state
+        .shell
+        .window(parent_id)
+        .expect("parent")
+        .wl_surface()
+        .clone();
+    let child_props = crate::xwayland::wm::Properties {
+        transient_for: Some(20),
+        ..crate::xwayland::wm::Properties::default()
+    };
+    let (child_client, child_id) = add_mapped_x11_window(
+        &mut event_loop,
+        &mut state,
+        21,
+        (200, 120),
+        child_props,
+        Some(parent_surface),
+    );
+    state.move_to(child_id, (10, 10).into());
+    state.sync_window_capabilities(child_id);
+    assert!(!state.shell.window(child_id).expect("child").no_maximize);
+
+    // Enabling MODAL live must sync capabilities, attach over parent, and queue a frame.
+    state.heard_from_x11(crate::xwayland::wm::WmEvent::StateRequest {
+        window: 21,
+        states: crate::xwayland::wm::States::MODAL,
+        mask: crate::xwayland::wm::States::MODAL,
+    });
+    let child = state.shell.window(child_id).expect("child");
+    assert!(child.no_maximize, "live MODAL must disallow maximize");
+    assert_ne!(
+        child.location,
+        crate::geometry::Point::from((10, 10)),
+        "live MODAL must center dialog over parent via attach_dialogs"
+    );
+
+    // Unmapping parent must clear stale x11_parent and mark child orphaned.
+    state.heard_from_x11(crate::xwayland::wm::WmEvent::Unmapped(20));
+    let child = state.shell.window(child_id).expect("child");
+    assert!(
+        child.x11_parent.is_none(),
+        "unmapping X11 parent must clear child.x11_parent"
+    );
+    assert!(
+        child.orphaned,
+        "unmapping top-level X11 parent must mark child.orphaned"
+    );
+
+    child_client.finish(&mut event_loop, &mut state);
+    parent_client.finish(&mut event_loop, &mut state);
+}

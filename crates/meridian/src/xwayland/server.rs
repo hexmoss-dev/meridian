@@ -290,6 +290,15 @@ pub enum Readiness {
 }
 
 impl Server {
+    #[cfg(test)]
+    pub(crate) fn empty() -> Self {
+        Self {
+            started: None,
+            ready: None,
+            wm: None,
+        }
+    }
+
     /// Prepares Xwayland's descriptors, arguments, and Wayland connection for
     /// launching through the spawner without blocking the compositor loop.
     pub fn prepare(

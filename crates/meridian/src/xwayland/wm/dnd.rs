@@ -149,12 +149,15 @@ impl Dnd {
 
     /// Clears active drag state referencing a destroyed X11 window.
     pub fn window_destroyed(&mut self, window: XWindow) -> Option<WmEvent> {
+        let mut event = None;
         if self
             .taking
             .as_ref()
             .is_some_and(|taking| taking.source == window)
         {
             self.taking = None;
+            self.status = None;
+            event = Some(WmEvent::DragGone);
         }
         if self
             .offering
@@ -164,7 +167,7 @@ impl Dnd {
             self.offering = None;
             return Some(WmEvent::DragTargetGone);
         }
-        None
+        event
     }
 
     /// Shows the drop window above every other, or hides it.
@@ -684,3 +687,6 @@ fn send(
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
