@@ -307,19 +307,24 @@ struct FakeMmState {
     operator_code: String,
     operator_name: String,
     sim_reads: usize,
+    get_objects_calls: usize,
+    get_objects_delay_ms: u64,
 }
 
 struct FakeObjectManager(std::sync::Arc<std::sync::Mutex<FakeMmState>>);
 
 #[zbus::interface(name = "org.freedesktop.DBus.ObjectManager")]
 impl FakeObjectManager {
-    fn get_managed_objects(&self) -> Objects {
-        let state = self.0.lock().expect("lock state");
-        let (modem_state, lock) = if state.locked {
-            (3i32, 2u32)
-        } else {
-            (11i32, 1u32)
+    async fn get_managed_objects(&self) -> Objects {
+        let (delay_ms, locked, signal) = {
+            let mut state = self.0.lock().expect("lock state");
+            state.get_objects_calls += 1;
+            (state.get_objects_delay_ms, state.locked, state.signal)
         };
+        if delay_ms > 0 {
+            async_io::Timer::after(Duration::from_millis(delay_ms)).await;
+        }
+        let (modem_state, lock) = if locked { (3i32, 2u32) } else { (11i32, 1u32) };
         [object(
             "/org/freedesktop/ModemManager1/Modem/0",
             &[
@@ -327,7 +332,7 @@ impl FakeObjectManager {
                     MODEM,
                     &[
                         ("State", owned(modem_state)),
-                        ("SignalQuality", owned((state.signal, true))),
+                        ("SignalQuality", owned((signal, true))),
                         ("UnlockRequired", owned(lock)),
                         ("Sim", path("/org/freedesktop/ModemManager1/SIM/0")),
                     ],
@@ -454,6 +459,8 @@ fn sim_cache_refreshes_on_pin_unlock_and_sim_property_signal() {
         operator_code: String::new(),
         operator_name: String::new(),
         sim_reads: 0,
+        get_objects_calls: 0,
+        get_objects_delay_ms: 0,
     }));
     async_io::block_on(async {
         let server = start_fake_mm(&bus.address, &state).await;
@@ -512,6 +519,108 @@ fn sim_cache_refreshes_on_pin_unlock_and_sim_property_signal() {
         assert_eq!(
             renamed[0].sim.as_ref().expect("renamed sim").operator,
             "Carrier Plus"
+        );
+    });
+}
+
+#[test]
+fn rapid_signals_do_not_cancel_in_flight_read_and_bearer_signals_are_ignored() {
+    use std::sync::{Arc, Mutex};
+
+    let bus = TestBus::start();
+    let state = Arc::new(Mutex::new(FakeMmState {
+        locked: false,
+        signal: 40,
+        iccid: "8949000000000000001".to_owned(),
+        operator_code: "26201".to_owned(),
+        operator_name: "Home Mobile".to_owned(),
+        sim_reads: 0,
+        get_objects_calls: 0,
+        get_objects_delay_ms: 0,
+    }));
+    async_io::block_on(async {
+        let server = start_fake_mm(&bus.address, &state).await;
+        let client = zbus::connection::Builder::address(bus.address.as_str())
+            .expect("client builder")
+            .build()
+            .await
+            .expect("client connect");
+        let mut changes = follow(&client).await.expect("follow");
+
+        let initial = next_modems(&mut changes).await;
+        assert_eq!(initial[0].signal, 40);
+
+        {
+            let mut guard = state.lock().expect("lock state");
+            guard.get_objects_calls = 0;
+            guard.get_objects_delay_ms = 120;
+            guard.signal = 65;
+        }
+        let modem_iface = server
+            .object_server()
+            .interface::<_, FakeModem>("/org/freedesktop/ModemManager1/Modem/0")
+            .await
+            .expect("modem iface");
+        modem_iface
+            .get()
+            .await
+            .signal_quality_changed(modem_iface.signal_emitter())
+            .await
+            .expect("emit initial signal");
+
+        let emit_burst = async {
+            for level in [70_u32, 75, 85] {
+                async_io::Timer::after(Duration::from_millis(25)).await;
+                state.lock().expect("lock state").signal = level;
+                modem_iface
+                    .get()
+                    .await
+                    .signal_quality_changed(modem_iface.signal_emitter())
+                    .await
+                    .expect("emit burst signal");
+            }
+        };
+        let (first, ()) = futures_util::future::join(next_modems(&mut changes), emit_burst).await;
+        let calls_after_first = state.lock().expect("lock state").get_objects_calls;
+        assert_eq!(
+            calls_after_first, 1,
+            "in-flight read should finish without cancelling on burst signals"
+        );
+        assert_eq!(first[0].signal, 65);
+
+        let settled = next_modems(&mut changes).await;
+        assert_eq!(settled[0].signal, 85);
+        assert_eq!(state.lock().expect("lock state").get_objects_calls, 2);
+
+        let calls_before_bearer = state.lock().expect("lock state").get_objects_calls;
+        let empty_changed: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+        let empty_invalidated: Vec<&str> = Vec::new();
+        server
+            .emit_signal(
+                None::<&str>,
+                "/org/freedesktop/ModemManager1/Bearer/0",
+                meridian_loop::bus::PROPERTIES,
+                "PropertiesChanged",
+                &(
+                    "org.freedesktop.ModemManager1.Bearer",
+                    empty_changed,
+                    empty_invalidated,
+                ),
+            )
+            .await
+            .expect("emit bearer signal");
+        let wait = pin!(changes.next());
+        let timeout = pin!(async_io::Timer::after(Duration::from_millis(120)));
+        assert!(
+            matches!(
+                futures_util::future::select(wait, timeout).await,
+                Either::Right(_)
+            ),
+            "bearer PropertiesChanged should not wake modem stream"
+        );
+        assert_eq!(
+            state.lock().expect("lock state").get_objects_calls,
+            calls_before_bearer
         );
     });
 }
