@@ -91,10 +91,27 @@ fn write_notes(path: &Path, text: &str) -> io::Result<()> {
 }
 // ANCHOR_END: storage
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StorageError {
+    Read(String),
+    Write(String),
+}
+
+impl std::fmt::Display for StorageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(detail) => write!(f, "read failed: {detail}"),
+            Self::Write(detail) => write!(f, "write failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
 #[derive(Debug, Clone)]
 enum Message {
-    Loaded(Result<Vec<Note>, String>),
-    Saved(Result<(), String>),
+    Loaded(Result<Vec<Note>, StorageError>),
+    Saved(Result<(), StorageError>),
     Select(u64),
     NewNote,
     SearchChanged(String),
@@ -120,7 +137,7 @@ struct NotesApp {
     selected: Option<u64>,
     query: String,
     removed: Option<(usize, Note)>,
-    error: Option<String>,
+    error: Option<StorageError>,
     loaded: bool,
     saving: Option<Task>,
     _loading: Option<Task>,
@@ -131,7 +148,7 @@ impl NotesApp {
         let file = notes_file(folder);
         let path = file.clone();
         let loading = sender.spawn(async move {
-            let result = read_notes(&path).map_err(|err| err.to_string());
+            let result = read_notes(&path).map_err(|err| StorageError::Read(err.to_string()));
             Message::Loaded(result)
         });
         let prefs = settings.get();
@@ -157,7 +174,8 @@ impl NotesApp {
         let path = self.file.clone();
         let text = encode(&self.notes);
         self.saving = Some(self.sender.spawn(async move {
-            let result = write_notes(&path, &text).map_err(|err| err.to_string());
+            let result =
+                write_notes(&path, &text).map_err(|err| StorageError::Write(err.to_string()));
             Message::Saved(result)
         }));
     }
@@ -230,7 +248,7 @@ impl NotesApp {
     }
 
     fn editor(&self) -> Page<Message> {
-        let banner_view = self.error.as_deref().map(|err| {
+        let banner_view = self.error.as_ref().map(|err| {
             banner(format!("Could not access notes file: {err}"))
                 .warning()
                 .on_dismiss(Message::DismissError)
