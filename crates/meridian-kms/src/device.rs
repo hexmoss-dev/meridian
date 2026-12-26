@@ -3,7 +3,8 @@
 
 use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
-    sync::{Arc, OnceLock},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -51,7 +52,7 @@ pub struct Caps {
 pub struct Device {
     card: Arc<Card>,
     gbm: Option<Arc<gbm::Device<Arc<Card>>>>,
-    imports: Arc<OnceLock<Arc<Card>>>,
+    imports: Arc<Mutex<Option<Arc<Card>>>>,
     caps: Caps,
 }
 
@@ -71,6 +72,19 @@ impl Device {
     /// # Errors
     /// When the driver has no atomic mode setting.
     pub fn new(fd: OwnedFd) -> Result<Self, KmsError> {
+        Self::from_fds(fd, None)
+    }
+
+    /// Takes `fd` for mode setting and `import_fd`, an independent card node
+    /// descriptor used to import dmabufs without reopening `/proc/self/fd`.
+    ///
+    /// # Errors
+    /// When the driver has no atomic mode setting.
+    pub fn with_import_fd(fd: OwnedFd, import_fd: OwnedFd) -> Result<Self, KmsError> {
+        Self::from_fds(fd, Some(import_fd))
+    }
+
+    fn from_fds(fd: OwnedFd, import_fd: Option<OwnedFd>) -> Result<Self, KmsError> {
         let card = Card(fd);
         card.set_client_capability(ClientCapability::UniversalPlanes, true)
             .map_err(|error| KmsError::Call("listing every plane", error))?;
@@ -103,10 +117,11 @@ impl Device {
         let gbm = gbm::Device::new(Arc::clone(&card))
             .inspect_err(|error| tracing::warn!("nothing allocates on the card: {error}"))
             .ok();
+        let imports = import_fd.map(|fd| Arc::new(Card(fd)));
         Ok(Self {
             card,
             gbm: gbm.map(Arc::new),
-            imports: Arc::default(),
+            imports: Arc::new(Mutex::new(imports)),
             caps,
         })
     }
@@ -115,19 +130,23 @@ impl Device {
         &self.card
     }
 
-    pub(crate) fn importing(&self) -> Result<&Arc<Card>, KmsError> {
-        if let Some(card) = self.imports.get() {
-            return Ok(card);
-        }
-        let path = format!("/proc/self/fd/{}", self.card.as_fd().as_raw_fd());
-        let file = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open(path)
-            .map_err(|error| KmsError::Call("opening the card again", error))?;
-        Ok(self
+    pub(crate) fn lock_imports(&self) -> Result<ImportGuard<'_>, KmsError> {
+        let mut guard = self
             .imports
-            .get_or_init(|| Arc::new(Card(OwnedFd::from(file)))))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let card = if let Some(card) = guard.as_ref() {
+            Arc::clone(card)
+        } else {
+            let path = format!("/proc/self/fd/{}", self.card.as_fd().as_raw_fd());
+            let opened = open_import_card(Path::new(&path), &self.card)?;
+            *guard = Some(Arc::clone(&opened));
+            opened
+        };
+        Ok(ImportGuard {
+            _guard: guard,
+            card,
+        })
     }
 
     /// Where the buffers displays scan out are made for the GPU to draw
@@ -356,3 +375,33 @@ impl Drop for Blob {
         }
     }
 }
+
+pub(crate) struct ImportGuard<'a> {
+    _guard: MutexGuard<'a, Option<Arc<Card>>>,
+    pub(crate) card: Arc<Card>,
+}
+
+fn open_import_card(path: &Path, fallback: &Arc<Card>) -> Result<Arc<Card>, KmsError> {
+    open_import_card_with(fallback, || {
+        std::fs::File::options().read(true).write(true).open(path)
+    })
+}
+
+fn open_import_card_with(
+    fallback: &Arc<Card>,
+    open: impl FnOnce() -> std::io::Result<std::fs::File>,
+) -> Result<Arc<Card>, KmsError> {
+    match open() {
+        Ok(file) => Ok(Arc::new(Card(OwnedFd::from(file)))),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            tracing::debug!(
+                "re-opening the card for dmabuf imports was denied; sharing the card fd"
+            );
+            Ok(Arc::clone(fallback))
+        }
+        Err(error) => Err(KmsError::Call("opening the card again", error)),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -268,3 +268,70 @@ fn the_formats_a_plane_flips_to_at_once_are_among_those_it_shows() {
         }
     }
 }
+
+#[test]
+fn concurrent_framebuffer_imports_do_not_race_on_gem_handles() {
+    let (device, _) = device();
+    let swapchain = Swapchain::new(&device, (320, 200), XR24, None)
+        .expect("buffers made to stand for a client's");
+    let exported = swapchain.slot(0).planes().expect("exported");
+    let modifier = swapchain.format().modifier;
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let device = device.clone();
+            let exported = &exported;
+            handles.push(scope.spawn(move || {
+                let planes: Vec<DmabufPlane<'_>> = exported
+                    .iter()
+                    .map(|plane| DmabufPlane {
+                        fd: plane.fd.as_fd(),
+                        offset: plane.offset,
+                        stride: plane.stride,
+                    })
+                    .collect();
+                for _ in 0..300 {
+                    let fb = device
+                        .framebuffer((320, 200), XR24, modifier, &planes)
+                        .expect("concurrent framebuffer import must not race on GEM handles");
+                    drop(fb);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker thread");
+        }
+    });
+}
+
+#[test]
+fn device_with_explicit_import_fd_imports_framebuffers() {
+    let path = card_path();
+    let primary = File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("primary card");
+    let import = File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("import card");
+    let device = Device::with_import_fd(OwnedFd::from(primary), OwnedFd::from(import))
+        .expect("device with import fd");
+    let swapchain = Swapchain::new(&device, (160, 120), XR24, None).expect("swapchain");
+    let exported = swapchain.slot(0).planes().expect("exported");
+    let planes: Vec<DmabufPlane<'_>> = exported
+        .iter()
+        .map(|plane| DmabufPlane {
+            fd: plane.fd.as_fd(),
+            offset: plane.offset,
+            stride: plane.stride,
+        })
+        .collect();
+    let fb = device
+        .framebuffer((160, 120), XR24, swapchain.format().modifier, &planes)
+        .expect("framebuffer via explicit import fd");
+    assert!(device.card().get_framebuffer(fb.handle()).is_ok());
+}
