@@ -295,6 +295,11 @@ pub fn write(header: &Header, master: &[u8; KEY_LEN], contents: &Contents) -> Ve
     file
 }
 
+/// Serialized bytes contributed by `item` across the file's index and body.
+pub fn item_len(item: &Item) -> usize {
+    8 + item.attributes.len() * crypto::DIGEST_LEN + item_body_len(item)
+}
+
 /// How long the file `write` makes of a keyring labeled `label` holding
 /// `contents` is.
 pub fn file_len(label: &str, contents: &Contents) -> usize {
@@ -323,25 +328,23 @@ fn put_string(put: &mut impl FnMut(&[u8]), bytes: &[u8]) {
     put(bytes);
 }
 
-fn body_len(contents: &Contents) -> usize {
+fn item_body_len(item: &Item) -> usize {
     let string = |text: &str| 4 + text.len();
-    8 + contents
-        .items
-        .iter()
-        .map(|item| {
-            4 + string(&item.label)
-                + 16
-                + 4
-                + item
-                    .attributes
-                    .iter()
-                    .map(|(name, value)| string(name) + string(value))
-                    .sum::<usize>()
-                + string(&item.content_type)
-                + 4
-                + item.secret.len()
-        })
-        .sum::<usize>()
+    4 + string(&item.label)
+        + 16
+        + 4
+        + item
+            .attributes
+            .iter()
+            .map(|(name, value)| string(name) + string(value))
+            .sum::<usize>()
+        + string(&item.content_type)
+        + 4
+        + item.secret.len()
+}
+
+fn body_len(contents: &Contents) -> usize {
+    8 + contents.items.iter().map(item_body_len).sum::<usize>()
 }
 
 /// Lengths are bounded well below u32 by the limits above.

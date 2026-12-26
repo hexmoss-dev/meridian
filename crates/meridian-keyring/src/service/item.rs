@@ -7,11 +7,16 @@ use zbus::zvariant::{self, OwnedObjectPath, OwnedValue, Value};
 
 use super::{
     APP_ATTRIBUTE, Answer, COLLECTION, Call, ChangeError, Daemon, FAILED, INVALID_ARGS, IS_LOCKED,
-    ITEM, NO_SUCH_OBJECT, Refusal, Return, SERVICE, Target, UNKNOWN_METHOD, access_denied,
+    ITEM, LIMITS_EXCEEDED, NO_SUCH_OBJECT, Refusal, Return, SERVICE, Target, UNKNOWN_METHOD,
+    access_denied,
     collection::{collection_path, item_path, object_path, object_paths},
     no_such_object,
     session::own_session,
 };
+
+// Caps total secret bytes encoded in one GetSecrets response so repeated or
+// bulk requests cannot exhaust CPU or memory on the main loop.
+const MAX_GET_SECRETS_BYTES: usize = 16 * 1024 * 1024;
 use crate::{
     crypto::Sealed,
     keyring::{self, Attributes, Draft, Keyring, KeyringError},
@@ -111,16 +116,47 @@ impl Daemon {
         let sessions = self.sessions.borrow();
         let session = own_session(&sessions, sender, session)?;
         let mut secrets: HashMap<OwnedObjectPath, Secret> = HashMap::new();
+        let mut total_bytes: usize = 0;
         for path in items {
-            if let Some(Target::Item(id, number)) = self.resolve(path.as_str())
-                && app_id.is_none_or(|app| self.item_owned_by(&id, number, app))
-                && let Some(Some(secret)) = self.with_keyring(&id, |keyring| {
-                    keyring
-                        .item(number)
-                        .map(|item| session.encode(&item.secret.reveal(), &item.content_type))
+            if secrets.contains_key(path) {
+                continue;
+            }
+            let Some(Target::Item(id, number)) = self.resolve(path.as_str()) else {
+                continue;
+            };
+            if !app_id.is_none_or(|app| self.item_owned_by(&id, number, app)) {
+                continue;
+            }
+            let Some(secret_len) = self
+                .with_keyring(&id, |keyring| {
+                    keyring.item(number).map(|item| item.secret.len())
                 })
-            {
-                secrets.insert(path.clone(), secret);
+                .flatten()
+            else {
+                continue;
+            };
+            total_bytes = total_bytes.saturating_add(secret_len);
+            if total_bytes > MAX_GET_SECRETS_BYTES {
+                return Err(Refusal::new(
+                    LIMITS_EXCEEDED,
+                    format!("GetSecrets response exceeds {MAX_GET_SECRETS_BYTES} bytes"),
+                ));
+            }
+            let encoded = self
+                .with_keyring(&id, |keyring| {
+                    keyring.item(number).map(|item| {
+                        let plain = item
+                            .secret
+                            .try_reveal()
+                            .map_err(|error| Refusal::new(FAILED, error.to_string()))?;
+                        session
+                            .encode(&plain, &item.content_type)
+                            .map_err(|error| Refusal::new(FAILED, error.to_string()))
+                    })
+                })
+                .flatten();
+            if let Some(encoded) = encoded {
+                secrets.insert(path.clone(), encoded?);
             }
         }
         Ok(Return::with((secrets,)))
@@ -214,12 +250,18 @@ impl Daemon {
                 let session = own_session(&sessions, sender, session.as_str())?;
                 let secret = self
                     .with_keyring(&id, |keyring| {
-                        keyring
-                            .item(number)
-                            .map(|item| session.encode(&item.secret.reveal(), &item.content_type))
+                        keyring.item(number).map(|item| {
+                            let plain = item
+                                .secret
+                                .try_reveal()
+                                .map_err(|error| Refusal::new(FAILED, error.to_string()))?;
+                            session
+                                .encode(&plain, &item.content_type)
+                                .map_err(|error| Refusal::new(FAILED, error.to_string()))
+                        })
                     })
                     .flatten()
-                    .ok_or_else(|| no_such_object(path))?;
+                    .ok_or_else(|| no_such_object(path))??;
                 Ok(Return::with((secret,)))
             }
             "SetSecret" => {

@@ -62,7 +62,12 @@ pub const DEFAULT_ALIAS: &str = "default";
 pub const LOGIN_ID: &str = "login";
 
 const MAX_SESSIONS: usize = 64;
+// Caps total open Secret Service sessions across all callers to bound locked
+// session key pages.
+const MAX_TOTAL_SESSIONS: usize = 256;
 const MAX_PROMPTS: usize = 16;
+// Caps total pending prompts across all callers to bound bus objects.
+const MAX_TOTAL_PROMPTS: usize = 64;
 const MAX_PENDING_CALLS: usize = 64;
 /// Attribute tagging items owned by a sandboxed app on `org.freedesktop.secrets`.
 pub const APP_ATTRIBUTE: &str = "org.hexmoss.meridian.app_id";
@@ -189,6 +194,8 @@ pub enum ChangeError {
     SetAside(#[source] std::io::Error),
     #[error("the key derivation did not finish")]
     Derivation,
+    #[error("too many key derivations are running")]
+    Busy,
     #[error("the keyring {0} is locked")]
     Locked(String),
     #[error("the keyring {0} is gone")]
@@ -259,6 +266,7 @@ pub struct Daemon {
     pub(crate) control_turn: futures_util::lock::Mutex<()>,
     aliases: RefCell<Vec<(String, String)>>,
     sessions: RefCell<Vec<Session>>,
+    opening_sessions: RefCell<Vec<Rc<session::OpeningSession>>>,
     pub prompts: RefCell<Vec<Rc<Prompt>>>,
     next: Cell<u64>,
     exported: RefCell<BTreeMap<String, &'static str>>,
@@ -300,6 +308,7 @@ impl Daemon {
             control_turn: futures_util::lock::Mutex::new(()),
             aliases: RefCell::new(aliases),
             sessions: RefCell::default(),
+            opening_sessions: RefCell::default(),
             prompts: RefCell::default(),
             next: Cell::new(1),
             exported: RefCell::default(),
@@ -523,7 +532,7 @@ impl Daemon {
         match call.member {
             "OpenSession" => {
                 let (algorithm, input) = call.args::<(String, OwnedValue)>()?;
-                self.open_session(sender, &algorithm, &input)
+                self.open_session(sender, &algorithm, &input, call.message)
             }
             "CreateCollection" => {
                 if app_id.is_some() {

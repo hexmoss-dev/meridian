@@ -14,6 +14,12 @@ use crate::{
 
 pub type Attributes = BTreeMap<String, String>;
 
+// Bounds total serialized size of the in-memory session collection to cap RAM use.
+pub const MAX_SESSION_BYTES: usize = 16 * 1024 * 1024;
+// Caps serialized bytes one sandboxed app may store in a keyring so a single
+// app cannot fill the shared 64 MiB keyring ceiling.
+pub const MAX_APP_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Debug, thiserror::Error)]
 pub enum KeyringError {
     #[error("the keyring is locked")]
@@ -337,6 +343,7 @@ impl Keyring {
                 .position(|item| item.attributes == draft.attributes)
         {
             let item = &contents.items[at];
+            let app_id = draft.attributes.get(crate::service::APP_ATTRIBUTE).cloned();
             let replaced = Item {
                 id: item.id,
                 label: draft.label,
@@ -347,7 +354,8 @@ impl Keyring {
                 secret: draft.secret,
             };
             let before = std::mem::replace(&mut contents.items[at], replaced);
-            if let Err(error) = check_room(kept, &opened.header.label, contents) {
+            if let Err(error) = check_room(kept, &opened.header.label, contents, app_id.as_deref())
+            {
                 contents.items[at] = before;
                 return Err(error);
             }
@@ -358,6 +366,7 @@ impl Keyring {
             return Err(KeyringError::Full);
         }
         let id = contents.next_id;
+        let app_id = draft.attributes.get(crate::service::APP_ATTRIBUTE).cloned();
         contents.items.push(Item {
             id,
             label: draft.label,
@@ -367,7 +376,7 @@ impl Keyring {
             content_type: draft.content_type,
             secret: draft.secret,
         });
-        if let Err(error) = check_room(kept, &opened.header.label, contents) {
+        if let Err(error) = check_room(kept, &opened.header.label, contents, app_id.as_deref()) {
             contents.items.pop();
             return Err(error);
         }
@@ -403,7 +412,11 @@ impl Keyring {
             .ok_or(KeyringError::NoSuchItem(id))?;
         let before = contents.items[at].clone();
         change(&mut contents.items[at]);
-        if let Err(error) = check_room(kept, &opened.header.label, contents) {
+        let app_id = contents.items[at]
+            .attributes
+            .get(crate::service::APP_ATTRIBUTE)
+            .cloned();
+        if let Err(error) = check_room(kept, &opened.header.label, contents, app_id.as_deref()) {
             contents.items[at] = before;
             return Err(error);
         }
@@ -417,7 +430,7 @@ impl Keyring {
         check_label(&label)?;
         let kept = self.file.is_some();
         let opened = self.opened_mut()?;
-        check_room(kept, &label, &opened.contents)?;
+        check_room(kept, &label, &opened.contents, None)?;
         opened.header.label = label;
         opened.header.modified = now();
         Ok(())
@@ -518,11 +531,37 @@ pub fn open(file: &Path, password: &[u8]) -> Result<(Opened, bool), KeyringError
     Ok((opened, weak))
 }
 
-/// Holds a keyring kept in a file to what the file can hold, so that it
-/// always reads back; the session collection is kept in memory only.
-fn check_room(kept: bool, label: &str, contents: &Contents) -> Result<(), KeyringError> {
-    if kept && format::file_len(label, contents) > format::MAX_FILE {
+/// Holds persisted keyrings to `MAX_FILE`, the in-memory session collection
+/// to `MAX_SESSION_BYTES`, and any sandboxed application to `MAX_APP_BYTES`.
+fn check_room(
+    kept: bool,
+    label: &str,
+    contents: &Contents,
+    app_id: Option<&str>,
+) -> Result<(), KeyringError> {
+    let limit = if kept {
+        format::MAX_FILE
+    } else {
+        MAX_SESSION_BYTES
+    };
+    if format::file_len(label, contents) > limit {
         return Err(KeyringError::TooLarge("the keyring"));
+    }
+    if let Some(app_id) = app_id {
+        let used: usize = contents
+            .items
+            .iter()
+            .filter(|item| {
+                item.attributes
+                    .get(crate::service::APP_ATTRIBUTE)
+                    .map(String::as_str)
+                    == Some(app_id)
+            })
+            .map(format::item_len)
+            .sum();
+        if used > MAX_APP_BYTES {
+            return Err(KeyringError::TooLarge("the application's keyring quota"));
+        }
     }
     Ok(())
 }

@@ -44,7 +44,7 @@ pub enum SessionError {
     #[error("the session's input is not what {0} takes")]
     Input(&'static str),
     #[error(transparent)]
-    Peer(#[from] dh::BadPeer),
+    Peer(#[from] dh::DhError),
     #[error("the secret is for another session")]
     OtherSession,
     #[error("the secret or its content type is over its bound")]
@@ -62,6 +62,46 @@ pub fn owned<'a>(value: impl Into<Value<'a>>) -> OwnedValue {
 }
 
 impl Session {
+    /// Opens a plain (unencrypted) session.
+    pub fn open_plain(sender: String, path: String) -> (Self, OwnedValue) {
+        (
+            Self {
+                sender,
+                path,
+                key: None,
+            },
+            owned(""),
+        )
+    }
+
+    /// Extracts the client public key bytes from a `DH_AES` `OpenSession` input.
+    pub fn dh_peer_bytes(input: &Value<'_>) -> Result<Vec<u8>, SessionError> {
+        input
+            .try_clone()
+            .ok()
+            .and_then(|input| Vec::<u8>::try_from(input).ok())
+            .ok_or(SessionError::Input(DH_AES))
+    }
+
+    /// Opens a Diffie-Hellman AES session with `peer`'s public key bytes.
+    pub fn open_dh(
+        sender: String,
+        path: String,
+        peer: &[u8],
+    ) -> Result<(Self, OwnedValue), SessionError> {
+        let pair = Modp1024::generate(MODP_1024);
+        let shared = pair.shared(peer)?;
+        let key = dh::aes_key(&shared)?;
+        Ok((
+            Self {
+                sender,
+                path,
+                key: Some(key),
+            },
+            owned(pair.public()),
+        ))
+    }
+
     /// Opens a session with `algorithm`, `input` being what the client's
     /// variant held; what to answer the client with goes back with it.
     pub fn open(
@@ -71,52 +111,31 @@ impl Session {
         input: &Value<'_>,
     ) -> Result<(Self, OwnedValue), SessionError> {
         match algorithm {
-            PLAIN => Ok((
-                Self {
-                    sender,
-                    path,
-                    key: None,
-                },
-                owned(""),
-            )),
+            PLAIN => Ok(Self::open_plain(sender, path)),
             DH_AES => {
-                let peer = input
-                    .try_clone()
-                    .ok()
-                    .and_then(|input| Vec::<u8>::try_from(input).ok())
-                    .ok_or(SessionError::Input(DH_AES))?;
-                let pair = Modp1024::generate(MODP_1024);
-                let shared = pair.shared(&peer)?;
-                let key = dh::aes_key(&shared);
-                Ok((
-                    Self {
-                        sender,
-                        path,
-                        key: Some(key),
-                    },
-                    owned(pair.public()),
-                ))
+                let peer = Self::dh_peer_bytes(input)?;
+                Self::open_dh(sender, path, &peer)
             }
             other => Err(SessionError::Algorithm(other.to_owned())),
         }
     }
 
     /// `secret` as the Secret Service sends it.
-    pub fn encode(&self, secret: &[u8], content_type: &str) -> Secret {
+    pub fn encode(&self, secret: &[u8], content_type: &str) -> Result<Secret, SessionError> {
         let (parameters, value) = match &self.key {
             None => (Vec::new(), secret.to_vec()),
             Some(key) => {
-                let (iv, ciphertext) = dh::encrypt(key, secret);
+                let (iv, ciphertext) = dh::encrypt(key, secret)?;
                 (iv.to_vec(), ciphertext)
             }
         };
-        Secret {
+        Ok(Secret {
             session: OwnedObjectPath::try_from(self.path.as_str())
                 .expect("session paths are valid"),
             parameters,
             value,
             content_type: content_type.to_owned(),
-        }
+        })
     }
 
     /// The secret and content type in `encoded`, which must be for this

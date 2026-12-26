@@ -3,6 +3,8 @@
 //! AES-128-CBC both then encrypt secrets with. Constant time in the
 //! private key, through crypto-bigint.
 
+use std::io;
+
 use aes::Aes128;
 use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use crypto_bigint::{
@@ -32,11 +34,14 @@ pub const MODP_1536: &str = "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1290
 pub const AES_KEY_LEN: usize = 16;
 pub const IV_LEN: usize = 16;
 
-/// A public key from the other side that is no key: 0, 1, p - 1 or
-/// beyond the group.
+/// Why Diffie-Hellman key agreement did not produce a shared secret.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-#[error("the peer's public key is not in the group")]
-pub struct BadPeer;
+pub enum DhError {
+    #[error("the peer's public key is not in the group")]
+    BadPeer,
+    #[error("cannot allocate locked memory for key agreement")]
+    Memory,
+}
 
 /// Ciphertext that does not decrypt to padded plaintext.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -90,7 +95,7 @@ impl<const LIMBS: usize> KeyPair<LIMBS> {
 
     /// The shared secret with the peer whose public key is `peer`, big
     /// endian and as long as the prime.
-    pub fn shared(&self, peer: &[u8]) -> Result<Locked, BadPeer> {
+    pub fn shared(&self, peer: &[u8]) -> Result<Locked, DhError> {
         let width = Uint::<LIMBS>::BYTES;
         let start = peer
             .iter()
@@ -98,7 +103,7 @@ impl<const LIMBS: usize> KeyPair<LIMBS> {
             .unwrap_or(peer.len());
         let peer = &peer[start..];
         if peer.len() > width {
-            return Err(BadPeer);
+            return Err(DhError::BadPeer);
         }
         let mut padded = vec![0; width];
         padded[width - peer.len()..].copy_from_slice(peer);
@@ -106,7 +111,7 @@ impl<const LIMBS: usize> KeyPair<LIMBS> {
         let prime = self.params.modulus().get();
         let one = Uint::<LIMBS>::ONE;
         if peer <= one || peer >= prime.wrapping_sub(&one) {
-            return Err(BadPeer);
+            return Err(DhError::BadPeer);
         }
         let shared = Zeroizing::new(
             FixedMontyForm::new(&peer, &self.params)
@@ -114,35 +119,38 @@ impl<const LIMBS: usize> KeyPair<LIMBS> {
                 .retrieve(),
         );
         let mut bytes = shared.to_be_bytes();
-        let locked = Locked::from_slice(bytes.as_ref());
+        let locked = Locked::try_from_slice(bytes.as_ref()).map_err(|_| DhError::Memory);
         bytes.as_mut().zeroize();
-        Ok(locked)
+        locked
     }
 }
 
 /// The AES key both sides take from their shared secret: HKDF-SHA256, no
 /// salt, no info.
-pub fn aes_key(shared: &[u8]) -> Locked {
-    let mut key = Locked::new(AES_KEY_LEN);
+pub fn aes_key(shared: &[u8]) -> io::Result<Locked> {
+    let mut key = Locked::try_new(AES_KEY_LEN)?;
     Hkdf::<Sha256>::new(None, shared)
         .expand(&[], &mut key)
         .expect("16 bytes are within HKDF's length");
-    key
+    Ok(key)
 }
 
 /// `plaintext` encrypted under `key` with a fresh IV: the IV and the
 /// ciphertext.
-pub fn encrypt(key: &[u8], plaintext: &[u8]) -> ([u8; IV_LEN], Vec<u8>) {
+pub fn encrypt(key: &[u8], plaintext: &[u8]) -> io::Result<([u8; IV_LEN], Vec<u8>)> {
     let iv: [u8; IV_LEN] = crypto::random();
-    let padded = (plaintext.len() / 16 + 1) * 16;
-    let mut buffer = Locked::new(padded);
+    let padded = (plaintext.len() / 16)
+        .checked_add(1)
+        .and_then(|blocks| blocks.checked_mul(16))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "plaintext length overflows"))?;
+    let mut buffer = Locked::try_new(padded)?;
     buffer[..plaintext.len()].copy_from_slice(plaintext);
     let ciphertext = cbc::Encryptor::<Aes128>::new_from_slices(key, &iv)
         .expect("a 16 byte key and IV")
         .encrypt_padded::<Pkcs7>(&mut buffer, plaintext.len())
         .expect("the buffer has room for the padding")
         .to_vec();
-    (iv, ciphertext)
+    Ok((iv, ciphertext))
 }
 
 pub fn decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Locked, BadCiphertext> {
