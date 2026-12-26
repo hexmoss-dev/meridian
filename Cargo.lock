@@ -2849,6 +2849,7 @@ dependencies = [
  "meridian-dirs",
  "meridian-icons",
  "meridian-loop",
+ "rustix 1.1.6",
  "tracing",
 ]
 
