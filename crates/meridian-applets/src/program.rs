@@ -243,17 +243,19 @@ impl Manifest {
 /// that approving a folder or a commit approves what runs.
 fn inside(folder: &Path, exec: &str) -> Option<PathBuf> {
     let relative = Path::new(exec);
-    if !relative
-        .components()
-        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    if relative.components().next().is_none()
+        || !relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
     {
         return None;
     }
     let exec = folder.join(relative);
     match exec.canonicalize() {
-        Ok(real) => real
-            .starts_with(folder.canonicalize().ok()?)
-            .then_some(exec),
+        Ok(real) => {
+            let folder_canon = folder.canonicalize().ok()?;
+            (real != folder_canon && real.starts_with(&folder_canon)).then_some(exec)
+        }
         // Not there: it fails to start, saying so.
         Err(_) if exec.symlink_metadata().is_err() => Some(exec),
         Err(_) => None,
@@ -266,6 +268,9 @@ fn inside(folder: &Path, exec: &str) -> Option<PathBuf> {
 /// theme, or a picture by its absolute path. None for a relative path to
 /// no file in the folder.
 fn icon_in(folder: &Path, icon: String) -> Option<String> {
+    if icon.trim().is_empty() {
+        return None;
+    }
     if Path::new(&icon).is_absolute() {
         return Some(icon);
     }

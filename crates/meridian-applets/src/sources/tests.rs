@@ -445,3 +445,27 @@ fn local_repository_classification_matches_only_local_locations() {
         assert!(!is_local_repository(location), "{location}");
     }
 }
+
+#[test]
+fn git_with_limit_rejects_oversized_stdout() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let origin = folder.path().join("origin");
+    std::fs::create_dir(&origin).expect("the origin");
+    run(&origin, &["init", "--quiet"]);
+    commit(&origin, "First");
+    std::fs::write(origin.join("large.txt"), "x".repeat(4096)).expect("large file");
+    run(&origin, &["add", "large.txt"]);
+    run(&origin, &["commit", "--quiet", "-m", "Large"]);
+
+    let error = zbus::block_on(git_with_limit(
+        Some(&origin),
+        Transport::None,
+        &["diff".as_ref(), "HEAD~1".as_ref(), "HEAD".as_ref()],
+        512,
+    ))
+    .expect_err("oversized git stdout must be rejected");
+    assert!(
+        error.to_string().contains("512"),
+        "expected size limit error, got: {error}"
+    );
+}
