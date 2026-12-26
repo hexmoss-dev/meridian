@@ -22,7 +22,7 @@ use pipewire::{
 };
 
 use super::{
-    Notice, Output, PLAYING, POSITIONS, RECORDING, SCREENCAST, SINK, SOURCE, Sound, Stream,
+    DUPLEX, Notice, Output, PLAYING, POSITIONS, RECORDING, SCREENCAST, SINK, SOURCE, Sound, Stream,
     UNKNOWN_APP, VIDEO_SOURCE, Watched,
     call::{
         CallSnapshot, ClientFacts, HfpTracker, call_clients_in, has_recording_stream_in,
@@ -68,10 +68,12 @@ pub(super) struct ClientEntry {
     pub(super) pulse_proxy: bool,
 }
 
+type VolumeKey = (u32, Option<u32>);
+
 pub(super) enum PendingSync {
     DeviceEnum(u32, ParamType),
-    VolumeSet(u32, u64),
-    VolumeConfirmed(u32, u64),
+    VolumeSet(VolumeKey, u64),
+    VolumeConfirmed(VolumeKey, u64),
 }
 
 #[derive(Default)]
@@ -82,7 +84,7 @@ pub(super) struct Graph {
     pub(super) clients: HashMap<u32, ClientEntry>,
     pub(super) links: HashMap<u32, (u32, u32)>,
     pub(super) pending_syncs: Vec<(AsyncSeq, PendingSync)>,
-    pub(super) staged_volumes: HashMap<u32, (u64, Volume)>,
+    pub(super) staged_volumes: HashMap<VolumeKey, (u64, Volume)>,
     pub(super) next_stage: u64,
     pub(super) made: Rc<RefCell<Vec<StreamWeak>>>,
     pub(super) metadata: Option<(Metadata, MetadataListener)>,
@@ -104,11 +106,12 @@ impl Graph {
         let removed_node = self.nodes.remove(&id).is_some();
         let removed_device = self.devices.remove(&id).is_some();
         if removed_node {
-            self.staged_volumes.remove(&id);
+            self.staged_volumes.retain(|&(node, _), _| node != id);
             self.pending_syncs.retain(|(_, sync)| {
                 !matches!(
                     sync,
-                    PendingSync::VolumeSet(node, _) | PendingSync::VolumeConfirmed(node, _)
+                    PendingSync::VolumeSet((node, _), _)
+                        | PendingSync::VolumeConfirmed((node, _), _)
                         if *node == id
                 )
             });
@@ -147,10 +150,10 @@ impl Graph {
                             changed |= device.params.finish_enum(kind, seq);
                         }
                     }
-                    PendingSync::VolumeSet(node_id, stage) => {
+                    PendingSync::VolumeSet(key, stage) => {
                         if self
                             .staged_volumes
-                            .get(&node_id)
+                            .get(&key)
                             .is_some_and(|&(kept, _)| kept == stage)
                         {
                             // Wait one additional round-trip so enum_params triggered by the
@@ -158,20 +161,19 @@ impl Graph {
                             if let Some(core) = self.core.as_ref()
                                 && let Ok(confirm) = core.sync(0)
                             {
-                                followups
-                                    .push((confirm, PendingSync::VolumeConfirmed(node_id, stage)));
+                                followups.push((confirm, PendingSync::VolumeConfirmed(key, stage)));
                             } else {
-                                self.staged_volumes.remove(&node_id);
+                                self.staged_volumes.remove(&key);
                             }
                         }
                     }
-                    PendingSync::VolumeConfirmed(node_id, stage) => {
+                    PendingSync::VolumeConfirmed(key, stage) => {
                         if self
                             .staged_volumes
-                            .get(&node_id)
+                            .get(&key)
                             .is_some_and(|&(kept, _)| kept == stage)
                         {
-                            self.staged_volumes.remove(&node_id);
+                            self.staged_volumes.remove(&key);
                         }
                     }
                 }
@@ -190,7 +192,7 @@ impl Graph {
             .iter()
             .find(|(_, node)| {
                 node.facts.name.as_deref() == Some(name)
-                    && node.facts.media_class.starts_with(class)
+                    && matches_endpoint_class(&node.facts.media_class, class)
             })
             .map(|(&id, _)| id)
     }
@@ -204,15 +206,16 @@ impl Graph {
     }
 
     fn volume(&self, id: u32) -> Option<(Target<'_>, Volume)> {
+        self.volume_for(id, None)
+    }
+
+    fn volume_for(&self, id: u32, direction: Option<u32>) -> Option<(Target<'_>, Volume)> {
         let node = self.nodes.get(&id)?;
+        let wanted = direction.or_else(|| route_direction_for_class(&node.facts.media_class));
         let route = node.facts.device.zip(node.facts.profile_device).and_then(
             |(device, profile_device)| {
                 let device = self.devices.get(&device)?;
-                let route = device
-                    .params
-                    .routes
-                    .iter()
-                    .find(|route| route.device == profile_device)?;
+                let route = find_route(&device.params.routes, profile_device, wanted)?;
                 Some((Target::Route(&device.proxy, route), route.volume.clone()))
             },
         );
@@ -230,7 +233,7 @@ impl Graph {
         let mut endpoints: Vec<Output> = self
             .nodes
             .values()
-            .filter(|node| node.facts.media_class.starts_with(class))
+            .filter(|node| matches_endpoint_class(&node.facts.media_class, class))
             .filter_map(|node| {
                 let name = node.facts.name.clone()?;
                 let description = node
@@ -374,7 +377,7 @@ impl Graph {
         };
         if let Some(id) = self.default_node(SINK) {
             sound.default_output.clone_from(&self.nodes[&id].facts.name);
-            if let Some((_, volume)) = self.volume(id) {
+            if let Some((_, volume)) = self.volume_for(id, Some(spa::SPA_DIRECTION_OUTPUT)) {
                 sound.volume = volume.level();
                 sound.muted = volume.muted;
                 sound.balance = volume.balance();
@@ -392,7 +395,7 @@ impl Graph {
         }
         if let Some(id) = self.default_node(SOURCE) {
             sound.default_input.clone_from(&self.nodes[&id].facts.name);
-            if let Some((_, volume)) = self.volume(id) {
+            if let Some((_, volume)) = self.volume_for(id, Some(spa::SPA_DIRECTION_INPUT)) {
                 sound.input_volume = volume.level();
                 sound.input_muted = Some(volume.muted);
             }
@@ -499,53 +502,76 @@ impl Graph {
         id: u32,
         level: Option<f64>,
         muted: Option<bool>,
+        direction: Option<u32>,
         save: bool,
     ) {
-        let current_muted = self.effective_volume(id).is_some_and(|volume| volume.muted);
+        let current_muted = self
+            .effective_volume_for(id, direction)
+            .is_some_and(|volume| volume.muted);
         let next_muted = resolve_volume_mute(level, muted, current_muted);
         self.set_channels(
             id,
             |volume| level.map(|level| volume.at_level(level)),
             next_muted,
+            direction,
             save,
         );
     }
 
-    pub(super) fn set_balance(&mut self, id: u32, balance: f64, save: bool) {
-        let Some(volume) = self.effective_volume(id) else {
+    pub(super) fn set_balance(
+        &mut self,
+        id: u32,
+        balance: f64,
+        direction: Option<u32>,
+        save: bool,
+    ) {
+        let Some(volume) = self.effective_volume_for(id, direction) else {
             return;
         };
         if volume.balance().is_some() {
             let muted = volume.muted;
-            self.set_channels(id, |volume| Some(volume.balanced(balance)), muted, save);
+            self.set_channels(
+                id,
+                |volume| Some(volume.balanced(balance)),
+                muted,
+                direction,
+                save,
+            );
         }
     }
 
+    #[cfg(test)]
     pub(super) fn effective_volume(&self, id: u32) -> Option<Volume> {
-        self.staged_volumes
-            .get(&id)
-            .map(|(_, volume)| volume.clone())
-            .or_else(|| self.volume(id).map(|(_, volume)| volume))
+        self.effective_volume_for(id, None)
     }
 
-    pub(super) fn save_route(&self, id: u32) {
-        let Some((Target::Route(device, route), observed)) = self.volume(id) else {
+    pub(super) fn effective_volume_for(&self, id: u32, direction: Option<u32>) -> Option<Volume> {
+        self.staged_volumes
+            .get(&(id, direction))
+            .map(|(_, volume)| volume.clone())
+            .or_else(|| self.volume_for(id, direction).map(|(_, volume)| volume))
+    }
+
+    pub(super) fn save_route(&self, id: u32, direction: Option<u32>) {
+        let Some((Target::Route(device, route), observed)) = self.volume_for(id, direction) else {
             return;
         };
         let volume = self
             .staged_volumes
-            .get(&id)
+            .get(&(id, direction))
             .map_or(observed, |(_, staged)| staged.clone());
+        let mut properties = Vec::with_capacity(2);
+        properties.push(property(spa::SPA_PROP_mute, Value::Bool(volume.muted)));
+        if !volume.channels.is_empty() {
+            properties.push(property(
+                spa::SPA_PROP_channelVolumes,
+                Value::ValueArray(ValueArray::Float(volume.channels)),
+            ));
+        }
         let props = Object {
             type_: spa::SPA_TYPE_OBJECT_Props,
             id: spa::SPA_PARAM_Props,
-            properties: vec![
-                property(spa::SPA_PROP_mute, Value::Bool(volume.muted)),
-                property(
-                    spa::SPA_PROP_channelVolumes,
-                    Value::ValueArray(ValueArray::Float(volume.channels)),
-                ),
-            ],
+            properties,
         };
         send_route_props(device, route, props, true);
     }
@@ -555,16 +581,17 @@ impl Graph {
         id: u32,
         channels: impl FnOnce(&Volume) -> Option<Vec<f32>>,
         muted: bool,
+        direction: Option<u32>,
         save: bool,
     ) {
-        let Some((target, observed)) = self.volume(id) else {
+        let Some((target, observed)) = self.volume_for(id, direction) else {
             return;
         };
         let volume = self
             .staged_volumes
-            .get(&id)
+            .get(&(id, direction))
             .map_or(observed, |(_, staged)| staged.clone());
-        let next_channels = channels(&volume);
+        let next_channels = channels(&volume).filter(|next| !next.is_empty());
         let mute_changed = muted != volume.muted || next_channels.is_none();
         let channels_changed = next_channels
             .as_ref()
@@ -604,11 +631,44 @@ impl Graph {
         {
             self.next_stage = self.next_stage.wrapping_add(1);
             let stage = self.next_stage;
-            self.staged_volumes.insert(id, (stage, staged));
+            let key = (id, direction);
+            self.staged_volumes.insert(key, (stage, staged));
             self.pending_syncs
-                .push((sync, PendingSync::VolumeSet(id, stage)));
+                .push((sync, PendingSync::VolumeSet(key, stage)));
         }
     }
+}
+
+pub(super) fn matches_endpoint_class(media_class: &str, class: &str) -> bool {
+    media_class.starts_with(class) || (media_class == DUPLEX && matches!(class, SINK | SOURCE))
+}
+
+fn route_direction_for_class(media_class: &str) -> Option<u32> {
+    if media_class.starts_with(SINK) {
+        Some(spa::SPA_DIRECTION_OUTPUT)
+    } else if media_class.starts_with(SOURCE) {
+        Some(spa::SPA_DIRECTION_INPUT)
+    } else {
+        None
+    }
+}
+
+pub(super) fn find_route(
+    routes: &[Route],
+    profile_device: i32,
+    direction: Option<u32>,
+) -> Option<&Route> {
+    let Some(wanted) = direction else {
+        return routes.iter().find(|route| route.device == profile_device);
+    };
+    routes
+        .iter()
+        .find(|route| route.device == profile_device && route.direction == Some(wanted))
+        .or_else(|| {
+            routes
+                .iter()
+                .find(|route| route.device == profile_device && route.direction.is_none())
+        })
 }
 
 fn is_event_role(role: Option<&str>) -> bool {

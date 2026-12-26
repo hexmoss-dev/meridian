@@ -24,22 +24,27 @@ impl Volume {
     pub(super) fn from_props(object: &Object) -> Option<Self> {
         let mut muted = None;
         let mut channels = None;
+        let mut scalar = None;
         let mut positions = Vec::new();
         for property in &object.properties {
             match (property.key, &property.value) {
                 (spa::SPA_PROP_mute, Value::Bool(value)) => muted = Some(*value),
-                (spa::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(values))) => {
+                (spa::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(values)))
+                    if !values.is_empty() =>
+                {
                     channels = Some(values.clone());
                 }
+                (spa::SPA_PROP_volume, Value::Float(value)) => scalar = Some(*value),
                 (spa::SPA_PROP_channelMap, Value::ValueArray(ValueArray::Id(ids))) => {
                     positions = ids.iter().map(|id| id.0).collect();
                 }
                 _ => {}
             }
         }
+        let channels = channels.or_else(|| scalar.map(|value| vec![value]))?;
         Some(Self {
             muted: muted?,
-            channels: channels?,
+            channels,
             positions,
         })
     }
@@ -149,6 +154,7 @@ impl Side {
 pub(super) struct Route {
     pub(super) index: i32,
     pub(super) device: i32,
+    pub(super) direction: Option<u32>,
     pub(super) volume: Volume,
 }
 
@@ -156,11 +162,13 @@ impl Route {
     pub(super) fn from_param(object: &Object) -> Option<Self> {
         let mut index = None;
         let mut device = None;
+        let mut direction = None;
         let mut volume = None;
         for property in &object.properties {
             match (property.key, &property.value) {
                 (spa::SPA_PARAM_ROUTE_index, Value::Int(value)) => index = Some(*value),
                 (spa::SPA_PARAM_ROUTE_device, Value::Int(value)) => device = Some(*value),
+                (spa::SPA_PARAM_ROUTE_direction, Value::Id(value)) => direction = Some(value.0),
                 (spa::SPA_PARAM_ROUTE_props, Value::Object(props)) => {
                     volume = Volume::from_props(props);
                 }
@@ -170,6 +178,7 @@ impl Route {
         Some(Self {
             index: index?,
             device: device?,
+            direction,
             volume: volume?,
         })
     }
@@ -242,7 +251,7 @@ impl DeviceParams {
             return;
         }
         self.pending_routes
-            .retain(|kept| kept.device != route.device);
+            .retain(|kept| !(kept.device == route.device && kept.direction == route.direction));
         self.pending_routes.push(route);
     }
 
