@@ -53,6 +53,7 @@ impl Keys {
     }
 
     fn build(&mut self, (rows, _, split): &Built, clear_presses: bool) {
+        self.glide.cancel();
         let new_grid = build_grid(rows, *split, self.grid.size);
         let old_grid = std::mem::replace(&mut self.grid, new_grid);
         if clear_presses {

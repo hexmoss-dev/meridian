@@ -68,6 +68,7 @@ impl Keys {
     }
 
     pub(super) fn took(&mut self, text: &str) {
+        self.glide.cancel();
         self.replaced = None;
         self.strip.take_if(|strip| strip.glided());
         self.last_typed = text.chars().next_back().or(self.last_typed);
@@ -77,6 +78,7 @@ impl Keys {
     }
 
     pub(super) fn typed_other(&mut self) {
+        self.glide.cancel();
         self.replaced = None;
         self.strip.take_if(|strip| strip.glided());
         self.last_typed = None;
