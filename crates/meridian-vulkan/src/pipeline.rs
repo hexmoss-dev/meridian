@@ -6,7 +6,7 @@
 #![expect(unsafe_code, reason = "Vulkan is called through raw function pointers")]
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     ffi::CStr,
     mem::offset_of,
@@ -199,11 +199,18 @@ impl Maker {
 }
 
 #[derive(Default)]
-struct Made(Mutex<HashMap<Key, vk::Pipeline>>);
+struct Made {
+    pipelines: Mutex<HashMap<Key, vk::Pipeline>>,
+    #[cfg(test)]
+    lookups: std::sync::atomic::AtomicUsize,
+}
 
 impl Made {
     fn get(&self, key: &Key) -> Option<vk::Pipeline> {
-        self.0
+        #[cfg(test)]
+        self.lookups
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.pipelines
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(key)
@@ -211,7 +218,10 @@ impl Made {
     }
 
     fn keep(&self, device: &Device, key: Key, pipeline: vk::Pipeline) -> vk::Pipeline {
-        let mut made = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut made = self
+            .pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(&kept) = made.get(&key) {
             // SAFETY: made just now, nothing has drawn with it.
             unsafe { device.device.destroy_pipeline(pipeline, None) };
@@ -320,6 +330,8 @@ pub struct Pipelines {
     conversions: RefCell<HashMap<Ycbcr, Arc<Conversion>>>,
     modules: RefCell<HashMap<Fragment, vk::ShaderModule>>,
     made: Arc<Made>,
+    local: RefCell<HashMap<Key, vk::Pipeline>>,
+    last: Cell<Option<(Key, vk::Pipeline)>>,
     formats: RefCell<Vec<vk::Format>>,
     ahead: Ahead,
 }
@@ -374,6 +386,8 @@ impl Pipelines {
             conversions: RefCell::default(),
             modules: RefCell::default(),
             made: Arc::default(),
+            local: RefCell::default(),
+            last: Cell::new(None),
             formats: RefCell::default(),
             ahead: Ahead {
                 orders: None,
@@ -568,26 +582,39 @@ impl Pipelines {
         ycbcr: Option<Ycbcr>,
     ) -> Result<vk::Pipeline, VulkanError> {
         let key = (fragment, format, blend, ycbcr);
-        if let Some(pipeline) = self.made.get(&key) {
+        if let Some((last_key, pipeline)) = self.last.get()
+            && last_key == key
+        {
             return Ok(pipeline);
         }
-        self.make_ahead(format)?;
-        let started = Instant::now();
-        let pipeline = self.maker.make(
-            self.fragment(fragment)?,
-            format,
-            blend,
-            self.layout_of(ycbcr),
-        )?;
-        debug!(
-            ?fragment,
-            ?format,
-            blend,
-            ?ycbcr,
-            took = ?started.elapsed(),
-            "a pipeline made while drawing"
-        );
-        Ok(self.made.keep(&self.maker.device, key, pipeline))
+        if let Some(&pipeline) = self.local.borrow().get(&key) {
+            self.last.set(Some((key, pipeline)));
+            return Ok(pipeline);
+        }
+        let pipeline = if let Some(pipeline) = self.made.get(&key) {
+            pipeline
+        } else {
+            self.make_ahead(format)?;
+            let started = Instant::now();
+            let pipeline = self.maker.make(
+                self.fragment(fragment)?,
+                format,
+                blend,
+                self.layout_of(ycbcr),
+            )?;
+            debug!(
+                ?fragment,
+                ?format,
+                blend,
+                ?ycbcr,
+                took = ?started.elapsed(),
+                "a pipeline made while drawing"
+            );
+            self.made.keep(&self.maker.device, key, pipeline)
+        };
+        self.local.borrow_mut().insert(key, pipeline);
+        self.last.set(Some((key, pipeline)));
+        Ok(pipeline)
     }
 
     fn make_ahead(&self, format: vk::Format) -> Result<(), VulkanError> {
@@ -621,7 +648,7 @@ impl Drop for Pipelines {
         unsafe {
             for (_, pipeline) in self
                 .made
-                .0
+                .pipelines
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .drain()
@@ -643,3 +670,6 @@ impl Drop for Pipelines {
 // The descriptor bindings the shaders are built with: TEXTURE, PARAMS and
 // SECOND.
 include!("../shaders/bindings.rs");
+
+#[cfg(test)]
+mod tests;
