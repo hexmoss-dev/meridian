@@ -139,13 +139,12 @@ impl Selections {
     pub fn own(
         &mut self,
         conn: &RustConnection,
-        atoms: &Atoms,
         selection: Selection,
         mime_types: Option<Vec<String>>,
     ) -> Handled {
         if let Some(mime_types) = mime_types {
             // Interned now, so TARGETS is answered without waiting.
-            self.intern(conn, atoms, &mime_types)?;
+            self.intern(conn, &mime_types)?;
             let proxy = self.proxy(Of::Selection(selection));
             proxy.offered = mime_types;
             proxy.ours = true;
@@ -207,7 +206,7 @@ impl Selections {
         atoms: &Atoms,
         mime_types: &[String],
     ) -> Result<Vec<Atom>, Failed> {
-        self.intern(conn, atoms, mime_types)?;
+        self.intern(conn, mime_types)?;
         let types = mime_types
             .iter()
             .filter_map(|mime_type| self.known_atom(atoms, mime_type))
@@ -574,7 +573,7 @@ impl Selections {
         atoms: &Atoms,
         mime_type: &str,
     ) -> Result<Atom, Failed> {
-        self.intern(conn, atoms, std::slice::from_ref(&mime_type.to_owned()))?;
+        self.intern(conn, std::slice::from_ref(&mime_type.to_owned()))?;
         Ok(self.known_atom(atoms, mime_type).unwrap_or(x11rb::NONE))
     }
 
@@ -586,17 +585,15 @@ impl Selections {
         }
     }
 
-    fn intern(&mut self, conn: &RustConnection, atoms: &Atoms, mime_types: &[String]) -> Handled {
+    fn intern(&mut self, conn: &RustConnection, mime_types: &[String]) -> Handled {
         let mut asked = Vec::new();
-        for mime_type in mime_types {
-            if self.known_atom(atoms, mime_type).is_none() {
-                asked.push((mime_type, conn.intern_atom(false, mime_type.as_bytes())?));
-            }
+        for mime_type in missing_mime_types(&self.interned, self.names.len(), mime_types) {
+            asked.push((mime_type, conn.intern_atom(false, mime_type.as_bytes())?));
         }
         for (mime_type, cookie) in asked {
             if let Some(reply) = answer(cookie)? {
-                self.interned.insert(mime_type.clone(), reply.atom);
-                self.names.insert(reply.atom, mime_type.clone());
+                self.interned.insert(mime_type.to_owned(), reply.atom);
+                self.names.insert(reply.atom, mime_type.to_owned());
             }
         }
         Ok(())
@@ -609,13 +606,8 @@ impl Selections {
         targets: &[Atom],
     ) -> Result<Vec<String>, Failed> {
         let mut asked = Vec::new();
-        for &target in targets {
-            if target != atoms.TEXT
-                && target != atoms.UTF8_STRING
-                && !self.names.contains_key(&target)
-            {
-                asked.push((target, conn.get_atom_name(target)?));
-            }
+        for target in missing_atoms(&self.names, self.interned.len(), atoms, targets) {
+            asked.push((target, conn.get_atom_name(target)?));
         }
         for (target, cookie) in asked {
             if let Some(reply) = answer(cookie)?
@@ -636,6 +628,56 @@ impl Selections {
             })
             .collect())
     }
+}
+
+// Bounds X11 atom interning and cache growth across an Xwayland session.
+const MAX_INTERNED_ATOMS: usize = 2048;
+
+fn missing_mime_types<'a>(
+    interned: &HashMap<String, Atom>,
+    names_len: usize,
+    mime_types: &'a [String],
+) -> Vec<&'a str> {
+    let budget = MAX_INTERNED_ATOMS.saturating_sub(interned.len().max(names_len));
+    let mut selected = Vec::new();
+    let mut seen = foldhash::HashSet::default();
+    for mime_type in mime_types {
+        if selected.len() >= budget {
+            break;
+        }
+        let mime_type = mime_type.as_str();
+        if !matches!(mime_type, "text/plain" | "text/plain;charset=utf-8")
+            && !interned.contains_key(mime_type)
+            && seen.insert(mime_type)
+        {
+            selected.push(mime_type);
+        }
+    }
+    selected
+}
+
+fn missing_atoms(
+    names: &HashMap<Atom, String>,
+    interned_len: usize,
+    atoms: &Atoms,
+    targets: &[Atom],
+) -> Vec<Atom> {
+    let budget = MAX_INTERNED_ATOMS.saturating_sub(names.len().max(interned_len));
+    let mut selected = Vec::new();
+    let mut seen = foldhash::HashSet::default();
+    for &target in targets {
+        if selected.len() >= budget {
+            break;
+        }
+        if target != atoms.TEXT
+            && target != atoms.UTF8_STRING
+            && !names.contains_key(&target)
+            && seen.insert(target)
+        {
+            selected.push(target);
+        }
+    }
+    selected
 }
 
 impl Proxy {
