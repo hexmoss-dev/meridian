@@ -83,7 +83,7 @@ impl SleepInhibitor {
     }
 
     /// Injects a private test D-Bus connection and starts watching immediately.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(super) fn attach_bus(&self, bus: zbus::Connection) {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(prev) = slot.running.take() {
@@ -335,6 +335,3 @@ async fn release_hold(bus: &zbus::Connection, hold: &mut Option<Hold>) {
         tracing::debug!("sleep inhibition release failed: {error}");
     }
 }
-
-#[cfg(test)]
-mod tests;
