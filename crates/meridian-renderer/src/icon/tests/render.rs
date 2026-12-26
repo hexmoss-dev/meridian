@@ -348,3 +348,31 @@ fn resolve_file_rejects_oversized_and_fifo_icons() {
         "FIFO icon file must be rejected"
     );
 }
+
+#[test]
+fn oversized_png_icon_is_rejected_before_decoding() {
+    let png_header = |width: u32, height: u32| {
+        let mut bytes = Vec::with_capacity(24);
+        bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes
+    };
+
+    for (width, height) in [(16384, 16384), (4097, 16), (16, 4097), (0, 16)] {
+        let header = png_header(width, height);
+        let err = raster::drawn_bytes(Path::new("bomb.png"), &header, (32, 32), false, 0).err();
+        assert!(
+            matches!(err, Some(raster::DrawError::TooLarge(w, h)) if (w, h) == (width, height)),
+            "expected TooLarge({width}, {height}), got {err:?}"
+        );
+    }
+
+    let valid_png = Pixmap::new(4, 4)
+        .expect("a pixmap")
+        .encode_png()
+        .expect("encoded png");
+    assert!(raster::drawn_bytes(Path::new("ok.png"), &valid_png, (16, 16), false, 0).is_ok());
+}

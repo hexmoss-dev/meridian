@@ -8,6 +8,9 @@ use resvg::{
 use super::Picture;
 use crate::svg;
 
+/// Caps in-process PNG icon decodes to 64 MiB of RGBA pixels (4096x4096x4).
+const MAX_ICON_SOURCE_DIM: u32 = 4096;
+
 /// How symbolic icons are colored as they are drawn: each part by the
 /// class symbolic icons mark it with, the rest as foreground as far as it
 /// is filled or stroked at all, over any color the icon gives. Rules are
@@ -74,6 +77,8 @@ pub(super) enum DrawError {
     Svg(#[from] usvg::Error),
     #[error("not a PNG: {0}")]
     Png(#[from] png::DecodingError),
+    #[error("PNG icon {0}x{1} exceeds source size limit")]
+    TooLarge(u32, u32),
 }
 
 #[cfg(test)]
@@ -119,6 +124,23 @@ fn drawn_svg(
     Ok((Picture::Pixels(pixmap), accented))
 }
 
+fn check_png_dimensions(data: &[u8]) -> Result<(), DrawError> {
+    const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if data.len() < 24 || &data[..8] != PNG_SIGNATURE {
+        return Ok(());
+    }
+    let length = u32::from_be_bytes([data[8], data[9], data[10], data[11]]);
+    if length != 13 || &data[12..16] != b"IHDR" {
+        return Ok(());
+    }
+    let width = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
+    let height = u32::from_be_bytes([data[20], data[21], data[22], data[23]]);
+    if width == 0 || height == 0 || width > MAX_ICON_SOURCE_DIM || height > MAX_ICON_SOURCE_DIM {
+        return Err(DrawError::TooLarge(width, height));
+    }
+    Ok(())
+}
+
 pub(super) fn drawn_bytes(
     file: &Path,
     data: &[u8],
@@ -132,6 +154,7 @@ pub(super) fn drawn_bytes(
     if file.extension().is_some_and(|extension| extension == "svg") {
         return drawn_svg(data, (width, height), symbolic, accent);
     }
+    check_png_dimensions(data)?;
     let mut pixmap = Pixmap::new(width, height).ok_or(DrawError::NoPixels(width, height))?;
     let image = Pixmap::decode_png(data)?;
     pixmap.draw_pixmap(
