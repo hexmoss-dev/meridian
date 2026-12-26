@@ -359,7 +359,7 @@ impl Window {
         &self.root
     }
 
-    fn surface_trees(&self) -> impl Iterator<Item = WlSurface> {
+    pub(crate) fn surface_trees(&self) -> impl Iterator<Item = WlSurface> {
         let popups = xdg::popups_of(&self.root)
             .into_iter()
             .map(|(popup, _)| popup.wl_surface().clone());
