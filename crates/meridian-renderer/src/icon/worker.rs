@@ -1,10 +1,13 @@
 use std::{
+    fs::File,
+    io::{self, Read as _},
     os::unix::fs::MetadataExt as _,
     path::Path,
     sync::{PoisonError, atomic::Ordering, mpsc},
 };
 
 use meridian_icons::IconTheme;
+use rustix::fs::{Mode, OFlags, openat};
 use tracing::warn;
 
 use crate::svg;
@@ -15,6 +18,43 @@ use super::{
 };
 
 const NICE: i32 = 10;
+// Caps user-editable icon file reads so oversized SVGs or rasters cannot exhaust memory.
+const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_icon_file(path: &Path) -> io::Result<Vec<u8>> {
+    let fd = openat(
+        rustix::fs::CWD,
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    let file = File::from(fd);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "icon path is not a regular file",
+        ));
+    }
+    if metadata.len() > MAX_ICON_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("icon exceeds {MAX_ICON_BYTES} byte limit"),
+        ));
+    }
+    let capacity = usize::try_from(metadata.len()).unwrap_or(0).min(64 * 1024);
+    let mut data = Vec::with_capacity(capacity);
+    file.take(MAX_ICON_BYTES.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_ICON_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("icon exceeds {MAX_ICON_BYTES} byte limit"),
+        ));
+    }
+    Ok(data)
+}
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     let meta = std::fs::metadata(path).ok()?;
@@ -109,7 +149,7 @@ pub(super) fn resolve_file(
         let source = previous.and_then(|prev| prev.source.clone());
         return Some((Outcome::Unchanged { source }, None));
     }
-    let data = match std::fs::read(file) {
+    let data = match read_icon_file(file) {
         Ok(data) => data,
         Err(error) => {
             warn!("icon {}: {error}", file.display());
