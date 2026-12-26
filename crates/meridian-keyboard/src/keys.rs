@@ -45,6 +45,7 @@ use crate::{
 };
 
 use self::{
+    glide::GlideFence,
     place::{Dragging, Frame, Grip, Resize},
     press::{Offered, Press},
     strip::Strip,
@@ -193,7 +194,7 @@ pub struct Keys {
     words_of: Option<String>,
     letter_keys: Option<(GridSignature, Arc<WordKeys>)>,
     offers: OfferQueue,
-    glide_gen: u64,
+    glide: GlideFence,
     replaced: Option<Replaced>,
     word: String,
     strip: Option<Strip>,
@@ -277,7 +278,7 @@ impl Keys {
             words_of: None,
             letter_keys: None,
             offers: OfferQueue::default(),
-            glide_gen: 0,
+            glide: GlideFence::default(),
             replaced: None,
             word: String::new(),
             strip: None,
@@ -327,6 +328,8 @@ impl Keys {
         let field_changed = field.active != self.active || field.taken_up != self.taken_up;
         if field_changed {
             self.typed_other();
+        } else if field.secret || (field.active && !field.words) {
+            self.glide.cancel();
         }
         self.active = field.active;
         self.taken_up = field.taken_up;

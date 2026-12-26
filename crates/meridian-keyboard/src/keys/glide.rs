@@ -14,8 +14,52 @@ use meridian_toolkit::{
 use meridian_typing::Modifiers;
 use meridian_words::{Keys as Letters, Lexicon, capitalized};
 
-use super::{Keys, Message, Shift, look, press::Press, strip::Strip};
-use crate::layout::Action;
+use super::{Grid, Keys, Message, Shift, Shown, look, press::Press, strip::Strip};
+use crate::{
+    layout::{Action, Page},
+    seat::Field,
+};
+
+#[derive(Debug, Default)]
+pub(super) struct GlideFence {
+    generation: u64,
+}
+
+impl GlideFence {
+    pub(super) fn start(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(super) fn accepts(
+        &self,
+        generation: u64,
+        shown: Shown,
+        page: Page,
+        field: &Field,
+        restricted: bool,
+    ) -> bool {
+        generation == self.generation
+            && shown == Shown::Keys
+            && page == Page::Letters
+            && !restricted
+            && !field.secret
+            && (!field.active || field.words)
+    }
+}
+
+fn valid_fallback_letter(grid: &Grid, key: Option<usize>) -> Option<usize> {
+    key.filter(|&index| {
+        grid.keys
+            .get(index)
+            .and_then(|placed| letter(&placed.key.action))
+            .is_some()
+    })
+}
 
 const GLIDE_FROM: f32 = 0.85;
 const TRAIL: f32 = 2.5;
@@ -87,6 +131,7 @@ impl Keys {
             })
             && self.words.is_some()
             && self.modifiers_held() == Modifiers::NONE
+            && !self.restricted()
             && !field.secret
             && (!field.active || field.words)
             && self.kept.glides()
@@ -106,8 +151,7 @@ impl Keys {
     }
 
     pub(super) fn end_glide(&mut self, press: &Press) {
-        self.glide_gen = self.glide_gen.wrapping_add(1);
-        let generation = self.glide_gen;
+        let generation = self.glide.start();
         let Some((words, letters)) = self.words.clone().zip(self.letters()) else {
             if let Some(key) = press.key {
                 self.type_key(key, 0);
@@ -131,11 +175,16 @@ impl Keys {
         fallback_key: Option<usize>,
         found: &[String],
     ) -> bool {
-        if generation != self.glide_gen {
+        let field = self.seat.field();
+        if !self
+            .glide
+            .accepts(generation, self.shown, self.page, &field, self.restricted())
+        {
             return false;
         }
+        self.glide.cancel();
         if found.is_empty() {
-            if let Some(key) = fallback_key {
+            if let Some(key) = valid_fallback_letter(&self.grid, fallback_key) {
                 self.type_key(key, 0);
                 return true;
             }
@@ -289,3 +338,6 @@ fn behind(path: &[(f32, f32)], length: f32) -> &[(f32, f32)] {
     }
     &path[start..]
 }
+
+#[cfg(test)]
+mod tests;

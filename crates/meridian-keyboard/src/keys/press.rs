@@ -469,6 +469,7 @@ impl Keys {
     }
 
     pub(super) fn let_go_of_presses(&mut self) {
+        self.glide.cancel();
         self.stop_repeat();
         self.presses.clear();
         self.put_accents_away();
