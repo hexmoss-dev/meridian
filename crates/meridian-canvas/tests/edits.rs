@@ -1113,6 +1113,53 @@ fn groups_nested_too_deep_are_given_no_children() {
 }
 
 #[test]
+fn bottom_up_groups_past_depth_are_rejected() {
+    let mut tree = Tree::default();
+    let depth = u32::try_from(limits::DEPTH).expect("small");
+    let mut edits: Vec<Edit> = (1..=depth + 2).map(|n| node(n, group())).collect();
+    edits.extend((2..=depth + 1).rev().map(|n| children(n, &[n + 1])));
+    apply(&mut tree, edits).expect("bottom-up chain at max depth");
+    assert_eq!(
+        apply(&mut tree, vec![children(1, &[2])]),
+        Err(Invalid::TooDeep(1))
+    );
+}
+
+#[test]
+fn joining_deep_subtrees_rejects_overflow_and_allows_after_shrink() {
+    let mut tree = Tree::default();
+    let half = u32::try_from(limits::DEPTH / 2).expect("small");
+    let mut edits: Vec<Edit> = (1..=half + 2).map(|n| node(n, group())).collect();
+    edits.extend((1..=half + 1).map(|n| children(n, &[n + 1])));
+    let offset = 1000;
+    edits.extend((0..=half + 1).map(|n| node(offset + n, group())));
+    edits.extend(
+        (0..=half)
+            .rev()
+            .map(|n| children(offset + n, &[offset + n + 1])),
+    );
+    apply(&mut tree, edits).expect("two half-depth chains");
+
+    // `half + 2` has `half + 2` ancestors including itself; `offset` has subtree height `half + 1`.
+    assert_eq!(
+        apply(&mut tree, vec![children(half + 2, &[offset])]),
+        Err(Invalid::TooDeep(half + 2))
+    );
+
+    // Trimming the second chain via both empty children and destroy restores height.
+    apply(&mut tree, vec![Edit::Destroy(id(offset + 2))]).expect("destroy deep node");
+    apply(&mut tree, vec![children(half + 2, &[offset])]).expect("fits after destroy");
+
+    // Re-attaching a long detached remainder that exceeds depth fails cleanly.
+    assert_eq!(
+        apply(&mut tree, vec![children(offset + 1, &[offset + 3])]),
+        Err(Invalid::TooDeep(offset + 1))
+    );
+    apply(&mut tree, vec![children(offset + 4, &[])]).expect("clear deep tail");
+    apply(&mut tree, vec![children(offset + 1, &[offset + 3])]).expect("fits after clearing tail");
+}
+
+#[test]
 fn an_animation_sets_the_target_and_starts_from_what_was_there() {
     let mut tree = Tree::default();
     apply(&mut tree, vec![node(1, group())]).expect("a group");
