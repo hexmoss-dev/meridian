@@ -26,6 +26,10 @@ const VERSION: u32 = 1;
 /// whole on the compositor's thread, and copied for each dock, at any
 /// size its client gives. The dock draws icons far smaller.
 const MAX_ICON_SIDE: i32 = 1024;
+// Covers distinct icon scales and sizes without pinning unbounded SHM buffers.
+const MAX_ICON_BUFFERS: usize = 32;
+// Matches standard icon theme name length limits.
+const MAX_ICON_NAME_BYTES: usize = 256;
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, XdgToplevelIconManagerV1, _>(VERSION, Icons);
@@ -185,6 +189,14 @@ impl Requests<XdgToplevelIconV1> for Icon {
         match request {
             xdg_toplevel_icon_v1::Request::SetName { icon_name } => {
                 if !self.immutable(resource) {
+                    if icon_name.len() > MAX_ICON_NAME_BYTES {
+                        tracing::warn!(
+                            len = icon_name.len(),
+                            limit = MAX_ICON_NAME_BYTES,
+                            "ignoring oversized toplevel icon name"
+                        );
+                        return;
+                    }
                     self.building.lock().expect("the icon").name = Some(icon_name);
                 }
             }
@@ -212,9 +224,19 @@ impl Requests<XdgToplevelIconV1> for Icon {
                 building
                     .pictures
                     .retain(|&(_, held_scale, side)| (held_scale, side) != (scale, width));
+                if building.pictures.len() >= MAX_ICON_BUFFERS {
+                    tracing::warn!(
+                        limit = MAX_ICON_BUFFERS,
+                        "toplevel icon buffer limit reached"
+                    );
+                    return;
+                }
                 building.pictures.push((buffer, scale, width));
             }
             _ => {}
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -39,6 +39,13 @@ pub enum Device {
 }
 
 impl Device {
+    fn client(&self) -> Option<Client> {
+        match self {
+            Self::Ext(device) => device.client(),
+            Self::Wlr(device) => device.client(),
+        }
+    }
+
     /// Tells the device of `selection`, or that it is empty. wlr devices
     /// older than version 2 know no primary selection.
     pub fn offer_selection(&self, display: &DisplayHandle, selection: Selection, slot: &Slot) {
@@ -152,11 +159,29 @@ impl Binds<ZwlrDataControlManagerV1> for ManagerGlobal {
 #[derive(Debug)]
 struct Manager;
 
+fn can_register_control(state: &State, client: &Client) -> bool {
+    let allowed = super::within_client_limits(
+        &state.selections.controls,
+        client,
+        super::MAX_DEVICES_PER_CLIENT,
+        super::MAX_DEVICES,
+        Device::client,
+    );
+    if !allowed {
+        tracing::warn!(
+            per_client = super::MAX_DEVICES_PER_CLIENT,
+            total = super::MAX_DEVICES,
+            "data control device limit reached"
+        );
+    }
+    allowed
+}
+
 impl Requests<ExtDataControlManagerV1> for Manager {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         _resource: &ExtDataControlManagerV1,
         request: ext_data_control_manager_v1::Request,
         _display: &DisplayHandle,
@@ -167,7 +192,11 @@ impl Requests<ExtDataControlManagerV1> for Manager {
                 data_init.init(id, Offered::default());
             }
             ext_data_control_manager_v1::Request::GetDataDevice { id, seat: _ } => {
-                let device = data_init.init(id, ControlDevice);
+                if !can_register_control(state, client) {
+                    data_init.init(id, ControlDevice(false));
+                    return;
+                }
+                let device = data_init.init(id, ControlDevice(true));
                 state.control_device_bound(Device::Ext(device));
             }
             _ => {}
@@ -179,7 +208,7 @@ impl Requests<ZwlrDataControlManagerV1> for Manager {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         _resource: &ZwlrDataControlManagerV1,
         request: zwlr_data_control_manager_v1::Request,
         _display: &DisplayHandle,
@@ -190,7 +219,11 @@ impl Requests<ZwlrDataControlManagerV1> for Manager {
                 data_init.init(id, Offered::default());
             }
             zwlr_data_control_manager_v1::Request::GetDataDevice { id, seat: _ } => {
-                let device = data_init.init(id, ControlDevice);
+                if !can_register_control(state, client) {
+                    data_init.init(id, ControlDevice(false));
+                    return;
+                }
+                let device = data_init.init(id, ControlDevice(true));
                 state.control_device_bound(Device::Wlr(device));
             }
             _ => {}
@@ -199,7 +232,7 @@ impl Requests<ZwlrDataControlManagerV1> for Manager {
 }
 
 #[derive(Debug)]
-struct ControlDevice;
+struct ControlDevice(bool);
 
 impl Requests<ExtDataControlDeviceV1> for ControlDevice {
     fn request(
@@ -220,6 +253,12 @@ impl Requests<ExtDataControlDeviceV1> for ControlDevice {
             }
             _ => return,
         };
+        if !self.0 {
+            if let Some(source) = source {
+                source.cancelled();
+            }
+            return;
+        }
         let source = match source {
             Some(source) => {
                 let Some(mime_types) = used_up(&source) else {
@@ -237,8 +276,10 @@ impl Requests<ExtDataControlDeviceV1> for ControlDevice {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtDataControlDeviceV1) {
-        let gone = Device::Ext(resource.clone());
-        state.selections.controls.retain(|device| *device != gone);
+        if self.0 {
+            let gone = Device::Ext(resource.clone());
+            state.selections.controls.retain(|device| *device != gone);
+        }
     }
 }
 
@@ -261,6 +302,12 @@ impl Requests<ZwlrDataControlDeviceV1> for ControlDevice {
             }
             _ => return,
         };
+        if !self.0 {
+            if let Some(source) = source {
+                source.cancelled();
+            }
+            return;
+        }
         let source = match source {
             Some(source) => {
                 let Some(mime_types) = used_up(&source) else {
@@ -278,8 +325,10 @@ impl Requests<ZwlrDataControlDeviceV1> for ControlDevice {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrDataControlDeviceV1) {
-        let gone = Device::Wlr(resource.clone());
-        state.selections.controls.retain(|device| *device != gone);
+        if self.0 {
+            let gone = Device::Wlr(resource.clone());
+            state.selections.controls.retain(|device| *device != gone);
+        }
     }
 }
 

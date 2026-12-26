@@ -143,11 +143,33 @@ impl Binds<ZwpPointerGesturesV1> for ManagerGlobal {
 #[derive(Debug)]
 struct Manager;
 
+// Matches selection device bounds to cap per-client and total gesture bindings.
+const MAX_GESTURES_PER_CLIENT: usize = 16;
+const MAX_GESTURES: usize = 256;
+
+fn register_gesture<R: Resource>(gestures: &mut Vec<R>, gesture: R, client: &Client, kind: &str) {
+    if crate::selection::within_resource_limits(
+        gestures,
+        client,
+        MAX_GESTURES_PER_CLIENT,
+        MAX_GESTURES,
+    ) {
+        gestures.push(gesture);
+    } else {
+        tracing::warn!(
+            kind,
+            per_client = MAX_GESTURES_PER_CLIENT,
+            total = MAX_GESTURES,
+            "pointer gesture limit reached"
+        );
+    }
+}
+
 impl Requests<ZwpPointerGesturesV1> for Manager {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         _resource: &ZwpPointerGesturesV1,
         request: zwp_pointer_gestures_v1::Request,
         _display: &DisplayHandle,
@@ -156,13 +178,28 @@ impl Requests<ZwpPointerGesturesV1> for Manager {
         let gestures = &mut state.seat.gestures;
         match request {
             zwp_pointer_gestures_v1::Request::GetSwipeGesture { id, .. } => {
-                gestures.swipes.push(data_init.init(id, GestureData));
+                register_gesture(
+                    &mut gestures.swipes,
+                    data_init.init(id, GestureData),
+                    client,
+                    "swipe",
+                );
             }
             zwp_pointer_gestures_v1::Request::GetPinchGesture { id, .. } => {
-                gestures.pinches.push(data_init.init(id, GestureData));
+                register_gesture(
+                    &mut gestures.pinches,
+                    data_init.init(id, GestureData),
+                    client,
+                    "pinch",
+                );
             }
             zwp_pointer_gestures_v1::Request::GetHoldGesture { id, .. } => {
-                gestures.holds.push(data_init.init(id, GestureData));
+                register_gesture(
+                    &mut gestures.holds,
+                    data_init.init(id, GestureData),
+                    client,
+                    "hold",
+                );
             }
             _ => {}
         }
@@ -226,3 +263,6 @@ impl Requests<ZwpPointerGestureHoldV1> for GestureData {
         state.seat.gestures.holds.retain(|hold| hold != resource);
     }
 }
+
+#[cfg(test)]
+mod tests;

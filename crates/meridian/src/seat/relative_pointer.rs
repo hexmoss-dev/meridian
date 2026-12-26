@@ -81,11 +81,15 @@ impl Binds<ZwpRelativePointerManagerV1> for ManagerGlobal {
 #[derive(Debug)]
 struct Manager;
 
+// Matches selection device bounds to cap per-client and total relative pointers.
+const MAX_RELATIVE_POINTERS_PER_CLIENT: usize = 16;
+const MAX_RELATIVE_POINTERS: usize = 256;
+
 impl Requests<ZwpRelativePointerManagerV1> for Manager {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         _resource: &ZwpRelativePointerManagerV1,
         request: zwp_relative_pointer_manager_v1::Request,
         _display: &DisplayHandle,
@@ -93,7 +97,20 @@ impl Requests<ZwpRelativePointerManagerV1> for Manager {
     ) {
         if let zwp_relative_pointer_manager_v1::Request::GetRelativePointer { id, .. } = request {
             let relative = data_init.init(id, RelativePointer);
-            state.seat.relative_pointers.push(relative);
+            if crate::selection::within_resource_limits(
+                &state.seat.relative_pointers,
+                client,
+                MAX_RELATIVE_POINTERS_PER_CLIENT,
+                MAX_RELATIVE_POINTERS,
+            ) {
+                state.seat.relative_pointers.push(relative);
+            } else {
+                tracing::warn!(
+                    per_client = MAX_RELATIVE_POINTERS_PER_CLIENT,
+                    total = MAX_RELATIVE_POINTERS,
+                    "relative pointer limit reached"
+                );
+            }
         }
     }
 }
@@ -120,3 +137,6 @@ impl Requests<ZwpRelativePointerV1> for RelativePointer {
             .retain(|relative| relative != resource);
     }
 }
+
+#[cfg(test)]
+mod tests;

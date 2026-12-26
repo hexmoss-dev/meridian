@@ -45,16 +45,35 @@ pub(super) const MAX_DEVICES_PER_CLIENT: usize = 16;
 // selection-broadcast scans.
 pub(super) const MAX_DEVICES: usize = 256;
 
-pub(super) fn can_register_device<R: Resource>(devices: &[R], client: &Client) -> bool {
-    if devices.len() >= MAX_DEVICES {
+pub(crate) fn within_client_limits<T>(
+    items: &[T],
+    client: &Client,
+    per_client: usize,
+    total: usize,
+    owner: impl Fn(&T) -> Option<Client>,
+) -> bool {
+    if items.len() >= total {
         return false;
     }
     let client_id = client.id();
-    devices
+    items
         .iter()
-        .filter(|device| device.client().is_some_and(|owner| owner.id() == client_id))
+        .filter(|item| owner(item).is_some_and(|found| found.id() == client_id))
         .count()
-        < MAX_DEVICES_PER_CLIENT
+        < per_client
+}
+
+pub(crate) fn within_resource_limits<R: Resource>(
+    resources: &[R],
+    client: &Client,
+    per_client: usize,
+    total: usize,
+) -> bool {
+    within_client_limits(resources, client, per_client, total, Resource::client)
+}
+
+pub(super) fn can_register_device<R: Resource>(devices: &[R], client: &Client) -> bool {
+    within_resource_limits(devices, client, MAX_DEVICES_PER_CLIENT, MAX_DEVICES)
 }
 
 pub fn create_globals(display: &DisplayHandle) {

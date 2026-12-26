@@ -67,7 +67,7 @@ impl Requests<ZwpTextInputManagerV1> for Manager {
     fn request(
         &self,
         state: &mut State,
-        _client: &Client,
+        client: &Client,
         _resource: &ZwpTextInputManagerV1,
         request: zwp_text_input_manager_v1::Request,
         _display: &DisplayHandle,
@@ -77,6 +77,14 @@ impl Requests<ZwpTextInputManagerV1> for Manager {
             return;
         };
         let object = data_init.init(id, FieldData);
+        if !state.shell.text_input.can_register_field(client) {
+            tracing::warn!(
+                per_client = super::MAX_FIELDS_PER_CLIENT,
+                total = super::MAX_FIELDS,
+                "text-input-v1 field limit reached"
+            );
+            return;
+        }
         state
             .shell
             .text_input
