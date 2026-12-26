@@ -667,6 +667,88 @@ fn a_window_another_app_attached_blocks_the_window_it_belongs_to() {
     );
 }
 
+#[test]
+fn foreign_exports_are_bounded_per_client_and_overflow_is_inert() {
+    let session = Session::start();
+    let [(owner, _owner_id), (dialog, dialog_id)] = side_by_side(&session);
+    let owner_surface = surface(&owner);
+    let mut exports = Vec::new();
+    for _ in 0..64 {
+        let exported = handoff::export(&owner_surface);
+        assert!(
+            !exported.handle.is_empty(),
+            "export within cap must succeed"
+        );
+        exports.push(exported);
+    }
+
+    let overflow = handoff::export(&owner_surface);
+    assert!(
+        overflow.handle.is_empty(),
+        "export past per-client cap must return inert empty handle, got {:?}",
+        overflow.handle
+    );
+    let mut imported = handoff::import(&overflow.handle, &surface(&dialog));
+    assert!(
+        imported.told_gone(),
+        "inert overflow handle must not import"
+    );
+    assert_eq!(session.window(dialog_id).parent, 0);
+
+    drop(overflow);
+    exports.pop();
+    let recovered = handoff::export(&owner_surface);
+    assert!(
+        !recovered.handle.is_empty(),
+        "releasing an export must restore capacity"
+    );
+}
+
+#[test]
+fn foreign_parent_changes_update_wm_capabilities_immediately() {
+    let session = Session::start();
+    let [(owner, owner_id), (dialog, dialog_id)] = side_by_side(&session);
+    dialog
+        .heard()
+        .wait_for("dialog starts maximizable", |heard| {
+            *heard == Heard::Maximizable(true)
+        });
+
+    let attach_mark = dialog.heard().mark();
+    let exported = handoff::export(&surface(&owner));
+    let imported = handoff::import(&exported.handle, &surface(&dialog));
+    dialog.heard().wait_since(
+        attach_mark,
+        "dialog loses maximize capability on foreign attach",
+        |heard| *heard == Heard::Maximizable(false),
+    );
+    assert_eq!(session.window(dialog_id).parent, owner_id.0);
+
+    let detach_mark = dialog.heard().mark();
+    drop(imported);
+    dialog.heard().wait_since(
+        detach_mark,
+        "dialog regains maximize capability when import is destroyed",
+        |heard| *heard == Heard::Maximizable(true),
+    );
+
+    let reattach_mark = dialog.heard().mark();
+    let _imported_again = handoff::import(&exported.handle, &surface(&dialog));
+    dialog.heard().wait_since(
+        reattach_mark,
+        "dialog loses maximize capability on second attach",
+        |heard| *heard == Heard::Maximizable(false),
+    );
+
+    let export_end_mark = dialog.heard().mark();
+    drop(exported);
+    dialog.heard().wait_since(
+        export_end_mark,
+        "dialog regains maximize capability when export ends",
+        |heard| *heard == Heard::Maximizable(true),
+    );
+}
+
 const BTN_LEFT: u32 = 0x110;
 
 fn pointer(session: &Session, action: PointerAction) {

@@ -41,7 +41,7 @@ impl State {
     }
 
     pub(super) fn toplevel_destroyed(&mut self, toplevel: &Toplevel) {
-        self.exports.toplevel_destroyed(toplevel.wl_surface());
+        self.foreign_toplevel_destroyed(toplevel.wl_surface());
         self.remove_window(toplevel.wl_surface());
     }
 
