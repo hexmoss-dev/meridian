@@ -12,11 +12,12 @@ use crate::{
 // Matches toolkit GLASS_RECOLOR response so compositor overlays crossfade at
 // the same rhythm as shell surfaces.
 const CROSSFADE: Spring = Spring::new(0.33);
-// Retention grace across multi-output frames before pruning closed panels.
+// Retention grace before pruning closed panels on an output.
 const STALE_AFTER: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PanelPolarity {
+    output: String,
     backdrop: BackdropPolarity,
     motion: Animated,
     last_seen: Instant,
@@ -41,9 +42,10 @@ impl PanelPolarities {
         )
     }
 
-    /// Feeds a measured backdrop lightness (`0..=255`) for panel `id`.
+    /// Feeds a measured backdrop lightness (`0..=255`) for panel `id` on `output`.
     pub fn update(
         &mut self,
+        output: &str,
         id: Id,
         light: u8,
         look: &Look,
@@ -53,18 +55,27 @@ impl PanelPolarities {
         let style = style_for_look(look);
         let fallback = f64::from(fallback_polarity(look));
         let entry = self.entries.entry(id).or_insert_with(|| PanelPolarity {
+            output: output.to_owned(),
             backdrop: BackdropPolarity::new(),
             motion: Animated::at(fallback),
             last_seen: now,
         });
+        if entry.output != output {
+            entry.output.clear();
+            entry.output.push_str(output);
+        }
         entry.last_seen = now;
         let change = entry.backdrop.update_at(&style, light, now);
         apply_change(entry, change, &style, animations, now)
     }
 
-    /// Refreshes liveness for an active panel without altering its polarity.
-    pub fn touch(&mut self, id: Id, now: Instant) {
+    /// Refreshes liveness for an active panel on `output` without altering its polarity.
+    pub fn touch(&mut self, output: &str, id: Id, now: Instant) {
         if let Some(entry) = self.entries.get_mut(&id) {
+            if entry.output != output {
+                entry.output.clear();
+                entry.output.push_str(output);
+            }
             entry.last_seen = now;
         }
     }
@@ -83,10 +94,16 @@ impl PanelPolarities {
         changed
     }
 
-    /// Prunes entries unseen for longer than `STALE_AFTER`.
-    pub fn prune(&mut self, now: Instant) {
-        self.entries
-            .retain(|_, entry| now.saturating_duration_since(entry.last_seen) < STALE_AFTER);
+    /// Prunes entries owned by `output` unseen for longer than `STALE_AFTER`.
+    pub fn prune(&mut self, output: &str, now: Instant) {
+        self.entries.retain(|_, entry| {
+            entry.output != output || now.saturating_duration_since(entry.last_seen) < STALE_AFTER
+        });
+    }
+
+    /// Drops tracked panel polarities belonging to a disconnected `output`.
+    pub fn remove_output(&mut self, output: &str) {
+        self.entries.retain(|_, entry| entry.output != output);
     }
 
     /// Drops all tracked panel polarities (e.g. when glass is disabled).

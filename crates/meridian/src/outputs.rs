@@ -550,6 +550,7 @@ impl State {
             self.workspaces_detach(output);
         }
         self.shell.unlit.retain(|other| other != output);
+        self.shell.panel_polarities.remove_output(&output.name());
         self.reconsider_accelerometer();
         self.power_gone(output);
         self.gamma_gone(output);
