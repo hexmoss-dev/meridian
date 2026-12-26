@@ -382,7 +382,7 @@ impl Store {
             group: name.to_owned(),
         };
         let earlier = self.earlier_file(name).ok_or_else(no_earlier)?;
-        let text = match fs::read_to_string(&earlier) {
+        let text = match meridian_files::read_text_bounded(&earlier, MAX_CONFIG_BYTES) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(no_earlier()),
             Err(error) => return Err(io_error(&earlier)(error)),
@@ -430,7 +430,7 @@ impl Store {
     }
 
     fn document(path: &Path) -> Result<toml_edit::DocumentMut, Error> {
-        let text = match fs::read_to_string(path) {
+        let text = match meridian_files::read_text_bounded(path, MAX_CONFIG_BYTES) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(io_error(path)(error)),
@@ -471,7 +471,7 @@ impl Store {
     }
 
     fn keep_earlier(&self, name: &str, path: &Path) -> Result<(), Error> {
-        let Ok(text) = fs::read_to_string(path) else {
+        let Ok(text) = meridian_files::read_text_bounded(path, MAX_CONFIG_BYTES) else {
             return Ok(());
         };
         if text.parse::<Table>().is_err() {
@@ -569,6 +569,9 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
 }
 
 const MAX_LINKS: usize = 40;
+// Bounds settings and state TOML reads so malformed or hostile files cannot
+// exhaust memory.
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 fn changed_keys<'a>(was: &'a Table, now: &'a Table) -> impl Iterator<Item = &'a String> {
     let keys: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
@@ -613,7 +616,7 @@ impl Layer {
 }
 
 fn layer(path: &Path, faults: &mut Vec<Fault>) -> Option<Layer> {
-    let text = match fs::read_to_string(path) {
+    let text = match meridian_files::read_text_bounded(path, MAX_CONFIG_BYTES) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => {
