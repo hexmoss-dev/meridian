@@ -1357,3 +1357,53 @@ fn round_trip_returns_typed_errors() {
             .starts_with("read back otherwise from\n")
     );
 }
+
+#[test]
+fn store_read_rejects_oversized_and_fifo_config_files() {
+    use std::{os::unix::fs::OpenOptionsExt as _, sync::mpsc, time::Duration};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path());
+    fs::create_dir_all(store.folder()).unwrap();
+    let oversized_path = store.file("dock");
+    let mut oversized = "# ".to_owned();
+    oversized.push_str(&"a".repeat(1024 * 1024 + 64));
+    oversized.push_str("\nicon-size = 64\n");
+    fs::write(&oversized_path, oversized).unwrap();
+
+    let read = store.read::<Dock>();
+    assert!(
+        !read.faults.is_empty(),
+        "oversized config file must record a fault"
+    );
+    assert_eq!(read.value.icon_size, Dock::default().icon_size);
+
+    let fifo_dir = tempfile::tempdir().unwrap();
+    let fifo_store = Store::at(fifo_dir.path());
+    fs::create_dir_all(fifo_store.folder()).unwrap();
+    let fifo = fifo_store.file("dock");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let store_for_thread = fifo_store.clone();
+    let handle = std::thread::spawn(move || {
+        let _ = tx.send(store_for_thread.read::<Dock>());
+    });
+    let received = rx.recv_timeout(Duration::from_millis(300));
+    if received.is_err() {
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(&fifo);
+    }
+    let _ = handle.join();
+    let fifo_read = received.expect("reading a FIFO config file must not block");
+    assert!(
+        !fifo_read.faults.is_empty(),
+        "FIFO config file must record a fault"
+    );
+}
