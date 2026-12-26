@@ -102,3 +102,24 @@ fn dialog_input_and_cancel_rebuild_overlay_once_and_skip_noops() {
         "answering a dialog should rebuild once without extra Changed messages"
     );
 }
+
+#[test]
+fn properties_update_ignores_unknown_and_oversized_keys() {
+    let mut props = Properties::default();
+    props.update(bus::Properties::from([
+        ("title".to_owned(), bus::owned("Unlock".to_owned())),
+        ("unknown-key".to_owned(), bus::owned("junk".to_owned())),
+        ("description".to_owned(), bus::owned("x".repeat(8192))),
+        ("password-new".to_owned(), bus::owned(true)),
+    ]));
+    assert_eq!(props.text("title"), "Unlock");
+    assert!(props.flag("password-new"));
+    assert!(
+        !props.0.contains_key("unknown-key"),
+        "unknown prompt properties must be ignored"
+    );
+    assert!(
+        props.text("description").is_empty(),
+        "oversized prompt properties must be ignored"
+    );
+}

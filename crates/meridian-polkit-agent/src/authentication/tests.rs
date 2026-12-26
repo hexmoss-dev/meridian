@@ -28,6 +28,7 @@ fn test_authentication(asking: Asking) -> Rc<Authentication> {
         begun: Cell::new(true),
         helper: RefCell::default(),
         asked: Cell::default(),
+        submitted: Cell::default(),
         form: RefCell::default(),
     })
 }
@@ -175,4 +176,64 @@ fn avatar_path_in_loads_existing_file_and_rejects_traversal() {
     assert_eq!(super::avatar_path_in(dir.path(), ""), None);
     assert_eq!(super::avatar_path_in(dir.path(), "../alice"), None);
     assert_eq!(super::avatar_path_in(dir.path(), ".."), None);
+}
+
+#[test]
+fn done_false_without_submission_stops_without_respawning_helper() {
+    let mut asking_slot = None;
+    let mut driver = meridian_toolkit::testing::Driver::new(|sender| {
+        let (overlay, asking) = overlay::Overlay::new(sender);
+        asking_slot = Some(asking);
+        overlay
+    });
+    let asking = asking_slot.expect("overlay asking handle");
+    let auth = test_authentication(asking.clone());
+    let shown = asking.show(Rc::clone(&auth) as Rc<dyn Card>);
+    auth.form.borrow_mut().shown = Some(shown);
+
+    auth.told(Said::Prompt {
+        text: "Password:".into(),
+        echo: false,
+    });
+    driver.settle();
+
+    // Helper exited with FAILURE before any user submission (e.g. PAM timeout).
+    auth.told(Said::Done(false));
+    assert_eq!(
+        auth.form.borrow().refusals,
+        0,
+        "unsubmitted helper failure must not increment refusals or respawn"
+    );
+    assert!(
+        auth.helper.borrow().is_none(),
+        "unsubmitted helper failure must not respawn a new helper"
+    );
+}
+
+#[test]
+fn refusals_cap_stops_respawning_after_max_attempts() {
+    let mut asking_slot = None;
+    let mut driver = meridian_toolkit::testing::Driver::new(|sender| {
+        let (overlay, asking) = overlay::Overlay::new(sender);
+        asking_slot = Some(asking);
+        overlay
+    });
+    let asking = asking_slot.expect("overlay asking handle");
+    let auth = test_authentication(asking.clone());
+    let shown = asking.show(Rc::clone(&auth) as Rc<dyn Card>);
+    auth.form.borrow_mut().shown = Some(shown);
+    auth.form.borrow_mut().refusals = super::MAX_REFUSALS - 1;
+    auth.told(Said::Prompt {
+        text: "Password:".into(),
+        echo: false,
+    });
+    auth.submitted.set(true);
+    driver.settle();
+
+    auth.told(Said::Done(false));
+    assert_eq!(auth.form.borrow().refusals, super::MAX_REFUSALS);
+    assert!(
+        auth.helper.borrow().is_none(),
+        "reaching MAX_REFUSALS must not respawn another helper"
+    );
 }

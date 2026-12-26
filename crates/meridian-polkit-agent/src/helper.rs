@@ -18,6 +18,7 @@ use std::{
     process::{Child, Command, Stdio},
     rc::Rc,
     task::{Poll, Waker},
+    time::{Duration, Instant},
 };
 
 use async_io::Async;
@@ -34,6 +35,9 @@ const HELPER_PATHS: &[&str] = &[
     "/usr/libexec/polkit-agent-helper-1",
     "/usr/lib/polkit-1/polkit-agent-helper-1",
 ];
+// Bounds how long a worker thread polls for a canceled setuid helper to exit
+// so stuck PAM modules cannot permanently occupy off-thread pool workers.
+const HELPER_REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the helper tells.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +66,7 @@ impl Said {
         } else if let Some(text) = rest("PAM_TEXT_INFO ") {
             Self::Info(text)
         } else {
-            Self::Done(line.starts_with("SUCCESS"))
+            Self::Done(line.trim_end() == "SUCCESS")
         }
     }
 }
@@ -80,13 +84,13 @@ fn unescape(line: &str) -> String {
             break;
         };
         rest = after;
-        bytes.push(match escaped {
-            b'b' => 0x08,
-            b'f' => 0x0c,
-            b'n' => b'\n',
-            b'r' => b'\r',
-            b't' => b'\t',
-            b'v' => 0x0b,
+        match escaped {
+            b'b' => bytes.push(0x08),
+            b'f' => bytes.push(0x0c),
+            b'n' => bytes.push(b'\n'),
+            b'r' => bytes.push(b'\r'),
+            b't' => bytes.push(b'\t'),
+            b'v' => bytes.push(0x0b),
             b'0'..=b'7' => {
                 let mut value = u32::from(escaped - b'0');
                 for _ in 0..2 {
@@ -98,10 +102,14 @@ fn unescape(line: &str) -> String {
                         _ => break,
                     }
                 }
-                value as u8
+                if let Ok(byte) = u8::try_from(value) {
+                    bytes.push(byte);
+                } else {
+                    bytes.extend_from_slice("\u{FFFD}".as_bytes());
+                }
             }
-            other => other,
-        });
+            other => bytes.push(other),
+        }
     }
     String::from_utf8_lossy(&bytes).into_owned()
 }
@@ -357,6 +365,9 @@ impl Helper {
         validate_user(user)?;
         validate_cookie(cookie)?;
         let mut command = Command::new(program);
+        for var in meridian_watchdog::VARIABLES {
+            command.env_remove(var);
+        }
         command
             .arg(user)
             .stdin(Stdio::piped())
@@ -450,7 +461,19 @@ impl Drop for Helper {
                     let _ = rustix::process::kill_process(pid, Signal::TERM);
                 }
                 meridian_loop::spawn_off_thread(move || {
-                    let _ = process.wait();
+                    let deadline = Instant::now() + HELPER_REAP_TIMEOUT;
+                    loop {
+                        match process.try_wait() {
+                            Ok(Some(_)) | Err(_) => return,
+                            Ok(None) if Instant::now() >= deadline => {
+                                tracing::debug!(
+                                    "polkit helper did not exit within {HELPER_REAP_TIMEOUT:?}"
+                                );
+                                return;
+                            }
+                            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                        }
+                    }
                 });
             }
             None => {}

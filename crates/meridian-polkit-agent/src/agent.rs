@@ -42,6 +42,12 @@ const INTROSPECTION: &str = r#"
 const POLKIT: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1.Authority";
+// Caps queued authentication requests so a burst of pkexec calls cannot grow
+// memory or NSS lookups unboundedly.
+const MAX_QUEUED_AUTH: usize = 32;
+// Caps identities parsed per request so an oversized list cannot trigger
+// unbounded NSS account lookups.
+const MAX_IDENTITIES: usize = 64;
 
 type Identities = Vec<(String, HashMap<String, OwnedValue>)>;
 type Subject = (&'static str, HashMap<&'static str, OwnedValue>);
@@ -353,12 +359,30 @@ impl Shared {
                     return;
                 }
             };
+        if self
+            .queue
+            .borrow()
+            .iter()
+            .filter(|authentication| !authentication.is_done())
+            .count()
+            >= MAX_QUEUED_AUTH
+        {
+            self.outbox.reply(
+                &call,
+                Err((
+                    "org.freedesktop.PolicyKit1.Error.Failed",
+                    "too many authentication requests queued".to_owned(),
+                )),
+            );
+            return;
+        }
         // polkitd has already expanded groups into their members, so a user
         // is all there is to authenticate as.
         let users: Vec<u32> = identities
             .iter()
             .filter(|(kind, _)| kind == "unix-user")
             .filter_map(|(_, details)| bus::get::<u32>(details, "uid"))
+            .take(MAX_IDENTITIES)
             .collect();
         if users.is_empty() {
             self.outbox.reply(

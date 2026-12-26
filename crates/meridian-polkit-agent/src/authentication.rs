@@ -54,6 +54,14 @@ impl Refusal {
         name: FAILED,
         message: "authentication failed before asking anything",
     };
+    const UNSUBMITTED: Self = Self {
+        name: FAILED,
+        message: "authentication ended before a response was submitted",
+    };
+    const TOO_MANY_REFUSALS: Self = Self {
+        name: FAILED,
+        message: "authentication failed after too many attempts",
+    };
     const NO_HELPER: Self = Self {
         name: FAILED,
         message: "polkit's helper could not be started",
@@ -76,6 +84,9 @@ pub struct Request {
 }
 
 const MAX_DETAIL_ROWS: usize = 16;
+// Caps failed retries per authentication request so a misbehaving PAM module
+// cannot respawn the setuid helper indefinitely.
+const MAX_REFUSALS: u32 = 5;
 
 pub struct Authentication {
     message: String,
@@ -92,6 +103,7 @@ pub struct Authentication {
     begun: Cell<bool>,
     helper: RefCell<Option<Helper>>,
     asked: Cell<bool>,
+    submitted: Cell<bool>,
     form: RefCell<Form>,
 }
 
@@ -145,6 +157,7 @@ impl Authentication {
             begun: Cell::default(),
             helper: RefCell::default(),
             asked: Cell::default(),
+            submitted: Cell::default(),
             form: RefCell::new(Form {
                 chosen,
                 ..Form::default()
@@ -226,6 +239,7 @@ impl Authentication {
             return;
         }
         self.asked.set(false);
+        self.submitted.set(false);
         let chosen = self.form.borrow().chosen;
         let user = self.users.get(chosen).copied().unwrap_or(self.users[0]);
         let name = self
@@ -269,17 +283,26 @@ impl Authentication {
             Said::Done(false) => {
                 self.helper.replace(None);
                 // Asking again would only fail the same way, and without a
-                // prompt the user has nothing to change.
+                // submitted response the user has nothing to change.
                 if !self.asked.get() {
                     self.finish(Err(&Refusal::UNASKED));
                     return;
                 }
-                {
+                if !self.submitted.get() {
+                    self.finish(Err(&Refusal::UNSUBMITTED));
+                    return;
+                }
+                let refusals = {
                     let mut form = self.form.borrow_mut();
                     if form.status.is_none() {
                         form.status = Some((tr!("sorry-that-didn-t-work-please"), true));
                     }
-                    form.refusals += 1;
+                    form.refusals = form.refusals.saturating_add(1);
+                    form.refusals
+                };
+                if refusals >= MAX_REFUSALS {
+                    self.finish(Err(&Refusal::TOO_MANY_REFUSALS));
+                    return;
                 }
                 self.converse();
             }
@@ -307,6 +330,7 @@ impl Authentication {
         form.focused = false;
         form.revealed = false;
         form.status = None;
+        self.submitted.set(true);
         form.password = Secret::default();
         true
     }

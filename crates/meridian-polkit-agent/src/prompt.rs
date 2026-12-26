@@ -40,9 +40,34 @@ pub struct Properties(meridian_loop::bus::Properties);
 /// with "other".
 pub const OTHER_LABEL: &str = "meridian-other-label";
 
+// Bounds each string property stored for a prompt so repeated PerformPrompt
+// calls cannot accumulate unbounded text or unknown keys in memory.
+const MAX_PROPERTY_BYTES: usize = 4096;
+const KNOWN_STRING_KEYS: &[&str] = &[
+    "title",
+    "message",
+    "description",
+    "warning",
+    "continue-label",
+    "cancel-label",
+    "choice-label",
+    OTHER_LABEL,
+];
+const KNOWN_BOOL_KEYS: &[&str] = &["choice-chosen", "password-new"];
+
 impl Properties {
     pub fn update(&mut self, changed: meridian_loop::bus::Properties) {
-        self.0.extend(changed);
+        for (key, value) in changed {
+            if KNOWN_STRING_KEYS.contains(&key.as_str()) {
+                if let Ok(text) = <&str>::try_from(&value)
+                    && text.len() <= MAX_PROPERTY_BYTES
+                {
+                    self.0.insert(key, value);
+                }
+            } else if KNOWN_BOOL_KEYS.contains(&key.as_str()) && bool::try_from(&value).is_ok() {
+                self.0.insert(key, value);
+            }
+        }
     }
 
     fn text(&self, name: &str) -> String {
@@ -154,8 +179,17 @@ impl Dialog {
             if form.answered || !form.matching() {
                 return false;
             }
-            let password = (form.kind == Some(Kind::Password))
-                .then(|| Locked::from_slice(form.password.as_str().as_bytes()));
+            let password = if form.kind == Some(Kind::Password) {
+                match Locked::try_from_slice(form.password.as_str().as_bytes()) {
+                    Ok(locked) => Some(locked),
+                    Err(error) => {
+                        tracing::warn!("cannot lock prompt password in memory: {error}");
+                        return false;
+                    }
+                }
+            } else {
+                None
+            };
             (password, form.choice.as_ref().is_some_and(|(_, on)| *on))
         };
         self.answer(Answer::Yes { password, choice })

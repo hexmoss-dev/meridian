@@ -6,3 +6,4 @@ Requisite=graphical-session.target
 
 [Service]
 ExecStart=@libexecdir@/meridian-polkit-agent
+LimitCORE=0
