@@ -11,7 +11,10 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
     ext_image_copy_capture_session_v1,
 };
 
-use super::{Inner, buffer::Damage};
+use super::{
+    Inner,
+    buffer::{Damage, push_damage},
+};
 use crate::{
     params,
     pointer::{self, News},
@@ -159,12 +162,10 @@ impl Inner {
                 y,
                 width,
                 height,
-            } => self.frame_damage.push(Damage {
-                x1: *x,
-                y1: *y,
-                x2: x + width,
-                y2: y + height,
-            }),
+            } => push_damage(
+                &mut self.frame_damage,
+                Damage::from_rect(*x, *y, *width, *height),
+            ),
             Frame::Ready => self.frame_ready(),
             Frame::Failed { reason } => self.frame_failed(*reason),
             _ => {}
@@ -333,8 +334,8 @@ impl Inner {
             frame.damage_buffer(
                 outdated.x1,
                 outdated.y1,
-                outdated.x2 - outdated.x1,
-                outdated.y2 - outdated.y1,
+                outdated.x2.saturating_sub(outdated.x1),
+                outdated.y2.saturating_sub(outdated.y1),
             );
         }
         frame.capture();

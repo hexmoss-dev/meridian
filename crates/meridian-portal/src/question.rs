@@ -4,6 +4,7 @@
 use meridian_locale::tr;
 use std::{
     cell::{OnceCell, RefCell},
+    collections::HashMap,
     path::PathBuf,
     rc::Rc,
 };
@@ -111,6 +112,30 @@ pub fn app_name(app_id: &str) -> String {
         return tr!("an-application");
     }
     meridian_desktop::apps::find(app_id).map_or_else(|| app_id.to_owned(), |app| app.name())
+}
+
+/// Resolves display names for `app_ids` off the main loop in one pass.
+pub async fn app_names(app_ids: Vec<String>) -> HashMap<String, String> {
+    let fallback = tr!("an-application");
+    meridian_loop::off_thread(move || {
+        let folders = meridian_desktop::apps::application_folders();
+        let mut names = HashMap::new();
+        for id in app_ids {
+            if names.contains_key(&id) {
+                continue;
+            }
+            let resolved = if id.is_empty() {
+                fallback.clone()
+            } else {
+                meridian_desktop::apps::find_in(&folders, &id)
+                    .map_or_else(|| id.clone(), |app| app.name())
+            };
+            names.insert(id, resolved);
+        }
+        names
+    })
+    .await
+    .unwrap_or_default()
 }
 
 thread_local! {

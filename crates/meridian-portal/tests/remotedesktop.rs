@@ -897,6 +897,36 @@ mod clipboard {
         assert!(pasted.stdout.is_empty(), "{pasted:?}");
     }
 
+    #[test]
+    fn set_selection_rejects_invalid_mime_types() {
+        let (remote, _heard, sharing) = start_clipboard_session();
+        let oversized = "x".repeat(300);
+        for bad in ["", "text/plain\n", oversized.as_str()] {
+            let reply = remote
+                .portal
+                .call(
+                    "Clipboard",
+                    "SetSelection",
+                    (
+                        path(&sharing),
+                        HashMap::from([("mime_types".to_owned(), value(vec![bad.to_owned()]))]),
+                    ),
+                )
+                .recv_timeout(PATIENCE)
+                .expect("SetSelection answer");
+            assert!(
+                matches!(
+                    reply,
+                    Err(zbus::Error::MethodError(ref name, _, _))
+                        if name.as_str() == "org.freedesktop.DBus.Error.InvalidArgs"
+                ),
+                "invalid MIME type {bad:?} must be rejected with InvalidArgs, got {reply:?}"
+            );
+        }
+        // Portal Wayland connection remains healthy for valid offers afterward.
+        set_selection(&remote, &sharing, &["text/plain".to_owned()]);
+    }
+
     fn set_selection(remote: &Remote, sharing: &Sharing, mime_types: &[String]) {
         remote
             .portal

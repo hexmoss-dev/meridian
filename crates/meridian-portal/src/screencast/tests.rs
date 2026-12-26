@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use super::{
-    MAX_RESTORE_TARGETS, RestoreEntry, restore, restore_data, restore_targets, screen_title,
-    valid_stream_node,
+    MAX_RESTORE_TARGETS, MAX_STREAMS_PER_SESSION, RestoreEntry, await_stream_ready, restore,
+    restore_data, restore_targets, screen_title, valid_stream_node, validate_stream_count,
 };
-use crate::portal::Properties;
+use crate::portal::{Properties, Response};
 use zbus::zvariant::Value;
 
 #[test]
@@ -65,4 +67,27 @@ fn valid_stream_node_rejects_missing_and_any_ids() {
     assert!(!valid_stream_node(None));
     assert!(!valid_stream_node(Some(pipewire::constants::ID_ANY)));
     assert!(valid_stream_node(Some(42)));
+}
+
+#[test]
+fn validate_stream_count_caps_multi_stream_requests() {
+    assert_eq!(validate_stream_count(MAX_STREAMS_PER_SESSION), Ok(()));
+    assert_eq!(
+        validate_stream_count(MAX_STREAMS_PER_SESSION + 1),
+        Err(Response::Other)
+    );
+}
+
+#[test]
+fn await_stream_ready_returns_false_on_timeout() {
+    let mut event_loop = meridian_loop::Loop::new().expect("loop");
+    let result = std::rc::Rc::new(std::cell::Cell::new(None));
+    let done = std::rc::Rc::clone(&result);
+    meridian_loop::spawn(async move {
+        let ready =
+            await_stream_ready(std::future::pending::<bool>(), Duration::from_millis(20)).await;
+        done.set(Some(ready));
+    });
+    event_loop.turn_until(|| result.get().is_some());
+    assert_eq!(result.get(), Some(false));
 }
