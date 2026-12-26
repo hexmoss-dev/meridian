@@ -27,10 +27,28 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum AskError {
     #[error("MERIDIAN_SOCKET is not set")]
     NoSocket,
+    #[error("control command word contains control or separator characters")]
+    InvalidWord,
     #[error("meridian did not answer: {0}")]
     Unanswered(#[source] std::io::Error),
     #[error("meridian's answer was not understood: {0}")]
     Misunderstood(#[source] serde_json::Error),
+}
+
+fn has_line_control(text: &str) -> bool {
+    text.bytes()
+        .any(|byte| matches!(byte, b'\n' | b'\r' | b'\0'))
+}
+
+fn encode_words(words: &[&str]) -> Option<String> {
+    if words.is_empty()
+        || words
+            .iter()
+            .any(|word| has_line_control(word) || word.contains(WORD))
+    {
+        return None;
+    }
+    Some(words.join(WORD))
 }
 
 fn socket(asked: &str) -> Option<OsString> {
@@ -44,13 +62,34 @@ fn socket(asked: &str) -> Option<OsString> {
 /// Tells Meridian to do what `command` says, as a line of its control
 /// socket's words, off the loop.
 pub fn tell(command: &str) {
+    if has_line_control(command) {
+        tracing::warn!("refused control command containing control characters");
+        return;
+    }
     let Some(socket) = socket(command) else {
         return;
     };
     tell_at(Path::new(&socket), command);
 }
 
+/// Tells Meridian to do what `words` say, apart by the unit separator, off
+/// the loop.
+pub fn tell_words(words: &[&str]) {
+    let Some(command) = encode_words(words) else {
+        tracing::warn!("refused control command with invalid words");
+        return;
+    };
+    let Some(socket) = socket(&command) else {
+        return;
+    };
+    tell_at(Path::new(&socket), &command);
+}
+
 fn tell_at(socket: &Path, command: &str) {
+    if has_line_control(command) {
+        tracing::warn!("refused control command containing control characters");
+        return;
+    }
     let socket = socket.to_path_buf();
     let command = command.to_owned();
     meridian_loop::spawn(async move {
@@ -66,12 +105,25 @@ fn tell_at(socket: &Path, command: &str) {
     });
 }
 
+#[cfg(test)]
+fn tell_words_at(socket: &Path, words: &[&str]) {
+    let Some(command) = encode_words(words) else {
+        tracing::warn!("refused control command with invalid words");
+        return;
+    };
+    tell_at(socket, &command);
+}
+
 /// Asks Meridian `words`, apart by the unit separator, and waits for its
 /// answer: a line of JSON.
 ///
 /// # Errors
-/// When `MERIDIAN_SOCKET` is unset, or Meridian does not answer.
+/// When `MERIDIAN_SOCKET` is unset, a word contains control or separator
+/// characters, or Meridian does not answer.
 pub async fn ask(words: &[&str]) -> Result<String, AskError> {
+    if encode_words(words).is_none() {
+        return Err(AskError::InvalidWord);
+    }
     let socket = std::env::var_os("MERIDIAN_SOCKET").ok_or(AskError::NoSocket)?;
     ask_at(Path::new(&socket), words).await
 }
@@ -80,16 +132,20 @@ pub async fn ask(words: &[&str]) -> Result<String, AskError> {
 /// answer as `T`.
 ///
 /// # Errors
-/// When `MERIDIAN_SOCKET` is unset, Meridian does not answer, or its answer
-/// does not read as `T`.
+/// When `MERIDIAN_SOCKET` is unset, a word contains control or separator
+/// characters, Meridian does not answer, or its answer does not read as `T`.
 pub async fn ask_json<T: DeserializeOwned>(words: &[&str]) -> Result<T, AskError> {
+    if encode_words(words).is_none() {
+        return Err(AskError::InvalidWord);
+    }
     let socket = std::env::var_os("MERIDIAN_SOCKET").ok_or(AskError::NoSocket)?;
     ask_json_at(Path::new(&socket), words).await
 }
 
 async fn ask_at(socket: &Path, words: &[&str]) -> Result<String, AskError> {
+    let encoded = encode_words(words).ok_or(AskError::InvalidWord)?;
     let socket = socket.to_path_buf();
-    let line = format!("{}\n", words.join(WORD));
+    let line = format!("{encoded}\n");
     meridian_loop::off_thread(move || {
         let mut stream = UnixStream::connect(&socket)?;
         stream.set_read_timeout(Some(ASK_TIMEOUT))?;
@@ -139,20 +195,32 @@ pub struct Follower {
 /// Follows Meridian's `events`, each told to `heard` as it comes, the
 /// state of each first; none when Meridian cannot be reached.
 pub fn follow(events: &[&str], heard: impl Fn(&serde_json::Value) + 'static) -> Option<Follower> {
+    let mut words = Vec::with_capacity(events.len() + 2);
+    words.extend(["event", "--state"]);
+    words.extend_from_slice(events);
+    if encode_words(&words).is_none() {
+        tracing::warn!("refused event subscription with invalid words");
+        return None;
+    }
     let socket = socket(&events.join(" "))?;
-    Some(follow_at(Path::new(&socket), events, heard))
+    follow_at(Path::new(&socket), events, heard)
 }
 
 fn follow_at(
     socket: &Path,
     events: &[&str],
     heard: impl Fn(&serde_json::Value) + 'static,
-) -> Follower {
+) -> Option<Follower> {
     let socket = socket.to_path_buf();
     let label = format!("{events:?}");
-    let mut words = vec!["event", "--state"];
+    let mut words = Vec::with_capacity(events.len() + 2);
+    words.extend(["event", "--state"]);
     words.extend_from_slice(events);
-    let request = format!("{}\n", words.join(WORD));
+    let Some(encoded) = encode_words(&words) else {
+        tracing::warn!("refused event subscription with invalid words");
+        return None;
+    };
+    let request = format!("{encoded}\n");
     let source: Rc<RefCell<Option<meridian_loop::Source>>> = Rc::default();
     let slot = Rc::clone(&source);
     let task = meridian_loop::Task::start(async move {
@@ -188,7 +256,7 @@ fn follow_at(
             }
         }
     });
-    Follower { task, source }
+    Some(Follower { task, source })
 }
 
 fn read_events(
