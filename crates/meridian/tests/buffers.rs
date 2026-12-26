@@ -521,6 +521,77 @@ fn a_window_whose_subsurface_goes_before_its_buffer_is_drawn_is_held_back_no_lon
 }
 
 #[test]
+fn explicit_sync_replacement_signals_timeline_without_wl_buffer_release() {
+    let session = Session::start();
+    let (_client, window, surface) = green_window(&session);
+    let mut waiting = syncobj::waiting_subsurface(&surface, (40, 40));
+    waiting.signal(1);
+    wait_until(
+        || {
+            close_to(
+                session.screenshot().pixel(window.x + 20, window.y + 20),
+                RED,
+            )
+        },
+        "the explicit-sync buffer shown",
+    );
+    waiting.replace(2);
+    wait_until(
+        || waiting.released(1),
+        "the explicit-sync release point signaled",
+    );
+    session.settle();
+    assert_eq!(
+        waiting.wl_buffer_releases(),
+        0,
+        "explicit-sync replacement must not send wl_buffer.release"
+    );
+
+    let mut implicit = syncobj::implicit_subsurface(&surface, (40, 40));
+    session.settle();
+    implicit.replace();
+    wait_until(
+        || implicit.wl_buffer_releases() == 1,
+        "implicit-sync replacement still sends wl_buffer.release",
+    );
+}
+
+#[test]
+fn explicit_sync_superseded_commit_suppresses_wl_buffer_release() {
+    let session = Session::start();
+    let (_client, _window, surface) = green_window(&session);
+    let mut superseded = syncobj::superseded_subsurface(&surface, (40, 40));
+    wait_until(
+        || superseded.released(1),
+        "superseded explicit-sync release point signaled",
+    );
+    session.settle();
+    assert_eq!(
+        superseded.wl_buffer_releases(),
+        0,
+        "superseded explicit-sync commit must not send wl_buffer.release during merge"
+    );
+}
+
+#[test]
+fn explicit_sync_destroyed_queued_surface_suppresses_wl_buffer_release() {
+    let session = Session::start();
+    let (_client, _window, surface) = green_window(&session);
+    let mut waiting = syncobj::waiting_subsurface(&surface, (40, 40));
+    waiting.destroy();
+    wait_until(
+        || waiting.released(1),
+        "destroyed queued explicit-sync release point signaled",
+    );
+    session.settle();
+    assert_eq!(
+        waiting.wl_buffer_releases(),
+        0,
+        "destroying a surface with a queued explicit-sync buffer must not send wl_buffer.release"
+    );
+}
+
+#[test]
 fn shared_memory_asked_for_wrongly_ends_its_client() {
     let session = Session::start();
     for (asked, ended) in [

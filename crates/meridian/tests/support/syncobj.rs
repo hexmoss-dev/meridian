@@ -11,7 +11,7 @@ use wayland_client::{
     backend::{WaylandError, protocol::ProtocolError},
     globals::{GlobalList, GlobalListContents},
     protocol::{
-        wl_buffer::WlBuffer,
+        wl_buffer::{self, WlBuffer},
         wl_compositor::WlCompositor,
         wl_registry,
         wl_shm::{self, WlShm},
@@ -54,7 +54,7 @@ pub enum Points {
 }
 
 fn ended(queue: &mut EventQueue<Syncing>) -> Option<ProtocolError> {
-    match queue.roundtrip(&mut Syncing) {
+    match queue.roundtrip(&mut Syncing::default()) {
         Err(DispatchError::Backend(WaylandError::Protocol(error))) => Some(error),
         _ => None,
     }
@@ -224,6 +224,7 @@ pub struct Waiting {
     size: (i32, i32),
     buffers: Vec<(WlBuffer, BufferObject<()>)>,
     queue: EventQueue<Syncing>,
+    syncing: Syncing,
 }
 
 /// On the connection of `parent`, a subsurface of it at its corner, synced
@@ -232,6 +233,38 @@ pub struct Waiting {
 /// committed with it.
 pub fn waiting_subsurface(parent: &WlSurface, size: (i32, i32)) -> Waiting {
     let _turn = Turns::of(parent).hold();
+    let mut waiting = new_waiting(parent, size);
+    waiting.attach(1);
+    waiting.surface.damage_buffer(0, 0, 1, 1);
+    waiting.surface.commit();
+    waiting.parent.commit();
+    waiting
+        .queue
+        .roundtrip(&mut waiting.syncing)
+        .expect("the subsurface committed");
+    waiting
+}
+
+/// On the connection of `parent`, a synchronized explicit-sync subsurface with
+/// two signaled buffers committed back-to-back before the parent commits, so
+/// the second supersedes the first during commit merge without ever showing
+/// the first buffer.
+pub fn superseded_subsurface(parent: &WlSurface, size: (i32, i32)) -> Waiting {
+    let _turn = Turns::of(parent).hold();
+    let mut waiting = new_waiting(parent, size);
+    waiting.signal(1);
+    waiting.signal(2);
+    waiting.attach(1);
+    waiting.attach(2);
+    waiting.parent.commit();
+    waiting
+        .queue
+        .roundtrip(&mut waiting.syncing)
+        .expect("the superseded subsurface committed");
+    waiting
+}
+
+fn new_waiting(parent: &WlSurface, size: (i32, i32)) -> Waiting {
     let (globals, queue) = beside::<Syncing>(parent);
     let handle = queue.handle();
     let compositor: WlCompositor = globals.bind(&handle, 4..=6, ()).expect("wl_compositor");
@@ -247,7 +280,7 @@ pub fn waiting_subsurface(parent: &WlSurface, size: (i32, i32)) -> Waiting {
     let surface = compositor.create_surface(&handle, ());
     let subsurface = subcompositor.get_subsurface(&surface, parent, &handle, ());
     let synced = manager.get_surface(&surface, &handle, ());
-    let mut waiting = Waiting {
+    Waiting {
         parent: parent.clone(),
         surface,
         subsurface,
@@ -259,16 +292,8 @@ pub fn waiting_subsurface(parent: &WlSurface, size: (i32, i32)) -> Waiting {
         size,
         buffers: Vec::new(),
         queue,
-    };
-    waiting.attach(1);
-    waiting.surface.damage_buffer(0, 0, 1, 1);
-    waiting.surface.commit();
-    waiting.parent.commit();
-    waiting
-        .queue
-        .roundtrip(&mut Syncing)
-        .expect("the subsurface committed");
-    waiting
+        syncing: Syncing::default(),
+    }
 }
 
 impl Waiting {
@@ -308,7 +333,7 @@ impl Waiting {
         self.attach(point);
         self.parent.commit();
         self.queue
-            .roundtrip(&mut Syncing)
+            .roundtrip(&mut self.syncing)
             .expect("the buffer replaced");
     }
 
@@ -318,12 +343,110 @@ impl Waiting {
         self.subsurface.destroy();
         self.surface.destroy();
         self.queue
-            .roundtrip(&mut Syncing)
+            .roundtrip(&mut self.syncing)
             .expect("the subsurface destroyed");
+    }
+
+    /// Dispatches pending events and returns how many `wl_buffer.release`
+    /// events were received on this connection.
+    pub fn wl_buffer_releases(&mut self) -> usize {
+        let _turn = Turns::of(&self.parent).hold();
+        self.queue
+            .roundtrip(&mut self.syncing)
+            .expect("roundtrip for release events");
+        self.syncing.buffer_releases
     }
 }
 
-struct Syncing;
+/// An implicit-sync dmabuf subsurface used as a control to confirm
+/// `wl_buffer.release` still arrives when syncobj is not used.
+pub struct ImplicitSubsurface {
+    parent: WlSurface,
+    surface: WlSurface,
+    _subsurface: WlSubsurface,
+    dmabufs: ZwpLinuxDmabufV1,
+    size: (i32, i32),
+    buffers: Vec<(WlBuffer, BufferObject<()>)>,
+    queue: EventQueue<Syncing>,
+    syncing: Syncing,
+}
+
+pub fn implicit_subsurface(parent: &WlSurface, size: (i32, i32)) -> ImplicitSubsurface {
+    let _turn = Turns::of(parent).hold();
+    let (globals, queue) = beside::<Syncing>(parent);
+    let handle = queue.handle();
+    let compositor: WlCompositor = globals.bind(&handle, 4..=6, ()).expect("wl_compositor");
+    let subcompositor: WlSubcompositor =
+        globals.bind(&handle, 1..=1, ()).expect("wl_subcompositor");
+    let dmabufs: ZwpLinuxDmabufV1 = globals
+        .bind(&handle, 3..=5, ())
+        .expect("zwp_linux_dmabuf_v1");
+    let surface = compositor.create_surface(&handle, ());
+    let subsurface = subcompositor.get_subsurface(&surface, parent, &handle, ());
+    let mut implicit = ImplicitSubsurface {
+        parent: parent.clone(),
+        surface,
+        _subsurface: subsurface,
+        dmabufs,
+        size,
+        buffers: Vec::new(),
+        queue,
+        syncing: Syncing::default(),
+    };
+    implicit.attach_and_commit();
+    implicit
+}
+
+impl ImplicitSubsurface {
+    fn attach_and_commit(&mut self) {
+        let (width, height) = self.size;
+        let red = [0, 0, 0xFF, 0xFF].repeat((width * height).unsigned_abs() as usize);
+        let handle = self.queue.handle();
+        let buffer = dmabuf(&self.dmabufs, &render_node(), self.size, &red, &handle);
+        self.surface.attach(Some(&buffer.0), 0, 0);
+        self.surface.damage_buffer(0, 0, width, height);
+        self.surface.commit();
+        self.parent.commit();
+        self.buffers.push(buffer);
+        self.queue
+            .roundtrip(&mut self.syncing)
+            .expect("the implicit subsurface committed");
+    }
+
+    pub fn replace(&mut self) {
+        let parent = self.parent.clone();
+        let _turn = Turns::of(&parent).hold();
+        self.attach_and_commit();
+    }
+
+    pub fn wl_buffer_releases(&mut self) -> usize {
+        let _turn = Turns::of(&self.parent).hold();
+        self.queue
+            .roundtrip(&mut self.syncing)
+            .expect("roundtrip for implicit release events");
+        self.syncing.buffer_releases
+    }
+}
+
+#[derive(Default)]
+struct Syncing {
+    buffer_releases: usize,
+}
+
+impl Dispatch<WlBuffer, ()> for Syncing {
+    fn event(
+        state: &mut Self,
+        _: &WlBuffer,
+        event: wl_buffer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, wl_buffer::Event::Release) {
+            state.buffer_releases += 1;
+        }
+    }
+}
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Syncing {
     fn event(
@@ -346,7 +469,6 @@ macro_rules! ignore_events {
 }
 
 ignore_events!(
-    WlBuffer,
     WlCompositor,
     WlShm,
     WlShmPool,
