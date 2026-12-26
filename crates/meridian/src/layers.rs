@@ -17,7 +17,7 @@ use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::{
     animation::{Kind, Pose},
-    compositor::{TraversalAction, with_surface_tree_downward},
+    compositor::{SurfaceAttributes, TraversalAction, with_states, with_surface_tree_downward},
     content_type::window_content,
     geometry::{Logical, Point, Rectangle, Size},
     glass::pictured_glass,
@@ -100,12 +100,25 @@ pub fn layer_geometry(layer: &LayerSurface) -> Option<Rectangle<i32, Logical>> {
     Some(Rectangle::new(placed.loc + offset, drawn))
 }
 
-/// Whether a surface on the top layer of an output has a menu open.
+fn popup_accepts_input(popup: &crate::xdg::Popup) -> bool {
+    with_states(popup.wl_surface(), |states| {
+        states
+            .cached_state
+            .get::<SurfaceAttributes>()
+            .current()
+            .input_region
+            .as_ref()
+            .is_none_or(|region| region.rects().next().is_some())
+    })
+}
+
+/// Whether a surface on the top layer of an output has an interactive menu open.
 pub fn top_menu_open(output: &Output) -> bool {
-    map_of(output)
-        .stacked(Layer::Top)
-        .iter()
-        .any(|surface| !popups_of(surface.wl_surface()).is_empty())
+    map_of(output).stacked(Layer::Top).iter().any(|surface| {
+        popups_of(surface.wl_surface())
+            .iter()
+            .any(|(popup, _)| popup_accepts_input(popup))
+    })
 }
 
 /// Whether a surface has something to show.

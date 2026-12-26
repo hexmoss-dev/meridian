@@ -561,6 +561,44 @@ fn the_bar_s_menu_over_a_fullscreen_window_brings_the_bar() {
 }
 
 #[test]
+fn a_passive_popup_of_the_top_layer_does_not_hold_it_over_a_fullscreen_window() {
+    const PANEL: [u8; 3] = [0x30, 0x60, 0xC0];
+    const POPUP: [u8; 3] = [0xF0, 0xF0, 0xF0];
+    let session = Session::configured(|config| config.desktop.animations.enabled = false);
+    let panel = layer(
+        &session,
+        "panel",
+        32,
+        Layered {
+            anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+            zone: 32,
+            popup: true,
+            menu: false,
+            passive_popup: true,
+            ..Layered::default()
+        },
+    );
+    session.click(18, 16);
+    panel
+        .heard()
+        .wait_for("the passive popup", |heard| *heard == Heard::PopupShown);
+    session.settle();
+    assert_color(&session.screenshot(), (60, 60), POPUP);
+
+    let (_client, window) = window(&session, "game");
+    session.fullscreen(window, Switch::On);
+    session.settle();
+    assert!(
+        !close_to(session.screenshot().pixel(480, 16), PANEL),
+        "passive popup held the top layer over the fullscreen window"
+    );
+    assert!(
+        !close_to(session.screenshot().pixel(60, 60), POPUP),
+        "passive popup stayed visible over the fullscreen window"
+    );
+}
+
+#[test]
 fn the_layers_are_told_where_they_are() {
     let session = Session::start();
     let (width, _) = session.size;

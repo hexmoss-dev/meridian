@@ -360,6 +360,8 @@ pub struct Layered {
     pub popup: bool,
     /// The popup holds the pointer, as menus do.
     pub menu: bool,
+    /// The popup commits an empty input region, as passive hover tooltips do.
+    pub passive_popup: bool,
 }
 
 impl Default for Layered {
@@ -372,6 +374,7 @@ impl Default for Layered {
             margin: 0,
             popup: false,
             menu: false,
+            passive_popup: false,
         }
     }
 }
@@ -1472,6 +1475,15 @@ impl Client {
                 serial
             };
             popup.grab(seat, serial);
+        }
+        if self
+            .options
+            .layered
+            .is_some_and(|layered| layered.passive_popup)
+        {
+            let empty = self.compositor.create_region(handle, ());
+            surface.set_input_region(Some(&empty));
+            empty.destroy();
         }
         surface.commit();
         self.windows.push(Window {
