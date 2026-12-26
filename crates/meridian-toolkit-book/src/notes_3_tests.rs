@@ -36,3 +36,21 @@ fn deleting_a_note_can_be_undone() {
     app.press("Undo");
     assert!(app.shows("Meeting"));
 }
+
+#[test]
+fn storage_errors_surface_typed_error_banner() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::create_dir(notes_file(folder.path())).unwrap();
+    let app = open_notes(folder.path());
+    assert!(
+        matches!(app.with(|a| a.error.clone()), Some(StorageError::Read(_))),
+        "reading a directory as notes.tsv must record a typed StorageError::Read"
+    );
+    assert!(
+        app.texts()
+            .iter()
+            .any(|text| text.starts_with("Could not access notes file: read failed:")),
+        "expected storage error banner in {:?}",
+        app.texts()
+    );
+}
