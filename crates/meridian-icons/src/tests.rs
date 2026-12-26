@@ -461,3 +461,58 @@ fn directories_for_rejects_parent_and_absolute_paths_in_index_theme() {
         "path traversal entries in index.theme must not escape the theme root"
     );
 }
+
+#[test]
+fn index_theme_rejects_fifo_and_oversized_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let fifo_root = dir.path().join("primary/FifoTheme");
+    let fallback_root = dir.path().join("fallback/FifoTheme");
+    std::fs::create_dir_all(&fifo_root).expect("fifo root");
+    std::fs::create_dir_all(fallback_root.join("a")).expect("fallback dir");
+    let fifo = fifo_root.join("index.theme");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .expect("mkfifo");
+    std::fs::write(
+        fallback_root.join("index.theme"),
+        "[Icon Theme]\nName=FifoTheme\nDirectories=a\n[a]\nSize=16\n",
+    )
+    .expect("fallback index");
+    std::fs::write(fallback_root.join("a/ok.svg"), "<svg/>").expect("ok icon");
+
+    let bases = vec![dir.path().join("primary"), dir.path().join("fallback")];
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let theme = IconTheme::load_in(bases, "FifoTheme");
+        let _ = tx.send(theme.find("ok", 16, 1));
+    });
+    let fifo_result = rx.recv_timeout(std::time::Duration::from_millis(250));
+    if fifo_result.is_err() {
+        let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+        let _ = worker.join();
+        panic!("index.theme FIFO must not block");
+    }
+    worker.join().expect("worker");
+    assert_eq!(
+        fifo_result.expect("channel"),
+        Some(fallback_root.join("a/ok.svg")),
+        "FIFO index.theme must be skipped so fallback theme root loads"
+    );
+
+    let big_root = dir.path().join("big/BigTheme");
+    std::fs::create_dir_all(big_root.join("a")).expect("big dir");
+    std::fs::write(big_root.join("a/huge.svg"), "<svg/>").expect("huge icon");
+    let mut big_index = String::from("[Icon Theme]\nName=BigTheme\nDirectories=a\n[a]\nSize=16\n#");
+    big_index.push_str(&"x".repeat(2 * 1024 * 1024));
+    std::fs::write(big_root.join("index.theme"), big_index).expect("big index");
+    let big_theme = IconTheme::load_in(vec![dir.path().join("big")], "BigTheme");
+    assert_eq!(
+        big_theme.find("huge", 16, 1),
+        None,
+        "index.theme past 2 MiB cap must be rejected"
+    );
+}

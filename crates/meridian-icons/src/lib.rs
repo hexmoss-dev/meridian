@@ -349,6 +349,32 @@ pub fn in_folder(folder: &Path, icon: &str, size: u32, scale: u32) -> Option<Pat
         })
 }
 
+/// Upper bound on an icon theme's `index.theme`, well above the largest
+/// desktop icon theme index files.
+const MAX_INDEX_THEME_BYTES: u64 = 2 * 1024 * 1024;
+
+fn read_index_theme(path: &Path) -> Option<String> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_INDEX_THEME_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_INDEX_THEME_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_INDEX_THEME_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 impl Theme {
     fn read(bases: &[PathBuf], name: &str) -> Option<(Self, Vec<String>, PathBuf, Vec<PathBuf>)> {
         let roots: Vec<PathBuf> = bases
@@ -358,7 +384,7 @@ impl Theme {
             .collect();
         let (index_path, index) = roots.iter().find_map(|root| {
             let path = root.join("index.theme");
-            std::fs::read_to_string(&path).ok().map(|text| (path, text))
+            read_index_theme(&path).map(|text| (path, text))
         })?;
         let (specs, inherits) = parse_index(&index);
         let directories = directories_for(&specs, &roots);

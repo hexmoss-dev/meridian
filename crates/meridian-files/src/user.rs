@@ -93,30 +93,62 @@ struct CachedDirs {
 
 static CACHE: Mutex<Option<CachedDirs>> = Mutex::new(None);
 
-fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = fs::metadata(path).ok()?;
-    Some(FileStamp {
+/// Upper bound on `user-dirs.dirs`, well above the eight XDG user directory lines.
+const MAX_USER_DIRS_BYTES: u64 = 64 * 1024;
+
+fn open_regular_user_dirs(path: &Path) -> Option<(fs::File, FileStamp)> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_USER_DIRS_BYTES {
+        return None;
+    }
+    let stamp = FileStamp {
         dev: meta.dev(),
         ino: meta.ino(),
         mtime: (meta.mtime(), meta.mtime_nsec()),
         ctime: (meta.ctime(), meta.ctime_nsec()),
         len: meta.len(),
-    })
+    };
+    Some((file, stamp))
+}
+
+fn read_bounded_user_dirs(file: fs::File) -> String {
+    use std::io::Read;
+
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_USER_DIRS_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return String::new();
+    }
+    if bytes.len() as u64 > MAX_USER_DIRS_BYTES {
+        return String::new();
+    }
+    String::from_utf8(bytes).unwrap_or_default()
 }
 
 fn with_cached_reader<R>(
     config: &Path,
     home: &Path,
-    read: impl FnOnce(&Path) -> String,
+    read: impl FnOnce(fs::File) -> String,
     f: impl FnOnce(&[Option<PathBuf>; 8]) -> R,
 ) -> R {
-    let stamp = file_stamp(config);
+    let opened = open_regular_user_dirs(config);
+    let stamp = opened.as_ref().map(|(_, stamp)| *stamp);
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     let fresh = cache.as_ref().is_some_and(|cached| {
         cached.config == config && cached.home == home && cached.stamp == stamp
     });
     if !fresh {
-        let named = read(config);
+        let named = opened.map(|(file, _)| read(file)).unwrap_or_default();
         let folders = Folder::ALL.map(|folder| folder_in(&named, folder, home));
         *cache = Some(CachedDirs {
             config: config.to_path_buf(),
@@ -129,12 +161,7 @@ fn with_cached_reader<R>(
 }
 
 fn with_cached<R>(config: &Path, home: &Path, f: impl FnOnce(&[Option<PathBuf>; 8]) -> R) -> R {
-    with_cached_reader(
-        config,
-        home,
-        |path| fs::read_to_string(path).unwrap_or_default(),
-        f,
-    )
+    with_cached_reader(config, home, read_bounded_user_dirs, f)
 }
 
 /// Where the user's `folder` is, if they have one.
