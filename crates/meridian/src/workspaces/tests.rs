@@ -409,3 +409,18 @@ fn detaching_the_scratchpad_output_clears_scratchpad_state() {
     workspaces.detach("left", None);
     assert_eq!(workspaces.scratchpad_shown("left", now), None);
 }
+
+#[test]
+fn grow_to_and_fixed_tidy_are_capped_at_max_workspaces() {
+    let mut workspaces = Workspaces::default();
+    workspaces.grow_to("", 10_000);
+    assert_eq!(row(&workspaces).ordinary(), MAX_WORKSPACES);
+    workspaces.grow_to("", usize::MAX);
+    assert_eq!(row(&workspaces).ordinary(), MAX_WORKSPACES);
+
+    let mut fixed = Workspaces::default();
+    fixed.tidy(WorkspaceCount::Fixed(10_000), |_| false);
+    assert_eq!(row(&fixed).ordinary(), MAX_WORKSPACES);
+    fixed.tidy(WorkspaceCount::Fixed(usize::MAX), |_| false);
+    assert_eq!(row(&fixed).ordinary(), MAX_WORKSPACES);
+}

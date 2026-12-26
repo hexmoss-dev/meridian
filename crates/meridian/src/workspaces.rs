@@ -32,6 +32,9 @@ pub struct WorkspaceId(u64);
 /// The workspace in no row whose windows show, floating, over the one a
 /// display shows while it is called up.
 pub const SCRATCHPAD: WorkspaceId = WorkspaceId(u64::MAX);
+/// Caps ordinary workspaces per display so a window rule or config value
+/// cannot stall the main loop or exhaust memory.
+pub const MAX_WORKSPACES: usize = 32;
 
 #[derive(Debug)]
 pub struct Workspaces {
@@ -230,8 +233,9 @@ impl Workspaces {
     }
 
     /// Adds workspaces at the end of a display's row until there are
-    /// `count`.
+    /// `count`, capped at [`MAX_WORKSPACES`].
     pub fn grow_to(&mut self, output: &str, count: usize) {
+        let count = count.min(MAX_WORKSPACES);
         let Self { rows, next, .. } = self;
         if let Some(row) = rows.iter_mut().find(|row| row.output == output) {
             while row.ordinary() < count {
