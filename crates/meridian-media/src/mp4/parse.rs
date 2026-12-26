@@ -1,6 +1,9 @@
 //! Parsing `moov` track tables, codec configuration records, and `moof`
 //! fragments into flat sample indices.
 
+#[cfg(test)]
+pub(super) mod codecs;
+#[cfg(not(test))]
 mod codecs;
 mod fragments;
 mod sample_table;

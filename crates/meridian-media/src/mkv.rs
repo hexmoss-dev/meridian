@@ -214,14 +214,33 @@ fn open_segment<R: Read + Seek>(reader: &mut R) -> Result<u64, MkvError> {
     Ok(seg_end)
 }
 
+/// Maximum total samples indexed across all tracks combined.
+const MAX_TOTAL_SAMPLES: usize = 4_000_000;
+
 fn parse_segment<R: Read + Seek>(
     reader: &mut R,
     seg_end: u64,
+) -> Result<(Option<SelectedVideo>, Vec<SelectedAudio>), MkvError> {
+    parse_segment_with_limit(reader, seg_end, MAX_TOTAL_SAMPLES)
+}
+
+struct SampleIndex<'a> {
+    video: Option<&'a mut SelectedVideo>,
+    audio: &'a mut [SelectedAudio],
+    total_samples: usize,
+    max_total_samples: usize,
+}
+
+fn parse_segment_with_limit<R: Read + Seek>(
+    reader: &mut R,
+    seg_end: u64,
+    max_total_samples: usize,
 ) -> Result<(Option<SelectedVideo>, Vec<SelectedAudio>), MkvError> {
     let mut timestamp_scale_ns = DEFAULT_TIMESTAMP_SCALE_NS;
     let mut info_duration_ticks: Option<f64> = None;
     let mut video_track: Option<SelectedVideo> = None;
     let mut audio_tracks: Vec<SelectedAudio> = Vec::new();
+    let mut total_samples = 0usize;
 
     while reader.stream_position()? < seg_end {
         let Some((id, size)) = read_element_header(reader, seg_end)? else {
@@ -251,13 +270,14 @@ fn parse_segment<R: Read + Seek>(
                 select_tracks(tracks, &mut video_track, &mut audio_tracks)?;
             }
             ID_CLUSTER => {
-                parse_cluster(
-                    reader,
-                    elem_end,
-                    timestamp_scale_ns,
-                    video_track.as_mut(),
-                    &mut audio_tracks,
-                )?;
+                let mut index = SampleIndex {
+                    video: video_track.as_mut(),
+                    audio: &mut audio_tracks,
+                    total_samples,
+                    max_total_samples,
+                };
+                parse_cluster(reader, elem_end, timestamp_scale_ns, &mut index)?;
+                total_samples = index.total_samples;
             }
             _ => {
                 if size.is_none() {
@@ -332,8 +352,7 @@ fn parse_cluster<R: Read + Seek>(
     reader: &mut R,
     cluster_end: u64,
     timestamp_scale_ns: u64,
-    mut video: Option<&mut SelectedVideo>,
-    audio: &mut [SelectedAudio],
+    index: &mut SampleIndex<'_>,
 ) -> Result<(), MkvError> {
     let mut cluster_ts: u64 = 0;
     while reader.stream_position()? < cluster_end {
@@ -360,7 +379,6 @@ fn parse_cluster<R: Read + Seek>(
                 cluster_ts = read_uint_be(&bytes)?;
             }
             ID_SIMPLE_BLOCK => {
-                let mut v_opt = video.as_deref_mut();
                 index_block(
                     reader,
                     payload_start,
@@ -369,19 +387,11 @@ fn parse_cluster<R: Read + Seek>(
                     timestamp_scale_ns,
                     None,
                     Duration::ZERO,
-                    &mut v_opt,
-                    audio,
+                    index,
                 )?;
             }
             ID_BLOCK_GROUP => {
-                parse_block_group(
-                    reader,
-                    elem_end,
-                    cluster_ts,
-                    timestamp_scale_ns,
-                    video.as_deref_mut(),
-                    audio,
-                )?;
+                parse_block_group(reader, elem_end, cluster_ts, timestamp_scale_ns, index)?;
             }
             _ => {}
         }
@@ -397,8 +407,7 @@ fn parse_block_group<R: Read + Seek>(
     group_end: u64,
     cluster_ts: u64,
     timestamp_scale_ns: u64,
-    video: Option<&mut SelectedVideo>,
-    audio: &mut [SelectedAudio],
+    index: &mut SampleIndex<'_>,
 ) -> Result<(), MkvError> {
     let mut block_span: Option<(u64, u64)> = None;
     let mut has_reference = false;
@@ -428,7 +437,6 @@ fn parse_block_group<R: Read + Seek>(
 
     if let Some((start, len)) = block_span {
         let block_duration = ticks_to_duration(duration_ticks, timestamp_scale_ns);
-        let mut video = video;
         index_block(
             reader,
             start,
@@ -437,8 +445,7 @@ fn parse_block_group<R: Read + Seek>(
             timestamp_scale_ns,
             Some(!has_reference),
             block_duration,
-            &mut video,
-            audio,
+            index,
         )?;
     }
     Ok(())
@@ -456,8 +463,7 @@ fn index_block<R: Read + Seek>(
     timestamp_scale_ns: u64,
     explicit_keyframe: Option<bool>,
     duration: Duration,
-    video: &mut Option<&mut SelectedVideo>,
-    audio: &mut [SelectedAudio],
+    index: &mut SampleIndex<'_>,
 ) -> Result<(), MkvError> {
     if !(4..=MAX_BLOCK_BYTES).contains(&payload_len) {
         return Ok(());
@@ -478,11 +484,12 @@ fn index_block<R: Read + Seek>(
     let keyframe = explicit_keyframe.unwrap_or(flags & 0x80 != 0);
     let lacing = (flags >> 1) & 0x03;
 
-    let want_video = video.as_ref().is_some_and(|v| v.number == track_num);
+    let want_video = index.video.as_ref().is_some_and(|v| v.number == track_num);
     let audio_slot = if want_video {
         None
     } else {
-        audio
+        index
+            .audio
             .binary_search_by_key(&track_num, |selected| selected.number)
             .ok()
     };
@@ -497,7 +504,7 @@ fn index_block<R: Read + Seek>(
     let frames = parse_laced_frames_reader(reader, payload_end, lacing)?;
     let frame_count = u32::try_from(frames.len()).unwrap_or(1).max(1);
 
-    if want_video && let Some(selected) = video {
+    if want_video && let Some(selected) = index.video.as_deref_mut() {
         let per_frame_dur = if !duration.is_zero() {
             duration / frame_count
         } else if frames.len() > 1 {
@@ -509,6 +516,9 @@ fn index_block<R: Read + Seek>(
             if selected.track.samples.len() >= MAX_SAMPLES {
                 return Err(MkvError::Limit("video sample count exceeds 2M"));
             }
+            if index.total_samples >= index.max_total_samples {
+                return Err(MkvError::Limit("total sample count exceeds 4M"));
+            }
             let pts = base_pts.saturating_add(per_frame_dur.saturating_mul(i as u32));
             selected.track.samples.push(VideoSample {
                 offset,
@@ -518,8 +528,9 @@ fn index_block<R: Read + Seek>(
                 duration: per_frame_dur,
                 keyframe: keyframe && i == 0,
             });
+            index.total_samples += 1;
         }
-    } else if let Some(selected) = audio_slot.and_then(|slot| audio.get_mut(slot)) {
+    } else if let Some(selected) = audio_slot.and_then(|slot| index.audio.get_mut(slot)) {
         let per_frame_dur = if duration.is_zero() {
             selected.default_duration
         } else {
@@ -529,6 +540,9 @@ fn index_block<R: Read + Seek>(
             if selected.track.samples.len() >= MAX_SAMPLES {
                 return Err(MkvError::Limit("audio sample count exceeds 2M"));
             }
+            if index.total_samples >= index.max_total_samples {
+                return Err(MkvError::Limit("total sample count exceeds 4M"));
+            }
             let pts = base_pts.saturating_add(per_frame_dur.saturating_mul(i as u32));
             selected.track.samples.push(AudioSample {
                 offset,
@@ -536,6 +550,7 @@ fn index_block<R: Read + Seek>(
                 pts,
                 duration: per_frame_dur,
             });
+            index.total_samples += 1;
         }
     }
     Ok(())

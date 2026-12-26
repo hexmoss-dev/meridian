@@ -386,6 +386,14 @@ fn parse_pes(pes: &[u8]) -> Result<Option<Pes<'_>>, TsError> {
     }
     let flags = pes[7] >> 6;
     let header_end = 9 + usize::from(pes[8]);
+    let min_header_end = match flags {
+        0b10 => 14,
+        0b11 => 19,
+        _ => 9,
+    };
+    if header_end < min_header_end {
+        return Err(TsError::Malformed("PES header too short for timestamps"));
+    }
     let payload = pes
         .get(header_end..)
         .ok_or(TsError::Malformed("PES header length"))?;
@@ -489,7 +497,7 @@ fn adts_frame(bytes: &[u8]) -> Result<Option<AudioFrame<'_>>, TsError> {
     let header_len = if header[1] & 0x01 == 0 { 9 } else { 7 };
     let object_type = (header[2] >> 6) + 1;
     let rate_index = (header[2] >> 2) & 0x0f;
-    let channels = ((header[2] & 0x01) << 2) | (header[3] >> 6);
+    let channel_config = ((header[2] & 0x01) << 2) | (header[3] >> 6);
     let frame_len = (usize::from(header[3] & 0x03) << 11)
         | (usize::from(header[4]) << 3)
         | usize::from(header[5] >> 5);
@@ -502,12 +510,18 @@ fn adts_frame(bytes: &[u8]) -> Result<Option<AudioFrame<'_>>, TsError> {
         .ok_or(TsError::Malformed("ADTS frame length"))?;
     let config = vec![
         (object_type << 3) | (rate_index >> 1),
-        ((rate_index & 0x01) << 7) | (channels << 3),
+        ((rate_index & 0x01) << 7) | (channel_config << 3),
     ];
+    // ISO/IEC 14496-3 Table 1.19: channelConfiguration 7 encodes 7.1 (8 channels).
+    let channels = match channel_config {
+        0 => 1,
+        7 => 8,
+        count => count,
+    };
     Ok(Some(AudioFrame {
         codec: AudioCodec::Aac { config },
         sample_rate,
-        channels: channels.max(1),
+        channels,
         samples: AAC_FRAME_SAMPLES * blocks,
         payload,
         consumed: frame_len,
