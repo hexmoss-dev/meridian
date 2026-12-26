@@ -236,6 +236,10 @@ impl Offered {
         let used = std::mem::replace(&mut offering.used, true);
         (offering.mime_types.as_slice().into(), used)
     }
+
+    pub(crate) fn is_used(&self) -> bool {
+        self.lock().used
+    }
 }
 
 impl State {

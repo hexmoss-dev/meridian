@@ -317,7 +317,7 @@ impl Shell {
         let outputs = &self.outputs;
         for window in &mut self.windows {
             let frame = window.frame();
-            window.covering = if !window.bare() || window.fitted() {
+            window.covering = if !window.mapped || !window.bare() || window.fitted() {
                 None
             } else {
                 outputs
@@ -366,6 +366,7 @@ impl State {
     fn layer_surface_made(&mut self, layer: &LayerSurface, chosen: Option<Output>) {
         match chosen.or_else(|| self.panel_output()) {
             Some(output) => map_of(&output).map(layer, &output),
+            None if layer.on_primary() => self.shell.unplaced_layers.push(layer.clone()),
             None => layer.close(),
         }
     }
@@ -461,9 +462,12 @@ impl State {
         let Some((output, layer)) = self.layer_of(surface) else {
             return false;
         };
+        let unmapped = layer.take_unmapped();
         layer.restack(|| NEXT_STACKED.fetch_add(1, Ordering::Relaxed));
         map_of(&output).arrange(&output);
-        layer.configure(true);
+        if !unmapped {
+            layer.configure(true);
+        }
         if matches!(layer.namespace(), "apps" | "search") && has_buffer(surface) {
             self.clear_search_handoff();
             if self.overview_active() {
@@ -542,6 +546,12 @@ impl State {
             for layer in moving.iter().filter(|layer| layer.alive()) {
                 map.map(layer, &home);
             }
+        }
+        for layer in moving
+            .iter()
+            .filter(|layer| layer.alive() && layer.was_committed())
+        {
+            layer.configure(true);
         }
         self.layers_changed(&home);
     }

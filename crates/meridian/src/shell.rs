@@ -348,9 +348,20 @@ impl State {
         };
         // Fitted to an output since before this, it was given the size
         // of its place there.
-        if !fitted {
+        if fitted {
+            if self
+                .shell
+                .window(id)
+                .is_some_and(|window| window.asked_size().is_none())
+            {
+                self.refit(id);
+            }
+        } else {
             window.ask_size(size);
         }
+        let Some(window) = self.shell.window(id) else {
+            return;
+        };
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_asked(|state| state.bounds = bounds);
         }
@@ -433,11 +444,10 @@ impl State {
             self.float_as_opened(id);
         }
         let stream = self.place_stream(id);
-        if opening && parent.is_none() && !stream {
-            self.apply_window_rule(id);
-            self.follow_display(id);
-            self.keep_picture_in_picture(id);
-            self.swallow_terminal(id);
+        if parent.is_none() && !stream {
+            if opening {
+                self.finish_opening_window(id);
+            }
             self.shell.find_covering();
         }
         // A window made for a drag opens under the pointer.
@@ -468,6 +478,13 @@ impl State {
         self.notify(WindowChange::Open, id);
         self.focus_mapped(id, opening, stream);
         self.tidy_workspaces();
+    }
+
+    fn finish_opening_window(&mut self, id: WindowId) {
+        self.apply_window_rule(id);
+        self.follow_display(id);
+        self.keep_picture_in_picture(id);
+        self.swallow_terminal(id);
     }
 
     fn map_in_background(&mut self, id: WindowId, mode: meridian_desktop::StartupWindowMode) {
@@ -544,9 +561,18 @@ impl State {
             window.clear_mapped_identity();
             window.minimized = false;
             window.tray_hidden = false;
+            window.aside = false;
+            window.covering = None;
             // Taken up again from the start once it maps again.
             window.activated = false;
             window.in_use = Animated::at(0.0);
+            window.motion = None;
+            window.held = None;
+            window.lamp = None;
+            window.reshaped = None;
+            window.until_drawn = None;
+            window.reshape_from = None;
+            window.opened = None;
             window.pending_reshape = None;
             window.resized = None;
             window.resize_anchor = None;
@@ -554,6 +580,7 @@ impl State {
             window.resize_configure = false;
             window.orphaned = false;
         }
+        self.shell.find_covering();
         self.cancel_window_grabs(id);
         self.forget_hidden_window(id);
         self.overview_forget(id);

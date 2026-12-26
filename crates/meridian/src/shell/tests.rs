@@ -681,3 +681,226 @@ fn signal_kill_terminates_child_and_skips_protected_pids() {
     let status = child.wait().expect("wait");
     assert_eq!(status.signal(), Some(libc::SIGKILL));
 }
+
+#[derive(Default)]
+struct RemapClient {
+    configures: Vec<(i32, i32, Vec<u32>)>,
+    last_serial: Option<u32>,
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_client::protocol::wl_registry::WlRegistry,
+        wayland_client::globals::GlobalListContents,
+    > for RemapClient
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(RemapClient: ignore wayland_client::protocol::wl_compositor::WlCompositor);
+wayland_client::delegate_noop!(RemapClient: ignore wayland_client::protocol::wl_surface::WlSurface);
+wayland_client::delegate_noop!(RemapClient: ignore wayland_client::protocol::wl_shm::WlShm);
+wayland_client::delegate_noop!(RemapClient: ignore wayland_client::protocol::wl_shm_pool::WlShmPool);
+wayland_client::delegate_noop!(RemapClient: ignore wayland_client::protocol::wl_buffer::WlBuffer);
+
+impl wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase, ()>
+    for RemapClient
+{
+    fn event(
+        _: &mut Self,
+        wm_base: &wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase,
+        event: wayland_protocols::xdg::shell::client::xdg_wm_base::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::xdg::shell::client::xdg_wm_base::Event::Ping { serial } = event {
+            wm_base.pong(serial);
+        }
+    }
+}
+
+impl wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface, ()>
+    for RemapClient
+{
+    fn event(
+        client: &mut Self,
+        _: &wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface,
+        event: wayland_protocols::xdg::shell::client::xdg_surface::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::xdg::shell::client::xdg_surface::Event::Configure { serial } =
+            event
+        {
+            client.last_serial = Some(serial);
+        }
+    }
+}
+
+impl wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel, ()>
+    for RemapClient
+{
+    fn event(
+        client: &mut Self,
+        _: &wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
+        event: wayland_protocols::xdg::shell::client::xdg_toplevel::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::xdg::shell::client::xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = event
+        {
+            let parsed = states
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| u32::from_ne_bytes(*word))
+                .collect();
+            client.configures.push((width, height, parsed));
+        }
+    }
+}
+
+fn spawn_remap_client(
+    client_end: std::os::unix::net::UnixStream,
+    cmd_rx: std::sync::mpsc::Receiver<()>,
+    cfg_tx: std::sync::mpsc::Sender<(i32, i32, Vec<u32>)>,
+) -> std::thread::JoinHandle<()> {
+    use std::{io::Write as _, os::fd::AsFd};
+    use wayland_client::{
+        Connection,
+        globals::registry_queue_init,
+        protocol::{
+            wl_compositor::WlCompositor,
+            wl_shm::{self, WlShm},
+        },
+    };
+    use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
+
+    std::thread::spawn(move || {
+        let conn = Connection::from_socket(client_end).expect("connection");
+        let (globals, mut queue) = registry_queue_init::<RemapClient>(&conn).expect("registry");
+        let qh = queue.handle();
+        let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+        let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
+
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+        let _toplevel = xdg.get_toplevel(&qh, ());
+        surface.commit();
+
+        let mut data = RemapClient::default();
+        while data.last_serial.is_none() {
+            queue
+                .blocking_dispatch(&mut data)
+                .expect("initial configure");
+        }
+        xdg.ack_configure(data.last_serial.take().expect("serial"));
+
+        let mut file = tempfile::tempfile().expect("shm file");
+        let full_bytes = 640 * 480 * 4;
+        file.write_all(&vec![0xFF_u8; full_bytes as usize])
+            .expect("write shm");
+        let pool = shm.create_pool(file.as_fd(), full_bytes, &qh, ());
+        let full_buf = pool.create_buffer(0, 640, 480, 640 * 4, wl_shm::Format::Xrgb8888, &qh, ());
+        let small_buf = pool.create_buffer(0, 300, 200, 300 * 4, wl_shm::Format::Xrgb8888, &qh, ());
+        surface.attach(Some(&full_buf), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut data).expect("map roundtrip");
+
+        cmd_rx.recv().expect("wait unmap");
+        surface.attach(None, 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut data).expect("unmap roundtrip");
+        data.configures.clear();
+        data.last_serial = None;
+        cfg_tx.send((0, 0, Vec::new())).expect("signal unmapped");
+
+        cmd_rx.recv().expect("wait remap");
+        surface.commit();
+        queue
+            .roundtrip(&mut data)
+            .expect("remap configure roundtrip");
+        let remap_cfg = data.configures.last().cloned().expect("remap configure");
+        xdg.ack_configure(data.last_serial.take().expect("remap serial"));
+        surface.attach(Some(&small_buf), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut data).expect("remap commit roundtrip");
+        cfg_tx.send(remap_cfg).expect("send remap configure");
+        let _ = cmd_rx.recv();
+    })
+}
+
+#[test]
+fn unmapped_maximized_and_aside_window_remaps_with_valid_configure_and_visible() {
+    use std::{os::unix::net::UnixStream, sync::mpsc};
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::State as ClientState;
+
+    let (mut event_loop, mut state) = crate::handlers::tests::headless_state(1, (640, 480), false);
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (cfg_tx, cfg_rx) = mpsc::channel();
+    let client = spawn_remap_client(client_end, cmd_rx, cfg_tx);
+
+    crate::handlers::tests::turn_until(&mut state, &mut event_loop, |state| {
+        state.shell.windows.iter().any(|window| window.mapped)
+    });
+    let id = state.shell.windows[0].id;
+    assert!(
+        state.shell.window(id).expect("window").covering.is_some(),
+        "borderless 640x480 window should cover output before unmap"
+    );
+    state.toggle_show_desktop();
+    assert!(state.shell.window(id).expect("window").aside);
+
+    cmd_tx.send(()).expect("trigger unmap");
+    crate::handlers::tests::turn_until(&mut state, &mut event_loop, |_| cfg_rx.try_recv().is_ok());
+    let unmapped = state.shell.window(id).expect("unmapped window");
+    assert!(!unmapped.mapped);
+    assert!(!unmapped.aside, "unmap must clear stale aside flag");
+    assert!(
+        unmapped.covering.is_none(),
+        "unmap must clear stale covering output"
+    );
+    assert!(unmapped.motion.is_none(), "unmap must clear stale motion");
+
+    cmd_tx.send(()).expect("trigger remap");
+    let mut remap_cfg = None;
+    crate::handlers::tests::turn_until(&mut state, &mut event_loop, |_| {
+        if let Ok(cfg) = cfg_rx.try_recv() {
+            remap_cfg = Some(cfg);
+        }
+        remap_cfg.is_some()
+    });
+    let (w, h, states) = remap_cfg.expect("remap configure");
+    let maximized_wire = u32::from(ClientState::Maximized);
+    assert!(
+        !states.contains(&maximized_wire) || (w > 0 && h > 0),
+        "maximized remap configure must carry non-zero target size, got ({w}, {h}) states={states:?}"
+    );
+    let window = state.shell.window(id).expect("remapped window");
+    assert!(window.mapped);
+    assert!(window.shown());
+    assert!(
+        window.covering.is_none(),
+        "smaller remapped window must not keep stale covering output"
+    );
+    let _ = cmd_tx.send(());
+    client.join().expect("client finished");
+}
