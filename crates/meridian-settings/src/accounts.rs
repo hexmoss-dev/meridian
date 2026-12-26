@@ -258,32 +258,39 @@ pub fn login_for(name: &str) -> String {
 /// to keep, written to a file of its own for the account service to take.
 pub async fn shaped_picture(chosen: PathBuf) -> Result<PathBuf, PictureError> {
     let picture = meridian_picture::load(&chosen, None).await?;
-    let (width, height, stride) = (picture.width, picture.height, picture.width as usize * 4);
+    let (width, height) = (picture.width, picture.height);
     let pixels = picture.pixels;
-    meridian_loop::off_thread(move || {
-        let side = width.min(height);
-        let (left, top) = ((width - side) / 2, (height - side) / 2);
-        let start = top as usize * stride + left as usize * 4;
-        let (shown, _, square) =
-            meridian_picture::shrunk(side, side, stride, 4, &pixels[start..], PICTURE);
-        let mut png = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut png, shown, shown);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.write_header()?.write_image_data(&square)?;
-        }
-        let file = meridian_dirs::runtime_dir()
-            .unwrap_or_else(meridian_dirs::cache_home)
-            .join(format!(
-                "meridian-settings-picture-{}.png",
-                jiff::Timestamp::now().as_microsecond()
-            ));
-        std::fs::write(&file, &png)?;
-        Ok(file)
-    })
-    .await
-    .map_err(|_| PictureError::Unsaved(std::io::Error::other("picture worker panicked")))?
+    let directory = meridian_dirs::runtime_dir().unwrap_or_else(meridian_dirs::cache_home);
+    meridian_loop::off_thread(move || write_shaped_picture_in(&directory, width, height, &pixels))
+        .await
+        .map_err(|_| PictureError::Unsaved(std::io::Error::other("picture worker panicked")))?
+}
+
+fn write_shaped_picture_in(
+    directory: &std::path::Path,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<PathBuf, PictureError> {
+    let stride = width as usize * 4;
+    let side = width.min(height);
+    let (left, top) = ((width - side) / 2, (height - side) / 2);
+    let start = top as usize * stride + left as usize * 4;
+    let (shown, _, square) =
+        meridian_picture::shrunk(side, side, stride, 4, &pixels[start..], PICTURE);
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, shown, shown);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&square)?;
+    }
+    let file = directory.join(format!(
+        "meridian-settings-picture-{}.png",
+        jiff::Timestamp::now().as_microsecond()
+    ));
+    meridian_files::write_whole(&file, &png, meridian_files::WriteOptions::PRIVATE)?;
+    Ok(file)
 }
 
 fn crypted(password: &str) -> Option<String> {
