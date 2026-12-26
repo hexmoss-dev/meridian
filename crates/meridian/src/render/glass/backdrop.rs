@@ -471,14 +471,21 @@ fn reuse_scaled_intra_window_backdrop(
     true
 }
 
+#[derive(Clone, Copy)]
+struct ClusterArea {
+    needed: Rectangle<i32, Physical>,
+    whole: Rectangle<i32, Physical>,
+    tracked_within: Option<Rectangle<i32, Physical>>,
+}
+
 fn shift_intra_window_backdrop(
     panes: &mut Panes,
     cluster: &Cluster,
-    (cluster_needed, tracked_within): (Rectangle<i32, Physical>, Option<Rectangle<i32, Physical>>),
-    fourcc: DrmFourcc,
+    area: ClusterArea,
+    (fourcc, now): (DrmFourcc, Instant),
     below: &[OutputElement],
 ) -> bool {
-    let Some(new_within) = tracked_within else {
+    let Some(new_within) = area.tracked_within else {
         return false;
     };
     let Some(glazed) = panes.surfaces.get_mut(&cluster.anchor) else {
@@ -497,7 +504,7 @@ fn shift_intra_window_backdrop(
         ) && reuse_scaled_intra_window_backdrop(
             glazed,
             cluster,
-            (cluster_needed, base_within, new_within),
+            (area.needed, base_within, new_within),
             below,
         );
     }
@@ -512,13 +519,21 @@ fn shift_intra_window_backdrop(
         glazed.base_within = Some(new_within);
     }
     glazed.display_area = None;
-    let under_bounds = cluster.sample_bounds.unwrap_or(cluster_needed);
+    if glazed.should_shrink(
+        area.needed,
+        area.whole,
+        cluster.min_backdrop,
+        (cluster.blur, cluster.resizing || cluster.stretched, now),
+    ) {
+        return false;
+    }
+    let under_bounds = cluster.sample_bounds.unwrap_or(area.needed);
     cluster.content_stamp.is_some()
         && glazed.last_stamp == cluster.content_stamp
         && glazed.backdrop.is_drawn()
         && glazed.last_below_len == below.len()
         && under_glass_stamp(below, under_bounds) == glazed.last_under_glass
-        && glazed.backdrop.valid_area().contains_rect(cluster_needed)
+        && glazed.backdrop.valid_area().contains_rect(area.needed)
 }
 
 fn cluster_update_within(
@@ -576,8 +591,12 @@ pub(super) fn prepare_cluster_backdrop(
     if shift_intra_window_backdrop(
         panes,
         cluster,
-        (cluster_needed, tracked_within),
-        fourcc,
+        ClusterArea {
+            needed: cluster_needed,
+            whole,
+            tracked_within,
+        },
+        (fourcc, now),
         below,
     ) {
         return true;

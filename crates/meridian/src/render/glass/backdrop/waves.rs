@@ -10,9 +10,9 @@ use meridian_renderer::glass::{
 use meridian_vulkan::Renderer;
 
 use super::{
-    SCALED_VALID_SLACK, WallpaperBackdrop, WallpaperCtx, cluster_update_within, log_glass_err,
-    map_rect, prepare_cluster_backdrop, shift_intra_window_backdrop, try_wallpaper_backdrop,
-    under_glass_stamp, uniform_solid_below,
+    ClusterArea, SCALED_VALID_SLACK, WallpaperBackdrop, WallpaperCtx, cluster_update_within,
+    log_glass_err, map_rect, prepare_cluster_backdrop, shift_intra_window_backdrop,
+    try_wallpaper_backdrop, under_glass_stamp, uniform_solid_below,
 };
 use crate::{
     geometry::{Physical, Point, Rectangle},
@@ -59,13 +59,6 @@ struct DirtyItem {
     intra_window: bool,
     fourcc: DrmFourcc,
     update_clear: [f32; 4],
-}
-
-#[derive(Clone, Copy)]
-struct ClusterArea {
-    needed: Rectangle<i32, Physical>,
-    whole: Rectangle<i32, Physical>,
-    tracked_within: Option<Rectangle<i32, Physical>>,
 }
 
 #[derive(Clone, Copy)]
@@ -216,18 +209,12 @@ fn is_clean_standalone(
     cluster: &Cluster,
     area: ClusterArea,
     below: &[OutputElement],
-    (clear, fourcc, intra_window): ([f32; 4], DrmFourcc, bool),
+    (clear, fourcc, intra_window, now): ([f32; 4], DrmFourcc, bool, Instant),
 ) -> bool {
-    if shift_intra_window_backdrop(
-        panes,
-        cluster,
-        (area.needed, area.tracked_within),
-        fourcc,
-        below,
-    ) {
+    if shift_intra_window_backdrop(panes, cluster, area, (fourcc, now), below) {
         return true;
     }
-    let Some(glazed) = panes.surfaces.get(&cluster.anchor) else {
+    let Some(glazed) = panes.surfaces.get_mut(&cluster.anchor) else {
         return false;
     };
     if glazed.backdrop.is_solid()
@@ -237,6 +224,14 @@ fn is_clean_standalone(
         || !glazed.backdrop.area.contains_rect(area.needed)
         || (!area.whole.contains_rect(glazed.backdrop.area) && !cluster.app)
     {
+        return false;
+    }
+    if glazed.should_shrink(
+        area.needed,
+        area.whole,
+        cluster.min_backdrop,
+        (cluster.blur, cluster.resizing || cluster.stretched, now),
+    ) {
         return false;
     }
     let oversized = !area.whole.contains_rect(glazed.backdrop.area);
@@ -435,7 +430,7 @@ fn try_reuse_or_solid(
         cluster,
         area,
         below,
-        (ctx.clear, fourcc, intra_window),
+        (ctx.clear, fourcc, intra_window, ctx.now),
     ) {
         return Some(WaveOutcome::Standalone);
     }
@@ -642,6 +637,7 @@ fn run_atlas_bucket(
     let atlas_id = panes.atlases[atlas_idx].id;
     let generation = panes.atlases[atlas_idx].atlas.generation();
     protected.insert(atlas_id);
+    panes.note_atlas_packed(atlas_id, indices.len(), layout.texture_size);
     record_atlas_slots(
         panes,
         elements,

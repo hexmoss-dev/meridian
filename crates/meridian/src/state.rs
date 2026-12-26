@@ -464,7 +464,9 @@ impl State {
                 self.queue_frame();
             }
         }
-        self.backend.let_go_of_kept(now);
+        if self.backend.let_go_of_kept(now) && !self.backend.gpu().renderer.device_lost() {
+            self.queue_frame();
+        }
         self.shell.let_go_of_canvas_pictures(now);
         if self.backend.gpu().renderer.device_lost()
             && self.gpu_recovery.retry_at().is_none_or(|at| at <= now)

@@ -1,19 +1,18 @@
+mod atlas;
+
 use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
 
-use foldhash::{HashMap, HashSet};
+use foldhash::HashMap;
 use meridian_kms::drm::buffer::DrmFourcc;
 use meridian_renderer::glass::{
-    SLACK,
-    atlas::{AtlasLayout, BlurAtlas, PackedSlot},
-    backdrop::Backdrop,
-    blur_unit,
-    gauge::Gauge,
+    SLACK, atlas::BlurAtlas, backdrop::Backdrop, blur_unit, gauge::Gauge,
 };
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
+pub(super) use self::atlas::{AtlasGlazed, ScratchAtlas};
 use super::bake::PaneSlots;
 use crate::{
     geometry::{Physical, Rectangle, Size, Transform},
@@ -43,9 +42,6 @@ const MAX_SOLID_CACHE: usize = 16;
 // Subpixel rounding slack around an intra-window backdrop so 1-2 px jitter
 // on fractional-scale drags stays inside the populated valid area.
 pub(super) const INTRA_WINDOW_JITTER_SLACK: i32 = 2;
-// Maximum cached multi-region scratch blur atlases retained across frames
-// (one per active blur bucket/format, expiring after SPARE_FOR when unused).
-pub(super) const MAX_BLUR_ATLASES: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SolidKey {
@@ -88,11 +84,19 @@ impl Panes {
         self.spare
             .iter()
             .map(|(_, since)| *since + SPARE_FOR)
+            .chain(self.atlases.iter().filter_map(|scratch| {
+                if scratch.in_use {
+                    scratch
+                        .underutilized_since
+                        .map(|since| since + SHRINK_AFTER)
+                } else {
+                    Some(scratch.last_used + SPARE_FOR)
+                }
+            }))
             .chain(
-                self.atlases
-                    .iter()
-                    .filter(|scratch| !scratch.in_use)
-                    .map(|scratch| scratch.last_used + SPARE_FOR),
+                self.surfaces
+                    .values()
+                    .filter_map(|glazed| glazed.oversized_since.map(|since| since + SHRINK_AFTER)),
             )
             .min()
     }
@@ -109,7 +113,15 @@ impl Panes {
             .min()
     }
 
-    pub(super) fn let_go_of_own_spare(&mut self, now: Instant) {
+    pub(super) fn let_go_of_own_spare(&mut self, now: Instant) -> bool {
+        let retired_atlases = self.retire_underutilized_atlases(now);
+        let surfaces_before = self.surfaces.len();
+        self.surfaces.retain(|_, glazed| {
+            glazed
+                .oversized_since
+                .is_none_or(|since| now.saturating_duration_since(since) < SHRINK_AFTER)
+        });
+        let retired_surfaces = self.surfaces.len() < surfaces_before;
         self.spare
             .retain(|(_, since)| now.saturating_duration_since(*since) < SPARE_FOR);
         self.atlases.retain(|scratch| {
@@ -118,12 +130,16 @@ impl Panes {
         if self.surfaces.is_empty() && self.spare.is_empty() && self.atlases.is_empty() {
             self.solid_cache.clear();
         }
+        retired_atlases || retired_surfaces
     }
 
     /// Lets go of the backdrop of glass gone once it was kept its while.
-    pub fn let_go_of_spare(&mut self, now: Instant) {
-        self.let_go_of_own_spare(now);
+    /// Returns whether any active glass backdrop or blur atlas retired for
+    /// shrinking and needs a frame to replace it.
+    pub fn let_go_of_spare(&mut self, now: Instant) -> bool {
+        let retired = self.let_go_of_own_spare(now);
         super::let_go_of_scratch_spare(now);
+        retired
     }
 
     pub(super) fn let_go_of_own_spare_at_once(&mut self) {
@@ -183,94 +199,6 @@ impl Panes {
         self.atlas_surfaces.clear();
         self.slots.clear();
         self.refresh_atlas_usage(now);
-    }
-
-    pub(super) fn refresh_atlas_usage(&mut self, now: Instant) {
-        for scratch in &mut self.atlases {
-            let active = self.atlas_surfaces.values().any(|entry| {
-                entry.atlas_id == scratch.id && entry.generation == scratch.atlas.generation()
-            });
-            if scratch.in_use && !active {
-                scratch.last_used = now;
-            }
-            scratch.in_use = active;
-        }
-        self.let_go_of_spare(now);
-    }
-
-    pub(super) fn acquire_atlas(
-        &mut self,
-        renderer: &mut Renderer,
-        layout: &AtlasLayout,
-        blur: (u32, f32),
-        fourcc: DrmFourcc,
-        protected: &HashSet<Id>,
-        now: Instant,
-    ) -> Result<Option<usize>, VulkanError> {
-        let reusable = self
-            .atlases
-            .iter()
-            .enumerate()
-            .filter(|(_, scratch)| {
-                !protected.contains(&scratch.id)
-                    && scratch.atlas.can_reuse(renderer, layout, blur, fourcc)
-            })
-            .min_by_key(|(_, scratch)| {
-                let sz = scratch.atlas.size();
-                i64::from(sz.w) * i64::from(sz.h)
-            })
-            .map(|(idx, _)| idx);
-        if let Some(idx) = reusable {
-            let scratch = &mut self.atlases[idx];
-            scratch.last_used = now;
-            scratch.in_use = true;
-            return Ok(Some(idx));
-        }
-        if self.atlases.len() < MAX_BLUR_ATLASES {
-            let atlas = BlurAtlas::new(renderer, layout.texture_size, blur, fourcc)?;
-            self.atlases.push(ScratchAtlas {
-                id: Id::new(),
-                atlas,
-                last_used: now,
-                in_use: true,
-            });
-            return Ok(Some(self.atlases.len() - 1));
-        }
-        let Some((evict_idx, _)) = self
-            .atlases
-            .iter()
-            .enumerate()
-            .filter(|(_, scratch)| !protected.contains(&scratch.id))
-            .min_by_key(|(_, scratch)| (scratch.in_use, scratch.last_used))
-        else {
-            return Ok(None);
-        };
-        let atlas = BlurAtlas::new(renderer, layout.texture_size, blur, fourcc)?;
-        self.atlases[evict_idx] = ScratchAtlas {
-            id: Id::new(),
-            atlas,
-            last_used: now,
-            in_use: true,
-        };
-        Ok(Some(evict_idx))
-    }
-
-    pub(super) fn atlas_view_and_slots(
-        &mut self,
-        anchor: Id,
-    ) -> Option<(BackdropView<'_>, &mut HashMap<Id, PaneSlots>)> {
-        let entry = self.atlas_surfaces.get(&anchor)?;
-        let scratch = self
-            .atlases
-            .iter()
-            .find(|s| s.id == entry.atlas_id && s.atlas.generation() == entry.generation)?;
-        let view = BackdropView::from_atlas(
-            scratch.id,
-            &scratch.atlas,
-            entry.display_area.unwrap_or(entry.slot.virtual_area),
-            entry.display_content.unwrap_or(entry.slot.output_area),
-        );
-        Some((view, &mut self.slots))
     }
 
     pub(super) fn keep(&mut self, backdrop: Backdrop, now: Instant) {
@@ -411,26 +339,21 @@ impl Panes {
         }) else {
             return Ok(false);
         };
+        if glazed.should_shrink(
+            ctx.needed,
+            ctx.whole,
+            ctx.min_backdrop,
+            (ctx.blur, ctx.resizing || ctx.stretched, ctx.now),
+        ) {
+            return Ok(false);
+        }
         let backdrop = &mut glazed.backdrop;
         let fits_size =
             backdrop.area.size.w >= ctx.needed.size.w && backdrop.area.size.h >= ctx.needed.size.h;
-        let within_ratio = pixels(backdrop.area) <= 4 * pixels(ctx.needed);
-        let in_grace = ctx.resizing
-            || glazed
-                .oversized_since
-                .is_none_or(|since| ctx.now.saturating_duration_since(since) < SHRINK_AFTER);
-        let oversize_ok =
-            (ctx.allow_oversize || ctx.resizing) && fits_size && (within_ratio || in_grace);
+        let oversize_ok = (ctx.allow_oversize || ctx.resizing) && fits_size;
         let within_whole = ctx.whole.contains_rect(backdrop.area);
         if backdrop.area.contains_rect(ctx.needed) && (within_whole || oversize_ok) {
             backdrop.set_blur(renderer, ctx.blur)?;
-            glazed.oversized_since = if within_whole && within_ratio {
-                None
-            } else if ctx.resizing {
-                Some(ctx.now)
-            } else {
-                glazed.oversized_since.or(Some(ctx.now))
-            };
             glazed.base_within = ctx.last_within;
             glazed.display_area = None;
             return Ok(true);
@@ -450,13 +373,9 @@ impl Panes {
         };
         backdrop.move_to(area);
         backdrop.set_blur(renderer, ctx.blur)?;
-        glazed.oversized_since = if ctx.whole.contains_rect(area) && within_ratio {
-            None
-        } else if ctx.resizing {
-            Some(ctx.now)
-        } else {
-            glazed.oversized_since.or(Some(ctx.now))
-        };
+        if !ctx.whole.contains_rect(area) {
+            glazed.oversized_since.get_or_insert(ctx.now);
+        }
         glazed.base_within = ctx.last_within;
         glazed.display_area = None;
         glazed.last_stamp = None;
@@ -474,6 +393,11 @@ impl Panes {
         if self.reuse_existing(renderer, key, ctx)? {
             return Ok(());
         }
+        let shrinking = self.surfaces.get(&key).is_some_and(|glazed| {
+            glazed
+                .oversized_since
+                .is_some_and(|since| ctx.now.saturating_duration_since(since) >= SHRINK_AFTER)
+        });
         let prev_area = self
             .surfaces
             .get(&key)
@@ -483,7 +407,15 @@ impl Panes {
                     && !glazed.backdrop.area.contains_rect(ctx.needed)
             })
             .map(|glazed| glazed.backdrop.area);
-        let backdrop = if let Some(mut backdrop) = self.spare_for(ctx) {
+        let spare_ctx = if shrinking {
+            FitContext {
+                allow_oversize: false,
+                ..ctx
+            }
+        } else {
+            ctx
+        };
+        let backdrop = if let Some(mut backdrop) = self.spare_for(spare_ctx) {
             backdrop.set_blur(renderer, ctx.blur)?;
             backdrop
         } else {
@@ -502,17 +434,26 @@ impl Panes {
                 ctx.fourcc,
             )?
         };
+        let min_px = ctx
+            .min_backdrop
+            .map_or(0, |size| i64::from(size.w) * i64::from(size.h));
+        let expected_px = pixels(aligned_capture_area(ctx.needed, ctx.whole, ctx.blur)).max(min_px);
+        let oversized_since = (!ctx.whole.contains_rect(backdrop.area)
+            || pixels(backdrop.area) > 4 * expected_px)
+            .then_some(ctx.now);
         let glazed = Glazed {
             id: Id::new(),
             backdrop,
             base_within: ctx.last_within,
             display_area: None,
-            oversized_since: None,
+            oversized_since,
             last_stamp: None,
             last_below_len: 0,
             last_under_glass: None,
         };
-        if let Some(outgrown) = self.surfaces.insert(key, glazed) {
+        if let Some(outgrown) = self.surfaces.insert(key, glazed)
+            && !shrinking
+        {
             self.keep(outgrown.backdrop, ctx.now);
         }
         Ok(())
@@ -855,34 +796,36 @@ impl Glazed {
         self.display_area.unwrap_or(self.backdrop.area)
     }
 
+    pub(super) fn should_shrink(
+        &mut self,
+        needed: Rectangle<i32, Physical>,
+        whole: Rectangle<i32, Physical>,
+        min_backdrop: Option<Size<i32, Physical>>,
+        (blur, hold_grace, now): ((u32, f32), bool, Instant),
+    ) -> bool {
+        if self.backdrop.is_solid() {
+            self.oversized_since = None;
+            return false;
+        }
+        let min_px = min_backdrop.map_or(0, |size| i64::from(size.w) * i64::from(size.h));
+        let expected_px = pixels(aligned_capture_area(needed, whole, blur)).max(min_px);
+        let within_whole = whole.contains_rect(self.backdrop.area);
+        let within_ratio = pixels(self.backdrop.area) <= 4 * expected_px;
+        if within_whole && within_ratio {
+            self.oversized_since = None;
+            return false;
+        }
+        if hold_grace {
+            self.oversized_since = Some(now);
+            return false;
+        }
+        let since = *self.oversized_since.get_or_insert(now);
+        now.saturating_duration_since(since) >= SHRINK_AFTER
+    }
+
     pub(super) fn view(&self) -> BackdropView<'_> {
         BackdropView::from_backdrop(self.id, &self.backdrop, self.display_area())
     }
-}
-
-#[derive(Debug)]
-pub(super) struct ScratchAtlas {
-    pub(super) id: Id,
-    pub(super) atlas: BlurAtlas,
-    pub(super) last_used: Instant,
-    pub(super) in_use: bool,
-}
-
-#[derive(Debug)]
-pub(super) struct AtlasGlazed {
-    pub(super) atlas_id: Id,
-    pub(super) generation: u64,
-    pub(super) slot: PackedSlot,
-    pub(super) blur: (u32, f32),
-    pub(super) fourcc: DrmFourcc,
-    pub(super) last_elements: Vec<OutputElement>,
-    pub(super) last_clear: [u32; 4],
-    pub(super) base_within: Option<Rectangle<i32, Physical>>,
-    pub(super) display_area: Option<Rectangle<i32, Physical>>,
-    pub(super) display_content: Option<Rectangle<i32, Physical>>,
-    pub(super) last_stamp: Option<u64>,
-    pub(super) last_below_len: usize,
-    pub(super) last_under_glass: Option<u64>,
 }
 
 pub(super) struct BackdropView<'a> {

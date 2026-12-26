@@ -157,14 +157,17 @@ impl Backend {
     }
 
     /// Lets go of what was kept for reuse its while, drawn or not.
-    pub fn let_go_of_kept(&mut self, now: Instant) {
+    /// Returns whether any active glass backdrop or blur atlas retired for
+    /// shrinking and needs a frame to replace it.
+    pub fn let_go_of_kept(&mut self, now: Instant) -> bool {
         let panes: Vec<&mut crate::render::glass::Panes> = match self {
             Self::Headless(headless) => headless.panes_mut().collect(),
             Self::Nested(nested) => nested.panes_mut().collect(),
             Self::Tty(tty) => tty.panes_mut().collect(),
         };
+        let mut needs_frame = false;
         for panes in panes {
-            panes.let_go_of_spare(now);
+            needs_frame |= panes.let_go_of_spare(now);
         }
         for output in self.outputs() {
             crate::render::wallpaper::let_go_of_kept(output, now);
@@ -175,6 +178,7 @@ impl Backend {
             gpu.renderer.flush_idle();
         }
         gpu.renderer.let_go_of_spares(now);
+        needs_frame
     }
 
     /// Lets go of all that is kept for reuse, for memory that runs short.
