@@ -249,3 +249,75 @@ fn instances_pre_reserves_and_packs_aligned_rects() {
         assert_eq!(unpacked, expected.map(f32::to_bits));
     }
 }
+
+#[test]
+fn bound_state_skips_unchanged_descriptors_and_push_constants_and_resets_on_layout_change() {
+    use ash::vk::Handle;
+
+    let layout_a = vk::PipelineLayout::from_raw(1);
+    let layout_b = vk::PipelineLayout::from_raw(2);
+    let tex0 = Some((vk::ImageView::from_raw(10), vk::Sampler::from_raw(20)));
+    let params_a = Some((vk::Buffer::from_raw(30), 0_u64, 64_u64));
+    let params_b = Some((vk::Buffer::from_raw(30), 64_u64, 64_u64));
+    let tex2 = Some((vk::ImageView::from_raw(40), vk::Sampler::from_raw(20)));
+    let pc_a = [1_u8; size_of::<Standard>()];
+    let pc_b = [2_u8; size_of::<Standard>()];
+
+    let mut state = BoundState::default();
+    assert_eq!(
+        state.diff_descriptors(layout_a, tex0, params_a, None),
+        DescriptorDiff {
+            tex0: true,
+            params: true,
+            tex2: false,
+        }
+    );
+    assert!(state.should_push_constants(layout_a, pc_a));
+
+    assert_eq!(
+        state.diff_descriptors(layout_a, tex0, params_a, None),
+        DescriptorDiff {
+            tex0: false,
+            params: false,
+            tex2: false,
+        }
+    );
+    assert!(!state.should_push_constants(layout_a, pc_a));
+
+    assert_eq!(
+        state.diff_descriptors(layout_a, tex0, params_b, tex2),
+        DescriptorDiff {
+            tex0: false,
+            params: true,
+            tex2: true,
+        }
+    );
+    assert!(state.should_push_constants(layout_a, pc_b));
+
+    assert_eq!(
+        state.diff_descriptors(layout_a, None, None, None),
+        DescriptorDiff {
+            tex0: false,
+            params: false,
+            tex2: false,
+        }
+    );
+    assert_eq!(
+        state.diff_descriptors(layout_a, tex0, params_b, tex2),
+        DescriptorDiff {
+            tex0: false,
+            params: false,
+            tex2: false,
+        }
+    );
+
+    assert_eq!(
+        state.diff_descriptors(layout_b, tex0, params_b, tex2),
+        DescriptorDiff {
+            tex0: true,
+            params: true,
+            tex2: true,
+        }
+    );
+    assert!(state.should_push_constants(layout_b, pc_b));
+}

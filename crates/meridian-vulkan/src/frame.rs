@@ -12,7 +12,10 @@ use crate::{
     Ended, Params, Pass, Shader, VulkanError,
     image::Ycbcr,
     pipeline::{Fragment, PARAMS, SECOND, Standard, TEXTURE},
-    renderer::{Fenced, Recording, Region, Renderer, Texture, Use, after, before, push_standard},
+    renderer::{
+        Fenced, Recording, Region, Renderer, Texture, Use, after, before, push_standard_bytes,
+        standard_push_bytes,
+    },
 };
 
 /// Upper bound on retained frame staging bytes to cap transient spikes across passes.
@@ -697,6 +700,70 @@ fn pass_kind(draws: &[Draw]) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DescriptorDiff {
+    tex0: bool,
+    params: bool,
+    tex2: bool,
+}
+
+#[derive(Default)]
+struct BoundState {
+    desc_layout: vk::PipelineLayout,
+    tex0: Option<(vk::ImageView, vk::Sampler)>,
+    params: Option<(vk::Buffer, u64, u64)>,
+    tex2: Option<(vk::ImageView, vk::Sampler)>,
+    pc_layout: vk::PipelineLayout,
+    pc_bytes: Option<[u8; size_of::<Standard>()]>,
+}
+
+impl BoundState {
+    fn diff_descriptors(
+        &mut self,
+        layout: vk::PipelineLayout,
+        tex0: Option<(vk::ImageView, vk::Sampler)>,
+        params: Option<(vk::Buffer, u64, u64)>,
+        tex2: Option<(vk::ImageView, vk::Sampler)>,
+    ) -> DescriptorDiff {
+        if self.desc_layout != layout {
+            self.desc_layout = layout;
+            self.tex0 = None;
+            self.params = None;
+            self.tex2 = None;
+        }
+        let push_tex0 = tex0.is_some() && self.tex0 != tex0;
+        if push_tex0 {
+            self.tex0 = tex0;
+        }
+        let push_params = params.is_some() && self.params != params;
+        if push_params {
+            self.params = params;
+        }
+        let push_tex2 = tex2.is_some() && self.tex2 != tex2;
+        if push_tex2 {
+            self.tex2 = tex2;
+        }
+        DescriptorDiff {
+            tex0: push_tex0,
+            params: push_params,
+            tex2: push_tex2,
+        }
+    }
+
+    fn should_push_constants(
+        &mut self,
+        layout: vk::PipelineLayout,
+        bytes: [u8; size_of::<Standard>()],
+    ) -> bool {
+        if self.pc_layout == layout && self.pc_bytes == Some(bytes) {
+            return false;
+        }
+        self.pc_layout = layout;
+        self.pc_bytes = Some(bytes);
+        true
+    }
+}
+
 /// Pushes what `draw` samples and reads, under the layout it is drawn with.
 ///
 /// # Safety
@@ -707,25 +774,39 @@ unsafe fn push_sets(
     draw: &Draw,
     sampled: &[Texture],
     (arena, base): (vk::Buffer, u64),
-    ycbcr: Option<Ycbcr>,
+    layout: vk::PipelineLayout,
+    bound: &mut BoundState,
 ) {
-    let images = draw.texture.map(|at| {
+    let tex0 = draw
+        .texture
+        .map(|at| (sampled[at].sampled_view(), draw.sampler));
+    let params = draw
+        .params
+        .map(|(offset, range)| (arena, base + offset as u64, range as u64));
+    let tex2 = draw
+        .second
+        .map(|at| (sampled[at].sampled_view(), renderer.linear_sampler()));
+    let diff = bound.diff_descriptors(layout, tex0, params, tex2);
+    let images = diff.tex0.then(|| {
+        let (image_view, filter) = tex0.expect("tex0 set when diff.tex0 is true");
         [vk::DescriptorImageInfo::default()
-            .sampler(draw.sampler)
-            .image_view(sampled[at].sampled_view())
+            .sampler(filter)
+            .image_view(image_view)
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
     });
-    let seconds = draw.second.map(|at| {
+    let seconds = diff.tex2.then(|| {
+        let (image_view, filter) = tex2.expect("tex2 set when diff.tex2 is true");
         [vk::DescriptorImageInfo::default()
-            .sampler(renderer.linear_sampler())
-            .image_view(sampled[at].sampled_view())
+            .sampler(filter)
+            .image_view(image_view)
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
     });
-    let buffers = draw.params.map(|(offset, range)| {
+    let buffers = diff.params.then(|| {
+        let (buffer, offset, range) = params.expect("params set when diff.params is true");
         [vk::DescriptorBufferInfo::default()
-            .buffer(arena)
-            .offset(base + offset as u64)
-            .range(range as u64)]
+            .buffer(buffer)
+            .offset(offset)
+            .range(range)]
     });
     let mut writes = [vk::WriteDescriptorSet::default(); 3];
     let mut count = 0;
@@ -756,7 +837,7 @@ unsafe fn push_sets(
             renderer.push.cmd_push_descriptor_set(
                 buffer,
                 vk::PipelineBindPoint::GRAPHICS,
-                renderer.pipelines.layout_of(ycbcr),
+                layout,
                 0,
                 &writes[..count],
             );
@@ -852,6 +933,7 @@ fn record(
         .color_attachments(&attachments);
     let format = target.format().vk;
     let mut bound = vk::Pipeline::null();
+    let mut bound_state = BoundState::default();
     // SAFETY: the buffer is recording; the target is in the attachment
     // layout and every sampled texture in the sampled one, by the
     // barriers above; each draw's instances and uniforms are in the
@@ -879,14 +961,20 @@ fn record(
                 raw.cmd_bind_pipeline(buffer, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 bound = pipeline;
             }
-            push_sets(renderer, buffer, draw, sampled, (arena, base as u64), ycbcr);
-            push_standard(
+            let layout = renderer.pipelines.layout_of(ycbcr);
+            push_sets(
                 renderer,
                 buffer,
-                renderer.pipelines.layout_of(ycbcr),
-                &draw.standard,
-                format,
+                draw,
+                sampled,
+                (arena, base as u64),
+                layout,
+                &mut bound_state,
             );
+            let standard_bytes = standard_push_bytes(renderer, &draw.standard, format);
+            if bound_state.should_push_constants(layout, standard_bytes) {
+                push_standard_bytes(renderer, buffer, layout, &standard_bytes);
+            }
             raw.cmd_draw(buffer, 4, draw.count, 0, draw.first);
         }
         raw.cmd_end_rendering(buffer);
