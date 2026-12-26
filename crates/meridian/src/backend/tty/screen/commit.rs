@@ -13,7 +13,7 @@ use meridian_vulkan as vulkan;
 use super::{
     super::{
         super::gpu::want_signalled_by,
-        committer::Hold,
+        committer::{Hold, merge_hold},
         overlay::{Overlay, Zpos},
         pacing::{fence_deadline, shown_at, vrr_fence_deadline},
         yuv,
@@ -21,6 +21,28 @@ use super::{
     CursorShown, LayoutCheck, Pending, Primary, Queued, Screen, Signal, is_transient_kms_error,
     raw,
 };
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct CommitTiming {
+    pub shown: Option<Instant>,
+    pub not_before: Option<Instant>,
+}
+
+impl CommitTiming {
+    pub(super) const fn for_frame(shown: Instant, not_before: Option<Instant>) -> Self {
+        Self {
+            shown: Some(shown),
+            not_before,
+        }
+    }
+
+    pub(super) const fn direct(not_before: Option<Instant>) -> Self {
+        Self {
+            shown: None,
+            not_before,
+        }
+    }
+}
 
 impl Screen {
     fn can_skip_check(&self, primary: &Primary, how: Commit) -> bool {
@@ -76,15 +98,15 @@ impl Screen {
         primary: &Primary,
         fence: Option<BorrowedFd<'_>>,
         how: Commit,
-        shown: Option<Instant>,
+        timing: CommitTiming,
     ) -> Result<bool, KmsError> {
         if self.can_skip_check(primary, how) {
             return Ok(false);
         }
         if let Err(error) = device.check(request, how) {
             if !how.modeset
-                && (self.retry_without_seamless_mode(device, primary, fence, how.immediate, shown)
-                    || self.retry_vrr_with_modeset(device, primary, fence, shown))
+                && (self.retry_without_seamless_mode(device, primary, fence, how.immediate, timing)
+                    || self.retry_vrr_with_modeset(device, primary, fence, timing))
             {
                 return Ok(true);
             }
@@ -115,7 +137,7 @@ impl Screen {
         fence: Option<BorrowedFd<'_>>,
         modeset: bool,
         immediate: bool,
-        shown: Option<Instant>,
+        timing: CommitTiming,
     ) -> Result<(), KmsError> {
         let framebuffer = match primary {
             Primary::Kept => None,
@@ -167,7 +189,7 @@ impl Screen {
             event: true,
             immediate,
         };
-        let hold = self.held_back(&mut request, shown, modeset || immediate)?;
+        let hold = self.held_back(&mut request, timing, modeset || immediate)?;
         // Refused here, the caller can still show the frame otherwise.
         if self.check_commit(
             device,
@@ -175,17 +197,17 @@ impl Screen {
             primary,
             fence.as_ref().map(AsFd::as_fd),
             how,
-            shown,
+            timing,
         )? {
             return Ok(());
         }
         if let Some(fence) = &fence
-            && let Some(by) = self.fence_deadline(shown)
+            && let Some(by) = self.fence_deadline(timing.not_before.or(timing.shown))
         {
             want_signalled_by(fence.as_fd(), by);
         }
-        self.hint_client_fence(primary, immediate);
-        let unheld = hold.is_none();
+        self.hint_client_fence(primary, immediate, timing.not_before);
+        let unheld = hold.as_ref().is_none_or(|hold| hold.cursor.is_none());
         let committed_at = Instant::now();
         let serial = self
             .commits
@@ -298,7 +320,7 @@ impl Screen {
         primary: &Primary,
         fence: Option<BorrowedFd<'_>>,
         immediate: bool,
-        shown: Option<Instant>,
+        timing: CommitTiming,
     ) -> bool {
         let Some((previous, rejected)) = self
             .committed
@@ -311,7 +333,7 @@ impl Screen {
         };
         self.wanted.mode = Some(previous);
         if self
-            .commit(device, primary, fence, false, immediate, shown)
+            .commit(device, primary, fence, false, immediate, timing)
             .is_ok()
         {
             self.refresh_policy.reject(rejected);
@@ -328,7 +350,7 @@ impl Screen {
         device: &Device,
         primary: &Primary,
         fence: Option<BorrowedFd<'_>>,
-        shown: Option<Instant>,
+        timing: CommitTiming,
     ) -> bool {
         let committed_vrr = self.committed.as_ref().map(|before| before.vrr);
         try_vrr_modeset_fallback(
@@ -337,25 +359,31 @@ impl Screen {
             |screen| &mut screen.wanted.vrr,
             |screen| &mut screen.vrr_needs_modeset,
             |screen| &mut screen.vrr_rejected,
-            |screen, modeset| screen.commit(device, primary, fence, modeset, false, shown),
+            |screen, modeset| screen.commit(device, primary, fence, modeset, false, timing),
         )
     }
 
     fn held_back(
         &self,
         request: &mut Request,
-        shown: Option<Instant>,
+        timing: CommitTiming,
         at_once: bool,
     ) -> Result<Option<Hold>, KmsError> {
-        let hold = shown.and_then(|shown| self.hold_for(shown, at_once));
-        if let (Some(_), Some(cursor)) = (&hold, &self.cursor) {
+        let cursor_hold = timing.shown.and_then(|shown| self.hold_for(shown, at_once));
+        let timed_until = timing
+            .not_before
+            .filter(|&until| self.wanted.vrr && !at_once && until > Instant::now());
+        let hold = merge_hold(cursor_hold, timed_until);
+        if hold.as_ref().is_some_and(|hold| hold.cursor.is_some())
+            && let Some(cursor) = &self.cursor
+        {
             let (plane, props) = (cursor.plane.handle, &cursor.plane.props);
             request.set(plane, props, "CRTC_ID", raw(self.crtc.handle))?;
         }
         Ok(hold)
     }
 
-    fn hint_client_fence(&self, primary: &Primary, immediate: bool) {
+    fn hint_client_fence(&self, primary: &Primary, immediate: bool, not_before: Option<Instant>) {
         if immediate {
             return;
         }
@@ -366,8 +394,12 @@ impl Screen {
             return;
         }
         let by = if self.wanted.vrr {
-            let expected = self.rhythm.expected_interval(self.longest);
-            vrr_fence_deadline(self.refreshed, self.period(), self.longest, expected)
+            not_before
+                .and_then(|until| self.fence_deadline(Some(until)))
+                .or_else(|| {
+                    let expected = self.rhythm.expected_interval(self.longest);
+                    vrr_fence_deadline(self.refreshed, self.period(), self.longest, expected)
+                })
         } else {
             self.fence_deadline(None)
         };

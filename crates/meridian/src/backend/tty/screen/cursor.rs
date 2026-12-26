@@ -14,7 +14,7 @@ use tracing::warn;
 use super::{
     super::{
         super::gpu::Gpu,
-        committer::Hold,
+        committer::{CursorHold, Hold},
         overlay::{Overlay, Zpos},
         pacing::direct_lead,
         picture::unchanged,
@@ -118,10 +118,12 @@ impl Screen {
         let props = &cursor.plane.props;
         Some(Hold {
             until,
-            plane: cursor.plane.handle.into(),
-            x: props.handle("CRTC_X")?,
-            y: props.handle("CRTC_Y")?,
-            feed: Arc::clone(&self.feed),
+            cursor: Some(CursorHold {
+                plane: cursor.plane.handle.into(),
+                x: props.handle("CRTC_X")?,
+                y: props.handle("CRTC_Y")?,
+                feed: Arc::clone(&self.feed),
+            }),
         })
     }
 

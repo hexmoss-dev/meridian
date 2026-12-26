@@ -76,6 +76,7 @@ pub(crate) struct TimedRelease {
     pub wake: Option<Instant>,
     pub applied: bool,
     pub signalled: bool,
+    pub not_before: Vec<(Output, Instant)>,
 }
 
 impl TimedRelease {
@@ -91,6 +92,7 @@ impl State {
                 wake: None,
                 applied: false,
                 signalled: false,
+                not_before: Vec::new(),
             };
         }
         let mut released: Vec<Client> = Vec::new();
@@ -128,6 +130,7 @@ impl State {
             wake: None,
             applied,
             signalled,
+            not_before: Vec::new(),
         }
     }
 
@@ -201,6 +204,7 @@ impl State {
                 wake: None,
                 applied: false,
                 signalled: false,
+                not_before: Vec::new(),
             };
         }
         let roots = self.client_roots();
@@ -209,6 +213,7 @@ impl State {
         let mut released: Vec<Client> = Vec::new();
         let mut wake: Option<Instant> = None;
         let mut signalled = false;
+        let mut not_before: Vec<(Output, Instant)> = Vec::new();
         for timed in std::mem::take(&mut self.timed) {
             let output = surface_output(&timed.surface, &roots, first.as_ref());
             let target = self.timed_target(output.as_ref(), instant);
@@ -222,7 +227,15 @@ impl State {
                 continue;
             }
             timed.barrier.signal();
-            signalled |= timed.surface.is_alive();
+            if timed.surface.is_alive() {
+                signalled = true;
+                if let (Some(output), Some(due_at)) =
+                    (output, vrr_not_before(timed.due, clock, instant, target))
+                {
+                    merge_not_before(&mut not_before, output.clone(), due_at);
+                    merge_not_before(&mut self.timed_not_before, output, due_at);
+                }
+            }
             let id = timed.surface.id().protocol_id();
             self.backend.log_event("due", format_args!("surface={id}"));
             if let Some(client) = timed.surface.client()
@@ -239,6 +252,7 @@ impl State {
             wake,
             applied,
             signalled,
+            not_before,
         }
     }
 
@@ -468,8 +482,33 @@ fn surface_output(
 }
 
 fn is_due(due: Duration, clock: Duration, now: Instant, target: Option<RefreshTarget>) -> bool {
-    let shown = target.map_or(now, |target| target.shown);
+    let shown = match target {
+        Some(target) if target.variable => now
+            .checked_add(target.lead_ahead)
+            .map_or(target.shown, |lead_at| target.shown.max(lead_at)),
+        Some(target) => target.shown,
+        None => now,
+    };
     clock.saturating_add(shown.saturating_duration_since(now)) >= due
+}
+
+fn vrr_not_before(
+    due: Duration,
+    clock: Duration,
+    instant: Instant,
+    target: Option<RefreshTarget>,
+) -> Option<Instant> {
+    target.filter(|target| target.variable)?;
+    let ahead = due.checked_sub(clock).filter(|left| !left.is_zero())?;
+    instant.checked_add(ahead)
+}
+
+fn merge_not_before(entries: &mut Vec<(Output, Instant)>, output: Output, due_at: Instant) {
+    if let Some((_, existing)) = entries.iter_mut().find(|(seen, _)| *seen == output) {
+        *existing = (*existing).max(due_at);
+    } else {
+        entries.push((output, due_at));
+    }
 }
 
 fn wake_for(left: Duration, now: Instant, target: Option<RefreshTarget>) -> Option<Instant> {
@@ -480,7 +519,15 @@ fn wake_for(left: Duration, now: Instant, target: Option<RefreshTarget>) -> Opti
     if target.shown >= due_at {
         return Some(now);
     }
-    if target.variable || target.period.is_zero() {
+    if target.variable {
+        return Some(
+            due_at
+                .checked_sub(target.lead_ahead)
+                .unwrap_or(now)
+                .max(now),
+        );
+    }
+    if target.period.is_zero() {
         return Some(due_at);
     }
     let period_ns = target.period.as_nanos();

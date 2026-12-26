@@ -22,6 +22,7 @@ use crate::{
 pub(super) struct QueuePlan {
     pub(super) clear: [f32; 4],
     pub(super) at: Instant,
+    pub(super) not_before: Option<Instant>,
     pub(super) logging: bool,
     pub(super) has_ahead: bool,
     pub(super) free: bool,
@@ -295,7 +296,7 @@ pub(super) fn queue_screen_frame(
             let tearing = shell.tearing(&screen.output);
             screen.submitted = None;
             screen.ticket = None;
-            screen.queue_direct(device, element, tearing)
+            screen.queue_direct(device, element, tearing, plan.not_before)
         }
         None => None,
     };
@@ -325,6 +326,7 @@ pub(super) fn queue_screen_frame(
             plan.logging,
             drawing,
             view,
+            plan.not_before,
         );
         if screen.fallback_without_cursor_plane(ok, on_plane) {
             // Cursor-plane placement was rejected by the card; fall back to compositing it.
@@ -340,6 +342,7 @@ pub(super) fn queue_screen_frame(
                 plan.logging,
                 fallback,
                 view,
+                plan.not_before,
             );
         }
         ok

@@ -14,6 +14,7 @@ use super::{
         picture,
     },
     Ahead, CursorShown, Drawing, Primary, Queued, Screen,
+    commit::CommitTiming,
     swapchain::copied,
 };
 use crate::{
@@ -164,6 +165,7 @@ impl Screen {
         logging: bool,
         drawing: Drawing,
         view: Option<scene::View>,
+        not_before: Option<Instant>,
     ) -> bool {
         let signal_changed = self.committed.as_ref() != Some(&self.wanted);
         let cursor_moves = self.moves_cursor(drawing.at);
@@ -243,8 +245,9 @@ impl Screen {
             Primary::Kept
         };
         let fence = ended.as_ref().and_then(vulkan::Ended::sync_file);
+        let timing = CommitTiming::for_frame(drawing.at, not_before);
         let committed = composited_queue_outcome(frame_changes, || {
-            self.commit(device, &primary, fence, modeset, false, Some(drawing.at))
+            self.commit(device, &primary, fence, modeset, false, timing)
         });
         match committed {
             Ok(queued) => {
@@ -394,14 +397,8 @@ impl Screen {
         let fence = ahead.ended.sync_file();
         let previous_cursor = self.wanted_cursor;
         self.wanted_cursor = ahead.cursor;
-        let committed = self.commit(
-            device,
-            &primary,
-            fence,
-            false,
-            false,
-            Some(ahead.drawing.at),
-        );
+        let timing = CommitTiming::for_frame(ahead.drawing.at, None);
+        let committed = self.commit(device, &primary, fence, false, false, timing);
         let Some(swapchain) = &mut self.swapchain else {
             return false;
         };

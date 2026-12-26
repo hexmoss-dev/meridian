@@ -220,6 +220,7 @@ impl State {
             hidden_told: Instant::now(),
             timed: Vec::new(),
             timed_wake: None,
+            timed_not_before: Vec::new(),
             unfinished: Vec::new(),
             pointer_drawn: Point::default(),
             trail: crate::trail::Trail::default(),

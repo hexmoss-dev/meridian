@@ -35,12 +35,23 @@ use headless::Headless;
 use nested::Nested;
 use tty::Tty;
 
-/// When the frame at hand was asked for: first since the last, and the
-/// time it was to be drawn at.
-#[derive(Debug, Clone, Copy, Default)]
+/// When the frame at hand was asked for: first since the last, the time
+/// it was to be drawn at, and any per-output earliest presentation times
+/// carried by VRR timed commits.
+#[derive(Debug, Clone, Default)]
 pub struct Asked {
     pub first: Option<Instant>,
     pub due: Option<Instant>,
+    pub not_before: Vec<(Output, Instant)>,
+}
+
+impl Asked {
+    pub(crate) fn not_before(&self, output: &Output) -> Option<Instant> {
+        self.not_before
+            .iter()
+            .find(|(seen, _)| seen == output)
+            .map(|&(_, at)| at)
+    }
 }
 
 /// The pointer as the frame at hand is drawn: whether the cursor may show

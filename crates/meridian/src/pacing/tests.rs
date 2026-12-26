@@ -24,13 +24,71 @@ fn fixed_target(shown: Instant, lead_ahead: Duration, lead_least: Duration) -> R
 }
 
 #[test]
-fn vrr_wakes_at_requested_due_time() {
+fn vrr_wakes_ahead_by_lead_before_requested_due_time() {
     let now = Instant::now();
     let target = Some(vrr_target(now + Duration::from_micros(6_444)));
+    let lead = Duration::from_micros(2_500);
     let cap60 = Duration::from_micros(16_170);
     let cap120 = Duration::from_micros(7_830);
-    assert_eq!(wake_for(cap60, now, target), Some(now + cap60));
-    assert_eq!(wake_for(cap120, now, target), Some(now + cap120));
+    assert_eq!(
+        wake_for(cap60, now, target),
+        (now + cap60).checked_sub(lead)
+    );
+    assert_eq!(
+        wake_for(cap120, now, target),
+        (now + cap120).checked_sub(lead)
+    );
+
+    let imminent_target = Some(vrr_target(now + Duration::from_micros(1_000)));
+    assert_eq!(
+        wake_for(Duration::from_micros(2_000), now, imminent_target),
+        Some(now)
+    );
+}
+
+#[test]
+fn vrr_is_due_releases_at_lead_ahead_before_due() {
+    let now = Instant::now();
+    let clock = Duration::from_secs(10);
+    let target = Some(vrr_target(now));
+    let before_lead = clock + Duration::from_micros(3_500);
+    let at_lead = clock + Duration::from_micros(2_500);
+    assert!(!is_due(before_lead, clock, now, target));
+    assert!(is_due(at_lead, clock, now, target));
+    assert_eq!(
+        wake_for(Duration::from_micros(2_500), now, target),
+        Some(now)
+    );
+}
+
+#[test]
+fn vrr_not_before_records_exact_due_only_when_released_early_on_vrr() {
+    let now = Instant::now();
+    let clock = Duration::from_secs(10);
+    let vrr = Some(vrr_target(now));
+    let fixed = Some(fixed_target(
+        now + FIXED_PERIOD,
+        Duration::from_micros(4_500),
+        Duration::from_micros(2_250),
+    ));
+    let future_due = clock + Duration::from_micros(2_500);
+
+    assert_eq!(
+        vrr_not_before(future_due, clock, now, vrr),
+        Some(now + Duration::from_micros(2_500))
+    );
+    assert_eq!(vrr_not_before(clock, clock, now, vrr), None);
+    assert_eq!(
+        vrr_not_before(
+            clock.saturating_sub(Duration::from_millis(1)),
+            clock,
+            now,
+            vrr
+        ),
+        None
+    );
+    assert_eq!(vrr_not_before(future_due, clock, now, fixed), None);
+    assert_eq!(vrr_not_before(future_due, clock, now, None), None);
 }
 
 #[test]
@@ -124,6 +182,7 @@ fn barrier_release_without_applied_or_unfinished_commit_skips_frame_queue() {
         wake: None,
         applied: false,
         signalled: true,
+        not_before: Vec::new(),
     };
     assert!(!empty.queues_frame(false));
     assert!(empty.queues_frame(true));
@@ -131,6 +190,7 @@ fn barrier_release_without_applied_or_unfinished_commit_skips_frame_queue() {
         wake: None,
         applied: true,
         signalled: true,
+        not_before: Vec::new(),
     };
     assert!(applied.queues_frame(false));
 }

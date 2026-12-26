@@ -52,12 +52,31 @@ struct Job {
     hold: Option<Hold>,
 }
 
-pub(super) struct Hold {
-    pub until: Instant,
+pub(super) struct CursorHold {
     pub plane: RawResourceHandle,
     pub x: property::Handle,
     pub y: property::Handle,
     pub feed: Arc<CursorFeed>,
+}
+
+pub(super) struct Hold {
+    pub until: Instant,
+    pub cursor: Option<CursorHold>,
+}
+
+pub(super) fn merge_hold(cursor_hold: Option<Hold>, timed_until: Option<Instant>) -> Option<Hold> {
+    match (cursor_hold, timed_until) {
+        (Some(mut hold), Some(until)) => {
+            hold.until = hold.until.max(until);
+            Some(hold)
+        }
+        (Some(hold), None) => Some(hold),
+        (None, Some(until)) => Some(Hold {
+            until,
+            cursor: None,
+        }),
+        (None, None) => None,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -103,21 +122,27 @@ impl Hold {
             sleep_until(early);
         }
         sleep_until(self.until);
-        let cursor = lock(&self.feed.newest).take();
-        if let Some(at) = cursor {
-            request.set_raw(self.plane, self.x, i64::from(at.x).cast_unsigned());
-            request.set_raw(self.plane, self.y, i64::from(at.y).cast_unsigned());
+        let Some(cursor) = &self.cursor else {
+            return;
+        };
+        let latest = lock(&cursor.feed.newest).take();
+        if let Some(at) = latest {
+            request.set_raw(cursor.plane, cursor.x, i64::from(at.x).cast_unsigned());
+            request.set_raw(cursor.plane, cursor.y, i64::from(at.y).cast_unsigned());
         }
-        *lock(&self.feed.made) = Some(Made {
+        *lock(&cursor.feed.made) = Some(Made {
             at: Instant::now(),
-            cursor,
+            cursor: latest,
         });
-        self.feed.waiting.store(false, Ordering::Release);
+        cursor.feed.waiting.store(false, Ordering::Release);
     }
 
     fn forget(&self) {
-        *lock(&self.feed.made) = None;
-        self.feed.waiting.store(false, Ordering::Release);
+        let Some(cursor) = &self.cursor else {
+            return;
+        };
+        *lock(&cursor.feed.made) = None;
+        cursor.feed.waiting.store(false, Ordering::Release);
     }
 }
 
@@ -247,8 +272,8 @@ impl Committer {
             committed?;
             return Ok(serial);
         };
-        if let Some(hold) = &hold {
-            hold.feed.hold();
+        if let Some(cursor) = hold.as_ref().and_then(|hold| hold.cursor.as_ref()) {
+            cursor.feed.hold();
         }
         let job = Job {
             request,
