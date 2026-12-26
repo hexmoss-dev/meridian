@@ -45,6 +45,7 @@ pub fn group(name: &str) -> Option<Kind> {
 #[derive(Clone, Copy)]
 pub struct Kind {
     pub name: &'static str,
+    private: bool,
     read: fn(&Store) -> (Table, Vec<Fault>),
     defaults: fn(&Store) -> Table,
     keys: fn() -> Vec<Key>,
@@ -61,6 +62,7 @@ impl Kind {
     pub const fn of<G: Group>() -> Self {
         Self {
             name: G::NAME,
+            private: G::PRIVATE,
             read: |store| {
                 let read = store.read::<G>();
                 (table_of(&read.value), read.faults)
@@ -86,6 +88,11 @@ impl Kind {
                 Err(error) => vec![error.message().to_owned()],
             },
         }
+    }
+
+    /// Whether this group holds sensitive values and is written owner-only.
+    pub const fn is_private(self) -> bool {
+        self.private
     }
 
     /// Every key of the group and its value, and what in its files was

@@ -1447,3 +1447,128 @@ fn lock_refuses_symlinked_lock_file() {
         "unexpected fifo error: {fifo_err:?}"
     );
 }
+
+#[test]
+fn mobile_network_writes_owner_only_config_and_backup() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::groups::{AccessPoint, MobileNetwork};
+
+    let (root, store) = store();
+    store
+        .update::<MobileNetwork>(|network| {
+            network.access_points = vec![AccessPoint {
+                operator: "310410".to_owned(),
+                name: "Carrier".to_owned(),
+                apn: "broadband".to_owned(),
+                username: "user".to_owned(),
+                password: "secret-apn-password".to_owned(),
+            }];
+        })
+        .expect("first write");
+    store
+        .update::<MobileNetwork>(|network| {
+            network.access_points[0].password = "rotated-secret".to_owned();
+        })
+        .expect("second write");
+
+    let config_mode = fs::metadata(store.file("mobile-network"))
+        .expect("config file")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(config_mode, 0o600, "mobile-network.toml must be 0600");
+
+    let backup = root.path().join("state/mobile-network.toml");
+    let backup_mode = fs::metadata(&backup)
+        .expect("backup file")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(backup_mode, 0o600, "mobile-network backup must be 0600");
+
+    store.restore("mobile-network").expect("restored");
+    let restored_mode = fs::metadata(store.file("mobile-network"))
+        .expect("restored config file")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(restored_mode, 0o600, "restored config must stay 0600");
+
+    // Pre-existing world-readable files tighten to 0600 even on no-op update.
+    fs::set_permissions(
+        store.file("mobile-network"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .expect("widen config");
+    fs::set_permissions(&backup, fs::Permissions::from_mode(0o644)).expect("widen backup");
+    store.update::<MobileNetwork>(|_| {}).expect("noop update");
+    assert_eq!(
+        fs::metadata(store.file("mobile-network"))
+            .expect("config")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&backup).expect("backup").permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn written_path_by_rejects_foreign_parent_directory_symlink() {
+    let (root, store) = store();
+    let outside = root.path().join("outside");
+    fs::create_dir_all(&outside).expect("outside dir");
+    let link = root.path().join("config");
+    std::os::unix::fs::symlink(&outside, &link).expect("dir symlink");
+
+    // Ancestor links owned by root are trusted (such as /home -> var/home),
+    // so reassign the symlink to a non-root owner when tests run as uid 0.
+    let mut link_uid = rustix::process::geteuid().as_raw();
+    if link_uid == 0 {
+        let non_root = rustix::process::Uid::from_raw(1);
+        rustix::fs::chownat(
+            rustix::fs::CWD,
+            &link,
+            Some(non_root),
+            None,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .expect("lchown symlink to non-root uid");
+        link_uid = non_root.as_raw();
+    }
+    let someone_else = link_uid.wrapping_add(1);
+    assert!(matches!(
+        crate::written_path_by(&store.file("dock"), someone_else),
+        Err(Error::ForeignLink { .. })
+    ));
+}
+
+#[test]
+fn written_path_by_propagates_non_not_found_metadata_errors() {
+    let (root, _store) = store();
+    let uid = rustix::process::geteuid().as_raw();
+
+    // Parent path component is a regular file (ENOTDIR).
+    let blocker = root.path().join("blocker");
+    fs::write(&blocker, "not a directory").expect("write file");
+    let enotdir = crate::written_path_by(&blocker.join("dock.toml"), uid);
+    assert!(
+        matches!(enotdir, Err(Error::Io { .. })),
+        "ENOTDIR must propagate, got {enotdir:?}"
+    );
+
+    // Intermediate symlink loop (ELOOP).
+    let loop_a = root.path().join("loop_a");
+    let loop_b = root.path().join("loop_b");
+    std::os::unix::fs::symlink(&loop_b, &loop_a).expect("loop a");
+    std::os::unix::fs::symlink(&loop_a, &loop_b).expect("loop b");
+    let eloop = crate::written_path_by(&loop_a.join("dock.toml"), uid);
+    assert!(
+        matches!(eloop, Err(Error::Io { .. })),
+        "ELOOP must propagate, got {eloop:?}"
+    );
+}

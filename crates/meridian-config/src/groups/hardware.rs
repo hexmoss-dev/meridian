@@ -247,6 +247,7 @@ pub struct MobileNetwork {
 
 impl Group for MobileNetwork {
     const NAME: &'static str = "mobile-network";
+    const PRIVATE: bool = true;
 }
 
 /// An access point added by hand.

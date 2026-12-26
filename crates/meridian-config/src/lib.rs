@@ -25,9 +25,11 @@ mod writer;
 
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
+    ffi::OsString,
     fmt, fs, io,
-    path::{Path, PathBuf},
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
+    path::{Component, Path, PathBuf},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -51,6 +53,10 @@ pub trait Group:
 
     /// True for runtime state groups; false for user settings groups.
     const STATE: bool = false;
+
+    /// True for groups that may contain credentials and must be written
+    /// owner-only (0600 in 0700 folders).
+    const PRIVATE: bool = false;
 
     /// Its defaults on `device`, where some differ from those elsewhere.
     fn default_on(_device: Device) -> Self {
@@ -319,11 +325,14 @@ impl Store {
     }
 
     fn update_kept<G: Group>(&self, change: impl FnOnce(&mut G)) -> Result<G, Error> {
-        let _lock = self.lock(G::NAME)?;
+        let _lock = self.lock(G::NAME, G::PRIVATE)?;
         let was = self.read::<G>().value;
         let mut now = was.clone();
         change(&mut now);
         if now == was {
+            if G::PRIVATE {
+                self.tighten_private_files(G::NAME)?;
+            }
             return Ok(now);
         }
         let (was_table, now_table) = (table_of(&was), table_of(&now));
@@ -354,7 +363,7 @@ impl Store {
             message: error.to_string(),
         })?;
         let path = written_path(&self.file(G::NAME))?;
-        let mut document = Self::document(&path)?;
+        let mut document = Self::document(&path, G::PRIVATE)?;
         for key in changed {
             match now_table.get(key) {
                 Some(value) if defaults.get(key) != Some(value) => {
@@ -367,7 +376,7 @@ impl Store {
                 }
             }
         }
-        self.replace(G::NAME, &path, &document.to_string())?;
+        self.replace(G::NAME, &path, &document.to_string(), G::PRIVATE)?;
         Ok(now)
     }
 
@@ -377,7 +386,8 @@ impl Store {
     ///
     /// There is no earlier version, or the file cannot be written.
     pub fn restore(&self, name: &str) -> Result<(), Error> {
-        let _lock = self.lock(name)?;
+        let private = is_private_group(name);
+        let _lock = self.lock(name, private)?;
         let no_earlier = || Error::NoEarlier {
             group: name.to_owned(),
         };
@@ -387,7 +397,7 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(no_earlier()),
             Err(error) => return Err(io_error(&earlier)(error)),
         };
-        self.replace(name, &written_path(&self.file(name))?, &text)
+        self.replace(name, &written_path(&self.file(name))?, &text, private)
     }
 
     /// Puts group `name` back on its defaults, keeping what it was as the
@@ -397,17 +407,18 @@ impl Store {
     ///
     /// The file cannot be removed or emptied.
     pub fn reset(&self, name: &str) -> Result<(), Error> {
-        let _lock = self.lock(name)?;
+        let private = is_private_group(name);
+        let _lock = self.lock(name, private)?;
         let path = self.file(name);
         let target = written_path(&path)?;
         if !target.exists() {
             return Ok(());
         }
-        self.keep_earlier(name, &target)?;
-        if target == path {
-            fs::remove_file(&path).map_err(io_error(&path))
+        self.keep_earlier(name, &target, private)?;
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            write_whole(&target, "", private)
         } else {
-            write_whole(&target, "")
+            fs::remove_file(&path).map_err(io_error(&path))
         }
     }
 
@@ -429,7 +440,7 @@ impl Store {
         defaults
     }
 
-    fn document(path: &Path) -> Result<toml_edit::DocumentMut, Error> {
+    fn document(path: &Path, private: bool) -> Result<toml_edit::DocumentMut, Error> {
         let text = match meridian_files::read_text_bounded(path, MAX_CONFIG_BYTES) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
@@ -442,6 +453,9 @@ impl Store {
         damaged.push(".damaged");
         let damaged = PathBuf::from(damaged);
         fs::rename(path, &damaged).map_err(io_error(path))?;
+        if private {
+            tighten_file_mode(&damaged)?;
+        }
         tracing::warn!(
             "{} did not parse; moved to {}",
             path.display(),
@@ -450,12 +464,12 @@ impl Store {
         Ok(toml_edit::DocumentMut::new())
     }
 
-    fn lock(&self, name: &str) -> Result<fs::File, Error> {
-        use std::os::unix::fs::OpenOptionsExt as _;
-
-        fs::create_dir_all(&self.config).map_err(io_error(&self.config))?;
-        let path = self.config.join(format!(".{name}.lock"));
-        let file = fs::OpenOptions::new()
+    fn lock(&self, name: &str, private: bool) -> Result<fs::File, Error> {
+        let config = written_path(&self.config)?;
+        fs::create_dir_all(&config).map_err(io_error(&config))?;
+        let path = config.join(format!(".{name}.lock"));
+        let mut options = fs::OpenOptions::new();
+        options
             .create(true)
             .truncate(false)
             .write(true)
@@ -463,9 +477,11 @@ impl Store {
                 (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
                     .bits()
                     .cast_signed(),
-            )
-            .open(&path)
-            .map_err(io_error(&path))?;
+            );
+        if private {
+            options.mode(0o600);
+        }
+        let file = options.open(&path).map_err(io_error(&path))?;
         if !file.metadata().map_err(io_error(&path))?.is_file() {
             return Err(io_error(&path)(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -476,14 +492,14 @@ impl Store {
         Ok(file)
     }
 
-    fn replace(&self, name: &str, path: &Path, text: &str) -> Result<(), Error> {
+    fn replace(&self, name: &str, path: &Path, text: &str, private: bool) -> Result<(), Error> {
         if path.exists() {
-            self.keep_earlier(name, path)?;
+            self.keep_earlier(name, path, private)?;
         }
-        write_whole(path, text)
+        write_whole(path, text, private)
     }
 
-    fn keep_earlier(&self, name: &str, path: &Path) -> Result<(), Error> {
+    fn keep_earlier(&self, name: &str, path: &Path, private: bool) -> Result<(), Error> {
         let Ok(text) = meridian_files::read_text_bounded(path, MAX_CONFIG_BYTES) else {
             return Ok(());
         };
@@ -493,7 +509,16 @@ impl Store {
         let Some(earlier) = self.earlier_file(name) else {
             return Ok(());
         };
-        write_whole(&earlier, &text)
+        write_whole(&earlier, &text, private)
+    }
+
+    fn tighten_private_files(&self, name: &str) -> Result<(), Error> {
+        let path = written_path(&self.file(name))?;
+        tighten_file_mode(&path)?;
+        if let Some(earlier) = self.earlier_file(name) {
+            tighten_file_mode(&earlier)?;
+        }
+        Ok(())
     }
 
     /// Watches every group's files for changes, state's too.
@@ -510,15 +535,32 @@ impl Store {
     }
 }
 
+fn is_private_group(name: &str) -> bool {
+    group(name).is_some_and(Kind::is_private)
+}
+
+fn tighten_file_mode(path: &Path) -> Result<(), Error> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => meta,
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error(path)(error)),
+    };
+    if meta.permissions().mode() & 0o077 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(io_error(path))?;
+    }
+    Ok(())
+}
+
 /// Writes `text` as the file at `path` in one step, through a file beside
 /// it, so that a crash leaves the old file or the new.
-fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
-    meridian_files::write_whole(
-        path,
-        text.as_bytes(),
-        meridian_files::WriteOptions::DEFAULT_SYNCED,
-    )
-    .map_err(io_error(path))
+fn write_whole(path: &Path, text: &str, private: bool) -> Result<(), Error> {
+    let options = if private {
+        meridian_files::WriteOptions::PRIVATE_SYNCED
+    } else {
+        meridian_files::WriteOptions::DEFAULT_SYNCED
+    };
+    meridian_files::write_whole(path, text.as_bytes(), options).map_err(io_error(path))
 }
 
 /// Where the settings file at `path` is written: what it links to, through
@@ -530,33 +572,84 @@ fn written_path(path: &Path) -> Result<PathBuf, Error> {
     written_path_by(path, rustix::process::geteuid().as_raw())
 }
 
-fn written_path_by(path: &Path, writer: u32) -> Result<PathBuf, Error> {
-    use std::os::unix::fs::MetadataExt as _;
-    let mut followed = path.to_owned();
-    for _ in 0..MAX_LINKS {
-        match fs::symlink_metadata(&followed) {
-            Ok(link) if link.file_type().is_symlink() => {
-                if link.uid() != writer {
-                    return Err(Error::ForeignLink {
-                        link: followed,
-                        target: resolved(path),
-                    });
-                }
-                let target = fs::read_link(&followed).map_err(io_error(&followed))?;
-                followed = match followed.parent() {
-                    Some(folder) => folder.join(target),
-                    None => target,
-                };
-            }
-            _ => return Ok(followed),
+enum PathStep {
+    Root,
+    CurDir,
+    ParentDir,
+    Normal(OsString),
+}
+
+fn push_steps_front(queue: &mut VecDeque<PathStep>, path: &Path) {
+    let mut steps = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir => steps.push(PathStep::Root),
+            Component::CurDir => steps.push(PathStep::CurDir),
+            Component::ParentDir => steps.push(PathStep::ParentDir),
+            Component::Normal(part) => steps.push(PathStep::Normal(part.to_os_string())),
+            Component::Prefix(_) => {}
         }
     }
-    if fs::symlink_metadata(&followed).is_ok_and(|link| link.file_type().is_symlink()) {
-        return Err(io_error(&followed)(io::Error::from(
-            rustix::io::Errno::LOOP,
-        )));
+    for step in steps.into_iter().rev() {
+        queue.push_front(step);
     }
-    Ok(followed)
+}
+
+fn written_path_by(path: &Path, writer: u32) -> Result<PathBuf, Error> {
+    let mut queue = VecDeque::new();
+    push_steps_front(&mut queue, path);
+    let mut built = PathBuf::new();
+    let mut links = 0;
+
+    while let Some(step) = queue.pop_front() {
+        match step {
+            PathStep::Root => {
+                built.push(Component::RootDir.as_os_str());
+                continue;
+            }
+            PathStep::CurDir => {
+                if built.as_os_str().is_empty() {
+                    built.push(".");
+                }
+                continue;
+            }
+            PathStep::ParentDir => {
+                built.push("..");
+                continue;
+            }
+            PathStep::Normal(part) => built.push(part),
+        }
+        match fs::symlink_metadata(&built) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let is_leaf = queue.is_empty();
+                // Allow root-owned ancestor directory symlinks (for example
+                // `/home -> var/home` on immutable installations) while still
+                // rejecting another user's symlinks and any foreign leaf link.
+                let trusted = meta.uid() == writer || (!is_leaf && meta.uid() == 0);
+                if !trusted {
+                    return Err(Error::ForeignLink {
+                        link: built.clone(),
+                        target: resolved(&built),
+                    });
+                }
+                if links >= MAX_LINKS {
+                    return Err(io_error(&built)(io::Error::from(rustix::io::Errno::LOOP)));
+                }
+                links += 1;
+                let target = fs::read_link(&built).map_err(io_error(&built))?;
+                if target.is_absolute() {
+                    built.clear();
+                } else {
+                    built.pop();
+                }
+                push_steps_front(&mut queue, &target);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&built)(error)),
+        }
+    }
+    Ok(built)
 }
 
 fn resolved_once(path: &Path) -> PathBuf {
