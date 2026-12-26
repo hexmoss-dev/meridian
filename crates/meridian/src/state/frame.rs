@@ -248,10 +248,12 @@ impl State {
             self.frame_asked = None;
             return;
         }
-        let asked = Asked {
+        let mut asked = Asked {
             first: self.frame_asked.take(),
             due: self.next_frame.take(),
+            not_before: Vec::new(),
         };
+        let had_asked = asked.first.is_some();
         let now = self.prepare_frame();
         let timing = self.release_timed_updates(now).wake;
         let pointer_moved = self.shell.pointer != self.pointer_drawn;
@@ -262,11 +264,20 @@ impl State {
             .left_for_later(
                 now,
                 self.shell.performance.draws(now),
-                asked.first.is_some(),
+                had_asked,
                 cursor_only,
             )
             .into_iter()
             .unzip();
+        asked.not_before =
+            active_timed_not_before(&mut self.timed_not_before, now, &later, |output| {
+                self.backend.awaits_frame_on(output)
+            });
+        let offered_not_before: Vec<Output> = asked
+            .not_before
+            .iter()
+            .map(|(output, _)| output.clone())
+            .collect();
         self.flush_resize_configures(&later);
         if self.backend.showing() {
             self.tell_taken(&later);
@@ -274,6 +285,12 @@ impl State {
         }
         let changed = self.render_frame(now, asked, pointer_moved, &later);
         self.release_painted_wallpaper();
+        prune_timed_not_before(
+            &mut self.timed_not_before,
+            now,
+            &offered_not_before,
+            |output| self.backend.awaits_frame_on(output),
+        );
         // Not asked for: the frame is for what the displays left still owe.
         if let Some(due) = again.into_iter().flatten().min() {
             self.wake_frame_at(due);
@@ -304,7 +321,7 @@ impl State {
         }
         if self.any_output_needs_frosted() {
             self.idle_warming.arm(now);
-        } else if asked.first.is_some() || !changed.is_empty() {
+        } else if had_asked || !changed.is_empty() {
             self.idle_warming.defer(now);
         }
         self.rest_still_pointer(now);
@@ -966,6 +983,31 @@ fn passes_by(
         .map(|(key, took, count)| format!("{key}:{:.2}/{count}", took.as_secs_f64() * 1000.0))
         .collect::<Vec<_>>()
         .join(",")
+}
+
+fn active_timed_not_before(
+    entries: &mut Vec<(Output, Instant)>,
+    now: Instant,
+    later: &[Output],
+    mut awaits_frame_on: impl FnMut(&Output) -> bool,
+) -> Vec<(Output, Instant)> {
+    entries.retain(|(_, until)| *until > now);
+    entries
+        .iter()
+        .filter(|(output, _)| !later.contains(output) && !awaits_frame_on(output))
+        .cloned()
+        .collect()
+}
+
+fn prune_timed_not_before(
+    entries: &mut Vec<(Output, Instant)>,
+    now: Instant,
+    offered: &[Output],
+    mut awaits_frame_on: impl FnMut(&Output) -> bool,
+) {
+    entries.retain(|(output, until)| {
+        *until > now && !(offered.contains(output) && awaits_frame_on(output))
+    });
 }
 
 #[cfg(test)]

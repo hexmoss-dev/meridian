@@ -5,10 +5,12 @@ use super::*;
 fn hold(until: Instant, feed: &Arc<CursorFeed>) -> Hold {
     Hold {
         until,
-        plane: RawResourceHandle::new(31).expect("a handle"),
-        x: from_u32(7).expect("a property"),
-        y: from_u32(8).expect("a property"),
-        feed: Arc::clone(feed),
+        cursor: Some(CursorHold {
+            plane: RawResourceHandle::new(31).expect("a handle"),
+            x: from_u32(7).expect("a property"),
+            y: from_u32(8).expect("a property"),
+            feed: Arc::clone(feed),
+        }),
     }
 }
 
@@ -50,4 +52,24 @@ fn a_held_commit_refused_tells_of_nothing_made() {
     hold.forget();
     assert!(!feed.waiting());
     assert!(feed.take_made().is_none());
+}
+
+#[test]
+fn timed_hold_without_cursor_waits_until_due_and_merges_with_cursor_hold() {
+    let until = Instant::now() + Duration::from_millis(5);
+    let timed = merge_hold(None, Some(until)).expect("timed hold without cursor");
+    assert!(timed.cursor.is_none());
+    timed.wait_and_move(&mut Request::new());
+    assert!(Instant::now() >= until);
+
+    let feed = Arc::new(CursorFeed::default());
+    let earlier = Instant::now() + Duration::from_millis(2);
+    let later = earlier + Duration::from_millis(4);
+    let merged = merge_hold(Some(hold(earlier, &feed)), Some(later)).expect("merged hold");
+    assert_eq!(merged.until, later);
+    assert!(merged.cursor.is_some());
+
+    let kept_cursor = merge_hold(Some(hold(later, &feed)), Some(earlier)).expect("merged hold");
+    assert_eq!(kept_cursor.until, later);
+    assert!(kept_cursor.cursor.is_some());
 }

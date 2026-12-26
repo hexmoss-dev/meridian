@@ -86,6 +86,7 @@ pub struct State {
     pub(crate) hidden_told: Instant,
     pub(crate) timed: Vec<crate::pacing::Timed>,
     pub(crate) timed_wake: Option<Instant>,
+    pub(crate) timed_not_before: Vec<(Output, Instant)>,
     pub(crate) fifo_surfaces: usize,
     pub(crate) unfinished: Vec<Client>,
     pointer_drawn: Point<f64, Logical>,
@@ -465,7 +466,11 @@ impl State {
                 if !release.applied {
                     self.backend.update_let_through();
                 }
-                self.queue_frame();
+                if release.not_before.is_empty() {
+                    self.queue_frame();
+                } else {
+                    self.frame_at(now);
+                }
             }
         }
         if self.backend.let_go_of_kept(now) && !self.backend.gpu().renderer.device_lost() {

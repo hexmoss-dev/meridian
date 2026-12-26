@@ -131,3 +131,73 @@ fn tell_drawn_matches_told_windows_and_reuses_out_of_sight_buffer() {
         "tell_drawn must reuse out_of_sight capacity across frames"
     );
 }
+
+#[test]
+fn timed_not_before_survives_uncommitted_render_and_clears_when_queued_or_due() {
+    use crate::outputs::{PhysicalProperties, Subpixel};
+
+    let make_output = |name: &str| {
+        Output::new(
+            name.to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        )
+    };
+    let primary = make_output("DP-1");
+    let busy = make_output("DP-2");
+    let deferred = make_output("HDMI-A-1");
+    let expired = make_output("DP-3");
+
+    let now = Instant::now();
+    let until = now + Duration::from_millis(8);
+    let mut entries = vec![
+        (primary.clone(), until),
+        (busy.clone(), until),
+        (deferred.clone(), until),
+        (expired, now),
+    ];
+
+    let active = active_timed_not_before(
+        &mut entries,
+        now,
+        std::slice::from_ref(&deferred),
+        |output| *output == busy,
+    );
+    assert_eq!(active, vec![(primary.clone(), until)]);
+    assert_eq!(
+        entries.len(),
+        3,
+        "expired entry must be dropped while active, busy, and deferred holds remain"
+    );
+
+    let offered: Vec<Output> = active.iter().map(|(output, _)| output.clone()).collect();
+    // Skipped/held render pass queues no flip on primary; busy keeps its hold for its next frame.
+    prune_timed_not_before(&mut entries, now, &offered, |output| *output == busy);
+    assert_eq!(
+        entries,
+        vec![
+            (primary.clone(), until),
+            (busy.clone(), until),
+            (deferred.clone(), until),
+        ],
+        "uncommitted render pass must preserve timed_not_before for the next attempt"
+    );
+
+    // Once primary queues a KMS flip, its hold is consumed while busy and deferred stay intact.
+    prune_timed_not_before(&mut entries, now, &offered, |output| {
+        *output == primary || *output == busy
+    });
+    assert_eq!(
+        entries,
+        vec![(busy.clone(), until), (deferred.clone(), until)]
+    );
+
+    // Passing `until` clears remaining expired holds even without a queued flip.
+    prune_timed_not_before(&mut entries, until, &[], |_| false);
+    assert_eq!(entries.len(), 0);
+}

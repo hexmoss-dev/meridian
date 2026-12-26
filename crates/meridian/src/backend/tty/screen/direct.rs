@@ -1,10 +1,12 @@
-use std::{os::fd::AsFd, rc::Rc};
+use std::{os::fd::AsFd, rc::Rc, time::Instant};
 
 use meridian_kms::{Device, DmabufPlane, Framebuffer, KmsError};
 
 use super::{
     super::{overlay::Overlay, yuv},
-    CachedFb, OPAQUE_FOURCCS, Primary, Scanned, Screen, is_transient_kms_error,
+    CachedFb, OPAQUE_FOURCCS, Primary, Scanned, Screen,
+    commit::CommitTiming,
+    is_transient_kms_error,
 };
 use crate::{
     dmabuf::Dmabuf,
@@ -84,6 +86,7 @@ impl Screen {
         device: &Device,
         element: &OutputElement,
         tearing: bool,
+        not_before: Option<Instant>,
     ) -> Option<bool> {
         let Draw::Texture(sampled) = &element.draw else {
             return None;
@@ -133,12 +136,14 @@ impl Screen {
         let primary_only = changes.primary_only();
         let can_immediate = device.caps().async_flips
             && !self.async_refused
+            && not_before.is_none_or(|until| until <= Instant::now())
             && self.plane.flips_at_once(dmabuf.format())
             && match (&primary, &self.direct_shown) {
                 (Primary::Client(next), Some(shown)) => next.laid_out_as(shown),
                 _ => false,
             };
         let output = self.output.name();
+        let timing = CommitTiming::direct(not_before);
         let mut async_torn = self.torn;
         let mut refused_async = false;
         let committed = submit_direct_commit(
@@ -150,7 +155,7 @@ impl Screen {
             &mut async_torn,
             &mut refused_async,
             &output,
-            |immediate| self.commit(device, &primary, None, false, immediate, None),
+            |immediate| self.commit(device, &primary, None, false, immediate, timing),
         );
         self.torn = async_torn;
         if refused_async {

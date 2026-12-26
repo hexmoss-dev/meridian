@@ -49,6 +49,7 @@ struct PaintedFrame {
     ahead: bool,
     lead: Duration,
     at: Instant,
+    not_before: Option<Instant>,
     started: Instant,
     listed: Instant,
 }
@@ -296,6 +297,7 @@ impl Tty {
             prepare_screen_refresh_policy(screen, &self.device, self.power_saver, shell, ctx);
         let mut period = screen.paint_period();
         let cursor_only = ctx.pointing.leads && !ctx.animating;
+        let not_before = ctx.asked.not_before(&screen.output);
         let (mut lead, mut at) = target_show_time(
             screen,
             ahead,
@@ -305,6 +307,9 @@ impl Tty {
             period,
             cursor_only,
         );
+        if let Some(until) = not_before {
+            at = at.max(until);
+        }
         let painted = self.gpu.output_elements(
             &screen.output,
             &screen.target,
@@ -329,6 +334,9 @@ impl Tty {
                 period,
                 cursor_only,
             );
+            if let Some(until) = not_before {
+                at = at.max(until);
+            }
         }
         PaintedFrame {
             painted,
@@ -338,6 +346,7 @@ impl Tty {
             ahead: ahead.is_some(),
             lead: lead.ahead,
             at,
+            not_before,
             started,
             listed,
         }
@@ -392,26 +401,15 @@ impl Tty {
                 QueuePlan {
                     clear: frame.clear,
                     at: frame.at,
+                    not_before: frame.not_before,
                     logging: ctx.logging,
                     has_ahead: frame.ahead,
                     free,
                     unchanged,
                 },
             ) {
-                if frame.ahead && screen.ahead.is_some() {
-                    screen.lock_present.queue_ahead(lock_id);
-                } else {
-                    screen.lock_present.queue(lock_id);
-                }
-                if screen.submitted.is_some() {
-                    self.wake.handed();
-                    outcome.handed = true;
-                    if let Some(ticket) = screen.ticket {
-                        self.last_ticket = Some(self.last_ticket.map_or(ticket, |k| k.max(ticket)));
-                    }
-                } else if !queued.direct {
-                    outcome.moved_on_planes = Some(frame.period);
-                }
+                self.note_queued_submission(index, lock_id, &frame, queued.direct, &mut outcome);
+                let screen = &mut self.screens[index];
                 let flip = build_screen_flip(
                     screen,
                     FlipInputs {
@@ -453,6 +451,31 @@ impl Tty {
         }
         hand_out_screen_captures(&mut self.gpu, screen, shell, frame.at, &frame.painted);
         outcome
+    }
+
+    fn note_queued_submission(
+        &mut self,
+        index: usize,
+        lock_id: Option<u64>,
+        frame: &PaintedFrame,
+        direct: bool,
+        outcome: &mut ScreenOutcome,
+    ) {
+        let screen = &mut self.screens[index];
+        if frame.ahead && screen.ahead.is_some() {
+            screen.lock_present.queue_ahead(lock_id);
+        } else {
+            screen.lock_present.queue(lock_id);
+        }
+        if screen.submitted.is_some() {
+            self.wake.handed();
+            outcome.handed = true;
+            if let Some(ticket) = screen.ticket {
+                self.last_ticket = Some(self.last_ticket.map_or(ticket, |k| k.max(ticket)));
+            }
+        } else if !direct {
+            outcome.moved_on_planes = Some(frame.period);
+        }
     }
 
     fn note_screen_hold(
