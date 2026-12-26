@@ -41,12 +41,27 @@ pub const OTHER_LABEL: &str = "meridian-other-label";
 pub enum PrompterError {
     #[error("no system prompter is running")]
     Missing,
+    #[error("the system prompter is sandboxed or cannot be verified")]
+    Refused,
     #[error("the system prompter failed: {0}")]
     Bus(#[from] zbus::Error),
     #[error("the system prompter stopped")]
     Stopped,
     #[error("the system prompter's answer did not decrypt")]
     Exchange,
+}
+
+fn verify_prompter_pid(
+    pid: &zbus::fdo::Result<u32>,
+    is_sandboxed: impl FnOnce(u32) -> bool,
+) -> Result<(), PrompterError> {
+    let Ok(pid) = *pid else {
+        return Err(PrompterError::Refused);
+    };
+    if is_sandboxed(pid) {
+        return Err(PrompterError::Refused);
+    }
+    Ok(())
 }
 
 /// What a prompt says, by the names of the prompter's protocol.
@@ -119,14 +134,38 @@ pub struct Prompter {
 impl Prompter {
     /// Asks the prompter for the screen, and waits until it gives it.
     pub async fn begin(daemon: &Rc<Daemon>, number: u64) -> Result<Self, PrompterError> {
+        Self::begin_with(daemon, number, meridian_desktop::access::sandboxed).await
+    }
+
+    async fn begin_with(
+        daemon: &Rc<Daemon>,
+        number: u64,
+        is_sandboxed: impl FnOnce(u32) -> bool + Send + 'static,
+    ) -> Result<Self, PrompterError> {
         let bus = daemon.bus.clone();
-        let owner = zbus::fdo::DBusProxy::builder(&bus)
+        let dbus = zbus::fdo::DBusProxy::builder(&bus)
             .cache_properties(CacheProperties::No)
             .build()
-            .await?
+            .await?;
+        let owner = dbus
             .get_name_owner(NAME.try_into().map_err(zbus::Error::from)?)
             .await
             .map_err(|_| PrompterError::Missing)?;
+        let pid = dbus
+            .get_connection_unix_process_id(owner.as_ref().into())
+            .await;
+        let verified = match pid {
+            Ok(pid) => meridian_loop::off_thread(move || {
+                verify_prompter_pid(&Ok(pid), is_sandboxed).is_ok()
+            })
+            .await
+            .unwrap_or(false),
+            Err(error) => verify_prompter_pid(&Err(error), |_| true).is_ok(),
+        };
+        if !verified {
+            tracing::warn!(owner = %owner, "refused sandboxed or unverified system prompter");
+            return Err(PrompterError::Refused);
+        }
         let prompter = owner.to_string();
         let path = format!("/org/hexmoss/meridian/keyring/prompt/p{number}");
         let (sender, events) = mpsc::unbounded();
@@ -328,3 +367,6 @@ where
         .await
         .map(drop)
 }
+
+#[cfg(test)]
+mod tests;

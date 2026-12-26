@@ -131,3 +131,61 @@ fn a_font_file_registered_for_the_compositor_s_own_text_is_read_wherever_it_is()
     assert!(read(&root.join("beside.ttf"), &[]).is_err());
     fs::remove_dir_all(&root).expect("the files removed");
 }
+
+#[test]
+fn fifo_and_oversized_fonts_are_rejected_without_blocking() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let fonts = fs::canonicalize(root.path()).expect("canonical dir");
+    let directories = [fonts.clone()];
+
+    let fifo = fonts.join("pipe.ttf");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("create fifo");
+    assert!(matches!(
+        read(&fifo, &directories),
+        Err(OpenError::NotFile(_))
+    ));
+
+    let big = fonts.join("big.ttf");
+    fs::write(&big, vec![b'a'; 64]).expect("write big");
+    assert!(matches!(
+        read_bounded(&big, &directories, 32),
+        Err(OpenError::TooLarge(_))
+    ));
+}
+
+#[test]
+fn read_queue_caps_concurrent_workers_and_drains_remaining_paths() {
+    let mut queue = ReadQueue::default();
+    let total = MAX_CONCURRENT_READS + 4;
+    let mut started = Vec::new();
+
+    for index in 0..total {
+        let path = PathBuf::from(format!("/fonts/f{index}.ttf"));
+        if let Some(run) = queue.submit(path) {
+            started.push(run);
+        }
+    }
+    assert_eq!(started.len(), MAX_CONCURRENT_READS);
+    assert_eq!(queue.in_flight, MAX_CONCURRENT_READS);
+    assert_eq!(queue.pending.len(), 4);
+
+    let mut completed = 0;
+    while !started.is_empty() {
+        started.remove(0);
+        completed += 1;
+        if let Some(next) = queue.complete() {
+            started.push(next);
+        }
+        assert!(queue.in_flight <= MAX_CONCURRENT_READS);
+    }
+    assert_eq!(completed, total);
+    assert_eq!(queue.in_flight, 0);
+    assert_eq!(queue.pending.len(), 0);
+}

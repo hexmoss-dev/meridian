@@ -4,9 +4,11 @@
 //! sets itself share the bytes its typesetter read.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::OsString,
     fs,
+    io::Read as _,
+    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
     thread,
@@ -14,6 +16,7 @@ use std::{
 
 use calloop::{LoopHandle, channel};
 use meridian_text::Blob;
+use rustix::fs::OFlags;
 use skrifa::{FontRef, MetadataProvider, raw::ReadError};
 
 pub use crate::render::face::Face;
@@ -22,6 +25,9 @@ use crate::state::State;
 /// The largest font file read: well past any font shipped, short of a file
 /// that only takes memory.
 const MAX_BYTES: u64 = 256 << 20;
+/// Caps concurrent font-read worker threads so burst requests from clients
+/// cannot exhaust OS threads.
+const MAX_CONCURRENT_READS: usize = 8;
 
 /// What a face is asked for by: its file, its index in it, and its
 /// normalized coordinate on each axis from the first, as 2.14 fixed.
@@ -75,12 +81,44 @@ struct Read {
     file: Result<(PathBuf, Arc<Vec<u8>>), OpenError>,
 }
 
+#[derive(Default)]
+struct ReadQueue {
+    in_flight: usize,
+    pending: VecDeque<PathBuf>,
+}
+
+impl ReadQueue {
+    fn submit(&mut self, path: PathBuf) -> Option<PathBuf> {
+        if self.in_flight < MAX_CONCURRENT_READS {
+            self.in_flight += 1;
+            Some(path)
+        } else {
+            self.pending.push_back(path);
+            None
+        }
+    }
+
+    fn complete(&mut self) -> Option<PathBuf> {
+        if let Some(next) = self.pending.pop_front() {
+            Some(next)
+        } else {
+            self.in_flight = self.in_flight.saturating_sub(1);
+            None
+        }
+    }
+
+    fn rollback_unstarted(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+    }
+}
+
 /// The font files and faces open, and where they may be read from.
 pub struct Fonts {
     directories: Arc<[PathBuf]>,
     files: HashMap<PathBuf, Weak<Vec<u8>>>,
     faces: HashMap<Asked, Weak<Face>>,
     waiting: HashMap<PathBuf, Vec<(Asked, Then)>>,
+    queue: ReadQueue,
     reads: channel::Sender<Read>,
 }
 
@@ -108,6 +146,7 @@ impl Fonts {
         handle
             .insert_source(read, |event, (), state| {
                 if let channel::Event::Msg(read) = event {
+                    state.fonts.finish_read();
                     for (asked, then) in state.fonts.waiting.remove(&read.path).unwrap_or_default()
                     {
                         let opened = state.fonts.face(asked, read.file.clone());
@@ -131,6 +170,7 @@ impl Fonts {
             files: HashMap::new(),
             faces: HashMap::new(),
             waiting: HashMap::new(),
+            queue: ReadQueue::default(),
             reads,
         })
     }
@@ -140,8 +180,8 @@ impl Fonts {
         self.faces.get(asked).and_then(Weak::upgrade)
     }
 
-    /// Reads the face asked for, on its own thread, and gives it to `then`
-    /// on the loop once read.
+    /// Reads the face asked for, on a bounded worker pool, and gives it to
+    /// `then` on the loop once read.
     ///
     /// # Errors
     /// When no thread can be started to read it.
@@ -151,9 +191,19 @@ impl Fonts {
             waiting.push((asked, then));
             return Ok(());
         }
+        if let Some(reading) = self.queue.submit(path.clone())
+            && let Err(error) = self.spawn_read(reading)
+        {
+            self.queue.rollback_unstarted();
+            return Err(error);
+        }
+        self.waiting.insert(path, vec![(asked, then)]);
+        Ok(())
+    }
+
+    fn spawn_read(&self, reading: PathBuf) -> std::io::Result<()> {
         let directories = Arc::clone(&self.directories);
         let reads = self.reads.clone();
-        let reading = path.clone();
         thread::Builder::new()
             .name("font".to_owned())
             .spawn(move || {
@@ -163,8 +213,21 @@ impl Fonts {
                     file,
                 });
             })?;
-        self.waiting.insert(path, vec![(asked, then)]);
         Ok(())
+    }
+
+    fn finish_read(&mut self) {
+        if let Some(next) = self.queue.complete()
+            && let Err(error) = self.spawn_read(next.clone())
+        {
+            let _ = self.reads.send(Read {
+                path: next.clone(),
+                file: Err(OpenError::Unread {
+                    path: next,
+                    source: Arc::new(error),
+                }),
+            });
+        }
     }
 
     fn face(&mut self, asked: Asked, file: Result<(PathBuf, Arc<Vec<u8>>), OpenError>) -> Opened {
@@ -206,6 +269,14 @@ impl Fonts {
 }
 
 fn read(path: &Path, directories: &[PathBuf]) -> Result<(PathBuf, Arc<Vec<u8>>), OpenError> {
+    read_bounded(path, directories, MAX_BYTES)
+}
+
+fn read_bounded(
+    path: &Path,
+    directories: &[PathBuf],
+    max_bytes: u64,
+) -> Result<(PathBuf, Arc<Vec<u8>>), OpenError> {
     let failed = |source| OpenError::Unread {
         path: path.to_owned(),
         source: Arc::new(source),
@@ -226,14 +297,25 @@ fn read(path: &Path, directories: &[PathBuf]) -> Result<(PathBuf, Arc<Vec<u8>>),
         return Err(OpenError::Outside(path.to_owned()));
     }
     let canonical = fs::canonicalize(path).map_err(failed)?;
-    let metadata = fs::metadata(&canonical).map_err(failed)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlags::NONBLOCK.bits().cast_signed())
+        .open(&canonical)
+        .map_err(failed)?;
+    let metadata = file.metadata().map_err(failed)?;
     if !metadata.is_file() {
         return Err(OpenError::NotFile(path.to_owned()));
     }
-    if metadata.len() > MAX_BYTES {
+    if metadata.len() > max_bytes {
         return Err(OpenError::TooLarge(path.to_owned()));
     }
-    let data = fs::read(&canonical).map_err(failed)?;
+    let mut data = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut data)
+        .map_err(failed)?;
+    if data.len() as u64 > max_bytes {
+        return Err(OpenError::TooLarge(path.to_owned()));
+    }
     Ok((canonical, Arc::new(data)))
 }
 
