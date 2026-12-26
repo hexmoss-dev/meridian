@@ -1,6 +1,5 @@
-use std::os::fd::AsRawFd;
-
 use super::*;
+use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
 
 #[test]
 fn unknown_pam_error_keeps_code_in_log_but_omits_it_for_greeter() {
@@ -12,7 +11,6 @@ fn unknown_pam_error_keeps_code_in_log_but_omits_it_for_greeter() {
         "Authentication failure"
     );
 }
-
 #[test]
 fn configured_shell_closes_inherited_non_stdio_fds() {
     let file = tempfile::tempfile().expect("tempfile creates");
@@ -30,9 +28,9 @@ fn configured_shell_closes_inherited_non_stdio_fds() {
     let script = format!(
         "/bin/sh -c 'readlink /proc/$$/fd/0; if [ -e /proc/$$/fd/{leaked_fd} ]; then echo LEAKED; else echo CLOSED; fi'"
     );
-    let (mut command, controlling) =
+    let (mut command, tty_path) =
         configure_shell(&account, &script, Vec::new(), None).expect("configure_shell");
-    assert!(!controlling);
+    assert!(tty_path.is_none());
     command.stdout(Stdio::piped());
     let output = command.output().expect("spawn configured shell");
     drop(file);
@@ -54,4 +52,80 @@ fn passwd_strings_rejects_null_pointers() {
             Some(("/home/ada".to_owned(), "/bin/sh".to_owned()))
         );
     }
+}
+
+#[test]
+fn prepare_and_restore_tty_set_expected_modes_and_ownership() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("tty");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("tty stub file");
+    let uid = rustix::process::getuid().as_raw();
+    let gid = rustix::process::getgid().as_raw();
+
+    assert_eq!(TIOCSCTTY_STEAL, 1);
+    prepare_tty_fd(file.as_fd(), uid, gid).expect("prepare_tty_fd succeeds");
+    let prepared = fs::metadata(&path).expect("prepared metadata");
+    assert_eq!(prepared.uid(), uid);
+    assert_eq!(prepared.gid(), gid);
+    assert_eq!(prepared.mode() & 0o777, 0o600);
+
+    restore_tty_path(&path, uid, gid).expect("restore_tty_path succeeds");
+    let restored = fs::metadata(&path).expect("restored metadata");
+    assert_eq!(restored.mode() & 0o777, 0o620);
+}
+
+struct Silent;
+
+impl Conversation for Silent {
+    fn ask(&mut self, _: &str, _: bool) -> Option<Zeroizing<String>> {
+        None
+    }
+    fn tell(&mut self, _: &str, _: bool) {}
+}
+
+#[test]
+fn session_wait_timeout_terminates_wedged_worker() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stub = dir.path().join("wedged-worker");
+    fs::write(
+        &stub,
+        "#!/bin/sh\n\
+         printf '{\"authenticated_as\":{\"user\":\"resolved-ada\"}}\\n'\n\
+         read -r _start\n\
+         printf '\"started\"\\n'\n\
+         read -r _go\n\
+         exec sleep 30\n",
+    )
+    .expect("stub worker writes");
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("stub executable");
+
+    let mut login = WorkerLogin::new(
+        &stub,
+        Seat {
+            service: "meridian-login".to_owned(),
+            class: "user".to_owned(),
+            vt: None,
+        },
+    );
+    login.authenticate("ada", &mut Silent).expect("auth");
+    assert_eq!(login.authenticated_user(), Some("resolved-ada"));
+    let mut session = login.open("true", Vec::new()).expect("open");
+    session.go().expect("go");
+
+    let started = Instant::now();
+    let status = session
+        .wait_timeout(Duration::from_millis(80))
+        .expect("wait_timeout reaps worker");
+    assert!(!status.success());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "wait_timeout took too long: {:?}",
+        started.elapsed()
+    );
 }

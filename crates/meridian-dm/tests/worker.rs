@@ -348,3 +348,40 @@ fn canceling_a_blocked_worker_terminates_it_and_unblocks_greeter() {
             .is_none()
     );
 }
+
+#[test]
+fn dropping_worker_allows_graceful_cleanup_before_sigkill() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let cleaned = directory.path().join("cleaned");
+    let stub = directory.path().join("clean-worker");
+    fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\n\
+             trap 'printf term > \"{0}\"; exit 0' TERM\n\
+             printf '\"authenticated\"\\n'\n\
+             read -r _line\n\
+             printf eof > \"{0}\"\n",
+            cleaned.display()
+        ),
+    )
+    .expect("stub worker script writes");
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("stub worker executable");
+
+    let mut login = WorkerLogin::new(
+        &stub,
+        Seat {
+            service: "meridian-login".to_owned(),
+            class: "user".to_owned(),
+            vt: None,
+        },
+    );
+    login
+        .authenticate("ada", &mut Typist::typing(Some(PASSWORD)))
+        .expect("stub authenticates");
+    drop(login);
+    assert!(
+        cleaned.exists(),
+        "Worker::drop killed child with SIGKILL without giving it a chance to clean up"
+    );
+}

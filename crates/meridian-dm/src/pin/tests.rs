@@ -457,7 +457,6 @@ fn pin_write_ignores_preexisting_dot_new_directory() {
     assert_eq!(set(&pins, "4711"), Reply::Done);
     assert_eq!(check(&pins, "4711"), Reply::Right);
 }
-
 #[test]
 fn pin_read_rejects_symlink() {
     let directory = tempfile::tempdir().expect("tempdir creates");
@@ -564,5 +563,62 @@ fn sandboxed_peer_is_rejected_without_checking_user_or_mutating_pin() {
             length: Some(4),
             left: TRIES,
         }
+    );
+}
+
+#[test]
+fn answering_consumes_password_only_once() {
+    let mut answering = Answering(Some(Zeroizing::new("hunter2".to_owned())));
+    assert_eq!(
+        answering
+            .ask("Password:", true)
+            .as_deref()
+            .map(String::as_str),
+        Some("hunter2")
+    );
+    assert_eq!(answering.ask("Verification code:", true), None);
+    assert_eq!(answering.ask("Username:", false), None);
+}
+
+#[test]
+fn serve_checks_slot_limit_before_looking_up_person() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let socket = directory.path().join("pin");
+    let listener = UnixListener::bind(&socket).expect("listener binds");
+    let pins = Pins::new(directory.path().join("pins"));
+    let me = own_uid();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let worker_lookups = Arc::clone(&lookups);
+    thread::spawn(move || {
+        serve(
+            &listener,
+            &pins,
+            move |uid| {
+                worker_lookups.fetch_add(1, Ordering::SeqCst);
+                (uid == me).then(|| "me".to_owned())
+            },
+            right,
+        );
+    });
+
+    let _held: Vec<UnixStream> = (0..MAX_REQUESTS_PER_UID)
+        .map(|_| UnixStream::connect(&socket).expect("idle client connects"))
+        .collect();
+    thread::sleep(Duration::from_millis(80));
+    let before = lookups.load(Ordering::SeqCst);
+
+    let extra = UnixStream::connect(&socket).expect("extra client connects");
+    extra
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("read timeout sets");
+    let refused =
+        protocol::receive::<Reply>(&mut BufReader::new(&extra)).expect("excess connection refused");
+    assert!(matches!(refused, Some(Reply::Failed { .. })));
+    assert_eq!(
+        lookups.load(Ordering::SeqCst),
+        before,
+        "rejected connection past slot limit must not invoke person() on the accept loop"
     );
 }

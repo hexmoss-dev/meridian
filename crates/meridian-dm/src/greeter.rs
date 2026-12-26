@@ -6,7 +6,8 @@ use std::{
     os::unix::net::UnixStream,
     sync::{
         Arc, Mutex, PoisonError,
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -129,7 +130,8 @@ impl Canceller {
 }
 
 struct Authenticating<L> {
-    answers: Sender<Option<Zeroizing<String>>>,
+    answers: SyncSender<Option<Zeroizing<String>>>,
+    awaiting_answer: Arc<AtomicBool>,
     done: Receiver<(L, bool)>,
     canceller: Canceller,
     thread: JoinHandle<()>,
@@ -184,8 +186,10 @@ pub fn serve<L: Login>(
             Request::Answer { text } => {
                 let text = Zeroizing::new(text);
                 match &state {
-                    State::Authenticating(going) => {
-                        let _ = going.answers.send(Some(text));
+                    State::Authenticating(going)
+                        if going.awaiting_answer.swap(false, Ordering::AcqRel) =>
+                    {
+                        let _ = going.answers.try_send(Some(text));
                     }
                     _ => reply(&failed("nothing was asked"))?,
                 }
@@ -207,7 +211,10 @@ pub fn serve<L: Login>(
                         reply(&Reply::Started)?;
                         return Ok(Some(started));
                     }
-                    Err(error) => reply(&failed(&error.to_string()))?,
+                    Err(error) => {
+                        state = State::Idle;
+                        reply(&failed(&error.to_string()))?;
+                    }
                 }
             }
         }
@@ -230,6 +237,7 @@ fn send(writer: &Writer, reply: &Reply) -> io::Result<()> {
 struct Asking {
     writer: Writer,
     answers: Receiver<Option<Zeroizing<String>>>,
+    awaiting_answer: Arc<AtomicBool>,
     canceller: Canceller,
 }
 
@@ -239,8 +247,14 @@ impl Conversation for Asking {
             text: text.to_owned(),
             secret,
         };
-        send(&self.writer, &prompt).ok()?;
-        self.answers.recv().ok().flatten()
+        self.awaiting_answer.store(true, Ordering::Release);
+        if send(&self.writer, &prompt).is_err() {
+            self.awaiting_answer.store(false, Ordering::Release);
+            return None;
+        }
+        let answer = self.answers.recv().ok().flatten();
+        self.awaiting_answer.store(false, Ordering::Release);
+        answer
     }
 
     fn tell(&mut self, text: &str, error: bool) {
@@ -257,14 +271,17 @@ impl Conversation for Asking {
 }
 
 fn authenticate<L: Login>(mut login: L, user: String, writer: Writer) -> Authenticating<L> {
-    let (answers, asked) = mpsc::channel();
+    let (answers, asked) = mpsc::sync_channel(1);
     let (finished, done) = mpsc::channel();
+    let awaiting_answer = Arc::new(AtomicBool::new(false));
+    let worker_awaiting = Arc::clone(&awaiting_answer);
     let canceller = Canceller::default();
     let worker_canceller = canceller.clone();
     let thread = thread::spawn(move || {
         let mut asking = Asking {
             writer: Arc::clone(&writer),
             answers: asked,
+            awaiting_answer: worker_awaiting,
             canceller: worker_canceller.clone(),
         };
         let verdict = login.authenticate(&user, &mut asking);
@@ -282,6 +299,7 @@ fn authenticate<L: Login>(mut login: L, user: String, writer: Writer) -> Authent
     });
     Authenticating {
         answers,
+        awaiting_answer,
         done,
         canceller,
         thread,
@@ -301,8 +319,10 @@ fn settle<L>(state: &mut State<L>) {
 
 fn cancel<L>(state: &mut State<L>) {
     if let State::Authenticating(going) = std::mem::replace(state, State::Idle) {
+        going.awaiting_answer.store(false, Ordering::Release);
         drop(going.done);
-        let _ = going.answers.send(None);
+        let _ = going.answers.try_send(None);
+        drop(going.answers);
         going.canceller.trigger();
         let _ = going.thread.join();
     }

@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -47,6 +47,10 @@ const PINS: &str = "/var/lib/meridian-dm/pins";
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin";
 const TRIES: u32 = 3;
 const LASTING: Duration = Duration::from_secs(10);
+// Bounds how long mdm waits for the login screen to connect or shut down so a
+// wedged greeter compositor never hangs the display manager indefinitely.
+const GREETER_START_TIMEOUT: Duration = Duration::from_secs(15);
+const GREETER_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the login screen takes to fade to black once told a session
 /// started, on the spring its style has it on, before the session is
 /// shown.
@@ -128,11 +132,7 @@ fn main() -> ExitCode {
 
 fn manage() -> Result<(), ManageError> {
     let program = env::current_exe().map_err(ManageError::Program)?;
-    let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let greeter = users::accounts(&passwd)
-        .into_iter()
-        .find(|account| account.name == GREETER)
-        .ok_or(ManageError::NoGreeter)?;
+    let greeter = users::system_account_by_name(GREETER).ok_or(ManageError::NoGreeter)?;
     let runtime = Path::new(RUNTIME);
     ensure_runtime_dir(runtime).map_err(ManageError::Runtime)?;
     if let Err(error) = listen_for_pins(&program) {
@@ -160,8 +160,13 @@ fn manage() -> Result<(), ManageError> {
         }
         let began = Instant::now();
         let mut login_screen = start_login_screen(&program, &command, &socket)?;
-        let Some(stream) =
-            reached(&listener, greeter.uid, &mut login_screen).map_err(ManageError::Unheard)?
+        let Some(stream) = reached_within(
+            &listener,
+            greeter.uid,
+            &mut login_screen,
+            GREETER_START_TIMEOUT,
+        )
+        .map_err(ManageError::Unheard)?
         else {
             miss(&mut missed, &running, "the login screen does not come up")?;
             continue;
@@ -175,7 +180,7 @@ fn manage() -> Result<(), ManageError> {
         // Told the session it started is in front, the login screen ends as
         // mdm goes.
         drop(stream);
-        let _ = login_screen.wait();
+        let _ = login_screen.wait_timeout(GREETER_STOP_TIMEOUT);
         // One that ends on its own at once would otherwise come up again and
         // again, taking the display back and forth from the console.
         let left = left.load(Ordering::Acquire);
@@ -229,7 +234,17 @@ fn serve(
                     }
                 }
             }
-            Ok(Some(Opened::Back)) => return true,
+            Ok(Some(Opened::Back(vt))) => {
+                starting.store(true, Ordering::Release);
+                if let Err(error) = vt::activate(vt) {
+                    tracing::error!("cannot go back to the session: {error}");
+                    let text = LoginError::Back(error).to_string();
+                    let _ = protocol::send(&mut &*stream, &Reply::Failed { text });
+                    starting.store(false, Ordering::Release);
+                } else {
+                    return true;
+                }
+            }
             Ok(None) => return false,
             Err(error) => {
                 tracing::warn!("lost the login screen: {error}");
@@ -294,13 +309,18 @@ fn listen_for_pins(program: &Path) -> Result<(), ManageError> {
     Ok(())
 }
 
+fn people_ids() -> (u32, u32) {
+    static IDS: OnceLock<(u32, u32)> = OnceLock::new();
+    *IDS.get_or_init(|| {
+        let login_defs = fs::read_to_string("/etc/login.defs").unwrap_or_default();
+        users::people_ids(&login_defs)
+    })
+}
+
 fn person(uid: u32) -> Option<String> {
-    let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let login_defs = fs::read_to_string("/etc/login.defs").unwrap_or_default();
-    let ids = users::people_ids(&login_defs);
-    users::accounts(&passwd)
-        .into_iter()
-        .find(|account| account.uid == uid && users::can_log_in(account, ids))
+    let ids = people_ids();
+    users::system_account_by_uid(uid)
+        .filter(|account| users::can_log_in(account, ids))
         .map(|account| account.name)
 }
 
@@ -333,7 +353,7 @@ struct Returning {
 
 enum Opened {
     Started(Session, String),
-    Back,
+    Back(u32),
 }
 
 impl Login for Returning {
@@ -345,7 +365,7 @@ impl Login for Returning {
         conversation: &mut dyn Conversation,
     ) -> Result<(), LoginError> {
         self.login.authenticate(user, conversation)?;
-        self.user = Some(user.to_owned());
+        self.user = Some(self.login.authenticated_user().unwrap_or(user).to_owned());
         Ok(())
     }
 
@@ -356,8 +376,7 @@ impl Login for Returning {
             .find(|(running, _)| *running == user)
             .map(|&(_, vt)| vt);
         if let Some(vt) = theirs {
-            vt::activate(vt).map_err(LoginError::Back)?;
-            return Ok(Opened::Back);
+            return Ok(Opened::Back(vt));
         }
         let session = self.login.start(desktop)?;
         if let Err(error) =
@@ -455,12 +474,14 @@ fn start_login_screen(
     Ok(session)
 }
 
-fn reached(
+fn reached_within(
     listener: &UnixListener,
     greeter: u32,
     login_screen: &mut Session,
+    timeout: Duration,
 ) -> io::Result<Option<UnixStream>> {
     listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + timeout;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -478,7 +499,12 @@ fn reached(
                 if login_screen.ended() {
                     return Ok(None);
                 }
-                thread::sleep(Duration::from_millis(100));
+                if Instant::now() >= deadline {
+                    tracing::warn!("the login screen did not connect within {timeout:?}");
+                    login_screen.terminate();
+                    return Ok(None);
+                }
+                thread::sleep(Duration::from_millis(50));
             }
             Err(error) => return Err(error),
         }
@@ -486,10 +512,8 @@ fn reached(
 }
 
 fn offer() -> Offer {
-    let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let login_defs = fs::read_to_string("/etc/login.defs").unwrap_or_default();
     let picked = desktops_picked::read(Path::new(DESKTOPS_PICKED));
-    let users = users::people(&passwd, &login_defs, |name| {
+    let users = users::people_from_accounts(users::system_accounts(), people_ids(), |name| {
         let icon = Path::new(ICONS).join(name);
         icon.is_file().then(|| icon.display().to_string())
     })
@@ -527,3 +551,6 @@ impl Conversation for Unattended {
         tracing::info!("{text}");
     }
 }
+
+#[cfg(test)]
+mod main_tests;
