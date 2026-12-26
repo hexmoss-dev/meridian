@@ -8,6 +8,7 @@ pub mod identity;
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
     pin::pin,
     rc::{Rc, Weak},
     time::{Duration, Instant},
@@ -29,10 +30,18 @@ const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
 const MAX_TEXT_BYTES: usize = 1024;
 const MAX_ART_URL_BYTES: usize = 4096;
 const MAX_PLAYERS: usize = 64;
+// Bound tracked players per unique D-Bus connection and per PID so one peer
+// cannot exhaust the global MAX_PLAYERS table.
+const MAX_PLAYERS_PER_OWNER: usize = 4;
+const MAX_PLAYERS_PER_PID: usize = 8;
 /// Bounds every D-Bus call to a media player so a frozen or unresponsive
 /// service never stalls discovery, polling, or controls.
 const DBUS_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 const APPS_REFRESH_COOLDOWN: Duration = Duration::from_secs(2);
+const MAX_APPS_REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
+// Avoid rescanning $XDG_DATA_DIRS repeatedly when an unknown player flaps.
+const UNKNOWN_APP_RETRY: Duration = Duration::from_secs(300);
+const MAX_UNMATCHED_APPS: usize = 128;
 
 /// What the player shown plays, and what it can be asked to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -108,6 +117,7 @@ pub struct Listed {
 
 struct Player {
     name: String,
+    owner: Option<String>,
     player: Properties,
     application: Properties,
     peer: identity::PeerInfo,
@@ -245,6 +255,8 @@ pub struct Players {
     load_apps: bool,
     apps_loading: Cell<bool>,
     apps_loaded_at: Cell<Option<Instant>>,
+    apps_cooldown: Cell<Duration>,
+    unmatched_apps: RefCell<HashMap<String, Instant>>,
     bus: OnceCell<Connection>,
     watching: RefCell<Option<meridian_loop::Task>>,
 }
@@ -271,6 +283,8 @@ impl Players {
             load_apps,
             apps_loading: Cell::new(false),
             apps_loaded_at: Cell::new(None),
+            apps_cooldown: Cell::new(APPS_REFRESH_COOLDOWN),
+            unmatched_apps: RefCell::default(),
             bus: OnceCell::new(),
             watching: RefCell::default(),
         });
@@ -286,8 +300,16 @@ impl Players {
         let unchanged = *self.apps.borrow() == next;
         self.apps_loaded_at.set(Some(Instant::now()));
         if unchanged {
+            let next_cooldown = self
+                .apps_cooldown
+                .get()
+                .saturating_mul(2)
+                .min(MAX_APPS_REFRESH_COOLDOWN);
+            self.apps_cooldown.set(next_cooldown);
             return;
         }
+        self.apps_cooldown.set(APPS_REFRESH_COOLDOWN);
+        self.unmatched_apps.borrow_mut().clear();
         self.apps.replace(next);
         if !self.players.borrow().is_empty() {
             self.changed();
@@ -743,10 +765,15 @@ impl Players {
             return;
         };
         let bus = players.bus.get_or_init(|| bus).clone();
+        let mut initial_owners = Vec::new();
         for name in names {
             if is_player(&name) {
-                players.add(&bus, name);
+                let owner = lookup_name_owner(&bus, &name).await;
+                initial_owners.push((name, owner));
             }
+        }
+        for (name, owner) in initial_owners {
+            players.add(&bus, name, owner);
         }
         drop(players);
         let mut owners = pin!(owners);
@@ -766,12 +793,12 @@ impl Players {
             }
             players.remove(&name);
             if !owner.is_empty() {
-                players.add(&bus, name);
+                players.add(&bus, name, Some(owner));
             }
         }
     }
 
-    fn add(self: &Rc<Self>, bus: &Connection, name: String) {
+    fn add(self: &Rc<Self>, bus: &Connection, name: String, owner: Option<String>) {
         // There twice, as listed and as come.
         if self.players.borrow().iter().any(|kept| kept.name == name) {
             return;
@@ -780,6 +807,20 @@ impl Players {
             tracing::debug!("{name} is not followed: {MAX_PLAYERS} players are");
             return;
         }
+        if let Some(unique_owner) = owner.as_deref() {
+            let count = self
+                .players
+                .borrow()
+                .iter()
+                .filter(|kept| kept.owner.as_deref() == Some(unique_owner))
+                .count();
+            if count >= MAX_PLAYERS_PER_OWNER {
+                tracing::debug!(
+                    "{name} is not followed: owner {unique_owner} reached {MAX_PLAYERS_PER_OWNER}"
+                );
+                return;
+            }
+        }
         let following = meridian_loop::Task::start(follow::follow(
             Rc::downgrade(self),
             bus.clone(),
@@ -787,6 +828,7 @@ impl Players {
         ));
         self.players.borrow_mut().push(Player {
             name,
+            owner,
             player: Properties::new(),
             application: Properties::new(),
             peer: identity::PeerInfo::default(),
@@ -798,6 +840,24 @@ impl Players {
         });
     }
 
+    fn enforce_pid_limit(&self, name: &str, pid: Option<u32>) -> bool {
+        let Some(pid) = pid else {
+            return true;
+        };
+        let count = self
+            .players
+            .borrow()
+            .iter()
+            .filter(|kept| kept.name != name && kept.peer.pid == Some(pid))
+            .count();
+        if count >= MAX_PLAYERS_PER_PID {
+            tracing::debug!("{name} is not followed: pid {pid} reached {MAX_PLAYERS_PER_PID}");
+            self.remove(name);
+            return false;
+        }
+        true
+    }
+
     fn maybe_refresh_apps(self: &Rc<Self>, player_name: &str) {
         if !self.load_apps {
             return;
@@ -805,36 +865,64 @@ impl Players {
         let stale = self
             .apps_loaded_at
             .get()
-            .is_none_or(|loaded| loaded.elapsed() >= APPS_REFRESH_COOLDOWN);
+            .is_none_or(|loaded| loaded.elapsed() >= self.apps_cooldown.get());
         if !stale {
             return;
         }
-        let needs_lookup = {
+        let unmatched_key = {
             let players = self.players.borrow();
             let apps = self.apps.borrow();
             players
                 .iter()
                 .find(|player| player.name == player_name)
-                .is_some_and(|player| {
+                .and_then(|player| {
                     let resolved = self.resolve_player(player);
-                    resolved.desktop_entry.is_empty()
+                    let missing = resolved.desktop_entry.is_empty()
                         || !apps
                             .iter()
-                            .any(|entry| entry.app_id() == resolved.desktop_entry)
+                            .any(|entry| entry.app_id() == resolved.desktop_entry);
+                    missing.then(|| {
+                        if resolved.desktop_entry.is_empty() {
+                            player.name.clone()
+                        } else {
+                            resolved.desktop_entry
+                        }
+                    })
                 })
         };
-        if needs_lookup {
-            self.reload_apps();
+        let Some(key) = unmatched_key else {
+            return;
+        };
+        let now = Instant::now();
+        {
+            let mut unmatched = self.unmatched_apps.borrow_mut();
+            unmatched.retain(|_, seen| now.duration_since(*seen) < UNKNOWN_APP_RETRY);
+            if unmatched.contains_key(&key) {
+                return;
+            }
+            if unmatched.len() >= MAX_UNMATCHED_APPS
+                && let Some(oldest) = unmatched
+                    .iter()
+                    .min_by_key(|(_, seen)| **seen)
+                    .map(|(k, _)| k.clone())
+            {
+                unmatched.remove(&oldest);
+            }
+            unmatched.insert(key, now);
         }
+        self.reload_apps();
     }
 
-    fn update(&self, name: &str, told: impl FnOnce(&mut Player)) {
-        {
+    fn update(&self, name: &str, told: impl FnOnce(&mut Player) -> bool) {
+        let mutated = {
             let mut players = self.players.borrow_mut();
             let Some(player) = players.iter_mut().find(|player| player.name == name) else {
                 return;
             };
-            told(player);
+            told(player)
+        };
+        if !mutated {
+            return;
         }
         self.keep_tracks();
         self.changed();
@@ -876,6 +964,19 @@ impl Players {
             self.changed();
         }
     }
+}
+
+async fn lookup_name_owner(bus: &Connection, name: &str) -> Option<String> {
+    let args = (name,);
+    let call = bus.call_method(
+        Some(DBUS),
+        "/org/freedesktop/DBus",
+        Some(DBUS),
+        "GetNameOwner",
+        &args,
+    );
+    let reply = meridian_loop::within(DBUS_CALL_TIMEOUT, call).await?.ok()?;
+    reply.body().deserialize::<String>().ok()
 }
 
 fn is_player(name: &str) -> bool {
