@@ -1,7 +1,13 @@
 //! Pictures of a cursor theme's cursors, read from its Xcursor files, for
 //! the themes to be told apart before one is picked.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs::File,
+    io::Read as _,
+    path::{Path, PathBuf},
+};
+
+use rustix::fs::{Mode, OFlags, openat};
 
 const SHOWN: [&[&str]; 3] = [
     &["default", "left_ptr"],
@@ -13,6 +19,8 @@ const MAGIC: &[u8; 4] = b"Xcur";
 const IMAGE: u32 = 0xfffd_0002;
 const ENTRY: usize = 12;
 const IMAGE_HEADER: usize = 36;
+// Covers large HiDPI animated Xcursor files while bounding user-writable cursor reads.
+const MAX_CURSOR_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A cursor's picture: its size, and its pixels as the file keeps them,
 /// four bytes each, blue first, with the color premultiplied.
@@ -40,10 +48,31 @@ pub fn pictures(folder: &Path, size: u32) -> Vec<Picture> {
         .filter_map(|names| {
             let bytes = names
                 .iter()
-                .find_map(|name| std::fs::read(folder.join(name)).ok())?;
+                .find_map(|name| read_cursor_file(&folder.join(name)))?;
             picture(&bytes, size)
         })
         .collect()
+}
+
+fn read_cursor_file(path: &Path) -> Option<Vec<u8>> {
+    let fd = openat(
+        rustix::fs::CWD,
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(fd);
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_CURSOR_FILE_BYTES {
+        return None;
+    }
+    let capacity = usize::try_from(metadata.len()).unwrap_or(0).min(64 * 1024);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(MAX_CURSOR_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_CURSOR_FILE_BYTES).then_some(bytes)
 }
 
 fn picture(bytes: &[u8], size: u32) -> Option<Picture> {
