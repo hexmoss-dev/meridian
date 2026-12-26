@@ -285,8 +285,11 @@ impl Store {
             desktop.idle_refresh_step_down = power.idle_refresh_step_down;
             let workspaces = config.get::<meridian_config::groups::Workspaces>();
             if !workspaces.dynamic {
-                desktop.workspaces =
-                    WorkspaceCount::Fixed(usize::try_from(workspaces.count).unwrap_or(1));
+                desktop.workspaces = WorkspaceCount::Fixed(
+                    usize::try_from(workspaces.count)
+                        .unwrap_or(1)
+                        .clamp(1, crate::workspaces::MAX_WORKSPACES),
+                );
             }
             let sound = config.get::<meridian_config::groups::Sound>();
             desktop.vibration = super::Vibration {

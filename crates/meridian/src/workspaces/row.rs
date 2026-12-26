@@ -332,7 +332,7 @@ impl Row {
     ) -> Vec<(WorkspaceId, WorkspaceId)> {
         let mut removed = Vec::new();
         if let WorkspaceCount::Fixed(wanted) = count {
-            let wanted = wanted.max(1);
+            let wanted = wanted.clamp(1, super::MAX_WORKSPACES);
             while self.ordinary() < wanted {
                 self.add(next);
             }
@@ -354,7 +354,7 @@ impl Row {
                 removed.push(self.prune_ordinary(index));
             }
         }
-        if occupied(self.order[self.ordinary() - 1]) {
+        if occupied(self.order[self.ordinary() - 1]) && self.ordinary() < super::MAX_WORKSPACES {
             self.add(next);
         }
         // Only one empty one after the last with windows, unless it is shown.

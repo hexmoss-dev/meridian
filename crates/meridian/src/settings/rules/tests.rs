@@ -128,3 +128,24 @@ fn refresh_cap_ignores_zero_and_later_rule_wins() {
     let fallback = window_rule(&rules, "org.example.Game", "Invalid", "").unwrap();
     assert_eq!(fallback.refresh_cap, Some(60));
 }
+
+#[test]
+fn workspace_rule_is_capped_at_max_workspaces() {
+    let kept = groups::WindowRules {
+        rules: vec![
+            groups::WindowRule {
+                app_id: "org.example.Huge".to_owned(),
+                workspace: Some(u32::MAX),
+                ..groups::WindowRule::default()
+            },
+            groups::WindowRule {
+                app_id: "org.example.Many".to_owned(),
+                workspace: Some(1000),
+                ..groups::WindowRule::default()
+            },
+        ],
+    };
+    let rules = read_window_rules(&kept);
+    assert_eq!(rules[0].workspace, Some(32));
+    assert_eq!(rules[1].workspace, Some(32));
+}

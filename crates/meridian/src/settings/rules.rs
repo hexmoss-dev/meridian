@@ -56,7 +56,8 @@ impl WindowRule {
             workspace: kept
                 .workspace
                 .filter(|&number| number > 0)
-                .and_then(|number| usize::try_from(number).ok()),
+                .and_then(|number| usize::try_from(number).ok())
+                .map(|number| number.min(crate::workspaces::MAX_WORKSPACES)),
             size: pair(kept.width, kept.height).filter(|&(width, height)| width > 0 && height > 0),
             position: pair(kept.x, kept.y),
             maximized: kept.maximized,
