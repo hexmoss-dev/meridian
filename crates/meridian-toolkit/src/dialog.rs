@@ -95,7 +95,7 @@ pub(crate) fn scrim_sink<M>(dismissed: Option<Sink<M>>) -> View<M> {
 
 #[track_caller]
 fn sheet<M>(radius: f32, width: f32, content: View<M>) -> View<M> {
-    let along_bottom = empty()
+    let mut along_bottom = empty()
         .clip()
         .background(paint::WINDOW)
         .foreground(paint::ON_WINDOW)
@@ -112,7 +112,8 @@ fn sheet<M>(radius: f32, width: f32, content: View<M>) -> View<M> {
             }
         })
         .slide_fade_transition(Spring::SWIFT, 0.0, 24.0);
-    View::from(
+    along_bottom.look_mut().scheme_glass_polarity = true;
+    let mut sheet = View::from(
         crate::overlay![content]
             .min_size(width, 0.0)
             .max_width(width)
@@ -128,7 +129,9 @@ fn sheet<M>(radius: f32, width: f32, content: View<M>) -> View<M> {
     .foreground(paint::ON_WINDOW)
     .input_region()
     .align(Align::Center, Align::Center)
-    .below_width(width + 2.0 * DIALOG_ROOM, along_bottom)
+    .below_width(width + 2.0 * DIALOG_ROOM, along_bottom);
+    sheet.look_mut().scheme_glass_polarity = true;
+    sheet
 }
 
 fn apply_width<M>(mut sheet: View<M>, width: f32) -> View<M> {
