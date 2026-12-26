@@ -1,3 +1,5 @@
+use zbus::{fdo, zvariant::Value};
+
 use super::*;
 
 #[test]
@@ -281,4 +283,96 @@ fn sender_set_keep_in_background_updates_runtime_preference() {
     assert_eq!(driver.keep_in_background(), Some(true));
     driver.send(false);
     assert_eq!(driver.keep_in_background(), Some(false));
+}
+
+#[test]
+fn allows_command_line_enforces_sandbox_trust_matrix() {
+    assert!(allows_command_line(false, None, false, None));
+    assert!(!allows_command_line(
+        false,
+        None,
+        true,
+        Some("org.example.A")
+    ));
+    assert!(!allows_command_line(false, None, true, None));
+    assert!(allows_command_line(
+        true,
+        Some("org.example.A"),
+        false,
+        None
+    ));
+    assert!(allows_command_line(
+        true,
+        Some("org.example.A"),
+        true,
+        Some("org.example.A")
+    ));
+    assert!(!allows_command_line(
+        true,
+        Some("org.example.A"),
+        true,
+        Some("org.example.B")
+    ));
+    assert!(!allows_command_line(
+        true,
+        Some("org.example.A"),
+        true,
+        None
+    ));
+    assert!(!allows_command_line(true, None, true, None));
+}
+
+#[test]
+fn call_bounds_reject_oversized_counts_and_strings() {
+    let at_limit = vec!["a".to_owned(); MAX_CALL_ITEMS];
+    assert!(validate_call_strings(&at_limit, "arguments").is_ok());
+    let over_count = vec!["a".to_owned(); MAX_CALL_ITEMS + 1];
+    assert!(matches!(
+        validate_call_strings(&over_count, "arguments"),
+        Err(fdo::Error::InvalidArgs(_))
+    ));
+
+    let max_item = vec!["a".repeat(MAX_CALL_STRING_BYTES)];
+    assert!(validate_call_strings(&max_item, "uris").is_ok());
+    let oversized_item = vec!["a".repeat(MAX_CALL_STRING_BYTES + 1)];
+    assert!(matches!(
+        validate_call_strings(&oversized_item, "uris"),
+        Err(fdo::Error::InvalidArgs(_))
+    ));
+
+    let oversized_token = HashMap::from([(
+        "activation-token".to_owned(),
+        Value::from("t".repeat(MAX_CALL_STRING_BYTES + 1))
+            .try_to_owned()
+            .expect("owned value"),
+    )]);
+    assert!(matches!(
+        checked_token_in(&oversized_token),
+        Err(fdo::Error::InvalidArgs(_))
+    ));
+
+    let oversized_cwd = HashMap::from([(
+        "cwd".to_owned(),
+        Value::from("p".repeat(MAX_CALL_STRING_BYTES + 1))
+            .try_to_owned()
+            .expect("owned value"),
+    )]);
+    assert!(matches!(
+        checked_cwd_in(&oversized_cwd),
+        Err(fdo::Error::InvalidArgs(_))
+    ));
+}
+
+#[test]
+fn bounded_call_queue_returns_limits_exceeded_when_full() {
+    let (asking, asked) = async_channel::bounded(MAX_PENDING_CALLS);
+    for _ in 0..MAX_PENDING_CALLS {
+        assert!(enqueue(&asking, Asked::Activate(None)).is_ok());
+    }
+    assert!(matches!(
+        enqueue(&asking, Asked::Activate(None)),
+        Err(fdo::Error::LimitsExceeded(_))
+    ));
+    assert!(asked.try_recv().is_ok());
+    assert!(enqueue(&asking, Asked::Activate(None)).is_ok());
 }

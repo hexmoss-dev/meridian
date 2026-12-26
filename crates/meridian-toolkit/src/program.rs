@@ -10,6 +10,8 @@
 //! `org.freedesktop.Application` alongside `org.hexmoss.meridian.Program`, whose
 //! `CommandLine` method forwards arguments from a second launch.
 
+mod bus;
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -18,13 +20,16 @@ use std::{
     rc::Rc,
 };
 
-use zbus::{
-    fdo::{self, RequestNameFlags},
-    zvariant::{OwnedValue, Value},
-};
+use zbus::zvariant::OwnedValue;
 
 pub use meridian_desktop::Target as OpenTarget;
 
+use self::bus::{Asked, MAX_PENDING_CALLS, Served, hand_over, serve};
+#[cfg(test)]
+use self::bus::{
+    MAX_CALL_ITEMS, MAX_CALL_STRING_BYTES, allows_command_line, checked_cwd_in, checked_token_in,
+    command_line_options, cwd_in, enqueue, token_in, validate_call_strings,
+};
 use crate::{
     about::About,
     app::{Component, Running, Sender},
@@ -35,9 +40,6 @@ use crate::{
 };
 
 const SERVICE: &str = "--service";
-const PROGRAM: &str = "org.hexmoss.meridian.Program";
-const TOKEN: &str = "activation-token";
-const CWD: &str = "cwd";
 
 type OnArguments<M> = Box<dyn Fn(&[String], Option<&Path>) -> Vec<M>>;
 type OnOpen<M> = Box<dyn Fn(&[OpenTarget]) -> Vec<M>>;
@@ -392,7 +394,7 @@ impl<M: Clone + 'static> Program<M> {
         outward: impl FnOnce(&Sender<C::Message>) -> Sender<M>,
     ) -> ExitCode {
         let launch = LaunchArgs::from_env();
-        let (asking, asked) = async_channel::unbounded();
+        let (asking, asked) = async_channel::bounded(MAX_PENDING_CALLS);
         let path = meridian_desktop::launch::object_path(&self.id);
         let validators: HashMap<String, TargetValidator> = self
             .actions
@@ -555,101 +557,6 @@ fn report_fatal(message: &str) {
     }
 }
 
-enum Served {
-    Owner(zbus::Connection),
-    Running(zbus::Connection),
-}
-
-async fn serve(
-    id: &str,
-    path: &str,
-    asking: async_channel::Sender<Asked>,
-    actions: HashMap<String, TargetValidator>,
-) -> zbus::Result<Served> {
-    let bus = meridian_loop::bus::session().await?;
-    let objects = bus.object_server();
-    objects
-        .at(
-            path,
-            Application {
-                asking: asking.clone(),
-                actions,
-            },
-        )
-        .await?;
-    objects.at(path, CommandLine { asking }).await?;
-    // Not queued, it owns the name or is told another does.
-    match bus
-        .request_name_with_flags(id, RequestNameFlags::DoNotQueue.into())
-        .await
-    {
-        Ok(_) => Ok(Served::Owner(bus)),
-        Err(zbus::Error::NameTaken) => Ok(Served::Running(bus)),
-        Err(error) => Err(error),
-    }
-}
-
-fn command_line_options<'a>(
-    token: Option<&'a str>,
-    cwd: Option<&'a str>,
-) -> HashMap<&'static str, Value<'a>> {
-    let mut options = HashMap::new();
-    if let Some(token) = token {
-        options.insert(TOKEN, Value::from(token));
-    }
-    if let Some(cwd) = cwd
-        && !cwd.is_empty()
-    {
-        options.insert(CWD, Value::from(cwd));
-    }
-    options
-}
-
-fn hand_over(
-    bus: &zbus::Connection,
-    id: &str,
-    path: &str,
-    arguments: &[String],
-    cwd: Option<&str>,
-    token: Option<&str>,
-) -> ExitCode {
-    let options = command_line_options(token, cwd);
-    let sent = zbus::block_on(bus.call_method(
-        Some(id),
-        path,
-        Some(PROGRAM),
-        "CommandLine",
-        &(arguments, options),
-    ));
-    match sent {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(error) => {
-            report_fatal(&format!(
-                "cannot hand the arguments to {id} running: {error}"
-            ));
-            ExitCode::FAILURE
-        }
-    }
-}
-
-enum Asked {
-    CommandLine(Vec<String>, Option<PathBuf>, Option<String>),
-    Activate(Option<String>),
-    Open(Vec<String>, Option<String>),
-    Action(String, Option<OwnedValue>, Option<String>),
-}
-
-fn token_in(data: &HashMap<String, OwnedValue>) -> Option<String> {
-    [TOKEN, "desktop-startup-id"]
-        .iter()
-        .find_map(|key| String::try_from(data.get(*key)?.try_clone().ok()?).ok())
-}
-
-fn cwd_in(data: &HashMap<String, OwnedValue>) -> Option<PathBuf> {
-    let path = String::try_from(data.get(CWD)?.try_clone().ok()?).ok()?;
-    (!path.is_empty()).then(|| PathBuf::from(path))
-}
-
 fn targets_from_arguments(arguments: &[String], cwd: Option<&Path>) -> Vec<OpenTarget> {
     let mut targets = Vec::new();
     let mut literal = false;
@@ -718,69 +625,6 @@ fn targets_from_uris(uris: &[String]) -> Vec<OpenTarget> {
         .filter(|uri| !uri.is_empty())
         .map(|uri| OpenTarget::of_uri(uri))
         .collect()
-}
-
-struct Application {
-    asking: async_channel::Sender<Asked>,
-    actions: HashMap<String, TargetValidator>,
-}
-
-#[zbus::interface(name = "org.freedesktop.Application")]
-impl Application {
-    async fn activate(&self, platform_data: HashMap<String, OwnedValue>) {
-        let _ = self
-            .asking
-            .send(Asked::Activate(token_in(&platform_data)))
-            .await;
-    }
-
-    async fn open(&self, uris: Vec<String>, platform_data: HashMap<String, OwnedValue>) {
-        let token = token_in(&platform_data);
-        let _ = self.asking.send(Asked::Open(uris, token)).await;
-    }
-
-    async fn activate_action(
-        &self,
-        action_name: String,
-        parameter: Vec<OwnedValue>,
-        platform_data: HashMap<String, OwnedValue>,
-    ) -> fdo::Result<()> {
-        let token = token_in(&platform_data);
-        let Some(validate) = self.actions.get(&action_name) else {
-            return Err(fdo::Error::InvalidArgs(format!(
-                "there is no action {action_name}"
-            )));
-        };
-        let target = parameter.into_iter().next();
-        if !validate(target.as_ref()) {
-            return Err(fdo::Error::InvalidArgs(format!(
-                "action {action_name} received an invalid or missing target parameter"
-            )));
-        }
-        let _ = self
-            .asking
-            .send(Asked::Action(action_name, target, token))
-            .await;
-        Ok(())
-    }
-}
-
-struct CommandLine {
-    asking: async_channel::Sender<Asked>,
-}
-
-#[zbus::interface(name = "org.hexmoss.meridian.Program")]
-impl CommandLine {
-    /// Takes the arguments a second start was given, with the activation
-    /// token and working directory it had.
-    async fn command_line(&self, arguments: Vec<String>, options: HashMap<String, OwnedValue>) {
-        let token = token_in(&options);
-        let cwd = cwd_in(&options);
-        let _ = self
-            .asking
-            .send(Asked::CommandLine(arguments, cwd, token))
-            .await;
-    }
 }
 
 struct Handlers<M> {
