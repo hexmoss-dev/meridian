@@ -341,7 +341,7 @@ impl<M: Clone + 'static> Playback<M> {
             .as_ref()
             .map(|p| {
                 (
-                    p.player.clone(),
+                    p.cover_peer().to_owned(),
                     p.desktop_entry.clone(),
                     p.art_url.clone(),
                     format!("{}\0{}\0{}", p.track_id, p.title, p.artist),

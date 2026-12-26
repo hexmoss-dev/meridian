@@ -210,7 +210,7 @@ impl Osd {
         let (weak, entry, player) = (
             Rc::downgrade(self),
             playing.desktop_entry.clone(),
-            playing.player.clone(),
+            playing.cover_peer().to_owned(),
         );
         let fetching = meridian_loop::Task::start(async move {
             let bitmap = cover::load_sized(&url, &entry, &player, target_px).await;

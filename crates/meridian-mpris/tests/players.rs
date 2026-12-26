@@ -795,6 +795,52 @@ fn told_too_long(running: &mut Loop, players: &Players, player: &Service) {
     assert!(shown.title.len() <= 1024, "{} bytes", shown.title.len());
     assert!(shown.title.len() > 1000);
     assert_eq!(shown.art_url, "");
+
+    let https_too_long = HashMap::from([
+        ("xesam:title", value("Long Https")),
+        (
+            "mpris:artUrl",
+            value(format!("https://example.org/{}", "b".repeat(5 * 1024))),
+        ),
+    ]);
+    player
+        .properties_of(PATH, PLAYER)
+        .set("Metadata", value(https_too_long));
+    wait(running, "long https metadata", || {
+        players
+            .shown()
+            .is_some_and(|shown| shown.title == "Long Https")
+    });
+    assert_eq!(
+        players.shown().expect("long https shown").art_url,
+        "",
+        "https artUrl above 4096 bytes must still be dropped"
+    );
+
+    let data_url = format!("data:image/png;base64,{}", "AAAA".repeat(4 * 1024));
+    let inline_art = HashMap::from([
+        ("xesam:title", value("Inline Art")),
+        ("mpris:artUrl", value(data_url.clone())),
+    ]);
+    player
+        .properties_of(PATH, PLAYER)
+        .set("Metadata", value(inline_art));
+    wait(running, "inline data art metadata", || {
+        players
+            .shown()
+            .is_some_and(|shown| shown.title == "Inline Art")
+    });
+    let shown = players.shown().expect("inline art shown");
+    assert_eq!(
+        shown.art_url, data_url,
+        "inline data: artUrl within bounded limit must be retained"
+    );
+    assert!(
+        shown.owner.starts_with(':'),
+        "tracked player must pin its unique bus owner, got {:?}",
+        shown.owner
+    );
+    assert_eq!(shown.cover_peer(), shown.owner);
 }
 
 fn single_owner_name_flood_and_noop_signals(running: &mut Loop, bus: &Bus, players: &Players) {

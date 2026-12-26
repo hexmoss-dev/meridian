@@ -20,8 +20,9 @@ use base64ct::{Base64, Base64Unpadded, Encoding};
 
 const KEPT: usize = 8;
 const LARGEST: usize = 4 << 20;
-/// Upper bound on raw `data:` payload bytes accepted before decoding.
-const MAX_DATA_PAYLOAD: usize = LARGEST * 4;
+/// Upper bound on inline `data:` cover URIs accepted by [`crate::Players::shown`]:
+/// a base64-encoded [`LARGEST`] payload plus a short media-type header.
+pub(crate) const MAX_DATA_URL_BYTES: usize = LARGEST.div_ceil(3) * 4 + 512;
 /// How long a fetch waits for more of a cover before it gives up.
 const STALLED: Duration = Duration::from_secs(15);
 const PID_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -131,23 +132,35 @@ fn kept_path(url: &str, folder: &Path) -> PathBuf {
 
 fn data(url: &str) -> Option<Vec<u8>> {
     let (header, payload) = url.split_once(',')?;
-    if payload.is_empty() || payload.len() > MAX_DATA_PAYLOAD {
+    let is_base64 = header.to_ascii_lowercase().ends_with(";base64");
+    let max_unescaped = if is_base64 {
+        LARGEST.div_ceil(3) * 4
+    } else {
+        LARGEST
+    };
+    // Each percent-encoded byte uses at most 3 input bytes (`%XX`), so anything
+    // longer than `3 * max_unescaped` cannot decode within bounds.
+    if payload.is_empty() || payload.len() > max_unescaped.saturating_mul(3) {
         return None;
     }
-    let is_base64 = header.to_ascii_lowercase().ends_with(";base64");
-    let unescaped: Vec<u8> = percent_encoding::percent_decode_str(payload).collect();
-    if is_base64 {
-        let text = std::str::from_utf8(&unescaped).ok()?;
-        let estimated = text.len() / 4 * 3;
-        if estimated > LARGEST + 3 {
+    let mut unescaped = Vec::new();
+    for byte in percent_encoding::percent_decode_str(payload) {
+        if unescaped.len() >= max_unescaped {
             return None;
         }
+        unescaped.push(byte);
+    }
+    if unescaped.is_empty() {
+        return None;
+    }
+    if is_base64 {
+        let text = std::str::from_utf8(&unescaped).ok()?;
         let bytes = Base64::decode_vec(text)
             .or_else(|_| Base64Unpadded::decode_vec(text))
             .ok()?;
         (!bytes.is_empty() && bytes.len() <= LARGEST).then_some(bytes)
     } else {
-        (!unescaped.is_empty() && unescaped.len() <= LARGEST).then_some(unescaped)
+        Some(unescaped)
     }
 }
 
@@ -263,7 +276,7 @@ fn open_beneath(folder: &Path, inside: &Path) -> io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, ResolveFlags};
     let folder = rustix::fs::open(
         folder,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )?;
     // Not waiting on a pipe to be written to.
