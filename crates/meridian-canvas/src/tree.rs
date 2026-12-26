@@ -54,6 +54,7 @@ pub struct Node<A> {
     pub data: NodeData,
     parent: Option<NodeId>,
     children: Vec<NodeId>,
+    subtree_height: u16,
     changed: u64,
     pub attached: A,
 }
@@ -161,6 +162,7 @@ impl<A: Default> Tree<A> {
                     data,
                     parent: None,
                     children: Vec::new(),
+                    subtree_height: 0,
                     changed: 0,
                     attached: A::default(),
                 });
@@ -184,6 +186,7 @@ impl<A: Default> Tree<A> {
             above.push(id);
             at = self.nodes[&id].parent;
         }
+        let mut max_child_height = 0_u16;
         let mut listed = HashSet::with_capacity(children.len());
         for &child in &children {
             let node = self.get(child)?;
@@ -199,7 +202,17 @@ impl<A: Default> Tree<A> {
             if node.parent.is_some_and(|parent| parent != group) {
                 return Err(Invalid::InAnother(child.0.get()));
             }
+            let child_height = node.subtree_height;
+            if above.len() + usize::from(child_height) > limits::DEPTH {
+                return Err(Invalid::TooDeep(group.0.get()));
+            }
+            max_child_height = max_child_height.max(child_height);
         }
+        let new_height = if children.is_empty() {
+            0
+        } else {
+            max_child_height + 1
+        };
         let had = std::mem::take(&mut self.nodes.get_mut(&group).expect("the group").children);
         for child in had {
             if !listed.contains(&child) {
@@ -210,14 +223,58 @@ impl<A: Default> Tree<A> {
             self.nodes.get_mut(&child).expect("a child").parent = Some(group);
         }
         self.nodes.get_mut(&group).expect("the group").children = children;
+        self.update_height(group, new_height);
         Ok(())
+    }
+
+    fn update_height(&mut self, mut id: NodeId, mut new_height: u16) {
+        loop {
+            let node = self.nodes.get_mut(&id).expect("ancestor exists");
+            let old_height = node.subtree_height;
+            if new_height == old_height {
+                break;
+            }
+            node.subtree_height = new_height;
+            let Some(parent) = node.parent else {
+                break;
+            };
+            let parent_height = self.nodes[&parent].subtree_height;
+            if new_height > old_height {
+                if new_height + 1 > parent_height {
+                    id = parent;
+                    new_height += 1;
+                } else {
+                    break;
+                }
+            } else if old_height + 1 == parent_height {
+                let recomputed = self.nodes[&parent]
+                    .children
+                    .iter()
+                    .map(|child| self.nodes[child].subtree_height + 1)
+                    .max()
+                    .unwrap_or(0);
+                id = parent;
+                new_height = recomputed;
+            } else {
+                break;
+            }
+        }
     }
 
     fn destroy(&mut self, id: NodeId, effects: &mut Vec<Effect>) -> Result<(), Invalid> {
         let node = self.nodes.remove(&id).ok_or(Invalid::Missing(id.0.get()))?;
         if let Some(parent) = node.parent {
-            let siblings = &mut self.nodes.get_mut(&parent).expect("the parent").children;
-            siblings.retain(|&sibling| sibling != id);
+            let parent_node = self.nodes.get_mut(&parent).expect("the parent");
+            parent_node.children.retain(|&sibling| sibling != id);
+            if node.subtree_height + 1 == parent_node.subtree_height {
+                let recomputed = self.nodes[&parent]
+                    .children
+                    .iter()
+                    .map(|child| self.nodes[child].subtree_height + 1)
+                    .max()
+                    .unwrap_or(0);
+                self.update_height(parent, recomputed);
+            }
         }
         for child in node.children {
             self.nodes.get_mut(&child).expect("a child").parent = None;

@@ -225,3 +225,93 @@ fn reach_scratch_reuses_allocations_and_fast_paths_static_trees() {
         Reach::new(&static_model, later).of(id(1))
     );
 }
+
+#[test]
+fn reach_queries_handle_max_depth_and_stop_past_limit() {
+    use meridian_canvas::{Glass, Sticky};
+
+    let mut model = Model::default();
+    let mut effects = Vec::new();
+    let depth = u32::try_from(limits::DEPTH).expect("small");
+    for n in 1..depth {
+        model
+            .tree
+            .apply(
+                Edit::Node {
+                    id: id(n),
+                    node: NodeData::Group(Group::default()),
+                },
+                &mut effects,
+            )
+            .expect("group node");
+    }
+    model
+        .tree
+        .apply(
+            Edit::Node {
+                id: id(depth),
+                node: NodeData::Group(Group {
+                    sticky: Some(Sticky {
+                        top: 0.0,
+                        until: 100.0,
+                    }),
+                    ..Group::default()
+                }),
+            },
+            &mut effects,
+        )
+        .expect("sticky group at max depth");
+    let glass_rect = Rect {
+        x: 5.0,
+        y: 6.0,
+        width: 20.0,
+        height: 10.0,
+    };
+    model
+        .tree
+        .apply(
+            Edit::Node {
+                id: id(depth + 1),
+                node: NodeData::Glass(Glass {
+                    rect: glass_rect,
+                    ..Glass::default()
+                }),
+            },
+            &mut effects,
+        )
+        .expect("leaf glass node");
+    for n in 1..=depth {
+        model
+            .tree
+            .apply(
+                Edit::Children {
+                    group: id(n),
+                    children: vec![id(n + 1)],
+                },
+                &mut effects,
+            )
+            .expect("chain link");
+    }
+    model
+        .tree
+        .apply(Edit::Root(Some(id(1))), &mut effects)
+        .expect("root");
+
+    let reach = Reach::new(&model, Instant::now());
+    assert_eq!(reach.of_at(id(1), limits::DEPTH + 1), None);
+    assert!(!reach.sticks_at(id(1), limits::DEPTH + 1));
+    assert!(!reach.has_glass_at(id(1), limits::DEPTH + 1));
+
+    let margin = depth as f32;
+    assert_eq!(
+        reach.of(id(1)),
+        Some(Rect {
+            x: glass_rect.x - margin,
+            y: glass_rect.y - margin,
+            width: glass_rect.width + 2.0 * margin,
+            height: glass_rect.height + 2.0 * margin,
+        })
+    );
+    assert!(reach.sticks(id(1)));
+    assert!(reach.has_glass(id(1)));
+}

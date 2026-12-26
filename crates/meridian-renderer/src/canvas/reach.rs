@@ -5,7 +5,7 @@
 use std::{cell::RefCell, time::Instant};
 
 use foldhash::{HashMap, HashSet};
-use meridian_canvas::{Group, NodeData, NodeId, PathElement, Rect, Text};
+use meridian_canvas::{Group, NodeData, NodeId, PathElement, Rect, Text, limits};
 
 use super::{REACH, model::Model};
 
@@ -103,6 +103,13 @@ impl<'a> Reach<'a> {
     /// Whether `id` is a sticky group or holds one: drawn wherever the
     /// clip it keeps in sight in shows, whatever of it shows where it lies.
     pub fn sticks(&self, id: NodeId) -> bool {
+        self.sticks_at(id, 1)
+    }
+
+    fn sticks_at(&self, id: NodeId, depth: usize) -> bool {
+        if depth > limits::DEPTH {
+            return false;
+        }
         let Ok(node) = self.canvas.tree.get(id) else {
             return false;
         };
@@ -113,7 +120,11 @@ impl<'a> Reach<'a> {
         }
         let sticks = match &node.data {
             NodeData::Group(group) => {
-                group.sticky.is_some() || node.children().iter().any(|&child| self.sticks(child))
+                group.sticky.is_some()
+                    || node
+                        .children()
+                        .iter()
+                        .any(|&child| self.sticks_at(child, depth + 1))
             }
             _ => false,
         };
@@ -123,9 +134,16 @@ impl<'a> Reach<'a> {
 
     /// Whether `id` is a glass node or holds one.
     pub fn has_glass(&self, id: NodeId) -> bool {
+        self.has_glass_at(id, 1)
+    }
+
+    fn has_glass_at(&self, id: NodeId, depth: usize) -> bool {
         let Ok(node) = self.canvas.tree.get(id) else {
             return false;
         };
+        if matches!(node.data, NodeData::Group(_)) && depth > limits::DEPTH {
+            return false;
+        }
         if let Some((changed, kept)) = node.attached.has_glass.get()
             && changed == node.changed()
         {
@@ -133,7 +151,10 @@ impl<'a> Reach<'a> {
         }
         let has_glass = match &node.data {
             NodeData::Glass(_) => true,
-            NodeData::Group(_) => node.children().iter().any(|&child| self.has_glass(child)),
+            NodeData::Group(_) => node
+                .children()
+                .iter()
+                .any(|&child| self.has_glass_at(child, depth + 1)),
             _ => false,
         };
         node.attached
@@ -145,7 +166,14 @@ impl<'a> Reach<'a> {
     /// What `id` may draw over, in the coordinates of the group it is in;
     /// none when it draws nothing.
     pub fn of(&self, id: NodeId) -> Option<Rect> {
+        self.of_at(id, 1)
+    }
+
+    fn of_at(&self, id: NodeId, depth: usize) -> Option<Rect> {
         let node = self.canvas.tree.get(id).ok()?;
+        if matches!(node.data, NodeData::Group(_)) && depth > limits::DEPTH {
+            return None;
+        }
         let moving = self.moves(id);
         if moving {
             if let Some(&kept) = self.moving_reach.borrow().get(&id) {
@@ -158,7 +186,7 @@ impl<'a> Reach<'a> {
         }
         let shown = self.canvas.shown(id, &node.data, self.now);
         let reach = match &*shown {
-            NodeData::Group(group) => self.group(group, node.children()),
+            NodeData::Group(group) => self.group(group, node.children(), depth),
             NodeData::Rectangle(filled) => sized(filled.rect),
             NodeData::Shadow(shadow) if shadow.inset => sized(shadow.rect),
             NodeData::Shadow(shadow) => {
@@ -192,7 +220,7 @@ impl<'a> Reach<'a> {
         reach
     }
 
-    fn group(&self, group: &Group, children: &[NodeId]) -> Option<Rect> {
+    fn group(&self, group: &Group, children: &[NodeId], depth: usize) -> Option<Rect> {
         if group.opacity <= 0.0 {
             return None;
         }
@@ -200,7 +228,7 @@ impl<'a> Reach<'a> {
             Some(clip) => sized(clip.rect)?,
             None => children
                 .iter()
-                .filter_map(|&child| self.of(child))
+                .filter_map(|&child| self.of_at(child, depth + 1))
                 .reduce(merged)?,
         };
         let blur = group.filter.map_or(0.0, |filter| filter.blur);
