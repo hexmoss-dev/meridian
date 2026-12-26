@@ -532,8 +532,24 @@ impl State {
         if let Some(hit) = self.shell.method_popup_under(at) {
             return Finger::Surface(hit, at);
         }
+        if !self.overview_active()
+            && let Some(hit) = self.shell.x11_menu_under(at)
+        {
+            return self.surface_finger(hit, at, by);
+        }
         if self.press_rotate_button(at) {
             return Finger::Nothing;
+        }
+        if self.switcher_shown() || self.snap_layouts_under(at) {
+            return self.pointer_finger();
+        }
+        if let Some((layer, hit)) = self.layer_above_over_popups(at) {
+            self.press_layer(&layer);
+            return self.surface_finger(hit, at, by);
+        }
+        if let Some((id, hit)) = self.window_popup_under(at) {
+            self.focus(Some(id));
+            return self.surface_finger(hit, at, by);
         }
         if let Some((layer, hit)) = self.layer_above(at) {
             self.press_layer(&layer);
@@ -561,6 +577,7 @@ impl State {
                     self.surface_finger(hit, at, by)
                 }
             }
+            None if self.scratchpad_glass_at(at) => Finger::Nothing,
             None => match self.layer_below(at) {
                 Some((layer, hit)) => {
                     self.press_layer(&layer);

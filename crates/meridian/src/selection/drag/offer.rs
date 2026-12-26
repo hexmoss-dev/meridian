@@ -96,7 +96,7 @@ impl Requests<WlDataOffer> for DragOffer {
                     if session.chosen != DndAction::Ask {
                         return;
                     }
-                    if !session.source_actions.contains(preferred) {
+                    if preferred.is_empty() || !session.source_actions.contains(preferred) {
                         resource.post_error(
                             wl_data_offer::Error::InvalidAction,
                             "the preferred action is not one the source has",
@@ -117,6 +117,7 @@ impl Requests<WlDataOffer> for DragOffer {
                     || !session.dropped
                     || session.accepted.is_none()
                     || session.chosen.is_empty()
+                    || session.chosen == DndAction::Ask
                 {
                     resource.post_error(
                         wl_data_offer::Error::InvalidFinish,

@@ -180,6 +180,13 @@ impl Selections {
             .filter(|held| held.holder != Holder::X11)
             .map(|held| held.mime_types.to_vec())
     }
+
+    pub(super) fn holds_data_source(&self, source: &WlDataSource) -> bool {
+        matches!(
+            self.clipboard.held.as_ref().map(|held| &held.holder),
+            Some(Holder::Data(held)) if held == source
+        )
+    }
 }
 
 /// An offer of a selection, good while the selection is the one it was
