@@ -3,7 +3,10 @@
 
 use std::{fs, path::PathBuf};
 
-use crate::protocol::Session;
+use crate::{desktops_picked::read_regular_bytes, protocol::Session};
+
+// Session .desktop entries are short key files; 64 KiB bounds root scans.
+const MAX_SESSION_ENTRY_BYTES: u64 = 64 * 1024;
 
 /// A desktop to start a session as.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +54,10 @@ pub fn find(directories: &[PathBuf], installed: impl Fn(&str) -> bool) -> Vec<De
                 continue;
             }
             seen.push(id.to_owned());
-            let Ok(text) = fs::read_to_string(&file) else {
+            let Ok(bytes) = read_regular_bytes(&file, MAX_SESSION_ENTRY_BYTES) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
                 continue;
             };
             if let Some(desktop) = parse(id, &text, &installed) {
