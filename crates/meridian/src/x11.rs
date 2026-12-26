@@ -13,14 +13,16 @@ mod events;
 use std::{
     collections::HashMap,
     fs,
-    os::fd::OwnedFd,
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
     path::Path,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use calloop::{Interest, Mode, PostAction, RegistrationToken, channel, generic::Generic};
+use calloop::{
+    Interest, LoopHandle, Mode, PostAction, RegistrationToken, channel, generic::Generic,
+};
 use tracing::{info, warn};
 use wayland_server::{Client, Resource, protocol::wl_surface::WlSurface};
 use x11rb::protocol::xproto::Window as XWindow;
@@ -141,23 +143,9 @@ impl State {
         let Some(held) = &mut self.x11_display else {
             return;
         };
-        for socket in &held.sockets {
-            let watched = socket.try_clone().and_then(|socket| {
-                self.loop_handle
-                    .insert_source(
-                        Generic::new(socket, Interest::READ, Mode::Level),
-                        |_, _, state| {
-                            state.loop_handle.insert_idle(State::start_xwayland);
-                            Ok(PostAction::Disable)
-                        },
-                    )
-                    .map_err(|error| error.error.into())
-            });
-            match watched {
-                Ok(token) => held.waiting.push(token),
-                Err(error) => warn!("X11 clients are not heard: {error}"),
-            }
-        }
+        held.waiting = watch_x11_sockets(&self.loop_handle, &held.sockets, |state| {
+            state.loop_handle.insert_idle(State::start_xwayland);
+        });
     }
 
     fn close_x11(&mut self) {
@@ -178,13 +166,10 @@ impl State {
         for token in held.waiting.drain(..) {
             self.loop_handle.remove(token);
         }
-        let prepared = Server::prepare(&held.display, &held.sockets, &held.authority).and_then(
-            |(program, server, wayland)| {
-                let watched = server
-                    .ready_fd()
-                    .map(|fd| fd.try_clone_to_owned())
-                    .transpose()?;
-                Ok((program, server, wayland, watched))
+        let prepared = Server::prepare(&held.display, &held.sockets, &held.authority).map(
+            |(program, mut server, wayland)| {
+                let watched = server.take_ready_fd();
+                (program, server, wayland, watched)
             },
         );
         let (program, server, wayland, watched) = match prepared {
@@ -240,7 +225,7 @@ impl State {
             .map(|fd| {
                 self.loop_handle.insert_source(
                     Generic::new(fd, Interest::READ, Mode::Level),
-                    |_, _, state| Ok(state.xwayland_readiness()),
+                    |_, fd, state| Ok(state.xwayland_readiness(fd.as_fd())),
                 )
             })
             .transpose()
@@ -323,11 +308,11 @@ impl State {
         }
     }
 
-    fn xwayland_readiness(&mut self) -> PostAction {
+    fn xwayland_readiness(&mut self, ready: BorrowedFd<'_>) -> PostAction {
         let Some(x11) = &mut self.x11 else {
             return PostAction::Remove;
         };
-        match x11.server.readiness() {
+        match x11.server.readiness(ready) {
             Readiness::Waiting => PostAction::Continue,
             Readiness::Ready(stream) => {
                 x11.starting = None;
@@ -675,6 +660,32 @@ fn xsettings(scale: f64, desktop: &Desktop) -> Asked {
             .map(|(name, value)| (name.to_owned(), value))
             .collect(),
     )
+}
+
+fn watch_x11_sockets<T: 'static>(
+    handle: &LoopHandle<'static, T>,
+    sockets: &[OwnedFd],
+    on_connect: fn(&mut T),
+) -> Vec<RegistrationToken> {
+    let mut waiting = Vec::new();
+    for socket in sockets {
+        let watched = socket.try_clone().and_then(|socket| {
+            handle
+                .insert_source(
+                    Generic::new(socket, Interest::READ, Mode::Level),
+                    move |_, _, state| {
+                        on_connect(state);
+                        Ok(PostAction::Remove)
+                    },
+                )
+                .map_err(|error| error.error.into())
+        });
+        match watched {
+            Ok(token) => waiting.push(token),
+            Err(error) => warn!("X11 clients are not heard: {error}"),
+        }
+    }
+    waiting
 }
 
 #[cfg(test)]

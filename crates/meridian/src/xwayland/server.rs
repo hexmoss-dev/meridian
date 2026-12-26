@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::{
-        fd::{AsFd, OwnedFd},
+        fd::{BorrowedFd, OwnedFd},
         unix::{fs::OpenOptionsExt, net::UnixStream},
     },
     path::{Path, PathBuf},
@@ -333,35 +333,26 @@ impl Server {
         });
     }
 
-    /// The pipe to watch for readiness.
-    pub fn ready_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-        self.ready.as_ref().map(AsFd::as_fd)
+    /// Transfers ownership of the readiness pipe to the event loop so epoll
+    /// unregisters the descriptor before it closes.
+    pub fn take_ready_fd(&mut self) -> Option<OwnedFd> {
+        self.ready.take()
     }
 
     /// Reads what the server wrote to its readiness pipe: a newline ends
     /// its display's number once it takes clients, and the pipe closing
     /// before means it ended.
-    pub fn readiness(&mut self) -> Readiness {
-        let Some(ready) = &self.ready else {
-            return Readiness::Waiting;
-        };
+    pub fn readiness(&mut self, ready: BorrowedFd<'_>) -> Readiness {
         let mut read = [0; 16];
         loop {
             match rustix::io::read(ready, &mut read) {
-                Ok(0) => {
-                    self.ready = None;
-                    return Readiness::Failed;
-                }
+                Ok(0) => return Readiness::Failed,
                 Ok(length) if read[..length].contains(&b'\n') => {
-                    self.ready = None;
                     return self.wm.take().map_or(Readiness::Failed, Readiness::Ready);
                 }
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(Errno::AGAIN) => return Readiness::Waiting,
-                Err(_) => {
-                    self.ready = None;
-                    return Readiness::Failed;
-                }
+                Err(_) => return Readiness::Failed,
             }
         }
     }
