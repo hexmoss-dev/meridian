@@ -30,8 +30,9 @@ pub use self::batch::{Job, draw};
 pub const MAX_CLIPS: usize = 4;
 /// The most stops a brush's color line has, as the fill shader holds.
 pub const MAX_STOPS: usize = 32;
-/// The largest a color glyph is a side, in pixels.
-pub(super) const LARGEST: i32 = 8192;
+/// Bounds a single color glyph side to one atlas page (4 MiB ABGR8888) so
+/// untrusted fonts cannot exhaust CPU or GPU memory.
+pub(super) const LARGEST: i32 = 1024;
 /// Clear pixels round each glyph, so that none is sampled from beside
 /// another.
 pub(super) const PADDING: i32 = 1;
@@ -174,13 +175,18 @@ pub fn paint(face: &Face, glyph: u32, drawing: Drawing) -> Option<Painted> {
         .iter()
         .filter_map(|item| reach(item, &clips))
         .reduce(Rectangle::merge)?;
+    let max_reach = LARGEST - 2 * PADDING;
+    if reach.size.w <= 0
+        || reach.size.h <= 0
+        || reach.size.w > max_reach
+        || reach.size.h > max_reach
+    {
+        return None;
+    }
     let bounds = Rectangle::new(
         (reach.loc.x - PADDING, reach.loc.y - PADDING).into(),
         (reach.size.w + 2 * PADDING, reach.size.h + 2 * PADDING).into(),
     );
-    if bounds.size.w > LARGEST || bounds.size.h > LARGEST {
-        return None;
-    }
     let (x, y) = (bounds.loc.x as f32, bounds.loc.y as f32);
     let clips = clips
         .into_iter()

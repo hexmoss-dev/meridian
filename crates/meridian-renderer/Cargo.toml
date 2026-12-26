@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["vulkan", "renderer", "gpu", "canvas", "meridian"]
 categories = ["rendering", "graphics"]
-include = ["src/**", "LICENSE-MIT", "LICENSE-APACHE", "README.md"]
+include = ["src/**", "tests/fonts/**", "LICENSE-MIT", "LICENSE-APACHE", "README.md"]
 # It compiles the shaders, with tools of the repository's own.
 
 [dependencies]

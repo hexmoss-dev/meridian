@@ -39,6 +39,9 @@ pub const PAGE: i32 = 1024;
 /// The pages kept while the glyphs drawn fit in them; more are made only
 /// for glyphs drawn in the same frame, and go once they are not.
 const MAX_PAGES: usize = 4;
+/// Bounds total resident glyph atlas GPU memory across monochrome and color
+/// pages so one frame of oversized or many-tinted glyphs cannot exhaust VRAM.
+const MAX_ATLAS_BYTES: u64 = 64 << 20;
 const SUBPIXELS: f64 = 4.0;
 /// Clear pixels round each glyph in its page, so that none is sampled
 /// from beside another.
@@ -89,6 +92,16 @@ struct Page {
     shelves: Shelves,
     color: bool,
     used: u64,
+}
+
+impl Page {
+    fn bytes(&self) -> u64 {
+        let (width, height) = self.texture.size();
+        let bpp = if self.color { 4_u64 } else { 1_u64 };
+        u64::from(width)
+            .saturating_mul(u64::from(height))
+            .saturating_mul(bpp)
+    }
 }
 
 #[derive(Debug)]
@@ -421,6 +434,19 @@ impl Atlas {
                 entry.used = generation;
                 return (tinted, *entry, None);
             }
+        } else if tinted != key
+            && let Some(entry) = self.entries.get_mut(&tinted)
+        {
+            entry.used = generation;
+            let entry = *entry;
+            self.entries.insert(
+                key,
+                Entry {
+                    slot: None,
+                    ..entry
+                },
+            );
+            return (tinted, entry, None);
         }
         let made = self.made(run, key);
         let (bounds, color) = match &made {
@@ -442,11 +468,12 @@ impl Atlas {
             used: generation,
             color,
         };
-        self.entries.insert(key, entry);
         if color == Some(Tinted::Yes) {
+            self.entries.entry(key).or_insert(entry);
             self.entries.insert(tinted, entry);
             return (tinted, entry, made);
         }
+        self.entries.insert(key, entry);
         (key, entry, made)
     }
 
@@ -542,14 +569,20 @@ impl Atlas {
         Some((bounds, lines))
     }
 
+    fn bytes(&self) -> u64 {
+        self.pages
+            .iter()
+            .map(Page::bytes)
+            .fold(0_u64, u64::saturating_add)
+    }
+
     fn allocate(
         &mut self,
         renderer: &mut Renderer,
         size: Size<i32, Physical>,
         color: bool,
     ) -> Result<Option<Slot>, VulkanError> {
-        let large = size.w > PAGE || size.h > PAGE;
-        if large && !color {
+        if size.w <= 0 || size.h <= 0 || size.w > PAGE || size.h > PAGE {
             return Ok(None);
         }
         if let Some(found) = self
@@ -560,22 +593,30 @@ impl Atlas {
         {
             return Ok(Some(found));
         }
-        let stale = self
-            .pages
-            .iter()
-            .enumerate()
-            .filter(|(_, page)| page.used < self.generation)
-            .min_by_key(|(_, page)| page.used)
-            .map(|(at, _)| at);
-        if self.pages.len() >= MAX_PAGES
-            && let Some(stale) = stale
+        let page_size = Size::from((PAGE, PAGE));
+        let needed = u64::try_from(page_size.w)
+            .unwrap_or(0)
+            .saturating_mul(u64::try_from(page_size.h).unwrap_or(0))
+            .saturating_mul(if color { 4 } else { 1 });
+        while self.pages.len() >= MAX_PAGES || self.bytes().saturating_add(needed) > MAX_ATLAS_BYTES
         {
+            let Some(stale) = self
+                .pages
+                .iter()
+                .enumerate()
+                .filter(|(_, page)| page.used < self.generation)
+                .min_by_key(|(_, page)| page.used)
+                .map(|(at, _)| at)
+            else {
+                break;
+            };
             self.drop_page(stale);
         }
+        if self.bytes().saturating_add(needed) > MAX_ATLAS_BYTES {
+            return Ok(None);
+        }
         // A page drawn from may still be in a frame not yet shown, so one
-        // let go is replaced, never drawn over. A color glyph larger than
-        // a page has one of its own.
-        let page_size = if large { size } else { (PAGE, PAGE).into() };
+        // let go is replaced, never drawn over.
         let format = if color {
             DrmFourcc::Abgr8888
         } else {

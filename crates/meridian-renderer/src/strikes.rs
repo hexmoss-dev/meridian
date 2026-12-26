@@ -53,7 +53,10 @@ pub fn strike(face: &Face, glyph: u32, drawing: Drawing) -> Option<Strike> {
         }
         // Premultiplied, in the byte order of ARGB8888.
         BitmapData::Bgra(bytes) => {
-            let pixels = bytes.get(..(width * height * 4) as usize)?.to_vec();
+            let expected = (width as usize)
+                .checked_mul(height as usize)?
+                .checked_mul(4)?;
+            let pixels = bytes.get(..expected)?.to_vec();
             (pixels, (width, height), DrmFourcc::Argb8888, true)
         }
         // A mask is drawn from the outline beside it.
@@ -73,9 +76,10 @@ pub fn strike(face: &Face, glyph: u32, drawing: Drawing) -> Option<Strike> {
         Origin::TopLeft => -rise,
         Origin::BottomLeft => -rise - shown_height,
     };
+    let max_shown = LARGEST - 2 * PADDING;
     let shown_size = (
-        (shown_width.round() as i32).clamp(1, LARGEST),
-        (shown_height.round() as i32).clamp(1, LARGEST),
+        (shown_width.round() as i32).clamp(1, max_shown),
+        (shown_height.round() as i32).clamp(1, max_shown),
     );
     let bounds = Rectangle::new(
         (left.round() as i32 - PADDING, top.round() as i32 - PADDING).into(),
@@ -99,7 +103,8 @@ fn decoded(png: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
     let mut reader = decoder.read_info().ok()?;
     let largest = LARGEST as u32;
     let header = reader.info();
-    if header.width > largest || header.height > largest {
+    if header.width == 0 || header.height == 0 || header.width > largest || header.height > largest
+    {
         return None;
     }
     let mut pixels = vec![0; reader.output_buffer_size()?];

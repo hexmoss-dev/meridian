@@ -75,6 +75,37 @@ fn a_png_larger_than_a_strike_is_refused_before_it_is_decoded() {
 }
 
 #[test]
+fn oversized_strike_png_and_scaled_bounds_stay_within_color_glyph_limit() {
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 2048, 2048);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("header");
+        let mut stream = writer.stream_writer().expect("stream");
+        let row = vec![0_u8; 2048 * 4];
+        for _ in 0..2048 {
+            use std::io::Write as _;
+            stream.write_all(&row).expect("row");
+        }
+        stream.finish().expect("finish");
+    }
+    assert!(
+        decoded(&png).is_none(),
+        "2048x2048 strike PNG must be refused before decoding"
+    );
+
+    let face = face(FONTS[0]);
+    let scaled = strike(&face, square(&face), at(8192.0)).expect("clamped strike");
+    assert!(
+        scaled.bounds.size.w <= LARGEST && scaled.bounds.size.h <= LARGEST,
+        "bounds {:?} must fit within LARGEST ({LARGEST}) including padding",
+        scaled.bounds.size
+    );
+    const { assert!(LARGEST <= 1024) };
+}
+
+#[test]
 fn a_glyph_without_a_strike_has_none() {
     let face = face(FONTS[0]);
     assert!(strike(&face, 0, at(32.0)).is_none());
