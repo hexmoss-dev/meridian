@@ -16,9 +16,9 @@ use std::{
 };
 
 use libpam_sys::{
-    PAM_AUTHTOK, PAM_IGNORE, PAM_OLDAUTHTOK, PAM_SUCCESS, PAM_UPDATE_AUTHTOK, pam_get_data,
-    pam_get_item, pam_get_user, pam_getenv, pam_handle, pam_modutil_getpwnam, pam_set_data,
-    pam_syslog,
+    PAM_AUTHTOK, PAM_DELETE_CRED, PAM_ESTABLISH_CRED, PAM_IGNORE, PAM_OLDAUTHTOK, PAM_REFRESH_CRED,
+    PAM_REINITIALIZE_CRED, PAM_SUCCESS, PAM_UPDATE_AUTHTOK, pam_get_data, pam_get_item,
+    pam_get_user, pam_getenv, pam_handle, pam_modutil_getpwnam, pam_set_data, pam_syslog,
 };
 use zeroize::Zeroizing;
 
@@ -177,6 +177,23 @@ pub unsafe extern "C" fn pam_sm_authenticate(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetcredAction {
+    Delete,
+    Unlock,
+    Ignore,
+}
+
+fn setcred_action(flags: c_int) -> SetcredAction {
+    if flags & PAM_DELETE_CRED != 0 {
+        return SetcredAction::Delete;
+    }
+    if flags & (PAM_ESTABLISH_CRED | PAM_REINITIALIZE_CRED | PAM_REFRESH_CRED) != 0 {
+        return SetcredAction::Unlock;
+    }
+    SetcredAction::Ignore
+}
+
 /// With `unlock`, as the lock screen has it, hands the kept password over:
 /// credentials are set only once auth succeeded.
 ///
@@ -186,20 +203,24 @@ pub unsafe extern "C" fn pam_sm_authenticate(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pam_sm_setcred(
     handle: *mut pam_handle,
-    _flags: c_int,
+    flags: c_int,
     count: c_int,
     arguments: *const *const c_char,
 ) -> c_int {
-    // SAFETY: as PAM passes them.
-    let unlock = unsafe { has_option(count, arguments, "unlock") };
-    entry(handle, PAM_IGNORE, |handle| {
-        if !unlock {
-            return;
+    entry(handle, PAM_IGNORE, |handle| match setcred_action(flags) {
+        SetcredAction::Delete => handle.keep(PASSWORD, None),
+        SetcredAction::Unlock => {
+            // SAFETY: as PAM passes them.
+            let unlock = unsafe { has_option(count, arguments, "unlock") };
+            if !unlock {
+                return;
+            }
+            if let Some(password) = handle.kept(PASSWORD) {
+                handle.keep(PASSWORD, None);
+                hand_over(handle, UNLOCK, &[&password]);
+            }
         }
-        if let Some(password) = handle.kept(PASSWORD) {
-            handle.keep(PASSWORD, None);
-            hand_over(handle, UNLOCK, &[&password]);
-        }
+        SetcredAction::Ignore => {}
     })
 }
 
@@ -273,10 +294,13 @@ pub unsafe extern "C" fn pam_sm_chauthtok(
         let (Some(old), Some(new)) = (handle.item(PAM_OLDAUTHTOK), handle.item(PAM_AUTHTOK)) else {
             return;
         };
-        if new.is_empty() {
+        if old.is_empty() || new.is_empty() {
             return;
         }
         handle.keep(OLD_PASSWORD, Some(old));
         handle.keep(NEW_PASSWORD, Some(new));
     })
 }
+
+#[cfg(test)]
+mod tests;
