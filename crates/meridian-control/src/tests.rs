@@ -155,3 +155,47 @@ fn keys_event_parses_optional_placed_coordinates() {
     });
     assert_eq!(Keys::told(&without_placed).placed, None);
 }
+
+#[test]
+fn ask_rejects_oversized_answer_without_unbounded_allocation() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("socket");
+    let listener = UnixListener::bind(&path).expect("a socket");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("asked");
+        let mut request = String::new();
+        BufReader::new(stream.try_clone().expect("a clone"))
+            .read_line(&mut request)
+            .expect("a request");
+        let mut oversized = vec![b'a'; MAX_PARTIAL + 16];
+        oversized.push(b'\n');
+        let _ = stream.write_all(&oversized);
+    });
+    let mut running = meridian_loop::Loop::new().expect("a loop");
+    let answer: Rc<RefCell<Option<Result<String, AskError>>>> = Rc::default();
+    let kept = Rc::clone(&answer);
+    meridian_loop::spawn(async move {
+        kept.replace(Some(ask_at(&path, &["ping"]).await));
+    });
+    running.turn_until(|| answer.borrow().is_some());
+    server.join().expect("the server");
+    let result = answer.take().expect("answered");
+    assert!(
+        matches!(
+            result,
+            Err(AskError::Unanswered(ref error)) if error.kind() == ErrorKind::InvalidData
+        ),
+        "expected InvalidData on oversized control answer, got {result:?}"
+    );
+
+    assert_eq!(
+        read_bounded_line(std::io::Cursor::new(b"abcd\n"), 4).unwrap(),
+        "abcd\n"
+    );
+    assert_eq!(
+        read_bounded_line(std::io::Cursor::new(b"abcde\n"), 4)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+}
