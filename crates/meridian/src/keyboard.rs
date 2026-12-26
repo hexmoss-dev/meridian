@@ -153,7 +153,7 @@ impl State {
         self.tell_keyboard_layout();
         if self.super_tap == SuperTap::Tapped {
             self.super_tap = SuperTap::Up;
-            if !self.desktop_out_of_reach() {
+            if !self.desktop_out_of_reach() && !self.input_capture.taken() && !self.picking() {
                 self.toggle_overview();
             }
         }
@@ -190,7 +190,7 @@ impl State {
             Taken::CloseMenus => self.release_menus(time),
             Taken::Overview(keysym, typed) => self.overview_key(keysym, typed),
             Taken::SearchHandoff(keysym, typed) => {
-                self.search_handoff_key(keysym, typed);
+                self.search_handoff_key(keysym, typed, true);
             }
             Taken::Switcher(keysym) => self.switcher_key(keysym),
             Taken::Captured => self.capture_key(code.raw() - 8, true, time),
@@ -208,8 +208,13 @@ impl State {
             .iter()
             .any(|&sym| sym == Keysym::Super_L || sym == Keysym::Super_R);
         self.super_tap = match (pressed, is_super, self.super_tap) {
-            // With the shortcuts given away, the tap is the window's as well.
-            (true, true, _) if self.shortcuts_inhibited() => SuperTap::Up,
+            // With the shortcuts given away, input captured, or picking active,
+            // tapping Super must not open the local overview.
+            (true, true, _)
+                if self.shortcuts_inhibited() || self.input_capture.taken() || self.picking() =>
+            {
+                SuperTap::Up
+            }
             (true, true, _) => SuperTap::Alone,
             (false, true, SuperTap::Alone) => SuperTap::Tapped,
             _ => SuperTap::Up,
@@ -479,6 +484,9 @@ impl State {
         name: &'static str,
         parameter: Option<zbus::zvariant::OwnedValue>,
     ) {
+        if let Some(old) = self.shell_actions.repeat.take() {
+            self.loop_handle.remove(old);
+        }
         let repeat = self.shell.desktop.input.repeat;
         if repeat.rate <= 0 {
             return;
@@ -624,7 +632,7 @@ impl State {
                 if self.overview_active() {
                     self.overview_key(keysym, Some(character));
                 } else if self.search_handoff_active() {
-                    self.search_handoff_key(keysym, Some(character));
+                    self.search_handoff_key(keysym, Some(character), false);
                 }
             }
             return Ok(());
