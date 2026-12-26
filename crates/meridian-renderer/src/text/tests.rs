@@ -424,3 +424,139 @@ fn synthetic_oblique_slants_manrope_and_embolden_thickens_glyph() {
         "emboldened glyph must carry substantially more coverage: bold={bold_cov} vs reg={reg_cov}"
     );
 }
+
+#[test]
+fn color_atlas_caps_single_frame_memory_growth() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let glyphs = Glyphs::default();
+    glyphs.prepare(Hinting::Slight);
+    let whole = Size::from((PAGE, PAGE));
+    let mut allocated = 0;
+    {
+        let mut atlas = glyphs.0.borrow_mut();
+        for _ in 0..20 {
+            if atlas
+                .allocate(&mut gpu.renderer, whole, true)
+                .expect("allocate")
+                .is_some()
+            {
+                allocated += 1;
+            }
+        }
+    }
+    assert!(
+        allocated <= 16,
+        "single-frame color atlas allocations must stop at the byte cap, got {allocated}"
+    );
+    assert!(allocated > 0);
+
+    // Once earlier pages go stale, allocation evicts them and succeeds again.
+    glyphs.prepare(Hinting::Slight);
+    glyphs.prepare(Hinting::Slight);
+    let slot = glyphs
+        .0
+        .borrow_mut()
+        .allocate(&mut gpu.renderer, whole, true)
+        .expect("allocate after eviction");
+    assert!(slot.is_some());
+}
+
+#[test]
+fn foreground_tinted_glyph_reuses_slot_after_sentinel_eviction() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let glyphs = Glyphs::default();
+    let face = test_face();
+    let glyph_id = face.font().charmap().map('H').expect("glyph H").to_u32();
+    let foreground = [0.25_f32, 0.5, 0.75, 1.0];
+    let run = Run {
+        face: &face,
+        ppem: 32.0,
+        stretch: 1.0,
+        skew: 0.0,
+        embolden: false,
+        foreground,
+    };
+
+    glyphs.prepare(Hinting::Slight);
+    let bounds = Rectangle::new((0, -24).into(), (24, 24).into());
+    let base_key = Key {
+        face: face.id,
+        glyph: glyph_id,
+        ppem: (run.ppem * 64.0).round() as u32,
+        stretch: (run.stretch * 256.0).round() as u32,
+        step: 0,
+        skew: 0,
+        embolden: false,
+        tint: [0; 4],
+    };
+    let tinted_key = Key {
+        tint: foreground.map(f32::to_bits),
+        ..base_key
+    };
+    let (original_slot, original_page) = {
+        let mut atlas = glyphs.0.borrow_mut();
+        let slot = atlas
+            .allocate(&mut gpu.renderer, bounds.size, true)
+            .expect("color page")
+            .expect("color slot");
+        let page = atlas
+            .pages
+            .iter()
+            .find(|page| page.id == slot.0)
+            .expect("page exists")
+            .texture
+            .clone();
+        let generation = atlas.generation;
+        atlas.entries.insert(
+            base_key,
+            Entry {
+                bounds: Some(bounds),
+                slot: None,
+                used: generation,
+                color: Some(Tinted::Yes),
+            },
+        );
+        atlas.entries.insert(
+            tinted_key,
+            Entry {
+                bounds: Some(bounds),
+                slot: Some(slot),
+                used: generation,
+                color: Some(Tinted::Yes),
+            },
+        );
+        (slot, page)
+    };
+
+    // Three idle frames evict the untinted sentinel while tinted_key stays resident.
+    glyphs.prepare(Hinting::Slight);
+    glyphs.prepare(Hinting::Slight);
+    glyphs.prepare(Hinting::Slight);
+    assert!(
+        !glyphs.0.borrow().entries.contains_key(&base_key),
+        "untinted sentinel should have been evicted"
+    );
+    assert!(glyphs.0.borrow().entries.contains_key(&tinted_key));
+
+    let (placed, large) = glyphs
+        .place(
+            &mut gpu.renderer,
+            run,
+            [(glyph_id, Point::from((10.0, 40.0)))],
+            Rectangle::from_size((200, 200).into()),
+        )
+        .expect("placed");
+    assert!(large.is_empty());
+    assert_eq!(placed.len(), 1);
+    assert!(placed[0].color);
+    assert!(placed[0].page.same(&original_page));
+    assert_eq!(
+        placed[0].source, original_slot.1,
+        "must reuse the resident tinted slot instead of leaking a new shelf allocation"
+    );
+    let atlas = glyphs.0.borrow();
+    assert_eq!(atlas.painted.len(), 0);
+    assert_eq!(atlas.pending.len(), 0);
+    assert_eq!(atlas.struck.len(), 0);
+    assert_eq!(atlas.entries[&tinted_key].slot, Some(original_slot));
+}

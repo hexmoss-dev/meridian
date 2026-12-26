@@ -393,3 +393,36 @@ fn an_affine_undone_gives_back_its_points() {
         .is_none()
     );
 }
+
+#[test]
+fn oversized_and_deeply_nested_color_glyphs_are_refused() {
+    let face = emoji();
+    assert!(
+        paint(
+            &face,
+            glyph(&face, '😀'),
+            Drawing {
+                ppem: 1200.0,
+                ..AT_64
+            }
+        )
+        .is_none(),
+        "color glyph wider than 1024 px must be refused by paint"
+    );
+
+    let mut nested = vec![fill(vec![0], solid([1.0, 0.0, 0.0, 1.0]))];
+    for _ in 0..10 {
+        nested = vec![Item::Layer {
+            mode: CompositeMode::Multiply,
+            clips: Vec::new(),
+            items: nested,
+            opacity: 1.0,
+        }];
+    }
+    let pixels = drawn(vec![rectangle(0.0, 0.0, 16.0, 16.0)], nested);
+    assert_eq!(
+        at(&pixels, 8, 8),
+        [0; 4],
+        "glyph exceeding composite depth cap must be skipped without allocating scratch levels"
+    );
+}

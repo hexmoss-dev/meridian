@@ -16,6 +16,11 @@ use crate::{
 use super::{Brush, Clip, Item, Kind, LARGEST, MAX_STOPS, Painted};
 
 const SIDE: i32 = 2048;
+// Bounds nested COLR composite scratch levels so a crafted paint tree cannot
+// multiply full-size offscreen RGBA textures in one flush.
+const MAX_LEVELS: usize = 8;
+// Bounds total clip and composite scratch texture VRAM per flush batch.
+const MAX_SCRATCH_BYTES: u64 = 64 << 20;
 
 /// A color glyph to draw: worked out, and where its pixels go in which
 /// texture.
@@ -38,18 +43,20 @@ pub fn draw(
 ) -> Result<(), VulkanError> {
     let mut batch = Batch::new(SIDE);
     for job in jobs {
+        let size = job.painted.bounds.size;
+        if size.w <= 0 || size.h <= 0 || size.w > LARGEST || size.h > LARGEST {
+            tracing::warn!("a color glyph {size:?} large is too much to draw");
+            continue;
+        }
         let mut planned = batch.clone();
         if planned.glyph(job).is_ok() {
             batch = planned;
             continue;
         }
         batch.draw(renderer, rasterizer)?;
-        batch = Batch::new(SIDE.max(job.painted.bounds.size.w));
+        batch = Batch::new(SIDE);
         if batch.glyph(job).is_err() {
-            tracing::warn!(
-                "a colour glyph {:?} large is too much to draw",
-                job.painted.bounds.size
-            );
+            tracing::warn!("a color glyph {size:?} large is too much to draw");
             batch = Batch::new(SIDE);
         }
     }
@@ -140,7 +147,8 @@ impl<'a> Batch<'a> {
     fn glyph(&mut self, job: &Job<'a>) -> Result<(), Full> {
         let painted = job.painted;
         let size = painted.bounds.size;
-        if size.w > self.width {
+        if size.w <= 0 || size.h <= 0 || size.w > LARGEST || size.h > LARGEST || size.w > self.width
+        {
             return Err(Full);
         }
         self.glyphs.push(Target {
@@ -267,6 +275,9 @@ impl<'a> Batch<'a> {
                 .shelves
                 .allocate(region.size)
                 .ok_or(Full)?;
+            if self.scratch_bytes() > MAX_SCRATCH_BYTES {
+                return Err(Full);
+            }
             self.levels[level - 1].clips.push(Pending {
                 lines: moved(&painted.clips[clip].lines, region.loc),
                 size: region.size,
@@ -325,6 +336,9 @@ impl<'a> Batch<'a> {
                     return Ok(());
                 };
                 let at = self.clip_shelves.allocate(region.size).ok_or(Full)?;
+                if self.scratch_bytes() > MAX_SCRATCH_BYTES {
+                    return Err(Full);
+                }
                 self.clips.push(Pending {
                     lines: moved(&painted.clips[clip].lines, region.loc),
                     size: region.size,
@@ -383,17 +397,37 @@ impl<'a> Batch<'a> {
         Ok(())
     }
 
+    fn scratch_bytes(&self) -> u64 {
+        let width = u64::try_from(self.width).unwrap_or(0);
+        let clips = width.saturating_mul(u64::try_from(self.clip_shelves.bottom()).unwrap_or(0));
+        let layers = self
+            .levels
+            .iter()
+            .map(|level| {
+                width
+                    .saturating_mul(u64::try_from(level.shelves.bottom()).unwrap_or(0))
+                    .saturating_mul(4)
+            })
+            .fold(0_u64, u64::saturating_add);
+        clips.saturating_add(layers)
+    }
+
     fn room(
         &mut self,
         level: usize,
         size: Size<i32, Physical>,
     ) -> Result<Point<i32, Physical>, Full> {
+        if level > MAX_LEVELS {
+            return Err(Full);
+        }
         while self.levels.len() < level {
             self.levels.push(Level::new(self.width));
         }
-        let level = &mut self.levels[level - 1];
-        let at = level.shelves.allocate(size).ok_or(Full)?;
-        level.places.push(Rectangle::new(at, size));
+        let at = self.levels[level - 1].shelves.allocate(size).ok_or(Full)?;
+        if self.scratch_bytes() > MAX_SCRATCH_BYTES {
+            return Err(Full);
+        }
+        self.levels[level - 1].places.push(Rectangle::new(at, size));
         Ok(at)
     }
 
