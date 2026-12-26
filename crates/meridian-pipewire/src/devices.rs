@@ -90,6 +90,15 @@ struct AudioEnumState {
     meta_handles: Vec<(Metadata, MetadataListener)>,
 }
 
+fn audio_device_kinds(media_class: &str) -> &'static [AudioDeviceKind] {
+    match media_class {
+        "Audio/Source" | "Audio/Source/Virtual" => &[AudioDeviceKind::Input],
+        "Audio/Sink" | "Audio/Sink/Virtual" => &[AudioDeviceKind::Output],
+        "Audio/Duplex" => &[AudioDeviceKind::Output, AudioDeviceKind::Input],
+        _ => &[],
+    }
+}
+
 fn handle_audio_global(
     registry: &pipewire::registry::RegistryRc,
     global: &pipewire::registry::GlobalObject<&pipewire::spa::utils::dict::DictRef>,
@@ -124,11 +133,12 @@ fn handle_audio_global(
     if global.type_ != ObjectType::Node {
         return;
     }
-    let kind = match props.get("media.class") {
-        Some("Audio/Source" | "Audio/Source/Virtual") => AudioDeviceKind::Input,
-        Some("Audio/Sink" | "Audio/Sink/Virtual") => AudioDeviceKind::Output,
-        _ => return,
+    let Some(kinds) = props.get("media.class").map(audio_device_kinds) else {
+        return;
     };
+    if kinds.is_empty() {
+        return;
+    }
     let Some(name) = props.get("node.name") else {
         return;
     };
@@ -143,14 +153,17 @@ fn handle_audio_global(
     let serial = props
         .get("object.serial")
         .map_or_else(|| global.id.to_string(), str::to_owned);
-    state.borrow_mut().devices.push(AudioDevice {
-        id: global.id,
-        serial,
-        name: name.to_owned(),
-        description,
-        kind,
-        is_default: false,
-    });
+    let mut guard = state.borrow_mut();
+    for &kind in kinds {
+        guard.devices.push(AudioDevice {
+            id: global.id,
+            serial: serial.clone(),
+            name: name.to_owned(),
+            description: description.clone(),
+            kind,
+            is_default: false,
+        });
+    }
 }
 
 fn enumerate_audio_inner() -> Result<Vec<AudioDevice>, PipeWireError> {
