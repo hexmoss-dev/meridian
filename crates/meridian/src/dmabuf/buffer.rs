@@ -2,6 +2,7 @@
 //! Meridian allocated, and the wait for the GPU to finish writing one.
 
 use std::{
+    collections::VecDeque,
     fmt,
     fs::File,
     hash::{Hash, Hasher},
@@ -239,7 +240,9 @@ impl fmt::Debug for WeakDmabuf {
 /// Fires once the GPU work queued on a dmabuf is done.
 pub struct Written {
     dmabuf: Dmabuf,
-    unwritten: Vec<(Generic<PlaneOf>, bool)>,
+    watching: Generic<PlaneOf>,
+    retiring: Option<Generic<PlaneOf>>,
+    remaining: VecDeque<usize>,
 }
 
 struct PlaneOf(Dmabuf, usize);
@@ -253,20 +256,20 @@ impl AsFd for PlaneOf {
 impl Written {
     /// Waits on the planes not written yet; none when all are.
     pub fn new(dmabuf: &Dmabuf) -> Option<Self> {
-        let unwritten: Vec<_> = (0..dmabuf.planes().len())
+        let mut remaining: VecDeque<usize> = (0..dmabuf.planes().len())
             .filter(|&plane| !readable(dmabuf.planes()[plane].fd.as_fd()))
-            .map(|plane| {
-                let watched = Generic::new(
-                    PlaneOf(dmabuf.clone(), plane),
-                    Interest::READ,
-                    Mode::OneShot,
-                );
-                (watched, false)
-            })
             .collect();
-        (!unwritten.is_empty()).then(|| Self {
+        let first = remaining.pop_front()?;
+        let watching = Generic::new(
+            PlaneOf(dmabuf.clone(), first),
+            Interest::READ,
+            Mode::OneShot,
+        );
+        Some(Self {
             dmabuf: dmabuf.clone(),
-            unwritten,
+            watching,
+            retiring: None,
+            remaining,
         })
     }
 }
@@ -286,11 +289,28 @@ impl EventSource for Written {
     where
         F: FnMut((), &mut ()) -> io::Result<()>,
     {
-        // Any plane waking is a reason to look at them all.
-        for (plane, written) in &mut self.unwritten {
-            *written = readable(plane.get_ref().as_fd());
+        if !readable(self.watching.get_ref().as_fd()) {
+            return Ok(PostAction::Reregister);
         }
-        if !self.dmabuf.written() {
+        while let Some(&next) = self.remaining.front() {
+            if readable(self.dmabuf.planes()[next].fd.as_fd()) {
+                self.remaining.pop_front();
+            } else {
+                break;
+            }
+        }
+        let next = self.remaining.pop_front().or_else(|| {
+            (0..self.dmabuf.planes().len())
+                .find(|&plane| !readable(self.dmabuf.planes()[plane].fd.as_fd()))
+        });
+        if let Some(plane) = next {
+            let replacement = Generic::new(
+                PlaneOf(self.dmabuf.clone(), plane),
+                Interest::READ,
+                Mode::OneShot,
+            );
+            let old = std::mem::replace(&mut self.watching, replacement);
+            self.retiring = Some(old);
             return Ok(PostAction::Reregister);
         }
         callback((), &mut ())?;
@@ -298,29 +318,24 @@ impl EventSource for Written {
     }
 
     fn register(&mut self, poll: &mut Poll, tokens: &mut TokenFactory) -> calloop::Result<()> {
-        self.unwritten
-            .iter_mut()
-            .try_for_each(|(plane, _)| plane.register(poll, tokens))
+        self.watching.register(poll, tokens)
     }
 
     fn reregister(&mut self, poll: &mut Poll, tokens: &mut TokenFactory) -> calloop::Result<()> {
-        let mut kept = Vec::with_capacity(self.unwritten.len());
-        for (mut plane, written) in self.unwritten.drain(..) {
-            if written {
-                plane.unregister(poll)?;
-            } else {
-                plane.reregister(poll, tokens)?;
-                kept.push((plane, false));
-            }
+        if let Some(mut old) = self.retiring.take() {
+            old.unregister(poll)?;
+            self.watching.register(poll, tokens)
+        } else {
+            self.watching.reregister(poll, tokens)
         }
-        self.unwritten = kept;
-        Ok(())
     }
 
     fn unregister(&mut self, poll: &mut Poll) -> calloop::Result<()> {
-        self.unwritten
-            .iter_mut()
-            .try_for_each(|(plane, _)| plane.unregister(poll))
+        if let Some(mut old) = self.retiring.take() {
+            old.unregister(poll)
+        } else {
+            self.watching.unregister(poll)
+        }
     }
 }
 
