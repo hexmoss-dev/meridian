@@ -139,12 +139,40 @@ impl Drop for ControlSocket {
     }
 }
 
+const fn peer_decision(peer_uid: u32, own_uid: u32, is_sandboxed: bool) -> bool {
+    peer_uid == own_uid && !is_sandboxed
+}
+
+fn peer_allowed(stream: &UnixStream) -> bool {
+    let Ok(cred) = rustix::net::sockopt::socket_peercred(stream) else {
+        return false;
+    };
+    let peer_uid = cred.uid.as_raw();
+    let own_uid = rustix::process::geteuid().as_raw();
+    let pid = cred.pid.as_raw_nonzero().get().cast_unsigned();
+    peer_decision(peer_uid, own_uid, meridian_desktop::access::sandboxed(pid))
+}
+
 fn accept(
     stream: UnixStream,
     handle: &LoopHandle<'static, State>,
     connections: &Rc<Cell<usize>>,
     screenshots: &Arc<AtomicUsize>,
 ) {
+    accept_with(stream, handle, connections, screenshots, peer_allowed);
+}
+
+fn accept_with(
+    stream: UnixStream,
+    handle: &LoopHandle<'static, State>,
+    connections: &Rc<Cell<usize>>,
+    screenshots: &Arc<AtomicUsize>,
+    allowed: impl FnOnce(&UnixStream) -> bool,
+) {
+    if !allowed(&stream) {
+        warn!("control connection refused: unauthorized peer");
+        return;
+    }
     let Some(connection_slot) = CountedSlot::try_acquire(connections, MAX_CONNECTIONS) else {
         warn!("control connection refused: reached limit of {MAX_CONNECTIONS} connections");
         return;

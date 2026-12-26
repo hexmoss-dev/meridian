@@ -1,4 +1,4 @@
-use std::os::unix::{fs::OpenOptionsExt, net::UnixStream};
+use std::os::unix::net::UnixStream;
 
 use rustix::event::{PollFd, PollFlags, Timespec};
 use serde::{Deserialize, Serialize};
@@ -260,19 +260,25 @@ impl Image {
         path: &std::path::Path,
         compression: png::Compression,
     ) -> anyhow::Result<()> {
-        // What is on the screen is the user's alone.
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        let file = std::io::BufWriter::new(file);
-        let mut encoder = png::Encoder::new(file, self.width, self.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(compression);
-        encoder.write_header()?.write_image_data(&self.pixels)?;
+        let folder = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => std::path::Path::new("."),
+        };
+        // What is on the screen is the user's alone; writing into a private
+        // temporary file and persisting atomically avoids following symlinks
+        // or leaving partial PNGs behind.
+        let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+        {
+            let writer = std::io::BufWriter::new(temp.as_file_mut());
+            let mut encoder = png::Encoder::new(writer, self.width, self.height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(compression);
+            let mut png_writer = encoder.write_header()?;
+            png_writer.write_image_data(&self.pixels)?;
+            png_writer.finish()?;
+        }
+        temp.persist(path)?;
         Ok(())
     }
 }
@@ -320,3 +326,6 @@ impl std::fmt::Debug for Reply {
         f.write_str("Reply")
     }
 }
+
+#[cfg(test)]
+mod tests;
