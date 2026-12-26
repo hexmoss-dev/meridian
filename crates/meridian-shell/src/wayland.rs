@@ -404,7 +404,8 @@ impl Wayland {
             tracing::warn!("window {id} has no compositor identifier to force-close");
             return;
         };
-        meridian_control::tell(&force_close_command(&identifier));
+        let words = force_close_words(&identifier);
+        meridian_control::tell_words(&[words[0].as_str(), words[1].as_str(), words[2].as_str()]);
     }
 
     /// Where the window is shown on one of the shell's surfaces, which is
@@ -681,8 +682,12 @@ fn select_workspace_group<G, O: PartialEq>(
     }
 }
 
-fn force_close_command(identifier: &str) -> String {
-    format!("window\u{1f}kill\u{1f}identifier:{identifier}")
+fn force_close_words(identifier: &str) -> [String; 3] {
+    [
+        "window".to_owned(),
+        "kill".to_owned(),
+        format!("identifier:{identifier}"),
+    ]
 }
 
 #[cfg(test)]

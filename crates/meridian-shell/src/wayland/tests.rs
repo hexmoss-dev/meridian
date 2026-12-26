@@ -3,10 +3,10 @@ use std::os::unix::net::UnixStream;
 use super::*;
 
 #[test]
-fn force_close_command_targets_window_identifier() {
+fn force_close_words_target_window_identifier() {
     assert_eq!(
-        force_close_command("42-ab-cd"),
-        "window\u{1f}kill\u{1f}identifier:42-ab-cd"
+        force_close_words("42-ab-cd"),
+        ["window", "kill", "identifier:42-ab-cd"]
     );
 }
 
