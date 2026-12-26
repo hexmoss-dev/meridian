@@ -116,3 +116,59 @@ fn readiness_fd_transfers_to_event_loop_and_unregisters_cleanly() {
         .expect("dispatch eof");
     assert_eq!(failed_state.1, Some(false));
 }
+
+#[test]
+fn holder_runs_fails_closed_on_fifo_symlink_and_oversized_lock_without_blocking() {
+    let root = tempfile::tempdir().unwrap();
+
+    // Obtain a guaranteed-exited child PID so dead-PID assertions are deterministic.
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let dead_pid = child.id();
+    assert!(child.wait().unwrap().success());
+
+    let dead_lock = root.path().join("dead-lock");
+    fs::write(&dead_lock, format!("{dead_pid:>10}\n")).unwrap();
+    assert!(!holder_runs(&dead_lock), "dead child PID lock is stale");
+
+    let own_lock = root.path().join("own-lock");
+    fs::write(&own_lock, format!("{:>10}\n", std::process::id())).unwrap();
+    assert!(holder_runs(&own_lock), "own PID lock is live");
+
+    let link = root.path().join("link-lock");
+    symlink(&dead_lock, &link).unwrap();
+    assert!(
+        holder_runs(&link),
+        "symlink lock must fail closed without following target"
+    );
+
+    let oversized = root.path().join("oversized-lock");
+    fs::write(&oversized, format!("{}{dead_pid}\n", " ".repeat(128))).unwrap();
+    assert!(
+        holder_runs(&oversized),
+        "oversized lock must fail closed without reading past cap"
+    );
+
+    let fifo = root.path().join("fifo-lock");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
+    let fifo_for_thread = fifo.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = tx.send(holder_runs(&fifo_for_thread));
+    });
+    if let Ok(runs) = rx.recv_timeout(Duration::from_millis(500)) {
+        worker.join().unwrap();
+        assert!(runs, "FIFO lock must fail closed");
+    } else {
+        // Unblock a hung reader on the unfixed path before failing the test.
+        let _ = fs::OpenOptions::new().write(true).open(&fifo);
+        let _ = worker.join();
+        panic!("holder_runs blocked on FIFO");
+    }
+}
