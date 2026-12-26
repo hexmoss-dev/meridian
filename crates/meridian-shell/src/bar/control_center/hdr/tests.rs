@@ -121,6 +121,56 @@ fn hdr_on_single_display_transforms_into_slider_and_icon_toggles_off() {
 }
 
 #[test]
+fn hdr_control_uses_async_config_writer_not_sync_disk_io() {
+    let source = include_str!("../hdr.rs");
+    assert!(
+        !source.contains("hdr_peak::save("),
+        "hdr.rs must not call blocking hdr_peak::save on the shell main loop"
+    );
+    assert!(
+        !source.contains("outputs.keep("),
+        "hdr.rs must not call blocking outputs.keep on the shell main loop"
+    );
+    assert!(
+        !source.contains("outputs.primary()"),
+        "hdr.rs must not call blocking outputs.primary() on the shell main loop"
+    );
+}
+
+#[test]
+fn apply_hdr_peak_and_kept_setups_update_displays_group() {
+    use meridian_config::groups;
+    use meridian_displays::arrangement::{Head, Setup};
+
+    let head = Head {
+        name: "DP-1".to_owned(),
+        make: "Acme".to_owned(),
+        model: "HDR1".to_owned(),
+        enabled: true,
+        hdr: true,
+        ten_bit_capable: true,
+        ten_bit: true,
+        ..Head::default()
+    };
+    let identity = head.identity();
+    let mut displays = groups::Displays::default();
+    displays.set_hdr_peak(&identity, Some(600.0));
+    assert_eq!(displays.hdr_peak.len(), 1);
+    assert!((displays.hdr_peak[0].peak - 600.0).abs() < 1e-6);
+
+    displays.set_hdr_peak(&identity, None);
+    assert_eq!(displays.hdr_peak, Vec::new());
+
+    let setups = [Setup::of(&head)];
+    let layout = setups.iter().map(|setup| setup.kept(true)).collect();
+    displays.save_layout(layout, &[]);
+    assert_eq!(
+        displays.primary_connector(&[head.identity()]).as_deref(),
+        Some("DP-1")
+    );
+}
+
+#[test]
 fn hdr_on_multi_display_exposes_picker_and_press_opens_hdr_page() {
     let mut driver = Driver::with_size(173.0, 52.0, |_| HdrTile {
         on: true,

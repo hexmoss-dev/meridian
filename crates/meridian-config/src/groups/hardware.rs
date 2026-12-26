@@ -400,6 +400,70 @@ impl Displays {
     pub const NIGHT_LIGHT_TEMPERATURES: std::ops::RangeInclusive<u32> = 1700..=6500;
     pub const LAST_HOUR: u32 = 23;
     pub const MAX_LOWEST_BRIGHTNESS: f64 = 0.5;
+
+    /// Sets or clears a display's custom HDR peak brightness entry.
+    pub fn set_hdr_peak(&mut self, identity: &DisplayIdentity, peak: Option<f64>) {
+        self.hdr_peak
+            .retain(|kept| !kept.identity.same_as(identity));
+        if let Some(peak) = peak {
+            self.hdr_peak.push(HdrPeak {
+                identity: identity.clone(),
+                peak,
+            });
+        }
+    }
+
+    /// Replaces the saved layout for the same set of connected displays and
+    /// updates 8-bit hold overrides for displays whose 10-bit state is recorded.
+    pub fn save_layout(&mut self, layout: Vec<KeptDisplay>, ten_bit: &[(DisplayIdentity, bool)]) {
+        let identities: Vec<DisplayIdentity> =
+            layout.iter().map(|kept| kept.identity.clone()).collect();
+        self.layouts
+            .retain(|kept| !same_display_set(&identities, kept));
+        self.layouts.push(layout);
+        for (identity, on) in ten_bit {
+            self.eight_bit.retain(|kept| !kept.same_as(identity));
+            if !on {
+                self.eight_bit.push(identity.clone());
+            }
+        }
+    }
+
+    /// Returns the connector name marked primary in the saved layout matching
+    /// `connected`, if any.
+    #[must_use]
+    pub fn primary_connector(&self, connected: &[DisplayIdentity]) -> Option<String> {
+        let layout = self
+            .layouts
+            .iter()
+            .find(|layout| same_display_set(connected, layout))?;
+        connected
+            .iter()
+            .find(|identity| {
+                let mut alike = layout.iter().filter(|kept| kept.identity.same_as(identity));
+                let Some(first) = alike.next() else {
+                    return false;
+                };
+                let matched = std::iter::once(first)
+                    .chain(alike)
+                    .find(|kept| kept.identity.connector == identity.connector)
+                    .unwrap_or(first);
+                matched.primary
+            })
+            .map(|identity| identity.connector.clone())
+    }
+}
+
+fn same_display_set(connected: &[DisplayIdentity], layout: &[KeptDisplay]) -> bool {
+    layout.len() == connected.len()
+        && connected
+            .iter()
+            .all(|identity| layout.iter().any(|kept| kept.identity.same_as(identity)))
+        && layout.iter().all(|kept| {
+            connected
+                .iter()
+                .any(|identity| kept.identity.same_as(identity))
+        })
 }
 
 impl Default for Displays {

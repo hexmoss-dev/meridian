@@ -9,7 +9,6 @@ use meridian_config::groups::{self, VariableRefreshRate};
 use meridian_displays::{
     arrangement::{self, Head, Setup},
     client::Outputs,
-    hdr_peak,
 };
 use meridian_toolkit::{
     Answer, Sender, Steps, Timer, View, Widget, WidgetInput, alert, combo_row, list_row, section,
@@ -70,6 +69,8 @@ pub enum Change {
 pub enum Message {
     /// The displays changed.
     Changed,
+    /// The Wayland output-management watch ended.
+    Disconnected,
     Change(String, Change),
     Mirror(bool),
     /// The primary display, by its name, or none.
@@ -96,11 +97,12 @@ struct Keeping {
 struct Displays {
     sender: Sender<Shown>,
     outputs: Option<Rc<RefCell<Outputs>>>,
+    primary: Option<String>,
     arrangement: Arrangement,
     can_vary_refresh: HashMap<String, bool>,
     seamless_outputs: Rc<[String]>,
     keeping: Option<Keeping>,
-    _watch: Option<meridian_loop::Source>,
+    watch: Option<meridian_loop::Source>,
 }
 
 pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
@@ -116,19 +118,11 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
         let fd = outputs.borrow().as_fd().try_clone_to_owned();
         fd.and_then(|fd| {
             meridian_loop::readable(fd, move || {
-                let changed = watched.borrow_mut().dispatch();
-                match changed {
-                    Ok(changed) => {
-                        if changed {
-                            sender.send(Shown::Displays(Message::Changed));
-                        }
-                        true
-                    }
-                    Err(error) => {
-                        tracing::warn!("cannot follow the displays: {error}");
-                        false
-                    }
+                let (keep_watching, event) = handle_watch_dispatch(watched.borrow_mut().dispatch());
+                if let Some(message) = event {
+                    sender.send(Shown::Displays(message));
                 }
+                keep_watching
             })
         })
         .inspect_err(|error| tracing::warn!("cannot follow the displays: {error}"))
@@ -137,14 +131,43 @@ pub fn page(sender: &Sender<Shown>) -> Box<dyn Page> {
     let mut displays = Displays {
         sender: sender.clone(),
         outputs,
+        primary: None,
         arrangement: Arrangement::default(),
         can_vary_refresh: HashMap::new(),
         seamless_outputs: Rc::from([]),
         keeping: None,
-        _watch: watch,
+        watch,
     };
     displays.changed();
     Box::new(displays)
+}
+
+fn handle_watch_dispatch(
+    changed: Result<bool, meridian_displays::client::Error>,
+) -> (bool, Option<Message>) {
+    match changed {
+        Ok(true) => (true, Some(Message::Changed)),
+        Ok(false) => (true, None),
+        Err(error) => {
+            tracing::warn!("cannot follow the displays: {error}");
+            (false, Some(Message::Disconnected))
+        }
+    }
+}
+
+fn save_setups_async(setups: &[Setup], primary: Option<&str>) {
+    let layout = setups
+        .iter()
+        .map(|setup| setup.kept(Some(setup.head.name.as_str()) == primary))
+        .collect();
+    let ten_bit: Vec<_> = setups
+        .iter()
+        .filter(|setup| setup.head.ten_bit_capable && !setup.head.hdr)
+        .map(|setup| (setup.head.identity(), setup.head.ten_bit))
+        .collect();
+    config::change::<groups::Displays>(move |displays| {
+        displays.save_layout(layout, &ten_bit);
+    });
 }
 
 fn told(message: Message) -> Shown {
@@ -175,6 +198,12 @@ impl Page for Displays {
         };
         match message {
             Message::Changed => self.changed(),
+            Message::Disconnected => {
+                self.outputs = None;
+                self.primary = None;
+                self.keeping = None;
+                self.watch = None;
+            }
             Message::Change(head, change) => self.change(head, change),
             &Message::Mirror(same) => self.set_mirrored(same),
             Message::Primary(head) => self.choose_primary(head.as_deref()),
@@ -199,8 +228,8 @@ impl Page for Displays {
                 if self.keeping.take().is_some()
                     && let Some(outputs) = &self.outputs
                 {
-                    let outputs = outputs.borrow();
-                    outputs.keep(outputs.primary().as_deref());
+                    let setups = outputs.borrow().setups();
+                    save_setups_async(&setups, self.primary.as_deref());
                 }
             }
             Message::Revert => self.revert(),
@@ -214,10 +243,11 @@ impl Page for Displays {
             ])
             .into();
         };
-        let (heads, setups, primary) = {
+        let (heads, setups) = {
             let outputs = outputs.borrow();
-            (outputs.heads(), outputs.setups(), outputs.primary())
+            (outputs.heads(), outputs.setups())
         };
+        let primary = self.primary.clone();
         let enabled = heads.iter().filter(|head| head.enabled).count();
         let same = arrangement::mirrored(&setups);
         let mut groups: Vec<View<_>> = Vec::new();
@@ -337,10 +367,11 @@ impl Displays {
                 }
             }
         }
-        let (setups, primary) = {
-            let outputs = outputs.borrow();
-            (outputs.setups(), outputs.primary())
-        };
+        let setups = outputs.borrow().setups();
+        let connected: Vec<_> = heads.iter().map(Head::identity).collect();
+        let saved = config::get::<groups::Displays>();
+        let primary = saved.primary_connector(&connected);
+        self.primary.clone_from(&primary);
         self.arrangement.show(setups, primary);
         self.query_seamless();
     }
@@ -673,7 +704,11 @@ impl Displays {
             // Its default peak again is no peak of its own.
             let peak = peak.round();
             let own = (peak - f64::from(default)).abs() >= 1.0;
-            hdr_peak::save(&head.identity(), own.then_some(peak));
+            let identity = head.identity();
+            let own_peak = own.then_some(peak);
+            config::change::<groups::Displays>(move |displays| {
+                displays.set_hdr_peak(&identity, own_peak);
+            });
         }
     }
 
@@ -728,12 +763,11 @@ impl Displays {
         let Some(outputs) = &self.outputs else {
             return;
         };
-        let kept = outputs.borrow().keep(head);
-        if !kept {
-            self.toast(tr!("there-are-no-settings-to-keep"));
-        }
         let setups = outputs.borrow().setups();
-        self.arrangement.show(setups, head.map(ToOwned::to_owned));
+        let primary = head.map(ToOwned::to_owned);
+        self.primary.clone_from(&primary);
+        save_setups_async(&setups, primary.as_deref());
+        self.arrangement.show(setups, primary);
     }
 
     fn toast(&self, text: String) {

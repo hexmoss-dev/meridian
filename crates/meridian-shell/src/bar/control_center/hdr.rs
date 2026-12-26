@@ -6,7 +6,8 @@
 use meridian_locale::tr;
 use std::{cell::RefCell, os::fd::AsFd, rc::Rc};
 
-use meridian_displays::{arrangement::Head, client::Outputs, hdr_peak};
+use meridian_config::groups;
+use meridian_displays::{arrangement::Head, client::Outputs};
 use meridian_toolkit::{Sender, View, WidgetAccess, style::Style};
 
 use super::{
@@ -78,18 +79,35 @@ impl Hdr {
     }
 
     pub(super) fn switch(&self, name: &str) {
-        let mut outputs = self.outputs.borrow_mut();
-        let on = !outputs
-            .heads()
-            .iter()
-            .any(|head| head.name == name && head.hdr);
-        match outputs.set_hdr(name, on) {
-            Ok(true) => {
-                if !outputs.keep(outputs.primary().as_deref()) {
-                    tracing::warn!("there are no settings to keep HDR on {name} in");
-                }
+        let switched = {
+            let mut outputs = self.outputs.borrow_mut();
+            let on = !outputs
+                .heads()
+                .iter()
+                .any(|head| head.name == name && head.hdr);
+            outputs
+                .set_hdr(name, on)
+                .map(|applied| applied.then(|| (outputs.heads(), outputs.setups())))
+        };
+        match switched {
+            Ok(Some((heads, setups))) => {
+                let connected: Vec<_> = heads.iter().map(Head::identity).collect();
+                let saved = crate::config::get::<groups::Displays>();
+                let primary = saved.primary_connector(&connected);
+                let layout = setups
+                    .iter()
+                    .map(|setup| setup.kept(Some(setup.head.name.as_str()) == primary.as_deref()))
+                    .collect();
+                let ten_bit: Vec<_> = setups
+                    .iter()
+                    .filter(|setup| setup.head.ten_bit_capable && !setup.head.hdr)
+                    .map(|setup| (setup.head.identity(), setup.head.ten_bit))
+                    .collect();
+                crate::config::change::<groups::Displays>(move |displays| {
+                    displays.save_layout(layout, &ten_bit);
+                });
             }
-            Ok(false) => tracing::warn!("{name} did not switch HDR"),
+            Ok(None) => tracing::warn!("{name} did not switch HDR"),
             Err(error) => tracing::warn!("cannot switch HDR on {name}: {error}"),
         }
     }
@@ -117,7 +135,11 @@ impl Hdr {
         let default = f64::from(peak.default);
         let peak = peak_at(level, default);
         let own = (peak - default).abs() >= PEAK_STEP;
-        hdr_peak::save(&head.identity(), own.then_some(peak));
+        let identity = head.identity();
+        let own_peak = own.then_some(peak);
+        crate::config::change::<groups::Displays>(move |displays| {
+            displays.set_hdr_peak(&identity, own_peak);
+        });
     }
 }
 

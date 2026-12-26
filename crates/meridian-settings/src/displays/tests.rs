@@ -88,11 +88,12 @@ fn revealing_brightness_scrolls_to_brightness_section_past_display_controls() {
             displays: Displays {
                 sender: sender.clone(),
                 outputs: None,
+                primary: None,
                 arrangement: Arrangement::default(),
                 can_vary_refresh: HashMap::new(),
                 seamless_outputs: Rc::from([]),
                 keeping: None,
-                _watch: None,
+                watch: None,
             },
             sender,
             head,
@@ -124,11 +125,12 @@ fn adaptive_refresh_row_shows_only_for_displays_with_seamless_modes() {
         displays: Displays {
             sender: sender.clone(),
             outputs: None,
+            primary: None,
             arrangement: Arrangement::default(),
             can_vary_refresh: HashMap::new(),
             seamless_outputs: Rc::from([]),
             keeping: None,
-            _watch: None,
+            watch: None,
         },
         sender,
         head: head.clone(),
@@ -138,11 +140,12 @@ fn adaptive_refresh_row_shows_only_for_displays_with_seamless_modes() {
     let mut displays = Displays {
         sender,
         outputs: None,
+        primary: None,
         arrangement: Arrangement::default(),
         can_vary_refresh: HashMap::new(),
         seamless_outputs: Rc::from([]),
         keeping: None,
-        _watch: None,
+        watch: None,
     };
     assert!(displays.vrr_rows(&head, &change).is_empty());
     displays.update(
@@ -155,4 +158,100 @@ fn adaptive_refresh_row_shows_only_for_displays_with_seamless_modes() {
         &told(Message::SeamlessOutputs(Rc::from(["DP-1".to_owned()]))),
     );
     assert!(displays.vrr_rows(&head, &change).is_empty());
+}
+
+#[test]
+fn watch_error_sends_disconnected_and_clears_pending_keep_state() {
+    let (keep_watching, event) = handle_watch_dispatch(Err(meridian_displays::client::Error::Lost));
+    assert!(!keep_watching);
+    assert!(
+        matches!(event, Some(Message::Disconnected)),
+        "watch error must send Message::Disconnected to clear dead Outputs"
+    );
+
+    let mut head = panel(1920, 1080, 0);
+    head.name = "DP-1".to_owned();
+    head.enabled = true;
+    let app = meridian_toolkit::testing::AppDriver::new(|sender| RevealHarness {
+        displays: Displays {
+            sender: sender.clone(),
+            outputs: None,
+            primary: None,
+            arrangement: Arrangement::default(),
+            can_vary_refresh: HashMap::new(),
+            seamless_outputs: Rc::from([]),
+            keeping: None,
+            watch: None,
+        },
+        sender,
+        head,
+        scrolled: Rc::new(std::cell::Cell::new(0.0)),
+    });
+    let sender = app.with(|harness| harness.sender.clone());
+    let mut displays = Displays {
+        sender: sender.clone(),
+        outputs: None,
+        primary: Some("DP-1".to_owned()),
+        arrangement: Arrangement::default(),
+        can_vary_refresh: HashMap::new(),
+        seamless_outputs: Rc::from([]),
+        keeping: Some(Keeping {
+            previous: Vec::new(),
+            seconds: SECONDS_TO_KEEP,
+            _tick: sender.every(Duration::from_secs(1), told(Message::Tick)),
+        }),
+        watch: None,
+    };
+    displays.update(&Ui::default(), &told(Message::Disconnected));
+    assert!(
+        displays.keeping.is_none(),
+        "Message::Disconnected must clear keeping confirmation state"
+    );
+    assert!(
+        displays.primary.is_none(),
+        "Message::Disconnected must clear cached primary display"
+    );
+}
+
+#[test]
+fn persist_helpers_update_hdr_peak_layouts_and_primary() {
+    let mut head = panel(2560, 1440, 0);
+    head.name = "DP-1".to_owned();
+    head.make = "Acme".to_owned();
+    head.model = "Pro".to_owned();
+    head.enabled = true;
+    head.ten_bit_capable = true;
+    head.ten_bit = false;
+    let identity = head.identity();
+    let mut displays = groups::Displays::default();
+    displays.set_hdr_peak(&identity, Some(800.0));
+    assert_eq!(displays.hdr_peak.len(), 1);
+    assert!((displays.hdr_peak[0].peak - 800.0).abs() < 1e-6);
+
+    let setups = [Setup::of(&head)];
+    let layout = setups.iter().map(|setup| setup.kept(true)).collect();
+    let ten_bit = vec![(head.identity(), false)];
+    displays.save_layout(layout, &ten_bit);
+    assert_eq!(displays.eight_bit.len(), 1);
+    assert_eq!(
+        displays.primary_connector(&[head.identity()]).as_deref(),
+        Some("DP-1")
+    );
+}
+
+#[test]
+fn displays_page_uses_async_config_writer_not_sync_disk_io() {
+    let source = include_str!("../displays.rs");
+    assert!(
+        !source.contains("hdr_peak::save("),
+        "displays.rs must not call blocking hdr_peak::save on the UI thread"
+    );
+    assert!(
+        !source.contains(".keep("),
+        "displays.rs must not call blocking outputs.keep on the UI thread"
+    );
+    assert!(
+        !source.contains(".primary()"),
+        "displays.rs must not call blocking outputs.primary() on view/changed"
+    );
 }
