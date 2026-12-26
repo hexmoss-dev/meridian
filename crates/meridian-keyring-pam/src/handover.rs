@@ -4,6 +4,8 @@
 //! waits a bounded time and gives up silently.
 
 use std::{
+    fs::File,
+    io::Read as _,
     os::fd::{AsRawFd, OwnedFd},
     path::{Path, PathBuf},
     thread,
@@ -30,6 +32,9 @@ pub const START: u8 = 4;
 
 const CONNECT_WITHIN: Duration = Duration::from_secs(1);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+// Bounds /proc/<pid>/{status,mountinfo,cgroup} reads; large host mount tables
+// stay well below 1 MiB while capping untrusted or unexpected entries.
+const MAX_PROC_FILE_BYTES: usize = 1024 * 1024;
 
 /// Whose keyring, and where their runtime directory is.
 pub struct User {
@@ -203,15 +208,110 @@ fn recv_byte_within(fd: &OwnedFd, deadline: Instant) -> Option<u8> {
     }
 }
 
-fn exchange(fd: &OwnedFd, expected_uid: Uid, request: &[u8]) -> Option<u8> {
+fn read_proc_file(dir: &OwnedFd, name: &str) -> Option<String> {
+    let fd = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let stat = fstat(&fd).ok()?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::from(fd)
+        .take((MAX_PROC_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_PROC_FILE_BYTES {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn has_child_pid_namespace(status: &str) -> bool {
+    status.lines().any(|line| {
+        line.strip_prefix("NSpid:")
+            .is_some_and(|pids| pids.split_whitespace().count() > 1)
+    })
+}
+
+fn has_flatpak_mount(mountinfo: &str) -> bool {
+    mountinfo
+        .lines()
+        .any(|line| line.split_whitespace().nth(4) == Some("/.flatpak-info"))
+}
+
+fn has_sandbox_cgroup(cgroup: &str) -> bool {
+    cgroup.lines().any(|line| {
+        line.split('/')
+            .any(|segment| segment.starts_with("app-flatpak-") || segment.starts_with("snap."))
+    })
+}
+
+fn sandboxed_at(process: &Path) -> bool {
+    let Ok(dir) = openat(
+        CWD,
+        process,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return true;
+    };
+    let Some(status) = read_proc_file(&dir, "status") else {
+        return true;
+    };
+    if has_child_pid_namespace(&status) {
+        return true;
+    }
+    let Some(mountinfo) = read_proc_file(&dir, "mountinfo") else {
+        return true;
+    };
+    if has_flatpak_mount(&mountinfo) {
+        return true;
+    }
+    let Some(cgroup) = read_proc_file(&dir, "cgroup") else {
+        return true;
+    };
+    if has_sandbox_cgroup(&cgroup) {
+        return true;
+    }
+    matches!(process.join("root").try_exists(), Ok(true))
+        && process
+            .join("root/.flatpak-info")
+            .try_exists()
+            .unwrap_or(true)
+}
+
+fn peer_sandboxed(pid: u32) -> bool {
+    sandboxed_at(&Path::new("/proc").join(pid.to_string()))
+}
+
+fn peer_allowed(expected_uid: Uid, peer_uid: Uid, is_sandboxed: impl FnOnce() -> bool) -> bool {
+    peer_uid == expected_uid && !is_sandboxed()
+}
+
+fn exchange_with(
+    fd: &OwnedFd,
+    expected_uid: Uid,
+    request: &[u8],
+    is_sandboxed: impl FnOnce(u32) -> bool,
+) -> Option<u8> {
     let peer = sockopt::socket_peercred(fd).ok()?;
-    if peer.uid != expected_uid {
+    let pid = u32::try_from(peer.pid.as_raw_nonzero().get()).ok()?;
+    if !peer_allowed(expected_uid, peer.uid, || is_sandboxed(pid)) {
         return None;
     }
     let deadline = Instant::now() + ANSWER_WITHIN;
     send_all_within(fd, request, deadline)
         .then(|| recv_byte_within(fd, deadline))
         .flatten()
+}
+
+fn exchange(fd: &OwnedFd, expected_uid: Uid, request: &[u8]) -> Option<u8> {
+    exchange_with(fd, expected_uid, request, peer_sandboxed)
 }
 
 #[cfg(test)]

@@ -312,3 +312,121 @@ fn hand_over_rejects_symlinked_subdirectories_and_socket() {
         "secret was sent through a symlinked control socket",
     );
 }
+
+fn host_proc_dir() -> tempfile::TempDir {
+    let process = tempfile::tempdir().expect("tempdir creates");
+    std::fs::write(
+        process.path().join("status"),
+        "Name:\tkeyring\nNSpid:\t100\n",
+    )
+    .expect("write status");
+    std::fs::write(
+        process.path().join("mountinfo"),
+        "36 35 98:0 / / rw - ext4 /dev/sda1 rw\n",
+    )
+    .expect("write mountinfo");
+    std::fs::write(
+        process.path().join("cgroup"),
+        "0::/user.slice/user-1000.slice/user@1000.service/session.slice/meridian-keyring.service\n",
+    )
+    .expect("write cgroup");
+    process
+}
+
+#[test]
+fn peer_allowed_requires_matching_uid_and_unsandboxed_peer() {
+    let uid = rustix::process::Uid::from_raw(1000);
+    let other = rustix::process::Uid::from_raw(1001);
+    assert!(super::peer_allowed(uid, uid, || false));
+    assert!(!super::peer_allowed(uid, uid, || true));
+    assert!(!super::peer_allowed(uid, other, || false));
+}
+
+#[test]
+fn exchange_refuses_sandboxed_same_uid_peer() {
+    let directory = tempfile::tempdir().expect("tempdir creates");
+    let uid = rustix::process::geteuid().as_raw();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("runtime permissions set");
+    let socket = super::socket_path(directory.path());
+    std::fs::create_dir_all(socket.parent().expect("socket parent")).expect("socket dir creates");
+    let (heard, listener_thread) = spawn_one_shot_listener(&socket);
+    let request = super::encode(super::UNLOCK, &[b"secret"]);
+    let runtime = super::open_runtime_dir(directory.path(), uid).expect("valid runtime directory");
+    let fd = super::connect_within(
+        &runtime,
+        uid,
+        std::time::Instant::now() + super::CONNECT_WITHIN,
+    )
+    .expect("connects via verified descriptor");
+    let expected = rustix::process::Uid::from_raw(uid);
+    assert_eq!(
+        super::exchange_with(&fd, expected, &request, |_| true),
+        None
+    );
+    drop(fd);
+    listener_thread.join().expect("listener joins");
+    assert!(
+        !heard.load(std::sync::atomic::Ordering::Acquire),
+        "secret bytes were written to a sandboxed same-UID peer"
+    );
+}
+
+#[test]
+fn sandboxed_at_detects_sandboxes_and_fails_closed() {
+    assert!(!super::peer_sandboxed(std::process::id()));
+
+    let process = host_proc_dir();
+    assert!(!super::sandboxed_at(process.path()));
+
+    let child_ns = host_proc_dir();
+    std::fs::write(
+        child_ns.path().join("status"),
+        "Name:\tapp\nNSpid:\t100\t1\n",
+    )
+    .expect("write NSpid");
+    assert!(super::sandboxed_at(child_ns.path()));
+
+    let flatpak_mount = host_proc_dir();
+    std::fs::write(
+        flatpak_mount.path().join("mountinfo"),
+        "38 35 98:0 / /.flatpak-info ro,nosuid,nodev - tmpfs tmpfs rw\n",
+    )
+    .expect("write mountinfo");
+    assert!(super::sandboxed_at(flatpak_mount.path()));
+
+    for scope in [
+        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.example.App-42.scope\n",
+        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/snap.example.app-42.scope\n",
+    ] {
+        let sandbox_cg = host_proc_dir();
+        std::fs::write(sandbox_cg.path().join("cgroup"), scope).expect("write cgroup");
+        assert!(super::sandboxed_at(sandbox_cg.path()));
+    }
+
+    let flatpak_root = host_proc_dir();
+    std::fs::create_dir(flatpak_root.path().join("root")).expect("create root");
+    assert!(!super::sandboxed_at(flatpak_root.path()));
+    std::fs::write(
+        flatpak_root.path().join("root/.flatpak-info"),
+        "[Application]\n",
+    )
+    .expect("write .flatpak-info");
+    assert!(super::sandboxed_at(flatpak_root.path()));
+
+    for missing in ["status", "mountinfo", "cgroup"] {
+        let incomplete = host_proc_dir();
+        std::fs::remove_file(incomplete.path().join(missing)).expect("remove proc file");
+        assert!(super::sandboxed_at(incomplete.path()), "missing {missing}");
+    }
+
+    let oversized = host_proc_dir();
+    std::fs::write(
+        oversized.path().join("mountinfo"),
+        vec![b'x'; super::MAX_PROC_FILE_BYTES + 1],
+    )
+    .expect("write oversized mountinfo");
+    assert!(super::sandboxed_at(oversized.path()));
+
+    assert!(super::sandboxed_at(&process.path().join("gone")));
+}
