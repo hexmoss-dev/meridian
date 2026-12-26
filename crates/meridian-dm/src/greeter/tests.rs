@@ -179,3 +179,199 @@ fn a_line_past_the_limit_is_refused_and_a_fresh_connection_still_works() {
     fresh.ask(&Request::Users);
     assert!(matches!(fresh.hear(), Reply::Users { .. }));
 }
+
+#[test]
+fn unsolicited_answer_before_prompt_is_rejected_and_not_fed_to_next_prompt() {
+    use std::sync::{Arc, Barrier};
+
+    struct DelayedAsk(Arc<Barrier>);
+
+    impl Login for DelayedAsk {
+        type Session = String;
+
+        fn authenticate(
+            &mut self,
+            _: &str,
+            conversation: &mut dyn Conversation,
+        ) -> Result<(), LoginError> {
+            self.0.wait();
+            let answer = conversation
+                .ask("Password:", true)
+                .ok_or_else(|| LoginError::Refused("given up".to_owned()))?;
+            if *answer == "secret" {
+                Ok(())
+            } else {
+                Err(LoginError::Refused(format!(
+                    "got wrong answer: {}",
+                    *answer
+                )))
+            }
+        }
+
+        fn start(&mut self, desktop: &Desktop) -> Result<String, LoginError> {
+            Ok(desktop.exec.clone())
+        }
+    }
+
+    let (mut screen, mdm_stream) = UnixStream::pair().unwrap();
+    screen
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut reader = BufReader::new(screen.try_clone().unwrap());
+    let gate = Arc::new(Barrier::new(2));
+    let worker_gate = Arc::clone(&gate);
+    let offer = Offer {
+        users: vec![User {
+            name: "ada".to_owned(),
+            real_name: None,
+            icon: None,
+            last_session: None,
+        }],
+        desktops: vec![Desktop {
+            id: "meridian".to_owned(),
+            name: "Meridian".to_owned(),
+            exec: "meridian --session".to_owned(),
+            desktop_names: None,
+        }],
+    };
+    let mdm =
+        thread::spawn(move || serve(&mdm_stream, &offer, || DelayedAsk(Arc::clone(&worker_gate))));
+
+    protocol::send(
+        &mut screen,
+        &Request::LogIn {
+            user: "ada".to_owned(),
+        },
+    )
+    .unwrap();
+    // Send Answer while no prompt is active yet.
+    protocol::send(
+        &mut screen,
+        &Request::Answer {
+            text: "prequeued".to_owned(),
+        },
+    )
+    .unwrap();
+    let reply = protocol::receive::<Reply>(&mut reader).unwrap().unwrap();
+    assert!(
+        matches!(reply, Reply::Failed { .. }),
+        "expected Failed for unsolicited Answer before Prompt, got {reply:?}"
+    );
+
+    gate.wait();
+    assert_eq!(
+        protocol::receive::<Reply>(&mut reader).unwrap().unwrap(),
+        Reply::Prompt {
+            text: "Password:".to_owned(),
+            secret: true,
+        }
+    );
+    protocol::send(
+        &mut screen,
+        &Request::Answer {
+            text: "secret".to_owned(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        protocol::receive::<Reply>(&mut reader).unwrap().unwrap(),
+        Reply::Authenticated
+    );
+    screen.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(mdm.join().unwrap().unwrap(), None);
+}
+
+#[test]
+fn failed_start_resets_state_to_idle() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct FailStart(Arc<AtomicUsize>);
+
+    impl Login for FailStart {
+        type Session = String;
+
+        fn authenticate(&mut self, _: &str, _: &mut dyn Conversation) -> Result<(), LoginError> {
+            Ok(())
+        }
+
+        fn start(&mut self, _: &Desktop) -> Result<String, LoginError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(LoginError::Refused("boom".to_owned()))
+        }
+    }
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let worker_starts = Arc::clone(&starts);
+    let (mut screen, mdm_stream) = UnixStream::pair().unwrap();
+    screen
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut reader = BufReader::new(screen.try_clone().unwrap());
+    let offer = Offer {
+        users: vec![User {
+            name: "ada".to_owned(),
+            real_name: None,
+            icon: None,
+            last_session: None,
+        }],
+        desktops: vec![Desktop {
+            id: "meridian".to_owned(),
+            name: "Meridian".to_owned(),
+            exec: "meridian --session".to_owned(),
+            desktop_names: None,
+        }],
+    };
+    let mdm = thread::spawn(move || {
+        serve(&mdm_stream, &offer, || {
+            FailStart(Arc::clone(&worker_starts))
+        })
+    });
+
+    protocol::send(
+        &mut screen,
+        &Request::LogIn {
+            user: "ada".to_owned(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        protocol::receive::<Reply>(&mut reader).unwrap().unwrap(),
+        Reply::Authenticated
+    );
+    protocol::send(
+        &mut screen,
+        &Request::Start {
+            session: "meridian".to_owned(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        protocol::receive::<Reply>(&mut reader).unwrap().unwrap(),
+        Reply::Failed {
+            text: "boom".to_owned(),
+        }
+    );
+    protocol::send(
+        &mut screen,
+        &Request::Start {
+            session: "meridian".to_owned(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        protocol::receive::<Reply>(&mut reader).unwrap().unwrap(),
+        Reply::Failed {
+            text: "no one is logged in".to_owned(),
+        }
+    );
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "second Start should not invoke start() after state reset to Idle"
+    );
+    screen.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(mdm.join().unwrap().unwrap(), None);
+}

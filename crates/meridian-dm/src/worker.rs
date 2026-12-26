@@ -6,13 +6,16 @@
 
 use std::{
     ffi::{CStr, CString},
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io::{self, BufReader, Write},
     os::{
-        fd::AsFd,
-        unix::{fs::OpenOptionsExt, process::CommandExt},
+        fd::{AsFd, AsRawFd, BorrowedFd},
+        unix::{
+            fs::{OpenOptionsExt, PermissionsExt},
+            process::CommandExt,
+        },
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, ExitCode, ExitStatus, Stdio},
     sync::{Arc, Mutex, PoisonError},
     thread,
@@ -34,12 +37,65 @@ use crate::{
 /// Where a session's programs are looked for, before its login shell's
 /// profile says otherwise.
 const PATH: &str = "/usr/local/bin:/usr/bin";
-// Grace period for PAM modules to release hardware on SIGTERM before SIGKILL.
+// Grace period for PAM modules to release hardware on EOF or SIGTERM before SIGKILL.
 const CANCEL_GRACE: Duration = Duration::from_millis(200);
 // Bounds `getpwnam_r` ERANGE growth on systems with unusually long passwd records.
 const MAX_PASSWD_BUFFER: usize = 256 * 1024;
 // Marks descriptors close-on-exec so Rust's pre_exec error pipe stays open until exec.
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+// Force-steals the controlling terminal as root when a lingering prior session
+// still holds the VT.
+const TIOCSCTTY_STEAL: libc::c_int = 1;
+// Matches Linux NGROUPS_MAX so a misbehaving NSS backend cannot loop
+// getgrouplist unboundedly.
+const MAX_GROUPS: libc::c_int = 65_536;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkerReply {
+    Prompt { text: String, secret: bool },
+    Message { text: String, error: bool },
+    Authenticated,
+    AuthenticatedAs { user: String },
+    Refused { text: String },
+    Started,
+    Failed { text: String },
+}
+
+impl WorkerReply {
+    fn into_reply(self) -> Reply {
+        match self {
+            Self::Prompt { text, secret } => Reply::Prompt { text, secret },
+            Self::Message { text, error } => Reply::Message { text, error },
+            Self::Authenticated | Self::AuthenticatedAs { .. } => Reply::Authenticated,
+            Self::Refused { text } => Reply::Refused { text },
+            Self::Started => Reply::Started,
+            Self::Failed { text } => Reply::Failed { text },
+        }
+    }
+}
+
+struct TtyRestore {
+    path: PathBuf,
+    gid: libc::gid_t,
+}
+
+impl TtyRestore {
+    fn new(vt: u32) -> Self {
+        Self {
+            path: PathBuf::from(format!("/dev/tty{vt}")),
+            gid: users::tty_gid().unwrap_or(0),
+        }
+    }
+}
+
+impl Drop for TtyRestore {
+    fn drop(&mut self) {
+        if let Err(error) = restore_tty_path(&self.path, 0, self.gid) {
+            tracing::warn!("cannot restore {}: {error}", self.path.display());
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 enum WorkError {
@@ -147,13 +203,16 @@ fn work(seat: &Seat, user: &str) -> Result<ExitStatus, WorkError> {
     pam.set_env("XDG_SESSION_CLASS", &seat.class)?;
     if let Err(source) = pam.authenticate() {
         let text = greeter_text(&source);
-        report(&Reply::Refused { text });
+        report(&WorkerReply::Refused { text });
         return Err(WorkError::Refused {
             user: user.to_owned(),
             source,
         });
     }
-    report(&Reply::Authenticated);
+    let resolved = pam.user().unwrap_or_else(|| user.to_owned());
+    report(&WorkerReply::AuthenticatedAs {
+        user: resolved.clone(),
+    });
     let Some(Order::Start {
         command,
         environment,
@@ -161,14 +220,14 @@ fn work(seat: &Seat, user: &str) -> Result<ExitStatus, WorkError> {
     else {
         return Err(WorkError::NoSession);
     };
-    let user = pam.user().unwrap_or_else(|| user.to_owned());
+    let user = pam.user().unwrap_or(resolved);
     let account = match prepare(&mut pam, &user, &environment) {
         Ok(account) => {
-            report(&Reply::Started);
+            report(&WorkerReply::Started);
             account
         }
         Err(error) => {
-            report(&Reply::Failed {
+            report(&WorkerReply::Failed {
                 text: error.to_string(),
             });
             return Err(error);
@@ -180,6 +239,7 @@ fn work(seat: &Seat, user: &str) -> Result<ExitStatus, WorkError> {
         return Err(WorkError::NotLetGo);
     };
     pam.open_session()?;
+    let _tty_restore = seat.vt.map(TtyRestore::new);
     let mut session = spawn(&account, &command, pam.environment(), seat.vt).map_err(|source| {
         WorkError::Start {
             command: command.clone(),
@@ -210,6 +270,66 @@ fn prepare(
         pam.set_env(name, value)?;
     }
     Ok(account)
+}
+
+#[expect(
+    unsafe_code,
+    reason = "setting TTY ownership and mode uses fchown and fchmod"
+)]
+fn prepare_tty_fd(fd: BorrowedFd<'_>, uid: libc::uid_t, gid: libc::gid_t) -> io::Result<()> {
+    // SAFETY: `fd` is a valid open descriptor for the duration of the call.
+    unsafe {
+        if libc::fchown(fd.as_raw_fd(), uid, gid) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if libc::fchmod(fd.as_raw_fd(), 0o600) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn restore_tty_path(path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> io::Result<()> {
+    std::os::unix::fs::chown(path, Some(uid), Some(gid))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o620))
+}
+
+#[expect(
+    unsafe_code,
+    reason = "controlling TTY handover runs async-signal-safe syscalls between fork and exec"
+)]
+unsafe fn claim_controlling_tty(tty_path: &CStr) -> io::Result<()> {
+    // SAFETY: async-signal-safe ioctl/signal/vhangup/open/dup2/close on pre-allocated tty_path.
+    unsafe {
+        if libc::ioctl(0, libc::TIOCSCTTY, TIOCSCTTY_STEAL) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        if libc::vhangup() == 0 {
+            let reopened = libc::open(tty_path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+            if reopened < 0 {
+                let error = io::Error::last_os_error();
+                libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                return Err(error);
+            }
+            if reopened != 0 {
+                if libc::dup2(reopened, 0) < 0 {
+                    let error = io::Error::last_os_error();
+                    libc::close(reopened);
+                    libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                    return Err(error);
+                }
+                libc::close(reopened);
+            }
+            if libc::ioctl(0, libc::TIOCSCTTY, TIOCSCTTY_STEAL) < 0 {
+                let error = io::Error::last_os_error();
+                libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                return Err(error);
+            }
+        }
+        libc::signal(libc::SIGHUP, libc::SIG_DFL);
+        Ok(())
+    }
 }
 
 #[expect(
@@ -252,7 +372,7 @@ fn configure_shell(
     command: &str,
     environment: Vec<(String, String)>,
     vt: Option<u32>,
-) -> io::Result<(Command, bool)> {
+) -> io::Result<(Command, Option<CString>)> {
     let mut shell = if users::is_login_shell(&account.shell) {
         let mut shell = Command::new(&account.shell);
         shell.arg("-l");
@@ -265,25 +385,21 @@ fn configure_shell(
         .arg(format!("exec {command}"))
         .env_clear()
         .envs(environment);
-    let terminal = match vt {
-        Some(vt) => Some(
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(libc::O_NOCTTY)
-                .open(format!("/dev/tty{vt}"))?,
-        ),
-        None => None,
+    let tty_path = if let Some(vt) = vt {
+        let path = format!("/dev/tty{vt}");
+        let terminal = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(&path)?;
+        let tty_gid = users::tty_gid().unwrap_or(account.gid);
+        prepare_tty_fd(terminal.as_fd(), account.uid, tty_gid)?;
+        shell.stdin(Stdio::from(terminal));
+        CString::new(path).ok()
+    } else {
+        shell.stdin(Stdio::null());
+        None
     };
-    let controlling = terminal.is_some();
-    match terminal {
-        Some(terminal) => {
-            shell.stdin(Stdio::from(terminal));
-        }
-        None => {
-            shell.stdin(Stdio::null());
-        }
-    }
     // Standard output is the worker's to mdm; what the session prints goes
     // to the log with its errors.
     shell.stdout(Stdio::from(io::stderr().as_fd().try_clone_to_owned()?));
@@ -291,7 +407,7 @@ fn configure_shell(
     unsafe {
         shell.pre_exec(close_extra_fds);
     }
-    Ok((shell, controlling))
+    Ok((shell, tty_path))
 }
 
 #[expect(
@@ -304,7 +420,7 @@ fn spawn(
     environment: Vec<(String, String)>,
     vt: Option<u32>,
 ) -> io::Result<Child> {
-    let (mut shell, controlling) = configure_shell(account, command, environment, vt)?;
+    let (mut shell, tty_path) = configure_shell(account, command, environment, vt)?;
     let (uid, gid, groups) = (account.uid, account.gid, account.groups.clone());
     let home = CString::new(account.home.as_str()).ok();
     // SAFETY: only calls that are safe between fork and exec.
@@ -313,8 +429,8 @@ fn spawn(
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
-            if controlling && libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
-                return Err(io::Error::last_os_error());
+            if let Some(tty_path) = tty_path.as_deref() {
+                claim_controlling_tty(tty_path)?;
             }
             if libc::setgroups(groups.len(), groups.as_ptr()) < 0
                 || libc::setgid(gid) < 0
@@ -421,7 +537,7 @@ fn groups(name: &CStr, gid: libc::gid_t) -> Vec<libc::gid_t> {
             groups.truncate(usize::try_from(count).unwrap_or_default());
             return groups;
         }
-        if count <= wanted {
+        if count <= wanted || count > MAX_GROUPS {
             return vec![gid];
         }
     }
@@ -431,7 +547,7 @@ struct Parent;
 
 impl Conversation for Parent {
     fn ask(&mut self, text: &str, secret: bool) -> Option<Zeroizing<String>> {
-        report(&Reply::Prompt {
+        report(&WorkerReply::Prompt {
             text: text.to_owned(),
             secret,
         });
@@ -442,14 +558,14 @@ impl Conversation for Parent {
     }
 
     fn tell(&mut self, text: &str, error: bool) {
-        report(&Reply::Message {
+        report(&WorkerReply::Message {
             text: text.to_owned(),
             error,
         });
     }
 }
 
-fn report(reply: &Reply) {
+fn report(reply: &WorkerReply) {
     let _ = protocol::send(&mut io::stdout().lock(), reply);
 }
 
@@ -459,7 +575,7 @@ fn order() -> Option<Order> {
 
 struct Worker {
     child: Arc<Mutex<Child>>,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
 }
 
@@ -476,23 +592,37 @@ impl Worker {
         };
         Ok(Self {
             child: Arc::new(Mutex::new(child)),
-            input,
+            input: Some(input),
             output: BufReader::new(output),
         })
     }
 
     fn order(&mut self, order: &Order) -> Result<(), LoginError> {
-        protocol::send(&mut self.input, order)
-            .and_then(|()| self.input.flush())
+        let input = self.input.as_mut().ok_or(LoginError::Ended)?;
+        protocol::send(input, order)
+            .and_then(|()| input.flush())
             .map_err(LoginError::Lost)
     }
 
-    fn hear(&mut self) -> Result<Reply, LoginError> {
+    fn hear(&mut self) -> Result<WorkerReply, LoginError> {
         match protocol::receive(&mut self.output) {
             Ok(Some(reply)) => Ok(reply),
             Ok(None) => Err(LoginError::Ended),
             Err(error) => Err(LoginError::Lost(error)),
         }
+    }
+}
+
+fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -502,12 +632,8 @@ fn terminate_child(child: &Mutex<Child>) {
         return;
     }
     let _ = kill_process(Pid::from_child(&child), Signal::TERM);
-    let deadline = Instant::now() + CANCEL_GRACE;
-    while Instant::now() < deadline {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        thread::sleep(Duration::from_millis(10));
+    if matches!(wait_for_exit(&mut child, CANCEL_GRACE), Ok(Some(_))) {
+        return;
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -515,20 +641,24 @@ fn terminate_child(child: &Mutex<Child>) {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(child.try_wait(), Ok(None)) {
-            let _ = child.kill();
-            let _ = child.wait();
+        drop(self.input.take());
+        let exited = {
+            let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+            matches!(wait_for_exit(&mut child, CANCEL_GRACE), Ok(Some(_)))
+        };
+        if !exited {
+            terminate_child(&self.child);
         }
     }
 }
 
 /// A login in a worker started from `program`, which is mdm.
 pub struct WorkerLogin {
-    program: std::path::PathBuf,
+    program: PathBuf,
     seat: Seat,
     login_vt: Option<u32>,
     worker: Option<Worker>,
+    authenticated_user: Option<String>,
 }
 
 impl WorkerLogin {
@@ -538,6 +668,7 @@ impl WorkerLogin {
             seat,
             login_vt: None,
             worker: None,
+            authenticated_user: None,
         }
     }
 
@@ -546,6 +677,11 @@ impl WorkerLogin {
     pub fn with_login_screen_on(mut self, vt: u32) -> Self {
         self.login_vt = Some(vt);
         self
+    }
+
+    /// The account name resolved by PAM for the authenticated worker, if any.
+    pub fn authenticated_user(&self) -> Option<&str> {
+        self.authenticated_user.as_deref()
     }
 
     /// Opens the session of the user authenticated, to run `command` with
@@ -559,17 +695,18 @@ impl WorkerLogin {
         environment: Vec<(String, String)>,
     ) -> Result<Session, LoginError> {
         let mut worker = self.worker.take().ok_or(LoginError::NoOneLoggedIn)?;
+        self.authenticated_user = None;
         worker.order(&Order::Start {
             command: command.to_owned(),
             environment,
         })?;
         match worker.hear()? {
-            Reply::Started => Ok(Session {
+            WorkerReply::Started => Ok(Session {
                 worker,
                 vt: self.seat.vt,
             }),
-            Reply::Failed { text } => Err(LoginError::Refused(text)),
-            other => Err(LoginError::Unexpected(other)),
+            WorkerReply::Failed { text } => Err(LoginError::Refused(text)),
+            other => Err(LoginError::Unexpected(other.into_reply())),
         }
     }
 }
@@ -582,12 +719,14 @@ impl Login for WorkerLogin {
         user: &str,
         conversation: &mut dyn Conversation,
     ) -> Result<(), LoginError> {
+        self.worker = None;
+        self.authenticated_user = None;
         let mut worker = Worker::spawn(&self.program, &self.seat, user)?;
         let cancel_child = Arc::clone(&worker.child);
         conversation.on_cancel(Box::new(move || terminate_child(&cancel_child)));
         loop {
             match worker.hear()? {
-                Reply::Prompt { text, secret } => {
+                WorkerReply::Prompt { text, secret } => {
                     let answer = conversation.ask(&text, secret);
                     let text = answer.as_ref().map(|answer| answer.as_str().to_owned());
                     let mut order = Order::Answer { text };
@@ -597,15 +736,23 @@ impl Login for WorkerLogin {
                     }
                     sent?;
                 }
-                Reply::Message { text, error } => conversation.tell(&text, error),
-                Reply::Authenticated => {
+                WorkerReply::Message { text, error } => conversation.tell(&text, error),
+                WorkerReply::Authenticated => {
+                    self.authenticated_user = Some(user.to_owned());
                     self.worker = Some(worker);
                     return Ok(());
                 }
-                Reply::Refused { text } | Reply::Failed { text } => {
+                WorkerReply::AuthenticatedAs { user: resolved } => {
+                    self.authenticated_user = Some(resolved);
+                    self.worker = Some(worker);
+                    return Ok(());
+                }
+                WorkerReply::Refused { text } | WorkerReply::Failed { text } => {
                     return Err(LoginError::Refused(text));
                 }
-                other => return Err(LoginError::Unexpected(other)),
+                other @ WorkerReply::Started => {
+                    return Err(LoginError::Unexpected(other.into_reply()));
+                }
             }
         }
     }
@@ -658,6 +805,12 @@ impl Session {
         )
     }
 
+    /// Terminates the worker with `SIGTERM`, falling back to `SIGKILL`.
+    pub fn terminate(&mut self) {
+        drop(self.worker.input.take());
+        terminate_child(&self.worker.child);
+    }
+
     /// Waits for the session to end, which closes it.
     ///
     /// # Errors
@@ -668,6 +821,29 @@ impl Session {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .wait()
+    }
+
+    /// Waits up to `timeout` for the session to end, then terminates it with
+    /// `SIGTERM` and `SIGKILL`.
+    ///
+    /// # Errors
+    /// When the worker cannot be waited for.
+    pub fn wait_timeout(mut self, timeout: Duration) -> io::Result<ExitStatus> {
+        drop(self.worker.input.take());
+        let mut child = self
+            .worker
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(status) = wait_for_exit(&mut child, timeout)? {
+            return Ok(status);
+        }
+        let _ = kill_process(Pid::from_child(&child), Signal::TERM);
+        if let Some(status) = wait_for_exit(&mut child, CANCEL_GRACE)? {
+            return Ok(status);
+        }
+        let _ = child.kill();
+        child.wait()
     }
 }
 

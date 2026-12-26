@@ -491,19 +491,20 @@ fn serve_with_gate(
                 reject(&stream, "sandboxed callers may not use PINs".to_owned());
                 continue;
             }
-            let Some(user) = person(uid) else {
-                reject(&stream, format!("{uid} is no one who logs in here"));
-                continue;
-            };
             let Some(guard) = Slots::acquire(&slots, uid) else {
                 reject(&stream, "too many concurrent PIN requests".to_owned());
                 continue;
             };
+            let lookup_person = &person;
             let check_password = &password_right;
             let spawned = thread::Builder::new()
                 .name("pin-request".to_owned())
                 .spawn_scoped(scope, move || {
                     let _slot = guard;
+                    let Some(user) = lookup_person(uid) else {
+                        reject(&stream, format!("{uid} is no one who logs in here"));
+                        return;
+                    };
                     if let Err(error) = answer_one(&stream, pins, uid, &user, check_password) {
                         tracing::debug!("a PIN request went unanswered: {error}");
                     }
@@ -584,8 +585,8 @@ pub fn verify(arguments: &[String]) -> ExitCode {
     {
         return ExitCode::FAILURE;
     }
-    let checked =
-        Pam::start(SERVICE, user, Box::new(Answering(password))).and_then(|mut pam| pam.verify());
+    let checked = Pam::start(SERVICE, user, Box::new(Answering(Some(password))))
+        .and_then(|mut pam| pam.verify());
     match checked {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -595,11 +596,11 @@ pub fn verify(arguments: &[String]) -> ExitCode {
     }
 }
 
-struct Answering(Zeroizing<String>);
+struct Answering(Option<Zeroizing<String>>);
 
 impl Conversation for Answering {
     fn ask(&mut self, _: &str, secret: bool) -> Option<Zeroizing<String>> {
-        secret.then(|| self.0.clone())
+        secret.then(|| self.0.take()).flatten()
     }
 
     fn tell(&mut self, text: &str, _: bool) {

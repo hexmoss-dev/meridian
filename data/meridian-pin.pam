@@ -1,4 +1,11 @@
 #%PAM-1.0
 # mdm checks a person's password with this before it sets, changes or
 # removes their PIN, or lets it be tried again after too many wrong ones.
-auth substack login
+# Uses password modules directly so non-interactive verification never blocks
+# on biometric modules such as pam_fprintd from interactive login stacks.
+-auth optional   pam_faildelay.so delay=2000000
+-auth sufficient pam_systemd_home.so
+auth  sufficient pam_unix.so try_first_pass
+-auth sufficient pam_sss.so use_first_pass
+-auth sufficient pam_krb5.so use_first_pass
+auth  required   pam_deny.so

@@ -53,3 +53,41 @@ fn an_account_keeps_its_ids_home_and_shell() {
         (1000, 1000, "/home/ada", "/bin/zsh")
     );
 }
+
+#[test]
+fn people_from_accounts_deduplicates_duplicate_nss_entries() {
+    let entries = vec![
+        Account {
+            name: "ada".to_owned(),
+            uid: 1000,
+            gid: 1000,
+            real_name: Some("Ada".to_owned()),
+            home: "/home/ada".to_owned(),
+            shell: "/bin/bash".to_owned(),
+        },
+        Account {
+            name: "ada".to_owned(),
+            uid: 1000,
+            gid: 1000,
+            real_name: Some("Ada Duplicate".to_owned()),
+            home: "/home/ada".to_owned(),
+            shell: "/bin/bash".to_owned(),
+        },
+    ];
+    let users = people_from_accounts(entries, (1000, 60000), |_| None);
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].real_name.as_deref(), Some("Ada"));
+}
+
+#[test]
+fn nss_lookup_finds_current_user_by_uid_and_name() {
+    let uid = rustix::process::getuid().as_raw();
+    let by_uid = system_account_by_uid(uid).expect("current uid exists in NSS");
+    assert_eq!(by_uid.uid, uid);
+    let by_name = system_account_by_name(&by_uid.name).expect("current name exists in NSS");
+    assert_eq!(by_name.uid, uid);
+    assert!(
+        system_accounts().iter().any(|account| account.uid == uid),
+        "system_accounts includes current uid {uid}"
+    );
+}
