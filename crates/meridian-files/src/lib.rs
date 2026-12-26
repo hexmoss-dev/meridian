@@ -4,6 +4,7 @@
 
 use std::{ffi::OsString, os::unix::ffi::OsStringExt as _, path::PathBuf};
 
+pub mod read;
 pub mod size;
 pub mod thumbnail;
 pub mod trash;
@@ -11,6 +12,7 @@ pub mod user;
 pub mod watch;
 pub mod write;
 
+pub use read::{read_bounded, read_text_bounded};
 pub use watch::Watch;
 pub use write::{Mode, WriteOptions, copy_whole, write_whole};
 
