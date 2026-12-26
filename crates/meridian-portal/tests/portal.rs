@@ -1185,6 +1185,144 @@ mod inhibit {
             "closed monitor must not emit StateChanged"
         );
     }
+
+    #[test]
+    fn inhibit_rejects_zero_flags_and_caps_strings() {
+        const LOGIND_XML: &str = r#"<node><interface name="org.freedesktop.login1.Manager">
+          <method name="Inhibit">
+            <arg type="s" direction="in"/><arg type="s" direction="in"/>
+            <arg type="s" direction="in"/><arg type="s" direction="in"/>
+            <arg type="h" direction="out"/>
+          </method>
+        </interface></node>"#;
+
+        let session = Session::builder().system_bus().start();
+        let logind = Service::builder("org.freedesktop.login1")
+            .object("/org/freedesktop/login1", LOGIND_XML, |_call| {
+                let (reader, writer) = rustix::pipe::pipe().unwrap();
+                std::mem::forget(reader);
+                Ok(Reply::with((zbus::zvariant::OwnedFd::from(writer),)))
+            })
+            .start(session.system_bus().address());
+        let portal = Portal::start_in(session);
+
+        let bad_req = format!("{OBJECT}/request/test/inhibit_zero");
+        let reply = portal
+            .call(
+                "Inhibit",
+                "Inhibit",
+                (
+                    object_path(&bad_req),
+                    "org.example.App".to_owned(),
+                    String::new(),
+                    0u32,
+                    Props::new(),
+                ),
+            )
+            .recv_timeout(PATIENCE)
+            .unwrap();
+        assert!(
+            matches!(
+                reply,
+                Err(zbus::Error::MethodError(ref name, _, _))
+                    if name.as_str() == "org.freedesktop.DBus.Error.InvalidArgs"
+            ),
+            "flags == 0 must fail with InvalidArgs, got {reply:?}"
+        );
+
+        let long_req = format!("{OBJECT}/request/test/inhibit_long");
+        let reply = portal
+            .call(
+                "Inhibit",
+                "Inhibit",
+                (
+                    object_path(&long_req),
+                    "a".repeat(600),
+                    String::new(),
+                    4u32,
+                    Props::from([("reason".to_owned(), value("r".repeat(600)))]),
+                ),
+            )
+            .recv_timeout(PATIENCE)
+            .unwrap();
+        assert!(reply.is_ok(), "suspend inhibit failed: {reply:?}");
+        wait_until("logind received capped suspend inhibit", || {
+            !logind.calls_to("Inhibit").is_empty()
+        });
+        let (_, who, reason, _): (String, String, String, String) =
+            logind.calls_to("Inhibit")[0].args();
+        assert!(who.len() <= 256, "who exceeded cap: {}", who.len());
+        assert!(reason.len() <= 256, "reason exceeded cap: {}", reason.len());
+        let _ = portal
+            .call_at(&long_req, "Request", "Close", ())
+            .recv_timeout(PATIENCE)
+            .unwrap();
+    }
+
+    #[test]
+    fn multiple_monitors_share_one_screensaver_watcher() {
+        const SCREENSAVER_XML: &str = r#"<node><interface name="org.freedesktop.ScreenSaver">
+          <method name="GetActive"><arg type="b" direction="out"/></method>
+          <signal name="ActiveChanged"><arg type="b"/></signal>
+        </interface></node>"#;
+
+        let session = Session::builder().system_bus().start();
+        let screensaver = Service::builder("org.freedesktop.ScreenSaver")
+            .object("/org/freedesktop/ScreenSaver", SCREENSAVER_XML, |_call| {
+                Ok(Reply::with((false,)))
+            })
+            .start(session.session_bus().address());
+        let portal = Portal::start_in(session);
+
+        let states = SignalLog::subscribe(
+            &portal.connection,
+            Some(BACKEND),
+            "org.freedesktop.impl.portal.Inhibit",
+            Some("StateChanged"),
+            Some(OBJECT),
+        );
+        let sessions: Vec<String> = (0..4)
+            .map(|idx| format!("{OBJECT}/session/test/shared_mon_{idx}"))
+            .collect();
+        for (idx, session_path) in sessions.iter().enumerate() {
+            let req_path = format!("{OBJECT}/request/test/shared_mon_{idx}");
+            let reply = portal
+                .call(
+                    "Inhibit",
+                    "CreateMonitor",
+                    (
+                        object_path(&req_path),
+                        object_path(session_path),
+                        "org.example.App".to_owned(),
+                        String::new(),
+                    ),
+                )
+                .recv_timeout(PATIENCE)
+                .unwrap();
+            assert!(reply.is_ok(), "CreateMonitor {idx} failed: {reply:?}");
+        }
+        for session_path in &sessions {
+            wait_until("initial state emitted for monitor", || {
+                monitor_states(&states, session_path).last().copied() == Some((false, 1))
+            });
+        }
+        assert_eq!(
+            screensaver.calls_to("GetActive").len(),
+            1,
+            "multiple monitors must share one ScreenSaver watcher"
+        );
+        screensaver.emit(
+            "/org/freedesktop/ScreenSaver",
+            "org.freedesktop.ScreenSaver",
+            "ActiveChanged",
+            &(true,),
+        );
+        for session_path in &sessions {
+            wait_until("shared broadcast delivered to monitor", || {
+                monitor_states(&states, session_path).last().copied() == Some((true, 1))
+            });
+        }
+    }
 }
 
 mod authorization {

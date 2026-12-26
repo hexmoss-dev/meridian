@@ -4,8 +4,10 @@ use meridian_loop::bus::error;
 use crate::portal::{self, Properties};
 
 use super::{
-    Asked, ConflictSource, Held, MAX_SESSIONS, Proposed, accelerator_of, accelerators_match,
-    asked_of, propose_shortcuts, question_shortcuts, sync_held_accelerators, validate_create,
+    CONFIGURE_COOLDOWN, ConflictSource, Held, MAX_SESSIONS, Proposed, allow_configure,
+    propose_shortcuts, question_shortcuts, sync_held_accelerators,
+    triggers::{Asked, accelerator_of, accelerators_match, asked_of},
+    validate_create,
 };
 
 fn asked(id: &str, description: &str, trigger: &str) -> Asked {
@@ -406,7 +408,6 @@ fn validate_create_enforces_max_sessions_and_duplicate_paths() {
         .expect_err("duplicate path must return InvalidArgs");
     assert_eq!(kind, error::INVALID_ARGS);
 }
-
 #[test]
 fn close_session_clears_held_shortcuts_immediately() {
     let cancel_bind = std::cell::RefCell::new(Vec::new());
@@ -421,4 +422,13 @@ fn close_session_clears_held_shortcuts_immediately() {
         held.borrow().is_empty(),
         "closing a global shortcuts session must clear held shortcuts even while an extra Rc<AppSession> exists"
     );
+}
+
+#[test]
+fn configure_shortcuts_is_rate_limited_by_cooldown() {
+    let mut last = None;
+    let t0 = std::time::Instant::now();
+    assert!(allow_configure(&mut last, t0));
+    assert!(!allow_configure(&mut last, t0 + CONFIGURE_COOLDOWN / 2));
+    assert!(allow_configure(&mut last, t0 + CONFIGURE_COOLDOWN));
 }
