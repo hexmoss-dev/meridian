@@ -97,10 +97,17 @@ pub fn resolve(
     Some(Resolved::Decoded(file, changed, clip))
 }
 
-fn read_index(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
+pub(super) fn read_index(path: &Path) -> Option<String> {
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(fd);
+    let metadata = file.metadata().ok()?;
     let limit = MAX_INDEX_BYTES as u64;
-    if file.metadata().ok()?.len() > limit {
+    if !metadata.is_file() || metadata.len() > limit {
         return None;
     }
     let mut text = String::new();
