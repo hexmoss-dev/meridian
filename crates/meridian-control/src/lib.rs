@@ -9,6 +9,7 @@ use std::{
     os::unix::net::UnixStream,
     path::Path,
     rc::Rc,
+    time::Duration,
 };
 
 use serde::de::DeserializeOwned;
@@ -17,6 +18,9 @@ const WORD: &str = "\u{1f}";
 /// Maximum buffered bytes for a single control-socket line before closing the
 /// stream, matching the compositor's 1 MiB line limit.
 const MAX_PARTIAL: usize = 1 << 20;
+// Bounds blocking control-socket requests so a stalled peer cannot hold a
+// worker thread indefinitely.
+const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why Meridian gave no answer to go on.
 #[derive(Debug, thiserror::Error)]
@@ -88,14 +92,30 @@ async fn ask_at(socket: &Path, words: &[&str]) -> Result<String, AskError> {
     let line = format!("{}\n", words.join(WORD));
     meridian_loop::off_thread(move || {
         let mut stream = UnixStream::connect(&socket)?;
+        stream.set_read_timeout(Some(ASK_TIMEOUT))?;
+        stream.set_write_timeout(Some(ASK_TIMEOUT))?;
         stream.write_all(line.as_bytes())?;
-        let mut answer = String::new();
-        BufReader::new(stream).read_line(&mut answer)?;
-        Ok(answer)
+        read_bounded_line(stream, MAX_PARTIAL)
     })
     .await
     .unwrap_or_else(|_| Err(std::io::Error::other("control socket task panicked")))
     .map_err(AskError::Unanswered)
+}
+
+fn read_bounded_line(stream: impl Read, max_bytes: usize) -> std::io::Result<String> {
+    let mut answer = Vec::new();
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(2);
+    BufReader::new(stream.take(limit)).read_until(b'\n', &mut answer)?;
+    let payload_len = answer.strip_suffix(b"\n").map_or(answer.len(), <[u8]>::len);
+    if payload_len > max_bytes {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            format!("control socket answer exceeded {max_bytes} bytes"),
+        ));
+    }
+    String::from_utf8(answer).map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error))
 }
 
 async fn ask_json_at<T: DeserializeOwned>(socket: &Path, words: &[&str]) -> Result<T, AskError> {
