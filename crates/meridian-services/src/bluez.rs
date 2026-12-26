@@ -2,13 +2,14 @@
 //! `Device1` / `Adapter1` client helpers.
 
 use meridian_locale::tr;
-use meridian_loop::bus::{self, Objects, Properties, get, owned};
+use meridian_loop::bus::{self, Objects, Properties, get, owned, path_of};
 use zbus::Connection;
 
 pub const SERVICE: &str = "org.bluez";
 pub const ADAPTER: &str = "org.bluez.Adapter1";
 pub const DEVICE: &str = "org.bluez.Device1";
 pub const BATTERY: &str = "org.bluez.Battery1";
+const ALREADY_EXISTS: &str = "org.bluez.Error.AlreadyExists";
 
 /// A paired or nearby `BlueZ` device parsed from `ObjectManager` properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +61,16 @@ pub struct Snapshot {
     pub devices: Vec<Device>,
 }
 
+fn belongs_to_adapter(device_path: &str, device: &Properties, adapter: &str) -> bool {
+    let explicit = path_of(device, "Adapter");
+    if !explicit.is_empty() && explicit != "/" {
+        return explicit == adapter;
+    }
+    device_path
+        .strip_prefix(adapter)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Parses `BlueZ` adapter and device state from an `ObjectManager` object map.
 pub fn snapshot_from_objects(objects: &Objects) -> Snapshot {
     let mut snapshot = Snapshot::default();
@@ -67,7 +78,10 @@ pub fn snapshot_from_objects(objects: &Objects) -> Snapshot {
         .iter()
         .filter_map(|(path, interfaces)| Some((path.to_string(), interfaces.get(ADAPTER)?)))
         .collect();
-    adapters.sort_by(|a, b| a.0.cmp(&b.0));
+    adapters.sort_by(|a, b| {
+        let powered = |adapter: &Properties| get::<bool>(adapter, "Powered").unwrap_or(false);
+        powered(b.1).cmp(&powered(a.1)).then_with(|| a.0.cmp(&b.0))
+    });
     if let Some((path, adapter)) = adapters.first() {
         snapshot.name = get(adapter, "Alias").unwrap_or_default();
         snapshot.powered = get(adapter, "Powered").unwrap_or(false);
@@ -75,10 +89,16 @@ pub fn snapshot_from_objects(objects: &Objects) -> Snapshot {
         snapshot.discoverable = get(adapter, "Discoverable").unwrap_or(false);
         snapshot.adapter = Some(path.clone());
     }
+    let Some(selected_adapter) = snapshot.adapter.as_deref() else {
+        return snapshot;
+    };
     for (path, interfaces) in objects {
         let Some(device) = interfaces.get(DEVICE) else {
             continue;
         };
+        if !belongs_to_adapter(path.as_str(), device, selected_adapter) {
+            continue;
+        }
         let paired: bool = get(device, "Paired").unwrap_or(false);
         // Nearby devices without a name are only known by address and skipped.
         let Some(name) =
@@ -146,10 +166,16 @@ pub async fn pair_and_connect(
     connection: &Connection,
     path: &str,
 ) -> Result<(), (&'static str, Box<zbus::Error>)> {
-    connection
+    if let Err(error) = connection
         .call_method(Some(SERVICE), path, Some(DEVICE), "Pair", &())
         .await
-        .map_err(|error| ("Pair", Box::new(error)))?;
+        && !matches!(
+            &error,
+            zbus::Error::MethodError(name, _, _) if name.as_str() == ALREADY_EXISTS
+        )
+    {
+        return Err(("Pair", Box::new(error)));
+    }
     connection
         .call_method(
             Some(SERVICE),

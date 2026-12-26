@@ -89,3 +89,110 @@ fn prompted_returns_unanswered_when_service_owner_is_lost() {
     );
     assert_eq!(PROMPT, "org.freedesktop.Secret.Prompt");
 }
+
+#[test]
+fn unlock_rejects_empty_unlocked_reply_and_empty_prompt_result() {
+    let collection_path = "/org/freedesktop/secrets/collection/login";
+    let service_xml = format!(
+        r#"<node><interface name="{}">
+            <method name="Unlock">
+                <arg type="ao" direction="in"/>
+                <arg type="ao" direction="out"/>
+                <arg type="o" direction="out"/>
+            </method>
+        </interface></node>"#,
+        super::SERVICE_IFACE
+    );
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let bus = Bus::start(directory.path());
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let mode_for_handler = std::sync::Arc::clone(&mode);
+    let keyring = Service::builder(SERVICE)
+        .object(
+            super::SERVICE_PATH,
+            &service_xml,
+            move |_| match mode_for_handler.load(std::sync::atomic::Ordering::Relaxed) {
+                0 => Ok(Reply::with((
+                    Vec::<zbus::zvariant::OwnedObjectPath>::new(),
+                    object_path("/"),
+                ))),
+                1 | 3 => Ok(Reply::with((
+                    Vec::<zbus::zvariant::OwnedObjectPath>::new(),
+                    object_path(PROMPT_PATH),
+                ))),
+                _ => Ok(Reply::with((
+                    vec![object_path(collection_path)],
+                    object_path("/"),
+                ))),
+            },
+        )
+        .object(PROMPT_PATH, PROMPT_XML, |_| Ok(Reply::empty()))
+        .start(bus.address());
+
+    let mut running = Loop::new().expect("loop");
+    let connection = run(
+        &mut running,
+        async {
+            zbus::connection::Builder::address(bus.address())
+                .expect("address")
+                .build()
+                .await
+                .expect("connected")
+        },
+        || {},
+    );
+
+    let direct = run(
+        &mut running,
+        super::unlock(&connection, collection_path, None),
+        || {},
+    );
+    assert!(
+        matches!(direct, Err(SecretError::Failed(_))),
+        "expected Failed for empty direct unlock, got {direct:?}"
+    );
+
+    mode.store(1, std::sync::atomic::Ordering::Relaxed);
+    let mut emitted = false;
+    let prompted_empty = run(
+        &mut running,
+        super::unlock(&connection, collection_path, None),
+        || {
+            if !emitted && !keyring.calls_to("Prompt").is_empty() {
+                emitted = true;
+                let empty =
+                    meridian_loop::bus::owned(Vec::<zbus::zvariant::OwnedObjectPath>::new());
+                keyring.emit(PROMPT_PATH, PROMPT, "Completed", &(false, empty));
+            }
+        },
+    );
+    assert!(
+        matches!(prompted_empty, Err(SecretError::Failed(_))),
+        "expected Failed for empty prompt unlock, got {prompted_empty:?}"
+    );
+
+    mode.store(2, std::sync::atomic::Ordering::Relaxed);
+    let direct_ok = run(
+        &mut running,
+        super::unlock(&connection, collection_path, None),
+        || {},
+    );
+    assert!(direct_ok.is_ok(), "expected Ok, got {direct_ok:?}");
+
+    mode.store(3, std::sync::atomic::Ordering::Relaxed);
+    let previous_prompts = keyring.calls_to("Prompt").len();
+    let mut emitted_ok = false;
+    let prompted_ok = run(
+        &mut running,
+        super::unlock(&connection, collection_path, None),
+        || {
+            if !emitted_ok && keyring.calls_to("Prompt").len() > previous_prompts {
+                emitted_ok = true;
+                let unlocked = meridian_loop::bus::owned(vec![object_path(collection_path)]);
+                keyring.emit(PROMPT_PATH, PROMPT, "Completed", &(false, unlocked));
+            }
+        },
+    );
+    assert!(prompted_ok.is_ok(), "expected Ok, got {prompted_ok:?}");
+}

@@ -98,6 +98,8 @@ impl<K> Default for SliderHolds<K> {
 
 impl<K: Eq + Hash> SliderHolds<K> {
     pub fn set(&mut self, slider: K, value: f64, held: bool, now: Instant) {
+        self.entries
+            .retain(|_, &mut (_, active, at)| active || now.saturating_duration_since(at) < HELD);
         self.entries.insert(slider, (value, held, now));
     }
 
@@ -230,7 +232,12 @@ impl KeySoundPace {
     }
 }
 
-type QueuedCall = Box<dyn FnOnce(Connection) -> Pin<Box<dyn Future<Output = ()>>> + 'static>;
+// Caps queued audio calls so a stalled daemon or bus cannot grow memory without bound.
+const MAX_PENDING_CALLS: usize = 64;
+// Bounds each queued D-Bus call so a wedged audio daemon does not block later updates forever.
+const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+type QueuedCall = Box<dyn FnOnce(Connection) -> Pin<Box<dyn Future<Output = bool>>> + 'static>;
 
 #[derive(Default)]
 struct QueueState {
@@ -262,16 +269,30 @@ impl CallQueue {
     pub fn call(&self, method: &'static str, body: impl Serialize + DynamicType + 'static) {
         let job: QueuedCall = Box::new(move |connection| {
             Box::pin(async move {
-                if let Err(error) = connection
-                    .call_method(Some(DAEMON), PATH, Some(INTERFACE), method, &body)
-                    .await
+                match meridian_loop::within(
+                    CALL_TIMEOUT,
+                    connection.call_method(Some(DAEMON), PATH, Some(INTERFACE), method, &body),
+                )
+                .await
                 {
-                    tracing::warn!("{method} failed: {error}");
+                    Some(Ok(_)) => false,
+                    Some(Err(error)) => {
+                        let disconnected = matches!(error, zbus::Error::InputOutput(_));
+                        tracing::warn!("{method} failed: {error}");
+                        disconnected
+                    }
+                    None => {
+                        tracing::warn!("{method} timed out");
+                        true
+                    }
                 }
             })
         });
         let should_start = {
             let mut state = self.0.borrow_mut();
+            if state.pending.len() >= MAX_PENDING_CALLS {
+                state.pending.pop_front();
+            }
             state.pending.push_back(job);
             let start = !state.running;
             state.running = true;
@@ -312,7 +333,9 @@ async fn drain_queue(state: Rc<RefCell<QueueState>>) {
                 }
             },
         };
-        next(connection).await;
+        if next(connection).await {
+            state.borrow_mut().connection = None;
+        }
     }
 }
 
