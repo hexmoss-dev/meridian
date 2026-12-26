@@ -5,6 +5,9 @@ use super::{
     short_term_set, within,
 };
 
+/// H.265 maximum decoded picture buffer capacity.
+const MAX_LONG_TERM_PICS: usize = 16;
+
 /// What of a picture's first slice header says which pictures it refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SliceHeader {
@@ -203,6 +206,7 @@ fn read_slice(
         let mut cycle = 0_u32;
         let total_long_term = from_sequence
             .checked_add(coded)
+            .filter(|&total| total <= MAX_LONG_TERM_PICS)
             .ok_or(H265Error::OutOfRange("num_long_term_pics"))?;
         for at in 0..total_long_term {
             let (poc_lsb, used) = if at < from_sequence {

@@ -37,9 +37,9 @@ impl VideoEncoder {
         } = settings;
         let capabilities = capabilities(gpu, codec, depth)?;
         // Past the first one, kept pictures are only ever referred to in
-        // H.265, where a picture says which it keeps.
+        // H.265, where a picture says which it keeps; H.265 DPB holds at most 16.
         let wanted = match codec {
-            Codec::H265 => kept.max(1) + 1,
+            Codec::H265 => kept.max(1).saturating_add(1).min(16),
             Codec::H264 => 2,
         };
         let slots = wanted.min(capabilities.dpb_slots as usize).max(2);

@@ -98,19 +98,61 @@ fn frame_validation_rejects_bad_dimensions_formats_and_planes() {
     ));
 
     let mut buf = [0u8; 32];
+    let buf_ref = Some((buf.as_ptr(), buf.len()));
     assert!(matches!(
-        slice_plane(ptr::null_mut(), 8, 8, 4, 1, 0),
+        slice_plane(ptr::null_mut(), 8, 8, 4, 1, 0, buf_ref),
         Err(AvcodecError::UnsupportedFrame(0))
     ));
     assert!(matches!(
-        slice_plane(buf.as_mut_ptr(), 0, 8, 4, 1, 0),
+        slice_plane(buf.as_mut_ptr(), 0, 8, 4, 1, 0, buf_ref),
         Err(AvcodecError::UnsupportedFrame(0))
     ));
     assert!(matches!(
-        slice_plane(buf.as_mut_ptr(), 4, 8, 4, 1, 0),
+        slice_plane(buf.as_mut_ptr(), 4, 8, 4, 1, 0, buf_ref),
         Err(AvcodecError::UnsupportedFrame(0))
     ));
-    assert!(slice_plane(buf.as_mut_ptr(), 8, 8, 4, 1, 0).is_ok());
+    assert!(slice_plane(buf.as_mut_ptr(), 8, 8, 4, 1, 0, buf_ref).is_ok());
+}
+
+#[test]
+#[cfg(feature = "video")]
+fn slice_plane_validates_avbuffer_bounds_and_tight_last_row() {
+    let mut buf = [0u8; 32];
+    assert!(matches!(
+        slice_plane(buf.as_mut_ptr(), 8, 8, 4, 1, 0, None),
+        Err(AvcodecError::UnsupportedFrame(0))
+    ));
+    assert!(matches!(
+        slice_plane(buf.as_mut_ptr(), 8, 8, 4, 1, 0, Some((buf.as_ptr(), 31))),
+        Err(AvcodecError::UnsupportedFrame(0))
+    ));
+
+    // Tightly allocated plane without trailing stride padding after the last row:
+    // (2 - 1) * 8 + 3 = 11 bytes.
+    let mut tight = [0u8; 11];
+    let plane = slice_plane(
+        tight.as_mut_ptr(),
+        8,
+        3,
+        2,
+        1,
+        0,
+        Some((tight.as_ptr(), tight.len())),
+    )
+    .expect("tight plane without trailing padding succeeds");
+    assert_eq!(plane.samples.len(), 11);
+    assert!(matches!(
+        slice_plane(
+            tight.as_mut_ptr(),
+            8,
+            3,
+            2,
+            1,
+            0,
+            Some((tight.as_ptr(), 10)),
+        ),
+        Err(AvcodecError::UnsupportedFrame(0))
+    ));
 }
 
 #[test]

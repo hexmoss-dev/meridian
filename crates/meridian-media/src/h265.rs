@@ -430,6 +430,9 @@ impl Sps {
     }
 }
 
+/// H.265 Level 6.2 8K ceiling with 2x headroom, matching `AVCodec`'s dimension cap.
+const MAX_LUMA_DIMENSION: u32 = 16384;
+
 /// # Errors
 /// When it is cut short, or uses what is not decoded here.
 pub fn parse_sps(unit: &[u8]) -> Result<Sps, H265Error> {
@@ -482,6 +485,9 @@ fn read_sps(bits: &mut Bits<'_>) -> Result<Option<Sps>, H265Error> {
     }
     let width = get!(bits.golomb());
     let height = get!(bits.golomb());
+    if width == 0 || height == 0 || width > MAX_LUMA_DIMENSION || height > MAX_LUMA_DIMENSION {
+        return Err(H265Error::OutOfRange("pic_size_in_luma_samples"));
+    }
     let crop = if get!(bits.bit()) == 1 {
         Some(get!(read_conformance_window(bits, width, height)?))
     } else {
