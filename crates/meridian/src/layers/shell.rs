@@ -241,6 +241,31 @@ impl LayerSurface {
         *self.0.placed.lock().expect("a layer surface's place") = place;
     }
 
+    pub(crate) fn take_unmapped(&self) -> bool {
+        if !self.0.surface.is_alive() {
+            return false;
+        }
+        with_states(&self.0.surface, |states| {
+            let Some(role) = states.data_map.get::<Role>() else {
+                return false;
+            };
+            let mut role = role.0.lock().expect("a layer surface's role");
+            std::mem::take(&mut role.just_unmapped)
+        })
+    }
+
+    pub(crate) fn was_committed(&self) -> bool {
+        if !self.0.surface.is_alive() {
+            return false;
+        }
+        with_states(&self.0.surface, |states| {
+            let Some(role) = states.data_map.get::<Role>() else {
+                return false;
+            };
+            role.0.lock().expect("a layer surface's role").committed
+        })
+    }
+
     /// Sends it the size it is placed at, if it was told another, or the
     /// first configure when `first` and none went out yet: that one only
     /// answers its first commit.
@@ -306,6 +331,8 @@ struct Configures {
     sent: PendingSerials,
     acked: bool,
     mapped: bool,
+    committed: bool,
+    just_unmapped: bool,
 }
 
 impl Configures {
@@ -318,6 +345,8 @@ impl Configures {
             sent: PendingSerials::default(),
             acked: false,
             mapped: false,
+            committed: false,
+            just_unmapped: false,
         }
     }
 
@@ -396,10 +425,14 @@ fn check_commit(state: &mut State, surface: &WlSurface) {
             let (made_on, sent) = (role.made_on, std::mem::take(&mut role.sent));
             *role = Configures::new(&object, made_on);
             role.sent = sent;
+            role.just_unmapped = true;
             *pending = Asked {
                 layer: made_on,
                 ..Asked::default()
             };
+        } else {
+            role.just_unmapped = false;
+            role.committed = true;
         }
         role.mapped = mapped;
         unmapped

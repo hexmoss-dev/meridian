@@ -19,9 +19,14 @@ use wayland_server::{
 use crate::{
     dispatch::{Binds, Requests},
     geometry::{Logical, Point},
+    selection::Offered,
     state::State,
     window::WindowId,
 };
+
+// Bounds client-supplied drag attach offsets so extreme values cannot move
+// windows to saturating i32 coordinates.
+const MAX_DRAG_OFFSET: i32 = 16_384;
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, XdgToplevelDragManagerV1, _>(1, ManagerGlobal);
@@ -64,9 +69,14 @@ impl State {
             return;
         };
         let content = window.content_origin() - window.location;
+        let offset = Point::from((
+            offset.x.clamp(-MAX_DRAG_OFFSET, MAX_DRAG_OFFSET),
+            offset.y.clamp(-MAX_DRAG_OFFSET, MAX_DRAG_OFFSET),
+        ));
         let at = self.shell.pointer.to_i32_round() - offset - content;
         if at != window.location {
             self.move_to(id, at);
+            self.follow_display(id);
         }
     }
 }
@@ -118,13 +128,7 @@ impl Requests<XdgToplevelDragManagerV1> for Manager {
             drag.data::<Dragging>()
                 .is_some_and(|dragging| dragging.source == data_source)
         });
-        if taken {
-            resource.post_error(
-                xdg_toplevel_drag_manager_v1::Error::InvalidSource,
-                "the data source already has a toplevel drag",
-            );
-            return;
-        }
+        let used = data_source.data::<Offered>().is_some_and(Offered::is_used);
         let drag = data_init.init(
             id,
             Dragging {
@@ -132,6 +136,17 @@ impl Requests<XdgToplevelDragManagerV1> for Manager {
                 attached: Mutex::new(None),
             },
         );
+        if taken || used {
+            resource.post_error(
+                xdg_toplevel_drag_manager_v1::Error::InvalidSource,
+                if taken {
+                    "the data source already has a toplevel drag"
+                } else {
+                    "the data source was already used"
+                },
+            );
+            return;
+        }
         state.toplevel_drags.push(drag);
     }
 }
@@ -185,3 +200,6 @@ impl Requests<XdgToplevelDragV1> for Dragging {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -147,7 +147,7 @@ impl LayerMap {
             let Some(edge) = asked.exclusive_edge() else {
                 continue;
             };
-            let kept = |margin: i32| asked.exclusive_zone.saturating_add(margin);
+            let kept = |margin: i32| asked.exclusive_zone.saturating_add(margin).max(0);
             if edge == Anchor::Top {
                 let kept = kept(margin.top);
                 usable.loc.y = usable.loc.y.saturating_add(kept);
