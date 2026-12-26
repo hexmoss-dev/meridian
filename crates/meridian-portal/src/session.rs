@@ -125,12 +125,11 @@ impl Started {
     }
 
     /// The mapping of the stream on node `node`.
-    pub fn mapping(&self, node: u32) -> String {
+    pub fn mapping(&self, node: u32) -> Option<String> {
         self.shared
             .iter()
             .find(|shared| shared.stream.node() == Some(node))
             .map(|shared| shared.mapping_id.clone())
-            .unwrap_or_default()
     }
 }
 

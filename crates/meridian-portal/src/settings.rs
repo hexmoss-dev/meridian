@@ -11,7 +11,11 @@
 //! panel but its clock is told: its applets' settings and sources are
 //! theirs alone.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use meridian_config::{Group, Store, groups};
 use meridian_loop::bus::error;
@@ -67,6 +71,9 @@ const PANEL_CLOCK: &[&str] = &[
     "world-clocks",
 ];
 const BUTTON_LAYOUT: &str = "button-layout";
+/// Caps pattern count per `Settings.ReadAll` call to bound matching work on
+/// the portal main loop.
+const MAX_READ_ALL_PATTERNS: usize = 256;
 
 pub struct Settings {
     _registration: Registration,
@@ -78,6 +85,7 @@ type Served = (String, String, OwnedValue);
 struct Keys {
     store: Store,
     served: RefCell<Vec<Served>>,
+    generation: Cell<u64>,
 }
 
 impl Settings {
@@ -85,6 +93,7 @@ impl Settings {
         let keys = Rc::new(Keys {
             served: RefCell::default(),
             store: Store::desktop(),
+            generation: Cell::new(0),
         });
         keys.served.replace(served(&keys.on_device()));
         let (followed, weak) = (bus.clone(), Rc::downgrade(&keys));
@@ -109,9 +118,10 @@ impl Settings {
             portal::version(1),
             move |call| {
                 let answer = match call.member().as_str() {
-                    "ReadAll" => call
-                        .args::<(Vec<String>,)>()
-                        .map(|(patterns,)| Return::with((reading.read_all(&patterns),))),
+                    "ReadAll" => call.args::<(Vec<String>,)>().and_then(|(patterns,)| {
+                        validate_patterns(&patterns)?;
+                        Ok(Return::with((reading.read_all(&patterns),)))
+                    }),
                     "Read" => call
                         .args::<(String, String)>()
                         .and_then(|(namespace, key)| {
@@ -318,17 +328,32 @@ impl Keys {
             .map(|(_, _, value)| value.clone())
     }
 
-    fn follow_served(&self, bus: &Bus) {
-        let now = served(&self.on_device());
-        let was = self.served.replace(now.clone());
-        for (namespace, key, value) in now {
-            let same = was
-                .iter()
-                .any(|(was_in, name, old)| (was_in, name, old) == (&namespace, &key, &value));
-            if !same {
-                emit(bus, &namespace, &key, value);
+    fn follow_served(self: &Rc<Self>, bus: &Bus) {
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        let store = self.on_device();
+        let keys = Rc::downgrade(self);
+        let bus = bus.clone();
+        meridian_loop::spawn(async move {
+            let Ok(now) = meridian_loop::off_thread(move || served(&store)).await else {
+                return;
+            };
+            let Some(keys) = keys.upgrade() else {
+                return;
+            };
+            if keys.generation.get() != generation {
+                return;
             }
-        }
+            let was = keys.served.replace(now.clone());
+            for (namespace, key, value) in now {
+                let same = was
+                    .iter()
+                    .any(|(was_in, name, old)| (was_in, name, old) == (&namespace, &key, &value));
+                if !same {
+                    emit(&bus, &namespace, &key, value);
+                }
+            }
+        });
     }
 
     fn read_all(&self, patterns: &[String]) -> HashMap<String, HashMap<String, OwnedValue>> {
@@ -346,6 +371,16 @@ impl Keys {
         }
         namespaces
     }
+}
+
+fn validate_patterns(patterns: &[String]) -> Result<(), Refusal> {
+    if patterns.len() > MAX_READ_ALL_PATTERNS {
+        return Err((
+            error::LIMITS_EXCEEDED,
+            format!("too many setting patterns (limit {MAX_READ_ALL_PATTERNS})"),
+        ));
+    }
+    Ok(())
 }
 
 fn emit(bus: &Bus, namespace: &str, key: &str, value: OwnedValue) {
