@@ -3,8 +3,9 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 
 use futures_util::{Stream, StreamExt, stream};
@@ -43,6 +44,14 @@ const DESKTOP_PORTAL: &str = "org.freedesktop.portal.Desktop";
 const ACCESS_INTERFACE: &str = "org.freedesktop.impl.portal.Access";
 const REQUEST_INTERFACE: &str = "org.freedesktop.impl.portal.Request";
 const SHARING_INTERFACE: &str = "org.hexmoss.meridian.Sharing";
+// Caps concurrent in-flight portal D-Bus dispatches while reserving headroom
+// for xdg-desktop-portal so unauthorized floods cannot head-of-line block it.
+const MAX_IN_FLIGHT_CALLS: usize = 64;
+const MAX_NON_DESKTOP_IN_FLIGHT: usize = 16;
+const MAX_NON_DESKTOP_PER_SENDER: usize = 4;
+// Prevents repeated GetNameOwner round-trips when org.freedesktop.portal.Desktop
+// currently has no owner.
+const NO_OWNER_CACHE: Duration = Duration::from_secs(1);
 
 /// What a call that asked the user answers with, as the Request interface
 /// numbers it.
@@ -189,6 +198,32 @@ impl Call {
 
 type Handler = Rc<dyn Fn(Call)>;
 type Property = Rc<dyn Fn(&str) -> Option<OwnedValue>>;
+type OwnerWatcher = Rc<dyn Fn(Option<&str>)>;
+
+#[derive(Default)]
+struct PendingCalls {
+    total: usize,
+    non_desktop: usize,
+    per_sender: HashMap<String, VecDeque<Message>>,
+}
+
+impl PendingCalls {
+    fn admit(&self, sender: &str, is_desktop: bool) -> bool {
+        if self.total >= MAX_IN_FLIGHT_CALLS {
+            return false;
+        }
+        if !is_desktop
+            && (self.non_desktop >= MAX_NON_DESKTOP_IN_FLIGHT
+                || self
+                    .per_sender
+                    .get(sender)
+                    .is_some_and(|queue| queue.len() >= MAX_NON_DESKTOP_PER_SENDER))
+        {
+            return false;
+        }
+        true
+    }
+}
 
 struct Object {
     id: u64,
@@ -204,6 +239,9 @@ struct Shared {
     dbus: DBusProxy<'static>,
     outbox: Outbox,
     desktop_owner: RefCell<Option<String>>,
+    no_owner_until: Cell<Option<Instant>>,
+    owner_watchers: RefCell<Vec<OwnerWatcher>>,
+    pending_calls: RefCell<PendingCalls>,
     objects: RefCell<Vec<Object>>,
     request_owners: RefCell<HashMap<String, u32>>,
     made: Cell<u64>,
@@ -235,6 +273,9 @@ impl Bus {
             dbus,
             outbox,
             desktop_owner: RefCell::new(initial_owner),
+            no_owner_until: Cell::new(None),
+            owner_watchers: RefCell::default(),
+            pending_calls: RefCell::default(),
             objects: RefCell::default(),
             request_owners: RefCell::default(),
             made: Cell::new(0),
@@ -245,6 +286,12 @@ impl Bus {
 
     pub fn connection(&self) -> &Connection {
         &self.0.connection
+    }
+
+    /// Registers a callback invoked whenever `org.freedesktop.portal.Desktop`
+    /// changes owner or leaves the session bus.
+    pub fn on_desktop_change(&self, listener: impl Fn(Option<&str>) + 'static) {
+        self.0.owner_watchers.borrow_mut().push(Rc::new(listener));
     }
 
     /// Puts the interface `name`, described in `introspection`, up at
@@ -313,8 +360,16 @@ enum CallerAuth {
 }
 
 async fn is_desktop_owner(bus: &Bus, sender: &str) -> bool {
-    if bus.0.desktop_owner.borrow().as_deref() == Some(sender) {
-        return true;
+    if let Some(owner) = bus.0.desktop_owner.borrow().as_deref() {
+        return owner == sender;
+    }
+    if bus
+        .0
+        .no_owner_until
+        .get()
+        .is_some_and(|until| Instant::now() < until)
+    {
+        return false;
     }
     let name = BusName::try_from(DESKTOP_PORTAL).expect("valid well-known bus name");
     let current = bus
@@ -325,14 +380,24 @@ async fn is_desktop_owner(bus: &Bus, sender: &str) -> bool {
         .ok()
         .map(|owner| owner.to_string());
     let matches = current.as_deref() == Some(sender);
-    bus.0.desktop_owner.replace(current);
+    if current.is_some() {
+        bus.0.no_owner_until.set(None);
+        bus.0.desktop_owner.replace(current);
+    } else {
+        bus.0
+            .no_owner_until
+            .set(Some(Instant::now() + NO_OWNER_CACHE));
+    }
     matches
 }
 
 async fn unsandboxed_pid(bus: &Bus, sender: &str) -> Option<u32> {
     let name = BusName::try_from(sender).ok()?;
     let pid = bus.0.dbus.get_connection_unix_process_id(name).await.ok()?;
-    (!meridian_desktop::access::sandboxed(pid)).then_some(pid)
+    let allowed = meridian_loop::off_thread(move || !meridian_desktop::access::sandboxed(pid))
+        .await
+        .unwrap_or(false);
+    allowed.then_some(pid)
 }
 
 async fn authorize(
@@ -486,6 +551,75 @@ async fn dispatch_call(bus: Bus, call: Message) {
     handler(call);
 }
 
+fn enqueue_call(shared: &Rc<Shared>, call: Message) {
+    let sender = call
+        .header()
+        .sender()
+        .map(|name| name.as_str().to_owned())
+        .unwrap_or_default();
+    let is_desktop = shared.desktop_owner.borrow().as_deref() == Some(sender.as_str());
+    let start_worker = {
+        let mut pending = shared.pending_calls.borrow_mut();
+        if !pending.admit(&sender, is_desktop) {
+            drop(pending);
+            shared.outbox.reply(
+                &call,
+                Err((
+                    error::LIMITS_EXCEEDED,
+                    "too many concurrent portal calls".to_owned(),
+                )),
+            );
+            return;
+        }
+        let start = !pending.per_sender.contains_key(&sender);
+        pending
+            .per_sender
+            .entry(sender.clone())
+            .or_default()
+            .push_back(call);
+        pending.total += 1;
+        if !is_desktop {
+            pending.non_desktop += 1;
+        }
+        start
+    };
+    if !start_worker {
+        return;
+    }
+    let weak = Rc::downgrade(shared);
+    meridian_loop::spawn(async move {
+        loop {
+            let next = {
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                let mut pending = shared.pending_calls.borrow_mut();
+                let next = pending
+                    .per_sender
+                    .get_mut(&sender)
+                    .and_then(VecDeque::pop_front);
+                if next.is_none() {
+                    pending.per_sender.remove(&sender);
+                    return;
+                }
+                next
+            };
+            let Some(call) = next else {
+                return;
+            };
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            dispatch_call(Bus(Rc::clone(&shared)), call).await;
+            let mut pending = shared.pending_calls.borrow_mut();
+            pending.total = pending.total.saturating_sub(1);
+            if !is_desktop {
+                pending.non_desktop = pending.non_desktop.saturating_sub(1);
+            }
+        }
+    });
+}
+
 async fn answer(
     bus: Weak<Shared>,
     calls: MessageStream,
@@ -506,10 +640,15 @@ async fn answer(
         };
         match event {
             Event::Owner(owner) => {
-                shared.desktop_owner.replace(owner);
+                shared.no_owner_until.set(None);
+                shared.desktop_owner.replace(owner.clone());
+                let watchers: Vec<OwnerWatcher> = shared.owner_watchers.borrow().clone();
+                for watcher in watchers {
+                    watcher(owner.as_deref());
+                }
             }
             Event::Call(Ok(call)) if call.message_type() == zbus::message::Type::MethodCall => {
-                dispatch_call(Bus(shared), call).await;
+                enqueue_call(&shared, call);
             }
             Event::Call(_) => {}
         }

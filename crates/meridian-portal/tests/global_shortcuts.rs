@@ -875,7 +875,6 @@ fn oversized_bind_shortcuts_batch_is_capped() {
         first_desc.len()
     );
 }
-
 #[test]
 fn list_shortcuts_before_bind_returns_persisted_app_shortcuts() {
     let shortcuts = Shortcuts::start();
@@ -919,4 +918,34 @@ fn list_shortcuts_before_bind_returns_persisted_app_shortcuts() {
         .and_then(get)
         .unwrap_or_default();
     assert_eq!(triggers(&anon_described), pairs(&[]));
+}
+
+#[test]
+fn excess_pending_bind_shortcuts_are_rejected_with_limits_exceeded() {
+    let shortcuts = Shortcuts::start();
+    let session = shortcuts.create(APP);
+    let asked = [("a", "Action A", "")];
+    let mut pending = Vec::new();
+    for _ in 0..8 {
+        pending.push(shortcuts.start_bind(&session, &asked));
+    }
+    let _dialog = shortcuts
+        .portal
+        .session
+        .compositor()
+        .wait_window("Shortcuts");
+
+    let overflow = shortcuts.start_bind(&session, &asked);
+    let reply = overflow
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("overflow BindShortcuts answered");
+    assert!(
+        matches!(
+            reply,
+            Err(zbus::Error::MethodError(ref name, _, _))
+                if name.as_str() == "org.freedesktop.DBus.Error.LimitsExceeded"
+        ),
+        "9th concurrent BindShortcuts must fail with LimitsExceeded, got {reply:?}"
+    );
+    drop(pending);
 }

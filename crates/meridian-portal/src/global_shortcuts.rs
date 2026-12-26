@@ -3,12 +3,15 @@
 //! may have; what they allow is kept with Meridian's keybindings, where
 //! Settings changes it, and the compositor takes the keys from the session.
 
+mod triggers;
+
 use meridian_locale::tr;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use futures_channel::{mpsc, oneshot};
@@ -20,8 +23,8 @@ use meridian_config::{
 use meridian_toolkit::accelerator;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
+use self::triggers::{Asked, SESSION_RESERVED, accelerators_match, asked_of};
 use crate::{
-    options,
     portal::{self, Bus, Call, OBJECT_PATH, Properties, Refusal, Registration, Response, Return},
     protocols::shortcuts::meridian_shortcut_v1::{self, MeridianShortcutV1},
     question::{self, Extra, Question, Text},
@@ -83,62 +86,22 @@ const INTERFACE: &str = r#"<node>
 const VERSION: u32 = 2;
 // Caps concurrent shortcut sessions to bound D-Bus object paths and listener tasks.
 const MAX_SESSIONS: usize = 64;
-const MAX_TRIGGER_BYTES: usize = 256;
 // Caps untrusted D-Bus BindShortcuts payloads before dialog layout or config persistence.
 const MAX_SHORTCUTS_PER_APP: usize = 64;
-const MAX_SHORTCUT_ID_BYTES: usize = 256;
-const MAX_DESCRIPTION_BYTES: usize = 512;
-
-const MODIFIER_KEYSYMS: &[&str] = &[
-    "Shift_L",
-    "Shift_R",
-    "Control_L",
-    "Control_R",
-    "Alt_L",
-    "Alt_R",
-    "Super_L",
-    "Super_R",
-    "Meta_L",
-    "Meta_R",
-    "Hyper_L",
-    "Hyper_R",
-    "Caps_Lock",
-    "Shift_Lock",
-    "Num_Lock",
-    "ISO_Level3_Shift",
-    "ISO_Level5_Shift",
-    "Mode_switch",
-    "VoidSymbol",
-];
-
-// Mirrors the session-reserved chords refused unconditionally by the compositor.
-const SESSION_RESERVED: [&str; 13] = [
-    "<Control><Alt>BackSpace",
-    "<Control><Alt>F1",
-    "<Control><Alt>F2",
-    "<Control><Alt>F3",
-    "<Control><Alt>F4",
-    "<Control><Alt>F5",
-    "<Control><Alt>F6",
-    "<Control><Alt>F7",
-    "<Control><Alt>F8",
-    "<Control><Alt>F9",
-    "<Control><Alt>F10",
-    "<Control><Alt>F11",
-    "<Control><Alt>F12",
-];
+// Caps queued BindShortcuts tasks per session so repeated calls cannot grow
+// tasks or cancellation channels unboundedly.
+const MAX_PENDING_BINDS: usize = 8;
+// Rate-limits spawning meridian-settings from ConfigureShortcuts.
+const CONFIGURE_COOLDOWN: Duration = Duration::from_secs(2);
+// Bounds waiting on the compositor wl_display.sync round-trip so a dropped
+// Wayland connection cannot hold bind_turn forever.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 
 type Described = Vec<(String, Properties)>;
 
 enum Approval {
     Granted(Vec<(String, String)>),
     Refused(Response),
-}
-
-struct Asked {
-    id: String,
-    description: String,
-    preferred: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,9 +151,12 @@ struct AppSession {
     app_id: String,
     bound_once: Cell<bool>,
     held: RefCell<Vec<Held>>,
-    bound: Arc<Mutex<Vec<String>>>,
+    bound: Arc<Mutex<HashSet<String>>>,
     presses: mpsc::UnboundedSender<(String, bool, u32)>,
     cancel_bind: RefCell<Vec<oneshot::Sender<()>>>,
+    pending_binds: Cell<usize>,
+    sync_running: Cell<bool>,
+    sync_dirty: Cell<bool>,
     bind_turn: AsyncMutex<()>,
     _registration: session::Exported,
     _listening: meridian_loop::Task,
@@ -203,6 +169,23 @@ fn close_session_state(cancel_bind: &RefCell<Vec<oneshot::Sender<()>>>, held: &R
     held.borrow_mut().clear();
 }
 
+struct PendingBindGuard(Rc<AppSession>);
+
+impl Drop for PendingBindGuard {
+    fn drop(&mut self) {
+        self.0
+            .pending_binds
+            .set(self.0.pending_binds.get().saturating_sub(1));
+    }
+}
+
+struct SyncGuard(Rc<AppSession>);
+
+impl Drop for SyncGuard {
+    fn drop(&mut self) {
+        self.0.sync_running.set(false);
+    }
+}
 impl AppSession {
     fn on_close(&self) -> oneshot::Receiver<()> {
         let (sender, receiver) = oneshot::channel();
@@ -213,7 +196,7 @@ impl AppSession {
     }
 
     fn described(&self) -> Described {
-        let bound = self.bound.lock().expect("the bound shortcuts");
+        let bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
         self.held
             .borrow()
             .iter()
@@ -269,6 +252,7 @@ struct Shortcuts {
     bus: Bus,
     wayland: Option<Rc<Wayland>>,
     sessions: RefCell<HashMap<String, Rc<AppSession>>>,
+    last_configure: Cell<Option<Instant>>,
     weak: Weak<Self>,
 }
 
@@ -278,6 +262,7 @@ impl GlobalShortcuts {
             bus: bus.clone(),
             wayland: wayland.cloned(),
             sessions: RefCell::default(),
+            last_configure: Cell::new(None),
             weak: weak.clone(),
         });
         let weak = Rc::downgrade(&shortcuts);
@@ -325,14 +310,33 @@ impl Shortcuts {
                         let Some(shortcuts) = self.weak.upgrade() else {
                             return;
                         };
+                        let session = match self.session(path.as_str()) {
+                            Ok(session) => session,
+                            Err(refused) => {
+                                call.reply(Err(refused));
+                                return;
+                            }
+                        };
+                        if session.pending_binds.get() >= MAX_PENDING_BINDS {
+                            call.reply(Err((
+                                meridian_loop::bus::error::LIMITS_EXCEEDED,
+                                format!(
+                                    "too many pending BindShortcuts requests (limit {MAX_PENDING_BINDS})"
+                                ),
+                            )));
+                            return;
+                        }
+                        session.pending_binds.set(session.pending_binds.get() + 1);
+                        let guard = PendingBindGuard(Rc::clone(&session));
                         let asked = asked
                             .into_iter()
                             .take(MAX_SHORTCUTS_PER_APP * 4)
                             .map(asked_of)
                             .collect();
                         meridian_loop::spawn(async move {
+                            let _guard = guard;
                             let answer = shortcuts
-                                .bind(handle.as_str(), path.as_str(), asked, &parent_window)
+                                .bind(handle.as_str(), &session, asked, &parent_window)
                                 .await;
                             call.reply(answer);
                         });
@@ -341,22 +345,38 @@ impl Shortcuts {
                     Err(refused) => Err(refused),
                 }
             }
-            "ListShortcuts" => call
-                .args::<(OwnedObjectPath, OwnedObjectPath)>()
-                .and_then(|(_, path)| self.session(path.as_str()))
-                .map(|session| {
-                    let results = if session.bound_once.get() {
-                        session.results()
-                    } else {
-                        session.persisted_results(&Self::kept().apps)
-                    };
-                    portal::response(Response::Success, results)
-                }),
+            "ListShortcuts" => {
+                match call
+                    .args::<(OwnedObjectPath, OwnedObjectPath)>()
+                    .and_then(|(_, path)| self.session(path.as_str()))
+                {
+                    Ok(session) if session.bound_once.get() => {
+                        Ok(portal::response(Response::Success, session.results()))
+                    }
+                    Ok(session) => {
+                        meridian_loop::spawn(async move {
+                            let (kept, _) = Self::read_kept().await;
+                            let results = if session.bound_once.get() {
+                                session.results()
+                            } else {
+                                session.persisted_results(&kept.apps)
+                            };
+                            call.reply(Ok(portal::response(Response::Success, results)));
+                        });
+                        return;
+                    }
+                    Err(refused) => Err(refused),
+                }
+            }
             "ConfigureShortcuts" => call
                 .args::<(OwnedObjectPath, String, Properties)>()
                 .and_then(|(path, _, _)| self.session(path.as_str()))
                 .map(|_| {
-                    open_settings();
+                    let mut last = self.last_configure.get();
+                    if allow_configure(&mut last, Instant::now()) {
+                        self.last_configure.set(last);
+                        open_settings();
+                    }
                     Return::empty()
                 }),
             _ => Err(portal::unknown_method(&method)),
@@ -420,6 +440,9 @@ impl Shortcuts {
                 bound: Arc::default(),
                 presses,
                 cancel_bind: RefCell::default(),
+                pending_binds: Cell::new(0),
+                sync_running: Cell::new(false),
+                sync_dirty: Cell::new(false),
                 bind_turn: AsyncMutex::new(()),
                 _registration: registration,
                 _listening: listening,
@@ -428,8 +451,16 @@ impl Shortcuts {
         Ok(())
     }
 
-    fn kept() -> groups::Shortcuts {
-        Store::desktop().get::<groups::Shortcuts>()
+    async fn read_kept() -> (groups::Shortcuts, bool) {
+        meridian_loop::off_thread(|| {
+            let store = Store::desktop();
+            (
+                store.get::<groups::Shortcuts>(),
+                store.get::<groups::Privacy>().clipboard_history,
+            )
+        })
+        .await
+        .unwrap_or_else(|_| (groups::Shortcuts::default(), false))
     }
 
     async fn approve_shortcuts(
@@ -471,11 +502,10 @@ impl Shortcuts {
     async fn bind(
         &self,
         handle: &str,
-        path: &str,
+        session: &Rc<AppSession>,
         mut asked: Vec<Asked>,
         parent_window: &str,
     ) -> Result<Return, Refusal> {
-        let session = self.session(path)?;
         let Some(wayland) = self.wayland.clone() else {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         };
@@ -487,13 +517,16 @@ impl Shortcuts {
         else {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         };
-        if !self.is_active(&session) {
+        if !self.is_active(session) {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         }
         let mut seen = HashSet::new();
         asked.retain(|item| !item.id.is_empty() && seen.insert(item.id.clone()));
         asked.truncate(MAX_SHORTCUTS_PER_APP);
-        let kept = Self::kept();
+        let (kept, clipboard_history) = Self::read_kept().await;
+        if !self.is_active(session) {
+            return Ok(portal::response(Response::Other, portal::Results::new()));
+        }
         let remembers = !session.app_id.is_empty();
         let mut chosen: HashMap<String, String> = kept
             .apps
@@ -506,11 +539,10 @@ impl Shortcuts {
             .filter(|asked| !chosen.contains_key(&asked.id))
             .collect();
         if !unseen.is_empty() {
-            let clipboard_history = Store::desktop().get::<groups::Privacy>().clipboard_history;
             match self
                 .approve_shortcuts(
                     &mut request,
-                    &session,
+                    session,
                     &kept,
                     clipboard_history,
                     &unseen,
@@ -524,7 +556,7 @@ impl Shortcuts {
                 }
             }
         }
-        if !self.is_active(&session) {
+        if !self.is_active(session) {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         }
         let held = asked
@@ -537,8 +569,15 @@ impl Shortcuts {
             })
             .collect();
         session.held.replace(held);
-        take_keys(&wayland, &session, |_| true).await;
-        if !self.is_active(&session) {
+        let closed = session.on_close();
+        let synced = request
+            .unless_closed_or(
+                closed,
+                meridian_loop::within(SYNC_TIMEOUT, take_keys(&wayland, session, |_| true)),
+            )
+            .await
+            .flatten();
+        if synced.is_none() || !self.is_active(session) {
             session.held.borrow_mut().clear();
             wayland.flush();
             return Ok(portal::response(Response::Other, portal::Results::new()));
@@ -553,6 +592,10 @@ impl Shortcuts {
         };
         let sessions: Vec<Rc<AppSession>> = self.sessions.borrow().values().cloned().collect();
         for session in sessions {
+            session.sync_dirty.set(true);
+            if session.sync_running.replace(true) {
+                continue;
+            }
             let (bus, wayland, weak) = (self.bus.clone(), Rc::clone(&wayland), self.weak.clone());
             meridian_loop::spawn(async move {
                 sync_kept_session(weak, bus, wayland, session).await;
@@ -567,32 +610,41 @@ async fn sync_kept_session(
     wayland: Rc<Wayland>,
     session: Rc<AppSession>,
 ) {
-    let _turn = session.bind_turn.lock().await;
-    if !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
-        return;
+    let _guard = SyncGuard(Rc::clone(&session));
+    while session.sync_dirty.replace(false) {
+        let _turn = session.bind_turn.lock().await;
+        if !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
+            return;
+        }
+        let (kept, _) = Shortcuts::read_kept().await;
+        if !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
+            return;
+        }
+        let changed =
+            sync_held_accelerators(&session.app_id, &mut session.held.borrow_mut(), &kept.apps);
+        if changed.is_empty() {
+            continue;
+        }
+        let synced = meridian_loop::within(
+            SYNC_TIMEOUT,
+            take_keys(&wayland, &session, |id| {
+                changed.iter().any(|changed| changed == id)
+            }),
+        )
+        .await;
+        if synced.is_none() || !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
+            session.held.borrow_mut().clear();
+            wayland.flush();
+            return;
+        }
+        let path = ObjectPath::try_from(session.path.as_str()).expect("a session's path");
+        bus.emit(
+            OBJECT_PATH,
+            NAME,
+            "ShortcutsChanged",
+            &(path, session.described()),
+        );
     }
-    let kept = Shortcuts::kept();
-    let changed =
-        sync_held_accelerators(&session.app_id, &mut session.held.borrow_mut(), &kept.apps);
-    if changed.is_empty() {
-        return;
-    }
-    take_keys(&wayland, &session, |id| {
-        changed.iter().any(|changed| changed == id)
-    })
-    .await;
-    if !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
-        session.held.borrow_mut().clear();
-        wayland.flush();
-        return;
-    }
-    let path = ObjectPath::try_from(session.path.as_str()).expect("a session's path");
-    bus.emit(
-        OBJECT_PATH,
-        NAME,
-        "ShortcutsChanged",
-        &(path, session.described()),
-    );
 }
 
 async fn take_keys(wayland: &Wayland, session: &AppSession, which: impl Fn(&str) -> bool) {
@@ -607,8 +659,8 @@ async fn take_keys(wayland: &Wayland, session: &AppSession, which: impl Fn(&str)
         session
             .bound
             .lock()
-            .expect("the bound shortcuts")
-            .retain(|bound| *bound != id);
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
         if held.accelerator.is_empty() {
             continue;
         }
@@ -617,7 +669,10 @@ async fn take_keys(wayland: &Wayland, session: &AppSession, which: impl Fn(&str)
             &held.accelerator,
             Sink::new(move |event| match event {
                 meridian_shortcut_v1::Event::Bound => {
-                    bound.lock().expect("the bound shortcuts").push(id.clone());
+                    bound
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(id.clone());
                 }
                 meridian_shortcut_v1::Event::Pressed { time } => {
                     let _ = presses.unbounded_send((id.clone(), true, time));
@@ -665,15 +720,46 @@ async fn save_allowed(app_id: &str, proposed: &[Proposed]) {
     }
 }
 
+async fn resolve_app_names(app_ids: Vec<String>) -> HashMap<String, String> {
+    let fallback = tr!("an-application");
+    meridian_loop::off_thread(move || {
+        let folders = meridian_desktop::apps::application_folders();
+        let mut names = HashMap::new();
+        for id in app_ids {
+            if names.contains_key(&id) {
+                continue;
+            }
+            let resolved = if id.is_empty() {
+                fallback.clone()
+            } else {
+                meridian_desktop::apps::find_in(&folders, &id)
+                    .map_or_else(|| id.clone(), |app| app.name())
+            };
+            names.insert(id, resolved);
+        }
+        names
+    })
+    .await
+    .unwrap_or_default()
+}
+
 async fn ask(app_id: &str, proposed: &[Proposed], parent_window: &str) -> bool {
-    let shortcuts = question_shortcuts(proposed);
+    let mut app_ids = vec![app_id.to_owned()];
+    for entry in proposed {
+        if let Some((_, ConflictSource::App(other))) = &entry.conflict {
+            app_ids.push(other.clone());
+        }
+    }
+    let names = resolve_app_names(app_ids).await;
+    let shortcuts = question_shortcuts_with(proposed, &names);
+    let app = names
+        .get(app_id)
+        .cloned()
+        .unwrap_or_else(|| tr!("an-application"));
     let text = Text {
         title: tr!("shortcuts"),
         subtitle: tr!("allow-shortcuts-in-every-app"),
-        body: tr!(
-            "app-wants-these-shortcuts-to-work",
-            app = &question::app_name(app_id)
-        ),
+        body: tr!("app-wants-these-shortcuts-to-work", app = &app),
         deny_label: tr!("dont-allow"),
         grant_label: tr!("allow"),
         icon: "preferences-desktop-keyboard-shortcuts-symbolic".to_owned(),
@@ -688,7 +774,15 @@ async fn ask(app_id: &str, proposed: &[Proposed], parent_window: &str) -> bool {
     question.answer().await.granted
 }
 
+#[cfg(test)]
 fn question_shortcuts(proposed: &[Proposed]) -> Vec<question::Shortcut> {
+    question_shortcuts_with(proposed, &HashMap::new())
+}
+
+fn question_shortcuts_with(
+    proposed: &[Proposed],
+    names: &HashMap<String, String>,
+) -> Vec<question::Shortcut> {
     proposed
         .iter()
         .map(|entry| question::Shortcut {
@@ -697,12 +791,16 @@ fn question_shortcuts(proposed: &[Proposed]) -> Vec<question::Shortcut> {
             conflict: entry
                 .conflict
                 .as_ref()
-                .map(|(requested, source)| conflict_message(requested, source)),
+                .map(|(requested, source)| conflict_message(requested, source, names)),
         })
         .collect()
 }
 
-fn conflict_message(requested: &str, source: &ConflictSource) -> String {
+fn conflict_message(
+    requested: &str,
+    source: &ConflictSource,
+    names: &HashMap<String, String>,
+) -> String {
     let shortcut = accelerator::label(requested);
     match source {
         ConflictSource::Desktop => tr!("shortcut-conflict-desktop", shortcut = &shortcut),
@@ -713,11 +811,12 @@ fn conflict_message(requested: &str, source: &ConflictSource) -> String {
                 name = name
             )
         }
-        ConflictSource::App(app_id) => tr!(
-            "shortcut-conflict-app",
-            shortcut = &shortcut,
-            app = &question::app_name(app_id)
-        ),
+        ConflictSource::App(app_id) => {
+            let app = names
+                .get(app_id)
+                .map_or_else(|| app_id.as_str(), String::as_str);
+            tr!("shortcut-conflict-app", shortcut = &shortcut, app = app)
+        }
         ConflictSource::InUse => tr!("shortcut-conflict-in-use", shortcut = &shortcut),
     }
 }
@@ -831,116 +930,12 @@ fn desktop_conflict(requested: &str, kept: &groups::Shortcuts, clipboard_history
             .any(|reserved| accelerators_match(reserved, requested))
 }
 
-fn accelerators_match(existing: &str, requested: &str) -> bool {
-    // xkbcommon's keysym lookup builds a CString and panics on interior NULs.
-    !existing.is_empty()
-        && !existing.chars().any(char::is_control)
-        && accelerator::same(existing, requested)
-}
-
-fn truncate_utf8(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
-}
-
-fn asked_of((id, details): (String, Properties)) -> Asked {
-    Asked {
-        description: truncate_utf8(
-            &options::text(&details, "description"),
-            MAX_DESCRIPTION_BYTES,
-        ),
-        preferred: accelerator_of(&options::text(&details, "preferred_trigger")),
-        id: truncate_utf8(&id, MAX_SHORTCUT_ID_BYTES),
-    }
-}
-
-fn accelerator_of(trigger: &str) -> Option<String> {
-    // Reject control characters before trimming or calling xkbcommon, whose
-    // keysym lookup builds a CString and panics on interior NULs.
-    if trigger.len() > MAX_TRIGGER_BYTES || trigger.chars().any(char::is_control) {
-        return None;
-    }
-    let trigger = trigger.trim();
-    if trigger.is_empty() {
-        return None;
-    }
-    let text = if trigger.starts_with('<') {
-        if !angle_trigger_valid(trigger) {
-            return None;
-        }
-        trigger.to_owned()
-    } else {
-        plus_trigger_to_accelerator(trigger)?
-    };
-    let canonical = accelerator::canonical(&text)?;
-    let parsed = meridian_desktop::accelerator::parse(&canonical)?;
-    if MODIFIER_KEYSYMS.contains(&parsed.key) {
-        return None;
-    }
-    Some(canonical)
-}
-
-fn angle_trigger_valid(trigger: &str) -> bool {
-    if trigger.contains('+') || trigger.chars().any(char::is_whitespace) {
+fn allow_configure(last: &mut Option<Instant>, now: Instant) -> bool {
+    if last.is_some_and(|prev| now.duration_since(prev) < CONFIGURE_COOLDOWN) {
         return false;
     }
-    let mut seen = [false; 4];
-    let mut rest = trigger;
-    while let Some(tail) = rest.strip_prefix('<') {
-        let Some((name, after)) = tail.split_once('>') else {
-            return false;
-        };
-        let slot = match name.to_ascii_lowercase().as_str() {
-            "shift" => 0,
-            "control" | "ctrl" | "primary" => 1,
-            "alt" | "mod1" => 2,
-            "super" | "mod4" => 3,
-            _ => return false,
-        };
-        if seen[slot] {
-            return false;
-        }
-        seen[slot] = true;
-        rest = after;
-    }
-    !rest.is_empty() && !rest.contains('<') && !rest.contains('>')
-}
-
-fn plus_trigger_to_accelerator(trigger: &str) -> Option<String> {
-    let mut parts: Vec<&str> = trigger.split('+').map(str::trim).collect();
-    let key = parts.pop().filter(|key| {
-        !key.is_empty()
-            && !key.contains('<')
-            && !key.contains('>')
-            && !key.chars().any(char::is_whitespace)
-    })?;
-    let mut seen = [false; 4];
-    let mut text = String::new();
-    for modifier in parts {
-        let (slot, tag) = match modifier.to_ascii_uppercase().as_str() {
-            "SHIFT" => (Some(0), "<Shift>"),
-            "CTRL" | "CONTROL" => (Some(1), "<Control>"),
-            "ALT" => (Some(2), "<Alt>"),
-            "LOGO" | "SUPER" => (Some(3), "<Super>"),
-            "NUM" => (None, ""),
-            _ => return None,
-        };
-        if let Some(index) = slot {
-            if seen[index] {
-                return None;
-            }
-            seen[index] = true;
-        }
-        text.push_str(tag);
-    }
-    text.push_str(key);
-    Some(text)
+    *last = Some(now);
+    true
 }
 
 fn open_settings() {
