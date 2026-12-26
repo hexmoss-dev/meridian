@@ -66,6 +66,8 @@ pub enum ConnectError {
     Left,
     #[error("no password was given")]
     NoPassword,
+    #[error("unsupported picture size {0}x{1}")]
+    InvalidSize(u32, u32),
     #[error(transparent)]
     Window(#[from] WindowError),
     #[error(transparent)]

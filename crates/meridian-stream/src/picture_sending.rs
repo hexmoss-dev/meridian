@@ -2,7 +2,7 @@
 //! milliseconds that the next frame should be being encoded in.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     fs::File,
     io::{self, BufWriter, Write as _},
     net::{SocketAddr, UdpSocket},
@@ -31,6 +31,10 @@ const BURST: usize = 4;
 /// Pictures encoded and waiting, past which encoding waits for them: the newest
 /// frame is then the one encoded next, not one from a while ago.
 const MAX_WAITING: usize = 1;
+/// Bounds queued repair requests waiting on the sender thread.
+const MAX_PENDING_REPAIRS: usize = 64;
+/// Yields to a waiting picture after this many consecutive repairs.
+const MAX_REPAIRS_BEFORE_PICTURE: usize = 4;
 const KEPT_FOR: Duration = Duration::from_millis(100);
 
 /// A picture encoded and on its way.
@@ -78,6 +82,15 @@ impl Queue {
     }
 }
 
+struct ExitGuard(Arc<Queue>);
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        self.0.jobs().ended = true;
+        self.0.changed.notify_all();
+    }
+}
+
 pub struct PictureSending {
     queue: Arc<Queue>,
     room_wake: Arc<OwnedFd>,
@@ -103,6 +116,7 @@ impl PictureSending {
         thread::Builder::new()
             .name("picture sending".to_owned())
             .spawn(move || {
+                let _exit = ExitGuard(Arc::clone(&taking));
                 let tid = rustix::thread::gettid().as_raw_nonzero().get();
                 meridian_realtime::join(tid);
                 Sending {
@@ -114,6 +128,7 @@ impl PictureSending {
                     queue: taking,
                     room_wake: waking,
                     kept: VecDeque::new(),
+                    repairs_in_row: 0,
                     plain_buf: Vec::with_capacity(net::DATAGRAM),
                     out_buf: Vec::with_capacity(net::DATAGRAM + 64),
                 }
@@ -146,12 +161,15 @@ impl PictureSending {
     /// Sends a picture, waiting while the one before it is still going out.
     pub fn send(&self, picture: Picture) {
         let mut jobs = self.queue.jobs();
-        while jobs.pictures.len() >= MAX_WAITING {
+        while !jobs.ended && jobs.pictures.len() >= MAX_WAITING {
             jobs = self
                 .queue
                 .changed
                 .wait(jobs)
                 .unwrap_or_else(PoisonError::into_inner);
+        }
+        if jobs.ended {
+            return;
         }
         jobs.pictures.push_back(picture);
         self.queue.changed.notify_all();
@@ -159,7 +177,14 @@ impl PictureSending {
 
     /// Sends again the shards a client asks for, if their picture is kept.
     pub fn repair(&self, repair: Repair) {
-        self.queue.jobs().repairs.push_back(repair);
+        let mut jobs = self.queue.jobs();
+        if jobs.ended {
+            return;
+        }
+        while jobs.repairs.len() >= MAX_PENDING_REPAIRS {
+            jobs.repairs.pop_front();
+        }
+        jobs.repairs.push_back(repair);
         self.queue.changed.notify_all();
     }
 
@@ -187,6 +212,7 @@ struct Sent {
     channel: Arc<Channel>,
     headers: Vec<ShardHeader>,
     shards: Vec<Vec<u8>>,
+    repaired: BTreeSet<u16>,
 }
 
 enum Job {
@@ -203,6 +229,7 @@ struct Sending {
     queue: Arc<Queue>,
     room_wake: Arc<OwnedFd>,
     kept: VecDeque<Sent>,
+    repairs_in_row: usize,
     plain_buf: Vec<u8>,
     out_buf: Vec<u8>,
 }
@@ -247,16 +274,20 @@ impl Sending {
         }
     }
 
-    fn next_job(&self) -> Option<Job> {
+    fn next_job(&mut self) -> Option<Job> {
         let mut jobs = self.queue.jobs();
         loop {
             if std::mem::take(&mut jobs.clear_kept) {
                 return Some(Job::ClearKept);
             }
-            if let Some(repair) = jobs.repairs.pop_front() {
+            let prefer_picture =
+                self.repairs_in_row >= MAX_REPAIRS_BEFORE_PICTURE && !jobs.pictures.is_empty();
+            if !prefer_picture && let Some(repair) = jobs.repairs.pop_front() {
+                self.repairs_in_row += 1;
                 return Some(Job::Repair(repair));
             }
             if let Some(picture) = jobs.pictures.pop_front() {
+                self.repairs_in_row = 0;
                 let has_room = jobs.pictures.len() < MAX_WAITING;
                 self.queue.changed.notify_all();
                 drop(jobs);
@@ -264,6 +295,10 @@ impl Sending {
                     self.signal_room();
                 }
                 return Some(Job::Picture(picture));
+            }
+            if let Some(repair) = jobs.repairs.pop_front() {
+                self.repairs_in_row += 1;
+                return Some(Job::Repair(repair));
             }
             if jobs.ended {
                 return None;
@@ -279,9 +314,10 @@ impl Sending {
     fn repairs_meanwhile(&mut self) {
         let (clear, repairs): (bool, Vec<Repair>) = {
             let mut jobs = self.queue.jobs();
+            let count = jobs.repairs.len().min(MAX_REPAIRS_BEFORE_PICTURE);
             (
                 std::mem::take(&mut jobs.clear_kept),
-                jobs.repairs.drain(..).collect(),
+                jobs.repairs.drain(..count).collect(),
             )
         };
         if clear {
@@ -295,7 +331,7 @@ impl Sending {
     fn repair(&mut self, repair: &Repair) {
         let Some(sent) = self
             .kept
-            .iter()
+            .iter_mut()
             .rev()
             .find(|sent| sent.number == repair.number)
         else {
@@ -303,6 +339,12 @@ impl Sending {
         };
         let mut again = 0;
         for &index in &repair.indices {
+            if sent.repaired.len() >= Repair::MOST {
+                break;
+            }
+            if !sent.repaired.insert(index) {
+                continue;
+            }
             let index = usize::from(index);
             let (Some(header), Some(shard)) = (sent.headers.get(index), sent.shards.get(index))
             else {
@@ -430,6 +472,7 @@ impl Sending {
             channel: Arc::clone(&picture.channel),
             headers,
             shards: cut,
+            repaired: BTreeSet::new(),
         });
         Ok((picture, count, took))
     }

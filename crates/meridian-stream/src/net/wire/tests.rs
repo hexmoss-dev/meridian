@@ -224,3 +224,29 @@ fn pad_description_bounds_name_bytes_on_write_and_read() {
         capped.name.len()
     );
 }
+
+#[test]
+fn accepted_rejects_zero_and_oversized_dimensions() {
+    for (width, height) in [
+        (0, 1080),
+        (1920, 0),
+        (u32::MAX, u32::MAX),
+        (16_385, 1080),
+        (1920, 16_385),
+    ] {
+        let bytes = Message::Accepted(Accepted {
+            codec: CODEC_H265,
+            width,
+            height,
+            rate: 60,
+            turn: 0,
+            qualities: false,
+        })
+        .to_bytes();
+        assert_eq!(
+            Message::read(&bytes),
+            None,
+            "Accepted({width}x{height}) must be rejected"
+        );
+    }
+}

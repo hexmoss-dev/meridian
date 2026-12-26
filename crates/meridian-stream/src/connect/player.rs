@@ -43,6 +43,39 @@ use crate::{
 };
 
 const LIVE_PREVIEW_MILLIHERTZ: u32 = 4000;
+/// Maximum assembled pictures buffered ahead of the decoder.
+const MAX_PLAYER_QUEUE: usize = 8;
+
+fn frame_buffer_bytes(size: (u32, u32)) -> Option<usize> {
+    let (width, height) = size;
+    if !(1..=wire::MAX_DIMENSION).contains(&width) || !(1..=wire::MAX_DIMENSION).contains(&height) {
+        return None;
+    }
+    usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(3)?
+        .checked_div(2)
+}
+
+fn enqueue_picture(queue: &mut VecDeque<Arrived>, codec: nal::Codec, arrived: Arrived) -> u64 {
+    let mut dropped = 0;
+    if queue.len() >= MAX_PLAYER_QUEUE {
+        let mut sets = nal::ParameterSets::default();
+        sets.hear_ahead(codec, &arrived.bytes);
+        if sets.sps.is_some() {
+            dropped += queue.len() as u64;
+            queue.clear();
+        } else {
+            while queue.len() >= MAX_PLAYER_QUEUE {
+                queue.pop_front();
+                dropped += 1;
+            }
+        }
+    }
+    queue.push_back(arrived);
+    dropped
+}
 
 fn live_previews() -> bool {
     meridian_config::Store::desktop()
@@ -216,7 +249,8 @@ impl Player {
                 match message {
                     FromNetwork::Picture(arrived) => {
                         self.counts.arrived += 1;
-                        self.queue.push_back(arrived);
+                        self.counts.replaced +=
+                            enqueue_picture(&mut self.queue, self.codec, arrived);
                     }
                     FromNetwork::Signal(bars) => self.window.set_signal(bars),
                     FromNetwork::Accepted(width, height, codec, turn) => {
@@ -485,7 +519,8 @@ impl Player {
                     continue;
                 }
                 self.size = told.unwrap_or(self.size);
-                let largest = (self.size.0 as usize) * (self.size.1 as usize) * 3 / 2;
+                let largest = frame_buffer_bytes(self.size)
+                    .ok_or(ConnectError::InvalidSize(self.size.0, self.size.1))?;
                 let first = &self.queue.front().expect("checked non-empty").bytes;
                 self.decoder = Some(play::decoder(
                     &self.window,
