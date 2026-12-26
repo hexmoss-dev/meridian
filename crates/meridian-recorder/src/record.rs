@@ -3,6 +3,8 @@
 //! of them kept by when they were shown, converted and encoded the fastest
 //! way the GPU offers, and written as they come.
 
+mod clock;
+
 use std::{
     fs::{File, OpenOptions},
     io::{self, BufWriter, Read},
@@ -25,6 +27,9 @@ use meridian_media::{
     video::{self, VideoEncoder},
 };
 
+#[cfg(test)]
+use self::clock::MAX_PRE_VIDEO_AUDIO_PACKETS;
+use self::clock::{FrameClock, PreOriginAudio};
 use crate::{
     capture::{Capture, CaptureError, CaptureEvent, Constraints, Source, shared_buffer_layout},
     mp4::{Audio, Mp4, PatchWrite, Video},
@@ -36,9 +41,6 @@ const KEY_INTERVAL: Duration = Duration::from_secs(2);
 /// After a frame the compositor could not copy, it is asked again after
 /// this long.
 const RETRY: Duration = Duration::from_millis(10);
-/// How much of a frame's interval a frame may come early by and be kept,
-/// so that shown a little before its time, it is not left for the next.
-const EARLY: u32 = 8;
 /// How long sound waits to be written while the screen stays still.
 const SOUND_WAIT: Duration = Duration::from_millis(250);
 const XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
@@ -302,8 +304,8 @@ struct Recording {
     encoding: Option<Encoding>,
     mp4: Mp4<LazyFile>,
     sound: Option<Sound>,
-    started: Instant,
-    started_at: Duration,
+    pre_origin_audio: PreOriginAudio,
+    clock: FrameClock,
     last_key: Option<Duration>,
 }
 
@@ -313,7 +315,6 @@ struct Recording {
 /// # Errors
 /// When the compositor cannot be recorded, or the file written.
 pub fn record(options: Options) -> Result<(), RecordError> {
-    let started = Instant::now();
     let started_at = monotonic();
     let Some((capture, constraints)) = Capture::open(&options.source)? else {
         return Ok(());
@@ -330,17 +331,18 @@ pub fn record(options: Options) -> Result<(), RecordError> {
         channels: 2,
         pre_skip: sound.pre_skip,
     });
+    let clock = FrameClock::new(started_at, options.rate);
     let mut recording = Recording {
         mp4: Mp4::new(LazyFile::new(options.path.clone()), audio),
         sound,
+        pre_origin_audio: PreOriginAudio::default(),
         options,
         capture,
         gpu,
         buffers: Vec::new(),
         picture: None,
         encoding: None,
-        started,
-        started_at,
+        clock,
         last_key: None,
     };
     recording.buffers = recording.buffers_for(&constraints)?;
@@ -362,12 +364,9 @@ pub(crate) fn told_to_stop() -> bool {
 
 impl Recording {
     fn run(mut self) -> Result<(), RecordError> {
-        let interval = Duration::from_secs(1) / self.options.rate;
         let mut next = 0;
         let mut copying = None;
         let mut not_before = Instant::now();
-        // When the next frame kept is due, by when frames were shown.
-        let mut due: Option<Duration> = None;
         loop {
             if copying.is_none() && not_before <= Instant::now() {
                 copying = self.ask(&mut next);
@@ -384,26 +383,17 @@ impl Recording {
             self.write_sound(None)?;
             match heard {
                 CaptureEvent::Ready(transform, shown) => {
-                    let at = shown.map_or_else(
-                        || self.started.elapsed(),
-                        |shown| shown.saturating_sub(self.started_at),
-                    );
                     let Some(index) = copying.take() else {
                         continue;
                     };
                     // The compositor copies the next frame at its next
                     // refresh while this one is encoded.
                     copying = self.ask(&mut next);
-                    if due.is_some_and(|due| at + interval / EARLY < due) {
+                    let Some(at) = self.clock.accept(shown, monotonic()) else {
                         continue;
-                    }
-                    // Kept on the beat, unless the source was still for a
-                    // beat or more.
-                    due = Some(match due {
-                        Some(due) if at < due + interval => due + interval,
-                        _ => at + interval,
-                    });
+                    };
                     self.frame(index, transform, at)?;
+                    self.flush_pre_origin_audio()?;
                 }
                 CaptureEvent::Failed => {
                     copying = None;
@@ -437,7 +427,7 @@ impl Recording {
         }
         let path = self.options.path.clone();
         self.mp4
-            .finish(self.started.elapsed())
+            .finish(self.clock.finish_at(monotonic()))
             .map(drop)
             .map_err(|error| RecordError::Write { path, error })
     }
@@ -554,10 +544,30 @@ impl Recording {
             (None, Some(sound)) => sound.take().collect(),
             (None, None) => return Ok(()),
         };
+        if self.clock.anchored_origin().is_none() {
+            for packet in packets {
+                self.pre_origin_audio.push(packet);
+            }
+            return Ok(());
+        }
+        self.flush_pre_origin_audio()?;
         for packet in packets {
-            let at = packet.at.saturating_sub(self.started_at);
+            if let Some(at) = self.clock.align_sound(packet.at) {
+                self.mp4
+                    .add_audio(at, packet.data, sound::PACKET_SAMPLES as u32)
+                    .map_err(|error| RecordError::Write {
+                        path: self.options.path.clone(),
+                        error,
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_pre_origin_audio(&mut self) -> Result<(), RecordError> {
+        for (at, data) in self.pre_origin_audio.drain_aligned(&self.clock) {
             self.mp4
-                .add_audio(at, packet.data, sound::PACKET_SAMPLES as u32)
+                .add_audio(at, data, sound::PACKET_SAMPLES as u32)
                 .map_err(|error| RecordError::Write {
                     path: self.options.path.clone(),
                     error,
