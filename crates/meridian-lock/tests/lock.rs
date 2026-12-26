@@ -1720,7 +1720,7 @@ fn the_wallpaper_follows_the_style_as_it_changes() {
     exits_with(&mut lock, 0);
 }
 
-const BACKDROP: [u8; 3] = [0x1b, 0x1b, 0x1b];
+const BACKDROP: [u8; 3] = [0x1a, 0x1b, 0x1e];
 
 #[test]
 fn without_a_wallpaper_the_backdrop_is_one_flat_colour() {
