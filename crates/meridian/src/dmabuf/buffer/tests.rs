@@ -132,3 +132,168 @@ fn a_linear_buffer_is_allocated_on_the_gpu() {
     assert!(dmabuf.planes()[0].stride >= 64 * 4);
     assert!(dmabuf.written());
 }
+
+struct CountingWritten {
+    inner: Written,
+    process_calls: Rc<Cell<usize>>,
+}
+
+impl EventSource for CountingWritten {
+    type Event = ();
+    type Metadata = ();
+    type Ret = io::Result<()>;
+    type Error = io::Error;
+
+    fn process_events<F>(
+        &mut self,
+        readiness: Readiness,
+        token: Token,
+        callback: F,
+    ) -> io::Result<PostAction>
+    where
+        F: FnMut((), &mut ()) -> io::Result<()>,
+    {
+        self.process_calls.set(self.process_calls.get() + 1);
+        self.inner.process_events(readiness, token, callback)
+    }
+
+    fn register(&mut self, poll: &mut Poll, tokens: &mut TokenFactory) -> calloop::Result<()> {
+        self.inner.register(poll, tokens)
+    }
+
+    fn reregister(&mut self, poll: &mut Poll, tokens: &mut TokenFactory) -> calloop::Result<()> {
+        self.inner.reregister(poll, tokens)
+    }
+
+    fn unregister(&mut self, poll: &mut Poll) -> calloop::Result<()> {
+        self.inner.unregister(poll)
+    }
+}
+
+struct CalloopWarnCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+impl tracing::Subscriber for CalloopWarnCounter {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("calloop") && *metadata.level() <= tracing::Level::WARN
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if self.enabled(event.metadata()) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn written_watches_one_plane_at_a_time_without_duplicate_batch_wakeups() {
+    let ((first, first_fence), (second, second_fence), (third, third_fence)) =
+        (fence(), fence(), fence());
+    let dmabuf = dmabuf(vec![first, second, third]).expect("3-plane dmabuf");
+    let mut events = EventLoop::<()>::try_new().expect("event loop");
+    let fired = Rc::new(Cell::new(0));
+    let process_calls = Rc::new(Cell::new(0));
+    let source = CountingWritten {
+        inner: Written::new(&dmabuf).expect("unwritten"),
+        process_calls: Rc::clone(&process_calls),
+    };
+    let counted = Rc::clone(&fired);
+    events
+        .handle()
+        .insert_source(source, move |(), (), ()| {
+            counted.set(counted.get() + 1);
+            Ok(())
+        })
+        .expect("insert source");
+
+    // Signaling plane 1 while plane 0 is still unwritten must not wake the loop.
+    write(&second_fence, b"1").expect("signal second plane");
+    events
+        .dispatch(Some(Duration::from_millis(15)), &mut ())
+        .expect("dispatch while first plane pending");
+    assert_eq!(
+        process_calls.get(),
+        0,
+        "only the first unwritten plane should be registered in epoll"
+    );
+    assert_eq!(fired.get(), 0);
+
+    // Signaling plane 0 drains already-ready plane 1 in one wakeup and waits on plane 2.
+    write(&first_fence, b"1").expect("signal first plane");
+    events
+        .dispatch(Some(Duration::from_millis(15)), &mut ())
+        .expect("dispatch after first plane");
+    assert_eq!(process_calls.get(), 1);
+    assert_eq!(fired.get(), 0);
+    assert!(!dmabuf.written());
+
+    let waited = Instant::now();
+    events
+        .dispatch(Some(Duration::from_millis(15)), &mut ())
+        .expect("idle wait while third plane pending");
+    assert!(waited.elapsed() >= Duration::from_millis(12));
+    assert_eq!(process_calls.get(), 1);
+    assert_eq!(fired.get(), 0);
+
+    write(&third_fence, b"1").expect("signal third plane");
+    events
+        .dispatch(Some(Duration::from_millis(15)), &mut ())
+        .expect("dispatch final plane");
+    assert!(dmabuf.written());
+    assert_eq!(fired.get(), 1);
+    assert_eq!(process_calls.get(), 2);
+}
+
+#[test]
+fn written_simultaneous_multi_plane_signal_fires_once_without_calloop_warnings() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let ((first, first_fence), (second, second_fence), (third, third_fence)) =
+        (fence(), fence(), fence());
+    let dmabuf = dmabuf(vec![first, second, third]).expect("3-plane dmabuf");
+    let mut events = EventLoop::<()>::try_new().expect("event loop");
+    let fired = Rc::new(Cell::new(0));
+    let source = Written::new(&dmabuf).expect("unwritten");
+    let counted = Rc::clone(&fired);
+    events
+        .handle()
+        .insert_source(source, move |(), (), ()| {
+            counted.set(counted.get() + 1);
+            Ok(())
+        })
+        .expect("insert source");
+
+    write(&first_fence, b"1").expect("signal first");
+    write(&second_fence, b"1").expect("signal second");
+    write(&third_fence, b"1").expect("signal third");
+
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let subscriber = CalloopWarnCounter(Arc::clone(&warnings));
+    tracing::subscriber::with_default(subscriber, || {
+        events
+            .dispatch(Some(Duration::from_millis(15)), &mut ())
+            .expect("dispatch simultaneous ready planes");
+        events
+            .dispatch(Some(Duration::ZERO), &mut ())
+            .expect("follow-up dispatch");
+    });
+
+    assert!(dmabuf.written());
+    assert_eq!(fired.get(), 1);
+    assert_eq!(
+        warnings.load(Ordering::Relaxed),
+        0,
+        "simultaneous multi-plane readiness must not trigger calloop warnings"
+    );
+}
