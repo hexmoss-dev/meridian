@@ -2049,3 +2049,58 @@ fn large_spare_blocks_survive_warm_reserve_reuse_across_sizes_and_expire_after_t
         "idle TTL must reclaim large spare blocks back to the 20 MiB reserve"
     );
 }
+
+#[test]
+fn shared_heap_blocks_pack_oldest_live_first_so_burst_blocks_reclaim_after_ttl() {
+    let gpu = gpu();
+    let mut renderer = Renderer::new(&gpu.vulkan).expect("a renderer");
+    let block = 4 << 20;
+
+    // Fill the first 4 MiB shared block with baseline textures plus a temporary
+    // filler so burst allocations spill into newer shared blocks.
+    let base_a = renderer
+        .create_texture(ABGR, (512, 256), "base-a")
+        .expect("base a");
+    let temp_fill = renderer
+        .create_texture(ABGR, (1024, 640), "temp-fill")
+        .expect("temp fill");
+    let base_b = renderer
+        .create_texture(ABGR, (512, 256), "base-b")
+        .expect("base b");
+    let total_bytes = |renderer: &Renderer| {
+        let (held, unused) = renderer.gpu_memory();
+        held.iter().map(|entry| entry.bytes).sum::<u64>() + unused
+    };
+    assert_eq!(total_bytes(&renderer), block);
+
+    let burst: Vec<_> = (0..11)
+        .map(|_| {
+            renderer
+                .create_texture(ABGR, (512, 512), "burst")
+                .expect("burst texture")
+        })
+        .collect();
+    assert!(
+        total_bytes(&renderer) >= 3 * block,
+        "burst must spill across multiple 4 MiB shared blocks"
+    );
+
+    // Freeing temp_fill leaves a large hole in Block 1 while the tail burst
+    // block has a tighter hole; a new long-lived texture must still land in
+    // Block 1 so all burst blocks empty and expire cleanly.
+    drop(temp_fill);
+    let pinned = renderer
+        .create_texture(ABGR, (512, 256), "pinned")
+        .expect("pinned texture");
+    drop(burst);
+
+    while let Some(until) = renderer.spares_until() {
+        renderer.let_go_of_spares(until);
+    }
+    assert_eq!(
+        total_bytes(&renderer),
+        block,
+        "burst shared blocks must reclaim back to the single baseline 4 MiB block"
+    );
+    drop((base_a, base_b, pinned));
+}
