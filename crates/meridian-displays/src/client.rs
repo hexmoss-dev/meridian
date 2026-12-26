@@ -67,7 +67,7 @@ struct HeadEntry {
     hdr: Option<MeridianHdrDisplayV1>,
     hdr_wanted: Option<bool>,
     ten_bit_wanted: Option<bool>,
-    answer: Option<bool>,
+    failed: bool,
 }
 
 impl HeadEntry {
@@ -136,6 +136,10 @@ impl Outputs {
     /// displays, or the connection is lost.
     pub fn connect() -> Result<Self, Error> {
         let connection = Connection::connect_to_env().map_err(|_| Error::NoDisplay)?;
+        Self::connect_to(connection)
+    }
+
+    fn connect_to(connection: Connection) -> Result<Self, Error> {
         let (globals, mut queue) =
             registry_queue_init::<State>(&connection).map_err(|_| Error::Lost)?;
         let handle = queue.handle();
@@ -244,6 +248,14 @@ impl Outputs {
     /// # Errors
     /// When the connection to the compositor is lost.
     pub fn set_hdr(&mut self, name: &str, on: bool) -> Result<bool, Error> {
+        if self
+            .state
+            .heads
+            .iter()
+            .any(|entry| entry.head.name == name && entry.hdr.is_some() && entry.head.hdr == on)
+        {
+            return Ok(true);
+        }
         self.switch(&[(name.to_owned(), on)], ask_hdr)
     }
 
@@ -315,6 +327,8 @@ impl Outputs {
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(|_| Error::Lost)?;
+        // Dispatch callbacks such as `watch_hdr` can queue outgoing requests.
+        self.connection.flush().map_err(|_| Error::Lost)?;
         Ok(self.state.described)
     }
 
@@ -399,33 +413,39 @@ impl Outputs {
                 succeeded = false;
                 continue;
             };
-            entry.answer = None;
+            entry.failed = false;
             if ask(entry, *wanted) {
                 waiting.push(entry.proxy.id());
             } else {
                 succeeded = false;
             }
         }
+        if waiting.is_empty() {
+            return Ok(succeeded);
+        }
+        // `meridian_hdr_display_v1` answers `set_enabled` and `set_ten_bit`
+        // before replying to a subsequent `wl_display.sync`, so a roundtrip
+        // bounds the wait when state stays unchanged or no event is emitted.
+        self.queue
+            .roundtrip(&mut self.state)
+            .map_err(|_| Error::Lost)?;
         for id in waiting {
-            let answer = loop {
-                let entry = self
-                    .state
-                    .heads
-                    .iter_mut()
-                    .find(|entry| entry.proxy.id() == id);
-                match entry {
-                    None => break false,
-                    Some(entry) => {
-                        if let Some(answer) = entry.answer.take() {
-                            break answer;
-                        }
-                    }
-                }
-                self.queue
-                    .blocking_dispatch(&mut self.state)
-                    .map_err(|_| Error::Lost)?;
+            let Some(entry) = self
+                .state
+                .heads
+                .iter_mut()
+                .find(|entry| entry.proxy.id() == id)
+            else {
+                succeeded = false;
+                continue;
             };
-            succeeded &= answer;
+            let hdr_wanted = entry.hdr_wanted.take();
+            let ten_bit_wanted = entry.ten_bit_wanted.take();
+            let matched = !entry.failed
+                && hdr_wanted.is_none_or(|wanted| entry.head.hdr == wanted)
+                && ten_bit_wanted.is_none_or(|wanted| entry.head.ten_bit == wanted);
+            entry.failed = false;
+            succeeded &= matched;
         }
         Ok(succeeded)
     }
@@ -515,7 +535,7 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for State {
                 hdr: None,
                 hdr_wanted: None,
                 ten_bit_wanted: None,
-                answer: None,
+                failed: false,
             }),
             zwlr_output_manager_v1::Event::Done { serial } => {
                 state.serial = serial;
@@ -709,18 +729,10 @@ impl Dispatch<MeridianHdrDisplayV1, ObjectId> for State {
                 // Switched by another client, it has no wlr-output-management
                 // done of its own.
                 state.described = true;
-                if entry.hdr_wanted == Some(entry.head.hdr) {
-                    entry.hdr_wanted = None;
-                    entry.answer = Some(true);
-                }
-                if entry.ten_bit_wanted == Some(entry.head.ten_bit) {
-                    entry.ten_bit_wanted = None;
-                    entry.answer = Some(true);
-                }
             }
             Event::Failed => {
-                if entry.hdr_wanted.take().is_some() | entry.ten_bit_wanted.take().is_some() {
-                    entry.answer = Some(false);
+                if entry.hdr_wanted.is_some() || entry.ten_bit_wanted.is_some() {
+                    entry.failed = true;
                 }
             }
             Event::Gone => {
@@ -731,11 +743,14 @@ impl Dispatch<MeridianHdrDisplayV1, ObjectId> for State {
                 entry.head.hdr_peak = None;
                 entry.head.picture_brightness = None;
                 entry.head.ten_bit_capable = false;
-                if entry.hdr_wanted.take().is_some() | entry.ten_bit_wanted.take().is_some() {
-                    entry.answer = Some(false);
+                if entry.hdr_wanted.is_some() || entry.ten_bit_wanted.is_some() {
+                    entry.failed = true;
                 }
             }
             _ => {}
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
