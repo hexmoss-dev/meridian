@@ -1001,6 +1001,233 @@ fn mpris_controls_video_player_over_dbus() {
     });
 }
 
+const FAILING_SCREENSAVER_XML: &str = r#"<node><interface name="org.freedesktop.ScreenSaver">
+      <method name="Inhibit">
+        <arg type="s" direction="in"/>
+        <arg type="s" direction="in"/>
+        <arg type="u" direction="out"/>
+      </method>
+    </interface></node>"#;
+
+#[test]
+fn failed_inhibit_retries_only_after_pause_transition() {
+    let file = temp_h264_mp4(4, &[]);
+    let path = file.path().to_path_buf();
+
+    let dir = tempfile::tempdir().expect("bus dir");
+    let bus = Bus::start(dir.path());
+    let screensaver = Service::builder("org.freedesktop.ScreenSaver")
+        .object(
+            "/org/freedesktop/ScreenSaver",
+            FAILING_SCREENSAVER_XML,
+            |_| {
+                Err((
+                    "org.freedesktop.DBus.Error.Failed".to_owned(),
+                    "unavailable".to_owned(),
+                ))
+            },
+        )
+        .start(bus.address());
+
+    let mut app = AppDriver::new(|sender| {
+        let player = VideoPlayer::open(&path, sender.frame_sink()).expect("open mp4");
+        player.attach_inhibit_bus(connect_async(&bus));
+        PlayerApp::new(Some(player))
+    });
+
+    app.with(|a| a.player.as_ref().expect("player").play());
+    wait_until("initial Inhibit attempt", || {
+        screensaver.calls_to("Inhibit").len() == 1
+    });
+
+    app.with(|a| {
+        let p = a.player.as_ref().expect("player");
+        p.set_volume(0.8);
+        p.set_volume(0.6);
+        p.play();
+    });
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        screensaver.calls_to("Inhibit").len(),
+        1,
+        "failed acquisition must not retry on subsequent playback wakeups"
+    );
+
+    app.with(|a| a.player.as_ref().expect("player").pause());
+    wait_driver_until(&mut app, "player paused", |a| {
+        !a.player.as_ref().expect("player").state().playing
+    });
+
+    app.with(|a| a.player.as_ref().expect("player").play());
+    wait_until("retry Inhibit once after pause", || {
+        screensaver.calls_to("Inhibit").len() == 2
+    });
+    app.with(|a| a.player.as_ref().expect("player").set_volume(0.5));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        screensaver.calls_to("Inhibit").len(),
+        2,
+        "resuming after pause must retry acquisition only once"
+    );
+}
+
+#[test]
+fn inhibit_watcher_runs_on_bus_executor() {
+    let file = temp_h264_mp4(3, &[]);
+    let path = file.path().to_path_buf();
+
+    let dir = tempfile::tempdir().expect("bus dir");
+    let bus = Bus::start(dir.path());
+    let screensaver = Service::builder("org.freedesktop.ScreenSaver")
+        .object(
+            "/org/freedesktop/ScreenSaver",
+            FAILING_SCREENSAVER_XML,
+            |_| {
+                Err((
+                    "org.freedesktop.DBus.Error.Failed".to_owned(),
+                    "unavailable".to_owned(),
+                ))
+            },
+        )
+        .start(bus.address());
+
+    let conn = zbus::block_on(
+        zbus::connection::Builder::address(bus.address())
+            .expect("bus address")
+            .internal_executor(false)
+            .build(),
+    )
+    .expect("connect test bus");
+
+    let app = AppDriver::new(|sender| {
+        let player = VideoPlayer::open(&path, sender.frame_sink()).expect("open mp4");
+        player.attach_inhibit_bus(conn.clone());
+        player.play();
+        PlayerApp::new(Some(player))
+    });
+
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        screensaver.calls_to("Inhibit").is_empty(),
+        "inhibit loop ran outside the bus executor"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    zbus::block_on(async {
+        while screensaver.calls_to("Inhibit").is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for Inhibit call on bus executor"
+            );
+            conn.executor().tick().await;
+        }
+    });
+    drop(app);
+}
+
+#[test]
+fn mpris_loop_runs_on_bus_executor() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let file = temp_h264_mp4(3, &[]);
+    let path = file.path().to_path_buf();
+
+    let dir = tempfile::tempdir().expect("mpris bus dir");
+    let bus = Bus::start(dir.path());
+    let client = bus.connect();
+    let conn = zbus::block_on(
+        zbus::connection::Builder::address(bus.address())
+            .expect("bus address")
+            .internal_executor(false)
+            .build(),
+    )
+    .expect("connect test bus");
+
+    let app = AppDriver::new(|sender| {
+        let player = VideoPlayer::open(&path, sender.frame_sink()).expect("open mp4");
+        player.attach_inhibit_bus(conn.clone());
+        PlayerApp::new(Some(player))
+    });
+    let bus_name = app.with(|a| {
+        a.player.as_ref().expect("player").enable_mpris_on_bus(
+            MprisIdentity::new("Test", "org.hexmoss.meridian.test"),
+            conn.clone(),
+        )
+    });
+
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !bus.has_owner(&client, &bus_name),
+        "MPRIS loop ran outside the bus executor"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    zbus::block_on(async {
+        while !bus.has_owner(&client, &bus_name) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for MPRIS name on bus executor"
+            );
+            conn.executor().tick().await;
+        }
+    });
+
+    let raised = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&raised);
+    app.with(|a| {
+        a.player
+            .as_ref()
+            .expect("player")
+            .set_mpris_raise(move || flag.store(true, Ordering::Release));
+    });
+    let caller_client = bus.connect();
+    let caller_name = bus_name.clone();
+    let caller = std::thread::spawn(move || {
+        let can_raise: bool = get_dbus_prop(
+            &caller_client,
+            &caller_name,
+            "org.mpris.MediaPlayer2",
+            "CanRaise",
+        );
+        assert!(can_raise, "CanRaise must be true after set_mpris_raise");
+        caller_client
+            .call_method(
+                Some(caller_name.as_str()),
+                "/org/mpris/MediaPlayer2",
+                Some("org.mpris.MediaPlayer2"),
+                "Raise",
+                &(),
+            )
+            .expect("Raise call");
+    });
+    let raise_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    zbus::block_on(async {
+        while !raised.load(Ordering::Acquire) {
+            assert!(
+                std::time::Instant::now() < raise_deadline,
+                "timed out waiting for MPRIS Raise on bus executor"
+            );
+            conn.executor().tick().await;
+        }
+    });
+    caller.join().expect("caller thread joined");
+
+    drop(app);
+    let release_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    zbus::block_on(async {
+        while bus.has_owner(&client, &bus_name) {
+            assert!(
+                std::time::Instant::now() < release_deadline,
+                "timed out waiting for MPRIS release on bus executor"
+            );
+            conn.executor().tick().await;
+        }
+    });
+}
+
 #[cfg(feature = "streaming")]
 fn start_http_mp4_server() -> loopback::LoopbackServer {
     let low_frames = fixtures::encode_h264_keyframes(64, 48, 3);
