@@ -34,6 +34,7 @@ pub const NOT_AUTHORIZED_CAN_OBTAIN_ERROR: &str =
 pub const NOT_AUTHORIZED_DISMISSED_ERROR: &str =
     "org.freedesktop.UDisks2.Error.NotAuthorizedDismissed";
 pub const ALREADY_MOUNTED_ERROR: &str = "org.freedesktop.UDisks2.Error.AlreadyMounted";
+pub const NOT_MOUNTED_ERROR: &str = "org.freedesktop.UDisks2.Error.NotMounted";
 pub const FAILED_ERROR: &str = "org.freedesktop.UDisks2.Error.Failed";
 
 /// Mount and unlock state of a discovered volume.

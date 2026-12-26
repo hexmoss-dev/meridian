@@ -475,3 +475,80 @@ fn system_mount_classification_allows_user_mounts_under_home_and_media() {
     assert!(!is_system_mount(Path::new("/run/media/alice/USB")));
     assert!(!is_system_mount(Path::new("/media/usb")));
 }
+
+#[test]
+fn volume_name_strips_control_and_bidi_characters_and_caps_length() {
+    let mut objects = Objects::new();
+    let drive = path_val("/org/freedesktop/UDisks2/drives/usb_label");
+    insert_obj(
+        &mut objects,
+        drive.as_str(),
+        vec![(
+            DRIVE_IFACE,
+            props(&[
+                ("Removable", true.into()),
+                ("ConnectionBus", "usb".into()),
+                ("Vendor", "Acme".into()),
+                ("Model", "Stick".into()),
+            ]),
+        )],
+    );
+    insert_obj(
+        &mut objects,
+        "/org/freedesktop/UDisks2/block_devices/sde1",
+        vec![
+            (
+                BLOCK_IFACE,
+                props(&[
+                    ("Drive", Value::from(drive.clone())),
+                    ("Device", Value::from(nul_bytes(b"/dev/sde1"))),
+                    ("IdLabel", "Backup\n\x1b[31m\u{202e}fdp.exe\0".into()),
+                ]),
+            ),
+            (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
+        ],
+    );
+    insert_obj(
+        &mut objects,
+        "/org/freedesktop/UDisks2/block_devices/sde2",
+        vec![
+            (
+                BLOCK_IFACE,
+                props(&[
+                    ("Drive", Value::from(drive.clone())),
+                    ("Device", Value::from(nul_bytes(b"/dev/sde2"))),
+                    ("IdLabel", Value::from("A".repeat(300))),
+                ]),
+            ),
+            (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
+        ],
+    );
+    insert_obj(
+        &mut objects,
+        "/org/freedesktop/UDisks2/block_devices/sde3",
+        vec![
+            (
+                BLOCK_IFACE,
+                props(&[
+                    ("Drive", Value::from(drive)),
+                    ("Device", Value::from(nul_bytes(b"/dev/sde3"))),
+                    ("IdLabel", "\n\u{202e}\x00".into()),
+                ]),
+            ),
+            (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
+        ],
+    );
+
+    let found = external_volumes_in(&objects);
+    let by_dev = |dev: &str| {
+        found
+            .iter()
+            .find(|volume| volume.device == Path::new(dev))
+            .expect("volume found")
+            .name
+            .as_str()
+    };
+    assert_eq!(by_dev("/dev/sde1"), "Backup[31mfdp.exe");
+    assert_eq!(by_dev("/dev/sde2").chars().count(), 128);
+    assert_eq!(by_dev("/dev/sde3"), "Acme Stick");
+}

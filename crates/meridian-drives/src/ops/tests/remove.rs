@@ -377,3 +377,99 @@ fn remove_internal_volume_with_siblings_returns_unmounted_without_eject() {
     assert_eq!(outcome, Ok(RemoveOutcome::Unmounted));
     assert_eq!(*log.lock().unwrap(), vec!["Unmount"]);
 }
+
+#[test]
+fn remove_and_lock_succeed_when_unmount_returns_not_mounted() {
+    let bus = PrivateBus::start();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (_server, client) = zbus::block_on(async {
+        let server = zbus::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .name(UDISKS_SERVICE)
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/UDisks2/block_devices/dm_0",
+                FakeFs {
+                    log: std::sync::Arc::clone(&log),
+                    busy: false,
+                    not_mounted: true,
+                    mount_behavior: FakeMountBehavior::Succeed("/run/media/alice/Vault".to_owned()),
+                },
+            )
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/UDisks2/block_devices/sdb1",
+                FakeEncrypted {
+                    log: std::sync::Arc::clone(&log),
+                    fail: false,
+                    unlock_behavior: FakeUnlockBehavior::Succeed {
+                        expected_passphrase: "secret".to_owned(),
+                        cleartext: "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned(),
+                    },
+                },
+            )
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/UDisks2/drives/usb",
+                FakeDrive {
+                    log: std::sync::Arc::clone(&log),
+                },
+            )
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let client = zbus::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        (server, client)
+    });
+
+    let mounted = unlocked_luks_volume(
+        VolumeState::Mounted {
+            mount_point: PathBuf::from("/run/media/alice/Vault"),
+            mount_points: vec![PathBuf::from("/run/media/alice/Vault")],
+        },
+        false,
+    );
+    let lock_outcome = zbus::block_on(lock_on(&client, &mounted, false));
+    assert_eq!(lock_outcome, Ok(LockOutcome::Locked));
+    assert_eq!(*log.lock().unwrap(), vec!["Unmount", "Lock"]);
+
+    log.lock().unwrap().clear();
+    let remove_outcome = zbus::block_on(remove_on(&client, &mounted, &Objects::new(), false));
+    assert_eq!(remove_outcome, Ok(RemoveOutcome::Ejected));
+    assert_eq!(*log.lock().unwrap(), vec!["Unmount", "Lock", "PowerOff"]);
+}
+
+#[test]
+fn mount_recovers_existing_mount_point_on_already_mounted() {
+    let (_bus, _server, client, log) = fake_udisks_bus_with(
+        false,
+        false,
+        FakeUnlockBehavior::Succeed {
+            expected_passphrase: "secret".to_owned(),
+            cleartext: "/org/freedesktop/UDisks2/block_devices/dm_0".to_owned(),
+        },
+        FakeMountBehavior::AlreadyMounted(vec![b"/run/media/alice/Vault\0".to_vec()]),
+    );
+    let unmounted = unlocked_luks_volume(VolumeState::Unmounted, false);
+    let mounted = zbus::block_on(mount_on(&client, &unmounted));
+    assert_eq!(mounted, Ok(PathBuf::from("/run/media/alice/Vault")));
+    assert_eq!(*log.lock().unwrap(), vec!["Mount"]);
+}
+
+#[test]
+fn wait_delay_completes_on_active_loop() {
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let finished = std::rc::Rc::new(std::cell::Cell::new(false));
+    let finished_task = std::rc::Rc::clone(&finished);
+    meridian_loop::spawn(async move {
+        wait_delay(Duration::from_millis(5)).await;
+        finished_task.set(true);
+    });
+    running.turn_until(|| finished.get());
+    assert!(finished.get());
+}

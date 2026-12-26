@@ -14,8 +14,8 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use crate::{
     ALREADY_MOUNTED_ERROR, CANCELLED_ERROR, DEVICE_BUSY_ERROR, DRIVE_IFACE, DriveError,
     ENCRYPTED_IFACE, FAILED_ERROR, FILESYSTEM_IFACE, LockOutcome, NOT_AUTHORIZED_CAN_OBTAIN_ERROR,
-    NOT_AUTHORIZED_DISMISSED_ERROR, NOT_AUTHORIZED_ERROR, OpPhase, RemoveOutcome, UDISKS_ROOT,
-    UDISKS_SERVICE, UnlockOutcome, Volume,
+    NOT_AUTHORIZED_DISMISSED_ERROR, NOT_AUTHORIZED_ERROR, NOT_MOUNTED_ERROR, OpPhase,
+    RemoveOutcome, UDISKS_ROOT, UDISKS_SERVICE, UnlockOutcome, Volume,
     classify::{decode_nul_path, has_active_siblings, pick_mount_point},
 };
 
@@ -40,9 +40,26 @@ pub async fn mount(volume: &Volume) -> Result<PathBuf, DriveError> {
     let system = bus::system()
         .await
         .map_err(|error| DriveError::Call(error.to_string()))?;
-    call_mount(&system, &volume.object_path)
-        .await
-        .map_err(map_zbus_error)
+    mount_on(&system, volume).await
+}
+
+async fn mount_on(system: &zbus::Connection, volume: &Volume) -> Result<PathBuf, DriveError> {
+    if let Some(existing) = volume.mount_point() {
+        return Ok(existing.to_path_buf());
+    }
+    if volume.is_locked() {
+        return Err(DriveError::Locked);
+    }
+    match call_mount(system, &volume.object_path).await {
+        Ok(path) => Ok(path),
+        Err(error) if is_already_mounted_error(&error) => {
+            if let Some(existing) = read_existing_mount_point(system, &volume.object_path).await {
+                return Ok(existing);
+            }
+            Err(map_zbus_error(error))
+        }
+        Err(error) => Err(map_zbus_error(error)),
+    }
 }
 
 /// Unlocks an encrypted `volume` with `passphrase` via `UDisks2.Encrypted.Unlock`,
@@ -183,7 +200,7 @@ async fn mount_cleartext_on(
                 return Err(map_zbus_error(error));
             }
             Err(error) if is_pending_filesystem_error(&error) && attempt < retries => {
-                let _ = meridian_loop::off_thread(move || std::thread::sleep(delay)).await;
+                wait_delay(delay).await;
             }
             Err(error) => return Err(map_zbus_error(error)),
         }
@@ -469,17 +486,22 @@ async fn unmount_if_mounted(
     } else {
         HashMap::new()
     };
-    let Err(error) = call_void(
-        system,
-        &volume.object_path,
-        FILESYSTEM_IFACE,
-        "Unmount",
-        &options,
-    )
-    .await
+    let Err(raw_error) = system
+        .call_method(
+            Some(UDISKS_SERVICE),
+            &volume.object_path,
+            Some(FILESYSTEM_IFACE),
+            "Unmount",
+            &(&options,),
+        )
+        .await
     else {
         return Ok(());
     };
+    if is_not_mounted_error(&raw_error) {
+        return Ok(());
+    }
+    let error = map_zbus_error(raw_error);
     if matches!(error, DriveError::Busy(_)) {
         let pids = meridian_loop::off_thread(move || holders_of(&roots))
             .await
@@ -620,6 +642,66 @@ fn is_already_mounted_error(error: &zbus::Error) -> bool {
         error,
         zbus::Error::MethodError(name, ..) if name.as_str() == ALREADY_MOUNTED_ERROR
     )
+}
+
+fn is_not_mounted_error(error: &zbus::Error) -> bool {
+    matches!(
+        error,
+        zbus::Error::MethodError(name, ..) if name.as_str() == NOT_MOUNTED_ERROR
+    )
+}
+
+async fn wait_delay(delay: Duration) {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{
+            Arc, Mutex, PoisonError,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Poll, Waker},
+    };
+
+    struct LoopSleep {
+        done: Arc<AtomicBool>,
+        waker: Arc<Mutex<Option<Waker>>>,
+    }
+
+    impl Future for LoopSleep {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.done.load(Ordering::Acquire) {
+                return Poll::Ready(());
+            }
+            *self.waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(cx.waker().clone());
+            if self.done.load(Ordering::Acquire) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+
+    let done = Arc::new(AtomicBool::new(false));
+    let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
+    let done_task = Arc::clone(&done);
+    let waker_task = Arc::clone(&waker);
+    if meridian_loop::try_spawn(async move {
+        meridian_loop::sleep(delay).await;
+        done_task.store(true, Ordering::Release);
+        if let Some(waker) = waker_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            waker.wake();
+        }
+    }) {
+        LoopSleep { done, waker }.await;
+        return;
+    }
+    let _ = meridian_loop::off_thread(move || std::thread::sleep(delay)).await;
 }
 
 fn is_pending_filesystem_error(error: &zbus::Error) -> bool {
