@@ -90,6 +90,9 @@ impl State {
             }
             EisRequest::Button(button) => {
                 let pressed = button.state == eis::button::ButtonState::Press;
+                if pressed && !self.eis_pointer_on_window(device) {
+                    return;
+                }
                 if track_press(
                     &mut device.buttons,
                     button.button,
@@ -104,6 +107,27 @@ impl State {
                     self.pointer_button(button.button, state, time);
                 }
             }
+            EisRequest::ScrollDelta(_)
+            | EisRequest::ScrollStop(_)
+            | EisRequest::ScrollCancel(_)
+            | EisRequest::ScrollDiscrete(_) => self.eis_scroll(device, request, time),
+            EisRequest::KeyboardKey(_) | EisRequest::TextKeysym(_) | EisRequest::TextUtf8(_) => {
+                self.eis_keys(device, request, time);
+            }
+            EisRequest::TouchDown(_)
+            | EisRequest::TouchMotion(_)
+            | EisRequest::TouchUp(_)
+            | EisRequest::TouchCancel(_)
+            | EisRequest::Frame(_) => self.eis_touch(session, device, request, time),
+            _ => {}
+        }
+    }
+
+    fn eis_scroll(&mut self, device: &Device, request: EisRequest, time: InputTime) {
+        if !self.eis_pointer_on_window(device) {
+            return;
+        }
+        match request {
             EisRequest::ScrollDelta(scroll) => {
                 let mut frame = AxisFrame::new(time).source(AxisSource::Finger);
                 for (axis, delta) in [(Axis::Horizontal, scroll.dx), (Axis::Vertical, scroll.dy)] {
@@ -137,14 +161,6 @@ impl State {
                 }
                 self.pointer_scrolled(frame);
             }
-            EisRequest::KeyboardKey(_) | EisRequest::TextKeysym(_) | EisRequest::TextUtf8(_) => {
-                self.eis_keys(device, request, time);
-            }
-            EisRequest::TouchDown(_)
-            | EisRequest::TouchMotion(_)
-            | EisRequest::TouchUp(_)
-            | EisRequest::TouchCancel(_)
-            | EisRequest::Frame(_) => self.eis_touch(session, device, request, time),
             _ => {}
         }
     }

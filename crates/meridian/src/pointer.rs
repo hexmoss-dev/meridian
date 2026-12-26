@@ -549,7 +549,7 @@ impl State {
         self.seat.keyboard.modifier_state().logo
     }
 
-    fn layer_above_over_popups(
+    pub(crate) fn layer_above_over_popups(
         &self,
         point: Point<f64, Logical>,
     ) -> Option<(LayerSurface, SurfaceHit)> {
@@ -559,7 +559,10 @@ impl State {
         over_popups.then_some((layer, hit))
     }
 
-    fn window_popup_under(&self, point: Point<f64, Logical>) -> Option<(WindowId, SurfaceHit)> {
+    pub(crate) fn window_popup_under(
+        &self,
+        point: Point<f64, Logical>,
+    ) -> Option<(WindowId, SurfaceHit)> {
         if self.overview_active() {
             return None;
         }

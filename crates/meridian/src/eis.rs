@@ -499,6 +499,8 @@ impl State {
         // Out of its connection while its input is handled, which may
         // reach back into the sessions.
         let mut held = connected.devices.remove(index);
+        let was_holding = !held.holds_nothing();
+        let is_window = held.kind == Kind::Window;
         match request {
             EisRequest::DeviceClosed(_) => {
                 self.eis_release(&mut held);
@@ -508,10 +510,14 @@ impl State {
             EisRequest::DeviceStopEmulating(_) => self.eis_release(&mut held),
             request => self.eis_input(session, &mut held, request),
         }
+        let released_all = was_holding && held.holds_nothing();
         if let Some(connected) = self.eis_connected_mut(session, id) {
             connected
                 .devices
                 .insert(index.min(connected.devices.len()), held);
+        }
+        if is_window && released_all {
+            self.eis_windows_changed();
         }
     }
 
