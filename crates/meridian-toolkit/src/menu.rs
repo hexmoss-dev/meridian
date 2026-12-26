@@ -17,6 +17,8 @@ use crate::view::{
 };
 
 pub(crate) const RADIUS: f32 = 14.5;
+/// Maximum width of a menu card before labels ellipsize, in logical pixels.
+pub const MAX_WIDTH: f32 = 320.0;
 /// Inner padding around a menu card's items, in logical pixels.
 pub const PADDING: f32 = 5.0;
 /// How tall an item is, and how far its label is from its ends. Its
@@ -63,13 +65,14 @@ pub fn menu<M: Clone + 'static>(
         .map(|section| section.into_iter().collect())
         .collect();
     if uses_inline_submenu(&sections) {
-        return menu_card(scrolled(owned_menu_pages(None, None, sections)));
+        return menu_card(scrolled(owned_menu_pages(None, None, sections))).max_width(MAX_WIDTH);
     }
     menu_card(scrolled(
         column(rows(None, sections))
             .arrow_navigation()
             .role(Role::Menu),
     ))
+    .max_width(MAX_WIDTH)
 }
 
 /// A menu shown in the place of the one an item of which opened it, as
@@ -88,7 +91,8 @@ pub fn submenu<M: Clone + 'static>(
     let left = back.clone();
     let title = Some(title_row(title.into(), back));
     if uses_inline_submenu(&sections) {
-        return menu_card(scrolled(owned_menu_pages(title, Some(left), sections)));
+        return menu_card(scrolled(owned_menu_pages(title, Some(left), sections)))
+            .max_width(MAX_WIDTH);
     }
     let rows = rows(title, sections);
     menu_card(scrolled(
@@ -99,6 +103,7 @@ pub fn submenu<M: Clone + 'static>(
                 (keystroke.pressed && keystroke.keysym == Keysym::Left).then(|| left.clone())
             }),
     ))
+    .max_width(MAX_WIDTH)
 }
 
 #[track_caller]

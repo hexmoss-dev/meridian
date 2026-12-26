@@ -374,6 +374,9 @@ ANCHOR_END: menu-item
 ANCHOR: menu-room
 5 px
 ANCHOR_END: menu-room
+ANCHOR: menu-most
+320 px
+ANCHOR_END: menu-most
 ANCHOR: popover-radius
 14.5 px
 ANCHOR_END: popover-radius

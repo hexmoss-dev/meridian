@@ -85,8 +85,9 @@ fn an_item_cut_short_keeps_its_label_to_its_width() {
     };
     let whole = width(MenuItem::new(long, 0));
     let cut = width(MenuItem::new(long, 0).cut_short(200.0));
-    assert!(whole > 400.0, "{whole}");
+    assert_eq!(whole, super::MAX_WIDTH);
     assert_eq!(cut, 200.0 + 2.0 * (ITEM_SIDES + PADDING));
+    assert!(cut < whole);
 }
 
 #[test]
@@ -680,4 +681,86 @@ fn menu_arrows_dividers_headings_and_shortcuts_keep_glass_legibility() {
             "menu shortcut on glass must use Glass::DIM_OPACITY"
         );
     }
+}
+
+fn first_menu_label<M>(node: &crate::tree::Node<M>) -> Option<&crate::tree::Text> {
+    if let crate::tree::Shown::Label(text) = &node.shown {
+        return Some(text);
+    }
+    node.children.iter().find_map(first_menu_label)
+}
+
+#[test]
+fn menu_caps_long_labels_at_max_width_with_ellipsis_and_keeps_accessories() {
+    use super::MAX_WIDTH;
+
+    let long = "Very long file or folder action label ".repeat(6);
+    assert!(long.len() >= 200);
+    let lay = |view: crate::View<i32>| drawn(view.align(Align::Start, Align::Start), 1200.0, 240.0);
+
+    let plain = lay(menu([vec![MenuItem::new(long.clone(), 0)]]));
+    assert!(plain.place.width <= MAX_WIDTH, "{}", plain.place.width);
+    let plain_text = first_menu_label(&plain).expect("menu item label");
+    assert!(plain_text.label.ellipsize);
+    let (_, fitted_set) = plain_text.fitted.as_ref().expect("ellipsized menu label");
+    assert!(fitted_set.width < plain_text.whole.as_ref().expect("whole text").width);
+
+    let adorned = lay(menu([vec![
+        MenuItem::new(long.clone(), 0)
+            .checked(true)
+            .shortcut("<Control><Shift>k")
+            .opens_submenu(),
+    ]]));
+    assert!(adorned.place.width <= MAX_WIDTH, "{}", adorned.place.width);
+    let item = &adorned.children[0].children[0].children[0];
+    let row = &item.children[0];
+    let [check, text_node, shortcut, arrow] = &row.children[..4] else {
+        panic!("expected check, label, shortcut, and arrow");
+    };
+    let inner = item.place.width - 2.0 * ITEM_SIDES;
+    assert_eq!(check.place.x, 0.0);
+    assert_eq!(text_node.place.x, CHECK + SPACING);
+    assert!(text_node.place.x + text_node.place.width <= shortcut.place.x + 0.5);
+    assert!(shortcut.place.width > 0.0);
+    assert_eq!(arrow.place.width, CHECK);
+    assert!((arrow.place.x + arrow.place.width - inner).abs() <= 0.5);
+
+    let cascading = lay(menu([vec![MenuItem::submenu(
+        long.clone(),
+        [vec![MenuItem::new(long.clone(), 1)]],
+    )]]));
+    assert!(cascading.place.width <= MAX_WIDTH);
+    assert!(
+        first_menu_label(&cascading)
+            .expect("submenu label")
+            .fitted
+            .is_some()
+    );
+
+    let inline = lay(menu([vec![MenuItem::inline_submenu(
+        long.clone(),
+        [vec![MenuItem::new(long.clone(), 1)]],
+    )]]));
+    assert!(inline.place.width <= MAX_WIDTH);
+
+    let heading_menu = lay(menu([vec![
+        MenuItem::heading(long.clone()),
+        MenuItem::new("Open", 1),
+    ]]));
+    assert!(heading_menu.place.width <= MAX_WIDTH);
+    assert!(
+        first_menu_label(&heading_menu)
+            .expect("heading label")
+            .fitted
+            .is_some()
+    );
+
+    let sub = lay(submenu(long.clone(), 0, [vec![MenuItem::new(long, 1)]]));
+    assert!(sub.place.width <= MAX_WIDTH);
+
+    let compact = lay(menu([vec![
+        MenuItem::new("Open", 0),
+        MenuItem::new("Save", 1),
+    ]]));
+    assert!(compact.place.width < 200.0, "{}", compact.place.width);
 }

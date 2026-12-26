@@ -87,6 +87,7 @@ Meridian's widgets are drawn with, so the two never differ.
 | `menu-radius` | 14.5 px | How round a menu is |
 | `menu-item` | 32 px | How tall a menu's item is |
 | `menu-room` | 5 px | Room inside a menu round its items |
+| `menu-most` | 320 px | How wide a menu grows at most |
 | `popover-radius` | 14.5 px | How round the card of a combo row's or a button's choices is |
 | `popover-item` | 32 px | How tall a choice on that card is |
 | `popover-least` | 120 px | How wide that card is at least |

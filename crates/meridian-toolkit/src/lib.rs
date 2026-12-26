@@ -301,7 +301,10 @@ pub use image::{
 };
 pub use launch::LaunchError;
 pub use levels::{Levels, LevelsHandle, MAX_LEVEL_BARS, levels};
-pub use menu::{MenuItem, PADDING as MENU_PADDING, fitted, menu, menu_at, menu_card, submenu};
+pub use menu::{
+    MAX_WIDTH as MENU_MAX_WIDTH, MenuItem, PADDING as MENU_PADDING, fitted, menu, menu_at,
+    menu_card, submenu,
+};
 pub use meridian_canvas::{self as canvas, Transform};
 pub use meridian_desktop::Icon as DesktopIcon;
 pub use meridian_loop::Loop;

@@ -100,8 +100,8 @@ toolbar's pills do ([Color](color.md)),
 - Menus stay inside the display's usable area with a small margin from the
   screen edge, flipping away from the pointer on either axis instead of
   sliding under it.
-- A label too long for the menu is cut short; a menu does not grow past its
-  width for one item.
+- A label too long for the menu is cut short; a menu grows to
+  {{#include values.txt:menu-most}} wide at most.
 
 The first item has the focus as a menu opens, and it shows once the keyboard
 is used, so arrow keys move through the items at once and wrap between the
