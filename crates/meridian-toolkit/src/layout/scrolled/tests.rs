@@ -599,3 +599,79 @@ fn keyed_lazy_list_preserves_focus_across_row_reorder() {
         "focus must follow the keyed lazy_list row across index shift"
     );
 }
+
+#[test]
+fn non_finite_child_controls_and_dimensions_do_not_panic_scrolled_layout() {
+    use crate::{
+        controls::{level, level_slider, progress, slider, volume_slider},
+        paint,
+        view::scroll,
+    };
+
+    let mut typesetter = Typesetter::default();
+    let viewport = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 320.0,
+        height: 200.0,
+    };
+
+    let controls_view: crate::view::View<()> = scroll(
+        Axis::Down,
+        crate::column![
+            slider(f32::NAN, |_, _| ()),
+            volume_slider(f32::NAN, f32::NAN, f32::NAN, |_, _| ()),
+            level_slider(
+                (empty(), "Volume".to_owned()),
+                None,
+                (f32::NAN, f32::NAN),
+                36.0,
+                |_, _| (),
+            ),
+            level(
+                (empty(), "Level".to_owned()),
+                (f32::NAN, f32::NAN),
+                36.0,
+                |_, _| ()
+            ),
+            progress(paint::ACCENT, f32::NAN),
+            empty().width_fraction(f32::NAN),
+        ],
+    )
+    .into();
+    let mut controls_root = Node::new(controls_view);
+    controls_root.allocate_root(viewport, &mut typesetter);
+    let Shown::Scroll(controls_scrolled) = &controls_root.shown else {
+        unreachable!("scroll root");
+    };
+    assert!(controls_scrolled.most.is_finite());
+
+    let inf_height_view: crate::view::View<()> =
+        scroll(Axis::Down, empty::<()>().min_size(100.0, f32::INFINITY)).into();
+    let mut inf_root = Node::new(inf_height_view);
+    inf_root.allocate_root(viewport, &mut typesetter);
+    let Shown::Scroll(inf_scrolled) = &inf_root.shown else {
+        unreachable!("scroll root");
+    };
+    assert_eq!(inf_scrolled.most, 0.0);
+
+    let nan_viewport = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 320.0,
+        height: f32::NAN,
+    };
+    let nan_view: crate::view::View<()> =
+        scroll(Axis::Down, empty::<()>().min_size(100.0, 400.0)).into();
+    let mut nan_root = Node::new(nan_view);
+    let Shown::Scroll(nan_scrolled) = &mut nan_root.shown else {
+        unreachable!("scroll root");
+    };
+    lay_out_scrolled(
+        nan_scrolled,
+        &mut nan_root.children,
+        nan_viewport,
+        &mut typesetter,
+    );
+    assert_eq!(nan_scrolled.most, 0.0);
+}

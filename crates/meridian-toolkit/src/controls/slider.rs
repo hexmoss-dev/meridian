@@ -59,6 +59,22 @@ pub fn balance_slider<M: 'static>(value: f32, slid: impl Fn(f32, bool) -> M + 's
     crate::overlay![track_and_knob(value, None, None, Some(0.5), slid), middle].into()
 }
 
+fn finite_top(top: f32) -> f32 {
+    if top.is_finite() {
+        top.max(f32::EPSILON)
+    } else {
+        1.0
+    }
+}
+
+fn finite_share(share: f32) -> f32 {
+    if share.is_finite() {
+        share.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// A volume's slider, `value` from none to `top`: the track past 1 filled
 /// in the destructive color, louder than normal, and lit over it up to
 /// `level` of `top`, as loud as the sound heard is. The light glides to a
@@ -70,11 +86,11 @@ pub fn volume_slider<M: 'static>(
     level: f32,
     slid: impl Fn(f32, bool) -> M + 'static,
 ) -> View<M> {
-    let top = top.max(f32::EPSILON);
+    let top = finite_top(top);
     track_and_knob(
-        value / top,
+        finite_share(value / top),
         Some(1.0 / top),
-        Some(level / top),
+        Some(finite_share(level / top)),
         None,
         move |share, held| slid(share * top, held),
     )
@@ -94,12 +110,13 @@ pub fn level_slider<M: 'static>(
     height: f32,
     slid: impl Fn(f32, bool) -> M + 'static,
 ) -> View<M> {
-    let top = top.max(f32::EPSILON);
-    let share = (value / top).clamp(0.0, 1.0);
-    let bar = level_fill(share, value > 1.0, height).control(true);
+    let top = finite_top(top);
+    let share = finite_share(value / top);
+    let shown_value = if value.is_finite() { value } else { 0.0 };
+    let bar = level_fill(share, shown_value > 1.0, height).control(true);
     crate::overlay![
         sliding(bar, name.clone(), (share, top), slid),
-        level_inside(symbol, Some(name), value, end),
+        level_inside(symbol, Some(name), shown_value, end),
     ]
     .into()
 }
@@ -114,12 +131,13 @@ pub fn level<M: 'static>(
     height: f32,
     slid: impl Fn(f32, bool) -> M + 'static,
 ) -> View<M> {
-    let top = top.max(f32::EPSILON);
-    let share = (value / top).clamp(0.0, 1.0);
-    let bar = level_fill(share, value > 1.0, height);
+    let top = finite_top(top);
+    let share = finite_share(value / top);
+    let shown_value = if value.is_finite() { value } else { 0.0 };
+    let bar = level_fill(share, shown_value > 1.0, height);
     crate::overlay![
         sliding(bar, name, (share, top), slid),
-        level_inside(symbol, None, value, None),
+        level_inside(symbol, None, shown_value, None),
     ]
     .into()
 }
@@ -253,7 +271,7 @@ fn track_and_knob<M: 'static>(
     parks: Option<f32>,
     slid: impl Fn(f32, bool) -> M + 'static,
 ) -> View<M> {
-    let value = value.clamp(0.0, 1.0);
+    let value = finite_share(value);
     let metrics = density::density_metrics();
     let (height, track, knob_size) = (
         metrics.slider_height,
@@ -283,7 +301,7 @@ fn track_and_knob<M: 'static>(
     if let Some(level) = level {
         filled.push(
             empty()
-                .width_fraction(level.clamp(0.0, 1.0))
+                .width_fraction(finite_share(level))
                 .align(Align::Start, Align::Fill)
                 .radius(track_round)
                 .background(Paint::Color(LEVEL_LIGHT))

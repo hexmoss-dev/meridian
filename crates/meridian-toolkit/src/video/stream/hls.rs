@@ -109,19 +109,13 @@ pub(in crate::video) fn run_hls(
         options.worker_gen,
         start_at,
     );
-    let backend = HlsBackend {
+    let backend = HlsBackend::new(
         stream,
         audio_stream,
         renditions,
-        active_rendition: initial_rendition,
-        decoder: None,
-        video_codec: None,
-        video_queue: VecDeque::new(),
-        audio_queue: VecDeque::new(),
-        audio_drop_before: None,
-        segments_done: false,
-        buffered_until: start_at,
-    };
+        initial_rendition,
+        start_at,
+    );
     let mut runner = PlaybackRunner::new(core, backend);
     runner.run_session(start_at, auto_play);
 }
@@ -149,7 +143,7 @@ fn open_rendition_stream(
         .ok()
 }
 
-struct HlsBackend {
+pub(super) struct HlsBackend {
     stream: HlsStream,
     audio_stream: Option<HlsStream>,
     renditions: Vec<(usize, Rendition)>,
@@ -164,6 +158,27 @@ struct HlsBackend {
 }
 
 impl HlsBackend {
+    pub(super) fn new(
+        stream: HlsStream,
+        audio_stream: Option<HlsStream>,
+        renditions: Vec<(usize, Rendition)>,
+        active_rendition: Option<usize>,
+        start_at: Duration,
+    ) -> Self {
+        Self {
+            stream,
+            audio_stream,
+            renditions,
+            active_rendition,
+            decoder: None,
+            video_codec: None,
+            video_queue: VecDeque::new(),
+            audio_queue: VecDeque::new(),
+            audio_drop_before: None,
+            segments_done: false,
+            buffered_until: start_at,
+        }
+    }
     fn reset_decoder(&mut self, core: &mut PlaybackCore) {
         self.decoder = None;
         self.video_codec = None;
@@ -217,10 +232,7 @@ impl HlsBackend {
                     self.reset_decoder(core);
                 }
                 match segment.demux() {
-                    Ok(demuxed) => {
-                        self.enqueue_demuxed(core, demuxed);
-                        true
-                    }
+                    Ok(demuxed) => self.enqueue_demuxed(core, demuxed),
                     Err(error) => {
                         self.record_hls_error(core, &error);
                         false
@@ -239,15 +251,16 @@ impl HlsBackend {
         }
     }
 
-    fn enqueue_demuxed(&mut self, core: &mut PlaybackCore, demuxed: Demuxed) {
+    fn enqueue_demuxed(&mut self, core: &mut PlaybackCore, demuxed: Demuxed) -> bool {
         if let Some(video) = demuxed.video {
             if self.video_codec.is_some_and(|c| c != video.codec) {
                 self.reset_decoder(core);
             }
             if self.video_codec.is_none()
                 && let Some(first) = video.packets.first()
+                && !self.ensure_decoder(core, video.codec, &first.data)
             {
-                let _ = self.ensure_decoder(core, video.codec, &first.data);
+                return false;
             }
             self.video_queue.extend(video.packets);
         }
@@ -259,6 +272,7 @@ impl HlsBackend {
                 Self::ensure_audio_output(core, track, first)
             });
         }
+        true
     }
 
     fn ensure_audio_output(
@@ -310,7 +324,11 @@ impl HlsBackend {
 
     fn feed_packet(&mut self, core: &mut PlaybackCore, packet: MediaPacket) -> FeedOutcome {
         let Some(dec) = &mut self.decoder else {
-            return FeedOutcome::Accepted;
+            return if core.shared.has_error() {
+                FeedOutcome::Failed
+            } else {
+                FeedOutcome::Accepted
+            };
         };
         let pts_us = u64::try_from(packet.pts.as_micros()).unwrap_or(u64::MAX);
         match dec.feed(pts_us, &packet.data) {

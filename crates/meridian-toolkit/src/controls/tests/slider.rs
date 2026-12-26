@@ -907,3 +907,43 @@ fn opaque_page_slider_knob_ignores_surface_glass_dark_ink() {
         );
     }
 }
+
+#[test]
+fn non_finite_slider_progress_and_width_fraction_sanitize_to_zero() {
+    fn assert_all_shares_finite<M>(node: &crate::tree::Node<M>) {
+        if let Some(share) = node.layout.share {
+            assert!(
+                share.is_finite() && (0.0..=1.0).contains(&share),
+                "layout share must be finite in 0..=1, got {share}"
+            );
+        }
+        assert!(node.place.width.is_finite() && node.place.height.is_finite());
+        for child in &node.children {
+            assert_all_shares_finite(child);
+        }
+    }
+
+    let style = app_style(false, Scheme::Dark);
+    let view: View<()> = View::from(crate::column![
+        super::super::slider(f32::NAN, |_, _| ()),
+        super::super::volume_slider(f32::INFINITY, f32::INFINITY, f32::NAN, |_, _| ()),
+        super::super::level_slider(
+            (crate::empty(), "Vol".to_owned()),
+            None,
+            (f32::NAN, 0.0),
+            36.0,
+            |_, _| (),
+        ),
+        super::super::level(
+            (crate::empty(), "Lvl".to_owned()),
+            (f32::INFINITY, f32::INFINITY),
+            36.0,
+            |_, _| (),
+        ),
+        super::super::progress(crate::paint::ACCENT, f32::NAN),
+        crate::empty().width_fraction(f32::NAN),
+    ])
+    .styled_in(&style);
+    let root = crate::draw::drawn_in_style(view, &style, 280.0, 240.0);
+    assert_all_shares_finite(&root);
+}

@@ -311,7 +311,11 @@ pub fn battery<M>(charge: &Charge, height: impl Into<Length>) -> View<M> {
     } * height;
     let down = BATTERY_BODY.1 * height;
     let round = down / 4.0;
-    let level = charge.level.clamp(0.0, 1.0);
+    let level = if charge.level.is_finite() {
+        charge.level.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let fill = tint(
         empty()
             .width_fraction(level)
@@ -374,7 +378,11 @@ pub fn battery<M>(charge: &Charge, height: impl Into<Length>) -> View<M> {
 #[track_caller]
 pub fn progress<M>(fill: impl Into<Paint>, fraction: f32) -> View<M> {
     let round = meridian_style::control_radius(PROGRESS);
-    let fraction = fraction.clamp(0.0, 1.0);
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     crate::overlay![
         empty()
             .width_fraction(fraction)

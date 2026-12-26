@@ -736,3 +736,164 @@ fn should_fallback_to_avformat_rejects_transport_io_errors() {
         "unsupported"
     )));
 }
+
+fn minimal_h264_ts_segment() -> Vec<u8> {
+    fn ts_packet(pid: u16, payload: &[u8]) -> [u8; 188] {
+        let mut packet = [0xff; 188];
+        let stuffing = 184 - payload.len();
+        packet[0] = 0x47;
+        packet[1] = 0x40 | ((pid >> 8) as u8 & 0x1f);
+        packet[2] = pid as u8;
+        if stuffing == 0 {
+            packet[3] = 0x10;
+            packet[4..].copy_from_slice(payload);
+        } else {
+            packet[3] = 0x30;
+            packet[4] = (stuffing - 1) as u8;
+            if stuffing > 1 {
+                packet[5] = 0;
+            }
+            packet[4 + stuffing..].copy_from_slice(payload);
+        }
+        packet
+    }
+
+    fn psi_section(table_id: u8, body: &[u8]) -> Vec<u8> {
+        let length = body.len() + 5 + 4;
+        let mut sec = vec![
+            0,
+            table_id,
+            0xb0 | (length >> 8) as u8,
+            length as u8,
+            0,
+            1,
+            0xc1,
+            0,
+            0,
+        ];
+        sec.extend_from_slice(body);
+        sec.extend_from_slice(&[0; 4]);
+        sec
+    }
+
+    let pat = psi_section(0x00, &[0, 1, 0xf0, 0x00]);
+    let pmt = psi_section(
+        0x02,
+        &[0xe1, 0x00, 0xf0, 0x00, 0x1b, 0xe1, 0x00, 0xf0, 0x00],
+    );
+    let pes = [
+        0x00, 0x00, 0x01, 0xe0, 0x00, 0x00, 0x80, 0x80, 0x05, 0x21, 0x00, 0x01, 0x00, 0x01, 0x00,
+        0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x00, 0x00, 0x01, 0x65,
+    ];
+    let mut segment_bytes = Vec::with_capacity(188 * 3);
+    segment_bytes.extend_from_slice(&ts_packet(0x0000, &pat));
+    segment_bytes.extend_from_slice(&ts_packet(0x1000, &pmt));
+    segment_bytes.extend_from_slice(&ts_packet(0x0100, &pes));
+    segment_bytes
+}
+
+#[test]
+fn hls_stops_fetching_segments_when_decoder_open_fails() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex, mpsc},
+    };
+
+    use crate::video::{
+        stream::hls::HlsBackend,
+        worker::{PlaybackCore, PlaybackRunner, SharedState},
+    };
+
+    let segment_bytes = minimal_h264_ts_segment();
+    let master = b"\
+#EXTM3U\n\
+#EXT-X-VERSION:3\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=99999x99999\n\
+media.m3u8\n";
+    let media = b"\
+#EXTM3U\n\
+#EXT-X-VERSION:3\n\
+#EXT-X-TARGETDURATION:2\n\
+#EXT-X-MEDIA-SEQUENCE:0\n\
+#EXTINF:2.0,\n\
+seg0.ts\n\
+#EXTINF:2.0,\n\
+seg1.ts\n\
+#EXT-X-ENDLIST\n";
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let requested = Arc::new(Mutex::new(Vec::<String>::new()));
+    let requested_server = Arc::clone(&requested);
+    let server = std::thread::spawn(move || {
+        for stream in listener.incoming().flatten().take(5) {
+            let mut reader = BufReader::new(&stream);
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).is_err() {
+                continue;
+            }
+            let path = req_line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            if path == "/shutdown" {
+                break;
+            }
+            requested_server.lock().expect("lock").push(path.clone());
+            let body: &[u8] = match path.as_str() {
+                "/master.m3u8" => master,
+                "/media.m3u8" => media,
+                "/seg0.ts" | "/seg1.ts" => &segment_bytes,
+                _ => b"",
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let mut writer = &stream;
+            let _ = writer.write_all(resp.as_bytes());
+            let _ = writer.write_all(body);
+        }
+    });
+
+    let _event_loop = meridian_loop::Loop::new().expect("event loop");
+    let stream = HlsStream::open(StreamSource::new(format!("http://{addr}/master.m3u8")))
+        .expect("open HLS playlist");
+    let sink = crate::FrameSink::headless();
+    let shared = Arc::new(SharedState::new(
+        (99_999, 99_999),
+        stream.duration(),
+        Vec::new(),
+        Vec::new(),
+        None,
+    ));
+    let (_tx, rx) = mpsc::channel();
+    let core = PlaybackCore::new(
+        "hls-fail-test".to_owned(),
+        sink.pusher(),
+        Arc::clone(&shared),
+        rx,
+        1,
+        Duration::ZERO,
+    );
+    let backend = HlsBackend::new(stream, None, Vec::new(), None, Duration::ZERO);
+    let mut runner = PlaybackRunner::new(core, backend);
+    assert!(runner.decode_next_frame().is_none());
+
+    if let Ok(mut conn) = std::net::TcpStream::connect(addr) {
+        let _ = conn.write_all(b"GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    }
+    server.join().expect("server thread");
+
+    assert!(
+        shared.has_error(),
+        "decoder open failure must record an HLS error"
+    );
+    let paths = requested.lock().expect("lock");
+    assert!(
+        paths.iter().any(|p| p == "/seg0.ts"),
+        "segment 0 must be fetched first: {paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|p| p == "/seg1.ts"),
+        "HLS backend must stop after decoder open failure without fetching segment 1: {paths:?}"
+    );
+}
