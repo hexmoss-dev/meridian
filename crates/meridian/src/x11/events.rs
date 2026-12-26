@@ -295,7 +295,25 @@ impl State {
             .and_then(|id| self.shell.window(id))
             .map(|shown| shown.wl_surface().clone());
         if let Some(surface) = surface {
+            let parent = self
+                .shell
+                .window_by_surface(&surface)
+                .and_then(|window| window.x11_parent.clone());
+            let mut affected = Vec::new();
+            for child in &mut self.shell.windows {
+                if child.x11_parent.as_ref() == Some(&surface) {
+                    child.x11_parent.clone_from(&parent);
+                    if parent.is_none() {
+                        child.orphaned = true;
+                    }
+                    affected.push(child.id);
+                }
+            }
             self.remove_window(&surface);
+            for id in affected {
+                self.sync_window_capabilities(id);
+            }
+            self.attach_dialogs();
         }
         if let Some((surface, hook)) = x11.set_surface(None, None) {
             compositor::remove_pre_commit_hook(&surface, hook);
@@ -363,7 +381,13 @@ impl State {
             return;
         }
         if floating && (width.is_some() || height.is_some()) {
-            shown.ask_size(Some(requested_size));
+            let extents = x11.frame_extents();
+            let content_w = width.map(|w| w.saturating_sub(extents.left + extents.right).max(1));
+            let content_h = height.map(|h| h.saturating_sub(extents.top + extents.bottom).max(1));
+            shown.ask_size(Some(Size::from((
+                content_w.unwrap_or(had.w),
+                content_h.unwrap_or(had.h),
+            ))));
         }
         shown.configure_anyway();
     }
@@ -441,6 +465,7 @@ impl State {
         let Some(x11) = self.known_x11(window) else {
             return;
         };
+        let was_modal = x11.is_modal();
         // A dialog's own say on whether it is modal is taken as it is.
         if mask.contains(States::MODAL) {
             x11.set_states(states, States::MODAL);
@@ -448,6 +473,11 @@ impl State {
         let Some(id) = self.x11_window(&x11) else {
             return;
         };
+        if x11.is_modal() != was_modal {
+            self.sync_window_capabilities(id);
+            self.attach_dialogs();
+            self.queue_frame();
+        }
         if mask.contains(States::MAXIMIZED) {
             self.set_maximized(id, states.contains(States::MAXIMIZED));
         }

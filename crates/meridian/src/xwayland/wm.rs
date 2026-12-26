@@ -276,6 +276,16 @@ pub struct Link {
 }
 
 impl Link {
+    #[cfg(test)]
+    pub(crate) fn test_pair() -> (Self, mpsc::Receiver<Asked>) {
+        let wake = Arc::new(
+            rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+                .expect("eventfd"),
+        );
+        let (asked, rx) = mpsc::channel();
+        (Self { asked, wake }, rx)
+    }
+
     pub fn ask(&self, asked: Asked) {
         if self.asked.send(asked).is_ok() {
             wake(&self.wake);
