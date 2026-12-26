@@ -152,17 +152,68 @@ fn append_param_unit(out: &mut Vec<u8>, unit: &[u8]) -> Result<(), Mp4Error> {
     Ok(())
 }
 
-pub(super) fn parse_audio_entry(kind: [u8; 4], body: &[u8]) -> Result<TrackKind, Mp4Error> {
+fn flac_sample_rate(stream_info: &[u8]) -> Option<u32> {
+    if stream_info.len() < 13 {
+        return None;
+    }
+    let rate = (u32::from(stream_info[10]) << 12)
+        | (u32::from(stream_info[11]) << 4)
+        | (u32::from(stream_info[12]) >> 4);
+    (rate > 0).then_some(rate)
+}
+
+fn alac_sample_rate(config: &[u8]) -> Option<u32> {
+    let bytes: [u8; 4] = config.get(20..24)?.try_into().ok()?;
+    let rate = u32::from_be_bytes(bytes);
+    (rate > 0).then_some(rate)
+}
+
+fn aac_sample_rate(config: &[u8]) -> Option<u32> {
+    const AAC_RATES: [u32; 13] = [
+        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
+        8_000, 7_350,
+    ];
+    if config.len() < 2 {
+        return None;
+    }
+    let sf_index = ((config[0] & 0x07) << 1) | (config[1] >> 7);
+    if let Some(&rate) = AAC_RATES.get(usize::from(sf_index)) {
+        return Some(rate);
+    }
+    if sf_index == 15 && config.len() >= 5 {
+        let rate = (u32::from(config[1] & 0x7f) << 17)
+            | (u32::from(config[2]) << 9)
+            | (u32::from(config[3]) << 1)
+            | u32::from(config[4] >> 7);
+        return (rate > 0).then_some(rate);
+    }
+    None
+}
+
+pub(in crate::mp4) fn parse_audio_entry(kind: [u8; 4], body: &[u8]) -> Result<TrackKind, Mp4Error> {
     let mut cursor = Cursor::new(body);
     cursor.skip(8)?;
     let version = cursor.u16()?;
     cursor.skip(6)?;
-    let channels = u8::try_from(cursor.u16()?.clamp(1, 8)).unwrap_or(2);
+    let mut channels = u8::try_from(cursor.u16()?.clamp(1, 8)).unwrap_or(2);
     cursor.skip(6)?;
-    let sample_rate = cursor.u32()? >> 16;
+    let mut sample_rate = cursor.u32()? >> 16;
     match version {
         1 => cursor.skip(16)?,
-        2 => cursor.skip(36)?,
+        2 => {
+            // QuickTime SoundDescription v2 carries an IEEE 754 f64 sample rate
+            // and 32-bit channel count past the 4-byte struct size field.
+            cursor.skip(4)?;
+            let v2_rate = f64::from_bits(cursor.u64()?);
+            let v2_channels = cursor.u32()?;
+            cursor.skip(20)?;
+            if v2_rate.is_finite() && (1.0..=384_000.0).contains(&v2_rate) {
+                sample_rate = v2_rate.round() as u32;
+            }
+            if (1..=8).contains(&v2_channels) {
+                channels = v2_channels as u8;
+            }
+        }
         _ => {}
     }
     let codec = match &kind {
@@ -173,16 +224,24 @@ pub(super) fn parse_audio_entry(kind: [u8; 4], body: &[u8]) -> Result<TrackKind,
         b"ec-3" => AudioCodec::Eac3,
         b"dtsc" | b"dtse" | b"dtsh" | b"dtsl" => AudioCodec::Dts,
         b"mlpa" => AudioCodec::TrueHd,
-        b"fLaC" => AudioCodec::Flac {
-            stream_info: child_full_box(&mut cursor, *b"dfLa")?
+        b"fLaC" => {
+            let stream_info = child_full_box(&mut cursor, *b"dfLa")?
                 .and_then(flac_stream_info)
-                .ok_or(Mp4Error::Malformed("FLAC entry without STREAMINFO"))?,
-        },
-        b"alac" => AudioCodec::Alac {
-            config: child_full_box(&mut cursor, *b"alac")?
+                .ok_or(Mp4Error::Malformed("FLAC entry without STREAMINFO"))?;
+            if let Some(rate) = flac_sample_rate(&stream_info) {
+                sample_rate = rate;
+            }
+            AudioCodec::Flac { stream_info }
+        }
+        b"alac" => {
+            let config = child_full_box(&mut cursor, *b"alac")?
                 .ok_or(Mp4Error::Malformed("ALAC entry without configuration"))?
-                .to_vec(),
-        },
+                .to_vec();
+            if let Some(rate) = alac_sample_rate(&config) {
+                sample_rate = rate;
+            }
+            AudioCodec::Alac { config }
+        }
         b"sowt" | b"twos" => AudioCodec::Pcm {
             bits: 16,
             float: false,
@@ -223,11 +282,17 @@ fn parse_mp4a_children(
         }
     }
     // ISO/IEC 14496-1 objectTypeIndication values.
+    let mut resolved_rate = sample_rate;
     let codec = match esds {
         Some(Esds {
             object_type: 0x40 | 0x66..=0x68,
             specific: Some(config),
-        }) => AudioCodec::Aac { config },
+        }) => {
+            if let Some(rate) = aac_sample_rate(&config) {
+                resolved_rate = rate;
+            }
+            AudioCodec::Aac { config }
+        }
         Some(Esds {
             object_type: 0x69 | 0x6b,
             ..
@@ -242,7 +307,7 @@ fn parse_mp4a_children(
     };
     Ok(TrackKind::Audio(AudioDescriptor {
         codec,
-        sample_rate,
+        sample_rate: resolved_rate,
         channels,
         pre_skip: 0,
     }))

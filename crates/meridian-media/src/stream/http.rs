@@ -248,6 +248,17 @@ impl StreamSource {
         range: Option<(u64, u64)>,
         largest: u64,
     ) -> Result<(Vec<u8>, String), HttpError> {
+        self.fetch_with_cancel(agent, url, range, largest, None)
+    }
+
+    pub(crate) fn fetch_with_cancel(
+        &self,
+        agent: &Agent,
+        url: &str,
+        range: Option<(u64, u64)>,
+        largest: u64,
+        cancel: Option<&CancelFlag>,
+    ) -> Result<(Vec<u8>, String), HttpError> {
         let range = match range {
             None => None,
             Some((offset, length)) => {
@@ -263,10 +274,19 @@ impl StreamSource {
         let mut backoff = FIRST_BACKOFF;
         let mut attempt = 1;
         loop {
+            if cancel.is_some_and(CancelFlag::is_canceled) {
+                return Err(HttpError::Canceled);
+            }
             match self.fetch_once(agent, url, range.as_deref(), largest) {
                 Err(error) if error.is_transient() && attempt < MAX_ATTEMPTS => {
                     tracing::debug!(%error, attempt, "retrying fetch");
-                    thread::sleep(backoff);
+                    if let Some(flag) = cancel {
+                        if flag.wait_canceled(backoff) {
+                            return Err(HttpError::Canceled);
+                        }
+                    } else {
+                        thread::sleep(backoff);
+                    }
                     backoff = (backoff * 2).min(MAX_BACKOFF);
                     attempt += 1;
                 }
@@ -433,7 +453,7 @@ impl StreamCancel {
 /// Cooperative cancellation flag shared across one or more in-flight
 /// [`HttpReader::open_with_cancel`] calls and the readers they produce.
 #[derive(Clone, Default)]
-pub struct CancelFlag(Arc<Mutex<CancelFlagInner>>);
+pub struct CancelFlag(Arc<(Mutex<CancelFlagInner>, Condvar)>);
 
 #[derive(Default)]
 struct CancelFlagInner {
@@ -450,6 +470,7 @@ impl CancelFlag {
     #[must_use]
     pub fn is_canceled(&self) -> bool {
         self.0
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .canceled
@@ -458,8 +479,9 @@ impl CancelFlag {
     /// Marks the flag canceled and wakes every attached reader immediately.
     pub fn cancel(&self) {
         let readers = {
-            let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inner = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
             inner.canceled = true;
+            self.0.1.notify_all();
             std::mem::take(&mut inner.readers)
         };
         for weak in readers {
@@ -470,8 +492,18 @@ impl CancelFlag {
         }
     }
 
+    fn wait_canceled(&self, delay: Duration) -> bool {
+        let inner = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (inner, _) = self
+            .0
+            .1
+            .wait_timeout_while(inner, delay, |state| !state.canceled)
+            .unwrap_or_else(PoisonError::into_inner);
+        inner.canceled
+    }
+
     fn attach(&self, shared: &Arc<Shared>) -> bool {
-        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut inner = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         if inner.canceled {
             shared.lock().closed = true;
             return false;

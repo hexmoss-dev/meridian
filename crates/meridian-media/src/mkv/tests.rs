@@ -504,3 +504,71 @@ fn content_encodings_supports_header_removal_and_skips_encrypted_or_zlib() {
         .expect("reads audio-only MKV packet with prefix");
     assert_eq!(a_out, &[0x0b, 0x77, 0x11, 0x22, 0x33]);
 }
+
+#[test]
+fn xiph_lace_reader_avoids_per_byte_syscalls_and_rejects_oversized_lace() {
+    struct CountingCursor {
+        inner: Cursor<Vec<u8>>,
+        ops: usize,
+    }
+
+    impl Read for CountingCursor {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.ops += 1;
+            self.inner.read(buf)
+        }
+    }
+
+    impl Seek for CountingCursor {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.ops += 1;
+            self.inner.seek(pos)
+        }
+    }
+
+    let data = vec![0xffu8; 64 * 1024];
+    let len = data.len() as u64;
+    let mut reader = CountingCursor {
+        inner: Cursor::new(data),
+        ops: 0,
+    };
+    let err = read_xiph_size_reader(&mut reader, len)
+        .expect_err("all-0xFF Xiph lace must fail as exceeding block");
+    assert!(matches!(err, MkvError::Malformed(_)), "got {err:?}");
+    assert!(
+        reader.ops < 64,
+        "expected chunked reading without per-byte syscalls, performed {} ops",
+        reader.ops
+    );
+}
+
+#[test]
+fn enforces_aggregate_sample_limit_across_multiple_tracks() {
+    let mut track_entries = Vec::new();
+    for track_num in 1u64..=4 {
+        let mut a_settings = Vec::new();
+        a_settings.extend_from_slice(&elem(ID_SAMPLING_FREQUENCY, &48_000.0f64.to_be_bytes()));
+        a_settings.extend_from_slice(&uint_elem(ID_CHANNELS, 2));
+        let mut entry = Vec::new();
+        entry.extend_from_slice(&uint_elem(ID_TRACK_NUMBER, track_num));
+        entry.extend_from_slice(&uint_elem(ID_TRACK_TYPE, 2));
+        entry.extend_from_slice(&elem(ID_CODEC_ID, b"A_OPUS"));
+        entry.extend_from_slice(&elem(ID_AUDIO, &a_settings));
+        track_entries.extend_from_slice(&elem(ID_TRACK_ENTRY, &entry));
+    }
+
+    let mut cluster = uint_elem(ID_TIMESTAMP, 0);
+    for track_num in 1u8..=4 {
+        for _ in 0..30 {
+            let block = [0x80 | track_num, 0x00, 0x00, 0x80, 0xaa, 0xbb];
+            cluster.extend_from_slice(&elem(ID_SIMPLE_BLOCK, &block));
+        }
+    }
+    let bytes = build_minimal_mkv(&track_entries, &elem(ID_CLUSTER, &cluster));
+    let mut cursor = Cursor::new(&bytes);
+    let seg_end = open_segment(&mut cursor).expect("segment header");
+    let Err(err) = parse_segment_with_limit(&mut cursor, seg_end, 100) else {
+        panic!("120 aggregate samples across 4 tracks must hit 100-sample aggregate limit");
+    };
+    assert!(matches!(err, MkvError::Limit(_)), "got {err:?}");
+}

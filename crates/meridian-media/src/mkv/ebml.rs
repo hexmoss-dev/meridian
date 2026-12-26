@@ -25,20 +25,40 @@ pub(super) fn read_xiph_size_reader<R: Read + Seek>(
     reader: &mut R,
     limit: u64,
 ) -> Result<u64, MkvError> {
+    let start = reader.stream_position()?;
+    if start >= limit {
+        return Err(MkvError::Malformed("truncated Xiph lace length"));
+    }
+    let max_bytes = limit - start;
+    let mut consumed = 0u64;
     let mut total = 0u64;
-    let mut byte = [0u8; 1];
-    loop {
-        if reader.stream_position()? >= limit {
+    let mut buf = [0u8; 256];
+    while consumed < max_bytes {
+        let to_read =
+            usize::try_from((max_bytes - consumed).min(buf.len() as u64)).unwrap_or(buf.len());
+        let read = reader.read(&mut buf[..to_read])?;
+        if read == 0 {
             return Err(MkvError::Malformed("truncated Xiph lace length"));
         }
-        reader.read_exact(&mut byte)?;
-        total = total
-            .checked_add(u64::from(byte[0]))
-            .ok_or(MkvError::Limit("Xiph lace length overflow"))?;
-        if byte[0] != 255 {
-            return Ok(total);
+        for (idx, &byte) in buf[..read].iter().enumerate() {
+            consumed += 1;
+            total = total
+                .checked_add(u64::from(byte))
+                .ok_or(MkvError::Limit("Xiph lace length overflow"))?;
+            if byte != 255 {
+                let unread = read - idx - 1;
+                if unread > 0 {
+                    reader.seek(SeekFrom::Start(start + consumed))?;
+                }
+                return Ok(total);
+            }
+            // A laced frame cannot be larger than the remaining bytes in the block.
+            if total > max_bytes - consumed {
+                return Err(MkvError::Malformed("Xiph lace frame exceeds block"));
+            }
         }
     }
+    Err(MkvError::Malformed("truncated Xiph lace length"))
 }
 
 pub(super) fn read_vint_reader<R: Read + Seek>(

@@ -216,7 +216,7 @@ fn build_stbl_samples(
     }
     let durations = expand_runs(&table.stts, table.sample_count, 0);
     let cts_offsets = expand_runs(&table.ctts, table.sample_count, 0);
-    let offsets = compute_sample_offsets(table)?;
+    let offsets = compute_sample_offsets(table, file_len)?;
     let mut samples = Vec::with_capacity(table.sample_count);
     let mut dts = 0i64;
     for index in 0..table.sample_count {
@@ -261,7 +261,10 @@ fn expand_runs<T: Copy>(runs: &[(u32, T)], total: usize, default: T) -> Vec<T> {
     out
 }
 
-fn compute_sample_offsets(table: &SampleTable) -> Result<Vec<u64>, Mp4Error> {
+fn compute_sample_offsets(table: &SampleTable, file_len: u64) -> Result<Vec<u64>, Mp4Error> {
+    if table.stsc.first().is_some_and(|entry| entry.0 != 1) {
+        return Err(Mp4Error::Malformed("stsc first chunk must be 1"));
+    }
     let mut offsets = Vec::with_capacity(table.sample_count);
     let mut stsc_index = 0usize;
     for (chunk_idx, &chunk_offset) in table.chunks.iter().enumerate() {
@@ -283,10 +286,14 @@ fn compute_sample_offsets(table: &SampleTable) -> Result<Vec<u64>, Mp4Error> {
                     .get(offsets.len())
                     .ok_or(Mp4Error::Malformed("stsz shorter than stsc"))?
             };
-            offsets.push(cursor);
-            cursor = cursor
+            let end = cursor
                 .checked_add(u64::from(size))
                 .ok_or(Mp4Error::Malformed("sample file offset overflow"))?;
+            if end > file_len {
+                return Err(Mp4Error::Malformed("sample extends past end of file"));
+            }
+            offsets.push(cursor);
+            cursor = end;
         }
     }
     if offsets.len() < table.sample_count {

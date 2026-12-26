@@ -390,3 +390,44 @@ fn non_http_urls_and_overflowing_seeks_are_rejected() {
         .expect_err("u64::MAX seek must fail");
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn fetch_with_cancel_aborts_retry_backoff_immediately() {
+    use std::io::Write;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = thread::spawn(move || {
+        for mut stream in listener.incoming().flatten().take(6) {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+
+    let source = StreamSource::new(format!("http://127.0.0.1:{port}/retry"));
+    let agent = source.agent();
+    let flag = CancelFlag::new();
+    let trigger = flag.clone();
+    let canceller = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        trigger.cancel();
+    });
+    let started = Instant::now();
+    let err = source
+        .fetch_with_cancel(&agent, &source.url, None, 1024, Some(&flag))
+        .expect_err("canceled fetch must error");
+    canceller.join().expect("canceller");
+    let elapsed = started.elapsed();
+    // Unblock server accept loop if it exited early.
+    let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+    drop(server);
+
+    assert!(matches!(err, HttpError::Canceled), "got {err:?}");
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "canceled retry backoff took {elapsed:?}"
+    );
+}

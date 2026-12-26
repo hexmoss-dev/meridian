@@ -791,6 +791,9 @@ impl HlsStream {
             .uri
             .clone();
         let playlist = fetch_media(&self.source, &self.agent, &uri)?;
+        if !playlist.ended {
+            return Err(HlsError::Live);
+        }
         if playlist.segments.is_empty() {
             return Err(HlsError::Empty);
         }

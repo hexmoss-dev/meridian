@@ -353,3 +353,62 @@ fn session_key_between_stream_inf_and_uri_and_non_http_uris_are_rejected() {
         Err(HlsError::Url { .. })
     ));
 }
+
+#[test]
+fn select_variant_rejects_live_playlist() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    let master = b"\
+#EXTM3U\n\
+#EXT-X-VERSION:3\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1000000\n\
+vod.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=2000000\n\
+live.m3u8\n";
+    let vod = b"\
+#EXTM3U\n\
+#EXT-X-TARGETDURATION:2\n\
+#EXTINF:2.0,\n\
+seg0.ts\n\
+#EXT-X-ENDLIST\n";
+    let live = b"\
+#EXTM3U\n\
+#EXT-X-TARGETDURATION:2\n\
+#EXTINF:2.0,\n\
+seg0.ts\n";
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = std::thread::spawn(move || {
+        for stream in listener.incoming().flatten().take(3) {
+            let mut reader = BufReader::new(&stream);
+            let mut request_line = String::new();
+            let _ = reader.read_line(&mut request_line);
+            let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+            let body: &[u8] = match path {
+                "/master.m3u8" => master,
+                "/vod.m3u8" => vod,
+                "/live.m3u8" => live,
+                _ => b"",
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let mut writer = &stream;
+            let _ = writer.write_all(resp.as_bytes());
+            let _ = writer.write_all(body);
+        }
+    });
+
+    let mut hls =
+        HlsStream::open(StreamSource::new(format!("http://{addr}/master.m3u8"))).expect("open");
+    let err = hls
+        .select_variant(1)
+        .expect_err("switching to live playlist without EXT-X-ENDLIST must fail");
+    server.join().expect("server");
+    assert!(matches!(err, HlsError::Live), "got {err:?}");
+}

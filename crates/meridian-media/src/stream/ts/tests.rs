@@ -268,3 +268,43 @@ fn truncated_opus_length_run_is_rejected() {
         Err(TsError::Malformed(_))
     ));
 }
+
+#[test]
+fn parse_pes_rejects_header_shorter_than_timestamp_fields() {
+    // PTS-only flag (0b10) with PES_header_data_length = 0 must fail instead of reading payload.
+    let mut pts_only = vec![0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 0];
+    pts_only.extend_from_slice(&[0x21, 0x00, 0x01, 0x00, 0x01, 0xaa]);
+    assert!(matches!(parse_pes(&pts_only), Err(TsError::Malformed(_))));
+
+    // PTS+DTS flag (0b11) with PES_header_data_length = 5 must fail (< 10 required).
+    let mut both_stamps = vec![0, 0, 1, 0xe0, 0, 0, 0x80, 0xc0, 5];
+    both_stamps.extend_from_slice(&[0x31, 0x00, 0x01, 0x00, 0x01, 0x11, 0, 1, 0, 1]);
+    assert!(matches!(
+        parse_pes(&both_stamps),
+        Err(TsError::Malformed(_))
+    ));
+}
+
+#[test]
+fn adts_channel_config_seven_maps_to_eight_channels() {
+    // 7-byte ADTS header: AAC-LC, 48 kHz (idx 3), channel_configuration = 7 (7.1 = 8 ch), frame_len = 11.
+    let frame_len = 11usize;
+    let bytes = [
+        0xff,
+        0xf1,
+        (1 << 6) | (3 << 2) | 1,
+        (3 << 6) | ((frame_len >> 11) as u8 & 0x03),
+        (frame_len >> 3) as u8,
+        ((frame_len as u8 & 0x07) << 5) | 0x1f,
+        0xfc,
+        0x01,
+        0x40,
+        0x20,
+        0x07,
+    ];
+    let frame = adts_frame(&bytes)
+        .expect("valid ADTS")
+        .expect("frame present");
+    assert_eq!(frame.channels, 8);
+    assert_eq!(frame.sample_rate, 48_000);
+}
