@@ -249,10 +249,16 @@ impl Daemon {
         (object_paths(unlocked), object_paths(locked))
     }
 
-    pub(super) fn lock_objects(
-        self: &Rc<Self>,
-        objects: &[OwnedObjectPath],
-    ) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
+    pub(super) fn lock_objects(self: &Rc<Self>, objects: &[OwnedObjectPath]) -> Answer {
+        if objects.len() > crate::format::MAX_ITEMS {
+            return Err(Refusal::new(
+                INVALID_ARGS,
+                format!(
+                    "at most {} objects may be locked at once",
+                    crate::format::MAX_ITEMS
+                ),
+            ));
+        }
         let mut locked = Vec::new();
         for path in objects {
             let Some(Target::Collection(id) | Target::Item(id, _)) = self.resolve(path.as_str())
@@ -263,7 +269,7 @@ impl Daemon {
                 locked.push(path.as_str().to_owned());
             }
         }
-        (object_paths(locked), object_path("/"))
+        Ok(Return::with((object_paths(locked), object_path("/"))))
     }
 
     pub(super) fn set_alias_call(self: &Rc<Self>, name: &str, collection: &str) -> Answer {
@@ -322,6 +328,15 @@ impl Daemon {
     }
 
     pub(super) fn unlock(self: &Rc<Self>, sender: &str, objects: Vec<String>) -> Answer {
+        if objects.len() > crate::format::MAX_ITEMS {
+            return Err(Refusal::new(
+                INVALID_ARGS,
+                format!(
+                    "at most {} objects may be unlocked at once",
+                    crate::format::MAX_ITEMS
+                ),
+            ));
+        }
         let mut unlocked = Vec::new();
         let mut waiting = Vec::new();
         let mut keyrings: Vec<String> = Vec::new();

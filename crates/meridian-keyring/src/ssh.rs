@@ -10,10 +10,10 @@
 
 use meridian_locale::tr;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     ffi::OsStr,
-    io,
+    io::{self, Read as _},
     os::{
         fd::{AsFd, OwnedFd},
         unix::{
@@ -81,6 +81,33 @@ impl Key {
     }
 }
 
+/// Caps concurrent off-thread `Keyring1` SSH D-Bus tasks so repeated calls
+/// cannot exhaust worker threads or file descriptors.
+const MAX_CONCURRENT_SSH_CALLS: usize = 8;
+
+fn read_public_key(path: &Path) -> Option<String> {
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NONBLOCK
+            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )
+    .ok()?;
+    let file = std::fs::File::from(fd);
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_PUBLIC_KEY {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PUBLIC_KEY + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_PUBLIC_KEY {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Every key in `directory` with a `.pub` beside it.
 pub fn keys(directory: &Path) -> Vec<Key> {
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -91,10 +118,10 @@ pub fn keys(directory: &Path) -> Vec<Key> {
         .filter_map(|entry| {
             let public = entry.path();
             let private = PathBuf::from(public.to_str()?.strip_suffix(".pub")?);
-            if !private.is_file() || entry.metadata().ok()?.len() > MAX_PUBLIC_KEY {
+            if !private.is_file() {
                 return None;
             }
-            let text = std::fs::read_to_string(&public).ok()?;
+            let text = read_public_key(&public)?;
             Some(Key {
                 identity: agent::parse_public_key(&text)?,
                 path: private,
@@ -705,14 +732,35 @@ fn list_keys(keys_dir: &Path, agent: &Path) -> Vec<(String, String, bool)> {
         .collect()
 }
 
+struct SshCallGuard(Rc<Cell<usize>>);
+
+impl SshCallGuard {
+    fn acquire(active: &Rc<Cell<usize>>) -> Option<Self> {
+        let current = active.get();
+        if current >= MAX_CONCURRENT_SSH_CALLS {
+            return None;
+        }
+        active.set(current + 1);
+        Some(Self(Rc::clone(active)))
+    }
+}
+
+impl Drop for SshCallGuard {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
 fn spawn_lock_ssh_key(
     keys: PathBuf,
     agent: PathBuf,
     outbox: meridian_loop::bus::Outbox,
     message: zbus::Message,
     path: String,
+    guard: SshCallGuard,
 ) {
     meridian_loop::spawn(async move {
+        let _guard = guard;
         let answer =
             match meridian_loop::off_thread(move || lock_key(&keys, &agent, Some(&path))).await {
                 Ok(Ok(())) => {
@@ -737,8 +785,10 @@ fn spawn_list_ssh_keys(
     agent: PathBuf,
     outbox: meridian_loop::bus::Outbox,
     message: zbus::Message,
+    guard: SshCallGuard,
 ) {
     meridian_loop::spawn(async move {
+        let _guard = guard;
         let answer = match meridian_loop::off_thread(move || list_keys(&keys, &agent)).await {
             Ok(listed) => Ok(Return::with((listed,))),
             Err(_) => Err(Refusal::new(
@@ -752,6 +802,7 @@ fn spawn_list_ssh_keys(
 
 fn export_keys(daemon: &Daemon, keys: &Path, agent: &Path) {
     let (keys, agent, outbox) = (keys.to_owned(), agent.to_owned(), daemon.outbox.clone());
+    let active = Rc::new(Cell::new(0usize));
     let answer = move |call: &Call<'_>| -> Answer {
         if !call.caller.is_session() {
             return Err(Refusal::new(
@@ -762,21 +813,35 @@ fn export_keys(daemon: &Daemon, keys: &Path, agent: &Path) {
         match call.member {
             "LockSshKey" => {
                 let (path,) = call.args::<(String,)>()?;
+                let Some(guard) = SshCallGuard::acquire(&active) else {
+                    return Err(Refusal::new(
+                        "org.freedesktop.DBus.Error.LimitsExceeded",
+                        format!("at most {MAX_CONCURRENT_SSH_CALLS} SSH key requests may run"),
+                    ));
+                };
                 spawn_lock_ssh_key(
                     keys.clone(),
                     agent.clone(),
                     outbox.clone(),
                     call.message.clone(),
                     path,
+                    guard,
                 );
                 Ok(Return::deferred())
             }
             "SshKeys" => {
+                let Some(guard) = SshCallGuard::acquire(&active) else {
+                    return Err(Refusal::new(
+                        "org.freedesktop.DBus.Error.LimitsExceeded",
+                        format!("at most {MAX_CONCURRENT_SSH_CALLS} SSH key requests may run"),
+                    ));
+                };
                 spawn_list_ssh_keys(
                     keys.clone(),
                     agent.clone(),
                     outbox.clone(),
                     call.message.clone(),
+                    guard,
                 );
                 Ok(Return::deferred())
             }

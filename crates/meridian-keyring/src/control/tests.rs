@@ -1,6 +1,10 @@
 use std::{
     io::{self, Read as _, Write as _},
     os::unix::net::UnixStream,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -10,7 +14,10 @@ use rustix::{
     process::{Gid, Pid, Uid},
 };
 
-use super::{DONE, WRONG_PASSWORD, is_login_peer, write_reply};
+use super::{
+    DONE, InFlightGuard, MAX_READING, WRONG_PASSWORD, allow_control_peer, is_login_peer,
+    write_reply,
+};
 
 #[test]
 fn login_peer_uses_peercred_without_reading_proc() {
@@ -94,4 +101,48 @@ fn write_reply_sends_single_byte_to_ready_peer() {
     let mut received = [0_u8; 1];
     client.read_exact(&mut received).expect("read reply byte");
     assert_eq!(received, [WRONG_PASSWORD]);
+}
+
+#[test]
+fn in_flight_guard_bounds_active_requests_and_releases_on_drop() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let mut guards = Vec::new();
+    for _ in 0..MAX_READING {
+        guards.push(InFlightGuard::acquire(&active).expect("slot available"));
+    }
+    assert_eq!(active.load(Ordering::SeqCst), MAX_READING);
+    assert!(
+        InFlightGuard::acquire(&active).is_none(),
+        "extra request must be rejected while slots are held"
+    );
+
+    guards.pop();
+    assert_eq!(active.load(Ordering::SeqCst), MAX_READING - 1);
+    assert!(InFlightGuard::acquire(&active).is_some());
+    drop(guards);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn allow_control_peer_accepts_root_login_and_unsandboxed_and_rejects_sandboxed() {
+    let unreadable_pid = Pid::from_raw(i32::MAX).expect("non-zero pid");
+    let root_peer = UCred {
+        pid: unreadable_pid,
+        uid: Uid::ROOT,
+        gid: Gid::ROOT,
+    };
+    assert!(allow_control_peer(root_peer, false, |_| {
+        panic!("root peer must not read /proc")
+    }));
+
+    let user_peer = UCred {
+        pid: rustix::process::getpid(),
+        uid: Uid::from_raw(1000),
+        gid: Gid::from_raw(1000),
+    };
+    assert!(allow_control_peer(user_peer, true, |_| {
+        panic!("login peer must not read /proc")
+    }));
+    assert!(allow_control_peer(user_peer, false, |_| false));
+    assert!(!allow_control_peer(user_peer, false, |_| true));
 }
