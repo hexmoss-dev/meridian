@@ -19,11 +19,16 @@ impl Lexicon {
         if let Some(exact) = self.single_letter_case_fix(typed) {
             return vec![exact];
         }
-        let mut mistakes = Mistakes::new(typed, keys);
-        let length = mistakes.typed.len();
+        let typed_chars: Vec<char> = fold(typed).chars().collect();
+        let length = typed_chars.len();
         if length == 0 {
             return Vec::new();
         }
+        let most = allowed(length);
+        if length > self.max_word_len.saturating_add((most / SPARE) as usize) {
+            return Vec::new();
+        }
+        let mut mistakes = Mistakes::from_chars(typed_chars, keys);
         let mut words: Vec<String> = Vec::new();
         if let Some(contraction) = self.missing_apostrophe_contraction(typed) {
             words.push(contraction);
@@ -31,7 +36,6 @@ impl Lexicon {
                 return words;
             }
         }
-        let most = allowed(length);
         let mut found: Vec<(f32, &str)> = Vec::new();
         // In the order of their spelling, words beginning alike follow
         // each other: they share the rows of what they begin with, and once
@@ -155,8 +159,12 @@ enum Reach {
 }
 
 impl Mistakes {
+    #[cfg(test)]
     fn new(typed: &str, keys: &Keys) -> Self {
-        let typed: Vec<char> = fold(typed).chars().collect();
+        Self::from_chars(fold(typed).chars().collect(), keys)
+    }
+
+    fn from_chars(typed: Vec<char>, keys: &Keys) -> Self {
         let touching = typed
             .iter()
             .map(|&letter| {

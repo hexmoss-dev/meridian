@@ -20,6 +20,13 @@ impl Lexicon {
     /// Up to `count` words the glide along `path` over `keys` most likely
     /// traced, the likeliest first.
     pub fn glide(&self, path: &[Point], keys: &Keys, count: usize) -> Vec<String> {
+        if count == 0
+            || !keys.width().is_finite()
+            || keys.width() <= 0.0
+            || path.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite())
+        {
+            return Vec::new();
+        }
         let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
             return Vec::new();
         };
@@ -104,13 +111,13 @@ fn resample(path: &[Point], count: usize) -> Vec<Point> {
         .map(|pair| distance(pair[0], pair[1]))
         .collect();
     let total: f32 = lengths.iter().sum();
-    if total <= f32::EPSILON {
+    if !total.is_finite() || total <= f32::EPSILON {
         return vec![path[0]; count];
     }
     let mut points = Vec::with_capacity(count);
     let (mut segment, mut before) = (0, 0.0);
     for at in 0..count {
-        let along = total * at as f32 / (count - 1) as f32;
+        let along = total * (at as f32 / (count - 1) as f32);
         while segment + 1 < lengths.len() && before + lengths[segment] < along {
             before += lengths[segment];
             segment += 1;
@@ -118,8 +125,8 @@ fn resample(path: &[Point], count: usize) -> Vec<Point> {
         let (from, to) = (path[segment], path[segment + 1]);
         let part = ((along - before) / lengths[segment].max(f32::EPSILON)).clamp(0.0, 1.0);
         points.push((
-            from.0 + (to.0 - from.0) * part,
-            from.1 + (to.1 - from.1) * part,
+            from.0 * (1.0 - part) + to.0 * part,
+            from.1 * (1.0 - part) + to.1 * part,
         ));
     }
     points

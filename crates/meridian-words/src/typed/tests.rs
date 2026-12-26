@@ -138,3 +138,23 @@ fn words_past_the_mistakes_allowed_are_left_out_and_only_they() {
         );
     }
 }
+
+#[test]
+fn corrections_bails_early_on_oversized_token() {
+    let listed = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/words/eng.tsv"
+    ))
+    .expect("the English words");
+    let lexicon = Lexicon::parse(&listed);
+    let keys = qwerty();
+    let long_token = "a".repeat(10_000);
+    let started = std::time::Instant::now();
+    let result = lexicon.corrections(&long_token, &keys, 3);
+    let elapsed = started.elapsed();
+    assert_eq!(result, Vec::<String>::new());
+    assert!(
+        elapsed < std::time::Duration::from_millis(50),
+        "oversized token took {elapsed:?} instead of bailing early"
+    );
+}

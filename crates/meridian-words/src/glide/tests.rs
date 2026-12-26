@@ -102,3 +102,39 @@ fn the_user_s_words_can_be_glided() {
     lexicon.add("Meridian");
     assert_eq!(lexicon.glide(&path, &keys, 1), ["Meridian"]);
 }
+
+#[test]
+fn glide_with_zero_count_or_non_finite_path_returns_empty() {
+    let lexicon = Lexicon::parse(LISTED);
+    let keys = qwerty();
+    let valid = traced("hello", &keys);
+
+    assert_eq!(
+        lexicon.glide(&valid, &keys, 0),
+        Vec::<String>::new(),
+        "count == 0 must return no words"
+    );
+
+    let nan_path = [(f32::NAN, 0.0), (1.0, 0.0)];
+    assert_eq!(
+        lexicon.glide(&nan_path, &keys, 3),
+        Vec::<String>::new(),
+        "NaN coordinates must return empty"
+    );
+
+    let inf_path = [(0.0, 0.0), (f32::INFINITY, 1.0)];
+    assert_eq!(
+        lexicon.glide(&inf_path, &keys, 3),
+        Vec::<String>::new(),
+        "infinite coordinates must return empty"
+    );
+
+    let huge_finite = [(-1e38_f32, 0.0), (1e38_f32, 0.0)];
+    let resampled = resample(&huge_finite, POINTS);
+    assert!(
+        resampled
+            .iter()
+            .all(|&(x, y)| x.is_finite() && y.is_finite()),
+        "resample must keep coordinates finite: {resampled:?}"
+    );
+}
