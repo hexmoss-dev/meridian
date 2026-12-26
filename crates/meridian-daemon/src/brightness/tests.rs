@@ -3,7 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{ASK_AGAIN, Rules, SWITCH_LOOKS, Switched, Target, due, plan};
+use super::{
+    ASK_AGAIN, Rules, SCAN_INTERVAL, SWITCH_LOOKS, Switched, Target, due, next_scan_delay, plan,
+};
 
 #[test]
 fn a_display_switching_hdr_is_looked_at_until_it_says_the_same_twice() {
@@ -115,4 +117,52 @@ fn lit_actual_ignores_blanking_zero_and_powered_down_backlight() {
 
     std::fs::write(dir_bl.join("bl_power"), "0\n").expect("write bl_power on");
     assert_eq!(backlight.lit_actual(root), Some(40));
+}
+
+#[test]
+fn next_scan_delay_disarms_when_settled_and_schedules_retries() {
+    let start = Instant::now();
+    let empty = HashMap::new();
+
+    assert_eq!(
+        next_scan_delay(true, false, false, &empty, start),
+        None,
+        "settled connected state with no pending work must arm no timer"
+    );
+    assert_eq!(
+        next_scan_delay(false, false, false, &empty, start),
+        Some(SCAN_INTERVAL),
+        "disconnected compositor picture must retry at SCAN_INTERVAL"
+    );
+    assert_eq!(
+        next_scan_delay(true, true, false, &empty, start),
+        Some(SCAN_INTERVAL),
+        "pending DDC probe retries must schedule SCAN_INTERVAL"
+    );
+    assert_eq!(
+        next_scan_delay(true, false, true, &empty, start),
+        Some(SCAN_INTERVAL),
+        "active HDR switch queries must schedule SCAN_INTERVAL"
+    );
+
+    let given_up = HashMap::from([
+        ("DP-1".to_owned(), start),
+        ("HDMI-A-1".to_owned(), start + Duration::from_secs(20)),
+    ]);
+    assert_eq!(
+        next_scan_delay(
+            true,
+            false,
+            false,
+            &given_up,
+            start + Duration::from_secs(10)
+        ),
+        Some(ASK_AGAIN.saturating_sub(Duration::from_secs(10))),
+        "only given_up entries must schedule directly at the earliest ASK_AGAIN deadline"
+    );
+    assert_eq!(
+        next_scan_delay(true, false, false, &given_up, start + ASK_AGAIN),
+        Some(Duration::ZERO),
+        "elapsed given_up entry must not underflow"
+    );
 }
