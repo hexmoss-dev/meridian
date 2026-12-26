@@ -152,3 +152,22 @@ fn pcm_chunk_slices_from_offset_and_clamps_to_buffer() {
     assert_eq!(pcm_chunk(&bytes, 64, 8), [] as [u8; 0]);
     assert_eq!(pcm_chunk(&bytes, u32::MAX, 16), [] as [u8; 0]);
 }
+
+#[test]
+fn speakers_heard_wraps_past_u32_max_without_panicking() {
+    let decoder = opus::Decoder::new(RATE as u32, opus::Channels::Stereo).expect("opus decoder");
+    let playout = Arc::new(Mutex::new(Playout::default()));
+    let resting = Arc::new(AtomicBool::new(false));
+    let (told, _telling) = pipewire::channel::channel();
+    let mut speakers = Speakers {
+        decoder,
+        playout,
+        next: None,
+        told,
+        resting,
+    };
+    speakers.heard(&datagram(u32::MAX, &[], &[]));
+    assert_eq!(speakers.next, Some(0));
+    speakers.heard(&datagram(0, &[], &[]));
+    assert_eq!(speakers.next, Some(1));
+}

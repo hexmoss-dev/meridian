@@ -209,14 +209,26 @@ pub struct Assembler {
     coming_bytes: usize,
     finished: BTreeSet<u32>,
     tallies: BTreeMap<u32, Tally>,
-    tallied_before: u32,
-    next: u32,
+    tallied_before: Option<u32>,
+    next: Option<u32>,
     pub got: u64,
     pub lost: u64,
     pub repaired: u64,
     pub given_up: u64,
     /// Shards that came again, asked for.
     pub came_again: u64,
+}
+
+pub(crate) fn seq_before(a: u32, b: u32) -> bool {
+    a.wrapping_sub(b).cast_signed() < 0
+}
+
+pub(crate) fn seq_after(a: u32, b: u32) -> bool {
+    seq_before(b, a)
+}
+
+pub(crate) fn seq_cmp(a: u32, b: u32) -> std::cmp::Ordering {
+    a.wrapping_sub(b).cast_signed().cmp(&0)
 }
 
 impl Assembler {
@@ -257,28 +269,15 @@ impl Assembler {
         } else {
             self.tally(header.number, header.originals + header.recovery);
         }
-        if header.number < self.next || self.finished.contains(&header.number) {
+        if self
+            .next
+            .is_some_and(|next| seq_before(header.number, next))
+            || self.finished.contains(&header.number)
+        {
             return Ok(None);
         }
-        let already_have = self
-            .coming
-            .get(&header.number)
-            .is_some_and(|coming| coming.shards.contains_key(&header.index));
-        if !already_have {
-            if !self.coming.contains_key(&header.number) && self.coming.len() >= MAX_COMING {
-                self.pop_oldest_coming();
-            }
-            while self.coming_bytes.saturating_add(shard) > MAX_COMING_BYTES {
-                if self
-                    .coming
-                    .first_key_value()
-                    .is_some_and(|(&oldest, _)| oldest < header.number)
-                {
-                    self.pop_oldest_coming();
-                } else {
-                    return Ok(None);
-                }
-            }
+        if !self.make_room(header.number, header.index, shard) {
+            return Ok(None);
         }
         let coming = self.coming.entry(header.number).or_insert_with(|| Coming {
             refers_to: header.refers_to,
@@ -313,7 +312,9 @@ impl Assembler {
         self.repaired += (coming.originals - own) as u64;
         self.finished.insert(header.number);
         while self.finished.len() > MAX_COMING {
-            self.finished.pop_first();
+            if let Some(oldest) = self.finished.iter().copied().min_by(|&a, &b| seq_cmp(a, b)) {
+                self.finished.remove(&oldest);
+            }
         }
         Ok(Some(Whole {
             number: header.number,
@@ -329,14 +330,46 @@ impl Assembler {
         }))
     }
 
+    fn make_room(&mut self, number: u32, index: u16, shard: usize) -> bool {
+        let already_have = self
+            .coming
+            .get(&number)
+            .is_some_and(|coming| coming.shards.contains_key(&index));
+        if already_have {
+            return true;
+        }
+        if !self.coming.contains_key(&number) && self.coming.len() >= MAX_COMING {
+            self.pop_oldest_coming();
+        }
+        while self.coming_bytes.saturating_add(shard) > MAX_COMING_BYTES {
+            if self
+                .coming
+                .keys()
+                .copied()
+                .min_by(|&a, &b| seq_cmp(a, b))
+                .is_some_and(|oldest| seq_before(oldest, number))
+            {
+                self.pop_oldest_coming();
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
     fn pop_oldest_coming(&mut self) {
-        if let Some((_, dropped)) = self.coming.pop_first() {
+        if let Some(oldest) = self.coming.keys().copied().min_by(|&a, &b| seq_cmp(a, b))
+            && let Some(dropped) = self.coming.remove(&oldest)
+        {
             self.coming_bytes = self.coming_bytes.saturating_sub(dropped.held_bytes());
         }
     }
 
     fn tally(&mut self, number: u32, sent: u16) {
-        if number < self.tallied_before {
+        if self
+            .tallied_before
+            .is_some_and(|before| seq_before(number, before))
+        {
             return;
         }
         let tally = self
@@ -344,12 +377,21 @@ impl Assembler {
             .entry(number)
             .or_insert(Tally { sent, came: 0 });
         tally.came = tally.came.saturating_add(1).min(tally.sent);
-        self.tallied_before = self.tallied_before.max(number.saturating_sub(1));
-        let known = self.tallies.split_off(&self.tallied_before);
-        let settled = std::mem::replace(&mut self.tallies, known);
-        for tally in settled.into_values() {
-            self.lost += u64::from(tally.sent - tally.came);
-        }
+        let cutoff = number.wrapping_sub(1);
+        let before = match self.tallied_before {
+            Some(prev) if seq_after(cutoff, prev) => cutoff,
+            Some(prev) => prev,
+            None => number,
+        };
+        self.tallied_before = Some(before);
+        self.tallies.retain(|&n, tally| {
+            if seq_before(n, before) {
+                self.lost += u64::from(tally.sent - tally.came);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// As many of picture `number`'s shards as it is short of, of those not
@@ -372,21 +414,28 @@ impl Assembler {
 
     /// When the newest shard of the oldest picture still coming arrived.
     pub fn oldest(&self) -> Option<(u32, Instant)> {
-        let (number, coming) = self.coming.first_key_value()?;
-        Some((*number, coming.last))
+        self.coming
+            .iter()
+            .min_by(|(a, _), (b, _)| seq_cmp(**a, **b))
+            .map(|(&number, coming)| (number, coming.last))
     }
 
     /// Stops waiting for pictures before `number`, counting what they were
     /// short of.
     pub fn give_up_before(&mut self, number: u32) {
-        let kept = self.coming.split_off(&number);
-        for coming in self.coming.values() {
-            self.given_up += (coming.originals - coming.shards.len()) as u64;
+        self.coming.retain(|&n, coming| {
+            if seq_before(n, number) {
+                self.given_up += (coming.originals - coming.shards.len()) as u64;
+                false
+            } else {
+                true
+            }
+        });
+        self.finished.retain(|&n| !seq_before(n, number));
+        if self.next.is_none_or(|next| seq_after(number, next)) {
+            self.next = Some(number);
         }
-        self.coming = kept;
         self.coming_bytes = self.coming.values().map(Coming::held_bytes).sum();
-        self.finished = self.finished.split_off(&number);
-        self.next = self.next.max(number);
     }
 
     /// Marks everything up to and including `number` as dealt with.
@@ -403,7 +452,7 @@ impl Assembler {
     }
 
     pub fn done_with(&mut self, number: u32) {
-        self.give_up_before(number.saturating_add(1));
+        self.give_up_before(number.wrapping_add(1));
     }
 }
 

@@ -98,14 +98,16 @@ fn shake_hands(
     let padding = [0; secure::MIN_GREETING];
     let written = noise.write_message(&padding, &mut first[2..])?;
     first.truncate(2 + written);
-    socket.set_read_timeout(Some(AGAIN_AFTER))?;
     let started = Instant::now();
+    let mut last_sent: Option<Instant> = None;
     let mut datagram = vec![0; 4096];
     let mut read = vec![0; secure::NOISE_MESSAGE];
     let second = loop {
-        if started.elapsed() > CONNECT_PATIENCE {
+        let now = Instant::now();
+        let Some(remaining_total) = CONNECT_PATIENCE.checked_sub(now.duration_since(started))
+        else {
             return Err(ConnectError::NoAnswer);
-        }
+        };
         for command in lines.into_iter().flat_map(Receiver::try_iter) {
             match command {
                 Command::Bye => return Err(ConnectError::Left),
@@ -114,7 +116,20 @@ fn shake_hands(
             }
         }
         meanwhile()?;
-        socket.send_to(&first, pc)?;
+        let remaining_resend = match last_sent {
+            None => Duration::ZERO,
+            Some(sent) => AGAIN_AFTER.saturating_sub(now.duration_since(sent)),
+        };
+        let wait = if remaining_resend.is_zero() {
+            socket.send_to(&first, pc)?;
+            last_sent = Some(now);
+            AGAIN_AFTER
+        } else {
+            remaining_resend
+        };
+        socket.set_read_timeout(Some(
+            wait.min(remaining_total).max(Duration::from_millis(1)),
+        ))?;
         match socket.recv_from(&mut datagram) {
             Ok((length, from)) if from == pc => {
                 if let [wire::HANDSHAKE, 1, message @ ..] = &datagram[..length] {

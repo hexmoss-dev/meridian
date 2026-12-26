@@ -181,11 +181,11 @@ impl Sending {
     /// first that was heard of it.
     pub fn heard(&mut self, number: u32) -> Option<u64> {
         let mut came = None;
-        while self.first <= number {
+        while number.wrapping_sub(self.first).cast_signed() >= 0 {
             let Some((_, at)) = self.unheard.pop_front() else {
                 break;
             };
-            self.first += 1;
+            self.first = self.first.wrapping_add(1);
             came = Some(at);
         }
         came
@@ -217,6 +217,7 @@ impl Sending {
 #[derive(Debug, Default)]
 pub struct Receiving {
     next: u32,
+    seen_any: bool,
 }
 
 impl Receiving {
@@ -233,13 +234,14 @@ impl Receiving {
         let mut new = Vec::new();
         for offset in 0..u32::from(count) {
             let (kind, a, b, c) = (reader.u8()?, reader.u32()?, reader.u32()?, reader.u32()?);
-            let number = first.checked_add(offset)?;
+            let number = first.wrapping_add(offset);
             if number == self.next {
                 new.push(Input::from_parts(kind, a, b, c)?);
-                self.next = self.next.checked_add(1)?;
+                self.next = self.next.wrapping_add(1);
+                self.seen_any = true;
             }
         }
-        Some((new, self.next.checked_sub(1)))
+        Some((new, self.seen_any.then(|| self.next.wrapping_sub(1))))
     }
 }
 

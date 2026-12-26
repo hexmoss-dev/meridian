@@ -1,4 +1,4 @@
-use super::*;
+use super::{handshake::handle_first_message, *};
 
 fn display(width: u32, height: u32) -> WantedDisplay {
     WantedDisplay {
@@ -479,4 +479,92 @@ fn check_passwords_treats_disconnected_auth_channel_as_failed_and_evictable() {
         "disconnected auth worker channel must resolve as false"
     );
     assert!(slot.is_none());
+}
+
+#[test]
+fn undersized_and_invalid_greetings_do_not_evict_pending_or_spend_quota() {
+    let server_key = secure::new_key().expect("server key");
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("server socket");
+    let client_sock = UdpSocket::bind("127.0.0.1:0").expect("client socket");
+    client_sock
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("timeout");
+    let client_addr = client_sock.local_addr().expect("client addr");
+    let now = Instant::now();
+    let mut pending = HashMap::new();
+    let mut greetings = GreetingsLately::new(now);
+
+    for port in 1..=4 {
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let noise = secure::handshake(SESSION, &server_key, None, false).expect("noise");
+        pending.insert(
+            addr,
+            Pending::Greeting(Box::new(noise), vec![wire::HANDSHAKE, 1], now),
+        );
+    }
+
+    // 40 undersized greetings must neither evict pending entries nor spend rate-limit quota.
+    for i in 0..40u16 {
+        let attacker: SocketAddr = format!("127.0.0.1:{}", 10_000 + i).parse().unwrap();
+        handle_first_message(
+            &mut pending,
+            &mut greetings,
+            &server_key,
+            &socket,
+            &[],
+            attacker,
+            now,
+        )
+        .expect("undersized greeting returns Ok");
+    }
+    assert_eq!(
+        pending.len(),
+        4,
+        "undersized greetings must not evict pending entries"
+    );
+
+    // Full-length corrupt greeting also must not evict pending entries before read_message succeeds.
+    let corrupt = vec![0xFF; secure::MIN_GREETING + 32];
+    let attacker: SocketAddr = "127.0.0.1:20000".parse().unwrap();
+    handle_first_message(
+        &mut pending,
+        &mut greetings,
+        &server_key,
+        &socket,
+        &corrupt,
+        attacker,
+        now,
+    )
+    .expect("corrupt greeting returns Ok");
+    assert_eq!(
+        pending.len(),
+        4,
+        "corrupt Noise greeting must not evict existing pending entries"
+    );
+
+    // Genuine greeting right after the undersized flood must still be answered.
+    let client_key = secure::new_key().expect("client key");
+    let mut client_noise = secure::handshake(SESSION, &client_key, None, true).expect("client");
+    let mut first = vec![0; secure::NOISE_MESSAGE];
+    let padding = [0u8; secure::MIN_GREETING];
+    let written = client_noise
+        .write_message(&padding, &mut first)
+        .expect("write greeting");
+    handle_first_message(
+        &mut pending,
+        &mut greetings,
+        &server_key,
+        &socket,
+        &first[..written],
+        client_addr,
+        now,
+    )
+    .expect("genuine greeting succeeds");
+    assert!(
+        pending.contains_key(&client_addr),
+        "genuine greeting must be accepted after undersized flood"
+    );
+    let mut reply = [0u8; 256];
+    let (len, _) = client_sock.recv_from(&mut reply).expect("server reply");
+    assert!(len >= 2 && reply[0] == wire::HANDSHAKE && reply[1] == 1);
 }

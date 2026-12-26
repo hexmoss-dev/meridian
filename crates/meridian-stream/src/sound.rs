@@ -737,10 +737,11 @@ impl Speakers {
             return;
         };
         let next = self.next.unwrap_or(number);
-        if number < next {
+        let diff = number.wrapping_sub(next).cast_signed();
+        if diff < 0 {
             return;
         }
-        let missed = number - next;
+        let missed = diff.cast_unsigned();
         if missed > 0 {
             tracing::debug!(
                 missed,
@@ -757,7 +758,7 @@ impl Speakers {
             }
         }
         self.play(packet);
-        self.next = Some(number + 1);
+        self.next = Some(number.wrapping_add(1));
         if self.resting.swap(false, Ordering::AcqRel) {
             let _ = self.told.send(ToSpeakers::Wake);
         }

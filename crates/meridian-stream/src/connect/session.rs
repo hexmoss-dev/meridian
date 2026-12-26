@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     io,
     net::SocketAddr,
     os::fd::OwnedFd,
@@ -27,7 +27,7 @@ use crate::{
         control::Control,
         input,
         look::Gathering,
-        shards::Assembler,
+        shards::{Assembler, seq_after, seq_before, seq_cmp},
         wire::{self, Arrival, Message, Reader, Repair, Report, Rumble, ShardHeader},
     },
     pads::RumbleTold,
@@ -103,6 +103,7 @@ struct Listening {
     refers: HashMap<u32, Option<u32>>,
     expected: u32,
     good: BTreeSet<u32>,
+    good_order: VecDeque<u32>,
     lost: Option<u32>,
     newest_seen: Option<(u32, Instant)>,
     last_sent_us: u64,
@@ -179,7 +180,7 @@ impl Listening {
     fn report(&mut self) -> Result<(), ConnectError> {
         self.plain_scratch.clear();
         Report {
-            good: self.good.last().copied(),
+            good: self.good_order.back().copied(),
             lost: self.lost,
             shards_got: self.assembler.got,
             shards_lost: self.assembler.lost,
@@ -199,28 +200,23 @@ impl Listening {
     }
 
     fn prune_stale_whole(&mut self) {
-        while let Some((&oldest, _)) = self.whole.first_key_value() {
-            if oldest >= self.expected {
-                break;
-            }
-            self.whole.pop_first();
-            self.refers.remove(&oldest);
-        }
-        if self.refers.len() > self.whole.len() {
-            self.refers.retain(|&number, _| number >= self.expected);
-        }
+        self.whole
+            .retain(|&number, _| !seq_before(number, self.expected));
+        self.refers
+            .retain(|&number, _| !seq_before(number, self.expected));
     }
 
     fn keep_whole(&mut self, arrived: Arrived, refers_to: Option<u32>) {
         self.prune_stale_whole();
-        if arrived.number < self.expected {
+        if seq_before(arrived.number, self.expected) {
             return;
         }
         let number = arrived.number;
         self.whole.insert(number, arrived);
         self.refers.insert(number, refers_to);
         while self.whole.len() > MAX_WHOLE {
-            if let Some((oldest, _)) = self.whole.pop_first() {
+            if let Some(oldest) = self.whole.keys().copied().min_by(|&a, &b| seq_cmp(a, b)) {
+                self.whole.remove(&oldest);
                 self.refers.remove(&oldest);
             }
         }
@@ -241,7 +237,11 @@ impl Listening {
         let Some((header, bytes)) = ShardHeader::read(plain) else {
             return Ok(());
         };
-        if header.number > self.expected.saturating_add(MAX_AHEAD) {
+        let ahead = header.number.wrapping_sub(self.expected).cast_signed();
+        if ahead < 0 {
+            return Ok(());
+        }
+        if ahead.cast_unsigned() > MAX_AHEAD {
             tracing::warn!(
                 expected = self.expected,
                 arrived = header.number,
@@ -251,30 +251,34 @@ impl Listening {
             self.refers.clear();
             self.repair_asked = None;
             self.assembler = Assembler::default();
-            self.lost = Some(header.number.saturating_sub(1));
+            self.lost = Some(header.number.wrapping_sub(1));
             self.expected = header.number;
+            self.newest_seen = None;
         }
         self.last_sent_us = header.sent_us;
-        self.last_came_us =
-            clock_us().saturating_sub(Instant::now().duration_since(now).as_micros() as u64);
+        self.last_came_us = clock_us().saturating_sub(
+            u64::try_from(Instant::now().duration_since(now).as_micros()).unwrap_or(u64::MAX),
+        );
         if self
             .newest_seen
-            .is_none_or(|(newest, _)| header.number > newest)
+            .is_none_or(|(newest, _)| seq_after(header.number, newest))
         {
             self.newest_seen = Some((header.number, now));
         }
         if let Some(whole) = self.assembler.take(&header, bytes, now)? {
-            let since = |at: Instant| now.duration_since(at).as_micros() as u64;
-            let told_us = whole.told_us.cast_signed() - self.offset_us;
+            let since =
+                |at: Instant| u64::try_from(now.duration_since(at).as_micros()).unwrap_or(u64::MAX);
+            let told_us = (i128::from(whole.told_us) - i128::from(self.offset_us))
+                .clamp(0, i128::from(u64::MAX)) as u64;
             self.keep_whole(
                 Arrived {
                     number: whole.number,
                     refines: whole.refines,
-                    told_us: told_us.cast_unsigned(),
+                    told_us,
                     after_input: whole.after_input,
                     first_sent_us: whole.first_sent_us,
-                    first_us: self.last_came_us - since(whole.first),
-                    last_us: self.last_came_us - since(whole.last),
+                    first_us: self.last_came_us.saturating_sub(since(whole.first)),
+                    last_us: self.last_came_us.saturating_sub(since(whole.last)),
                     shards: whole.shards,
                     bytes: whole.bytes,
                 },
@@ -282,6 +286,17 @@ impl Listening {
             );
         }
         Ok(())
+    }
+
+    fn record_good(&mut self, expected: u32) {
+        if self.good.insert(expected) {
+            self.good_order.push_back(expected);
+        }
+        while self.good_order.len() > GOOD_REMEMBERED {
+            if let Some(oldest) = self.good_order.pop_front() {
+                self.good.remove(&oldest);
+            }
+        }
     }
 
     fn advance(&mut self, now: Instant) -> Result<(), ConnectError> {
@@ -300,10 +315,7 @@ impl Listening {
                         shards: arrived.shards,
                     });
                     if self.pass_on(arrived) {
-                        self.good.insert(expected);
-                        while self.good.len() > GOOD_REMEMBERED {
-                            self.good.pop_first();
-                        }
+                        self.record_good(expected);
                         self.lost = None;
                         if let Some(arrival) = arrival {
                             self.last_arrival = Some(arrival);
@@ -312,10 +324,10 @@ impl Listening {
                         self.lost = Some(expected);
                     }
                 }
-                self.expected += 1;
+                self.expected = self.expected.wrapping_add(1);
                 if self
                     .repair_asked
-                    .is_some_and(|(asked, _)| asked < self.expected)
+                    .is_some_and(|(asked, _)| seq_before(asked, self.expected))
                 {
                     self.repair_asked = None;
                 }
@@ -324,20 +336,21 @@ impl Listening {
                 continue;
             }
             let passed = self.newest_seen.is_some_and(|(newest, seen)| {
-                newest > expected + 1
-                    || (newest > expected && now.duration_since(seen) >= NEXT_PICTURE_STARTED_FOR)
+                seq_after(newest, expected.wrapping_add(1))
+                    || (seq_after(newest, expected)
+                        && now.duration_since(seen) >= NEXT_PICTURE_STARTED_FOR)
             });
             let stopped = self.assembler.oldest().is_some_and(|(oldest, last)| {
                 oldest == expected && now.duration_since(last) >= NOTHING_MORE_FOR
             });
             let train_ended = self
                 .newest_seen
-                .is_some_and(|(newest, _)| newest > expected)
+                .is_some_and(|(newest, _)| seq_after(newest, expected))
                 || self.assembler.oldest().is_some_and(|(oldest, last)| {
                     oldest == expected && now.duration_since(last) >= TRAIN_ENDED_FOR
                 });
             let superseded = self.whole.keys().any(|&n| {
-                n > expected
+                seq_after(n, expected)
                     && self
                         .refers
                         .get(&n)
@@ -364,21 +377,23 @@ impl Listening {
             // link far too thin for the rate nothing comes whole.
             if let Some(came) = self.assembler.came(expected) {
                 let now_us = clock_us();
-                let since = |at: Instant| now.duration_since(at).as_micros() as u64;
+                let since = |at: Instant| {
+                    u64::try_from(now.duration_since(at).as_micros()).unwrap_or(u64::MAX)
+                };
                 self.last_arrival = Some(Arrival {
                     number: expected,
                     first_sent_us: came.first_sent_us,
-                    first_came_us: now_us - since(came.first),
-                    last_came_us: now_us - since(came.last),
+                    first_came_us: now_us.saturating_sub(since(came.first)),
+                    last_came_us: now_us.saturating_sub(since(came.last)),
                     bytes: u32::try_from(came.bytes).unwrap_or(u32::MAX),
                     shards: came.shards,
                 });
             }
             self.lost = Some(expected);
-            self.expected += 1;
+            self.expected = self.expected.wrapping_add(1);
             if self
                 .repair_asked
-                .is_some_and(|(asked, _)| asked < self.expected)
+                .is_some_and(|(asked, _)| seq_before(asked, self.expected))
             {
                 self.repair_asked = None;
             }
@@ -770,8 +785,9 @@ impl Listening {
         self.signal.round_trip_us = Some(took);
         if took <= self.quickest_ping_us {
             self.quickest_ping_us = took;
-            let middle = sent + took / 2;
-            self.offset_us = theirs.cast_signed() - middle.cast_signed();
+            let middle = sent.saturating_add(took / 2);
+            let diff = i128::from(theirs) - i128::from(middle);
+            self.offset_us = diff.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
         }
     }
 }
@@ -799,6 +815,7 @@ pub(super) fn start_listening(
         refers: HashMap::new(),
         expected: 0,
         good: BTreeSet::new(),
+        good_order: VecDeque::new(),
         lost: None,
         newest_seen: None,
         last_sent_us: 0,
