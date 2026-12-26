@@ -80,6 +80,7 @@ fn test_route(index: i32, device: i32) -> Route {
     Route {
         index,
         device,
+        direction: None,
         volume: Volume {
             muted: false,
             channels: vec![1.0],
@@ -168,7 +169,7 @@ fn device_params_commits_routes_and_profiles_on_fifo_sync_barriers() {
 fn staged_mute_is_preserved_for_zero_volume_and_cleared_when_turning_up() {
     let mut graph = Graph::default();
     graph.staged_volumes.insert(
-        7,
+        (7, None),
         (
             1,
             Volume {
@@ -511,5 +512,189 @@ fn device_params_skips_unchanged_profiles_on_route_only_updates() {
     assert_eq!(
         params.take_changed_params(enum_profile_changed),
         DeviceParamUpdates::default()
+    );
+}
+
+#[test]
+fn volume_from_props_rejects_empty_channels_and_falls_back_to_scalar() {
+    use pipewire::spa::pod::ValueArray;
+
+    let empty_only = Object {
+        type_: spa::SPA_TYPE_OBJECT_Props,
+        id: spa::SPA_PARAM_Props,
+        properties: vec![
+            property(spa::SPA_PROP_mute, Value::Bool(false)),
+            property(
+                spa::SPA_PROP_channelVolumes,
+                Value::ValueArray(ValueArray::Float(Vec::new())),
+            ),
+        ],
+    };
+    assert_eq!(Volume::from_props(&empty_only), None);
+
+    let scalar_only = Object {
+        type_: spa::SPA_TYPE_OBJECT_Props,
+        id: spa::SPA_PARAM_Props,
+        properties: vec![
+            property(spa::SPA_PROP_mute, Value::Bool(false)),
+            property(spa::SPA_PROP_volume, Value::Float(0.5)),
+        ],
+    };
+    assert_eq!(
+        Volume::from_props(&scalar_only),
+        Some(Volume {
+            muted: false,
+            channels: vec![0.5],
+            positions: Vec::new(),
+        })
+    );
+
+    let empty_with_scalar = Object {
+        type_: spa::SPA_TYPE_OBJECT_Props,
+        id: spa::SPA_PARAM_Props,
+        properties: vec![
+            property(spa::SPA_PROP_mute, Value::Bool(true)),
+            property(
+                spa::SPA_PROP_channelVolumes,
+                Value::ValueArray(ValueArray::Float(Vec::new())),
+            ),
+            property(spa::SPA_PROP_volume, Value::Float(0.25)),
+        ],
+    };
+    assert_eq!(
+        Volume::from_props(&empty_with_scalar),
+        Some(Volume {
+            muted: true,
+            channels: vec![0.25],
+            positions: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn endpoint_class_matches_duplex_for_sinks_and_sources() {
+    assert!(matches_endpoint_class("Audio/Sink", SINK));
+    assert!(matches_endpoint_class("Audio/Sink/Virtual", SINK));
+    assert!(matches_endpoint_class(DUPLEX, SINK));
+    assert!(matches_endpoint_class("Audio/Source", SOURCE));
+    assert!(matches_endpoint_class(DUPLEX, SOURCE));
+    assert!(!matches_endpoint_class("Audio/Sink", SOURCE));
+    assert!(!matches_endpoint_class("Audio/Source", SINK));
+    assert!(!matches_endpoint_class(PLAYING, SINK));
+}
+
+#[test]
+fn routes_with_same_device_and_distinct_directions_are_retained_and_matched() {
+    use pipewire::spa::pod::ValueArray;
+
+    let route_pod = |index: i32, device: i32, direction: u32, level: f32| Object {
+        type_: spa::SPA_TYPE_OBJECT_ParamRoute,
+        id: spa::SPA_PARAM_Route,
+        properties: vec![
+            property(spa::SPA_PARAM_ROUTE_index, Value::Int(index)),
+            property(spa::SPA_PARAM_ROUTE_device, Value::Int(device)),
+            property(
+                spa::SPA_PARAM_ROUTE_direction,
+                Value::Id(pipewire::spa::utils::Id(direction)),
+            ),
+            property(
+                spa::SPA_PARAM_ROUTE_props,
+                Value::Object(Object {
+                    type_: spa::SPA_TYPE_OBJECT_Props,
+                    id: spa::SPA_PARAM_Props,
+                    properties: vec![
+                        property(spa::SPA_PROP_mute, Value::Bool(false)),
+                        property(
+                            spa::SPA_PROP_channelVolumes,
+                            Value::ValueArray(ValueArray::Float(vec![level])),
+                        ),
+                    ],
+                }),
+            ),
+        ],
+    };
+
+    let input =
+        Route::from_param(&route_pod(0, 0, spa::SPA_DIRECTION_INPUT, 0.25)).expect("input route");
+    let output =
+        Route::from_param(&route_pod(1, 0, spa::SPA_DIRECTION_OUTPUT, 0.75)).expect("output route");
+    assert_eq!(input.direction, Some(spa::SPA_DIRECTION_INPUT));
+    assert_eq!(output.direction, Some(spa::SPA_DIRECTION_OUTPUT));
+
+    let mut params = DeviceParams::default();
+    let sync = AsyncSeq::from_seq(1);
+    params.queue_enum(ParamType::Route, sync);
+    params.apply_route(input);
+    params.apply_route(output);
+    assert!(params.finish_enum(ParamType::Route, sync));
+    assert_eq!(params.routes.len(), 2);
+
+    assert_eq!(
+        find_route(&params.routes, 0, Some(spa::SPA_DIRECTION_OUTPUT)).map(|r| r.index),
+        Some(1)
+    );
+    assert_eq!(
+        find_route(&params.routes, 0, Some(spa::SPA_DIRECTION_INPUT)).map(|r| r.index),
+        Some(0)
+    );
+    assert_eq!(
+        find_route(&params.routes[..1], 0, Some(spa::SPA_DIRECTION_OUTPUT)),
+        None
+    );
+}
+
+#[test]
+fn staged_duplex_volumes_are_isolated_by_direction() {
+    let mut graph = Graph::default();
+    let output_key = (7, Some(spa::SPA_DIRECTION_OUTPUT));
+    let input_key = (7, Some(spa::SPA_DIRECTION_INPUT));
+    let output_vol = Volume {
+        muted: true,
+        channels: vec![0.8],
+        positions: Vec::new(),
+    };
+    let input_vol = Volume {
+        muted: false,
+        channels: vec![0.3],
+        positions: Vec::new(),
+    };
+    graph
+        .staged_volumes
+        .insert(output_key, (1, output_vol.clone()));
+    assert_eq!(
+        graph.effective_volume_for(7, Some(spa::SPA_DIRECTION_OUTPUT)),
+        Some(output_vol.clone())
+    );
+    assert_eq!(
+        graph.effective_volume_for(7, Some(spa::SPA_DIRECTION_INPUT)),
+        None,
+        "output stage on duplex node must not leak into input direction"
+    );
+
+    graph
+        .staged_volumes
+        .insert(input_key, (2, input_vol.clone()));
+    assert_eq!(
+        graph.effective_volume_for(7, Some(spa::SPA_DIRECTION_OUTPUT)),
+        Some(output_vol)
+    );
+    assert_eq!(
+        graph.effective_volume_for(7, Some(spa::SPA_DIRECTION_INPUT)),
+        Some(input_vol.clone())
+    );
+
+    let confirm_seq = AsyncSeq::from_seq(10);
+    graph.pending_syncs.push((
+        confirm_seq,
+        graph::PendingSync::VolumeConfirmed(output_key, 1),
+    ));
+    graph.finish_sync(confirm_seq);
+    assert_eq!(
+        graph.effective_volume_for(7, Some(spa::SPA_DIRECTION_OUTPUT)),
+        None
+    );
+    assert_eq!(
+        graph.effective_volume_for(7, Some(spa::SPA_DIRECTION_INPUT)),
+        Some(input_vol)
     );
 }

@@ -21,7 +21,10 @@ pub use self::call::{CallClient, CallSnapshot};
 #[cfg(test)]
 use self::{
     call::{is_audio_input, is_bluez_internal_capture},
-    graph::{is_own_internal_stream, recorded_further_in, recording_label, stream_keeps_awake},
+    graph::{
+        find_route, is_own_internal_stream, matches_endpoint_class, recorded_further_in,
+        recording_label, stream_keeps_awake,
+    },
     volume::{DeviceParamUpdates, DeviceParams, Route, Volume, offered, resolve_volume_mute},
 };
 use self::{
@@ -257,7 +260,13 @@ impl Mixer {
     pub fn set_volume(&self, volume: f64, save: bool) {
         let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SINK) {
-            graph.set_volume(id, Some(volume), None, save);
+            graph.set_volume(
+                id,
+                Some(volume),
+                None,
+                Some(spa::SPA_DIRECTION_OUTPUT),
+                save,
+            );
         }
     }
 
@@ -266,14 +275,14 @@ impl Mixer {
     pub fn set_muted(&self, muted: bool) {
         let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SINK) {
-            graph.set_volume(id, None, Some(muted), true);
+            graph.set_volume(id, None, Some(muted), Some(spa::SPA_DIRECTION_OUTPUT), true);
         }
     }
 
     pub fn set_balance(&self, balance: f64, save: bool) {
         let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SINK) {
-            graph.set_balance(id, balance, save);
+            graph.set_balance(id, balance, Some(spa::SPA_DIRECTION_OUTPUT), save);
         }
     }
 
@@ -281,7 +290,7 @@ impl Mixer {
     pub fn save_output_route(&self) {
         let graph = self.graph.borrow();
         if let Some(id) = graph.default_node(SINK) {
-            graph.save_route(id);
+            graph.save_route(id, Some(spa::SPA_DIRECTION_OUTPUT));
         }
     }
 
@@ -289,7 +298,7 @@ impl Mixer {
     pub fn save_input_route(&self) {
         let graph = self.graph.borrow();
         if let Some(id) = graph.default_node(SOURCE) {
-            graph.save_route(id);
+            graph.save_route(id, Some(spa::SPA_DIRECTION_INPUT));
         }
     }
 
@@ -305,7 +314,7 @@ impl Mixer {
     pub fn set_input_muted(&self, muted: bool) {
         let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SOURCE) {
-            graph.set_volume(id, None, Some(muted), true);
+            graph.set_volume(id, None, Some(muted), Some(spa::SPA_DIRECTION_INPUT), true);
         }
     }
 
@@ -314,7 +323,7 @@ impl Mixer {
     pub fn set_input_volume(&self, volume: f64, save: bool) {
         let mut graph = self.graph.borrow_mut();
         if let Some(id) = graph.default_node(SOURCE) {
-            graph.set_volume(id, Some(volume), None, save);
+            graph.set_volume(id, Some(volume), None, Some(spa::SPA_DIRECTION_INPUT), save);
         }
     }
 
@@ -323,7 +332,7 @@ impl Mixer {
     pub fn set_stream_volume(&self, id: u32, volume: f64) {
         let mut graph = self.graph.borrow_mut();
         if graph.stream_class(id).is_some() {
-            graph.set_volume(id, Some(volume), None, true);
+            graph.set_volume(id, Some(volume), None, None, true);
         }
     }
 
@@ -331,7 +340,7 @@ impl Mixer {
     pub fn set_stream_muted(&self, id: u32, muted: bool) {
         let mut graph = self.graph.borrow_mut();
         if graph.stream_class(id).is_some() {
-            graph.set_volume(id, None, Some(muted), true);
+            graph.set_volume(id, None, Some(muted), None, true);
         }
     }
 
