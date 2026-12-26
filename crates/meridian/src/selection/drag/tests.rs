@@ -695,3 +695,515 @@ fn layer_bottom_touch_drag_delivers_enter_motion_and_drop() {
 
     handle.join().expect("client thread");
 }
+
+#[test]
+fn drag_enter_and_motion_scale_coordinates_by_client_scale() {
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some(Size::from((800, 600))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+    state.add_touchscreen();
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+
+    let (mapped_tx, mapped_rx) = std::sync::mpsc::channel();
+    let (start_tx, start_rx) = std::sync::mpsc::channel();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (drop_tx, drop_rx) = std::sync::mpsc::channel();
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    let handle = spawn_layer_bottom_touch_dnd_client(
+        client_end, mapped_tx, start_rx, started_tx, drop_rx, result_tx,
+    );
+
+    turn_until(&mut state, &mut event_loop, &mapped_rx);
+    let output = state.shell.outputs[0].clone();
+    let layer_client = {
+        use wayland_server::Resource;
+        crate::layers::map_of(&output)
+            .layers()
+            .next()
+            .expect("layer")
+            .wl_surface()
+            .client()
+            .expect("layer client")
+    };
+    layer_client
+        .get_data::<crate::state::ClientState>()
+        .expect("client state")
+        .compositor
+        .set_client_scale(2.0);
+
+    let now = InputTime::now();
+    state.touch_down(0, Point::from((120.0, 100.0)), now);
+    state.touch_frame();
+    start_tx.send(()).expect("trigger");
+    turn_until(&mut state, &mut event_loop, &started_rx);
+
+    state.touch_moved(0, Point::from((260.0, 180.0)), now);
+    state.touch_frame();
+    state.touch_up(0, now);
+    state.touch_frame();
+    drop_tx.send(()).expect("drop trigger");
+
+    let (cancelled, entered_at, motion_at, dropped, drop_performed) =
+        turn_until(&mut state, &mut event_loop, &result_rx);
+    assert!(!cancelled);
+    assert_eq!(
+        entered_at,
+        Some((240.0, 200.0)),
+        "wl_data_device.enter must scale coordinates by client_scale_of"
+    );
+    assert_eq!(
+        motion_at,
+        Some((520.0, 360.0)),
+        "wl_data_device.motion must scale coordinates by client_scale_of"
+    );
+    assert!(dropped && drop_performed);
+
+    handle.join().expect("client thread");
+}
+
+#[derive(Default)]
+struct AskDropClient {
+    touch_serial: Option<u32>,
+    configured: bool,
+    offer: Option<WlDataOffer>,
+    chosen_actions: Vec<wayland_client::protocol::wl_data_device_manager::DndAction>,
+    dropped: bool,
+    finished: bool,
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for AskDropClient {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(AskDropClient: ignore WlCompositor);
+wayland_client::delegate_noop!(AskDropClient: ignore WlSurface);
+wayland_client::delegate_noop!(AskDropClient: ignore WlShm);
+wayland_client::delegate_noop!(AskDropClient: ignore WlShmPool);
+wayland_client::delegate_noop!(AskDropClient: ignore WlBuffer);
+wayland_client::delegate_noop!(AskDropClient: ignore WlSeat);
+wayland_client::delegate_noop!(AskDropClient: ignore WlDataDeviceManager);
+wayland_client::delegate_noop!(
+    AskDropClient: ignore
+    wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1
+);
+
+impl
+    Dispatch<
+        wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        (),
+    > for AskDropClient
+{
+    fn event(
+        client: &mut Self,
+        layer: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Event::Configure {
+            serial,
+            ..
+        } = event
+        {
+            layer.ack_configure(serial);
+            client.configured = true;
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for AskDropClient {
+    fn event(
+        client: &mut Self,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_touch::Event::Down { serial, .. } = event {
+            client.touch_serial = Some(serial);
+        }
+    }
+}
+
+impl Dispatch<WlDataSource, ()> for AskDropClient {
+    fn event(
+        client: &mut Self,
+        _: &WlDataSource,
+        event: wl_data_source::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Action {
+                dnd_action: wayland_client::WEnum::Value(action),
+            } => client.chosen_actions.push(action),
+            wl_data_source::Event::DndFinished => client.finished = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlDataOffer, ()> for AskDropClient {
+    fn event(
+        _: &mut Self,
+        _: &WlDataOffer,
+        _: wayland_client::protocol::wl_data_offer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WlDataDevice, ()> for AskDropClient {
+    fn event(
+        client: &mut Self,
+        _: &WlDataDevice,
+        event: wl_data_device::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::protocol::wl_data_device_manager::DndAction as ClientAction;
+        match event {
+            wl_data_device::Event::Enter {
+                serial,
+                id: Some(offer),
+                ..
+            } => {
+                offer.accept(serial, Some("text/plain".to_owned()));
+                offer.set_actions(
+                    ClientAction::Copy | ClientAction::Move | ClientAction::Ask,
+                    ClientAction::Ask,
+                );
+                client.offer = Some(offer);
+            }
+            wl_data_device::Event::Drop => client.dropped = true,
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(AskDropClient, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+}
+
+#[derive(Clone, Copy)]
+enum AskAction {
+    ResolveCopy,
+    UnresolvedAsk,
+    ResolveEmpty,
+}
+
+type AskOutcome = Result<
+    (
+        bool,
+        Vec<wayland_client::protocol::wl_data_device_manager::DndAction>,
+    ),
+    wayland_client::DispatchError,
+>;
+
+fn spawn_ask_drop_client(
+    client_end: UnixStream,
+    action: AskAction,
+    mapped_tx: Sender<()>,
+    start_rx: Receiver<()>,
+    started_tx: Sender<()>,
+    drop_rx: Receiver<()>,
+    result_tx: Sender<AskOutcome>,
+) -> std::thread::JoinHandle<()> {
+    use wayland_client::protocol::wl_data_device_manager::DndAction as ClientAction;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+        zwlr_layer_surface_v1::Anchor,
+    };
+
+    std::thread::spawn(move || {
+        let conn = Connection::from_socket(client_end).expect("connection");
+        let (globals, mut queue) = registry_queue_init::<AskDropClient>(&conn).expect("registry");
+        let qh = queue.handle();
+        let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+        let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let seat: WlSeat = globals.bind(&qh, 1..=7, ()).expect("wl_seat");
+        let ddm: WlDataDeviceManager = globals.bind(&qh, 1..=3, ()).expect("ddm");
+        let layer_shell: ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).expect("layer_shell");
+
+        let _touch = seat.get_touch(&qh, ());
+        let data_device = ddm.get_data_device(&seat, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        let ls = layer_shell.get_layer_surface(
+            &surface,
+            None,
+            Layer::Bottom,
+            "ask-drop".to_owned(),
+            &qh,
+            (),
+        );
+        ls.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+        surface.commit();
+
+        let mut data = AskDropClient::default();
+        while !data.configured {
+            queue.blocking_dispatch(&mut data).expect("configure");
+        }
+        let file = tempfile::tempfile().expect("shm");
+        file.set_len(800 * 600 * 4).expect("set len");
+        let pool = shm.create_pool(file.as_fd(), 800 * 600 * 4, &qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            800,
+            600,
+            800 * 4,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+            &qh,
+            (),
+        );
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut data).expect("map");
+        mapped_tx.send(()).expect("mapped");
+
+        start_rx.recv().expect("start");
+        while data.touch_serial.is_none() {
+            queue.blocking_dispatch(&mut data).expect("touch");
+        }
+        let serial = data.touch_serial.take().expect("serial");
+        let source = ddm.create_data_source(&qh, ());
+        source.offer("text/plain".to_owned());
+        source.set_actions(ClientAction::Copy | ClientAction::Move | ClientAction::Ask);
+        data_device.start_drag(Some(&source), &surface, None, serial);
+        queue.roundtrip(&mut data).expect("start_drag");
+        queue.roundtrip(&mut data).expect("accept");
+        started_tx.send(()).expect("started");
+
+        drop_rx.recv().expect("drop");
+        while !data.dropped {
+            queue.blocking_dispatch(&mut data).expect("wait drop");
+        }
+        let offer = data.offer.take().expect("offer");
+        match action {
+            AskAction::ResolveCopy => {
+                offer.set_actions(ClientAction::Copy | ClientAction::Move, ClientAction::Copy);
+                offer.finish();
+            }
+            AskAction::UnresolvedAsk => {
+                offer.finish();
+            }
+            AskAction::ResolveEmpty => {
+                offer.set_actions(ClientAction::Copy, ClientAction::empty());
+            }
+        }
+        let outcome = queue
+            .roundtrip(&mut data)
+            .map(|_| (data.finished, data.chosen_actions));
+        result_tx.send(outcome).expect("outcome");
+    })
+}
+
+fn run_ask_drop_scenario(action: AskAction) -> AskOutcome {
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some(Size::from((800, 600))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+    state.add_touchscreen();
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+
+    let (mapped_tx, mapped_rx) = std::sync::mpsc::channel();
+    let (start_tx, start_rx) = std::sync::mpsc::channel();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (drop_tx, drop_rx) = std::sync::mpsc::channel();
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    let handle = spawn_ask_drop_client(
+        client_end, action, mapped_tx, start_rx, started_tx, drop_rx, result_tx,
+    );
+
+    turn_until(&mut state, &mut event_loop, &mapped_rx);
+    let now = InputTime::now();
+    state.touch_down(0, Point::from((120.0, 100.0)), now);
+    state.touch_frame();
+    start_tx.send(()).expect("trigger");
+    turn_until(&mut state, &mut event_loop, &started_rx);
+
+    // Hold Ask (Ctrl+Shift) on the active session right before drop.
+    let session_id = state
+        .selections
+        .drags
+        .holding
+        .as_ref()
+        .expect("holding")
+        .session;
+    state
+        .selections
+        .drags
+        .session(session_id)
+        .expect("session")
+        .held = DndAction::Ask;
+    state.touch_up(0, now);
+    state.touch_frame();
+    drop_tx.send(()).expect("drop");
+
+    let outcome = turn_until(&mut state, &mut event_loop, &result_rx);
+    handle.join().expect("client thread");
+    outcome
+}
+
+#[test]
+fn ask_drop_resolves_preferred_action_and_rejects_ask_finish() {
+    use wayland_client::protocol::wl_data_device_manager::DndAction as ClientAction;
+    let invalid_finish = wayland_server::protocol::wl_data_offer::Error::InvalidFinish as u32;
+    let invalid_action = wayland_server::protocol::wl_data_offer::Error::InvalidAction as u32;
+
+    let resolved = run_ask_drop_scenario(AskAction::ResolveCopy);
+    assert!(
+        matches!(
+            resolved,
+            Ok((true, ref actions)) if actions.last() == Some(&ClientAction::Copy)
+        ),
+        "Ask drop resolved to Copy must choose Copy and finish cleanly, got {resolved:?}"
+    );
+
+    let unresolved = run_ask_drop_scenario(AskAction::UnresolvedAsk);
+    assert!(
+        matches!(
+            unresolved,
+            Err(wayland_client::DispatchError::Backend(
+                wayland_client::backend::WaylandError::Protocol(ref err)
+            )) if err.object_interface == "wl_data_offer" && err.code == invalid_finish
+        ),
+        "finish() while chosen action is still Ask must post InvalidFinish, got {unresolved:?}"
+    );
+
+    let empty = run_ask_drop_scenario(AskAction::ResolveEmpty);
+    assert!(
+        matches!(
+            empty,
+            Err(wayland_client::DispatchError::Backend(
+                wayland_client::backend::WaylandError::Protocol(ref err)
+            )) if err.object_interface == "wl_data_offer" && err.code == invalid_action
+        ),
+        "post-drop set_actions with empty preferred action must post InvalidAction, got {empty:?}"
+    );
+}
+
+#[test]
+fn clipboard_data_source_cannot_start_a_drag() {
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+        zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
+    };
+
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some(Size::from((800, 600))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+    state.add_touchscreen();
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+
+    let (mapped_tx, mapped_rx) = std::sync::mpsc::channel();
+    let (start_tx, start_rx) = std::sync::mpsc::channel();
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let conn = Connection::from_socket(client_end).expect("connection");
+        let (globals, mut queue) = registry_queue_init::<AskDropClient>(&conn).expect("registry");
+        let qh = queue.handle();
+        let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+        let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let seat: WlSeat = globals.bind(&qh, 1..=7, ()).expect("wl_seat");
+        let ddm: WlDataDeviceManager = globals.bind(&qh, 1..=3, ()).expect("ddm");
+        let layer_shell: ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).expect("layer_shell");
+        let _touch = seat.get_touch(&qh, ());
+        let data_device = ddm.get_data_device(&seat, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        let ls = layer_shell.get_layer_surface(
+            &surface,
+            None,
+            Layer::Overlay,
+            "clip-drag".to_owned(),
+            &qh,
+            (),
+        );
+        ls.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+        ls.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        surface.commit();
+
+        let mut data = AskDropClient::default();
+        while !data.configured {
+            queue.blocking_dispatch(&mut data).expect("configure");
+        }
+        let file = tempfile::tempfile().expect("shm");
+        file.set_len(800 * 600 * 4).expect("set len");
+        let pool = shm.create_pool(file.as_fd(), 800 * 600 * 4, &qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            800,
+            600,
+            800 * 4,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+            &qh,
+            (),
+        );
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        queue.roundtrip(&mut data).expect("map");
+        mapped_tx.send(()).expect("mapped");
+
+        start_rx.recv().expect("start");
+        while data.touch_serial.is_none() {
+            queue.blocking_dispatch(&mut data).expect("touch");
+        }
+        let serial = data.touch_serial.take().expect("serial");
+        let source = ddm.create_data_source(&qh, ());
+        source.offer("text/plain".to_owned());
+        data_device.set_selection(Some(&source), serial);
+        queue.roundtrip(&mut data).expect("set_selection");
+        data_device.start_drag(Some(&source), &surface, None, serial);
+        let outcome = queue.roundtrip(&mut data).map(|_| ());
+        result_tx.send(outcome).expect("outcome");
+    });
+
+    turn_until(&mut state, &mut event_loop, &mapped_rx);
+    let now = InputTime::now();
+    state.touch_down(0, Point::from((120.0, 100.0)), now);
+    state.touch_frame();
+    start_tx.send(()).expect("trigger");
+
+    let outcome = turn_until(&mut state, &mut event_loop, &result_rx);
+    handle.join().expect("client thread");
+    let invalid_source = wayland_server::protocol::wl_data_source::Error::InvalidSource as u32;
+    assert!(
+        matches!(
+            outcome,
+            Err(wayland_client::DispatchError::Backend(
+                wayland_client::backend::WaylandError::Protocol(ref err)
+            )) if err.object_interface == "wl_data_source" && err.code == invalid_source
+        ),
+        "starting a drag with the active clipboard source must post InvalidSource, got {outcome:?}"
+    );
+}

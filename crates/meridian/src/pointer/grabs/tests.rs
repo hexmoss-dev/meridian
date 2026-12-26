@@ -591,3 +591,73 @@ fn edge_drag_snap_preview_and_drop_respect_can_tile_window() {
     assert!(state.shell.snapping.is_none());
     tall_client.finish(&mut event_loop, &mut state);
 }
+
+#[test]
+fn resize_target_and_touch_respect_scratchpad_glass_and_switcher() {
+    let (mut event_loop, mut state) = headless_state((800, 600), None);
+    let (client_a, a) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "behind.a",
+            size: (300, 200),
+            min_size: None,
+            max_size: None,
+        },
+    );
+    let (client_b, b) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "pad.b",
+            size: (200, 150),
+            min_size: None,
+            max_size: None,
+        },
+    );
+    state.move_to(a, (50, 50).into());
+    state.move_to(b, (500, 350).into());
+    state.focus(Some(b));
+    state.move_to_scratchpad();
+    state.toggle_scratchpad();
+    assert!(state.shell.workspaces.scratchpad().is_some());
+
+    // Hovering near the border of desktop window A behind scratchpad glass must
+    // not offer a resize target.
+    let frame_a = state.shell.window(a).expect("a").frame();
+    let edge_a = Point::from((f64::from(frame_a.loc.x - 2), f64::from(frame_a.loc.y + 40)));
+    assert!(
+        state.resize_target_at(edge_a, 10).is_none(),
+        "desktop window behind scratchpad glass must not be resizable"
+    );
+
+    // Tapping empty scratchpad glass must block delivery instead of falling
+    // through past the glass.
+    let glass_pt = Point::from((10.0, 10.0));
+    assert!(state.scratchpad_glass_at(glass_pt));
+    assert!(
+        matches!(state.finger_at(glass_pt), crate::touch::Finger::Nothing),
+        "touch on scratchpad glass must not fall through past glass"
+    );
+
+    // Closing scratchpad and opening switcher must block touch delivery to windows.
+    state.toggle_scratchpad();
+    state.switch_windows(
+        false,
+        false,
+        crate::settings::Modifiers {
+            alt: true,
+            ..crate::settings::Modifiers::default()
+        },
+    );
+    std::thread::sleep(std::time::Duration::from_millis(130));
+    assert!(state.switcher_shown());
+    let inside_a = Point::from((f64::from(frame_a.loc.x + 80), f64::from(frame_a.loc.y + 80)));
+    assert!(
+        matches!(state.finger_at(inside_a), crate::touch::Finger::Pointer),
+        "touch while Switcher is open must route to Pointer, not underlying windows"
+    );
+
+    client_b.finish(&mut event_loop, &mut state);
+    client_a.finish(&mut event_loop, &mut state);
+}

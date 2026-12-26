@@ -21,7 +21,7 @@ use wayland_server::{
         wl_data_device::{self, WlDataDevice},
         wl_data_device_manager::DndAction,
         wl_data_offer::WlDataOffer,
-        wl_data_source::WlDataSource,
+        wl_data_source::{self, WlDataSource},
         wl_surface::WlSurface,
     },
 };
@@ -319,6 +319,13 @@ impl State {
             return;
         }
         let (source, mime_types, source_actions) = if let Some(source) = source {
+            if self.selections.holds_data_source(&source) {
+                source.post_error(
+                    wl_data_source::Error::InvalidSource,
+                    "the clipboard's source cannot start a drag",
+                );
+                return;
+            }
             // Used before, against the protocol: clients do it, so it is let
             // be.
             let (mime_types, _) = source
@@ -462,7 +469,7 @@ impl State {
             }
             return;
         };
-        let local = location - origin;
+        let local = (location - origin).upscale(compositor::client_scale_of(&surface));
         let x11_position = self.x11_root_point(location);
         let drags = &mut self.selections.drags;
         if drags
@@ -532,7 +539,12 @@ impl State {
                         accepted: false,
                         action: DndAction::empty(),
                     });
-                    drags.x11_target = Some(id);
+                    if let Some(prev) = drags.x11_target.replace(id).filter(|&prev| prev != id) {
+                        if let Some(stale) = drags.session(prev) {
+                            stale.cancelled();
+                        }
+                        drags.end(prev);
+                    }
                 }
                 Vec::new()
             }
@@ -650,6 +662,7 @@ impl State {
             }
             session.drop_performed();
             session.dropped = true;
+            session.held = DndAction::empty();
         } else {
             if let Some(target) = &session.x11_target {
                 target.shared.ask(Asked::DragLeave);

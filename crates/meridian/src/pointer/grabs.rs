@@ -28,23 +28,24 @@ impl State {
         reach: i32,
     ) -> Option<(WindowId, Edges)> {
         let border = self.shell.desktop.look.border;
+        let carried = self.carried_window();
+        let glass = self.scratchpad_glass_at(point);
+        let visible = |window: &&Window| {
+            self.shell.shows(window)
+                && Some(window.id) != carried
+                && (!glass || window.workspace == crate::workspaces::SCRATCHPAD)
+        };
         let tiles: Vec<(WindowId, Option<&Output>, Rectangle<f64, Logical>)> = self
             .shell
             .windows
             .iter()
-            .filter(|window| window.tile().is_some() && self.shell.shows(window))
+            .filter(|window| window.tile().is_some() && visible(window))
             .map(|window| {
                 let frame = window.bordered_frame(border).to_f64();
                 (window.id, window.filling(), frame)
             })
             .collect();
-        for window in self
-            .shell
-            .windows
-            .iter()
-            .rev()
-            .filter(|window| self.shell.shows(window))
-        {
+        for window in self.shell.windows.iter().rev().filter(visible) {
             let is_tile = window.tile().is_some();
             if is_tile {
                 let edges = self.seam_edges(window, &tiles, point, reach);
