@@ -125,6 +125,20 @@ fn read(path: &Path) -> Result<String, ShaderError> {
     })
 }
 
+/// A named group of fragment programs emitted into its own sibling source file.
+#[derive(Debug, Clone, Copy)]
+pub struct Group<'a> {
+    pub name: &'a str,
+    pub programs: &'a [Program],
+}
+
+/// Generated Rust sources for grouped shader programs.
+#[derive(Debug)]
+pub struct BuiltGroups {
+    pub root: String,
+    pub files: Vec<(String, String)>,
+}
+
 /// Each of `programs` compiled into `out`, and the Rust code of their
 /// modules and of `ALL`, which lists every one, to be put in `out` too: it
 /// includes the SPIR-V from beside it. Their files and pieces are
@@ -143,8 +157,50 @@ pub fn build(
         println!("cargo::rerun-if-changed={}", dir.display());
     }
     let sources = Sources { dirs, values };
-    let mut code = String::new();
     let mut taken: Vec<Vec<Uniform>> = Vec::new();
+    let mut code = compile_group(programs, &sources, out, &mut taken)?;
+    append_all(&mut code, programs);
+    Ok(code)
+}
+
+/// Compiles `groups` into `out`, emitting one sibling Rust file per group and
+/// a root file that includes each group and exports `ALL`.
+///
+/// # Errors
+/// When a file is missing, or a program is not carried over or compiled.
+pub fn build_groups(
+    groups: &[Group<'_>],
+    dirs: &[&Path],
+    values: &[(&str, &str)],
+    out: &Path,
+) -> Result<BuiltGroups, ShaderError> {
+    for dir in dirs {
+        println!("cargo::rerun-if-changed={}", dir.display());
+    }
+    let sources = Sources { dirs, values };
+    let mut taken: Vec<Vec<Uniform>> = Vec::new();
+    let mut files = Vec::with_capacity(groups.len());
+    let mut root = String::new();
+    let mut all = Vec::new();
+    for group in groups {
+        let code = compile_group(group.programs, &sources, out, &mut taken)?;
+        let file = format!("{}.rs", group.name);
+        let _ = writeln!(root, "include!(\"{file}\");");
+        files.push((file, code));
+        all.extend_from_slice(group.programs);
+    }
+    root.push('\n');
+    append_all(&mut root, &all);
+    Ok(BuiltGroups { root, files })
+}
+
+fn compile_group(
+    programs: &[Program],
+    sources: &Sources<'_>,
+    out: &Path,
+    taken: &mut Vec<Vec<Uniform>>,
+) -> Result<String, ShaderError> {
+    let mut code = String::new();
     for program in programs {
         let name = program.name;
         let preprocessed = crate::preprocess(
@@ -180,6 +236,10 @@ pub fn build(
             taken.push(translated.uniforms);
         }
     }
+    Ok(code)
+}
+
+fn append_all(code: &mut String, programs: &[Program]) {
     let _ = writeln!(
         code,
         "/// Every shader, to make known to the renderer.\n\
@@ -191,7 +251,6 @@ pub fn build(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    Ok(code)
 }
 
 fn rust_type(ty: Ty) -> &'static str {

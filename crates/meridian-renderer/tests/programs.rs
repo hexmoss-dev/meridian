@@ -15,9 +15,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use meridian_glsl::programs::{self, Program, defined, pixel, texture};
+use meridian_glsl::programs::{self, Group, Program, defined, pixel, texture};
 
-const PROGRAMS: [Program; 38] = [
+const SCENE: [Program; 13] = [
     texture("rounded_texture", "rounded_texture.frag"),
     defined(
         texture("rounded_texture_converted", "rounded_texture.frag"),
@@ -34,6 +34,9 @@ const PROGRAMS: [Program; 38] = [
     defined(pixel("raster_256", "raster.frag"), &["SEGMENTS 256"]),
     texture("covered", "covered.frag"),
     defined(texture("covered_even_odd", "covered.frag"), &["EVEN_ODD"]),
+];
+
+const TEXT: [Program; 7] = [
     defined(texture("glyphs", "glyphs.frag"), &["RUN 32"]),
     defined(
         texture("glyphs_shadow", "glyphs.frag"),
@@ -47,6 +50,9 @@ const PROGRAMS: [Program; 38] = [
     texture("masked", "masked.frag"),
     texture("palette", "palette.frag"),
     defined(texture("palette_shadow", "palette.frag"), &["SHADOW"]),
+];
+
+const GLASS: [Program; 18] = [
     texture("blocks", "blocks.frag"),
     texture("halved", "halved.frag"),
     defined(texture("halved_first", "halved.frag"), &["FIRST"]),
@@ -73,8 +79,25 @@ const PROGRAMS: [Program; 38] = [
     texture("turned", "turned.frag"),
 ];
 
+const GROUPS: [Group<'static>; 3] = [
+    Group {
+        name: "scene",
+        programs: &SCENE,
+    },
+    Group {
+        name: "text",
+        programs: &TEXT,
+    },
+    Group {
+        name: "glass",
+        programs: &GLASS,
+    },
+];
+
 const KEPT: &str = "src/programs";
 const HEADER: &str = "// Compiled from src/shaders by tests/programs.rs, fingerprint ";
+const GROUP_HEADER: &str = "// Compiled from src/shaders by tests/programs.rs.";
+const MAX_GENERATED_LINES: usize = 1000;
 
 fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -105,7 +128,7 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 
 fn fingerprint() -> u64 {
     let root = manifest();
-    let mut parts = vec![format!("{PROGRAMS:?}").into_bytes()];
+    let mut parts = vec![format!("{GROUPS:?}").into_bytes()];
     for dir in [root.join("src/shaders"), root.join("../meridian-glsl/src")] {
         for (name, contents) in files(&dir) {
             parts.push(name.into_bytes());
@@ -125,19 +148,24 @@ fn fingerprint() -> u64 {
 fn write(fingerprint: u64) {
     let root = manifest();
     let out = tempfile::tempdir().unwrap();
-    let modules = programs::build(&PROGRAMS, &[&root.join("src/shaders")], &[], out.path())
+    let built = programs::build_groups(&GROUPS, &[&root.join("src/shaders")], &[], out.path())
         .unwrap_or_else(|error| panic!("{error}"));
     let kept = root.join(KEPT);
     for (name, _) in files(&kept) {
         fs::remove_file(kept.join(name)).unwrap();
     }
-    for program in &PROGRAMS {
-        let name = format!("{}.frag.spv", program.name());
-        fs::copy(out.path().join(&name), kept.join(&name)).unwrap();
+    for group in &GROUPS {
+        for program in group.programs {
+            let name = format!("{}.frag.spv", program.name());
+            fs::copy(out.path().join(&name), kept.join(&name)).unwrap();
+        }
+    }
+    for (name, source) in built.files {
+        fs::write(kept.join(name), format!("{GROUP_HEADER}\n\n{source}")).unwrap();
     }
     fs::write(
         kept.join("programs.rs"),
-        format!("{HEADER}{fingerprint:016x}.\n\n{modules}"),
+        format!("{HEADER}{fingerprint:016x}.\n\n{}", built.root),
     )
     .unwrap();
 }
@@ -148,7 +176,8 @@ fn the_kept_programs_are_compiled_from_the_shaders_as_they_are() {
     if std::env::var_os("MERIDIAN_WRITE_PROGRAMS").is_some() {
         write(fingerprint);
     }
-    let kept = fs::read_to_string(manifest().join(KEPT).join("programs.rs")).unwrap();
+    let kept_dir = manifest().join(KEPT);
+    let kept = fs::read_to_string(kept_dir.join("programs.rs")).unwrap();
     let first = kept.lines().next().unwrap_or_default();
     assert_eq!(
         first,
@@ -156,4 +185,12 @@ fn the_kept_programs_are_compiled_from_the_shaders_as_they_are() {
         "the shaders changed since they were compiled: run this test with \
          MERIDIAN_WRITE_PROGRAMS=1"
     );
+    for file in ["programs.rs", "scene.rs", "text.rs", "glass.rs"] {
+        let source = fs::read_to_string(kept_dir.join(file)).unwrap();
+        let lines = source.lines().count();
+        assert!(
+            lines < MAX_GENERATED_LINES,
+            "{file} has {lines} lines (limit {MAX_GENERATED_LINES})"
+        );
+    }
 }
