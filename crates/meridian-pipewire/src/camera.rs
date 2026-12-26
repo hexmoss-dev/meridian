@@ -62,6 +62,8 @@ use self::{
 };
 
 const DRM_MOD_LINEAR: u64 = 0;
+// DRM framebuffers and planar video formats carry at most 4 planes.
+const MAX_VIDEO_PLANES: usize = 4;
 
 /// YUV color matrix negotiated for a camera stream.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -625,48 +627,31 @@ fn format_offer_order<T>(prefer_cpu: bool, shm: T, dmabuf: T) -> [T; 2] {
     }
 }
 
-fn handle_camera_param_changed(
-    stream: &pipewire::stream::Stream,
-    id: u32,
+enum FormatAction {
+    Fixate(VideoInfoRaw),
+    Ready(bool),
+}
+
+fn parse_camera_format_param(
     param: Option<&Pod>,
     negotiated: &Cell<Option<NegotiatedVideo>>,
-    prefer_cpu: bool,
-) {
-    if id != ParamType::Format.as_raw() {
-        return;
-    }
-    let Some(pod) = param else {
-        return;
-    };
+) -> Option<FormatAction> {
+    negotiated.set(None);
+    let pod = param?;
     let mut info = VideoInfoRaw::new();
     if info.parse(pod).is_err() {
-        return;
+        return None;
     }
-    let Some(format) = CameraPixelFormat::from_spa(info.format()) else {
-        return;
-    };
+    let format = CameraPixelFormat::from_spa(info.format())?;
     let size = info.size();
     if size.width == 0 || size.height == 0 {
-        return;
+        return None;
     }
     if info
         .flags()
         .contains(VideoFlags::MODIFIER_FIXATION_REQUIRED)
     {
-        let fr = info.framerate();
-        let fps = fr
-            .num
-            .checked_div(fr.denom)
-            .map_or(30, |fps| fps.clamp(1, 60));
-        let fixated_bytes = fixated_dmabuf_format_pod(&info);
-        let shm_bytes = video_enum_format_pod(size.width, size.height, fps);
-        if let (Some(fixated_pod), Some(shm_pod)) =
-            (Pod::from_bytes(&fixated_bytes), Pod::from_bytes(&shm_bytes))
-        {
-            let mut params = format_offer_order(prefer_cpu, shm_pod, fixated_pod);
-            let _ = stream.update_params(&mut params);
-        }
-        return;
+        return Some(FormatAction::Fixate(info));
     }
     let has_modifier = object_of(Some(pod)).is_some_and(|obj| {
         obj.properties
@@ -689,9 +674,43 @@ fn handle_camera_param_changed(
         color_matrix,
         full_range,
     }));
-    let buf_pod_bytes = buffer_params_pod(has_modifier);
-    if let Some(buf_pod) = Pod::from_bytes(&buf_pod_bytes) {
-        let _ = stream.update_params(&mut [buf_pod]);
+    Some(FormatAction::Ready(has_modifier))
+}
+
+fn handle_camera_param_changed(
+    stream: &pipewire::stream::Stream,
+    id: u32,
+    param: Option<&Pod>,
+    negotiated: &Cell<Option<NegotiatedVideo>>,
+    prefer_cpu: bool,
+) {
+    if id != ParamType::Format.as_raw() {
+        return;
+    }
+    match parse_camera_format_param(param, negotiated) {
+        Some(FormatAction::Fixate(info)) => {
+            let size = info.size();
+            let fr = info.framerate();
+            let fps = fr
+                .num
+                .checked_div(fr.denom)
+                .map_or(30, |fps| fps.clamp(1, 60));
+            let fixated_bytes = fixated_dmabuf_format_pod(&info);
+            let shm_bytes = video_enum_format_pod(size.width, size.height, fps);
+            if let (Some(fixated_pod), Some(shm_pod)) =
+                (Pod::from_bytes(&fixated_bytes), Pod::from_bytes(&shm_bytes))
+            {
+                let mut params = format_offer_order(prefer_cpu, shm_pod, fixated_pod);
+                let _ = stream.update_params(&mut params);
+            }
+        }
+        Some(FormatAction::Ready(has_modifier)) => {
+            let buf_pod_bytes = buffer_params_pod(has_modifier);
+            if let Some(buf_pod) = Pod::from_bytes(&buf_pod_bytes) {
+                let _ = stream.update_params(&mut [buf_pod]);
+            }
+        }
+        None => {}
     }
 }
 
@@ -759,12 +778,18 @@ fn extract_frame(
     pts_ns: u64,
 ) -> Option<CameraFrame> {
     let first = datas.first()?;
+    if datas.len() > MAX_VIDEO_PLANES {
+        return None;
+    }
     if first.type_() == DataType::DmaBuf {
         if !info.has_modifier {
             return None;
         }
         let mut planes = Vec::with_capacity(datas.len());
         for data in datas.iter() {
+            if data.type_() != DataType::DmaBuf {
+                return None;
+            }
             let raw_fd: RawFd = data.fd();
             if raw_fd < 0 {
                 return None;

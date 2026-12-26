@@ -310,3 +310,135 @@ fn pread_plane_bytes_handles_short_reads_and_volatile_copy_matches_unaligned_sli
         }
     }
 }
+
+#[test]
+fn extract_frame_rejects_mixed_plane_dmabuf_and_excess_planes() {
+    use rustix::fs::{MemfdFlags, memfd_create};
+    use std::os::fd::AsRawFd as _;
+
+    let fd = memfd_create("cam-dmabuf-test", MemfdFlags::CLOEXEC).expect("memfd");
+    let info = NegotiatedVideo {
+        format: CameraPixelFormat::Nv12,
+        width: 64,
+        height: 64,
+        modifier: DRM_MOD_LINEAR,
+        has_modifier: true,
+        color_matrix: CameraColorMatrix::Bt709,
+        full_range: false,
+    };
+
+    let mut chunks = [
+        spa_sys::spa_chunk {
+            offset: 0,
+            size: 64 * 64,
+            stride: 64,
+            flags: 0,
+        },
+        spa_sys::spa_chunk {
+            offset: 0,
+            size: 64 * 32,
+            stride: 64,
+            flags: 0,
+        },
+    ];
+    // Plane 0 is a valid DmaBuf, plane 1 is MemPtr with fd = 0 (stdin).
+    let mut raw_mixed = [
+        spa_sys::spa_data {
+            type_: spa_sys::SPA_DATA_DmaBuf,
+            flags: 0,
+            fd: i64::from(fd.as_raw_fd()),
+            mapoffset: 0,
+            maxsize: 64 * 64,
+            data: std::ptr::null_mut(),
+            chunk: &raw mut chunks[0],
+        },
+        spa_sys::spa_data {
+            type_: spa_sys::SPA_DATA_MemPtr,
+            flags: 0,
+            fd: 0,
+            mapoffset: 0,
+            maxsize: 64 * 32,
+            data: std::ptr::null_mut(),
+            chunk: &raw mut chunks[1],
+        },
+    ];
+    #[expect(unsafe_code, reason = "constructs spa::buffer::Data slice for test")]
+    // SAFETY: `pipewire::spa::buffer::Data` is repr(transparent) over `spa_sys::spa_data`.
+    let mixed = unsafe {
+        std::slice::from_raw_parts_mut(
+            raw_mixed.as_mut_ptr().cast::<pipewire::spa::buffer::Data>(),
+            raw_mixed.len(),
+        )
+    };
+    assert!(
+        extract_frame(mixed, info, 1000).is_none(),
+        "mixed DmaBuf + MemPtr planes must be rejected instead of duping fd 0"
+    );
+
+    // More than 4 DRM planes must also be rejected.
+    let mut chunk = spa_sys::spa_chunk {
+        offset: 0,
+        size: 64 * 64,
+        stride: 64,
+        flags: 0,
+    };
+    let mut raw_five = [spa_sys::spa_data {
+        type_: spa_sys::SPA_DATA_DmaBuf,
+        flags: 0,
+        fd: i64::from(fd.as_raw_fd()),
+        mapoffset: 0,
+        maxsize: 64 * 64,
+        data: std::ptr::null_mut(),
+        chunk: &raw mut chunk,
+    }; 5];
+    #[expect(unsafe_code, reason = "constructs spa::buffer::Data slice for test")]
+    // SAFETY: `pipewire::spa::buffer::Data` is repr(transparent) over `spa_sys::spa_data`.
+    let five = unsafe {
+        std::slice::from_raw_parts_mut(
+            raw_five.as_mut_ptr().cast::<pipewire::spa::buffer::Data>(),
+            raw_five.len(),
+        )
+    };
+    assert!(
+        extract_frame(five, info, 1000).is_none(),
+        "DMABUF frames with > 4 planes must be rejected"
+    );
+}
+
+#[test]
+fn parse_camera_format_param_clears_stale_negotiated_on_reset_or_invalid() {
+    let negotiated = Cell::new(None);
+    let mut valid_info = VideoInfoRaw::new();
+    valid_info.set_format(VideoFormat::NV12);
+    valid_info.set_size(Rectangle {
+        width: 1280,
+        height: 720,
+    });
+    valid_info.set_framerate(Fraction { num: 30, denom: 1 });
+    let valid_bytes = fixated_dmabuf_format_pod(&valid_info);
+    let valid_pod = Pod::from_bytes(&valid_bytes).expect("valid pod");
+
+    assert!(matches!(
+        parse_camera_format_param(Some(valid_pod), &negotiated),
+        Some(FormatAction::Ready(true))
+    ));
+    assert!(negotiated.get().is_some());
+
+    // Format reset (`param = None`) must clear stale negotiated state.
+    assert!(parse_camera_format_param(None, &negotiated).is_none());
+    assert!(
+        negotiated.get().is_none(),
+        "param == None must clear stale NegotiatedVideo"
+    );
+
+    // Re-negotiate valid, then feed unsupported format -> must clear stale state.
+    assert!(parse_camera_format_param(Some(valid_pod), &negotiated).is_some());
+    assert!(negotiated.get().is_some());
+    let bad_bytes = buffer_params_pod(false);
+    let bad_pod = Pod::from_bytes(&bad_bytes).expect("non-video pod");
+    assert!(parse_camera_format_param(Some(bad_pod), &negotiated).is_none());
+    assert!(
+        negotiated.get().is_none(),
+        "unparseable format pod must clear stale NegotiatedVideo"
+    );
+}
