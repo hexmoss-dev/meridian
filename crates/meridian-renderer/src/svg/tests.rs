@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use resvg::tiny_skia::Pixmap;
 
 use super::*;
@@ -105,4 +107,43 @@ fn what_the_painter_cannot_draw_is_left_to_resvg() {
     ] {
         assert!(painted(&tree(body), (SIDE, SIDE)).is_err(), "{body}");
     }
+}
+
+#[test]
+fn deeply_nested_groups_and_chained_clips_are_left_to_resvg() {
+    let mut nested = String::new();
+    for _ in 0..128 {
+        nested.push_str(r#"<g opacity="0.99">"#);
+    }
+    nested.push_str(r##"<rect width="16" height="16" fill="#3584e4"/>"##);
+    for _ in 0..128 {
+        nested.push_str("</g>");
+    }
+    assert_eq!(painted(&tree(&nested), (SIDE, SIDE)), Err(Unpainted));
+
+    let mut chained = String::from("<defs>");
+    for index in 0..70 {
+        let clip_attr = if index == 0 {
+            String::new()
+        } else {
+            format!(r#" clip-path="url(#c{})""#, index - 1)
+        };
+        let _ = write!(
+            chained,
+            r#"<clipPath id="c{index}"{clip_attr}><rect x="0" y="0" width="8" height="16"/><rect x="8" y="0" width="8" height="16"/></clipPath>"#
+        );
+    }
+    chained.push_str(
+        r##"</defs><rect width="16" height="16" fill="#3584e4" clip-path="url(#c69)"/>"##,
+    );
+    assert_eq!(painted(&tree(&chained), (SIDE, SIDE)), Err(Unpainted));
+}
+
+#[test]
+fn excessive_clips_are_left_to_resvg() {
+    let mut many = String::new();
+    for _ in 0..4097 {
+        many.push_str(r##"<rect x="0" y="0" width="2" height="2" fill="#3584e4"/>"##);
+    }
+    assert_eq!(painted(&tree(&many), (SIDE, SIDE)), Err(Unpainted));
 }

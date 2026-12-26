@@ -22,6 +22,12 @@ use crate::geometry::Rectangle;
 /// colors before they are multiplied by their alpha, the painter after.
 const BETWEEN: usize = 3;
 
+/// Caps recursive group and clip-path traversal well below worker thread stack exhaustion.
+const MAX_SVG_DEPTH: usize = 64;
+
+/// Caps total clips accumulated from one SVG so path-heavy icons bound tessellation memory.
+const MAX_TOTAL_CLIPS: usize = 4096;
+
 /// What the painter cannot draw as SVG has it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unpainted;
@@ -36,7 +42,7 @@ pub fn painted(tree: &usvg::Tree, (width, height): (u32, u32)) -> Painting<Paint
     let size = tree.size();
     let scale = Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
     let mut painter = Painter { clips: Vec::new() };
-    let items = painter.children(tree.root(), scale)?;
+    let items = painter.children(tree.root(), scale, 0)?;
     Ok(Painted {
         bounds: Rectangle::from_size((width.cast_signed(), height.cast_signed()).into()),
         clips: painter.clips,
@@ -114,13 +120,31 @@ struct Cut {
 }
 
 impl Painter {
-    fn children(&mut self, group: &usvg::Group, transform: Transform) -> Painting<Vec<Item>> {
+    fn push_clip(&mut self, clip: Clip) -> Painting<usize> {
+        if self.clips.len() >= MAX_TOTAL_CLIPS {
+            return Err(Unpainted);
+        }
+        self.clips.push(clip);
+        Ok(self.clips.len() - 1)
+    }
+
+    fn children(
+        &mut self,
+        group: &usvg::Group,
+        transform: Transform,
+        depth: usize,
+    ) -> Painting<Vec<Item>> {
+        if depth > MAX_SVG_DEPTH {
+            return Err(Unpainted);
+        }
         let mut items = Vec::new();
         for node in group.children() {
             match node {
-                usvg::Node::Group(group) => self.group(group, transform, &mut items)?,
+                usvg::Node::Group(group) => self.group(group, transform, &mut items, depth + 1)?,
                 usvg::Node::Path(path) => self.path(path, transform, &mut items)?,
-                usvg::Node::Text(text) => self.group(text.flattened(), transform, &mut items)?,
+                usvg::Node::Text(text) => {
+                    self.group(text.flattened(), transform, &mut items, depth + 1)?;
+                }
                 usvg::Node::Image(_) => return Err(Unpainted),
             }
         }
@@ -132,6 +156,7 @@ impl Painter {
         group: &usvg::Group,
         transform: Transform,
         items: &mut Vec<Item>,
+        depth: usize,
     ) -> Painting<()> {
         if !group.filters().is_empty()
             || group.mask().is_some()
@@ -140,13 +165,13 @@ impl Painter {
             return Err(Unpainted);
         }
         let transform = transform.pre_concat(group.transform());
-        let mut inner = self.children(group, transform)?;
+        let mut inner = self.children(group, transform, depth)?;
         if !group.should_isolate() {
             items.append(&mut inner);
             return Ok(());
         }
         let cut = match group.clip_path() {
-            Some(clip) => self.cut(clip, transform)?,
+            Some(clip) => self.cut(clip, transform, depth + 1)?,
             None => Cut::default(),
         };
         if cut.nothing || inner.is_empty() {
@@ -180,12 +205,16 @@ impl Painter {
         Ok(())
     }
 
-    fn cut(&mut self, clip: &usvg::ClipPath, transform: Transform) -> Painting<Cut> {
+    fn cut(&mut self, clip: &usvg::ClipPath, transform: Transform, depth: usize) -> Painting<Cut> {
+        if depth > MAX_SVG_DEPTH {
+            return Err(Unpainted);
+        }
         let mut shapes = Vec::new();
         clip_shapes(
             clip.root(),
             transform.pre_concat(clip.transform()),
             &mut shapes,
+            depth + 1,
         )?;
         let mut cut = match shapes.as_slice() {
             [] => Cut {
@@ -194,13 +223,13 @@ impl Painter {
             },
             [(lines, rule)] => match extent(lines) {
                 Some(extent) => {
-                    self.clips.push(Clip {
+                    let index = self.push_clip(Clip {
                         lines: lines.clone(),
                         extent,
                         rule: *rule,
-                    });
+                    })?;
                     Cut {
-                        clips: vec![self.clips.len() - 1],
+                        clips: vec![index],
                         ..Cut::default()
                     }
                 }
@@ -210,10 +239,12 @@ impl Painter {
                 },
             },
             _ => {
-                let fills = shapes
-                    .into_iter()
-                    .filter_map(|(lines, rule)| self.fill_of(lines, rule, solid([1.0; 4])))
-                    .collect::<Vec<_>>();
+                let mut fills = Vec::new();
+                for (lines, rule) in shapes {
+                    if let Some(item) = self.fill_of(lines, rule, solid([1.0; 4]))? {
+                        fills.push(item);
+                    }
+                }
                 Cut {
                     nothing: fills.is_empty(),
                     within: vec![fills],
@@ -222,7 +253,7 @@ impl Painter {
             }
         };
         if let Some(inner) = clip.clip_path() {
-            let inner = self.cut(inner, transform)?;
+            let inner = self.cut(inner, transform, depth + 1)?;
             cut.nothing |= inner.nothing;
             cut.clips.extend(inner.clips);
             cut.within.extend(inner.within);
@@ -269,7 +300,7 @@ impl Painter {
             return Ok(());
         };
         let lines = outline(path.data(), transform);
-        items.extend(self.fill_of(lines, rule(fill.rule()), brush));
+        items.extend(self.fill_of(lines, rule(fill.rule()), brush)?);
         Ok(())
     }
 
@@ -301,21 +332,28 @@ impl Painter {
         let Some(stroked) = data.stroke(&style, resolution) else {
             return Ok(());
         };
-        items.extend(self.fill_of(outline(&stroked, transform), Rule::NonZero, brush));
+        items.extend(self.fill_of(outline(&stroked, transform), Rule::NonZero, brush)?);
         Ok(())
     }
 
-    fn fill_of(&mut self, lines: Vec<[f32; 4]>, rule: Rule, brush: Brush) -> Option<Item> {
-        let extent = extent(&lines)?;
-        self.clips.push(Clip {
+    fn fill_of(
+        &mut self,
+        lines: Vec<[f32; 4]>,
+        rule: Rule,
+        brush: Brush,
+    ) -> Painting<Option<Item>> {
+        let Some(extent) = extent(&lines) else {
+            return Ok(None);
+        };
+        let clip = self.push_clip(Clip {
             lines,
             extent,
             rule,
-        });
-        Some(Item::Fill {
-            clips: vec![self.clips.len() - 1],
+        })?;
+        Ok(Some(Item::Fill {
+            clips: vec![clip],
             brush,
-        })
+        }))
     }
 }
 
@@ -332,21 +370,33 @@ fn clip_shapes(
     group: &usvg::Group,
     transform: Transform,
     shapes: &mut Vec<(Vec<[f32; 4]>, Rule)>,
+    depth: usize,
 ) -> Painting<()> {
+    if depth > MAX_SVG_DEPTH {
+        return Err(Unpainted);
+    }
     for node in group.children() {
         match node {
             usvg::Node::Path(path) => {
                 let Some(fill) = path.fill().filter(|_| path.is_visible()) else {
                     continue;
                 };
+                if shapes.len() >= MAX_TOTAL_CLIPS {
+                    return Err(Unpainted);
+                }
                 shapes.push((outline(path.data(), transform), rule(fill.rule())));
             }
-            usvg::Node::Text(text) => clip_shapes(text.flattened(), transform, shapes)?,
+            usvg::Node::Text(text) => clip_shapes(text.flattened(), transform, shapes, depth + 1)?,
             usvg::Node::Group(group) => {
                 if group.clip_path().is_some() {
                     return Err(Unpainted);
                 }
-                clip_shapes(group, transform.pre_concat(group.transform()), shapes)?;
+                clip_shapes(
+                    group,
+                    transform.pre_concat(group.transform()),
+                    shapes,
+                    depth + 1,
+                )?;
             }
             usvg::Node::Image(_) => {}
         }
