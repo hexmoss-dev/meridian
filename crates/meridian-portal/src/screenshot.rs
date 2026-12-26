@@ -2,7 +2,15 @@
 //! color of one pixel of it, for an app that cannot look for itself.
 
 use meridian_locale::tr;
-use std::{io::Write, os::unix::fs::OpenOptionsExt, rc::Rc, time::Duration};
+use std::{
+    fs::{self, DirBuilder, OpenOptions, Permissions},
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use meridian_toolkit::{Display, Pixels};
 use zbus::zvariant::OwnedObjectPath;
@@ -144,8 +152,8 @@ impl Camera {
             drop(question);
             self.settle().await;
         }
-        match self.take().await.and_then(save) {
-            Ok(saving) => match saving.await {
+        match self.take().await {
+            Ok(pixels) => match save(pixels).await {
                 Ok(uri) => {
                     results.insert("uri".to_owned(), portal::owned(uri));
                     (Response::Success, results)
@@ -181,39 +189,102 @@ enum ScreenshotError {
     Shot(ShotError),
     #[error("the compositor took too long to copy the screen")]
     TooLong,
-    #[error("cannot create {}: {source}", .path.display())]
-    Folder {
-        path: std::path::PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
 }
 
-fn save(
-    pixels: Pixels,
-) -> Result<impl Future<Output = std::io::Result<String>> + use<>, ScreenshotError> {
+const TEMP_ATTEMPTS: u32 = 16;
+
+fn write_screenshot_in(directory: &Path, png: &[u8], stamp: &str) -> io::Result<PathBuf> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    fs::set_permissions(directory, Permissions::from_mode(0o700))?;
+    let part = write_part_file(directory, png)?;
+    match persist_unique(&part, directory, stamp) {
+        Ok(path) => Ok(path),
+        Err(error) => {
+            let _ = fs::remove_file(&part);
+            Err(error)
+        }
+    }
+}
+
+fn write_part_file(directory: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    static NEXT_PART: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let mut attempt = 0_u32;
+    let (part, mut file) = loop {
+        let seq = NEXT_PART.fetch_add(1, Ordering::Relaxed);
+        let candidate = directory.join(format!(".screenshot-{pid}-{seq}.part"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists && attempt < TEMP_ATTEMPTS =>
+            {
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(&part);
+        return Err(error);
+    }
+    Ok(part)
+}
+
+fn persist_unique(part: &Path, directory: &Path, stamp: &str) -> io::Result<PathBuf> {
+    for number in 1_u32.. {
+        let name = if number == 1 {
+            format!("screenshot-{stamp}.png")
+        } else {
+            format!("screenshot-{stamp}-{number}.png")
+        };
+        let path = directory.join(name);
+        match rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            part,
+            rustix::fs::CWD,
+            &path,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => return Ok(path),
+            Err(
+                rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS | rustix::io::Errno::OPNOTSUPP,
+            ) if !path.exists() => {
+                fs::rename(part, &path)?;
+                return Ok(path);
+            }
+            Err(
+                rustix::io::Errno::EXIST
+                | rustix::io::Errno::INVAL
+                | rustix::io::Errno::NOSYS
+                | rustix::io::Errno::OPNOTSUPP,
+            ) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    unreachable!("a screenshot name is found before u32::MAX")
+}
+
+async fn save(pixels: Pixels) -> io::Result<String> {
     let directory = meridian_dirs::cache_home().join("meridian");
-    std::fs::create_dir_all(&directory).map_err(|source| ScreenshotError::Folder {
-        path: directory.clone(),
-        source,
-    })?;
-    let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S-%6f");
-    let path = directory.join(format!("screenshot-{stamp}.png"));
-    Ok(async move {
-        let uri = meridian_desktop::exec::uri_of_path(&path);
-        meridian_loop::off_thread(move || {
-            let png = pixels.png(false).map_err(std::io::Error::other)?;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)?
-                .write_all(&png)
-        })
-        .await
-        .map_err(|_| std::io::Error::other("screenshot write panicked"))??;
-        Ok(uri)
+    let stamp = jiff::ZonedDateTime::now()
+        .strftime("%Y%m%d-%H%M%S-%6f")
+        .to_string();
+    let path = meridian_loop::off_thread(move || {
+        let png = pixels.png(false).map_err(io::Error::other)?;
+        write_screenshot_in(&directory, &png, &stamp)
     })
+    .await
+    .map_err(|_| io::Error::other("screenshot write panicked"))??;
+    Ok(meridian_desktop::exec::uri_of_path(&path))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -260,3 +331,6 @@ fn color_of(hex: &str) -> Option<(f64, f64, f64)> {
     };
     Some((channel(0)?, channel(2)?, channel(4)?))
 }
+
+#[cfg(test)]
+mod tests;
