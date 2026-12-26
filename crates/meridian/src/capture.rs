@@ -568,6 +568,52 @@ impl State {
         Some(image.map_or((1, 1).into(), |image| image.area.size))
     }
 
+    pub(crate) fn stage_waiting_output_captures(&mut self, later: &[Output]) {
+        if !self.backend.showing() {
+            return;
+        }
+        let waiting = std::mem::take(&mut *self.captures.waiting.borrow_mut());
+        let mut kept_waiting = Vec::new();
+        for (session, asked) in waiting {
+            let Some(index) = self
+                .captures
+                .sessions
+                .iter()
+                .position(|kept| kept.resource == session)
+            else {
+                asked.fail(FailureReason::Stopped);
+                continue;
+            };
+            let (target, kind) = {
+                let kept = &self.captures.sessions[index];
+                (kept.target.clone(), kept.kind.clone())
+            };
+            let (Kind::Picture { cursor }, Target::Output(weak)) = (kind, target) else {
+                kept_waiting.push((session, asked));
+                continue;
+            };
+            let Some(output) = weak.upgrade() else {
+                self.captures.stop(|kept| kept.resource == session);
+                asked.fail(FailureReason::Stopped);
+                continue;
+            };
+            if !self.lit(&output)
+                || later.contains(&output)
+                || self.backend.awaits_frame_on(&output)
+            {
+                kept_waiting.push((session, asked));
+                continue;
+            }
+            if let Some(capture) = self.build_output_capture(index, session, &output, cursor, asked)
+            {
+                self.backend.stage_capture(&output, capture);
+            }
+        }
+        if !kept_waiting.is_empty() {
+            self.captures.waiting.borrow_mut().extend(kept_waiting);
+        }
+    }
+
     pub(crate) fn outputs_drawn(&mut self, changed: &[Output]) {
         for session in &mut self.captures.sessions {
             if let Target::Output(output) = &session.target
@@ -618,6 +664,37 @@ impl State {
         }
     }
 
+    fn build_output_capture(
+        &mut self,
+        index: usize,
+        session: ExtImageCopyCaptureSessionV1,
+        output: &Output,
+        cursor: bool,
+        asked: Asked,
+    ) -> Option<Capture> {
+        let geometry = output_geometry(output);
+        let kept = &mut self.captures.sessions[index];
+        kept.resize(buffer_size(geometry.size));
+        if !fits(&asked.buffer, &kept.told) {
+            asked.fail(FailureReason::BufferConstraints);
+            return None;
+        }
+        kept.changed = false;
+        let seen = kept.seen(geometry);
+        let buffer = asked.buffer.clone();
+        let (waiting, handle) = (self.captures.waiting.clone(), self.loop_handle.clone());
+        let done = Box::new(move |drawn: Result<Option<Drawn>, &str>| match drawn {
+            Ok(Some(drawn)) => deliver(asked, drawn, geometry, &handle),
+            Ok(None) => waiting.borrow_mut().push((session, asked)),
+            Err(_) => asked.fail(FailureReason::Unknown),
+        });
+        Some(Capture {
+            cursor,
+            as_shown: false,
+            into: CaptureInto::Buffer(BufferCopy { buffer, seen, done }),
+        })
+    }
+
     fn fill_output_frame(
         &mut self,
         index: usize,
@@ -645,22 +722,9 @@ impl State {
         if !std::mem::take(&mut kept.changed) {
             return Some((session, asked));
         }
-        let seen = kept.seen(geometry);
-        let buffer = asked.buffer.clone();
-        let (waiting, handle) = (self.captures.waiting.clone(), self.loop_handle.clone());
-        let done = Box::new(move |drawn: Result<Option<Drawn>, &str>| match drawn {
-            Ok(Some(drawn)) => deliver(asked, drawn, geometry, &handle),
-            Ok(None) => waiting.borrow_mut().push((session, asked)),
-            Err(_) => asked.fail(FailureReason::Unknown),
-        });
-        self.capture_output(
-            &output,
-            Capture {
-                cursor,
-                as_shown: false,
-                into: CaptureInto::Buffer(BufferCopy { buffer, seen, done }),
-            },
-        );
+        if let Some(capture) = self.build_output_capture(index, session, &output, cursor, asked) {
+            self.capture_output(&output, capture);
+        }
         None
     }
 

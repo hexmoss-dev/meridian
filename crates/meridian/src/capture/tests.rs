@@ -41,7 +41,7 @@ use wayland_protocols::{
         },
         image_copy_capture::v1::client::{
             ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
-            ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
+            ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1},
             ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options},
             ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
         },
@@ -129,6 +129,7 @@ struct CaptureTestClient {
     configured: usize,
     sessions_done: usize,
     sessions_stopped: usize,
+    frames_ready: usize,
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for CaptureTestClient {
@@ -175,8 +176,22 @@ noop_client_dispatch!(
     ExtImageCaptureSourceV1,
     ExtImageCopyCaptureManagerV1,
     ExtImageCopyCaptureCursorSessionV1,
-    ExtImageCopyCaptureFrameV1,
 );
+
+impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for CaptureTestClient {
+    fn event(
+        client: &mut Self,
+        _: &ExtImageCopyCaptureFrameV1,
+        event: ext_image_copy_capture_frame_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, ext_image_copy_capture_frame_v1::Event::Ready) {
+            client.frames_ready += 1;
+        }
+    }
+}
 
 impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for CaptureTestClient {
     fn event(
@@ -859,4 +874,260 @@ fn cursor_sessions_reject_past_limit() {
     assert_eq!(stopped, 1);
     let _ = go_tx.send(());
     client.join().expect("client thread");
+}
+
+struct WaitingCaptureHarness {
+    client: Option<thread::JoinHandle<()>>,
+    go_tx: mpsc::Sender<()>,
+    step_rx: mpsc::Receiver<usize>,
+    shm_file: File,
+    output: Output,
+    state: Option<State>,
+    event_loop: Option<EventLoop<'static, State>>,
+}
+
+fn run_waiting_capture_client(
+    client_end: UnixStream,
+    side: i32,
+    blacked_out: bool,
+    file_tx: &mpsc::Sender<File>,
+    step_tx: &mpsc::Sender<usize>,
+    go_rx: &mpsc::Receiver<()>,
+) {
+    let mut peer = OutputCaptureClient::connect(client_end);
+    let qh = peer.queue.handle();
+    let compositor: WlCompositor = peer.globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+    let shm: WlShm = peer.globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+    let wm_base: XdgWmBase = peer.globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
+
+    let window = if blacked_out {
+        let surface = compositor.create_surface(&qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        toplevel.set_app_id("private-overlay".to_owned());
+        surface.commit();
+        while peer.data.configured < 1 {
+            peer.queue.blocking_dispatch(&mut peer.data).expect("cfg");
+        }
+        let wfile = tempfile::tempfile().expect("window shm");
+        wfile.set_len(16 * 16 * 4).expect("window shm len");
+        let wpool = shm.create_pool(wfile.as_fd(), 16 * 16 * 4, &qh, ());
+        let wbuf = wpool.create_buffer(0, 16, 16, 16 * 4, wl_shm::Format::Argb8888, &qh, ());
+        surface.attach(Some(&wbuf), 0, 0);
+        surface.commit();
+        peer.queue.roundtrip(&mut peer.data).expect("window map");
+        Some((surface, xdg_surface, toplevel, wbuf, wpool, wfile))
+    } else {
+        None
+    };
+
+    let session = peer
+        .manager
+        .create_session(&peer.source, Options::empty(), &qh, ());
+    if !peer.sync_step("ready for frame 1", |d| d.frames_ready, step_tx, go_rx) {
+        return;
+    }
+
+    let mut file = tempfile::tempfile().expect("capture shm");
+    let byte_len = side * side * 4;
+    file.write_all(&vec![
+        0;
+        usize::try_from(byte_len)
+            .expect("non-negative byte length")
+    ])
+    .expect("zero shm");
+    let pool = shm.create_pool(file.as_fd(), byte_len, &qh, ());
+    let buffer = pool.create_buffer(0, side, side, side * 4, wl_shm::Format::Argb8888, &qh, ());
+    let frame1 = session.create_frame(&qh, ());
+    frame1.attach_buffer(&buffer);
+    frame1.capture();
+    let _ = file_tx.send(file);
+    if !peer.sync_step("frame 1 queued", |d| d.frames_ready, step_tx, go_rx) {
+        return;
+    }
+    while peer.data.frames_ready < 1 {
+        peer.queue
+            .blocking_dispatch(&mut peer.data)
+            .expect("frame 1");
+    }
+    frame1.destroy();
+    let frame2 = session.create_frame(&qh, ());
+    frame2.attach_buffer(&buffer);
+    frame2.capture();
+    if !peer.sync_step("frame 2 queued", |d| d.frames_ready, step_tx, go_rx) {
+        return;
+    }
+    if peer.queue.roundtrip(&mut peer.data).is_ok() {
+        let _ = step_tx.send(peer.data.frames_ready);
+        let _ = go_rx.recv();
+    }
+    frame2.destroy();
+    drop((
+        buffer, pool, session, window, wm_base, shm, compositor, peer,
+    ));
+}
+
+impl WaitingCaptureHarness {
+    fn start(blacked_out: bool) -> Self {
+        const SIDE: i32 = 64;
+        let (mut event_loop, mut state, output) = headless_state((SIDE, SIDE));
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+        let (file_tx, file_rx) = mpsc::channel();
+        let (step_tx, step_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel();
+        let client = thread::spawn(move || {
+            run_waiting_capture_client(client_end, SIDE, blacked_out, &file_tx, &step_tx, &go_rx);
+        });
+
+        let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+        if blacked_out {
+            state.shell.windows[0].prompt = true;
+            assert!(state.shell.blacks_out(&output));
+        }
+        // Settle the initial frame before the client captures Frame 1.
+        state.frame();
+        go_tx.send(()).expect("start frame 1");
+
+        let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+        let shm_file = file_rx.recv().expect("shm file");
+        state.frame();
+        go_tx.send(()).expect("deliver frame 1");
+
+        let ready = recv_turn(&mut state, &mut event_loop, &step_rx);
+        assert_eq!(ready, 1);
+        assert_eq!(
+            state.captures.waiting.borrow().len(),
+            1,
+            "second capture while unchanged must park in waiting"
+        );
+        Self {
+            client: Some(client),
+            go_tx,
+            step_rx,
+            shm_file,
+            output,
+            state: Some(state),
+            event_loop: Some(event_loop),
+        }
+    }
+
+    fn state(&self) -> &State {
+        self.state.as_ref().expect("state alive")
+    }
+
+    fn state_mut(&mut self) -> &mut State {
+        self.state.as_mut().expect("state alive")
+    }
+
+    fn finish(mut self) -> usize {
+        self.go_tx.send(()).expect("check frame 2");
+        let state = self.state.as_mut().expect("state alive");
+        let event_loop = self.event_loop.as_mut().expect("event loop alive");
+        let ready = recv_turn(state, event_loop, &self.step_rx);
+        let _ = self.go_tx.send(());
+        drop(self.state.take());
+        drop(self.event_loop.take());
+        if let Some(client) = self.client.take() {
+            client.join().expect("client thread");
+        }
+        ready
+    }
+}
+
+impl Drop for WaitingCaptureHarness {
+    fn drop(&mut self) {
+        let _ = self.go_tx.send(());
+        drop(self.state.take());
+        drop(self.event_loop.take());
+        if let Some(client) = self.client.take() {
+            let _ = client.join();
+        }
+    }
+}
+
+#[test]
+fn waiting_output_capture_completes_on_the_same_frame_when_drawn_cache_is_unavailable() {
+    let mut harness = WaitingCaptureHarness::start(true);
+    let seen_before = harness.state().captures.sessions[0]
+        .seen
+        .as_ref()
+        .and_then(|(_, seen)| seen.frame.get());
+    assert!(seen_before.is_some());
+
+    // Change the output and run exactly one compositor frame.
+    harness.state_mut().shell.desktop.look.wallpaper.primary = [0.0, 1.0, 0.0, 1.0];
+    harness.state_mut().shell.wallpaper.look.primary = [0.0, 1.0, 0.0, 1.0];
+    harness.state_mut().frame();
+
+    let seen_after = harness.state().captures.sessions[0]
+        .seen
+        .as_ref()
+        .and_then(|(_, seen)| seen.frame.get());
+    assert!(
+        seen_after > seen_before,
+        "waiting output capture must deliver on the first changed frame even when frames.drawn cannot be reused (before={seen_before:?}, after={seen_after:?})"
+    );
+
+    let pixels = read_shm_bgra(&harness.shm_file, 64, 64);
+    let corner = (60 * 64 + 60) * 4;
+    assert_eq!(
+        [pixels[corner], pixels[corner + 1], pixels[corner + 2]],
+        [0, 255, 0],
+        "captured frame must carry the updated green wallpaper on that single frame"
+    );
+    assert_eq!(harness.finish(), 2);
+}
+
+#[test]
+fn staged_waiting_output_capture_returns_to_waiting_when_output_is_unchanged() {
+    let mut harness = WaitingCaptureHarness::start(true);
+    let seen_before = harness.state().captures.sessions[0]
+        .seen
+        .as_ref()
+        .and_then(|(_, seen)| seen.frame.get());
+
+    // Idle frame with no visual change must not emit a duplicate capture.
+    harness.state_mut().frame();
+    assert_eq!(
+        harness.state().captures.waiting.borrow().len(),
+        1,
+        "unchanged frame must return waiting output capture without duplicate delivery"
+    );
+    assert_eq!(
+        harness.state().captures.sessions[0]
+            .seen
+            .as_ref()
+            .and_then(|(_, seen)| seen.frame.get()),
+        seen_before
+    );
+
+    // Next real change delivers on that single frame.
+    harness.state_mut().shell.desktop.look.wallpaper.primary = [0.0, 1.0, 0.0, 1.0];
+    harness.state_mut().shell.wallpaper.look.primary = [0.0, 1.0, 0.0, 1.0];
+    harness.state_mut().frame();
+    assert!(harness.state().captures.waiting.borrow().is_empty());
+    assert_eq!(harness.finish(), 2);
+}
+
+#[test]
+fn waiting_output_capture_is_not_staged_when_output_is_deferred_in_later() {
+    let mut harness = WaitingCaptureHarness::start(true);
+    let output = harness.output.clone();
+
+    harness
+        .state_mut()
+        .stage_waiting_output_captures(std::slice::from_ref(&output));
+    assert_eq!(
+        harness.state().captures.waiting.borrow().len(),
+        1,
+        "deferred output capture must stay in waiting"
+    );
+
+    harness.state_mut().stage_waiting_output_captures(&[]);
+    assert!(
+        harness.state().captures.waiting.borrow().is_empty(),
+        "ready output capture must be staged into backend captures"
+    );
+    assert_eq!(harness.finish(), 1);
 }

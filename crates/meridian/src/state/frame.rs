@@ -441,6 +441,7 @@ impl State {
         self.take_pending_reshapes();
         let captured = self.captured_outputs();
         self.backend.captured(&captured);
+        self.stage_waiting_output_captures(later);
         let pointing = Pointing {
             leads: self.cursor_leads(),
             moved: pointer_moved,
