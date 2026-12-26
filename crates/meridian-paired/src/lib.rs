@@ -11,6 +11,8 @@ use std::{
 };
 
 const NAME_LENGTH: usize = 64;
+// Paired machine metadata holds six short lines; 16 KiB caps reads on tampered files.
+const MAX_PAIRED_BYTES: u64 = 16 * 1024;
 
 /// Which list a machine paired with goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,7 +273,7 @@ impl Machine {
 
     /// The machine a file tells of, if it can be read.
     pub fn read(file: PathBuf) -> Option<Self> {
-        let told = fs::read(&file).ok()?;
+        let told = meridian_files::read_bounded(&file, MAX_PAIRED_BYTES).ok()?;
         let told = String::from_utf8_lossy(&told);
         let mut lines = told.lines();
         let mut line = || lines.next().unwrap_or_default().to_owned();

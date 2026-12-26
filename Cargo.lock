@@ -3395,6 +3395,7 @@ name = "meridian-paired"
 version = "0.9.0"
 dependencies = [
  "meridian-dirs",
+ "meridian-files",
  "tempfile",
  "thiserror",
 ]

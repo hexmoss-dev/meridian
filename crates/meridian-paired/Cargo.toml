@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 meridian-dirs.workspace = true
+meridian-files.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
