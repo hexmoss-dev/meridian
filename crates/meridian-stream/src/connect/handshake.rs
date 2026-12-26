@@ -59,19 +59,27 @@ pub fn address_of(named: &str, port: u16) -> Result<SocketAddr, ConnectError> {
 /// # Errors
 /// When nobody does in time.
 pub fn wait_for_knock(socket: &UdpSocket, patience: Duration) -> Result<SocketAddr, ConnectError> {
-    socket.set_read_timeout(Some(patience))?;
     let mut datagram = [0; 16];
     let started = Instant::now();
-    while started.elapsed() < patience {
+    loop {
+        let remaining = patience.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(ConnectError::NoAnswer);
+        }
+        socket.set_read_timeout(Some(remaining))?;
         match socket.recv_from(&mut datagram) {
             Ok((1, from)) if datagram[0] == wire::KNOCK => return Ok(from),
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {}
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::ConnectionRefused
+                ) => {}
             Err(error) => return Err(error.into()),
         }
     }
-    Err(ConnectError::NoAnswer)
 }
 
 pub(super) type Meanwhile<'a> = &'a mut dyn FnMut() -> Result<(), ConnectError>;
@@ -427,3 +435,6 @@ impl Reaching<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
