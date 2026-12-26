@@ -317,18 +317,25 @@ impl Drop for Renderer {
     }
 }
 
-pub(crate) fn push_standard(
+pub(crate) fn standard_push_bytes(
     renderer: &Renderer,
-    buffer: vk::CommandBuffer,
-    layout: vk::PipelineLayout,
     standard: &Standard,
     format: vk::Format,
-) {
+) -> [u8; size_of::<Standard>()] {
     let standard = Standard {
         simple_corners: if renderer.simple_corners { 1.0 } else { 0.0 },
         dither_step: crate::format::dither_step(format),
         ..*standard
     };
+    standard.bytes()
+}
+
+pub(crate) fn push_standard_bytes(
+    renderer: &Renderer,
+    buffer: vk::CommandBuffer,
+    layout: vk::PipelineLayout,
+    bytes: &[u8; size_of::<Standard>()],
+) {
     // SAFETY: the buffer is recording with `layout`, whose range covers the
     // standard push constants for both stages.
     unsafe {
@@ -337,7 +344,7 @@ pub(crate) fn push_standard(
             layout,
             vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
             0,
-            &standard.bytes(),
+            bytes,
         );
     }
 }
