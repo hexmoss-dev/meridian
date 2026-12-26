@@ -73,3 +73,14 @@ fn machine_address_strips_newlines_and_control_characters() {
     assert_eq!(read_back.size, Size::Automatic);
     assert_eq!(read_back.millihertz, None);
 }
+
+#[test]
+fn machine_read_rejects_oversized_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = file_of(directory.path(), List::Pcs, "ff99");
+    make_private_directory(file.parent().unwrap()).unwrap();
+    let mut oversized = "Host\n10.0.0.1\nauto\n\nauto\n\n".to_owned();
+    oversized.push_str(&"x".repeat(20 * 1024));
+    fs::write(&file, oversized).unwrap();
+    assert_eq!(Machine::read(file), None);
+}
