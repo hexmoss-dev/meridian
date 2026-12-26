@@ -110,7 +110,15 @@ impl Heap {
                     }
                     Some(((offset, room), block))
                 })
-                .min_by_key(|((_, room), _)| *room)
+                .min_by_key(|((_, room), block)| {
+                    if shared {
+                        // Pack shared blocks oldest-live-first so burst blocks drain
+                        // empty instead of getting pinned by long-lived textures.
+                        (block.emptied.is_some(), block.id, *room)
+                    } else {
+                        (block.emptied.is_some(), *room, block.id)
+                    }
+                })
         });
         if let Some(Some(((offset, _), block))) = found {
             block.free.take(offset, size);
