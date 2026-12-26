@@ -215,16 +215,30 @@ fn card_glass_adaptive_interpolates_polarity_and_panel_polarities_track_settle()
     assert!((polarities.polarity(id, &look, start) - 0.0).abs() < 1e-6);
 
     // First reading snaps immediately to bright backdrop polarity (1.0).
-    assert!(polarities.update(id, 220, &look, anim, start));
+    assert!(polarities.update("OUT-1", id, 220, &look, anim, start));
     assert!((polarities.polarity(id, &look, start) - 1.0).abs() < 1e-6);
     assert!(!polarities.animating(start));
 
     // Deadband reading holds current light polarity without flipping.
-    assert!(!polarities.update(id, 150, &look, anim, start + Duration::from_millis(50)));
+    assert!(!polarities.update(
+        "OUT-1",
+        id,
+        150,
+        &look,
+        anim,
+        start + Duration::from_millis(50)
+    ));
     assert!((polarities.polarity(id, &look, start + Duration::from_millis(50)) - 1.0).abs() < 1e-6);
 
     // Opposite reading inside SWITCH_SETTLE defers until cooldown elapses.
-    assert!(!polarities.update(id, 40, &look, anim, start + Duration::from_millis(100)));
+    assert!(!polarities.update(
+        "OUT-1",
+        id,
+        40,
+        &look,
+        anim,
+        start + Duration::from_millis(100)
+    ));
     assert!(polarities.next_wake().is_some());
 
     // After SWITCH_SETTLE, tick commits and starts smooth crossfade spring.
@@ -239,6 +253,6 @@ fn card_glass_adaptive_interpolates_polarity_and_panel_polarities_track_settle()
     assert!((polarities.polarity(id, &look, after + Duration::from_secs(2)) - 0.0).abs() < 1e-3);
 
     // Stale pruning drops entries unseen past STALE_AFTER.
-    polarities.prune(after + Duration::from_secs(10));
+    polarities.prune("OUT-1", after + Duration::from_secs(10));
     assert!(!polarities.animating(after + Duration::from_secs(10)));
 }

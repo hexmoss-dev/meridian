@@ -254,13 +254,14 @@ pub fn measure_panels(
         return;
     };
     let whole = Rectangle::from_size(output.current_transform().transform_size(size));
+    let output_name = output.name();
     let mut seen = Vec::new();
     for panel in drawn_panels {
         if panel.glass.contrast != Contrast::Adaptive {
             continue;
         }
         let id = panel.id;
-        polarities.touch(id, now);
+        polarities.touch(&output_name, id, now);
         let Some(index) = elements.iter().position(|element| element.id == id) else {
             continue;
         };
@@ -279,11 +280,11 @@ pub fn measure_panels(
             (Measure::Light, target, "measure behind a glass panel"),
         ) && let Some([light, ..]) = gauge.measure(renderer, &elements[index + 1..], clear, now)
         {
-            polarities.update(id, light, look, animations, now);
+            polarities.update(&output_name, id, light, look, animations, now);
         }
     }
     polarities.tick(look, animations, now);
-    polarities.prune(now);
+    polarities.prune(&output_name, now);
     panes.panel_gauges.retain(|key, _| seen.contains(key));
 }
 
