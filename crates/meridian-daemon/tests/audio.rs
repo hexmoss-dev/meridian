@@ -1754,3 +1754,63 @@ fn call_audio_focus_pauses_playing_player_and_resumes_after_call_without_touchin
     assert_eq!(already_paused.calls_to("Pause"), 0);
     assert_eq!(already_paused.calls_to("PlayPause"), 0);
 }
+
+#[test]
+fn sandboxed_caller_is_denied_audio_control() {
+    let session = Session::with_sound();
+    let info = session.directory.path().join("sandbox-flatpak-info");
+    fs::write(&info, "[Application]\nname=org.example.Sandboxed\n").unwrap();
+    let socket_dir = session
+        .address
+        .strip_prefix("unix:path=")
+        .and_then(|rest| rest.split(',').next())
+        .map(std::path::Path::new)
+        .and_then(std::path::Path::parent)
+        .expect("bus socket directory");
+    let script = r"
+import sys
+import gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+dest = 'org.hexmoss.meridian.Daemon'
+path = '/org/hexmoss/meridian/Audio'
+iface = 'org.hexmoss.meridian.Audio'
+
+def expect_denied(method, params):
+    try:
+        bus.call_sync(dest, path, iface, method, params, None, Gio.DBusCallFlags.NONE, 5000, None)
+        sys.exit(f'{method} unexpectedly succeeded')
+    except GLib.Error as err:
+        assert 'AccessDenied' in err.message, f'{method}: {err.message}'
+
+expect_denied('SetInputMuted', GLib.Variant('(b)', (False,)))
+expect_denied('SetVolume', GLib.Variant('(d)', (0.5,)))
+expect_denied('PlayFile', GLib.Variant('(s)', ('/etc/hostname',)))
+expect_denied('WatchLevels', None)
+expect_denied('UnwatchLevels', None)
+";
+    let output = Command::new("bwrap")
+        .args(["--die-with-parent"])
+        .args(["--ro-bind", "/usr", "/usr"])
+        .args(["--symlink", "usr/lib64", "/lib64"])
+        .args(["--symlink", "usr/lib", "/lib"])
+        .args(["--symlink", "usr/bin", "/bin"])
+        .args(["--proc", "/proc", "--dev", "/dev"])
+        .arg("--bind")
+        .args([socket_dir, socket_dir])
+        .arg("--ro-bind")
+        .arg(&info)
+        .arg("/.flatpak-info")
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.address)
+        .args(["python3", "-c", script])
+        .output()
+        .expect("bwrap runs");
+    assert!(
+        output.status.success(),
+        "sandboxed audio check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

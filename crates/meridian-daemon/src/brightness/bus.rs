@@ -1,9 +1,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use meridian_loop::bus::Calls;
-use zbus::fdo;
+use zbus::{Connection, fdo, message::Header};
 
 use super::{Shared, Target};
+use crate::caller;
 
 pub(super) const PATH: &str = "/org/hexmoss/meridian/Brightness";
 pub(super) const INTERFACE: &str = "org.hexmoss.meridian.Brightness";
@@ -33,7 +34,13 @@ impl Served {
 
 #[zbus::interface(name = "org.hexmoss.meridian.Brightness")]
 impl Served {
-    async fn set_brightness(&self, brightness: f64) -> fdo::Result<()> {
+    async fn set_brightness(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        brightness: f64,
+    ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         let brightness = finite(brightness)?;
         self.calls
             .run(move |shared| {
@@ -46,9 +53,12 @@ impl Served {
     /// brightness was set by hand.
     async fn set_automatic_brightness(
         &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
         brightness: f64,
         times_set_by_hand: u32,
     ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         let brightness = finite(brightness)?;
         self.calls
             .run(move |shared| {
@@ -60,7 +70,14 @@ impl Served {
             .await
     }
 
-    async fn set_display_brightness(&self, display: String, brightness: f64) -> fdo::Result<()> {
+    async fn set_display_brightness(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        display: String,
+        brightness: f64,
+    ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         let brightness = finite(brightness)?;
         self.calls
             .ask(move |shared, answer| {
@@ -78,7 +95,13 @@ impl Served {
     }
 
     /// By a step from where the main display is.
-    async fn step_brightness(&self, step: f64) -> fdo::Result<f64> {
+    async fn step_brightness(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        step: f64,
+    ) -> fdo::Result<f64> {
+        caller::require_unsandboxed(connection, &header).await?;
         let step = finite(step)?;
         self.calls
             .ask(move |shared, answer| shared.step(None, step, answer))
@@ -86,7 +109,14 @@ impl Served {
     }
 
     /// By a step from where that display is.
-    async fn step_display_brightness(&self, display: String, step: f64) -> fdo::Result<f64> {
+    async fn step_display_brightness(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        display: String,
+        step: f64,
+    ) -> fdo::Result<f64> {
+        caller::require_unsandboxed(connection, &header).await?;
         let step = finite(step)?;
         self.calls
             .ask(move |shared, answer| shared.step(Some(display), step, answer))

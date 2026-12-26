@@ -100,3 +100,26 @@ fn volume_pacer_flushes_unsaved_route_before_switching_device_or_profile() {
     assert!(pacer.drop_input_for_switch());
     assert!(!pacer.drop_input_for_switch());
 }
+
+#[test]
+fn levels_caps_distinct_watchers_and_keeps_existing_watcher_idempotent() {
+    let _running = meridian_loop::Loop::new().expect("event loop");
+    let mut levels = Levels::default();
+    for slot in 0..MAX_LEVEL_WATCHERS {
+        let sender = format!(":1.{slot}");
+        assert!(levels.may_watch(&sender));
+        levels
+            .watchers
+            .insert(sender, Task::start(std::future::pending()));
+    }
+    assert!(
+        levels.may_watch(":1.0"),
+        "existing watcher must remain idempotent at the cap"
+    );
+    assert!(
+        !levels.may_watch(":1.999"),
+        "distinct watcher past MAX_LEVEL_WATCHERS must be rejected"
+    );
+    levels.watchers.remove(":1.0");
+    assert!(levels.may_watch(":1.999"));
+}

@@ -533,3 +533,70 @@ fn setting_an_unknown_display_fails_even_with_same_brightness() {
     assert!(logind.calls_to("SetBrightness").is_empty());
     assert!(close(daemon.property("Brightness"), 0.4));
 }
+
+#[test]
+fn sandboxed_caller_is_denied_brightness_control() {
+    let daemon = Daemon::start();
+    let logind = daemon.logind();
+    let info = daemon.directory.path().join("sandbox-flatpak-info");
+    fs::write(&info, "[Application]\nname=org.example.Sandboxed\n").unwrap();
+    let socket_dir = daemon
+        .address
+        .strip_prefix("unix:path=")
+        .and_then(|rest| rest.split(',').next())
+        .map(Path::new)
+        .and_then(Path::parent)
+        .expect("bus socket directory");
+    let script = r"
+import sys
+import gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+dest = 'org.hexmoss.meridian.Daemon'
+path = '/org/hexmoss/meridian/Brightness'
+iface = 'org.hexmoss.meridian.Brightness'
+
+def expect_denied(method, params):
+    try:
+        bus.call_sync(dest, path, iface, method, params, None, Gio.DBusCallFlags.NONE, 5000, None)
+        sys.exit(f'{method} unexpectedly succeeded')
+    except GLib.Error as err:
+        assert 'AccessDenied' in err.message, f'{method}: {err.message}'
+
+expect_denied('SetBrightness', GLib.Variant('(d)', (0.9,)))
+expect_denied('SetAutomaticBrightness', GLib.Variant('(du)', (0.9, 0)))
+expect_denied('SetDisplayBrightness', GLib.Variant('(sd)', ('eDP-1', 0.9)))
+expect_denied('StepBrightness', GLib.Variant('(d)', (0.1,)))
+expect_denied('StepDisplayBrightness', GLib.Variant('(sd)', ('eDP-1', 0.1)))
+";
+    let output = Command::new("bwrap")
+        .args(["--die-with-parent"])
+        .args(["--ro-bind", "/usr", "/usr"])
+        .args(["--symlink", "usr/lib64", "/lib64"])
+        .args(["--symlink", "usr/lib", "/lib"])
+        .args(["--symlink", "usr/bin", "/bin"])
+        .args(["--proc", "/proc", "--dev", "/dev"])
+        .arg("--bind")
+        .args([socket_dir, socket_dir])
+        .arg("--ro-bind")
+        .arg(&info)
+        .arg("/.flatpak-info")
+        .env("DBUS_SESSION_BUS_ADDRESS", &daemon.address)
+        .args(["python3", "-c", script])
+        .output()
+        .expect("bwrap runs");
+    assert!(
+        output.status.success(),
+        "sandboxed brightness check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(logind.calls_to("SetBrightness").is_empty());
+
+    daemon.set_main(0.7);
+    wait_until("unsandboxed brightness update", || {
+        !logind.calls_to("SetBrightness").is_empty()
+    });
+}

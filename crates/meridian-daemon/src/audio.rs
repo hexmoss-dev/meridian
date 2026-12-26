@@ -42,6 +42,9 @@ use crate::{
 };
 
 const LEVELS_EVERY: Duration = Duration::from_millis(50);
+/// Caps simultaneous `Levels` D-Bus watchers so clients cannot accumulate
+/// unbounded disconnect match rules and tasks.
+const MAX_LEVEL_WATCHERS: usize = 16;
 /// How long to wait before trying PipeWire again.
 const RETRY: Duration = Duration::from_secs(2);
 
@@ -77,6 +80,10 @@ impl Levels {
     fn stop(&mut self) {
         self.meters = None;
         self.tick = None;
+    }
+
+    fn may_watch(&self, sender: &str) -> bool {
+        self.watchers.contains_key(sender) || self.watchers.len() < MAX_LEVEL_WATCHERS
     }
 }
 
@@ -299,9 +306,17 @@ impl Shared {
         });
     }
 
-    fn watch_levels(self: &Rc<Self>, sender: String) {
-        if self.levels.borrow().watchers.contains_key(&sender) {
-            return;
+    fn watch_levels(self: &Rc<Self>, sender: String) -> zbus::fdo::Result<()> {
+        {
+            let levels = self.levels.borrow();
+            if levels.watchers.contains_key(&sender) {
+                return Ok(());
+            }
+            if !levels.may_watch(&sender) {
+                return Err(zbus::fdo::Error::LimitsExceeded(format!(
+                    "at most {MAX_LEVEL_WATCHERS} level watchers may be active"
+                )));
+            }
         }
         let weak = Rc::downgrade(self);
         let name = sender.clone();
@@ -312,6 +327,7 @@ impl Shared {
         });
         self.levels.borrow_mut().watchers.insert(sender, watcher);
         self.start_meters();
+        Ok(())
     }
 
     fn unwatch_levels(&self, sender: &str) {

@@ -4,10 +4,11 @@ use std::{
 };
 
 use meridian_loop::bus::Calls;
-use zbus::{fdo, message::Header, object_server::SignalEmitter, zvariant::Value};
+use zbus::{Connection, fdo, message::Header, object_server::SignalEmitter, zvariant::Value};
 
 use super::{AudioState, Set, Shared};
 use crate::{
+    caller,
     mixer::{Stream, Watched},
     sounds,
 };
@@ -50,8 +51,9 @@ impl Served {
         Self { calls, told }
     }
 
-    fn set(&self, set: Set) -> impl Future<Output = fdo::Result<()>> + use<'_> {
-        self.calls.run(move |shared| shared.call(set))
+    async fn set(&self, connection: &Connection, header: &Header<'_>, set: Set) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, header).await?;
+        self.calls.run(move |shared| shared.call(set)).await
     }
 
     fn get<T>(&self, name: &str) -> fdo::Result<T>
@@ -83,55 +85,133 @@ fn finite(value: f64) -> fdo::Result<f64> {
 
 #[zbus::interface(name = "org.hexmoss.meridian.Audio")]
 impl Served {
-    async fn set_volume(&self, volume: f64) -> fdo::Result<()> {
-        self.set(Set::Volume(finite(volume)?)).await
+    async fn set_volume(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        volume: f64,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::Volume(finite(volume)?))
+            .await
     }
 
-    async fn set_muted(&self, muted: bool) -> fdo::Result<()> {
-        self.set(Set::Muted(muted)).await
+    async fn set_muted(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        muted: bool,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::Muted(muted)).await
     }
 
-    async fn set_default_output(&self, name: String) -> fdo::Result<()> {
-        self.set(Set::DefaultOutput(name)).await
+    async fn set_default_output(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        name: String,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::DefaultOutput(name))
+            .await
     }
 
-    async fn set_balance(&self, balance: f64) -> fdo::Result<()> {
-        self.set(Set::Balance(finite(balance)?)).await
+    async fn set_balance(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        balance: f64,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::Balance(finite(balance)?))
+            .await
     }
 
-    async fn set_output_profile(&self, index: i32) -> fdo::Result<()> {
-        self.set(Set::OutputProfile(index)).await
+    async fn set_output_profile(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        index: i32,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::OutputProfile(index))
+            .await
     }
 
-    async fn set_input_profile(&self, index: i32) -> fdo::Result<()> {
-        self.set(Set::InputProfile(index)).await
+    async fn set_input_profile(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        index: i32,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::InputProfile(index))
+            .await
     }
 
-    async fn set_input_muted(&self, muted: bool) -> fdo::Result<()> {
-        self.set(Set::InputMuted(muted)).await
+    async fn set_input_muted(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        muted: bool,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::InputMuted(muted)).await
     }
 
-    async fn set_default_input(&self, name: String) -> fdo::Result<()> {
-        self.set(Set::DefaultInput(name)).await
+    async fn set_default_input(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        name: String,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::DefaultInput(name)).await
     }
 
-    async fn set_input_volume(&self, volume: f64) -> fdo::Result<()> {
-        self.set(Set::InputVolume(finite(volume)?)).await
+    async fn set_input_volume(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        volume: f64,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::InputVolume(finite(volume)?))
+            .await
     }
 
-    async fn set_stream_volume(&self, id: u32, volume: f64) -> fdo::Result<()> {
-        self.set(Set::StreamVolume(id, finite(volume)?)).await
+    async fn set_stream_volume(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        id: u32,
+        volume: f64,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::StreamVolume(id, finite(volume)?))
+            .await
     }
 
-    async fn set_stream_muted(&self, id: u32, muted: bool) -> fdo::Result<()> {
-        self.set(Set::StreamMuted(id, muted)).await
+    async fn set_stream_muted(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        id: u32,
+        muted: bool,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::StreamMuted(id, muted))
+            .await
     }
 
-    async fn set_stream_target(&self, id: u32, name: String) -> fdo::Result<()> {
-        self.set(Set::StreamTarget(id, name)).await
+    async fn set_stream_target(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        id: u32,
+        name: String,
+    ) -> fdo::Result<()> {
+        self.set(connection, &header, Set::StreamTarget(id, name))
+            .await
     }
 
-    async fn play(&self, name: String) -> fdo::Result<()> {
+    async fn play(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        name: String,
+    ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         if !sounds::is_valid_name(&name) {
             return Err(fdo::Error::InvalidArgs(format!(
                 "invalid sound name: {name}"
@@ -142,7 +222,13 @@ impl Served {
             .await
     }
 
-    async fn play_if_quiet(&self, name: String) -> fdo::Result<()> {
+    async fn play_if_quiet(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        name: String,
+    ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         if !sounds::is_valid_name(&name) {
             return Err(fdo::Error::InvalidArgs(format!(
                 "invalid sound name: {name}"
@@ -153,7 +239,14 @@ impl Served {
             .await
     }
 
-    async fn play_key(&self, name: String, volume: f64) -> fdo::Result<()> {
+    async fn play_key(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        name: String,
+        volume: f64,
+    ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         if !sounds::is_valid_name(&name) {
             return Err(fdo::Error::InvalidArgs(format!(
                 "invalid sound name: {name}"
@@ -165,27 +258,49 @@ impl Served {
             .await
     }
 
-    async fn play_file(&self, path: String) -> fdo::Result<()> {
+    async fn play_file(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        path: String,
+    ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         self.calls
             .run(move |shared| shared.play_file(path.into()))
             .await
     }
 
-    async fn test_channel(&self, channel: String) -> fdo::Result<()> {
+    async fn test_channel(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        channel: String,
+    ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         self.calls
             .run(move |shared| shared.test_channel(&channel))
             .await
     }
 
     /// `Levels` told to the caller until it asks no more or goes away.
-    async fn watch_levels(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+    async fn watch_levels(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         let sender = sender(&header)?;
         self.calls
-            .run(move |shared| shared.watch_levels(sender))
-            .await
+            .ask(move |shared, answer| answer.give(shared.watch_levels(sender)))
+            .await?
     }
 
-    async fn unwatch_levels(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+    async fn unwatch_levels(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        caller::require_unsandboxed(connection, &header).await?;
         let sender = sender(&header)?;
         self.calls
             .run(move |shared| shared.unwatch_levels(&sender))
