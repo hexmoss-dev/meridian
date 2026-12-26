@@ -3,18 +3,22 @@
 
 use std::{
     fmt::Write as _,
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    fs::{self, File},
+    io::{self, Read as _, Write},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
-use rustix::fs::{FlockOperation, flock};
+use rustix::fs::{FlockOperation, Mode, OFlags, fchmod, flock, openat};
 
 use crate::{format, keyring::Keyring};
 
 const EXTENSION: &str = "keyring";
 const ALIASES: &str = "aliases";
+// Covers hundreds of alias=id entries while bounding malformed or tampered files.
+const MAX_ALIASES_FILE_BYTES: u64 = 64 * 1024;
+const TEMP_ATTEMPTS: u32 = 16;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -30,7 +34,7 @@ pub enum StoreError {
 
 pub struct Store {
     directory: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Store {
@@ -48,22 +52,27 @@ impl Store {
                 path: directory.to_owned(),
                 source,
             })?;
-        // A directory made by someone else keeps the mode they gave it.
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).map_err(|source| {
-            StoreError::Directory {
-                path: directory.to_owned(),
-                source,
-            }
-        })?;
-        let lock = File::open(directory).map_err(|source| StoreError::Directory {
+        let fd = openat(
+            rustix::fs::CWD,
+            directory,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|error| StoreError::Directory {
             path: directory.to_owned(),
-            source,
+            source: io::Error::from(error),
+        })?;
+        let lock = File::from(fd);
+        // A directory made by someone else keeps the mode they gave it.
+        fchmod(&lock, Mode::from_raw_mode(0o700)).map_err(|error| StoreError::Directory {
+            path: directory.to_owned(),
+            source: io::Error::from(error),
         })?;
         flock(&lock, FlockOperation::NonBlockingLockExclusive)
             .map_err(|_| StoreError::Held(directory.to_owned()))?;
         Ok(Self {
             directory: directory.to_owned(),
-            _lock: lock,
+            lock,
         })
     }
 
@@ -134,11 +143,10 @@ impl Store {
         else {
             return Ok(());
         };
-        let temporary = path.with_extension(format!("{EXTENSION}.new"));
+        let temporary = write_temp_synced(&self.directory, keyring.id(), &bytes)?;
         let old = path.with_extension(format!("{EXTENSION}.old"));
-        write_synced(&temporary, &bytes)?;
         let check = |file: &Path| -> io::Result<()> {
-            let read = fs::read(file)?;
+            let read = read_regular_bounded(file, format::MAX_FILE as u64)?;
             if read != bytes || format::read_contents(&read, master).is_err() {
                 return Err(io::Error::other(format!(
                     "{} did not read back as written",
@@ -153,14 +161,20 @@ impl Store {
         }
         if path.exists() {
             let _ = fs::remove_file(&old);
-            fs::hard_link(path, &old)?;
+            if let Err(error) = fs::hard_link(path, &old) {
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
+            }
         }
-        fs::rename(&temporary, path)?;
-        sync_directory(&self.directory)?;
+        if let Err(error) = fs::rename(&temporary, path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        self.lock.sync_all()?;
         check(path)?;
         if old.exists() {
             fs::remove_file(&old)?;
-            sync_directory(&self.directory)?;
+            self.lock.sync_all()?;
         }
         Ok(())
     }
@@ -184,13 +198,17 @@ impl Store {
             .find(|aside| !aside.exists())
             .expect("some number is free");
         fs::rename(path, &aside)?;
-        sync_directory(&self.directory)?;
+        self.lock.sync_all()?;
         Ok(aside)
     }
 
     /// The aliases, as `name=id` lines say.
     pub fn aliases(&self) -> Vec<(String, String)> {
-        let Ok(text) = fs::read_to_string(self.directory.join(ALIASES)) else {
+        let Ok(bytes) = read_regular_bounded(&self.directory.join(ALIASES), MAX_ALIASES_FILE_BYTES)
+        else {
+            return Vec::new();
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
             return Vec::new();
         };
         text.lines()
@@ -207,10 +225,12 @@ impl Store {
             text
         });
         let path = self.directory.join(ALIASES);
-        let temporary = self.directory.join(format!("{ALIASES}.new"));
-        write_synced(&temporary, text.as_bytes())?;
-        fs::rename(&temporary, path)?;
-        sync_directory(&self.directory)
+        let temporary = write_temp_synced(&self.directory, ALIASES, text.as_bytes())?;
+        if let Err(error) = fs::rename(&temporary, path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        self.lock.sync_all()
     }
 }
 
@@ -231,17 +251,65 @@ pub fn is_alias(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+pub(crate) fn read_regular_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let fd = openat(
+        rustix::fs::CWD,
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    let file = File::from(fd);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "path is not a regular file",
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} byte limit"),
+        ));
+    }
+    let capacity = usize::try_from(metadata.len()).unwrap_or(0).min(64 * 1024);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} byte limit"),
+        ));
+    }
+    Ok(bytes)
 }
 
-fn sync_directory(directory: &Path) -> io::Result<()> {
-    File::open(directory)?.sync_all()
+fn write_temp_synced(directory: &Path, stem: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let mut attempt = 0_u32;
+    let (candidate, mut file) = loop {
+        let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let candidate = directory.join(format!(".{stem}.{pid}.{seq}.new"));
+        match openat(
+            rustix::fs::CWD,
+            &candidate,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        ) {
+            Ok(fd) => break (candidate, File::from(fd)),
+            Err(rustix::io::Errno::EXIST) if attempt < TEMP_ATTEMPTS => attempt += 1,
+            Err(error) => return Err(io::Error::from(error)),
+        }
+    };
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(&candidate);
+        return Err(error);
+    }
+    Ok(candidate)
 }
+
+#[cfg(test)]
+mod tests;

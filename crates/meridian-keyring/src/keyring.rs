@@ -119,7 +119,7 @@ impl Keyring {
     /// The one at `file`, locked, as its header says. A file that does not
     /// read is kept in a broken state instead of discarded.
     pub fn load(id: String, file: PathBuf) -> Self {
-        let state = match std::fs::read(&file)
+        let state = match crate::store::read_regular_bounded(&file, format::MAX_FILE as u64)
             .map_err(|error| error.to_string())
             .and_then(|bytes| format::read_header(&bytes).map_err(|error| error.to_string()))
         {
@@ -492,7 +492,8 @@ pub fn open(file: &Path, password: &[u8]) -> Result<(Opened, bool), KeyringError
         file: file.to_owned(),
         reason,
     };
-    let bytes = std::fs::read(file).map_err(|error| broken(error.to_string()))?;
+    let bytes = crate::store::read_regular_bounded(file, format::MAX_FILE as u64)
+        .map_err(|error| broken(error.to_string()))?;
     let (header, _) = format::read_header(&bytes).map_err(|error| broken(error.to_string()))?;
     let master = match format::unwrap(&header, password) {
         Ok(master) => master,

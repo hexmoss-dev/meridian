@@ -82,3 +82,64 @@ fn the_session_collection_kept_in_memory_has_no_such_bound() {
     }
     assert!(file_len(&keyring) > format::MAX_FILE);
 }
+
+#[test]
+fn open_and_load_reject_symlink_and_fifo_without_blocking() {
+    use std::{
+        fs,
+        os::unix::fs::{OpenOptionsExt as _, symlink},
+        sync::mpsc,
+        time::Duration,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real.keyring");
+    let keyring = Keyring::create(
+        "real".to_owned(),
+        real.clone(),
+        "Real".to_owned(),
+        b"password",
+    )
+    .unwrap();
+    fs::write(&real, keyring.encode().unwrap()).unwrap();
+
+    let link = dir.path().join("link.keyring");
+    symlink(&real, &link).unwrap();
+    assert!(
+        matches!(open(&link, b"password"), Err(KeyringError::Broken { .. })),
+        "open must reject symlinked keyring files"
+    );
+    assert!(
+        Keyring::load("link".to_owned(), link).is_broken(),
+        "Keyring::load must mark symlinked keyring files broken"
+    );
+
+    let fifo = dir.path().join("pipe.keyring");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let fifo_for_thread = fifo.clone();
+    let handle = std::thread::spawn(move || {
+        let is_broken = matches!(
+            open(&fifo_for_thread, b"password"),
+            Err(KeyringError::Broken { .. })
+        );
+        let _ = tx.send(is_broken);
+    });
+    let received = rx.recv_timeout(Duration::from_millis(300));
+    if received.is_err() {
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(&fifo);
+    }
+    let _ = handle.join();
+    assert!(
+        received.expect("open must not block on FIFO"),
+        "FIFO keyring file must return Broken"
+    );
+}
