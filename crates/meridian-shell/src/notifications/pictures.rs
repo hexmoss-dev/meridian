@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -16,6 +17,27 @@ const MAX_PICTURE_SIDE: u32 = 4096;
 /// Caps incoming D-Bus `image-data` pixel buffers and encoded PNGs (2048x2048
 /// RGBA = 16 MiB) before downscaling or storing them.
 const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;
+/// Caps concurrent off-thread notification image decode or staging jobs.
+const MAX_INFLIGHT_IMAGES: usize = 8;
+
+struct ImageSlot(Rc<Cell<usize>>);
+
+impl ImageSlot {
+    fn acquire(inflight: &Rc<Cell<usize>>) -> Option<Self> {
+        let active = inflight.get();
+        if active >= MAX_INFLIGHT_IMAGES {
+            return None;
+        }
+        inflight.set(active + 1);
+        Some(Self(Rc::clone(inflight)))
+    }
+}
+
+impl Drop for ImageSlot {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
 
 pub(super) type Image = (i32, i32, i32, bool, i32, i32, Vec<u8>);
 
@@ -156,8 +178,15 @@ impl Notifications {
         image: Image,
         shared_icon: Option<(String, PathBuf)>,
     ) {
+        let Some(slot) = ImageSlot::acquire(&self.inflight_images) else {
+            tracing::debug!(
+                "dropped notification image: {MAX_INFLIGHT_IMAGES} jobs already in flight"
+            );
+            return;
+        };
         let weak = Rc::downgrade(self);
         meridian_loop::spawn(async move {
+            let _slot = slot;
             let Ok((png, staged)) = meridian_loop::off_thread(move || {
                 if let Some(png) = png_of(image) {
                     let staged = write_picture(id, time, &png);
@@ -216,7 +245,7 @@ impl Notifications {
     }
 
     pub(super) fn stage_png(self: &Rc<Self>, id: u32, time: i64, png: Vec<u8>) {
-        self.attach_picture(id, time, move || write_picture(id, time, &png));
+        self.attach_picture(id, time, None, move || write_picture(id, time, &png));
     }
 
     pub(super) fn load_shared_icon(
@@ -226,17 +255,27 @@ impl Notifications {
         app: String,
         path: PathBuf,
     ) {
-        self.attach_picture(id, time, move || stage_shared_icon(&app, &path, id, time));
+        let Some(slot) = ImageSlot::acquire(&self.inflight_images) else {
+            tracing::debug!(
+                "dropped notification icon: {MAX_INFLIGHT_IMAGES} jobs already in flight"
+            );
+            return;
+        };
+        self.attach_picture(id, time, Some(slot), move || {
+            stage_shared_icon(&app, &path, id, time)
+        });
     }
 
     fn attach_picture(
         self: &Rc<Self>,
         id: u32,
         time: i64,
+        slot: Option<ImageSlot>,
         write: impl FnOnce() -> Option<PathBuf> + Send + 'static,
     ) {
         let weak = Rc::downgrade(self);
         meridian_loop::spawn(async move {
+            let _slot = slot;
             let Some(staged) = meridian_loop::off_thread(write).await.ok().flatten() else {
                 return;
             };

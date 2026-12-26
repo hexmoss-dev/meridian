@@ -51,3 +51,21 @@ fn png_of_rejects_pixel_buffers_above_max_picture_bytes() {
         "pixel buffer above 16 MiB must be rejected"
     );
 }
+
+#[test]
+fn image_slot_caps_concurrent_inflight_jobs() {
+    let inflight = Rc::new(Cell::new(0));
+    let mut held = Vec::new();
+    for _ in 0..MAX_INFLIGHT_IMAGES {
+        held.push(ImageSlot::acquire(&inflight).expect("slot within cap"));
+    }
+    assert!(
+        ImageSlot::acquire(&inflight).is_none(),
+        "must reject once MAX_INFLIGHT_IMAGES are active"
+    );
+    held.pop();
+    assert!(
+        ImageSlot::acquire(&inflight).is_some(),
+        "dropping a slot must release capacity"
+    );
+}
