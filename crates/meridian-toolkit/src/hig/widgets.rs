@@ -411,7 +411,7 @@ fn pill(cited: &mut Cited) {
 }
 
 fn containers(cited: &mut Cited) {
-    use crate::{dialog, menu, navigation, preferences};
+    use crate::{dialog, navigation, preferences};
     cited.value(
         "sheet-radius",
         "How round a dialog is",
@@ -468,28 +468,7 @@ fn containers(cited: &mut Cited) {
         "How tall a banner of one line is",
         px(dialog::BANNER_HEIGHT),
     );
-    cited.value("menu-radius", "How round a menu is", px(menu::RADIUS));
-    cited.value("menu-item", "How tall a menu's item is", px(menu::ITEM));
-    cited.value(
-        "menu-room",
-        "Room inside a menu round its items",
-        px(menu::PADDING),
-    );
-    cited.value(
-        "popover-radius",
-        "How round the card of a combo row's or a button's choices is",
-        px(crate::menu::RADIUS),
-    );
-    cited.value(
-        "popover-item",
-        "How tall a choice on that card is",
-        px(crate::menu::ITEM),
-    );
-    cited.value(
-        "popover-least",
-        "How wide that card is at least",
-        px(crate::rows::MENU_WIDTH),
-    );
+    menus(cited);
     cited.value(
         "empty-state-icon",
         "An empty state's icon",
@@ -508,6 +487,37 @@ fn containers(cited: &mut Cited) {
         "empty-state-width",
         "How wide an empty state's words run at most",
         px(navigation::EMPTY_STATE_WIDTH),
+    );
+}
+
+fn menus(cited: &mut Cited) {
+    use crate::menu;
+    cited.value("menu-radius", "How round a menu is", px(menu::RADIUS));
+    cited.value("menu-item", "How tall a menu's item is", px(menu::ITEM));
+    cited.value(
+        "menu-room",
+        "Room inside a menu round its items",
+        px(menu::PADDING),
+    );
+    cited.value(
+        "menu-most",
+        "How wide a menu grows at most",
+        px(menu::MAX_WIDTH),
+    );
+    cited.value(
+        "popover-radius",
+        "How round the card of a combo row's or a button's choices is",
+        px(menu::RADIUS),
+    );
+    cited.value(
+        "popover-item",
+        "How tall a choice on that card is",
+        px(menu::ITEM),
+    );
+    cited.value(
+        "popover-least",
+        "How wide that card is at least",
+        px(crate::rows::MENU_WIDTH),
     );
 }
 

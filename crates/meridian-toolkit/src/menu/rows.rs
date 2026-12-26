@@ -68,6 +68,21 @@ fn build_owned_page<M: Clone + 'static>(
 }
 
 #[track_caller]
+fn item_label<M>(text: String, destructive: bool, widest: Option<f32>) -> View<M> {
+    let text = label(text).ellipsize();
+    let text = if destructive {
+        text.color(crate::paint::GLASS_DESTRUCTIVE_TEXT)
+    } else {
+        text
+    };
+    let text = match widest {
+        Some(widest) => text.max_text_width(widest),
+        None => text,
+    };
+    text.align(Align::Start, Align::Center).into()
+}
+
+#[track_caller]
 fn submenu_trigger_row<M: Clone + 'static>(
     item: MenuItem<M>,
     indented: bool,
@@ -84,30 +99,15 @@ fn submenu_trigger_row<M: Clone + 'static>(
     let leading = item.leading.map(|v| v.align(Align::Center, Align::Center));
     let key = ("item", slot, item.label.clone());
     let name = item.label.clone();
-    let text = label(item.label);
-    let text = if item.destructive {
-        text.color(crate::paint::GLASS_DESTRUCTIVE_TEXT)
-    } else {
-        text
-    };
-    let text = match item.widest {
-        Some(widest) => text.ellipsize().max_text_width(widest),
-        None => text,
-    };
+    let text = item_label(item.label, item.destructive, item.widest);
     let arrow = icon("go-next-symbolic", CHECK)
         .opacity(ARROW_OPACITY)
         .align(Align::End, Align::Center)
         .expand_width();
     let mut row = item_control(
-        crate::row![
-            ..check,
-            ..dot,
-            ..leading,
-            text.align(Align::Start, Align::Center),
-            arrow
-        ]
-        .spacing(SPACING)
-        .into(),
+        crate::row![..check, ..dot, ..leading, text, arrow]
+            .spacing(SPACING)
+            .into(),
     )
     .enabled(item.enabled)
     .accessible_name(name)
@@ -251,9 +251,9 @@ fn menu_dim_opacity(look: &mut crate::view::Look, style: &meridian_style::Style)
 #[track_caller]
 fn heading_row<M>(text: String, widest: Option<f32>, slot: (usize, usize)) -> View<M> {
     let key = ("heading", slot, text.clone());
-    let title = label(text).font(Font::SMALL);
+    let title = label(text).font(Font::SMALL).ellipsize();
     let title = match widest {
-        Some(widest) => title.ellipsize().max_text_width(widest),
+        Some(widest) => title.max_text_width(widest),
         None => title,
     };
     View::from(title)
@@ -302,31 +302,16 @@ fn submenu_popup_row<M: Clone + 'static>(
     let leading = item.leading.map(|v| v.align(Align::Center, Align::Center));
     let key = ("item", slot, item.label.clone());
     let name = item.label.clone();
-    let text = label(item.label);
-    let text = if item.destructive {
-        text.color(crate::paint::GLASS_DESTRUCTIVE_TEXT)
-    } else {
-        text
-    };
-    let text = match item.widest {
-        Some(widest) => text.ellipsize().max_text_width(widest),
-        None => text,
-    };
+    let text = item_label(item.label, item.destructive, item.widest);
     let arrow = icon("go-next-symbolic", CHECK)
         .opacity(ARROW_OPACITY)
         .align(Align::End, Align::Center)
         .expand_width();
     let child = menu(sections);
     let mut row = item_control(
-        crate::row![
-            ..check,
-            ..dot,
-            ..leading,
-            text.align(Align::Start, Align::Center),
-            arrow
-        ]
-        .spacing(SPACING)
-        .into(),
+        crate::row![..check, ..dot, ..leading, text, arrow]
+            .spacing(SPACING)
+            .into(),
     )
     .enabled(item.enabled)
     .accessible_name(name)
@@ -358,16 +343,7 @@ fn item_row<M: Clone + 'static>(
     let leading = item.leading.map(|v| v.align(Align::Center, Align::Center));
     let key = ("item", slot, item.label.clone());
     let name = item.label.clone();
-    let text = label(item.label);
-    let text = if item.destructive {
-        text.color(crate::paint::GLASS_DESTRUCTIVE_TEXT)
-    } else {
-        text
-    };
-    let text = match item.widest {
-        Some(widest) => text.ellipsize().max_text_width(widest),
-        None => text,
-    };
+    let text = item_label(item.label, item.destructive, item.widest);
     let shortcut = item.shortcut.map(|accel| {
         let shown = crate::accelerator::label(&accel);
         let shown = if shown.is_empty() { accel } else { shown };
@@ -393,16 +369,9 @@ fn item_row<M: Clone + 'static>(
     });
     let row = item.pressed.clone().attach_press(
         item_control(
-            crate::row![
-                ..check,
-                ..dot,
-                ..leading,
-                text.align(Align::Start, Align::Center),
-                ..shortcut,
-                ..arrow
-            ]
-            .spacing(SPACING)
-            .into(),
+            crate::row![..check, ..dot, ..leading, text, ..shortcut, ..arrow]
+                .spacing(SPACING)
+                .into(),
         )
         .enabled(item.enabled)
         .accessible_name(name)

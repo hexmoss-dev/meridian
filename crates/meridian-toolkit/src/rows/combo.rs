@@ -51,7 +51,9 @@ pub(super) fn choice_menu<M: 'static>(
         let item = View::from(
             crate::overlay![
                 crate::row![
-                    label(choice.clone()).align(Align::Start, Align::Center),
+                    label(choice.clone())
+                        .ellipsize()
+                        .align(Align::Start, Align::Center),
                     icon("object-select-symbolic", 16.0)
                         .align(Align::Center, Align::Center)
                         .opacity(if at == chosen { 1.0 } else { 0.0 }),
@@ -79,7 +81,7 @@ pub(super) fn choice_menu<M: 'static>(
     }))
     .arrow_navigation()
     .role(Role::Menu);
-    popover_card(menu)
+    popover_card(menu).max_width(crate::menu::MAX_WIDTH)
 }
 
 /// A row titled `title` showing which of `choices` is `chosen`, telling

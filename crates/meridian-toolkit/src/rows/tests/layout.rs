@@ -828,3 +828,31 @@ fn opaque_page_toggle_group_thumb_ignores_surface_glass_dark_ink() {
         "shell glass toggle_group still follows glass_dark_ink()"
     );
 }
+
+#[test]
+fn choice_menu_caps_long_choice_at_menu_max_width_with_ellipsis() {
+    use crate::tree::{Node, Shown};
+
+    fn first_label<M>(node: &Node<M>) -> Option<&crate::tree::Text> {
+        if let Shown::Label(text) = &node.shown {
+            return Some(text);
+        }
+        node.children.iter().find_map(first_label)
+    }
+
+    let long = "Very long combo row choice entry label ".repeat(6);
+    let node = drawn(
+        super::super::choice_menu(&[long], 0, |at| at)
+            .align(crate::view::Align::Start, crate::view::Align::Start),
+        1200.0,
+        240.0,
+    );
+    assert!(
+        node.place.width <= crate::MENU_MAX_WIDTH,
+        "choice_menu must cap at MENU_MAX_WIDTH ({}), got {}",
+        crate::MENU_MAX_WIDTH,
+        node.place.width
+    );
+    let text = first_label(&node).expect("choice label");
+    assert!(text.label.ellipsize && text.fitted.is_some());
+}
