@@ -197,9 +197,19 @@ fn demote_to_normal(threads: &[i32]) {
 /// Has thread `tid` run at realtime priority with the loop, asked for on the
 /// next [`keep`] call unless the limit has been reached.
 pub fn join(tid: i32) {
+    if tid <= 0 {
+        return;
+    }
     {
         let mut joined = JOINED.lock().unwrap_or_else(PoisonError::into_inner);
         if !joined.contains(&tid) {
+            if joined.len() >= MAX_THREADS {
+                joined.retain(|&kept| thread_state(kept) != ThreadState::Gone);
+            }
+            if joined.len() >= MAX_THREADS {
+                warn!("thread {tid} is not realtime: the loop has {MAX_THREADS} already");
+                return;
+            }
             joined.push(tid);
         }
     }
@@ -209,6 +219,9 @@ pub fn join(tid: i32) {
     };
     if keeper.threads.contains(&tid) {
         return;
+    }
+    if keeper.threads.len() >= MAX_THREADS {
+        prune_gone(keeper);
     }
     if keeper.threads.len() >= MAX_THREADS {
         warn!("thread {tid} is not realtime: the loop has {MAX_THREADS} already");
@@ -626,7 +639,7 @@ fn answered(generation: u64, threads: &[i32], answer: Answer) {
         Answer::Granted => {
             keeper.refused = 0;
             keeper.granted = true;
-            if keeper.paused > 0 {
+            if keeper.paused > 0 || SUSPENDED.load(Ordering::Acquire) {
                 keeper.had = false;
                 keeper.due = true;
                 drop(guard);
