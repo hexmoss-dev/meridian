@@ -16,6 +16,19 @@ use zbus::{Connection, Message as BusMessage, zvariant::DynamicType};
 
 use super::{CONNECTION_ACTIVATED, NetworkEvent, Snapshot, Vpn};
 
+pub(super) async fn call_checked(
+    connection: &Connection,
+    path: &str,
+    interface: &str,
+    method: &str,
+    body: impl Serialize + DynamicType,
+) -> zbus::Result<()> {
+    connection
+        .call_method(Some(SERVICE), path, Some(interface), method, &body)
+        .await?;
+    Ok(())
+}
+
 pub(super) fn call(
     connection: &Connection,
     path: &str,
@@ -26,16 +39,7 @@ pub(super) fn call(
     let connection = connection.clone();
     let (path, interface, method) = (path.to_owned(), interface.to_owned(), method.to_owned());
     meridian_loop::spawn(async move {
-        if let Err(error) = connection
-            .call_method(
-                Some(SERVICE),
-                path.as_str(),
-                Some(interface.as_str()),
-                method.as_str(),
-                &body,
-            )
-            .await
-        {
+        if let Err(error) = call_checked(&connection, &path, &interface, &method, body).await {
             tracing::warn!("NetworkManager refused: {error}");
         }
     });

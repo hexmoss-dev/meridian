@@ -152,10 +152,48 @@ pub fn set_powered(connection: &Connection, adapter: &str, on: bool) {
     );
 }
 
+/// Sets `org.bluez.Adapter1.Powered` on `adapter` and returns the D-Bus result.
+///
+/// # Errors
+/// Returns the D-Bus error when `BlueZ` refuses the property change.
+pub async fn set_powered_checked(
+    connection: &Connection,
+    adapter: &str,
+    on: bool,
+) -> zbus::Result<()> {
+    connection
+        .call_method(
+            Some(SERVICE),
+            adapter,
+            Some(bus::PROPERTIES),
+            "Set",
+            &(ADAPTER, "Powered", owned(on)),
+        )
+        .await?;
+    Ok(())
+}
+
 /// Calls `Connect` or `Disconnect` on `org.bluez.Device1` at `device`.
 pub fn set_connected(connection: &Connection, device: &str, connect: bool) {
     let method = if connect { "Connect" } else { "Disconnect" };
     bus::call(connection, (SERVICE, device, DEVICE), method, ());
+}
+
+/// Calls `Connect` or `Disconnect` on `org.bluez.Device1` at `device` and
+/// returns the D-Bus result.
+///
+/// # Errors
+/// Returns the D-Bus error when `BlueZ` refuses the call.
+pub async fn set_connected_checked(
+    connection: &Connection,
+    device: &str,
+    connect: bool,
+) -> zbus::Result<()> {
+    let method = if connect { "Connect" } else { "Disconnect" };
+    connection
+        .call_method(Some(SERVICE), device, Some(DEVICE), method, &())
+        .await?;
+    Ok(())
 }
 
 /// Pairs `path`, marks it trusted so it reconnects automatically, and connects it.

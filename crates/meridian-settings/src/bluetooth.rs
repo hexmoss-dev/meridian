@@ -37,6 +37,11 @@ pub enum Message {
     /// A paired device connected, or disconnected, by its path.
     Connect(String, bool),
     Pair(String),
+    ActionDone {
+        path: String,
+        token: u64,
+        failed: Option<String>,
+    },
     Details(String),
     CloseDetails,
     /// A device renamed, by its path, as typed.
@@ -46,12 +51,14 @@ pub enum Message {
 }
 
 struct Bluetooth {
+    sender: Sender<Shown>,
     connection: Option<Connection>,
     snapshot: Rc<Snapshot>,
     loaded: bool,
     shown: bool,
     activated: bool,
-    doing: HashMap<String, String>,
+    doing: HashMap<String, (u64, String)>,
+    doing_gen: u64,
     details: Option<String>,
     /// Whether the computer was last asked to be visible or not, so that
     /// a refusal is not asked again.
@@ -86,12 +93,14 @@ pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
         });
     }
     Box::new(Bluetooth {
+        sender: sender.clone(),
         connection,
         snapshot,
         loaded,
         shown: false,
         activated: false,
         doing: HashMap::new(),
+        doing_gen: 0,
         details: None,
         asked_visible: None,
     })
@@ -139,21 +148,41 @@ impl Page for Bluetooth {
                 }
             }
             Message::Connect(path, on) => {
-                self.doing.insert(
-                    path.clone(),
-                    if *on {
-                        tr!("connecting")
-                    } else {
-                        tr!("disconnecting")
-                    },
-                );
-                if let Some(connection) = &self.connection {
-                    bluez::set_connected(connection, path, *on);
-                }
+                let Some(connection) = self.connection.clone() else {
+                    return;
+                };
+                let on = *on;
+                let label = if on {
+                    tr!("connecting")
+                } else {
+                    tr!("disconnecting")
+                };
+                let token = self.begin_action(path, label);
+                self.connect_device(connection, path, on, token);
             }
             Message::Pair(path) => {
-                self.doing.insert(path.clone(), tr!("pairing"));
-                self.pair(path);
+                let Some(connection) = self.connection.clone() else {
+                    return;
+                };
+                let token = self.begin_action(path, tr!("pairing"));
+                self.pair(connection, path, token);
+            }
+            Message::ActionDone {
+                path,
+                token,
+                failed,
+            } => {
+                if self
+                    .doing
+                    .get(path)
+                    .is_some_and(|(current, _)| current != token)
+                {
+                    return;
+                }
+                self.doing.remove(path);
+                if let Some(toast) = failed {
+                    self.sender.send(Shown::Toast(toast.clone()));
+                }
             }
             Message::Details(path) => self.details = Some(path.clone()),
             Message::CloseDetails => self.details = None,
@@ -352,26 +381,67 @@ impl Bluetooth {
         }
     }
 
-    fn pair(&self, path: &str) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
+    fn begin_action(&mut self, path: &str, label: String) -> u64 {
+        self.doing_gen = self.doing_gen.wrapping_add(1);
+        let token = self.doing_gen;
+        self.doing.insert(path.to_owned(), (token, label));
+        token
+    }
+
+    fn connect_device(&self, connection: Connection, path: &str, on: bool, token: u64) {
         let path = path.to_owned();
+        let sender = self.sender.clone();
         meridian_loop::spawn(async move {
-            if let Err((method, error)) = bluez::pair_and_connect(&connection, &path).await {
-                tracing::warn!("BlueZ refused {method}: {error}");
-            }
+            let failed = match bluez::set_connected_checked(&connection, &path, on).await {
+                Ok(()) => None,
+                Err(error) => {
+                    let method = if on { "Connect" } else { "Disconnect" };
+                    tracing::warn!("BlueZ refused {method}: {error}");
+                    (!is_user_dismissed(&error)).then(|| {
+                        if on {
+                            tr!("could-not-connect-bluetooth")
+                        } else {
+                            tr!("could-not-disconnect-bluetooth")
+                        }
+                    })
+                }
+            };
+            sender.send(told(Message::ActionDone {
+                path,
+                token,
+                failed,
+            }));
+        });
+    }
+
+    fn pair(&self, connection: Connection, path: &str, token: u64) {
+        let path = path.to_owned();
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let failed = match bluez::pair_and_connect(&connection, &path).await {
+                Ok(()) => None,
+                Err((method, error)) => {
+                    tracing::warn!("BlueZ refused {method}: {error}");
+                    (!is_user_dismissed(&error)).then(|| tr!("could-not-pair-bluetooth"))
+                }
+            };
+            sender.send(told(Message::ActionDone {
+                path,
+                token,
+                failed,
+            }));
         });
     }
 
     fn paired_row(&self, device: &Device) -> View<Shown> {
-        let subtitle = self.doing.get(&device.path).cloned().unwrap_or_else(|| {
-            match (device.connected, device.battery) {
+        let subtitle = self.doing.get(&device.path).map_or_else(
+            || match (device.connected, device.battery) {
                 (true, Some(level)) => tr!("connected-battery-level", level = &level.to_string()),
                 (true, None) => tr!("connected"),
                 (false, _) => tr!("not-connected"),
-            }
-        });
+            },
+            |(_, label)| label.clone(),
+        );
         list_row(device.name.clone())
             .subtitle(subtitle)
             .prefix(device_icon(device))
@@ -390,13 +460,28 @@ impl Bluetooth {
 
     fn nearby_row(&self, device: &Device) -> View<Shown> {
         list_row(device.name.clone())
-            .subtitle(self.doing.get(&device.path).cloned().unwrap_or_default())
+            .subtitle(
+                self.doing
+                    .get(&device.path)
+                    .map_or_else(String::new, |(_, label)| label.clone()),
+            )
             .prefix(device_icon(device))
             .on_press(told(Message::Pair(device.path.clone())))
             .fade_transition(Spring::QUICK)
             .key(device.path.clone())
             .into()
     }
+}
+
+fn is_user_dismissed(error: &zbus::Error) -> bool {
+    matches!(
+        error,
+        zbus::Error::MethodError(name, _, _)
+            if matches!(
+                name.as_str(),
+                "org.bluez.Error.Canceled" | "org.bluez.Error.Rejected"
+            )
+    )
 }
 
 fn device_icon(device: &Device) -> View<Shown> {

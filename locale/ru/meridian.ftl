@@ -1751,3 +1751,6 @@ could-not-change-charge-limit = Не удалось изменить огран�
 could-not-change-tailscale = Не удалось обновить состояние Tailscale.
 could-not-change-network = Не удалось изменить сетевое подключение.
 could-not-join-wifi = Не удалось подключиться к сети Wi-Fi.
+could-not-connect-bluetooth = Не удалось подключиться к устройству Bluetooth.
+could-not-disconnect-bluetooth = Не удалось отключить устройство Bluetooth.
+could-not-pair-bluetooth = Не удалось выполнить сопряжение с устройством Bluetooth.
