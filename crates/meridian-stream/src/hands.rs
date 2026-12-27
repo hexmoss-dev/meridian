@@ -451,6 +451,16 @@ impl Hands {
     }
 
     fn keep_look(&mut self, id: u64, look: &Look, handle: &QueueHandle<Self>) -> io::Result<()> {
+        let expected = usize::from(look.width)
+            .checked_mul(usize::from(look.height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "pointer look overflow"))?;
+        if look.width == 0 || look.height == 0 || look.pixels.len() != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid pointer look dimensions",
+            ));
+        }
         let fd = memfd_create("pointer look", MemfdFlags::CLOEXEC)?;
         let mut file = File::from(fd);
         file.write_all(&look.pixels)?;

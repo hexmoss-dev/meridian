@@ -130,6 +130,11 @@ pub struct ToPc {
 }
 
 impl ToPc {
+    #[cfg(test)]
+    pub(crate) fn for_test(sender: Sender<Message>, link: Link) -> Self {
+        Self { sender, link }
+    }
+
     /// # Errors
     /// When the thread listening to the PC is gone.
     pub fn send(&self, message: Message) -> Result<(), mpsc::SendError<Message>> {

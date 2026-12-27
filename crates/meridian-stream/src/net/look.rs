@@ -91,7 +91,7 @@ fn unpack(packed: &[u8], expected: usize) -> Option<Vec<u8>> {
 /// Puts a look together from its parts as they arrive.
 #[derive(Debug, Default)]
 pub struct Gathering {
-    current: Option<u64>,
+    current: Option<(u64, u16, u16)>,
     bytes: Vec<u8>,
 }
 
@@ -105,14 +105,15 @@ impl Gathering {
         last: bool,
         bytes: &[u8],
     ) -> Option<(u64, Look)> {
-        if self.current != Some(look) {
-            self.bytes.clear();
-            self.current = Some(look);
-        }
-        if width > MAX_SIDE || height > MAX_SIDE {
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
             self.bytes.clear();
             self.current = None;
             return None;
+        }
+        let key = (look, width, height);
+        if self.current != Some(key) {
+            self.bytes.clear();
+            self.current = Some(key);
         }
         let expected = usize::from(width) * usize::from(height) * PIXEL;
         // Packed, a picture comes to at most a run for each of its pixels.

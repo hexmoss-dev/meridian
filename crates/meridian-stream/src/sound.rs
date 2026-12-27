@@ -12,10 +12,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     fs,
-    io::Cursor,
+    io::{self, Cursor, Read as _, Write as _},
     net::{SocketAddr, UdpSocket},
     os::fd::OwnedFd,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc, Mutex, PoisonError,
@@ -71,6 +71,8 @@ const MAX_ENCODED: usize = 600;
 const STRIDE: i32 = 8;
 /// Packets made up for when none came, before what comes after is simply next.
 const MAX_MADE_UP: u32 = 4;
+/// Upper bound on saved default sink JSON metadata on disk.
+const MAX_DEFAULT_SINK_BYTES: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SoundError {
@@ -95,6 +97,57 @@ fn format() -> Vec<u8> {
 
 fn kept_default() -> Option<PathBuf> {
     Some(meridian_dirs::runtime_dir()?.join("meridian-stream-default-sink"))
+}
+
+fn write_default_sink(path: &Path, value: &str) -> io::Result<()> {
+    use rustix::fs::{Mode, OFlags};
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent directory"))?;
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|err| io::Error::other(err.to_string()))?;
+    let temp = parent.join(format!(
+        ".meridian-stream-default-sink.{:016x}.tmp",
+        u64::from_ne_bytes(nonce)
+    ));
+    let fd = rustix::fs::open(
+        &temp,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let mut file = fs::File::from(fd);
+    let result = file
+        .write_all(value.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn read_default_sink(path: &Path) -> Option<String> {
+    use rustix::fs::{Mode, OFlags};
+
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = fs::File::from(fd);
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_DEFAULT_SINK_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_DEFAULT_SINK_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// A packet of sound on its way, with the one before for a loss to be made up
@@ -414,7 +467,7 @@ impl Defaults {
     fn take(&mut self) {
         if !self.ours {
             if let (Some(path), Some(was)) = (kept_default(), &self.was)
-                && let Err(error) = fs::write(&path, was)
+                && let Err(error) = write_default_sink(&path, was)
             {
                 tracing::warn!(
                     "cannot keep the default sink in {}: {error}",
@@ -422,7 +475,7 @@ impl Defaults {
                 );
             }
         } else if self.was.is_none() {
-            self.was = kept_default().and_then(|path| fs::read_to_string(path).ok());
+            self.was = kept_default().and_then(|path| read_default_sink(&path));
         }
         if let Some((metadata, _)) = &self.metadata {
             let value = format!("{{\"name\":\"{SINK}\"}}");
@@ -602,6 +655,18 @@ fn pcm_chunk(bytes: &[u8], offset: u32, size: u32) -> &[u8] {
     &bytes[start..start.saturating_add(size as usize).min(bytes.len())]
 }
 
+fn push_stereo_held(held: &mut VecDeque<f32>, bytes: &[u8]) {
+    let samples = bytes.as_chunks::<{ size_of::<f32>() }>().0;
+    for pair in samples.as_chunks::<CHANNELS>().0 {
+        while held.len() + CHANNELS > MAX_HELD {
+            held.pop_front();
+            held.pop_front();
+        }
+        held.push_back(f32::from_le_bytes(pair[0]));
+        held.push_back(f32::from_le_bytes(pair[1]));
+    }
+}
+
 fn sink_stream(
     core: &CoreRc,
     heard: Arc<Heard>,
@@ -644,18 +709,9 @@ fn sink_stream(
             let Some(bytes) = data.data() else {
                 return;
             };
-            let samples = pcm_chunk(bytes, offset, size)
-                .as_chunks::<{ size_of::<f32>() }>()
-                .0
-                .iter()
-                .map(|&sample| f32::from_le_bytes(sample));
+            let chunk = pcm_chunk(bytes, offset, size);
             if let Ok(mut held) = heard.samples.try_lock() {
-                for sample in samples {
-                    if held.len() == MAX_HELD {
-                        held.pop_front();
-                    }
-                    held.push_back(sample);
-                }
+                push_stereo_held(&mut held, chunk);
                 drop(held);
                 encoder.unpark();
             }
@@ -679,6 +735,7 @@ pub struct Speakers {
     next: Option<u32>,
     told: pipewire::channel::Sender<ToSpeakers>,
     resting: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 enum ToSpeakers {
@@ -689,6 +746,9 @@ enum ToSpeakers {
 impl Drop for Speakers {
     fn drop(&mut self) {
         let _ = self.told.send(ToSpeakers::Stop);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -703,7 +763,7 @@ impl Speakers {
         let resting = Arc::new(AtomicBool::new(false));
         let (told, telling) = pipewire::channel::channel();
         let (played, rests) = (Arc::clone(&playout), Arc::clone(&resting));
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("speakers".to_owned())
             .spawn(move || {
                 if let Err(error) = run_speakers(played, rests, telling) {
@@ -716,6 +776,7 @@ impl Speakers {
             next: None,
             told,
             resting,
+            thread: Some(thread),
         })
     }
 

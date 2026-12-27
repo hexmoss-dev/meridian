@@ -123,3 +123,38 @@ fn unpack_rejects_trailing_remainder_bytes() {
     packed.push(0xFF);
     assert_eq!(unpack(&packed, PIXEL), None);
 }
+
+#[test]
+fn zero_dimensions_interleaved_ids_and_trailing_bytes_are_rejected() {
+    let mut gathering = Gathering::default();
+    assert_eq!(gathering.take(1, (0, 0), (0, 0), true, &[]), None);
+    assert_eq!(gathering.take(1, (2, 0), (0, 0), true, &[]), None);
+    assert_eq!(gathering.take(1, (0, 2), (0, 0), true, &[]), None);
+
+    // Trailing leftover bytes past 6-byte run records must be rejected.
+    assert_eq!(unpack(&[1, 0, 1, 2, 3, 4, 0xaa], 4), None);
+
+    // A partial transmission from look 1 followed by a complete look 2 must
+    // reset instead of concatenating mismatched fragments.
+    let look_two = Look {
+        width: 1,
+        height: 1,
+        hotspot: (0, 0),
+        pixels: vec![10, 20, 30, 40],
+    };
+    let packed_two = pack(&look_two.pixels);
+    assert_eq!(
+        gathering.take(111, (2, 2), (0, 0), false, &[1, 0, 9, 9, 9, 9]),
+        None
+    );
+    assert_eq!(
+        gathering.take(
+            look_two.id(),
+            (look_two.width, look_two.height),
+            look_two.hotspot,
+            true,
+            &packed_two,
+        ),
+        Some((look_two.id(), look_two))
+    );
+}

@@ -58,6 +58,8 @@ const STOPS_AGAIN: u8 = 2;
 /// Bounds unsent helper event bytes during backpressure before tearing down a
 /// wedged connection (8,192 eight-byte frames).
 const MAX_HELPER_OUT_BYTES: usize = 64 * 1024;
+/// Maximum concurrent virtual gamepads created on the host per session.
+const MAX_MIRRORS: usize = 16;
 
 fn describe(number: u8, device: &Device) -> Option<PadDescription> {
     let keys: Vec<u16> = device.supported_keys()?.iter().map(|key| key.0).collect();
@@ -94,7 +96,19 @@ fn describe(number: u8, device: &Device) -> Option<PadDescription> {
 pub struct RumbleTold {
     sent: SyncSender<Rumble>,
     resend: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
     wake: OwnedFd,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for RumbleTold {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = rustix::io::write(&self.wake, &1_u64.to_ne_bytes());
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl RumbleTold {
@@ -118,33 +132,49 @@ impl RumbleTold {
 /// # Errors
 /// When the thread cannot be started.
 pub fn follow(link: Link, taken: Arc<AtomicBool>, said: ToPc) -> io::Result<RumbleTold> {
+    follow_in(PathBuf::from(INPUT_DIRECTORY), link, taken, said)
+}
+
+fn follow_in(
+    input_dir: PathBuf,
+    link: Link,
+    taken: Arc<AtomicBool>,
+    said: ToPc,
+) -> io::Result<RumbleTold> {
     let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
     let (sent, rumbles) = mpsc::sync_channel(MAX_RUMBLES_WAITING);
     let resend = Arc::new(AtomicBool::new(false));
-    let told = RumbleTold {
-        sent,
-        resend: Arc::clone(&resend),
-        wake: wake.try_clone()?,
-    };
-    thread::Builder::new()
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread_resend = Arc::clone(&resend);
+    let thread_wake = wake.try_clone()?;
+    let thread = thread::Builder::new()
         .name("gamepads".to_owned())
         .spawn(move || {
             let mut following = Following {
+                input_dir,
                 link,
                 taken,
                 said,
                 open: HashMap::new(),
                 next: 0,
                 rumbles,
-                resend,
-                wake,
+                resend: thread_resend,
+                stop: thread_stop,
+                wake: thread_wake,
                 rumbling: Rumbling::default(),
             };
             if let Err(error) = following.run() {
                 tracing::warn!("gamepads here stay here: {error}");
             }
         })?;
-    Ok(told)
+    Ok(RumbleTold {
+        sent,
+        resend,
+        stop,
+        wake,
+        thread: Some(thread),
+    })
 }
 
 #[derive(Default)]
@@ -185,6 +215,7 @@ impl Rumbling {
 }
 
 struct Following {
+    input_dir: PathBuf,
     link: Link,
     taken: Arc<AtomicBool>,
     said: ToPc,
@@ -192,8 +223,15 @@ struct Following {
     next: u8,
     rumbles: Receiver<Rumble>,
     resend: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
     wake: OwnedFd,
     rumbling: Rumbling,
+}
+
+fn next_unused_id<V>(open: &HashMap<u8, V>, start: u8) -> Option<u8> {
+    (0..=u8::MAX)
+        .map(|offset| start.wrapping_add(offset))
+        .find(|id| !open.contains_key(id))
 }
 
 impl Following {
@@ -205,15 +243,17 @@ impl Following {
         if !is_event_node || self.open.values().any(|(open, ..)| open == path) {
             return;
         }
+        let Some(number) = next_unused_id(&self.open, self.next) else {
+            return;
+        };
         let Ok(device) = Device::open(path) else {
             return;
         };
-        if let Some(description) = describe(self.next, &device)
+        if let Some(description) = describe(number, &device)
             && device.set_nonblocking(true).is_ok()
         {
             tracing::info!("telling the PC of {}", description.name);
-            let number = self.next;
-            self.next = self.next.wrapping_add(1);
+            self.next = number.wrapping_add(1);
             let _ = self.said.send(Message::PadAdded(description.clone()));
             self.open
                 .insert(number, (path.to_owned(), device, description));
@@ -284,17 +324,17 @@ impl Following {
             inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?;
         inotify::add_watch(
             &watching,
-            INPUT_DIRECTORY,
+            &self.input_dir,
             // Created before udev has given anyone leave to read it.
             inotify::WatchFlags::CREATE | inotify::WatchFlags::ATTRIB,
         )?;
-        if let Ok(entries) = fs::read_dir(INPUT_DIRECTORY) {
+        if let Ok(entries) = fs::read_dir(&self.input_dir) {
             for entry in entries.flatten() {
                 self.look_at(&entry.path());
             }
         }
         let mut names = [std::mem::MaybeUninit::uninit(); 4096];
-        loop {
+        while !self.stop.load(Ordering::Acquire) {
             let numbers: Vec<u8> = self.open.keys().copied().collect();
             let mut fds = vec![
                 PollFd::new(&watching, PollFlags::IN),
@@ -313,6 +353,9 @@ impl Following {
             match poll(&mut fds, None) {
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(error) => return Err(error),
+            }
+            if self.stop.load(Ordering::Acquire) {
+                return Ok(());
             }
             let ready: Vec<u8> = numbers
                 .iter()
@@ -333,11 +376,13 @@ impl Following {
                 let mut reader = inotify::Reader::new(&watching, &mut names);
                 while let Ok(event) = reader.next() {
                     if let Some(name) = event.file_name().and_then(|name| name.to_str().ok()) {
-                        self.look_at(&Path::new(INPUT_DIRECTORY).join(name));
+                        let path = self.input_dir.join(name);
+                        self.look_at(&path);
                     }
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -664,6 +709,13 @@ pub struct Mirrors {
 
 impl Mirrors {
     pub fn add(&mut self, description: &PadDescription) {
+        if !self.pads.contains_key(&description.pad) && self.pads.len() >= MAX_MIRRORS {
+            tracing::warn!(
+                "refusing gamepad {}: at limit of {MAX_MIRRORS} concurrent pads",
+                description.name
+            );
+            return;
+        }
         match Mirror::made(description) {
             Ok(mirror) => {
                 tracing::info!("{} is on the PC now", description.name);
