@@ -77,6 +77,9 @@ impl Replay {
         if !self.started {
             self.started = true;
             self.newest = number;
+            let first_word = number / 64;
+            let zeros = usize::try_from(first_word.min(words - 1)).unwrap_or(0);
+            self.seen.resize(zeros, 0);
             self.seen.push_back(1 << (number % 64));
             return true;
         }
@@ -129,7 +132,19 @@ impl Channel {
     /// # Errors
     /// When `plain` does not fit a message.
     pub fn seal(&self, plain: &[u8], out: &mut Vec<u8>) -> Result<(), snow::Error> {
-        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        let number = loop {
+            let current = self.next.load(Ordering::Relaxed);
+            if current == u64::MAX {
+                return Err(snow::Error::State(snow::error::StateProblem::Exhausted));
+            }
+            if self
+                .next
+                .compare_exchange_weak(current, current + 1, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                break current;
+            }
+        };
         out.extend_from_slice(&number.to_le_bytes());
         let start = out.len();
         out.resize(start + plain.len() + TAG, 0);

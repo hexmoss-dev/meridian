@@ -73,3 +73,36 @@ fn a_handshake_with_the_wrong_code_fails() {
     let b = handshake(PAIRING, &two, Some(&[2; 32]), false).unwrap();
     assert!(talk(a, b).is_err());
 }
+
+#[test]
+fn first_packet_across_word_boundary_still_accepts_earlier_packets_in_window() {
+    let mut replay = Replay::default();
+    assert!(replay.accept(64));
+    assert!(
+        replay.accept(63),
+        "packet 63 is within REPLAY_WINDOW of first packet 64"
+    );
+
+    let mut far = Replay::default();
+    assert!(far.accept(4096));
+    assert!(
+        far.accept(64),
+        "packet 64 is within REPLAY_WINDOW of first packet 4096"
+    );
+    assert!(!far.accept(0), "packet 0 is outside REPLAY_WINDOW of 4096");
+}
+
+#[test]
+fn seal_refuses_nonce_wrap_at_u64_max() {
+    let (a, _b) = test_channels();
+    a.next.store(u64::MAX, Ordering::Relaxed);
+    let mut out = Vec::new();
+    let err = a
+        .seal(b"payload", &mut out)
+        .expect_err("nonce exhaustion at u64::MAX must fail");
+    assert!(matches!(
+        err,
+        snow::Error::State(snow::error::StateProblem::Exhausted)
+    ));
+    assert_eq!(a.next.load(Ordering::Relaxed), u64::MAX);
+}

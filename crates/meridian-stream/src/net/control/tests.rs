@@ -191,3 +191,33 @@ fn bulk_queue_is_bounded_by_count_and_bytes() {
     assert!(received.len() < MAX_BULK);
     assert!(received.len() * encoded_len <= MAX_BULK_BYTES);
 }
+
+#[test]
+fn close_drops_queued_bulk_and_waiting_messages_and_delivers_bye_after_in_flight_ack() {
+    let (mut a, mut b) = (Control::default(), Control::default());
+    let now = Instant::now();
+    a.send(&Message::PointerHeld(true));
+    a.send(&Message::EncodeTook(5));
+    a.send(&Message::ShowShape(9));
+
+    // Put PointerHeld(true) in flight without acknowledging it yet.
+    let in_flight = a.due(now).expect("in-flight packet");
+    a.close("replaced".to_owned());
+
+    let mut received = Vec::new();
+    if let Some(msg) = b.heard(&in_flight) {
+        received.push(msg);
+    }
+    if let Some(ack) = b.due(now) {
+        a.heard(&ack);
+    }
+    received.extend(drain_all(&mut a, &mut b));
+    assert_eq!(
+        received,
+        vec![
+            Message::PointerHeld(true),
+            Message::Bye("replaced".to_owned()),
+        ]
+    );
+    assert!(a.is_settled());
+}
