@@ -132,12 +132,15 @@ impl Requests<ZwlrVirtualPointerV1> for VirtualPointer {
                     return;
                 }
                 let span = self.span(state).to_f64();
-                let at = Point::from((
-                    span.loc.x + span.size.w * f64::from(x) / f64::from(x_extent),
-                    span.loc.y + span.size.h * f64::from(y) / f64::from(y_extent),
-                ));
+                let at = clamp_to_bounds(
+                    span,
+                    Point::from((
+                        span.loc.x + span.size.w * f64::from(x) / f64::from(x_extent),
+                        span.loc.y + span.size.h * f64::from(y) / f64::from(y_extent),
+                    )),
+                );
                 state.pointer_device_used();
-                state.pointer_moved(at, InputTime::from_millis(time));
+                state.pointer_moved_absolute(at, InputTime::from_millis(time));
             }
             Request::Button {
                 time,

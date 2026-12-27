@@ -32,6 +32,8 @@ use crate::{
 
 const VERSION: u32 = 1;
 const NORMALIZED: f64 = 65535.0;
+// Caps per-client tablet seat bindings so a client cannot amplify tool broadcasts.
+const MAX_TABLET_SEATS_PER_CLIENT: usize = 8;
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, ZwpTabletManagerV2, _>(VERSION, ManagerGlobal);
@@ -360,6 +362,14 @@ struct CursorOf(Tool);
 impl State {
     fn tablet_seat_bound(&mut self, display: &DisplayHandle, seat: &ZwpTabletSeatV2) {
         let tablets = &mut self.tablets;
+        let count = tablets
+            .seats
+            .iter()
+            .filter(|existing| existing.id().same_client_as(&seat.id()))
+            .count();
+        if count >= MAX_TABLET_SEATS_PER_CLIENT {
+            return;
+        }
         tablets.seats.push(seat.clone());
         for present in &mut tablets.tablets {
             present
@@ -699,7 +709,7 @@ impl State {
             return;
         }
         let Some(surface) = surface else {
-            self.shell.cursor.set(CursorImage::Hidden);
+            self.set_cursor_image(CursorImage::Hidden);
             return;
         };
         let taken = give_role(&surface, Role::ToolCursor).is_ok();
@@ -727,7 +737,7 @@ impl State {
             return;
         }
         cursor::set_hotspot(&surface, hotspot);
-        self.shell.cursor.set(CursorImage::Surface(surface));
+        self.set_cursor_image(CursorImage::Surface(surface));
     }
 }
 

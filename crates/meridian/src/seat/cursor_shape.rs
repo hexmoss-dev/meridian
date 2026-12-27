@@ -114,7 +114,7 @@ impl Requests<WpCursorShapeDeviceV1> for Device {
                 if let Ok(tool) = tool.upgrade()
                     && state.tool_cursor_allowed(&tool, serial)
                 {
-                    state.shell.cursor.set(image);
+                    state.set_cursor_image(image);
                 }
             }
         }
