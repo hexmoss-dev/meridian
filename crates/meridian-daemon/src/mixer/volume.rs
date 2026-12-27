@@ -189,6 +189,7 @@ pub(super) struct DeviceParamUpdates {
     pub(super) route: bool,
     pub(super) enum_profile: bool,
     pub(super) profile: bool,
+    pub(super) cleared: bool,
 }
 
 #[derive(Default)]
@@ -224,15 +225,40 @@ impl DeviceParams {
                 _ => {}
             }
         }
-        let apply = |slot: &mut Option<ParamInfoFlags>, next: Option<ParamInfoFlags>| {
-            let changed = next != *slot;
-            *slot = next;
-            changed && next.is_some_and(|flags| flags.contains(ParamInfoFlags::READ))
-        };
+        let mut cleared = false;
+
+        let route_changed = route != self.route_flags;
+        self.route_flags = route;
+        let route_readable = route.is_some_and(|flags| flags.contains(ParamInfoFlags::READ));
+        if route_changed && !route_readable {
+            cleared |= !self.routes.is_empty();
+            self.routes.clear();
+            self.pending_routes.clear();
+            self.route_syncs.clear();
+        }
+
+        let enum_changed = enum_profile != self.enum_profile_flags;
+        self.enum_profile_flags = enum_profile;
+        let enum_readable = enum_profile.is_some_and(|flags| flags.contains(ParamInfoFlags::READ));
+        if enum_changed && !enum_readable {
+            cleared |= !self.profiles.is_empty();
+            self.profiles.clear();
+            self.pending_profiles.clear();
+            self.profile_syncs.clear();
+        }
+
+        let profile_changed = profile != self.profile_flags;
+        self.profile_flags = profile;
+        let profile_readable = profile.is_some_and(|flags| flags.contains(ParamInfoFlags::READ));
+        if profile_changed && !profile_readable {
+            cleared |= self.profile.take().is_some();
+        }
+
         DeviceParamUpdates {
-            route: apply(&mut self.route_flags, route),
-            enum_profile: apply(&mut self.enum_profile_flags, enum_profile),
-            profile: apply(&mut self.profile_flags, profile),
+            route: route_changed && route_readable,
+            enum_profile: enum_changed && enum_readable,
+            profile: profile_changed && profile_readable,
+            cleared,
         }
     }
 

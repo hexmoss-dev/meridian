@@ -39,3 +39,20 @@ fn accumulate_chunk_respects_offset_and_bounds() {
     assert_eq!(tail.1, 1);
     assert!((level(tail) - 1.0).abs() < 1e-9);
 }
+
+#[test]
+fn accumulate_chunk_and_level_ignore_non_finite_samples() {
+    let mut bytes = Vec::new();
+    for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5_f32] {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    let heard = accumulate_chunk((0.0, 0), &bytes, 0, bytes.len() as u32);
+    assert_eq!(heard.1, 1);
+    let value = level(heard);
+    assert!(
+        value.is_finite() && (0.0..=1.0).contains(&value) && value > 0.5,
+        "expected finite audible level from 0.5 sample, got {value}"
+    );
+    assert_eq!(level((f64::NAN, 1)), 0.0);
+    assert_eq!(level((f64::INFINITY, 1)), 0.0);
+}

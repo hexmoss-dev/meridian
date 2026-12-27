@@ -27,6 +27,9 @@ const MAX_NAME_BYTES: usize = 255;
 const MAX_THEMES: usize = 64;
 // Bounds index.theme reads so an oversized file cannot exhaust memory.
 const MAX_INDEX_BYTES: usize = 64 * 1024;
+// Bounds acceptable PCM/Vorbis sample rates before building a PipeWire stream.
+const MIN_SAMPLE_RATE: u32 = 8_000;
+const MAX_SAMPLE_RATE: u32 = 384_000;
 // Caps sound files read into memory for decoding (covers 10s of uncompressed 192 kHz stereo).
 const MAX_DECODE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -240,7 +243,13 @@ pub fn decode(file: &Path) -> Option<Clip> {
         decode_vorbis(bytes)
     };
     match decoded {
-        Ok(clip) if clip.rate > 0 && clip.channels > 0 => Some(clip),
+        Ok(clip)
+            if (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&clip.rate)
+                && clip.channels > 0
+                && !clip.samples.is_empty() =>
+        {
+            Some(clip)
+        }
         Ok(_) => {
             tracing::warn!("{} holds no sound", file.display());
             None
@@ -249,6 +258,14 @@ pub fn decode(file: &Path) -> Option<Clip> {
             tracing::warn!("cannot play {}: {error}", file.display());
             None
         }
+    }
+}
+
+fn sanitize_sample(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -262,7 +279,7 @@ fn decode_vorbis(bytes: Vec<u8>) -> Result<Clip, Box<dyn std::error::Error>> {
         && let Some(packet) =
             reader.read_dec_packet_generic::<lewton::samples::InterleavedSamples<f32>>()?
     {
-        samples.extend(packet.samples);
+        samples.extend(packet.samples.into_iter().map(sanitize_sample));
     }
     samples.truncate(most);
     Ok(two_channels(rate, channels, samples))
@@ -277,6 +294,7 @@ fn decode_wav(bytes: Vec<u8>) -> Result<Clip, Box<dyn std::error::Error>> {
         hound::SampleFormat::Float => reader
             .samples::<f32>()
             .take(most)
+            .map(|sample| sample.map(sanitize_sample))
             .collect::<Result<Vec<_>, _>>()?,
         hound::SampleFormat::Int => {
             // The header's own word, which may say anything.
@@ -288,7 +306,7 @@ fn decode_wav(bytes: Vec<u8>) -> Result<Clip, Box<dyn std::error::Error>> {
             reader
                 .samples::<i32>()
                 .take(most)
-                .map(|sample| sample.map(|sample| sample as f32 / full))
+                .map(|sample| sample.map(|sample| sanitize_sample(sample as f32 / full)))
                 .collect::<Result<Vec<_>, _>>()?
         }
     };

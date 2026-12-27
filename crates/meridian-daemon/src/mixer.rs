@@ -378,10 +378,21 @@ impl Mixer {
 
     fn set_default(&self, key: &str, name: &str) {
         if let Some((metadata, _)) = &self.graph.borrow().metadata {
-            let value = serde_json::json!({ "name": name }).to_string();
-            metadata.set_property(0, key, Some("Spa:String:JSON"), Some(&value));
+            match default_metadata_value(name) {
+                Some((kind, value)) => metadata.set_property(0, key, Some(kind), Some(&value)),
+                None => metadata.set_property(0, key, None, None),
+            }
         }
     }
+}
+
+fn default_metadata_value(name: &str) -> Option<(&'static str, String)> {
+    (!name.is_empty()).then(|| {
+        (
+            "Spa:String:JSON",
+            serde_json::json!({ "name": name }).to_string(),
+        )
+    })
 }
 
 /// The PipeWire connection, for streams of the daemon's own.

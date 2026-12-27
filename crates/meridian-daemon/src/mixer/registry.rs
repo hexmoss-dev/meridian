@@ -229,6 +229,52 @@ fn follow_client(proxy: &Client, id: u32, graph: Weak<RefCell<Graph>>) -> Client
         .register()
 }
 
+fn sync_device_params(
+    graph: &mut Graph,
+    id: u32,
+    params: impl IntoIterator<Item = (ParamType, pipewire::spa::param::ParamInfoFlags)>,
+) {
+    let Some(device) = graph.devices.get_mut(&id) else {
+        return;
+    };
+    let updates = device.params.take_changed_params(params);
+    if updates.cleared {
+        graph.changed.post();
+    }
+    if updates.route {
+        device
+            .proxy
+            .enum_params(0, Some(ParamType::Route), 0, u32::MAX);
+    }
+    if updates.enum_profile {
+        device
+            .proxy
+            .enum_params(0, Some(ParamType::EnumProfile), 0, u32::MAX);
+    }
+    if updates.profile {
+        device
+            .proxy
+            .enum_params(0, Some(ParamType::Profile), 0, u32::MAX);
+    }
+    if (updates.route || updates.enum_profile)
+        && let Some(core) = graph.core.clone()
+        && let Ok(sync) = core.sync(0)
+    {
+        if updates.route {
+            device.params.queue_enum(ParamType::Route, sync);
+            graph
+                .pending_syncs
+                .push((sync, PendingSync::DeviceEnum(id, ParamType::Route)));
+        }
+        if updates.enum_profile {
+            device.params.queue_enum(ParamType::EnumProfile, sync);
+            graph
+                .pending_syncs
+                .push((sync, PendingSync::DeviceEnum(id, ParamType::EnumProfile)));
+        }
+    }
+}
+
 fn follow_device(proxy: &Device, id: u32, graph: Weak<RefCell<Graph>>) -> DeviceListener {
     let informed = graph.clone();
     proxy
@@ -252,48 +298,14 @@ fn follow_device(proxy: &Device, id: u32, graph: Weak<RefCell<Graph>>) -> Device
                     graph.changed.post();
                 }
             }
-            if !mask.contains(DeviceChangeMask::PARAMS) {
-                return;
-            }
-            let Some(device) = graph.devices.get_mut(&id) else {
-                return;
-            };
-            let updates = device.params.take_changed_params(
-                info.params()
-                    .iter()
-                    .map(|param| (param.id(), param.flags())),
-            );
-            if updates.route {
-                device
-                    .proxy
-                    .enum_params(0, Some(ParamType::Route), 0, u32::MAX);
-            }
-            if updates.enum_profile {
-                device
-                    .proxy
-                    .enum_params(0, Some(ParamType::EnumProfile), 0, u32::MAX);
-            }
-            if updates.profile {
-                device
-                    .proxy
-                    .enum_params(0, Some(ParamType::Profile), 0, u32::MAX);
-            }
-            if (updates.route || updates.enum_profile)
-                && let Some(core) = graph.core.clone()
-                && let Ok(sync) = core.sync(0)
-            {
-                if updates.route {
-                    device.params.queue_enum(ParamType::Route, sync);
-                    graph
-                        .pending_syncs
-                        .push((sync, PendingSync::DeviceEnum(id, ParamType::Route)));
-                }
-                if updates.enum_profile {
-                    device.params.queue_enum(ParamType::EnumProfile, sync);
-                    graph
-                        .pending_syncs
-                        .push((sync, PendingSync::DeviceEnum(id, ParamType::EnumProfile)));
-                }
+            if mask.contains(DeviceChangeMask::PARAMS) {
+                sync_device_params(
+                    graph,
+                    id,
+                    info.params()
+                        .iter()
+                        .map(|param| (param.id(), param.flags())),
+                );
             }
         })
         .param(move |_seq, kind, _index, _next, pod| {
