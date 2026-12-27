@@ -146,6 +146,7 @@ fn cut_calls() -> Result<bool, SandboxError> {
         libc::SYS_read,
         libc::SYS_write,
         libc::SYS_close,
+        libc::SYS_ppoll,
         libc::SYS_mmap,
         libc::SYS_munmap,
         libc::SYS_mremap,
