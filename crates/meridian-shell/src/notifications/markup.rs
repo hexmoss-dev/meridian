@@ -163,6 +163,7 @@ pub(super) fn plain(markup: &str) -> (String, Vec<(Range<usize>, String)>) {
             open = Some((text.len(), unescaped));
         } else if tag == "</a>"
             && let Some((from, target)) = open.take()
+            && !target.is_empty()
         {
             links.push((from..text.len(), target));
         }
@@ -330,7 +331,7 @@ fn link_addresses(text: &str, out: &mut String, links: &mut Vec<String>) {
             .char_indices()
             .find(|&(at, character)| {
                 character.is_whitespace()
-                    || character == '"'
+                    || matches!(character, '"' | '\'' | '<' | '>')
                     || (character == '&' && !address[at..].starts_with("&amp;"))
             })
             .map_or(address.len(), |(at, _)| at);

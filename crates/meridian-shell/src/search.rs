@@ -148,19 +148,38 @@ impl Usage {
     }
 
     pub(crate) fn remember_started(&mut self, app: &DesktopEntry) {
-        let id = app.id();
+        self.record_start(app.id());
+        state::write(LAUNCHES, self);
+    }
+
+    fn record_start(&mut self, id: &str) {
         self.recent.retain(|kept| *kept != id);
         self.recent.insert(0, id.to_string());
         self.recent.truncate(RECENT_COUNT);
-        let starts = &mut self.starts;
-        *starts.entry(id.to_string()).or_default() += 1;
-        if starts.len() > USAGE_KEPT {
-            let mut counts: Vec<u32> = starts.values().copied().collect();
-            counts.sort_unstable();
-            let lowest_kept = counts[counts.len() - USAGE_KEPT];
-            starts.retain(|kept, count| *count >= lowest_kept || *kept == id);
+        *self.starts.entry(id.to_string()).or_default() += 1;
+        if self.starts.len() > USAGE_KEPT {
+            let mut entries: Vec<(String, u32)> = self
+                .starts
+                .iter()
+                .map(|(kept, &count)| (kept.clone(), count))
+                .collect();
+            entries.sort_by(|(left_id, left_count), (right_id, right_count)| {
+                (left_id.as_str() != id)
+                    .cmp(&(right_id.as_str() != id))
+                    .then_with(|| right_count.cmp(left_count))
+                    .then_with(|| self.recent_rank(left_id).cmp(&self.recent_rank(right_id)))
+                    .then_with(|| left_id.cmp(right_id))
+            });
+            entries.truncate(USAGE_KEPT);
+            self.starts = entries.into_iter().collect();
         }
-        state::write(LAUNCHES, self);
+    }
+
+    fn recent_rank(&self, id: &str) -> usize {
+        self.recent
+            .iter()
+            .position(|kept| kept == id)
+            .unwrap_or(usize::MAX)
     }
 
     #[cfg(test)]

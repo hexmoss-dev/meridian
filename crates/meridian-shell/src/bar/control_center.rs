@@ -308,6 +308,11 @@ impl Center {
         self.network.set_watching_strengths(false);
     }
 
+    pub(super) fn retain_outputs(&mut self, live: &[&str]) {
+        self.buttons
+            .retain(|name, _| live.iter().any(|shown| *shown == name));
+    }
+
     pub(super) fn showing_network(&self) -> bool {
         self.page == Page::Network
     }

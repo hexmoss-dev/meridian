@@ -533,9 +533,22 @@ fn is_trusted_dir(dir: &Path, euid: u32) -> bool {
         .is_ok_and(|meta| is_trusted_dir_metadata(meta.is_dir(), meta.uid(), meta.mode(), euid))
 }
 
+const EXTRA_LIBEXEC_DIRS: [&str; 2] = ["/usr/lib/meridian", "/usr/lib"];
+
 fn expected_keyboard_exes(
     env_override: Option<&std::ffi::OsStr>,
     libexec_dir: &Path,
+    current_exe: Option<&Path>,
+    euid: u32,
+) -> Vec<PathBuf> {
+    let extra_dirs = EXTRA_LIBEXEC_DIRS.map(Path::new);
+    expected_keyboard_exes_in(env_override, libexec_dir, &extra_dirs, current_exe, euid)
+}
+
+fn expected_keyboard_exes_in(
+    env_override: Option<&std::ffi::OsStr>,
+    libexec_dir: &Path,
+    extra_dirs: &[&Path],
     current_exe: Option<&Path>,
     euid: u32,
 ) -> Vec<PathBuf> {
@@ -543,14 +556,26 @@ fn expected_keyboard_exes(
         return std::fs::canonicalize(override_path).into_iter().collect();
     }
     let mut expected = Vec::new();
+    let mut push_candidate = |path: PathBuf| {
+        if !expected.contains(&path) {
+            expected.push(path);
+        }
+    };
     if let Ok(path) = std::fs::canonicalize(libexec_dir.join(KEYBOARD_NAME)) {
-        expected.push(path);
+        push_candidate(path);
+    }
+    for dir in extra_dirs {
+        if is_trusted_dir(dir, euid)
+            && let Ok(path) = std::fs::canonicalize(dir.join(KEYBOARD_NAME))
+        {
+            push_candidate(path);
+        }
     }
     if let Some(dir) = current_exe.and_then(Path::parent)
         && is_trusted_dir(dir, euid)
         && let Ok(path) = std::fs::canonicalize(dir.join(KEYBOARD_NAME))
     {
-        expected.push(path);
+        push_candidate(path);
     }
     expected
 }

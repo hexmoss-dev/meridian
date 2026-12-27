@@ -182,6 +182,9 @@ pub enum Banner {
     Hidden(bool),
 }
 
+// Bounds non-critical expire_timeout values so apps cannot pin banners indefinitely.
+const MAX_BANNER_TIMEOUT_MS: u64 = 60_000;
+
 impl Notice {
     fn of(notification: &Notification) -> Self {
         let (markup, links) = markup_of(&notification.body);
@@ -209,7 +212,9 @@ impl Notice {
                 u64::try_from(notification.timeout)
                     .ok()
                     .filter(|&msec| msec > 0)
-                    .map_or(Stay::Usual, |msec| Stay::For(Duration::from_millis(msec)))
+                    .map_or(Stay::Usual, |msec| {
+                        Stay::For(Duration::from_millis(msec.min(MAX_BANNER_TIMEOUT_MS)))
+                    })
             },
             reply: notification
                 .actions
