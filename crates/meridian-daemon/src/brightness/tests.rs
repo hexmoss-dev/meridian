@@ -166,3 +166,117 @@ fn next_scan_delay_disarms_when_settled_and_schedules_retries() {
         "elapsed given_up entry must not underflow"
     );
 }
+
+#[test]
+fn backlight_queue_serializes_writes_and_coalesces_to_latest_value() {
+    use std::{
+        cell::{Cell, RefCell},
+        collections::VecDeque,
+        future::Future,
+        pin::Pin,
+        rc::Rc,
+        task::{Context, Poll, Waker},
+    };
+
+    #[derive(Default)]
+    struct Gate {
+        released: Cell<bool>,
+        waker: RefCell<Option<Waker>>,
+    }
+
+    impl Gate {
+        fn release(&self) {
+            self.released.set(true);
+            if let Some(waker) = self.waker.borrow_mut().take() {
+                waker.wake();
+            }
+        }
+    }
+
+    struct WaitGate(Rc<Gate>);
+
+    impl Future for WaitGate {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.0.released.get() {
+                Poll::Ready(())
+            } else {
+                *self.0.waker.borrow_mut() = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let queue = Rc::new(super::BacklightQueue::default());
+    let started = Rc::new(RefCell::new(Vec::<u32>::new()));
+    let finished = Rc::new(RefCell::new(Vec::<u32>::new()));
+    let active = Rc::new(Cell::new(0_usize));
+    let max_active = Rc::new(Cell::new(0_usize));
+    let settled = Rc::new(Cell::new(0_usize));
+    let gates: Rc<RefCell<VecDeque<Rc<Gate>>>> = Rc::default();
+
+    let submit = |value: u32, level: f64| {
+        let started = Rc::clone(&started);
+        let finished = Rc::clone(&finished);
+        let active = Rc::clone(&active);
+        let max_active = Rc::clone(&max_active);
+        let gates = Rc::clone(&gates);
+        let settled = Rc::clone(&settled);
+        super::submit_backlight_write(
+            &queue,
+            value,
+            level,
+            move |target| {
+                let started = Rc::clone(&started);
+                let finished = Rc::clone(&finished);
+                let active = Rc::clone(&active);
+                let max_active = Rc::clone(&max_active);
+                let gates = Rc::clone(&gates);
+                async move {
+                    let gate = Rc::new(Gate::default());
+                    gates.borrow_mut().push_back(Rc::clone(&gate));
+                    let now = active.get() + 1;
+                    active.set(now);
+                    max_active.set(max_active.get().max(now));
+                    started.borrow_mut().push(target);
+                    WaitGate(gate).await;
+                    active.set(active.get() - 1);
+                    finished.borrow_mut().push(target);
+                }
+            },
+            move || {
+                settled.set(settled.get() + 1);
+            },
+        );
+    };
+
+    submit(10, 0.1);
+    running.settle().expect("start first write");
+    assert!(queue.is_busy());
+    assert_eq!(*started.borrow(), vec![10]);
+
+    submit(40, 0.4);
+    submit(80, 0.8);
+    running.settle().expect("coalesce pending writes");
+    assert_eq!(
+        *started.borrow(),
+        vec![10],
+        "only one backlight write may be in flight at a time"
+    );
+    assert_eq!(max_active.get(), 1);
+
+    let gate_first = gates.borrow_mut().pop_front().expect("first gate");
+    gate_first.release();
+    running.settle().expect("advance to coalesced write");
+    assert_eq!(*started.borrow(), vec![10, 80]);
+    assert!(queue.is_busy());
+    assert_eq!(settled.get(), 0);
+
+    let gate_second = gates.borrow_mut().pop_front().expect("second gate");
+    gate_second.release();
+    running.settle().expect("drain queue");
+    assert!(!queue.is_busy());
+    assert_eq!(*finished.borrow(), vec![10, 80]);
+    assert_eq!(settled.get(), 1);
+}

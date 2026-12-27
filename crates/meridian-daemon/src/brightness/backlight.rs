@@ -128,7 +128,7 @@ pub(super) fn watch(shared: &Rc<Shared>) -> Option<Source> {
         if let Some(shared) = shared.upgrade() {
             // With no level on its way, it was not set from here: the
             // firmware's own keys, or another program.
-            let elsewhere = shared.setting.get() == 0;
+            let elsewhere = !shared.backlight_queue.is_busy();
             if shared.refresh()
                 && elsewhere
                 && let Some(backlight) = shared.backlight()

@@ -122,6 +122,65 @@ pub struct Brightness {
     _shared: Rc<Shared>,
 }
 
+#[derive(Default)]
+struct BacklightQueue {
+    busy: Cell<bool>,
+    pending: Cell<Option<(u32, f64)>>,
+}
+
+impl BacklightQueue {
+    fn is_busy(&self) -> bool {
+        self.busy.get()
+    }
+
+    fn submit(&self, value: u32, level: f64) -> Option<u32> {
+        if self.busy.get() {
+            self.pending.set(Some((value, level)));
+            None
+        } else {
+            self.busy.set(true);
+            Some(value)
+        }
+    }
+
+    fn next_or_finish(&self) -> Option<u32> {
+        if let Some((value, _)) = self.pending.take() {
+            Some(value)
+        } else {
+            self.busy.set(false);
+            None
+        }
+    }
+}
+
+fn submit_backlight_write<F, Fut>(
+    queue: &Rc<BacklightQueue>,
+    value: u32,
+    level: f64,
+    write: F,
+    on_settled: impl FnOnce() + 'static,
+) where
+    F: Fn(u32) -> Fut + 'static,
+    Fut: std::future::Future<Output = ()> + 'static,
+{
+    let Some(initial) = queue.submit(value, level) else {
+        return;
+    };
+    let queue = Rc::clone(queue);
+    meridian_loop::spawn(async move {
+        let mut current = initial;
+        loop {
+            write(current).await;
+            if let Some(next) = queue.next_or_finish() {
+                current = next;
+            } else {
+                on_settled();
+                return;
+            }
+        }
+    });
+}
+
 struct Shared {
     outbox: Outbox,
     told: Arc<Mutex<ReportedState>>,
@@ -133,7 +192,7 @@ struct Shared {
     /// which that value rounds and is told as while the backlight stays
     /// there, so that a level is told back as it was asked for.
     set_to: Cell<Option<(u32, f64)>>,
-    setting: Cell<u32>,
+    backlight_queue: Rc<BacklightQueue>,
     /// How many times the main display's brightness was set otherwise than
     /// by the light, and the level last set so.
     set_by_hand: Cell<(u32, f64)>,
@@ -169,7 +228,7 @@ impl Brightness {
             backlight,
             value: Cell::new(value),
             set_to: Cell::default(),
-            setting: Cell::default(),
+            backlight_queue: Rc::default(),
             set_by_hand: Cell::default(),
             watch: RefCell::default(),
             displays: RefCell::new(Store::desktop().get::<Displays>()),
@@ -381,7 +440,7 @@ impl Shared {
     /// backlight while logind has not answered, so that steps add up, else
     /// what it has.
     fn stepped_from(&self, name: &str) -> f64 {
-        if self.setting.get() > 0
+        if self.backlight_queue.is_busy()
             && self
                 .backlight()
                 .is_some_and(|backlight| backlight.connector == name)
@@ -396,7 +455,7 @@ impl Shared {
     }
 
     fn step(self: &Rc<Self>, display: Option<String>, step: f64, answer: Answer<fdo::Result<f64>>) {
-        if self.setting.get() == 0 {
+        if !self.backlight_queue.is_busy() {
             self.refresh();
         }
         let displays = self.displays();
@@ -491,37 +550,46 @@ impl Shared {
             .round()
             .clamp(1.0, f64::from(backlight.max)) as u32;
         self.set_to.set(Some((value, level)));
-        self.setting.set(self.setting.get() + 1);
         let name = backlight.name.clone();
         let system = self.system.clone();
         let shared = Rc::downgrade(self);
-        meridian_loop::spawn(async move {
-            let reply = match system {
-                Some(system) => system
-                    .call_method(
-                        Some("org.freedesktop.login1"),
-                        "/org/freedesktop/login1/session/auto",
-                        Some("org.freedesktop.login1.Session"),
-                        "SetBrightness",
-                        &("backlight", name.as_str(), value),
-                    )
-                    .await
-                    .map(drop),
-                None => Err(zbus::Error::Failure("no system bus".to_owned())),
-            };
-            if let Err(error) = reply {
-                tracing::warn!("logind did not set the brightness: {error}");
-            }
-            // Told even when the backlight did not move, as a level that
-            // rounds to the same value or was refused: whoever set it, and
-            // the displays set along with it, hear how it went.
-            if let Some(shared) = shared.upgrade() {
-                shared.setting.set(shared.setting.get() - 1);
-                if !shared.refresh() {
+        submit_backlight_write(
+            &self.backlight_queue,
+            value,
+            level,
+            move |target| {
+                let name = name.clone();
+                let system = system.clone();
+                async move {
+                    let reply = match system {
+                        Some(system) => system
+                            .call_method(
+                                Some("org.freedesktop.login1"),
+                                "/org/freedesktop/login1/session/auto",
+                                Some("org.freedesktop.login1.Session"),
+                                "SetBrightness",
+                                &("backlight", name.as_str(), target),
+                            )
+                            .await
+                            .map(drop),
+                        None => Err(zbus::Error::Failure("no system bus".to_owned())),
+                    };
+                    if let Err(error) = reply {
+                        tracing::warn!("logind did not set the brightness: {error}");
+                    }
+                }
+            },
+            move || {
+                // Told even when the backlight did not move, as a level that
+                // rounds to the same value or was refused: whoever set it, and
+                // the displays set along with it, hear how it went.
+                if let Some(shared) = shared.upgrade()
+                    && !shared.refresh()
+                {
                     shared.announce();
                 }
-            }
-        });
+            },
+        );
     }
 
     fn refresh(self: &Rc<Self>) -> bool {
