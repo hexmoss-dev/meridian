@@ -132,7 +132,8 @@ fn scan_pending_edits(steps: &[Step], scale: f64, resources: Option<Arc<Shared>>
             | Step::Gauge(_)
             | Step::Tint(_)
             | Step::Damage { .. }
-            | Step::Present { .. } => {}
+            | Step::Present { .. }
+            | Step::TooLarge => {}
             Step::Bytes(bytes) => {
                 // One that cannot be read ends the client as it is applied.
                 for edit in Decoder::new(bytes).map_while(Result::ok) {

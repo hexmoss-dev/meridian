@@ -195,7 +195,7 @@ impl Painted {
         let handle = queue.handle();
         let compositor: WlCompositor = globals.bind(&handle, 4..=6, ()).expect("wl_compositor");
         let manager: MeridianCanvasManagerV1 = globals
-            .bind(&handle, 1..=14, ())
+            .bind(&handle, 1..=16, ())
             .expect("meridian_canvas_manager_v1");
         let shm: WlShm = globals.bind(&handle, 1..=1, ()).expect("wl_shm");
         let output: WlOutput = globals.bind(&handle, 1..=4, ()).expect("an output");
@@ -264,6 +264,14 @@ impl Painted {
     /// An image of `pixels`, argb8888 rows `width` wide, made under
     /// `handle`.
     pub fn image(&mut self, handle: u32, pixels: &[u32], width: u32) -> MeridianCanvasImageV1 {
+        let image = self.try_image(handle, pixels, width);
+        self.roundtrip();
+        image
+    }
+
+    /// Sends `create_image` and attempts a roundtrip without asserting the
+    /// client stayed connected.
+    pub fn try_image(&mut self, handle: u32, pixels: &[u32], width: u32) -> MeridianCanvasImageV1 {
         let height = u32::try_from(pixels.len()).expect("few pixels") / width;
         let mut file = tempfile::tempfile().expect("a file for the pixels");
         for pixel in pixels {
@@ -278,7 +286,27 @@ impl Painted {
             pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &handle_q, ());
         pool.destroy();
         let image = self.manager.create_image(handle, &buffer, &handle_q, ());
-        self.roundtrip();
+        let _ = self.queue.roundtrip(&mut self.told);
+        image
+    }
+
+    /// Sends `create_image_slot` and attempts a roundtrip without asserting
+    /// the client stayed connected.
+    pub fn try_image_slot(&mut self, handle: u32) -> MeridianCanvasImageV1 {
+        let image = self
+            .manager
+            .create_image_slot(handle, &self.queue.handle(), ());
+        let _ = self.queue.roundtrip(&mut self.told);
+        image
+    }
+
+    /// Sends `capture_output` and attempts a roundtrip without asserting the
+    /// client stayed connected.
+    pub fn try_capture_output(&mut self, handle: u32) -> MeridianCanvasImageV1 {
+        let image = self
+            .manager
+            .capture_output(handle, &self.output, 0, &self.queue.handle(), ());
+        let _ = self.queue.roundtrip(&mut self.told);
         image
     }
 

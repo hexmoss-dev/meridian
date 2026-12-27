@@ -381,3 +381,6 @@ pub mod presentation_time {
         wayland_scanner::generate_server_code!("protocols/presentation-time.xml");
     }
 }
+
+#[cfg(test)]
+mod tests;

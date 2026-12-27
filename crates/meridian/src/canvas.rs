@@ -79,6 +79,7 @@ enum Step {
         acquire: Option<SyncPoint>,
         release: Option<Release>,
     },
+    TooLarge,
     End,
 }
 
@@ -114,17 +115,51 @@ impl Cacheable for Edits {
     }
 
     fn merge_into(self, into: &mut Self) {
+        let resets = self
+            .0
+            .iter()
+            .any(|step| matches!(step, Step::Start { .. } | Step::End));
         let had_bytes = self.0.iter().any(|step| matches!(step, Step::Bytes(_)));
-        let merged_size = match (into.1, self.1) {
-            (_, ScannedSize::Changed(size))
-            | (ScannedSize::Changed(size), ScannedSize::Unchanged) => ScannedSize::Changed(size),
-            (_, ScannedSize::Unchanged) => ScannedSize::Unchanged,
-            (_, ScannedSize::Unscanned) if had_bytes => ScannedSize::Unscanned,
-            (prev, ScannedSize::Unscanned) => prev,
+        let into_had_bytes = into.0.iter().any(|step| matches!(step, Step::Bytes(_)));
+        let mut merged_size = if resets {
+            ScannedSize::Unscanned
+        } else {
+            match (into.1, self.1) {
+                (_, ScannedSize::Changed(size))
+                | (ScannedSize::Changed(size), ScannedSize::Unchanged) => {
+                    ScannedSize::Changed(size)
+                }
+                (ScannedSize::Unscanned, ScannedSize::Unchanged) if into_had_bytes => {
+                    ScannedSize::Unscanned
+                }
+                (_, ScannedSize::Unchanged) => ScannedSize::Unchanged,
+                (_, ScannedSize::Unscanned) if had_bytes => ScannedSize::Unscanned,
+                (prev, ScannedSize::Unscanned) => prev,
+            }
         };
+        let mut total_bytes = into.bytes();
+        let mut overflowed = into.0.iter().any(|step| matches!(step, Step::TooLarge));
         for step in self.0 {
+            if overflowed {
+                break;
+            }
             match step {
-                Step::Bytes(bytes) => into.push(bytes),
+                Step::Bytes(bytes) => {
+                    let next_bytes = total_bytes.saturating_add(bytes.len());
+                    if next_bytes > meridian_canvas::limits::EDIT_BYTES {
+                        into.0.push(Step::TooLarge);
+                        merged_size = ScannedSize::Unscanned;
+                        overflowed = true;
+                    } else {
+                        total_bytes = next_bytes;
+                        into.push(bytes);
+                    }
+                }
+                Step::TooLarge => {
+                    into.0.push(Step::TooLarge);
+                    merged_size = ScannedSize::Unscanned;
+                    overflowed = true;
+                }
                 step => into.0.push(step),
             }
         }
@@ -331,6 +366,18 @@ pub fn committed(states: &SurfaceData, now: Instant, animations: Animations) -> 
                         .present_slot(slot, source, held, damage);
                 }
             }
+            Step::TooLarge => {
+                if let Some(canvas) = canvas.as_ref() {
+                    canvas.object.post_error(
+                        meridian_canvas_v1::Error::TooLarge,
+                        format!(
+                            "a commit's edits are longer than {} bytes",
+                            meridian_canvas::limits::EDIT_BYTES
+                        ),
+                    );
+                }
+                break;
+            }
             Step::End => *canvas = None,
         }
     }
@@ -434,7 +481,8 @@ pub fn pending_content(states: &SurfaceData) -> Option<bool> {
             | Step::Gauge(_)
             | Step::Tint(_)
             | Step::Damage { .. }
-            | Step::Present { .. } => was,
+            | Step::Present { .. }
+            | Step::TooLarge => was,
         })
 }
 
@@ -629,3 +677,6 @@ impl Fenced for SlotRelease {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

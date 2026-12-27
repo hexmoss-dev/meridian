@@ -2471,3 +2471,31 @@ fn already_shown_canvas_holds_commit_until_newly_added_icons_are_ready() {
         "expected commit hold for uncached icon on already-shown canvas:\n{lines}"
     );
 }
+
+#[test]
+fn duplicate_image_and_slot_handles_end_client_cleanly() {
+    let session = Session::start();
+    let pixels = [0xFF_FF_00_00_u32; 4 * 4];
+
+    let mut painted = Painted::at_top_left(session.connect(), (64, 64));
+    let _first = painted.image(1, &pixels, 4);
+    let _duplicate = painted.try_image(1, &pixels, 4);
+    let error = painted.error().expect("duplicate create_image error");
+    assert!(error.contains("image 1 exists"), "{error}");
+
+    let mut painted = Painted::at_top_left(session.connect(), (64, 64));
+    let _slot = painted.create_image_slot(10);
+    painted.roundtrip();
+    let _duplicate = painted.try_image_slot(10);
+    let error = painted.error().expect("duplicate create_image_slot error");
+    assert!(error.contains("image 10 exists"), "{error}");
+
+    let mut painted = Painted::at_top_left(session.connect(), (64, 64));
+    let _first = painted.image(2, &pixels, 4);
+    let _duplicate = painted.try_capture_output(2);
+    let error = painted.error().expect("duplicate capture_output error");
+    assert!(error.contains("image 2 exists"), "{error}");
+
+    let mut healthy = Painted::at_top_left(session.connect(), (64, 64));
+    healthy.roundtrip();
+}
