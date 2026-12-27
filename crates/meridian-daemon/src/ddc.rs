@@ -43,9 +43,18 @@ pub trait Channel {
 pub struct Found {
     /// The connector's name, as the compositor names outputs: DP-1.
     pub connector: String,
+    /// The sysfs `status` path paired with this exact `cardN-<connector>` entry.
+    pub status_path: PathBuf,
     /// To be tried in turn: which one reaches the display depends on the
     /// driver and the cable.
     pub devices: Vec<PathBuf>,
+}
+
+fn card_index(prefix: &str) -> u32 {
+    prefix
+        .strip_prefix("card")
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .unwrap_or(u32::MAX)
 }
 
 /// The displays plugged into connectors under `drm` (/sys/class/drm) that
@@ -54,31 +63,40 @@ pub fn find(drm: &Path, dev: &Path) -> Vec<Found> {
     let Ok(entries) = fs::read_dir(drm) else {
         return Vec::new();
     };
-    let mut found: Vec<Found> = entries
+    let mut found: Vec<(u32, String, Found)> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let (_, connector) = name.split_once('-')?;
+            let (card, connector) = name.split_once('-')?;
             if connector.starts_with("Writeback") || meridian_displays::is_built_in(connector) {
                 return None;
             }
             let path = entry.path();
-            let status = fs::read_to_string(path.join("status")).ok()?;
-            if status.trim() != "connected" {
-                return None;
-            }
             let devices: Vec<PathBuf> = buses_of(&path)
                 .into_iter()
                 .map(|bus| dev.join(bus))
                 .collect();
-            (!devices.is_empty()).then(|| Found {
+            if devices.is_empty() {
+                return None;
+            }
+            let candidate = Found {
                 connector: connector.to_owned(),
+                status_path: path.join("status"),
                 devices,
-            })
+            };
+            let status = fs::read_to_string(&candidate.status_path).ok()?;
+            (status.trim() == "connected").then_some((card_index(card), name, candidate))
         })
         .collect();
-    found.sort_by(|a, b| a.connector.cmp(&b.connector));
-    found
+    found.sort_by(|a, b| {
+        a.2.connector
+            .cmp(&b.2.connector)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let mut unique: Vec<Found> = found.into_iter().map(|(_, _, entry)| entry).collect();
+    unique.dedup_by(|a, b| a.connector == b.connector);
+    unique
 }
 
 fn buses_of(connector: &Path) -> Vec<String> {

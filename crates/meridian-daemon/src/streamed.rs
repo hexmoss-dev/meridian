@@ -7,6 +7,7 @@ use std::{
     collections::HashMap,
     pin::pin,
     rc::{Rc, Weak},
+    time::Duration,
 };
 
 use futures_util::{StreamExt, stream};
@@ -20,10 +21,21 @@ const NAME: &str = "org.hexmoss.meridian.StreamDisplay";
 const PATH: &str = "/org/hexmoss/meridian/StreamDisplay";
 const INTERFACE: &str = "org.hexmoss.meridian.StreamDisplay";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+// Bounds D-Bus calls to StreamDisplay so a wedged peer cannot stall reads or writes forever.
+const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct WriteQueue {
+    pending: Option<f64>,
+    running: bool,
+    task: Option<Task>,
+}
 
 pub struct Streamed {
     connection: Connection,
     following: RefCell<Option<Task>>,
+    reader: RefCell<Option<Task>>,
+    writer: Rc<RefCell<WriteQueue>>,
     shown: RefCell<Option<(String, f64)>>,
     changed: Box<dyn Fn()>,
 }
@@ -40,6 +52,8 @@ impl Streamed {
         let streamed = Rc::new(Self {
             connection: connection.clone(),
             following: RefCell::default(),
+            reader: RefCell::default(),
+            writer: Rc::default(),
             shown: RefCell::default(),
             changed: Box::new(changed),
         });
@@ -55,6 +69,10 @@ impl Streamed {
 
     /// Sets the display named `name`, if it is the one shown; whether it was.
     pub fn set(&self, name: &str, level: f64) -> bool {
+        if !level.is_finite() {
+            return false;
+        }
+        let level = level.clamp(0.0, 1.0);
         {
             let mut shown = self.shown.borrow_mut();
             match shown.as_mut() {
@@ -62,22 +80,20 @@ impl Streamed {
                 _ => return false,
             }
         }
-        let connection = self.connection.clone();
-        meridian_loop::spawn(async move {
-            let set = connection
-                .call_method(
-                    Some(NAME),
-                    PATH,
-                    Some(INTERFACE),
-                    "SetBrightness",
-                    &(level,),
-                )
-                .await;
-            if let Err(error) = set {
-                tracing::warn!("the streamed display's brightness was not set: {error}");
-            }
-        });
+        let mut writer = self.writer.borrow_mut();
+        writer.pending = Some(level);
+        if !writer.running {
+            writer.running = true;
+            let connection = self.connection.clone();
+            let queue = Rc::clone(&self.writer);
+            writer.task = Some(Task::start(drain_writes(connection, queue)));
+        }
         true
+    }
+
+    fn start_read(self: &Rc<Self>) {
+        let task = Task::start(read(self.connection.clone(), Rc::downgrade(self)));
+        self.reader.replace(Some(task));
     }
 
     fn told(&self, changed: &HashMap<String, OwnedValue>) {
@@ -103,8 +119,43 @@ impl Streamed {
     }
 
     fn gone(&self) {
+        self.reader.borrow_mut().take();
+        {
+            let mut writer = self.writer.borrow_mut();
+            writer.pending = None;
+            writer.running = false;
+            writer.task = None;
+        }
         if self.shown.take().is_some() {
             (self.changed)();
+        }
+    }
+}
+
+async fn drain_writes(connection: Connection, queue: Rc<RefCell<WriteQueue>>) {
+    loop {
+        let next = {
+            let mut writer = queue.borrow_mut();
+            let Some(level) = writer.pending.take() else {
+                writer.running = false;
+                writer.task = None;
+                return;
+            };
+            level
+        };
+        let set = meridian_loop::within(
+            CALL_TIMEOUT,
+            connection.call_method(Some(NAME), PATH, Some(INTERFACE), "SetBrightness", &(next,)),
+        )
+        .await;
+        match set {
+            Some(Ok(_)) => {}
+            Some(Err(error)) => {
+                tracing::warn!("the streamed display's brightness was not set: {error}");
+            }
+            None => {
+                tracing::warn!("setting the streamed display's brightness timed out");
+            }
         }
     }
 }
@@ -114,7 +165,8 @@ fn display(properties: &HashMap<String, OwnedValue>) -> Option<String> {
 }
 
 fn brightness(properties: &HashMap<String, OwnedValue>) -> Option<f64> {
-    f64::try_from(properties.get("Brightness")?).ok()
+    let value = f64::try_from(properties.get("Brightness")?).ok()?;
+    value.is_finite().then(|| value.clamp(0.0, 1.0))
 }
 
 async fn follow(connection: Connection, streamed: Weak<Streamed>) {
@@ -149,8 +201,10 @@ async fn hear(connection: &Connection, streamed: &Weak<Streamed>) -> zbus::Resul
             Some(Event::There(args.new_owner().is_some()))
         });
     let mut heard = pin!(stream::select(told, owners));
-    if bus.name_has_owner(BusName::try_from(NAME)?).await? {
-        read(connection, streamed).await;
+    if bus.name_has_owner(BusName::try_from(NAME)?).await?
+        && let Some(streamed) = streamed.upgrade()
+    {
+        streamed.start_read();
     }
     while let Some(heard) = heard.next().await {
         let Some(streamed) = streamed.upgrade() else {
@@ -158,22 +212,33 @@ async fn hear(connection: &Connection, streamed: &Weak<Streamed>) -> zbus::Resul
         };
         match heard {
             Event::Told(changed) => streamed.told(&changed),
-            Event::There(true) => read(connection, &Rc::downgrade(&streamed)).await,
+            Event::There(true) => streamed.start_read(),
             Event::There(false) => streamed.gone(),
         }
     }
     Ok(())
 }
 
-async fn read(connection: &Connection, streamed: &Weak<Streamed>) {
-    let all = connection
-        .call_method(Some(NAME), PATH, Some(PROPERTIES), "GetAll", &(INTERFACE,))
-        .await
-        .and_then(|reply| reply.body().deserialize::<HashMap<String, OwnedValue>>());
-    let all = match all {
-        Ok(all) => all,
-        Err(error) => {
+async fn read(connection: Connection, streamed: Weak<Streamed>) {
+    let reply = meridian_loop::within(
+        CALL_TIMEOUT,
+        connection.call_method(Some(NAME), PATH, Some(PROPERTIES), "GetAll", &(INTERFACE,)),
+    )
+    .await;
+    let all = match reply {
+        Some(Ok(reply)) => match reply.body().deserialize::<HashMap<String, OwnedValue>>() {
+            Ok(all) => all,
+            Err(error) => {
+                tracing::warn!("the streamed display cannot be read: {error}");
+                return;
+            }
+        },
+        Some(Err(error)) => {
             tracing::warn!("the streamed display cannot be read: {error}");
+            return;
+        }
+        None => {
+            tracing::warn!("reading the streamed display timed out");
             return;
         }
     };
@@ -185,3 +250,6 @@ async fn read(connection: &Connection, streamed: &Weak<Streamed>) {
         (streamed.changed)();
     }
 }
+
+#[cfg(test)]
+mod tests;

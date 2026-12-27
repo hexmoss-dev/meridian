@@ -62,6 +62,12 @@ impl HelperClient {
         if response.ok
             && let (Some(current), Some(max)) = (response.current, response.max)
         {
+            if max == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DDC helper reported zero max brightness",
+                ));
+            }
             Ok(Some((current, max)))
         } else {
             Err(response.into_io_error())
@@ -81,6 +87,12 @@ impl BrightnessIo for HelperClient {
         if response.ok
             && let (Some(current), Some(max)) = (response.current, response.max)
         {
+            if max == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DDC helper reported zero max brightness",
+                ));
+            }
             Ok((current, max))
         } else {
             Err(response.into_io_error())
@@ -191,7 +203,11 @@ impl<C: BrightnessIo> External<C> {
     }
 
     pub fn level(&self) -> f64 {
-        f64::from(self.value.get()) / f64::from(self.max.get())
+        let max = self.max.get();
+        if max == 0 {
+            return 0.0;
+        }
+        (f64::from(self.value.get()) / f64::from(max)).clamp(0.0, 1.0)
     }
 
     fn just_set(&self) -> bool {

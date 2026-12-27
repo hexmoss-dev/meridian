@@ -92,26 +92,6 @@ fn status_is_connected(status_path: &Path) -> bool {
     fs::read_to_string(status_path).is_ok_and(|status| status.trim() == "connected")
 }
 
-fn connector_status_path(drm: &Path, connector: &str) -> Option<PathBuf> {
-    let entries = fs::read_dir(drm).ok()?;
-    for entry in entries.filter_map(Result::ok) {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Some((_, found)) = name.split_once('-') else {
-            continue;
-        };
-        if found != connector {
-            continue;
-        }
-        let status = entry.path().join("status");
-        if status_is_connected(&status) {
-            return Some(status);
-        }
-    }
-    None
-}
-
 impl BusBackend for SysfsBackend {
     type Device = ddc::Device;
 
@@ -119,8 +99,7 @@ impl BusBackend for SysfsBackend {
         let found = ddc::find(&self.drm, &self.dev)
             .into_iter()
             .find(|display| display.connector == connector)?;
-        let status = connector_status_path(&self.drm, connector)?;
-        Some((status, found.devices))
+        Some((found.status_path, found.devices))
     }
 
     fn is_connected(&self, status_path: &Path) -> bool {
