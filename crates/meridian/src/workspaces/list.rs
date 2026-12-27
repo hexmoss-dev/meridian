@@ -389,6 +389,17 @@ impl Requests<ExtWorkspaceGroupHandleV1> for GroupData {
         _data_init: &mut DataInit<'_, State>,
     ) {
     }
+
+    fn destroyed(
+        &self,
+        state: &mut State,
+        _client: ClientId,
+        resource: &ExtWorkspaceGroupHandleV1,
+    ) {
+        for manager in &mut state.workspace_list.managers {
+            manager.groups.retain(|group| group.resource != *resource);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -424,3 +435,6 @@ impl Requests<ExtWorkspaceHandleV1> for HandleData {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

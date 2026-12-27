@@ -263,6 +263,9 @@ impl State {
     }
 
     pub(crate) fn take_autostart_on_map(&mut self, id: WindowId) -> Option<StartupWindowMode> {
+        if self.autostart.pending.is_empty() {
+            return None;
+        }
         let win_app_id = self.shell.window(id)?.app_id();
         let win_pid = self
             .shell

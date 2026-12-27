@@ -582,6 +582,12 @@ impl State {
             self.workspaces_detach(output);
         }
         self.clear_bar_reveal(output);
+        self.shell
+            .switcher
+            .take_if(|switcher| switcher.output == *output);
+        self.shell
+            .switcher_leaving
+            .take_if(|switcher| switcher.output == *output);
         self.shell.unlit.retain(|other| other != output);
         self.shell.panel_polarities.remove_output(&output.name());
         self.reconsider_accelerometer();
