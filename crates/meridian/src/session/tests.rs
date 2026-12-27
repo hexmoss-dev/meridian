@@ -210,6 +210,8 @@ fn rename_tracks_added_variables_for_unset_without_duplicates() {
             (DATA_DIRS.to_owned(), "/usr/share".to_owned()),
         ],
         accent_icons: AccentIcons::default(),
+        bus_address: None,
+        renamer: None,
     };
 
     session.record_renamed(&[
@@ -266,4 +268,53 @@ fn systemd_user_unit_dirs_includes_lib_systemd_user() {
         &[usr_dir, root.path().join("lib/systemd/user")],
         SSH_SOCKET
     ));
+}
+
+#[test]
+fn shell_actions_recovers_after_worker_channel_disconnects() {
+    let (sender, receiver) = mpsc::channel();
+    drop(receiver);
+    let mut actions = ShellActions {
+        address: Some("unix:path=/nonexistent/meridian-test-bus".to_owned()),
+        sender: Some(sender),
+        repeat: None,
+        search_handoff: None,
+    };
+
+    actions.activate("overview");
+
+    let active = actions
+        .sender
+        .as_ref()
+        .expect("disconnected worker must be replaced");
+    assert!(
+        active.send(("search", None)).is_ok(),
+        "ShellActions must recover with a live worker after channel disconnect"
+    );
+}
+
+#[test]
+fn desktop_session_rename_reuses_single_worker_and_recovers() {
+    let (dead_sender, receiver) = mpsc::channel();
+    drop(receiver);
+    let mut session = DesktopSession {
+        exported: Vec::new(),
+        accent_icons: AccentIcons::default(),
+        bus_address: Some("unix:path=/nonexistent/meridian-test-bus".to_owned()),
+        renamer: Some(dead_sender),
+    };
+
+    session.rename(&[("XCURSOR_THEME", "cursor-a".to_owned())]);
+    session.rename(&[("XCURSOR_THEME", "cursor-b".to_owned())]);
+
+    let active = session
+        .renamer
+        .as_ref()
+        .expect("rename must replace disconnected worker");
+    assert!(
+        active
+            .send(vec![("XCURSOR_SIZE".to_owned(), "24".to_owned())])
+            .is_ok(),
+        "DesktopSession::rename must serialize updates on a live worker channel"
+    );
 }

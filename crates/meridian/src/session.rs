@@ -55,6 +55,8 @@ const SSH_SOCKET: &str = "meridian-keyring-ssh.socket";
 pub struct DesktopSession {
     exported: Vec<(String, String)>,
     accent_icons: AccentIcons,
+    bus_address: Option<String>,
+    renamer: Option<mpsc::Sender<Vec<(String, String)>>>,
 }
 
 impl DesktopSession {
@@ -98,6 +100,8 @@ impl DesktopSession {
         let session = Self {
             exported,
             accent_icons: AccentIcons::default(),
+            bus_address: bus_address(environment, BusType::Session),
+            renamer: None,
         };
         let told = spawner.map(|spawner| spawner.start_session(&session.exported));
         if let Some(Err(error)) = &told {
@@ -124,11 +128,44 @@ impl DesktopSession {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.clone()))
             .collect();
-        std::thread::spawn(move || {
-            if let Some(bus) = session_bus() {
-                tell(&bus, &renamed);
+        if renamed.is_empty() {
+            return;
+        }
+        self.send_rename(renamed);
+    }
+
+    fn send_rename(&mut self, mut renamed: Vec<(String, String)>) {
+        if let Some(sender) = &self.renamer {
+            match sender.send(renamed) {
+                Ok(()) => return,
+                Err(mpsc::SendError(unsent)) => {
+                    self.renamer = None;
+                    renamed = unsent;
+                }
             }
-        });
+        }
+        let (sender, receiver) = mpsc::channel::<Vec<(String, String)>>();
+        let address = self.bus_address.clone();
+        let started = std::thread::Builder::new()
+            .name("session rename".to_owned())
+            .spawn(move || {
+                let mut connection: Option<Connection> = None;
+                for batch in receiver {
+                    if connection.is_none() {
+                        connection = bus(address.as_deref());
+                    }
+                    if let Some(bus) = &connection {
+                        tell(bus, &batch);
+                    }
+                }
+            });
+        match started {
+            Ok(_) => {
+                let _ = sender.send(renamed);
+                self.renamer = Some(sender);
+            }
+            Err(error) => warn!("cannot start renaming session environment: {error}"),
+        }
     }
 
     fn record_renamed(&mut self, named: &[(&str, String)]) {
@@ -200,28 +237,39 @@ impl ShellActions {
     }
 
     /// Tells the shell an action, with its parameter when it takes one.
-    pub fn activate_with(&mut self, action: &'static str, parameter: Option<OwnedValue>) {
-        if self.sender.is_none() {
-            let (sender, receiver) = mpsc::channel();
-            let address = self.address.clone();
-            let started = std::thread::Builder::new()
-                .name("shell actions".to_owned())
-                .spawn(move || {
-                    let Some(shell) = bus(address.as_deref()).and_then(|bus| shell(&bus)) else {
-                        return;
-                    };
-                    for (action, parameter) in receiver {
-                        activate(&shell, action, parameter);
-                    }
-                });
-            if let Err(error) = started {
-                warn!("cannot start telling the shell its actions: {error}");
-                return;
-            }
-            self.sender = Some(sender);
-        }
+    pub fn activate_with(&mut self, action: &'static str, mut parameter: Option<OwnedValue>) {
         if let Some(sender) = &self.sender {
-            let _ = sender.send((action, parameter));
+            match sender.send((action, parameter)) {
+                Ok(()) => return,
+                Err(mpsc::SendError((_, unsent))) => {
+                    self.sender = None;
+                    parameter = unsent;
+                }
+            }
+        }
+        let (sender, receiver) = mpsc::channel();
+        let address = self.address.clone();
+        let started = std::thread::Builder::new()
+            .name("shell actions".to_owned())
+            .spawn(move || {
+                let mut proxy: Option<zbus::blocking::Proxy<'static>> = None;
+                for (action, parameter) in receiver {
+                    if proxy.is_none() {
+                        proxy = bus(address.as_deref()).and_then(|bus| shell(&bus));
+                    }
+                    if let Some(shell) = &proxy
+                        && !activate(shell, action, parameter)
+                    {
+                        proxy = None;
+                    }
+                }
+            });
+        match started {
+            Ok(_) => {
+                let _ = sender.send((action, parameter));
+                self.sender = Some(sender);
+            }
+            Err(error) => warn!("cannot start telling the shell its actions: {error}"),
         }
     }
 }
@@ -237,7 +285,11 @@ fn shell(bus: &Connection) -> Option<zbus::blocking::Proxy<'static>> {
         .ok()
 }
 
-fn activate(shell: &zbus::blocking::Proxy<'_>, action: &str, parameter: Option<OwnedValue>) {
+fn activate(
+    shell: &zbus::blocking::Proxy<'_>,
+    action: &str,
+    parameter: Option<OwnedValue>,
+) -> bool {
     let arguments = (
         action,
         parameter.into_iter().collect::<Vec<_>>(),
@@ -248,7 +300,9 @@ fn activate(shell: &zbus::blocking::Proxy<'_>, action: &str, parameter: Option<O
         shell.call_with_flags::<_, _, ()>("Activate", MethodFlags::NoAutoStart.into(), &arguments)
     {
         debug!("the shell did not take {action}: {error}");
+        return !matches!(error, zbus::Error::InputOutput(_));
     }
+    true
 }
 
 #[derive(Clone, Copy)]
