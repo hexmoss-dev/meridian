@@ -8,11 +8,15 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use serde_json::{Map, Value};
 
 use super::Program;
 use crate::notify;
+
+// Upper bound on tracked applet notification IDs so unique IDs cannot grow
+// unboundedly when NotificationClosed signals are dropped or never sent.
+const MAX_TRACKED_NOTICES: usize = 256;
 
 thread_local! {
     static POSTED: Rc<Posted> = Rc::default();
@@ -62,7 +66,7 @@ pub fn post(program: &Rc<Program>, notice: &Map<String, Value>) {
         };
         match notify::post(notice).await {
             Ok(shown) => {
-                posted.told.borrow_mut().insert(shown, (program, id));
+                posted.record(shown, program, id);
             }
             Err(error) => tracing::warn!("{summary} was not posted: {error}"),
         }
@@ -70,6 +74,19 @@ pub fn post(program: &Rc<Program>, notice: &Map<String, Value>) {
 }
 
 impl Posted {
+    fn record(&self, shown: u32, program: Weak<Program>, id: String) {
+        let mut told = self.told.borrow_mut();
+        told.retain(|_, (of, given)| {
+            of.strong_count() > 0 && !(Weak::ptr_eq(of, &program) && given == &id)
+        });
+        if told.len() >= MAX_TRACKED_NOTICES
+            && let Some(&oldest) = told.keys().min()
+        {
+            told.remove(&oldest);
+        }
+        told.insert(shown, (program, id));
+    }
+
     fn earlier(&self, program: &Weak<Program>, id: &str) -> u32 {
         self.told
             .borrow()
@@ -79,12 +96,22 @@ impl Posted {
     }
 
     async fn hear(self: &Rc<Self>) {
+        self.hear_with(notify::follow).await;
+    }
+
+    async fn hear_with<F, Fut, S>(self: &Rc<Self>, follow: F)
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = zbus::Result<S>>,
+        S: Stream<Item = notify::Event> + 'static,
+    {
         if self.hearing.replace(true) {
             return;
         }
-        let heard = match notify::follow().await {
+        let heard = match follow().await {
             Ok(heard) => heard,
             Err(error) => {
+                self.hearing.set(false);
                 tracing::warn!("clicks on applets' notifications are not heard: {error}");
                 return;
             }
@@ -109,6 +136,12 @@ impl Posted {
                     notify::Event::Invoked(..) => {}
                 }
             }
+            if let Some(posted) = weak.upgrade() {
+                posted.hearing.set(false);
+            }
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

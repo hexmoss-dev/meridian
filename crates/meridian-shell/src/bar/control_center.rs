@@ -140,7 +140,7 @@ pub(super) enum Event {
     Custom(custom::CustomEvent),
     Notices(notices::NoticesEvent),
     Torch(torch::TorchEvent),
-    LightClaimFailed,
+    LightProbed(u64),
     OsdSlid(osd::Sets, f64, bool),
 }
 
@@ -186,7 +186,8 @@ pub(super) struct Center {
     slider_flush: Option<Timer>,
     key_sound: KeySoundPace,
     audio_queue: Option<CallQueue>,
-    asking_for_light: bool,
+    light_probe: LightProbe,
+    light_probe_gen: u64,
     key_volume: KeyStep,
     osd: Rc<Osd>,
     editing: editing::Editing,
@@ -272,7 +273,8 @@ impl Center {
             slider_flush: None,
             key_sound: KeySoundPace::default(),
             audio_queue: None,
-            asking_for_light: false,
+            light_probe: LightProbe::Unprobed,
+            light_probe_gen: 0,
             key_volume: KeyStep::default(),
             osd: {
                 let slid = sender.clone();
@@ -516,30 +518,20 @@ impl Bars {
         let Some(sensors) = self.center.services.sensors.clone() else {
             return;
         };
-        if !bus::owned(Some(&sensors)) {
-            self.center.asking_for_light = false;
+        let owned = bus::owned(Some(&sensors));
+        let has_ambient_light = bus::flag(Some(&sensors), "HasAmbientLight");
+        let LightAction::Probe(generation) = step_light_probe(
+            &mut self.center.light_probe,
+            &mut self.center.light_probe_gen,
+            owned,
+            has_ambient_light,
+        ) else {
             return;
-        }
-        let found = bus::flag(Some(&sensors), "HasAmbientLight");
-        if found != self.center.asking_for_light {
-            return;
-        }
-        self.center.asking_for_light = !found;
-        if found {
-            sensors.call("ReleaseLight", ());
-            return;
-        }
+        };
         let sender = self.sender.clone();
         meridian_loop::spawn(async move {
-            if let Err(error) = sensors.ask::<()>("ClaimLight", &()).await {
-                tracing::debug!("the light sensor was not claimed: {error}");
-                sender.send(Message::Center(Event::LightClaimFailed));
-                return;
-            }
-            if let Ok(has) = sensors.read("HasAmbientLight").await {
-                sensors.told("HasAmbientLight", has);
-                sender.send(Message::Center(Event::Changed));
-            }
+            probe_light_sensor(&sensors).await;
+            sender.send(Message::Center(Event::LightProbed(generation)));
         });
     }
 
@@ -566,6 +558,10 @@ impl Bars {
             Event::Connected(service, watched) => {
                 if service == Service::Audio {
                     self.center.audio_queue = Some(CallQueue::on(watched.connection().clone()));
+                }
+                if service == Service::Sensors {
+                    self.center.light_probe = LightProbe::Unprobed;
+                    self.center.light_probe_gen = self.center.light_probe_gen.wrapping_add(1);
                 }
                 *self.center.services.of(service) = Some(watched);
                 self.ask_for_light_sensor();
@@ -642,7 +638,10 @@ impl Bars {
             Event::Custom(heard) => self.custom_heard(heard),
             Event::Notices(heard) => self.notices_heard(heard),
             Event::Torch(heard) => return self.torch_heard(heard),
-            Event::LightClaimFailed => self.center.asking_for_light = false,
+            Event::LightProbed(generation) => {
+                finish_light_probe(&mut self.center.light_probe, generation);
+                self.center.place_auto_brightness();
+            }
             Event::OsdSlid(sets, value, held) => self.osd_slid(sets, value, held),
         }
         true
@@ -774,6 +773,63 @@ fn apply_page_turn(
     }
     *leaving = Some(previous);
     PageTurn::Fade(linger)
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum LightProbe {
+    #[default]
+    Unprobed,
+    Claiming(u64),
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LightAction {
+    None,
+    Probe(u64),
+}
+
+fn step_light_probe(
+    probe: &mut LightProbe,
+    generation: &mut u64,
+    owned: bool,
+    has_ambient_light: bool,
+) -> LightAction {
+    if !owned {
+        if *probe != LightProbe::Unprobed {
+            *generation = generation.wrapping_add(1);
+            *probe = LightProbe::Unprobed;
+        }
+        return LightAction::None;
+    }
+    if has_ambient_light {
+        *probe = LightProbe::Done;
+        return LightAction::None;
+    }
+    if *probe != LightProbe::Unprobed {
+        return LightAction::None;
+    }
+    *generation = generation.wrapping_add(1);
+    let current = *generation;
+    *probe = LightProbe::Claiming(current);
+    LightAction::Probe(current)
+}
+
+fn finish_light_probe(probe: &mut LightProbe, generation: u64) {
+    if *probe == LightProbe::Claiming(generation) {
+        *probe = LightProbe::Done;
+    }
+}
+
+async fn probe_light_sensor(sensors: &bus::Watched) {
+    if let Err(error) = sensors.ask::<()>("ClaimLight", &()).await {
+        tracing::debug!("the light sensor was not claimed: {error}");
+        return;
+    }
+    if let Ok(has) = sensors.read("HasAmbientLight").await {
+        sensors.told("HasAmbientLight", has);
+    }
+    sensors.call("ReleaseLight", ());
 }
 
 #[cfg(test)]

@@ -62,3 +62,102 @@ fn turning_to_same_page_is_unchanged() {
     assert_eq!(current, Page::Network);
     assert_eq!(leaving, Some(Page::Card));
 }
+
+#[test]
+fn light_probe_attempts_once_per_owner_and_resets_on_disconnect() {
+    let mut probe = LightProbe::Unprobed;
+    let mut generation = 0;
+
+    // First owned event triggers a single ClaimLight probe.
+    assert_eq!(
+        step_light_probe(&mut probe, &mut generation, true, false),
+        LightAction::Probe(1)
+    );
+    assert_eq!(probe, LightProbe::Claiming(1));
+
+    // Repeated Changed events while probing or after failure do not re-claim.
+    assert_eq!(
+        step_light_probe(&mut probe, &mut generation, true, false),
+        LightAction::None
+    );
+    finish_light_probe(&mut probe, 1);
+    assert_eq!(probe, LightProbe::Done);
+    assert_eq!(
+        step_light_probe(&mut probe, &mut generation, true, false),
+        LightAction::None
+    );
+
+    // Owner loss resets state so a restarted sensor proxy is probed once.
+    assert_eq!(
+        step_light_probe(&mut probe, &mut generation, false, false),
+        LightAction::None
+    );
+    assert_eq!(probe, LightProbe::Unprobed);
+    assert_eq!(
+        step_light_probe(&mut probe, &mut generation, true, false),
+        LightAction::Probe(3)
+    );
+    // Stale completion from an earlier generation does not mark the new probe done.
+    finish_light_probe(&mut probe, 1);
+    assert_eq!(probe, LightProbe::Claiming(3));
+    finish_light_probe(&mut probe, 3);
+    assert_eq!(probe, LightProbe::Done);
+}
+
+#[test]
+fn probe_light_sensor_releases_light_when_ambient_sensor_is_absent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(dir.path());
+    let introspection = r#"<interface name="net.hadess.SensorProxy">
+        <method name="ClaimLight"/>
+        <method name="ReleaseLight"/>
+        <property name="HasAmbientLight" type="b" access="read"/>
+    </interface>"#;
+    let service = meridian_testing::Service::builder("net.hadess.SensorProxy")
+        .object_with_properties(
+            "/net/hadess/SensorProxy",
+            introspection,
+            [("HasAmbientLight", meridian_testing::value(false))],
+            |call, _| match call.method.as_str() {
+                "ClaimLight" | "ReleaseLight" => Ok(meridian_testing::Reply::empty()),
+                other => Err((
+                    "org.freedesktop.DBus.Error.UnknownMethod".to_owned(),
+                    format!("unknown {other}"),
+                )),
+            },
+        )
+        .start(bus.address());
+
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let address = bus.address().to_owned();
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let finished = std::rc::Rc::clone(&done);
+    meridian_loop::spawn(async move {
+        let connection = zbus::connection::Builder::address(address.as_str())
+            .expect("bus address")
+            .build()
+            .await
+            .expect("bus connection");
+        let watched = meridian_loop::bus::watch(
+            &connection,
+            (
+                "net.hadess.SensorProxy",
+                "/net/hadess/SensorProxy",
+                "net.hadess.SensorProxy",
+            ),
+            false,
+            |_| {},
+        )
+        .await
+        .expect("watch sensors");
+        probe_light_sensor(&watched).await;
+        finished.set(true);
+    });
+    running.turn_until(|| done.get() && !service.calls_to("ReleaseLight").is_empty());
+    assert_eq!(service.calls_to("ClaimLight").len(), 1);
+    assert_eq!(
+        service.calls_to("ReleaseLight").len(),
+        1,
+        "ReleaseLight must be called even when HasAmbientLight is false"
+    );
+}

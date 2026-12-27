@@ -30,6 +30,9 @@ const CHUNK: usize = 64 * 1024;
 /// its newest settings and the newest value of each slider, which take
 /// the place of those before them.
 const MAX_WAITING: usize = 64;
+/// Per-process rate limit on applet-originated desktop notifications.
+const MAX_NOTICES_PER_WINDOW: usize = 5;
+const NOTICE_WINDOW: Duration = Duration::from_secs(10);
 
 thread_local! {
     static SHARED: RefCell<HashMap<PathBuf, Weak<Process>>> = RefCell::default();
@@ -56,6 +59,8 @@ pub(super) struct Process {
     /// Whether what it showed was cut since it started.
     cut: Cell<bool>,
     restart: RefCell<Option<meridian_loop::Source>>,
+    notice_times: RefCell<VecDeque<Instant>>,
+    notice_throttled: Cell<bool>,
     pub(super) held: Cell<bool>,
     pub(super) saved: Cell<Option<SystemTime>>,
 }
@@ -100,6 +105,8 @@ impl Process {
             bad_lines: Cell::new(0),
             cut: Cell::new(false),
             restart: RefCell::default(),
+            notice_times: RefCell::default(),
+            notice_throttled: Cell::new(false),
             held: Cell::new(false),
             saved: Cell::new(None),
         });
@@ -269,7 +276,15 @@ impl Process {
                         .into_iter()
                         .find(|program| meant_for(program))
                 {
-                    notice::post(&program, &notice);
+                    if allow_notice(&mut self.notice_times.borrow_mut(), Instant::now()) {
+                        self.notice_throttled.set(false);
+                        notice::post(&program, &notice);
+                    } else if !self.notice_throttled.replace(true) {
+                        tracing::warn!(
+                            "applet {} sent too many notifications; throttling",
+                            self.name
+                        );
+                    }
                 }
                 for program in self.instances() {
                     if meant_for(&program) && program.state.borrow_mut().merge(&update) {
@@ -523,4 +538,19 @@ impl<R: futures_util::AsyncRead + Unpin> Lines<R> {
             self.read.extend_from_slice(chunk);
         }
     }
+}
+
+pub(super) fn allow_notice(recent: &mut VecDeque<Instant>, now: Instant) -> bool {
+    while let Some(&front) = recent.front() {
+        if now.saturating_duration_since(front) >= NOTICE_WINDOW {
+            recent.pop_front();
+        } else {
+            break;
+        }
+    }
+    if recent.len() >= MAX_NOTICES_PER_WINDOW {
+        return false;
+    }
+    recent.push_back(now);
+    true
 }

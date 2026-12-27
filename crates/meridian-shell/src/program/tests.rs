@@ -222,3 +222,28 @@ fn a_stale_writer_error_does_not_clear_writing_for_a_restarted_process() {
     let _ = second.kill();
     let _ = zbus::block_on(second.status());
 }
+
+#[test]
+fn applet_notice_rate_limit_caps_bursts_and_recovers_after_window() {
+    use std::{
+        collections::VecDeque,
+        time::{Duration, Instant},
+    };
+
+    let mut recent = VecDeque::new();
+    let start = Instant::now();
+    for step in 0..5 {
+        assert!(
+            super::process::allow_notice(&mut recent, start + Duration::from_secs(step)),
+            "first 5 notices inside 10s window must be allowed"
+        );
+    }
+    assert!(
+        !super::process::allow_notice(&mut recent, start + Duration::from_secs(5)),
+        "6th notice inside 10s window must be throttled"
+    );
+    assert!(
+        super::process::allow_notice(&mut recent, start + Duration::from_secs(10)),
+        "notice after window expires must be allowed again"
+    );
+}
