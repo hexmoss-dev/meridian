@@ -279,6 +279,46 @@ fn an_input_method_deletes_round_the_selection_commits_and_composes() {
 }
 
 #[test]
+fn insert_and_delete_handle_active_ime_preedit() {
+    let mut typesetter = Typesetter::default();
+    let mut field = field("say hello", false);
+    field.anchor = 4;
+    field.caret = 4;
+    field.compose(Composed {
+        preedit: Some(preedit("ny", Some(2..2))),
+        ..Composed::default()
+    });
+    assert!(field.preedit.is_some());
+    field.insert("!");
+    assert!(
+        field.preedit.is_none(),
+        "direct insert must clear stale IME preedit"
+    );
+    assert_eq!(field.shown(), "say !hello");
+
+    let mut del_field = field_at("say hello", 4);
+    del_field.compose(Composed {
+        preedit: Some(preedit("ny", Some(2..2))),
+        ..Composed::default()
+    });
+    let struck = key(&mut del_field, Keysym::Delete, NONE, &mut typesetter);
+    assert_eq!(
+        struck,
+        Struck::Changed,
+        "Delete during preedit must not no-op"
+    );
+    assert_eq!(del_field.text.as_str(), "say ello");
+    assert!(del_field.preedit.is_none());
+}
+
+fn field_at(text: &str, caret: usize) -> super::Field {
+    let mut f = field(text, false);
+    f.anchor = caret;
+    f.caret = caret;
+    f
+}
+
+#[test]
 fn what_is_composed_in_a_secret_shows_as_dots_and_none_of_it_is_told() {
     let mut typesetter = Typesetter::default();
     let mut field = field("pw", true);

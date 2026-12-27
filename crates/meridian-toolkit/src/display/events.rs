@@ -65,7 +65,7 @@ impl Display {
         };
         if let Err(error) = result {
             tracing::warn!("cannot take the compositor's events: {error}");
-            if matches!(&error, DispatchError::Backend(backend) if connection_lost(backend)) {
+            if dispatch_lost(&error) {
                 self.lose();
             }
             return false;
@@ -131,6 +131,9 @@ impl Display {
             let Some(shared) = weak.upgrade() else {
                 return Poll::Ready(());
             };
+            if shared.lost.get() {
+                return Poll::Ready(());
+            }
             let polled = {
                 let mut heard = shared.heard.borrow_mut();
                 shared
@@ -138,9 +141,13 @@ impl Display {
                     .borrow_mut()
                     .poll_dispatch_pending(context, &mut heard)
             };
-            Self(shared).answer_events();
+            let display = Self(shared);
+            display.answer_events();
             if let Poll::Ready(Err(error)) = polled {
                 tracing::warn!("cannot take the compositor's events: {error}");
+                if dispatch_lost(&error) {
+                    display.lose();
+                }
                 return Poll::Ready(());
             }
             Poll::Pending
@@ -154,6 +161,9 @@ impl Display {
         };
         if let Err(error) = taken {
             tracing::warn!("cannot take the compositor's events: {error}");
+            if dispatch_lost(&error) {
+                self.lose();
+            }
         }
         self.answer_events();
     }
@@ -429,4 +439,8 @@ fn connection_lost(error: &WaylandError) -> bool {
                 | std::io::ErrorKind::NotConnected
         ),
     }
+}
+
+pub(super) fn dispatch_lost(error: &DispatchError) -> bool {
+    matches!(error, DispatchError::Backend(backend) if connection_lost(backend))
 }

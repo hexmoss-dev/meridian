@@ -287,6 +287,7 @@ impl Field {
     pub(crate) fn insert(&mut self, text: &str) {
         self.column = None;
         self.completing = None;
+        self.preedit = None;
         let selection = self.selection();
         self.text = self.text.replaced(selection.clone(), text);
         self.caret = selection.start + text.len();
@@ -298,7 +299,12 @@ impl Field {
     fn delete(&mut self, forward: bool, words: bool, typesetter: &mut Typesetter) -> Struck {
         let mut range = self.selection();
         if range.is_empty() {
-            let caret = self.to_shown(self.caret);
+            let caret = if forward {
+                self.composing()
+                    .map_or_else(|| self.to_shown(self.caret), |(at, len)| at + len)
+            } else {
+                self.to_shown(self.caret)
+            };
             let shown = self.shown().into_owned();
             let line = self.line(typesetter);
             let span = match (forward, words) {

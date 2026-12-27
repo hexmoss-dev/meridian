@@ -257,6 +257,46 @@ fn encodes_i420_rgb_and_rejects_short_or_tiled_frames() {
 }
 
 #[test]
+fn rejects_i420_stride_narrower_than_width() {
+    use meridian_media::live::{LiveEncoderConfig, supported_live_encoders};
+
+    let Some(&codec) = supported_live_encoders().first() else {
+        return;
+    };
+    let mut encoder = LiveVideoEncoder::open(LiveEncoderConfig {
+        codec,
+        width: 64,
+        height: 48,
+        fps: 30,
+        bitrate_bps: 250_000,
+    })
+    .expect("encoder opens");
+
+    for bad_stride in [0u32, 32, 63] {
+        let short_i420 = CameraFrame {
+            width: 64,
+            height: 48,
+            pts_ns: 210_000_000,
+            data: CameraFrameData::Pixels {
+                format: CameraPixelFormat::I420,
+                stride: bad_stride,
+                bytes: vec![128u8; 64 * 48 * 3 / 2],
+                color_matrix: CameraColorMatrix::Bt601,
+                full_range: true,
+            },
+            release: None,
+        };
+        assert!(
+            matches!(
+                encode_frame(&mut encoder, &short_i420),
+                Err(LiveCodecError::ShortInput(64, 48))
+            ),
+            "I420 stride {bad_stride} < width 64 must return ShortInput"
+        );
+    }
+}
+
+#[test]
 fn push_camera_frame_holds_dmabuf_release_until_frame_pusher_releases() {
     use std::sync::{
         Arc,

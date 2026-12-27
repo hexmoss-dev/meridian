@@ -8,13 +8,14 @@ use std::{
 };
 
 use wayland_client::{
-    Connection, Dispatch, QueueHandle,
+    Connection, Dispatch, DispatchError, QueueHandle,
     backend::WaylandError,
     protocol::wl_callback::{self, WlCallback},
 };
 
 use super::{
-    CANVAS_MAX_VERSION, CANVAS_MIN_VERSION, dispatch_until, flush_or_arm, negotiated_canvas_version,
+    CANVAS_MAX_VERSION, CANVAS_MIN_VERSION, dispatch_lost, dispatch_until, flush_or_arm,
+    negotiated_canvas_version,
 };
 
 struct SyncState {
@@ -222,4 +223,38 @@ fn canvas_manager_version_check_rejects_older_wire_and_clamps_newer() {
         negotiated_canvas_version(CANVAS_MAX_VERSION + 5),
         Some(CANVAS_MAX_VERSION)
     );
+}
+
+#[test]
+fn dispatch_lost_recognizes_protocol_and_disconnect_errors() {
+    let (client, mut server) = UnixStream::pair().expect("socketpair");
+    let connection = Connection::from_socket(client).expect("wayland connection");
+    let mut error_msg = [0u8; 24];
+    // wl_display@1.error(object_id=1, code=1, message="bad\0")
+    error_msg[0..4].copy_from_slice(&1u32.to_ne_bytes());
+    error_msg[4..8].copy_from_slice(&(24u32 << 16).to_ne_bytes());
+    error_msg[8..12].copy_from_slice(&1u32.to_ne_bytes());
+    error_msg[12..16].copy_from_slice(&1u32.to_ne_bytes());
+    error_msg[16..20].copy_from_slice(&4u32.to_ne_bytes());
+    error_msg[20..24].copy_from_slice(b"bad\0");
+    server.write_all(&error_msg).expect("server writes error");
+    let backend_error = connection
+        .prepare_read()
+        .expect("read guard")
+        .read()
+        .expect_err("protocol error must fail read");
+    let protocol = DispatchError::Backend(backend_error);
+    assert!(dispatch_lost(&protocol));
+
+    let eof = DispatchError::Backend(WaylandError::Io(std::io::Error::new(
+        ErrorKind::UnexpectedEof,
+        "peer closed",
+    )));
+    assert!(dispatch_lost(&eof));
+
+    let would_block = DispatchError::Backend(WaylandError::Io(std::io::Error::new(
+        ErrorKind::WouldBlock,
+        "try again",
+    )));
+    assert!(!dispatch_lost(&would_block));
 }
