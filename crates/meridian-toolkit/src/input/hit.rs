@@ -11,6 +11,7 @@ use meridian_canvas::NodeId;
 pub(crate) use self::lookup::keyed_center;
 pub(super) use self::lookup::{
     carries_target, drawn_over, holder, node_of, scrollable_vertical_ancestor, scrolled, scroller,
+    scroller_matching,
 };
 pub(crate) use self::lookup::{drawn_at, find, find_mut, holding_indexed, id_of, solid, unlaid};
 #[cfg(test)]

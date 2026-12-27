@@ -1027,3 +1027,76 @@ fn on_scroll_end_hears_scroll_ended_under_pointer() {
     });
     assert_eq!(surface.take(&Input::ScrollEnded), [Told::Held]);
 }
+
+#[test]
+fn touch_drag_walks_ancestor_scrollables_matching_axis_and_overflow() {
+    let read_offset = |node: &Node<Told>| match &node.shown {
+        Shown::Scroll(scrolled) => scrolled.offset,
+        _ => unreachable!("a scroll view"),
+    };
+
+    // Vertical drag over nested horizontal scroll moves the outer vertical scroll;
+    // horizontal drag moves the inner horizontal scroll.
+    let rail = scroll(Axis::Across, empty().min_size(400.0, 60.0)).min_size(0.0, 60.0);
+    let mut surface = Surface::new(
+        scroll(
+            Axis::Down,
+            crate::column![rail, empty().min_size(100.0, 400.0)],
+        )
+        .into(),
+    );
+    surface.take(&down(60.0, 40.0));
+    surface.take(&moved(60.0, 20.0));
+    surface.take(&moved(60.0, 0.0));
+    surface.take(&UP);
+    let outer_after_v = read_offset(&surface.root);
+    let inner_after_v = read_offset(&surface.root.children[0].children[0]);
+    assert!(
+        outer_after_v > 0.0 && inner_after_v == 0.0,
+        "vertical drag over horizontal scroll must scroll outer: outer={outer_after_v}, inner={inner_after_v}"
+    );
+
+    surface.take(&down(120.0, 20.0));
+    surface.take(&moved(80.0, 20.0));
+    surface.take(&moved(40.0, 20.0));
+    surface.take(&UP);
+    let inner_after_h = read_offset(&surface.root.children[0].children[0]);
+    assert!(
+        inner_after_h > 0.0,
+        "horizontal drag over horizontal scroll must scroll inner: inner={inner_after_h}"
+    );
+
+    // Vertical drag over a non-overflowing inner vertical scroll (most == 0)
+    // walks out to the overflowing outer vertical scroll.
+    let short_inner = scroll(Axis::Down, empty().min_size(100.0, 40.0)).min_size(0.0, 60.0);
+    let mut nested_v = Surface::new(
+        scroll(
+            Axis::Down,
+            crate::column![short_inner, empty().min_size(100.0, 400.0)],
+        )
+        .into(),
+    );
+    nested_v.take(&down(60.0, 40.0));
+    nested_v.take(&moved(60.0, 20.0));
+    nested_v.take(&moved(60.0, 0.0));
+    nested_v.take(&UP);
+    assert!(
+        read_offset(&nested_v.root) > 0.0,
+        "vertical drag over non-overflowing inner scroll must scroll outer"
+    );
+
+    // A non-overflowing vertical scroll with pull-to-refresh still triggers pulled.
+    let mut pullable = Surface::new(
+        scroll(Axis::Down, empty().min_size(100.0, 40.0))
+            .on_pulled(20.0, Told::Pulled)
+            .into(),
+    );
+    pullable.take(&down(50.0, 10.0));
+    pullable.take(&moved(50.0, 30.0));
+    let pulled = pullable.take(&moved(50.0, 80.0));
+    pullable.take(&UP);
+    assert!(
+        pulled.contains(&Told::Pulled),
+        "pull-to-refresh must still trigger when most == 0"
+    );
+}
