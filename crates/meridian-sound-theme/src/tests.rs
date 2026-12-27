@@ -22,9 +22,87 @@ fn pitches_are_named_as_notes_or_given_in_hertz() {
     assert!((named("F#4").unwrap() - 369.994_4).abs() < 1e-3);
     assert!((named("Bb3").unwrap() - 233.081_9).abs() < 1e-3);
     assert!((frequency("bell", &Pitch::Hertz(100.0)).unwrap() - 100.0).abs() < 1e-9);
-    for wrong in ["H4", "A", "A#", "Ax4", "A44"] {
+    for wrong in ["H4", "A", "A#", "Ax4", "A44", "Cé"] {
         assert!(matches!(named(wrong), Err(Error::Pitch(..))), "{wrong}");
     }
+    for bad_hz in [0.0, -440.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            matches!(
+                frequency("bell", &Pitch::Hertz(bad_hz)),
+                Err(Error::Pitch(..))
+            ),
+            "hertz {bad_hz:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn invalid_parameters_and_traversal_names_are_rejected() {
+    let mut bad_decay = note(VoiceName::Pluck, "A4");
+    bad_decay.decay = Some(0.0);
+    let sound_bad_decay = Sound {
+        aliases: Vec::new(),
+        repeat: 1,
+        every: 0.0,
+        room: 0.0,
+        peak: DEFAULT_PEAK,
+        notes: vec![bad_decay],
+    };
+    assert!(rendered("bad-decay", &sound_bad_decay).is_err());
+
+    let mut bad_attack = note(VoiceName::Pad, "A4");
+    bad_attack.attack = Some(-0.01);
+    let sound_bad_attack = Sound {
+        aliases: Vec::new(),
+        repeat: 1,
+        every: 0.0,
+        room: 0.0,
+        peak: DEFAULT_PEAK,
+        notes: vec![bad_attack],
+    };
+    assert!(rendered("bad-attack", &sound_bad_attack).is_err());
+
+    let mut bad_at = note(VoiceName::Pluck, "A4");
+    bad_at.at = -0.1;
+    let sound_bad_at = Sound {
+        aliases: Vec::new(),
+        repeat: 1,
+        every: 0.0,
+        room: 0.0,
+        peak: DEFAULT_PEAK,
+        notes: vec![bad_at],
+    };
+    assert!(rendered("bad-at", &sound_bad_at).is_err());
+
+    let sound_nan_peak = Sound {
+        aliases: Vec::new(),
+        repeat: 1,
+        every: 0.0,
+        room: 0.0,
+        peak: f64::NAN,
+        notes: vec![note(VoiceName::Pluck, "A4")],
+    };
+    assert!(rendered("nan-peak", &sound_nan_peak).is_err());
+
+    let dir = std::env::temp_dir().join(format!(
+        "meridian-sound-theme-traversal-{}",
+        std::process::id()
+    ));
+    let stereo = dir.join("stereo");
+    fs::create_dir_all(&stereo).unwrap();
+    let valid_sound = Sound {
+        aliases: vec!["../escape-alias".to_owned()],
+        repeat: 1,
+        every: 0.0,
+        room: 0.0,
+        peak: DEFAULT_PEAK,
+        notes: vec![note(VoiceName::Pluck, "A4")],
+    };
+    assert!(write_sound(&stereo, "../escape-name", &valid_sound).is_err());
+    assert!(write_sound(&stereo, "good-name", &valid_sound).is_err());
+    assert!(!dir.join("escape-name.oga").exists());
+    assert!(!dir.join("escape-alias.oga").exists());
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

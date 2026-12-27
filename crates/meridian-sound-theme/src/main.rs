@@ -69,6 +69,8 @@ const SILENCE: f64 = -50.0;
 const FADE: f64 = 0.03;
 /// Time constants it takes a decay to fall below -60 dB.
 const RING: f64 = 7.0;
+const MAX_REPEAT: u32 = 64;
+const MAX_TIME_SECS: f64 = 30.0;
 
 #[derive(Clone, Copy)]
 struct Voice {
@@ -162,6 +164,10 @@ enum Error {
     Table(PathBuf, toml::de::Error),
     #[error("sound {0}: no pitch {1:?}; a note name such as F#4, or hertz")]
     Pitch(String, String),
+    #[error("sound {0}: invalid parameter {1}")]
+    Parameter(String, &'static str),
+    #[error("invalid sound name {0:?}")]
+    Name(String),
     #[error("sound {0} plays nothing")]
     Silent(String),
     #[error("sound {0}: {1}")]
@@ -213,7 +219,58 @@ fn build(sounds: &Path, out: &Path) -> Result<(), Error> {
     })
 }
 
+fn validate_sound_name(name: &str) -> Result<(), Error> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err(Error::Name(name.to_owned()));
+    }
+    Ok(())
+}
+
+fn validate_sound(name: &str, sound: &Sound) -> Result<(), Error> {
+    let invalid = |field| Err(Error::Parameter(name.to_owned(), field));
+    if sound.repeat > MAX_REPEAT {
+        return invalid("repeat");
+    }
+    if !sound.every.is_finite() || sound.every < 0.0 || sound.every > MAX_TIME_SECS {
+        return invalid("every");
+    }
+    if !sound.room.is_finite() || sound.room < 0.0 {
+        return invalid("room");
+    }
+    if !sound.peak.is_finite() {
+        return invalid("peak");
+    }
+    for note in &sound.notes {
+        if !note.at.is_finite() || note.at < 0.0 || note.at > MAX_TIME_SECS {
+            return invalid("at");
+        }
+        if !note.hold.is_finite() || note.hold < 0.0 || note.hold > MAX_TIME_SECS {
+            return invalid("hold");
+        }
+        if !note.level.is_finite() {
+            return invalid("level");
+        }
+        if note
+            .decay
+            .is_some_and(|decay| !decay.is_finite() || decay <= 0.0 || decay > MAX_TIME_SECS)
+        {
+            return invalid("decay");
+        }
+        if note
+            .attack
+            .is_some_and(|attack| !attack.is_finite() || attack <= 0.0 || attack > MAX_TIME_SECS)
+        {
+            return invalid("attack");
+        }
+    }
+    Ok(())
+}
+
 fn write_sound(stereo: &Path, name: &str, sound: &Sound) -> Result<(), Error> {
+    validate_sound_name(name)?;
+    for alias in &sound.aliases {
+        validate_sound_name(alias)?;
+    }
     let file = stereo.join(format!("{name}.oga"));
     let encoded = encoded(name, &rendered(name, sound)?)?;
     fs::write(&file, encoded).map_err(|error| Error::File(file, error))?;
@@ -227,7 +284,12 @@ fn write_sound(stereo: &Path, name: &str, sound: &Sound) -> Result<(), Error> {
 
 fn frequency(sound: &str, pitch: &Pitch) -> Result<f64, Error> {
     let name = match pitch {
-        Pitch::Hertz(hertz) => return Ok(*hertz),
+        Pitch::Hertz(hertz) => {
+            if hertz.is_finite() && *hertz > 0.0 {
+                return Ok(*hertz);
+            }
+            return Err(Error::Pitch(sound.to_owned(), hertz.to_string()));
+        }
         Pitch::Named(name) => name,
     };
     let unknown = || Error::Pitch(sound.to_owned(), name.clone());
@@ -242,17 +304,13 @@ fn frequency(sound: &str, pitch: &Pitch) -> Result<f64, Error> {
         Some('B') => 11,
         _ => return Err(unknown()),
     };
-    let rest = chars.as_str();
-    let (accidental, octave) = match rest.len() {
-        1 => (0, rest),
-        2 => match &rest[..1] {
-            "#" => (1, &rest[1..]),
-            "b" => (-1, &rest[1..]),
-            _ => return Err(unknown()),
-        },
+    let (accidental, octave_char) = match (chars.next(), chars.next(), chars.next()) {
+        (Some(octave), None, None) => (0, octave),
+        (Some('#'), Some(octave), None) => (1, octave),
+        (Some('b'), Some(octave), None) => (-1, octave),
         _ => return Err(unknown()),
     };
-    let octave: i32 = octave.parse().map_err(|_| unknown())?;
+    let octave = octave_char.to_digit(10).ok_or_else(unknown)?.cast_signed();
     let semitone = letter + accidental;
     Ok(440.0 * 2f64.powf(f64::from(semitone - 9) / 12.0 + f64::from(octave - 4)))
 }
@@ -312,6 +370,7 @@ fn pop(note: &Note, hertz: f64) -> Vec<f64> {
 }
 
 fn rendered(name: &str, sound: &Sound) -> Result<[Vec<f64>; 2], Error> {
+    validate_sound(name, sound)?;
     let mut tones = Vec::new();
     for turn in 0..sound.repeat {
         for note in &sound.notes {
@@ -345,7 +404,7 @@ fn rendered(name: &str, sound: &Sound) -> Result<[Vec<f64>; 2], Error> {
     };
     let loudest = |at: usize| stereo[0][at].abs().max(stereo[1][at].abs());
     let peak = (0..stereo[0].len()).map(loudest).fold(0.0, f64::max);
-    if peak == 0.0 {
+    if !peak.is_finite() || peak == 0.0 {
         return Err(Error::Silent(name.to_owned()));
     }
     let silence = peak * 10f64.powf(SILENCE / 20.0);
