@@ -14,9 +14,10 @@ use std::{
 
 use meridian_config::groups::Privacy;
 use meridian_toolkit::{
-    Align, Answer, Insets, Paint, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    WidgetLook, alert, card_list, column, desktop_icon, empty, icon, label, level_bar, list_row,
-    overlay, paint, row, section, sections, style::DIM, switch_row,
+    Align, Answer, Insets, Paint, Role, Sender, View, Widget, WidgetAccess, WidgetInput,
+    WidgetLayout, WidgetLook, alert, card_list, column, desktop_icon, empty, icon, label,
+    level_bar, list_row, overlay, paint, responsive, row, section, sections, style::DIM,
+    switch_row,
 };
 
 use crate::{
@@ -36,6 +37,7 @@ const BAR: f32 = 20.0;
 const BAR_RADIUS: f32 = 6.0;
 const WEEK_PADDING: f32 = 12.0;
 const APP_BAR: f32 = 120.0;
+const APP_ROW_NARROW: f32 = 480.0;
 
 pub type Day = BTreeMap<String, u64>;
 
@@ -402,25 +404,50 @@ fn resolve_app(app: &str, catalog: Option<&[DesktopEntry]>) -> AppInfo {
 }
 
 fn app_row(app: &str, info: Option<&AppInfo>, seconds: u64, share: f32) -> View<Shown> {
-    let icon = info.and_then(|info| info.icon.as_ref()).map_or_else(
-        || icon("application-x-executable", 32.0).into(),
-        |named| desktop_icon(named, 32.0),
-    );
+    let make_icon = || {
+        info.and_then(|info| info.icon.as_ref()).map_or_else(
+            || icon("application-x-executable", 32.0).into(),
+            |named| desktop_icon(named, 32.0),
+        )
+    };
     let title = info
         .and_then(|info| info.name.clone())
         .unwrap_or_else(|| app.to_owned());
+    let duration = describe(seconds);
+    let metrics = meridian_toolkit::density_metrics();
     // Uses one neutral color at any duration because bars compare apps, with no alarm meaning.
-    let bar = level_bar(share, 1.0).min_size(APP_BAR, 0.0);
-    list_row(title)
-        .prefix(icon)
-        .suffix(bar)
+    let wide = list_row(title.clone())
+        .prefix(make_icon())
+        .suffix(level_bar(share, 1.0).min_size(APP_BAR, 0.0))
         .suffix(
-            label(describe(seconds))
+            label(duration.clone())
                 .align(Align::End, Align::Center)
                 .min_size(90.0, 0.0),
-        )
-        .key(app.to_owned())
-        .into()
+        );
+    let narrow = overlay![
+        column![
+            row![
+                make_icon().align(Align::Center, Align::Center),
+                label(title.clone())
+                    .ellipsize()
+                    .align(Align::Start, Align::Center)
+                    .expand_width(),
+                label(duration).align(Align::End, Align::Center),
+            ]
+            .spacing(12.0),
+            level_bar(share, 1.0).expand_width(),
+        ]
+        .spacing(8.0)
+        .margin(Insets {
+            top: metrics.row_ends,
+            right: 14.0,
+            bottom: metrics.row_ends,
+            left: 14.0,
+        })
+    ]
+    .role(Role::Group)
+    .accessible_name(title);
+    responsive(APP_ROW_NARROW, narrow, wide).key(app.to_owned())
 }
 
 fn read(file: &Path) -> BTreeMap<String, Day> {

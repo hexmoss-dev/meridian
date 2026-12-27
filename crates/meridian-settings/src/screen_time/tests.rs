@@ -121,3 +121,72 @@ fn first_show_after_preload_refreshes_screen_time_without_clearing_ui() {
     });
     assert!(app.shows("5 min"));
 }
+
+#[test]
+fn narrow_screen_time_row_stacks_bar_below_title_without_crushing_label() {
+    use std::cell::Cell;
+
+    struct RowHarness {
+        info: super::AppInfo,
+        placed: std::rc::Rc<Cell<Option<meridian_toolkit::Placed>>>,
+    }
+
+    impl App for RowHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            if let Shown::Choose(run) = message {
+                run();
+            }
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            use meridian_toolkit::{Align, WidgetLayout, card_list, column};
+
+            let placed = std::rc::Rc::clone(&self.placed);
+            let row = super::app_row("org.example.DocumentViewer", Some(&self.info), 9300, 0.75)
+                .on_placed(move |rect| {
+                    let placed = std::rc::Rc::clone(&placed);
+                    Shown::Choose(std::rc::Rc::new(move || placed.set(Some(rect))))
+                });
+            Body::page(ToolkitPage::new(
+                column![card_list([row])].align(Align::Fill, Align::Start),
+            ))
+        }
+    }
+
+    let placed = std::rc::Rc::new(Cell::new(None));
+    let captured = std::rc::Rc::clone(&placed);
+    let mut app = AppDriver::with_size(360.0, 640.0, move |_| RowHarness {
+        info: super::AppInfo {
+            name: Some("Very Long Document Viewer Application".to_owned()),
+            icon: None,
+        },
+        placed: captured,
+    });
+    app.settle();
+
+    assert!(app.shows("Very Long Document Viewer Application"));
+    assert!(app.shows(&super::describe(9300)));
+    let narrow = placed.get().expect("narrow row placed");
+    assert!(
+        narrow.width <= 360.5,
+        "narrow screen time row overflowed 360px width: {}",
+        narrow.width
+    );
+    assert!(
+        narrow.height <= 96.0,
+        "narrow title was crushed into excessive wrapped lines (height = {})",
+        narrow.height
+    );
+
+    app.resize(640.0, 640.0);
+    app.settle();
+    let wide = placed.get().expect("wide row placed");
+    assert!(
+        wide.height < narrow.height,
+        "wide single-line row ({}) should be shorter than narrow two-line row ({})",
+        wide.height,
+        narrow.height
+    );
+}
