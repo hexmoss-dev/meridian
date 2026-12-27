@@ -220,7 +220,7 @@ An avatar stands for a person. It shows their picture when there is one,
 otherwise their initials, or a figure when there are none, on a color
 their name picks, so the same person always has the same color:
 
-{{#include values.txt:avatar-colours}}
+{{#include values.txt:avatar-colors}}
 
 ## Tooltips
 

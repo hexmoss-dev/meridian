@@ -104,7 +104,7 @@ fn stroke(path: &usvg::Path, out: &mut String, name: &str) {
 
 fn shape(data: &Path, paint: &Paint, opacity: f32, rule: &str, out: &mut String, name: &str) {
     let Paint::Color(color) = paint else {
-        panic!("{name}: a paint other than a colour")
+        panic!("{name}: a paint other than a color")
     };
     let mut d = String::new();
     let p = |point: Point| format!("{} {}", number(point.x), number(point.y));

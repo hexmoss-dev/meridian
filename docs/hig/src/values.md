@@ -14,7 +14,7 @@ Meridian's widgets are drawn with, so the two never differ.
 | `item-hover` | 50% | How much of the accent's soft tint an item of many is under the pointer |
 | `item-chosen-hover` | 140% | How much of the accent's soft tint a chosen item of many is under the pointer |
 | `selection-accent` | 30% | How much of the accent selected text is drawn over |
-| `avatar-colours` | 14 | How many colors avatars without a picture are painted in |
+| `avatar-colors` | 14 | How many colors avatars without a picture are painted in |
 | `glass-chosen` | 75% | How much of the accent a chosen control set into glass is |
 | `window-radius` | 15 px | How round a window's corners are |
 | `tile-on-light` | 32% | How much of the accent a tile that is on is, light |

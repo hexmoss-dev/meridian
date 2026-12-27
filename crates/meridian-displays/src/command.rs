@@ -334,7 +334,7 @@ fn print_heads(outputs: &mut Outputs, only: Option<&str>, modes: bool) -> Result
                     (true, true) => "on",
                     (true, false) => "off",
                 };
-                println!("  10-bit colour {ten_bit}");
+                println!("  10-bit color {ten_bit}");
             }
         }
         if modes {

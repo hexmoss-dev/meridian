@@ -89,7 +89,7 @@ impl ColorPicker {
                 Ok(Some(found)) => picker.app.sender().send(Message::Show(at, Rc::new(found))),
                 // Given up on.
                 Ok(None) => {}
-                Err(error) => tracing::warn!("no colour picked: {error}"),
+                Err(error) => tracing::warn!("no color picked: {error}"),
             }
         });
     }

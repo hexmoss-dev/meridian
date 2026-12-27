@@ -12,12 +12,12 @@ pub(super) fn collect(
     accents: &[(&str, u32)],
     max_surface_tint: f32,
 ) {
-    colour(cited, light, dark, accents, max_surface_tint);
+    color(cited, light, dark, accents, max_surface_tint);
     glass(cited, light, dark);
     type_and_motion(cited);
 }
 
-fn colour(
+fn color(
     cited: &mut Cited,
     light: &Style,
     dark: &Style,
@@ -32,7 +32,7 @@ fn colour(
             vec![name, hex(rgb(color))]
         })
         .collect();
-    cited.table("accents", &["Accent", "Colour"], &accents);
+    cited.table("accents", &["Accent", "Color"], &accents);
     cited.value(
         "accent-default",
         "The accent a session starts with",
@@ -75,7 +75,7 @@ fn signals_and_surfaces(cited: &mut Cited, light: &Style, dark: &Style, max_surf
     cited.table(
         "signals",
         &[
-            "Colour",
+            "Color",
             "Light fill",
             "Light, standing alone",
             "Dark fill",
@@ -204,7 +204,7 @@ fn shades(cited: &mut Cited, light: &Style, dark: &Style) {
         share(light.selection()[3]),
     );
     cited.value(
-        "avatar-colours",
+        "avatar-colors",
         "How many colors avatars without a picture are painted in",
         AVATARS.len().to_string(),
     );
