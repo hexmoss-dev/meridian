@@ -24,6 +24,7 @@ use crate::{error::ArcError, export::Exported};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const HOST_REGISTRY: &str = "org.freedesktop.host.portal.Registry";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 /// Caps buffered `Response` signals arriving while a portal method call is in
 /// flight so a noisy portal cannot grow memory unboundedly.
@@ -31,6 +32,48 @@ const MAX_EARLY_PORTAL_SIGNALS: usize = 64;
 
 pub(crate) fn sandboxed() -> bool {
     std::path::Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
+}
+
+/// Registers an unsandboxed app's desktop id with `org.freedesktop.host.portal.Registry`
+/// on the shared session bus so portal calls from non-scoped launches carry an app id.
+pub(crate) async fn register_host_app(app_id: String) {
+    if sandboxed() || app_id.is_empty() {
+        return;
+    }
+    let Ok(bus) = meridian_loop::bus::session().await else {
+        return;
+    };
+    register_host_app_on(&bus, PORTAL, &app_id).await;
+}
+
+pub(crate) async fn register_host_app_on(
+    bus: &zbus::Connection,
+    destination: &str,
+    app_id: &str,
+) -> bool {
+    if app_id.is_empty() {
+        return false;
+    }
+    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    match bus
+        .call_method(
+            Some(destination),
+            PORTAL_PATH,
+            Some(HOST_REGISTRY),
+            "Register",
+            &(app_id, &options),
+        )
+        .await
+    {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::debug!(
+                app_id,
+                "host portal Registry.Register skipped for {destination}: {error}"
+            );
+            false
+        }
+    }
 }
 
 /// Why the portal did not answer, or could not do what it was asked.
@@ -238,3 +281,6 @@ async fn portal_owner(
         Err(error) => Err(unasked(error)),
     }
 }
+
+#[cfg(test)]
+mod tests;
