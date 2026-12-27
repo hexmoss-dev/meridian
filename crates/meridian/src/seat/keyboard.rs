@@ -556,6 +556,43 @@ impl State {
         }
     }
 
+    pub(crate) fn release_held_keys(&mut self, time: InputTime) {
+        if let Some(repeat) = self.shell_actions.repeat.take() {
+            self.loop_handle.remove(repeat);
+        }
+        self.super_tap = crate::keyboard::SuperTap::Up;
+        self.workspace_scroll = 0.0;
+        let held: Vec<Keycode> = self.seat.keyboard.held.clone();
+        let mut modifiers_changed = false;
+        let no_change = Changed {
+            modifiers: false,
+            leds: false,
+        };
+        for code in held {
+            let was_forwarded = self.seat.keyboard.forwarded.contains(&code);
+            let Some((changed, _)) = self.update_key(code, KeyState::Released) else {
+                continue;
+            };
+            modifiers_changed |= changed.modifiers;
+            if was_forwarded {
+                self.forward_key(code, KeyState::Released, Serial::next(), time, no_change);
+            }
+        }
+        let leftover: Vec<Keycode> = self.seat.keyboard.forwarded.clone();
+        for code in leftover {
+            self.forward_key(code, KeyState::Released, Serial::next(), time, no_change);
+        }
+        if modifiers_changed {
+            self.tell_modifiers(Changed {
+                modifiers: true,
+                leds: false,
+            });
+        }
+        for code in std::mem::take(&mut self.taken_keys) {
+            self.global_shortcuts.release(code, time.millis());
+        }
+    }
+
     pub(crate) fn set_keyboard_focus(&mut self, focus: Option<WlSurface>) {
         let keyboard = &mut self.seat.keyboard;
         if keyboard.focus == focus {

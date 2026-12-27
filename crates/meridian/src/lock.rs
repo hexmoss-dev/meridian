@@ -192,6 +192,10 @@ impl State {
         }
         self.pressed_button = None;
         self.closing_press = None;
+        if let Some(repeat) = self.shell_actions.repeat.take() {
+            self.loop_handle.remove(repeat);
+        }
+        self.super_tap = crate::keyboard::SuperTap::Up;
         self.shell.screen_loupe.reset_immediate();
         self.give_input_back(None);
         self.close_overview(None);
