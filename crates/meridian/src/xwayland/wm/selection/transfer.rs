@@ -81,9 +81,9 @@ impl Selections {
         for window in windows_in {
             self.pump_incoming(conn, atoms, window)?;
         }
-        let requestors: Vec<XWindow> = self.outgoing.keys().copied().collect();
-        for requestor in requestors {
-            self.pump_outgoing(conn, atoms, windows, requestor)?;
+        let keys: Vec<(XWindow, Atom)> = self.outgoing.keys().copied().collect();
+        for key in keys {
+            self.pump_outgoing(conn, atoms, windows, key)?;
         }
         Ok(())
     }
@@ -150,9 +150,9 @@ impl Selections {
         conn: &RustConnection,
         atoms: &Atoms,
         windows: &Windows,
-        requestor: XWindow,
+        key: (XWindow, Atom),
     ) -> Handled {
-        let Some(outgoing) = self.outgoing.get_mut(&requestor) else {
+        let Some(outgoing) = self.outgoing.get_mut(&key) else {
             return Ok(());
         };
         let mut failed = false;
@@ -186,7 +186,7 @@ impl Selections {
         let request = outgoing.request;
         if !outgoing.chunked {
             if failed {
-                self.outgoing.remove(&requestor);
+                self.outgoing.remove(&key);
                 return refuse(conn, &request);
             }
             if outgoing.fd.is_none() {
@@ -197,7 +197,7 @@ impl Selections {
                     request.target,
                     &outgoing.data,
                 )?;
-                self.outgoing.remove(&requestor);
+                self.outgoing.remove(&key);
                 return grant(conn, &request);
             }
             if outgoing.data.len() < CHUNK {
@@ -219,6 +219,9 @@ impl Selections {
             outgoing.chunked = true;
             outgoing.unread = true;
             return grant(conn, &request);
+        }
+        if failed {
+            outgoing.data.clear();
         }
         if outgoing.unread || outgoing.ended {
             return Ok(());
@@ -248,18 +251,18 @@ impl Selections {
         Ok(())
     }
 
-    /// Whether `requestor` may be handed what it asks for now: past
-    /// [`MAX_OUTGOING`], only in the place of the transfer stalled
+    /// Whether `(requestor, property)` may be handed what it asks for now:
+    /// past [`MAX_OUTGOING`], only in the place of the transfer stalled
     /// longest, which gives way.
     pub(super) fn room_for_outgoing(
         &mut self,
         conn: &RustConnection,
-        requestor: XWindow,
+        key: (XWindow, Atom),
     ) -> Result<bool, Failed> {
-        if self.outgoing.contains_key(&requestor) || self.outgoing.len() < MAX_OUTGOING {
+        if self.outgoing.contains_key(&key) || self.outgoing.len() < MAX_OUTGOING {
             return Ok(true);
         }
-        let moved = (self.outgoing.iter()).map(|(&window, outgoing)| (window, outgoing.moved));
+        let moved = (self.outgoing.iter()).map(|(&transfer, outgoing)| (transfer, outgoing.moved));
         let Some(stalled) = giving_way(moved, Instant::now(), STALLED) else {
             return Ok(false);
         };
@@ -270,10 +273,22 @@ impl Selections {
     pub(super) fn give_up_outgoing(
         &mut self,
         conn: &RustConnection,
-        requestor: XWindow,
+        key: (XWindow, Atom),
     ) -> Handled {
-        match self.outgoing.remove(&requestor) {
-            Some(stalled) if stalled.chunked => self.released.push(requestor),
+        match self.outgoing.remove(&key) {
+            Some(stalled) if stalled.chunked => {
+                if !stalled.ended {
+                    let request = stalled.request;
+                    conn.change_property8(
+                        PropMode::REPLACE,
+                        request.requestor,
+                        request.property,
+                        request.target,
+                        &[],
+                    )?;
+                }
+                self.released.push(key.0);
+            }
             Some(stalled) => refuse(conn, &stalled.request)?,
             None => {}
         }
@@ -317,13 +332,13 @@ pub(super) fn read_piece(
 
 /// Of transfers by when each last moved, the one to give way to a new one
 /// at `now`: the one stalled longest, once that is over `stalled`.
-pub(super) fn giving_way(
-    moved: impl IntoIterator<Item = (XWindow, Instant)>,
+pub(super) fn giving_way<K: Copy>(
+    moved: impl IntoIterator<Item = (K, Instant)>,
     now: Instant,
     stalled: Duration,
-) -> Option<XWindow> {
-    let (window, last) = moved.into_iter().min_by_key(|&(_, last)| last)?;
-    (now.duration_since(last) > stalled).then_some(window)
+) -> Option<K> {
+    let (key, last) = moved.into_iter().min_by_key(|&(_, last)| last)?;
+    (now.duration_since(last) > stalled).then_some(key)
 }
 
 fn incr_mask(windows: &Windows, requestor: XWindow) -> EventMask {

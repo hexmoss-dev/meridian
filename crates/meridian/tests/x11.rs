@@ -1251,7 +1251,7 @@ fn evicting_a_chunked_selection_restores_the_requestor_event_mask() {
         protocol::xproto::{ConnectionExt as _, EventMask, WindowClass},
     };
     let session = Session::builder().x11().start();
-    let (copier, connection, window, (clipboard, utf8, _paste)) =
+    let (copier, connection, window, (clipboard, utf8, paste)) =
         start_incr_request(&session, WindowClass::INPUT_ONLY);
     let during = connection
         .get_window_attributes(window)
@@ -1264,19 +1264,13 @@ fn evicting_a_chunked_selection_restores_the_requestor_event_mask() {
         "expected INCR mask during chunked transfer, got {during:?}"
     );
 
-    let paste_small = connection
-        .intern_atom(false, b"PASTE_SMALL")
-        .expect("intern PASTE_SMALL")
-        .reply()
-        .expect("PASTE_SMALL reply")
-        .atom;
     copier.copy("small");
     session.compositor().settle();
     connection
-        .convert_selection(window, clipboard, utf8, paste_small, x11rb::CURRENT_TIME)
+        .convert_selection(window, clipboard, utf8, paste, x11rb::CURRENT_TIME)
         .expect("convert_selection small");
     connection.flush().expect("flush small convert_selection");
-    wait_selection_notify(&connection, window, paste_small);
+    wait_selection_notify(&connection, window, paste);
 
     wait_until(
         "unmanaged requestor event mask restored to NO_EVENT",
@@ -1932,4 +1926,291 @@ fn override_redirect_popup_receives_pointer_press_at_rendered_coordinates() {
         (local_x - 50).abs() <= 1 && (local_y - 40).abs() <= 1,
         "expected local press near (50, 40), got ({local_x}, {local_y})"
     );
+}
+
+#[test]
+fn wayland_clipboard_advertises_and_serves_literal_utf8_mime_to_x11() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, WindowClass},
+    };
+
+    let session = Session::builder().x11().start();
+    x11_window_in_front(&session);
+    let copier = Copier::new(session.compositor());
+    copier.copy("hello-literal-mime");
+    wait_until("clipboard offered to X11", || x11_clipboard_held(&session));
+
+    let (connection, screen) = x11_connection(&session);
+    let root = connection.setup().roots[screen].root;
+    let atom = |name: &[u8]| {
+        connection
+            .intern_atom(false, name)
+            .expect("intern")
+            .reply()
+            .expect("reply")
+            .atom
+    };
+    let clipboard = atom(b"CLIPBOARD");
+    let targets = atom(b"TARGETS");
+    let utf8_string = atom(b"UTF8_STRING");
+    let literal_utf8 = atom(b"text/plain;charset=utf-8");
+    let prop_targets = atom(b"PROP_TARGETS");
+    let prop_data = atom(b"PROP_DATA");
+
+    let window = connection.generate_id().expect("window");
+    connection
+        .create_window(
+            0,
+            window,
+            root,
+            0,
+            0,
+            10,
+            10,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .expect("create");
+    connection
+        .convert_selection(
+            window,
+            clipboard,
+            targets,
+            prop_targets,
+            x11rb::CURRENT_TIME,
+        )
+        .expect("convert TARGETS");
+    connection.flush().expect("flush");
+    wait_selection_notify(&connection, window, prop_targets);
+
+    let offered: Vec<u32> = connection
+        .get_property(true, window, prop_targets, AtomEnum::ATOM, 0, 128)
+        .expect("get TARGETS")
+        .reply()
+        .expect("reply")
+        .value32()
+        .expect("u32 atoms")
+        .collect();
+    assert!(
+        offered.contains(&utf8_string) && offered.contains(&literal_utf8),
+        "TARGETS must contain both UTF8_STRING ({utf8_string}) and literal text/plain;charset=utf-8 ({literal_utf8}): {offered:?}"
+    );
+
+    connection
+        .convert_selection(
+            window,
+            clipboard,
+            literal_utf8,
+            prop_data,
+            x11rb::CURRENT_TIME,
+        )
+        .expect("convert literal");
+    connection.flush().expect("flush");
+    wait_selection_notify(&connection, window, prop_data);
+    let value = connection
+        .get_property(true, window, prop_data, AtomEnum::ANY, 0, 1024)
+        .expect("get data")
+        .reply()
+        .expect("reply")
+        .value;
+    assert_eq!(value, b"hello-literal-mime");
+}
+
+#[test]
+fn concurrent_x11_selection_transfers_on_distinct_properties_both_complete() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::{
+            Event,
+            xproto::{
+                AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, Property,
+                WindowClass,
+            },
+        },
+    };
+
+    let session = Session::builder().x11().start();
+    let (copier, connection, window, (clipboard, utf8, paste_big)) =
+        start_incr_request(&session, WindowClass::INPUT_ONLY);
+    let expected_big = long_text(100 << 10);
+    let paste_two = connection
+        .intern_atom(false, b"PASTE_TWO")
+        .expect("intern")
+        .reply()
+        .expect("reply")
+        .atom;
+    connection
+        .change_window_attributes(
+            window,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .expect("select property change");
+
+    // Issue a second selection request on a distinct property while paste_big is in INCR mode.
+    copier.copy("second-small-transfer");
+    session.compositor().settle();
+    connection
+        .convert_selection(window, clipboard, utf8, paste_two, x11rb::CURRENT_TIME)
+        .expect("convert second");
+    connection.flush().expect("flush");
+    wait_selection_notify(&connection, window, paste_two);
+
+    let small = connection
+        .get_property(true, window, paste_two, AtomEnum::ANY, 0, 1024)
+        .expect("get small")
+        .reply()
+        .expect("reply")
+        .value;
+    assert_eq!(small, b"second-small-transfer");
+
+    // Now drive the first INCR transfer on paste_big to completion.
+    connection
+        .delete_property(window, paste_big)
+        .expect("start incr chunks");
+    connection.flush().expect("flush");
+
+    let mut collected = Vec::new();
+    let mut done = false;
+    wait_until("concurrent INCR transfer completes", || {
+        while let Some(event) = connection.poll_for_event().expect("poll") {
+            if let Event::PropertyNotify(prop) = event
+                && prop.window == window
+                && prop.atom == paste_big
+                && prop.state == Property::NEW_VALUE
+            {
+                let chunk = connection
+                    .get_property(true, window, paste_big, AtomEnum::ANY, 0, 65536)
+                    .expect("get chunk")
+                    .reply()
+                    .expect("chunk reply")
+                    .value;
+                connection.flush().expect("flush");
+                if chunk.is_empty() {
+                    done = true;
+                } else {
+                    collected.extend_from_slice(&chunk);
+                }
+            }
+        }
+        done
+    });
+    assert_eq!(collected.len(), expected_big.len());
+    assert_eq!(collected, expected_big.as_bytes());
+}
+
+fn spawn_x11_literal_utf8_owner(session: &Session, payload: &'static str) {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::{
+            Event,
+            xproto::{
+                AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+                SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
+            },
+        },
+        wrapper::ConnectionExt as _,
+    };
+
+    let compositor = session.compositor();
+    let display = compositor.x11_display().expect("an X11 display").to_owned();
+    let authority = compositor.x11_authority().expect("a cookie").to_owned();
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let connection = xauth::connect_with(&display, &authority);
+        let root = connection.setup().roots[0].root;
+        let atom = |name: &[u8]| {
+            connection
+                .intern_atom(false, name)
+                .expect("intern")
+                .reply()
+                .expect("reply")
+                .atom
+        };
+        let (clipboard, targets, literal_utf8) = (
+            atom(b"CLIPBOARD"),
+            atom(b"TARGETS"),
+            atom(b"text/plain;charset=utf-8"),
+        );
+        let window = connection.generate_id().expect("window");
+        connection
+            .create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                window,
+                root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new(),
+            )
+            .expect("create");
+        connection
+            .set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
+            .expect("own");
+        connection.flush().expect("flush");
+        held_tx.send(()).expect("notify");
+        while let Ok(event) = connection.wait_for_event() {
+            let Event::SelectionRequest(request) = event else {
+                continue;
+            };
+            let property = if request.target == targets {
+                connection
+                    .change_property32(
+                        PropMode::REPLACE,
+                        request.requestor,
+                        request.property,
+                        AtomEnum::ATOM,
+                        &[targets, literal_utf8],
+                    )
+                    .expect("set targets");
+                request.property
+            } else if request.target == literal_utf8 {
+                connection
+                    .change_property8(
+                        PropMode::REPLACE,
+                        request.requestor,
+                        request.property,
+                        literal_utf8,
+                        payload.as_bytes(),
+                    )
+                    .expect("set payload");
+                request.property
+            } else {
+                x11rb::NONE
+            };
+            let notify = SelectionNotifyEvent {
+                response_type: SELECTION_NOTIFY_EVENT,
+                sequence: 0,
+                time: request.time,
+                requestor: request.requestor,
+                selection: request.selection,
+                target: request.target,
+                property,
+            };
+            connection
+                .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+                .expect("send notify");
+            connection.flush().expect("flush");
+        }
+    });
+    held_rx.recv().expect("x11 owner ready");
+}
+
+#[test]
+fn x11_clipboard_literal_utf8_mime_transfers_to_wayland_without_utf8_string() {
+    let session = Session::builder().x11().start();
+    let reader = Controller::new(session.compositor().connect());
+    let payload = "from-x11-literal-mime";
+    spawn_x11_literal_utf8_owner(&session, payload);
+    reader
+        .heard()
+        .wait_for("literal text/plain;charset=utf-8 from X11", |held| {
+            *held == Held::Clipboard(Some(payload.to_owned()))
+        });
 }

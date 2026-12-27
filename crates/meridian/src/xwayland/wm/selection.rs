@@ -47,6 +47,7 @@ struct Proxy {
     window: XWindow,
     ours: bool,
     offered: Vec<String>,
+    remote_atoms: HashMap<String, Atom>,
     taken: u32,
 }
 
@@ -55,7 +56,7 @@ pub struct Selections {
     primary: Proxy,
     drag: Proxy,
     incoming: HashMap<XWindow, Incoming>,
-    outgoing: HashMap<XWindow, Outgoing>,
+    outgoing: HashMap<(XWindow, Atom), Outgoing>,
     names: HashMap<Atom, String>,
     interned: HashMap<String, Atom>,
     released: Vec<XWindow>,
@@ -102,11 +103,11 @@ impl Selections {
     pub fn take_released(&mut self) -> Vec<XWindow> {
         std::mem::take(&mut self.released)
             .into_iter()
-            .filter(|window| {
+            .filter(|&window| {
                 !self
                     .outgoing
-                    .get(window)
-                    .is_some_and(|outgoing| outgoing.chunked)
+                    .iter()
+                    .any(|(&(requestor, _), outgoing)| requestor == window && outgoing.chunked)
             })
             .collect()
     }
@@ -147,6 +148,7 @@ impl Selections {
             self.intern(conn, &mime_types)?;
             let proxy = self.proxy(Of::Selection(selection));
             proxy.offered = mime_types;
+            proxy.remote_atoms.clear();
             proxy.ours = true;
             conn.set_selection_owner(proxy.window, proxy.atom, x11rb::CURRENT_TIME)?;
             return Ok(());
@@ -155,6 +157,7 @@ impl Selections {
         if proxy.ours {
             proxy.ours = false;
             proxy.offered.clear();
+            proxy.remote_atoms.clear();
             conn.set_selection_owner(x11rb::NONE, proxy.atom, proxy.taken)?;
         }
         Ok(())
@@ -171,12 +174,11 @@ impl Selections {
         mime_type: &str,
         fd: OwnedFd,
     ) -> Handled {
-        let atom = self.proxy(Of::Selection(selection)).atom;
         self.convert(
             conn,
             atoms,
             screen,
-            atom,
+            Of::Selection(selection),
             mime_type,
             fd,
             x11rb::CURRENT_TIME,
@@ -194,8 +196,7 @@ impl Selections {
         fd: OwnedFd,
         time: u32,
     ) -> Handled {
-        let atom = self.drag.atom;
-        self.convert(conn, atoms, screen, atom, mime_type, fd, time)
+        self.convert(conn, atoms, screen, Of::Drag, mime_type, fd, time)
     }
 
     /// Offers the types of a Wayland drag to X11 clients, owning
@@ -207,11 +208,9 @@ impl Selections {
         mime_types: &[String],
     ) -> Result<Vec<Atom>, Failed> {
         self.intern(conn, mime_types)?;
-        let types = mime_types
-            .iter()
-            .filter_map(|mime_type| self.known_atom(atoms, mime_type))
-            .collect();
+        let types = self.offered_target_atoms(atoms, mime_types);
         self.drag.offered = mime_types.to_vec();
+        self.drag.remote_atoms.clear();
         self.drag.ours = true;
         conn.set_selection_owner(self.drag.window, self.drag.atom, x11rb::CURRENT_TIME)?;
         Ok(types)
@@ -225,13 +224,36 @@ impl Selections {
         atoms: &Atoms,
         targets: &[Atom],
     ) -> Result<Vec<String>, Failed> {
+        self.resolve_targets_for(conn, atoms, Of::Drag, targets)
+    }
+
+    fn resolve_targets_for(
+        &mut self,
+        conn: &RustConnection,
+        atoms: &Atoms,
+        of: Of,
+        targets: &[Atom],
+    ) -> Result<Vec<String>, Failed> {
         let targets = &targets[..targets.len().min(MAX_TYPES)];
-        let mut mime_types: Vec<String> = Vec::with_capacity(targets.len());
-        for mime_type in self.names_of(conn, atoms, targets)? {
-            if !mime_types.contains(&mime_type) {
-                mime_types.push(mime_type);
+        let mut asked = Vec::new();
+        for target in missing_atoms(&self.names, self.interned.len(), atoms, targets) {
+            asked.push((target, conn.get_atom_name(target)?));
+        }
+        for (target, cookie) in asked {
+            if let Some(reply) = answer(cookie)?
+                && let Ok(name) = String::from_utf8(reply.name)
+            {
+                self.interned.insert(name.clone(), target);
+                self.names.insert(target, name);
             }
         }
+        let entries: Vec<(Atom, Option<&str>)> = targets
+            .iter()
+            .map(|&target| (target, self.names.get(&target).map(String::as_str)))
+            .collect();
+        let (mime_types, remote) =
+            resolve_remote_targets(&entries, atoms.UTF8_STRING, atoms.TEXT, STRING_ATOM);
+        self.proxy(of).remote_atoms = remote;
         Ok(mime_types)
     }
 
@@ -241,7 +263,7 @@ impl Selections {
         conn: &RustConnection,
         atoms: &Atoms,
         screen: &Screen,
-        selection: Atom,
+        of: Of,
         mime_type: &str,
         fd: OwnedFd,
         time: u32,
@@ -256,7 +278,11 @@ impl Selections {
             };
             self.finish_incoming(conn, stalled)?;
         }
-        let target = self.atom_of(conn, atoms, mime_type)?;
+        let selection = self.proxy(of).atom;
+        let target = match self.proxy(of).remote_atoms.get(mime_type).copied() {
+            Some(atom) => atom,
+            None => self.literal_atom_of(conn, mime_type)?,
+        };
         if let Err(error) = rustix::fs::fcntl_setfl(&fd, OFlags::WRONLY | OFlags::NONBLOCK) {
             return Err(Failed::Refused(format!("a selection's pipe: {error}")));
         }
@@ -304,6 +330,7 @@ impl Selections {
         }
         proxy.ours = false;
         proxy.offered.clear();
+        proxy.remote_atoms.clear();
         let Of::Selection(selection) = of else {
             return Ok(Some(if event.owner == x11rb::NONE {
                 WmEvent::DragGone
@@ -409,7 +436,8 @@ impl Selections {
                     .collect()
             })
             .unwrap_or_default();
-        let mime_types = self.mime_types_of(conn, atoms, &targets)?;
+        let mime_types =
+            self.resolve_targets_for(conn, atoms, Of::Selection(selection), &targets)?;
         Ok(Some(WmEvent::Offered(selection, mime_types)))
     }
 
@@ -436,7 +464,7 @@ impl Selections {
             return Ok(None);
         };
         let proxy = self.proxy(of);
-        let stale = request.time != x11rb::CURRENT_TIME && request.time < proxy.taken;
+        let stale = x11_time_before(request.time, proxy.taken);
         if !proxy.ours
             || request.owner != proxy.window
             || request.requestor == proxy.window
@@ -448,9 +476,12 @@ impl Selections {
         let (taken, offered) = (proxy.taken, proxy.offered.clone());
         match request.target {
             target if target == atoms.TARGETS => {
+                self.intern(conn, &offered)?;
                 let mut targets = vec![atoms.TARGETS, atoms.TIMESTAMP];
-                for mime_type in &offered {
-                    targets.push(self.atom_of(conn, atoms, mime_type)?);
+                for atom in self.offered_target_atoms(atoms, &offered) {
+                    if !targets.contains(&atom) {
+                        targets.push(atom);
+                    }
                 }
                 conn.change_property32(
                     PropMode::REPLACE,
@@ -472,51 +503,67 @@ impl Selections {
                 grant(conn, &request)?;
             }
             target if target == atoms.DELETE => grant(conn, &request)?,
-            target => {
-                let mime_type = self.names_of(conn, atoms, &[target])?.pop();
-                let Some(mime_type) = mime_type.filter(|mime_type| offered.contains(mime_type))
-                else {
-                    refuse(conn, &request)?;
-                    return Ok(None);
-                };
-                if !self.room_for_outgoing(conn, request.requestor)? {
-                    refuse(conn, &request)?;
-                    return Ok(None);
-                }
-                let (read, write) = match pipe() {
-                    Ok(pipe) => pipe,
-                    Err(error) => {
-                        refuse(conn, &request)?;
-                        return Err(Failed::Refused(format!("no pipe for a selection: {error}")));
-                    }
-                };
-                self.give_up_outgoing(conn, request.requestor)?;
-                self.outgoing.insert(
-                    request.requestor,
-                    Outgoing {
-                        request,
-                        fd: Some(read),
-                        data: Vec::new(),
-                        chunked: false,
-                        unread: false,
-                        ended: false,
-                        moved: Instant::now(),
-                    },
-                );
-                return Ok(Some(match of {
-                    Of::Selection(selection) => WmEvent::Wanted {
-                        selection,
-                        mime_type,
-                        fd: write,
-                    },
-                    Of::Drag => WmEvent::DragWanted {
-                        mime_type,
-                        fd: write,
-                    },
-                }));
-            }
+            _ => return self.start_outgoing(conn, atoms, of, request, &offered),
         }
         Ok(None)
+    }
+
+    fn start_outgoing(
+        &mut self,
+        conn: &RustConnection,
+        atoms: &Atoms,
+        of: Of,
+        request: SelectionRequestEvent,
+        offered: &[String],
+    ) -> Result<Option<WmEvent>, Failed> {
+        let target_name = self.atom_name(conn, atoms, request.target)?;
+        let Some(mime_type) = match_offered_mime(
+            offered,
+            request.target,
+            target_name.as_deref(),
+            atoms.UTF8_STRING,
+            atoms.TEXT,
+            STRING_ATOM,
+        ) else {
+            refuse(conn, &request)?;
+            return Ok(None);
+        };
+        let key = (request.requestor, request.property);
+        if !self.room_for_outgoing(conn, key)? {
+            refuse(conn, &request)?;
+            return Ok(None);
+        }
+        let (read, write) = match pipe() {
+            Ok(pipe) => pipe,
+            Err(error) => {
+                refuse(conn, &request)?;
+                return Err(Failed::Refused(format!("no pipe for a selection: {error}")));
+            }
+        };
+        self.give_up_outgoing(conn, key)?;
+        self.outgoing.insert(
+            key,
+            Outgoing {
+                request,
+                fd: Some(read),
+                data: Vec::new(),
+                chunked: false,
+                unread: false,
+                ended: false,
+                moved: Instant::now(),
+            },
+        );
+        Ok(Some(match of {
+            Of::Selection(selection) => WmEvent::Wanted {
+                selection,
+                mime_type,
+                fd: write,
+            },
+            Of::Drag => WmEvent::DragWanted {
+                mime_type,
+                fd: write,
+            },
+        }))
     }
 
     /// A property changed on a transfer's window: the owner's next chunk
@@ -547,14 +594,13 @@ impl Selections {
             return Ok(());
         }
         if event.state == Property::DELETE
-            && let Some(outgoing) = self.outgoing.get_mut(&event.window)
+            && let Some(outgoing) = self.outgoing.get_mut(&(event.window, event.atom))
             && outgoing.chunked
-            && outgoing.request.property == event.atom
         {
             outgoing.unread = false;
             outgoing.moved = Instant::now();
             if outgoing.ended {
-                self.outgoing.remove(&event.window);
+                self.outgoing.remove(&(event.window, event.atom));
                 self.released.push(event.window);
             }
         }
@@ -564,25 +610,38 @@ impl Selections {
     /// A window is gone, and any transfer it took part in.
     pub fn window_destroyed(&mut self, window: XWindow) {
         self.incoming.remove(&window);
-        self.outgoing.remove(&window);
+        self.outgoing
+            .retain(|&(requestor, _), _| requestor != window);
     }
 
-    fn atom_of(
-        &mut self,
-        conn: &RustConnection,
-        atoms: &Atoms,
-        mime_type: &str,
-    ) -> Result<Atom, Failed> {
-        self.intern(conn, std::slice::from_ref(&mime_type.to_owned()))?;
-        Ok(self.known_atom(atoms, mime_type).unwrap_or(x11rb::NONE))
-    }
-
-    fn known_atom(&self, atoms: &Atoms, mime_type: &str) -> Option<Atom> {
-        match mime_type {
-            "text/plain" => Some(atoms.TEXT),
-            "text/plain;charset=utf-8" => Some(atoms.UTF8_STRING),
-            _ => self.interned.get(mime_type).copied(),
+    fn literal_atom_of(&mut self, conn: &RustConnection, mime_type: &str) -> Result<Atom, Failed> {
+        if let Some(&atom) = self.interned.get(mime_type) {
+            return Ok(atom);
         }
+        self.intern(conn, std::slice::from_ref(&mime_type.to_owned()))?;
+        Ok(self.interned.get(mime_type).copied().unwrap_or(x11rb::NONE))
+    }
+
+    fn offered_target_atoms(&self, atoms: &Atoms, offered: &[String]) -> Vec<Atom> {
+        let mut targets = Vec::new();
+        let mut push = |atom: Atom| {
+            if atom != x11rb::NONE && !targets.contains(&atom) {
+                targets.push(atom);
+            }
+        };
+        for mime_type in offered {
+            if mime_type == "text/plain;charset=utf-8" {
+                push(atoms.UTF8_STRING);
+            }
+            if let Some(&atom) = self.interned.get(mime_type) {
+                push(atom);
+            }
+            if mime_type == "text/plain;charset=utf-8" || mime_type == "text/plain" {
+                push(atoms.TEXT);
+                push(STRING_ATOM);
+            }
+        }
+        targets
     }
 
     fn intern(&mut self, conn: &RustConnection, mime_types: &[String]) -> Handled {
@@ -599,34 +658,28 @@ impl Selections {
         Ok(())
     }
 
-    fn names_of(
+    fn atom_name(
         &mut self,
         conn: &RustConnection,
         atoms: &Atoms,
-        targets: &[Atom],
-    ) -> Result<Vec<String>, Failed> {
-        let mut asked = Vec::new();
-        for target in missing_atoms(&self.names, self.interned.len(), atoms, targets) {
-            asked.push((target, conn.get_atom_name(target)?));
+        target: Atom,
+    ) -> Result<Option<String>, Failed> {
+        if target == atoms.UTF8_STRING || target == atoms.TEXT || target == STRING_ATOM {
+            return Ok(None);
         }
-        for (target, cookie) in asked {
-            if let Some(reply) = answer(cookie)?
-                && let Ok(name) = String::from_utf8(reply.name)
-            {
+        if let Some(name) = self.names.get(&target) {
+            return Ok(Some(name.clone()));
+        }
+        if let Some(reply) = answer(conn.get_atom_name(target)?)?
+            && let Ok(name) = String::from_utf8(reply.name)
+        {
+            if self.names.len().max(self.interned.len()) < MAX_INTERNED_ATOMS {
                 self.interned.insert(name.clone(), target);
-                self.names.insert(target, name);
+                self.names.insert(target, name.clone());
             }
+            return Ok(Some(name));
         }
-        Ok(targets
-            .iter()
-            .filter_map(|&target| match target {
-                target if target == atoms.TEXT => Some("text/plain".to_owned()),
-                target if target == atoms.UTF8_STRING => {
-                    Some("text/plain;charset=utf-8".to_owned())
-                }
-                target => self.names.get(&target).cloned(),
-            })
-            .collect())
+        Ok(None)
     }
 }
 
@@ -646,10 +699,7 @@ fn missing_mime_types<'a>(
             break;
         }
         let mime_type = mime_type.as_str();
-        if !matches!(mime_type, "text/plain" | "text/plain;charset=utf-8")
-            && !interned.contains_key(mime_type)
-            && seen.insert(mime_type)
-        {
+        if !interned.contains_key(mime_type) && seen.insert(mime_type) {
             selected.push(mime_type);
         }
     }
@@ -671,6 +721,7 @@ fn missing_atoms(
         }
         if target != atoms.TEXT
             && target != atoms.UTF8_STRING
+            && target != STRING_ATOM
             && !names.contains_key(&target)
             && seen.insert(target)
         {
@@ -712,9 +763,84 @@ impl Proxy {
             window,
             ours: false,
             offered: Vec::new(),
+            remote_atoms: HashMap::new(),
             taken: x11rb::CURRENT_TIME,
         })
     }
+}
+
+const STRING_ATOM: Atom = 31;
+
+fn x11_time_before(time: u32, reference: u32) -> bool {
+    time != x11rb::CURRENT_TIME
+        && reference != x11rb::CURRENT_TIME
+        && time.wrapping_sub(reference).cast_signed() < 0
+}
+
+fn resolve_remote_targets(
+    targets: &[(Atom, Option<&str>)],
+    utf8_atom: Atom,
+    text_atom: Atom,
+    string_atom: Atom,
+) -> (Vec<String>, HashMap<String, Atom>) {
+    let mut mime_types = Vec::new();
+    let mut best: HashMap<String, (u8, Atom)> = HashMap::new();
+    for &(atom, name) in targets {
+        let resolved = if atom == utf8_atom {
+            Some(("text/plain;charset=utf-8", 2))
+        } else if atom == text_atom {
+            Some(("text/plain", 2))
+        } else if atom == string_atom {
+            Some(("text/plain", 1))
+        } else {
+            name.map(|mime| (mime, 3))
+        };
+        let Some((mime, rank)) = resolved else {
+            continue;
+        };
+        if !best.contains_key(mime) {
+            mime_types.push(mime.to_owned());
+            best.insert(mime.to_owned(), (rank, atom));
+        } else if let Some(entry) = best.get_mut(mime)
+            && rank > entry.0
+        {
+            *entry = (rank, atom);
+        }
+    }
+    let remote = best
+        .into_iter()
+        .map(|(mime, (_, atom))| (mime, atom))
+        .collect();
+    (mime_types, remote)
+}
+
+fn match_offered_mime(
+    offered: &[String],
+    target: Atom,
+    target_name: Option<&str>,
+    utf8_atom: Atom,
+    text_atom: Atom,
+    string_atom: Atom,
+) -> Option<String> {
+    if target == utf8_atom {
+        return offered
+            .iter()
+            .find(|entry| entry.as_str() == "text/plain;charset=utf-8")
+            .cloned();
+    }
+    if target == text_atom || target == string_atom {
+        return offered
+            .iter()
+            .find(|entry| entry.as_str() == "text/plain")
+            .or_else(|| {
+                offered
+                    .iter()
+                    .find(|entry| entry.as_str() == "text/plain;charset=utf-8")
+            })
+            .cloned();
+    }
+    let name = target_name?;
+    offered.iter().find(|entry| entry.as_str() == name).cloned()
 }
 
 #[cfg(test)]
