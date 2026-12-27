@@ -394,3 +394,239 @@ fn elapsed_millis_handles_wraparound_and_clamps_future_timestamps() {
     assert_eq!(elapsed_millis(0, 1), None);
     assert_eq!(elapsed_millis(u32::MAX, 0), None);
 }
+
+fn send_pointer(
+    harness: &mut SeatHarness,
+    pointer: &WlPointer,
+    event: wayland_client::protocol::wl_pointer::Event,
+) {
+    let handle = harness.queue.handle();
+    let pointing = pointer.data::<Mutex<Pointing>>().expect("pointing");
+    <Heard as Dispatch<WlPointer, Mutex<Pointing>>>::event(
+        &mut harness.heard,
+        pointer,
+        event,
+        pointing,
+        &harness.connection,
+        &handle,
+    );
+}
+
+fn load_us_keymap(harness: &mut SeatHarness, keyboard: &WlKeyboard) -> u32 {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let keymap = xkb::Keymap::new_from_names(
+        &context,
+        "",
+        "",
+        "us",
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .expect("us keymap");
+    let shift_index = keymap.mod_get_index(xkb::MOD_NAME_SHIFT);
+    let keymap_bytes = format!("{}\0", keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1));
+    let mut keymap_file = tempfile::tempfile().expect("keymap file");
+    std::io::Write::write_all(&mut keymap_file, keymap_bytes.as_bytes()).expect("write keymap");
+    let handle = harness.queue.handle();
+    for event in [
+        wl_keyboard::Event::Keymap {
+            format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
+            fd: keymap_file.into(),
+            size: u32::try_from(keymap_bytes.len()).expect("keymap size"),
+        },
+        wl_keyboard::Event::RepeatInfo {
+            rate: 25,
+            delay: 300,
+        },
+    ] {
+        <Heard as Dispatch<WlKeyboard, ()>>::event(
+            &mut harness.heard,
+            keyboard,
+            event,
+            &(),
+            &harness.connection,
+            &handle,
+        );
+    }
+    shift_index
+}
+
+#[test]
+fn pointer_leave_clears_closing_buttons_and_unframed_scroll() {
+    use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState};
+
+    let mut harness = SeatHarness::new();
+    let seat = harness.add_seat(2);
+    harness.dispatch_capabilities(&seat, Capability::Pointer);
+    let handle = harness.queue.handle();
+    let pointer = seat
+        .data::<Mutex<Devices>>()
+        .expect("devices")
+        .lock()
+        .expect("lock")
+        .pointer
+        .clone()
+        .expect("pointer");
+    let compositor: wayland_client::protocol::wl_compositor::WlCompositor = harness
+        .globals
+        .bind(&handle, 4..=6, ())
+        .expect("wl_compositor");
+    let menu = compositor.create_surface(
+        &handle,
+        std::sync::Arc::new(Mutex::new(surface::Told::default())),
+    );
+    harness.heard.menus.push(menu);
+
+    let surface = harness.surface.clone();
+    for event in [
+        wl_pointer::Event::Enter {
+            serial: 1,
+            surface: surface.clone(),
+            surface_x: 10.0,
+            surface_y: 10.0,
+        },
+        wl_pointer::Event::Button {
+            serial: 2,
+            time: 10,
+            button: 0x110,
+            state: WEnum::Value(ButtonState::Pressed),
+        },
+        wl_pointer::Event::Axis {
+            time: 11,
+            axis: WEnum::Value(Axis::VerticalScroll),
+            value: 24.0,
+        },
+        wl_pointer::Event::AxisStop {
+            time: 12,
+            axis: WEnum::Value(Axis::VerticalScroll),
+        },
+        wl_pointer::Event::Leave {
+            serial: 3,
+            surface: surface.clone(),
+        },
+    ] {
+        send_pointer(&mut harness, &pointer, event);
+    }
+    let _ = harness.inputs();
+
+    for event in [
+        wl_pointer::Event::Enter {
+            serial: 4,
+            surface,
+            surface_x: 20.0,
+            surface_y: 20.0,
+        },
+        wl_pointer::Event::Frame,
+        wl_pointer::Event::Button {
+            serial: 5,
+            time: 20,
+            button: 0x110,
+            state: WEnum::Value(ButtonState::Pressed),
+        },
+        wl_pointer::Event::Button {
+            serial: 6,
+            time: 25,
+            button: 0x110,
+            state: WEnum::Value(ButtonState::Released),
+        },
+    ] {
+        send_pointer(&mut harness, &pointer, event);
+    }
+
+    let events = harness.inputs();
+    assert!(
+        !events
+            .iter()
+            .any(|input| matches!(input, Input::Scroll { .. } | Input::ScrollEnded)),
+        "unframed scroll leaked across pointer leave: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|input| matches!(input, Input::Down { .. }))
+    );
+    assert!(
+        events.iter().any(|input| matches!(input, Input::Up { .. })),
+        "Input::Up swallowed by stale closing button after leave: {events:?}"
+    );
+}
+
+#[test]
+fn repeat_keystroke_reflects_modifier_changes_mid_repeat() {
+    let mut harness = SeatHarness::new();
+    let seat = harness.add_seat(2);
+    harness.dispatch_capabilities(&seat, Capability::Keyboard);
+    let handle = harness.queue.handle();
+    let keyboard = seat
+        .data::<Mutex<Devices>>()
+        .expect("devices")
+        .lock()
+        .expect("lock")
+        .keyboard
+        .clone()
+        .expect("keyboard");
+    let shift_index = load_us_keymap(&mut harness, &keyboard);
+
+    for event in [
+        wl_keyboard::Event::Enter {
+            serial: 1,
+            surface: harness.surface.clone(),
+            keys: Vec::new(),
+        },
+        wl_keyboard::Event::Key {
+            serial: 2,
+            time: 10,
+            key: 106,
+            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+        },
+    ] {
+        <Heard as Dispatch<WlKeyboard, ()>>::event(
+            &mut harness.heard,
+            &keyboard,
+            event,
+            &(),
+            &harness.connection,
+            &handle,
+        );
+    }
+    let repeating = harness
+        .heard
+        .keys
+        .repeating
+        .clone()
+        .expect("repeating right arrow");
+    assert!(!repeating.keystroke.modifiers.shift);
+    let _ = harness.inputs();
+
+    <Heard as Dispatch<WlKeyboard, ()>>::event(
+        &mut harness.heard,
+        &keyboard,
+        wl_keyboard::Event::Modifiers {
+            serial: 3,
+            mods_depressed: 1_u32 << shift_index,
+            mods_latched: 0,
+            mods_locked: 0,
+            group: 0,
+        },
+        &(),
+        &harness.connection,
+        &handle,
+    );
+    let _ = harness.inputs();
+
+    super::repeat(&mut harness.heard, &repeating);
+    let stroke = harness
+        .inputs()
+        .into_iter()
+        .find_map(|input| match input {
+            Input::Key(stroke) => Some(stroke),
+            _ => None,
+        })
+        .expect("repeat keystroke");
+    assert!(stroke.repeat);
+    assert!(
+        stroke.modifiers.shift,
+        "repeat keystroke kept stale modifiers after Shift changed: {stroke:?}"
+    );
+}

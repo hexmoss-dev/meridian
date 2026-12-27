@@ -26,7 +26,7 @@ use wayland_protocols::xdg::{
 };
 
 use crate::{
-    clipboard::{FILES, TEXT, action_of, files_as_text, offers, text_of},
+    clipboard::{FILES, TEXT, action_of, files_as_text, offers, source_actions_of, text_of},
     display::{Display, Heard},
     input::Taken,
     seat::{self, Input},
@@ -168,6 +168,16 @@ fn decode_action(raw: u8) -> Option<DropAction> {
         ACTION_MOVE => Some(DropAction::Move),
         ACTION_ASK => Some(DropAction::Ask),
         _ => None,
+    }
+}
+
+fn resolve_ask_action(source_actions: DndAction) -> Option<DndAction> {
+    if source_actions.contains(DndAction::Copy) {
+        Some(DndAction::Copy)
+    } else if source_actions.contains(DndAction::Move) {
+        Some(DndAction::Move)
+    } else {
+        None
     }
 }
 
@@ -432,7 +442,11 @@ impl Display {
             };
             drop(active.source);
             let over = active.over;
-            let phase = read.map_or(DropPhase::Left, |read| {
+            let action = action_of(&over.offer);
+            let ask_choice = (action == DndAction::Ask)
+                .then(|| resolve_ask_action(source_actions_of(&over.offer)));
+            let accepted_read = read.filter(|_| ask_choice != Some(None));
+            let phase = accepted_read.map_or(DropPhase::Left, |read| {
                 let read = String::from_utf8_lossy(read);
                 DropPhase::Dropped(match over.kind {
                     Some((Kind::Files, _)) => DropData::Files(uris(&read)),
@@ -441,13 +455,9 @@ impl Display {
                 })
             });
             over.tell(&mut heard, phase);
-            let action = action_of(&over.offer);
-            if read.is_some() && !action.is_empty() {
-                // Asked, the view offers the choice once it has the drop: the
-                // source hears of a copy, which it leaves be whatever the
-                // answer.
-                if action == DndAction::Ask {
-                    over.offer.set_actions(DndAction::Copy, DndAction::Copy);
+            if accepted_read.is_some() && !action.is_empty() {
+                if let Some(Some(chosen)) = ask_choice {
+                    over.offer.set_actions(chosen, chosen);
                 }
                 over.offer.finish();
             }

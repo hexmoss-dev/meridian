@@ -557,3 +557,17 @@ fn multitouch_drag_uses_dragging_fingers_own_serial_and_clears_on_up() {
     );
     harness.display.cancel(lifted_two);
 }
+
+#[test]
+fn ask_drop_resolves_to_move_when_source_lacks_copy_and_cancels_when_empty() {
+    assert_eq!(
+        resolve_ask_action(DndAction::Move | DndAction::Ask),
+        Some(DndAction::Move)
+    );
+    assert_eq!(
+        resolve_ask_action(DndAction::Copy | DndAction::Move | DndAction::Ask),
+        Some(DndAction::Copy)
+    );
+    assert_eq!(resolve_ask_action(DndAction::Ask), None);
+    assert_eq!(resolve_ask_action(DndAction::empty()), None);
+}

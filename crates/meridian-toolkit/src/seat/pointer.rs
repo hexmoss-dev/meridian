@@ -39,7 +39,7 @@ pub(super) fn release_pointer(heard: &mut Heard, gone: &WlPointer) {
             pinch.destroy();
         }
         pointing.stamps.destroy();
-        pointing.closing.clear();
+        pointing.clear_transient();
         pointing.shown = None;
         pointing.over.take()
     });
@@ -73,6 +73,15 @@ impl Pointing {
             seat: Some(seat),
             ..Self::default()
         }
+    }
+
+    fn clear_transient(&mut self) {
+        self.closing.clear();
+        self.scrolled = (0.0, 0.0);
+        self.notched = (0, 0);
+        self.scroll_source = ScrollSource::default();
+        self.stopped = false;
+        self.time = None;
     }
 
     fn take_scroll(&mut self, keys: Modifiers) -> Option<Input> {
@@ -164,6 +173,7 @@ impl Dispatch<WlPointer, Mutex<Pointing>> for Heard {
             }
             wl_pointer::Event::Leave { surface, .. } => {
                 pointing.over = None;
+                pointing.clear_transient();
                 queue(heard, &surface, Input::Left);
                 return;
             }

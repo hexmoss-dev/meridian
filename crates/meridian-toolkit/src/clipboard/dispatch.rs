@@ -27,10 +27,8 @@ impl Dispatch<WlDataDevice, ()> for Heard {
         _: &QueueHandle<Self>,
     ) {
         if let wl_data_device::Event::Selection { id } = event {
-            if id.is_none() {
-                heard.clipboard.own_text = None;
-                heard.clipboard.own_image = None;
-                heard.clipboard_files_lost |= heard.clipboard.own_files.take().is_some();
+            if id.is_none() || heard.clipboard.source.is_none() {
+                heard.clipboard.clear_own(&mut heard.clipboard_files_lost);
             }
             if let Some(offer) = std::mem::replace(&mut heard.clipboard.offer, id) {
                 offer.destroy();
@@ -57,6 +55,9 @@ impl Dispatch<WlDataOffer, Mutex<Offered>> for Heard {
         let mut offered = offered.lock().unwrap_or_else(PoisonError::into_inner);
         match event {
             wl_data_offer::Event::Offer { mime_type } => offered.types.push(mime_type),
+            wl_data_offer::Event::SourceActions {
+                source_actions: WEnum::Value(actions),
+            } => offered.source_actions = actions,
             wl_data_offer::Event::Action {
                 dnd_action: WEnum::Value(action),
             } => offered.action = action,
@@ -91,9 +92,7 @@ impl Dispatch<WlDataSource, Copied> for Heard {
             wl_data_source::Event::Cancelled => {
                 if heard.clipboard.source.as_ref() == Some(source) {
                     heard.clipboard.source = None;
-                    heard.clipboard.own_text = None;
-                    heard.clipboard.own_image = None;
-                    heard.clipboard_files_lost |= heard.clipboard.own_files.take().is_some();
+                    heard.clipboard.clear_own(&mut heard.clipboard_files_lost);
                 }
                 source.destroy();
             }
