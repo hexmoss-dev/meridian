@@ -312,8 +312,18 @@ pub fn modifiers(format: &Pod) -> Modifiers {
     match &value {
         Value::Long(value) => Modifiers::Fixed(as_modifier(value)),
         Value::Choice(ChoiceValue::Long(Choice(_, choice))) if dont_fixate => match choice {
-            ChoiceEnum::Enum { alternatives, .. } => {
-                Modifiers::Choose(alternatives.iter().map(as_modifier).collect())
+            ChoiceEnum::Enum {
+                default,
+                alternatives,
+            } => {
+                let mut candidates = vec![as_modifier(default)];
+                for value in alternatives {
+                    let candidate = as_modifier(value);
+                    if !candidates.contains(&candidate) {
+                        candidates.push(candidate);
+                    }
+                }
+                Modifiers::Choose(candidates)
             }
             ChoiceEnum::None(value) => Modifiers::Choose(vec![as_modifier(value)]),
             _ => Modifiers::Choose(Vec::new()),

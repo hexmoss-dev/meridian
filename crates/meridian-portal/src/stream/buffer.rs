@@ -96,11 +96,81 @@ impl Damage {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct TimelineState {
+    point: u64,
+    awaiting_release: Option<u64>,
+    last_was_metadata: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TimelineMetaUpdate {
+    acquire_point: u64,
+    release_point: u64,
+    signal_acquire: Option<u64>,
+}
+
+impl TimelineState {
+    fn pending_release(&mut self, unscheduled: bool) -> Option<u64> {
+        if !self.last_was_metadata && unscheduled {
+            self.awaiting_release = None;
+            return None;
+        }
+        self.awaiting_release
+    }
+
+    fn release_signaled(&mut self) {
+        self.awaiting_release = None;
+    }
+
+    fn describe(&mut self, metadata_only: bool, unscheduled: bool) -> TimelineMetaUpdate {
+        if metadata_only {
+            if !self.last_was_metadata && unscheduled {
+                self.awaiting_release = None;
+            }
+            self.last_was_metadata = true;
+            return TimelineMetaUpdate {
+                acquire_point: 0,
+                release_point: 0,
+                signal_acquire: None,
+            };
+        }
+        self.point += 1;
+        let point = self.point;
+        self.awaiting_release = Some(point);
+        self.last_was_metadata = false;
+        TimelineMetaUpdate {
+            acquire_point: point,
+            release_point: point,
+            signal_acquire: Some(point),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FallbackAction {
+    ReannounceShm,
+    WaitPendingFallback,
+    EndStream,
+}
+
+fn gpu_fallback_action(memory: Memory, has_shm: bool, gpu_failed: &mut bool) -> FallbackAction {
+    if matches!(memory, Memory::Gpu { .. }) && has_shm {
+        if std::mem::replace(gpu_failed, true) {
+            FallbackAction::WaitPendingFallback
+        } else {
+            FallbackAction::ReannounceShm
+        }
+    } else {
+        FallbackAction::EndStream
+    }
+}
+
 struct Timeline {
     gpu: Rc<Gpu>,
     acquire: syncobj::Handle,
     release: syncobj::Handle,
-    point: u64,
+    state: TimelineState,
 }
 
 impl Drop for Timeline {
@@ -151,7 +221,15 @@ impl Inner {
             Err(error) => {
                 tracing::warn!("{error}");
                 buffer.forget_planes();
-                self.end();
+                match gpu_fallback_action(
+                    self.memory,
+                    self.shm_layout.is_some(),
+                    &mut self.gpu_failed,
+                ) {
+                    FallbackAction::ReannounceShm => self.announce(None),
+                    FallbackAction::WaitPendingFallback => {}
+                    FallbackAction::EndStream => self.end(),
+                }
             }
         }
     }
@@ -359,7 +437,7 @@ impl Inner {
             gpu: Rc::clone(gpu),
             acquire,
             release,
-            point: 0,
+            state: TimelineState::default(),
         })
     }
 
@@ -405,21 +483,22 @@ impl Inner {
         let Some((raw, held)) = self.buffers.get_mut(index) else {
             return false;
         };
-        let Some(timeline) = &held.timeline else {
+        let Some(timeline) = &mut held.timeline else {
             return false;
         };
         let unscheduled = raw.timeline().is_none_or(|meta| {
             meta.flags & spa_sys::SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE != 0
         });
-        if timeline.point == 0 || unscheduled {
+        let Some(point) = timeline.state.pending_release(unscheduled) else {
             return false;
-        }
-        let (gpu, release, point) = (Rc::clone(&timeline.gpu), timeline.release, timeline.point);
+        };
+        let (gpu, release) = (Rc::clone(&timeline.gpu), timeline.release);
         if gpu
             .gbm
             .syncobj_timeline_wait(&[release], &[point], 0, true, false, false)
             .is_ok()
         {
+            timeline.state.release_signaled();
             return false;
         }
         if self.release_watch.is_some() {
@@ -482,21 +561,25 @@ impl Inner {
             return;
         };
         if let Some(timeline) = &mut held.timeline {
-            timeline.point += 1;
-            let point = timeline.point;
+            let unscheduled = raw.timeline().is_none_or(|meta| {
+                meta.flags & spa_sys::SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE != 0
+            });
+            let update = timeline.state.describe(held.metadata_only, unscheduled);
             if let Some(meta) = raw.timeline() {
-                meta.acquire_point = point;
-                meta.release_point = point;
+                meta.acquire_point = update.acquire_point;
+                meta.release_point = update.release_point;
                 meta.flags |= spa_sys::SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE;
             }
-            // The compositor only says a frame is ready once the GPU is
-            // done writing it, so the acquire point is reached already.
-            if let Err(error) = timeline
-                .gpu
-                .gbm
-                .syncobj_timeline_signal(&[timeline.acquire], &[point])
-            {
-                tracing::warn!("cannot mark a frame written: {error}");
+            if let Some(point) = update.signal_acquire {
+                // The compositor only says a frame is ready once the GPU is
+                // done writing it, so the acquire point is reached already.
+                if let Err(error) = timeline
+                    .gpu
+                    .gbm
+                    .syncobj_timeline_signal(&[timeline.acquire], &[point])
+                {
+                    tracing::warn!("cannot mark a frame written: {error}");
+                }
             }
         }
         if held.metadata_only {
@@ -558,3 +641,6 @@ fn cursor_update(pointer: Option<&Pointer>, sent_image: u64) -> Option<(Cursor<'
         new.then_some(image.serial),
     ))
 }
+
+#[cfg(test)]
+mod tests;

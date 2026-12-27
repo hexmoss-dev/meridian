@@ -111,7 +111,7 @@ impl Inner {
         self.gpu.as_ref().map(|gpu| gpu.device)
     }
 
-    fn announce(&mut self, modifier: Option<u64>) {
+    pub(super) fn announce(&mut self, modifier: Option<u64>) {
         if self.stream.is_none() {
             self.connect();
             return;
@@ -139,12 +139,18 @@ impl Inner {
     }
 
     pub(super) fn peer_capability(&mut self, capability: Option<&Pod>) {
-        self.negotiates_devices = capability.is_some_and(params::negotiates_devices);
-        if std::mem::replace(&mut self.capabilities_known, true) {
-            return;
+        match update_peer_capability(
+            &mut self.capabilities_known,
+            &mut self.negotiates_devices,
+            capability.is_some_and(params::negotiates_devices),
+        ) {
+            CapabilityAction::None => {}
+            CapabilityAction::Announce => self.announce(None),
+            CapabilityAction::AnnounceAndActivate => {
+                self.announce(None);
+                self.calls.push(Call::Activate);
+            }
         }
-        self.announce(None);
-        self.calls.push(Call::Activate);
     }
 
     pub(super) fn format_chosen(&mut self, format: &Pod) {
@@ -263,6 +269,29 @@ impl Inner {
                 )
                 .is_ok())
         .then_some(MOD_INVALID)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapabilityAction {
+    None,
+    Announce,
+    AnnounceAndActivate,
+}
+
+fn update_peer_capability(
+    capabilities_known: &mut bool,
+    negotiates_devices: &mut bool,
+    next_negotiates: bool,
+) -> CapabilityAction {
+    let was_negotiating = *negotiates_devices;
+    *negotiates_devices = next_negotiates;
+    if !std::mem::replace(capabilities_known, true) {
+        CapabilityAction::AnnounceAndActivate
+    } else if *negotiates_devices != was_negotiating {
+        CapabilityAction::Announce
+    } else {
+        CapabilityAction::None
     }
 }
 
