@@ -220,6 +220,7 @@ pub enum TrayItemUpdate {
 /// What a test has the compositor take as there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fake {
+    Pointer(bool),
     Touchscreen(bool),
     /// A vibration motor, which keeps what it is made to feel.
     Motor(bool),

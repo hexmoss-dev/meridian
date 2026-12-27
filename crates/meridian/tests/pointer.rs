@@ -1,6 +1,6 @@
 use crate::support;
 use meridian::{
-    control::{KeyAction, PointerAction, Request, Response, Switch, WindowInfo},
+    control::{Fake, KeyAction, PointerAction, Request, Response, Switch, WindowInfo},
     settings::{ButtonLayout, WindowButton},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
@@ -534,4 +534,136 @@ fn relative_motion_survives_zero_outputs() {
     };
     assert_eq!(session.outputs().len(), 1);
     assert_eq!(session.outputs()[0].name, plugged.name);
+}
+
+struct SeatWatch {
+    has_pointer: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    seen: bool,
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_client::protocol::wl_registry::WlRegistry,
+        wayland_client::globals::GlobalListContents,
+    > for SeatWatch
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl wayland_client::Dispatch<wayland_client::protocol::wl_seat::WlSeat, ()> for SeatWatch {
+    fn event(
+        watch: &mut Self,
+        _: &wayland_client::protocol::wl_seat::WlSeat,
+        event: wayland_client::protocol::wl_seat::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        use std::sync::atomic::Ordering;
+        use wayland_client::{
+            WEnum,
+            protocol::wl_seat::{self, Capability},
+        };
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+        {
+            watch
+                .has_pointer
+                .store(caps.contains(Capability::Pointer), Ordering::SeqCst);
+            watch.seen = true;
+        }
+    }
+}
+
+#[test]
+fn seat_pointer_capability_tracks_physical_virtual_and_eis_sources() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use wayland_client::{Connection, globals::registry_queue_init, protocol::wl_seat::WlSeat};
+
+    let session = Session::start();
+    let conn = Connection::from_socket(session.connect()).expect("connection");
+    let (globals, mut queue) = registry_queue_init::<SeatWatch>(&conn).expect("registry");
+    let has_pointer = Arc::new(AtomicBool::new(false));
+    let mut watch = SeatWatch {
+        has_pointer: Arc::clone(&has_pointer),
+        seen: false,
+    };
+    let _seat: WlSeat = globals.bind(&queue.handle(), 1..=9, ()).expect("wl_seat");
+    queue.roundtrip(&mut watch).expect("roundtrip");
+    assert!(watch.seen);
+    assert!(
+        has_pointer.load(Ordering::SeqCst),
+        "headless starts with a pointer"
+    );
+
+    let poll_cap = |queue: &mut wayland_client::EventQueue<SeatWatch>,
+                    watch: &mut SeatWatch,
+                    expected: bool,
+                    label: &str| {
+        support::wait_until(
+            || {
+                let _ = queue.roundtrip(watch);
+                watch.has_pointer.load(Ordering::SeqCst) == expected
+            },
+            label,
+        );
+    };
+
+    // Unplugging the last pointer removes Capability::Pointer.
+    session.request(Request::Fake(Fake::Pointer(false)));
+    poll_cap(&mut queue, &mut watch, false, "pointer capability removed");
+
+    // Creating and dropping a virtual pointer adds and removes Capability::Pointer.
+    {
+        let _virtual_pointer = support::virtual_input::Devices::new(session.connect());
+        poll_cap(
+            &mut queue,
+            &mut watch,
+            true,
+            "virtual pointer adds capability",
+        );
+    }
+    poll_cap(
+        &mut queue,
+        &mut watch,
+        false,
+        "dropped virtual pointer removes capability",
+    );
+
+    // Creating and dropping an EIS pointer session adds and removes Capability::Pointer.
+    {
+        let _eis =
+            support::eis::Emulator::connect(session.connect(), support::eis::Granted::Pointer, &[]);
+        poll_cap(&mut queue, &mut watch, true, "EIS pointer adds capability");
+    }
+    poll_cap(
+        &mut queue,
+        &mut watch,
+        false,
+        "dropped EIS pointer removes capability",
+    );
+
+    // Hot-plugging a pointer restores Capability::Pointer and delivers clicks cleanly.
+    let (client, window) = open(&session, red("hotplug").hearing_pointer());
+    session.request(Request::Fake(Fake::Pointer(true)));
+    poll_cap(&mut queue, &mut watch, true, "pointer capability restored");
+    let (x, y, _, _) = frame(&window);
+    session.click(x + 80, y + 80);
+    client
+        .heard()
+        .wait_for("click after pointer hot-plug", |heard| {
+            matches!(heard, Heard::Pressed { .. })
+        });
 }

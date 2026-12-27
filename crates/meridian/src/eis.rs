@@ -212,6 +212,9 @@ impl Requests<MeridianEisV1> for Manager {
             // From the start, not from the first device: a client only
             // gets touch once it has seen the seat offer it, and the first
             // finger would come before that.
+            if capabilities.contains(Capability::Pointer) {
+                state.add_pointer();
+            }
             if capabilities.contains(Capability::Touchscreen) {
                 state.add_touchscreen();
             }
@@ -282,6 +285,9 @@ impl Requests<MeridianEisSessionV1> for SessionSlot {
         {
             for connected in session.connections {
                 state.eis_drop(connected);
+            }
+            if session.capabilities.contains(Capability::Pointer) {
+                state.remove_pointer();
             }
             if session.capabilities.contains(Capability::Touchscreen) {
                 state.remove_touchscreen();
