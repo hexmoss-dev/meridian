@@ -216,7 +216,17 @@ impl Server<'_> {
                         device.and_then(|dev| Encoder::largest(dev, active.codecs)),
                     );
                     active.to_try = 0;
+                    let current_size = active
+                        .source
+                        .images()
+                        .first()
+                        .map(|image| (image.width, image.height));
                     active.source.fit(&wanted);
+                    if fit_keeps_size(self.cli.output.is_some(), current_size, &wanted)
+                        && let Some(accepted) = active.accepted_message()
+                    {
+                        active.control.send(&accepted);
+                    }
                 }
                 Some(Message::TryPictures) => {
                     active.to_try = PICTURES_TRIED;
@@ -585,6 +595,14 @@ fn idle_wait_timeout(
         timeout = Some(timeout.map_or(LOOK_EVERY, |current| current.min(LOOK_EVERY)));
     }
     timeout
+}
+
+fn fit_keeps_size(
+    named_output: bool,
+    current_image_size: Option<(u32, u32)>,
+    wanted: &wire::WantedDisplay,
+) -> bool {
+    named_output || current_image_size == Some((wanted.width, wanted.height))
 }
 
 #[cfg(test)]

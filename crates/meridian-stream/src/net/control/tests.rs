@@ -221,3 +221,40 @@ fn close_drops_queued_bulk_and_waiting_messages_and_delivers_bye_after_in_flight
     );
     assert!(a.is_settled());
 }
+
+#[test]
+fn send_bulk_all_rejects_partial_batch_without_enqueuing_chunks() {
+    let (mut a, mut b) = (Control::default(), Control::default());
+    for i in 0..(MAX_BULK - 1) {
+        a.send(&Message::ShowShape(u64::try_from(i).expect("fits u64")));
+    }
+    let batch = [
+        Message::Shape {
+            look: 9,
+            width: 2,
+            height: 2,
+            hotspot: (0, 0),
+            last: false,
+            bytes: vec![1, 2, 3],
+        },
+        Message::Shape {
+            look: 9,
+            width: 2,
+            height: 2,
+            hotspot: (0, 0),
+            last: true,
+            bytes: vec![4, 5, 6],
+        },
+    ];
+    assert!(!a.send_bulk_all(&batch));
+    let received = drain_all(&mut a, &mut b);
+    assert_eq!(received.len(), MAX_BULK - 1);
+    assert!(
+        received
+            .iter()
+            .all(|msg| !matches!(msg, Message::Shape { .. }))
+    );
+
+    assert!(a.send_bulk_all(&batch));
+    assert_eq!(drain_all(&mut a, &mut b), batch);
+}

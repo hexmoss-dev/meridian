@@ -568,3 +568,12 @@ fn undersized_and_invalid_greetings_do_not_evict_pending_or_spend_quota() {
     let (len, _) = client_sock.recv_from(&mut reply).expect("server reply");
     assert!(len >= 2 && reply[0] == wire::HANDSHAKE && reply[1] == 1);
 }
+
+#[test]
+fn noop_fit_keeps_size_for_clamped_and_named_outputs() {
+    let clamped = encodable(display(3840, 2160), Some((1920, 1080)));
+    assert_eq!((clamped.width, clamped.height), (1920, 1080));
+    assert!(fit_keeps_size(false, Some((1920, 1080)), &clamped));
+    assert!(!fit_keeps_size(false, Some((2560, 1440)), &clamped));
+    assert!(fit_keeps_size(true, Some((2560, 1440)), &clamped));
+}

@@ -1,4 +1,6 @@
-use super::{LookCache, MAX_LOOKS};
+use std::collections::HashSet;
+
+use super::{LookCache, MAX_LOOKS, clear_held_input};
 
 #[test]
 fn looks_cache_enforces_max_looks_and_evicts_oldest() {
@@ -68,4 +70,32 @@ fn looks_cache_replaces_existing_entry_and_refreshes_recency() {
     assert_eq!(cache.insert(1000, 1000), Some(10));
     assert!(cache.entries.contains_key(&0));
     assert!(!cache.entries.contains_key(&1));
+}
+
+#[test]
+fn reset_session_state_clears_held_input_and_hides_cursor() {
+    let mut held = true;
+    let mut keys = HashSet::from([30_u32, 42]);
+    let mut buttons = HashSet::from([272_u32]);
+    let mut fingers = HashSet::from([1_i32, 2]);
+    let mut super_waiting = Some(125_u32);
+    let mut looks = LookCache::default();
+    looks.insert(7, 7_u64);
+    looks.show(7);
+
+    clear_held_input(
+        &mut held,
+        &mut keys,
+        &mut buttons,
+        &mut fingers,
+        &mut super_waiting,
+        &mut looks,
+    );
+
+    assert!(!held);
+    assert_eq!(keys.len(), 0);
+    assert_eq!(buttons.len(), 0);
+    assert_eq!(fingers.len(), 0);
+    assert_eq!(super_waiting, None);
+    assert_eq!(looks.showing(), None);
 }

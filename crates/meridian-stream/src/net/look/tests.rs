@@ -81,3 +81,45 @@ fn looks_are_told_apart_by_their_hotspot_too() {
     };
     assert_ne!(one.id(), other.id());
 }
+
+#[test]
+fn gathering_resets_orphan_bytes_when_look_id_changes() {
+    let mut gathering = Gathering::default();
+    let orphan_chunk = pack(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(
+        gathering.take(10, (2, 2), (0, 0), false, &orphan_chunk),
+        None
+    );
+
+    let next = Look {
+        width: 1,
+        height: 1,
+        hotspot: (0, 0),
+        pixels: vec![9, 8, 7, 6],
+    };
+    let messages = next.messages();
+    let [
+        Message::Shape {
+            look,
+            width,
+            height,
+            hotspot,
+            last,
+            bytes,
+        },
+    ] = messages.as_slice()
+    else {
+        panic!("expected single-chunk look");
+    };
+    assert_eq!(
+        gathering.take(*look, (*width, *height), *hotspot, *last, bytes),
+        Some((*look, next))
+    );
+}
+
+#[test]
+fn unpack_rejects_trailing_remainder_bytes() {
+    let mut packed = pack(&[1, 2, 3, 4]);
+    packed.push(0xFF);
+    assert_eq!(unpack(&packed, PIXEL), None);
+}

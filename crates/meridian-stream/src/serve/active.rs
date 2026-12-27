@@ -479,12 +479,14 @@ impl Active {
             match seen {
                 Seen::Looks(look) => {
                     let id = look.id();
-                    if self.looks_told.insert(id) {
-                        for message in look.messages() {
-                            self.control.send(&message);
-                        }
+                    if !self.looks_told.contains(&id)
+                        && self.control.send_bulk_all(&look.messages())
+                    {
+                        self.looks_told.insert(id);
                     }
-                    self.look = Some(id);
+                    if self.looks_told.contains(&id) {
+                        self.look = Some(id);
+                    }
                 }
                 Seen::Shown => {
                     if let Some(look) = self.look {
@@ -559,18 +561,29 @@ impl Active {
         self.told_bits = start;
         self.refinement = Refinement::default();
         tracing::info!("sending {picture:?} from {start} bits a second");
-        let encoder_qualities = encoder.has_qualities();
         self.encoder = Some(encoder);
         self.accepted = true;
-        self.control.send(&Message::Accepted(wire::Accepted {
-            codec: codec_bit,
+        if let Some(accepted) = self.accepted_message() {
+            self.control.send(&accepted);
+        }
+        Ok(())
+    }
+
+    pub(super) fn accepted_message(&self) -> Option<Message> {
+        let encoder = self.encoder.as_ref()?;
+        let codec = match encoder.codec() {
+            nal::Codec::H265 => wire::CODEC_H265,
+            nal::Codec::H264 => wire::CODEC_H264,
+        };
+        let picture = encoder.picture();
+        Some(Message::Accepted(wire::Accepted {
+            codec,
             width: picture.0,
             height: picture.1,
-            rate,
+            rate: self.pictures_a_second,
             turn: degrees(self.turn),
-            qualities: encoder_qualities,
-        }));
-        Ok(())
+            qualities: encoder.has_qualities(),
+        }))
     }
 
     pub(super) fn encode_again(&mut self, bits: Option<u64>) {

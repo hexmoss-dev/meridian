@@ -187,6 +187,7 @@ fn connect(cli: &ConnectArgs) -> Result<(), ConnectError> {
                 return Err(over);
             }
         };
+        kept.told.tell(FromPc::Reset);
         reached = player.connect_again(&reaching, &wake, lost_reason.as_deref())?;
         player.link.renew(reached.way.clone());
         let turn = turn_from_degrees(reached.accepted.turn).unwrap_or(Transform::Normal);

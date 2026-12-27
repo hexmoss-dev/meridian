@@ -197,9 +197,11 @@ impl Player {
 
     pub(super) fn begin(&mut self, cli: &ConnectArgs, reached: &Reached, panel: &Panel) {
         self.need_keyframe.store(false, Ordering::Release);
-        let codec = codec_from_wire(reached.accepted.codec);
-        if self.codec != codec {
-            self.codec = codec;
+        let turn = turn_from_degrees(reached.accepted.turn).unwrap_or(Transform::Normal);
+        self.window.set_turn(turn);
+        self.codec = codec_from_wire(reached.accepted.codec);
+        self.size = (reached.accepted.width, reached.accepted.height);
+        if self.decoder.is_some() || self.warming_since.is_some() {
             self.reset_decoder();
         }
         self.steering = Steering::new(Instant::now(), Some(reached.millihertz));

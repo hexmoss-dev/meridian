@@ -71,8 +71,12 @@ fn pack(pixels: &[u8]) -> Vec<u8> {
 }
 
 fn unpack(packed: &[u8], expected: usize) -> Option<Vec<u8>> {
+    let (chunks, remainder) = packed.as_chunks::<{ 2 + PIXEL }>();
+    if !remainder.is_empty() {
+        return None;
+    }
     let mut out = Vec::with_capacity(expected);
-    for run in packed.as_chunks::<{ 2 + PIXEL }>().0 {
+    for run in chunks {
         let count = usize::from(u16::from_le_bytes([run[0], run[1]]));
         if out.len() + count * PIXEL > expected {
             return None;
@@ -87,6 +91,7 @@ fn unpack(packed: &[u8], expected: usize) -> Option<Vec<u8>> {
 /// Puts a look together from its parts as they arrive.
 #[derive(Debug, Default)]
 pub struct Gathering {
+    current: Option<u64>,
     bytes: Vec<u8>,
 }
 
@@ -100,20 +105,27 @@ impl Gathering {
         last: bool,
         bytes: &[u8],
     ) -> Option<(u64, Look)> {
+        if self.current != Some(look) {
+            self.bytes.clear();
+            self.current = Some(look);
+        }
         if width > MAX_SIDE || height > MAX_SIDE {
             self.bytes.clear();
+            self.current = None;
             return None;
         }
         let expected = usize::from(width) * usize::from(height) * PIXEL;
         // Packed, a picture comes to at most a run for each of its pixels.
         if self.bytes.len() + bytes.len() > expected / PIXEL * (2 + PIXEL) {
             self.bytes.clear();
+            self.current = None;
             return None;
         }
         self.bytes.extend_from_slice(bytes);
         if !last {
             return None;
         }
+        self.current = None;
         let packed = std::mem::take(&mut self.bytes);
         let pixels = unpack(&packed, expected)?;
         Some((
