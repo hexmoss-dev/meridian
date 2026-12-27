@@ -553,3 +553,51 @@ fn escape_on_another_output_closes_open_menu_and_consumes_press() {
         Some(Said::Escape { pressed: true, .. })
     ));
 }
+
+#[test]
+fn clicking_outside_open_menu_dismisses_it() {
+    let choices = Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    };
+    let mut driver = Driver::with_size(1280.0, 800.0, move |sender| {
+        FaceProbe::new(&sender, choices, None, Some(Menu::Power))
+    });
+    assert!(driver.with(|probe| probe.face.menu.is_some()));
+    driver.click_at(100.0, 100.0);
+    assert!(
+        driver.with(|probe| probe.face.menu.is_none()),
+        "clicking outside an open menu must dismiss it"
+    );
+}
+
+#[test]
+fn logind_refusal_reports_greeter_and_lock_errors_while_skipping_polkit_cancel() {
+    let denied = zbus::Error::Failure("access denied".into());
+    assert_eq!(
+        logind_refusal(Power::Suspend, &denied),
+        Some(tr!("not-allowed-while-locked"))
+    );
+    assert_eq!(
+        logind_refusal(Power::All, &denied),
+        Some(tr!("not-allowed"))
+    );
+
+    let dismissed = zbus::Error::MethodError(
+        zbus::names::OwnedErrorName::try_from(
+            "org.freedesktop.PolicyKit1.Error.NotAuthorizedDismissed",
+        )
+        .expect("error name"),
+        Some("Authentication dialog was dismissed by the user".into()),
+        zbus::Message::method_call("/", "Test")
+            .expect("builder")
+            .build(&())
+            .expect("message"),
+    );
+    assert_eq!(logind_refusal(Power::All, &dismissed), None);
+    assert_eq!(
+        logind_refusal(Power::Suspend, &dismissed),
+        Some(tr!("not-allowed-while-locked"))
+    );
+}

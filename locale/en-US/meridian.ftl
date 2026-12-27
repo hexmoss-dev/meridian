@@ -89,6 +89,7 @@ delete = Delete
 pin = PIN
 show-text = Show Text
 not-allowed-while-locked = Not allowed while locked
+not-allowed = Action not allowed
 no-one-can-log-in = No one can log in
 nothing-copied-yet = Nothing copied yet
 clear-all = Clear All

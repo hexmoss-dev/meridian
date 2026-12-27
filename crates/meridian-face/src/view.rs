@@ -109,6 +109,9 @@ impl Face {
             .key(Part::Content)
             .into(),
         );
+        if self.menu.is_some() {
+            layers.push(empty().on_press(wrap(Said::DismissMenu)).key(Part::Dismiss));
+        }
         if open == Some(Menu::Layouts) {
             layers.push(self.layouts_menu(wrap, lift).key(Part::Layouts));
         }

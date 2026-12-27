@@ -89,6 +89,7 @@ delete = Видалити
 pin = PIN
 show-text = Показати текст
 not-allowed-while-locked = Заборонено, коли екран заблоковано
+not-allowed = Дію заборонено
 no-one-can-log-in = Немає користувачів для входу
 nothing-copied-yet = Ще нічого не скопійовано
 clear-all = Очистити все
