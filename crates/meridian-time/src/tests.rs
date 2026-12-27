@@ -45,8 +45,69 @@ fn a_posix_locale_is_read_as_bcp_47() {
         posix_locale("pt_BR.UTF-8@euro").map(|locale| locale.to_string()),
         Some("pt-BR".to_owned())
     );
+    assert_eq!(
+        posix_locale("sr_RS.UTF-8@latin").map(|locale| locale.to_string()),
+        Some("sr-Latn-RS".to_owned())
+    );
+    assert_eq!(
+        posix_locale("sr@cyrillic").map(|locale| locale.to_string()),
+        Some("sr-Cyrl".to_owned())
+    );
     assert_eq!(posix_locale("C.UTF-8"), None);
     assert_eq!(posix_locale("POSIX"), None);
+}
+
+#[test]
+fn short_date_time_variants_are_abbreviated_under_icu() {
+    let at = civil::date(2026, 9, 23).at(14, 30, 0, 0);
+    let full = written_in(
+        "en",
+        Shape::DateTime(Written::WeekdayDayMonth, Clock::TwentyFourHour),
+        at,
+    );
+    let short = written_in(
+        "en",
+        Shape::DateTime(Written::ShortWeekdayDayMonth, Clock::TwentyFourHour),
+        at,
+    );
+    assert_ne!(
+        short, full,
+        "ShortWeekdayDayMonth must differ from full WeekdayDayMonth"
+    );
+    assert!(
+        short.len() < full.len(),
+        "expected shorter date-time ({short:?} vs {full:?})"
+    );
+
+    let full_day = written_in(
+        "en",
+        Shape::DateTime(Written::DayMonth, Clock::TwentyFourHour),
+        at,
+    );
+    let short_day = written_in(
+        "en",
+        Shape::DateTime(Written::ShortDayMonth, Clock::TwentyFourHour),
+        at,
+    );
+    assert!(
+        short_day.len() < full_day.len(),
+        "expected shorter DayMonth ({short_day:?} vs {full_day:?})"
+    );
+
+    let full_wd = written_in(
+        "en",
+        Shape::DateTime(Written::Weekday, Clock::TwentyFourHour),
+        at,
+    );
+    let short_wd = written_in(
+        "en",
+        Shape::DateTime(Written::ShortWeekday, Clock::TwentyFourHour),
+        at,
+    );
+    assert!(
+        short_wd.len() < full_wd.len(),
+        "expected shorter Weekday ({short_wd:?} vs {full_wd:?})"
+    );
 }
 
 #[test]

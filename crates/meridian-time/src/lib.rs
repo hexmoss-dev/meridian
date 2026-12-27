@@ -177,17 +177,26 @@ fn field_set(shape: Shape) -> CompositeDateTimeFieldSet {
         Shape::DateTime(written, _) => {
             let minute = TimePrecision::Minute;
             Set::DateTime(match written {
-                Written::DayMonth | Written::ShortDayMonth => {
+                Written::DayMonth => {
                     DateAndTimeFieldSet::MDT(fieldsets::MDT::long().with_time_precision(minute))
+                }
+                Written::ShortDayMonth => {
+                    DateAndTimeFieldSet::MDT(fieldsets::MDT::medium().with_time_precision(minute))
                 }
                 Written::DayMonthYear => {
                     DateAndTimeFieldSet::YMDT(fieldsets::YMDT::long().with_time_precision(minute))
                 }
-                Written::Weekday | Written::ShortWeekday => {
+                Written::Weekday => {
                     DateAndTimeFieldSet::ET(fieldsets::ET::long().with_time_precision(minute))
                 }
-                Written::WeekdayDayMonth | Written::ShortWeekdayDayMonth => {
+                Written::ShortWeekday => {
+                    DateAndTimeFieldSet::ET(fieldsets::ET::short().with_time_precision(minute))
+                }
+                Written::WeekdayDayMonth => {
                     DateAndTimeFieldSet::MDET(fieldsets::MDET::long().with_time_precision(minute))
+                }
+                Written::ShortWeekdayDayMonth => {
+                    DateAndTimeFieldSet::MDET(fieldsets::MDET::medium().with_time_precision(minute))
                 }
                 Written::WeekdayDayMonthYear | Written::MonthYear => {
                     DateAndTimeFieldSet::YMDET(fieldsets::YMDET::long().with_time_precision(minute))
@@ -209,14 +218,33 @@ fn locale() -> Locale {
         .unwrap_or_else(|| "en".parse().expect("English"))
 }
 
-/// The BCP 47 locale of a POSIX one, as in `pt_BR.UTF-8@euro`; none for
-/// the C locale.
+/// The BCP 47 locale of a POSIX one, as in `pt_BR.UTF-8@euro` or
+/// `sr_RS.UTF-8@latin`; none for the C locale.
 fn posix_locale(posix: &str) -> Option<Locale> {
-    let name = posix.split(['.', '@']).next().unwrap_or_default();
-    if matches!(name, "C" | "POSIX" | "") {
+    let (before_mod, modifier) = posix
+        .split_once('@')
+        .map_or((posix, None), |(head, tail)| (head, Some(tail)));
+    let base = before_mod.split('.').next().unwrap_or_default();
+    if matches!(base, "C" | "POSIX" | "") {
         return None;
     }
-    name.replace('_', "-").parse().ok()
+    let script = modifier.and_then(posix_script);
+    let tag = match (base.split_once('_'), script) {
+        (Some((lang, region)), Some(script)) => format!("{lang}-{script}-{region}"),
+        (None, Some(script)) => format!("{base}-{script}"),
+        _ => base.replace('_', "-"),
+    };
+    tag.parse().ok()
+}
+
+fn posix_script(modifier: &str) -> Option<&'static str> {
+    match modifier.to_ascii_lowercase().as_str() {
+        "latin" | "latn" => Some("Latn"),
+        "cyrillic" | "cyrl" => Some("Cyrl"),
+        "arabic" | "arab" => Some("Arab"),
+        "devanagari" | "deva" => Some("Deva"),
+        _ => None,
+    }
 }
 
 fn english(shape: Shape, at: civil::DateTime) -> String {
