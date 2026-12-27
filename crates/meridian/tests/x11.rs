@@ -2214,3 +2214,322 @@ fn x11_clipboard_literal_utf8_mime_transfers_to_wayland_without_utf8_string() {
             *held == Held::Clipboard(Some(payload.to_owned()))
         });
 }
+
+fn create_globally_active_x11_window(
+    connection: &x11rb::rust_connection::RustConnection,
+    screen: &x11rb::protocol::xproto::Screen,
+    wm_protocols: u32,
+    wm_take_focus: u32,
+) -> u32 {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{
+            AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, WindowClass,
+        },
+        wrapper::ConnectionExt as _,
+    };
+
+    let xid = connection.generate_id().expect("xid");
+    connection
+        .create_window(
+            screen.root_depth,
+            xid,
+            screen.root,
+            0,
+            0,
+            240,
+            160,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new()
+                .background_pixel(0)
+                .event_mask(EventMask::KEY_PRESS),
+        )
+        .expect("create");
+    let hints: [u32; 9] = [1, 0, 0, 0, 0, 0, 0, 0, 0];
+    connection
+        .change_property32(
+            PropMode::REPLACE,
+            xid,
+            AtomEnum::WM_HINTS,
+            AtomEnum::WM_HINTS,
+            &hints,
+        )
+        .expect("wm hints");
+    connection
+        .change_property32(
+            PropMode::REPLACE,
+            xid,
+            wm_protocols,
+            AtomEnum::ATOM,
+            &[wm_take_focus],
+        )
+        .expect("wm protocols");
+    set_x11_name_and_transient(connection, xid, "globally-active", None);
+    connection.map_window(xid).expect("map");
+    connection.flush().expect("flush");
+    xid
+}
+
+#[test]
+fn globally_active_x11_window_receives_nonzero_wm_take_focus_timestamp() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::{
+            Event,
+            xproto::{ConnectionExt as _, InputFocus},
+        },
+    };
+
+    let session = Session::builder().x11().start();
+    let compositor = session.compositor();
+    let connection = xauth::connect_with(
+        compositor.x11_display().expect("x11 display"),
+        compositor.x11_authority().expect("x11 authority"),
+    );
+    let screen = connection.setup().roots[0].clone();
+    let atom = |name: &[u8]| {
+        connection
+            .intern_atom(false, name)
+            .expect("intern")
+            .reply()
+            .expect("atom")
+            .atom
+    };
+    let (wm_protocols, wm_take_focus) = (atom(b"WM_PROTOCOLS"), atom(b"WM_TAKE_FOCUS"));
+    let xid = create_globally_active_x11_window(&connection, &screen, wm_protocols, wm_take_focus);
+
+    let window = compositor.wait_window("globally-active");
+    compositor.focus(window.id);
+
+    let mut take_focus_time = None;
+    wait_until("WM_TAKE_FOCUS client message", || {
+        while let Some(event) = connection.poll_for_event().expect("poll") {
+            if let Event::ClientMessage(msg) = event
+                && msg.window == xid
+                && msg.type_ == wm_protocols
+                && msg.data.as_data32()[0] == wm_take_focus
+            {
+                take_focus_time = Some(msg.data.as_data32()[1]);
+            }
+        }
+        take_focus_time.is_some()
+    });
+    let timestamp = take_focus_time.expect("WM_TAKE_FOCUS received");
+    assert_ne!(
+        timestamp,
+        x11rb::CURRENT_TIME,
+        "WM_TAKE_FOCUS must not use CurrentTime"
+    );
+
+    connection
+        .set_input_focus(InputFocus::NONE, xid, timestamp)
+        .expect("set_input_focus");
+    connection.flush().expect("flush");
+    compositor.settle();
+    compositor.type_text("a");
+    let mut got_key = false;
+    wait_until("typed key arrives after WM_TAKE_FOCUS", || {
+        while let Some(event) = connection.poll_for_event().expect("poll") {
+            if matches!(event, Event::KeyPress(key) if key.event == xid) {
+                got_key = true;
+            }
+        }
+        got_key
+    });
+}
+
+#[test]
+fn minimized_x11_window_updates_wm_state_between_iconic_and_normal() {
+    use meridian::control::{Request, Switch};
+    use x11rb::{connection::Connection as _, protocol::xproto::ConnectionExt as _};
+
+    let session = Session::builder().x11().start();
+    let compositor = session.compositor();
+    let display = compositor.x11_display().expect("an X11 display").to_owned();
+    let authority = compositor.x11_authority().expect("a cookie").to_owned();
+    let connection = xauth::connect_with(&display, &authority);
+    let screen = connection.setup().roots[0].clone();
+    let wm_state = connection
+        .intern_atom(false, b"WM_STATE")
+        .expect("intern")
+        .reply()
+        .expect("atom")
+        .atom;
+
+    let xid = create_modal_x11_window(&connection, &screen, "wm-state-x11", None);
+    let window = compositor.wait_window("wm-state-x11");
+    let read_wm_state = || {
+        connection
+            .get_property(false, xid, wm_state, wm_state, 0, 2)
+            .expect("get WM_STATE")
+            .reply()
+            .expect("reply")
+            .value32()
+            .map(Iterator::collect::<Vec<u32>>)
+    };
+
+    wait_until("initial WM_STATE NormalState", || {
+        read_wm_state().as_deref() == Some(&[1, 0])
+    });
+    compositor.request(Request::Minimize(window.id, Switch::On));
+    wait_until("minimized WM_STATE IconicState", || {
+        read_wm_state().as_deref() == Some(&[3, 0])
+    });
+    compositor.focus(window.id);
+    wait_until("restored WM_STATE NormalState", || {
+        read_wm_state().as_deref() == Some(&[1, 0])
+    });
+}
+
+#[test]
+fn closing_focused_x11_window_for_wayland_clears_active_window_and_focus() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{AtomEnum, ConnectionExt as _},
+    };
+
+    let session = Session::builder().x11().start();
+    let compositor = session.compositor();
+    let _wayland = support::Solid::new("wayland-bg", 0x00FF00)
+        .size(300, 200)
+        .run(compositor.connect());
+    let wayland_win = compositor.wait_window("wayland-bg");
+
+    let display = compositor.x11_display().expect("an X11 display").to_owned();
+    let authority = compositor.x11_authority().expect("a cookie").to_owned();
+    let connection = xauth::connect_with(&display, &authority);
+    let screen = connection.setup().roots[0].clone();
+    let net_active_window = connection
+        .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+        .expect("intern")
+        .reply()
+        .expect("atom")
+        .atom;
+    let active_window = || {
+        connection
+            .get_property(
+                false,
+                screen.root,
+                net_active_window,
+                AtomEnum::WINDOW,
+                0,
+                1,
+            )
+            .expect("get _NET_ACTIVE_WINDOW")
+            .reply()
+            .expect("reply")
+            .value32()
+            .and_then(|mut values| values.next())
+            .unwrap_or(x11rb::NONE)
+    };
+
+    let xid = create_modal_x11_window(&connection, &screen, "closing-x11", None);
+    let x11_win = compositor.wait_window("closing-x11");
+    compositor.focus(x11_win.id);
+    wait_until("_NET_ACTIVE_WINDOW tracks focused X11 window", || {
+        active_window() == xid
+    });
+
+    connection.unmap_window(xid).expect("unmap");
+    connection.destroy_window(xid).expect("destroy");
+    connection.flush().expect("flush");
+    wait_until("x11 window closed", || {
+        compositor.windows().iter().all(|w| w.id != x11_win.id)
+    });
+    wait_until("wayland window focused", || {
+        compositor.window(wayland_win.id).focused
+    });
+    compositor.settle();
+
+    wait_until("_NET_ACTIVE_WINDOW cleared to NONE", || {
+        active_window() == x11rb::NONE
+    });
+    let focus = connection
+        .get_input_focus()
+        .expect("get_input_focus")
+        .reply()
+        .expect("reply")
+        .focus;
+    assert_eq!(focus, x11rb::NONE, "X11 input focus must be NONE");
+}
+
+#[test]
+fn focusing_override_redirect_fullscreen_x11_window_raises_it_above_framed() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass},
+    };
+
+    let session = Session::builder().x11().start();
+    let compositor = session.compositor();
+    let output = compositor.outputs().remove(0);
+    let display = compositor.x11_display().expect("an X11 display").to_owned();
+    let authority = compositor.x11_authority().expect("a cookie").to_owned();
+    let connection = xauth::connect_with(&display, &authority);
+    let screen = connection.setup().roots[0].clone();
+
+    let or_xid = connection.generate_id().expect("or xid");
+    connection
+        .create_window(
+            screen.root_depth,
+            or_xid,
+            screen.root,
+            0,
+            0,
+            u16::try_from(output.width).expect("width"),
+            u16::try_from(output.height).expect("height"),
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new()
+                .background_pixel(0)
+                .override_redirect(1),
+        )
+        .expect("create OR");
+    set_x11_name_and_transient(&connection, or_xid, "or-fullscreen", None);
+    connection.map_window(or_xid).expect("map OR");
+    connection.flush().expect("flush");
+    let or_window = compositor.wait_window("or-fullscreen");
+
+    let framed_xid = create_modal_x11_window(&connection, &screen, "framed-x11", None);
+    let framed_window = compositor.wait_window("framed-x11");
+    let wrapper_xid = connection
+        .query_tree(framed_xid)
+        .expect("query framed parent")
+        .reply()
+        .expect("reply")
+        .parent;
+    assert_ne!(wrapper_xid, screen.root, "framed window must be reparented");
+
+    let index_in_root = |target: u32| {
+        connection
+            .query_tree(screen.root)
+            .expect("query root")
+            .reply()
+            .expect("reply")
+            .children
+            .iter()
+            .position(|&child| child == target)
+            .expect("window in root children")
+    };
+
+    compositor.focus(framed_window.id);
+    compositor.settle();
+    wait_until("framed window raised above OR", || {
+        index_in_root(wrapper_xid) > index_in_root(or_xid)
+    });
+
+    compositor.focus(or_window.id);
+    compositor.settle();
+    wait_until("OR fullscreen window raised above framed", || {
+        index_in_root(or_xid) > index_in_root(wrapper_xid)
+    });
+
+    compositor.focus(framed_window.id);
+    compositor.settle();
+    wait_until("framed window raised back above OR", || {
+        index_in_root(wrapper_xid) > index_in_root(or_xid)
+    });
+}

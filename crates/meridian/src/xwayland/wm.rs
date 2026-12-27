@@ -12,6 +12,7 @@ mod settings;
 mod windows;
 
 use std::{
+    collections::VecDeque,
     os::{
         fd::{AsFd, OwnedFd},
         unix::net::UnixStream,
@@ -404,6 +405,7 @@ struct Wm {
     questions: mpsc::Receiver<Asked>,
     wake: Arc<OwnedFd>,
     caused: Vec<u64>,
+    pending_events: VecDeque<(Event, u64)>,
 }
 
 impl Wm {
@@ -446,7 +448,7 @@ impl Wm {
             0,
             WindowClass::INPUT_ONLY,
             x11rb::COPY_FROM_PARENT,
-            &CreateWindowAux::new(),
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
         )?;
         conn.change_property32(
             PropMode::REPLACE,
@@ -482,6 +484,7 @@ impl Wm {
             questions,
             wake,
             caused: Vec::new(),
+            pending_events: VecDeque::new(),
         })
     }
 
@@ -514,6 +517,10 @@ impl Wm {
     }
 
     fn turn(&mut self) -> Result<bool, WmError> {
+        while let Some((event, sequence)) = self.pending_events.pop_front() {
+            let handled = self.handle(event, sequence);
+            settle(handled)?;
+        }
         while let Some((event, sequence)) = self.conn.poll_for_event_with_sequence()? {
             let handled = self.handle(event, sequence);
             settle(handled)?;
@@ -534,13 +541,40 @@ impl Wm {
         self.conn.flush()?;
         // Replies waited for above may have brought events along, queued
         // already, which poll would not wake for.
-        if let Some((event, sequence)) = self.conn.poll_for_event_with_sequence()? {
+        if let Some((event, sequence)) = self
+            .pending_events
+            .pop_front()
+            .or(self.conn.poll_for_event_with_sequence()?)
+        {
             let handled = self.handle(event, sequence);
             settle(handled)?;
             return Ok(true);
         }
         self.wait()?;
         Ok(true)
+    }
+
+    pub(super) fn server_time(&mut self) -> Result<u32, Failed> {
+        let cookie = self.conn.change_property32(
+            PropMode::APPEND,
+            self.own,
+            self.atoms.WM_PROTOCOLS,
+            AtomEnum::ATOM,
+            &[],
+        )?;
+        let target_seq = cookie.sequence_number();
+        self.conn.flush()?;
+        loop {
+            let (event, sequence) = self.conn.wait_for_event_with_sequence()?;
+            if let Event::PropertyNotify(ref prop) = event
+                && prop.window == self.own
+                && prop.atom == self.atoms.WM_PROTOCOLS
+                && sequence >= target_seq
+            {
+                return Ok(prop.time);
+            }
+            self.pending_events.push_back((event, sequence));
+        }
     }
 
     fn wait(&self) -> Result<(), WmError> {
