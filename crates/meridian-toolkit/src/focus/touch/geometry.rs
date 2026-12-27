@@ -11,7 +11,7 @@ use crate::{
 
 pub(crate) const HANDLE_RADIUS: f32 = 8.0;
 pub(crate) const CARET_DROP_Y: f32 = 11.0;
-const HANDLE_HIT_HALF: f32 = 18.0;
+const HANDLE_HIT_HALF: f32 = 22.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HandleKind {

@@ -256,6 +256,7 @@ impl<M> Node<M> {
                     Shown::Picture(Pictured::Live { .. } | Pictured::File { .. })
                 ),
             solid: self.handlers.solid(),
+            touch_slop: handlers.is_some_and(crate::view::Handlers::has_touch_slop),
             folds: self.look.folds
                 || self.shapes.as_ref().is_some_and(|s| s.other.1.folds)
                 || !self.departing.is_empty(),

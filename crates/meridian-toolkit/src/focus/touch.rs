@@ -284,14 +284,31 @@ impl TouchSelection {
 
     fn hit_bar(&self, at: (f32, f32)) -> Option<(NodeId, TextAction, Rect)> {
         let bar = self.cached_bar.as_ref()?;
-        if !rect_contains(bar.rect, at) {
+        let pad_y = ((crate::input::TOUCH_MIN_TARGET - bar.rect.height) / 2.0).max(0.0);
+        let bar_hit = Rect {
+            x: bar.rect.x,
+            y: bar.rect.y - pad_y,
+            width: bar.rect.width,
+            height: bar.rect.height + pad_y * 2.0,
+        };
+        if !rect_contains(bar_hit, at) {
             return None;
         }
         let (idx, button) = bar
             .actions
             .iter()
             .enumerate()
-            .find(|(_, item)| rect_contains(item.rect, at))
+            .find(|(_, item)| {
+                rect_contains(
+                    Rect {
+                        x: item.rect.x,
+                        y: bar_hit.y,
+                        width: item.rect.width,
+                        height: bar_hit.height,
+                    },
+                    at,
+                )
+            })
             .or_else(|| {
                 bar.actions.iter().enumerate().min_by(|(_, a), (_, b)| {
                     let da = (at.0 - (a.rect.x + a.rect.width * 0.5)).abs();
@@ -313,9 +330,9 @@ impl TouchSelection {
         };
         let hit_rect = Rect {
             x: left,
-            y: bar.rect.y,
+            y: bar_hit.y,
             width: (right - left).max(0.0),
-            height: bar.rect.height,
+            height: bar_hit.height,
         };
         Some((bar.node, button.action, hit_rect))
     }

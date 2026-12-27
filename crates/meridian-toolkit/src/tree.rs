@@ -298,6 +298,7 @@ pub(crate) struct Holds {
     pub(crate) height_for_width: bool,
     pub(crate) live_aspect: bool,
     pub(crate) solid: bool,
+    pub(crate) touch_slop: bool,
     pub(crate) folds: bool,
     pub(crate) expands: [bool; 2],
 }
@@ -329,6 +330,7 @@ impl Holds {
             height_for_width: self.height_for_width || other.height_for_width,
             live_aspect: self.live_aspect || other.live_aspect,
             solid: self.solid || other.solid,
+            touch_slop: self.touch_slop || other.touch_slop,
             folds: self.folds || other.folds,
             expands: [
                 self.expands[0] || other.expands[0],

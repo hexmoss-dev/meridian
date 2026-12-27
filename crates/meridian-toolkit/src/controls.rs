@@ -84,13 +84,14 @@ pub fn radio<M>(chosen: bool) -> View<M> {
     .color_transition(Spring::QUICK)
     .role(Role::RadioButton)
     .toggled(chosen);
-    if chosen {
+    let disc: View<M> = if chosen {
         disc.background(paint::ACCENT)
             .foreground(paint::ON_ACCENT)
             .into()
     } else {
         disc.border(RING, Paint::Foreground(RADIO_RING)).into()
-    }
+    };
+    disc.min_touch_target()
 }
 
 /// Visual and accessible state of a checkbox ([`check`] or [`check_state`]).
@@ -184,13 +185,14 @@ pub fn check_state<M>(state: CheckState) -> View<M> {
         .color_transition(Spring::QUICK)
         .role(Role::CheckBox)
         .toggled_state(state);
-    if filled {
+    let disc: View<M> = if filled {
         disc.background(paint::ACCENT)
             .foreground(paint::ON_ACCENT)
             .into()
     } else {
         disc.border(RING, Paint::Foreground(RADIO_RING)).into()
-    }
+    };
+    disc.min_touch_target()
 }
 
 pub(crate) const TOOLTIP: f32 = 28.0;
@@ -255,14 +257,16 @@ pub fn switch<M>(on: bool) -> View<M> {
             look.held_lens = crate::lens::HeldLens::switch_thumb(style, on);
         })
         .animate(Spring::SWIFT);
-    let track: View<M> = crate::overlay![knob]
-        .radius(track_radius)
-        .min_size(width, height)
-        .align(Align::Center, Align::Center)
-        .color_transition(Spring::SWIFT)
-        .role(Role::Switch)
-        .toggled(on)
-        .into();
+    let track: View<M> = View::from(
+        crate::overlay![knob]
+            .radius(track_radius)
+            .min_size(width, height)
+            .align(Align::Center, Align::Center)
+            .color_transition(Spring::SWIFT)
+            .role(Role::Switch)
+            .toggled(on),
+    )
+    .min_touch_target();
     let shades = |look: &mut Look, style: &Style| {
         let shades = style.controls(false);
         look.hovered = Some(Paint::Foreground(shades.hover).into());

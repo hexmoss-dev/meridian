@@ -446,6 +446,11 @@ impl<M> View<M> {
         self
     }
 
+    pub(crate) fn min_touch_target(mut self) -> Self {
+        self.handlers_mut().touch_min_target = true;
+        self
+    }
+
     /// Pins `header` below the scroll view's top clearance (`covered`),
     /// offsetting scrolled content below it so nothing is overlapped.
     pub(crate) fn pinned_header(mut self, header: View<M>) -> Self {

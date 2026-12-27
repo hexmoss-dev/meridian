@@ -53,6 +53,7 @@ pub(crate) const TOOLTIP_WAIT: Duration = Duration::from_millis(500);
 const TOOLTIP_BROWSING: Duration = Duration::from_millis(500);
 
 pub(crate) const NEAR: f32 = 8.0;
+pub(crate) const TOUCH_MIN_TARGET: f32 = 44.0;
 
 /// How soon after a click on what moves a window or in a text field
 /// another makes a double click, as the default of the
@@ -362,11 +363,19 @@ impl Frame {
             .get()
             .map(|h| {
                 if touch {
+                    let (min_x, min_y) = if h.touch_min_target {
+                        (
+                            ((TOUCH_MIN_TARGET - node.place.width) / 2.0).max(0.0),
+                            ((TOUCH_MIN_TARGET - node.place.height) / 2.0).max(0.0),
+                        )
+                    } else {
+                        (0.0, 0.0)
+                    };
                     crate::view::Insets {
-                        top: h.reach.top.max(h.touch_reach.top),
-                        right: h.reach.right.max(h.touch_reach.right),
-                        bottom: h.reach.bottom.max(h.touch_reach.bottom),
-                        left: h.reach.left.max(h.touch_reach.left),
+                        top: h.reach.top.max(h.touch_reach.top).max(min_y),
+                        right: h.reach.right.max(h.touch_reach.right).max(min_x),
+                        bottom: h.reach.bottom.max(h.touch_reach.bottom).max(min_y),
+                        left: h.reach.left.max(h.touch_reach.left).max(min_x),
                     }
                 } else {
                     h.reach
@@ -386,7 +395,20 @@ impl Frame {
     }
 
     pub(super) fn may_hold_for<M>(self, node: &Node<M>, at: (f32, f32), touch: bool) -> bool {
-        node.handlers.spills() || self.covers_for(node, at, touch)
+        if node.handlers.spills() || self.covers_for(node, at, touch) {
+            return true;
+        }
+        if touch
+            && node.holds.touch_slop
+            && !node.look.clip
+            && !matches!(node.shown, Shown::Scroll(_))
+        {
+            let pad = TOUCH_MIN_TARGET / 2.0;
+            return self.local(at).is_some_and(|(x, y)| {
+                x >= -pad && y >= -pad && x < node.place.width + pad && y < node.place.height + pad
+            });
+        }
+        false
     }
 }
 

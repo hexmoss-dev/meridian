@@ -259,21 +259,23 @@ fn style_neutral_button(
 
 #[track_caller]
 fn base_circle<M>(name: &'static str, called: String) -> View<M> {
-    crate::overlay![icon(name, SYMBOL).align(Align::Center, Align::Center)]
-        .min_size(CIRCLE, CIRCLE)
-        .radius(CIRCLE / 2.0)
-        .color_transition(Spring::QUICK)
-        .press_scale()
-        .hit_slop(Insets {
-            top: (ROW - CIRCLE) / 2.0,
-            right: REACH_ACROSS,
-            bottom: (ROW - CIRCLE) / 2.0,
-            left: REACH_ACROSS,
-        })
-        .accessible_name(called)
-        .align(Align::Center, Align::Center)
-        .key(name)
-        .into()
+    View::from(
+        crate::overlay![icon(name, SYMBOL).align(Align::Center, Align::Center)]
+            .min_size(CIRCLE, CIRCLE)
+            .radius(CIRCLE / 2.0)
+            .color_transition(Spring::QUICK)
+            .press_scale()
+            .hit_slop(Insets {
+                top: (ROW - CIRCLE) / 2.0,
+                right: REACH_ACROSS,
+                bottom: (ROW - CIRCLE) / 2.0,
+                left: REACH_ACROSS,
+            })
+            .accessible_name(called)
+            .align(Align::Center, Align::Center)
+            .key(name),
+    )
+    .min_touch_target()
 }
 
 #[track_caller]
