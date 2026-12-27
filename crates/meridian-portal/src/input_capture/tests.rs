@@ -81,3 +81,75 @@ fn validate_barriers_enforces_limit() {
         validate_barriers(MAX_BARRIERS + 1).expect_err("oversized barrier list must fail");
     assert_eq!(kind, error::LIMITS_EXCEEDED);
 }
+
+#[test]
+fn cancelled_barrier_commit_discards_stale_events_for_next_commit() {
+    let mut event_loop = meridian_loop::Loop::new().expect("event loop starts");
+    let state = Rc::new(BarrierState::default());
+
+    let (cancel_tx, cancel_rx) = futures_channel::oneshot::channel::<()>();
+    let first_done = Rc::new(Cell::new(false));
+    {
+        let state = Rc::clone(&state);
+        let first_done = Rc::clone(&first_done);
+        meridian_loop::spawn(async move {
+            let commit = state.commit(|| true, || true);
+            let _ = futures_util::future::select(std::pin::pin!(commit), cancel_rx).await;
+            first_done.set(true);
+        });
+    }
+    event_loop.settle().expect("commit 1 sent");
+    assert!(!first_done.get());
+
+    // Cancel commit 1 before the compositor replies with its BarrierRefused + BarriersDone.
+    let _ = cancel_tx.send(());
+    event_loop.settle().expect("commit 1 cancelled");
+    assert!(first_done.get());
+
+    // Start commit 2 while commit 1's events are still in flight.
+    let second_result: CommitSlot = Rc::new(RefCell::new(None));
+    {
+        let state = Rc::clone(&state);
+        let slot = Rc::clone(&second_result);
+        meridian_loop::spawn(async move {
+            let outcome = state.commit(|| true, || true).await;
+            slot.replace(Some(outcome));
+        });
+    }
+    event_loop.settle().expect("commit 2 sent");
+    assert!(second_result.borrow().is_none());
+
+    // Deliver commit 1's stale BarrierRefused(10) + BarriersDone: commit 2 must NOT complete.
+    state.refuse(10);
+    state.finish();
+    event_loop.settle().expect("commit 1 events drained");
+    assert!(
+        second_result.borrow().is_none(),
+        "commit 2 must ignore cancelled commit 1's BarriersDone"
+    );
+
+    // Deliver commit 2's BarrierRefused(20) + BarriersDone.
+    state.refuse(20);
+    state.finish();
+    event_loop.settle().expect("commit 2 completed");
+    assert_eq!(*second_result.borrow(), Some(Some(vec![20])));
+}
+
+#[test]
+fn validate_cursor_position_rejects_non_finite_coordinates() {
+    assert_eq!(super::validate_cursor_position(None), Ok(None));
+    assert_eq!(
+        super::validate_cursor_position(Some((12.5, -3.0))),
+        Ok(Some((12.5, -3.0)))
+    );
+    for bad in [
+        (f64::NAN, 10.0),
+        (10.0, f64::NAN),
+        (f64::INFINITY, 0.0),
+        (0.0, f64::NEG_INFINITY),
+    ] {
+        let (kind, _) = super::validate_cursor_position(Some(bad))
+            .expect_err("non-finite cursor_position must be rejected");
+        assert_eq!(kind, error::INVALID_ARGS);
+    }
+}

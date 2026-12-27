@@ -6,10 +6,16 @@ use zbus::zvariant::OwnedObjectPath;
 
 use crate::{
     options,
-    portal::{self, Bus, OBJECT_PATH, Properties, Refusal, Registration, Response, Return},
+    portal::{
+        self, Bus, ConcurrencyLimit, OBJECT_PATH, Properties, Refusal, Registration, Response,
+        Return,
+    },
     question::{self, Extra, Question, Text},
     request::Request,
 };
+
+// Bounds concurrent wallpaper preview dialogs and disk copies.
+const MAX_WALLPAPER_REQUESTS: usize = 16;
 
 const NAME: &str = "org.freedesktop.impl.portal.Wallpaper";
 const INTERFACE: &str = r#"<node>
@@ -31,13 +37,19 @@ pub struct Wallpaper {
 
 impl Wallpaper {
     pub fn export(bus: &Bus) -> Result<Self, Refusal> {
+        let limit = ConcurrencyLimit::new(MAX_WALLPAPER_REQUESTS);
         let registration = bus.register(
             OBJECT_PATH,
             (NAME, INTERFACE),
             portal::no_properties,
-            |call| {
+            move |call| {
+                let guard = match limit.acquire("wallpaper") {
+                    Ok(guard) => guard,
+                    Err(refused) => return call.reply(Err(refused)),
+                };
                 let asked = call.args::<(OwnedObjectPath, String, String, String, Properties)>();
                 meridian_loop::spawn(async move {
+                    let _guard = guard;
                     let answer = match asked {
                         Ok(asked) => set(call.bus(), asked).await,
                         Err(refused) => Err(refused),

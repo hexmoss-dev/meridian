@@ -18,12 +18,16 @@ use zbus::zvariant::OwnedObjectPath;
 use crate::{
     options,
     portal::{
-        self, Bus, OBJECT_PATH, Properties, Refusal, Registration, Response, Results, Return,
+        self, Bus, ConcurrencyLimit, OBJECT_PATH, Properties, Refusal, Registration, Response,
+        Results, Return,
     },
     question::{Extra, Question, Text},
     request::Request,
     shot::{self, ShotError},
 };
+
+// Bounds concurrent screenshot readbacks and color pickers.
+const MAX_SCREENSHOT_REQUESTS: usize = 16;
 
 const NAME: &str = "org.freedesktop.impl.portal.Screenshot";
 const INTERFACE: &str = r#"<node>
@@ -69,15 +73,21 @@ impl Screenshot {
                 display: display.clone(),
             })
         });
+        let limit = ConcurrencyLimit::new(MAX_SCREENSHOT_REQUESTS);
         let registration = bus.register(
             OBJECT_PATH,
             (NAME, INTERFACE),
             portal::version(2),
             move |call| {
+                let guard = match limit.acquire("screenshot") {
+                    Ok(guard) => guard,
+                    Err(refused) => return call.reply(Err(refused)),
+                };
                 let method = call.member();
                 let asked = call.args::<(OwnedObjectPath, String, String, Properties)>();
                 let camera = camera.clone();
                 meridian_loop::spawn(async move {
+                    let _guard = guard;
                     let answer = match asked {
                         Ok(asked) => answer(call.bus(), camera, &method, asked).await,
                         Err(refused) => Err(refused),
@@ -231,7 +241,7 @@ fn write_part_file(directory: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     };
-    if let Err(error) = file.write_all(bytes) {
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&part);
         return Err(error);
@@ -291,7 +301,7 @@ async fn save(pixels: Pixels) -> io::Result<String> {
 enum PickError {
     #[error(transparent)]
     Ask(#[from] meridian_control::AskError),
-    #[error("the answer has no colour: {0}")]
+    #[error("the answer has no color: {0}")]
     Unexpected(String),
 }
 
@@ -304,7 +314,7 @@ async fn pick_color() -> (Response, Results) {
         }
         Ok(None) => (Response::Cancelled, results),
         Err(error) => {
-            tracing::warn!("cannot pick a colour: {error}");
+            tracing::warn!("cannot pick a color: {error}");
             (Response::Other, results)
         }
     }

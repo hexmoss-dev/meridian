@@ -406,3 +406,19 @@ fn validate_create_enforces_max_sessions_and_duplicate_paths() {
         .expect_err("duplicate path must return InvalidArgs");
     assert_eq!(kind, error::INVALID_ARGS);
 }
+
+#[test]
+fn close_session_clears_held_shortcuts_immediately() {
+    let cancel_bind = std::cell::RefCell::new(Vec::new());
+    let held = std::cell::RefCell::new(vec![Held {
+        id: "mute".to_owned(),
+        description: "Mute".to_owned(),
+        accelerator: "<Control>m".to_owned(),
+        shortcut: None,
+    }]);
+    super::close_session_state(&cancel_bind, &held);
+    assert!(
+        held.borrow().is_empty(),
+        "closing a global shortcuts session must clear held shortcuts even while an extra Rc<AppSession> exists"
+    );
+}

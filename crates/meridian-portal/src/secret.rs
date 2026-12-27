@@ -15,9 +15,15 @@ use zbus::{
 use zeroize::Zeroizing;
 
 use crate::{
-    portal::{self, Bus, Call, OBJECT_PATH, Properties, Refusal, Registration, Response, Return},
+    portal::{
+        self, Bus, Call, ConcurrencyGuard, ConcurrencyLimit, OBJECT_PATH, Properties, Refusal,
+        Registration, Response, Return,
+    },
     request::Request,
 };
+
+// Caps concurrent RetrieveSecret calls so queued caller OwnedFds cannot exhaust RLIMIT_NOFILE.
+const MAX_SECRET_REQUESTS: usize = 32;
 
 const NAME: &str = "org.freedesktop.impl.portal.Secret";
 const INTERFACE: &str = r#"<node>
@@ -46,6 +52,7 @@ pub struct Secret {
 impl Secret {
     pub fn export(bus: &Bus) -> Result<Self, Refusal> {
         let turn = Rc::new(Mutex::new(()));
+        let limit = ConcurrencyLimit::new(MAX_SECRET_REQUESTS);
         let registration = bus.register(
             OBJECT_PATH,
             (NAME, INTERFACE),
@@ -56,7 +63,11 @@ impl Secret {
                     call.reply(Err(portal::unknown_method(&method)));
                     return;
                 }
-                meridian_loop::spawn(retrieve(call, Rc::clone(&turn)));
+                let guard = match limit.acquire("secret") {
+                    Ok(guard) => guard,
+                    Err(refused) => return call.reply(Err(refused)),
+                };
+                meridian_loop::spawn(retrieve(call, Rc::clone(&turn), guard));
             },
         )?;
         Ok(Self {
@@ -65,7 +76,7 @@ impl Secret {
     }
 }
 
-async fn retrieve(call: Call, turn: Rc<Mutex<()>>) {
+async fn retrieve(call: Call, turn: Rc<Mutex<()>>, _guard: ConcurrencyGuard) {
     let answer = match call.args::<(OwnedObjectPath, String, zvariant::OwnedFd, Properties)>() {
         Ok((handle, app_id, fd, _)) => {
             answer(call.bus(), handle.as_str(), &app_id, fd.into(), &turn).await
