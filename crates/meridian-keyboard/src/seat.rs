@@ -378,10 +378,22 @@ impl Dispatch<WlKeyboard, ()> for Heard {
     }
 }
 
+// XKB keymaps are around 50-100 KiB; 2 MiB leaves headroom while capping wire allocations.
+const MAX_KEYMAP_BYTES: usize = 2 * 1024 * 1024;
+
 fn read_keymap(fd: OwnedFd, size: usize) -> Option<xkb::Keymap> {
+    if size == 0 || size > MAX_KEYMAP_BYTES {
+        tracing::warn!("refusing keymap of {size} bytes");
+        return None;
+    }
+    let file = std::fs::File::from(fd);
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        tracing::warn!("refusing non-regular keymap descriptor");
+        return None;
+    }
     // Every client is handed the same file, and so its offset.
     let mut text = vec![0; size];
-    if let Err(error) = std::fs::File::from(fd).read_exact_at(&mut text, 0) {
+    if let Err(error) = file.read_exact_at(&mut text, 0) {
         tracing::warn!("cannot read the keymap: {error}");
         return None;
     }
