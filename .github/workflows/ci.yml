@@ -48,6 +48,91 @@ jobs:
         run: just check
       - name: Spec
         run: rpmlint packaging/fedora/meridian.spec
+      - name: Permissive crate license boundary
+        run: |
+          python3 - <<'PY'
+          import json, re, subprocess, sys
+
+          def tokenize_spdx(expr: str):
+              return re.findall(r"\(|\)|\bAND\b|\bOR\b|[^()\s]+(?:\s+WITH\s+[^()\s]+)?", expr)
+
+          def is_permissive_spdx(expr: str) -> bool:
+              if not expr.strip():
+                  return False
+              tokens = tokenize_spdx(expr)
+              pos = 0
+
+              def parse_or() -> bool:
+                  nonlocal pos
+                  val = parse_and()
+                  while pos < len(tokens) and tokens[pos] == "OR":
+                      pos += 1
+                      rhs = parse_and()
+                      val = val or rhs
+                  return val
+
+              def parse_and() -> bool:
+                  nonlocal pos
+                  val = parse_atom()
+                  while pos < len(tokens) and tokens[pos] == "AND":
+                      pos += 1
+                      rhs = parse_atom()
+                      val = val and rhs
+                  return val
+
+              def parse_atom() -> bool:
+                  nonlocal pos
+                  if pos >= len(tokens):
+                      return False
+                  tok = tokens[pos]
+                  pos += 1
+                  if tok == "(":
+                      val = parse_or()
+                      if pos < len(tokens) and tokens[pos] == ")":
+                          pos += 1
+                      return val
+                  upper = tok.upper()
+                  return "GPL" not in upper and "MPL" not in upper
+
+              return parse_or()
+
+          meta = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"],
+              text=True,
+          ))
+          permissive = sorted(
+              p["name"] for p in meta["packages"]
+              if p.get("publish") != [] and "GPL" not in (p.get("license") or "")
+          )
+          if not permissive:
+              print("no publishable permissive crates found", file=sys.stderr)
+              sys.exit(1)
+
+          violations = []
+          for crate in permissive:
+              out = subprocess.check_output(
+                  [
+                      "cargo", "tree", "--locked", "--edges", "normal,build",
+                      "--target", "x86_64-unknown-linux-gnu",
+                      "--prefix", "none", "--format", "{p}\t{l}",
+                      "-p", crate,
+                  ],
+                  text=True,
+              )
+              for line in out.splitlines():
+                  if "\t" not in line:
+                      continue
+                  pkg, lic = line.split("\t", 1)
+                  lic = lic.strip()
+                  if not is_permissive_spdx(lic):
+                      violations.append((crate, pkg.strip(), lic))
+
+          if violations:
+              for root, dep, lic in sorted(set(violations)):
+                  print(f"license boundary violation: {root} -> {dep} ({lic})", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {len(permissive)} publishable permissive crates.")
+          PY
       - name: Docs
         env:
           RUSTDOCFLAGS: "-D warnings"

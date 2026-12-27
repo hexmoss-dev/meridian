@@ -28,7 +28,7 @@ allow = [
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
-# The members name each other by path; none is published.
+# Workspace members reference each other by path; publishable crates carry versions.
 allow-wildcard-paths = true
 
 [sources]
