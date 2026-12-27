@@ -430,6 +430,23 @@ impl Tty {
         self.session.is_active()
     }
 
+    pub fn lock_presented(&self, output: &Output, lock_id: u64) -> bool {
+        if !self.session.is_active() {
+            return true;
+        }
+        if let Some(screen) = self.screens.iter().find(|screen| screen.output == *output) {
+            return screen.lock_present.presented(lock_id, screen.dark);
+        }
+        if let Some(display) = self
+            .virtuals
+            .iter()
+            .find(|display| display.output() == output)
+        {
+            return display.dark || display.shown_lock == Some(lock_id);
+        }
+        true
+    }
+
     /// Has every screen drawn again in full.
     pub fn forget_contents(&mut self) {
         for screen in &mut self.screens {

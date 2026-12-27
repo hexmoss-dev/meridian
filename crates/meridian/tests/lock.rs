@@ -720,3 +720,10 @@ fn a_lock_surface_reconfigured_during_a_blocked_commit_stays_alive() {
         "the desktop back",
     );
 }
+
+#[test]
+fn committing_a_lock_surface_without_a_buffer_is_a_protocol_error() {
+    let session = Session::start();
+    let locker = Locker::lock_in(session.connect(), AMBER, Manner::BufferlessCommit);
+    locker.wait_error("ext_session_lock_surface_v1", 1);
+}

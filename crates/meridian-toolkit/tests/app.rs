@@ -2783,6 +2783,51 @@ fn a_lock_dropped_while_it_holds_leaves_the_session_locked() {
     assert_ne!(middle(), desktop, "the session unlocked");
 }
 
+#[test]
+fn dropping_session_lock_before_locked_does_not_block_and_releases_lock() {
+    struct BareLock {
+        _lock: SessionLock,
+    }
+
+    impl Component for BareLock {
+        type Message = Locking;
+        fn update(&mut self, _: Locking) {}
+        fn view(&self, _: &Context) -> Vec<Surface<Locking>> {
+            Vec::new()
+        }
+    }
+
+    let session = Session::builder().animated(0.25).start();
+    let compositor = session.compositor();
+    let output = compositor.outputs().remove(0);
+    let middle = || {
+        compositor
+            .screenshot()
+            .pixel(output.width / 2, output.height / 2)
+    };
+    let desktop = middle();
+    let elapsed = crate::looping::on_loop(|| {
+        let display = Display::from_socket(compositor.connect()).unwrap();
+        let app = Running::new(&display, |sender| BareLock {
+            _lock: SessionLock::new(&display, &sender, |l| l),
+        });
+        let started = std::time::Instant::now();
+        drop(app);
+        started.elapsed()
+    })
+    .unwrap();
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "dropping SessionLock before locked blocked for {elapsed:?}"
+    );
+    std::thread::sleep(Duration::from_millis(450));
+    assert_eq!(
+        middle(),
+        desktop,
+        "dropping unconfirmed SessionLock left session locked"
+    );
+}
+
 fn write_png(path: &std::path::Path, width: u32, height: u32, pixel: impl Fn(u32) -> [u8; 4]) {
     let file = std::fs::File::create(path).expect("a file for the picture");
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);

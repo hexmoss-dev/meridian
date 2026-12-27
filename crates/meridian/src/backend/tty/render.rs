@@ -79,6 +79,10 @@ impl Tty {
             let started = Instant::now();
             let lead = drawn_lead(ctx.draws, &self.wake, ctx.wait, ctx.now, display.period());
             let at = display.drawn_for(ctx.now, lead);
+            let lock_id = shell.opaque_lock_on(display.output(), at);
+            if free && lock_id.is_some_and(|id| display.shown_lock != Some(id)) {
+                display.screen.forget_contents();
+            }
             let ended = display.screen.draw(&mut self.gpu, shell, ctx.now, at);
             let asked = display.asked;
             if free {
@@ -108,7 +112,12 @@ impl Tty {
             flip.lead = Some(lead.ahead);
             flip.wait = Some(ctx.wait);
             flip.unfinished = ctx.unfinished;
-            display.queue(Queued { at, ended, flip });
+            display.queue(Queued {
+                at,
+                ended,
+                flip,
+                lock_id,
+            });
             let inserted =
                 self.handle
                     .insert_source(Timer::from_deadline(at), move |_, (), state| {
@@ -224,6 +233,7 @@ impl Tty {
         }
         if screen.dark {
             screen.dark = false;
+            screen.lock_present.clear_shown();
             screen.forget_queued();
             screen.forget_contents();
             screen.flipped = None;
@@ -350,9 +360,12 @@ impl Tty {
         let covering = shell.covering_in_front(&screen.output);
         let game = covering.map(|window| (window.id, window.frames));
         let committed = covering.map(|window| window.committed);
+        let lock_id = shell.opaque_lock_on(&screen.output, frame.at);
+        let force_lock = lock_id.is_some_and(|id| screen.lock_present.needs_commit(id));
         // Meridian's own animations and pending signal changes (such as VRR
         // idle fallback) are never held or dropped.
-        let waits = vrr_signal_waits(following, screen.wanted.vrr, screen.signal_changed())
+        let waits = !force_lock
+            && vrr_signal_waits(following, screen.wanted.vrr, screen.signal_changed())
             && game.is_some()
             && game == screen.game
             && !ctx.animating
@@ -360,21 +373,15 @@ impl Tty {
         let unchanged = waits && !frame.scene_changed;
         let held = plan_vrr_hold(screen, shell, ctx.now, &frame, waits, unchanged);
         let free = !screen.queued;
+        if force_lock && free {
+            screen.forget_contents();
+        }
         let drew = ctx.logging.then(|| drew(&frame.painted.elements));
         let action = if let Some((due, reason)) = held {
-            self.held = Some(self.held.map_or(due, |held| held.min(due)));
-            screen.hold = Some(reason);
-            log_screen_hold(
-                &mut self.log,
-                &screen.output.name(),
-                ctx.now,
-                reason,
-                due,
-                committed,
-                &screen.next_picture.changes(&screen.picture),
-            );
+            self.note_screen_hold(index, ctx.now, due, reason, committed);
             FrameAction::Held
         } else {
+            let screen = &mut self.screens[index];
             let cursor_changed = screen.frames.note_cursor(&frame.painted);
             if let Some(queued) = queue_screen_frame(
                 screen,
@@ -391,6 +398,11 @@ impl Tty {
                     unchanged,
                 },
             ) {
+                if frame.ahead && screen.ahead.is_some() {
+                    screen.lock_present.queue_ahead(lock_id);
+                } else {
+                    screen.lock_present.queue(lock_id);
+                }
                 if screen.submitted.is_some() {
                     self.wake.handed();
                     outcome.handed = true;
@@ -432,6 +444,7 @@ impl Tty {
                 FrameAction::Skipped
             }
         };
+        let screen = &mut self.screens[index];
         screen.next_picture.clear();
         if record_drawn_for(&mut screen.drawn_for, frame.at, free, frame.ahead, action) {
             screen.asked = None;
@@ -440,6 +453,28 @@ impl Tty {
         }
         hand_out_screen_captures(&mut self.gpu, screen, shell, frame.at, &frame.painted);
         outcome
+    }
+
+    fn note_screen_hold(
+        &mut self,
+        index: usize,
+        now: Instant,
+        due: Instant,
+        reason: &'static str,
+        committed: Option<Instant>,
+    ) {
+        let screen = &mut self.screens[index];
+        self.held = Some(self.held.map_or(due, |held| held.min(due)));
+        screen.hold = Some(reason);
+        log_screen_hold(
+            &mut self.log,
+            &screen.output.name(),
+            now,
+            reason,
+            due,
+            committed,
+            &screen.next_picture.changes(&screen.picture),
+        );
     }
 
     /// The pointer moved: a commit held back for the cursor puts it where

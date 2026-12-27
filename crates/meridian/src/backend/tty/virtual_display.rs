@@ -21,6 +21,7 @@ pub(super) struct VirtualDisplay {
     /// Set while the desktop has it turned off, for its clock to ask for no
     /// frames.
     pub dark: bool,
+    pub shown_lock: Option<u64>,
     pub drawn_for: DrawnFor,
     /// When a frame was first asked for since it last drew one.
     pub asked: Option<Instant>,
@@ -33,6 +34,7 @@ pub(super) struct Queued {
     pub at: Instant,
     pub ended: Ended,
     pub flip: Flip,
+    pub lock_id: Option<u64>,
 }
 
 pub(super) struct Tick {
@@ -112,6 +114,7 @@ impl VirtualDisplay {
         Self {
             screen,
             dark: false,
+            shown_lock: None,
             drawn_for: DrawnFor::default(),
             asked: None,
             clock: Clock {
@@ -131,6 +134,7 @@ impl VirtualDisplay {
 
     pub fn drop_gpu_caches(&mut self) {
         self.queued = None;
+        self.shown_lock = None;
         let shift = self.clock.take_pending_shift();
         self.drawn_for.shift(shift);
         self.screen.drop_gpu_caches();
@@ -213,7 +217,11 @@ impl VirtualDisplay {
             at,
             ended,
             mut flip,
+            lock_id,
         } = self.queued.take()?;
+        if let Some(lock_id) = lock_id {
+            self.shown_lock = Some(lock_id);
+        }
         let period = self.period();
         let (sequence, shift) = self.clock.ticked(at, period);
         self.drawn_for.shift(shift);

@@ -299,6 +299,15 @@ impl Headless {
         self.away = away;
     }
 
+    pub fn lock_presented(&self, output: &Output, lock_id: u64) -> bool {
+        !self.showing()
+            || self
+                .outputs
+                .iter()
+                .find(|screen| screen.output == *output)
+                .is_none_or(|screen| screen.shown_lock == Some(lock_id))
+    }
+
     pub fn render(&mut self, shell: &mut Shell, now: Instant) -> Vec<Output> {
         let mut changed = Vec::new();
         for screen in &mut self.outputs {
@@ -315,6 +324,9 @@ impl Headless {
                 .map_or(now, |steered| steered.draw_for(now));
             if screen.draw(&mut self.gpu, shell, now, at).is_some() {
                 changed.push(screen.output.clone());
+            }
+            if let Some(lock_id) = shell.opaque_lock_on(&screen.output, at) {
+                screen.shown_lock = Some(lock_id);
             }
         }
         changed

@@ -24,6 +24,54 @@ use crate::{
     window::WindowId,
 };
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::backend::tty) struct LockPresentation {
+    queued: Option<u64>,
+    ahead: Option<u64>,
+    shown: Option<u64>,
+}
+
+impl LockPresentation {
+    pub(in crate::backend::tty) fn queue(&mut self, lock_id: Option<u64>) {
+        self.queued = lock_id;
+    }
+
+    pub(in crate::backend::tty) fn queue_ahead(&mut self, lock_id: Option<u64>) {
+        self.ahead = lock_id;
+    }
+
+    pub(in crate::backend::tty) fn commit_ahead(&mut self) {
+        self.queued = self.ahead.take();
+    }
+
+    pub(in crate::backend::tty) fn forget_ahead(&mut self) {
+        self.ahead = None;
+    }
+
+    pub(in crate::backend::tty) fn forget_queued(&mut self) {
+        self.queued = None;
+        self.ahead = None;
+    }
+
+    pub(in crate::backend::tty) fn shown(&mut self) {
+        if let Some(lock_id) = self.queued.take() {
+            self.shown = Some(lock_id);
+        }
+    }
+
+    pub(in crate::backend::tty) fn clear_shown(&mut self) {
+        self.shown = None;
+    }
+
+    pub(in crate::backend::tty) fn presented(&self, lock_id: u64, dark: bool) -> bool {
+        dark || self.shown == Some(lock_id)
+    }
+
+    pub(in crate::backend::tty) fn needs_commit(&self, lock_id: u64) -> bool {
+        self.shown != Some(lock_id) && self.queued != Some(lock_id) && self.ahead != Some(lock_id)
+    }
+}
+
 impl Screen {
     /// Keeps the frame just queued for pictures of the output; where
     /// overlays show on planes of their own it is not all the display
@@ -339,6 +387,7 @@ impl Screen {
             || ahead.transform != self.output.current_transform()
         {
             swapchain.forget_ahead();
+            self.lock_present.forget_ahead();
             return false;
         }
         let primary = Primary::Slot(ahead.slot);
@@ -359,6 +408,7 @@ impl Screen {
         match committed {
             Ok(()) => {
                 swapchain.queue_ahead();
+                self.lock_present.commit_ahead();
                 self.keep_frame(&ahead.target, ahead.drawing, false, ahead.transform);
                 self.frames.set_view(ahead.view);
                 self.flip = ahead.flip;
@@ -370,6 +420,7 @@ impl Screen {
             Err(error) => {
                 self.wanted_cursor = previous_cursor;
                 swapchain.forget_ahead();
+                self.lock_present.forget_ahead();
                 if !std::mem::replace(&mut self.failing, true) {
                     warn!(
                         "{} did not take the frame drawn ahead: {error}",

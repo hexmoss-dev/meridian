@@ -67,6 +67,7 @@ struct Screen {
     /// The host has said how the window is to be, so it may be drawn.
     configured: bool,
     queued: bool,
+    shown_lock: Option<u64>,
     captures: Vec<Capture>,
     panes: Panes,
 }
@@ -218,6 +219,7 @@ impl Nested {
             buffers: Buffers::new((size.w.unsigned_abs(), size.h.unsigned_abs())),
             configured: false,
             queued: false,
+            shown_lock: None,
             captures: Vec::new(),
             panes: Panes::default(),
         });
@@ -265,6 +267,13 @@ impl Nested {
             .any(|screen| screen.output == *output && screen.queued)
     }
 
+    pub fn lock_presented(&self, output: &Output, lock_id: u64) -> bool {
+        self.screens
+            .iter()
+            .find(|screen| screen.output == *output)
+            .is_none_or(|screen| !screen.configured || screen.shown_lock == Some(lock_id))
+    }
+
     pub fn capture(&mut self, output: &Output, capture: Capture) {
         match self
             .screens
@@ -298,18 +307,24 @@ impl Nested {
             );
             let clear = shell.desktop.look.wallpaper.primary;
             let view = shell.loupe_view(&screen.output, now);
-            if screen.configured
-                && !screen.queued
-                && screen.draw(
+            let lock_id = shell.opaque_lock_on(&screen.output, now);
+            if screen.configured && !screen.queued {
+                if lock_id.is_some_and(|id| screen.shown_lock != Some(id)) {
+                    screen.damage.reset();
+                }
+                if screen.draw(
                     &mut self.gpu,
                     &self.host,
                     &self.allocation,
                     painted.elements.clone(),
                     clear,
                     view,
-                )
-            {
-                changed.push(screen.output.clone());
+                ) {
+                    if let Some(id) = lock_id {
+                        screen.shown_lock = Some(id);
+                    }
+                    changed.push(screen.output.clone());
+                }
             }
             self.gpu.hand_out(
                 &mut screen.captures,
