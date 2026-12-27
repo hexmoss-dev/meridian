@@ -218,12 +218,18 @@ impl State {
     }
 
     pub(crate) fn pause_session_input(&mut self) {
+        let time = InputTime::now();
         self.shell.snapping = None;
         self.pressed_button = None;
         self.let_snap_layouts_go();
+        self.release_held_keys(time);
+        self.close_switcher(false);
+        self.release_menus(time);
         self.cancel_touches();
-        self.unset_pointer_grab(InputTime::now());
+        self.unset_pointer_grab(time);
         self.seat.pointer.clear_pressed();
+        self.deactivate_all_constraints();
+        self.unset_keyboard_grab();
     }
 
     fn tty_session_activated(&mut self) {
