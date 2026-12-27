@@ -120,7 +120,7 @@ impl Requests<ZwpTextInputV3> for FieldData {
                 height,
             } => pending.cursor = Some(Rectangle::new((x, y).into(), (width, height).into())),
             zwp_text_input_v3::Request::Commit => {
-                field.serial += 1;
+                field.serial = field.serial.wrapping_add(1);
                 state.field_committed(&id);
             }
             zwp_text_input_v3::Request::SetAvailableActions { available_actions } => {

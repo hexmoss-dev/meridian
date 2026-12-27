@@ -173,7 +173,10 @@ impl State {
         }
         self.end_active_field();
         if let Some(left) = self.shell.text_input.focus.take() {
-            for field in &self.shell.text_input.fields {
+            for field in &mut self.shell.text_input.fields {
+                if field.object.same_client_as(&left) {
+                    field.pending = Said::default();
+                }
                 field.leave(&left);
             }
         }
@@ -182,6 +185,9 @@ impl State {
             return;
         };
         for field in &mut self.shell.text_input.fields {
+            if field.object.same_client_as(entered) {
+                field.pending = Said::default();
+            }
             field.state = Said::default();
             field.enter(entered);
         }
@@ -203,18 +209,17 @@ impl State {
     }
 
     fn field_committed(&mut self, id: &ObjectId) {
-        let Some(focus) = self.shell.text_input.focus.clone() else {
-            return;
-        };
-        let Some(field) = self
-            .shell
-            .text_input
-            .field_mut(id)
-            .filter(|field| field.object.same_client_as(&focus))
-        else {
+        let focus = self.shell.text_input.focus.clone();
+        let Some(field) = self.shell.text_input.field_mut(id) else {
             return;
         };
         let said = std::mem::take(&mut field.pending);
+        let Some(focus) = focus else {
+            return;
+        };
+        if !field.object.same_client_as(&focus) {
+            return;
+        }
         let enabling = said.enabled == Some(true);
         // Enabled, a field starts over from what it says now.
         field.state = if enabling {
@@ -370,6 +375,9 @@ impl Field {
     }
 
     fn deliver(&mut self, composed: Composed, current: bool) {
+        if !current {
+            return;
+        }
         match &self.object {
             Object::V3(object) => {
                 if let Some((before, after)) = composed.delete {
@@ -382,12 +390,9 @@ impl Field {
                     Some((text, begin, end)) => object.preedit_string(Some(text), begin, end),
                     None => object.preedit_string(None, 0, 0),
                 }
-                object.done(if current { self.serial } else { 0 });
+                object.done(self.serial);
             }
             Object::V1(object) => {
-                if !current {
-                    return;
-                }
                 let serial = self.serial;
                 if let Some((before, after)) = composed.delete {
                     let index = i32::try_from(before).unwrap_or(i32::MAX);

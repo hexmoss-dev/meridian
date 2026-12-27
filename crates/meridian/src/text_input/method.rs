@@ -118,11 +118,44 @@ impl Shell {
         if let Some(window) = self.window_by_surface(surface) {
             return Some(window.content_origin() - window.geometry().loc);
         }
+        if let Some(origin) = self.layer_origin(surface) {
+            return Some(origin);
+        }
+        if let Some(origin) = self.popup_origin(surface) {
+            return Some(origin);
+        }
+        self.lock_surface_origin(surface)
+    }
+
+    fn layer_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
         self.outputs.iter().find_map(|output| {
             let map = map_of(output);
             let layer = map.layer_of(surface)?;
             let geometry = layer_geometry(layer)?;
             Some(output.current_location() + geometry.loc)
+        })
+    }
+
+    fn popup_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
+        let popup = crate::xdg::popup_of(surface)?;
+        let root = popup.root()?;
+        let root_origin = self
+            .window_by_surface(&root)
+            .map(crate::window::Window::content_origin)
+            .or_else(|| self.layer_origin(&root))?;
+        let (_, offset) = crate::xdg::popups_of(&root)
+            .into_iter()
+            .find(|(candidate, _)| *candidate == popup)?;
+        Some(root_origin + offset)
+    }
+
+    fn lock_surface_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
+        let locked = self.locked.as_ref()?;
+        self.outputs.iter().find_map(|output| {
+            locked
+                .surface_on(output)
+                .filter(|lock_surface| **lock_surface == *surface)
+                .map(|_| output_area(output).loc)
         })
     }
 }
@@ -281,6 +314,10 @@ impl Requests<ZwpInputMethodV2> for MethodData {
             }
             zwp_input_method_v2::Request::GetInputPopupSurface { id, surface } => {
                 let role = data_init.init(id, PopupData);
+                if method.popups.iter().any(|popup| popup.surface == surface) {
+                    resource.post_error(0u32, "the surface already has an input popup surface");
+                    return;
+                }
                 if method.popups.len() >= super::MAX_INPUT_POPUPS {
                     tracing::warn!(
                         limit = super::MAX_INPUT_POPUPS,
