@@ -82,6 +82,7 @@ enum Part {
     Backdrop,
     Picture,
     Content,
+    Dismiss,
     Layouts,
     Corner,
     Curtain,
@@ -122,6 +123,8 @@ pub enum Said {
         output: String,
         menu: Menu,
     },
+    /// Pointer press outside an open menu.
+    DismissMenu,
     Layout(usize),
     Desktop(usize),
     Leave(Leave),
@@ -327,6 +330,9 @@ impl Face {
                 let open = self.menu.as_ref() == Some(&(output.clone(), menu));
                 self.menu = (!open).then_some((output, menu));
             }
+            Said::DismissMenu => {
+                self.menu = None;
+            }
             Said::Layout(index) => {
                 self.menu = None;
                 meridian_control::switch_layout(index + 1);
@@ -437,6 +443,30 @@ fn time_and_date() -> (String, String) {
     (time, date)
 }
 
+fn is_polkit_dismissed(error: &zbus::Error) -> bool {
+    let zbus::Error::MethodError(name, detail, _) = error else {
+        return false;
+    };
+    if name.as_str().ends_with("NotAuthorizedDismissed") {
+        return true;
+    }
+    detail.as_deref().is_some_and(|text| {
+        let lower = text.to_ascii_lowercase();
+        lower.contains("dismissed") || lower.contains("canceled") || lower.contains("cancelled")
+    })
+}
+
+fn logind_refusal(power: Power, error: &zbus::Error) -> Option<String> {
+    if power == Power::All && is_polkit_dismissed(error) {
+        return None;
+    }
+    Some(if power == Power::Suspend {
+        tr!("not-allowed-while-locked")
+    } else {
+        tr!("not-allowed")
+    })
+}
+
 fn ask_logind(leave: Leave, power: Power, tell: Rc<dyn Fn(Said)>) {
     let method = leave.method();
     meridian_loop::spawn(async move {
@@ -444,6 +474,7 @@ fn ask_logind(leave: Leave, power: Power, tell: Rc<dyn Fn(Said)>) {
             Ok(bus) => bus,
             Err(error) => {
                 tracing::warn!("no system bus to {method} on: {error}");
+                tell(Said::Refused(tr!("not-allowed")));
                 return;
             }
         };
@@ -459,8 +490,8 @@ fn ask_logind(leave: Leave, power: Power, tell: Rc<dyn Fn(Said)>) {
             .await
         {
             tracing::warn!("logind refused to {method}: {error}");
-            if !interactive {
-                tell(Said::Refused(tr!("not-allowed-while-locked")));
+            if let Some(message) = logind_refusal(power, &error) {
+                tell(Said::Refused(message));
             }
         }
     });
