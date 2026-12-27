@@ -398,8 +398,8 @@ where
 /// # Errors
 /// When there is no session bus.
 pub async fn session() -> zbus::Result<Connection> {
-    static SESSION: Mutex<Option<Connection>> = Mutex::new(None);
-    shared(&SESSION, Connection::session()).await
+    static SESSION: Mutex<SharedSlot> = Mutex::new(SharedSlot::new());
+    shared(&SESSION, Connection::session).await
 }
 
 /// The system bus, over one connection the process shares.
@@ -407,21 +407,76 @@ pub async fn session() -> zbus::Result<Connection> {
 /// # Errors
 /// When there is no system bus.
 pub async fn system() -> zbus::Result<Connection> {
-    static SYSTEM: Mutex<Option<Connection>> = Mutex::new(None);
-    shared(&SYSTEM, Connection::system()).await
+    static SYSTEM: Mutex<SharedSlot> = Mutex::new(SharedSlot::new());
+    shared(&SYSTEM, Connection::system).await
 }
 
-async fn shared(
-    kept: &Mutex<Option<Connection>>,
-    connecting: impl Future<Output = zbus::Result<Connection>>,
-) -> zbus::Result<Connection> {
-    let kept_now = || kept.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(connection) = kept_now().as_ref() {
-        return Ok(connection.clone());
+pub(super) struct SharedSlot {
+    pub(super) connection: Option<Connection>,
+    connecting: bool,
+    waiters: Vec<async_channel::Sender<()>>,
+}
+
+impl SharedSlot {
+    pub(super) const fn new() -> Self {
+        Self {
+            connection: None,
+            connecting: false,
+            waiters: Vec::new(),
+        }
     }
-    let connection = connecting.await?;
-    // Two first askers at once each connect; the first kept is shared.
-    Ok(kept_now().get_or_insert(connection).clone())
+}
+
+struct ConnectingGuard<'a>(&'a Mutex<SharedSlot>);
+
+impl Drop for ConnectingGuard<'_> {
+    fn drop(&mut self) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.connecting = false;
+        for waiter in slot.waiters.drain(..) {
+            let _ = waiter.try_send(());
+        }
+    }
+}
+
+pub(super) async fn shared<F>(
+    kept: &Mutex<SharedSlot>,
+    mut connect: impl FnMut() -> F,
+) -> zbus::Result<Connection>
+where
+    F: Future<Output = zbus::Result<Connection>>,
+{
+    loop {
+        let wait = {
+            let mut slot = kept.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(connection) = slot.connection.as_ref() {
+                if !connection.is_closed() {
+                    return Ok(connection.clone());
+                }
+                slot.connection = None;
+            }
+            if slot.connecting {
+                let (tx, rx) = async_channel::bounded(1);
+                slot.waiters.push(tx);
+                Some(rx)
+            } else {
+                slot.connecting = true;
+                None
+            }
+        };
+        if let Some(rx) = wait {
+            let _ = rx.recv().await;
+            continue;
+        }
+        let guard = ConnectingGuard(kept);
+        let connection = connect().await?;
+        {
+            let mut slot = kept.lock().unwrap_or_else(PoisonError::into_inner);
+            slot.connection = Some(connection.clone());
+        }
+        drop(guard);
+        return Ok(connection);
+    }
 }
 
 pub(super) type PresenceEvent = (Option<message::Sequence>, bool);

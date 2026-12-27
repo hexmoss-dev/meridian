@@ -332,13 +332,25 @@ pub async fn read_portal_settings(
         "ReadAll",
         &asked,
     );
-    let mut early = Vec::new();
-    let (settings,): (PortalSettings,) =
-        draining(read_all, &mut changes, |change| early.push(change))
-            .await?
-            .body()
-            .deserialize()?;
+    let mut early = std::collections::VecDeque::new();
+    let (settings,): (PortalSettings,) = draining(read_all, &mut changes, |change| {
+        push_bounded_early(&mut early, change, super::connection::MAX_QUEUED_SIGNALS);
+    })
+    .await?
+    .body()
+    .deserialize()?;
     Ok((settings, futures_util::stream::iter(early).chain(changes)))
+}
+
+pub(super) fn push_bounded_early<T>(
+    queue: &mut std::collections::VecDeque<T>,
+    item: T,
+    limit: usize,
+) {
+    if queue.len() >= limit {
+        queue.pop_front();
+    }
+    queue.push_back(item);
 }
 
 /// Connects to the session bus and reads `namespaces` from

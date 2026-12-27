@@ -525,6 +525,27 @@ fn write_fd_delivers_payload_and_closes() {
 }
 
 #[test]
+fn write_fd_preserves_existing_file_status_flags() {
+    let mut looping = Loop::new().expect("loop");
+    let (read, write) = nonblocking_pipe();
+    rustix::fs::fcntl_setfl(&write, OFlags::APPEND).expect("set append");
+    let probe = write.try_clone().expect("clone fd");
+    write_fd(write, Arc::from(&b"second"[..]));
+    let flags = rustix::fs::fcntl_getfl(&probe).expect("getfl");
+    assert!(
+        flags.contains(OFlags::APPEND),
+        "write_fd must preserve O_APPEND alongside O_NONBLOCK, got {flags:?}"
+    );
+    assert!(flags.contains(OFlags::NONBLOCK));
+    drop(probe);
+    let mut buf = Vec::new();
+    while !drained(&read, &mut buf) {
+        looping.turn(Some(Duration::from_millis(50))).expect("turn");
+    }
+    assert_eq!(buf, b"second");
+}
+
+#[test]
 fn write_fd_caps_unread_descriptors_and_reuses_slots() {
     let mut looping = Loop::new().expect("loop");
     let bytes: Arc<[u8]> = (0..1 << 20).map(|at: u32| at.to_le_bytes()[0]).collect();

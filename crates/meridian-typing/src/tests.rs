@@ -186,3 +186,15 @@ fn failed_keymap_delivery_keeps_given_false_until_next_success() {
         "c"
     );
 }
+
+#[test]
+fn crlf_emits_a_single_return_keystroke() {
+    let crlf = TextKeys::default().stretches("a\r\nb\r\n");
+    let lf = TextKeys::default().stretches("a\nb\n");
+    assert_eq!(
+        crlf, lf,
+        "CRLF must normalize to a single Return keystroke per line break"
+    );
+    let standalone_cr = TextKeys::default().stretches("a\rb");
+    assert_eq!(standalone_cr, TextKeys::default().stretches("a\nb"));
+}
