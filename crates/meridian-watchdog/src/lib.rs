@@ -28,11 +28,16 @@ pub fn ready() {
     let Some(socket) = env::var_os("NOTIFY_SOCKET") else {
         return;
     };
+    let pid = env::var("WATCHDOG_PID").ok();
+    let own = std::process::id();
+    if !for_this_process(pid.as_deref(), own) {
+        return;
+    }
     tell(&socket, "READY=1");
     let every = heartbeat(
         env::var("WATCHDOG_USEC").ok().as_deref(),
-        env::var("WATCHDOG_PID").ok().as_deref(),
-        std::process::id(),
+        pid.as_deref(),
+        own,
     );
     if let Some(every) = every {
         meridian_loop::every(every, move || tell(&socket, "WATCHDOG=1")).keep();
@@ -50,16 +55,30 @@ impl Heart {
     /// Says the part is ready. Outside a unit, beating does nothing.
     pub fn start() -> Self {
         let socket = env::var_os("NOTIFY_SOCKET");
+        let usec = env::var("WATCHDOG_USEC").ok();
+        let pid = env::var("WATCHDOG_PID").ok();
+        Self::start_with(socket, usec.as_deref(), pid.as_deref(), std::process::id())
+    }
+
+    fn start_with(
+        socket: Option<OsString>,
+        usec: Option<&str>,
+        pid: Option<&str>,
+        own: u32,
+    ) -> Self {
+        if !for_this_process(pid, own) {
+            return Self {
+                socket: None,
+                every: None,
+                last: Instant::now(),
+            };
+        }
         if let Some(socket) = &socket {
             tell(socket, "READY=1");
         }
         Self {
             socket,
-            every: heartbeat(
-                env::var("WATCHDOG_USEC").ok().as_deref(),
-                env::var("WATCHDOG_PID").ok().as_deref(),
-                std::process::id(),
-            ),
+            every: heartbeat(usec, pid, own),
             last: Instant::now(),
         }
     }
@@ -86,15 +105,17 @@ impl Heart {
     }
 }
 
+fn for_this_process(pid: Option<&str>, own: u32) -> bool {
+    pid.is_none_or(|pid| pid.parse() == Ok(own))
+}
+
 /// How often to beat for a watchdog of `usec`, at twice the rate systemd
 /// waits for, so that one late beat is not taken for a hang. None when there
 /// is no watchdog, or it watches another process: a child of the part's
 /// inherits the variables.
 fn heartbeat(usec: Option<&str>, pid: Option<&str>, own: u32) -> Option<Duration> {
     let usec: u64 = usec?.parse().ok().filter(|&usec| usec > 0)?;
-    if let Some(pid) = pid
-        && pid.parse() != Ok(own)
-    {
+    if !for_this_process(pid, own) {
         return None;
     }
     Some(Duration::from_micros((usec / 2).max(1)))
@@ -107,11 +128,26 @@ fn tell(socket: &OsStr, state: &str) {
 }
 
 fn send(socket: &OsStr, state: &str) -> io::Result<()> {
-    let address = match socket.as_bytes().strip_prefix(b"@") {
-        Some(name) => SocketAddr::from_abstract_name(name)?,
-        None => SocketAddr::from_pathname(socket)?,
+    let bytes = socket.as_bytes();
+    let address = if let Some(name) = bytes.strip_prefix(b"@") {
+        if name.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty abstract notify socket",
+            ));
+        }
+        SocketAddr::from_abstract_name(name)?
+    } else if bytes.starts_with(b"/") && bytes.len() > 1 {
+        SocketAddr::from_pathname(socket)?
+    } else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "notify socket must start with / or @",
+        ));
     };
-    UnixDatagram::unbound()?.send_to_addr(state.as_bytes(), &address)?;
+    let datagram = UnixDatagram::unbound()?;
+    datagram.set_nonblocking(true)?;
+    datagram.send_to_addr(state.as_bytes(), &address)?;
     Ok(())
 }
 
