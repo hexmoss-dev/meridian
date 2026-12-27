@@ -307,7 +307,7 @@ PY
 export RPM_BUILD_NCPUS="%{_smp_build_ncpus}"
 export BINDIR="%{_bindir}"
 export LIBEXECDIR="%{_libexecdir}"
-export MERIDIAN_POLKIT_AGENT_HELPER="%{_prefix}/lib/polkit-1/polkit-agent-helper-1"
+export POLKIT_AGENT_HELPER="%{_prefix}/lib/polkit-1/polkit-agent-helper-1"
 # meridian-cursor-theme and meridian-sound-theme only run during build to
 # render cursor bitmaps and Ogg Vorbis files; neither binary is packaged.
 %{cargo_build} \
@@ -490,10 +490,18 @@ find %{buildroot} -type d ! -path '%{buildroot}%{_sharedstatedir}/meridian-*' -e
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/org.hexmoss.meridian.Settings.desktop
-test -s %{buildroot}%{_datadir}/wayland-sessions/meridian.desktop
-test -s %{buildroot}%{_datadir}/spiral/desktop-menu/meridian-background.desktop
-test -s %{buildroot}%{_datadir}/spiral/desktop-menu/meridian-displays.desktop
-test -s %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
+for entry in \
+  %{buildroot}%{_datadir}/wayland-sessions/meridian.desktop \
+  %{buildroot}%{_datadir}/spiral/desktop-menu/meridian-background.desktop \
+  %{buildroot}%{_datadir}/spiral/desktop-menu/meridian-displays.desktop \
+  %{buildroot}%{_datadir}/spiral/item-menu/meridian-wallpaper.desktop; do
+  test -s "$entry"
+  ! grep -q '@[a-z]*dir@' "$entry"
+  check_copy="$(mktemp --suffix=.desktop)"
+  sed -e '/^DesktopNames=/d' -e '/^OnlyShowIn=meridian;$/d' "$entry" > "$check_copy"
+  desktop-file-validate "$check_copy"
+  rm -f "$check_copy"
+done
 
 %post
 %systemd_post meridian-dmem.service meridian-ddc.socket
