@@ -425,6 +425,9 @@ impl<M: Clone + 'static> Program<M> {
             }
         };
         let running = MainLoop::default();
+        if !crate::portal::sandboxed() && !self.id.is_empty() {
+            meridian_loop::spawn(crate::portal::register_host_app(self.id.clone()));
+        }
         // Its windows gone with the compositor, it ends, to be started
         // again on the next one.
         display.on_lost(meridian_loop::quit);
