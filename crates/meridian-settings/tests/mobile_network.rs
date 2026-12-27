@@ -241,9 +241,19 @@ fn started(
     let mut command = settings.session.command(SETTINGS);
     command.arg(shown);
     assert!(command.status().expect("meridian-settings runs").success());
-    wait_until("the connections read", || {
-        !network.calls_to("ListConnections").is_empty()
-    });
+    if shown == "wifi" {
+        wait_until("Wi-Fi page shown", || {
+            settings
+                .access()
+                .views(APPLICATION)
+                .iter()
+                .any(|view| view.name == "Wi-Fi")
+        });
+    } else {
+        wait_until("the connections read", || {
+            !network.calls_to("ListConnections").is_empty()
+        });
+    }
     settings.session.compositor().settle();
     Page {
         settings,
@@ -551,8 +561,25 @@ fn a_modem_has_its_page_in_the_sidebar_and_leaves_the_network_page() {
             .any(|view| view.role == Role::ToggleButton as u32 && view.name == MODEM),
         "the modem listed on the Network page"
     );
+    // Opening Network reveals its sidebar row below the floating search pill,
+    // which pushes the preceding Mobile Network row behind that pill.
+    let search = page.settings.view(&[], Role::Entry, "Search settings");
+    let network_tab = page.settings.place(Role::PageTab, "Network");
+    let compositor = page.settings.session.compositor();
+    compositor.move_pointer(network_tab.0, network_tab.1);
+    compositor.scroll(0.0, -5.0);
+    wait_until("Mobile Network tab clears search pill", || {
+        let tab = page.settings.view(&[], Role::PageTab, "Mobile Network");
+        tab.y >= search.y + search.height
+    });
     page.settings.click_on(Role::PageTab, "Mobile Network");
-    page.settings.session.compositor().settle();
+    wait_until("Mobile Data toggle appears", || {
+        page.settings
+            .access()
+            .views(APPLICATION)
+            .iter()
+            .any(|view| view.role == Role::ToggleButton as u32 && view.name == "Mobile Data")
+    });
     page.settings.click_on(Role::ToggleButton, "Mobile Data");
     wait_call(&page.network, DEVICE, "Disconnect");
 }
@@ -570,7 +597,13 @@ fn a_modem_nothing_tells_more_of_stays_on_the_network_page() {
         "a page for the modem in the sidebar"
     );
     page.settings.click_on(Role::PageTab, "Network");
-    page.settings.session.compositor().settle();
+    wait_until("modem toggle appears on Network page", || {
+        page.settings
+            .access()
+            .views(APPLICATION)
+            .iter()
+            .any(|view| view.role == Role::ToggleButton as u32 && view.name == MODEM)
+    });
     page.settings.click_on(Role::ToggleButton, MODEM);
     wait_call(&page.network, DEVICE, "Disconnect");
 }

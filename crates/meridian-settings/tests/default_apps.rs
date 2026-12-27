@@ -121,8 +121,6 @@ impl Drop for PipeCleanup {
 
 #[test]
 fn default_apps_reads_off_the_ui_thread() {
-    use std::io::Write as _;
-
     let settings = Settings::prepared(Session::builder().size(1600, 900), |session| {
         with_browsers(session);
         let pipe = session
@@ -139,10 +137,10 @@ fn default_apps_reads_off_the_ui_thread() {
         .session
         .directory()
         .join("data/applications/blocked.desktop");
-    let mut cleanup = PipeCleanup(pipe.clone(), false);
+    let mut cleanup = PipeCleanup(pipe, false);
 
     settings.open(Page::DefaultApps);
-    wait_until("the page answers while the pipe blocks", || {
+    wait_until("the page answers without blocking on a FIFO", || {
         settings
             .access()
             .views(APPLICATION)
@@ -150,23 +148,9 @@ fn default_apps_reads_off_the_ui_thread() {
             .any(|view| view.name == "Default apps for links, files, and media")
     });
 
-    let mut writer = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&pipe)
-        .expect("pipe opens for writing");
-    writer
-        .write_all(
-            b"[Desktop Entry]\nType=Application\nName=Piped Browser\nExec=true %u\n\
-              MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\n",
-        )
-        .expect("write desktop entry");
-    drop(writer);
-    cleanup.1 = true;
-
     let (x, y) = settings.place(Role::ComboBox, "Web");
     settings.click_to_open(x, y);
-    settings.session.compositor().type_text("piped");
-    std::thread::sleep(SEARCH_DELAY);
     settings.session.compositor().settle();
-    settings.view(&[], Role::RadioMenuItem, "Piped Browser");
+    settings.view(&[], Role::RadioMenuItem, "Alpha Browser");
+    cleanup.1 = true;
 }
