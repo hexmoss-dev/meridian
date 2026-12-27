@@ -1012,3 +1012,41 @@ fn modeset_resets_mutable_link_status_to_good_and_skips_immutable() {
     assert_eq!(connector_link_status_reset(&make(1, false)), None);
     assert_eq!(connector_link_status_reset(&Props::from(Vec::new())), None);
 }
+
+#[test]
+fn lock_presentation_requires_pageflip_completion_for_lit_outputs() {
+    let mut state = LockPresentation::default();
+    assert!(!state.presented(7, false));
+    assert!(state.presented(7, true));
+    assert!(state.needs_commit(7));
+
+    state.queue(Some(7));
+    assert!(!state.presented(7, false));
+    assert!(!state.needs_commit(7));
+
+    state.shown();
+    assert!(state.presented(7, false));
+    assert!(!state.needs_commit(7));
+
+    // A second lock generation requires its own pageflip even via draw-ahead.
+    assert!(!state.presented(8, false));
+    assert!(state.needs_commit(8));
+    state.queue_ahead(Some(8));
+    assert!(!state.presented(8, false));
+    assert!(!state.needs_commit(8));
+    state.commit_ahead();
+    assert!(!state.presented(8, false));
+    state.shown();
+    assert!(state.presented(8, false));
+
+    // Losing a queued flip clears pending presentation and requires another commit.
+    state.queue(Some(9));
+    state.forget_queued();
+    assert!(!state.presented(9, false));
+    assert!(state.needs_commit(9));
+
+    // Waking a dark output clears prior shown lock presentation.
+    state.clear_shown();
+    assert!(!state.presented(8, false));
+    assert!(state.needs_commit(8));
+}

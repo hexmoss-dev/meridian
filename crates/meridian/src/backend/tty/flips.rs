@@ -243,6 +243,9 @@ impl State {
         self.shell
             .performance
             .shown(tick.flip.ended, tick.at, tick.late, None);
+        if self.shell.locked.is_some() {
+            self.lock_drawn();
+        }
         if self.frame_queued() {
             self.queue_frame();
         }
@@ -262,6 +265,9 @@ impl State {
                 let leads = self.cursor_leads();
                 self.backend.pointer_moved(&self.shell, leads);
             }
+        }
+        if self.shell.locked.is_some() {
+            self.lock_drawn();
         }
         if self.frame_queued() {
             self.queue_frame();

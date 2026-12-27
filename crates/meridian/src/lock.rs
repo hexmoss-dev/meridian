@@ -5,7 +5,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -49,6 +52,8 @@ const ABANDONED: [f32; 4] = [115.0 / 255.0, 18.0 / 255.0, 23.0 / 255.0, 1.0];
 /// anyway, over the cover.
 const DRAW_WAIT: Duration = Duration::from_millis(300);
 
+static NEXT_LOCK_ID: AtomicU64 = AtomicU64::new(1);
+
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, ExtSessionLockManagerV1, _>(VERSION, Manager);
 }
@@ -56,6 +61,7 @@ pub fn create_global(display: &DisplayHandle) {
 /// The session while it is locked.
 #[derive(Debug)]
 pub struct Locked {
+    pub(crate) id: u64,
     holder: ExtSessionLockV1,
     told: bool,
     over_abandoned: bool,
@@ -141,6 +147,19 @@ impl Locked {
     }
 }
 
+impl crate::state::Shell {
+    pub(crate) fn opaque_lock_on(&self, output: &Output, at: Instant) -> Option<u64> {
+        let locked = self.locked.as_ref()?;
+        if locked.coming(at) {
+            return None;
+        }
+        if locked.monitors_only && self.stream_display.as_ref() == Some(output) {
+            return None;
+        }
+        Some(locked.id)
+    }
+}
+
 impl State {
     pub fn locked(&self) -> bool {
         self.shell
@@ -175,6 +194,7 @@ impl State {
             .is_some_and(StreamSession::awake);
         let at_once = at_once || monitors_only;
         self.shell.locked = Some(Locked {
+            id: NEXT_LOCK_ID.fetch_add(1, Ordering::Relaxed),
             holder: lock,
             told: false,
             over_abandoned: self.shell.locked.is_some(),
@@ -274,9 +294,27 @@ impl State {
         if dark && locked.shown.is_some() && locked.coming(now) {
             locked.shown = Some(Animated::at(1.0));
         }
-        if !locked.coming(now) && !locked.told && !locked.abandoned() {
-            locked.told = true;
-            locked.holder.locked();
+        let needs_present = !locked.coming(now) && !locked.told && !locked.abandoned();
+        let lock_id = locked.id;
+        let monitors_only = locked.monitors_only;
+        if needs_present {
+            let all_presented = self
+                .shell
+                .outputs
+                .iter()
+                .filter(|output| {
+                    self.lit(output)
+                        && !(monitors_only && self.shell.stream_display.as_ref() == Some(*output))
+                })
+                .all(|output| self.backend.lock_presented(output, lock_id));
+            if all_presented {
+                if let Some(locked) = &mut self.shell.locked {
+                    locked.told = true;
+                    locked.holder.locked();
+                }
+            } else {
+                self.queue_frame();
+            }
         }
         self.update_keyboard_focus();
         self.repick();
@@ -431,8 +469,10 @@ fn check_commit(_state: &mut State, surface: &WlSurface) {
         );
         return;
     }
+    let had_buffer = has_buffer(surface);
     let removed = with_states(surface, |states| {
-        if crate::compositor::attaches(states) == Some(false) {
+        let attaches = crate::compositor::attaches(states);
+        if attaches == Some(false) || (attaches.is_none() && !had_buffer) {
             return true;
         }
         states.cached_state.get::<Acked>().pending().0 = acked;

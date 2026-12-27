@@ -440,6 +440,15 @@ impl Backend {
         }
     }
 
+    /// Whether `output` has presented a fully opaque frame for session lock `lock_id`.
+    pub fn lock_presented(&self, output: &Output, lock_id: u64) -> bool {
+        match self {
+            Self::Headless(headless) => headless.lock_presented(output, lock_id),
+            Self::Nested(nested) => nested.lock_presented(output, lock_id),
+            Self::Tty(tty) => tty.lock_presented(output, lock_id),
+        }
+    }
+
     /// When a display holding what changed for a game's next frame shows it
     /// anyway, if one does.
     pub fn take_held(&mut self) -> Option<Instant> {

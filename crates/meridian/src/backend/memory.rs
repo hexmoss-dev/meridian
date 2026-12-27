@@ -41,6 +41,7 @@ pub(super) struct MemoryScreen {
     taker: Option<Taker>,
     /// The refreshes the taker has it on, while it says.
     pub steered: Option<Steered>,
+    pub shown_lock: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +143,7 @@ impl MemoryScreen {
             panes: Panes::default(),
             taker: None,
             steered: None,
+            shown_lock: None,
         })
     }
 

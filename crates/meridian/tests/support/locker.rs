@@ -96,6 +96,8 @@ pub enum Manner {
     SubsurfaceAndHole,
     /// Holds back the first commit of each lock surface with `wp_commit_timing_v1`.
     TimedFirstCommit(Duration),
+    /// Acknowledges configure and commits without attaching any buffer.
+    BufferlessCommit,
 }
 
 pub struct Locker {
@@ -383,6 +385,11 @@ impl Dispatch<ExtSessionLockSurfaceV1, WlSurface> for Client {
                 }
                 _ => None,
             };
+            if client.manner == Manner::BufferlessCommit {
+                surface.commit();
+                let _ = connection.flush();
+                return;
+            }
             client.draw(surface, (w, h), handle);
             if let Some(timer) = timer {
                 timer.destroy();

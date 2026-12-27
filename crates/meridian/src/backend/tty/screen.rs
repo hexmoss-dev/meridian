@@ -11,6 +11,8 @@ mod swapchain;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::backend::tty) use self::frame::LockPresentation;
+
 use std::{
     os::fd::{AsFd, OwnedFd},
     rc::Rc,
@@ -357,6 +359,7 @@ pub(super) struct Screen {
     pub scanout: Option<Feedback>,
     /// Turned off, until a frame is queued again.
     pub dark: bool,
+    pub lock_present: LockPresentation,
     /// The gamma ramps an app set, shown in place of the night light's.
     pub gamma: Option<Ramps>,
     /// Whether it shows 10 bits a color channel; none where the display or
@@ -469,6 +472,7 @@ impl Screen {
             ahead_tried: false,
             scanout: None,
             dark: false,
+            lock_present: LockPresentation::default(),
             gamma: None,
             ten_bit: None,
             primaries: None,
@@ -627,6 +631,7 @@ impl Screen {
         self.damage.reset();
         self.frames.forget();
         self.ahead = None;
+        self.lock_present.forget_ahead();
         if let Some(swapchain) = &mut self.swapchain {
             swapchain.forget_ahead();
             swapchain.forget_contents();
@@ -664,6 +669,7 @@ impl Screen {
         self.feedback = None;
         self.ahead = None;
         self.ahead_tried = false;
+        self.lock_present.forget_queued();
         self.feed.take_made();
         self.cursor_commit_at = None;
         if let Some(swapchain) = &mut self.swapchain {
@@ -716,6 +722,7 @@ impl Screen {
         self.targets.clear();
         self.ahead = None;
         self.ahead_tried = false;
+        self.lock_present.forget_ahead();
         self.damage.reset();
         self.frames.forget();
         self.panes.clear();
@@ -824,6 +831,7 @@ impl Screen {
         self.queued = false;
         self.pending = None;
         self.ahead_tried = false;
+        self.lock_present.shown();
         match std::mem::replace(&mut self.primary_queued, Queued::Kept) {
             Queued::Kept => {}
             Queued::Swapchain => self.direct_shown = None,
