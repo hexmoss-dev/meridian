@@ -57,6 +57,8 @@ pub enum BufferAssignment {
 /// number before a commit, and commits without a buffer gather them until
 /// one comes, every frame drawing them working through each.
 const MAX_DAMAGE: usize = 256;
+// Caps queued frame callbacks on unmapped or synchronized surfaces to bound per-surface memory.
+const MAX_FRAME_CALLBACKS: usize = 256;
 
 /// Where a surface changed, in its own coordinates or its buffer's.
 #[derive(Debug, PartialEq, Eq)]
@@ -133,6 +135,7 @@ impl Cacheable for SurfaceAttributes {
         into.damage.extend(self.damage);
         into.bound_damage();
         into.frame_callbacks.extend(self.frame_callbacks);
+        into.bound_frame_callbacks();
     }
 }
 
@@ -142,10 +145,24 @@ impl SurfaceAttributes {
         self.bound_damage();
     }
 
+    pub fn add_frame_callback(&mut self, callback: WlCallback) {
+        self.frame_callbacks.push(callback);
+        self.bound_frame_callbacks();
+    }
+
     fn bound_damage(&mut self) {
         if self.damage.len() > MAX_DAMAGE {
             let whole = Rectangle::new((0, 0).into(), (i32::MAX, i32::MAX).into());
             self.damage = vec![Damage::Buffer(whole)];
+        }
+    }
+
+    fn bound_frame_callbacks(&mut self) {
+        if self.frame_callbacks.len() > MAX_FRAME_CALLBACKS {
+            let excess = self.frame_callbacks.len() - MAX_FRAME_CALLBACKS;
+            for callback in self.frame_callbacks.drain(..excess) {
+                callback.done(0);
+            }
         }
     }
 }
@@ -369,7 +386,7 @@ impl Requests<WlSurface> for Surface {
             }
             wl_surface::Request::Frame { callback } => {
                 let callback = data_init.init(callback, Callback);
-                pending(&mut |attributes| attributes.frame_callbacks.push(callback.clone()));
+                pending(&mut |attributes| attributes.add_frame_callback(callback.clone()));
             }
             wl_surface::Request::SetOpaqueRegion { region } => {
                 let region = region.as_ref().map(region_of);
