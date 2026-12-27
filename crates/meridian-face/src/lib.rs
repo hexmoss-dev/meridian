@@ -343,7 +343,7 @@ impl Face {
             Said::Keys => meridian_control::tell("on-screen-keyboard toggle"),
             Said::DoubleTapped => meridian_control::tell("output power off"),
             Said::Escape { output, pressed } => {
-                if pressed && self.menu.as_ref().is_some_and(|(on, _)| *on == output) {
+                if pressed && self.menu.is_some() {
                     self.menu = None;
                 } else {
                     return Some(Said::Escape { output, pressed });
