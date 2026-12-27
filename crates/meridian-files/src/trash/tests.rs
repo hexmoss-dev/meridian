@@ -410,3 +410,47 @@ fn put_back_rejects_oversized_and_non_regular_trashinfo() {
     );
     assert!(special.exists());
 }
+
+#[test]
+fn make_owned_dirs_writable_handles_deep_readonly_trees_without_stack_overflow() {
+    let top = tempfile::tempdir().expect("trash root");
+    let trash = top.path().join("Trash");
+    let mut cur = trash.join("files/deep");
+    fs::create_dir_all(&cur).unwrap();
+    fs::create_dir_all(trash.join("info")).unwrap();
+    let mut dirs = vec![cur.clone()];
+    for _ in 0..800 {
+        cur = cur.join("a");
+        fs::create_dir(&cur).unwrap();
+        dirs.push(cur.clone());
+    }
+    fs::write(cur.join("leaf"), "x").unwrap();
+    for dir in dirs.iter().rev() {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+    }
+
+    let trash_clone = trash.clone();
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            empty(&[trash_clone]);
+        })
+        .expect("spawn bounded-stack thread")
+        .join()
+        .expect("deep readonly trash emptied without stack overflow");
+    assert!(!full(&[trash]));
+}
+
+#[test]
+fn drive_top_of_returns_none_for_cross_device_mountpoint_or_subvolume() {
+    let top = tempfile::tempdir().expect("temp dir");
+    let child = top.path().join("subvol");
+    fs::create_dir(&child).unwrap();
+    let parent_dev = top.path().metadata().unwrap().dev();
+    assert!(drive_top_of(&child, parent_dev).is_some());
+    assert_eq!(
+        drive_top_of(&child, parent_dev.wrapping_add(1)),
+        None,
+        "mountpoint or subvolume with a different device than its parent has no same-device trash"
+    );
+}

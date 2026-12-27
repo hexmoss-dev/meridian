@@ -16,10 +16,42 @@ XDG_VIDEOS_DIR="Videos"
     assert_eq!(at(Folder::Downloads), Some(home.join("Down loads")));
     assert_eq!(at(Folder::Music), Some(PathBuf::from("/srv/music")));
     assert_eq!(at(Folder::Pictures), Some(home.join("My \"Pictures\"")));
-    assert_eq!(at(Folder::Templates), Some(home.to_owned()));
+    assert_eq!(at(Folder::Templates), None);
     assert_eq!(at(Folder::Videos), None);
     assert_eq!(at(Folder::Documents), None);
     assert_eq!(at(Folder::Desktop), Some(home.join("Desktop")));
+}
+
+#[test]
+fn user_dirs_honors_home_boundary_disabled_entries_and_last_wins() {
+    let named = r#"
+XDG_DOCUMENTS_DIR="$HOME_BACKUP/Docs"
+XDG_DOWNLOAD_DIR="$HOME"
+XDG_DESKTOP_DIR="$HOME/"
+XDG_PICTURES_DIR="$HOME/First"
+XDG_PICTURES_DIR="$HOME/Second"
+"#;
+    let home = Path::new("/home/someone");
+    assert_eq!(
+        folder_in(named, Folder::Documents, home),
+        None,
+        "$HOME_BACKUP must not match $HOME prefix"
+    );
+    assert_eq!(
+        folder_in(named, Folder::Downloads, home),
+        None,
+        "$HOME disables the user directory"
+    );
+    assert_eq!(
+        folder_in(named, Folder::Desktop, home),
+        None,
+        "explicit $HOME/ disables Desktop instead of falling back to default"
+    );
+    assert_eq!(
+        folder_in(named, Folder::Pictures, home),
+        Some(home.join("Second")),
+        "later assignment in user-dirs.dirs must win"
+    );
 }
 
 #[test]
