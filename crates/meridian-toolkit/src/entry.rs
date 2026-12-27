@@ -311,7 +311,7 @@ impl Field {
         self.line = None;
     }
 
-    fn dotted(&self) -> bool {
+    pub(crate) fn dotted(&self) -> bool {
         self.secret && !self.revealed
     }
 
@@ -360,6 +360,26 @@ impl Field {
             .filter(|_| index > self.caret)
             .map_or(0, |(_, length)| length);
         self.shown_len(&self.text.0[..index]) + composed
+    }
+
+    pub(crate) fn highlight_range(&self, range: Range<usize>) -> Option<Range<usize>> {
+        if self.dotted() {
+            return None;
+        }
+        let text = self.text.as_str();
+        let start = text.floor_char_boundary(range.start.min(text.len()));
+        let end = text.floor_char_boundary(range.end.min(text.len()));
+        if start >= end {
+            return None;
+        }
+        let shown_start = if start == self.caret {
+            self.composing()
+                .map_or_else(|| self.to_shown(start), |(at, len)| at + len)
+        } else {
+            self.to_shown(start)
+        };
+        let shown_end = self.to_shown(end);
+        (shown_start < shown_end).then_some(shown_start..shown_end)
     }
 
     pub(super) fn to_text(&self, mut index: usize) -> usize {

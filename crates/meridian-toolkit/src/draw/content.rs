@@ -241,33 +241,35 @@ impl Drawing<'_> {
         band: &FieldBand,
         nodes: &mut Vec<NodeData>,
     ) {
-        if field.highlights.is_empty() || field.blank() {
+        if field.highlights.is_empty() || field.blank() || field.dotted() {
             return;
         }
-        let highlights = field.highlights.clone();
         let active = field.active_highlight;
-        let text_len = field.text.as_str().len();
         let [r, g, b, _] = self.signals[1];
         let passive_fill = [r, g, b, 0.25];
         let active_fill = [r, g, b, 0.55];
+        let mapped: Vec<(Color, std::ops::Range<usize>)> = field
+            .highlights
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, range)| {
+                let shown_range = field.highlight_range(range.clone())?;
+                let fill = if active == Some(idx) {
+                    active_fill
+                } else {
+                    passive_fill
+                };
+                Some((fill, shown_range))
+            })
+            .collect();
+        if mapped.is_empty() {
+            return;
+        }
         let boxes: Vec<(Color, Vec<[f32; 4]>)> = {
             let line = field.line(self.typesetter);
-            highlights
+            mapped
                 .into_iter()
-                .enumerate()
-                .filter_map(|(idx, range)| {
-                    let start = range.start.min(text_len);
-                    let end = range.end.min(text_len);
-                    if start >= end {
-                        return None;
-                    }
-                    let fill = if active == Some(idx) {
-                        active_fill
-                    } else {
-                        passive_fill
-                    };
-                    Some((fill, line.boxes(start..end)))
-                })
+                .map(|(fill, shown_range)| (fill, line.boxes(shown_range)))
                 .collect()
         };
         for (fill, rects) in boxes {

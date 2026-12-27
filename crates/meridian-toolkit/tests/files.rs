@@ -166,3 +166,58 @@ fn only_the_portal_says_where_to_save() {
         "{printed}"
     );
 }
+
+#[test]
+fn a_portal_returning_a_different_request_path_still_delivers_response() {
+    let custom_path = format!("{PORTAL_PATH}/request/server_chosen/99");
+    let session = Session::start();
+    let reply_path = custom_path.clone();
+    let portal = Service::builder(PORTAL)
+        .object(PORTAL_PATH, CHOOSER_XML, move |_| {
+            Ok(Reply::with((OwnedObjectPath::try_from(
+                reply_path.as_str(),
+            )
+            .expect("custom path"),)))
+        })
+        .start(session.session_bus().address());
+    let mut saver = session
+        .command(std::env::current_exe().expect("the test binary"))
+        .env(AS_SAVER, "1")
+        .args([
+            "--exact",
+            "files::saver",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the saver started");
+    wait_until("the chooser asked", || {
+        !portal.calls_to("SaveFile").is_empty()
+    });
+    let call = portal.calls_to("SaveFile").remove(0);
+    let sender = call.sender.clone().expect("a sender");
+    answer(
+        &portal,
+        &(sender, custom_path),
+        0,
+        &["file:///var/tmp/logs/custom.txt"],
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while saver.try_wait().expect("try_wait").is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = saver.kill();
+            let _ = saver.wait();
+            panic!("portal request timed out waiting on predicted path instead of returned path");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let output = saver.wait_with_output().expect("saver output");
+    assert!(output.status.success());
+    let printed = String::from_utf8(output.stdout).expect("stdout");
+    assert!(
+        printed.contains("saved /var/tmp/logs/custom.txt"),
+        "{printed}"
+    );
+}

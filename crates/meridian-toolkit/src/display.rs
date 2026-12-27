@@ -51,7 +51,7 @@ use wayland_protocols::{
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 
 #[cfg(test)]
-use self::events::flush_or_arm;
+use self::events::{dispatch_lost, flush_or_arm};
 pub(crate) use self::protocol::dispatch_until;
 #[cfg(feature = "own-drawing")]
 use self::protocol::own_drawing;

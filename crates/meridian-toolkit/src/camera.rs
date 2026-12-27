@@ -263,6 +263,9 @@ fn encode_camera_pixels(
     match format {
         CameraPixelFormat::Nv12 => encoder.encode_nv12(bytes, stride_usize, height as usize, pts),
         CameraPixelFormat::I420 => {
+            if stride_usize < width as usize {
+                return Err(LiveCodecError::ShortInput(width, height));
+            }
             let y_len = stride_usize.saturating_mul(height as usize);
             let uv_stride = stride_usize.div_ceil(2);
             let uv_len = uv_stride.saturating_mul((height as usize).div_ceil(2));

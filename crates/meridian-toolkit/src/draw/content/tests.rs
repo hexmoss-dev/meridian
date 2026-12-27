@@ -141,3 +141,94 @@ fn styled_glyphs_attribute_negative_offset_combining_and_boundary_glyphs_by_clus
     );
     assert_eq!(count_color(base), 1, "only 'c' belongs in base color");
 }
+
+#[test]
+fn field_highlights_skip_dotted_secrets_and_shift_past_ime_preedit() {
+    use crate::entry::{Composed, Field, Preedit, Secret};
+
+    let mut typesetter = meridian_text::Typesetter::default();
+    let base = [0.0, 0.0, 0.0, 1.0];
+    let mut fonts = crate::draw::Unnamed;
+    let mut pictures = crate::draw::Framed;
+    let mut ids = crate::draw::Ids::default();
+    let mut edits = Vec::new();
+    let mut drawing = Drawing {
+        typesetter: &mut typesetter,
+        fonts: &mut fonts,
+        pictures: &mut pictures,
+        ids: &mut ids,
+        edits: &mut edits,
+        signals: [base; 3],
+        foreground: base,
+        focus_ring: (base, 1.0),
+        selection: base,
+        link: base,
+        default_link: base,
+        transition: None,
+        recolor: None,
+        parent_fade: None,
+        held: false,
+        hover_revealed: false,
+        afresh: false,
+        leaving: crate::draw::Leaving::Allowed,
+        mode: crate::draw::DrawMode::default(),
+        scale: 1.0,
+        now: std::time::Instant::now(),
+        blinks_until: None,
+        surface: None,
+    };
+
+    let band = FieldBand {
+        top: 0.0,
+        height: 100.0,
+        clip: None,
+    };
+
+    let mut secret = Field::new(
+        Secret::from("secret"),
+        true,
+        String::new(),
+        meridian_text::Font::BODY,
+    );
+    secret.highlights.push(0..4);
+    let mut secret_nodes = Vec::new();
+    drawing.field_highlights(&mut secret, Point::default(), &band, &mut secret_nodes);
+    assert!(
+        secret_nodes.is_empty(),
+        "masked secret fields must not draw raw byte-offset highlights"
+    );
+
+    let mut plain = Field::new(
+        Secret::from("ab cd"),
+        false,
+        String::new(),
+        meridian_text::Font::BODY,
+    );
+    plain.anchor = 0;
+    plain.caret = 0;
+    plain.highlights.push(3..5);
+    let mut before_nodes = Vec::new();
+    drawing.field_highlights(&mut plain, Point::default(), &band, &mut before_nodes);
+    let x_before = match before_nodes.first() {
+        Some(NodeData::Rectangle(rect)) => rect.rect.x,
+        other => panic!("expected highlight rect, got {other:?}"),
+    };
+
+    plain.compose(Composed {
+        preedit: Some(Preedit {
+            text: Secret::from("WWWW"),
+            caret: Some(4..4),
+        }),
+        ..Composed::default()
+    });
+    let mut after_nodes = Vec::new();
+    drawing.field_highlights(&mut plain, Point::default(), &band, &mut after_nodes);
+    let x_after = match after_nodes.first() {
+        Some(NodeData::Rectangle(rect)) => rect.rect.x,
+        other => panic!("expected highlight rect after preedit, got {other:?}"),
+    };
+    assert!(
+        x_after > x_before + 10.0,
+        "highlight after caret must shift right past preedit ({x_after} vs {x_before})"
+    );
+}
