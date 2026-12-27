@@ -100,7 +100,7 @@ fn a_dry_run_changes_nothing() {
 fn a_nonsense_scale_is_refused() {
     let (session, left, _) = two_outputs();
     let ask = Ask {
-        scale: Some(-1.0),
+        scale: Some(20.0),
         ..Ask::default()
     };
     let outcome = displays::configure(session.connect(), &left, &ask, false);
