@@ -554,6 +554,9 @@ impl State {
         if changed.modifiers && (grabbed || keyboard.typed_by.is_none()) {
             keyboard.send_modifiers(Serial::next(), locked);
         }
+        if changed.modifiers && self.input_capture.taken() {
+            self.input_capture_send_modifiers();
+        }
     }
 
     pub(crate) fn release_held_keys(&mut self, time: InputTime) {
@@ -671,6 +674,8 @@ impl State {
             );
         }
         self.backend.update_leds(self.seat.keyboard.leds);
+        self.eis_keymap_changed();
+        self.input_capture_keymap_changed();
         // Modifiers follow a keymap whatever they are, as their bits may
         // mean others in it.
         self.tell_modifiers(Changed {

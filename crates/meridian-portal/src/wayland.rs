@@ -432,7 +432,7 @@ impl Globals {
             eis: list.bind(handle, 1..=1, ()).ok(),
             data_control: list.bind(handle, 1..=1, ()).ok(),
             shortcuts: list.bind(handle, 1..=1, ()).ok(),
-            input_capture: list.bind(handle, 1..=1, ()).ok(),
+            input_capture: list.bind(handle, 1..=2, ()).ok(),
             idle_inhibit: list.bind(handle, 1..=1, ()).ok(),
         })
     }

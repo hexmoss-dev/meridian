@@ -461,7 +461,6 @@ fn receivers_are_capped_per_session_and_globally_without_leaking_fds() {
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }
-
 fn drive_active_capture(
     client_end: UnixStream,
     connect_receiver: bool,
@@ -610,6 +609,206 @@ fn vt_pause_releases_active_input_capture() {
     go_tx.send(()).expect("roundtrip");
     let deactivated = recv_turn(&mut state, &mut event_loop, &step_rx);
     assert_eq!(deactivated, 1);
+    let _ = go_tx.send(());
+    worker.join().expect("worker");
+}
+
+fn read_capture_keymap(device: &reis::event::Device) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let keymap = device.keymap().expect("keyboard device has keymap");
+    let mut file = std::fs::File::from(keymap.fd.try_clone().expect("clone keymap fd"));
+    file.seek(SeekFrom::Start(0)).expect("seek keymap");
+    let mut text = String::new();
+    file.read_to_string(&mut text).expect("read keymap");
+    text
+}
+
+fn drain_receiver_events(
+    context: &reis::ei::Context,
+    converter: &mut reis::event::EiEventConverter,
+    wait: Duration,
+) -> Vec<reis::event::EiEvent> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut fds = [PollFd::new(context, PollFlags::IN)];
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: i64::try_from(wait.as_nanos()).expect("short wait"),
+    };
+    if poll(&mut fds, Some(&timeout)).unwrap_or(0) > 0 {
+        let _ = context.read();
+    }
+    while let Some(reis::PendingRequestResult::Request(ev)) = context.pending_event() {
+        converter.handle_event(ev).expect("handle ei event");
+    }
+    let mut out = Vec::new();
+    while let Some(ev) = converter.next_event() {
+        out.push(ev);
+    }
+    let _ = context.flush();
+    out
+}
+
+struct ReceiverClient {
+    context: reis::ei::Context,
+    converter: reis::event::EiEventConverter,
+    keyboard: Option<reis::event::Device>,
+}
+
+impl ReceiverClient {
+    fn connect(fd: OwnedFd) -> (Self, String) {
+        use reis::{
+            ei::{self, handshake::ContextType},
+            enumflags2::BitFlags,
+            event::{DeviceCapability, EiEvent, EiEventConverter},
+        };
+        let context = ei::Context::new(UnixStream::from(fd)).expect("ei context");
+        let handshake =
+            reis::handshake::ei_handshake_blocking(&context, "test", ContextType::Receiver)
+                .expect("handshake");
+        let mut converter = EiEventConverter::new(&context, handshake);
+        let mut keymap = String::new();
+        let mut keyboard = None;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while keymap.is_empty() && Instant::now() < deadline {
+            for ev in drain_receiver_events(&context, &mut converter, Duration::from_millis(20)) {
+                match ev {
+                    EiEvent::SeatAdded(added) => added.seat.bind_capabilities(BitFlags::all()),
+                    EiEvent::DeviceAdded(added)
+                        if added.device.has_capability(DeviceCapability::Keyboard) =>
+                    {
+                        keymap = read_capture_keymap(&added.device);
+                        keyboard = Some(added.device);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (
+            Self {
+                context,
+                converter,
+                keyboard,
+            },
+            keymap,
+        )
+    }
+
+    fn wait_modifiers(&mut self, timeout: Duration) -> Option<u32> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            for ev in drain_receiver_events(
+                &self.context,
+                &mut self.converter,
+                Duration::from_millis(20),
+            ) {
+                if let reis::event::EiEvent::KeyboardModifiers(mods) = ev {
+                    return Some(mods.locked);
+                }
+            }
+        }
+        None
+    }
+
+    fn wait_keymap_replace(&mut self, timeout: Duration) -> (usize, String) {
+        use reis::event::{DeviceCapability, EiEvent};
+        let mut removed = 0usize;
+        let mut keymap = String::new();
+        let deadline = Instant::now() + timeout;
+        while (removed == 0 || keymap.is_empty()) && Instant::now() < deadline {
+            for ev in drain_receiver_events(
+                &self.context,
+                &mut self.converter,
+                Duration::from_millis(20),
+            ) {
+                match ev {
+                    EiEvent::DeviceRemoved(ev) if self.keyboard.as_ref() == Some(&ev.device) => {
+                        removed += 1;
+                    }
+                    EiEvent::DeviceAdded(ev)
+                        if ev.device.has_capability(DeviceCapability::Keyboard) =>
+                    {
+                        keymap = read_capture_keymap(&ev.device);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (removed, keymap)
+    }
+}
+
+#[test]
+fn keymap_change_and_modifiers_propagate_to_capture_receiver() {
+    let (mut event_loop, mut state) = headless_state_with(1, (128, 128), false);
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (step_tx, step_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut peer = CapturePeer::connect(client_end);
+        let session = peer.create_session();
+        session.barrier(1, 128, 0, 128, 127);
+        session.commit_barriers();
+        session.enable();
+        session.connect();
+        peer.roundtrip("setup capture");
+        let (mut receiver, initial_keymap) =
+            ReceiverClient::connect(peer.data.connections.pop().expect("receiver fd"));
+        if !step(&step_tx, &go_rx, (0usize, None, initial_keymap)) {
+            return;
+        }
+        let locked_on_activate = receiver.wait_modifiers(Duration::from_millis(800));
+        if !step(
+            &step_tx,
+            &go_rx,
+            (0usize, locked_on_activate, String::new()),
+        ) {
+            return;
+        }
+        let locked_after_clear = receiver.wait_modifiers(Duration::from_millis(800));
+        if !step(
+            &step_tx,
+            &go_rx,
+            (0usize, locked_after_clear, String::new()),
+        ) {
+            return;
+        }
+        let (removed, updated_keymap) = receiver.wait_keymap_replace(Duration::from_millis(800));
+        let _ = step(&step_tx, &go_rx, (removed, None, updated_keymap));
+        drop((receiver, session, peer));
+    });
+
+    let (_, _, initial_keymap) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_ne!(initial_keymap, "");
+
+    state.set_lock_modifiers(false, true);
+    assert!(state.cross_barriers((120.0, 50.0).into(), (135.0, 50.0).into()));
+    go_tx.send(()).expect("continue");
+
+    let (_, locked_on_activate, _) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert!(
+        locked_on_activate.is_some_and(|locked| locked != 0),
+        "expected non-zero locked modifiers on activation, got {locked_on_activate:?}"
+    );
+
+    state.set_lock_modifiers(false, false);
+    go_tx.send(()).expect("continue");
+
+    let (_, locked_after_clear, _) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(locked_after_clear, Some(0));
+
+    state
+        .set_xkb_config(crate::seat::keyboard::XkbConfig {
+            layout: "de",
+            ..crate::seat::keyboard::XkbConfig::default()
+        })
+        .expect("set de keymap");
+    go_tx.send(()).expect("continue");
+
+    let (removed, _, updated_keymap) = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(removed, 1);
+    assert_ne!(updated_keymap, "");
+    assert_ne!(initial_keymap, updated_keymap);
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }

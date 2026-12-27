@@ -22,7 +22,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="meridian_input_capture_v1" version="1">
+  <interface name="meridian_input_capture_v1" version="2">
     <description summary="the keyboard and pointer taken for a client">
       Lets a client that decides who may have them, such as the input
       capture portal, take the keyboard and pointer from the session once
@@ -47,7 +47,7 @@
     </request>
   </interface>
 
-  <interface name="meridian_input_capture_session_v1" version="1">
+  <interface name="meridian_input_capture_session_v1" version="2">
     <description summary="what a client may take of the input, and when">
       Positions are in the layout's logical pixels. A barrier lies on the
       top edge of the pixels of its row, or the left edge of those of its
@@ -137,6 +137,13 @@
       <description summary="the barriers are gone">
         The layout changed, so the barriers no longer lie where they were
         meant to. New ones are needed, then enable.
+      </description>
+    </event>
+
+    <event name="zones_changed" since="2">
+      <description summary="the layout zones changed">
+        Sent to every session whenever the output layout changes, invalidating
+        the current zone set and any committed barriers.
       </description>
     </event>
 
