@@ -62,7 +62,6 @@ fn turning_to_same_page_is_unchanged() {
     assert_eq!(current, Page::Network);
     assert_eq!(leaving, Some(Page::Card));
 }
-
 #[test]
 fn light_probe_attempts_once_per_owner_and_resets_on_disconnect() {
     let mut probe = LightProbe::Unprobed;
@@ -160,4 +159,61 @@ fn probe_light_sensor_releases_light_when_ambient_sensor_is_absent() {
         1,
         "ReleaseLight must be called even when HasAmbientLight is false"
     );
+}
+
+#[test]
+fn escape_steps_back_from_armed_reset_subpages_and_edit_mode_before_closing() {
+    assert_eq!(
+        escape_action(Page::Network, false, false),
+        EscapeAction::BackToCard
+    );
+    assert_eq!(escape_action(Page::Card, false, false), EscapeAction::Close);
+
+    assert_eq!(
+        escape_action(Page::Gallery, true, true),
+        EscapeAction::Disarm
+    );
+    assert_eq!(
+        escape_action(Page::Gallery, true, false),
+        EscapeAction::BackToCard
+    );
+    assert_eq!(escape_action(Page::Card, true, true), EscapeAction::Disarm);
+    assert_eq!(
+        escape_action(Page::Card, true, false),
+        EscapeAction::ExitEdit
+    );
+    assert_eq!(escape_action(Page::Card, false, false), EscapeAction::Close);
+}
+
+#[test]
+fn frame_escape_emits_escape_event_on_escape_press() {
+    use meridian_toolkit::{
+        Context, WidgetInput, empty,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    struct FrameProbe(bool);
+
+    impl Component for FrameProbe {
+        type Message = Message;
+
+        fn update(&mut self, message: Message) {
+            if matches!(message, Message::Center(Event::Escape)) {
+                self.0 = true;
+            }
+        }
+
+        fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
+            vec![window(
+                "cc-frame",
+                WindowOptions::default(),
+                empty().on_key(view::frame_escape),
+            )]
+        }
+    }
+
+    let mut driver = Driver::with_size(400.0, 400.0, |_| FrameProbe(false));
+    driver.shortcut("Escape");
+    assert!(driver.with(|probe| probe.0));
 }
