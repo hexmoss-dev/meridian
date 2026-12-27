@@ -164,6 +164,8 @@ pub struct State {
     pub layer_focus: Option<LayerSurface>,
     /// Fingers down, by the seat's touch ID.
     pub touches: HashMap<u32, Finger>,
+    /// Pointer devices there are, which the seat advertises pointer for.
+    pub pointers: usize,
     /// Touchscreens there are, which the seat has touch for.
     pub touchscreens: usize,
     pub(crate) sensors: crate::sensors::Sensors,

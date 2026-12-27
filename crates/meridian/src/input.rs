@@ -287,6 +287,9 @@ impl State {
             device.sysname().to_owned(),
             crate::requests::device_info(device),
         ));
+        if device.has_capability(DeviceCapability::Pointer) {
+            self.add_pointer();
+        }
         if device.has_capability(DeviceCapability::Touch) {
             self.add_touchscreen();
         }
@@ -297,6 +300,9 @@ impl State {
 
     pub(crate) fn device_removed(&mut self, device: &Device) {
         self.devices.retain(|(id, _)| id != device.sysname());
+        if device.has_capability(DeviceCapability::Pointer) {
+            self.remove_pointer();
+        }
         if device.has_capability(DeviceCapability::Touch) {
             self.remove_touchscreen();
         }

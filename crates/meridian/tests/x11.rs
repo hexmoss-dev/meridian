@@ -2533,3 +2533,71 @@ fn focusing_override_redirect_fullscreen_x11_window_raises_it_above_framed() {
         index_in_root(wrapper_xid) > index_in_root(or_xid)
     });
 }
+
+#[test]
+fn xwayland_recovers_pointer_input_after_pointer_unplug_and_hotplug() {
+    use meridian::control::{Fake, Request};
+    use x11rb::{
+        connection::Connection as _,
+        protocol::{
+            Event,
+            xproto::{ConnectionExt as _, CreateWindowAux, EventMask, WindowClass},
+        },
+    };
+
+    let session = Session::builder().x11().start();
+    let compositor = session.compositor();
+    let display = compositor.x11_display().expect("an X11 display").to_owned();
+    let authority = compositor.x11_authority().expect("a cookie").to_owned();
+    let connection = xauth::connect_with(&display, &authority);
+    let screen = connection.setup().roots[0].clone();
+
+    let win = connection.generate_id().expect("window id");
+    connection
+        .create_window(
+            screen.root_depth,
+            win,
+            screen.root,
+            100,
+            100,
+            240,
+            180,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new()
+                .background_pixel(0x204080)
+                .event_mask(EventMask::BUTTON_PRESS | EventMask::EXPOSURE),
+        )
+        .expect("create window");
+    set_x11_name_and_transient(&connection, win, "x11-hotplug", None);
+    connection.map_window(win).expect("map window");
+    connection.flush().expect("flush");
+    let x11 = compositor.wait_window("x11-hotplug");
+    let click_at = (x11.x + x11.width / 2, x11.y + x11.height / 2);
+
+    let wait_button_press = |label: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if let Some(event) = connection.poll_for_event().expect("poll")
+                && let Event::ButtonPress(button) = event
+                && button.event == win
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("timed out waiting for X11 ButtonPress: {label}");
+    };
+
+    compositor.click(click_at.0, click_at.1);
+    wait_button_press("before pointer unplug");
+
+    compositor.request(Request::Fake(Fake::Pointer(false)));
+    compositor.settle();
+    compositor.request(Request::Fake(Fake::Pointer(true)));
+    compositor.settle();
+
+    compositor.click(click_at.0, click_at.1);
+    wait_button_press("after pointer hot-plug");
+}

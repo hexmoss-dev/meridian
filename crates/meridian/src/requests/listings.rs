@@ -125,6 +125,14 @@ impl State {
                 Response::Done
             }
             Request::OnScreenKeyboard(switch) => self.on_screen_keyboard_request(switch),
+            Request::Fake(Fake::Pointer(true)) => {
+                self.add_pointer();
+                Response::Done
+            }
+            Request::Fake(Fake::Pointer(false)) => {
+                self.remove_pointer();
+                Response::Done
+            }
             Request::Fake(Fake::Touchscreen(true)) => {
                 self.add_touchscreen();
                 Response::Done

@@ -52,6 +52,7 @@ pub struct Seat {
     pub keyboard: Keyboard,
     pub pointer: Pointer,
     pub touch: Touch,
+    has_pointer: bool,
     has_touch: bool,
     pub gestures: Gestures,
     pub relative_pointers: Vec<ZwpRelativePointerV1>,
@@ -69,6 +70,7 @@ impl Seat {
             keyboard: Keyboard::new(config, rate, delay)?,
             pointer: Pointer::default(),
             touch: Touch::default(),
+            has_pointer: false,
             has_touch: false,
             gestures: Gestures::default(),
             relative_pointers: Vec::new(),
@@ -79,11 +81,26 @@ impl Seat {
     }
 
     fn capabilities(&self) -> Capability {
-        let mut capabilities = Capability::Keyboard | Capability::Pointer;
+        let mut capabilities = Capability::Keyboard;
+        if self.has_pointer {
+            capabilities |= Capability::Pointer;
+        }
         if self.has_touch {
             capabilities |= Capability::Touch;
         }
         capabilities
+    }
+
+    /// Tells clients whether there is a pointer device.
+    pub fn set_pointer(&mut self, has_pointer: bool) {
+        if self.has_pointer == has_pointer {
+            return;
+        }
+        self.has_pointer = has_pointer;
+        let capabilities = self.capabilities();
+        for seat in &self.resources {
+            seat.capabilities(capabilities);
+        }
     }
 
     /// Tells clients whether there is touch.
@@ -104,6 +121,22 @@ pub fn create_global(display: &DisplayHandle) {
 }
 
 impl State {
+    pub(crate) fn add_pointer(&mut self) {
+        if self.pointers == 0 {
+            self.seat.set_pointer(true);
+        }
+        self.pointers += 1;
+    }
+
+    pub(crate) fn remove_pointer(&mut self) {
+        self.pointers = self.pointers.saturating_sub(1);
+        if self.pointers == 0 {
+            self.rest_pointer();
+            self.put_pointer_away(self::events::InputTime::now());
+            self.seat.set_pointer(false);
+        }
+    }
+
     pub(crate) fn keyboard_focus(&self) -> Option<WlSurface> {
         self.seat.keyboard.current_focus().cloned()
     }
@@ -201,3 +234,6 @@ impl Requests<WlSeat> for SeatData {
         state.seat.resources.retain(|seat| seat != resource);
     }
 }
+
+#[cfg(test)]
+mod tests;

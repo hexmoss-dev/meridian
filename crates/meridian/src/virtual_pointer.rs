@@ -7,7 +7,9 @@ use wayland_protocols_wlr::virtual_pointer::v1::server::{
     zwlr_virtual_pointer_manager_v1::{self, ZwlrVirtualPointerManagerV1},
     zwlr_virtual_pointer_v1::{self, ZwlrVirtualPointerV1},
 };
-use wayland_server::{Client, DataInit, DisplayHandle, New, WEnum, protocol::wl_pointer};
+use wayland_server::{
+    Client, DataInit, DisplayHandle, New, WEnum, backend::ClientId, protocol::wl_pointer,
+};
 
 use crate::{
     dispatch::{Binds, Requests},
@@ -51,7 +53,7 @@ struct Manager;
 impl Requests<ZwlrVirtualPointerManagerV1> for Manager {
     fn request(
         &self,
-        _state: &mut State,
+        state: &mut State,
         _client: &Client,
         _resource: &ZwlrVirtualPointerManagerV1,
         request: zwlr_virtual_pointer_manager_v1::Request,
@@ -67,6 +69,7 @@ impl Requests<ZwlrVirtualPointerManagerV1> for Manager {
             } => (id, output.as_ref().and_then(Output::from_resource)),
             _ => return,
         };
+        state.add_pointer();
         data_init.init(
             id,
             VirtualPointer {
@@ -196,6 +199,10 @@ impl Requests<ZwlrVirtualPointerV1> for VirtualPointer {
             }
             _ => {}
         }
+    }
+
+    fn destroyed(&self, state: &mut State, _client: ClientId, _resource: &ZwlrVirtualPointerV1) {
+        state.remove_pointer();
     }
 }
 

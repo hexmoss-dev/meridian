@@ -72,6 +72,7 @@ pub(super) enum Said {
     Closed(u32),
     Shown(u32),
     Released(WlBuffer),
+    PointerDevice(bool),
     Touchscreen(bool),
     Pointer {
         window: u32,
@@ -365,9 +366,15 @@ impl Dispatch<WlSeat, ()> for Host {
         };
         let has = |capability| capabilities.contains(capability);
         match (has(wl_seat::Capability::Pointer), host.pointer.take()) {
-            (true, None) => host.pointer = Some(seat.get_pointer(queue, ())),
+            (true, None) => {
+                host.pointer = Some(seat.get_pointer(queue, ()));
+                host.said.push(Said::PointerDevice(true));
+            }
             (true, pointer) => host.pointer = pointer,
-            (false, Some(pointer)) => pointer.release(),
+            (false, Some(pointer)) => {
+                pointer.release();
+                host.said.push(Said::PointerDevice(false));
+            }
             (false, None) => {}
         }
         match (has(wl_seat::Capability::Keyboard), host.keyboard.take()) {

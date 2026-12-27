@@ -579,6 +579,8 @@ impl State {
                     }
                 }
             }
+            Said::PointerDevice(true) => self.add_pointer(),
+            Said::PointerDevice(false) => self.remove_pointer(),
             Said::Touchscreen(true) => self.add_touchscreen(),
             Said::Touchscreen(false) => self.remove_touchscreen(),
             Said::Pointer { window, at, time } => {

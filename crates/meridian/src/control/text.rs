@@ -135,6 +135,7 @@ pub fn parse(
         }),
         ("test", ["unplug", name]) => single(Request::Unplug((*name).to_owned())),
         ("test", ["unplug", ..]) => Err("test unplug needs an output name".into()),
+        ("test", ["pointer", word]) => single(Request::Fake(Fake::Pointer(plugged(word)?))),
         ("test", ["touchscreen", word]) => single(Request::Fake(Fake::Touchscreen(plugged(word)?))),
         ("test", ["motor", word]) => single(Request::Fake(Fake::Motor(plugged(word)?))),
         ("test", ["felt"]) => single(Request::Felt),

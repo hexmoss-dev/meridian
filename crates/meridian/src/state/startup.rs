@@ -266,6 +266,7 @@ impl State {
             told_layout: None,
             layer_focus: None,
             touches: HashMap::new(),
+            pointers: 0,
             touchscreens: 0,
             sensors: crate::sensors::Sensors::default(),
             display_pens: HashSet::new(),
@@ -315,6 +316,9 @@ impl State {
         crate::toplevel_drag::create_global(&self.display);
         crate::virtual_pointer::create_global(&self.display);
         crate::seat::virtual_keyboard::create_global(&self.display);
+        if matches!(self.backend, Backend::Headless(_)) {
+            self.add_pointer();
+        }
         self.start_outputs_and_watchers(config, system_bus)?;
         self.count_screen_time();
         self.follow_night_light();
