@@ -21,6 +21,7 @@ use wayland_client::{
     protocol::{
         wl_buffer::WlBuffer,
         wl_compositor::WlCompositor,
+        wl_keyboard::{self, WlKeyboard},
         wl_output::WlOutput,
         wl_pointer::{self, ButtonState, WlPointer},
         wl_registry,
@@ -371,6 +372,7 @@ pub struct Window {
     toplevel: XdgToplevel,
     decoration: Option<ZxdgToplevelDecorationV1>,
     pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
     size: (i32, i32),
     app_id: String,
 }
@@ -415,6 +417,7 @@ impl Window {
             toplevel,
             decoration,
             pointer: None,
+            keyboard: None,
             size,
             app_id: app_id.to_owned(),
         };
@@ -692,6 +695,36 @@ impl Window {
         self.client.roundtrip();
     }
 
+    pub fn listen_keyboard(&mut self) {
+        self.keyboard = Some(self.client.seat.get_keyboard(&self.client.handle, ()));
+        self.client.roundtrip();
+    }
+
+    pub fn keyboard_focus_on_root(&mut self) -> bool {
+        self.client.roundtrip();
+        self.client.told.keyboard_surface.as_ref() == Some(&self.surface.id())
+    }
+
+    pub fn unmap_popup(&mut self, popup: &Popup) {
+        popup.surface.attach(None, 0, 0);
+        popup.surface.commit();
+        self.client.roundtrip();
+    }
+
+    pub fn unmap_root(&mut self) {
+        self.surface.attach(None, 0, 0);
+        self.surface.commit();
+        self.client.roundtrip();
+    }
+
+    pub fn destroy_toplevel(&mut self) {
+        if let Some(decoration) = self.decoration.take() {
+            decoration.destroy();
+        }
+        self.toplevel.destroy();
+        self.client.roundtrip();
+    }
+
     pub fn last_press_serial(&mut self) -> Option<u32> {
         self.client.roundtrip();
         self.client.told.press_serial
@@ -753,6 +786,7 @@ struct Told {
     modes: HashMap<ObjectId, Vec<Mode>>,
     entered: HashMap<ObjectId, usize>,
     pointer_surface: Option<ObjectId>,
+    keyboard_surface: Option<ObjectId>,
     surface_presses: HashMap<ObjectId, usize>,
     press_serial: Option<u32>,
     button_releases: usize,
@@ -980,6 +1014,27 @@ impl Dispatch<ZxdgToplevelDecorationV1, ()> for Told {
         } = event
         {
             told.modes.entry(decoration.id()).or_default().push(mode);
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Told {
+    fn event(
+        told: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } => {
+                told.keyboard_surface = Some(surface.id());
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                told.keyboard_surface = None;
+            }
+            _ => {}
         }
     }
 }

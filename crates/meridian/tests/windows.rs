@@ -1991,3 +1991,174 @@ fn multi_hop_tile_maximize_minimize_fullscreen_restores_original_floating_frame(
     session.settle();
     assert_eq!(frame(&session.window(window.id)), floating);
 }
+
+#[test]
+fn destroying_toplevel_with_grabbing_popup_restores_focus_and_releases_grab() {
+    let session = Session::start();
+    let (first, first_info) = session.open_window(Solid::new("first", 0x2060C0).with_input());
+    session.move_window(first_info.id, 40, 80);
+
+    let mut second = xdg::Window::new(session.connect(), "second", (300, 200), false);
+    second.listen_pointer();
+    let second_info = session.wait_window("second");
+    session.move_window(second_info.id, 420, 80);
+    session.focus(second_info.id);
+    session.settle();
+
+    let second_info = session.window(second_info.id);
+    session.click(second_info.x + 80, second_info.y + 80);
+    session.settle();
+    let serial = second.last_press_serial().expect("second press serial");
+    let _popup = second.popup_colored(
+        (20, 20, 1, 1),
+        (120, 80),
+        ConstraintAdjustment::empty(),
+        [0x80, 0x80, 0xFF, 0xFF],
+        Some(serial),
+        None,
+    );
+
+    // Destroy second's toplevel without destroying its grabbing popup first.
+    let mark = first.heard().mark();
+    second.destroy_toplevel();
+    session.settle();
+
+    session.key("a", KeyAction::Tap);
+    first
+        .heard()
+        .wait_since(mark, "key reaches first after toplevel destroy", |heard| {
+            matches!(
+                heard,
+                Heard::Key {
+                    code: 30,
+                    pressed: true
+                }
+            )
+        });
+
+    let first_info = session.window(first_info.id);
+    let click_mark = first.heard().mark();
+    session.click(first_info.x + 80, first_info.y + 80);
+    first
+        .heard()
+        .wait_since(click_mark, "click reaches first", |heard| {
+            matches!(heard, Heard::Pressed { .. })
+        });
+}
+
+#[test]
+fn unmapping_grabbing_popup_releases_grab_and_restores_keyboard_focus() {
+    let session = Session::start();
+    let (other, other_info) = session.open_window(Solid::new("other", 0x2060C0).with_input());
+    session.move_window(other_info.id, 40, 80);
+
+    let mut host = xdg::Window::new(session.connect(), "host", (300, 200), false);
+    host.listen_pointer();
+    host.listen_keyboard();
+    let host_info = session.wait_window("host");
+    session.move_window(host_info.id, 420, 80);
+    session.focus(host_info.id);
+    session.settle();
+
+    let host_info = session.window(host_info.id);
+    session.click(host_info.x + 80, host_info.y + 80);
+    session.settle();
+    let serial = host.last_press_serial().expect("host press serial");
+    let popup = host.popup_colored(
+        (20, 20, 1, 1),
+        (120, 80),
+        ConstraintAdjustment::empty(),
+        [0x80, 0xFF, 0x80, 0xFF],
+        Some(serial),
+        None,
+    );
+    assert!(
+        !host.keyboard_focus_on_root(),
+        "grabbing popup holds keyboard focus while mapped"
+    );
+
+    // Unmap the grabbing popup via null buffer without destroying xdg_popup.
+    host.unmap_popup(&popup);
+    session.settle();
+    assert!(
+        host.keyboard_focus_on_root(),
+        "unmapping grabbing popup must immediately return keyboard focus to parent"
+    );
+
+    // Pointer click on other window must be delivered immediately (no stale menu grab).
+    let other_info = session.window(other_info.id);
+    let mark = other.heard().mark();
+    session.click(other_info.x + 80, other_info.y + 80);
+    other
+        .heard()
+        .wait_since(mark, "click reaches other after popup unmap", |heard| {
+            matches!(heard, Heard::Pressed { .. })
+        });
+}
+
+#[test]
+fn unmapping_parent_toplevel_with_grabbing_popup_dismisses_popup_and_releases_grab() {
+    let session = Session::start();
+    let (first, first_info) = session.open_window(Solid::new("first", 0x2060C0).with_input());
+    session.move_window(first_info.id, 40, 80);
+
+    let mut second = xdg::Window::new(session.connect(), "second", (300, 200), false);
+    second.listen_pointer();
+    let second_info = session.wait_window("second");
+    session.move_window(second_info.id, 420, 80);
+    session.focus(second_info.id);
+    session.settle();
+
+    let second_info = session.window(second_info.id);
+    session.click(second_info.x + 80, second_info.y + 80);
+    session.settle();
+    let serial = second.last_press_serial().expect("second press serial");
+    let popup = second.popup_colored(
+        (20, 20, 1, 1),
+        (120, 80),
+        ConstraintAdjustment::empty(),
+        [0xFF, 0x80, 0x80, 0xFF],
+        Some(serial),
+        None,
+    );
+
+    let mark = first.heard().mark();
+    second.unmap_root();
+    session.settle();
+    assert!(
+        second.dismissed(&popup),
+        "unmapping parent toplevel must send popup_done to grabbing child"
+    );
+
+    session.key("a", KeyAction::Tap);
+    first
+        .heard()
+        .wait_since(mark, "key reaches first after parent unmap", |heard| {
+            matches!(
+                heard,
+                Heard::Key {
+                    code: 30,
+                    pressed: true
+                }
+            )
+        });
+
+    let first_info = session.window(first_info.id);
+    let hover_mark = first.heard().mark();
+    session.request(Request::Pointer(PointerAction::MoveTo {
+        x: f64::from(first_info.x + 80),
+        y: f64::from(first_info.y + 80),
+    }));
+    first.heard().wait_since(
+        hover_mark,
+        "pointer enters first after parent unmap",
+        |heard| matches!(heard, Heard::Hovered { .. }),
+    );
+    let click_mark = first.heard().mark();
+    session.click(first_info.x + 80, first_info.y + 80);
+    first.heard().wait_since(
+        click_mark,
+        "click reaches first after parent unmap",
+        |heard| matches!(heard, Heard::Pressed { .. }),
+    );
+}

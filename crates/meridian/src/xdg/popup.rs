@@ -438,8 +438,8 @@ impl Requests<XdgPopup> for Popup {
         if !self.is_current() {
             return;
         }
+        state.dismiss_popups_of(self.wl_surface());
         state.popup_destroyed(self);
-        dismiss_popups_of(self.wl_surface());
         self.leave_parent();
         self.0.xdg.role_object_gone(Arc::as_ptr(&self.0).cast());
     }

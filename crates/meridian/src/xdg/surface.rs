@@ -238,6 +238,7 @@ impl<T: Copy> Configures<T> {
 enum Next {
     Grab(Popup, Serial),
     ToplevelUnmapped(Toplevel, Option<WlSurface>),
+    PopupUnmapped(Popup),
     DecorationDropped(Toplevel),
 }
 
@@ -306,7 +307,10 @@ fn check_commit(state: &mut State, surface: &WlSurface) {
                     let parent = toplevel.unmapped();
                     next.push(Next::ToplevelUnmapped(toplevel.clone(), parent));
                 }
-                (None, Some(popup)) => popup.unmapped(),
+                (None, Some(popup)) => {
+                    popup.unmapped();
+                    next.push(Next::PopupUnmapped(popup.clone()));
+                }
                 (None, None) => {}
             }
         }
@@ -316,8 +320,7 @@ fn check_commit(state: &mut State, surface: &WlSurface) {
         return;
     };
     if unmapped {
-        state.play_menus_closing(surface);
-        super::popup::dismiss_popups_of(surface);
+        state.dismiss_popups_of(surface);
     }
     for next in next {
         match next {
@@ -325,6 +328,7 @@ fn check_commit(state: &mut State, surface: &WlSurface) {
             Next::ToplevelUnmapped(toplevel, parent) => {
                 state.toplevel_unmapped(&toplevel, parent.as_ref());
             }
+            Next::PopupUnmapped(popup) => state.menu_destroyed(&popup),
             Next::DecorationDropped(toplevel) => state.decoration_dropped(&toplevel),
         }
     }
