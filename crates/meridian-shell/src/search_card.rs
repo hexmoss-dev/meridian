@@ -19,7 +19,7 @@ use std::{cell::RefCell, rc::Rc};
 use meridian_config::groups;
 use meridian_desktop::DesktopEntry;
 use meridian_toolkit::{
-    Context, Keysym, Sender, Spring, WidgetInput, overlay,
+    Context, Keysym, Sender, Spring, View, WidgetInput, overlay,
     style::Choices,
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Output, Running, Surface,
@@ -531,7 +531,7 @@ impl Component for Card {
         }
         let mut layers = vec![self.placed_card(cx.style())];
         layers.extend(self.menu());
-        let root = overlay(layers).on_press(Message::Close);
+        let root = root_overlay(layers);
         let mut options = LayerOptions::new()
             .layer(Layer::Overlay)
             .anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right)
@@ -544,6 +544,15 @@ impl Component for Card {
         // the going one.
         vec![surface.fading_out(Spring::SWIFT)]
     }
+}
+
+fn root_overlay(layers: Vec<View<Message>>) -> View<Message> {
+    overlay(layers)
+        .on_press(Message::Close)
+        .on_key(|keystroke| {
+            (keystroke.pressed && keystroke.keysym == Keysym::Escape).then_some(Message::Close)
+        })
+        .into()
 }
 
 #[cfg(test)]

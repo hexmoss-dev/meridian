@@ -57,48 +57,7 @@ pub(super) struct Frame {
 
 impl Card {
     fn field(&self) -> View<Message> {
-        let stepping = self.browsing && !self.finding();
-        let parts: Vec<View<Message>> = vec![
-            icon("system-search-symbolic", FIELD_SYMBOL)
-                .opacity(FIELD_SYMBOL_OPACITY)
-                .align(Align::Center, Align::Center)
-                .into(),
-            entry(&self.text)
-                .font(FIELD_FONT)
-                .placeholder(tr!("search"))
-                .no_focus_ring()
-                .autofocus()
-                .on_input(|text| Message::Typed(text.clone()))
-                .on_key(move |keystroke| {
-                    if !keystroke.pressed {
-                        return None;
-                    }
-                    match keystroke.keysym {
-                        Keysym::Escape => Some(Message::Close),
-                        key @ (Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down)
-                            if stepping =>
-                        {
-                            Some(Message::Step(key))
-                        }
-                        Keysym::Down | Keysym::Tab => Some(Message::Move(1)),
-                        Keysym::Up | Keysym::ISO_Left_Tab => Some(Message::Move(-1)),
-                        Keysym::Return | Keysym::KP_Enter => Some(Message::Choose),
-                        _ => None,
-                    }
-                })
-                .expand_width()
-                .align(Align::Fill, Align::Center)
-                .into(),
-        ];
-        row(parts)
-            .spacing(FIELD_SPACING)
-            .min_size(0.0, FIELD)
-            .margin(Insets {
-                left: FIELD_SIDES,
-                right: FIELD_SIDES,
-                ..Insets::default()
-            })
-            .into()
+        field_view(&self.text, self.browsing && !self.finding())
     }
 
     fn parts(&self, width: f32, grows_to: Option<f32>, style: &Style) -> Vec<View<Message>> {
@@ -257,6 +216,55 @@ fn card_radius(style: &Style) -> f32 {
 
 pub(super) fn row_radius(style: &Style) -> f32 {
     (card_radius(style) - ROWS_PADDING / corner_divisor(style)).max(0.0)
+}
+
+pub(super) fn field_view(text: &str, stepping: bool) -> View<Message> {
+    let parts: Vec<View<Message>> = vec![
+        icon("system-search-symbolic", FIELD_SYMBOL)
+            .opacity(FIELD_SYMBOL_OPACITY)
+            .align(Align::Center, Align::Center)
+            .into(),
+        entry(text)
+            .font(FIELD_FONT)
+            .placeholder(tr!("search"))
+            .no_focus_ring()
+            .autofocus()
+            .on_input(|text| Message::Typed(text.clone()))
+            .on_key(move |keystroke| {
+                if !keystroke.pressed {
+                    return None;
+                }
+                let back_tab = keystroke.keysym == Keysym::ISO_Left_Tab
+                    || (keystroke.keysym == Keysym::Tab && keystroke.modifiers.shift);
+                match keystroke.keysym {
+                    Keysym::Escape => Some(Message::Close),
+                    _ if back_tab && stepping => Some(Message::Step(Keysym::Left)),
+                    Keysym::Tab if stepping => Some(Message::Step(Keysym::Right)),
+                    _ if back_tab => Some(Message::Move(-1)),
+                    key @ (Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down)
+                        if stepping =>
+                    {
+                        Some(Message::Step(key))
+                    }
+                    Keysym::Down | Keysym::Tab => Some(Message::Move(1)),
+                    Keysym::Up => Some(Message::Move(-1)),
+                    Keysym::Return | Keysym::KP_Enter => Some(Message::Choose),
+                    _ => None,
+                }
+            })
+            .expand_width()
+            .align(Align::Fill, Align::Center)
+            .into(),
+    ];
+    row(parts)
+        .spacing(FIELD_SPACING)
+        .min_size(0.0, FIELD)
+        .margin(Insets {
+            left: FIELD_SIDES,
+            right: FIELD_SIDES,
+            ..Insets::default()
+        })
+        .into()
 }
 
 pub(super) fn card_frame<M: 'static>(width: f32, inside: View<M>, style: &Style) -> View<M> {

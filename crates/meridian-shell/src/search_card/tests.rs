@@ -1,5 +1,5 @@
 use meridian_toolkit::{
-    Align, Context, Insets, View, Widget, WidgetLayout, column, empty, overlay,
+    Align, Context, Insets, View, Widget, WidgetInput, WidgetLayout, column, empty, overlay,
     style::{CONTINUOUS, Choices},
     surface::{Component, Surface, WindowOptions, window},
     testing::Driver,
@@ -98,4 +98,93 @@ fn search_card_keeps_consistent_corner_radius_when_empty_or_populated() {
             );
         }
     }
+}
+
+struct KeyProbe {
+    stepping: bool,
+    with_entry: bool,
+    received: Vec<Message>,
+}
+
+impl Component for KeyProbe {
+    type Message = Message;
+
+    fn update(&mut self, message: Message) {
+        self.received.push(message);
+    }
+
+    fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
+        let layer = if self.with_entry {
+            super::view::field_view("", self.stepping)
+        } else {
+            meridian_toolkit::button("Outside")
+                .on_press(Message::Move(0))
+                .into()
+        };
+        vec![window(
+            "search-keys",
+            WindowOptions::default(),
+            super::root_overlay(vec![layer]),
+        )]
+    }
+}
+
+#[test]
+fn escape_dismisses_root_overlay_when_focus_is_outside_entry() {
+    let mut driver = Driver::with_size(800.0, 600.0, |_| KeyProbe {
+        stepping: false,
+        with_entry: false,
+        received: Vec::new(),
+    });
+    driver.focus("Outside");
+    driver.shortcut("Escape");
+    assert!(
+        driver.with(|probe| probe.received.iter().any(|m| matches!(m, Message::Close))),
+        "Escape outside entry must close the search card"
+    );
+}
+
+#[test]
+fn shift_tab_moves_backward_and_browse_tab_steps_tiles() {
+    use meridian_toolkit::Keysym;
+
+    let mut search = Driver::with_size(800.0, 600.0, |_| KeyProbe {
+        stepping: false,
+        with_entry: true,
+        received: Vec::new(),
+    });
+    search.shortcut("Tab");
+    search.shortcut("<Shift>Tab");
+    search.shortcut("ISO_Left_Tab");
+    let moves: Vec<isize> = search.with(|probe| {
+        probe
+            .received
+            .iter()
+            .filter_map(|m| match *m {
+                Message::Move(delta) => Some(delta),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(moves, vec![1, -1, -1]);
+
+    let mut browse = Driver::with_size(800.0, 600.0, |_| KeyProbe {
+        stepping: true,
+        with_entry: true,
+        received: Vec::new(),
+    });
+    browse.shortcut("Tab");
+    browse.shortcut("<Shift>Tab");
+    browse.shortcut("ISO_Left_Tab");
+    let steps: Vec<Keysym> = browse.with(|probe| {
+        probe
+            .received
+            .iter()
+            .filter_map(|m| match *m {
+                Message::Step(key) => Some(key),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(steps, vec![Keysym::Right, Keysym::Left, Keysym::Left]);
 }
