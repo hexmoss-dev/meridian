@@ -526,8 +526,40 @@ pub fn unit_escape(name: &str) -> String {
         .collect()
 }
 
+/// Standard helper binary directories across Linux distributions.
+pub const LIBEXEC_DIRS: &[&str] = &["/usr/libexec", "/usr/lib/meridian", "/usr/lib"];
+
+/// Whether `dir` is an existing directory safe to load helper binaries from
+/// for effective user `euid`: root-owned without group/world write bits, or
+/// owned by `euid` without world write bits.
+#[must_use]
+pub fn is_trusted_dir(dir: &Path, euid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    fs::metadata(dir).is_ok_and(|meta| {
+        if !meta.is_dir() {
+            return false;
+        }
+        let mode = meta.permissions().mode();
+        if meta.uid() == 0 {
+            (mode & 0o022) == 0
+        } else {
+            meta.uid() == euid && (mode & 0o002) == 0
+        }
+    })
+}
+
+/// Locates `name` inside the first directory in `dirs` where it exists as a
+/// regular file.
+#[must_use]
+pub fn find_binary_in(name: &str, dirs: &[&Path]) -> Option<PathBuf> {
+    dirs.iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
 /// Locates `name` beside the running executable first (development and tests),
-/// then under `fallback_dir`.
+/// then under `fallback_dir`, and finally under [`LIBEXEC_DIRS`].
 #[must_use]
 pub fn find_binary(name: &str, fallback_dir: &str) -> Option<PathBuf> {
     let sibling = std::env::current_exe()
@@ -537,8 +569,14 @@ pub fn find_binary(name: &str, fallback_dir: &str) -> Option<PathBuf> {
     if sibling.is_some() {
         return sibling;
     }
-    let installed = std::path::Path::new(fallback_dir).join(name);
-    installed.is_file().then_some(installed)
+    let mut dirs = Vec::with_capacity(1 + LIBEXEC_DIRS.len());
+    dirs.push(Path::new(fallback_dir));
+    for &dir in LIBEXEC_DIRS {
+        if dir != fallback_dir {
+            dirs.push(Path::new(dir));
+        }
+    }
+    find_binary_in(name, &dirs)
 }
 
 /// Returns the resolved path to `systemd-run` when the current user's systemd

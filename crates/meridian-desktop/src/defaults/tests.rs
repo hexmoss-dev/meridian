@@ -114,3 +114,25 @@ fn lists_add_take_away_and_choose_apps_for_a_type() {
         Some("notes.desktop")
     );
 }
+
+#[test]
+fn set_default_in_propagates_read_error_without_clobbering() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().as_raw() == 0 {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let list = root.path().join("mimeapps.list");
+    let original = "[Default Applications]\ntext/plain=keep.desktop;\n";
+    fs::write(&list, original).unwrap();
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = set_default_in(&list, &["text/html"], "browser.desktop");
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        result.is_err(),
+        "unreadable mimeapps.list must fail instead of overwriting"
+    );
+    assert_eq!(fs::read_to_string(&list).unwrap(), original);
+}

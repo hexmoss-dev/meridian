@@ -137,3 +137,25 @@ fn preferred_in_skips_oversized_and_fifo_terminal_lists() {
         Some("two.desktop")
     );
 }
+
+#[test]
+fn set_preferred_in_propagates_read_error_without_clobbering() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().as_raw() == 0 {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let list = root.path().join("xdg-terminals.list");
+    let original = "keep.desktop\n";
+    fs::write(&list, original).unwrap();
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = set_preferred_in(&list, "other.desktop");
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        result.is_err(),
+        "unreadable xdg-terminals.list must fail instead of overwriting"
+    );
+    assert_eq!(fs::read_to_string(&list).unwrap(), original);
+}

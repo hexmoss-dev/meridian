@@ -98,6 +98,24 @@ fn find_binary_falls_back_to_installed_directory() {
         find_binary("meridian-missing-probe", dir.path().to_str().unwrap()),
         None
     );
+
+    let first = dir.path().join("libexec");
+    let second = dir.path().join("lib-meridian");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    let in_second = second.join("meridian-helper-alt");
+    fs::write(&in_second, b"").unwrap();
+    assert_eq!(
+        find_binary_in("meridian-helper-alt", &[first.as_path(), second.as_path()]),
+        Some(in_second)
+    );
+
+    let euid = rustix::process::geteuid().as_raw();
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(is_trusted_dir(&first, euid));
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(!is_trusted_dir(&first, euid));
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[expect(
