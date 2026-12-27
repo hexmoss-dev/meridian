@@ -77,14 +77,22 @@ impl Stager {
         regions: &[Region],
     ) -> Result<Staged, VulkanError> {
         self.device.ensure_alive("staging pixels")?;
-        let pixel = format_of(fourcc)
-            .ok_or(VulkanError::Format(fourcc))?
-            .bytes_per_pixel();
+        let format = format_of(fourcc).ok_or(VulkanError::Format(fourcc))?;
+        if format.yuv {
+            return Err(VulkanError::Format(fourcc));
+        }
+        let pixel = format.bytes_per_pixel();
         let regions: Vec<Region> = regions
             .iter()
             .map(|region| region.within(size))
             .filter(|region| region.width > 0 && region.height > 0)
             .collect();
+        let min_row = (size.0 as usize)
+            .checked_mul(pixel)
+            .ok_or(VulkanError::Misuse("staging row width overflows"))?;
+        if !regions.is_empty() && stride < min_row {
+            return Err(VulkanError::Misuse("stride narrower than image width"));
+        }
         let whole = regions.iter().any(|region| {
             (region.x, region.y, region.width, region.height) == (0, 0, size.0, size.1)
         });
@@ -96,41 +104,62 @@ impl Stager {
             size,
             whole,
         };
-        let total: usize = regions
-            .iter()
-            .map(|region| {
-                (region.width as usize * region.height as usize * pixel).next_multiple_of(8)
-            })
-            .sum();
+        let mut total = 0_usize;
+        for region in &regions {
+            let padded = (region.width as usize)
+                .checked_mul(region.height as usize)
+                .and_then(|pixels| pixels.checked_mul(pixel))
+                .and_then(|bytes| bytes.checked_next_multiple_of(8))
+                .ok_or(VulkanError::Misuse("staging region size overflows"))?;
+            total = total
+                .checked_add(padded)
+                .ok_or(VulkanError::Misuse("staging total size overflows"))?;
+        }
         if total == 0 {
             return Ok(staged);
         }
+        let alloc_size =
+            room_for(total).ok_or(VulkanError::Misuse("staging buffer size overflows"))?;
         let usage = vk::BufferUsageFlags::TRANSFER_SRC;
         let mut staging = match self
             .staging
             .take(|kept| kept.fits(total, usage, Host::Writes))
         {
             Some(kept) => kept,
-            None => Mapped::new(&self.device, room_for(total), usage, Host::Writes)?,
+            None => Mapped::new(&self.device, alloc_size, usage, Host::Writes)?,
         };
         staging.spares = Some(Arc::clone(&self.staging));
         let mut rows = Vec::new();
-        let mut offset = 0;
-        let mut rest = staging.bytes_mut();
+        let mut offset = 0_usize;
+        // SAFETY: `staging` is newly allocated or returned from `spares` after
+        // its prior GPU run completed, so no GPU command is reading it.
+        let mut rest = unsafe { staging.bytes_mut() };
         for region in &regions {
-            let row = region.width as usize * pixel;
-            let length = row * region.height as usize;
-            let (into, after) = std::mem::take(&mut rest).split_at_mut(length.next_multiple_of(8));
+            let row = (region.width as usize)
+                .checked_mul(pixel)
+                .ok_or(VulkanError::Misuse("staging row size overflows"))?;
+            let length = row
+                .checked_mul(region.height as usize)
+                .ok_or(VulkanError::Misuse("staging region bytes overflow"))?;
+            let padded = length
+                .checked_next_multiple_of(8)
+                .ok_or(VulkanError::Misuse("staging padded size overflows"))?;
+            let (into, after) = std::mem::take(&mut rest).split_at_mut(padded);
             rest = after;
-            rows.extend(
-                into[..length]
-                    .chunks_exact_mut(row)
-                    .enumerate()
-                    .map(|(line, bytes)| Row {
-                        offset: (region.y as usize + line) * stride + region.x as usize * pixel,
-                        bytes,
-                    }),
-            );
+            let x_offset = (region.x as usize)
+                .checked_mul(pixel)
+                .ok_or(VulkanError::Misuse("staging row offset overflows"))?;
+            for (line, bytes) in into[..length].chunks_exact_mut(row).enumerate() {
+                let row_offset = (region.y as usize)
+                    .checked_add(line)
+                    .and_then(|y| y.checked_mul(stride))
+                    .and_then(|base| base.checked_add(x_offset))
+                    .ok_or(VulkanError::Misuse("staging source offset overflows"))?;
+                rows.push(Row {
+                    offset: row_offset,
+                    bytes,
+                });
+            }
             staged.copies.push(
                 vk::BufferImageCopy::default()
                     .buffer_offset(offset as u64)
@@ -142,7 +171,7 @@ impl Stager {
                     .image_offset(region.offset())
                     .image_extent(region.extent()),
             );
-            offset += length.next_multiple_of(8);
+            offset += padded;
         }
         pixels.read(&mut rows)?;
         staging.flush(0..offset);
@@ -155,8 +184,11 @@ impl Stager {
 /// the power of two below, so that pixels a little larger at each commit,
 /// as a window's are while it is resized, take the staging kept of the
 /// commits before.
-pub(super) fn room_for(bytes: usize) -> usize {
-    bytes.next_multiple_of((bytes.next_power_of_two() / 16).max(8))
+pub(super) fn room_for(bytes: usize) -> Option<usize> {
+    let step = bytes
+        .checked_next_power_of_two()
+        .map_or(8, |power| (power / 16).max(8));
+    bytes.checked_next_multiple_of(step)
 }
 
 impl Renderer {

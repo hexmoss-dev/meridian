@@ -3,14 +3,16 @@ use std::{fmt, os::fd::BorrowedFd, sync::Arc, time::Duration};
 use ash::vk;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use crate::{Host, Image, Mapped, VulkanError, color_range};
+use crate::{
+    Host, Image, Mapped, Standard, VulkanError, color_range, image::optimal_features, modifiers,
+};
 
 use super::{
     Renderer,
     barriers::{Use, after, before},
     recording::{Ended, Recording},
     staging::room_for,
-    texture::{Region, Texture},
+    texture::{Region, Storage, Texture},
 };
 
 /// A picture read back from a texture, there once the run that copies it
@@ -67,7 +69,9 @@ impl Readback {
             return Err(VulkanError::Misuse("half floats read back as bytes"));
         }
         self.ended.wait(None)?;
-        let mut pixels = self.mapped.bytes()[..self.bytes].to_vec();
+        // SAFETY: `self.ended.wait(None)` completed, so the GPU copy finished
+        // writing to `self.mapped`.
+        let mut pixels = unsafe { self.mapped.bytes() }[..self.bytes].to_vec();
         for pixel in pixels.as_chunks_mut::<4>().0 {
             if self.swapped {
                 pixel.swap(0, 2);
@@ -93,7 +97,9 @@ impl Readback {
             ));
         }
         self.ended.wait(None)?;
-        Ok(&self.mapped.bytes()[..self.bytes])
+        // SAFETY: `self.ended.wait(None)` completed, so the GPU copy finished
+        // writing to `self.mapped`.
+        Ok(&unsafe { self.mapped.bytes() }[..self.bytes])
     }
 
     /// The picture as red, green, blue and alpha, rows top first, as the
@@ -107,7 +113,9 @@ impl Readback {
             return Err(VulkanError::Misuse("bytes read back as half floats"));
         }
         self.ended.wait(None)?;
-        Ok(self.mapped.bytes()[..self.bytes]
+        // SAFETY: `self.ended.wait(None)` completed, so the GPU copy finished
+        // writing to `self.mapped`.
+        Ok(unsafe { self.mapped.bytes() }[..self.bytes]
             .as_chunks::<8>()
             .0
             .iter()
@@ -200,25 +208,25 @@ impl Renderer {
         let format = texture.format();
         let eight_bit = [vk::Format::R8G8B8A8_UNORM, vk::Format::B8G8R8A8_UNORM];
         let direct = halves || eight_bit.contains(&format.vk);
-        let texel = if halves { 8 } else { 4 };
-        let bytes = region.width as usize * region.height as usize * texel;
-        // Kept between readbacks: on msm making and freeing a buffer each
-        // holds back what the GPU draws next.
-        let usage = vk::BufferUsageFlags::TRANSFER_DST;
-        let mut mapped = match self
-            .staging
-            .take(|kept| kept.fits(bytes, usage, Host::Reads))
-        {
-            Some(kept) => kept,
-            None => Mapped::new(&self.device, room_for(bytes), usage, Host::Reads)?,
-        };
-        mapped.spares = Some(Arc::clone(&self.staging));
-        let mapped = Arc::new(mapped);
+        if !direct && !self.can_blit_converted(texture) {
+            if texture.drawable_from() && !format.yuv {
+                return self.render_converted(texture, region);
+            }
+            return Err(VulkanError::Misuse(
+                "a format or modifier that cannot be converted for readback",
+            ));
+        }
         if !texture.readable() {
             return Err(VulkanError::Misuse(
                 "a dmabuf whose modifier cannot be copied from",
             ));
         }
+        let texel = if halves { 8 } else { 4 };
+        let bytes = (region.width as usize)
+            .checked_mul(region.height as usize)
+            .and_then(|pixels| pixels.checked_mul(texel))
+            .ok_or(VulkanError::Misuse("readback size overflows"))?;
+        let mapped = self.take_readback_buffer(bytes)?;
         let converted = (!direct)
             .then(|| {
                 Image::new(
@@ -285,6 +293,83 @@ impl Renderer {
             halves,
             converted: !direct,
         })
+    }
+
+    fn take_readback_buffer(&self, bytes: usize) -> Result<Arc<Mapped>, VulkanError> {
+        let alloc_size =
+            room_for(bytes).ok_or(VulkanError::Misuse("readback buffer size overflows"))?;
+        // Kept between readbacks: on msm making and freeing a buffer each
+        // holds back what the GPU draws next.
+        let usage = vk::BufferUsageFlags::TRANSFER_DST;
+        let mut mapped = match self
+            .staging
+            .take(|kept| kept.fits(bytes, usage, Host::Reads))
+        {
+            Some(kept) => kept,
+            None => Mapped::new(&self.device, alloc_size, usage, Host::Reads)?,
+        };
+        mapped.spares = Some(Arc::clone(&self.staging));
+        Ok(Arc::new(mapped))
+    }
+
+    fn can_blit_converted(&self, texture: &Texture) -> bool {
+        let src_ok = match &texture.0.storage {
+            Storage::Own(image) => optimal_features(&self.device, image.format.vk)
+                .contains(vk::FormatFeatureFlags2::BLIT_SRC),
+            Storage::Shared { image } => modifiers(&self.device, image.format.vk)
+                .into_iter()
+                .find(|props| props.drm_format_modifier == image.modifier)
+                .is_some_and(|props| {
+                    props
+                        .drm_format_modifier_tiling_features
+                        .contains(vk::FormatFeatureFlags2::BLIT_SRC)
+                }),
+            Storage::Split { .. } | Storage::External { .. } => false,
+        };
+        let dst_ok = optimal_features(&self.device, vk::Format::R8G8B8A8_UNORM)
+            .contains(vk::FormatFeatureFlags2::BLIT_DST);
+        src_ok && dst_ok
+    }
+
+    fn render_converted(
+        &mut self,
+        texture: &Texture,
+        region: Region,
+    ) -> Result<Readback, VulkanError> {
+        let format = texture.format();
+        let (tw, th) = texture.size();
+        let (rw, rh) = (region.width as f32, region.height as f32);
+        let temp = self.create_texture(
+            u32::from_le_bytes(*b"AB24"),
+            (region.width, region.height),
+            "readback conversion",
+        )?;
+        let mut frame = self.frame(&temp, (region.width, region.height))?;
+        let standard = Standard {
+            matrix: [[2.0 / rw, 0.0], [0.0, 2.0 / rh], [-1.0, -1.0]],
+            tex_matrix: [
+                [1.0 / tw as f32, 0.0],
+                [0.0, 1.0 / th as f32],
+                [region.x as f32 / tw as f32, region.y as f32 / th as f32],
+            ],
+            alpha: 1.0,
+            ..Standard::default()
+        };
+        frame.texture(texture, standard, &[[0.0, 0.0, rw, rh]], false)?;
+        frame.record()?;
+        let mut readback = self.copy_back(
+            &temp,
+            Region {
+                x: 0,
+                y: 0,
+                width: region.width,
+                height: region.height,
+            },
+            false,
+        )?;
+        readback.converted = true;
+        readback.opaque = !format.alpha;
+        Ok(readback)
     }
 
     fn blit_converted(

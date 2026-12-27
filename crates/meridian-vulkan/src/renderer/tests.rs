@@ -659,3 +659,171 @@ fn split_effect_defers_conversion_until_finish() {
     drop(renderer);
     assert_eq!(device.validation_errors(), 0);
 }
+
+#[test]
+fn stager_rejects_yuv_undersized_stride_and_overflow() {
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    let renderer = Renderer::new(&device).expect("a renderer");
+    let stager = renderer.stager();
+    let whole = super::Region {
+        x: 0,
+        y: 0,
+        width: 16,
+        height: 16,
+    };
+    let buf = vec![0_u8; 16 * 16 * 4];
+
+    let mut yuv_slice = buf.as_slice();
+    let yuv = stager.stage(
+        &mut yuv_slice,
+        u32::from_le_bytes(*b"NV12"),
+        (16, 16),
+        32,
+        &[whole],
+    );
+    assert!(
+        matches!(yuv, Err(crate::VulkanError::Format(_))),
+        "staging multi-planar YUV must fail with Format error, got {yuv:?}"
+    );
+
+    let mut short_stride = buf.as_slice();
+    let narrow = stager.stage(&mut short_stride, ABGR, (16, 16), 4, &[whole]);
+    assert!(
+        matches!(narrow, Err(crate::VulkanError::Misuse(_))),
+        "staging stride narrower than width*bpp must fail with Misuse, got {narrow:?}"
+    );
+
+    let mut huge_slice = buf.as_slice();
+    let huge = stager.stage(
+        &mut huge_slice,
+        ABGR,
+        (u32::MAX, u32::MAX),
+        usize::MAX,
+        &[super::Region {
+            x: 0,
+            y: 0,
+            width: u32::MAX,
+            height: u32::MAX,
+        }],
+    );
+    assert!(
+        matches!(huge, Err(crate::VulkanError::Misuse(_))),
+        "overflowing staging dimensions/stride must fail cleanly, got {huge:?}"
+    );
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn import_dmabuf_rejects_zero_and_undersized_linear_stride() {
+    use std::os::fd::AsFd;
+
+    let Some(device) = crate::commands::open_gpu_device() else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    // SAFETY: no texture is reused.
+    let (_tex, exported) = unsafe {
+        renderer
+            .export_dmabuf(ABGR, (16, 16), &[super::LINEAR], None)
+            .expect("exported linear dmabuf")
+    };
+
+    for bad_stride in [0_u32, 1_u32, 16 * 4 - 1] {
+        let plane = crate::Plane {
+            fd: exported.file.as_fd(),
+            offset: 0,
+            stride: bad_stride,
+        };
+        let dmabuf = crate::Dmabuf {
+            width: 16,
+            height: 16,
+            fourcc: ABGR,
+            modifier: super::LINEAR,
+            planes: &[plane],
+            encoding: crate::Encoding::default(),
+        };
+        let imported = renderer.import_dmabuf(&dmabuf, false, false);
+        assert!(
+            matches!(imported, Err(crate::VulkanError::Misuse(_))),
+            "linear dmabuf with stride={bad_stride} must be rejected with Misuse, got {imported:?}"
+        );
+    }
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn abandon_restores_fresh_on_exported_shared_texture() {
+    use ash::vk;
+
+    let Some(device) = crate::commands::open_gpu_device() else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device).expect("a renderer");
+    // SAFETY: no texture is reused.
+    let (shared, _exported) = unsafe {
+        renderer
+            .export_dmabuf(ABGR, (8, 8), &[super::LINEAR], None)
+            .expect("exported dmabuf")
+    };
+
+    let mut rec1 = renderer.begin().expect("first recording");
+    let first = super::before(&mut rec1, &shared, super::Use::Target).expect("first acquire");
+    assert_eq!(first.old_layout, vk::ImageLayout::UNDEFINED);
+    renderer.abandon(rec1);
+
+    let mut rec2 = renderer.begin().expect("second recording");
+    let after_abandon =
+        super::before(&mut rec2, &shared, super::Use::Target).expect("acquire after abandon");
+    assert_eq!(
+        after_abandon.old_layout,
+        vk::ImageLayout::UNDEFINED,
+        "abandon() must restore Imported::fresh so retry starts from UNDEFINED"
+    );
+    renderer.abandon(rec2);
+    drop(shared);
+    renderer.flush_idle();
+    drop(renderer);
+    assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn pipelines_get_populates_ycbcr_conversion_layout() {
+    use ash::vk;
+
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, Priority::Normal, true).expect("a Vulkan device");
+    if !device.ycbcr {
+        return;
+    }
+    let renderer = Renderer::new(&device).expect("a renderer");
+    let ycbcr = crate::image::Ycbcr {
+        format: vk::Format::G8_B8R8_2PLANE_420_UNORM,
+        encoding: crate::Encoding::default(),
+        linear: false,
+        midpoint: false,
+    };
+
+    renderer
+        .pipelines
+        .get(
+            crate::pipeline::Fragment::Texture,
+            vk::Format::R8G8B8A8_UNORM,
+            false,
+            Some(ycbcr),
+        )
+        .expect("pipeline with uncached ycbcr");
+    assert!(
+        renderer.pipelines.has_conversion(ycbcr),
+        "Pipelines::get must create the YCbCr conversion instead of falling back to self.layout"
+    );
+    assert_ne!(
+        renderer
+            .pipelines
+            .layout_for(Some(ycbcr))
+            .expect("ycbcr layout"),
+        renderer.pipelines.layout_for(None).expect("base layout"),
+    );
+    assert_eq!(device.validation_errors(), 0);
+}

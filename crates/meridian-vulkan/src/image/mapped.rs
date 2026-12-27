@@ -59,6 +59,9 @@ impl Mapped {
         host: Host,
     ) -> Result<Self, VulkanError> {
         device.ensure_alive("making a buffer")?;
+        if size == 0 {
+            return Err(VulkanError::Misuse("mapping an empty buffer"));
+        }
         let raw = &device.device;
         let info = vk::BufferCreateInfo::default()
             .size(size as u64)
@@ -121,7 +124,11 @@ impl Mapped {
     }
 
     /// What the GPU wrote, once it is done writing.
-    pub fn bytes(&self) -> &[u8] {
+    ///
+    /// # Safety
+    /// No GPU command may still be writing to `self.buffer` while the returned
+    /// slice is read.
+    pub unsafe fn bytes(&self) -> &[u8] {
         if !self.coherent {
             let range = vk::MappedMemoryRange::default()
                 .memory(self.memory)
@@ -139,7 +146,11 @@ impl Mapped {
     }
 
     /// Room to write what the GPU is to read, while it is not reading.
-    pub fn bytes_mut(&mut self) -> &mut [u8] {
+    ///
+    /// # Safety
+    /// No GPU command may still be reading or writing `self.buffer` while the
+    /// returned slice is mutated.
+    pub unsafe fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: the memory is mapped whole, and borrowed mutably here.
         unsafe { std::slice::from_raw_parts_mut(self.mapped, self.size) }
     }
@@ -148,10 +159,12 @@ impl Mapped {
     /// not coherent. Drivers clean the CPU's caches over all they are
     /// handed, coherent memory too, line by line.
     pub fn flush(&self, written: Range<usize>) {
-        if self.coherent || written.is_empty() {
+        if self.coherent {
             return;
         }
-        let (offset, size) = atoms(written, self.size);
+        let Some((offset, size)) = atoms(written, self.size) else {
+            return;
+        };
         let range = vk::MappedMemoryRange::default()
             .memory(self.memory)
             .offset(offset)
@@ -169,15 +182,18 @@ impl Mapped {
     }
 }
 
-pub(super) fn atoms(bytes: Range<usize>, size: usize) -> (u64, u64) {
-    let start = bytes.start / ATOM * ATOM;
-    let end = bytes.end.next_multiple_of(ATOM);
-    let length = if end >= size {
-        vk::WHOLE_SIZE
-    } else {
-        (end - start) as u64
+pub(super) fn atoms(bytes: Range<usize>, size: usize) -> Option<(u64, u64)> {
+    let start = bytes.start.min(size);
+    let end = bytes.end.min(size);
+    if start >= end {
+        return None;
+    }
+    let aligned_start = start / ATOM * ATOM;
+    let length = match end.checked_next_multiple_of(ATOM) {
+        Some(aligned_end) if aligned_end < size => (aligned_end - aligned_start) as u64,
+        _ => vk::WHOLE_SIZE,
     };
-    (start as u64, length)
+    Some((aligned_start as u64, length))
 }
 
 impl Drop for Mapped {
