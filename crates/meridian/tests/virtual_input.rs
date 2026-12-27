@@ -10,6 +10,8 @@ use support::{
 
 const BTN_LEFT: u32 = 0x110;
 const KEY_A: u32 = 30;
+const KEY_B: u32 = 48;
+const KEY_LEFTSHIFT: u32 = 42;
 const KEY_Y: u32 = 21;
 
 fn two_windows(session: &Session) -> [(Running, WindowInfo); 2] {
@@ -142,4 +144,50 @@ fn a_virtual_keyboard_overflowing_keycode_does_not_crash_the_compositor() {
     right
         .heard()
         .wait_for("a", |heard| *heard == Heard::Text("a".to_owned()));
+}
+
+#[test]
+fn destroying_virtual_keyboard_after_physical_key_releases_its_held_keys() {
+    let session = Session::start();
+    let [_left, (right, _)] = two_windows(&session);
+    let mut devices = Devices::new(session.connect());
+    devices.press(KEY_A);
+    right.heard().wait_for("virtual key pressed", |heard| {
+        *heard
+            == Heard::Key {
+                code: KEY_A,
+                pressed: true,
+            }
+    });
+    session.key("b", KeyAction::Tap);
+    right.heard().wait_for("physical key released", |heard| {
+        *heard
+            == Heard::Key {
+                code: KEY_B,
+                pressed: false,
+            }
+    });
+    devices.destroy_keyboard();
+    right.heard().wait_for("virtual key released", |heard| {
+        *heard
+            == Heard::Key {
+                code: KEY_A,
+                pressed: false,
+            }
+    });
+}
+
+#[test]
+fn reloading_virtual_keymap_preserves_held_modifier_state() {
+    let session = Session::start();
+    let [_left, (right, _)] = two_windows(&session);
+    let mut devices = Devices::with_layout(session.connect(), "us");
+    devices.press(KEY_LEFTSHIFT);
+    devices.upload_keymap("us");
+    devices.tap(KEY_A);
+    right
+        .heard()
+        .wait_for("shifted A after keymap reload", |heard| {
+            *heard == Heard::Text("A".to_owned())
+        });
 }

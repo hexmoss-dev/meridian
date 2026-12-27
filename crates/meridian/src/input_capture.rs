@@ -185,7 +185,13 @@ impl State {
         from: Point<f64, Logical>,
         to: Point<f64, Logical>,
     ) -> bool {
-        if self.input_capture.taken() || self.locked() {
+        if self.input_capture.taken()
+            || self.locked()
+            || self.seat.pointer.is_grabbed()
+            || !self.seat.pointer.pressed().is_empty()
+            || self.pressed_button.is_some()
+            || self.overview_pressed()
+        {
             return false;
         }
         let crossed = self
@@ -295,7 +301,7 @@ impl State {
             capture.buttons.remove(&button)
         };
         if !ours {
-            return capture.taken();
+            return pressed && capture.taken();
         }
         let state = if pressed {
             eis::button::ButtonState::Press
@@ -515,8 +521,22 @@ impl State {
             let _ = connection.flush();
             return PostAction::Continue;
         }
-        if let Some(held) = self.input_capture.sessions.get_mut(&session) {
-            held.receivers.retain(|receiver| receiver.id != id);
+        let empty = self
+            .input_capture
+            .sessions
+            .get_mut(&session)
+            .is_some_and(|held| {
+                held.receivers
+                    .retain(|receiver| receiver.id != id && receiver.alive.load(Ordering::Relaxed));
+                held.receivers.is_empty()
+            });
+        if empty
+            && self
+                .input_capture
+                .active
+                .is_some_and(|(active, _)| active == session)
+        {
+            self.give_input_back(None);
         }
         PostAction::Remove
     }

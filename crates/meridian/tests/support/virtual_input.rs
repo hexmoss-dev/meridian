@@ -50,24 +50,7 @@ impl Devices {
             .expect("zwp_virtual_keyboard_manager_v1");
         let pointer = pointers.create_virtual_pointer(Some(&seat), &handle, ());
         let keyboard = keyboards.create_virtual_keyboard(&seat, &handle, ());
-        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let keymap = xkb::Keymap::new_from_names(
-            &context,
-            "",
-            "",
-            layout,
-            "",
-            None,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        )
-        .expect("a keymap of the layout")
-        .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
-        let mut file = tempfile::tempfile().expect("a file for the keymap");
-        file.write_all(keymap.as_bytes())
-            .expect("the keymap written");
-        file.write_all(&[0]).expect("the keymap ended");
-        let size = u32::try_from(keymap.len() + 1).expect("a keymap of a sane size");
-        keyboard.keymap(KeymapFormat::XkbV1.into(), file.as_fd(), size);
+        send_keymap(&keyboard, layout);
         queue.roundtrip(&mut Nothing).expect("the devices made");
         Self {
             connection,
@@ -76,6 +59,28 @@ impl Devices {
             keyboard,
             time: 0,
         }
+    }
+
+    pub fn upload_keymap(&mut self, layout: &str) {
+        send_keymap(&self.keyboard, layout);
+        self.queue
+            .roundtrip(&mut Nothing)
+            .expect("the keymap uploaded");
+    }
+
+    pub fn press(&mut self, key: u32) {
+        let time = self.tick();
+        self.keyboard.key(time, key, 1);
+        self.queue
+            .roundtrip(&mut Nothing)
+            .expect("the press processed");
+    }
+
+    pub fn destroy_keyboard(&mut self) {
+        self.keyboard.destroy();
+        self.queue
+            .roundtrip(&mut Nothing)
+            .expect("the keyboard destroyed");
     }
 
     fn tick(&mut self) -> u32 {
@@ -133,6 +138,27 @@ impl Devices {
             .roundtrip(&mut Nothing)
             .expect("the scroll processed");
     }
+}
+
+fn send_keymap(keyboard: &ZwpVirtualKeyboardV1, layout: &str) {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let keymap = xkb::Keymap::new_from_names(
+        &context,
+        "",
+        "",
+        layout,
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .expect("a keymap of the layout")
+    .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+    let mut file = tempfile::tempfile().expect("a file for the keymap");
+    file.write_all(keymap.as_bytes())
+        .expect("the keymap written");
+    file.write_all(&[0]).expect("the keymap ended");
+    let size = u32::try_from(keymap.len() + 1).expect("a keymap of a sane size");
+    keyboard.keymap(KeymapFormat::XkbV1.into(), file.as_fd(), size);
 }
 
 pub struct Nothing;

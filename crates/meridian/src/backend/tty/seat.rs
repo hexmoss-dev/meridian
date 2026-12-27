@@ -225,6 +225,7 @@ impl State {
     }
 
     pub(crate) fn pause_session_input(&mut self) {
+        self.give_input_back(None);
         let time = InputTime::now();
         self.shell.snapping = None;
         self.pressed_button = None;

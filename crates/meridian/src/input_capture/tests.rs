@@ -76,6 +76,8 @@ struct CapturePeerData {
     refused: Vec<u32>,
     barriers_done: usize,
     connections: Vec<OwnedFd>,
+    activated: Vec<(u32, u32, f64, f64)>,
+    deactivated: Vec<(u32, f64, f64)>,
     failed: usize,
 }
 
@@ -117,6 +119,17 @@ impl Dispatch<MeridianInputCaptureSessionV1, ()> for CapturePeerData {
             Event::BarrierRefused { barrier_id } => data.refused.push(barrier_id),
             Event::BarriersDone => data.barriers_done += 1,
             Event::Connection { fd } => data.connections.push(fd),
+            Event::Activated {
+                activation_id,
+                barrier_id,
+                x,
+                y,
+            } => data.activated.push((activation_id, barrier_id, x, y)),
+            Event::Deactivated {
+                activation_id,
+                x,
+                y,
+            } => data.deactivated.push((activation_id, x, y)),
             Event::Failed => data.failed += 1,
             _ => {}
         }
@@ -445,6 +458,158 @@ fn receivers_are_capped_per_session_and_globally_without_leaking_fds() {
         receiver_count(&state),
         TOTAL_RECEIVERS - RECEIVERS_PER_SESSION + 1
     );
+    let _ = go_tx.send(());
+    worker.join().expect("worker");
+}
+
+fn drive_active_capture(
+    client_end: UnixStream,
+    connect_receiver: bool,
+    step_tx: &mpsc::Sender<usize>,
+    go_rx: &mpsc::Receiver<()>,
+) {
+    let mut peer = CapturePeer::connect(client_end);
+    let session = peer.create_session();
+    session.barrier(1, 128, 0, 128, 127);
+    session.commit_barriers();
+    session.enable();
+    if connect_receiver {
+        session.connect();
+    }
+    peer.roundtrip("ready");
+    let receiver = if connect_receiver {
+        let fd = peer.data.connections.pop().expect("eis connection");
+        let context = reis::ei::Context::new(UnixStream::from(fd)).expect("ei context");
+        let _handshake = reis::handshake::ei_handshake_blocking(
+            &context,
+            "meridian-test",
+            reis::ei::handshake::ContextType::Receiver,
+        )
+        .expect("ei handshake");
+        Some(context)
+    } else {
+        None
+    };
+    if !step(step_tx, go_rx, peer.data.deactivated.len()) {
+        return;
+    }
+    drop(receiver);
+    if !step(step_tx, go_rx, peer.data.deactivated.len()) {
+        return;
+    }
+    peer.roundtrip("deactivated");
+    let _ = step(step_tx, go_rx, peer.data.deactivated.len());
+    drop((session, peer));
+}
+
+#[test]
+fn last_receiver_disconnect_while_active_releases_capture() {
+    let (mut event_loop, mut state) = headless_state_with(1, (128, 128), false);
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (step_tx, step_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let worker = thread::spawn(move || drive_active_capture(client_end, true, &step_tx, &go_rx));
+
+    let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(receiver_count(&state), 1);
+    assert!(state.cross_barriers((120.0, 64.0).into(), (135.0, 64.0).into()));
+    assert!(state.input_capture.taken());
+    assert_eq!(
+        state.shell.cursor.shown(),
+        crate::cursor::CursorImage::Hidden
+    );
+    go_tx.send(()).expect("drop receiver");
+
+    let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while receiver_count(&state) > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "receiver disconnect not processed"
+        );
+        state
+            .turn(&mut event_loop, Some(Duration::from_millis(5)))
+            .expect("turn");
+    }
+    assert!(!state.input_capture.taken());
+    assert_ne!(
+        state.shell.cursor.shown(),
+        crate::cursor::CursorImage::Hidden
+    );
+    go_tx.send(()).expect("roundtrip");
+
+    let deactivated = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(deactivated, 1);
+    let _ = go_tx.send(());
+    worker.join().expect("worker");
+}
+
+#[test]
+fn barrier_crossing_blocked_while_button_held_and_pre_capture_release_passes_through() {
+    let (mut event_loop, mut state) = headless_state_with(1, (128, 128), false);
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (step_tx, step_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let worker = thread::spawn(move || drive_active_capture(client_end, false, &step_tx, &go_rx));
+
+    let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+    let time = InputTime::now();
+    state.pointer_button_motion(
+        crate::pointer::BTN_LEFT,
+        crate::seat::events::ButtonState::Pressed,
+        crate::serial::Serial::next(),
+        time,
+    );
+    assert!(!state.cross_barriers((120.0, 64.0).into(), (135.0, 64.0).into()));
+    assert!(!state.input_capture.taken());
+
+    state.pointer_button_motion(
+        crate::pointer::BTN_LEFT,
+        crate::seat::events::ButtonState::Released,
+        crate::serial::Serial::next(),
+        time,
+    );
+    assert!(state.cross_barriers((120.0, 64.0).into(), (135.0, 64.0).into()));
+    assert!(state.input_capture.taken());
+    assert!(!state.capture_button(crate::pointer::BTN_LEFT, false, time));
+    assert!(state.capture_button(crate::pointer::BTN_LEFT, true, time));
+    assert!(state.capture_button(crate::pointer::BTN_LEFT, false, time));
+
+    let _ = go_tx.send(());
+    let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+    let _ = go_tx.send(());
+    let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+    let _ = go_tx.send(());
+    worker.join().expect("worker");
+}
+
+#[test]
+fn vt_pause_releases_active_input_capture() {
+    let (mut event_loop, mut state) = headless_state_with(1, (128, 128), false);
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (step_tx, step_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let worker = thread::spawn(move || drive_active_capture(client_end, false, &step_tx, &go_rx));
+
+    let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert!(state.cross_barriers((120.0, 64.0).into(), (135.0, 64.0).into()));
+    assert!(state.input_capture.taken());
+
+    state.pause_session_input();
+    assert!(!state.input_capture.taken());
+    assert_ne!(
+        state.shell.cursor.shown(),
+        crate::cursor::CursorImage::Hidden
+    );
+
+    go_tx.send(()).expect("step");
+    let _ = recv_turn(&mut state, &mut event_loop, &step_rx);
+    go_tx.send(()).expect("roundtrip");
+    let deactivated = recv_turn(&mut state, &mut event_loop, &step_rx);
+    assert_eq!(deactivated, 1);
     let _ = go_tx.send(());
     worker.join().expect("worker");
 }
