@@ -25,6 +25,7 @@ pub(crate) struct Popover<M> {
     pub(crate) builtin_text: bool,
     pub(crate) styled_with: Option<Box<Style>>,
     pub(crate) touch_finger: Option<crate::view::Finger>,
+    pub(crate) touch_inline: bool,
 }
 
 impl<M> Popover<M> {
@@ -46,10 +47,17 @@ impl<M> Popover<M> {
             builtin_text: false,
             styled_with: None,
             touch_finger: None,
+            touch_inline: false,
         })
     }
 
-    fn lazy_owned(side: Side, view: View<M>, dismissed: Option<M>, keyed: bool) -> Box<Self> {
+    fn lazy_owned(
+        side: Side,
+        view: View<M>,
+        dismissed: Option<M>,
+        keyed: bool,
+        touch_inline: bool,
+    ) -> Box<Self> {
         let mut root = Node::new(view);
         root.arrived();
         Box::new(Self {
@@ -67,6 +75,7 @@ impl<M> Popover<M> {
             builtin_text: false,
             styled_with: None,
             touch_finger: None,
+            touch_inline,
         })
     }
 
@@ -96,6 +105,7 @@ impl<M> Popover<M> {
             builtin_text,
             styled_with: None,
             touch_finger: touch,
+            touch_inline: touch.is_some(),
         })
     }
 
@@ -115,6 +125,7 @@ impl<M> Popover<M> {
             builtin_text: false,
             styled_with: None,
             touch_finger: None,
+            touch_inline: false,
         })
     }
 
@@ -194,35 +205,38 @@ impl<M> Node<M> {
         M: Clone + 'static,
     {
         if crate::input::id_of(self) == Some(anchor) {
-            let Some(builtin_text) = self
+            let Some((builtin_text, touch_inline)) = self
                 .popover
                 .as_ref()
                 .filter(|open| open.lazy)
-                .map(|open| open.builtin_text)
+                .map(|open| (open.builtin_text, open.touch_inline))
             else {
                 return false;
             };
             let rebuilt = crate::density::with_style(style, || {
-                if builtin_text {
-                    crate::focus::text_capabilities(self, anchor).map(|caps| {
-                        let mut view =
-                            crate::focus::build_text_context_menu(caps, anchor, text_actions);
-                        view.in_style(style);
-                        view
-                    })
-                } else if let Some(build) = self
-                    .handlers
-                    .get()
-                    .and_then(|h| h.context_menu.as_ref())
-                    .cloned()
-                {
-                    Some(build(Some(style)))
-                } else {
-                    self.handlers
+                let inline = touch_inline || style.inline_submenus;
+                crate::density::with_inline_submenus(inline, || {
+                    if builtin_text {
+                        crate::focus::text_capabilities(self, anchor).map(|caps| {
+                            let mut view =
+                                crate::focus::build_text_context_menu(caps, anchor, text_actions);
+                            view.in_style(style);
+                            view
+                        })
+                    } else if let Some(build) = self
+                        .handlers
                         .get()
-                        .and_then(|h| h.lazy_popover.as_ref())
-                        .map(|lazy| (lazy.build)(Some(style)))
-                }
+                        .and_then(|h| h.context_menu.as_ref())
+                        .cloned()
+                    {
+                        Some(build(Some(style)))
+                    } else {
+                        self.handlers
+                            .get()
+                            .and_then(|h| h.lazy_popover.as_ref())
+                            .map(|lazy| (lazy.build)(Some(style)))
+                    }
+                })
             });
             let Some(view) = rebuilt else {
                 return false;
@@ -275,7 +289,11 @@ impl<M> Node<M> {
                 .and_then(|h| h.context_menu.as_ref())
                 .cloned()
             {
-                let view = make(None);
+                let view = if menu.touch.is_some() {
+                    crate::density::with_inline_submenus(true, || make(None))
+                } else {
+                    make(None)
+                };
                 self.popover = Some(Popover::context_menu(
                     view, menu.local, menu.keyed, menu.touch, false,
                 ));
@@ -355,10 +373,17 @@ impl<M> Node<M> {
     where
         M: Clone,
     {
-        self.open_popover_within(id, false, keyed)
+        self.open_popover_within(id, false, keyed, false)
     }
 
-    fn open_popover_within(&mut self, id: NodeId, within: bool, keyed: bool) -> bool
+    pub(crate) fn open_popover_for_touch(&mut self, id: NodeId) -> bool
+    where
+        M: Clone,
+    {
+        self.open_popover_within(id, false, false, true)
+    }
+
+    fn open_popover_within(&mut self, id: NodeId, within: bool, keyed: bool, touch: bool) -> bool
     where
         M: Clone,
     {
@@ -379,7 +404,12 @@ impl<M> Node<M> {
                     .and_then(|h| h.lazy_popover.as_ref())
                     .map(|lazy| (lazy.side, Rc::clone(&lazy.build), lazy.dismissed.clone()))
             {
-                self.popover = Some(Popover::lazy_owned(side, build(None), dismissed, keyed));
+                let view = if touch {
+                    crate::density::with_inline_submenus(true, || build(None))
+                } else {
+                    build(None)
+                };
+                self.popover = Some(Popover::lazy_owned(side, view, dismissed, keyed, touch));
                 self.sent.subtree_clean = false;
                 self.sum();
                 return true;
@@ -388,10 +418,10 @@ impl<M> Node<M> {
         let mut opened = self
             .children
             .iter_mut()
-            .any(|child| child.open_popover_within(id, within, keyed));
+            .any(|child| child.open_popover_within(id, within, keyed, touch));
         if !opened
             && let Some(popover) = &mut self.popover
-            && popover.root.open_popover_within(id, false, keyed)
+            && popover.root.open_popover_within(id, false, keyed, touch)
         {
             opened = true;
         }

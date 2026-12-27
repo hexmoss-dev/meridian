@@ -210,7 +210,7 @@ pub mod prelude {
         floating_surface, font_picker_row, form_dialog, frame_sink, frame_sink_contain,
         frame_sink_exact, frame_sink_with, grid, icon, icon_button, image, image_part, index_bar,
         keycaps, label, lazy_grid, lazy_list, level, level_bar, level_slider, levels, lightbox,
-        list_row, list_section, log_view, marquee, memo, menu, menu_at, menu_card,
+        list_row, list_section, log_view, marquee, memo, menu, menu_at, menu_at_touch, menu_card,
         monospace_font_families, navigation, overlay, password_entry, path, path_bar,
         path_bar_with, path_bar_with_menu, picture, picture_bytes, pill, pixel_path, plain_text,
         popover_card, progress, progress_row, radio, responsive, revealer, rich_text, row,
@@ -303,7 +303,7 @@ pub use launch::LaunchError;
 pub use levels::{Levels, LevelsHandle, MAX_LEVEL_BARS, levels};
 pub use menu::{
     MAX_WIDTH as MENU_MAX_WIDTH, MenuItem, PADDING as MENU_PADDING, fitted, menu, menu_at,
-    menu_card, submenu,
+    menu_at_touch, menu_card, submenu,
 };
 pub use meridian_canvas::{self as canvas, Transform};
 pub use meridian_desktop::Icon as DesktopIcon;

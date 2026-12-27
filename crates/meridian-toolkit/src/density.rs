@@ -62,7 +62,6 @@ pub(crate) fn with_density<R>(density: Density, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-#[cfg(test)]
 pub(crate) fn with_inline_submenus<R>(inline: bool, f: impl FnOnce() -> R) -> R {
     struct Reset(bool);
     impl Drop for Reset {

@@ -371,7 +371,15 @@ impl<C: Component + 'static> Driver<C> {
         let style = self.style;
         let laid = &mut self.surfaces[at];
         let mut any = false;
+        let touch_inline = laid.fingers.touch_active();
         crate::density::with_style(&style, || {
+            for id in std::mem::take(&mut laid.fingers.pressed.opened) {
+                any |= if touch_inline {
+                    laid.root.open_popover_for_touch(id)
+                } else {
+                    laid.root.open_popover(id, false)
+                };
+            }
             for id in std::mem::take(&mut laid.focus.pressed.opened) {
                 any |= laid.root.open_popover(id, true);
             }
@@ -387,7 +395,10 @@ impl<C: Component + 'static> Driver<C> {
                 };
             }
         });
-        for (id, page) in std::mem::take(&mut laid.focus.pressed.switches) {
+        for (id, page) in std::mem::take(&mut laid.fingers.pressed.switches)
+            .into_iter()
+            .chain(std::mem::take(&mut laid.focus.pressed.switches))
+        {
             any |= laid.root.switch_stack(id, page);
         }
         for id in std::mem::take(&mut laid.focus.pressed.toggles_reveal) {

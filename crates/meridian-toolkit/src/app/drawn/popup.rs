@@ -420,7 +420,8 @@ impl Drawn {
                     .or_else(|| self.fingers.long_press_touch())
             })
             .flatten();
-        let touch_placed = touch_finger.is_some();
+        let touch_placed =
+            touch_finger.is_some() || (popover.options.pointer && self.fingers.touch_active());
         let deferred_touch = touch_finger
             .filter(|&finger| self.fingers.is_pressed(finger) && !self.fingers.moved_away(finger));
         let placement = placement(
