@@ -301,32 +301,41 @@ pub(crate) fn holding_indexed<'a, M>(
 }
 
 pub(in crate::input) fn scroller<M>(node: &Node<M>, id: NodeId) -> Option<(NodeId, Axis)> {
+    scroller_matching(node, id, &|_, _| true)
+}
+
+pub(in crate::input) fn scroller_matching<M>(
+    node: &Node<M>,
+    id: NodeId,
+    matches: &impl Fn(&Node<M>, &Scrolled) -> bool,
+) -> Option<(NodeId, Axis)> {
     if let Some(index) = node.sent.index.as_deref().filter(|index| index.valid) {
         let steps = index.path(id)?;
-        if let IndexedMatch::Found(found) = scroller_on_path(node, steps, id) {
+        if let IndexedMatch::Found(found) = scroller_on_path(node, steps, id, matches) {
             return found;
         }
     }
-    scroller_dfs(node, id).1
+    scroller_dfs(node, id, matches).1
 }
 
 pub(in crate::input) fn scrollable_vertical_ancestor<M>(root: &Node<M>, id: NodeId) -> bool {
-    scroller(root, id).is_some_and(|(scroll_id, axis)| {
-        axis == Axis::Down
-            && find(root, scroll_id, Frame::SURFACE).is_some_and(
-                |(node, _)| matches!(&node.shown, Shown::Scroll(scrolled) if scrolled.most > 0.0),
-            )
+    scroller_matching(root, id, &|_, scrolled| {
+        scrolled.axis == Axis::Down && scrolled.most > 0.0
     })
+    .is_some()
 }
 
 fn scroller_on_path<M>(
     root: &Node<M>,
     steps: &[usize],
     id: NodeId,
+    matches: &impl Fn(&Node<M>, &Scrolled) -> bool,
 ) -> IndexedMatch<(NodeId, Axis)> {
     let mut node = root;
     let mut found = match &node.shown {
-        Shown::Scroll(scrolled) => id_of(node).map(|own| (own, scrolled.axis)),
+        Shown::Scroll(scrolled) if matches(node, scrolled) => {
+            id_of(node).map(|own| (own, scrolled.axis))
+        }
         _ => None,
     };
     for &idx in steps {
@@ -335,6 +344,7 @@ fn scroller_on_path<M>(
         };
         node = child;
         if let Shown::Scroll(scrolled) = &node.shown
+            && matches(node, scrolled)
             && let Some(own) = id_of(node)
         {
             found = Some((own, scrolled.axis));
@@ -347,10 +357,14 @@ fn scroller_on_path<M>(
     }
 }
 
-fn scroller_dfs<M>(node: &Node<M>, id: NodeId) -> (bool, Option<(NodeId, Axis)>) {
+fn scroller_dfs<M>(
+    node: &Node<M>,
+    id: NodeId,
+    matches: &impl Fn(&Node<M>, &Scrolled) -> bool,
+) -> (bool, Option<(NodeId, Axis)>) {
     let mut holds = id_of(node) == Some(id);
     for child in &node.children {
-        let (child_holds, found) = scroller_dfs(child, id);
+        let (child_holds, found) = scroller_dfs(child, id, matches);
         if found.is_some() {
             return (true, found);
         }
@@ -363,7 +377,9 @@ fn scroller_dfs<M>(node: &Node<M>, id: NodeId) -> (bool, Option<(NodeId, Axis)>)
         return (false, None);
     }
     let own = match &node.shown {
-        Shown::Scroll(scrolled) => id_of(node).map(|own| (own, scrolled.axis)),
+        Shown::Scroll(scrolled) if matches(node, scrolled) => {
+            id_of(node).map(|own| (own, scrolled.axis))
+        }
         _ => None,
     };
     (true, own)

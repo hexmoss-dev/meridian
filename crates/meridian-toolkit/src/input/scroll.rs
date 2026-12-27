@@ -7,7 +7,7 @@ use meridian_motion::Spring;
 
 use super::{
     DECELERATION, Frame, Held, Press, RECENT, TURNING, along,
-    hit::{find, find_mut, id_of, node_of, scrollable_on, scrolled, scroller},
+    hit::{find, find_mut, id_of, node_of, scrollable_on, scrolled, scroller_matching},
     latest_span,
 };
 use crate::{
@@ -334,11 +334,22 @@ pub(super) fn scroll_with<M>(
         };
         return true;
     }
-    let Some((scroll, axis)) = scroller(root, press.target) else {
+    let drag_axis = if (press.at.0 - press.from.0).abs() > (press.at.1 - press.from.1).abs() {
+        Axis::Across
+    } else {
+        Axis::Down
+    };
+    let Some((scroll, axis)) = scroller_matching(root, press.target, &|node, scrolled| {
+        if scrolled.axis != drag_axis || !dragged_by(scrolled, press.by) {
+            return false;
+        }
+        let can_pull =
+            scrolled.axis == Axis::Down && node.handlers.get().is_some_and(|h| h.pulled.is_some());
+        scrolled.most > 0.0 || can_pull
+    }) else {
         return false;
     };
-    let Some(scrolled) = scrolled(root, scroll).filter(|scrolled| dragged_by(scrolled, press.by))
-    else {
+    let Some(scrolled) = scrolled(root, scroll) else {
         return false;
     };
     if let Some(paged) = &mut scrolled.paged {
