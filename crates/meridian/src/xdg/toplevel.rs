@@ -599,9 +599,8 @@ impl Requests<XdgToplevel> for Toplevel {
         if !self.is_current() {
             return;
         }
+        state.dismiss_popups_of(self.wl_surface());
         state.toplevel_destroyed(self);
-        state.play_menus_closing(self.wl_surface());
-        super::popup::dismiss_popups_of(self.wl_surface());
         let parent = self.unmapped();
         self.0.xdg.role_object_gone(Arc::as_ptr(&self.0).cast());
         state.toplevel_unmapped(self, parent.as_ref());
