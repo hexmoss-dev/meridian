@@ -106,6 +106,15 @@ pub(super) enum Said {
         finger: u32,
         time: InputTime,
     },
+    TouchShape {
+        finger: u32,
+        major: f64,
+        minor: f64,
+    },
+    TouchOrientation {
+        finger: u32,
+        orientation: f64,
+    },
     TouchCancel(Vec<u32>),
     TouchFrame,
 }
@@ -616,6 +625,23 @@ impl Dispatch<WlTouch, ()> for Host {
                     host.said.push(Said::TouchUp {
                         finger: id.cast_unsigned(),
                         time: InputTime::from_millis(time),
+                    });
+                }
+            }
+            wl_touch::Event::Shape { id, major, minor } => {
+                if host.fingers.contains_key(&id) {
+                    host.said.push(Said::TouchShape {
+                        finger: id.cast_unsigned(),
+                        major,
+                        minor,
+                    });
+                }
+            }
+            wl_touch::Event::Orientation { id, orientation } => {
+                if host.fingers.contains_key(&id) {
+                    host.said.push(Said::TouchOrientation {
+                        finger: id.cast_unsigned(),
+                        orientation,
                     });
                 }
             }

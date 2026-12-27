@@ -32,6 +32,9 @@ pub struct TouchPress {
     pub location: Point<f64, Logical>,
 }
 
+// Bounds queued per-slot contact ellipse and orientation updates awaiting frame delivery.
+const MAX_PENDING_METRICS: usize = 64;
+
 #[derive(Default)]
 pub struct Touch {
     resources: Vec<WlTouch>,
@@ -42,6 +45,8 @@ pub struct Touch {
     window: Option<(u32, FingerGrab)>,
     /// The surfaces told of fingers since the last frame.
     unframed: Vec<WlSurface>,
+    pending_shapes: Vec<(u32, f64, f64)>,
+    pending_orientations: Vec<(u32, f64)>,
 }
 
 impl Touch {
@@ -150,7 +155,106 @@ impl State {
         touch.fingers.retain(|&(held, _)| held != slot);
         let surface = hit.0.clone();
         touch.fingers.push((slot, hit));
+        self.flush_pending_contact_metrics(slot, &surface);
         self.text_input_pressed(&surface);
+    }
+
+    pub(crate) fn touch_shape_of(&mut self, slot: u32, major: f64, minor: f64) {
+        if !major.is_finite() || !minor.is_finite() || major <= 0.0 || minor <= 0.0 {
+            return;
+        }
+        if let Some((_, (surface, _))) = self
+            .seat
+            .touch
+            .fingers
+            .iter()
+            .find(|&&(held, _)| held == slot)
+            .cloned()
+        {
+            self.send_touch_shape(slot, &surface, major, minor);
+            return;
+        }
+        let pending = &mut self.seat.touch.pending_shapes;
+        if let Some(entry) = pending.iter_mut().find(|(id, ..)| *id == slot) {
+            *entry = (slot, major, minor);
+        } else if pending.len() < MAX_PENDING_METRICS {
+            pending.push((slot, major, minor));
+        }
+    }
+
+    pub(crate) fn touch_orientation_of(&mut self, slot: u32, orientation: f64) {
+        if !orientation.is_finite() {
+            return;
+        }
+        if let Some((_, (surface, _))) = self
+            .seat
+            .touch
+            .fingers
+            .iter()
+            .find(|&&(held, _)| held == slot)
+            .cloned()
+        {
+            self.send_touch_orientation(slot, &surface, orientation);
+            return;
+        }
+        let pending = &mut self.seat.touch.pending_orientations;
+        if let Some(entry) = pending.iter_mut().find(|(id, _)| *id == slot) {
+            *entry = (slot, orientation);
+        } else if pending.len() < MAX_PENDING_METRICS {
+            pending.push((slot, orientation));
+        }
+    }
+
+    fn flush_pending_contact_metrics(&mut self, slot: u32, surface: &WlSurface) {
+        let shape = self
+            .seat
+            .touch
+            .pending_shapes
+            .iter()
+            .position(|&(id, ..)| id == slot)
+            .map(|idx| self.seat.touch.pending_shapes.swap_remove(idx));
+        if let Some((_, major, minor)) = shape {
+            self.send_touch_shape(slot, surface, major, minor);
+        }
+        let orientation = self
+            .seat
+            .touch
+            .pending_orientations
+            .iter()
+            .position(|&(id, _)| id == slot)
+            .map(|idx| self.seat.touch.pending_orientations.swap_remove(idx));
+        if let Some((_, angle)) = orientation {
+            self.send_touch_orientation(slot, surface, angle);
+        }
+    }
+
+    fn send_touch_shape(&mut self, slot: u32, surface: &WlSurface, major: f64, minor: f64) {
+        let scale = crate::compositor::client_scale_of(surface);
+        let touch = &mut self.seat.touch;
+        let mut emitted = false;
+        for wl_touch in touch.touches_of(surface) {
+            if wl_touch.version() >= 6 {
+                wl_touch.shape(slot.cast_signed(), major * scale, minor * scale);
+                emitted = true;
+            }
+        }
+        if emitted {
+            touch.unframed(surface);
+        }
+    }
+
+    fn send_touch_orientation(&mut self, slot: u32, surface: &WlSurface, orientation: f64) {
+        let touch = &mut self.seat.touch;
+        let mut emitted = false;
+        for wl_touch in touch.touches_of(surface) {
+            if wl_touch.version() >= 6 {
+                wl_touch.orientation(slot.cast_signed(), orientation);
+                emitted = true;
+            }
+        }
+        if emitted {
+            touch.unframed(surface);
+        }
     }
 
     pub(crate) fn touch_motion_of(
@@ -255,6 +359,8 @@ impl State {
             return;
         }
         let touch = &mut self.seat.touch;
+        touch.pending_shapes.retain(|&(id, ..)| id != slot);
+        touch.pending_orientations.retain(|&(id, _)| id != slot);
         let Some(at) = touch.fingers.iter().position(|&(held, _)| held == slot) else {
             return;
         };
@@ -317,6 +423,8 @@ impl State {
         }
         touch.unframed.clear();
         touch.presses.clear();
+        touch.pending_shapes.clear();
+        touch.pending_orientations.clear();
         let window = touch.window.take();
         if let Some(grab) = touch.grab.take() {
             self.drag_let_go(grab.session, false);
@@ -440,6 +548,12 @@ impl State {
         touch
             .unframed
             .retain(|other| !other.id().same_client_as(&surface.id()));
+        touch
+            .pending_shapes
+            .retain(|&(slot, ..)| !slots.contains(&slot));
+        touch
+            .pending_orientations
+            .retain(|&(slot, _)| !slots.contains(&slot));
         if touch.fingers.is_empty() && touch.window.is_none() {
             self.hide_text_loupe();
         }
