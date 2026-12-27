@@ -142,7 +142,10 @@ impl Client {
         }
         let answer = self.ask(program);
         if answer.as_ref().is_err_and(|error| {
-            !matches!(error.kind(), io::ErrorKind::Other | io::ErrorKind::TimedOut)
+            !matches!(
+                error.kind(),
+                io::ErrorKind::Other | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+            )
         }) {
             self.lost = true;
         }
@@ -169,15 +172,18 @@ impl Client {
         let fds: Vec<BorrowedFd> = program.fds.iter().map(AsFd::as_fd).collect();
         send(self.socket.as_fd(), &Ask::Run(run, clone_of(program)), &fds)?;
         loop {
-            let (answer, mut fds) = receive::<Answer>(self.socket.as_fd(), &mut self.buffer)
-                .map_err(|error| {
-                    if error.kind() == io::ErrorKind::WouldBlock {
-                        io::Error::new(io::ErrorKind::TimedOut, "the spawner answers late")
-                    } else {
-                        error
-                    }
-                })?
-                .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+            let (answer, mut fds) = match receive::<Answer>(self.socket.as_fd(), &mut self.buffer) {
+                Ok(Some(received)) => received,
+                Ok(None) => return Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the spawner answers late",
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
             match (answer, fds.pop()) {
                 // The answer to a run asked for before, too late.
                 (Answer::Started(of, _) | Answer::Failed(of, _), _) if of != run => {}
@@ -729,21 +735,26 @@ fn set_up() -> io::Result<OwnedFd> {
 
 fn send(socket: BorrowedFd, message: &impl Serialize, fds: &[BorrowedFd]) -> io::Result<()> {
     let bytes = serde_json::to_vec(message)?;
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(FDS))];
-    let mut control = SendAncillaryBuffer::new(&mut space);
-    if !fds.is_empty() && !control.push(SendAncillaryMessage::ScmRights(fds)) {
-        return Err(io::Error::other(format!(
-            "{} descriptors to hand",
-            fds.len()
-        )));
+    loop {
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(FDS))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        if !fds.is_empty() && !control.push(SendAncillaryMessage::ScmRights(fds)) {
+            return Err(io::Error::other(format!(
+                "{} descriptors to hand",
+                fds.len()
+            )));
+        }
+        match rustix::net::sendmsg(
+            socket,
+            &[IoSlice::new(&bytes)],
+            &mut control,
+            SendFlags::empty(),
+        ) {
+            Ok(_) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
-    rustix::net::sendmsg(
-        socket,
-        &[IoSlice::new(&bytes)],
-        &mut control,
-        SendFlags::empty(),
-    )?;
-    Ok(())
 }
 
 fn receive<T: DeserializeOwned>(
