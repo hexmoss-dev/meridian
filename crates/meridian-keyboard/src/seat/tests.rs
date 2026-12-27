@@ -95,3 +95,60 @@ fn mid_character_surrounding_cursor_clamps_to_char_boundary() {
     assert_eq!(surrounding_prefix("привіт", 3), "п");
     assert_eq!(surrounding_prefix("hello", 99), "hello");
 }
+
+struct TempDir(std::path::PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn read_keymap_rejects_zero_and_oversized_keymap() {
+    use std::io::Write as _;
+
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let keymap = xkb::Keymap::new_from_names(
+        &context,
+        "evdev",
+        "pc105",
+        "us",
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .expect("compile us keymap");
+    let raw = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+
+    let dir = TempDir(std::env::temp_dir().join(format!(
+        "meridian-keyboard-seat-test-{}",
+        std::process::id()
+    )));
+    std::fs::create_dir_all(&dir.0).expect("create temp dir");
+    let path = dir.0.join("keymap");
+
+    let valid_bytes = raw.as_bytes();
+    let mut file = std::fs::File::create(&path).expect("create valid keymap");
+    file.write_all(valid_bytes).expect("write valid keymap");
+    let fd: OwnedFd = std::fs::File::open(&path).expect("open valid").into();
+    assert!(read_keymap(fd, valid_bytes.len()).is_some());
+
+    let oversized = MAX_KEYMAP_BYTES + 1;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("reopen keymap");
+    file.set_len(oversized as u64).expect("pad keymap");
+    let fd: OwnedFd = std::fs::File::open(&path).expect("open oversized").into();
+    assert!(
+        read_keymap(fd, oversized).is_none(),
+        "keymap larger than 2 MiB must be rejected"
+    );
+
+    let fd: OwnedFd = std::fs::File::open(&path).expect("open zero").into();
+    assert!(read_keymap(fd, 0).is_none());
+
+    let (pipe_read, _pipe_write) = std::io::pipe().expect("pipe");
+    assert!(read_keymap(pipe_read.into(), 16).is_none());
+}
