@@ -458,3 +458,34 @@ fn trusted_dir_metadata_checks_owner_and_write_bits() {
     assert!(!super::is_trusted_dir_metadata(true, 1000, 0o757, 1000));
     assert!(!super::is_trusted_dir_metadata(true, 1001, 0o755, 1000));
 }
+
+#[test]
+fn run_loader_times_out_stalled_helper_and_releases_turn() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = TestDir::new("timeout");
+    let script = root.0.join("slow-loader.sh");
+    std::fs::write(&script, b"#!/bin/sh\nsleep 1\n").expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod script");
+
+    let input_path = root.0.join("input.bin");
+    std::fs::write(&input_path, b"payload").expect("write input");
+
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let outcome = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = std::rc::Rc::clone(&outcome);
+    let file = std::fs::File::open(&input_path).expect("open input");
+    meridian_loop::spawn(async move {
+        let result = super::run_loader_program(script, file, &[], Duration::from_millis(80)).await;
+        // Verify Turn permit was released by acquiring a fresh Turn immediately.
+        let _turn = super::Turn::taken().await;
+        *slot.borrow_mut() = Some(result);
+    });
+    running.turn_until(|| outcome.borrow().is_some());
+    let result = outcome.borrow_mut().take().expect("result set");
+    assert!(
+        matches!(result, Err(LoadError::TimedOut)),
+        "expected TimedOut, got {result:?}"
+    );
+}

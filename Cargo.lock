@@ -3405,6 +3405,7 @@ name = "meridian-picture"
 version = "0.9.0"
 dependencies = [
  "async-channel",
+ "async-io",
  "async-process",
  "meridian-loop",
  "rustix 1.1.6",

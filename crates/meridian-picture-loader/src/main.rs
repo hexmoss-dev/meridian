@@ -145,6 +145,20 @@ fn main() -> ExitCode {
     }
 }
 
+fn read_stdin_bounded<R: Read>(reader: R, limit: u64) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("input exceeds {limit} bytes"),
+        ));
+    }
+    Ok(data)
+}
+
 fn run() -> Result<(), LoaderError> {
     let asked = asked(std::env::args().skip(1))?;
     if asked.batch {
@@ -154,12 +168,7 @@ fn run() -> Result<(), LoaderError> {
         return run_batch(asked.ready, idle_timeout);
     }
     sandbox::limit()?;
-    let mut data = Vec::new();
-    io::stdin()
-        .lock()
-        .take(MAX_READ)
-        .read_to_end(&mut data)
-        .map_err(LoaderError::Input)?;
+    let data = read_stdin_bounded(io::stdin().lock(), MAX_READ).map_err(LoaderError::Input)?;
     // A drawing's text is set in the system's fonts, found while files can
     // still be opened.
     let drawn = kind(&data) == Kind::Drawing;
