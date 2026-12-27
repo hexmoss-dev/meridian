@@ -987,3 +987,32 @@ fn plugging_output_after_zero_outputs_rescues_fullscreen_maximized_and_offscreen
         state.shell.pointer
     );
 }
+
+#[test]
+fn disabling_output_clamps_pointer_and_clears_bar_reveal() {
+    use super::Setting;
+    use crate::geometry::Point;
+
+    let (mut _event_loop, mut state) = headless_state_with(2, (800, 600), false);
+    let first = state.shell.outputs[0].clone();
+    let second = state.shell.outputs[1].clone();
+
+    state.shell.pointer = Point::from((1200.0, 300.0));
+    state.lower_bar(&second, 0.8);
+    assert!(state.shell.bar_reveal.is_some());
+
+    state
+        .configure_outputs(vec![(second, Setting::Disabled)], false)
+        .expect("disable second output");
+
+    assert!(
+        state.shell.pointer.x < 800.0 && state.shell.pointer.x >= 0.0,
+        "pointer must clamp onto surviving output after disable: {:?}",
+        state.shell.pointer
+    );
+    assert_eq!(state.output_at(state.shell.pointer), Some(first));
+    assert!(
+        state.shell.bar_reveal.is_none(),
+        "bar_reveal targeting disabled output must be cleared"
+    );
+}

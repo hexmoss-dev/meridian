@@ -217,6 +217,9 @@ impl State {
         }
         self.super_tap = crate::keyboard::SuperTap::Up;
         self.shell.screen_loupe.reset_immediate();
+        self.shell.text_loupe.reset_immediate();
+        self.shell.snap_layouts = None;
+        self.shell.snap_layouts_leaving = None;
         self.give_input_back(None);
         self.close_overview(None);
         self.close_switcher(false);
