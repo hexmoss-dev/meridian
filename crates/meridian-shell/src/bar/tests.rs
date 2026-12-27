@@ -259,3 +259,57 @@ fn output_disconnect_prunes_covered_tints_and_overflow_maps() {
     assert!(left_out.contains_key(&("DP-1".to_owned(), Lane::End, 0)));
     assert!(!left_out.contains_key(&("HDMI-A-1".to_owned(), Lane::Start, 0)));
 }
+
+#[test]
+fn bar_pill_touch_hit_slop_covers_bar_margin_only_for_touch() {
+    use meridian_toolkit::{
+        Align, Context, WidgetInput, WidgetLayout, label, overlay,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    use super::{
+        Message,
+        applets::{BarSurface, bar_button},
+    };
+
+    struct PillHarness {
+        pressed: usize,
+    }
+
+    impl Component for PillHarness {
+        type Message = Message;
+
+        fn update(&mut self, msg: Message) {
+            if matches!(msg, Message::MenuClosed) {
+                self.pressed += 1;
+            }
+        }
+
+        fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
+            let pill = bar_button(BarSurface::Plain, label("12:00").into(), 12.0, false, 24.0)
+                .on_press(Message::MenuClosed);
+            let bar = overlay![pill].align(Align::Fill, Align::Fill);
+            vec![window("bar-slop", WindowOptions::default(), bar)]
+        }
+    }
+
+    let mut driver = Driver::with_size(120.0, 32.0, |_| PillHarness { pressed: 0 });
+    // Pill height is 24 px with 4 px top/bottom margin inside the 32 px bar.
+    // y = 1.0 sits in the top margin outside the visual pill box.
+    driver.click_at(24.0, 1.0);
+    assert_eq!(
+        driver.with(|s| s.pressed),
+        0,
+        "pointer click in top bar margin must not hit 24 px pill"
+    );
+
+    let now = std::time::Instant::now();
+    driver.touch_down(1, 24.0, 1.0, now);
+    driver.touch_up(1, now);
+    assert_eq!(
+        driver.with(|s| s.pressed),
+        1,
+        "touch tap in top bar margin must hit 24 px pill via touch_hit_slop"
+    );
+}

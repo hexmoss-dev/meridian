@@ -226,11 +226,17 @@ impl Bars {
         if icons.is_empty() {
             return None;
         }
+        let pill_height = PRIVACY_ICON + PRIVACY_PADDING.top + PRIVACY_PADDING.bottom;
+        let vertical_slop = ((44.0 - pill_height) / 2.0).max(0.0);
         Some(
             overlay![row(icons).spacing(PRIVACY_SPACING).margin(PRIVACY_PADDING)]
-                .radius(meridian_toolkit::style::control_radius(
-                    PRIVACY_ICON + PRIVACY_PADDING.top + PRIVACY_PADDING.bottom,
-                ))
+                .radius(meridian_toolkit::style::control_radius(pill_height))
+                .touch_hit_slop(Insets {
+                    top: vertical_slop,
+                    right: PRIVACY_MARGIN.right,
+                    bottom: vertical_slop,
+                    left: PRIVACY_MARGIN.left,
+                })
                 .background(paint::WARNING)
                 .foreground(paint::ON_WARNING)
                 .focusable(false)
