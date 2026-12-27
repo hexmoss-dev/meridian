@@ -613,7 +613,8 @@ pub fn scope_prefix(
 fn next_scope_unit(unit_prefix: &str) -> String {
     static MADE: AtomicU64 = AtomicU64::new(0);
     let seq = MADE.fetch_add(1, Ordering::Relaxed) + 1;
-    format!("{unit_prefix}-{}-{seq}.scope", std::process::id())
+    // Use one alphanumeric suffix token so xdg-desktop-portal parses the app ID.
+    format!("{unit_prefix}-{}s{seq}.scope", std::process::id())
 }
 
 fn scope_args(unit: &str, slice: &str, description: Option<&str>) -> Vec<OsString> {

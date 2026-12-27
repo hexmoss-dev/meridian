@@ -85,6 +85,37 @@ fn scope_args_and_unit_names_are_unique_and_well_formed() {
     );
 }
 
+fn parse_xdp_scope_app_id(unit: &str) -> Option<&str> {
+    // Mirrors xdg-desktop-portal's ^app-(?:[[:alnum:]]+\-)?(.+?)(?:\-[[:alnum:]]*)\.scope$.
+    let body = unit.strip_prefix("app-")?.strip_suffix(".scope")?;
+    let (before_random, random) = body.rsplit_once('-')?;
+    if !random.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if let Some((launcher, app_id)) = before_random.split_once('-')
+        && !launcher.is_empty()
+        && launcher.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    {
+        return (!app_id.is_empty()).then_some(app_id);
+    }
+    (!before_random.is_empty()).then_some(before_random)
+}
+
+#[test]
+fn next_scope_unit_uses_single_alphanumeric_random_suffix_for_portal_app_id() {
+    for raw_id in ["org.hexmoss.Pulse", "org.example.My-App"] {
+        let escaped = unit_escape(raw_id);
+        let prefix = format!("app-meridian-{escaped}");
+        let unit = next_scope_unit(&prefix);
+        assert!(unit.starts_with(&format!("{prefix}-")));
+        assert_eq!(
+            parse_xdp_scope_app_id(&unit),
+            Some(escaped.as_str()),
+            "portal scope parser must recover {escaped} from {unit}"
+        );
+    }
+}
+
 #[test]
 fn find_binary_falls_back_to_installed_directory() {
     let dir = tempfile::tempdir().unwrap();
