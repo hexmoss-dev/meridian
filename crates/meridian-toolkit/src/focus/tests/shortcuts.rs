@@ -437,3 +437,134 @@ fn focused_read_only_entry_passes_undo_and_redo_shortcuts() {
         [Told::Pressed(3)]
     );
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RoleArrowAction {
+    Radio(usize),
+    Tab(usize),
+    Outside,
+    Shortcut(&'static str),
+}
+
+struct RoleArrowProbe {
+    received: Vec<RoleArrowAction>,
+}
+
+impl crate::surface::Component for RoleArrowProbe {
+    type Message = RoleArrowAction;
+
+    fn update(&mut self, msg: RoleArrowAction) {
+        self.received.push(msg);
+    }
+
+    fn view(&self, _cx: &crate::Context) -> Vec<crate::surface::Surface<RoleArrowAction>> {
+        use crate::{
+            preferences::{sidebar, sidebar_item},
+            rows::{Toggle, toggle_group},
+            surface::{WindowOptions, window},
+        };
+
+        let radios = toggle_group(
+            [
+                Toggle::text("Light", RoleArrowAction::Radio(0)),
+                Toggle::text("Dark", RoleArrowAction::Radio(1)),
+                Toggle::text("Auto", RoleArrowAction::Radio(2)),
+            ],
+            Some(0),
+        );
+        let nav = sidebar([(
+            empty(),
+            vec![
+                sidebar_item(
+                    "emblem-system-symbolic",
+                    "General",
+                    true,
+                    RoleArrowAction::Tab(0),
+                ),
+                sidebar_item(
+                    "video-display-symbolic",
+                    "Display",
+                    false,
+                    RoleArrowAction::Tab(1),
+                ),
+                sidebar_item(
+                    "help-about-symbolic",
+                    "About",
+                    false,
+                    RoleArrowAction::Tab(2),
+                ),
+            ],
+        )]);
+        let outside = crate::button("Outside").on_press(RoleArrowAction::Outside);
+        let root = crate::column![radios, nav, outside]
+            .shortcut("Left", RoleArrowAction::Shortcut("Left"))
+            .shortcut("Right", RoleArrowAction::Shortcut("Right"))
+            .shortcut("Up", RoleArrowAction::Shortcut("Up"))
+            .shortcut("Down", RoleArrowAction::Shortcut("Down"));
+        vec![window("role-arrows", WindowOptions::default(), root)]
+    }
+}
+
+#[test]
+fn tablist_and_radiogroup_arrow_navigation_stays_focused_only_and_preserves_window_shortcuts() {
+    let mut driver = crate::testing::Driver::with_size(600.0, 500.0, |_| RoleArrowProbe {
+        received: Vec::new(),
+    });
+
+    // With nothing focused, arrow keys fall through to window shortcuts.
+    driver.shortcut("Left");
+    driver.shortcut("Right");
+    driver.shortcut("Up");
+    driver.shortcut("Down");
+    assert_eq!(
+        driver.with(|p| p.received.clone()),
+        vec![
+            RoleArrowAction::Shortcut("Left"),
+            RoleArrowAction::Shortcut("Right"),
+            RoleArrowAction::Shortcut("Up"),
+            RoleArrowAction::Shortcut("Down"),
+        ]
+    );
+
+    // Focused inside a RadioGroup: Left/Right/Home/End move across RadioButtons.
+    driver.focus("Light");
+    driver.shortcut("Right");
+    assert_eq!(driver.focused().as_deref(), Some("Dark"));
+    driver.shortcut("End");
+    assert_eq!(driver.focused().as_deref(), Some("Auto"));
+    driver.shortcut("Home");
+    assert_eq!(driver.focused().as_deref(), Some("Light"));
+    driver.shortcut("Right");
+    driver.shortcut("Return");
+    assert_eq!(
+        driver.with(|p| p.received.last().cloned()),
+        Some(RoleArrowAction::Radio(1))
+    );
+
+    // Focused inside a vertical TabList sidebar: Up/Down/Home/End move across Tabs.
+    driver.focus("General");
+    driver.shortcut("Down");
+    assert_eq!(driver.focused().as_deref(), Some("Display"));
+    driver.shortcut("End");
+    assert_eq!(driver.focused().as_deref(), Some("About"));
+    driver.shortcut("Up");
+    assert_eq!(driver.focused().as_deref(), Some("Display"));
+    driver.shortcut("Return");
+    assert_eq!(
+        driver.with(|p| p.received.last().cloned()),
+        Some(RoleArrowAction::Tab(1))
+    );
+
+    // Focused on an outside button: Left/Right/Up/Down still hit window shortcuts.
+    driver.focus("Outside");
+    let before = driver.with(|p| p.received.len());
+    driver.shortcut("Right");
+    driver.shortcut("Down");
+    assert_eq!(
+        driver.with(|p| p.received[before..].to_vec()),
+        vec![
+            RoleArrowAction::Shortcut("Right"),
+            RoleArrowAction::Shortcut("Down")
+        ]
+    );
+}

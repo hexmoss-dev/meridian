@@ -16,7 +16,7 @@ use crate::{
     entry::{Secret, Struck},
     input::{Frame, Secondary, drawn_at, find, find_mut, id_of, secondary},
     tree::{Node, Shown},
-    view::{HandlerBox, Keystroke, Keysym},
+    view::{Axis, HandlerBox, Keystroke, Keysym},
 };
 
 impl Focus {
@@ -106,7 +106,9 @@ impl Focus {
             }
             (Keysym::Up | Keysym::Down, true) if !held.control && !held.alt => {
                 let before = self.node;
-                if self.arrow(root, keysym == Keysym::Up, false) {
+                if self.arrow(root, keysym == Keysym::Up, false)
+                    || self.role_arrow(root, keysym == Keysym::Up, false, Some(Axis::Down))
+                {
                     self.select_taken(root, before);
                 } else {
                     self.fire_shortcut(root, keystroke, told);
@@ -114,7 +116,9 @@ impl Focus {
             }
             (Keysym::Home | Keysym::End, true) if !held.control && !held.alt => {
                 let before = self.node;
-                if self.arrow(root, keysym == Keysym::Home, true) {
+                if self.arrow(root, keysym == Keysym::Home, true)
+                    || self.role_arrow(root, keysym == Keysym::Home, true, None)
+                {
                     self.select_taken(root, before);
                 } else {
                     self.fire_shortcut(root, keystroke, told);
@@ -123,6 +127,14 @@ impl Focus {
             (Keysym::Right, true) if alone && action.opens && action.opens_submenu => {
                 if let Some(id) = self.node {
                     self.pressed.opened.push(id);
+                }
+            }
+            (Keysym::Left | Keysym::Right, true) if !held.control && !held.alt && !held.logo => {
+                let before = self.node;
+                if self.role_arrow(root, keysym == Keysym::Left, false, Some(Axis::Across)) {
+                    self.select_taken(root, before);
+                } else {
+                    self.fire_shortcut(root, keystroke, told);
                 }
             }
             (Keysym::Return | Keysym::KP_Enter | Keysym::ISO_Enter, true) if alone => {
@@ -351,6 +363,46 @@ impl Focus {
             return false;
         };
         self.node = Some(next);
+        self.visible = true;
+        self.revealing = true;
+        self.spaced = None;
+        true
+    }
+
+    fn role_arrow<M>(
+        &mut self,
+        root: &Node<M>,
+        back: bool,
+        to_end: bool,
+        axis: Option<Axis>,
+    ) -> bool {
+        let Some(focused) = self.node else {
+            return false;
+        };
+        let active = scope(root);
+        let mut path = Vec::new();
+        holding(active, focused, &mut path);
+        let Some((container, item_role)) = path.into_iter().rev().find_map(|node| {
+            let (container_axis, item_role) = role_container_spec(node)?;
+            axis.is_none_or(|wanted| wanted == container_axis)
+                .then_some((node, item_role))
+        }) else {
+            return false;
+        };
+        let mut order = Vec::new();
+        focusable_with_role(container, item_role, &mut order);
+        let Some(at) = order.iter().position(|&id| id == focused) else {
+            return false;
+        };
+        let count = order.len();
+        let next = if to_end {
+            if back { 0 } else { count - 1 }
+        } else if back {
+            (at + count - 1) % count
+        } else {
+            (at + 1) % count
+        };
+        self.node = Some(order[next]);
         self.visible = true;
         self.revealing = true;
         self.spaced = None;
@@ -797,4 +849,38 @@ fn plain_escape(keystroke: &Keystroke) -> bool {
         && !keystroke.modifiers.control
         && !keystroke.modifiers.alt
         && !keystroke.modifiers.logo
+}
+
+fn role_container_spec<M>(node: &Node<M>) -> Option<(Axis, Role)> {
+    let role = node.handlers.get()?.access.as_deref()?.role?;
+    match role {
+        Role::RadioGroup => Some((Axis::Across, Role::RadioButton)),
+        Role::TabList => {
+            let axis = match &node.shown {
+                Shown::Scroll(scroll) if scroll.axis == Axis::Down => Axis::Down,
+                _ => Axis::Across,
+            };
+            Some((axis, Role::Tab))
+        }
+        _ => None,
+    }
+}
+
+fn focusable_with_role<M>(node: &Node<M>, target: Role, order: &mut Vec<NodeId>) {
+    if node.leaving.is_some() || node.handlers.insensitive() {
+        return;
+    }
+    if node.tab_focusable()
+        && node
+            .handlers
+            .get()
+            .and_then(|h| h.access.as_deref())
+            .is_some_and(|access| access.role == Some(target))
+        && let Some(id) = id_of(node)
+    {
+        order.push(id);
+    }
+    for child in node.children.iter().filter(|child| node.shown.shows(child)) {
+        focusable_with_role(child, target, order);
+    }
 }

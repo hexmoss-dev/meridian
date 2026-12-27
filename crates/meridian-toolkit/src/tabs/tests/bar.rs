@@ -399,3 +399,38 @@ fn driver_selects_closes_creates_and_runs_tab_context_menu_actions() {
     assert_eq!(driver.with(|s| s.docs.len()), 1);
     assert_eq!(driver.with(|s| s.docs[0].0.clone()), "lib.rs");
 }
+
+#[test]
+fn tab_bar_arrow_keys_step_strictly_across_tabs_skipping_close_buttons() {
+    let mut driver = Driver::new(|_| DocTabs {
+        docs: vec![
+            ("lib.rs".to_owned(), true, false),
+            ("main.rs".to_owned(), false, false),
+            ("Cargo.toml".to_owned(), false, true),
+        ],
+        active: 0,
+        auto_hide: false,
+        events: Vec::new(),
+    });
+
+    driver.focus("lib.rs");
+    assert_eq!(driver.focused().as_deref(), Some("lib.rs"));
+
+    driver.shortcut("Right");
+    assert_eq!(driver.focused().as_deref(), Some("main.rs"));
+
+    driver.shortcut("Right");
+    assert_eq!(driver.focused().as_deref(), Some("Cargo.toml"));
+
+    driver.shortcut("Home");
+    assert_eq!(driver.focused().as_deref(), Some("lib.rs"));
+
+    driver.shortcut("End");
+    assert_eq!(driver.focused().as_deref(), Some("Cargo.toml"));
+
+    driver.shortcut("Left");
+    assert_eq!(driver.focused().as_deref(), Some("main.rs"));
+
+    driver.shortcut("Return");
+    assert_eq!(driver.with(|s| s.active), 1);
+}
