@@ -106,6 +106,7 @@ pub(super) enum Event {
     Screenshot,
     Shoot(String),
     Run(&'static str),
+    Escape,
     Close,
     Raise,
     Pressed(String),
@@ -596,6 +597,7 @@ impl Bars {
                 self.menu_closed();
                 self.run_action(action, false);
             }
+            Event::Escape => self.escape_pressed(),
             Event::Close => self.menu_closed(),
             Event::Raise => self.media_raised(),
             Event::Pressed(id) => self.control_pressed(&id),
@@ -645,6 +647,19 @@ impl Bars {
             Event::OsdSlid(sets, value, held) => self.osd_slid(sets, value, held),
         }
         true
+    }
+
+    fn escape_pressed(&mut self) {
+        match escape_action(
+            self.center.page,
+            self.center.editing.on,
+            self.center.editing.armed.is_some(),
+        ) {
+            EscapeAction::Disarm => self.center.editing.armed = None,
+            EscapeAction::BackToCard => self.turn_to(Page::Card),
+            EscapeAction::ExitEdit => self.edit(),
+            EscapeAction::Close => self.menu_closed(),
+        }
     }
 
     fn start_screenshot(&mut self) -> bool {
@@ -832,5 +847,24 @@ async fn probe_light_sensor(sensors: &bus::Watched) {
     sensors.call("ReleaseLight", ());
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EscapeAction {
+    Disarm,
+    BackToCard,
+    ExitEdit,
+    Close,
+}
+
+fn escape_action(page: Page, editing_on: bool, reset_armed: bool) -> EscapeAction {
+    if reset_armed {
+        EscapeAction::Disarm
+    } else if page != Page::Card {
+        EscapeAction::BackToCard
+    } else if editing_on {
+        EscapeAction::ExitEdit
+    } else {
+        EscapeAction::Close
+    }
+}
 #[cfg(test)]
 mod tests;

@@ -129,12 +129,7 @@ impl Bars {
         let id = control.id.as_ref();
         let mut layers = vec![view.animate(MOVE)];
         if center.editing.on {
-            let dragged = id.to_owned();
-            layers.push(
-                empty()
-                    .on_press(Message::Center(Event::Step(id.to_owned())))
-                    .on_drag(move |drag| Message::Center(Event::Dragged(dragged.clone(), drag))),
-            );
+            layers.push(edit_tile_overlay(control));
         }
         layers.extend(self.badges(control));
         let moving = center
@@ -618,6 +613,15 @@ fn badged(name: &str, tooltip: String, pressed: Event, shown: bool) -> View<Mess
         badge.opacity(0.0).scale(BADGE_AWAY)
     };
     badge.animate(BADGE_FADE).into()
+}
+
+fn edit_tile_overlay(control: &Control) -> View<Message> {
+    let id = control.id.as_ref();
+    let dragged = id.to_owned();
+    empty()
+        .accessible_name(control.title())
+        .on_press(Message::Center(Event::Step(id.to_owned())))
+        .on_drag(move |drag| Message::Center(Event::Dragged(dragged.clone(), drag)))
 }
 
 #[cfg(test)]

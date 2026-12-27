@@ -143,10 +143,7 @@ impl Bars {
             .max_height((bottom - under).max(0.0))
             .focusable(false)
             .on_press(Message::Center(Event::Close))
-            .on_key(|keystroke| {
-                (keystroke.pressed && keystroke.keysym == Keysym::Escape)
-                    .then_some(Message::Center(Event::Close))
-            })
+            .on_key(frame_escape)
             .into()
     }
 
@@ -298,4 +295,9 @@ impl Bars {
             .into(),
         ])
     }
+}
+
+pub(super) fn frame_escape(keystroke: &meridian_toolkit::Keystroke) -> Option<Message> {
+    (keystroke.pressed && keystroke.keysym == Keysym::Escape)
+        .then_some(Message::Center(Event::Escape))
 }
