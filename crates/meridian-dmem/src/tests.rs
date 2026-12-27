@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::*;
 
 fn tree() -> (tempfile::TempDir, Places) {
@@ -238,21 +240,24 @@ fn meridian_session_detection_excludes_ssh_and_plain_tty() {
         1000,
         "session-2.scope",
         "wayland",
-        "meridian"
+        "meridian",
+        "seat0",
     ));
     assert!(!is_meridian_session(
         &places,
         1000,
         "session-3.scope",
         "wayland",
-        "other"
+        "other",
+        "seat0",
     ));
     assert!(!is_meridian_session(
         &places,
         1000,
         "session-4.scope",
         "unspecified",
-        ""
+        "",
+        "seat0",
     ));
 
     let tty_scope = places
@@ -260,45 +265,52 @@ fn meridian_session_detection_excludes_ssh_and_plain_tty() {
         .join("user.slice/user-1000.slice/session-5.scope");
     fs::create_dir_all(&tty_scope).unwrap();
     fs::write(tty_scope.join("cgroup.procs"), "500\n").unwrap();
-    fs::create_dir_all(places.processes.join("500")).unwrap();
-    fs::write(places.processes.join("500/comm"), "bash\n").unwrap();
+    let proc_dir = places.processes.join("500");
+    fs::create_dir_all(&proc_dir).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/bash", proc_dir.join("exe")).unwrap();
     assert!(!is_meridian_session(
         &places,
         1000,
         "session-5.scope",
         "tty",
-        ""
+        "",
+        "seat0",
     ));
 
-    fs::write(places.processes.join("500/comm"), "meridian-compos\n").unwrap();
+    fs::remove_file(proc_dir.join("exe")).unwrap();
+    std::os::unix::fs::symlink("/usr/libexec/meridian-compositor", proc_dir.join("exe")).unwrap();
     assert!(is_meridian_session(
         &places,
         1000,
         "session-5.scope",
         "tty",
-        ""
+        "",
+        "seat0",
     ));
+    assert!(
+        !is_meridian_session(&places, 1000, "session-5.scope", "tty", "", ""),
+        "Type=tty session with empty seat (SSH) must be excluded"
+    );
 
-    fs::write(places.processes.join("500/comm"), "meridian\n").unwrap();
-    fs::write(places.processes.join("500/cmdline"), b"meridian\0window\0").unwrap();
+    fs::remove_file(proc_dir.join("exe")).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/meridian", proc_dir.join("exe")).unwrap();
+    fs::write(proc_dir.join("cmdline"), b"meridian\0window\0").unwrap();
     assert!(!is_meridian_session(
         &places,
         1000,
         "session-5.scope",
         "tty",
-        ""
+        "",
+        "seat0",
     ));
-    fs::write(
-        places.processes.join("500/cmdline"),
-        b"meridian\0--session\0",
-    )
-    .unwrap();
+    fs::write(proc_dir.join("cmdline"), b"meridian\0--session\0").unwrap();
     assert!(is_meridian_session(
         &places,
         1000,
         "session-5.scope",
         "tty",
-        ""
+        "",
+        "seat0",
     ));
 }
 
@@ -329,4 +341,56 @@ fn turn_on_below_skips_write_when_dmem_is_already_enabled() {
     fs::write(&control, "cpu memory\n").unwrap();
     turn_on_below(&places.cgroups).unwrap();
     assert_eq!(fs::read_to_string(&control).unwrap(), "+dmem");
+}
+
+#[test]
+fn tty_session_rejects_spoofed_comm_without_trusted_exe() {
+    let (_directory, places) = tree();
+    let tty_scope = places
+        .cgroups
+        .join("user.slice/user-1000.slice/session-9.scope");
+    fs::create_dir_all(&tty_scope).unwrap();
+    fs::write(tty_scope.join("cgroup.procs"), "501\n").unwrap();
+    let proc_dir = places.processes.join("501");
+    fs::create_dir_all(&proc_dir).unwrap();
+    fs::write(proc_dir.join("comm"), "meridian-compos\n").unwrap();
+    std::os::unix::fs::symlink("/tmp/spoofed-compositor", proc_dir.join("exe")).unwrap();
+    assert!(
+        !is_meridian_session(&places, 1000, "session-9.scope", "tty", "", "seat0"),
+        "spoofed comm with untrusted exe must not be treated as a Meridian session"
+    );
+}
+
+#[test]
+fn tty_session_caps_scanned_pids_and_cmdline_bytes() {
+    let (_directory, places) = tree();
+    let tty_scope = places
+        .cgroups
+        .join("user.slice/user-1000.slice/session-10.scope");
+    fs::create_dir_all(&tty_scope).unwrap();
+    let mut procs = String::new();
+    for pid in 1000..(1000 + MAX_PIDS_PER_SCOPE) {
+        let _ = writeln!(procs, "{pid}");
+    }
+    procs.push_str("9999\n");
+    fs::write(tty_scope.join("cgroup.procs"), &procs).unwrap();
+    let tail_proc = places.processes.join("9999");
+    fs::create_dir_all(&tail_proc).unwrap();
+    std::os::unix::fs::symlink("/usr/libexec/meridian-compositor", tail_proc.join("exe")).unwrap();
+    assert!(
+        !is_meridian_session(&places, 1000, "session-10.scope", "tty", "", "seat0"),
+        "PID past MAX_PIDS_PER_SCOPE must not be scanned"
+    );
+
+    fs::write(tty_scope.join("cgroup.procs"), "9998\n").unwrap();
+    let huge_proc = places.processes.join("9998");
+    fs::create_dir_all(&huge_proc).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/meridian", huge_proc.join("exe")).unwrap();
+    let mut cmdline = vec![b'a'; MAX_PROC_READ_BYTES + 32];
+    cmdline.extend_from_slice(b"\0--session\0");
+    fs::write(huge_proc.join("cmdline"), &cmdline).unwrap();
+    assert!(
+        !is_meridian_session(&places, 1000, "session-10.scope", "tty", "", "seat0"),
+        "cmdline beyond MAX_PROC_READ_BYTES must not be read"
+    );
 }

@@ -50,3 +50,60 @@ fn drains_burst_inotify_events_in_one_pass() {
     assert_eq!(drained, 5);
     assert_eq!(events.next().map(drop), Err(rustix::io::Errno::AGAIN));
 }
+
+#[test]
+fn register_watches_does_not_watch_user_session_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let users = dir.path().join("user.slice");
+    let session_slice = users.join("user-1000.slice/user@1000.service/session.slice");
+    std::fs::create_dir_all(&session_slice).unwrap();
+
+    let watcher =
+        inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK).unwrap();
+    register_watches(&watcher, &users);
+
+    std::fs::create_dir(session_slice.join("noisy.scope")).unwrap();
+    let mut buffer = [MaybeUninit::uninit(); 4096];
+    let mut events = inotify::Reader::new(&watcher, &mut buffer);
+    assert_eq!(
+        events.next().map(drop),
+        Err(rustix::io::Errno::AGAIN),
+        "user-owned session.slice must not trigger root daemon wakeups"
+    );
+}
+
+#[test]
+fn wait_debounced_coalesces_bursts_within_min_interval() {
+    let mut slept = Vec::new();
+    let mut phase = 0;
+    let drained = wait_debounced(
+        Instant::now(),
+        Duration::from_millis(200),
+        || Ok(()),
+        || {
+            phase += 1;
+            match phase {
+                1 | 3 | 4 => Ok(()),
+                _ => Err(rustix::io::Errno::AGAIN),
+            }
+        },
+        |duration| slept.push(duration),
+    )
+    .expect("debounced wait");
+    assert_eq!(slept.len(), 1);
+    assert!(slept[0] <= Duration::from_millis(200));
+    assert_eq!(drained, 3);
+
+    let mut skipped_sleep = Vec::new();
+    let old = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    let drained_old = wait_debounced(
+        old,
+        Duration::from_millis(200),
+        || Ok(()),
+        || Err::<(), _>(rustix::io::Errno::AGAIN),
+        |duration| skipped_sleep.push(duration),
+    )
+    .expect("elapsed wait");
+    assert_eq!(skipped_sleep, Vec::<Duration>::new());
+    assert_eq!(drained_old, 0);
+}

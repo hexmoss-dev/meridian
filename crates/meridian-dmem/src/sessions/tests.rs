@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use meridian_dmem::{MEMORY_LOW_BEFORE, xattr};
 use zbus::interface;
 
 use super::*;
@@ -270,7 +271,7 @@ impl FakeScope {
 
 fn setup_bus(state: &Arc<Mutex<FakeState>>) -> (TestBus, Connection, Connection) {
     let bus = TestBus::start();
-    let server = zbus::blocking::connection::Builder::address(bus.address.as_str())
+    let mut builder = zbus::blocking::connection::Builder::address(bus.address.as_str())
         .unwrap()
         .name(LOGIN1)
         .unwrap()
@@ -279,22 +280,6 @@ fn setup_bus(state: &Arc<Mutex<FakeState>>) -> (TestBus, Connection, Connection)
         .serve_at(LOGIN1_PATH, FakeLogin1(Arc::clone(state)))
         .unwrap()
         .serve_at(SYSTEMD_PATH, FakeSystemd(Arc::clone(state)))
-        .unwrap()
-        .serve_at(
-            "/org/freedesktop/login1/session/s1",
-            FakeSession {
-                id: "s1".to_owned(),
-                state: Arc::clone(state),
-            },
-        )
-        .unwrap()
-        .serve_at(
-            "/org/freedesktop/login1/session/s2",
-            FakeSession {
-                id: "s2".to_owned(),
-                state: Arc::clone(state),
-            },
-        )
         .unwrap()
         .serve_at(
             "/org/freedesktop/systemd1/unit/user_slice",
@@ -319,25 +304,27 @@ fn setup_bus(state: &Arc<Mutex<FakeState>>) -> (TestBus, Connection, Connection)
                 state: Arc::clone(state),
             },
         )
-        .unwrap()
-        .serve_at(
-            "/org/freedesktop/systemd1/unit/session_1_scope",
-            FakeScope {
-                unit: "session-1.scope".to_owned(),
-                state: Arc::clone(state),
-            },
-        )
-        .unwrap()
-        .serve_at(
-            "/org/freedesktop/systemd1/unit/session_2_scope",
-            FakeScope {
-                unit: "session-2.scope".to_owned(),
-                state: Arc::clone(state),
-            },
-        )
-        .unwrap()
-        .build()
         .unwrap();
+    for idx in 1..=6 {
+        builder = builder
+            .serve_at(
+                format!("/org/freedesktop/login1/session/s{idx}"),
+                FakeSession {
+                    id: format!("s{idx}"),
+                    state: Arc::clone(state),
+                },
+            )
+            .unwrap()
+            .serve_at(
+                format!("/org/freedesktop/systemd1/unit/session_{idx}_scope"),
+                FakeScope {
+                    unit: format!("session-{idx}.scope"),
+                    state: Arc::clone(state),
+                },
+            )
+            .unwrap();
+    }
+    let server = builder.build().unwrap();
     let client = zbus::blocking::connection::Builder::address(bus.address.as_str())
         .unwrap()
         .build()
@@ -345,19 +332,24 @@ fn setup_bus(state: &Arc<Mutex<FakeState>>) -> (TestBus, Connection, Connection)
     (bus, server, client)
 }
 
-fn fake_places() -> (tempfile::TempDir, Places) {
+fn fake_places() -> (tempfile::TempDir, Places, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let places = Places {
         cgroups: dir.path().join("cgroup"),
         processes: dir.path().join("proc"),
     };
+    let state_dir = dir.path().join("state");
     fs::create_dir_all(
         places
             .cgroups
             .join("user.slice/user-1000.slice/user@1000.service"),
     )
     .unwrap();
-    (dir, places)
+    (dir, places, state_dir)
+}
+
+fn test_protector(client: Connection, holder_low: u64, state_dir: PathBuf) -> SessionProtector {
+    SessionProtector::with_bus_and_state(client, holder_low, u64::MAX, state_dir)
 }
 
 #[test]
@@ -380,8 +372,8 @@ fn protects_meridian_session_skips_redundant_writes_and_restores_on_exit() {
         ),
     ];
     let (_bus, _server, client) = setup_bus(&state);
-    let (_dir, places) = fake_places();
-    let mut protector = SessionProtector::with_bus(client, 100);
+    let (_dir, places, state_dir) = fake_places();
+    let mut protector = test_protector(client, 100, state_dir);
 
     protector.sync(&places);
     {
@@ -437,8 +429,8 @@ fn preserves_stronger_values_and_retries_after_transient_read_error() {
         guard.fail_reads.insert("user-1000.slice".to_owned());
     }
     let (_bus, _server, client) = setup_bus(&state);
-    let (_dir, places) = fake_places();
-    let mut protector = SessionProtector::with_bus(client, 100);
+    let (_dir, places, state_dir) = fake_places();
+    let mut protector = test_protector(client, 100, state_dir);
 
     protector.sync(&places);
     {
@@ -476,14 +468,14 @@ fn recovers_saved_memory_low_from_xattrs_after_restart() {
         guard.memory_low.insert("user-1000.slice".to_owned(), 25);
     }
     let (_bus, _server, client) = setup_bus(&state);
-    let (_dir, places) = fake_places();
-    let mut first = SessionProtector::with_bus(client.clone(), 100);
+    let (_dir, places, state_dir) = fake_places();
+    let mut first = test_protector(client.clone(), 100, state_dir.clone());
     first.sync(&places);
     drop(first);
 
     // Simulate daemon restart after the session has already ended.
     state.lock().unwrap().sessions.clear();
-    let mut restarted = SessionProtector::with_bus(client, 100);
+    let mut restarted = test_protector(client, 100, state_dir);
     restarted.sync(&places);
     let guard = state.lock().unwrap();
     assert_eq!(guard.memory_low.get("user.slice"), Some(&50));
@@ -507,12 +499,11 @@ fn skips_reconciliation_when_list_sessions_fails() {
         guard.memory_low.insert("user-1000.slice".to_owned(), 25);
     }
     let (_bus, _server, client) = setup_bus(&state);
-    let (_dir, places) = fake_places();
-    let mut protector = SessionProtector::with_bus(client, 100);
+    let (_dir, places, state_dir) = fake_places();
+    let mut protector = test_protector(client, 100, state_dir.clone());
 
     protector.sync(&places);
-    let user_slice_dir = places.cgroups.join("user.slice");
-    assert_eq!(read_saved_low(&user_slice_dir), Some(50));
+    assert_eq!(read_saved_low(&state_dir, "user.slice"), Some(50));
 
     state.lock().expect("lock state").fail_list_sessions = true;
     protector.sync(&places);
@@ -527,7 +518,7 @@ fn skips_reconciliation_when_list_sessions_fails() {
         assert_eq!(guard.memory_low.get("user-1000.slice"), Some(&200));
         assert_eq!(guard.memory_low.get("user.slice"), Some(&200));
     }
-    assert_eq!(read_saved_low(&user_slice_dir), Some(50));
+    assert_eq!(read_saved_low(&state_dir, "user.slice"), Some(50));
 
     {
         let mut guard = state.lock().expect("lock state");
@@ -557,14 +548,12 @@ fn preserves_saved_xattr_when_restore_write_fails_and_retries() {
         guard.memory_low.insert("user-1000.slice".to_owned(), 25);
     }
     let (_bus, _server, client) = setup_bus(&state);
-    let (_dir, places) = fake_places();
-    let mut protector = SessionProtector::with_bus(client, 100);
+    let (_dir, places, state_dir) = fake_places();
+    let mut protector = test_protector(client, 100, state_dir.clone());
 
     protector.sync(&places);
-    let user_slice_dir = places.cgroups.join("user.slice");
-    let user_1000_dir = user_slice_dir.join("user-1000.slice");
-    assert_eq!(read_saved_low(&user_slice_dir), Some(50));
-    assert_eq!(read_saved_low(&user_1000_dir), Some(25));
+    assert_eq!(read_saved_low(&state_dir, "user.slice"), Some(50));
+    assert_eq!(read_saved_low(&state_dir, "user-1000.slice"), Some(25));
 
     {
         let mut guard = state.lock().unwrap();
@@ -573,8 +562,8 @@ fn preserves_saved_xattr_when_restore_write_fails_and_retries() {
         guard.fail_writes.insert("user-1000.slice".to_owned());
     }
     protector.sync(&places);
-    assert_eq!(read_saved_low(&user_slice_dir), Some(50));
-    assert_eq!(read_saved_low(&user_1000_dir), Some(25));
+    assert_eq!(read_saved_low(&state_dir, "user.slice"), Some(50));
+    assert_eq!(read_saved_low(&state_dir, "user-1000.slice"), Some(25));
     {
         let guard = state.lock().unwrap();
         assert_eq!(guard.memory_low.get("user.slice"), Some(&200));
@@ -583,8 +572,8 @@ fn preserves_saved_xattr_when_restore_write_fails_and_retries() {
 
     state.lock().unwrap().fail_writes.clear();
     protector.sync(&places);
-    assert_eq!(read_saved_low(&user_slice_dir), None);
-    assert_eq!(read_saved_low(&user_1000_dir), None);
+    assert_eq!(read_saved_low(&state_dir, "user.slice"), None);
+    assert_eq!(read_saved_low(&state_dir, "user-1000.slice"), None);
     let guard = state.lock().unwrap();
     assert_eq!(guard.memory_low.get("user.slice"), Some(&50));
     assert_eq!(guard.memory_low.get("user-1000.slice"), Some(&25));
@@ -606,12 +595,11 @@ fn clears_saved_state_and_does_not_requeue_when_unit_is_gone() {
         guard.memory_low.insert("user-1000.slice".to_owned(), 25);
     }
     let (_bus, _server, client) = setup_bus(&state);
-    let (_dir, places) = fake_places();
-    let mut protector = SessionProtector::with_bus(client, 100);
+    let (_dir, places, state_dir) = fake_places();
+    let mut protector = test_protector(client, 100, state_dir.clone());
 
     protector.sync(&places);
-    let user_1000_dir = places.cgroups.join("user.slice/user-1000.slice");
-    assert_eq!(read_saved_low(&user_1000_dir), Some(25));
+    assert_eq!(read_saved_low(&state_dir, "user-1000.slice"), Some(25));
 
     {
         let mut guard = state.lock().unwrap();
@@ -621,7 +609,7 @@ fn clears_saved_state_and_does_not_requeue_when_unit_is_gone() {
         guard.set_calls.clear();
     }
     protector.sync(&places);
-    assert_eq!(read_saved_low(&user_1000_dir), None);
+    assert_eq!(read_saved_low(&state_dir, "user-1000.slice"), None);
     assert!(protector.users.is_empty());
 
     state.lock().unwrap().set_calls.clear();
@@ -631,4 +619,77 @@ fn clears_saved_state_and_does_not_requeue_when_unit_is_gone() {
         Vec::<String>::new(),
         "gone user with NoSuchUnit should not be retried on later syncs"
     );
+}
+
+#[test]
+fn ignores_user_writable_cgroup_xattr_for_memory_low_baseline() {
+    let state = Arc::new(Mutex::new(FakeState::default()));
+    state.lock().unwrap().sessions.push((
+        "s1".to_owned(),
+        1000,
+        "session-1.scope".to_owned(),
+        "wayland".to_owned(),
+        "meridian".to_owned(),
+    ));
+    let (_bus, _server, client) = setup_bus(&state);
+    let (_dir, places, state_dir) = fake_places();
+    let manager_dir = places.user_manager(1000);
+    xattr::save_once(&manager_dir, MEMORY_LOW_BEFORE, &u64::MAX.to_string())
+        .expect("write spoofed user xattr");
+
+    let mut protector = test_protector(client, 100, state_dir);
+    protector.sync(&places);
+    assert_eq!(
+        state.lock().unwrap().memory_low.get("user@1000.service"),
+        Some(&100),
+        "spoofed user.* xattr on user@.service must not inflate MemoryLow"
+    );
+
+    state.lock().unwrap().sessions.clear();
+    protector.sync(&places);
+    assert_eq!(
+        state.lock().unwrap().memory_low.get("user@1000.service"),
+        Some(&0),
+        "restoring must use trusted root state, not user.* cgroup xattr"
+    );
+}
+
+#[test]
+fn caps_protected_scopes_per_user_and_total_user_slice_memory_low() {
+    let state = Arc::new(Mutex::new(FakeState::default()));
+    {
+        let mut guard = state.lock().unwrap();
+        for idx in 1..=6 {
+            guard.sessions.push((
+                format!("s{idx}"),
+                1000,
+                format!("session-{idx}.scope"),
+                "wayland".to_owned(),
+                "meridian".to_owned(),
+            ));
+        }
+    }
+    let (_bus, _server, client) = setup_bus(&state);
+    let (_dir, places, state_dir) = fake_places();
+    let mut protector = SessionProtector::with_bus_and_state(client, 100, 350, state_dir);
+
+    protector.sync(&places);
+    let guard = state.lock().unwrap();
+    let protected_scopes = (1..=6)
+        .filter(|idx| guard.memory_low.get(&format!("session-{idx}.scope")) == Some(&100))
+        .count();
+    assert_eq!(protected_scopes, MAX_PROTECTED_SCOPES_PER_USER);
+    assert_eq!(guard.memory_low.get("user-1000.slice"), Some(&350));
+    assert_eq!(guard.memory_low.get("user.slice"), Some(&350));
+}
+
+#[test]
+fn state_reader_refuses_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let outside = dir.path().join("outside");
+    fs::write(&outside, "9999").unwrap();
+    std::os::unix::fs::symlink(&outside, state_dir.join("user.slice.memory-low")).unwrap();
+    assert_eq!(read_saved_low(&state_dir, "user.slice"), None);
 }
