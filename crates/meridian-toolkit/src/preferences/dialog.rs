@@ -276,15 +276,20 @@ impl<M: Clone + 'static> From<SettingsDialog<M>> for View<M> {
             .as_ref()
             .map(|(q, _)| q.trim().to_lowercase())
             .unwrap_or_default();
+        let clear_search = search
+            .as_ref()
+            .and_then(|(text, on_search)| (!text.is_empty()).then(|| on_search(String::new())));
         let search_bar = search.map(|(text, on_search)| {
-            crate::rows::search_entry(&text, "", move |typed| on_search(typed))
-                .margin(Insets {
-                    top: 8.0,
-                    right: PAGE_SIDES,
-                    bottom: 4.0,
-                    left: PAGE_SIDES,
-                })
-                .key("search")
+            crate::rows::search_entry(&text, crate::i18n::tr!("search"), move |typed| {
+                on_search(typed)
+            })
+            .margin(Insets {
+                top: 8.0,
+                right: PAGE_SIDES,
+                bottom: 4.0,
+                left: PAGE_SIDES,
+            })
+            .key("search")
         });
         let body = if query.is_empty() {
             settings_tabs(pages, controlled, max_height)
@@ -340,7 +345,7 @@ impl<M: Clone + 'static> From<SettingsDialog<M>> for View<M> {
             None => crate::carousel(Axis::Across, [main_view]).page(0).into(),
         };
         let mut dlg = crate::dialog::dialog_on_sheet(sheet, title, close, content).width(width);
-        if let Some(back) = subpage_back {
+        if let Some(back) = subpage_back.or(clear_search) {
             dlg = dlg.on_escape(back);
         }
         if !scrim {

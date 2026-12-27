@@ -105,6 +105,57 @@ fn settings_dialog_switches_tabs_uncontrolled_and_filters_by_search() {
 }
 
 #[test]
+fn settings_dialog_escape_clears_search_before_closing_and_names_search_field() {
+    use crate::{
+        Context,
+        rows::list_row,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    #[derive(Clone)]
+    enum Msg {
+        Search(String),
+        Close,
+    }
+
+    struct Host {
+        query: String,
+        closed: bool,
+    }
+
+    impl Component for Host {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            match msg {
+                Msg::Search(q) => self.query = q,
+                Msg::Close => self.closed = true,
+            }
+        }
+
+        fn view(&self, _: &Context) -> Vec<Surface<Msg>> {
+            let dlg = settings_dialog("Preferences", Msg::Close)
+                .page("General", [section("Appearance").rows([list_row("Theme")])])
+                .search(self.query.clone(), Msg::Search);
+            vec![window("prefs", WindowOptions::default(), dlg)]
+        }
+    }
+
+    let mut driver = Driver::new(|_| Host {
+        query: "theme".to_owned(),
+        closed: false,
+    });
+    assert!(driver.shows(&crate::i18n::tr!("search")));
+
+    driver.shortcut("Escape");
+    assert!(driver.with(|host| host.query.is_empty() && !host.closed));
+
+    driver.shortcut("Escape");
+    assert!(driver.with(|host| host.closed));
+}
+
+#[test]
 fn a_button_layout_reads_the_buttons_on_each_side_of_its_colon() {
     assert_eq!(
         ButtonLayout::parse("close,minimize:appmenu"),

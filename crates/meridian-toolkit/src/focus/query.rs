@@ -77,6 +77,20 @@ pub(super) fn modal<M>(node: &Node<M>) -> Option<&Node<M>> {
         .or_else(|| node.handlers.modal().then_some(node))
 }
 
+pub(super) fn collect_modals<M>(node: &Node<M>, live: &mut Vec<NodeId>) {
+    if !node.holds.modal || node.leaving.is_some() {
+        return;
+    }
+    if node.handlers.modal()
+        && let Some(id) = id_of(node)
+    {
+        live.push(id);
+    }
+    for child in node.children.iter().filter(|child| node.shown.shows(child)) {
+        collect_modals(child, live);
+    }
+}
+
 pub(super) fn scope<M>(root: &Node<M>) -> &Node<M> {
     modal(root).unwrap_or(root)
 }

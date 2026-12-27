@@ -421,8 +421,8 @@ fn explicit_focus_request_is_not_overwritten_on_modal_exit() {
         "explicit focus request must win over restored pre-modal focus"
     );
     assert!(
-        focus.outside.is_none(),
-        "pre-modal focus slot must be drained on modal exit"
+        focus.modals.is_empty(),
+        "pre-modal focus stack must be drained on modal exit"
     );
 }
 
@@ -452,5 +452,112 @@ fn awaits_drawing_does_not_loop_forever_when_node_budget_skips_focusable() {
     assert!(
         !super::super::awaits_drawing(&root),
         "budget-skipped focusable children must not leave awaits_drawing permanently true"
+    );
+}
+
+#[test]
+fn nested_modals_restore_focus_per_level_and_preserve_chained_replacement() {
+    let page = |modal_one: bool, modal_two: bool| -> View<Told> {
+        let base = crate::column![
+            empty()
+                .min_size(10.0, 10.0)
+                .on_press(Told::Pressed(0))
+                .key("main-0"),
+            empty()
+                .min_size(10.0, 10.0)
+                .on_press(Told::Pressed(1))
+                .key("main-1"),
+        ];
+        let first = modal_one.then(|| {
+            crate::overlay![crate::column![
+                empty()
+                    .min_size(10.0, 10.0)
+                    .on_press(Told::Pressed(10))
+                    .key("m1-0"),
+                empty()
+                    .min_size(10.0, 10.0)
+                    .on_press(Told::Pressed(11))
+                    .key("m1-1"),
+            ]]
+            .modal()
+            .key("modal-1")
+        });
+        let second = modal_two.then(|| {
+            crate::overlay![
+                empty()
+                    .min_size(10.0, 10.0)
+                    .on_press(Told::Pressed(20))
+                    .autofocus()
+                    .key("m2-0")
+            ]
+            .modal()
+            .key("modal-2")
+        });
+        crate::overlay![base, ..first, ..second].into()
+    };
+
+    let bounds = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    };
+    let mut root = Node::new(page(false, false));
+    let mut typesetter = Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    let mut told = Vec::new();
+    let mut sync = |focus: &mut Focus, root: &mut Node<Told>, view: Option<View<Told>>| {
+        if let Some(view) = view {
+            root.update(view, &mut Vec::new());
+        }
+        focus.allocate(root, bounds, &mut typesetter);
+        crate::draw::unseen(root, &mut typesetter, &mut ids);
+        focus.tell(root, &mut told);
+    };
+
+    // Focus main-1 before opening Modal 1.
+    sync(&mut focus, &mut root, None);
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Return, false),
+        [Told::Pressed(1)]
+    );
+
+    // Open Modal 1 and move focus to m1-1.
+    sync(&mut focus, &mut root, Some(page(true, false)));
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    tap(&mut focus, &mut root, Keysym::Tab, false);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Return, false),
+        [Told::Pressed(11)]
+    );
+
+    // Open Modal 2 over Modal 1.
+    sync(&mut focus, &mut root, Some(page(true, true)));
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Return, false),
+        [Told::Pressed(20)]
+    );
+
+    // Close Modal 2 -> focus returns to m1-1 inside Modal 1.
+    sync(&mut focus, &mut root, Some(page(true, false)));
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Return, false),
+        [Told::Pressed(11)]
+    );
+
+    // Replace Modal 1 directly with Modal 2 in one frame -> closing Modal 2 restores main-1.
+    sync(&mut focus, &mut root, Some(page(false, true)));
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Return, false),
+        [Told::Pressed(20)]
+    );
+    sync(&mut focus, &mut root, Some(page(false, false)));
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Return, false),
+        [Told::Pressed(1)]
     );
 }

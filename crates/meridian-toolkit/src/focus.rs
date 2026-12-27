@@ -24,8 +24,9 @@ pub(crate) use self::query::{
     mark_entry_awaits, read_step_target, sibling_entry_of,
 };
 use self::query::{
-    autofocused, field_point, holding, is_inline_field_control, mark, modal, pressable_control_at,
-    reveal, scope, selectable_label, selectable_rich_text, take_asked, take_focused,
+    autofocused, collect_modals, field_point, holding, is_inline_field_control, mark, modal,
+    pressable_control_at, reveal, scope, selectable_label, selectable_rich_text, take_asked,
+    take_focused,
 };
 pub(crate) use self::text::{
     SelectionGranularity, TextAction, build_text_context_menu, edge_scroll_delta,
@@ -64,8 +65,7 @@ pub(crate) struct Focus {
     within: Vec<NodeId>,
     visible_within: Vec<NodeId>,
     revealing: bool,
-    in_modal: bool,
-    outside: Option<NodeId>,
+    modals: Vec<(NodeId, Option<NodeId>)>,
     fallback_field: Option<NodeId>,
     touch: touch::TouchSelection,
     pub(crate) pressed: Pressed,
@@ -366,16 +366,7 @@ impl Focus {
             self.spaced = None;
             typing = at_end;
         }
-        let modal = modal(root).is_some();
-        if modal && !self.in_modal {
-            self.outside = self.node;
-        } else if !modal && self.in_modal {
-            let outside = self.outside.take();
-            if asked.is_none() && outside.is_some() {
-                self.node = outside;
-            }
-        }
-        self.in_modal = modal;
+        self.sync_modals(root, asked.is_some());
         let scope = scope(root);
         if let Some(id) = self.node {
             let mut path = Vec::new();
@@ -406,6 +397,46 @@ impl Focus {
         }
         if !typing {
             self.select_taken(root, before);
+        }
+    }
+
+    fn sync_modals<M>(&mut self, root: &Node<M>, asked: bool) {
+        let mut live = Vec::new();
+        collect_modals(root, &mut live);
+
+        let mut restored = None;
+        while self.modals.last().is_some_and(|(id, _)| !live.contains(id)) {
+            if let Some((_, saved)) = self.modals.pop() {
+                restored = saved.or(restored);
+            }
+        }
+
+        let mut index = 0;
+        while index < self.modals.len() {
+            if live.contains(&self.modals[index].0) {
+                index += 1;
+                continue;
+            }
+            let (_, saved) = self.modals.remove(index);
+            if let Some(above) = self.modals.get_mut(index) {
+                above.1 = saved.or(above.1);
+            }
+        }
+
+        if let Some(active_id) = modal(root).and_then(id_of) {
+            if let Some(pos) = self.modals.iter().position(|(id, _)| *id == active_id) {
+                while self.modals.len() > pos + 1 {
+                    if let Some((_, saved)) = self.modals.pop() {
+                        restored = saved.or(restored);
+                    }
+                }
+            } else {
+                self.modals.push((active_id, restored.take().or(self.node)));
+            }
+        }
+
+        if !asked && let Some(saved) = restored {
+            self.node = Some(saved);
         }
     }
 
