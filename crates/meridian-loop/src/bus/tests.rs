@@ -186,3 +186,65 @@ fn activatable_presence_retains_state_across_idle_exit_and_rereads_on_return() {
     assert_eq!(on_return, WatchStep::Reread);
     assert!(present);
 }
+
+#[test]
+fn early_portal_signals_stay_bounded_keeping_latest_entries() {
+    let mut early = std::collections::VecDeque::new();
+    for index in 0..500_usize {
+        super::proxy::push_bounded_early(&mut early, index, super::connection::MAX_QUEUED_SIGNALS);
+    }
+    assert_eq!(early.len(), super::connection::MAX_QUEUED_SIGNALS);
+    assert_eq!(
+        early.front().copied(),
+        Some(500 - super::connection::MAX_QUEUED_SIGNALS)
+    );
+    assert_eq!(early.back().copied(), Some(499));
+}
+
+#[test]
+fn shared_bus_connect_serializes_concurrent_callers_and_recovers_on_error() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let slot = Arc::new(Mutex::new(super::connection::SharedSlot::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let mut looping = crate::Loop::new().expect("loop");
+    let finished = Arc::new(AtomicUsize::new(0));
+    for _ in 0..3 {
+        let slot = Arc::clone(&slot);
+        let active = Arc::clone(&active);
+        let max_active = Arc::clone(&max_active);
+        let calls = Arc::clone(&calls);
+        let finished = Arc::clone(&finished);
+        crate::spawn(async move {
+            let res = super::connection::shared(&slot, || {
+                let active = Arc::clone(&active);
+                let max_active = Arc::clone(&max_active);
+                let calls = Arc::clone(&calls);
+                async move {
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(now, Ordering::SeqCst);
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    crate::sleep(std::time::Duration::from_millis(15)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    Err(zbus::Error::Failure("synthetic".to_owned()))
+                }
+            })
+            .await;
+            assert!(res.is_err());
+            finished.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    looping.turn_until(|| finished.load(Ordering::SeqCst) == 3);
+    assert_eq!(
+        max_active.load(Ordering::SeqCst),
+        1,
+        "concurrent callers must serialize through SharedSlot"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}

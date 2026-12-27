@@ -72,7 +72,11 @@ impl TextKeys {
         mut emit: impl FnMut(Option<String>, &[u32]) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut codes = Vec::new();
-        for character in text.chars() {
+        let mut chars = text.chars().peekable();
+        while let Some(character) = chars.next() {
+            if character == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
             if let Some(named) = named_for(character) {
                 codes.push(named.code() - 8);
                 continue;

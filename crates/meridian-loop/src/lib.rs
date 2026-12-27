@@ -450,7 +450,14 @@ fn write_fd_within(fd: OwnedFd, bytes: Arc<[u8]>, stalled: Duration) {
         tracing::debug!("descriptor write past {MAX_WRITING} limit dropped");
         return;
     };
-    if let Err(error) = rustix::fs::fcntl_setfl(&writing.fd, OFlags::NONBLOCK) {
+    let flags = match rustix::fs::fcntl_getfl(&writing.fd) {
+        Ok(flags) => flags,
+        Err(error) => {
+            tracing::warn!("cannot read flags for descriptor write: {error}");
+            return;
+        }
+    };
+    if let Err(error) = rustix::fs::fcntl_setfl(&writing.fd, flags | OFlags::NONBLOCK) {
         tracing::warn!("cannot set non-blocking mode for descriptor write: {error}");
         return;
     }
