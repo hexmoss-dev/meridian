@@ -469,3 +469,17 @@ fn centered_wrapped_text_keeps_start_breaks_and_centers_inside_set_width() {
         styled.width
     );
 }
+
+#[test]
+fn wrapped_with_zero_lines_returns_empty_set() {
+    let mut typesetter = Typesetter::default();
+    let set = typesetter.wrapped(
+        "hello world",
+        &sans(),
+        100.0,
+        Some(0),
+        (Justify::Start, Breaks::BetweenWords),
+    );
+    assert!(set.runs.is_empty(), "expected no runs for Some(0) lines");
+    assert_eq!(set.height, 0.0);
+}

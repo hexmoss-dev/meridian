@@ -102,7 +102,9 @@ fn nearest(presets: &[Preset], color: u32) -> usize {
 
 /// `#rrggbb` as a color.
 pub fn parse(text: &str) -> Option<u32> {
-    let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+    let hex = text
+        .strip_prefix('#')
+        .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
     u32::from_str_radix(hex, 16).ok()
 }
 
@@ -466,10 +468,12 @@ fn hue_extrema([red, green, blue]: [f64; 3]) -> (f64, f64, f64) {
 pub fn srgb_to_hsl(rgb: [f64; 3]) -> (f64, f64, f64) {
     let (hue, max, min) = hue_extrema(rgb);
     let lightness = f64::midpoint(max, min);
-    let saturation = if max - min == 0.0 {
+    let spread = max - min;
+    let denom = 1.0 - (2.0 * lightness - 1.0).abs();
+    let saturation = if spread == 0.0 || denom <= 0.0 {
         0.0
     } else {
-        (max - min) / (1.0 - (2.0 * lightness - 1.0).abs())
+        spread / denom
     };
     (hue, saturation, lightness)
 }

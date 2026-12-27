@@ -116,6 +116,9 @@ impl Typesetter {
         (justify, breaks): (Justify, Breaks),
         in_middle: bool,
     ) -> Set {
+        if lines == Some(0) {
+            return Set::default();
+        }
         let wrapping = Wrapping {
             font,
             width,
