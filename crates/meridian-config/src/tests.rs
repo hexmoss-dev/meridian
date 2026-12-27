@@ -1407,3 +1407,43 @@ fn store_read_rejects_oversized_and_fifo_config_files() {
         "FIFO config file must record a fault"
     );
 }
+
+#[test]
+fn lock_refuses_symlinked_lock_file() {
+    let (root, store) = store();
+    let config_dir = root.path().join("config");
+    fs::create_dir_all(&config_dir).expect("config dir");
+    let target = root.path().join("outside-target");
+    let lock_path = config_dir.join(".appearance.lock");
+    std::os::unix::fs::symlink(&target, &lock_path).expect("symlink");
+
+    let err = store
+        .update::<crate::groups::Appearance>(|appearance| {
+            appearance.style = crate::groups::Style::Dark;
+        })
+        .expect_err("symlinked lock file must fail");
+    assert!(matches!(err, Error::Io { .. }), "unexpected error: {err:?}");
+    assert!(
+        !target.exists(),
+        "lock must not create or touch symlink target"
+    );
+
+    fs::remove_file(&lock_path).expect("remove symlink");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &lock_path,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("create fifo");
+    let fifo_err = store
+        .update::<crate::groups::Appearance>(|appearance| {
+            appearance.style = crate::groups::Style::Dark;
+        })
+        .expect_err("fifo lock file must fail without blocking");
+    assert!(
+        matches!(fifo_err, Error::Io { .. }),
+        "unexpected fifo error: {fifo_err:?}"
+    );
+}
