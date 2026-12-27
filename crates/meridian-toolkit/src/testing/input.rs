@@ -307,6 +307,12 @@ impl<C: Component + 'static> Driver<C> {
                 if let Input::Focused(on) = *input {
                     laid.focus.keyboard(on);
                 } else if let Input::Down { by, x, y, keys } = *input {
+                    crate::input::pressed_within(
+                        &laid.root,
+                        crate::input::Frame::SURFACE,
+                        (x, y),
+                        &mut told,
+                    );
                     laid.focus.pressed(
                         &mut laid.root,
                         (x, y),
