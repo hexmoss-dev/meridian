@@ -456,7 +456,7 @@ impl<'a> Batch<'a> {
         }
         let clip_texture = gpu::texture_of(
             renderer,
-            "colour glyph clips",
+            "color glyph clips",
             DrmFourcc::R8,
             (self.width, self.clip_shelves.bottom()),
         )?;
@@ -465,7 +465,7 @@ impl<'a> Batch<'a> {
         for level in self.levels.iter().rev() {
             let texture = gpu::texture_of(
                 renderer,
-                "colour glyph layer",
+                "color glyph layer",
                 DrmFourcc::Abgr8888,
                 (self.width, level.shelves.bottom()),
             )?;

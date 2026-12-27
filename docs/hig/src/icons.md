@@ -53,7 +53,7 @@ level changes.
 ## Full-color icons
 
 Full-color icons are drawn on a grid of
-{{#include icon-values.txt:colour-grid}} with a 4-unit safe margin around the
+{{#include icon-values.txt:color-grid}} with a 4-unit safe margin around the
 edges, keeping every path (including clipped highlights and outer contour
 strokes) inside coordinates 4 to 60 so nothing clips against the canvas, with
 the optical shape guides centered inside that box (reaching coordinates 5 to
@@ -122,7 +122,7 @@ drawing loses clarity when shrunk that far:
   in mid gray, and a file shows a small page in its type's hue with the mark
   on whole pixels.
 
-The large drawing is shown from {{#include icon-values.txt:colour-from}} up.
+The large drawing is shown from {{#include icon-values.txt:color-from}} up.
 Sizes follow layout pixels regardless of display scale: `@2` and `@3`
 fixed-size mirrors ensure that a 16 px or 24 px icon on a 2× or 3× display
 uses the layout-size drawing scaled cleanly instead of switching to the

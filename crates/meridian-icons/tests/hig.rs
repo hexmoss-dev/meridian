@@ -141,7 +141,7 @@ fn cited() -> Cited {
         units(MARGIN),
     );
     cited.value(
-        "colour-grid",
+        "color-grid",
         "The grid a full-color icon is drawn on",
         format!(
             "{size} × {size} units",
@@ -149,7 +149,7 @@ fn cited() -> Cited {
         ),
     );
     cited.value(
-        "colour-from",
+        "color-from",
         "The least size the large full-color drawing is shown at",
         format!(
             "{} px",

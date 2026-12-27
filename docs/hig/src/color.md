@@ -92,6 +92,6 @@ accent's fill. Selected text is drawn over
 ## Avatars
 
 A person without a picture is shown by their initials on one of
-{{#include values.txt:avatar-colours}} colors, each shading down from a
+{{#include values.txt:avatar-colors}} colors, each shading down from a
 lighter to a deeper tone. The name picks the color, so the same person has
 the same color in every app.

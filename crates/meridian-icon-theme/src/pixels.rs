@@ -10,9 +10,9 @@ const LEVELS: [(char, &str); 3] = [
     ('-', r#" fill-opacity="0.25""#),
 ];
 
-/// `rows` of pixels in `colour`, about `middle` on whole pixels, as a group
+/// `rows` of pixels in `color`, about `middle` on whole pixels, as a group
 /// marked with the tone `class` when it follows the accent.
-pub fn set(rows: &[&str], middle: (f64, f64), colour: &str, class: Option<&str>) -> String {
+pub fn set(rows: &[&str], middle: (f64, f64), color: &str, class: Option<&str>) -> String {
     let height = rows.len();
     let width = rows.iter().map(|row| row.len()).max().unwrap_or(0);
     let start = |middle: f64, across: usize| {
@@ -51,5 +51,5 @@ pub fn set(rows: &[&str], middle: (f64, f64), colour: &str, class: Option<&str>)
     let class = class
         .map(|class| format!(r#" class="{class}""#))
         .unwrap_or_default();
-    format!(r#"<g{class} fill="{colour}" opacity="1">{paths}</g>"#)
+    format!(r#"<g{class} fill="{color}" opacity="1">{paths}</g>"#)
 }

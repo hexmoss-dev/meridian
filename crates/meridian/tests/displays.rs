@@ -125,7 +125,7 @@ fn show() {
     );
     assert!(
         listing.contains(
-            "  scale 1\n  transform normal\n  variable refresh rate unsupported\n  hdr unsupported\n  10-bit colour unsupported"
+            "  scale 1\n  transform normal\n  variable refresh rate unsupported\n  hdr unsupported\n  10-bit color unsupported"
         ),
         "{listing}"
     );

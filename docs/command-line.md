@@ -10,7 +10,7 @@ Commands are a noun and a verb; a bare noun lists or shows.
 ## Windows
 
     meridian window                     # every window
-    meridian window app:firefox         # those of an app (a regular expression)
+    meridian window app:browser         # those of an app (a regular expression)
     meridian window focused             # the focused one
     meridian window pick                # click one, print it
 
@@ -18,13 +18,13 @@ A window is named by its ID, `app:REGEX`, `title:REGEX`, `pid:N` or
 `identifier:ID` (its external toplevel identifier); with several matches the
 most recently focused is taken, and with no name at all, the focused window.
 
-    meridian window focus app:foot
+    meridian window focus app:terminal
     meridian window close title:Downloads
     meridian window kill                # kills its client forcefully
     meridian window maximize            # toggles; or on, off
     meridian window minimize 42 on
     meridian window fullscreen
-    meridian window above app:mpv on    # kept over the others
+    meridian window above app:player on # kept over the others
     meridian window sticky              # on every workspace
     meridian window move 100 80         # top left corner in the layout
     meridian window resize 1280 800     # the frame, titlebar included
@@ -156,7 +156,7 @@ answers with a line of JSON. `meridian msg` sends words as they are, and
 `--batch` sends several on one connection, an answer each:
 
     meridian msg window focus 3
-    meridian msg --batch 'workspace go 2; window focus app:foot'
+    meridian msg --batch 'workspace go 2; window focus app:terminal'
 
 Every JSON answer has `"ok": true` and what was asked for, or `"ok": false` and an error, which suits `jq`:
 

@@ -1,5 +1,5 @@
 ANCHOR: accents
-| Accent | Colour |
+| Accent | Color |
 | --- | --- |
 | Teal | `#0f8b8d` |
 | Blue | `#2f6fed` |
@@ -22,7 +22,7 @@ ANCHOR: accent-forms
 | Standing alone | `#006567` | `#7be1e3` |
 ANCHOR_END: accent-forms
 ANCHOR: signals
-| Colour | Light fill | Light, standing alone | Dark fill | Dark, standing alone |
+| Color | Light fill | Light, standing alone | Dark fill | Dark, standing alone |
 | --- | --- | --- | --- | --- |
 | Destructive | `#d6362f` | `#ba0f13` | `#d73431` | `#fa998e` |
 | Success | `#2ec27e` | `#0b7649` | `#26a269` | `#60d195` |
@@ -69,9 +69,9 @@ ANCHOR_END: item-chosen-hover
 ANCHOR: selection-accent
 30%
 ANCHOR_END: selection-accent
-ANCHOR: avatar-colours
+ANCHOR: avatar-colors
 14
-ANCHOR_END: avatar-colours
+ANCHOR_END: avatar-colors
 ANCHOR: glass-tiers
 | Tier | Frost | Light fill | Dark fill |
 | --- | --- | --- | --- |

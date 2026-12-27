@@ -51,7 +51,7 @@ const THEMES: [Theme; 4] = [
     },
     Theme {
         name: "Meridian-Colour",
-        comment: Some("Black and white cursors with coloured badges and signs"),
+        comment: Some("Black and white cursors with colored badges and signs"),
         ink: "#000",
         swapped: Swapped::Only(WHITE_IN_CLASSIC),
         accents: &[

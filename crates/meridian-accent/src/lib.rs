@@ -234,8 +234,8 @@ pub fn under_white(color: u32, contrast: f32) -> u32 {
 }
 
 /// An accent for the dark style or the light one from a picture's pixels,
-/// `width` of them to a row: the hue most of its colourful pixels share, as
-/// colourful as the accents offered and as light as sets it apart from
+/// `width` of them to a row: the hue most of its colorful pixels share, as
+/// colorful as the accents offered and as light as sets it apart from
 /// every part of the picture, which is what shows through glass around it,
 /// with text on it readable. None for a picture with next to no color.
 pub fn from_pixels(pixels: &[[u8; 3]], width: usize, dark: bool) -> Option<u32> {

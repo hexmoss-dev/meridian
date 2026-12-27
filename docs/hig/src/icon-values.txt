@@ -10,12 +10,12 @@ ANCHOR_END: symbolic-large-grid
 ANCHOR: symbolic-margin
 0.5 units
 ANCHOR_END: symbolic-margin
-ANCHOR: colour-grid
+ANCHOR: color-grid
 64 × 64 units
-ANCHOR_END: colour-grid
-ANCHOR: colour-from
+ANCHOR_END: color-grid
+ANCHOR: color-from
 28 px
-ANCHOR_END: colour-from
+ANCHOR_END: color-from
 ANCHOR: small-size
 16 px
 ANCHOR_END: small-size
