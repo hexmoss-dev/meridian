@@ -203,6 +203,13 @@ pub(crate) struct Pinch {
 }
 
 impl State {
+    pub(crate) fn cancel_desktop_gestures(&mut self, time: InputTime) {
+        self.pinch = None;
+        if self.swipe.is_some() {
+            self.swipe_ended(true, time.instant());
+        }
+    }
+
     pub(crate) fn clear_swipe_hold_on(&mut self, output: &str) {
         if let Some(swipe) = self.swipe.as_mut() {
             swipe.hold.take_if(|hold| hold.output.name() == output);
@@ -226,6 +233,10 @@ impl State {
                 fingers == 3
             }
         };
+        if self.locked() && (self.pinch.is_some() || self.swipe.is_some()) {
+            self.cancel_desktop_gestures(time);
+            return true;
+        }
         match gesture {
             Gesture::PinchBegin { fingers: 3 }
                 if !stream && !self.locked() && !self.desktop_out_of_reach() =>

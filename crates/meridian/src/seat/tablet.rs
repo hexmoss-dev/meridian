@@ -495,10 +495,16 @@ impl State {
             return;
         };
         let current = state.focus.as_ref().map(|(hit, _)| hit.clone());
-        let holds = state.held()
-            && current
-                .as_ref()
-                .is_some_and(|(surface, _)| surface.is_alive());
+        let holds =
+            state.held()
+                && current.as_ref().is_some_and(|(surface, _)| {
+                    surface.is_alive()
+                        && crate::scene::is_mapped(surface)
+                        && (!self.locked()
+                            || self.shell.locked.as_ref().is_some_and(|locked| {
+                                locked.surfaces().any(|shown| shown == surface)
+                            }))
+                });
         let focus = if holds { current.clone() } else { focus };
         let same = current.as_ref().map(|(surface, _)| surface)
             == focus.as_ref().map(|(surface, _)| surface);
@@ -587,23 +593,20 @@ impl State {
         }
     }
 
-    pub(crate) fn tool_away(&mut self, tool: &Tool, time: InputTime) {
-        let Some(state) = self.tablets.tool_mut(tool) else {
-            return;
-        };
-        let released = std::mem::take(&mut state.buttons);
-        if let Some(((surface, _), _)) = &state.focus {
-            let serial = Serial::next();
-            for object in state.objects_of(surface) {
-                for &button in &released {
-                    object.button(
-                        serial.into(),
-                        button,
-                        zwp_tablet_tool_v2::ButtonState::Released,
-                    );
-                }
-            }
+    pub(crate) fn cancel_all_tools(&mut self, time: InputTime) {
+        let active: Vec<Tool> = self
+            .tablets
+            .tools
+            .iter()
+            .filter(|state| state.focus.is_some() || state.tablet.is_some() || state.held())
+            .map(|state| state.tool)
+            .collect();
+        for tool in active {
+            self.tool_away(&tool, time);
         }
+    }
+
+    pub(crate) fn tool_away(&mut self, tool: &Tool, time: InputTime) {
         self.tool_leave(tool, time);
         if let Some(state) = self.tablets.tool_mut(tool) {
             state.tablet = None;
@@ -634,11 +637,22 @@ impl State {
         let Some(state) = self.tablets.tool_mut(tool) else {
             return;
         };
+        let released = std::mem::take(&mut state.buttons);
         let down = state.down.take();
         let Some(((surface, _), _)) = state.focus.take() else {
             return;
         };
+        let serial = (!released.is_empty()).then(Serial::next);
         for object in state.objects_of(&surface) {
+            if let Some(serial) = serial {
+                for &button in &released {
+                    object.button(
+                        serial.into(),
+                        button,
+                        zwp_tablet_tool_v2::ButtonState::Released,
+                    );
+                }
+            }
             if down.is_some() {
                 object.up();
             }

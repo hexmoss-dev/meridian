@@ -349,6 +349,7 @@ impl State {
         {
             return overview.progress(Instant::now());
         }
+        self.cancel_pointer_gestures(crate::seat::events::InputTime::now());
         self.end_show_desktop();
         self.hide_scratchpad(true);
         let now = Instant::now();

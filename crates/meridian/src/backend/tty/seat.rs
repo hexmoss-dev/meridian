@@ -226,6 +226,9 @@ impl State {
         self.close_switcher(false);
         self.release_menus(time);
         self.cancel_touches();
+        self.cancel_pen();
+        self.cancel_pointer_gestures(time);
+        self.cancel_desktop_gestures(time);
         self.unset_pointer_grab(time);
         self.seat.pointer.clear_pressed();
         self.deactivate_all_constraints();

@@ -155,6 +155,7 @@ impl State {
             count if backward => count - 1,
             _ => 1,
         };
+        self.cancel_pointer_gestures(crate::seat::events::InputTime::now());
         let held = Modifiers {
             shift: false,
             ..held

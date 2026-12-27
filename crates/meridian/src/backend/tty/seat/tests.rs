@@ -474,3 +474,65 @@ fn lock_cancels_shell_action_repeat_and_super_tap() {
     );
     assert_eq!(state.super_tap, SuperTap::Up);
 }
+
+#[test]
+fn vt_pause_and_overview_cancel_active_client_and_desktop_gestures() {
+    use crate::gestures::Gesture;
+
+    let (mut event_loop, mut state) = headless_state((800, 600), None);
+    let (client, id) = TestClient::spawn_window(
+        &mut event_loop,
+        &mut state,
+        WindowSpec {
+            app_id: "gestures.pause",
+            size: (300, 200),
+            min_size: None,
+            max_size: None,
+        },
+    );
+    state.move_to(id, (100, 100).into());
+    let frame = state.shell.window(id).expect("window").frame();
+    let center = Point::from((
+        f64::from(frame.loc.x + frame.size.w / 2),
+        f64::from(frame.loc.y + frame.size.h / 2),
+    ));
+    let time = InputTime::now();
+    state.pointer_moved(center, time);
+
+    // Client 4-finger swipe + desktop 3-finger pinch active, then VT pause.
+    state.gesture(Gesture::SwipeBegin { fingers: 4 }, time);
+    assert!(state.seat.gestures.has_active_gesture());
+    state.gesture(Gesture::PinchBegin { fingers: 3 }, time);
+    assert!(state.pinch.is_some());
+
+    state.pause_session_input();
+    assert!(
+        !state.seat.gestures.has_active_gesture(),
+        "VT pause must cancel active client pointer gesture"
+    );
+    assert!(
+        state.pinch.is_none(),
+        "VT pause must cancel active desktop pinch gesture"
+    );
+
+    // Desktop 3-finger swipe active, then VT pause.
+    state.gesture(Gesture::SwipeBegin { fingers: 3 }, time);
+    assert!(state.swipe.is_some());
+    state.pause_session_input();
+    assert!(
+        state.swipe.is_none(),
+        "VT pause must cancel active desktop swipe gesture"
+    );
+
+    // Opening overview cancels active client gesture.
+    state.pointer_moved(center, time);
+    state.gesture(Gesture::SwipeBegin { fingers: 4 }, time);
+    assert!(state.seat.gestures.has_active_gesture());
+    state.open_overview();
+    assert!(
+        !state.seat.gestures.has_active_gesture(),
+        "opening overview must cancel active client gesture"
+    );
+
+    client.finish(&mut event_loop, &mut state);
+}

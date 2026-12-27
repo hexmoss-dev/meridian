@@ -26,12 +26,27 @@ pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, ZwpPointerGesturesV1, _>(VERSION, ManagerGlobal);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveGesture {
+    Swipe,
+    Pinch,
+    Hold,
+}
+
 #[derive(Debug, Default)]
 pub struct Gestures {
     swipes: Vec<ZwpPointerGestureSwipeV1>,
     pinches: Vec<ZwpPointerGesturePinchV1>,
     holds: Vec<ZwpPointerGestureHoldV1>,
     over: Option<WlSurface>,
+    active: Option<ActiveGesture>,
+}
+
+#[cfg(test)]
+impl Gestures {
+    pub(crate) fn has_active_gesture(&self) -> bool {
+        self.over.is_some() || self.active.is_some()
+    }
 }
 
 fn of<'a, R: Resource>(objects: &'a [R], surface: &'a WlSurface) -> impl Iterator<Item = &'a R> {
@@ -41,6 +56,34 @@ fn of<'a, R: Resource>(objects: &'a [R], surface: &'a WlSurface) -> impl Iterato
 }
 
 impl State {
+    pub(crate) fn cancel_pointer_gestures(&mut self, time: InputTime) {
+        let active = self.seat.gestures.active.take();
+        let over = self.seat.gestures.over.take();
+        let (Some(active), Some(surface)) = (active, over.filter(WlSurface::is_alive)) else {
+            return;
+        };
+        let serial: u32 = Serial::next().into();
+        let millis = time.millis();
+        let gestures = &self.seat.gestures;
+        match active {
+            ActiveGesture::Swipe => {
+                for swipe in of(&gestures.swipes, &surface) {
+                    swipe.end(serial, millis, 1);
+                }
+            }
+            ActiveGesture::Pinch => {
+                for pinch in of(&gestures.pinches, &surface) {
+                    pinch.end(serial, millis, 1);
+                }
+            }
+            ActiveGesture::Hold => {
+                for hold in of(&gestures.holds, &surface) {
+                    hold.end(serial, millis, 1);
+                }
+            }
+        }
+    }
+
     pub(crate) fn send_gesture(&mut self, gesture: Gesture, time: InputTime) {
         let picking = matches!(self.seat.pointer.grab(), Some(PointerGrab::Pick(_)));
         let begins = matches!(
@@ -51,10 +94,28 @@ impl State {
             self.seat.gestures.over = (!picking)
                 .then(|| self.seat.pointer.current_focus().cloned())
                 .flatten();
+            self.seat.gestures.active = self.seat.gestures.over.as_ref().map(|_| match gesture {
+                Gesture::SwipeBegin { .. } => ActiveGesture::Swipe,
+                Gesture::PinchBegin { .. } => ActiveGesture::Pinch,
+                Gesture::HoldBegin { .. } => ActiveGesture::Hold,
+                _ => unreachable!("checked begins above"),
+            });
         }
         let Some(surface) = self.seat.gestures.over.clone().filter(WlSurface::is_alive) else {
+            self.seat.gestures.over = None;
+            self.seat.gestures.active = None;
             return;
         };
+        if self.locked()
+            && self
+                .shell
+                .locked
+                .as_ref()
+                .is_none_or(|locked| !locked.surfaces().any(|shown| shown == &surface))
+        {
+            self.cancel_pointer_gestures(time);
+            return;
+        }
         let scale = crate::compositor::client_scale_of(&surface);
         let gestures = &self.seat.gestures;
         let serial = || -> u32 { Serial::next().into() };
@@ -116,6 +177,7 @@ impl State {
             Gesture::SwipeEnd { .. } | Gesture::PinchEnd { .. } | Gesture::HoldEnd { .. }
         ) {
             self.seat.gestures.over = None;
+            self.seat.gestures.active = None;
         }
     }
 }
