@@ -269,3 +269,47 @@ fn a_picture_given_up_on_is_not_taken_again() {
     assembler.done_with(5);
     assert!(deliver(&mut assembler, 5, 100, kept(0.1), |_| false).is_none());
 }
+
+#[test]
+fn shard_with_mismatched_counts_or_bytes_is_rejected_without_poisoning() {
+    let mut assembler = Assembler::default();
+    let now = Instant::now();
+    let content = b"abcdefgh";
+    let shards = cut(
+        content,
+        Recovery {
+            share: 0.5,
+            least: 1,
+        },
+        4,
+    )
+    .expect("cut");
+    assert_eq!(shards.len(), 3);
+    let hdrs: Vec<_> = headers(0, None, false, content.len(), 0, 0, (2, 1)).collect();
+
+    assert!(
+        assembler
+            .take(&hdrs[0], &shards[0], now)
+            .expect("first shard")
+            .is_none()
+    );
+
+    let mismatched = ShardHeader {
+        index: 3,
+        originals: 3,
+        recovery: 1,
+        bytes: 12,
+        ..hdrs[0]
+    };
+    let rejected = assembler
+        .take(&mismatched, &shards[0], now)
+        .expect("mismatched shard must not poison ReedSolomon decoding");
+    assert!(rejected.is_none());
+    assert_eq!(assembler.coming[&0].shards.len(), 1);
+
+    let whole = assembler
+        .take(&hdrs[1], &shards[1], now)
+        .expect("second valid shard")
+        .expect("picture completes");
+    assert_eq!(whole.bytes, content);
+}

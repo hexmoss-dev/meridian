@@ -64,6 +64,11 @@ impl Identity {
         Ok(Self { directory, private })
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(directory: PathBuf) -> Result<Self, IdentityError> {
+        Self::load_in(directory)
+    }
+
     fn listed(&self, list: List, public: &[u8]) -> PathBuf {
         meridian_paired::file_of(&self.directory, list, &hex::encode(public))
     }

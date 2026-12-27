@@ -233,10 +233,10 @@ impl Receiving {
         let mut new = Vec::new();
         for offset in 0..u32::from(count) {
             let (kind, a, b, c) = (reader.u8()?, reader.u32()?, reader.u32()?, reader.u32()?);
-            let number = first + offset;
+            let number = first.checked_add(offset)?;
             if number == self.next {
                 new.push(Input::from_parts(kind, a, b, c)?);
-                self.next += 1;
+                self.next = self.next.checked_add(1)?;
             }
         }
         Some((new, self.next.checked_sub(1)))

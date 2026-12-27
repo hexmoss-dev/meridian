@@ -219,10 +219,12 @@ impl Assembler {
             && originals + recovery <= MAX_SHARDS
             && usize::from(header.index) < originals + recovery
             && header.bytes as usize <= originals * shard
-            && self
-                .coming
-                .get(&header.number)
-                .is_none_or(|coming| coming.shard == shard);
+            && self.coming.get(&header.number).is_none_or(|coming| {
+                coming.shard == shard
+                    && coming.originals == originals
+                    && coming.recovery == recovery
+                    && coming.bytes == header.bytes as usize
+            });
         if !shape_is_sound {
             return Ok(None);
         }

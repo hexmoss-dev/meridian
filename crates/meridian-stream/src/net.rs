@@ -310,10 +310,14 @@ fn send_marked(
     message.msg_control = control.as_mut_ptr().cast();
     // SAFETY: CMSG_SPACE only works out a length.
     message.msg_controllen = unsafe { libc::CMSG_SPACE(size_of::<libc::c_int>() as u32) } as _;
-    // SAFETY: the control buffer holds one message of an int, as set above;
+    // SAFETY: `message.msg_control` and `msg_controllen` hold one control message.
+    let header = unsafe { libc::CMSG_FIRSTHDR(&raw const message) };
+    if header.is_null() {
+        return Err(io::Error::other("control header missing"));
+    }
+    // SAFETY: `header` is non-null and within `control` sized via CMSG_SPACE;
     // the int is copied in as bytes, the data needing no alignment.
     unsafe {
-        let header = libc::CMSG_FIRSTHDR(&raw const message);
         (*header).cmsg_level = level;
         (*header).cmsg_type = kind;
         (*header).cmsg_len = libc::CMSG_LEN(size_of::<libc::c_int>() as u32) as _;
@@ -397,17 +401,46 @@ fn receive_with_flags(
     let now = Instant::now();
     let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
     let mut came = now;
+    if let Some(stamp) = timestamp_from_cmsg(&message) {
+        let stamped = Duration::new(
+            u64::try_from(stamp.tv_sec).unwrap_or(0),
+            u32::try_from(stamp.tv_nsec).unwrap_or(0),
+        );
+        // The stamp is on the wall clock: how long ago it was is taken
+        // from it now, and from the monotonic clock. Set back meanwhile,
+        // the wall clock gives none.
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        came = now.checked_sub(wall.saturating_sub(stamped)).unwrap_or(now);
+    }
+    Ok((read, address_of(&address)?, came))
+}
+
+fn timestamp_from_cmsg(message: &libc::msghdr) -> Option<libc::timespec> {
+    if (message.msg_flags & libc::MSG_CTRUNC) != 0 {
+        return None;
+    }
+    // SAFETY: CMSG_LEN computes header and payload length only.
+    let min_len = unsafe { libc::CMSG_LEN(size_of::<libc::timespec>() as u32) };
+    let mut found = None;
     // SAFETY: the control messages are walked within what recvmsg filled.
-    let mut header = unsafe { libc::CMSG_FIRSTHDR(&raw const message) };
+    let mut header = unsafe { libc::CMSG_FIRSTHDR(&raw const *message) };
     while !header.is_null() {
         // SAFETY: a header CMSG_FIRSTHDR or CMSG_NXTHDR gave is within the
         // control buffer.
-        let (level, kind) = unsafe { ((*header).cmsg_level, (*header).cmsg_type) };
-        if level == libc::SOL_SOCKET && kind == libc::SCM_TIMESTAMPNS {
-            // SAFETY: as above.
+        let (level, kind, len) = unsafe {
+            (
+                (*header).cmsg_level,
+                (*header).cmsg_type,
+                (*header).cmsg_len,
+            )
+        };
+        if level == libc::SOL_SOCKET && kind == libc::SCM_TIMESTAMPNS && len >= min_len as _ {
+            // SAFETY: all-zero is a valid timespec.
             let mut stamp: libc::timespec = unsafe { std::mem::zeroed() };
-            // SAFETY: a timestamp's data is a timespec, copied out as bytes
-            // as it may sit unaligned.
+            // SAFETY: `len >= CMSG_LEN(size_of::<timespec>())` guarantees a full
+            // timespec payload is present, copied out as unaligned bytes.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     libc::CMSG_DATA(header),
@@ -415,22 +448,12 @@ fn receive_with_flags(
                     size_of::<libc::timespec>(),
                 );
             }
-            let stamped = Duration::new(
-                u64::try_from(stamp.tv_sec).unwrap_or(0),
-                u32::try_from(stamp.tv_nsec).unwrap_or(0),
-            );
-            // The stamp is on the wall clock: how long ago it was is taken
-            // from it now, and from the monotonic clock. Set back meanwhile,
-            // the wall clock gives none.
-            let wall = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default();
-            came = now.checked_sub(wall.saturating_sub(stamped)).unwrap_or(now);
+            found = Some(stamp);
         }
         // SAFETY: as above.
-        header = unsafe { libc::CMSG_NXTHDR(&raw const message, header) };
+        header = unsafe { libc::CMSG_NXTHDR(&raw const *message, header) };
     }
-    Ok((read, address_of(&address)?, came))
+    found
 }
 
 fn address_of(address: &libc::sockaddr_storage) -> io::Result<SocketAddr> {

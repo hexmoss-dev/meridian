@@ -149,3 +149,20 @@ fn a_cut_datagram_is_refused() {
         None
     );
 }
+
+#[test]
+fn sequence_number_overflow_is_refused_without_panicking() {
+    let mut datagram = Vec::with_capacity(HEADER + 2 * EVENT);
+    datagram.push(INPUT);
+    datagram.extend_from_slice(&u32::MAX.to_le_bytes());
+    datagram.push(2);
+    datagram.extend_from_slice(&0_u64.to_le_bytes());
+    for _ in 0..2 {
+        let (kind, a, b, c) = Input::LetGo.parts();
+        datagram.push(kind);
+        datagram.extend_from_slice(&a.to_le_bytes());
+        datagram.extend_from_slice(&b.to_le_bytes());
+        datagram.extend_from_slice(&c.to_le_bytes());
+    }
+    assert_eq!(Receiving::default().take(&datagram), None);
+}
