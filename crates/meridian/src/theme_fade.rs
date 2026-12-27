@@ -197,6 +197,7 @@ impl State {
             Some(fade) if fade.holding(now) => fade.pictures,
             fade => {
                 self.shell.keep_silent(fade);
+                self.prune_dead_style_silent();
                 self.picture_outputs(now)
             }
         };
@@ -249,8 +250,15 @@ impl State {
         self.shell.style_silent.retain(|silent| silent != client);
     }
 
+    pub(crate) fn prune_dead_style_silent(&mut self) {
+        let handle = self.display.backend_handle();
+        self.shell
+            .prune_style_silent(|id| handle.get_client_data(id.clone()).is_ok());
+    }
+
     /// The clients of what is in sight and not known to ignore the style.
-    fn clients_in_sight(&self) -> Vec<ClientId> {
+    fn clients_in_sight(&mut self) -> Vec<ClientId> {
+        self.prune_dead_style_silent();
         let windows = self
             .shell
             .windows

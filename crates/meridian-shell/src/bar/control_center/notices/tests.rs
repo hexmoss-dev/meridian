@@ -48,3 +48,29 @@ fn going_retains_throw_velocity() {
     assert_eq!(going.toward, 1.0);
     assert_eq!(going.velocity, 850.0);
 }
+
+#[test]
+fn expanded_notice_groups_prune_on_dismiss_and_clear_on_clear_all() {
+    let mut notices = Notices::default();
+    notices.expanded.insert("Mail".to_owned());
+    notices.expanded.insert("Chat".to_owned());
+    notices.expanded.insert("GoneApp".to_owned());
+
+    let remaining = vec![
+        ("Mail".to_owned(), vec![1u32, 2]),
+        ("Chat".to_owned(), vec![3u32]),
+    ];
+    notices.prune_expanded(&remaining);
+    assert!(notices.expanded.contains("Mail"));
+    assert!(
+        !notices.expanded.contains("Chat"),
+        "single-item group has no expand toggle and must be pruned"
+    );
+    assert!(
+        !notices.expanded.contains("GoneApp"),
+        "dismissed app must be pruned from expanded set"
+    );
+
+    notices.clear_expanded();
+    assert_eq!(notices.expanded.len(), 0);
+}

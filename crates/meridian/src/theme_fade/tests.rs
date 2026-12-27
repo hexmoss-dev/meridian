@@ -95,3 +95,86 @@ fn only_what_apps_draw_differently_fades() {
         }
     ));
 }
+
+#[test]
+fn style_silent_deduplicates_caps_and_prunes_disconnected_clients() {
+    use std::{os::unix::net::UnixStream, sync::Arc};
+
+    use wayland_server::backend::{ClientData, DisconnectReason};
+
+    use crate::state::MAX_STYLE_SILENT;
+
+    struct DummyClient;
+    impl ClientData for DummyClient {
+        fn initialized(&self, _: ClientId) {}
+        fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+    }
+
+    let (mut event_loop, mut state, _output) = crate::state::tests::headless_state();
+    let mut peers = Vec::new();
+    let mut clients = Vec::new();
+    let mut ids = Vec::new();
+    for _ in 0..(MAX_STYLE_SILENT + 20) {
+        let (server, peer) = UnixStream::pair().expect("socket pair");
+        let client = state
+            .display
+            .insert_client(server, Arc::new(DummyClient))
+            .expect("insert client");
+        ids.push(client.id());
+        clients.push(client);
+        peers.push(peer);
+    }
+
+    // Add duplicate entries and exceed MAX_STYLE_SILENT.
+    let now = Instant::now();
+    let mut awaited = ids.clone();
+    awaited.push(ids[0].clone());
+    awaited.push(ids[1].clone());
+    let fade = ThemeFade::held(Vec::new(), awaited, HOLD, 1.0, now);
+    state.shell.keep_silent(Some(fade));
+    assert_eq!(state.shell.style_silent.len(), MAX_STYLE_SILENT);
+
+    // Repeating keep_silent with existing IDs must not create duplicates.
+    let repeat = ThemeFade::held(
+        Vec::new(),
+        vec![state.shell.style_silent[0].clone()],
+        HOLD,
+        1.0,
+        now,
+    );
+    state.shell.keep_silent(Some(repeat));
+    assert_eq!(state.shell.style_silent.len(), MAX_STYLE_SILENT);
+
+    // Disconnecting a client causes clients_in_sight / prune_dead_style_silent to drop it.
+    let doomed_idx = ids.len() - 1;
+    let doomed_id = ids[doomed_idx].clone();
+    let survivor_id = ids[doomed_idx - 1].clone();
+    assert!(state.shell.style_silent.contains(&doomed_id));
+    assert!(state.shell.style_silent.contains(&survivor_id));
+
+    clients[doomed_idx].kill(
+        &state.display,
+        wayland_server::backend::protocol::ProtocolError {
+            code: 0,
+            object_id: 1,
+            object_interface: "wl_display".to_owned(),
+            message: "disconnect".to_owned(),
+        },
+    );
+    drop(peers.pop());
+    let _ = state.display.flush_clients();
+    event_loop
+        .dispatch(Some(Duration::from_millis(10)), &mut state)
+        .expect("dispatch disconnect");
+    let _ = state.clients_in_sight();
+
+    assert!(
+        !state.shell.style_silent.contains(&doomed_id),
+        "disconnected client must be pruned from style_silent"
+    );
+    assert!(
+        state.shell.style_silent.contains(&survivor_id),
+        "live silent client must remain in style_silent"
+    );
+    drop(peers);
+}

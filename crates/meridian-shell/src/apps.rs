@@ -6,7 +6,7 @@ mod defaults;
 use meridian_locale::tr;
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::OsStr,
     fs,
     os::{fd::AsFd, unix::ffi::OsStrExt},
@@ -112,6 +112,7 @@ pub struct Apps {
     readable: RefCell<Option<meridian_loop::Source>>,
     defaults_watch: RefCell<Option<meridian_loop::Task>>,
     found: RefCell<HashMap<String, Option<DesktopEntry>>>,
+    missing_order: RefCell<VecDeque<String>>,
     listeners: RefCell<Vec<Listener>>,
     next_listener: Cell<u64>,
     reading: Cell<bool>,
@@ -132,6 +133,9 @@ const RELOAD_SETTLE: Duration = Duration::from_millis(350);
 // Upper bound on coalescing continuous bursts so newly installed apps
 // still appear during long package transactions.
 const RELOAD_MAX_WAIT: Duration = Duration::from_millis(1500);
+// Caps cached negative app_id lookups so ephemeral or mutating window IDs
+// cannot grow memory without bound while preserving installed-app hits.
+const MAX_MISSING_APP_IDS: usize = 256;
 
 impl Apps {
     pub fn new() -> Rc<Self> {
@@ -212,6 +216,7 @@ impl Apps {
             readable: RefCell::default(),
             defaults_watch: RefCell::default(),
             found: RefCell::default(),
+            missing_order: RefCell::default(),
             listeners: RefCell::default(),
             next_listener: Cell::new(0),
             reading: Cell::new(false),
@@ -328,7 +333,7 @@ impl Apps {
                     apps.reading.set(false);
                     apps.again.set(false);
                     apps.eager.set(false);
-                    apps.found.borrow_mut().clear();
+                    apps.clear_cache();
                     apps.sync_settling();
                 }
                 return;
@@ -353,7 +358,7 @@ impl Apps {
             let settling = apps.settling();
             if !entries_unchanged {
                 INSTALLED.set(Some(entries.into()));
-                apps.found.borrow_mut().clear();
+                apps.clear_cache();
             }
             apps.sync_settling();
             if unchanged && (!apps.notified_while_settling.get() || settling) {
@@ -384,6 +389,11 @@ impl Apps {
         self.listeners.borrow_mut().retain(|(kept, _)| *kept != id);
     }
 
+    fn clear_cache(&self) {
+        self.found.borrow_mut().clear();
+        self.missing_order.borrow_mut().clear();
+    }
+
     pub fn for_app_id(&self, app_id: &str) -> Option<DesktopEntry> {
         if let Some(found) = self.found.borrow().get(app_id) {
             return found.clone();
@@ -393,11 +403,20 @@ impl Apps {
         // removed too.
         if let Some(app) = &found {
             meridian_apps::keep(app_id, app);
-        }
-        if found.is_some() || !self.settling() {
             self.found
                 .borrow_mut()
-                .insert(app_id.to_owned(), found.clone());
+                .insert(app_id.to_owned(), Some(app.clone()));
+        } else if !self.settling() {
+            let mut cache = self.found.borrow_mut();
+            let mut order = self.missing_order.borrow_mut();
+            while order.len() >= MAX_MISSING_APP_IDS {
+                if let Some(evicted) = order.pop_front() {
+                    cache.remove(&evicted);
+                }
+            }
+            let owned = app_id.to_owned();
+            order.push_back(owned.clone());
+            cache.insert(owned, None);
         }
         found
     }
