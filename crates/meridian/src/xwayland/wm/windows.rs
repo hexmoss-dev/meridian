@@ -27,6 +27,7 @@ use super::{
 
 const WITHDRAWN: u32 = 0;
 const NORMAL: u32 = 1;
+const ICONIC: u32 = 3;
 const REMOVE: u32 = 0;
 const ADD: u32 = 1;
 const TOGGLE: u32 = 2;
@@ -51,6 +52,7 @@ pub struct Windows {
     frames: HashMap<XWindow, XWindow>,
     listed: Vec<XWindow>,
     stacking: Vec<XWindow>,
+    top: Option<XWindow>,
     pub(super) focused: Option<XWindow>,
     colormaps: HashMap<Visualid, u32>,
 }
@@ -217,6 +219,7 @@ impl Wm {
             return Ok(());
         }
         if let Some(&window) = self.windows.frames.get(&event.window) {
+            self.windows.top = Some(event.window);
             if !self.windows.listed.contains(&window) {
                 self.windows.listed.push(window);
                 self.windows.stacking.push(window);
@@ -228,6 +231,7 @@ impl Wm {
             && let Some(client) = self.windows.clients.get_mut(&event.window)
         {
             client.override_redirect = true;
+            self.windows.top = Some(event.window);
             self.tell(WmEvent::OverrideMapped(event.window));
         }
         Ok(())
@@ -294,6 +298,13 @@ impl Wm {
         };
         let Some(frame) = client.frame else {
             if client.override_redirect && event == root {
+                if self.windows.top == Some(window) {
+                    self.windows.top = None;
+                }
+                if self.windows.focused == Some(window) {
+                    self.windows.focused = None;
+                    self.set_active(x11rb::NONE)?;
+                }
                 self.tell(WmEvent::Unmapped(window));
             }
             return Ok(());
@@ -306,12 +317,19 @@ impl Wm {
         self.windows.frames.remove(&frame);
         self.windows.listed.retain(|&listed| listed != window);
         self.windows.stacking.retain(|&stacked| stacked != window);
-        if self.windows.focused == Some(window) {
+        if self.windows.top == Some(frame) {
+            self.windows.top = None;
+        }
+        let was_focused = self.windows.focused == Some(window);
+        if was_focused {
             self.windows.focused = None;
         }
         let atoms = self.atoms;
         let unframed = self.grabbed(|wm| {
             wm.write_lists()?;
+            if was_focused {
+                wm.set_active(x11rb::NONE)?;
+            }
             let reparented = wm.conn.reparent_window(
                 window,
                 root,
@@ -349,11 +367,17 @@ impl Wm {
             self.windows.frames.remove(&frame);
             self.windows.listed.retain(|&listed| listed != window);
             self.windows.stacking.retain(|&stacked| stacked != window);
+            if self.windows.top == Some(frame) {
+                self.windows.top = None;
+            }
             self.write_lists()?;
             self.conn.destroy_window(frame)?;
+        } else if self.windows.top == Some(window) {
+            self.windows.top = None;
         }
         if self.windows.focused == Some(window) {
             self.windows.focused = None;
+            self.set_active(x11rb::NONE)?;
         }
         self.tell(WmEvent::Destroyed(window));
         Ok(())
@@ -407,7 +431,6 @@ impl Wm {
                 self.tell(WmEvent::SurfaceSerial { window, serial });
             }
             kind if kind == atoms.WM_CHANGE_STATE => {
-                const ICONIC: u32 = 3;
                 if data[0] == ICONIC {
                     self.tell(WmEvent::Minimize(window));
                 }
@@ -578,6 +601,7 @@ impl Wm {
         let Some(client) = self.windows.clients.get_mut(&window) else {
             return Ok(());
         };
+        let framed = client.frame.is_some();
         let had = client.net_state.clone();
         client
             .net_state
@@ -596,6 +620,20 @@ impl Wm {
                 &client.net_state,
             )?;
         }
+        if framed && mask.contains(States::HIDDEN) {
+            let wm_state = if states.contains(States::HIDDEN) {
+                ICONIC
+            } else {
+                NORMAL
+            };
+            self.conn.change_property32(
+                PropMode::REPLACE,
+                window,
+                self.atoms.WM_STATE,
+                self.atoms.WM_STATE,
+                &[wm_state, x11rb::NONE],
+            )?;
+        }
         Ok(())
     }
 
@@ -605,22 +643,28 @@ impl Wm {
             Some((window, client.focusing))
         });
         let Some((window, focusing)) = found else {
-            if self.windows.focused.take().is_some() {
-                self.conn
-                    .set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME)?;
-            }
+            self.windows.focused = None;
+            let timestamp = self.server_time()?;
+            self.conn
+                .set_input_focus(InputFocus::NONE, x11rb::NONE, timestamp)?;
+            self.set_active(x11rb::NONE)?;
             return Ok(());
+        };
+        let timestamp = if focusing.input || focusing.take_focus {
+            self.server_time()?
+        } else {
+            x11rb::CURRENT_TIME
         };
         if focusing.input {
             self.conn
-                .set_input_focus(InputFocus::NONE, window, x11rb::CURRENT_TIME)?;
+                .set_input_focus(InputFocus::NONE, window, timestamp)?;
         }
         if focusing.take_focus {
             let event = ClientMessageEvent::new(
                 32,
                 window,
                 self.atoms.WM_PROTOCOLS,
-                [self.atoms.WM_TAKE_FOCUS, x11rb::CURRENT_TIME, 0, 0, 0],
+                [self.atoms.WM_TAKE_FOCUS, timestamp, 0, 0, 0],
             );
             self.conn
                 .send_event(false, window, EventMask::NO_EVENT, event)?;
@@ -630,30 +674,30 @@ impl Wm {
     }
 
     fn raise(&mut self, window: XWindow) -> Handled {
-        if self.windows.stacking.last() == Some(&window) {
-            return Ok(());
-        }
-        let Some(frame) = self
-            .windows
-            .clients
-            .get(&window)
-            .and_then(|client| client.frame)
-        else {
+        let Some(client) = self.windows.clients.get(&window) else {
             return Ok(());
         };
+        let frame = client.frame;
+        let target = frame.unwrap_or(window);
+        if self.windows.top == Some(target) {
+            return Ok(());
+        }
         self.conn.configure_window(
-            frame,
+            target,
             &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
         )?;
-        self.windows.stacking.retain(|&stacked| stacked != window);
-        self.windows.stacking.push(window);
-        self.conn.change_property32(
-            PropMode::REPLACE,
-            self.root(),
-            self.atoms._NET_CLIENT_LIST_STACKING,
-            AtomEnum::WINDOW,
-            &self.windows.stacking,
-        )?;
+        self.windows.top = Some(target);
+        if frame.is_some() && self.windows.stacking.last() != Some(&window) {
+            self.windows.stacking.retain(|&stacked| stacked != window);
+            self.windows.stacking.push(window);
+            self.conn.change_property32(
+                PropMode::REPLACE,
+                self.root(),
+                self.atoms._NET_CLIENT_LIST_STACKING,
+                AtomEnum::WINDOW,
+                &self.windows.stacking,
+            )?;
+        }
         Ok(())
     }
 
