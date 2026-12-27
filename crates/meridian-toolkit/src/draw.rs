@@ -230,6 +230,15 @@ const PULSE_DIMS: f32 = 0.7;
 const PULSE_SECONDS: f32 = 1.4;
 
 const INSENSITIVE: f32 = 0.5;
+pub(crate) const REVEAL_TOUCH_REST: f32 = 0.55;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum HoverReveal {
+    Hidden,
+    TouchRest,
+    #[default]
+    Shown,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Leaving {
@@ -291,6 +300,7 @@ pub(crate) struct DrawMode {
     pub(crate) snap_color: bool,
     pub(crate) recolor_all: bool,
     pub(crate) corner_morph: Option<Spring>,
+    pub(crate) touch_reveal: bool,
 }
 
 pub(crate) struct Drawing<'a> {

@@ -190,7 +190,7 @@ pub(crate) struct Sent {
     pub(crate) sunk: bool,
     pub(crate) held: bool,
     pub(crate) insensitive: bool,
-    pub(crate) hover_revealed: bool,
+    pub(crate) hover_reveal: crate::draw::HoverReveal,
     pub(crate) picture_loaded: bool,
     pub(crate) stack_shown: Option<usize>,
     pub(crate) stack_slide_dir: f32,

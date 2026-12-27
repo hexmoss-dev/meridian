@@ -5,7 +5,7 @@ use super::super::{TabItem, tab_bar, tab_bar_items};
 use super::{find_close, find_key, find_tabs, send_move, send_tap, sent_opacity};
 use crate::{
     Context, MenuItem, Role, Widget, WidgetLayout, access,
-    draw::{Ids, drawn, drawn_with},
+    draw::{DrawMode, Ids, REVEAL_TOUCH_REST, drawn, drawn_with, drawn_with_mode},
     input::{Fingers, Frame, Secondary, middle, secondary},
     navigation::CAPSULE,
     seat::Input,
@@ -136,9 +136,9 @@ fn inactive_tab_close_button_is_hidden_until_hovered_and_ignores_unhovered_press
     let mut fingers = Fingers::default();
     let now = std::time::Instant::now();
     assert_eq!(
-        send_tap(&mut fingers, &mut root, Finger::Touch(1), close_pt, now),
+        send_tap(&mut fingers, &mut root, Finger::Pointer, close_pt, now),
         [1],
-        "unhovered tap over inactive close button must activate tab instead of closing"
+        "unhovered pointer click over inactive close button must activate tab instead of closing"
     );
 
     send_move(&mut fingers, &mut root, label_pt, now);
@@ -165,6 +165,81 @@ fn inactive_tab_close_button_is_hidden_until_hovered_and_ignores_unhovered_press
         [11],
         "clicking revealed close button on hovered inactive tab must close it"
     );
+}
+
+#[test]
+fn inactive_tab_close_button_shows_subtle_rest_opacity_and_closes_on_direct_touch() {
+    let bar: View<usize> = tab_bar_items(
+        [TabItem::new("Active"), TabItem::new("Inactive")],
+        0,
+        |i| i,
+        |i| 10 + i,
+    )
+    .into();
+    let mut root = drawn(bar, 500.0, 50.0);
+
+    let mut tabs = Vec::new();
+    find_tabs(&root, Frame::SURFACE, &mut tabs);
+    let (inactive_close_frame, inactive_close) =
+        find_close(tabs[1].1, tabs[1].0).expect("inactive close");
+    let close_pt = (
+        inactive_close_frame.x + inactive_close.place.width / 2.0,
+        inactive_close_frame.y + inactive_close.place.height / 2.0,
+    );
+
+    let mut fingers = Fingers::default();
+    let now = std::time::Instant::now();
+    assert!(!fingers.touch_active());
+    assert_eq!(
+        send_tap(&mut fingers, &mut root, Finger::Touch(1), close_pt, now),
+        [11],
+        "direct touch tap on inactive close button must close the tab"
+    );
+    assert!(fingers.touch_active());
+
+    let mut typesetter = Typesetter::default();
+    let mut ids = Ids::default();
+    let mut edits = Vec::new();
+    drawn_with_mode(
+        &mut root,
+        &mut typesetter,
+        &mut ids,
+        &mut edits,
+        DrawMode {
+            touch_reveal: true,
+            ..DrawMode::default()
+        },
+        false,
+    );
+    let mut tabs = Vec::new();
+    find_tabs(&root, Frame::SURFACE, &mut tabs);
+    let (_, active_close) = find_close(tabs[0].1, tabs[0].0).expect("active close");
+    let (_, touch_rest_close) = find_close(tabs[1].1, tabs[1].0).expect("inactive close");
+    assert!((sent_opacity(active_close) - 1.0).abs() < f32::EPSILON);
+    assert!(
+        (sent_opacity(touch_rest_close) - REVEAL_TOUCH_REST).abs() < f32::EPSILON,
+        "expected subtle rest opacity {REVEAL_TOUCH_REST}, got {}",
+        sent_opacity(touch_rest_close)
+    );
+
+    send_move(&mut fingers, &mut root, (0.0, 0.0), now);
+    assert!(!fingers.touch_active());
+    edits.clear();
+    drawn_with_mode(
+        &mut root,
+        &mut typesetter,
+        &mut ids,
+        &mut edits,
+        DrawMode {
+            touch_reveal: false,
+            ..DrawMode::default()
+        },
+        false,
+    );
+    let mut tabs = Vec::new();
+    find_tabs(&root, Frame::SURFACE, &mut tabs);
+    let (_, pointer_hidden_close) = find_close(tabs[1].1, tabs[1].0).expect("inactive close");
+    assert!(sent_opacity(pointer_hidden_close).abs() < f32::EPSILON);
 }
 
 #[test]

@@ -1,24 +1,18 @@
 mod children;
 mod transitions;
 
-use meridian_canvas::{Channel, Color, Edit, NodeData, NodeId, Rect};
+use meridian_canvas::{Channel, Edit, NodeData, NodeId, Rect};
 use meridian_motion::Spring;
 
 use self::transitions::{child_parent_fade, child_sticky_top, fade_zoomed, update_settled_cookies};
 use super::{
-    CHANNELS, Drawing, Fade, ParentFade, SNAP_LAYOUT_CHANNELS, SUNK_CHANNELS, animate,
-    look::{DrawnFrom, effective_turn, group_of, posed, steady, touched, transition_settled},
+    CHANNELS, Drawing, Fade, HoverReveal, ParentFade, SNAP_LAYOUT_CHANNELS, SUNK_CHANNELS, animate,
+    look::{
+        DrawnFrom, InheritedLook, effective_turn, group_of, posed, steady, touched,
+        transition_settled,
+    },
 };
 use crate::tree::Node;
-
-#[derive(Clone, Copy)]
-struct InheritedLook {
-    foreground: Color,
-    link: Color,
-    recolor: Option<Spring>,
-    held: bool,
-    hover_revealed: bool,
-}
 
 struct GroupPose {
     group: NodeId,
@@ -44,12 +38,14 @@ impl Drawing<'_> {
         let (group, _) = node.sent.group.as_ref()?;
         let current = DrawnFrom::of(
             node,
-            self.foreground,
-            self.link,
-            self.recolor,
-            self.held,
-            self.hover_revealed,
-            snaps_spatial,
+            InheritedLook {
+                foreground: self.foreground,
+                link: self.link,
+                recolor: self.recolor,
+                held: self.held,
+                hover_revealed: self.hover_revealed,
+            },
+            self.mode,
         );
         if node.sent.subtree_clean
             && self.transition.is_none()
@@ -127,17 +123,7 @@ impl Drawing<'_> {
             && self.parent_fade.is_none()
             && steady(node)
             && node.departing.is_empty();
-        node.sent.drawn_from = steady_own.then(|| {
-            DrawnFrom::of(
-                node,
-                inherited.foreground,
-                inherited.link,
-                inherited.recolor,
-                inherited.held,
-                inherited.hover_revealed,
-                self.mode.pace.snaps_spatial(),
-            )
-        });
+        node.sent.drawn_from = steady_own.then(|| DrawnFrom::of(node, inherited, self.mode));
         node.sent.subtree_clean = steady_own
             && self.transition.is_none()
             && transition_settled(node)
@@ -180,11 +166,18 @@ impl Drawing<'_> {
             width: node.place.width,
             height: node.place.height,
         };
-        let hover_shown = !node.look.reveal_on_hover
+        let hover_reveal = if !node.look.reveal_on_hover
             || saved.hover_revealed
             || touch.hovered
             || touch.pressed
-            || touch.focused;
+            || touch.focused
+        {
+            HoverReveal::Shown
+        } else if self.mode.touch_reveal {
+            HoverReveal::TouchRest
+        } else {
+            HoverReveal::Hidden
+        };
         // Disarm or cancel lens flight before computing the group's scale and
         // translation so pose_node_group and the debug afresh check agree.
         if node.sent.lens_flight != crate::lens::LensFlight::Idle
@@ -196,7 +189,7 @@ impl Drawing<'_> {
         {
             node.sent.lens_flight = crate::lens::LensFlight::Idle;
         }
-        let pose = self.pose_node_group(node, whole, fade, drawn, hover_shown, spring);
+        let pose = self.pose_node_group(node, whole, fade, drawn, hover_reveal, spring);
         let (children, children_faded) = self.emit_node_children(
             node,
             whole,
@@ -225,7 +218,7 @@ impl Drawing<'_> {
         whole: Rect,
         fade: Option<Fade>,
         drawn: bool,
-        hover_shown: bool,
+        hover_reveal: HoverReveal,
         spring: Option<Spring>,
     ) -> GroupPose {
         let turn = effective_turn(node);
@@ -234,7 +227,7 @@ impl Drawing<'_> {
             node,
             whole,
             keep_pivot,
-            hover_shown,
+            hover_reveal,
             self.mode.pace.snaps_spatial(),
         );
         if turn != 0.0 {
@@ -253,7 +246,7 @@ impl Drawing<'_> {
             .as_ref()
             .and_then(|(_, sent)| sent.channel(Channel::Translation))
             != Some(translation);
-        let group = self.send_group_pose(node, group, spring, drawn, hover_shown, arrival_cookies);
+        let group = self.send_group_pose(node, group, spring, drawn, hover_reveal, arrival_cookies);
         self.go_on(node, translation, moved);
         self.pulse(node, opacity);
         node.sent.leap = node.look.leap;
@@ -355,7 +348,7 @@ impl Drawing<'_> {
         group: NodeData,
         spring: Option<Spring>,
         drawn: bool,
-        hover_shown: bool,
+        hover_reveal: HoverReveal,
         mut arrival_cookies: Vec<(Channel, u32)>,
     ) -> NodeId {
         // Only sinking and held-scale changes glide, not moving elsewhere.
@@ -366,7 +359,7 @@ impl Drawing<'_> {
             spring.is_none() && drawn && (node.sent.sunk != sunk || node.sent.held != held);
         let toggling_enabled = spring.is_none() && drawn && node.sent.insensitive != insensitive;
         let toggling_hover_reveal =
-            spring.is_none() && drawn && node.sent.hover_revealed != hover_shown;
+            spring.is_none() && drawn && node.sent.hover_reveal != hover_reveal;
         let ending_phased_pulse = spring.is_none()
             && drawn
             && node.sent.pulse.is_some_and(|(_, phase)| phase.is_some())
@@ -374,7 +367,7 @@ impl Drawing<'_> {
         node.sent.sunk = sunk;
         node.sent.held = held;
         node.sent.insensitive = insensitive;
-        node.sent.hover_revealed = hover_shown;
+        node.sent.hover_reveal = hover_reveal;
         let opacity_glide = ending_phased_pulse || toggling_enabled || toggling_hover_reveal;
         if sinking && opacity_glide {
             let channels: &[Channel] = if self.mode.snap_layout {

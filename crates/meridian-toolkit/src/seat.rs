@@ -230,6 +230,10 @@ fn release_touch(heard: &mut Heard, gone: &WlTouch) {
 
 pub(crate) fn release_seat(heard: &mut Heard, seat: &WlSeat) {
     let seat_id = seat.id();
+    let had_pointer = !heard.pointers.is_empty();
+    if heard.pointers.remove(&seat_id) && had_pointer && heard.pointers.is_empty() {
+        heard.changed = true;
+    }
     let had_touchscreen = !heard.touchscreens.is_empty();
     if heard.touchscreens.remove(&seat_id) && had_touchscreen && heard.touchscreens.is_empty() {
         heard.touchscreen_changed = true;
@@ -303,6 +307,15 @@ impl Dispatch<WlSeat, Mutex<Devices>> for Heard {
         };
         let mut devices = devices.lock().unwrap_or_else(PoisonError::into_inner);
         let pointer = capabilities.contains(Capability::Pointer);
+        let had_pointer = !heard.pointers.is_empty();
+        if pointer {
+            heard.pointers.insert(seat.id());
+        } else {
+            heard.pointers.remove(&seat.id());
+        }
+        if had_pointer == heard.pointers.is_empty() {
+            heard.changed = true;
+        }
         if pointer && devices.pointer.is_none() {
             let pointing = Pointing::for_seat(seat.clone());
             let made = seat.get_pointer(handle, Mutex::new(pointing));
