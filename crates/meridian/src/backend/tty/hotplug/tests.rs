@@ -233,3 +233,104 @@ fn replace_modes_prunes_removed_modes_and_keeps_current_mode_coherent() {
     assert_eq!(output.preferred_mode(), Some(mode_1080));
     assert_eq!(output.current_mode(), Some(mode_1080));
 }
+
+#[test]
+fn edid_dropping_or_updating_hdr_retargets_metadata_and_sdr_lut() {
+    use std::num::NonZeroU32;
+
+    use meridian_kms::{
+        self as kms,
+        drm::control::{crtc, property},
+    };
+
+    use super::{ColorState, ScreenHdr, apply_edid_hdr, signal};
+    use crate::{
+        backend::tty::screen::Signal, color::Description, night_light, render::target::Target,
+    };
+
+    let crtc = kms::Crtc {
+        handle: crtc::Handle::from(NonZeroU32::new(1).expect("non-zero handle")),
+        index: 0,
+        mode: None,
+        framebuffer: None,
+        gamma_length: 256,
+        props: kms::Props::from(vec![kms::Prop {
+            name: "GAMMA_LUT".to_owned(),
+            handle: property::Handle::from(NonZeroU32::new(1).expect("non-zero handle")),
+            value: 0,
+            kind: property::ValueType::Blob,
+            mutable: true,
+        }]),
+    };
+    let info = signal::sample_hdr_info();
+    let mut hdr = Some(ScreenHdr {
+        info,
+        peak: None,
+        on: true,
+        picture: 1.0,
+    });
+    let mut target = Target::of(Description::hdr(info.black, info.peak, 203.0));
+    let mut wanted = Signal {
+        colorspace: Some(9),
+        metadata: Some(signal::metadata(&info, None)),
+        lut: signal::pq_lut(&crtc, (info.black, info.peak), [1.0; 3]),
+        ..Signal::default()
+    };
+
+    // Updating EDID peak while HDR is active recomputes metadata, target, and PQ LUT.
+    let mut updated_info = info;
+    updated_info.peak = info.peak + 200.0;
+    let (hdr_changed, forget) = apply_edid_hdr(
+        &mut ColorState {
+            ten_bit: Some(true),
+            hdr: &mut hdr,
+            target: &mut target,
+            wanted: &mut wanted,
+            crtc: &crtc,
+            gamma: None,
+        },
+        Some(updated_info),
+        true,
+        203.0,
+        f64::from(night_light::NEUTRAL),
+        |on| Some(if on { 9 } else { 0 }),
+    );
+    assert!(hdr_changed);
+    assert!(forget);
+    assert_eq!(
+        target,
+        Target::of(Description::hdr(
+            updated_info.black,
+            updated_info.peak,
+            203.0
+        ))
+    );
+    assert_eq!(wanted.metadata, Some(signal::metadata(&updated_info, None)));
+
+    // Dropping HDR from EDID resets target to SDR, clears HDR signal, and restores warm SDR LUT.
+    let (hdr_changed, forget) = apply_edid_hdr(
+        &mut ColorState {
+            ten_bit: Some(true),
+            hdr: &mut hdr,
+            target: &mut target,
+            wanted: &mut wanted,
+            crtc: &crtc,
+            gamma: None,
+        },
+        None,
+        true,
+        203.0,
+        3500.0,
+        |on| Some(if on { 9 } else { 0 }),
+    );
+    assert!(hdr_changed);
+    assert!(forget);
+    assert!(hdr.is_none());
+    assert_eq!(target, Target::SDR);
+    assert_eq!(wanted.colorspace, Some(0));
+    assert_eq!(wanted.metadata, None);
+    assert_eq!(
+        wanted.lut,
+        Some(signal::ramps_lut(&night_light::ramps(3500.0, 256)))
+    );
+}

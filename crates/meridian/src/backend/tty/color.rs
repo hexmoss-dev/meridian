@@ -313,6 +313,69 @@ pub(super) fn adopt(screen: &mut Screen, sdr_white: f64, warmth: f64) {
     shade(screen, warmth);
 }
 
+pub(super) struct ColorState<'a> {
+    pub(super) ten_bit: Option<bool>,
+    pub(super) hdr: &'a mut Option<ScreenHdr>,
+    pub(super) target: &'a mut Target,
+    pub(super) wanted: &'a mut Signal,
+    pub(super) crtc: &'a kms::Crtc,
+    pub(super) gamma: Option<&'a Ramps>,
+}
+
+/// Reapplies the screen's own HDR and warmth state after another session or
+/// sleep touched the CRTC, preserving active HDR when the link still runs at
+/// 10 bits and resetting SDR colorspace, metadata, target, and LUT otherwise.
+pub(super) fn reapply(screen: &mut Screen, sdr_white: f64, warmth: f64) {
+    let signalled = signal::signalled(&screen.connector);
+    let target_changed = reapply_color_state(
+        &mut ColorState {
+            ten_bit: screen.ten_bit,
+            hdr: &mut screen.hdr,
+            target: &mut screen.target,
+            wanted: &mut screen.wanted,
+            crtc: &screen.crtc,
+            gamma: screen.gamma.as_ref(),
+        },
+        signalled,
+        sdr_white,
+        warmth,
+        |on| signal::colorspace(&screen.connector, on),
+    );
+    if target_changed {
+        screen.forget_contents();
+    }
+}
+
+pub(super) fn reapply_color_state(
+    screen: &mut ColorState<'_>,
+    signalled: bool,
+    sdr_white: f64,
+    warmth: f64,
+    colorspace: impl FnOnce(bool) -> Option<u64>,
+) -> bool {
+    let hdr_on = if let Some(active) = screen.hdr.as_mut() {
+        active.on &= screen.ten_bit == Some(true);
+        active.on
+    } else {
+        false
+    };
+    if signalled || hdr_on || screen.wanted.colorspace.is_some() || screen.wanted.metadata.is_some()
+    {
+        set_hdr_signal(screen.hdr.as_ref(), screen.wanted, colorspace);
+    }
+    let target = super::screen::target_for(screen.hdr.as_ref(), sdr_white);
+    let target_changed = target != *screen.target;
+    *screen.target = target;
+    shade_signal(
+        screen.crtc,
+        screen.hdr.as_ref(),
+        screen.gamma,
+        screen.wanted,
+        warmth,
+    );
+    target_changed
+}
+
 fn adopt_hdr_signal(
     signalled: bool,
     ten_bit: Option<bool>,

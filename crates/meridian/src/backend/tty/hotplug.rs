@@ -18,7 +18,7 @@ use tracing::{info, warn};
 use super::super::signal;
 use super::{
     EIGHT_BIT_FORMATS, TEN_BIT_FORMATS, Tty,
-    color::{adopt, connect_ten_bit_bpc_range, with_ten_bit_bpc},
+    color::{ColorState, adopt, connect_ten_bit_bpc_range, reapply_color_state, with_ten_bit_bpc},
     committer::Committer,
     lease::Lendable,
     overlay::{AssignedZpos, Overlay, Zpos, choose_zpos},
@@ -448,19 +448,29 @@ impl Tty {
             .ten_bit
             .and(info.as_ref())
             .and_then(|parsed| signal::hdr_info(parsed, &screen.connector, &screen.crtc));
-        screen.hdr = match (refreshed_hdr, screen.hdr.take()) {
-            (Some(hdr_info), Some(prev)) => Some(ScreenHdr {
-                info: hdr_info,
-                ..prev
-            }),
-            (Some(hdr_info), None) => Some(ScreenHdr {
-                info: hdr_info,
-                peak: None,
-                on: false,
-                picture: 1.0,
-            }),
-            (None, _) => None,
-        };
+        let signalled = signal::signalled(&screen.connector);
+        let (hdr_changed, forget) = apply_edid_hdr(
+            &mut ColorState {
+                ten_bit: screen.ten_bit,
+                hdr: &mut screen.hdr,
+                target: &mut screen.target,
+                wanted: &mut screen.wanted,
+                crtc: &screen.crtc,
+                gamma: screen.gamma.as_ref(),
+            },
+            refreshed_hdr,
+            signalled,
+            self.sdr_white,
+            self.warmth,
+            |on| signal::colorspace(&screen.connector, on),
+        );
+        if forget {
+            screen.forget_contents();
+        }
+        if hdr_changed {
+            self.hdr_changed = true;
+            self.wake();
+        }
     }
 
     fn primary_plane(&self, objects: &Objects, crtc: &Crtc) -> Option<Plane> {
@@ -500,6 +510,38 @@ impl Tty {
             })
             .filter_map(|crtc| Some((crtc, self.primary_plane(objects, crtc)?.handle)))
             .collect()
+    }
+}
+
+fn apply_edid_hdr(
+    screen: &mut ColorState<'_>,
+    refreshed_hdr: Option<signal::HdrInfo>,
+    signalled: bool,
+    sdr_white: f64,
+    warmth: f64,
+    colorspace: impl FnOnce(bool) -> Option<u64>,
+) -> (bool, bool) {
+    let was_hdr_on = screen.hdr.as_ref().is_some_and(|hdr| hdr.on);
+    let had_hdr = screen.hdr.is_some();
+    *screen.hdr = match (refreshed_hdr, screen.hdr.take()) {
+        (Some(hdr_info), Some(prev)) => Some(ScreenHdr {
+            info: hdr_info,
+            ..prev
+        }),
+        (Some(hdr_info), None) => Some(ScreenHdr {
+            info: hdr_info,
+            peak: None,
+            on: false,
+            picture: 1.0,
+        }),
+        (None, _) => None,
+    };
+    let now_hdr_on = screen.hdr.as_ref().is_some_and(|hdr| hdr.on);
+    if was_hdr_on || now_hdr_on {
+        let target_changed = reapply_color_state(screen, signalled, sdr_white, warmth, colorspace);
+        (true, target_changed || (was_hdr_on && !now_hdr_on))
+    } else {
+        (had_hdr != screen.hdr.is_some(), false)
     }
 }
 

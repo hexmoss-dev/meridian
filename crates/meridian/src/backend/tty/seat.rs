@@ -14,7 +14,7 @@ use tracing::{info, warn};
 use super::super::Backend;
 use super::{
     LEAVING, Tty,
-    color::adopt,
+    color::reapply,
     console, input, insert, motor,
     pacing::Wake,
     session::{Change, Session},
@@ -297,7 +297,7 @@ impl State {
             if let Some(objects) = &objects {
                 screen.read_again(objects);
             }
-            adopt(screen, tty.sdr_white, tty.warmth);
+            reapply(screen, tty.sdr_white, tty.warmth);
         }
         if finish_lid_resume {
             self.lid_resume_finish();
