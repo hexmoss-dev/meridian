@@ -201,7 +201,10 @@ impl State {
         self.close_overview(None);
         self.close_switcher(false);
         self.cancel_touches();
+        self.cancel_pen();
         let time = InputTime::now();
+        self.cancel_pointer_gestures(time);
+        self.cancel_desktop_gestures(time);
         self.release_menus(time);
         if self.seat.pointer.is_grabbed() {
             self.unset_pointer_grab(time);

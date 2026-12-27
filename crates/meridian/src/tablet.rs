@@ -287,11 +287,8 @@ impl State {
     pub(crate) fn cancel_pen(&mut self) {
         let pen = std::mem::take(&mut self.pen);
         let time = InputTime::now();
-        let tool = pen.tool;
         self.release_pen_buttons(pen, true, time);
-        if let Some(tool) = tool {
-            self.tool_away(&tool, time);
-        }
+        self.cancel_all_tools(time);
     }
 
     fn pen_away(&mut self, tool: &Tool, time: InputTime) {
