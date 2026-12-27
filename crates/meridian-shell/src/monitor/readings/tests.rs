@@ -34,3 +34,58 @@ fn the_network_leaves_loopback_out() {
                    wlan0: 24 1 0 0 0 0 0 0 6 1 0 0 0 0 0 0\n";
     assert_eq!(network_bytes(dev), (1024, 306));
 }
+
+#[test]
+fn graphics_card_detects_non_amd_gpu_and_skips_firmware_framebuffer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drm = dir.path().join("drm");
+
+    let fb_dev = drm.join("card0/device");
+    fs::create_dir_all(fb_dev.join("hwmon/hwmon0")).expect("fb hwmon");
+    fs::write(fb_dev.join("hwmon/hwmon0/temp1_input"), "40000\n").expect("fb temp");
+    std::os::unix::fs::symlink(
+        "/sys/bus/platform/drivers/simple-framebuffer",
+        fb_dev.join("driver"),
+    )
+    .expect("fb driver");
+
+    let gpu_dev = drm.join("card1/device");
+    fs::create_dir_all(gpu_dev.join("hwmon/hwmon1")).expect("gpu hwmon");
+    fs::write(gpu_dev.join("hwmon/hwmon1/temp1_input"), "52500\n").expect("gpu temp");
+    std::os::unix::fs::symlink("/sys/bus/pci/drivers/xe", gpu_dev.join("driver"))
+        .expect("gpu driver");
+
+    let chosen = graphics_card_in(&drm).expect("non-amd GPU card must be detected");
+    assert_eq!(chosen, gpu_dev);
+    let temp = sensors_of(&chosen.join("hwmon"))
+        .into_iter()
+        .find_map(|sensor| temperature(&sensor, &["junction", "edge"]));
+    assert_eq!(temp, Some(52.5));
+
+    let dgpu_dev = drm.join("card2/device");
+    fs::create_dir_all(&dgpu_dev).expect("dgpu");
+    fs::write(dgpu_dev.join("gpu_busy_percent"), "15\n").expect("busy");
+    fs::write(dgpu_dev.join("mem_info_vram_total"), "8589934592\n").expect("vram");
+    assert_eq!(graphics_card_in(&drm), Some(dgpu_dev));
+}
+
+#[test]
+fn cpu_temperature_reads_arm_hwmon_and_falls_back_to_thermal_zones() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hwmon = dir.path().join("hwmon");
+    let thermal = dir.path().join("thermal");
+    fs::create_dir_all(hwmon.join("hwmon0")).expect("hwmon0");
+    fs::create_dir_all(thermal.join("thermal_zone0")).expect("tz0");
+    fs::create_dir_all(thermal.join("thermal_zone1")).expect("tz1");
+
+    fs::write(hwmon.join("hwmon0/name"), "cpu-thermal\n").expect("name");
+    fs::write(hwmon.join("hwmon0/temp1_input"), "48000\n").expect("temp");
+    assert_eq!(cpu_temperature_in(&hwmon, &thermal), Some(48.0));
+
+    fs::write(hwmon.join("hwmon0/name"), "unrelated_sensor\n").expect("other name");
+    fs::write(thermal.join("thermal_zone0/type"), "gpu-thermal\n").expect("gpu tz");
+    fs::write(thermal.join("thermal_zone0/temp"), "60000\n").expect("gpu temp");
+    fs::write(thermal.join("thermal_zone1/type"), "cpu0-thermal\n").expect("cpu tz");
+    fs::write(thermal.join("thermal_zone1/temp"), "45500\n").expect("cpu temp");
+    assert_eq!(cpu_temperature_in(&hwmon, &thermal), Some(45.5));
+}
