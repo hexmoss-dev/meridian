@@ -1,7 +1,8 @@
 use meridian_config::groups::{Antialiasing, Hinting};
 
-use super::xsettings;
+use super::{menu_on_output, xsettings};
 use crate::{
+    geometry::{Logical, Rectangle},
     settings::{Desktop, ToolkitLook},
     xwayland::wm::{Asked, Setting},
 };
@@ -145,4 +146,18 @@ fn waiting_x11_sockets_unregister_without_warning_when_client_connects() {
         recorded.is_empty(),
         "unregistering waiting X11 sockets must not log calloop warnings: {recorded:?}"
     );
+}
+
+#[test]
+fn menu_on_output_matches_partial_overlap_across_edges() {
+    let rect = |x, y, w, h| Rectangle::<i32, Logical>::new((x, y).into(), (w, h).into());
+    let output_0 = rect(0, 0, 1280, 720);
+    let output_1 = rect(1280, 0, 1280, 720);
+
+    // Origin left of output 0 but extending onto it.
+    assert!(menu_on_output(output_0, rect(-40, 100, 200, 120)));
+    // Origin on output 0 straddling into output 1.
+    assert!(menu_on_output(output_1, rect(1200, 100, 200, 120)));
+    // Completely outside output 0.
+    assert!(!menu_on_output(output_0, rect(1280, 100, 200, 120)));
 }

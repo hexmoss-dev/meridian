@@ -468,7 +468,7 @@ impl State {
                 .shell
                 .x11_menus
                 .iter()
-                .filter(|menu| area.contains(menu.last_configure().loc))
+                .filter(|menu| menu_on_output(area, menu.last_configure()))
                 .filter_map(X11Window::wl_surface)
                 .collect();
             if menus.is_empty() {
@@ -575,7 +575,7 @@ impl Shell {
             .filter(|menu| menu.window_type() != Some(WindowType::Dnd))
             .find_map(|menu| {
                 let at = menu.last_configure().loc;
-                let (surface, origin) = scene::under(&menu.wl_surface()?, point - at.to_f64(), at)?;
+                let (surface, origin) = scene::under(&menu.wl_surface()?, point, at)?;
                 Some((surface, origin.to_f64()))
             })
     }
@@ -686,6 +686,13 @@ fn watch_x11_sockets<T: 'static>(
         }
     }
     waiting
+}
+
+fn menu_on_output(
+    area: crate::geometry::Rectangle<i32, Logical>,
+    menu: crate::geometry::Rectangle<i32, Logical>,
+) -> bool {
+    area.overlaps(menu)
 }
 
 #[cfg(test)]

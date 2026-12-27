@@ -1864,3 +1864,72 @@ fn decorated_x11_window_dropping_motif_frame_at_output_size_snaps_to_cover() {
         "dropping decorations on an output-sized X11 window must snap to cover the output"
     );
 }
+
+#[test]
+fn override_redirect_popup_receives_pointer_press_at_rendered_coordinates() {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::{
+            Event,
+            xproto::{ConnectionExt as _, CreateWindowAux, EventMask, WindowClass},
+        },
+    };
+
+    let session = Session::builder().x11().start();
+    let compositor = session.compositor();
+    let display = compositor.x11_display().expect("an X11 display").to_owned();
+    let authority = compositor.x11_authority().expect("a cookie").to_owned();
+    let connection = xauth::connect_with(&display, &authority);
+    let screen = connection.setup().roots[0].clone();
+
+    let popup = connection.generate_id().expect("popup id");
+    connection
+        .create_window(
+            screen.root_depth,
+            popup,
+            screen.root,
+            300,
+            200,
+            200,
+            120,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new()
+                .override_redirect(1)
+                .background_pixel(0xFF0000)
+                .event_mask(
+                    EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION | EventMask::EXPOSURE,
+                ),
+        )
+        .expect("create popup");
+    connection.map_window(popup).expect("map popup");
+    connection.flush().expect("flush");
+
+    wait_until("override-redirect popup rendered at (350, 240)", || {
+        compositor.settle();
+        let shot = compositor.screenshot();
+        let idx = ((240 * shot.width + 350) * 4) as usize;
+        shot.pixels[idx] > 200 && shot.pixels[idx + 1] < 40 && shot.pixels[idx + 2] < 40
+    });
+
+    compositor.click(350, 240);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut press = None;
+    while std::time::Instant::now() < deadline {
+        if let Some(event) = connection.poll_for_event().expect("poll")
+            && let Event::ButtonPress(button) = event
+            && button.event == popup
+        {
+            press = Some((button.event_x, button.event_y));
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (local_x, local_y) =
+        press.expect("override-redirect popup must receive ButtonPress at rendered coordinates");
+    assert!(
+        (local_x - 50).abs() <= 1 && (local_y - 40).abs() <= 1,
+        "expected local press near (50, 40), got ({local_x}, {local_y})"
+    );
+}
