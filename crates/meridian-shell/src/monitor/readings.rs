@@ -8,14 +8,22 @@ use std::{
     time::Instant,
 };
 
-const CPU_SENSORS: [&str; 5] = [
+const CPU_SENSORS: [&str; 7] = [
     "k10temp",
     "zenpower",
     "coretemp",
     "x86_pkg_temp",
     "cpu_thermal",
+    "cpu-thermal",
+    "macsmc_hwmon",
 ];
 const CPU_SENSOR_LABELS: [&str; 3] = ["Tctl", "Tdie", "Package id 0"];
+const FRAMEBUFFER_DRIVERS: [&str; 4] = [
+    "simple-framebuffer",
+    "efi-framebuffer",
+    "vesa-framebuffer",
+    "ofdrm",
+];
 
 /// How much of something there is, and how much of it is used.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -180,8 +188,22 @@ fn network_bytes(dev: &str) -> (u64, u64) {
         })
 }
 
+fn is_firmware_framebuffer(device: &Path) -> bool {
+    fs::read_link(device.join("driver"))
+        .ok()
+        .and_then(|target| target.file_name().map(std::ffi::OsStr::to_os_string))
+        .is_some_and(|name| {
+            let name = name.to_string_lossy();
+            FRAMEBUFFER_DRIVERS.contains(&name.as_ref())
+        })
+}
+
 fn graphics_card() -> Option<PathBuf> {
-    fs::read_dir("/sys/class/drm")
+    graphics_card_in(Path::new("/sys/class/drm"))
+}
+
+fn graphics_card_in(drm: &Path) -> Option<PathBuf> {
+    fs::read_dir(drm)
         .ok()?
         .flatten()
         .filter(|entry| {
@@ -190,18 +212,54 @@ fn graphics_card() -> Option<PathBuf> {
             name.starts_with("card") && !name.contains('-')
         })
         .map(|entry| entry.path().join("device"))
-        .filter(|device| device.join("gpu_busy_percent").exists())
-        .max_by_key(|device| read_number(&device.join("mem_info_vram_total")).unwrap_or(0.0) as u64)
+        .filter(|device| !is_firmware_framebuffer(device))
+        .filter(|device| {
+            device.join("gpu_busy_percent").exists()
+                || !sensors_of(&device.join("hwmon")).is_empty()
+                || device.join("devfreq").is_dir()
+        })
+        .max_by_key(|device| {
+            (
+                device.join("gpu_busy_percent").exists(),
+                read_number(&device.join("mem_info_vram_total")).unwrap_or(0.0) as u64,
+                !sensors_of(&device.join("hwmon")).is_empty(),
+            )
+        })
 }
 
 fn cpu_temperature() -> Option<f64> {
-    sensors_of(Path::new("/sys/class/hwmon"))
+    cpu_temperature_in(
+        Path::new("/sys/class/hwmon"),
+        Path::new("/sys/class/thermal"),
+    )
+}
+
+fn cpu_temperature_in(hwmon: &Path, thermal: &Path) -> Option<f64> {
+    sensors_of(hwmon)
         .into_iter()
         .filter(|sensor| {
             fs::read_to_string(sensor.join("name"))
                 .is_ok_and(|name| CPU_SENSORS.contains(&name.trim()))
         })
         .find_map(|sensor| temperature(&sensor, &CPU_SENSOR_LABELS))
+        .or_else(|| thermal_zone_cpu_temperature(thermal))
+}
+
+fn thermal_zone_cpu_temperature(thermal: &Path) -> Option<f64> {
+    sensors_of(thermal).into_iter().find_map(|zone| {
+        let name = zone.file_name()?.to_string_lossy();
+        if !name.starts_with("thermal_zone") {
+            return None;
+        }
+        let kind = fs::read_to_string(zone.join("type"))
+            .ok()?
+            .trim()
+            .to_ascii_lowercase();
+        if !(kind.contains("cpu") || (kind.contains("soc") && !kind.contains("gpu"))) {
+            return None;
+        }
+        read_number(&zone.join("temp")).map(|millidegrees| millidegrees / 1000.0)
+    })
 }
 
 fn sensors_of(folder: &Path) -> Vec<PathBuf> {
