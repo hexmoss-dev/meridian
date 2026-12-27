@@ -52,8 +52,16 @@ const PINCH_STEP: f32 = 1.25;
 pub(crate) const TOOLTIP_WAIT: Duration = Duration::from_millis(500);
 const TOOLTIP_BROWSING: Duration = Duration::from_millis(500);
 
-pub(crate) const NEAR: f32 = 8.0;
+pub(crate) const POINTER_NEAR: f32 = 8.0;
+pub(crate) const TOUCH_NEAR: f32 = 12.0;
 pub(crate) const TOUCH_MIN_TARGET: f32 = 44.0;
+
+pub(crate) fn near_for(by: Finger) -> f32 {
+    match by {
+        Finger::Pointer => POINTER_NEAR,
+        Finger::Touch(_) => TOUCH_NEAR,
+    }
+}
 
 /// How soon after a click on what moves a window or in a text field
 /// another makes a double click, as the default of the
@@ -165,6 +173,7 @@ struct Press {
     motion: crate::lens::LensMotion,
     felt: Option<Haptic>,
     keys: Modifiers,
+    clicks: u8,
     drag_fallback: Option<Box<dyn Any>>,
 }
 
@@ -201,6 +210,7 @@ pub(crate) struct Fingers {
     clicked: Option<(Instant, (f32, f32))>,
     double_clicked: Option<(NodeId, Instant, (f32, f32))>,
     tapped: Option<(NodeId, Instant, (f32, f32))>,
+    touch_clicks: Option<(NodeId, Instant, (f32, f32), u8)>,
     pub(crate) asks: Vec<WindowAsk>,
     pub(crate) felt: Vec<Haptic>,
     pub(crate) pressed: Pressed,

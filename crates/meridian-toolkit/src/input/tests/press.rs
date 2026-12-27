@@ -1130,3 +1130,103 @@ fn touch_finger_menu_and_secondary_press_on_draggable_item_lift_on_move() {
     let (told, lifts) = plain_surface.lifting(&moved(80.0, 40.0));
     assert!(told.is_empty() && lifts.is_empty());
 }
+
+#[test]
+fn double_tap_suppresses_second_tap_press_and_double_tap_at_reports_local_coords() {
+    use crate::view::Insets;
+
+    // View offset by (20, 30) so local coordinates differ from surface coordinates.
+    let view: crate::View<Told> = empty()
+        .min_size(120.0, 120.0)
+        .margin(Insets {
+            top: 30.0,
+            left: 20.0,
+            ..Insets::default()
+        })
+        .on_press(Told::Pressed(1))
+        .on_tap(Told::Pressed(2))
+        .on_double_tap(Told::Pressed(9))
+        .on_double_tap_at(Told::Menu);
+    let mut surface = Surface::new(view);
+
+    // First tap fires primary press + tap.
+    surface.take(&down(50.0, 60.0));
+    let first = surface.take(&UP);
+    assert!(first.contains(&Told::Pressed(1)) && first.contains(&Told::Pressed(2)));
+
+    // Second tap within DOUBLE_CLICK fires double_tap + double_tap_at with local coords
+    // (55 - 20 = 35, 65 - 30 = 35) and suppresses primary press / tap.
+    surface.now += std::time::Duration::from_millis(120);
+    surface.take(&down(55.0, 65.0));
+    let second = surface.take(&UP);
+    assert_eq!(
+        second,
+        vec![Told::Pressed(9), Told::Menu(35.0, 35.0)],
+        "second tap must suppress primary press/tap and emit local coords"
+    );
+}
+
+#[test]
+fn touch_clicks_count_multi_taps_and_reset_on_timeout_or_drag() {
+    let view: crate::View<Told> = empty().min_size(120.0, 120.0).on_touch(|touch| {
+        (touch.phase == crate::Phase::Down).then_some(Told::Pressed(touch.clicks))
+    });
+    let mut surface = Surface::new(view);
+
+    assert_eq!(surface.take(&down(40.0, 40.0)), [Told::Pressed(1)]);
+    surface.take(&UP);
+
+    surface.now += std::time::Duration::from_millis(150);
+    assert_eq!(surface.take(&down(46.0, 42.0)), [Told::Pressed(2)]);
+    surface.take(&UP);
+
+    surface.now += std::time::Duration::from_millis(150);
+    assert_eq!(surface.take(&down(42.0, 44.0)), [Told::Pressed(3)]);
+    surface.take(&UP);
+
+    // Fourth rapid tap wraps back to 1.
+    surface.now += std::time::Duration::from_millis(150);
+    assert_eq!(surface.take(&down(42.0, 44.0)), [Told::Pressed(1)]);
+    surface.take(&UP);
+
+    // After timeout past DOUBLE_CLICK, clicks resets to 1.
+    surface.now += std::time::Duration::from_millis(500);
+    assert_eq!(surface.take(&down(42.0, 44.0)), [Told::Pressed(1)]);
+    // Dragging resets multi-tap sequence so next tap starts at 1.
+    surface.take(&moved(80.0, 44.0));
+    surface.take(&UP);
+    surface.now += std::time::Duration::from_millis(100);
+    assert_eq!(surface.take(&down(80.0, 44.0)), [Told::Pressed(1)]);
+    surface.take(&UP);
+}
+
+#[test]
+fn touch_near_allows_10px_finger_roll_while_pointer_near_starts_drag_at_10px() {
+    let view = || {
+        empty()
+            .min_size(120.0, 120.0)
+            .on_tap(Told::Pressed(1))
+            .on_drag(Told::Dragged)
+    };
+
+    // 10 px drift on touch stays within TOUCH_NEAR (12 px) and fires tap without dragging.
+    let mut touch_surface = Surface::new(view());
+    touch_surface.take(&down(40.0, 40.0));
+    assert_eq!(touch_surface.take(&moved(50.0, 40.0)), []);
+    assert_eq!(touch_surface.take(&UP), [Told::Pressed(1)]);
+
+    // 10 px drift on pointer exceeds POINTER_NEAR (8 px) and begins dragging.
+    let mut pointer_surface = Surface::new(view());
+    pointer_surface.take(&down_pointer(40.0, 40.0));
+    let dragged = pointer_surface.take(&Input::Moved {
+        by: Finger::Pointer,
+        x: 50.0,
+        y: 40.0,
+    });
+    assert!(
+        dragged
+            .iter()
+            .any(|msg| matches!(msg, Told::Dragged(d) if d.phase == DragPhase::Began)),
+        "pointer drag must start past POINTER_NEAR (8 px): {dragged:?}"
+    );
+}

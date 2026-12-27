@@ -40,7 +40,7 @@ pub(crate) use self::touch::{
 };
 use crate::{
     entry::{Composed, Field, Secret},
-    input::{DOUBLE_CLICK, Frame, NEAR, Pressed, deepest, find, find_mut, id_of},
+    input::{DOUBLE_CLICK, Frame, POINTER_NEAR, Pressed, deepest, find, find_mut, id_of},
     tree::{Node, Place, Shown},
 };
 
@@ -652,7 +652,7 @@ fn next_click_count(
         .filter(|&(clicked, when, (from_x, from_y), _)| {
             clicked == id
                 && time.saturating_duration_since(when) <= DOUBLE_CLICK
-                && f32::hypot(at.0 - from_x, at.1 - from_y) <= NEAR
+                && f32::hypot(at.0 - from_x, at.1 - from_y) <= POINTER_NEAR
         })
         .map_or(1, |(_, _, _, prev_count)| (prev_count % 3) + 1);
     *slot = Some((id, time, at, count));

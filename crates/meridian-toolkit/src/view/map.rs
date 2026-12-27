@@ -277,6 +277,7 @@ fn handlers<M: 'static, N: 'static>(
         finger_press: message(handlers.finger_press),
         tap: message(handlers.tap),
         double_tap: message(handlers.double_tap),
+        double_tap_at: handlers.double_tap_at.map(|tap| two(tap, told)),
         double_click: message(handlers.double_click),
         link: handlers.link.map(|link| owned(link, told)),
         holds_presses: handlers.holds_presses,

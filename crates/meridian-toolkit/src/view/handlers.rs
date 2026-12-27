@@ -267,6 +267,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) finger_press: Option<M>,
     pub(crate) tap: Option<M>,
     pub(crate) double_tap: Option<M>,
+    pub(crate) double_tap_at: Option<Rc<dyn Fn(f32, f32) -> M>>,
     pub(crate) double_click: Option<M>,
     pub(crate) link: Option<Rc<dyn Fn(usize) -> M>>,
     pub(crate) holds_presses: bool,
@@ -360,6 +361,7 @@ impl<M> Default for Handlers<M> {
             finger_press: None,
             tap: None,
             double_tap: None,
+            double_tap_at: None,
             double_click: None,
             link: None,
             holds_presses: false,
@@ -466,6 +468,7 @@ impl<M> Handlers<M> {
         self.pressable()
             || self.tap.is_some()
             || self.double_tap.is_some()
+            || self.double_tap_at.is_some()
             || self.double_click.is_some()
             || self.holds_presses
             || self.long_press.is_some()
