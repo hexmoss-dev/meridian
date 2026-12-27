@@ -278,3 +278,37 @@ fn a_stand_in_without_a_portal_file_is_not_reached() {
     choose_file(&frontend).expect("the chooser opened");
     assert!(not_installed.calls_to("OpenFile").is_empty());
 }
+
+fn frontend_version(connection: &Connection, interface: &str) -> u32 {
+    let reply = connection
+        .call_method(
+            Some(DESKTOP),
+            OBJECT,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(format!("org.freedesktop.portal.{interface}"), "version"),
+        )
+        .unwrap_or_else(|error| panic!("{interface}.version fails: {error}"));
+    let value = reply
+        .body()
+        .deserialize::<OwnedValue>()
+        .expect("version property value");
+    get::<u32>(&value).expect("u32 version")
+}
+
+#[test]
+fn frontend_reads_backend_versions_during_startup() {
+    let Some(frontend) = Frontend::start() else {
+        return;
+    };
+    let connection = frontend.portal.session.session_bus().connect();
+    assert_eq!(
+        frontend_version(&connection, "GlobalShortcuts"),
+        2,
+        "GlobalShortcuts must expose v2 (including ConfigureShortcuts)"
+    );
+    assert!(
+        frontend_version(&connection, "ScreenCast") > 0,
+        "ScreenCast must expose non-zero backend version"
+    );
+}
