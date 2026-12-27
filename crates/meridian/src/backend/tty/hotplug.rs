@@ -9,7 +9,7 @@ use libdisplay_info::info::Info;
 use meridian_kms::{
     self as kms, Connector, Crtc, Objects, Plane,
     drm::{
-        control::{ModeTypeFlags, PlaneType, connector, crtc, plane},
+        control::{Mode as DrmMode, ModeTypeFlags, PlaneType, connector, crtc, plane},
         node::{DrmNode, NodeType},
     },
 };
@@ -28,6 +28,50 @@ use crate::{
     geometry::Transform,
     outputs::{Mode, Output, PhysicalProperties},
 };
+
+#[derive(Debug, Default)]
+pub(super) struct ScanOutcome {
+    pub plugged: Vec<Output>,
+    pub unplugged: Vec<Output>,
+    pub driven_changed: bool,
+    pub needs_frame: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct DrivenRefresh {
+    changed: bool,
+    needs_frame: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DrivenRefreshPlan {
+    pub preferred: Option<DrmMode>,
+    pub fallback_mode: Option<DrmMode>,
+    pub force_modeset: bool,
+    pub rebuild_swapchain: bool,
+}
+
+pub(super) fn driven_refresh_plan(
+    configured: DrmMode,
+    modes: &[DrmMode],
+    bad_link: bool,
+) -> DrivenRefreshPlan {
+    let preferred = modes
+        .iter()
+        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+        .or_else(|| modes.first())
+        .copied();
+    let configured_present = modes.is_empty() || modes.contains(&configured);
+    let fallback_mode = (!configured_present).then_some(preferred).flatten();
+    let force_modeset = bad_link || fallback_mode.is_some();
+    let rebuild_swapchain = fallback_mode.is_some();
+    DrivenRefreshPlan {
+        preferred,
+        fallback_mode,
+        force_modeset,
+        rebuild_swapchain,
+    }
+}
 
 impl Tty {
     fn connect(&mut self, objects: &Objects, connector: &Connector, crtc: &Crtc) -> Option<Output> {
@@ -195,12 +239,12 @@ impl Tty {
         screen.output
     }
 
-    pub(super) fn scan(&mut self) -> (Vec<Output>, Vec<Output>) {
+    pub(super) fn scan(&mut self) -> ScanOutcome {
         let mut objects = match self.device.objects() {
             Ok(objects) => objects,
             Err(error) => {
                 warn!("cannot list the displays: {error}");
-                return (Vec::new(), Vec::new());
+                return ScanOutcome::default();
             }
         };
         let mut unplugged = Vec::new();
@@ -218,25 +262,7 @@ impl Tty {
             }
         }
         self.lend_out(&objects);
-        for connector in &mut objects.connectors {
-            if !connector.connected || connector.non_desktop() {
-                continue;
-            }
-            let driven = self
-                .screens
-                .iter()
-                .position(|screen| screen.connector.handle == connector.handle);
-            let bad_link = connector.props.value("link-status") == Some(1);
-            if driven.is_none() || bad_link || connector.modes.is_empty() {
-                match self.device.probe_connector(connector.handle) {
-                    Ok(probed) => connector.apply_probe(probed),
-                    Err(error) => warn!("{} keeps the state last probed: {error}", connector.name),
-                }
-            }
-            if let Some(screen_index) = driven {
-                self.refresh_driven_screen(screen_index, connector, &objects.crtcs);
-            }
-        }
+        let driven = self.probe_connectors(&mut objects);
         let undriven: Vec<&Connector> = objects
             .connectors
             .iter()
@@ -286,7 +312,39 @@ impl Tty {
         for (connector, crtc) in kms::pair(&possible, &current, taken) {
             plugged.extend(self.connect(&objects, undriven[connector], &objects.crtcs[crtc]));
         }
-        (plugged, unplugged)
+        ScanOutcome {
+            plugged,
+            unplugged,
+            driven_changed: driven.changed,
+            needs_frame: driven.needs_frame,
+        }
+    }
+
+    fn probe_connectors(&mut self, objects: &mut Objects) -> DrivenRefresh {
+        let mut combined = DrivenRefresh::default();
+        for connector in &mut objects.connectors {
+            if !connector.connected || connector.non_desktop() {
+                continue;
+            }
+            let driven = self
+                .screens
+                .iter()
+                .position(|screen| screen.connector.handle == connector.handle);
+            let bad_link = connector.props.value("link-status") == Some(1);
+            if driven.is_none() || bad_link || connector.modes.is_empty() {
+                match self.device.probe_connector(connector.handle) {
+                    Ok(probed) => connector.apply_probe(probed),
+                    Err(error) => warn!("{} keeps the state last probed: {error}", connector.name),
+                }
+            }
+            if let Some(screen_index) = driven {
+                let refresh =
+                    self.refresh_driven_screen(screen_index, connector, &objects.crtcs, bad_link);
+                combined.changed |= refresh.changed;
+                combined.needs_frame |= refresh.needs_frame;
+            }
+        }
+        combined
     }
 
     fn lend_out(&mut self, objects: &Objects) {
@@ -327,24 +385,59 @@ impl Tty {
         self.leases.offer(&lendable);
     }
 
-    fn refresh_driven_screen(&mut self, index: usize, connector: &Connector, crtcs: &[Crtc]) {
+    fn refresh_driven_screen(
+        &mut self,
+        index: usize,
+        connector: &Connector,
+        crtcs: &[Crtc],
+        pre_bad_link: bool,
+    ) -> DrivenRefresh {
         let screen = &mut self.screens[index];
+        let bad_link = pre_bad_link || connector.props.value("link-status") == Some(1);
         let edid_changed =
             connector_edid_or_caps_changed(&screen.connector.props, &connector.props);
         screen.connector.props = connector.props.clone();
         if let Some(crtc) = crtcs.iter().find(|crtc| crtc.handle == screen.crtc.handle) {
             screen.crtc.props = crtc.props.clone();
         }
-        if !connector.modes.is_empty() && connector.modes != screen.modes {
+        let modes_changed = !connector.modes.is_empty() && connector.modes != screen.modes;
+        let plan = driven_refresh_plan(
+            screen.refresh_policy.configured(),
+            &connector.modes,
+            bad_link,
+        );
+        if modes_changed {
             screen.connector.modes.clone_from(&connector.modes);
             screen.modes.clone_from(&connector.modes);
-            for &mode in &connector.modes {
-                screen.output.add_mode(mode.into());
-            }
+            let modes: Vec<Mode> = connector.modes.iter().copied().map(Mode::from).collect();
+            screen
+                .output
+                .replace_modes(&modes, plan.preferred.map(Mode::from));
         }
-        if !edid_changed {
-            return;
+        if let Some(fallback) = plan.fallback_mode {
+            screen.refresh_policy.set_configured(fallback);
+            screen.wanted.mode = Some(fallback);
+            screen
+                .output
+                .change_current_state(Some(fallback.into()), None, None, None);
         }
+        if plan.rebuild_swapchain {
+            screen.drop_swapchain();
+        }
+        if plan.force_modeset {
+            screen.taken_back();
+        }
+        if edid_changed {
+            self.refresh_driven_edid(index);
+        }
+        DrivenRefresh {
+            changed: modes_changed || edid_changed || plan.fallback_mode.is_some(),
+            needs_frame: plan.force_modeset || edid_changed,
+        }
+    }
+
+    fn refresh_driven_edid(&mut self, index: usize) {
+        let screen = &mut self.screens[index];
         let edid_bytes = self.device.edid(&screen.connector);
         let info = edid_bytes
             .as_deref()

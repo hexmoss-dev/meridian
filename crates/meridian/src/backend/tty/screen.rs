@@ -732,6 +732,22 @@ impl Screen {
         }
     }
 
+    /// Retires the active swapchain so the next render rebuilds buffers for
+    /// the current mode and format capabilities.
+    pub fn drop_swapchain(&mut self) {
+        if let Some(previous) = self.swapchain.take() {
+            self.retired.push(previous);
+        }
+        self.targets.clear();
+        self.ahead = None;
+        self.ahead_tried = false;
+        self.damage.reset();
+        self.frames.forget();
+        self.proven = false;
+        self.layout_proven = false;
+        self.refused.clear();
+    }
+
     /// Another session had the display: what is committed and shown is not
     /// known, and set again in full with the next frame.
     pub fn taken_back(&mut self) {

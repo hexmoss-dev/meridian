@@ -210,6 +210,31 @@ impl Output {
         }
     }
 
+    pub fn replace_modes(&self, modes: &[Mode], preferred: Option<Mode>) {
+        let mut inner = self.inner();
+        let before = wl_output::Told::of(&inner);
+        let mut next = Vec::with_capacity(modes.len());
+        for &mode in modes {
+            if !next.contains(&mode) {
+                next.push(mode);
+            }
+        }
+        if let Some(pref) = preferred
+            && !next.contains(&pref)
+        {
+            next.push(pref);
+        }
+        inner.modes = next;
+        inner.preferred_mode = preferred;
+        if let Some(current) = inner.current_mode
+            && !inner.modes.contains(&current)
+        {
+            inner.current_mode = preferred.or_else(|| inner.modes.first().copied());
+            let told_xdg = xdg_output::tell_changes(&inner);
+            wl_output::tell_changes(&inner, &before, &told_xdg);
+        }
+    }
+
     pub fn set_preferred(&self, mode: Mode) {
         self.add_mode(mode);
         self.inner().preferred_mode = Some(mode);

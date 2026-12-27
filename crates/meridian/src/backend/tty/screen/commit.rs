@@ -413,6 +413,9 @@ impl Screen {
         let mut blobs = Vec::new();
         if before.is_none() {
             request.set(connector, connector_props, "CRTC_ID", raw(crtc))?;
+            if let Some(value) = connector_link_status_reset(connector_props) {
+                request.set(connector, connector_props, "link-status", value)?;
+            }
             let blob = device.blob_of(&mode)?;
             request.set(crtc, crtc_props, "MODE_ID", blob.id())?;
             blobs.push(blob);
@@ -573,6 +576,15 @@ impl Screen {
 
 /// Linux DRM `DRM_MODE_ROTATE_0` bitmask value (`1 << 0`).
 const DRM_MODE_ROTATE_0: u64 = 1;
+/// Linux DRM `DRM_MODE_LINK_STATUS_GOOD` enum value.
+const DRM_MODE_LINK_STATUS_GOOD: u64 = 0;
+
+pub(super) fn connector_link_status_reset(props: &meridian_kms::Props) -> Option<u64> {
+    props
+        .get("link-status")
+        .filter(|prop| prop.mutable)
+        .map(|_| DRM_MODE_LINK_STATUS_GOOD)
+}
 
 pub(super) fn plane_rotation_reset(props: &meridian_kms::Props) -> Option<u64> {
     props
