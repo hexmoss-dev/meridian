@@ -76,13 +76,9 @@ impl Fonts {
     }
 
     fn choose(&mut self) {
-        if let Some(picking) = self.picking.take() {
-            let mut words = vec![picking.family.clone()];
-            if picking.family == picking.first_family {
-                words.extend(picking.styles.iter().cloned());
-            }
-            words.push(format!("{}", picking.size.round()));
-            let chosen = words.join(" ");
+        if let Some(picking) = self.picking.take()
+            && let Some(chosen) = format_choice(&picking)
+        {
             config::change::<Kept>(move |fonts| *(picking.field)(fonts) = chosen);
         }
     }
@@ -109,7 +105,8 @@ impl Page for Fonts {
         };
         match message {
             &Message::Pick(field, ref title) => {
-                let (family, styles, size) = Font::parts(field(&mut config::get::<Kept>()));
+                let description = resolved_description(&mut config::get::<Kept>(), field);
+                let (family, styles, size) = Font::parts(&description);
                 self.picking = Some(Picking {
                     field,
                     title: title.clone(),
@@ -335,12 +332,30 @@ fn scaling(steps: Steps) -> View<Shown> {
     .into()
 }
 
-fn font_row(field: Field, key: &'static str, title: String) -> View<Shown> {
-    let mut description = field(&mut config::get::<Kept>()).clone();
+fn resolved_description(fonts: &mut Kept, field: Field) -> String {
+    let description = field(fonts).clone();
     if description.is_empty() {
-        let interface = config::get::<Kept>().interface;
-        description = Font::from_description(&interface).bold().to_string();
+        Font::from_description(&fonts.interface).bold().to_string()
+    } else {
+        description
     }
+}
+
+fn format_choice(picking: &Picking) -> Option<String> {
+    let family = picking.family.trim();
+    if family.is_empty() {
+        return None;
+    }
+    let mut words = vec![family.to_owned()];
+    if picking.family == picking.first_family {
+        words.extend(picking.styles.iter().cloned());
+    }
+    words.push(format!("{}", picking.size.round()));
+    Some(words.join(" "))
+}
+
+fn font_row(field: Field, key: &'static str, title: String) -> View<Shown> {
+    let description = resolved_description(&mut config::get::<Kept>(), field);
     let (family, styles, size) = Font::parts(&description);
     let shown = [family]
         .into_iter()
@@ -359,3 +374,6 @@ fn font_row(field: Field, key: &'static str, title: String) -> View<Shown> {
         .key(key)
         .into()
 }
+
+#[cfg(test)]
+mod tests;

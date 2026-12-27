@@ -146,6 +146,39 @@ impl Nm {
         }
     }
 
+    pub fn call_or_toast(
+        &self,
+        sender: &Sender<Shown>,
+        path: &str,
+        interface: &str,
+        method: &str,
+        body: impl Serialize + DynamicType + Send + Sync + 'static,
+        failure: String,
+    ) {
+        let Some(connection) = self.connection.borrow().clone() else {
+            return;
+        };
+        let (path, interface, method) = (path.to_owned(), interface.to_owned(), method.to_owned());
+        let sender = sender.clone();
+        meridian_loop::spawn(async move {
+            if let Err(error) = connection
+                .call_method(
+                    Some(SERVICE),
+                    path.as_str(),
+                    Some(interface.as_str()),
+                    method.as_str(),
+                    &body,
+                )
+                .await
+            {
+                tracing::warn!("{interface} {method} failed: {error}");
+                if !bus::is_dismissed(&error) {
+                    sender.send(Shown::Toast(failure));
+                }
+            }
+        });
+    }
+
     pub fn set(&self, path: &str, interface: &str, name: &str, value: OwnedValue) {
         if let Some(connection) = self.connection.borrow().as_ref() {
             meridian_loop::bus::set_property(connection, (SERVICE, path, interface), name, value);
@@ -291,17 +324,21 @@ impl Network {
         match message {
             &Message::CanImport(imports) => self.imports = imports,
             Message::Link(device, on) => self.set_link_on(device, *on),
-            Message::Vpn(saved, None) => self.nm.call(
+            Message::Vpn(saved, None) => self.nm.call_or_toast(
+                &self.sender,
                 PATH,
                 MANAGER,
                 "ActivateConnection",
                 (object_path(saved), object_path("/"), object_path("/")),
+                tr!("could-not-change-network"),
             ),
-            Message::Vpn(_, Some(active)) => self.nm.call(
+            Message::Vpn(_, Some(active)) => self.nm.call_or_toast(
+                &self.sender,
                 PATH,
                 MANAGER,
                 "DeactivateConnection",
                 (object_path(active),),
+                tr!("could-not-change-network"),
             ),
             Message::Import => import_vpn(&self.sender),
             Message::NotImported(told) => {
@@ -317,14 +354,23 @@ impl Network {
 
     fn set_link_on(&self, device: &str, on: bool) {
         if on {
-            self.nm.call(
+            self.nm.call_or_toast(
+                &self.sender,
                 PATH,
                 MANAGER,
                 "ActivateConnection",
                 (object_path("/"), object_path(device), object_path("/")),
+                tr!("could-not-change-network"),
             );
         } else {
-            self.nm.call(device, DEVICE, "Disconnect", ());
+            self.nm.call_or_toast(
+                &self.sender,
+                device,
+                DEVICE,
+                "Disconnect",
+                (),
+                tr!("could-not-change-network"),
+            );
         }
     }
 }

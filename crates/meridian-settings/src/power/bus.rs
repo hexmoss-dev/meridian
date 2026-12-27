@@ -482,17 +482,24 @@ pub(super) fn set_mode(
     mode: &'static str,
 ) {
     meridian_loop::spawn(async move {
-        let outcome = apply_mode(bus, mode).await;
-        sender.send(Shown::Power(Message::ModeResult { request, outcome }));
+        let (outcome, dismissed) = apply_mode(bus, mode).await;
+        sender.send(Shown::Power(Message::ModeResult {
+            request,
+            outcome,
+            dismissed,
+        }));
     });
 }
 
-async fn apply_mode(bus: Option<zbus::Connection>, mode: &'static str) -> super::ModeOutcome {
+async fn apply_mode(
+    bus: Option<zbus::Connection>,
+    mode: &'static str,
+) -> (super::ModeOutcome, bool) {
     let connection = match connection_or_system(bus).await {
         Ok(connection) => connection,
         Err(error) => {
             tracing::warn!("the power mode was not set to {mode}: {error}");
-            return super::ModeOutcome::Reverted(None);
+            return (super::ModeOutcome::Reverted(None), false);
         }
     };
     let set = connection
@@ -505,11 +512,15 @@ async fn apply_mode(bus: Option<zbus::Connection>, mode: &'static str) -> super:
         )
         .await;
     if let Err(error) = set {
+        let dismissed = bus::is_dismissed(&error);
         tracing::warn!("the power mode was not set to {mode}: {error}");
         let properties = bus::properties(&connection, PROFILES, PROFILES_PATH, PROFILES).await;
-        return super::ModeOutcome::Reverted(get::<String>(&properties, "ActiveProfile"));
+        return (
+            super::ModeOutcome::Reverted(get::<String>(&properties, "ActiveProfile")),
+            dismissed,
+        );
     }
-    super::ModeOutcome::Applied(mode.to_owned())
+    (super::ModeOutcome::Applied(mode.to_owned()), false)
 }
 
 pub(super) fn limit_charging(
@@ -521,25 +532,37 @@ pub(super) fn limit_charging(
 ) {
     let device = device.to_owned();
     meridian_loop::spawn(async move {
-        let outcome = apply_limit(bus, &device, on).await;
-        sender.send(Shown::Power(Message::LimitResult { request, outcome }));
+        let (outcome, dismissed) = apply_limit(bus, &device, on).await;
+        sender.send(Shown::Power(Message::LimitResult {
+            request,
+            outcome,
+            dismissed,
+        }));
     });
 }
 
-async fn apply_limit(bus: Option<zbus::Connection>, device: &str, on: bool) -> super::LimitOutcome {
+async fn apply_limit(
+    bus: Option<zbus::Connection>,
+    device: &str,
+    on: bool,
+) -> (super::LimitOutcome, bool) {
     let connection = match connection_or_system(bus).await {
         Ok(connection) => connection,
         Err(error) => {
             tracing::warn!("the battery's charge limit was not turned {on}: {error}");
-            return super::LimitOutcome::Reverted(None);
+            return (super::LimitOutcome::Reverted(None), false);
         }
     };
     if let Err(error) = ask_limit(&connection, device, on).await {
+        let dismissed = bus::is_dismissed(&error);
         tracing::warn!("the battery's charge limit was not turned {on}: {error}");
         let properties = bus::properties(&connection, UPOWER, device, DEVICE).await;
-        return super::LimitOutcome::Reverted(get::<bool>(&properties, "ChargeThresholdEnabled"));
+        return (
+            super::LimitOutcome::Reverted(get::<bool>(&properties, "ChargeThresholdEnabled")),
+            dismissed,
+        );
     }
-    super::LimitOutcome::Applied(on)
+    (super::LimitOutcome::Applied(on), false)
 }
 
 async fn ask_limit(connection: &zbus::Connection, device: &str, on: bool) -> zbus::Result<()> {

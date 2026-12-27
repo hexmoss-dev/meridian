@@ -314,10 +314,12 @@ fn stale_mode_failure_does_not_overwrite_newer_choice() {
     let stale = Shown::Power(Message::ModeResult {
         request: first,
         outcome: ModeOutcome::Reverted(Some("balanced".to_owned())),
+        dismissed: false,
     });
     let latest = Shown::Power(Message::ModeResult {
         request: second,
         outcome: ModeOutcome::Reverted(None),
+        dismissed: false,
     });
     app.with(|harness| assert_eq!(harness.page.active.as_deref(), Some("power-saver")));
     // Deliver out-of-order results directly so the background fake bus cannot race.
@@ -362,6 +364,7 @@ fn stale_limit_failure_does_not_overwrite_newer_choice() {
         &Shown::Power(Message::LimitResult {
             request: first,
             outcome: LimitOutcome::Reverted(Some(true)),
+            dismissed: false,
         }),
     );
     assert_eq!(
@@ -373,6 +376,7 @@ fn stale_limit_failure_does_not_overwrite_newer_choice() {
         &Shown::Power(Message::LimitResult {
             request: second,
             outcome: LimitOutcome::Applied(false),
+            dismissed: false,
         }),
     );
     assert_eq!(page.confirmed_limit, Some(false));
@@ -381,6 +385,7 @@ fn stale_limit_failure_does_not_overwrite_newer_choice() {
         &Shown::Power(Message::LimitResult {
             request: second,
             outcome: LimitOutcome::Reverted(Some(true)),
+            dismissed: false,
         }),
     );
     assert_eq!(
@@ -978,4 +983,68 @@ fn partial_ownership_profiles_only_still_loads_battery_on_open() {
             .is_some_and(|charge| (charge.percentage - 77.0).abs() < f64::EPSILON)
     }));
     drop((upower, profiles, test_bus, dir));
+}
+
+#[test]
+fn failed_mode_and_limit_emit_toast_unless_dismissed() {
+    use std::{cell::RefCell, rc::Rc};
+
+    struct ToastCapture {
+        toasts: Rc<RefCell<Vec<String>>>,
+    }
+    impl App for ToastCapture {
+        type Message = Shown;
+        fn update(&mut self, message: Self::Message) {
+            if let Shown::Toast(text) = message {
+                self.toasts.borrow_mut().push(text);
+            }
+        }
+        fn body(&self, _: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(meridian_toolkit::empty()))
+        }
+    }
+
+    let toasts = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&toasts);
+    let mut app = AppDriver::new(move |_| ToastCapture { toasts: captured });
+    let mut page = Power::new(&app.sender(), None);
+    let ui = Ui::default();
+
+    page.update(
+        &ui,
+        &Shown::Power(Message::ModeResult {
+            request: page.mode_request,
+            outcome: ModeOutcome::Reverted(None),
+            dismissed: true,
+        }),
+    );
+    page.update(
+        &ui,
+        &Shown::Power(Message::LimitResult {
+            request: page.limit_request,
+            outcome: LimitOutcome::Reverted(None),
+            dismissed: true,
+        }),
+    );
+    app.settle();
+    assert_eq!(toasts.borrow().len(), 0);
+
+    page.update(
+        &ui,
+        &Shown::Power(Message::ModeResult {
+            request: page.mode_request,
+            outcome: ModeOutcome::Reverted(None),
+            dismissed: false,
+        }),
+    );
+    page.update(
+        &ui,
+        &Shown::Power(Message::LimitResult {
+            request: page.limit_request,
+            outcome: LimitOutcome::Reverted(None),
+            dismissed: false,
+        }),
+    );
+    app.settle();
+    assert_eq!(toasts.borrow().len(), 2);
 }
