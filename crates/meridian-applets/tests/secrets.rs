@@ -188,7 +188,7 @@ fn secrets_are_read_through_the_unlock_prompt_and_stored() {
                     PROMPT,
                     PROMPT_INTERFACE,
                     "Completed",
-                    &(false, value(Vec::<OwnedObjectPath>::new())),
+                    &(false, value(vec![path(COLLECTION)])),
                 );
             }
         },
@@ -242,12 +242,12 @@ fn verify_create_prompt_session_and_disconnect(running: &mut Loop, address: &str
                 if seen == 2 {
                     closed_before_create_prompt_done = !service.calls_to("Close").is_empty();
                 }
-                service.emit(
-                    PROMPT,
-                    PROMPT_INTERFACE,
-                    "Completed",
-                    &(false, value(path(ITEM))),
-                );
+                let result = if seen == 1 {
+                    value(vec![path(COLLECTION)])
+                } else {
+                    value(path(ITEM))
+                };
+                service.emit(PROMPT, PROMPT_INTERFACE, "Completed", &(false, result));
             }
         },
     )
