@@ -153,6 +153,14 @@ impl Painted {
         self.display.flush();
     }
 
+    pub(super) fn ack_occlusion(&self, handled: bool) {
+        let Some(canvas) = self.compositor(17) else {
+            return;
+        };
+        canvas.ack_occlusion(u32::from(handled));
+        self.display.flush();
+    }
+
     pub(super) fn told(&self) -> std::sync::MutexGuard<'_, Told> {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
     }

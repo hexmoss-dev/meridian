@@ -547,6 +547,95 @@ impl Focus {
     }
 }
 
+const OCCLUSION_CLEARANCE: f32 = 16.0;
+
+pub(crate) fn scroll_focused_clear_of_occlusion<M>(
+    root: &mut Node<M>,
+    focused: NodeId,
+    occluded: meridian_canvas::Rect,
+    typesetter: &mut Typesetter,
+) -> (bool, bool) {
+    let Some((field_rect, is_text)) = find(root, focused, Frame::SURFACE).map(|(node, frame)| {
+        let is_text = matches!(node.shown, Shown::Entry(_) | Shown::CodeEditor(_))
+            || node
+                .handlers
+                .get()
+                .and_then(|h| h.direct.as_deref())
+                .and_then(|d| d.ime.as_ref())
+                .is_some();
+        let rect = meridian_canvas::Rect {
+            x: frame.x,
+            y: frame.y,
+            width: node.place.width * frame.scale,
+            height: node.place.height * frame.scale,
+        };
+        (rect, is_text)
+    }) else {
+        return (true, false);
+    };
+    if !is_text {
+        return (true, false);
+    }
+    let overlaps = |rect: meridian_canvas::Rect| {
+        rect.x < occluded.x + occluded.width
+            && rect.x + rect.width > occluded.x
+            && rect.y < occluded.y + occluded.height
+            && rect.y + rect.height + OCCLUSION_CLEARANCE > occluded.y
+    };
+    if !overlaps(field_rect) {
+        return (true, false);
+    }
+    let mut ancestors = Vec::new();
+    if !holding(root, focused, &mut ancestors) {
+        return (false, false);
+    }
+    let scroller_ids: Vec<NodeId> = ancestors
+        .iter()
+        .rev()
+        .filter_map(|node| {
+            matches!(&node.shown, Shown::Scroll(s) if s.axis == crate::view::Axis::Down)
+                .then(|| id_of(node))
+                .flatten()
+        })
+        .collect();
+    let mut current = field_rect;
+    let mut any_scrolled = false;
+    for scroller_id in scroller_ids {
+        let needed = (current.y + current.height + OCCLUSION_CLEARANCE) - occluded.y;
+        if needed <= 0.0 {
+            break;
+        }
+        let Some((container, frame)) = find_mut(root, scroller_id, Frame::SURFACE) else {
+            continue;
+        };
+        let Shown::Scroll(scrolled) = &mut container.shown else {
+            continue;
+        };
+        let available = (scrolled.most - scrolled.offset).max(0.0);
+        let top_room = (current.y - (frame.y + scrolled.covered)).max(0.0);
+        let step = needed.min(available).min(top_room);
+        if step > 0.5 {
+            scrolled.cancel_glide();
+            scrolled.offset = (scrolled.offset + step).clamp(0.0, scrolled.most);
+            any_scrolled = true;
+            current.y -= step;
+        }
+    }
+    if any_scrolled {
+        let root_place = root.place;
+        root.allocate_root(root_place, typesetter);
+        if let Some((node, frame)) = find(root, focused, Frame::SURFACE) {
+            current = meridian_canvas::Rect {
+                x: frame.x,
+                y: frame.y,
+                width: node.place.width * frame.scale,
+                height: node.place.height * frame.scale,
+            };
+        }
+    }
+    (!overlaps(current), any_scrolled)
+}
+
 fn next_click_count(
     slot: &mut Option<(NodeId, Instant, (f32, f32), u8)>,
     id: NodeId,

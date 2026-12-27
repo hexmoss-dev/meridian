@@ -139,6 +139,19 @@ impl Showing for WindowSurface {
     fn behind(&self) -> Option<u32> {
         self.painted.told().behind
     }
+
+    fn take_occluded(&self) -> Option<meridian_canvas::Rect> {
+        let mut told = self.painted.told();
+        if !told.occluded_dirty {
+            return None;
+        }
+        told.occluded_dirty = false;
+        told.occluded
+    }
+
+    fn ack_occlusion(&self, handled: bool) {
+        self.painted.ack_occlusion(handled);
+    }
 }
 
 impl WindowSurface {

@@ -396,6 +396,8 @@ pub(crate) struct Told {
     resizing: bool,
     behind: Option<u32>,
     tinted: Option<Tint>,
+    occluded: Option<meridian_canvas::Rect>,
+    occluded_dirty: bool,
     placed: Option<Bounds>,
     /// Its role's state was set since it last committed.
     pub(crate) uncommitted: bool,
@@ -578,6 +580,10 @@ pub(crate) trait Showing {
     fn behind(&self) -> Option<u32> {
         None
     }
+    fn take_occluded(&self) -> Option<meridian_canvas::Rect> {
+        None
+    }
+    fn ack_occlusion(&self, _handled: bool) {}
 }
 
 macro_rules! showing {
@@ -649,6 +655,19 @@ macro_rules! showing {
 
             fn behind(&self) -> Option<u32> {
                 self.painted.told().behind
+            }
+
+            fn take_occluded(&self) -> Option<meridian_canvas::Rect> {
+                let mut told = self.painted.told();
+                if !told.occluded_dirty {
+                    return None;
+                }
+                told.occluded_dirty = false;
+                told.occluded
+            }
+
+            fn ack_occlusion(&self, handled: bool) {
+                self.painted.ack_occlusion(handled);
             }
         }
     };
@@ -944,6 +963,23 @@ impl Dispatch<MeridianCanvasV1, Shared> for Heard {
                 told.tinted = Some(Tint::Window([red, green, blue]));
             }
             meridian_canvas_v1::Event::Untinted => told.tinted = Some(Tint::None),
+            meridian_canvas_v1::Event::Occluded {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let rect = (width > 0 && height > 0).then_some(meridian_canvas::Rect {
+                    x: x as f32,
+                    y: y as f32,
+                    width: width as f32,
+                    height: height as f32,
+                });
+                if told.occluded != rect {
+                    told.occluded = rect;
+                    told.occluded_dirty = true;
+                }
+            }
             _ => return,
         }
         heard.changed = true;

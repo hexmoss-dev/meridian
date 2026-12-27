@@ -14,6 +14,8 @@
 //! windows fill and a floating window in use moves up just far enough to keep
 //! its text cursor visible. Floating keys take no room and move no window.
 
+mod avoidance;
+
 use std::{
     sync::atomic::{AtomicI32, Ordering},
     time::{Duration, Instant},
@@ -75,6 +77,9 @@ pub struct OnScreenKeyboard {
     settling: Option<(RegistrationToken, i32)>,
     docked: Option<Output>,
     pull: Option<Pull>,
+    nudge: Option<(Output, Animated)>,
+    occluded_surface: Option<WlSurface>,
+    pending_occlusion_ack: Option<WlSurface>,
 }
 
 #[derive(Debug)]
@@ -278,6 +283,9 @@ impl Default for OnScreenKeyboard {
             settling: None,
             docked: None,
             pull: None,
+            nudge: None,
+            occluded_surface: None,
+            pending_occlusion_ack: None,
         }
     }
 }
@@ -289,7 +297,9 @@ impl OnScreenKeyboard {
     }
 
     pub fn animating(&self, now: Instant) -> bool {
-        !self.shown.done(now) || self.pull.as_ref().is_some_and(|pull| pull.animating(now))
+        !self.shown.done(now)
+            || self.pull.as_ref().is_some_and(|pull| pull.animating(now))
+            || self.nudge.as_ref().is_some_and(|(_, anim)| !anim.done(now))
     }
 
     /// How far from their committed place the keys' `surface` on `output` are
@@ -301,19 +311,27 @@ impl OnScreenKeyboard {
         output: &Output,
         now: Instant,
     ) -> Option<Point<f64, Logical>> {
-        let Some(pull) = self.pull.as_ref().filter(|pull| pull.output == *output) else {
-            return Some(Point::from((0.0, 0.0)));
-        };
-        if docked(surface) {
-            return None;
+        if let Some(pull) = self.pull.as_ref().filter(|pull| pull.output == *output) {
+            if docked(surface) {
+                return None;
+            }
+            if !matches!(pull.phase, PullPhase::Placed) {
+                let place = layer_geometry(surface)?;
+                let area = output_area(&pull.output).size;
+                let draw = pull.draw_pos(place, area, now);
+                return Some(Point::from((
+                    draw.x - f64::from(place.loc.x),
+                    draw.y - f64::from(place.loc.y),
+                )));
+            }
         }
-        let place = layer_geometry(surface)?;
-        let area = output_area(&pull.output).size;
-        let draw = pull.draw_pos(place, area, now);
-        Some(Point::from((
-            draw.x - f64::from(place.loc.x),
-            draw.y - f64::from(place.loc.y),
-        )))
+        if !docked(surface)
+            && let Some((nudge_output, anim)) = self.nudge.as_ref()
+            && *nudge_output == *output
+        {
+            return Some(Point::from((0.0, anim.value(now))));
+        }
+        Some(Point::from((0.0, 0.0)))
     }
 
     /// Reconciles an active edge-pull against the committed keyboard layer.
@@ -360,6 +378,13 @@ impl OnScreenKeyboard {
     pub fn finish(&mut self, now: Instant) {
         if self.awaiting_probe.is_some_and(|until| now >= until) {
             self.awaiting_probe = None;
+        }
+        if self
+            .nudge
+            .as_ref()
+            .is_some_and(|(_, anim)| anim.done(now) && anim.target().abs() < 0.5)
+        {
+            self.nudge = None;
         }
         let Some(pull) = &mut self.pull else {
             return;
@@ -477,6 +502,7 @@ impl State {
             self.move_out_of_the_way();
             let place = self.keys_place();
             self.make_room(place);
+            self.sync_floating_avoidance(true);
             if probe_reveal {
                 self.tell_covered_layers();
                 self.flush();
@@ -488,6 +514,7 @@ impl State {
             keyboard.shown = keyboard.shown.toward(0.0, spring, Instant::now());
             self.make_room(None);
             self.move_back();
+            self.clear_floating_avoidance(true);
         }
         self.queue_frame();
     }
@@ -535,6 +562,7 @@ impl State {
         from_left: bool,
         at: Point<f64, Logical>,
     ) {
+        self.clear_floating_avoidance(false);
         self.shell.on_screen_keyboard.pull = Some(Pull {
             output,
             from_left,
@@ -629,12 +657,16 @@ impl State {
         self.shell
             .on_screen_keyboard
             .reconcile_pull(is_docked, geometry, now);
-        let keyboard = &self.shell.on_screen_keyboard;
-        if !keyboard.up() || keyboard.animating(now) {
+        if !self.shell.on_screen_keyboard.up() || self.shell.on_screen_keyboard.animating(now) {
             return;
         }
+        if !is_docked {
+            self.sync_floating_avoidance(false);
+        }
         let place = self.keys_place();
-        let roomed = keyboard
+        let roomed = self
+            .shell
+            .on_screen_keyboard
             .roomed
             .as_ref()
             .map(|output| (output, keyboard_room(output)));
@@ -809,6 +841,7 @@ impl State {
         self.shell.on_screen_keyboard.shown = Animated::at(0.0);
         self.shell.on_screen_keyboard.awaiting_probe = None;
         self.shell.on_screen_keyboard.pull = None;
+        self.clear_floating_avoidance(false);
         self.make_room(None);
         self.move_back();
     }
