@@ -34,16 +34,25 @@ use crate::{
 pub struct Uploaded(RefCell<Option<(Arc<Picture>, Texture)>>);
 
 impl Uploaded {
+    pub fn clear(&self) {
+        self.0.borrow_mut().take();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_texture(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
     fn texture(
         &self,
         renderer: &mut Renderer,
         picture: &Arc<Picture>,
-    ) -> Result<Texture, VulkanError> {
+    ) -> Result<Option<Texture>, VulkanError> {
         if let Some((uploaded, texture)) = &*self.0.borrow()
             && Arc::ptr_eq(uploaded, picture)
             && texture.on(renderer.device())
         {
-            return Ok(texture.clone());
+            return Ok(Some(texture.clone()));
         }
         let staged = picture
             .staged()
@@ -58,18 +67,30 @@ impl Uploaded {
                     })
                     .ok()
             });
-        let texture = match staged {
-            Some(texture) => texture,
-            None => renderer.import_memory(
-                &picture.pixels,
-                DrmFourcc::Abgr8888 as u32,
-                picture.size(),
-                picture.size().0 as usize * 4,
-                false,
-            )?,
+        let texture = if let Some(texture) = staged {
+            texture
+        } else {
+            let imported = picture.with_pixels(|pixels| {
+                if pixels.is_empty() {
+                    return Ok(None);
+                }
+                renderer
+                    .import_memory(
+                        pixels,
+                        DrmFourcc::Abgr8888 as u32,
+                        picture.size(),
+                        picture.size().0 as usize * 4,
+                        false,
+                    )
+                    .map(Some)
+            })?;
+            let Some(texture) = imported else {
+                return Ok(None);
+            };
+            texture
         };
         *self.0.borrow_mut() = Some((picture.clone(), texture.clone()));
-        Ok(texture)
+        Ok(Some(texture))
     }
 }
 
@@ -343,7 +364,9 @@ fn refresh(
         .as_ref()
         .is_none_or(|(now, _, texture)| *now != painted || !texture.on(renderer.device()))
     {
-        let texture = paint(renderer, uploaded, &painted)?;
+        let Some(texture) = paint(renderer, uploaded, &painted)? else {
+            return Ok(());
+        };
         // A new id, for the whole output to be drawn again.
         let before = drawn.now.replace((painted, Id::new(), texture));
         drawn.before = before
@@ -352,9 +375,32 @@ fn refresh(
         drawn.backing = None;
         drawn.pyramid = None;
     } else {
-        uploaded.0.borrow_mut().take();
+        uploaded.clear();
     }
     Ok(())
+}
+
+/// Whether `output` already holds a painted wallpaper matching `wallpaper`,
+/// `picture`, and `bounds` on `device`.
+pub fn is_painted(
+    output: &Output,
+    device: &Arc<meridian_vulkan::Device>,
+    wallpaper: &Wallpaper,
+    picture: &Arc<Picture>,
+    bounds: Rectangle<i32, Logical>,
+) -> bool {
+    let Some(wanted) = painted(output, wallpaper, Some(picture), bounds) else {
+        return true;
+    };
+    output
+        .user_data()
+        .get::<ThreadBound<RefCell<Drawn>>>()
+        .is_some_and(|cell| {
+            cell.borrow()
+                .now
+                .as_ref()
+                .is_some_and(|(now, _, texture)| *now == wanted && texture.on(device))
+        })
 }
 
 fn painted(
@@ -759,7 +805,7 @@ fn paint(
     renderer: &mut Renderer,
     uploaded: &Uploaded,
     painted: &Painted,
-) -> Result<Texture, VulkanError> {
+) -> Result<Option<Texture>, VulkanError> {
     let Painted {
         wallpaper,
         picture,
@@ -768,10 +814,13 @@ fn paint(
         size,
     } = painted;
     let size: Size<i32, Physical> = (size.w.max(1), size.h.max(1)).into();
-    let picture = picture
-        .as_ref()
-        .map(|picture| uploaded.texture(renderer, picture))
-        .transpose()?;
+    let picture = match picture {
+        Some(picture) => match uploaded.texture(renderer, picture)? {
+            Some(texture) => Some(texture),
+            None => return Ok(None),
+        },
+        None => None,
+    };
     let canvas = renderer::texture(renderer, "wallpaper", (size.w, size.h))?;
     let whole = Rectangle::from_size(size);
     let opaque = |[r, g, b, _]: [f32; 4]| [r, g, b, 1.0];
@@ -810,7 +859,7 @@ fn paint(
         Transform::Normal,
         opaque(wallpaper.primary),
     )?;
-    Ok(canvas)
+    Ok(Some(canvas))
 }
 
 fn picture_element(

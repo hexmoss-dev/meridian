@@ -395,3 +395,101 @@ fn wallpaper_geometry_matches_exact_physical_mode_at_fractional_scales() {
         assert_eq!(drawn[0].geometry, Rectangle::from_size(expected.into()));
     }
 }
+
+#[test]
+fn released_picture_keeps_painted_identity_and_preserves_drawn_on_change() {
+    let mut renderer = renderer::open_test_software();
+    let output = test_pyramid_output("TEST-RELEASE", (64, 48));
+    let uploaded = Uploaded::default();
+    let bounds = Rectangle::from_size((64, 48).into());
+    let picture = Arc::new(Picture::new(8, 8, vec![0xFF; 8 * 8 * 4]));
+    let zoomed = Wallpaper {
+        placement: Placement::Zoomed,
+        ..Wallpaper::default()
+    };
+
+    let drawn = elements(
+        &mut renderer,
+        &uploaded,
+        &output,
+        &zoomed,
+        Some(&picture),
+        bounds,
+        None,
+    )
+    .expect("initial paint");
+    assert_eq!(drawn.len(), 1);
+    assert!(uploaded.has_texture());
+    assert!(is_painted(
+        &output,
+        renderer.device(),
+        &zoomed,
+        &picture,
+        bounds
+    ));
+    let first_id = painted_info(&renderer, &output)
+        .expect("painted info")
+        .desktop;
+
+    picture.release_pixels();
+    uploaded.clear();
+    assert!(!uploaded.has_texture());
+    assert!(is_painted(
+        &output,
+        renderer.device(),
+        &zoomed,
+        &picture,
+        bounds
+    ));
+
+    // Unchanged paint skips uploading even after pixels and Uploaded are cleared.
+    let reused = elements(
+        &mut renderer,
+        &uploaded,
+        &output,
+        &zoomed,
+        Some(&picture),
+        bounds,
+        None,
+    )
+    .expect("reused paint");
+    assert_eq!(reused.len(), 1);
+    assert_eq!(
+        painted_info(&renderer, &output)
+            .expect("painted info")
+            .desktop,
+        first_id
+    );
+    assert!(!uploaded.has_texture());
+
+    // Changing placement before async reload completes keeps prior drawn.now intact.
+    let scaled = Wallpaper {
+        placement: Placement::Scaled,
+        ..Wallpaper::default()
+    };
+    assert!(!is_painted(
+        &output,
+        renderer.device(),
+        &scaled,
+        &picture,
+        bounds
+    ));
+    let preserved = elements(
+        &mut renderer,
+        &uploaded,
+        &output,
+        &scaled,
+        Some(&picture),
+        bounds,
+        None,
+    )
+    .expect("needs reload keeps prior texture");
+    assert_eq!(preserved.len(), 1);
+    assert_eq!(
+        painted_info(&renderer, &output)
+            .expect("painted info")
+            .desktop,
+        first_id
+    );
+    assert!(!uploaded.has_texture());
+}

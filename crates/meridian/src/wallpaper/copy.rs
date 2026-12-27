@@ -193,7 +193,7 @@ pub(super) fn write(
     let written = (|| {
         let mut file = File::create_new(&partial)?;
         file.write_all(&header.written())?;
-        file.write_all(&picture.pixels)?;
+        picture.with_pixels(|pixels| file.write_all(pixels))?;
         file.sync_all()?;
         fs::rename(&partial, &copy)
     })();

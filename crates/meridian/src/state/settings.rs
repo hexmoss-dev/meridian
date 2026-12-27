@@ -260,11 +260,32 @@ impl State {
             ready: other,
             cover: wallpaper::cover(look.wallpaper.placement, &displays, bounds),
         };
+        let device = self.backend.gpu().renderer.device();
+        let needs_repaint = wanted.is_some()
+            && self.shell.wallpaper.uri == wanted
+            && self
+                .shell
+                .wallpaper
+                .picture
+                .as_ref()
+                .is_some_and(|picture| {
+                    !picture.has_pixels()
+                        && self.shell.outputs.iter().any(|output| {
+                            !crate::render::wallpaper::is_painted(
+                                output,
+                                device,
+                                &look.wallpaper,
+                                picture,
+                                bounds,
+                            )
+                        })
+                });
         self.shell.picture_uri.clone_from(&wanted);
-        if asked != self.wallpaper_asked {
+        if asked != self.wallpaper_asked || needs_repaint {
             let mut reading = asked.clone();
             // Shown already as it is wanted: nothing to hand back.
-            if wanted == self.shell.wallpaper.uri
+            if !needs_repaint
+                && wanted == self.shell.wallpaper.uri
                 && asked.cover == self.wallpaper_asked.cover
                 && self.wallpaper_asked.shown == wanted
             {
@@ -279,7 +300,7 @@ impl State {
             );
         }
         match wanted {
-            Some(uri) if Some(&uri) != self.shell.wallpaper.uri.as_ref() => {}
+            Some(uri) if Some(&uri) != self.shell.wallpaper.uri.as_ref() || needs_repaint => {}
             Some(uri) => {
                 let picture = self.shell.wallpaper.picture.clone();
                 self.shell.show_wallpaper(Some(uri), picture);
