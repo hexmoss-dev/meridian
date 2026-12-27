@@ -2,7 +2,10 @@
 //! set where each sits, at what mode, scale and turn, or take it out of the
 //! layout.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use wayland_protocols_wlr::output_management::v1::server::{
     zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
@@ -11,7 +14,9 @@ use wayland_protocols_wlr::output_management::v1::server::{
     zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
     zwlr_output_mode_v1::ZwlrOutputModeV1,
 };
-use wayland_server::{Client, DataInit, DisplayHandle, New, Resource, WEnum, backend::ClientId};
+use wayland_server::{
+    Client, DataInit, DisplayHandle, New, Resource, WEnum, Weak, backend::ClientId,
+};
 
 use super::{Change, Setting};
 use crate::{
@@ -112,7 +117,7 @@ impl OutputManagement {
             if let Some(index) = position {
                 let listed = &mut self.listed[index];
                 for head in &mut listed.heads {
-                    head.tell(&self.display, Some(&listed.described), &described);
+                    head.tell(&self.display, &output, Some(&listed.described), &described);
                 }
                 listed.described = described;
             } else {
@@ -166,12 +171,18 @@ fn announce(
         resource,
         modes: Vec::new(),
     };
-    head.tell(display, None, described);
+    head.tell(display, output, None, described);
     Some(head)
 }
 
 impl Head {
-    fn tell(&mut self, display: &DisplayHandle, before: Option<&Described>, now: &Described) {
+    fn tell(
+        &mut self,
+        display: &DisplayHandle,
+        output: &Output,
+        before: Option<&Described>,
+        now: &Described,
+    ) {
         let head = &self.resource;
         let version = head.version();
         if before.is_none() {
@@ -199,7 +210,11 @@ impl Head {
             }
             let Some(resource) = head.client().and_then(|client| {
                 client
-                    .create_resource::<ZwlrOutputModeV1, _, State>(display, version, ModeData(mode))
+                    .create_resource::<ZwlrOutputModeV1, _, State>(
+                        display,
+                        version,
+                        ModeData(output.clone(), mode),
+                    )
                     .ok()
             }) else {
                 continue;
@@ -338,6 +353,7 @@ impl Requests<ZwlrOutputManagerV1> for ManagerData {
                     id,
                     ConfigurationData {
                         serial,
+                        used: Arc::new(AtomicBool::new(false)),
                         pending: Mutex::default(),
                     },
                 );
@@ -384,7 +400,7 @@ impl Requests<ZwlrOutputHeadV1> for HeadData {
 }
 
 #[derive(Debug)]
-struct ModeData(Mode);
+struct ModeData(Output, Mode);
 
 impl Requests<ZwlrOutputModeV1> for ModeData {
     fn request(
@@ -402,6 +418,7 @@ impl Requests<ZwlrOutputModeV1> for ModeData {
 #[derive(Debug)]
 struct ConfigurationData {
     serial: u32,
+    used: Arc<AtomicBool>,
     pending: Mutex<Pending>,
 }
 
@@ -430,6 +447,17 @@ impl Requests<ZwlrOutputConfigurationV1> for ConfigurationData {
         use zwlr_output_configuration_v1::{Error, Request};
         let mut pending = self.pending.lock().expect("the configuration asked for");
         if pending.used && !matches!(request, Request::Destroy) {
+            if let Request::EnableHead { id, .. } = request {
+                data_init.init(
+                    id,
+                    ConfigurationHeadData {
+                        output: None,
+                        change: Arc::new(Mutex::new(Change::default())),
+                        used: Arc::clone(&self.used),
+                        configuration: resource.downgrade(),
+                    },
+                );
+            }
             resource.post_error(Error::AlreadyUsed, "the configuration was already used");
             return;
         }
@@ -449,12 +477,24 @@ impl Requests<ZwlrOutputConfigurationV1> for ConfigurationData {
         match request {
             Request::EnableHead { id, head } => {
                 let change = Arc::new(Mutex::new(Change::default()));
-                data_init.init(id, ConfigurationHeadData(Arc::clone(&change)));
+                let output = head
+                    .data::<HeadData>()
+                    .map(|HeadData(output)| output.clone());
+                data_init.init(
+                    id,
+                    ConfigurationHeadData {
+                        output,
+                        change: Arc::clone(&change),
+                        used: Arc::clone(&self.used),
+                        configuration: resource.downgrade(),
+                    },
+                );
                 configure(&head, Asked::Enabled(change));
             }
             Request::DisableHead { head } => configure(&head, Asked::Disabled),
             Request::Apply | Request::Test => {
                 pending.used = true;
+                self.used.store(true, Ordering::Release);
                 if self.serial != state.output_management.serial {
                     resource.cancelled();
                     return;
@@ -497,42 +537,113 @@ impl Requests<ZwlrOutputConfigurationV1> for ConfigurationData {
 }
 
 #[derive(Debug)]
-struct ConfigurationHeadData(Arc<Mutex<Change>>);
+struct ConfigurationHeadData {
+    output: Option<Output>,
+    change: Arc<Mutex<Change>>,
+    used: Arc<AtomicBool>,
+    configuration: Weak<ZwlrOutputConfigurationV1>,
+}
+
+fn check_unset(already_set: bool, resource: &ZwlrOutputConfigurationHeadV1, what: &str) -> bool {
+    if already_set {
+        resource.post_error(
+            zwlr_output_configuration_head_v1::Error::AlreadySet,
+            format!("{what} is already set"),
+        );
+        return false;
+    }
+    true
+}
 
 impl Requests<ZwlrOutputConfigurationHeadV1> for ConfigurationHeadData {
     fn request(
         &self,
         _state: &mut State,
         _client: &Client,
-        _resource: &ZwlrOutputConfigurationHeadV1,
+        resource: &ZwlrOutputConfigurationHeadV1,
         request: zwlr_output_configuration_head_v1::Request,
         _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, State>,
     ) {
-        use zwlr_output_configuration_head_v1::Request;
-        let mut change = self.0.lock().expect("the change to the head");
+        use zwlr_output_configuration_head_v1::{Error, Request};
+        if self.used.load(Ordering::Acquire) {
+            if let Ok(parent) = self.configuration.upgrade()
+                && parent.is_alive()
+            {
+                parent.post_error(
+                    zwlr_output_configuration_v1::Error::AlreadyUsed,
+                    "the configuration was already used",
+                );
+            }
+            return;
+        }
+        let mut change = self.change.lock().expect("the change to the head");
         match request {
-            Request::SetMode { mode } => {
-                change.mode = mode.data::<ModeData>().map(|ModeData(mode)| *mode);
+            Request::SetMode { mode } if check_unset(change.mode.is_some(), resource, "mode") => {
+                match mode.data::<ModeData>() {
+                    Some(ModeData(owner, mode)) if self.output.as_ref() == Some(owner) => {
+                        change.mode = Some(*mode);
+                    }
+                    _ => resource.post_error(Error::InvalidMode, "mode does not belong to head"),
+                }
             }
             Request::SetCustomMode {
                 width,
                 height,
                 refresh,
-            } => {
-                change.mode = Some(Mode {
-                    size: (width, height).into(),
-                    refresh,
-                });
+            } if check_unset(change.mode.is_some(), resource, "mode") => {
+                if width <= 0 || height <= 0 || refresh < 0 {
+                    resource.post_error(
+                        Error::InvalidCustomMode,
+                        "custom mode must have positive dimensions and non-negative refresh",
+                    );
+                } else {
+                    change.mode = Some(Mode {
+                        size: (width, height).into(),
+                        refresh,
+                    });
+                }
             }
-            Request::SetPosition { x, y } => change.position = Some((x, y).into()),
-            Request::SetTransform {
-                transform: WEnum::Value(transform),
-            } => change.transform = Some(of_wl_transform(transform)),
-            Request::SetScale { scale } => change.scale = Some(scale),
-            Request::SetAdaptiveSync {
-                state: WEnum::Value(state),
-            } => change.variable_refresh_rate = Some(state == AdaptiveSyncState::Enabled),
+            Request::SetPosition { x, y }
+                if check_unset(change.position.is_some(), resource, "position") =>
+            {
+                change.position = Some((x, y).into());
+            }
+            Request::SetTransform { transform }
+                if check_unset(change.transform.is_some(), resource, "transform") =>
+            {
+                match transform {
+                    WEnum::Value(transform) => change.transform = Some(of_wl_transform(transform)),
+                    WEnum::Unknown(raw) => resource
+                        .post_error(Error::InvalidTransform, format!("unknown transform {raw}")),
+                }
+            }
+            Request::SetScale { scale }
+                if check_unset(change.scale.is_some(), resource, "scale") =>
+            {
+                if scale.is_finite() && scale > 0.0 {
+                    change.scale = Some(scale);
+                } else {
+                    resource.post_error(Error::InvalidScale, "scale must be finite and positive");
+                }
+            }
+            Request::SetAdaptiveSync { state }
+                if check_unset(
+                    change.variable_refresh_rate.is_some(),
+                    resource,
+                    "adaptive sync",
+                ) =>
+            {
+                match state {
+                    WEnum::Value(state) => {
+                        change.variable_refresh_rate = Some(state == AdaptiveSyncState::Enabled);
+                    }
+                    WEnum::Unknown(raw) => resource.post_error(
+                        Error::InvalidAdaptiveSyncState,
+                        format!("unknown adaptive sync state {raw}"),
+                    ),
+                }
+            }
             _ => {}
         }
     }
