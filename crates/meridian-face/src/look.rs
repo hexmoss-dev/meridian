@@ -2,8 +2,8 @@
 //! and the cards and menus on it, on the shell's glass when glass is on.
 
 use meridian_toolkit::{
-    Align, Insets, Paint, Spring, View, WidgetLayout, WidgetLook, WidgetMotion, canvas::Color,
-    column, overlay, style::Tier, surface::WidgetMaterial,
+    Align, Insets, Paint, Role, Spring, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
+    WidgetMotion, canvas::Color, column, overlay, style::Tier, surface::WidgetMaterial,
 };
 
 pub use meridian_toolkit::style::LOGIN_BACKDROP as BACKDROP;
@@ -45,11 +45,16 @@ pub fn card<M>(content: View<M>) -> View<M> {
 /// `rows` in a menu on the screen, there at once and fading out as it
 /// closes, as the desktop's are.
 pub fn menu<M>(rows: Vec<View<M>>) -> View<M> {
-    overlay![column(rows).margin(Insets::all(6.0))]
-        .radius(CARD_RADIUS)
-        .part(Tier::Menu)
-        .animate(Spring::SWIFT)
-        .into()
+    overlay![
+        column(rows)
+            .arrow_navigation()
+            .role(Role::Menu)
+            .margin(Insets::all(6.0))
+    ]
+    .radius(CARD_RADIUS)
+    .part(Tier::Menu)
+    .animate(Spring::SWIFT)
+    .into()
 }
 
 /// `content` as a row of a menu, to fill as a flat control.
@@ -61,5 +66,9 @@ pub fn menu_row<M>(content: View<M>) -> View<M> {
         left: 12.0,
     })]
     .radius(ROW_RADIUS)
+    .role(Role::MenuItem)
     .into()
 }
+
+#[cfg(test)]
+mod tests;

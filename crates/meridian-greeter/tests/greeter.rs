@@ -298,6 +298,49 @@ fn someone_else_logs_in_to_another_desktop_when_picked() {
     assert_eq!(login.wait().code(), Some(0), "it said {:?}", login.heard());
 }
 
+#[test]
+fn user_picker_focuses_active_user_and_selects_with_arrow_keys() {
+    let session = Session::builder().start();
+    session.compositor().settle();
+    let desktop = middle(&session);
+    let (dm, socket) = Dm::start(&session);
+    let mut login = greeter(&session, &socket);
+    dm.wait_for(&log_in_as_ada());
+    wait_until("the login screen", || middle(&session) != desktop);
+    let compositor = session.compositor();
+    compositor.settle();
+
+    // Open user picker (Ada is user 0 and autofocused), move Down to Alan, Return.
+    compositor.click(NAME.0, NAME.1);
+    thread::sleep(Duration::from_millis(300));
+    compositor.tap("Down");
+    compositor.tap("Return");
+    dm.wait_for(&Request::LogIn {
+        user: "alan".to_owned(),
+    });
+
+    // Re-open user picker (Alan is user 1 and autofocused), move Up to Ada, Return.
+    compositor.click(NAME.0, NAME.1);
+    thread::sleep(Duration::from_millis(300));
+    compositor.tap("Up");
+    compositor.tap("Return");
+    wait_until("returned to ada", || {
+        dm.heard()
+            .iter()
+            .filter(|request| **request == log_in_as_ada())
+            .count()
+            == 2
+    });
+
+    compositor.type_text(PASSWORD);
+    compositor.tap("Return");
+    dm.wait_for(&Request::Start {
+        session: "meridian".to_owned(),
+    });
+    dm.let_go();
+    assert_eq!(login.wait().code(), Some(0), "it said {:?}", login.heard());
+}
+
 /// Where the keyboard layout shows beside the password, and the second
 /// layout in its menu.
 const LAYOUT: (i32, i32) = (661, 519);
