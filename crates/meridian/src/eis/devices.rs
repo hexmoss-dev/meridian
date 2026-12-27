@@ -366,4 +366,49 @@ impl State {
             self.eis_bind(session, id);
         }
     }
+
+    pub(crate) fn eis_keymap_changed(&mut self) {
+        let targets: Vec<(SessionId, ConnectionId)> = self
+            .eis
+            .sessions
+            .iter()
+            .flat_map(|(&session, held)| {
+                held.connections
+                    .iter()
+                    .filter(|connected| {
+                        connected
+                            .devices
+                            .iter()
+                            .any(|device| device.kind == Kind::Keyboard)
+                    })
+                    .map(move |connected| (session, connected.id))
+            })
+            .collect();
+        for (session, id) in targets {
+            let mut removed = Vec::new();
+            if let Some(connected) = self.eis_connected_mut(session, id) {
+                let mut kept = Vec::with_capacity(connected.devices.len());
+                for device in std::mem::take(&mut connected.devices) {
+                    if device.kind == Kind::Keyboard {
+                        removed.push(device);
+                    } else {
+                        kept.push(device);
+                    }
+                }
+                connected.devices = kept;
+            }
+            for mut device in removed {
+                self.eis_release(&mut device);
+                device.device.remove();
+            }
+            if let Some(keyboard) = self.eis_device(session, id, Kind::Keyboard, None)
+                && let Some(connected) = self.eis_connected_mut(session, id)
+            {
+                connected.devices.push(keyboard);
+                if let Some(connection) = &connected.connection {
+                    let _ = connection.flush();
+                }
+            }
+        }
+    }
 }

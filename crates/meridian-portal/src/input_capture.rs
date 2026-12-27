@@ -562,12 +562,12 @@ impl Captures {
                     ],
                 );
             }
+            Event::ZonesChanged => {
+                let invalidated = session.zone_set.get();
+                session.zone_set.set(invalidated.wrapping_add(1).max(1));
+                emit("ZonesChanged", &[("zone_set", portal::owned(invalidated))]);
+            }
             Event::Disabled => {
-                session.zone_set.set(session.zone_set.get().wrapping_add(1));
-                emit(
-                    "ZonesChanged",
-                    &[("zone_set", portal::owned(session.zone_set.get()))],
-                );
                 emit("Disabled", &[]);
             }
             Event::Connection { fd } => {

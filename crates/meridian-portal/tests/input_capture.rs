@@ -410,3 +410,37 @@ fn request_close_during_create_session_returns_other() {
     let (code, _) = response(&answer);
     assert_eq!(code, 2, "Request.Close must report Response::Other (2)");
 }
+
+#[test]
+fn zones_changed_emits_invalidated_zone_set_and_notifies_idle_sessions() {
+    let capture = Capture::start();
+    let (session, code, _) = capture.create(&["Tab", "space"]);
+    assert_eq!(code, 0);
+    let (_, initial_zone_set) = capture.zones(&session);
+    assert_eq!(initial_zone_set, 1);
+
+    let mut randr = capture.portal.session.command("wlr-randr");
+    randr.args(["--output", "HEADLESS-1", "--scale", "2"]);
+    let output = capture.portal.session.run(randr);
+    assert!(output.status.success(), "{output:?}");
+    capture.portal.session.compositor().settle();
+
+    let changed = capture.heard.wait(&session, "ZonesChanged");
+    assert_eq!(get::<u32>(&changed["zone_set"]), Some(initial_zone_set));
+
+    let (_, next_zone_set) = capture.zones(&session);
+    assert!(
+        next_zone_set > initial_zone_set,
+        "expected next zone_set > {initial_zone_set}, got {next_zone_set}"
+    );
+    capture.portal.version(INTERFACE);
+    assert!(
+        capture
+            .heard
+            .signals
+            .snapshot()
+            .iter()
+            .all(|(name, _)| name != "Disabled"),
+        "idle session must not emit spurious Disabled"
+    );
+}

@@ -19,7 +19,7 @@ use reis::{
     enumflags2::BitFlags,
     request::{Connection, Device, DeviceCapability, EisRequest, Seat},
 };
-use wayland_server::{Client, DataInit, DisplayHandle, New, WEnum, backend::ClientId};
+use wayland_server::{Client, DataInit, DisplayHandle, New, Resource, WEnum, backend::ClientId};
 
 use crate::{
     dispatch::{Binds, Requests},
@@ -35,6 +35,7 @@ use crate::{
     state::State,
 };
 
+const VERSION: u32 = 2;
 // 64 matches the portal session limit and bounds barrier scans on every pointer move.
 const MAX_SESSIONS: usize = 64;
 // 64 matches the portal barrier limit and bounds pending barrier queues per session.
@@ -56,7 +57,7 @@ pub struct InputCapture {
 
 impl InputCapture {
     pub fn new(display: &DisplayHandle) -> Self {
-        display.create_global::<State, MeridianInputCaptureV1, _>(1, ManagerGlobal);
+        display.create_global::<State, MeridianInputCaptureV1, _>(VERSION, ManagerGlobal);
         Self::default()
     }
 
@@ -214,11 +215,13 @@ impl State {
         let activation = capture.last_activation;
         capture.active = Some((session, activation));
         let at = self.shell.pointer;
+        let modifiers = self.capture_modifier_state();
         if let Some(session) = self.input_capture.sessions.get(&session) {
             for receiver in &session.receivers {
                 for device in &receiver.devices {
                     device.start_emulating(activation);
                 }
+                send_receiver_modifiers(receiver, modifiers);
                 flush(receiver);
             }
             session.resource.activated(activation, barrier, at.x, at.y);
@@ -277,10 +280,84 @@ impl State {
     pub(crate) fn input_capture_outputs_changed(&mut self) {
         self.give_input_back(None);
         for session in self.input_capture.sessions.values_mut() {
-            if session.enabled || !session.barriers.is_empty() {
-                session.enabled = false;
-                session.barriers.clear();
+            session.barriers.clear();
+            if session.resource.version() >= 2 {
+                session.resource.zones_changed();
+            }
+            if std::mem::take(&mut session.enabled) {
                 session.resource.disabled();
+            }
+        }
+    }
+
+    fn capture_modifier_state(&self) -> (u32, u32, u32, u32) {
+        let serialized = self.seat.keyboard.modifier_state().serialized;
+        (
+            serialized.depressed,
+            serialized.latched,
+            serialized.locked,
+            serialized.layout,
+        )
+    }
+
+    pub(crate) fn input_capture_send_modifiers(&self) {
+        let Some((session, _)) = self.input_capture.active else {
+            return;
+        };
+        let modifiers = self.capture_modifier_state();
+        if let Some(session) = self.input_capture.sessions.get(&session) {
+            for receiver in &session.receivers {
+                send_receiver_modifiers(receiver, modifiers);
+                flush(receiver);
+            }
+        }
+    }
+
+    pub(crate) fn input_capture_keymap_changed(&mut self) {
+        let keymap = keymap(self);
+        let active = self.input_capture.active;
+        let modifiers = self.capture_modifier_state();
+        for (&session_id, session) in &mut self.input_capture.sessions {
+            let activation = active
+                .filter(|(active_id, _)| *active_id == session_id)
+                .map(|(_, activation)| activation);
+            for receiver in &mut session.receivers {
+                let mut had_keyboard = false;
+                receiver.devices.retain(|device| {
+                    if device.interface::<eis::Keyboard>().is_some() {
+                        device.remove();
+                        had_keyboard = true;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if !had_keyboard {
+                    continue;
+                }
+                if let Some(seat) = &receiver.seat {
+                    let device = seat.add_device(
+                        Some("meridian keyboard"),
+                        DeviceType::Virtual,
+                        DeviceCapability::Keyboard.into(),
+                        |device| {
+                            if let (Some(keyboard), Some(keymap)) =
+                                (device.interface::<eis::Keyboard>(), &keymap)
+                            {
+                                keyboard.keymap(KeymapType::Xkb, keymap.size(), keymap.fd());
+                            }
+                        },
+                    );
+                    device.resumed();
+                    if let Some(activation) = activation {
+                        device.start_emulating(activation);
+                    }
+                    receiver.devices.push(device);
+                    if activation.is_some() {
+                        send_receiver_modifiers(receiver, modifiers);
+                    }
+                }
+                flush(receiver);
             }
         }
     }
@@ -575,6 +652,7 @@ impl State {
             .active
             .filter(|(active, _)| *active == session)
             .map(|(_, activation)| activation);
+        let modifiers = self.capture_modifier_state();
         let Some(receiver) = self
             .input_capture
             .sessions
@@ -612,6 +690,9 @@ impl State {
             }
             receiver.devices.push(device);
         }
+        if active.is_some() {
+            send_receiver_modifiers(receiver, modifiers);
+        }
         flush(receiver);
     }
 
@@ -636,6 +717,20 @@ impl State {
                     self.loop_handle.remove(receiver.token);
                 }
             }
+        }
+    }
+}
+
+fn send_receiver_modifiers(receiver: &Receiver, modifiers: (u32, u32, u32, u32)) {
+    let Some(connection) = &receiver.connection else {
+        return;
+    };
+    let (depressed, latched, locked, layout) = modifiers;
+    for device in &receiver.devices {
+        if let Some(keyboard) = device.interface::<eis::Keyboard>() {
+            connection.with_next_serial(|serial| {
+                keyboard.modifiers(serial, depressed, locked, latched, layout);
+            });
         }
     }
 }
