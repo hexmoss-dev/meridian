@@ -217,16 +217,17 @@ impl Screenshots {
     }
 
     fn keep_window(self: &Rc<Self>, point: (i32, i32)) {
-        sounds::play("screen-capture");
         let (weak, folder, small) = (Rc::downgrade(self), Self::folder(), Self::small());
         meridian_loop::spawn(async move {
             let written = match picture_window(point, &folder, small).await {
                 Ok((written, _)) => written,
                 Err(error) => {
                     tracing::warn!("no screenshot: {error}");
+                    recording::notify_screenshot_failed(&error.to_string()).await;
                     return;
                 }
             };
+            sounds::play("screen-capture");
             if let Some(screenshots) = weak.upgrade() {
                 screenshots.put_away(written, Keep::Both).await;
             }
@@ -342,6 +343,7 @@ impl Screenshots {
                 Ok(png) => png,
                 Err(error) => {
                     tracing::warn!("{error}");
+                    recording::notify_screenshot_failed(&error.to_string()).await;
                     return;
                 }
             };
@@ -361,7 +363,10 @@ impl Screenshots {
                 (Ok(path), Some(screenshots)) => {
                     screenshots.tell_shot(path, keep.copies()).await;
                 }
-                (Err(error), _) => tracing::warn!("{error}"),
+                (Err(error), _) => {
+                    tracing::warn!("{error}");
+                    recording::notify_screenshot_failed(&error.to_string()).await;
+                }
                 (Ok(_), None) => {}
             }
         });
@@ -385,7 +390,10 @@ impl Screenshots {
         }
         match written.put_away().await {
             Ok(path) => self.tell_shot(path, keep.copies()).await,
-            Err(error) => tracing::warn!("{error}"),
+            Err(error) => {
+                tracing::warn!("{error}");
+                recording::notify_screenshot_failed(&error.to_string()).await;
+            }
         }
     }
 

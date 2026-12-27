@@ -78,3 +78,16 @@ fn resolve_recorder_binary_honors_override_synchronously_and_probes_off_thread()
     let probed_none = zbus::block_on(resolve_recorder_binary(None));
     assert!(probed_none.ends_with("meridian-recorder"), "{probed_none}");
 }
+
+#[test]
+fn failure_notices_distinguish_screenshot_and_recording_errors() {
+    let shot = screenshot_failure_notice("disk full");
+    assert_eq!(shot.icon, "camera-photo-symbolic");
+    assert_eq!(shot.summary, tr!("screenshot-failed"));
+    assert_eq!(shot.detail, "disk full");
+
+    let rec = recording_failure_notice("permission denied");
+    assert_eq!(rec.icon, "camera-video-symbolic");
+    assert_eq!(rec.summary, tr!("recording-failed"));
+    assert_eq!(rec.detail, "permission denied");
+}

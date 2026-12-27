@@ -1613,6 +1613,7 @@ screencast-from-y-m-d-h = Recording from %Y-%m-%d %H-%M-%S.mp4
 screencast-mp4 = Recording.mp4
 screen-recorded = Screen Recorded
 recording-failed = Recording Failed
+screenshot-failed = Screenshot Failed
 enter-copies-it = Enter copies it
 application = Application
 action = Action
