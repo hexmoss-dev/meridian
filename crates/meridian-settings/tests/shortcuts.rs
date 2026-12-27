@@ -4,7 +4,7 @@ use super::*;
 
 // Windows tall enough for the System group, below the rest, and for
 // custom and apps' shortcuts, below it.
-const SYSTEM_HEIGHT: i32 = 2125;
+const SYSTEM_HEIGHT: i32 = 2350;
 const TALLER_HEIGHT: i32 = 3681;
 const APPS_HEIGHT: i32 = 3855;
 

@@ -559,30 +559,76 @@ fn adding_a_repository() {
     });
 }
 
+fn serve_git_over_http(
+    git_dir: &std::path::Path,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback http");
+    let port = listener.local_addr().expect("http addr").port();
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking http listener");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let root = git_dir.to_path_buf();
+    std::thread::spawn(move || {
+        while !stop_flag.load(Ordering::Acquire) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            };
+            let _ = stream.set_nonblocking(false);
+            let mut request = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            if reader.read_line(&mut request).is_err() {
+                continue;
+            }
+            let path = request
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .split('?')
+                .next()
+                .unwrap_or("")
+                .strip_prefix("/weather/")
+                .unwrap_or("");
+            let file = root.join(path);
+            if !path.is_empty() && !path.contains("..") && file.is_file() {
+                if let Ok(bytes) = std::fs::read(&file) {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&bytes);
+                }
+            } else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    });
+    (format!("http://127.0.0.1:{port}/weather"), stop)
+}
+
 #[test]
 fn an_unencrypted_repository_is_added_after_a_warning() {
-    const ADDRESS: &str = "http://example.org/weather";
     let session = Session::builder().size(1600, 1500).accessible().start();
     let origin = session.directory().join("origin");
     std::fs::create_dir_all(&origin).expect("the repository");
     git(&origin, &["init", "--quiet"]);
     commit_weather(&origin, "Weather");
-    // The address is fetched from the repository here.
-    let settings = Settings::launched(
-        session,
-        &[
-            ("GIT_CONFIG_COUNT", "1".to_owned()),
-            (
-                "GIT_CONFIG_KEY_0",
-                format!("url.{}.insteadOf", origin.display()),
-            ),
-            ("GIT_CONFIG_VALUE_0", ADDRESS.to_owned()),
-        ],
-    )
-    .tall(1500)
-    .at(Page::Panel);
+    git(&origin, &["update-server-info"]);
+    let (address, stop_server) = serve_git_over_http(&origin.join(".git"));
+    let settings = Settings::launched(session, &[]).tall(1500).at(Page::Panel);
     add_repository(&settings);
-    settings.session.compositor().type_text(ADDRESS);
+    settings.session.compositor().type_text(&address);
     settings.keys(&["Return"]);
     settings.wait_still();
     assert_eq!(panel(&settings).applet_sources, BTreeMap::default());
@@ -592,7 +638,7 @@ fn an_unencrypted_repository_is_added_after_a_warning() {
         sources.len() == 1
             && sources
                 .get("weather")
-                .is_some_and(|source| source.location == ADDRESS)
+                .is_some_and(|source| source.location == address)
     });
     let clone = settings
         .session
@@ -601,6 +647,7 @@ fn an_unencrypted_repository_is_added_after_a_warning() {
     wait_until("the repository cloned", || {
         clone.join("applet.ini").is_file()
     });
+    stop_server.store(true, std::sync::atomic::Ordering::Release);
 }
 
 #[test]
