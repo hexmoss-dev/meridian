@@ -46,3 +46,28 @@ fn a_name_nothing_has_is_refused_saying_where_to_look() {
     assert!(refused.contains("meridian style icon"), "{refused}");
     assert!(listed(StyleKind::Icon, &[theme("a")], "a").is_ok());
 }
+
+#[test]
+fn cursor_size_rejects_negative_and_oversized_values() {
+    let keys = Keys::new(None);
+    assert!(matches!(
+        keys.cursor(None, None, Some(-1)),
+        Err(StyleError::CursorSize(-1))
+    ));
+    assert!(matches!(
+        keys.cursor(None, None, Some(257)),
+        Err(StyleError::CursorSize(257))
+    ));
+    assert!(matches!(
+        keys.cursor(None, None, Some(100_000)),
+        Err(StyleError::CursorSize(100_000))
+    ));
+    assert!(matches!(
+        keys.cursor(None, None, Some(0)),
+        Err(StyleError::NoFiles)
+    ));
+    assert!(matches!(
+        keys.cursor(None, None, Some(256)),
+        Err(StyleError::NoFiles)
+    ));
+}

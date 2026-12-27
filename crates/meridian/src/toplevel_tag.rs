@@ -16,6 +16,8 @@ use crate::{
 };
 
 const VERSION: u32 = 1;
+// Caps xdg_toplevel_tag strings per window to keep cloned rule queries bounded.
+const MAX_TAG_BYTES: usize = 256;
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, XdgToplevelTagManagerV1, _>(VERSION, Tags);
@@ -72,6 +74,7 @@ impl Requests<XdgToplevelTagManagerV1> for Tags {
         let Some(toplevel) = crate::xdg::Toplevel::from_object(&toplevel) else {
             return;
         };
+        let tag = bound_tag(tag);
         with_states(toplevel.wl_surface(), |states| {
             states.data_map.insert_if_missing(Tag::default);
             if let Some(held) = states.data_map.get::<Tag>() {
@@ -87,3 +90,13 @@ impl Requests<XdgToplevelTagManagerV1> for Tags {
         }
     }
 }
+
+fn bound_tag(mut tag: String) -> String {
+    if tag.len() > MAX_TAG_BYTES {
+        tag.truncate(tag.floor_char_boundary(MAX_TAG_BYTES));
+    }
+    tag
+}
+
+#[cfg(test)]
+mod tests;

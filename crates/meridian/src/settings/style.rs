@@ -15,6 +15,8 @@ const WALLPAPER_ACCENT: &str = "wallpaper";
 const IN_USE: &str = "in use";
 const LIGHT: &str = "light";
 const DARK: &str = "dark";
+// Matches cursor.rs upper bound so HiDPI cursor scaling stays bounded.
+const MAX_CURSOR_SIZE: i32 = 256;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StyleError {
@@ -238,7 +240,7 @@ impl Keys {
         pixels: Option<i32>,
     ) -> Result<(), StyleError> {
         if let Some(pixels) = pixels {
-            let cursor_size = u32::try_from(pixels).map_err(|_| StyleError::CursorSize(pixels))?;
+            let cursor_size = valid_cursor_size(pixels)?;
             self.change_themes(|themes| themes.cursor_size = cursor_size)?;
         }
         let Some(name) = name else {
@@ -409,6 +411,13 @@ fn copied_picture(name: &str) -> Result<String, StyleError> {
         source,
     })?;
     Ok(meridian_desktop::exec::uri_of_path(&copy))
+}
+
+fn valid_cursor_size(pixels: i32) -> Result<u32, StyleError> {
+    if !(0..=MAX_CURSOR_SIZE).contains(&pixels) {
+        return Err(StyleError::CursorSize(pixels));
+    }
+    Ok(pixels.cast_unsigned())
 }
 
 #[cfg(test)]
