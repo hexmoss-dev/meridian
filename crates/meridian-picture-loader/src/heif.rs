@@ -6,9 +6,12 @@
 mod boxes;
 mod colour;
 
-use std::sync::{
-    Mutex, PoisonError,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use meridian_media::{
@@ -18,7 +21,12 @@ use meridian_media::{
 };
 
 use self::boxes::{BRANDS, Crop, File, Property, Reader, Tile, boxes, name};
+pub(crate) use self::colour::from_profile;
 use crate::{MAX_DECODED, Picture};
+
+// 4,096 tiles covers up to 64x64 grid photos while preventing 256x256
+// codec-instantiation amplification from tiny crafted files.
+const MAX_GRID_TILES: u32 = 4096;
 
 /// Why a HEIF file was not read or decoded.
 #[derive(Debug, thiserror::Error)]
@@ -56,6 +64,8 @@ pub enum HeifError {
     GridWidth,
     #[error("a grid too high")]
     GridHeight,
+    #[error("a grid of {columns}x{rows} exceeds the tile limit")]
+    TooManyGridTiles { columns: u32, rows: u32 },
     #[error("a grid of {columns}x{rows} made of {count} pictures")]
     GridCount {
         columns: u32,
@@ -253,6 +263,9 @@ impl File<'_> {
         let long = reader.u8()? & 1 == 1;
         let rows = u32::from(reader.u8()?) + 1;
         let columns = u32::from(reader.u8()?) + 1;
+        if rows.saturating_mul(columns) > MAX_GRID_TILES {
+            return Err(HeifError::TooManyGridTiles { columns, rows });
+        }
         let side = if long { 4 } else { 2 };
         let width = u32::try_from(reader.number(side)?).map_err(|_| HeifError::GridWidth)?;
         let height = u32::try_from(reader.number(side)?).map_err(|_| HeifError::GridHeight)?;
@@ -289,6 +302,30 @@ impl File<'_> {
                 })
             })
             .collect::<Result<Vec<_>, HeifError>>()?;
+        let mut unique_pixels = 0_u64;
+        let mut seen = HashSet::<u32>::new();
+        for &tile_id in tiles {
+            if !seen.insert(tile_id) {
+                continue;
+            }
+            let (tw, th) = self.size(tile_id)?;
+            if tw == 0 || th == 0 {
+                return Err(HeifError::Size {
+                    width: tw,
+                    height: th,
+                });
+            }
+            let pixels = u64::from(tw)
+                .checked_mul(u64::from(th))
+                .ok_or(HeifError::Size {
+                    width: tw,
+                    height: th,
+                })?;
+            unique_pixels = unique_pixels
+                .checked_add(pixels)
+                .filter(|&total| total <= MAX_DECODED / 4)
+                .ok_or(HeifError::Size { width, height })?;
+        }
         Ok((width, height, placed))
     }
 
@@ -296,31 +333,51 @@ impl File<'_> {
         &self,
         tiles: &[Tile],
         signalled: Option<Colour>,
-        picture: Picture,
+        mut picture: Picture,
         threads: usize,
     ) -> Result<Picture, HeifError> {
         let size = (picture.width, picture.height);
+        let mut unique_index = HashMap::<u32, usize>::new();
+        let mut unique: Vec<(u32, (u32, u32))> = Vec::new();
+        for tile in tiles {
+            let room = (
+                size.0.saturating_sub(tile.at.0),
+                size.1.saturating_sub(tile.at.1),
+            );
+            if let Some(&idx) = unique_index.get(&tile.id) {
+                let entry = &mut unique[idx].1;
+                entry.0 = entry.0.max(room.0);
+                entry.1 = entry.1.max(room.1);
+            } else {
+                unique_index.insert(tile.id, unique.len());
+                unique.push((tile.id, room));
+            }
+        }
         // A picture alone decodes on every thread where its decoder can.
-        let each = (threads / tiles.len().max(1)).max(1);
+        let each = (threads / unique.len().max(1)).max(1);
         let next = AtomicUsize::new(0);
-        let picture = Mutex::new(picture);
-        let paint = || -> Result<(), HeifError> {
-            while let Some(tile) = tiles.get(next.fetch_add(1, Ordering::Relaxed)) {
-                let piece = self.piece(tile, signalled, size, each).inspect_err(|_| {
-                    next.store(tiles.len(), Ordering::Relaxed);
+        let decoded = Mutex::new(HashMap::<u32, Picture>::with_capacity(unique.len()));
+        let decode_unique = || -> Result<(), HeifError> {
+            while let Some(&(id, room)) = unique.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let piece = self.piece(id, room, signalled, each).inspect_err(|_| {
+                    next.store(unique.len(), Ordering::Relaxed);
                 })?;
-                let mut picture = picture.lock().unwrap_or_else(PoisonError::into_inner);
-                pasted(&mut picture, &piece, tile.at);
+                let mut decoded = decoded.lock().unwrap_or_else(PoisonError::into_inner);
+                decoded.insert(id, piece);
             }
             Ok(())
         };
         std::thread::scope(|scope| {
             // A thread that cannot be started leaves its pictures to the
             // others.
-            let helpers: Vec<_> = (1..threads.min(tiles.len()))
-                .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, paint).ok())
+            let helpers: Vec<_> = (1..threads.min(unique.len()))
+                .filter_map(|_| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, decode_unique)
+                        .ok()
+                })
                 .collect();
-            let painted = paint();
+            let result = decode_unique();
             helpers
                 .into_iter()
                 .map(|helper| {
@@ -328,27 +385,28 @@ impl File<'_> {
                         .join()
                         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
                 })
-                .fold(painted, Result::and)
+                .fold(result, Result::and)
         })?;
-        Ok(picture.into_inner().unwrap_or_else(PoisonError::into_inner))
+        let decoded = decoded.into_inner().unwrap_or_else(PoisonError::into_inner);
+        for tile in tiles {
+            if let Some(piece) = decoded.get(&tile.id) {
+                pasted(&mut picture, piece, tile.at);
+            }
+        }
+        Ok(picture)
     }
 
     fn piece(
         &self,
-        tile: &Tile,
+        id: u32,
+        room: (u32, u32),
         signalled: Option<Colour>,
-        size: (u32, u32),
         threads: usize,
     ) -> Result<Picture, HeifError> {
-        let id = tile.id;
         let coding = self
             .properties_of(id)
             .find(|property| matches!(property, Property::Hevc(_) | Property::Av1(_)));
         let bytes = self.bytes(id)?;
-        let room = (
-            size.0.saturating_sub(tile.at.0),
-            size.1.saturating_sub(tile.at.1),
-        );
         let max_pixels = self.item_pixel_limit(id);
         match (self.kinds.get(&id), coding) {
             (Some(b"hvc1"), Some(Property::Hevc(coding))) => {
@@ -465,14 +523,22 @@ fn straightened(picture: &mut Picture) {
 }
 
 fn pasted(picture: &mut Picture, piece: &Picture, at: (u32, u32)) {
-    let row = piece.width as usize * 4;
-    if row == 0 {
+    let copy_w = piece.width.min(picture.width.saturating_sub(at.0)) as usize;
+    let copy_h = piece.height.min(picture.height.saturating_sub(at.1)) as usize;
+    if copy_w == 0 || copy_h == 0 {
         return;
     }
-    let stride = picture.width as usize * 4;
-    for (y, line) in piece.pixels.chunks_exact(row).enumerate() {
-        let start = (at.1 as usize + y) * stride + at.0 as usize * 4;
-        picture.pixels[start..start + row].copy_from_slice(line);
+    let src_stride = piece.width as usize * 4;
+    let dst_stride = picture.width as usize * 4;
+    let copy_bytes = copy_w * 4;
+    for (y, line) in piece
+        .pixels
+        .chunks_exact(src_stride)
+        .take(copy_h)
+        .enumerate()
+    {
+        let start = (at.1 as usize + y) * dst_stride + at.0 as usize * 4;
+        picture.pixels[start..start + copy_bytes].copy_from_slice(&line[..copy_bytes]);
     }
 }
 

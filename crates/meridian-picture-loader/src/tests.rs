@@ -349,7 +349,7 @@ fn batch_loop_decodes_request_stream_without_hanging() {
         &mut std::io::Cursor::new(input),
         |reply| super::write_batch_response(&mut output, reply),
         1,
-        None,
+        || Ok(true),
     )
     .expect("batch loop");
     assert_eq!(output.len(), 20 + 4 * 2 * 4);
@@ -425,7 +425,6 @@ fn batch_worker_announces_ready_and_exits_after_idle_timeout() {
         "expected startup ready handshake in stdout"
     );
 }
-
 #[test]
 fn read_stdin_bounded_rejects_input_exceeding_limit() {
     let exact = super::read_stdin_bounded(std::io::Cursor::new(vec![1_u8; 16]), 16)
@@ -435,4 +434,40 @@ fn read_stdin_bounded_rejects_input_exceeding_limit() {
     let err = super::read_stdin_bounded(std::io::Cursor::new(vec![1_u8; 17]), 16)
         .expect_err("input exceeding limit must fail");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn raster_applies_embedded_icc_profile_to_srgb() {
+    use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
+
+    let profile = moxcms::ColorProfile::new_adobe_rgb();
+    let icc = profile.encode().expect("encode AdobeRGB ICC");
+    let raw = [60_u8, 200, 60, 255];
+
+    let mut png_bytes = Vec::new();
+    let mut encoder = PngEncoder::new(&mut png_bytes);
+    encoder.set_icc_profile(icc.clone()).expect("set icc");
+    encoder
+        .write_image(&raw, 1, 1, ColorType::Rgba8.into())
+        .expect("encode png");
+
+    let decoded = super::raster(png_bytes).expect("decode icc png");
+    let transform = profile
+        .create_transform_8bit(
+            moxcms::Layout::Rgba,
+            &moxcms::ColorProfile::new_srgb(),
+            moxcms::Layout::Rgba,
+            moxcms::TransformOptions::default(),
+        )
+        .expect("transform");
+    let mut expected = [0_u8; 4];
+    transform.transform(&raw, &mut expected).expect("convert");
+    assert_ne!(
+        expected, raw,
+        "sanity check: AdobeRGB sample must differ from sRGB"
+    );
+    assert_eq!(
+        decoded.pixels, expected,
+        "raster decode must convert embedded ICC profile to sRGB"
+    );
 }

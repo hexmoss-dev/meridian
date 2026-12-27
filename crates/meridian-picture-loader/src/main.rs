@@ -26,9 +26,9 @@ mod shrink;
 
 use std::{
     io::{self, Read, Write},
+    os::fd::{AsRawFd, RawFd},
     process::ExitCode,
-    sync::{Arc, Condvar, Mutex, PoisonError},
-    thread::JoinHandle,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -67,6 +67,9 @@ const BATCH_READY_MAGIC: [u8; 4] = *b"MBL1";
 /// Default idle lifetime for a `--batch` worker waiting on stdin (30 s,
 /// exceeding the toolkit pool's 15 s TTL so the pool reaps cleanly first).
 const BATCH_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+// 4 MiB bounds embedded ICC profiles before handing them to moxcms while
+// covering standard Display-P3, AdobeRGB, ProPhoto, and LUT profiles.
+const MAX_ICC_PROFILE_BYTES: usize = 4 << 20;
 /// Bounds for `--idle-ms` so batch idle timeouts remain finite and non-zero.
 const MIN_BATCH_IDLE_MS: u64 = 10;
 const MAX_BATCH_IDLE_MS: u64 = 300_000;
@@ -253,80 +256,34 @@ fn read_batch_header(stdin: &mut impl Read, header: &mut [u8; 12]) -> Result<boo
     Ok(true)
 }
 
-struct BatchIdleState {
-    idle_since: Option<Instant>,
-    finished: bool,
-}
-
-struct BatchIdleGuard {
-    shared: Arc<(Mutex<BatchIdleState>, Condvar)>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl BatchIdleGuard {
-    fn start(timeout: Duration) -> Self {
-        let shared = Arc::new((
-            Mutex::new(BatchIdleState {
-                idle_since: None,
-                finished: false,
-            }),
-            Condvar::new(),
-        ));
-        let watch = Arc::clone(&shared);
-        // Uses only futex, clock_gettime, and exit_group, all kept by the seccomp filter.
-        let handle = std::thread::spawn(move || {
-            let (lock, condvar) = &*watch;
-            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            loop {
-                if state.finished {
-                    return;
-                }
-                if let Some(since) = state.idle_since {
-                    match timeout.checked_sub(since.elapsed()) {
-                        Some(remaining) if !remaining.is_zero() => {
-                            state = condvar
-                                .wait_timeout(state, remaining)
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .0;
-                        }
-                        _ => std::process::exit(0),
-                    }
-                } else {
-                    state = condvar.wait(state).unwrap_or_else(PoisonError::into_inner);
-                }
-            }
-        });
-        Self {
-            shared,
-            handle: Some(handle),
+#[expect(unsafe_code, reason = "polling stdin with a timeout inside seccomp")]
+fn wait_for_readable(fd: RawFd, timeout: Duration) -> Result<bool, LoaderError> {
+    let deadline = Instant::now() + timeout;
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
         }
-    }
-
-    fn mark_idle(&self) {
-        let (lock, condvar) = &*self.shared;
-        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        state.idle_since = Some(Instant::now());
-        condvar.notify_one();
-    }
-
-    fn mark_busy(&self) {
-        let (lock, condvar) = &*self.shared;
-        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        state.idle_since = None;
-        condvar.notify_one();
-    }
-}
-
-impl Drop for BatchIdleGuard {
-    fn drop(&mut self) {
-        let (lock, condvar) = &*self.shared;
-        {
-            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            state.finished = true;
-            condvar.notify_one();
+        let ts = libc::timespec {
+            tv_sec: i64::try_from(remaining.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(remaining.subsec_nanos()),
+        };
+        // SAFETY: `pfd` points to one valid `pollfd` and `ts` to a valid `timespec`.
+        let ready = unsafe { libc::ppoll(&raw mut pfd, 1, &raw const ts, std::ptr::null()) };
+        if ready > 0 {
+            return Ok(true);
         }
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+        if ready == 0 {
+            return Ok(false);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(LoaderError::Input(err));
         }
     }
 }
@@ -341,8 +298,9 @@ fn run_batch(announce_ready: bool, idle_timeout: Duration) -> Result<(), LoaderE
             .and_then(|()| out.flush())
             .map_err(LoaderError::Output)?;
     }
-    let idle_guard = BatchIdleGuard::start(idle_timeout);
-    let mut stdin = io::stdin().lock();
+    let stdin = io::stdin();
+    let stdin_fd = stdin.as_raw_fd();
+    let mut stdin = stdin.lock();
     run_batch_loop(
         &mut stdin,
         |reply| {
@@ -350,7 +308,7 @@ fn run_batch(announce_ready: bool, idle_timeout: Duration) -> Result<(), LoaderE
             write_batch_response(&mut stdout, reply)
         },
         threads,
-        Some(&idle_guard),
+        || wait_for_readable(stdin_fd, idle_timeout),
     )
 }
 
@@ -358,18 +316,14 @@ fn run_batch_loop<R: Read>(
     stdin: &mut R,
     mut respond: impl FnMut(BatchReply) -> Result<(), LoaderError>,
     threads: usize,
-    idle_guard: Option<&BatchIdleGuard>,
+    mut wait_ready: impl FnMut() -> Result<bool, LoaderError>,
 ) -> Result<(), LoaderError> {
     let mut header = [0_u8; 12];
     for _ in 0..BATCH_MAX_JOBS {
-        if let Some(guard) = idle_guard {
-            guard.mark_idle();
+        if !wait_ready()? {
+            break;
         }
-        let has_next = read_batch_header(stdin, &mut header)?;
-        if let Some(guard) = idle_guard {
-            guard.mark_busy();
-        }
-        if !has_next {
+        if !read_batch_header(stdin, &mut header)? {
             break;
         }
         let input_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
@@ -629,14 +583,23 @@ fn raster_with_limit(data: Vec<u8>, max_decoded: u64) -> Result<Picture, LoaderE
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let icc = decoder
+        .icc_profile()
+        .ok()
+        .flatten()
+        .filter(|profile| profile.len() <= MAX_ICC_PROFILE_BYTES);
     let mut picture = image::DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
     let picture = picture.into_rgba8();
-    Ok(Picture {
+    let mut out = Picture {
         width: picture.width(),
         height: picture.height(),
         pixels: picture.into_raw(),
-    })
+    };
+    if let Some(icc) = icc {
+        heif::from_profile(&mut out, &icc);
+    }
+    Ok(out)
 }
 
 type Frames = ((u32, u32), Vec<(u32, Picture)>);

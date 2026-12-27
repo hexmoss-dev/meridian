@@ -251,7 +251,6 @@ fn blank_rejects_zero_and_overflowing_dimensions() {
         );
     }
 }
-
 #[test]
 fn iloc_rejects_excessive_zero_extent_items() {
     let pitm = boxed(*b"pitm", &[0, 0, 0, 0, 0, 1]);
@@ -301,5 +300,51 @@ fn ipma_rejects_repeated_transform_properties_on_primary() {
     assert!(
         file.apply_transforms(1, picture).is_err(),
         "duplicate irot transform on primary must be rejected"
+    );
+}
+
+#[test]
+fn grid_rejects_excessive_tile_count() {
+    let rows: u8 = 65;
+    let cols: u8 = 65;
+    let count = u16::from(rows) * u16::from(cols);
+    let pitm = boxed(*b"pitm", &[0, 0, 0, 0, 0, 1]);
+    let grid_infe = boxed(*b"infe", &[2, 0, 0, 0, 0, 1, 0, 0, b'g', b'r', b'i', b'd']);
+    let tile_infe = boxed(*b"infe", &[2, 0, 0, 0, 0, 2, 0, 0, b'h', b'v', b'c', b'1']);
+    let iinf = boxed(
+        *b"iinf",
+        &[&[0, 0, 0, 0, 0, 2][..], &grid_infe, &tile_infe].concat(),
+    );
+    let mut grid_body = vec![0, 1, rows - 1, cols - 1];
+    grid_body.extend(u32::from(cols).to_be_bytes());
+    grid_body.extend(u32::from(rows).to_be_bytes());
+    let idat = boxed(*b"idat", &grid_body);
+    let iloc = boxed(
+        *b"iloc",
+        &[
+            1, 0, 0, 0, 0x44, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 12,
+        ],
+    );
+    let mut dimg_body = vec![0, 1];
+    dimg_body.extend(count.to_be_bytes());
+    for _ in 0..count {
+        dimg_body.extend([0, 2]);
+    }
+    let dimg = boxed(*b"dimg", &dimg_body);
+    let iref = boxed(*b"iref", &[&[0, 0, 0, 0][..], &dimg].concat());
+    let ipco = boxed(*b"ipco", &ispe_box(1, 1));
+    let ipma = boxed(*b"ipma", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 1, 1]);
+    let iprp = boxed(*b"iprp", &[ipco, ipma].concat());
+    let data = boxed(
+        *b"meta",
+        &[&[0, 0, 0, 0][..], &pitm, &iinf, &iloc, &idat, &iref, &iprp].concat(),
+    );
+
+    let Err(err) = decode(&data, 1) else {
+        panic!("65x65 grid must fail");
+    };
+    assert!(
+        err.to_string().contains("tile limit"),
+        "expected tile-limit rejection before decoding tiles, got: {err}"
     );
 }
