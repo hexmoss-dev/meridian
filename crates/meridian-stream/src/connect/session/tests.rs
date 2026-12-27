@@ -49,6 +49,7 @@ fn test_listening() -> (Listening, Receiver<FromNetwork>, UdpSocket) {
         signal: Signal::new(Instant::now()),
         pictures,
         wake,
+        need_keyframe: Arc::new(AtomicBool::new(false)),
         plain_scratch: Vec::with_capacity(64),
         sealed_scratch: Vec::with_capacity(net::DATAGRAM + 64),
     };
@@ -175,6 +176,7 @@ fn report_and_send_reuse_scratch_buffers_across_frames() {
     assert_eq!(listening.sealed_scratch.as_ptr(), sealed_ptr);
     assert_eq!(listening.sealed_scratch.capacity(), sealed_cap);
 }
+
 #[test]
 fn full_player_channel_drops_new_pictures_and_marks_lost() {
     let (mut listening, _rx, _peer) = test_listening();
@@ -238,4 +240,62 @@ fn max_sequence_shard_and_extreme_pong_timestamps_do_not_panic_or_stall() {
         wrap_rx.try_recv(),
         Ok(FromNetwork::Picture(pic)) if pic.number == 0
     ));
+}
+
+#[test]
+fn unreferenced_whole_frame_sets_lost_for_server_recovery() {
+    let (mut listening, rx, peer) = test_listening();
+    let now = Instant::now();
+    // Frame 0 arrives standalone and becomes good.
+    let frame0 = single_shard(0, None);
+    listening.take_shard(&frame0, now).expect("frame 0 shard");
+    listening.advance(now).expect("advance frame 0");
+    assert!(listening.good.contains(&0));
+    assert!(rx.try_recv().is_ok());
+
+    // Frame 1 arrives whole but refers to missing frame 99 (not in good).
+    let frame1 = single_shard(1, Some(99));
+    listening.take_shard(&frame1, now).expect("frame 1 shard");
+    listening.advance(now).expect("advance frame 1");
+    assert_eq!(listening.expected, 2);
+    assert_eq!(listening.lost, Some(1));
+    assert!(
+        rx.try_recv().is_err(),
+        "unreferenced frame must not be passed to decoder"
+    );
+
+    // Verify the sealed UDP packets went out to peer (frame 0 + frame 1 reports).
+    let mut buf = [0_u8; 2048];
+    peer.set_nonblocking(true).expect("nonblocking");
+    let mut packets = 0usize;
+    while peer.recv(&mut buf).is_ok() {
+        packets += 1;
+    }
+    assert!(
+        packets >= 2,
+        "expected reports for frames 0 and 1, got {packets}"
+    );
+}
+
+#[test]
+fn need_keyframe_flag_clears_good_and_requests_idr_report() {
+    let (mut listening, _rx, peer) = test_listening();
+    let now = Instant::now();
+    let frame0 = single_shard(0, None);
+    listening.take_shard(&frame0, now).expect("frame 0 shard");
+    listening.advance(now).expect("advance frame 0");
+    assert!(listening.good.contains(&0));
+    assert_eq!(listening.lost, None);
+
+    peer.set_nonblocking(true).expect("nonblocking");
+    let mut buf = [0_u8; 2048];
+    while peer.recv(&mut buf).is_ok() {}
+
+    listening.need_keyframe.store(true, Ordering::Release);
+    let mut timers = LoopTimers::new(now);
+    listening.tick(now, &mut timers).expect("tick");
+    assert!(!listening.need_keyframe.load(Ordering::Acquire));
+    assert_eq!(listening.good.len(), 0);
+    assert_eq!(listening.lost, Some(0));
+    assert!(peer.recv(&mut buf).is_ok(), "resync report must be sent");
 }

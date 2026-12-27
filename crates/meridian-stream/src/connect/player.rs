@@ -4,7 +4,7 @@ use std::{
     os::fd::{AsFd, OwnedFd},
     sync::{
         Arc,
-        atomic::AtomicBool,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
     time::{Duration, Instant},
@@ -112,6 +112,7 @@ pub(super) struct Player {
     name: String,
     shown: bool,
     pub(super) playing: bool,
+    pub(super) need_keyframe: Arc<AtomicBool>,
 }
 
 impl Player {
@@ -189,11 +190,13 @@ impl Player {
             name: reached.machine.name.clone(),
             shown: true,
             playing: false,
+            need_keyframe: Arc::new(AtomicBool::new(false)),
         };
         Ok((player, kept))
     }
 
     pub(super) fn begin(&mut self, cli: &ConnectArgs, reached: &Reached, panel: &Panel) {
+        self.need_keyframe.store(false, Ordering::Release);
         let codec = codec_from_wire(reached.accepted.codec);
         if self.codec != codec {
             self.codec = codec;
@@ -260,6 +263,9 @@ impl Player {
                             self.codec = codec;
                             self.size = (width, height);
                             self.reset_decoder();
+                            if !self.queue_has_sps() {
+                                self.request_keyframe();
+                            }
                         }
                         if self.trying.as_mut().is_some_and(Trial::accepted) {
                             let _ = self.asks.send(Message::TryPictures);
@@ -424,6 +430,17 @@ impl Player {
         self.warming_since = None;
     }
 
+    fn request_keyframe(&self) {
+        self.need_keyframe.store(true, Ordering::Release);
+        self.link.nudge();
+    }
+
+    fn queue_has_sps(&self) -> bool {
+        self.queue
+            .iter()
+            .any(|arrived| frame_sps_size(self.codec, &arrived.bytes).0)
+    }
+
     fn is_size_changed(error: &DecodeError) -> bool {
         matches!(
             error,
@@ -499,13 +516,7 @@ impl Player {
             }
             let (has_sps, told) = {
                 let next = self.queue.front().expect("checked non-empty");
-                let mut sets = nal::ParameterSets::default();
-                sets.hear_ahead(self.codec, &next.bytes);
-                let told = sets
-                    .sps
-                    .as_deref()
-                    .and_then(|sps| nal::size(self.codec, sps));
-                (sets.sps.is_some(), told)
+                frame_sps_size(self.codec, &next.bytes)
             };
             if let Some(told) = told
                 && self.decoder.is_some()
@@ -516,6 +527,7 @@ impl Player {
             if self.decoder.is_none() {
                 if !has_sps {
                     self.queue.pop_front();
+                    self.request_keyframe();
                     continue;
                 }
                 self.size = told.unwrap_or(self.size);
@@ -547,32 +559,16 @@ impl Player {
                     self.queue.pop_front();
                 }
                 Ok(Fed::Accepted) => {
-                    retried = false;
                     let next = self.queue.pop_front().expect("checked front");
-                    if self.counts.lines.len() >= 256 {
-                        let floor = number.saturating_sub(256);
-                        self.counts.lines.retain(|&n, _| n >= floor);
-                    }
-                    let warming = !self.window.has_buffers();
-                    if warming {
-                        self.warming_since = Some(Instant::now());
-                    }
-                    self.counts.lines.insert(
-                        number,
-                        Line {
-                            refines: next.refines,
-                            warming,
-                            told_us: next.told_us,
-                            after_input: next.after_input,
-                            committed_us: 0,
-                            first_us: next.first_us,
-                            last_us: next.last_us,
-                            bytes: next.bytes.len(),
-                            fed_us: clock_us(),
-                            decoded_us: 0,
-                        },
+                    self.record_fed(number, &next);
+                    let size_changed = self.take_decoded()?;
+                    finish_accepted_frame(
+                        &mut self.queue,
+                        next,
+                        has_sps,
+                        size_changed,
+                        &mut retried,
                     );
-                    let _ = self.take_decoded()?;
                 }
                 Err(error) if Self::is_size_changed(&error) && !retried => {
                     retried = true;
@@ -583,6 +579,32 @@ impl Player {
         }
         let _ = self.take_decoded()?;
         Ok(())
+    }
+
+    fn record_fed(&mut self, number: u64, next: &Arrived) {
+        if self.counts.lines.len() >= 256 {
+            let floor = number.saturating_sub(256);
+            self.counts.lines.retain(|&n, _| n >= floor);
+        }
+        let warming = !self.window.has_buffers();
+        if warming {
+            self.warming_since = Some(Instant::now());
+        }
+        self.counts.lines.insert(
+            number,
+            Line {
+                refines: next.refines,
+                warming,
+                told_us: next.told_us,
+                after_input: next.after_input,
+                committed_us: 0,
+                first_us: next.first_us,
+                last_us: next.last_us,
+                bytes: next.bytes.len(),
+                fed_us: clock_us(),
+                decoded_us: 0,
+            },
+        );
     }
 
     fn wait(&mut self, wake: &OwnedFd) -> Result<(), ConnectError> {
@@ -636,6 +658,30 @@ impl Player {
             }
         }
         Ok(())
+    }
+}
+
+fn frame_sps_size(codec: nal::Codec, bytes: &[u8]) -> (bool, Option<(u32, u32)>) {
+    let mut sets = nal::ParameterSets::default();
+    sets.hear_ahead(codec, bytes);
+    let told = sets.sps.as_deref().and_then(|sps| nal::size(codec, sps));
+    (sets.sps.is_some(), told)
+}
+
+fn finish_accepted_frame(
+    queue: &mut VecDeque<Arrived>,
+    frame: Arrived,
+    has_sps: bool,
+    size_changed: bool,
+    retried: &mut bool,
+) {
+    if size_changed {
+        if has_sps && !*retried {
+            queue.push_front(frame);
+            *retried = true;
+        }
+    } else {
+        *retried = false;
     }
 }
 

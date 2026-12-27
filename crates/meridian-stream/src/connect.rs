@@ -163,6 +163,7 @@ fn connect(cli: &ConnectArgs) -> Result<(), ConnectError> {
             reached.control,
             kept,
             wake.try_clone()?,
+            Arc::clone(&player.need_keyframe),
         );
         let over = player.play_until_over(&from_network, &wake, lines.as_ref());
         player.playing = false;

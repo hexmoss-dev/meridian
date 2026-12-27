@@ -4,7 +4,8 @@ use std::{
     net::SocketAddr,
     os::fd::OwnedFd,
     sync::{
-        PoisonError,
+        Arc, PoisonError,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender},
     },
     thread,
@@ -115,6 +116,7 @@ struct Listening {
     signal: Signal,
     pictures: SyncSender<FromNetwork>,
     wake: OwnedFd,
+    need_keyframe: Arc<AtomicBool>,
     plain_scratch: Vec<u8>,
     sealed_scratch: Vec<u8>,
 }
@@ -323,6 +325,8 @@ impl Listening {
                     } else {
                         self.lost = Some(expected);
                     }
+                } else {
+                    self.lost = Some(expected);
                 }
                 self.expected = self.expected.wrapping_add(1);
                 if self
@@ -614,6 +618,11 @@ impl Listening {
     }
 
     fn tick(&mut self, now: Instant, timers: &mut LoopTimers) -> Result<bool, ConnectError> {
+        if self.need_keyframe.swap(false, Ordering::AcqRel) {
+            self.good.clear();
+            self.lost = Some(self.expected.saturating_sub(1));
+            self.report()?;
+        }
         self.advance(now)?;
         if self.lost.is_some() && now.duration_since(timers.last_loss_said) >= LOSS_AGAIN_EVERY {
             timers.last_loss_said = now;
@@ -798,6 +807,7 @@ pub(super) fn start_listening(
     control: Control,
     kept: Kept,
     wake: OwnedFd,
+    need_keyframe: Arc<AtomicBool>,
 ) -> Receiver<FromNetwork> {
     let (pictures, from_network) = mpsc::sync_channel(MAX_FROM_NETWORK);
     let speakers = Speakers::start()
@@ -827,6 +837,7 @@ pub(super) fn start_listening(
         signal: Signal::new(Instant::now()),
         pictures,
         wake,
+        need_keyframe,
         plain_scratch: Vec::with_capacity(64),
         sealed_scratch: Vec::with_capacity(net::DATAGRAM + 64),
     };

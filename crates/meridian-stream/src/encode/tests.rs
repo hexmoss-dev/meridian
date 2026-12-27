@@ -1,4 +1,8 @@
 use super::*;
+use crate::net::{
+    recovery::{Plan, Recovery},
+    wire::Report,
+};
 
 #[test]
 fn gpu_encode_error_still_waits_for_commands_and_releases_frame() {
@@ -50,4 +54,48 @@ fn with_gpu_failure_preserves_setup_for_next_codec_and_cpu_fallback() {
         matches!(both_failed, Err((Some("setup"), _))),
         "setup must be preserved on with_gpu failure for CPU fallback"
     );
+}
+
+#[test]
+fn cpu_plan_jump_to_safe_forces_keyframe_and_clears_refers_to() {
+    let mut recovery = Recovery::default();
+    let p0 = recovery.plan(true);
+    assert!(cpu_forces_key(Some(&p0), 0));
+    recovery.encoded(&p0, 0);
+    recovery.report(&Report {
+        good: Some(0),
+        ..Report::default()
+    });
+
+    let p1 = recovery.plan(true);
+    assert!(!cpu_forces_key(Some(&p1), 0));
+    recovery.encoded(&p1, 1);
+
+    let p2 = recovery.plan(true);
+    assert!(!cpu_forces_key(Some(&p2), 1));
+    recovery.encoded(&p2, 2);
+
+    assert!(recovery.report(&Report {
+        good: Some(0),
+        lost: Some(2),
+        ..Report::default()
+    }));
+
+    // Even if a plan requests jumping back to safe order 0 while CPU is at order 2,
+    // CPU forces an IDR (order 0) so Recovery records refers_to == None.
+    let gpu_plan = recovery.plan(true);
+    assert_eq!(gpu_plan.from, Some(0));
+    assert!(cpu_forces_key(Some(&gpu_plan), 2));
+
+    let cpu_plan = recovery.plan(false);
+    assert_eq!(
+        cpu_plan,
+        Plan {
+            from: None,
+            keep: Vec::new()
+        }
+    );
+    assert!(cpu_forces_key(Some(&cpu_plan), 2));
+    let (_, refers_to) = recovery.encoded(&cpu_plan, 0);
+    assert_eq!(refers_to, None);
 }
