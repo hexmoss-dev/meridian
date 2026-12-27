@@ -8,9 +8,9 @@ use meridian_desktop::{DesktopEntry, Icon};
 use meridian_locale::tr;
 use meridian_services::audio::Stream as Playing;
 use meridian_toolkit::{
-    Align, Insets, MenuItem, Paint, Side, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    WidgetLook, column, desktop_icon, dialog, empty, icon, label, list_row, menu, overlay, row,
-    section, sections, volume_slider,
+    Align, Insets, MenuItem, Paint, Role, Side, View, Widget, WidgetAccess, WidgetInput,
+    WidgetLayout, WidgetLook, column, desktop_icon, dialog, empty, icon, label, list_row, menu,
+    overlay, responsive, row, section, sections, volume_slider,
 };
 
 use super::{INPUT, Kind, Message, OUTPUT, Slid, Sound};
@@ -22,6 +22,8 @@ use crate::{
 
 const APP_VOLUME: f32 = 180.0;
 const APP_DEVICE: f32 = 160.0;
+const APP_DEVICE_NARROW: f32 = 136.0;
+const APP_ROW_NARROW: f32 = 540.0;
 const APPS_WIDTH: f32 = 640.0;
 const APPS_HEIGHT: f32 = 473.0;
 const TEST_WIDTH: f32 = 476.0;
@@ -123,7 +125,7 @@ impl Sound {
             .clone()
     }
 
-    fn app_row(
+    pub(super) fn app_row(
         &self,
         ui: &Ui,
         kind: &'static Kind,
@@ -135,79 +137,66 @@ impl Sound {
         let id = *id;
         let top = if kind.output { Self::top() } else { 1.0 };
         let volume = self.slid(Slid::App(id), *volume);
-        let menu_id = format!("app-target:{id}");
         let device = devices
             .iter()
             .find(|(name, _)| name == target)
             .map_or_else(|| tr!("default"), |(_, description)| description.clone());
         let metrics = meridian_toolkit::density_metrics();
-        let mut chooser = overlay![
-            row![
-                label(device)
-                    .ellipsize()
-                    .align(Align::Start, Align::Center)
-                    .expand_width(),
-                icon("pan-down-symbolic", 16.0).align(Align::Center, Align::Center),
-            ]
-            .spacing(6.0)
-            .margin(Insets {
-                left: 10.0,
-                right: 10.0,
-                ..Insets::default()
+        let make_slider = || {
+            volume_slider(volume as f32, top as f32, 0.0, move |value, held| {
+                Shown::Sound(Message::Slide(Slid::App(id), f64::from(value), held))
             })
-        ]
-        .min_size(APP_DEVICE, metrics.regular_button)
-        .max_width(APP_DEVICE)
-        .radius(metrics.regular_button_radius)
-        .hover_background(Paint::Foreground(0.07))
-        .pressed_background(Paint::Foreground(0.16))
-        .tooltip(if kind.output {
-            tr!("output")
-        } else {
-            tr!("input")
-        })
-        .on_press(Shown::Open(menu_id.clone()));
-        if ui.is_open(&menu_id) {
-            let items = std::iter::once((tr!("default"), String::new()))
-                .chain(
-                    devices
-                        .iter()
-                        .map(|(name, description)| (description.clone(), name.clone())),
-                )
-                .map(|(text, name)| {
-                    MenuItem::new(
-                        text,
-                        Shown::Both(Rc::from([
-                            Shown::Dismiss,
-                            Shown::Sound(Message::AppTarget(id, name)),
-                        ])),
-                    )
-                });
-            chooser = chooser
-                .popover(Side::Bottom, menu([items]))
-                .on_popover_dismissed(Shown::Dismiss);
-        }
-        let slider = volume_slider(volume as f32, top as f32, 0.0, move |value, held| {
-            Shown::Sound(Message::Slide(Slid::App(id), f64::from(value), held))
-        })
-        .min_size(APP_VOLUME, 0.0)
-        .align(Align::Fill, Align::Center);
-        list_row(name.clone())
+        };
+        let make_mute = || {
+            mute_button(
+                kind.mute_icon,
+                *muted,
+                Shown::Sound(Message::AppMute(id, !muted)),
+            )
+        };
+        let wide = list_row(name.clone())
             .prefix(desktop_icon(app_icon, 32.0))
             .suffix(
                 row![
-                    mute_button(
-                        kind.mute_icon,
-                        *muted,
-                        Shown::Sound(Message::AppMute(id, !muted)),
-                    ),
-                    slider,
-                    chooser.key("device"),
+                    make_mute(),
+                    make_slider()
+                        .min_size(APP_VOLUME, 0.0)
+                        .align(Align::Fill, Align::Center),
+                    app_device_chooser(ui, kind, id, &device, devices, (APP_DEVICE, APP_DEVICE)),
                 ]
                 .spacing(SUFFIX_SPACING),
-            )
-            .key(("app", id))
-            .into()
+            );
+        let narrow = overlay![
+            column![
+                row![
+                    desktop_icon(app_icon, 32.0).align(Align::Center, Align::Center),
+                    label(name.clone())
+                        .ellipsize()
+                        .align(Align::Start, Align::Center)
+                        .expand_width(),
+                    make_mute(),
+                ]
+                .spacing(12.0),
+                row![
+                    make_slider()
+                        .min_size(80.0, 0.0)
+                        .expand_width()
+                        .align(Align::Fill, Align::Center),
+                    app_device_chooser(ui, kind, id, &device, devices, (0.0, APP_DEVICE_NARROW)),
+                ]
+                .spacing(SUFFIX_SPACING),
+            ]
+            .spacing(8.0)
+            .margin(Insets {
+                top: metrics.row_ends,
+                right: 14.0,
+                bottom: metrics.row_ends,
+                left: 14.0,
+            })
+        ]
+        .role(Role::Group)
+        .accessible_name(name.clone());
+        responsive(APP_ROW_NARROW, narrow, wide).key(("app", id))
     }
 
     pub(super) fn apps_dialog(&self, ui: &Ui) -> View<Shown> {
@@ -300,4 +289,63 @@ impl Sound {
         .width(TEST_WIDTH)
         .into()
     }
+}
+
+fn app_device_chooser(
+    ui: &Ui,
+    kind: &'static Kind,
+    id: u32,
+    device: &str,
+    devices: &[(String, String)],
+    (min_width, max_width): (f32, f32),
+) -> View<Shown> {
+    let menu_id = format!("app-target:{id}");
+    let metrics = meridian_toolkit::density_metrics();
+    let mut chooser = overlay![
+        row![
+            label(device.to_owned())
+                .ellipsize()
+                .align(Align::Start, Align::Center)
+                .expand_width(),
+            icon("pan-down-symbolic", 16.0).align(Align::Center, Align::Center),
+        ]
+        .spacing(6.0)
+        .margin(Insets {
+            left: 10.0,
+            right: 10.0,
+            ..Insets::default()
+        })
+    ]
+    .min_size(min_width, metrics.regular_button)
+    .max_width(max_width)
+    .radius(metrics.regular_button_radius)
+    .hover_background(Paint::Foreground(0.07))
+    .pressed_background(Paint::Foreground(0.16))
+    .tooltip(if kind.output {
+        tr!("output")
+    } else {
+        tr!("input")
+    })
+    .on_press(Shown::Open(menu_id.clone()));
+    if ui.is_open(&menu_id) {
+        let items = std::iter::once((tr!("default"), String::new()))
+            .chain(
+                devices
+                    .iter()
+                    .map(|(name, description)| (description.clone(), name.clone())),
+            )
+            .map(|(text, name)| {
+                MenuItem::new(
+                    text,
+                    Shown::Both(Rc::from([
+                        Shown::Dismiss,
+                        Shown::Sound(Message::AppTarget(id, name)),
+                    ])),
+                )
+            });
+        chooser = chooser
+            .popover(Side::Bottom, menu([items]))
+            .on_popover_dismissed(Shown::Dismiss);
+    }
+    chooser.key("device").into()
 }
