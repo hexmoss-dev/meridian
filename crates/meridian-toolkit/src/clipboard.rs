@@ -107,6 +107,7 @@ pub(crate) struct Clipboard {
 pub(crate) struct Offered {
     pub(crate) types: Vec<String>,
     pub(crate) action: DndAction,
+    pub(crate) source_actions: DndAction,
 }
 
 impl Default for Offered {
@@ -114,6 +115,7 @@ impl Default for Offered {
         Self {
             types: Vec::new(),
             action: DndAction::empty(),
+            source_actions: DndAction::empty(),
         }
     }
 }
@@ -164,6 +166,17 @@ pub(crate) fn action_of(offer: &WlDataOffer) -> DndAction {
         })
 }
 
+pub(crate) fn source_actions_of(offer: &WlDataOffer) -> DndAction {
+    offer
+        .data::<Mutex<Offered>>()
+        .map_or(DndAction::empty(), |offered| {
+            offered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .source_actions
+        })
+}
+
 fn release_data_device(device: &WlDataDevice) {
     if device.version() >= 2 {
         device.release();
@@ -171,6 +184,12 @@ fn release_data_device(device: &WlDataDevice) {
 }
 
 impl Clipboard {
+    pub(super) fn clear_own(&mut self, files_lost: &mut bool) {
+        self.own_text = None;
+        self.own_image = None;
+        *files_lost |= self.own_files.take().is_some();
+    }
+
     pub(crate) fn add_seat(&mut self, seat: &WlSeat, handle: &QueueHandle<Heard>) {
         let seat_id = seat.id();
         if let Some(manager) = &self.manager {
@@ -223,8 +242,18 @@ impl Clipboard {
 
 impl Display {
     pub(crate) fn paste(&self) {
-        let shared = self.shared();
-        let Some(offer) = shared.heard.borrow().clipboard.offer.clone() else {
+        let (own, offer) = {
+            let heard = self.shared().heard.borrow();
+            (
+                heard.clipboard.own_text.clone(),
+                heard.clipboard.offer.clone(),
+            )
+        };
+        if let Some(text) = own {
+            self.pasted(text.as_bytes());
+            return;
+        }
+        let Some(offer) = offer else {
             return;
         };
         let Some(text) = text_of(&offer) else {

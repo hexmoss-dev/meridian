@@ -205,3 +205,177 @@ fn push_active_read_preserves_concurrent_reads_and_evicts_oldest_over_limit() {
     drop(extra_writer);
     queue.clear();
 }
+
+fn spawn_clipboard_stub_display() -> Display {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    fn write_wl_string(buf: &mut Vec<u8>, text: &str) {
+        let len = text.len() + 1;
+        let padded = (len + 3) & !3;
+        buf.extend_from_slice(&u32::try_from(len).expect("len").to_ne_bytes());
+        buf.extend_from_slice(text.as_bytes());
+        buf.resize(buf.len() + (padded - text.len()), 0);
+    }
+
+    fn write_global(stream: &mut UnixStream, reg: u32, name: u32, iface: &str, ver: u32) {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&name.to_ne_bytes());
+        write_wl_string(&mut payload, iface);
+        payload.extend_from_slice(&ver.to_ne_bytes());
+        let size = u32::try_from(8 + payload.len()).expect("size");
+        let mut msg = Vec::with_capacity(size as usize);
+        msg.extend_from_slice(&reg.to_ne_bytes());
+        msg.extend_from_slice(&(size << 16).to_ne_bytes());
+        msg.extend_from_slice(&payload);
+        let _ = stream.write_all(&msg);
+    }
+
+    let (client_sock, mut server_sock) = UnixStream::pair().expect("pair");
+    std::thread::spawn(move || {
+        let mut hdr = [0_u8; 8];
+        let mut payload = Vec::new();
+        while server_sock.read_exact(&mut hdr).is_ok() {
+            let obj = u32::from_ne_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+            let word = u32::from_ne_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+            let size = (word >> 16) as usize;
+            let op = word & 0xFFFF;
+            if size < 8 {
+                break;
+            }
+            payload.resize(size - 8, 0);
+            if server_sock.read_exact(&mut payload).is_err() {
+                break;
+            }
+            if obj == 1 && op == 1 && payload.len() >= 4 {
+                let reg = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                for (name, iface, ver) in [
+                    (1, "wl_compositor", 4),
+                    (2, "xdg_wm_base", 3),
+                    (3, "meridian_canvas_manager_v1", 1),
+                    (4, "wl_seat", 5),
+                    (5, "wl_data_device_manager", 3),
+                    (6, "zwp_primary_selection_device_manager_v1", 1),
+                ] {
+                    write_global(&mut server_sock, reg, name, iface, ver);
+                }
+            } else if obj == 1 && op == 0 && payload.len() >= 4 {
+                let cb = u32::from_ne_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let mut reply = Vec::with_capacity(24);
+                reply.extend_from_slice(&cb.to_ne_bytes());
+                reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+                reply.extend_from_slice(&0_u32.to_ne_bytes());
+                reply.extend_from_slice(&1_u32.to_ne_bytes());
+                reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+                reply.extend_from_slice(&cb.to_ne_bytes());
+                let _ = server_sock.write_all(&reply);
+            }
+        }
+    });
+    Display::from_socket(client_sock).expect("display")
+}
+
+#[test]
+fn external_selection_clears_stale_own_clipboard_cache_and_paste_prefers_own_text() {
+    use std::sync::{Arc, Mutex};
+    use wayland_client::{
+        Dispatch,
+        protocol::{
+            wl_data_device::{self, WlDataDevice},
+            wl_data_offer::WlDataOffer,
+        },
+    };
+    use wayland_protocols::wp::primary_selection::zv1::client::{
+        zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
+        zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let display = spawn_clipboard_stub_display();
+    let shared = display.shared();
+    let told = Arc::new(Mutex::new(crate::surface::Told::default()));
+    let surface = shared
+        .globals
+        .compositor
+        .create_surface(&shared.handle, Arc::clone(&told));
+    let device = shared
+        .heard
+        .borrow()
+        .clipboard
+        .device
+        .clone()
+        .expect("data device");
+    let primary_device = shared
+        .heard
+        .borrow()
+        .clipboard
+        .primary_device
+        .clone()
+        .expect("primary device");
+
+    // Populate own_text without an active server offer and verify paste() delivers it immediately.
+    {
+        let mut heard = shared.heard.borrow_mut();
+        heard.keys.focus = Some(surface.clone());
+        heard.clipboard.own_text = Some("fast-copy".to_owned());
+        heard.clipboard.primary_own_text = Some("fast-primary".to_owned());
+    }
+    display.paste();
+    let pasted: Vec<String> = told
+        .lock()
+        .expect("told")
+        .input
+        .drain(..)
+        .filter_map(|(input, _)| match input {
+            crate::seat::Input::Pasted(secret) => Some(secret.as_str().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pasted, vec!["fast-copy"]);
+
+    // An external Selection { id: Some(offer) } while source is None must clear stale own caches.
+    let external_offer = WlDataOffer::inert(shared.connection.backend().downgrade());
+    let external_primary =
+        ZwpPrimarySelectionOfferV1::inert(shared.connection.backend().downgrade());
+    {
+        let mut heard = shared.heard.borrow_mut();
+        heard.clipboard.source = None;
+        heard.clipboard.primary_source = None;
+        heard.clipboard.own_text = Some("stale-copy".to_owned());
+        heard.clipboard.own_files = Some(ClipboardFiles {
+            uris: vec!["file:///tmp/a".to_owned()],
+            cut: false,
+        });
+        heard.clipboard.own_image = Some(ClipboardImage {
+            mime: "image/png".to_owned(),
+            bytes: vec![1, 2, 3],
+        });
+        heard.clipboard.primary_own_text = Some("stale-primary".to_owned());
+
+        <crate::display::Heard as Dispatch<WlDataDevice, ()>>::event(
+            &mut heard,
+            &device,
+            wl_data_device::Event::Selection {
+                id: Some(external_offer),
+            },
+            &(),
+            &shared.connection,
+            &shared.handle,
+        );
+        <crate::display::Heard as Dispatch<ZwpPrimarySelectionDeviceV1, ()>>::event(
+            &mut heard,
+            &primary_device,
+            zwp_primary_selection_device_v1::Event::Selection {
+                id: Some(external_primary),
+            },
+            &(),
+            &shared.connection,
+            &shared.handle,
+        );
+        assert!(heard.clipboard.own_text.is_none());
+        assert!(heard.clipboard.own_files.is_none());
+        assert!(heard.clipboard.own_image.is_none());
+        assert!(heard.clipboard.primary_own_text.is_none());
+        assert!(heard.clipboard_files_lost);
+    }
+}

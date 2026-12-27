@@ -80,9 +80,9 @@ impl Keys {
         }
     }
 
-    fn keystroke(&mut self, code: xkb::Keycode, pressed: bool) -> Option<Keystroke> {
+    fn keystroke_for(&self, code: xkb::Keycode, pressed: bool, repeat: bool) -> Option<Keystroke> {
         let state = self.state.as_ref()?;
-        let mut keysym = state.key_get_one_sym(code);
+        let keysym = state.key_get_one_sym(code);
         let keymap = state.get_keymap();
         let plain = keymap
             .key_get_syms_by_level(code, state.key_get_layout(code), 0)
@@ -90,29 +90,7 @@ impl Keys {
             .copied()
             .unwrap_or(keysym);
         let latin_keysym = latin_keysym_of(&keymap, code);
-        let mut text = state.key_get_utf8(code);
-        if pressed
-            && let Some(compose) = &mut self.compose
-            && compose.feed(keysym) == xkb::compose::FeedResult::Accepted
-        {
-            match compose.status() {
-                xkb::compose::Status::Composing => text.clear(),
-                xkb::compose::Status::Composed => {
-                    if let Some(composed_sym) = compose.keysym() {
-                        keysym = composed_sym;
-                    }
-                    if let Some(utf8) = compose.utf8() {
-                        text = utf8;
-                    }
-                    compose.reset();
-                }
-                xkb::compose::Status::Cancelled => {
-                    text.clear();
-                    compose.reset();
-                }
-                xkb::compose::Status::Nothing => {}
-            }
-        }
+        let text = state.key_get_utf8(code);
         Some(Keystroke {
             keysym,
             plain,
@@ -124,10 +102,41 @@ impl Keys {
             },
             modifiers: self.modifiers(),
             pressed,
-            repeat: false,
+            repeat,
             keycode: code.raw().saturating_sub(8),
             latin_keysym,
         })
+    }
+
+    fn keystroke(&mut self, code: xkb::Keycode, pressed: bool) -> Option<Keystroke> {
+        let mut stroke = self.keystroke_for(code, pressed, false)?;
+        if pressed
+            && let Some(compose) = &mut self.compose
+            && compose.feed(stroke.keysym) == xkb::compose::FeedResult::Accepted
+        {
+            match compose.status() {
+                xkb::compose::Status::Composing => stroke.text.clear(),
+                xkb::compose::Status::Composed => {
+                    if let Some(composed_sym) = compose.keysym() {
+                        stroke.keysym = composed_sym;
+                    }
+                    if let Some(utf8) = compose.utf8() {
+                        stroke.text = if utf8.chars().any(char::is_control) {
+                            String::new()
+                        } else {
+                            utf8
+                        };
+                    }
+                    compose.reset();
+                }
+                xkb::compose::Status::Cancelled => {
+                    stroke.text.clear();
+                    compose.reset();
+                }
+                xkb::compose::Status::Nothing => {}
+            }
+        }
+        Some(stroke)
     }
 }
 
@@ -269,11 +278,11 @@ fn keyboard_key(heard: &mut Heard, serial: u32, key: u32, state: KeyState) {
 }
 
 pub(crate) fn repeat(heard: &mut Heard, repeating: &Repeating) {
-    queue(
-        heard,
-        &repeating.surface,
-        Input::Key(repeating.keystroke.clone()),
-    );
+    let keystroke = heard
+        .keys
+        .keystroke_for(repeating.code, true, true)
+        .unwrap_or_else(|| repeating.keystroke.clone());
+    queue(heard, &repeating.surface, Input::Key(keystroke));
 }
 
 fn read_keymap(fd: OwnedFd, size: usize) -> Option<xkb::Keymap> {

@@ -138,7 +138,7 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for Heard {
         _: &QueueHandle<Self>,
     ) {
         if let zwp_primary_selection_device_v1::Event::Selection { id } = event {
-            if id.is_none() {
+            if id.is_none() || heard.clipboard.primary_source.is_none() {
                 heard.clipboard.primary_own_text = None;
             }
             if let Some(offer) = std::mem::replace(&mut heard.clipboard.primary_offer, id) {
