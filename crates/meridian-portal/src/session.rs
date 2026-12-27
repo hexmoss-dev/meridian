@@ -203,6 +203,16 @@ pub struct Sessions {
     weak: Weak<Sessions>,
 }
 
+fn teardown_session(
+    cancel_start: &RefCell<Option<oneshot::Sender<()>>>,
+    started: &RefCell<Option<Started>>,
+) {
+    if let Some(cancel) = cancel_start.borrow_mut().take() {
+        let _ = cancel.send(());
+    }
+    drop(started.take());
+}
+
 impl Sessions {
     pub fn new(bus: &Bus) -> Rc<Self> {
         Rc::new_cyclic(|weak| Self {
@@ -275,9 +285,7 @@ impl Sessions {
         let Some(session) = self.held.borrow_mut().remove(path) else {
             return;
         };
-        if let Some(cancel) = session.cancel_start.borrow_mut().take() {
-            let _ = cancel.send(());
-        }
+        teardown_session(&session.cancel_start, &session.started);
         if announce {
             self.bus.emit(path, NAME, "Closed", &());
         }

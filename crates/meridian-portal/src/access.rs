@@ -6,10 +6,16 @@ use zbus::zvariant::OwnedObjectPath;
 
 use crate::{
     options,
-    portal::{self, Bus, Call, OBJECT_PATH, Properties, Refusal, Registration, Response, Return},
+    portal::{
+        self, Bus, Call, ConcurrencyLimit, OBJECT_PATH, Properties, Refusal, Registration,
+        Response, Return,
+    },
     question::{self, Answer, Choice, Extra, Question, Text},
     request::Request,
 };
+
+// Bounds concurrent access dialogs to prevent unbounded window and task accumulation.
+const MAX_ACCESS_REQUESTS: usize = 32;
 
 const NAME: &str = "org.freedesktop.impl.portal.Access";
 /// Bounds choice groups in one access dialog so a caller cannot exhaust memory.
@@ -85,18 +91,32 @@ impl Dialog {
 
 impl Access {
     pub fn export(bus: &Bus) -> Result<Self, Refusal> {
+        let limit = ConcurrencyLimit::new(MAX_ACCESS_REQUESTS);
         let registration = bus.register(
             OBJECT_PATH,
             (NAME, INTERFACE),
             portal::no_properties,
-            |call| match Dialog::parse(&call) {
-                Ok(dialog) => {
-                    meridian_loop::spawn(async move {
-                        let answer = ask(call.bus(), dialog).await;
-                        call.reply(answer);
-                    });
+            move |call| {
+                let guard = match limit.acquire("access") {
+                    Ok(guard) => guard,
+                    Err(refused) => return call.reply(Err(refused)),
+                };
+                let dialog = match Dialog::parse(&call) {
+                    Ok(dialog) => dialog,
+                    Err(refused) => return call.reply(Err(refused)),
+                };
+                if !question::can_ask() {
+                    return call.reply(Err(portal::failed("there is no display to ask on")));
                 }
-                Err(refused) => call.reply(Err(refused)),
+                let request = match Request::export(call.bus(), &dialog.handle) {
+                    Ok(request) => request,
+                    Err(refused) => return call.reply(Err(refused)),
+                };
+                meridian_loop::spawn(async move {
+                    let _guard = guard;
+                    let answer = ask(request, dialog).await;
+                    call.reply(answer);
+                });
             },
         )?;
         Ok(Self {
@@ -105,11 +125,7 @@ impl Access {
     }
 }
 
-async fn ask(bus: &Bus, dialog: Dialog) -> Result<Return, Refusal> {
-    if !question::can_ask() {
-        return Err(portal::failed("there is no display to ask on"));
-    }
-    let mut request = Request::export(bus, &dialog.handle)?;
+async fn ask(mut request: Request, dialog: Dialog) -> Result<Return, Refusal> {
     let mut question = Question::new(
         &dialog.text,
         dialog.choices,

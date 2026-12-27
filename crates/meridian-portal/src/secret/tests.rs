@@ -23,3 +23,18 @@ fn a_secret_is_not_waited_on_by_a_pipe_never_read() {
     );
     drop(read);
 }
+
+#[test]
+fn secret_request_concurrency_cap_rejects_excess_without_queuing_fds() {
+    let limit = ConcurrencyLimit::new(MAX_SECRET_REQUESTS);
+    let mut guards = Vec::with_capacity(MAX_SECRET_REQUESTS);
+    for _ in 0..MAX_SECRET_REQUESTS {
+        guards.push(limit.acquire("secret").expect("within cap"));
+    }
+    let (kind, _) = limit
+        .acquire("secret")
+        .expect_err("request beyond MAX_SECRET_REQUESTS must fail synchronously");
+    assert_eq!(kind, meridian_loop::bus::error::LIMITS_EXCEEDED);
+    guards.pop();
+    assert!(limit.acquire("secret").is_ok());
+}

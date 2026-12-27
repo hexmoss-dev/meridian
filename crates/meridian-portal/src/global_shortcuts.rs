@@ -196,6 +196,13 @@ struct AppSession {
     _listening: meridian_loop::Task,
 }
 
+fn close_session_state(cancel_bind: &RefCell<Vec<oneshot::Sender<()>>>, held: &RefCell<Vec<Held>>) {
+    for cancel in cancel_bind.borrow_mut().drain(..) {
+        let _ = cancel.send(());
+    }
+    held.borrow_mut().clear();
+}
+
 impl AppSession {
     fn on_close(&self) -> oneshot::Receiver<()> {
         let (sender, receiver) = oneshot::channel();
@@ -205,11 +212,6 @@ impl AppSession {
         receiver
     }
 
-    fn cancel_pending_binds(&self) {
-        for cancel in self.cancel_bind.borrow_mut().drain(..) {
-            let _ = cancel.send(());
-        }
-    }
     fn described(&self) -> Described {
         let bound = self.bound.lock().expect("the bound shortcuts");
         self.held
@@ -386,7 +388,7 @@ impl Shortcuts {
         let registration = session::export(&self.bus, path, owner, move |path| {
             if let Some(shortcuts) = weak.upgrade() {
                 if let Some(session) = shortcuts.sessions.borrow_mut().remove(path) {
-                    session.cancel_pending_binds();
+                    close_session_state(&session.cancel_bind, &session.held);
                     drop(session);
                 }
                 if let Some(wayland) = &shortcuts.wayland {

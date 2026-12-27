@@ -82,6 +82,42 @@ pub fn unknown_method(method: &str) -> Refusal {
     (error::UNKNOWN_METHOD, format!("no method {method}"))
 }
 
+#[derive(Clone)]
+pub struct ConcurrencyLimit {
+    active: Rc<Cell<usize>>,
+    max: usize,
+}
+
+#[derive(Debug)]
+pub struct ConcurrencyGuard(Rc<Cell<usize>>);
+
+impl ConcurrencyLimit {
+    pub fn new(max: usize) -> Self {
+        Self {
+            active: Rc::new(Cell::new(0)),
+            max,
+        }
+    }
+
+    pub fn acquire(&self, what: &str) -> Result<ConcurrencyGuard, Refusal> {
+        let current = self.active.get();
+        if current >= self.max {
+            return Err((
+                error::LIMITS_EXCEEDED,
+                format!("too many concurrent {what} requests"),
+            ));
+        }
+        self.active.set(current + 1);
+        Ok(ConcurrencyGuard(Rc::clone(&self.active)))
+    }
+}
+
+impl Drop for ConcurrencyGuard {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
 /// A method call to one of the portal's objects, answered now or later.
 pub struct Call {
     message: Message,
@@ -378,19 +414,25 @@ fn find_handler(
     }
 }
 
+fn can_track_access_request(has_request: bool, has_owner: bool) -> bool {
+    !has_request && !has_owner
+}
+
 fn track_access_request(call: &mut Call, pid: u32) {
     let request_path = call.first_path();
     if request_path.is_empty() {
         return;
     }
-    if let std::collections::hash_map::Entry::Vacant(slot) = call
+    let mut owners = call.bus.0.request_owners.borrow_mut();
+    let has_request = call
         .bus
         .0
-        .request_owners
-        .borrow_mut()
-        .entry(request_path.clone())
-    {
-        slot.insert(pid);
+        .objects
+        .borrow()
+        .iter()
+        .any(|object| object.path == request_path && object.name == REQUEST_INTERFACE);
+    if can_track_access_request(has_request, owners.contains_key(&request_path)) {
+        owners.insert(request_path.clone(), pid);
         call.access_request = Some(request_path);
     }
 }
@@ -628,3 +670,6 @@ impl Portal {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

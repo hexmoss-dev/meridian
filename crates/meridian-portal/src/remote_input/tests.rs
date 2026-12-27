@@ -14,3 +14,18 @@ fn pending_queue_caps_at_max_events_and_keeps_newest() {
         Some(Notify::TouchUp { slot: 16 })
     ));
 }
+
+#[test]
+fn connect_queue_enforces_max_pending_connects() {
+    let mut queue = VecDeque::new();
+    for _ in 0..16 {
+        let (tx, _rx) = futures_channel::oneshot::channel();
+        assert!(super::try_queue_connect(&mut queue, tx));
+    }
+    let (tx, _rx) = futures_channel::oneshot::channel();
+    assert!(
+        !super::try_queue_connect(&mut queue, tx),
+        "17th pending EIS connect must be rejected"
+    );
+    assert_eq!(queue.len(), 16);
+}

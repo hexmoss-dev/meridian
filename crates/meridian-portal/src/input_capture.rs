@@ -116,36 +116,64 @@ const MAX_SESSIONS: usize = 64;
 const MAX_PENDING_CONNECTS: usize = 16;
 // Caps pointer barriers per SetPointerBarriers call to bound compositor barrier checks.
 const MAX_BARRIERS: usize = 64;
+// Caps in-flight barrier commits (including cancelled commits awaiting compositor BarriersDone).
+const MAX_INFLIGHT_BARRIER_COMMITS: usize = 16;
+
+struct PendingCommit {
+    id: u64,
+    refused: Vec<u32>,
+    done: Option<oneshot::Sender<Vec<u32>>>,
+}
 
 #[derive(Default)]
 struct BarrierState {
     lock: Mutex<()>,
-    refused: RefCell<Vec<u32>>,
-    done: RefCell<Option<oneshot::Sender<()>>>,
+    next_id: Cell<u64>,
+    queue: RefCell<VecDeque<PendingCommit>>,
 }
 
-struct ActiveBarrierCommit<'a>(&'a BarrierState);
+struct ActiveBarrierCommit<'a> {
+    state: &'a BarrierState,
+    id: u64,
+    armed: Cell<bool>,
+}
 
 impl Drop for ActiveBarrierCommit<'_> {
     fn drop(&mut self) {
-        self.0.done.take();
-        self.0.refused.borrow_mut().clear();
+        if !self.armed.get() {
+            return;
+        }
+        if let Some(entry) = self
+            .state
+            .queue
+            .borrow_mut()
+            .iter_mut()
+            .find(|entry| entry.id == self.id)
+        {
+            entry.done = None;
+        }
     }
 }
 
 impl BarrierState {
     fn refuse(&self, barrier_id: u32) {
-        self.refused.borrow_mut().push(barrier_id);
+        if let Some(front) = self.queue.borrow_mut().front_mut()
+            && front.done.is_some()
+        {
+            front.refused.push(barrier_id);
+        }
     }
 
     fn finish(&self) {
-        if let Some(done) = self.done.take() {
-            let _ = done.send(());
+        if let Some(entry) = self.queue.borrow_mut().pop_front()
+            && let Some(done) = entry.done
+        {
+            let _ = done.send(entry.refused);
         }
     }
 
     fn cancel(&self) {
-        self.done.take();
+        self.queue.borrow_mut().clear();
     }
 
     async fn commit(
@@ -154,23 +182,34 @@ impl BarrierState {
         send: impl FnOnce() -> bool,
     ) -> Option<Vec<u32>> {
         let _turn = self.lock.lock().await;
+        if !still_open() || self.queue.borrow().len() >= MAX_INFLIGHT_BARRIER_COMMITS {
+            return None;
+        }
+        let id = self.next_id.get().wrapping_add(1);
+        self.next_id.set(id);
+        let (done, set) = oneshot::channel();
+        self.queue.borrow_mut().push_back(PendingCommit {
+            id,
+            refused: Vec::new(),
+            done: Some(done),
+        });
+        let guard = ActiveBarrierCommit {
+            state: self,
+            id,
+            armed: Cell::new(true),
+        };
+        if !send() {
+            guard.armed.set(false);
+            self.queue.borrow_mut().retain(|entry| entry.id != id);
+            return Some(Vec::new());
+        }
+        let Ok(refused) = set.await else {
+            return None;
+        };
+        guard.armed.set(false);
         if !still_open() {
             return None;
         }
-        self.refused.borrow_mut().clear();
-        let (done, set) = oneshot::channel();
-        self.done.replace(Some(done));
-        let guard = ActiveBarrierCommit(self);
-        if !send() {
-            drop(guard);
-            return Some(Vec::new());
-        }
-        if set.await.is_err() || !still_open() {
-            drop(guard);
-            return None;
-        }
-        let refused = self.refused.take();
-        drop(guard);
         Some(refused)
     }
 }
@@ -189,6 +228,8 @@ impl Drop for PendingPath<'_> {
 struct CaptureSession {
     path: String,
     compositor: MeridianInputCaptureSessionV1,
+    wayland: Weak<Wayland>,
+    destroyed: Cell<bool>,
     zone_set: Cell<u32>,
     barriers: BarrierState,
     connecting: RefCell<VecDeque<oneshot::Sender<Option<OwnedFd>>>>,
@@ -196,9 +237,20 @@ struct CaptureSession {
     _listening: meridian_loop::Task,
 }
 
+impl CaptureSession {
+    fn destroy(&self) {
+        if !self.destroyed.replace(true) {
+            self.compositor.destroy();
+            if let Some(wayland) = self.wayland.upgrade() {
+                wayland.flush();
+            }
+        }
+    }
+}
+
 impl Drop for CaptureSession {
     fn drop(&mut self) {
-        self.compositor.destroy();
+        self.destroy();
     }
 }
 
@@ -426,6 +478,7 @@ impl Captures {
                 if let Some(session) = captures.sessions.borrow_mut().remove(path) {
                     session.barriers.cancel();
                     session.connecting.borrow_mut().clear();
+                    session.destroy();
                     drop(session);
                 }
                 if let Some(wayland) = &captures.wayland {
@@ -452,6 +505,8 @@ impl Captures {
             Rc::new(CaptureSession {
                 path: path.to_owned(),
                 compositor,
+                wayland: Rc::downgrade(&wayland),
+                destroyed: Cell::new(false),
                 zone_set: Cell::new(1),
                 barriers: BarrierState::default(),
                 connecting: RefCell::default(),
@@ -608,7 +663,10 @@ impl Captures {
             "Disable" => compositor.disable(),
             _ => {
                 let activation = number(options, "activation_id");
-                match options::option::<(f64, f64)>(options, "cursor_position") {
+                match validate_cursor_position(options::option::<(f64, f64)>(
+                    options,
+                    "cursor_position",
+                ))? {
                     Some((x, y)) => compositor.release_at(activation, x, y),
                     None => compositor.release(activation),
                 }
@@ -618,6 +676,14 @@ impl Captures {
             wayland.flush();
         }
         Ok(())
+    }
+}
+
+fn validate_cursor_position(position: Option<(f64, f64)>) -> Result<Option<(f64, f64)>, Refusal> {
+    match position {
+        Some((x, y)) if x.is_finite() && y.is_finite() => Ok(Some((x, y))),
+        Some(_) => Err(portal::invalid("cursor_position must be finite")),
+        None => Ok(None),
     }
 }
 

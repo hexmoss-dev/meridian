@@ -177,16 +177,28 @@ fn answer(recorder: &Rc<Recorder>, call: Call) {
         "ConnectToEIS" => {
             match call
                 .args::<(OwnedObjectPath, String, Properties)>()
-                .and_then(|(session, _, _)| connect_to_eis(recorder, &session))
-            {
-                Ok((session, connecting)) => {
+                .and_then(|(session, _, _)| {
+                    connect_to_eis(recorder, &session).map(|(weak_session, connecting)| {
+                        (session.to_string(), weak_session, connecting)
+                    })
+                }) {
+                Ok((path, weak_session, connecting)) => {
+                    let sessions = Rc::clone(&recorder.sessions);
                     meridian_loop::spawn(async move {
                         let answer = match connecting.await {
                             Some(fd) => {
-                                if let Some(started) = session.started.borrow_mut().as_mut() {
-                                    started.eis = true;
+                                let active = weak_session.upgrade().filter(|session| {
+                                    sessions.is_active(session)
+                                        && session.started.borrow().is_some()
+                                });
+                                if let Some(session) = active {
+                                    if let Some(started) = session.started.borrow_mut().as_mut() {
+                                        started.eis = true;
+                                    }
+                                    Ok(clipboard::fd_answer(fd))
+                                } else {
+                                    Err(not_started(&path))
                                 }
-                                Ok(clipboard::fd_answer(fd))
                             }
                             None => Err(portal::failed(
                                 "the compositor gave no connection to emulate input with",
@@ -213,7 +225,7 @@ fn connect_to_eis(
     path: &str,
 ) -> Result<
     (
-        Rc<crate::session::Session>,
+        std::rc::Weak<crate::session::Session>,
         impl Future<Output = Option<std::os::fd::OwnedFd>> + use<>,
     ),
     Refusal,
@@ -226,9 +238,14 @@ fn connect_to_eis(
         let started = session.started.borrow();
         let started = started.as_ref().ok_or_else(|| not_started(path))?;
         let input = started.input.as_ref().ok_or_else(|| not_started(path))?;
-        input.connect()
+        input.connect().ok_or_else(|| {
+            (
+                meridian_loop::bus::error::LIMITS_EXCEEDED,
+                format!("too many pending EIS connections for {path}"),
+            )
+        })?
     };
-    Ok((session, connecting))
+    Ok((Rc::downgrade(&session), connecting))
 }
 
 fn notify(recorder: &Recorder, call: &Call) -> Result<(), Refusal> {

@@ -179,10 +179,11 @@ impl RemoteInput {
         })
     }
 
-    /// The client end of a new connection, if the compositor gives one.
-    pub fn connect(&self) -> impl Future<Output = Option<OwnedFd>> + use<> {
-        let answer = self.inner.borrow_mut().connect();
-        async move { answer.await.ok().flatten() }
+    /// The client end of a new connection, if the compositor gives one and the
+    /// pending connect queue has room.
+    pub fn connect(&self) -> Option<impl Future<Output = Option<OwnedFd>> + use<>> {
+        let answer = self.inner.borrow_mut().connect()?;
+        Some(async move { answer.await.ok().flatten() })
     }
 
     /// Sends `notify` through the portal's own connection, once it and the
@@ -194,8 +195,12 @@ impl RemoteInput {
         }
         push_pending(&mut inner.pending, notify);
         if matches!(inner.sending, Sending::Unasked) {
+            let Some(answer) = inner.connect() else {
+                inner.sending = Sending::Failed;
+                inner.pending.clear();
+                return;
+            };
             inner.sending = Sending::Connecting;
-            let answer = inner.connect();
             let weak = inner.weak.clone();
             meridian_loop::spawn(async move {
                 let fd = answer.await.ok().flatten();
@@ -221,13 +226,29 @@ impl Drop for RemoteInput {
     }
 }
 
+// Matches InputCapture's pending EIS connect cap to bound queued requests per session.
+const MAX_PENDING_CONNECTS: usize = 16;
+
+fn try_queue_connect(
+    connecting: &mut VecDeque<oneshot::Sender<Option<OwnedFd>>>,
+    answer: oneshot::Sender<Option<OwnedFd>>,
+) -> bool {
+    if connecting.len() >= MAX_PENDING_CONNECTS {
+        return false;
+    }
+    connecting.push_back(answer);
+    true
+}
+
 impl Inner {
-    fn connect(&mut self) -> oneshot::Receiver<Option<OwnedFd>> {
+    fn connect(&mut self) -> Option<oneshot::Receiver<Option<OwnedFd>>> {
         let (answer, answered) = oneshot::channel();
-        self.connecting.push_back(answer);
+        if !try_queue_connect(&mut self.connecting, answer) {
+            return None;
+        }
         self.session.connect();
         self.wayland.flush();
-        answered
+        Some(answered)
     }
 
     fn start_sending(&mut self, fd: Option<OwnedFd>) {
