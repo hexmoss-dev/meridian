@@ -158,7 +158,10 @@ to keep its text cursor above them. Docked keys take the dock's place, which is
 hidden while they are up, and keep the same room from the screen's sides and
 bottom as windows do while they tile. Going down, the room is given back, the
 window goes back where it was, and the dock returns. Floating keys leave
-windows and the dock untouched.
+windows at their size and the dock untouched: when they open over an active
+text field, toolkit scroll views scroll the focused field clear of the plate,
+and for non-scrolling or external clients the floating plate temporarily nudges
+above or below the text cursor without overwriting its saved position.
 
 ### Typing
 

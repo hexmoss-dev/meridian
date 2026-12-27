@@ -920,3 +920,68 @@ fn builtin_text_context_menu_receives_card_glass_and_solid_styling() {
         }
     }
 }
+
+#[test]
+fn floating_osk_occlusion_scrolls_scrollable_entry_clear_and_reports_unhandled_for_fixed_layout() {
+    let occluded = meridian_canvas::Rect {
+        x: 0.0,
+        y: 260.0,
+        width: 400.0,
+        height: 240.0,
+    };
+    let mut typesetter = Typesetter::default();
+
+    // Scrollable form: entry starts at y = 320 (covered by occluded rect) and has
+    // enough room below to scroll clear above y = 260 - 16 = 244.
+    let scrollable_view: View<Msg> = scroll(
+        Axis::Down,
+        crate::column![
+            empty().min_size(10.0, 320.0),
+            entry("hello").min_size(200.0, 36.0),
+            empty().min_size(10.0, 400.0),
+        ],
+    )
+    .into();
+    let mut scroll_root = drawn(scrollable_view, 400.0, 500.0);
+    let field_id = find_first(&scroll_root, &|n| matches!(n.shown, Shown::Entry(_)))
+        .expect("scrollable entry");
+    let (handled, scrolled) = super::scroll_focused_clear_of_occlusion(
+        &mut scroll_root,
+        field_id,
+        occluded,
+        &mut typesetter,
+    );
+    assert!(
+        handled && scrolled,
+        "scrollable form must scroll focused field clear of floating OSK occlusion"
+    );
+    let (node, frame) =
+        crate::input::find(&scroll_root, field_id, crate::input::Frame::SURFACE).expect("field");
+    assert!(
+        frame.y + node.place.height + 16.0 <= occluded.y + 0.5,
+        "scrolled field bottom ({}) must clear occluded top ({}) by 16 px",
+        frame.y + node.place.height,
+        occluded.y
+    );
+
+    // Fixed non-scrolling dialog: entry at y = 320 cannot scroll clear, so
+    // scroll_focused_clear_of_occlusion reports handled=false for compositor nudge.
+    let fixed_view: View<Msg> = crate::column![
+        empty().min_size(10.0, 320.0),
+        entry("fixed").min_size(200.0, 36.0),
+    ]
+    .into();
+    let mut fixed_root = drawn(fixed_view, 400.0, 500.0);
+    let fixed_id =
+        find_first(&fixed_root, &|n| matches!(n.shown, Shown::Entry(_))).expect("fixed entry");
+    let (fixed_handled, fixed_scrolled) = super::scroll_focused_clear_of_occlusion(
+        &mut fixed_root,
+        fixed_id,
+        occluded,
+        &mut typesetter,
+    );
+    assert!(
+        !fixed_handled && !fixed_scrolled,
+        "non-scrolling layout must report unhandled so compositor nudges floating OSK"
+    );
+}

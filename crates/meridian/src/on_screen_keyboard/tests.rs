@@ -283,3 +283,35 @@ fn awaiting_probe_holds_alpha_zero_until_deadline_or_commit() {
     assert_eq!(keyboard.probe_due(deadline), None);
     assert_eq!(keyboard.alpha(deadline), 1.0);
 }
+
+#[test]
+fn floating_nudge_clears_cursor_above_or_below_without_moving_when_unoccluded() {
+    let usable = Rectangle::new(Point::from((0, 32)), Size::from((1440, 868)));
+    let plate = Rectangle::new(Point::from((430, 560)), Size::from((580, 300)));
+
+    // Cursor well above the floating plate needs no nudge.
+    let above_cursor = Rectangle::new(Point::from((500, 180)), Size::from((2, 24)));
+    assert_eq!(avoidance::floating_nudge_y(plate, above_cursor, usable), 0);
+
+    // Cursor in the lower half overlapped by the bottom plate nudges plate above cursor.
+    let lower_cursor = Rectangle::new(Point::from((600, 680)), Size::from((2, 24)));
+    let dy_above = avoidance::floating_nudge_y(plate, lower_cursor, usable);
+    let nudged_top = plate.loc.y + dy_above;
+    assert!(
+        nudged_top >= usable.loc.y
+            && nudged_top + plate.size.h <= lower_cursor.loc.y - ABOVE_CURSOR,
+        "plate should nudge above lower cursor: top={nudged_top} bottom={}",
+        nudged_top + plate.size.h
+    );
+
+    // Cursor near the top overlapped by a high plate nudges plate below cursor.
+    let high_plate = Rectangle::new(Point::from((430, 60)), Size::from((580, 300)));
+    let upper_cursor = Rectangle::new(Point::from((600, 120)), Size::from((2, 24)));
+    let dy_below = avoidance::floating_nudge_y(high_plate, upper_cursor, usable);
+    let nudged_below = high_plate.loc.y + dy_below;
+    assert!(
+        nudged_below >= upper_cursor.loc.y + upper_cursor.size.h + ABOVE_CURSOR
+            && nudged_below + high_plate.size.h <= usable.loc.y + usable.size.h,
+        "plate should nudge below upper cursor: top={nudged_below}"
+    );
+}

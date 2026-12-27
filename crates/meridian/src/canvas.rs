@@ -233,6 +233,7 @@ pub struct Canvas {
     pub round: Option<i32>,
     covered: bool,
     untinted: bool,
+    occluded: Option<Rectangle<i32, Logical>>,
 }
 
 impl Canvas {
@@ -323,6 +324,7 @@ pub fn committed(states: &SurfaceData, now: Instant, animations: Animations) -> 
                     round: None,
                     covered: false,
                     untinted: false,
+                    occluded: None,
                 });
             }
             Step::Bytes(bytes) => {
@@ -409,6 +411,41 @@ pub fn tell_covered(surface: &WlSurface, covered: bool) {
             {
                 canvas.covered = covered;
                 canvas.object.covered(u32::from(covered));
+            }
+        });
+    });
+}
+
+/// Whether `surface` has a canvas that supports floating keyboard occlusion
+/// negotiation (`meridian_canvas_v1` v17+).
+pub fn has_occluded_support(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| {
+            canvas.object.version() >= meridian_canvas_v1::EVT_OCCLUDED_SINCE
+        })
+        .unwrap_or(false)
+    })
+}
+
+/// Tells a surface's client the surface-local logical rectangle covered by the
+/// floating on-screen keyboard, or clears it when `rect` is `None`.
+pub fn tell_occluded(surface: &WlSurface, rect: Option<Rectangle<i32, Logical>>) {
+    let normalized = rect.filter(|r| r.size.w > 0 && r.size.h > 0);
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| {
+            if canvas.occluded != normalized
+                && canvas.object.version() >= meridian_canvas_v1::EVT_OCCLUDED_SINCE
+            {
+                canvas.occluded = normalized;
+                let (x, y, w, h) = normalized.map_or((0, 0, 0, 0), |r| {
+                    (
+                        r.loc.x,
+                        r.loc.y,
+                        u32::try_from(r.size.w).unwrap_or(0),
+                        u32::try_from(r.size.h).unwrap_or(0),
+                    )
+                });
+                canvas.object.occluded(x, y, w, h);
             }
         });
     });

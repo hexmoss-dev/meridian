@@ -199,6 +199,12 @@ impl Drawn {
         }
         self.fingers.mark(root);
         self.focus.mark(root);
+        if let Some(rect) = on.surface.take_occluded() {
+            let handled = self.focus.focused().is_none_or(|id| {
+                focus::scroll_focused_clear_of_occlusion(root, id, rect, typesetter).0
+            });
+            on.surface.ack_occlusion(handled);
+        }
         self.focus.set_touch_viewport(meridian_canvas::Rect {
             x: on.content.x,
             y: on.content.y,

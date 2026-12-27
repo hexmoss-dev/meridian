@@ -46,7 +46,7 @@ use crate::{
     },
 };
 
-const VERSION: u32 = 16;
+const VERSION: u32 = 17;
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, MeridianCanvasManagerV1, _>(VERSION, ManagerGlobal);
@@ -588,6 +588,9 @@ impl Requests<MeridianCanvasV1> for Object {
             }
             meridian_canvas_v1::Request::TextLoupe { x, y, height } => {
                 state.set_text_loupe(&surface, x, y, height);
+            }
+            meridian_canvas_v1::Request::AckOcclusion { handled } => {
+                state.keyboard_occlusion_acked(&surface, handled != 0);
             }
             _ => {}
         }
