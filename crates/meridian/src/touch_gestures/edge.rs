@@ -6,8 +6,8 @@ use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::Ancho
 
 use super::gesture::{
     BAND, BAR_REVEAL_SHARE, BEZEL_BAND, DECIDING, DOCK_REVEAL_SHARE, DOCK_ZONE_FALLBACK,
-    DOCK_ZONE_MAX, DOCK_ZONE_MIN, Edge, FULLSCREEN_BOTTOM_REVEALED, PendingEdge, TouchGesture,
-    away_from, decided_origin, on_edge, on_edge_within,
+    DOCK_ZONE_MAX, DOCK_ZONE_MIN, Edge, FULLSCREEN_BOTTOM_REVEALED, KEYS_EDGE_BAND, PendingEdge,
+    TouchGesture, away_from, decided_origin, on_edge, on_edge_within,
 };
 use crate::{
     bar_reveal::bar_height,
@@ -122,15 +122,33 @@ impl State {
         !self.shell.on_screen_keyboard.up() && self.keyboard_layer().is_some()
     }
 
+    fn top_bar_height(output: &Output) -> i32 {
+        stacked(&map_of(output), Layer::Top)
+            .iter()
+            .filter(|layer| {
+                let anchor = layer.asked().anchor;
+                anchor.contains(Anchor::Top) && !anchor.contains(Anchor::Bottom)
+            })
+            .filter_map(layer_geometry)
+            .filter(|geometry| geometry.loc.y == 0)
+            .map(|geometry| geometry.size.h)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(super) fn keys_pull_at(&self, at: Point<f64, Logical>) -> Option<Edge> {
         if !self.keys_pullable() {
             return None;
         }
         let output = self.output_at(at)?;
         let area = output_area(&output).to_f64();
+        let top_exclusion = f64::from(Self::top_bar_height(&output) + crate::titlebar::HEIGHT);
+        if at.y < area.loc.y + top_exclusion {
+            return None;
+        }
         let edge = [Edge::Left, Edge::Right]
             .into_iter()
-            .find(|&edge| on_edge(area, edge, at))?;
+            .find(|&edge| on_edge_within(area, edge, at, KEYS_EDGE_BAND))?;
         (self.locked() || self.overview_active() || !self.covers(&output)).then_some(edge)
     }
 
