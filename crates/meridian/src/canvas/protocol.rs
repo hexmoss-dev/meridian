@@ -1,7 +1,10 @@
 use std::{
     os::fd::AsFd,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -209,6 +212,40 @@ impl Manager {
         }
     }
 
+    fn init_font(
+        &self,
+        id: New<MeridianCanvasFontV1>,
+        handle: u32,
+        owned: bool,
+        data_init: &mut DataInit<'_, State>,
+    ) -> MeridianCanvasFontV1 {
+        data_init.init(
+            id,
+            FontObject {
+                handle,
+                resources: Arc::clone(&self.0),
+                owned,
+            },
+        )
+    }
+
+    fn init_image(
+        &self,
+        id: New<MeridianCanvasImageV1>,
+        handle: u32,
+        owned: bool,
+        data_init: &mut DataInit<'_, State>,
+    ) -> MeridianCanvasImageV1 {
+        data_init.init(
+            id,
+            ImageObject {
+                handle,
+                resources: Arc::clone(&self.0),
+                owned: AtomicBool::new(owned),
+            },
+        )
+    }
+
     fn create_font(
         &self,
         state: &mut State,
@@ -217,14 +254,8 @@ impl Manager {
         (path, index, coords): (String, u32, Vec<u8>),
         data_init: &mut DataInit<'_, State>,
     ) {
-        let object = data_init.init(
-            id,
-            FontObject {
-                handle,
-                resources: Arc::clone(&self.0),
-            },
-        );
         let (pairs, []) = coords.as_chunks::<2>() else {
+            self.init_font(id, handle, false, data_init);
             resource.post_error(
                 meridian_canvas_manager_v1::Error::InvalidCoords,
                 format!("{} bytes of coordinates", coords.len()),
@@ -232,12 +263,14 @@ impl Manager {
             return;
         };
         if self.0.get().borrow().has_font(handle) {
+            self.init_font(id, handle, false, data_init);
             resource.post_error(
                 meridian_canvas_manager_v1::Error::HandleInUse,
                 format!("font {handle} exists"),
             );
             return;
         }
+        let object = self.init_font(id, handle, true, data_init);
         let asked = Asked {
             path: PathBuf::from(path),
             index,
@@ -254,19 +287,14 @@ impl Manager {
         data_init: &mut DataInit<'_, State>,
     ) -> Option<MeridianCanvasImageV1> {
         if self.0.get().borrow().image_handle_used(handle) {
+            self.init_image(id, handle, false, data_init);
             resource.post_error(
                 meridian_canvas_manager_v1::Error::HandleInUse,
                 format!("image {handle} exists"),
             );
             return None;
         }
-        Some(data_init.init(
-            id,
-            ImageObject {
-                handle,
-                resources: Arc::clone(&self.0),
-            },
-        ))
+        Some(self.init_image(id, handle, true, data_init))
     }
     fn create_image(
         &self,
@@ -278,6 +306,7 @@ impl Manager {
         data_init: &mut DataInit<'_, State>,
     ) {
         if self.0.get().borrow().image_handle_used(handle) {
+            self.init_image(id, handle, false, data_init);
             resource.post_error(
                 meridian_canvas_manager_v1::Error::HandleInUse,
                 format!("image {handle} exists"),
@@ -287,6 +316,7 @@ impl Manager {
         let image = match picture(state, buffer, encoding) {
             Ok(Some(image)) => Ok(image),
             Ok(None) => {
+                self.init_image(id, handle, false, data_init);
                 resource.post_error(
                     meridian_canvas_manager_v1::Error::InvalidBuffer,
                     "the buffer cannot be read as a picture",
@@ -295,13 +325,7 @@ impl Manager {
             }
             Err(error) => Err(error),
         };
-        let object = data_init.init(
-            id,
-            ImageObject {
-                handle,
-                resources: Arc::clone(&self.0),
-            },
-        );
+        let object = self.init_image(id, handle, image.is_ok(), data_init);
         match image {
             Ok(image) => {
                 self.0.get().borrow_mut().set_image(handle, image);
@@ -321,6 +345,9 @@ impl Manager {
         let Some(output) = Output::from_resource(output)
             .filter(|output| state.lit(output) && state.backend.showing())
         else {
+            if let Some(data) = object.data::<ImageObject>() {
+                data.owned.store(false, Ordering::Release);
+            }
             object.failed("the output shows nothing".to_owned());
             return;
         };
@@ -344,7 +371,12 @@ impl Manager {
                     );
                     object.ready(width, height);
                 }
-                Err(why) => object.failed(why.to_owned()),
+                Err(why) => {
+                    if let Some(data) = object.data::<ImageObject>() {
+                        data.owned.store(false, Ordering::Release);
+                    }
+                    object.failed(why.to_owned());
+                }
             }
         });
         state.capture_output(
@@ -490,7 +522,7 @@ impl Requests<MeridianCanvasV1> for Object {
             meridian_canvas_v1::Request::Edit { edits } => {
                 let mut too_large = false;
                 pending(&surface, |pending| {
-                    too_large = pending.bytes() + edits.len() > limits::EDIT_BYTES;
+                    too_large = pending.bytes().saturating_add(edits.len()) > limits::EDIT_BYTES;
                     if !too_large {
                         pending.push(edits);
                     }
@@ -708,9 +740,18 @@ impl State {
 }
 
 #[derive(Debug)]
-struct FontObject {
-    handle: u32,
-    resources: Arc<Shared>,
+pub(super) struct FontObject {
+    pub(super) handle: u32,
+    pub(super) resources: Arc<Shared>,
+    pub(super) owned: bool,
+}
+
+impl FontObject {
+    pub(super) fn release(&self) {
+        if self.owned {
+            self.resources.get().borrow_mut().remove_font(self.handle);
+        }
+    }
 }
 
 impl Requests<MeridianCanvasFontV1> for FontObject {
@@ -726,14 +767,23 @@ impl Requests<MeridianCanvasFontV1> for FontObject {
     }
 
     fn destroyed(&self, _state: &mut State, _client: ClientId, _resource: &MeridianCanvasFontV1) {
-        self.resources.get().borrow_mut().remove_font(self.handle);
+        self.release();
     }
 }
 
 #[derive(Debug)]
-struct ImageObject {
-    handle: u32,
-    resources: Arc<Shared>,
+pub(super) struct ImageObject {
+    pub(super) handle: u32,
+    pub(super) resources: Arc<Shared>,
+    pub(super) owned: AtomicBool,
+}
+
+impl ImageObject {
+    pub(super) fn release(&self) {
+        if self.owned.load(Ordering::Acquire) {
+            self.resources.get().borrow_mut().remove_image(self.handle);
+        }
+    }
 }
 
 impl Requests<MeridianCanvasImageV1> for ImageObject {
@@ -749,7 +799,7 @@ impl Requests<MeridianCanvasImageV1> for ImageObject {
     }
 
     fn destroyed(&self, _state: &mut State, _client: ClientId, _resource: &MeridianCanvasImageV1) {
-        self.resources.get().borrow_mut().remove_image(self.handle);
+        self.release();
     }
 }
 
