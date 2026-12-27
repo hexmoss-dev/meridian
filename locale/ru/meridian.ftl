@@ -816,7 +816,6 @@ orientation = Ориентация
 brightness-control = Управление яркостью
 sliders-and-keys-set-its-brightness = Ползунки и клавиши регулируют его яркость
 the-displays-have-no-resolution-in = У дисплеев нет общего разрешения
-there-are-no-settings-to-keep = Нет подходящих настроек для сохранения основного дисплея
 the-displays-could-not-be-set = Не удалось применить такую конфигурацию дисплеев
 set-their-brightness-too-for-those = Регулировать яркость и для них, если дисплей это поддерживает
 setting-one-display-sets-every-other = Изменение яркости одного дисплея меняет её на всех остальных

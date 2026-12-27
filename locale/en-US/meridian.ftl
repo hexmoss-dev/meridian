@@ -800,7 +800,6 @@ orientation = Orientation
 brightness-control = Brightness Control
 sliders-and-keys-set-its-brightness = Sliders and keys set its brightness
 the-displays-have-no-resolution-in = The displays have no resolution in common
-there-are-no-settings-to-keep = There are no settings to keep the primary display in
 the-displays-could-not-be-set = The displays could not be set up that way
 set-their-brightness-too-for-those = Set their brightness too, for those that take it
 setting-one-display-sets-every-other = Setting one display sets every other
