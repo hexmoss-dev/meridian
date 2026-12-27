@@ -471,6 +471,30 @@ pub struct Commands {
     running: Cell<bool>,
 }
 
+fn init_commands<P: Copy, B, F, E>(
+    make_pool: impl FnOnce() -> Result<P, E>,
+    make_buffer: impl FnOnce(P) -> Result<B, E>,
+    make_fence: impl FnOnce() -> Result<F, E>,
+    mut destroy_pool: impl FnMut(P),
+) -> Result<(P, B, F), E> {
+    let pool = make_pool()?;
+    let buffer = match make_buffer(pool) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            destroy_pool(pool);
+            return Err(error);
+        }
+    };
+    let fence = match make_fence() {
+        Ok(fence) => fence,
+        Err(error) => {
+            destroy_pool(pool);
+            return Err(error);
+        }
+    };
+    Ok((pool, buffer, fence))
+}
+
 impl Commands {
     /// # Errors
     /// When the GPU cannot make them.
@@ -479,22 +503,32 @@ impl Commands {
         let info = vk::CommandPoolCreateInfo::default()
             .queue_family_index(family)
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-        // SAFETY: the infos are valid for the calls; what fails part way is
-        // let go of by the device's end.
+        // SAFETY: the infos are valid for the calls; any created pool is
+        // destroyed if subsequent allocation or fence creation fails.
         unsafe {
-            let pool = device
-                .create_command_pool(&info, None)
-                .called("making a command pool")?;
-            let buffer = device
-                .allocate_command_buffers(
-                    &vk::CommandBufferAllocateInfo::default()
-                        .command_pool(pool)
-                        .command_buffer_count(1),
-                )
-                .called("making a command buffer")?[0];
-            let fence = device
-                .create_fence(&vk::FenceCreateInfo::default(), None)
-                .called("making a fence")?;
+            let (pool, buffer, fence) = init_commands(
+                || {
+                    device
+                        .create_command_pool(&info, None)
+                        .called("making a command pool")
+                },
+                |pool| {
+                    device
+                        .allocate_command_buffers(
+                            &vk::CommandBufferAllocateInfo::default()
+                                .command_pool(pool)
+                                .command_buffer_count(1),
+                        )
+                        .called("making a command buffer")
+                        .map(|buffers| buffers[0])
+                },
+                || {
+                    device
+                        .create_fence(&vk::FenceCreateInfo::default(), None)
+                        .called("making a fence")
+                },
+                |pool| device.destroy_command_pool(pool, None),
+            )?;
             Ok(Self {
                 gpu: Rc::clone(gpu),
                 pool,

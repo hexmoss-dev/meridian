@@ -110,3 +110,67 @@ fn v4l2_size_guard_allows_alignment_and_rejects_clamped_sizes() {
     assert!(!v4l2_size_accepted((7680, 4320), (3840, 2160)));
     assert!(!v4l2_size_accepted((32, 32), (128, 128)));
 }
+
+#[test]
+fn validate_capture_count_rejects_zero_and_oversized_counts() {
+    assert!(validate_capture_count(0).is_err());
+    assert!(validate_capture_count(MAX_CAPTURE_BUFFERS + 1).is_err());
+    assert_eq!(validate_capture_count(1).expect("1 buffer"), 1);
+    assert_eq!(
+        validate_capture_count(MAX_CAPTURE_BUFFERS).expect("max buffers"),
+        MAX_CAPTURE_BUFFERS
+    );
+}
+
+#[test]
+fn stage_capture_buffers_rolls_back_and_releases_queue_on_failure() {
+    use std::cell::Cell;
+
+    struct Tracked<'a>(&'a Cell<usize>);
+    impl Drop for Tracked<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let dropped = Cell::new(0);
+    let mut released_after_drops = Vec::new();
+    let err = stage_capture_buffers(
+        4,
+        |index| {
+            if index == 2 {
+                Err("export failed")
+            } else {
+                Ok(Tracked(&dropped))
+            }
+        },
+        || Ok(()),
+        || released_after_drops.push(dropped.get()),
+    );
+    assert!(matches!(err, Err("export failed")));
+    assert_eq!(released_after_drops, vec![2]);
+
+    dropped.set(0);
+    released_after_drops.clear();
+    let err = stage_capture_buffers(
+        2,
+        |_| Ok(Tracked(&dropped)),
+        || Err("stream_on failed"),
+        || released_after_drops.push(dropped.get()),
+    );
+    assert!(matches!(err, Err("stream_on failed")));
+    assert_eq!(released_after_drops, vec![2]);
+
+    let built = stage_capture_buffers(2, Ok::<u32, &str>, || Ok(()), || panic!("should not run"))
+        .expect("staged buffers");
+    assert_eq!(built, vec![0, 1]);
+}
+
+#[test]
+fn push_free_output_rejects_duplicates_and_out_of_range_indices() {
+    let mut free = vec![1, 2];
+    assert!(!push_free_output(&mut free, 4, 1));
+    assert!(!push_free_output(&mut free, 4, 4));
+    assert!(push_free_output(&mut free, 4, 3));
+    assert_eq!(free, vec![1, 2, 3]);
+}

@@ -119,6 +119,45 @@ fn playback_rate_resamples_and_advances_the_clock_by_the_rate() {
 }
 
 #[test]
+fn pull_resets_phase_across_underrun_at_fast_rate() {
+    let shared = SharedAudio::new(1_000, 1, false);
+    shared.rate.store(1.75f32.to_bits(), Ordering::Release);
+    shared.buffer.lock().unwrap().ring = VecDeque::from(vec![0.1, 0.2]);
+    // 2 frames buffered at 1.75x: frame 0 leaves phase 0.75, frame 1 empties ring at phase 1.5,
+    // and frame 2 hits underrun which must reset phase to 0.0.
+    let mut out = [0.0f32; 3];
+    shared.pull(&mut out);
+    assert!(
+        shared.buffer.lock().unwrap().phase < 1.0,
+        "phase must stay < 1.0 after underrun"
+    );
+
+    shared.buffer.lock().unwrap().ring = VecDeque::from(vec![0.0, 1.0]);
+    let mut refilled = [0.0f32; 1];
+    shared.pull(&mut refilled);
+    assert!(
+        (0.0..=1.0).contains(&refilled[0]),
+        "refilled sample extrapolated past [0.0, 1.0]: {refilled:?}"
+    );
+    assert!(shared.buffer.lock().unwrap().phase < 1.0);
+
+    // Also test carry-over without an intermediate underrun frame: draining whole frames before
+    // interpolation keeps weight in [0.0, 1.0).
+    let carried = SharedAudio::new(1_000, 1, false);
+    carried.rate.store(1.75f32.to_bits(), Ordering::Release);
+    carried.buffer.lock().unwrap().ring = VecDeque::from(vec![0.1, 0.2]);
+    let mut exact = [0.0f32; 2];
+    carried.pull(&mut exact);
+    carried.buffer.lock().unwrap().ring = VecDeque::from(vec![0.0, 1.0, 1.0]);
+    let mut next = [0.0f32; 1];
+    carried.pull(&mut next);
+    assert!(
+        (0.0..=1.0).contains(&next[0]),
+        "carry-over sample extrapolated past [0.0, 1.0]: {next:?}"
+    );
+}
+
+#[test]
 fn clock_active_requires_streaming_unpaused_and_recent_tick() {
     let shared = SharedAudio::new(48_000, 2, false);
     shared.alive.store(true, Ordering::Release);

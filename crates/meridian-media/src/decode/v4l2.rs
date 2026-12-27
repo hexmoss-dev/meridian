@@ -40,6 +40,8 @@ const NV12: u32 = u32::from_le_bytes(*b"NV12");
 const MOD_LINEAR: u64 = 0;
 const OUTPUT_BUFFERS: u32 = 4;
 const SPARE_CAPTURE_BUFFERS: u32 = 3;
+// V4L2 VIDEO_MAX_FRAME is 32; 64 gives driver headroom without unbounded allocations.
+const MAX_CAPTURE_BUFFERS: u32 = 64;
 const MIN_PICTURE_BYTES: u32 = 4 << 20;
 
 #[repr(C)]
@@ -534,7 +536,12 @@ impl V4l2 {
                             format!("V4L2 returned out-of-range output buffer index {index}"),
                         )));
                     }
-                    self.output_free.push(buffer.index);
+                    if !push_free_output(&mut self.output_free, self.output.len(), buffer.index) {
+                        tracing::warn!(
+                            index = buffer.index,
+                            "ignoring duplicate V4L2 output buffer index"
+                        );
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                 // Its queue is stopped only as it ends.
@@ -588,55 +595,90 @@ impl V4l2 {
         };
         get_control(&self.file, &mut least)
             .map_err(self.failed("asking how many buffers it needs"))?;
+        let requested = u32::try_from(least.value.max(0))
+            .unwrap_or(0)
+            .saturating_add(SPARE_CAPTURE_BUFFERS);
+        let requested = validate_capture_count(requested)
+            .map_err(self.failed("asking for buffers to decode into"))?;
         let mut asked = RequestBuffers {
-            count: u32::try_from(least.value.max(0))
-                .unwrap_or(0)
-                .saturating_add(SPARE_CAPTURE_BUFFERS),
+            count: requested,
             kind: CAPTURE,
             memory: MEMORY_MMAP,
             ..zeroed()
         };
         request_buffers(&self.file, &mut asked)
             .map_err(self.failed("asking for buffers to decode into"))?;
+        let count = match validate_capture_count(asked.count) {
+            Ok(count) => count,
+            Err(error) => {
+                if asked.count > 0 {
+                    self.release_capture_queue();
+                }
+                return Err(self.failed("asking for buffers to decode into")(error));
+            }
+        };
         let stride = format.plane_format[0].bytes_per_line;
-        for index in 0..asked.count {
-            let planes = if format.plane_count >= 2 {
-                (0..2)
-                    .map(|plane| {
-                        let stride = format.plane_format[plane as usize].bytes_per_line;
-                        Ok((self.export(index, plane)?, 0, stride))
-                    })
-                    .collect::<Result<Vec<_>, DecodeError>>()?
-            } else {
-                // Chroma after luma's rows in the same memory, which the
-                // decoder may round up past what shows.
-                let chroma_at = stride.checked_mul(format.height).ok_or_else(|| {
-                    self.failed("calculating capture chroma offset")(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "capture plane offset overflow",
-                    ))
-                })?;
-                let fd = self.export(index, 0)?;
-                let second = fd.try_clone().map_err(self.failed("keeping a buffer"))?;
-                vec![(fd, 0, stride), (second, chroma_at, stride)]
-            };
-            self.capture.push(Planes {
-                fourcc: NV12,
-                modifier: MOD_LINEAR,
-                width,
-                height,
-                planes,
-            });
-            self.queue_capture(index)?;
-        }
-        let mut kind = CAPTURE.cast_signed();
-        stream_on(&self.file, &mut kind).map_err(self.failed("starting to decode"))?;
+        let staged = stage_capture_buffers(
+            count,
+            |index| self.build_capture_buffer(&format, width, height, stride, index),
+            || {
+                let mut kind = CAPTURE.cast_signed();
+                stream_on(&self.file, &mut kind).map_err(self.failed("starting to decode"))
+            },
+            || self.release_capture_queue(),
+        )?;
+        self.capture = staged;
         self.capture_on = true;
-        tracing::info!(
-            "decoding {width}x{height} into {} buffers, rows {stride} bytes apart",
-            asked.count
-        );
+        tracing::info!("decoding {width}x{height} into {count} buffers, rows {stride} bytes apart");
         Ok(())
+    }
+
+    fn build_capture_buffer(
+        &self,
+        format: &Format,
+        width: u32,
+        height: u32,
+        stride: u32,
+        index: u32,
+    ) -> Result<Planes, DecodeError> {
+        let planes = if format.plane_count >= 2 {
+            (0..2)
+                .map(|plane| {
+                    let plane_stride = format.plane_format[plane as usize].bytes_per_line;
+                    Ok((self.export(index, plane)?, 0, plane_stride))
+                })
+                .collect::<Result<Vec<_>, DecodeError>>()?
+        } else {
+            // Chroma after luma's rows in the same memory, which the
+            // decoder may round up past what shows.
+            let chroma_at = stride.checked_mul(format.height).ok_or_else(|| {
+                self.failed("calculating capture chroma offset")(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "capture plane offset overflow",
+                ))
+            })?;
+            let fd = self.export(index, 0)?;
+            let second = fd.try_clone().map_err(self.failed("keeping a buffer"))?;
+            vec![(fd, 0, stride), (second, chroma_at, stride)]
+        };
+        self.queue_capture(index)?;
+        Ok(Planes {
+            fourcc: NV12,
+            modifier: MOD_LINEAR,
+            width,
+            height,
+            planes,
+        })
+    }
+
+    fn release_capture_queue(&self) {
+        let mut release = RequestBuffers {
+            count: 0,
+            kind: CAPTURE,
+            memory: MEMORY_MMAP,
+            ..zeroed()
+        };
+        let _ = request_buffers(&self.file, &mut release);
     }
 
     fn export(&self, index: u32, plane: u32) -> Result<OwnedFd, DecodeError> {
@@ -837,6 +879,50 @@ fn v4l2_size_accepted((req_w, req_h): (u32, u32), (got_w, got_h): (u32, u32)) ->
         && got_h >= req_h
         && got_w <= req_w.saturating_add(64)
         && got_h <= req_h.saturating_add(64)
+}
+
+fn validate_capture_count(count: u32) -> Result<u32, io::Error> {
+    if count == 0 || count > MAX_CAPTURE_BUFFERS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unsupported capture buffer count {count}"),
+        ));
+    }
+    Ok(count)
+}
+
+fn stage_capture_buffers<T, E>(
+    count: u32,
+    mut build: impl FnMut(u32) -> Result<T, E>,
+    start_stream: impl FnOnce() -> Result<(), E>,
+    mut release_queue: impl FnMut(),
+) -> Result<Vec<T>, E> {
+    let mut staged = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        match build(index) {
+            Ok(entry) => staged.push(entry),
+            Err(error) => {
+                drop(staged);
+                release_queue();
+                return Err(error);
+            }
+        }
+    }
+    if let Err(error) = start_stream() {
+        drop(staged);
+        release_queue();
+        return Err(error);
+    }
+    Ok(staged)
+}
+
+fn push_free_output(free: &mut Vec<u32>, output_len: usize, index: u32) -> bool {
+    if usize::try_from(index).is_ok_and(|idx| idx < output_len) && !free.contains(&index) {
+        free.push(index);
+        true
+    } else {
+        false
+    }
 }
 
 #[cfg(test)]
