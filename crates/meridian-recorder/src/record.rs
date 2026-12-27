@@ -6,9 +6,8 @@
 mod clock;
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, BufWriter, Read},
-    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -147,13 +146,28 @@ impl LazyFile {
 
     fn open(&mut self) -> io::Result<&mut BufWriter<File>> {
         if self.writer.is_none() {
+            use rustix::fs::{CWD, Mode, OFlags, fchmod, openat};
             // What is on the screen is the user's alone.
-            let file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&self.path)?;
+            let mode = Mode::from_raw_mode(0o600);
+            let fd = openat(
+                CWD,
+                &self.path,
+                OFlags::WRONLY
+                    | OFlags::CREATE
+                    | OFlags::TRUNC
+                    | OFlags::NOFOLLOW
+                    | OFlags::NONBLOCK
+                    | OFlags::CLOEXEC,
+                mode,
+            )?;
+            let file = File::from(fd);
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "recording output path is not a regular file",
+                ));
+            }
+            fchmod(&file, mode)?;
             self.writer = Some(BufWriter::new(file));
         }
         Ok(self.writer.as_mut().expect("writer initialized above"))
@@ -362,8 +376,91 @@ pub(crate) fn told_to_stop() -> bool {
     !matches!(io::stdin().read(&mut byte), Err(error) if error.kind() == io::ErrorKind::Interrupted)
 }
 
+fn write_video_samples<W: PatchWrite>(
+    mp4: &mut Mp4<W>,
+    path: &std::path::Path,
+    encoded: Vec<(Duration, Encoded)>,
+) -> Result<(), RecordError> {
+    for (at, encoded) in encoded {
+        mp4.add_video(at, encoded.sample, encoded.key)
+            .map_err(|error| RecordError::Write {
+                path: path.to_owned(),
+                error,
+            })?;
+    }
+    Ok(())
+}
+
+fn write_sound_packets<W: PatchWrite>(
+    mp4: &mut Mp4<W>,
+    path: &std::path::Path,
+    clock: &FrameClock,
+    pre_origin_audio: &mut PreOriginAudio,
+    packets: Vec<sound::Packet>,
+) -> Result<(), RecordError> {
+    if clock.anchored_origin().is_none() {
+        for packet in packets {
+            pre_origin_audio.push(packet);
+        }
+        return Ok(());
+    }
+    for (at, data) in pre_origin_audio.drain_aligned(clock) {
+        mp4.add_audio(at, data, sound::PACKET_SAMPLES as u32)
+            .map_err(|error| RecordError::Write {
+                path: path.to_owned(),
+                error,
+            })?;
+    }
+    for packet in packets {
+        if let Some(at) = clock.align_sound(packet.at) {
+            mp4.add_audio(at, packet.data, sound::PACKET_SAMPLES as u32)
+                .map_err(|error| RecordError::Write {
+                    path: path.to_owned(),
+                    error,
+                })?;
+        }
+    }
+    Ok(())
+}
+
+fn finalize_recording<W: PatchWrite>(
+    loop_result: Result<(), RecordError>,
+    finish_encoder: impl FnOnce(&mut Mp4<W>) -> Result<(), RecordError>,
+    stop_sound: impl FnOnce(&mut Mp4<W>) -> Result<(), RecordError>,
+    mut mp4: Mp4<W>,
+    elapsed: Duration,
+    path: PathBuf,
+) -> Result<W, RecordError> {
+    let mut final_err = None;
+    if let Err(error) = finish_encoder(&mut mp4) {
+        final_err.get_or_insert(error);
+    }
+    if let Err(error) = stop_sound(&mut mp4) {
+        final_err.get_or_insert(error);
+    }
+    let finished = if loop_result.is_ok() || mp4.has_video() {
+        match mp4
+            .finish(elapsed)
+            .map_err(|error| RecordError::Write { path, error })
+        {
+            Ok(out) => Some(out),
+            Err(error) => {
+                final_err.get_or_insert(error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    loop_result?;
+    if let Some(error) = final_err {
+        return Err(error);
+    }
+    Ok(finished.expect("mp4 finishes whenever loop_result is Ok"))
+}
+
 impl Recording {
-    fn run(mut self) -> Result<(), RecordError> {
+    fn run_loop(&mut self) -> Result<(), RecordError> {
         let mut next = 0;
         let mut copying = None;
         let mut not_before = Instant::now();
@@ -417,19 +514,40 @@ impl Recording {
                 CaptureEvent::Nothing => {}
             }
         }
-        if let Some(Encoding::Gpu { encoder, .. }) = &mut self.encoding {
-            let left = encoder.finish()?;
-            self.write_video(left)?;
-        }
-        if let Some(sound) = self.sound.take() {
-            let left = sound.stop();
-            self.write_sound(Some(left))?;
-        }
+        Ok(())
+    }
+
+    fn run(mut self) -> Result<(), RecordError> {
+        let loop_result = self.run_loop();
         let path = self.options.path.clone();
-        self.mp4
-            .finish(self.clock.finish_at(monotonic()))
-            .map(drop)
-            .map_err(|error| RecordError::Write { path, error })
+        let elapsed = self.clock.finish_at(monotonic());
+        let clock = self.clock;
+        let mut pre_origin_audio = self.pre_origin_audio;
+        let mut encoding = self.encoding.take();
+        let sound = self.sound.take();
+        let encoder_path = path.clone();
+        let sound_path = path.clone();
+        finalize_recording(
+            loop_result,
+            move |mp4| {
+                if let Some(Encoding::Gpu { encoder, .. }) = &mut encoding {
+                    let left = encoder.finish()?;
+                    write_video_samples(mp4, &encoder_path, left)?;
+                }
+                Ok(())
+            },
+            move |mp4| {
+                if let Some(sound) = sound {
+                    let left = sound.stop();
+                    write_sound_packets(mp4, &sound_path, &clock, &mut pre_origin_audio, left)?;
+                }
+                Ok(())
+            },
+            self.mp4,
+            elapsed,
+            path,
+        )
+        .map(drop)
     }
 
     fn encode(
@@ -544,24 +662,13 @@ impl Recording {
             (None, Some(sound)) => sound.take().collect(),
             (None, None) => return Ok(()),
         };
-        if self.clock.anchored_origin().is_none() {
-            for packet in packets {
-                self.pre_origin_audio.push(packet);
-            }
-            return Ok(());
-        }
-        self.flush_pre_origin_audio()?;
-        for packet in packets {
-            if let Some(at) = self.clock.align_sound(packet.at) {
-                self.mp4
-                    .add_audio(at, packet.data, sound::PACKET_SAMPLES as u32)
-                    .map_err(|error| RecordError::Write {
-                        path: self.options.path.clone(),
-                        error,
-                    })?;
-            }
-        }
-        Ok(())
+        write_sound_packets(
+            &mut self.mp4,
+            &self.options.path,
+            &self.clock,
+            &mut self.pre_origin_audio,
+            packets,
+        )
     }
 
     fn flush_pre_origin_audio(&mut self) -> Result<(), RecordError> {
@@ -893,15 +1000,7 @@ impl Recording {
     }
 
     fn write_video(&mut self, encoded: Vec<(Duration, Encoded)>) -> Result<(), RecordError> {
-        for (at, encoded) in encoded {
-            self.mp4
-                .add_video(at, encoded.sample, encoded.key)
-                .map_err(|error| RecordError::Write {
-                    path: self.options.path.clone(),
-                    error,
-                })?;
-        }
-        Ok(())
+        write_video_samples(&mut self.mp4, &self.options.path, encoded)
     }
 }
 

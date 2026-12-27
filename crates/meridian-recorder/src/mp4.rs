@@ -22,6 +22,8 @@ const LONGEST_FRAGMENT: u64 = 2;
 /// Maximum audio gap (40 ms at 48 kHz = 2 Opus packets) absorbed as `PipeWire`
 /// callback jitter before advancing `tfdt` to the real monotonic timestamp.
 const AUDIO_GAP_TOLERANCE_TICKS: u64 = AUDIO_TIMESCALE as u64 * 40 / 1000;
+// ~10 s of 20 ms Opus frames; covers slow encoder bring-up while bounding pre-video memory.
+const MAX_PRE_VIDEO_AUDIO_PACKETS: usize = 500;
 
 const SYNC_SAMPLE: u32 = 0x0200_0000;
 const DEPENDENT_SAMPLE: u32 = 0x0101_0000;
@@ -81,7 +83,7 @@ struct Sample {
 
 #[derive(Default)]
 struct Run {
-    samples: Vec<Sample>,
+    samples: VecDeque<Sample>,
     start: u64,
 }
 
@@ -191,7 +193,7 @@ impl<W: PatchWrite> Mp4<W> {
         if self.audio_run.samples.is_empty() {
             self.audio_run.start = next;
         }
-        self.audio_run.samples.push(Sample {
+        self.audio_run.samples.push_back(Sample {
             data,
             duration: samples,
             flags: SYNC_SAMPLE,
@@ -199,7 +201,47 @@ impl<W: PatchWrite> Mp4<W> {
         let end = next.saturating_add(u64::from(samples));
         record_span(&mut self.audio_span, next, end);
         self.audio_next = Some(end);
+        if !self.has_video() {
+            self.trim_pre_video_audio();
+        }
         self.flush_if_long()
+    }
+
+    fn trim_pre_video_audio(&mut self) {
+        let mut total: usize = self
+            .pending_audio_runs
+            .iter()
+            .map(|run| run.samples.len())
+            .sum::<usize>()
+            + self.audio_run.samples.len();
+        if total <= MAX_PRE_VIDEO_AUDIO_PACKETS {
+            return;
+        }
+        while total > MAX_PRE_VIDEO_AUDIO_PACKETS {
+            if let Some(front) = self.pending_audio_runs.front_mut() {
+                if let Some(dropped) = front.samples.pop_front() {
+                    front.start = front.start.saturating_add(u64::from(dropped.duration));
+                    total -= 1;
+                }
+                if front.samples.is_empty() {
+                    self.pending_audio_runs.pop_front();
+                }
+            } else if let Some(dropped) = self.audio_run.samples.pop_front() {
+                self.audio_run.start = self
+                    .audio_run
+                    .start
+                    .saturating_add(u64::from(dropped.duration));
+                total -= 1;
+            } else {
+                break;
+            }
+        }
+        let first_start = self
+            .pending_audio_runs
+            .front()
+            .map(|run| run.start)
+            .or_else(|| (!self.audio_run.samples.is_empty()).then_some(self.audio_run.start));
+        self.audio_span = first_start.zip(self.audio_next);
     }
 
     /// Writes what is left, the last picture lasting until `at`, and patches
@@ -257,7 +299,7 @@ impl<W: PatchWrite> Mp4<W> {
             self.video_run.start = held.at;
         }
         record_span(&mut self.video_span, held.at, until);
-        self.video_run.samples.push(Sample {
+        self.video_run.samples.push_back(Sample {
             data: held.data,
             duration: u32::try_from(until - held.at).unwrap_or(u32::MAX),
             flags: if held.key {
