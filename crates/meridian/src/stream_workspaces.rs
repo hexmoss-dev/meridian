@@ -480,7 +480,13 @@ impl State {
             .output_of(workspace)
             .map(str::to_owned);
         let was_active = self.shell.workspaces.is_active(workspace);
-        self.shell.workspaces.remove_stream(workspace);
+        if let Some(into) = self.shell.workspaces.remove_stream(workspace) {
+            for window in &mut self.shell.windows {
+                if window.workspace == workspace {
+                    window.workspace = into;
+                }
+            }
+        }
         if let Some(output) = output.as_deref() {
             self.clear_swipe_hold_on(output);
         }
@@ -618,3 +624,6 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

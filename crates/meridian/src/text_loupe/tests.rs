@@ -419,3 +419,301 @@ fn cancelling_sibling_surface_touch_clears_loupe_on_other_window() {
     let _ = done_tx.send(());
     handle.join().expect("client thread");
 }
+
+#[derive(Default)]
+struct LockAndSubClient {
+    configures: usize,
+    locked: bool,
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_client::protocol::wl_registry::WlRegistry,
+        wayland_client::globals::GlobalListContents,
+    > for LockAndSubClient
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+macro_rules! ignore_lock_sub_dispatch {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl wayland_client::Dispatch<$ty, ()> for LockAndSubClient {
+                fn event(
+                    _: &mut Self,
+                    _: &$ty,
+                    _: <$ty as wayland_client::Proxy>::Event,
+                    (): &(),
+                    _: &wayland_client::Connection,
+                    _: &wayland_client::QueueHandle<Self>,
+                ) {
+                }
+            }
+        )+
+    };
+}
+
+ignore_lock_sub_dispatch!(
+    wayland_client::protocol::wl_compositor::WlCompositor,
+    wayland_client::protocol::wl_subcompositor::WlSubcompositor,
+    wayland_client::protocol::wl_subsurface::WlSubsurface,
+    wayland_client::protocol::wl_shm::WlShm,
+    wayland_client::protocol::wl_shm_pool::WlShmPool,
+    wayland_client::protocol::wl_buffer::WlBuffer,
+    wayland_client::protocol::wl_surface::WlSurface,
+    wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
+    wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+);
+
+impl wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase, ()>
+    for LockAndSubClient
+{
+    fn event(
+        _: &mut Self,
+        wm: &wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase,
+        event: wayland_protocols::xdg::shell::client::xdg_wm_base::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::xdg::shell::client::xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl wayland_client::Dispatch<wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface, ()>
+    for LockAndSubClient
+{
+    fn event(
+        state: &mut Self,
+        surface: &wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface,
+        event: wayland_protocols::xdg::shell::client::xdg_surface::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::xdg::shell::client::xdg_surface::Event::Configure { serial } =
+            event
+        {
+            surface.ack_configure(serial);
+            state.configures += 1;
+        }
+    }
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1,
+        (),
+    > for LockAndSubClient
+{
+    fn event(
+        state: &mut Self,
+        _: &wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1,
+        event: wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+        if matches!(
+            event,
+            wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::Event::Locked
+        ) {
+            state.locked = true;
+        }
+    }
+}
+
+fn spawn_lock_and_sub_client(
+    client_stream: std::os::unix::net::UnixStream,
+    lock_rx: std::sync::mpsc::Receiver<()>,
+    stop_rx: std::sync::mpsc::Receiver<()>,
+) -> std::thread::JoinHandle<()> {
+    use std::os::fd::AsFd;
+    use wayland_client::{
+        Connection,
+        globals::registry_queue_init,
+        protocol::{
+            wl_compositor::WlCompositor, wl_shm::Format, wl_shm::WlShm,
+            wl_subcompositor::WlSubcompositor,
+        },
+    };
+    use wayland_protocols::{
+        ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+        xdg::shell::client::xdg_wm_base::XdgWmBase,
+    };
+
+    std::thread::spawn(move || {
+        let conn = Connection::from_socket(client_stream).expect("conn");
+        let (globals, mut queue) = registry_queue_init::<LockAndSubClient>(&conn).expect("reg");
+        let qh = queue.handle();
+        let mut client = LockAndSubClient::default();
+        let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+        let subcomp: WlSubcompositor = globals.bind(&qh, 1..=1, ()).expect("wl_subcompositor");
+        let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
+        let locker: ExtSessionLockManagerV1 = globals.bind(&qh, 1..=1, ()).expect("session_lock");
+
+        let make_buf = |w: i32, h: i32| {
+            let size = w * h * 4;
+            let file = tempfile::tempfile().expect("shm");
+            file.set_len(u64::try_from(size).expect("pos"))
+                .expect("len");
+            let pool = shm.create_pool(file.as_fd(), size, &qh, ());
+            let buf = pool.create_buffer(0, w, h, w * 4, Format::Argb8888, &qh, ());
+            (pool, buf)
+        };
+
+        let s1 = compositor.create_surface(&qh, ());
+        let x1 = wm_base.get_xdg_surface(&s1, &qh, ());
+        let _t1 = x1.get_toplevel(&qh, ());
+        s1.commit();
+
+        let s2 = compositor.create_surface(&qh, ());
+        let x2 = wm_base.get_xdg_surface(&s2, &qh, ());
+        let _t2 = x2.get_toplevel(&qh, ());
+        let sub_s = compositor.create_surface(&qh, ());
+        let _sub = subcomp.get_subsurface(&sub_s, &s2, &qh, ());
+        s2.commit();
+
+        while client.configures < 2 {
+            queue.blocking_dispatch(&mut client).expect("configure");
+        }
+        let (_p1, b1) = make_buf(300, 200);
+        s1.attach(Some(&b1), 0, 0);
+        s1.commit();
+        let (_ps, bs) = make_buf(100, 50);
+        sub_s.attach(Some(&bs), 0, 0);
+        sub_s.commit();
+        let (_p2, b2) = make_buf(300, 200);
+        s2.attach(Some(&b2), 0, 0);
+        s2.commit();
+        queue.roundtrip(&mut client).expect("mapped");
+
+        let _ = lock_rx.recv();
+        let _lock = locker.lock(&qh, ());
+        conn.flush().expect("flush lock");
+        let _ = stop_rx.recv();
+    })
+}
+
+#[test]
+fn text_loupe_rejects_unfocused_subsurface_and_lock_resets_transient_state() {
+    use std::{os::unix::net::UnixStream, sync::mpsc, time::Duration};
+
+    use calloop::timer::{TimeoutAction, Timer};
+
+    use crate::{outputs::tests::headless_state_with, settings::WindowButton, titlebar::Titlebar};
+
+    let (mut event_loop, mut state) = headless_state_with(1, (800, 600), false);
+    let (server, client_stream) = UnixStream::pair().expect("socket pair");
+    state.add_client(server);
+    let (lock_tx, lock_rx) = mpsc::channel::<()>();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let handle = spawn_lock_and_sub_client(client_stream, lock_rx, stop_rx);
+
+    for _ in 0..100 {
+        let _ = event_loop.dispatch(Some(Duration::from_millis(10)), &mut state);
+        let _ = state.display.flush_clients();
+        if state.shell.windows.iter().filter(|w| w.mapped).count() == 2 {
+            break;
+        }
+    }
+    let first_id = state.shell.windows[0].id;
+    let first_surface = state.shell.windows[0].wl_surface().clone();
+    let second_surface = state.shell.windows[1].wl_surface().clone();
+    state.focus(Some(first_id));
+
+    let mut sub_surface = None;
+    crate::compositor::with_surface_tree_downward(
+        &second_surface,
+        &(),
+        |_, _, ()| crate::compositor::TraversalAction::DoChildren(()),
+        |surface, _, ()| {
+            if *surface != second_surface {
+                sub_surface = Some(surface.clone());
+            }
+        },
+        |_, _, ()| true,
+    );
+    let sub_surface = sub_surface.expect("subsurface on second window");
+
+    // Unfocused subsurface must not be allowed to show the text loupe.
+    assert!(
+        !state.may_show_text_loupe(&sub_surface),
+        "may_show_text_loupe must reject subsurfaces of unfocused windows"
+    );
+    state.set_text_loupe(&sub_surface, 20.0, 20.0, 16.0);
+    assert!(
+        state.shell.text_loupe.owner.is_none(),
+        "subsurface of unfocused window must not show text loupe"
+    );
+
+    // Show text loupe on focused window, hover snap_layouts, and arm a repeat timer.
+    state.set_text_loupe(&first_surface, 40.0, 40.0, 20.0);
+    assert_eq!(state.shell.text_loupe.owner.as_ref(), Some(&first_surface));
+    state.shell.window_mut(first_id).expect("first").decorated = true;
+    let frame = state.shell.window(first_id).expect("first").frame();
+    let button = Titlebar::button_area(
+        &state.shell.desktop.look,
+        frame.size.w,
+        true,
+        WindowButton::Maximize,
+    )
+    .expect("maximize button");
+    let hover = Point::from((
+        f64::from(frame.loc.x) + button.loc.x + button.size.w / 2.0,
+        f64::from(frame.loc.y) + button.loc.y + button.size.h / 2.0,
+    ));
+    state.snap_layouts_hover(hover);
+    assert!(state.shell.snap_layouts.is_some());
+    let token = state
+        .loop_handle
+        .insert_source(Timer::from_duration(Duration::from_secs(60)), |_, (), _| {
+            TimeoutAction::Drop
+        })
+        .expect("repeat timer");
+    state.shell_actions.repeat = Some(token);
+
+    let _ = lock_tx.send(());
+    for _ in 0..100 {
+        let _ = event_loop.dispatch(Some(Duration::from_millis(10)), &mut state);
+        let _ = state.display.flush_clients();
+        if state.locked() {
+            break;
+        }
+    }
+    assert!(state.locked());
+    assert!(
+        state.shell.text_loupe.owner.is_none(),
+        "State::lock must clear active text_loupe"
+    );
+    assert!(
+        state.shell.snap_layouts.is_none(),
+        "State::lock must clear active snap_layouts"
+    );
+    assert!(
+        state.shell.snap_layouts_leaving.is_none(),
+        "State::lock must clear leaving snap_layouts"
+    );
+    assert!(
+        state.shell_actions.repeat.is_none(),
+        "State::lock must cancel repeating shell action timer"
+    );
+    assert!(
+        !state.may_show_text_loupe(&first_surface),
+        "may_show_text_loupe must return false while session is locked"
+    );
+
+    let _ = stop_tx.send(());
+    let _ = handle.join();
+}

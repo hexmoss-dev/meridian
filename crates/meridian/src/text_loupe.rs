@@ -58,6 +58,11 @@ impl TextLoupe {
     pub fn animating(&self, now: Instant) -> bool {
         !self.shown.done(now)
     }
+
+    pub(crate) fn reset_immediate(&mut self) {
+        self.owner = None;
+        self.shown = Animated::at(0.0);
+    }
 }
 
 fn clamp_height(height: f64) -> Option<f64> {
@@ -119,13 +124,39 @@ impl Shell {
     }
 }
 
+fn loupe_root_surface(surface: &WlSurface) -> WlSurface {
+    /// Caps subsurface/popup ancestor walks against malformed parent chains.
+    const MAX_DEPTH: usize = 64;
+
+    let mut current = surface.clone();
+    for _ in 0..MAX_DEPTH {
+        if let Some(parent) = crate::compositor::get_parent(&current) {
+            current = parent;
+            continue;
+        }
+        if let Some(parent) = crate::xdg::popup_of(&current).and_then(|popup| popup.parent()) {
+            current = parent;
+            continue;
+        }
+        break;
+    }
+    current
+}
+
 impl State {
     fn may_show_text_loupe(&self, surface: &WlSurface) -> bool {
-        if self.shell.window_by_surface(surface).is_none() {
-            return true;
+        if self.locked() {
+            return false;
         }
-        self.seat.keyboard.current_focus() == Some(surface)
-            || self.seat.touch.has_finger_on(surface)
+        let root = loupe_root_surface(surface);
+        if self.shell.window_by_surface(&root).is_some() {
+            let focus = self.seat.keyboard.current_focus();
+            return focus == Some(surface)
+                || focus == Some(&root)
+                || self.seat.touch.has_finger_on(surface)
+                || self.seat.touch.has_finger_on(&root);
+        }
+        self.layer_of(&root).is_some()
     }
 
     pub(crate) fn set_text_loupe(&mut self, surface: &WlSurface, x: f64, y: f64, height: f64) {

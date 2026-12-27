@@ -108,6 +108,12 @@ pub fn bar_height(output: &Output) -> i32 {
 }
 
 impl State {
+    pub(crate) fn clear_bar_reveal(&mut self, output: &Output) {
+        self.shell
+            .bar_reveal
+            .take_if(|reveal| reveal.output == output.name());
+    }
+
     pub(crate) fn bar_covered(&self, output: &Output) -> bool {
         !self.shell.layers_above(output).contains(&Layer::Top)
     }

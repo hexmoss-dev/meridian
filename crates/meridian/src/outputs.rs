@@ -581,6 +581,7 @@ impl State {
         if was_in {
             self.workspaces_detach(output);
         }
+        self.clear_bar_reveal(output);
         self.shell.unlit.retain(|other| other != output);
         self.shell.panel_polarities.remove_output(&output.name());
         self.reconsider_accelerometer();
@@ -813,6 +814,8 @@ impl State {
         self.eis_outputs_changed();
         self.input_capture_outputs_changed();
         let Some(first) = self.shell.outputs.first().cloned() else {
+            self.shell.pointer = self.clamp_to_layout(self.shell.pointer);
+            self.repoint(crate::seat::events::InputTime::now());
             self.update_keyboard_focus();
             self.overview_sync();
             self.queue_frame();
