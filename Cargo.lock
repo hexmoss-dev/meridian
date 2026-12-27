@@ -3965,6 +3965,7 @@ name = "meridian-words"
 version = "0.9.0"
 dependencies = [
  "meridian-dirs",
+ "rustix 1.1.6",
  "unicode-normalization",
 ]
 
