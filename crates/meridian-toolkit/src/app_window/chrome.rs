@@ -270,12 +270,13 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             scroll_corner,
         );
         let content = if let Some(search) = search {
-            let top_inset = if top.is_some() {
+            let has_top = top.is_some();
+            let top_inset = if has_top {
                 super::TOOLBAR_SPACING
             } else {
                 window_inset
             };
-            self.compose_sidebar_search(content, search, top_inset, true)
+            self.compose_sidebar_search(content, search, top_inset, true, has_top)
         } else if top.is_some() {
             content
         } else {
@@ -393,7 +394,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         );
         let first: View<M> = if let Some(search) = search {
             let top_bar = self.narrow_list_top(false, true, overflow_key);
-            let body = self.compose_sidebar_search(list, search, super::TOOLBAR_SPACING, false);
+            let body =
+                self.compose_sidebar_search(list, search, super::TOOLBAR_SPACING, false, true);
             crate::column![top_bar, body]
                 .background(paint::WINDOW)
                 .key("list")

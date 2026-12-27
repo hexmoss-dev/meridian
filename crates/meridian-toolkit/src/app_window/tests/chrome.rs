@@ -4054,6 +4054,87 @@ fn sidebar_search_fade_top_alpha_tracks_app_sidebar_glass_across_clarity() {
 }
 
 #[test]
+fn body_sidebar_search_with_top_header_covers_top_inset_in_glass_mode() {
+    use crate::preferences::{sidebar, sidebar_title};
+    use crate::rows::search_entry;
+    use meridian_style::{Choices, Style, Tier};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let messages: Rc<RefCell<Vec<AppWindowMessage>>> = Rc::new(RefCell::new(Vec::new()));
+    let push = Rc::clone(&messages);
+    let run: Rc<dyn Fn(AppWindowMessage)> = Rc::new(move |msg| push.borrow_mut().push(msg));
+    let mut win = AppWindow::on_run(None, About::default(), &run);
+    win.update(AppWindowMessage::Sized(1100.0, 600.0));
+    win.update(AppWindowMessage::Layout(ButtonLayout::parse(
+        "appmenu:minimize,maximize,close",
+    )));
+    let glass_on = Style::new(Choices {
+        app: true,
+        glass: true,
+        glass_apps: true,
+        shadows: true,
+        ..Choices::default()
+    });
+    let draw = |win: &AppWindow| {
+        let sb = sidebar([(
+            sidebar_title("Chats").key("sec-chats"),
+            sample_sidebar_items(),
+        )])
+        .key("pages");
+        let search = search_entry("", "Search chats", |_| ()).key("search-field");
+        let surface = win.managed_window(
+            Key::of("sb-top-search"),
+            WindowOptions::default(),
+            Body::sidebar(
+                sb,
+                Page::scrolled(empty().min_size(0.0, 1200.0)).title("Saved Messages"),
+            )
+            .list_title("Chats")
+            .sidebar_search(search),
+            Rc::clone(&run),
+            Rc::new(|| {}),
+            glass_on.corner_scale,
+        );
+        crate::draw::drawn_in_style(surface.into_root(), &glass_on, 1100.0, 600.0)
+    };
+
+    let mut at_top = draw(&win);
+    find_scroll_by_key_mut(&mut at_top, Key::of("pages"))
+        .expect("pages scroll")
+        .offset = 36.0;
+    at_top.tell_scroll_past_top(&mut Vec::new());
+    assert!(
+        messages
+            .borrow_mut()
+            .drain(..)
+            .fold(false, |acc, msg| acc | win.update_changed(msg)),
+        "scrolling sidebar past top must mount search fade"
+    );
+
+    let scrolled = draw(&win);
+    let (cap, _, cap_y) =
+        find_key(&scrolled, Key::of("sidebar-search-fade-cap")).expect("solid top cap above pill");
+    let (grad, _, grad_y) =
+        find_key(&scrolled, Key::of("sidebar-search-fade-grad")).expect("frosted fade behind pill");
+    let (_, _, pill_y) = find_key(&scrolled, Key::of("sidebar-search")).expect("search pill");
+    assert!((cap.place.height - crate::app_window::TOOLBAR_SPACING).abs() < 0.5);
+    assert!(
+        (cap_y + cap.place.height - pill_y).abs() < 0.5,
+        "top cap must meet the search pill top edge ({cap_y} + {} vs {pill_y})",
+        cap.place.height
+    );
+    assert_eq!(cap.look.fill, Some(glass_on.sidebar.background.into()));
+    assert!((grad_y - pill_y).abs() < 0.5);
+    assert!((grad.place.height - navigation::capsule_height()).abs() < 0.5);
+    let fade_glass = grad.look.glass.expect("frosted gradient behind pill");
+    assert_eq!(
+        fade_glass.frost,
+        glass_on.app_glass_surface(Tier::Bar).frost
+    );
+    assert!((fade_glass.fade - navigation::capsule_height()).abs() < 0.5);
+}
+
+#[test]
 fn body_sidebar_search_sits_below_panel_top_when_buttons_are_on_start() {
     use crate::preferences::{sidebar, sidebar_title};
     use crate::rows::search_entry;
