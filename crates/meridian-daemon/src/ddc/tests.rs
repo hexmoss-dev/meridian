@@ -147,14 +147,17 @@ fn displays_plugged_in_are_found_by_their_connectors() {
         [
             Found {
                 connector: "DP-1".to_owned(),
+                status_path: drm.join("card1-DP-1/status"),
                 devices: vec![dev.join("i2c-5")],
             },
             Found {
                 connector: "DP-2".to_owned(),
+                status_path: drm.join("card1-DP-2/status"),
                 devices: vec![dev.join("i2c-9")],
             },
             Found {
                 connector: "DP-3".to_owned(),
+                status_path: drm.join("card1-DP-3/status"),
                 devices: vec![dev.join("i2c-3"), dev.join("i2c-8")],
             },
         ]

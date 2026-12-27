@@ -221,3 +221,39 @@ fn repeated_sets_rounding_to_same_value_write_once() {
         assert_eq!(io.writes.load(Ordering::Relaxed), 2);
     });
 }
+
+#[test]
+fn helper_zero_max_brightness_is_rejected_and_level_guards_zero_max() {
+    use super::{HelperClient, ddc_protocol};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("ddc-zero-max.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind mock helper");
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = ddc_protocol::read_bounded_line(&mut stream).expect("request");
+            ddc_protocol::write_line(&mut stream, &ddc_protocol::Response::value(0, 0))
+                .expect("write response");
+        }
+    });
+
+    let mut client = HelperClient::at("DP-1".to_owned(), socket);
+    let probe_err = client
+        .probe_brightness()
+        .expect_err("max == 0 must fail probe_brightness");
+    assert_eq!(probe_err.kind(), io::ErrorKind::InvalidData);
+    let read_err = client
+        .brightness()
+        .expect_err("max == 0 must fail brightness");
+    assert_eq!(read_err.kind(), io::ErrorKind::InvalidData);
+    server.join().expect("server thread");
+
+    let display = Shared::new(0);
+    let zero = External::new("DP-1".to_owned(), display, 0, 0);
+    let level = zero.level();
+    assert!(
+        level.is_finite() && level == 0.0,
+        "expected finite 0.0 level for max == 0, got {level}"
+    );
+}

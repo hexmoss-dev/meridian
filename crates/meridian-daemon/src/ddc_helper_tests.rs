@@ -271,7 +271,6 @@ fn different_connectors_run_concurrently_without_blocking_each_other() {
     assert_eq!(dp1.lock().unwrap().display.brightness, 60);
     assert_eq!(dp2.lock().unwrap().display.brightness, 85);
 }
-
 #[test]
 fn unauthorized_peer_is_rejected_without_consuming_slot_or_spawning_worker() {
     let (server, mut client) = std::os::unix::net::UnixStream::pair().expect("socketpair");
@@ -293,4 +292,60 @@ fn unauthorized_peer_is_rejected_without_consuming_slot_or_spawning_worker() {
         response.into_io_error().kind(),
         io::ErrorKind::PermissionDenied
     );
+}
+
+#[test]
+fn sysfs_backend_pairs_status_and_devices_from_same_card_and_deduplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let drm = dir.path().join("drm");
+    let dev = dir.path().join("dev");
+
+    // card0-HDMI-A-1 is connected without an I2C bus; card1-HDMI-A-1 has i2c-9.
+    let card0_hdmi = drm.join("card0-HDMI-A-1");
+    std::fs::create_dir_all(&card0_hdmi).unwrap();
+    std::fs::write(card0_hdmi.join("status"), "connected\n").unwrap();
+
+    let card1_hdmi = drm.join("card1-HDMI-A-1");
+    std::fs::create_dir_all(card1_hdmi.join("i2c-9")).unwrap();
+    std::fs::write(card1_hdmi.join("status"), "connected\n").unwrap();
+
+    // Both card0-DP-1 and card1-DP-1 are connected with I2C buses.
+    let card0_dp = drm.join("card0-DP-1");
+    std::fs::create_dir_all(card0_dp.join("i2c-1")).unwrap();
+    std::fs::write(card0_dp.join("status"), "connected\n").unwrap();
+
+    let card1_dp = drm.join("card1-DP-1");
+    std::fs::create_dir_all(card1_dp.join("i2c-2")).unwrap();
+    std::fs::write(card1_dp.join("status"), "connected\n").unwrap();
+
+    let backend = super::SysfsBackend {
+        drm: drm.clone(),
+        dev: dev.clone(),
+    };
+    let (hdmi_status, hdmi_devices) = backend.find_connector("HDMI-A-1").expect("HDMI-A-1 found");
+    assert_eq!(hdmi_status, card1_hdmi.join("status"));
+    assert_eq!(hdmi_devices, vec![dev.join("i2c-9")]);
+
+    let (dp_status, dp_devices) = backend.find_connector("DP-1").expect("DP-1 found");
+    assert_eq!(dp_status, card0_dp.join("status"));
+    assert_eq!(dp_devices, vec![dev.join("i2c-1")]);
+
+    let all = ddc::find(&drm, &dev);
+    let dp_count = all.iter().filter(|entry| entry.connector == "DP-1").count();
+    assert_eq!(dp_count, 1, "ddc::find must not emit duplicate connectors");
+}
+
+#[test]
+fn long_error_response_roundtrips_within_line_limit() {
+    use meridian_daemon::ddc_protocol::{read_bounded_line, write_line};
+
+    let long_message = "bus timeout: ".to_owned() + &"\"detail\"/".repeat(60);
+    let error = io::Error::other(long_message);
+    let response = Response::err(&error);
+    let mut wire = Vec::new();
+    write_line(&mut wire, &response).expect("write response");
+    let line = read_bounded_line(&mut wire.as_slice()).expect("read within MAX_LINE_BYTES");
+    let parsed: Response = serde_json::from_str(&line).expect("valid json");
+    assert!(!parsed.ok);
+    assert!(parsed.error.is_some());
 }

@@ -16,7 +16,8 @@ pub const SOCKET_PATH: &str = "/run/meridian/ddc.sock";
 /// Caps a single JSON request or response line on the helper socket.
 pub const MAX_LINE_BYTES: usize = 256;
 const MAX_CONNECTOR_LEN: usize = 64;
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
+// Covers worst-case multi-bus 5-attempt DDC/CI retry sequences with I2C NACK waits.
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -67,13 +68,23 @@ impl Response {
             io::ErrorKind::InvalidInput => "invalid_input",
             _ => "other",
         };
-        Self {
+        let mut message: String = error.to_string().chars().take(MAX_LINE_BYTES).collect();
+        let mut response = Self {
             ok: false,
             current: None,
             max: None,
             kind: Some(kind.to_owned()),
-            error: Some(error.to_string()),
+            error: Some(String::new()),
+        };
+        loop {
+            response.error = Some(message.clone());
+            let fits =
+                serde_json::to_vec(&response).is_ok_and(|encoded| encoded.len() < MAX_LINE_BYTES);
+            if fits || message.pop().is_none() {
+                break;
+            }
         }
+        response
     }
 
     pub fn into_io_error(self) -> io::Error {
