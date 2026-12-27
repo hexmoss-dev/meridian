@@ -1,6 +1,8 @@
 //! The installed application a window belongs to, found by its app id,
 //! which apps set to their desktop file's name or something close to it.
 
+mod defaults;
+
 use meridian_locale::tr;
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -8,22 +10,26 @@ use std::{
     ffi::OsStr,
     fs,
     os::{fd::AsFd, unix::ffi::OsStrExt},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use meridian_config::groups;
 use meridian_desktop::{
     Action, DesktopEntry, Target,
     apps::Watcher,
-    defaults::Associations,
     launch::{self, Launch},
     mime::Database,
-    terminal,
 };
-use std::path::PathBuf;
+
+#[cfg(test)]
+use self::defaults::{DEFAULT_BROWSER, TERMINALS, TYPES, resolve_pinned};
+use self::defaults::{
+    DEFAULT_TERMINAL, PinnedDefaults, clear_cached, default_app, default_for, resolve_defaults,
+    set_cached, shared_types, watch_defaults,
+};
+pub use self::defaults::{pinned, set_pinned, types};
 
 use meridian_toolkit::{
     Align, Image, MenuItem, View, WidgetLayout, WidgetLook,
@@ -32,8 +38,6 @@ use meridian_toolkit::{
 };
 
 use zbus::zvariant::Value;
-
-use crate::config;
 
 const SANDBOX_MARK: &str = "package-x-generic-symbolic";
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -101,9 +105,12 @@ pub fn find(id: &str) -> Option<DesktopEntry> {
     find_in(&installed(), id)
 }
 
+type DefaultsLoader = Arc<dyn Fn(&[DesktopEntry], &Database) -> PinnedDefaults + Send + Sync>;
+
 pub struct Apps {
     watcher: Option<RefCell<Watcher>>,
     readable: RefCell<Option<meridian_loop::Source>>,
+    defaults_watch: RefCell<Option<meridian_loop::Task>>,
     found: RefCell<HashMap<String, Option<DesktopEntry>>>,
     listeners: RefCell<Vec<Listener>>,
     next_listener: Cell<u64>,
@@ -116,6 +123,7 @@ pub struct Apps {
     settle_delay: Duration,
     max_wait: Duration,
     loader: Arc<dyn Fn() -> Vec<DesktopEntry> + Send + Sync>,
+    defaults_loader: DefaultsLoader,
 }
 
 // Quiet window after the last desktop-entry event before rescanning,
@@ -130,12 +138,20 @@ impl Apps {
         let watcher = Watcher::new()
             .inspect_err(|error| tracing::warn!("apps installed later are not heard of: {error}"))
             .ok();
-        Self::start_with_loader(
+        let apps = Self::start_with_loader(
             watcher,
             RELOAD_SETTLE,
             RELOAD_MAX_WAIT,
             Arc::new(meridian_desktop::apps::all),
-        )
+        );
+        let weak = Rc::downgrade(&apps);
+        let watch = watch_defaults(move || {
+            if let Some(apps) = weak.upgrade() {
+                apps.schedule_reload();
+            }
+        });
+        apps.defaults_watch.replace(watch);
+        apps
     }
 
     fn start_with_loader(
@@ -144,16 +160,49 @@ impl Apps {
         max_wait: Duration,
         loader: Arc<dyn Fn() -> Vec<DesktopEntry> + Send + Sync>,
     ) -> Rc<Self> {
-        let apps = Self::with_loader(watcher, settle_delay, max_wait, loader);
+        Self::start_with_loaders(
+            watcher,
+            settle_delay,
+            max_wait,
+            loader,
+            Arc::new(resolve_defaults),
+        )
+    }
+
+    fn start_with_loaders(
+        watcher: Option<Watcher>,
+        settle_delay: Duration,
+        max_wait: Duration,
+        loader: Arc<dyn Fn() -> Vec<DesktopEntry> + Send + Sync>,
+        defaults_loader: DefaultsLoader,
+    ) -> Rc<Self> {
+        let apps = Self::with_loaders(watcher, settle_delay, max_wait, loader, defaults_loader);
         apps.reload();
         apps
     }
 
+    #[cfg(test)]
     fn with_loader(
         watcher: Option<Watcher>,
         settle_delay: Duration,
         max_wait: Duration,
         loader: Arc<dyn Fn() -> Vec<DesktopEntry> + Send + Sync>,
+    ) -> Rc<Self> {
+        Self::with_loaders(
+            watcher,
+            settle_delay,
+            max_wait,
+            loader,
+            Arc::new(resolve_defaults),
+        )
+    }
+
+    fn with_loaders(
+        watcher: Option<Watcher>,
+        settle_delay: Duration,
+        max_wait: Duration,
+        loader: Arc<dyn Fn() -> Vec<DesktopEntry> + Send + Sync>,
+        defaults_loader: DefaultsLoader,
     ) -> Rc<Self> {
         let fd = watcher
             .as_ref()
@@ -161,6 +210,7 @@ impl Apps {
         let apps = Rc::new(Self {
             watcher: watcher.map(RefCell::new),
             readable: RefCell::default(),
+            defaults_watch: RefCell::default(),
             found: RefCell::default(),
             listeners: RefCell::default(),
             next_listener: Cell::new(0),
@@ -173,6 +223,7 @@ impl Apps {
             settle_delay,
             max_wait,
             loader,
+            defaults_loader,
         });
         if let Some(fd) = fd {
             let weak = Rc::downgrade(&apps);
@@ -263,8 +314,16 @@ impl Apps {
         self.sync_settling();
         let weak = Rc::downgrade(self);
         let loader = Arc::clone(&self.loader);
+        let defaults_loader = Arc::clone(&self.defaults_loader);
         meridian_loop::spawn(async move {
-            let Ok(entries) = meridian_loop::off_thread(move || loader()).await else {
+            let Ok((entries, database, defaults)) = meridian_loop::off_thread(move || {
+                let entries = loader();
+                let database = shared_types();
+                let defaults = defaults_loader(&entries, &database);
+                (entries, database, defaults)
+            })
+            .await
+            else {
                 if let Some(apps) = weak.upgrade() {
                     apps.reading.set(false);
                     apps.again.set(false);
@@ -277,8 +336,10 @@ impl Apps {
             let Some(apps) = weak.upgrade() else {
                 return;
             };
-            let unchanged =
+            let entries_unchanged =
                 INSTALLED.with_borrow(|kept| kept.as_deref() == Some(entries.as_slice()));
+            let defaults_changed = set_cached(database, defaults);
+            let unchanged = entries_unchanged && !defaults_changed;
             let more = apps.again.replace(false);
             let eager = apps.eager.replace(false);
             apps.reading.set(false);
@@ -290,7 +351,7 @@ impl Apps {
                 }
             }
             let settling = apps.settling();
-            if !unchanged {
+            if !entries_unchanged {
                 INSTALLED.set(Some(entries.into()));
                 apps.found.borrow_mut().clear();
             }
@@ -367,7 +428,9 @@ impl Drop for Apps {
     fn drop(&mut self) {
         self.settling.take();
         self.readable.take();
+        self.defaults_watch.take();
         INSTALLED.take();
+        clear_cached();
         CATALOG_SETTLING.set(false);
     }
 }
@@ -499,7 +562,6 @@ fn start_settings(arguments: &[&str]) {
 
 thread_local! {
     static DISPLAY: OnceCell<meridian_toolkit::Display> = const { OnceCell::new() };
-    static TYPES: OnceCell<Rc<Database>> = const { OnceCell::new() };
 }
 
 /// Starts apps from `display` from now on.
@@ -509,27 +571,11 @@ pub fn start_from(display: &meridian_toolkit::Display) {
     });
 }
 
-/// The file types, read once.
-pub fn types() -> Rc<Database> {
-    TYPES.with(|types| Rc::clone(types.get_or_init(|| Rc::new(Database::load()))))
-}
-
 enum Start {
     Open(Vec<Target>),
     Action(Action),
     Command(Vec<String>),
 }
-
-const TERMINALS: [&str; 8] = [
-    "org.hexmoss.Caret.desktop",
-    "org.gnome.Ptyxis.desktop",
-    "org.gnome.Console.desktop",
-    "foot.desktop",
-    "Alacritty.desktop",
-    "kitty.desktop",
-    "org.kde.konsole.desktop",
-    "xterm.desktop",
-];
 
 #[derive(serde::Deserialize)]
 struct RevealedReply {
@@ -546,8 +592,8 @@ fn start(app: DesktopEntry, how: Start) {
     let terminal = app
         .terminal()
         .then(|| {
-            let all = installed();
-            terminal::preferred(&all, &TERMINALS).cloned()
+            let id = default_app(DEFAULT_TERMINAL)?;
+            find(&id)
         })
         .flatten();
     meridian_loop::spawn(async move {
@@ -779,51 +825,6 @@ pub fn face_of(app: Option<&DesktopEntry>, windows: &[crate::wayland::Window]) -
     } else {
         Face::Named("application-x-executable".to_owned())
     }
-}
-
-const DEFAULT_BROWSER: &str = "default:browser";
-const DEFAULT_TERMINAL: &str = "default:terminal";
-
-/// The desktop file ids of the apps pinned to the dock, in order, the
-/// default browser and terminal as the apps they are now.
-pub fn pinned() -> Vec<String> {
-    config::get::<groups::Dock>()
-        .favorite_apps
-        .iter()
-        .filter_map(|id| match id.as_str() {
-            DEFAULT_BROWSER | DEFAULT_TERMINAL => default_app(id),
-            id => Some(id.to_owned()),
-        })
-        .collect()
-}
-
-/// Pins `ids`, in order. The default browser or terminal stays pinned as
-/// whichever is the default while it was pinned as such.
-pub fn set_pinned(ids: &[String]) {
-    let mut kept: Vec<String> = ids.to_vec();
-    let was = config::get::<groups::Dock>().favorite_apps;
-    for default in [DEFAULT_BROWSER, DEFAULT_TERMINAL] {
-        if was.iter().any(|id| id == default)
-            && let Some(app) = default_app(default)
-            && let Some(place) = kept.iter().position(|id| *id == app)
-        {
-            default.clone_into(&mut kept[place]);
-        }
-    }
-    config::change::<groups::Dock>(|dock| dock.favorite_apps = kept);
-}
-
-fn default_app(default: &str) -> Option<String> {
-    let all = installed();
-    if default == DEFAULT_BROWSER {
-        default_for("x-scheme-handler/https", &all).map(|app| app.id().to_owned())
-    } else {
-        terminal::preferred(&all, &TERMINALS).map(|app| app.id().to_owned())
-    }
-}
-
-fn default_for<'a>(kind: &str, all: &'a [DesktopEntry]) -> Option<&'a DesktopEntry> {
-    Associations::load().default_for(kind, all, &types())
 }
 
 /// Pins the app whose desktop file is `id` to the dock, at its end, or

@@ -1,3 +1,5 @@
+use meridian_desktop::terminal;
+
 use super::*;
 
 const DEMO_APP: &str = "[Desktop Entry]\nType=Application\nName=Demo\nExec=demo\n";
@@ -348,4 +350,94 @@ fn initial_load_populates_off_thread_and_notifies_without_blocking_ui() {
     assert_eq!(shown().len(), 1);
     assert!(find("org.example.Demo").is_some());
     assert!(apps.for_app_id("org.example.Demo").is_some());
+}
+
+#[test]
+fn default_app_during_settling_does_not_load_mime_database_on_main_thread() {
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let apps = Apps::new();
+    assert!(apps.settling());
+    assert!(default_app(DEFAULT_BROWSER).is_none());
+    assert!(
+        TYPES.with_borrow(Option::is_none),
+        "default_app must not load the MIME database synchronously on the main thread"
+    );
+}
+
+#[test]
+fn pinned_caches_defaults_off_thread_and_refreshes_on_reload() {
+    let mut loop_ = meridian_loop::Loop::new().expect("loop");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = dir.path().to_path_buf();
+    fs::write(folder.join("org.example.Browser.desktop"), DEMO_APP).expect("write browser");
+    let watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+    let load_dir = folder.clone();
+    let defaults_loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let load_count = Arc::clone(&defaults_loads);
+    let main_thread = std::thread::current().id();
+    let loader_threads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let threads = Arc::clone(&loader_threads);
+
+    let apps = Apps::start_with_loaders(
+        Some(watcher),
+        Duration::from_millis(40),
+        Duration::from_millis(200),
+        Arc::new(move || meridian_desktop::apps::all_in(std::slice::from_ref(&load_dir))),
+        Arc::new(move |entries, _| {
+            threads
+                .lock()
+                .expect("threads lock")
+                .push(std::thread::current().id());
+            let run = load_count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            let browser = entries
+                .iter()
+                .find(|entry| entry.id() == "org.example.Browser.desktop")
+                .map(|entry| format!("{}-{run}", entry.id()));
+            PinnedDefaults {
+                browser,
+                terminal: Some("org.hexmoss.Caret.desktop".to_owned()),
+            }
+        }),
+    );
+
+    loop_.turn_until(|| !apps.settling());
+    assert_eq!(defaults_loads.load(std::sync::atomic::Ordering::Acquire), 1);
+    assert!(
+        loader_threads
+            .lock()
+            .expect("threads lock")
+            .iter()
+            .all(|thread| *thread != main_thread),
+        "default app resolution must run off the main thread"
+    );
+
+    let favorites = vec![
+        DEFAULT_BROWSER.to_owned(),
+        DEFAULT_TERMINAL.to_owned(),
+        "org.example.Pinned.desktop".to_owned(),
+    ];
+    let first = resolve_pinned(&favorites);
+    let second = resolve_pinned(&favorites);
+    assert_eq!(
+        first,
+        vec![
+            "org.example.Browser.desktop-0",
+            "org.hexmoss.Caret.desktop",
+            "org.example.Pinned.desktop",
+        ]
+    );
+    assert_eq!(second, first);
+    assert_eq!(
+        defaults_loads.load(std::sync::atomic::Ordering::Acquire),
+        1,
+        "repeated pinned lookups must read cached defaults without disk I/O"
+    );
+
+    fs::write(folder.join("org.example.Extra.desktop"), DEMO_APP).expect("write extra");
+    drive_for(&mut loop_, Duration::from_millis(150));
+    assert_eq!(defaults_loads.load(std::sync::atomic::Ordering::Acquire), 2);
+    assert_eq!(
+        resolve_pinned(&favorites)[0],
+        "org.example.Browser.desktop-1"
+    );
 }
