@@ -72,12 +72,21 @@ impl State {
         else {
             return Ok(());
         };
-        let state = xkb::State::new(keymap);
+        let mut state = xkb::State::new(keymap);
         let held = entry
             .typed
             .take()
             .map(|typed| typed.held)
             .unwrap_or_default();
+        for &code in &held {
+            if let Some(keycode) = code
+                .checked_add(8)
+                .filter(|&keycode| keycode < u32::MAX)
+                .map(Keycode::new)
+            {
+                state.update_key(keycode, xkb::KeyDirection::Down);
+            }
+        }
         entry.typed = Some(Typed {
             file,
             modifiers: SerializedModifiers::of(&state),
@@ -196,7 +205,9 @@ impl State {
             .as_ref()
             .map(|typed| typed.held.clone())
             .unwrap_or_default();
-        if typing && let Some(focus) = &keyboard.focus {
+        if !held.is_empty()
+            && let Some(focus) = &keyboard.focus
+        {
             let time = InputTime::now();
             for code in held {
                 let serial = Serial::next();
