@@ -5,8 +5,12 @@
 use std::path::PathBuf;
 
 use crate::{
+    geometry::{Logical, Rectangle},
+    layers::zones_leave,
+    outputs::Output,
     state::State,
     window::{Window, WindowId},
+    workspaces::{SCRATCHPAD, WorkspaceId},
 };
 
 const ANCESTORS: usize = 32;
@@ -69,6 +73,14 @@ impl State {
             }
             return;
         };
+        self.cancel_window_grabs(terminal);
+        if let Some(surface) = self
+            .shell
+            .window(terminal)
+            .map(|window| window.wl_surface().clone())
+        {
+            self.dismiss_popups_of(&surface);
+        }
         if let Some(window) = self.shell.window_mut(terminal) {
             window.swallowed = true;
         }
@@ -85,18 +97,39 @@ impl State {
         let window = self.shell.window_mut(id)?;
         let terminal = window.in_place_of.take()?;
         let (workspace, frame, fitted) = (window.workspace, window.frame(), window.fitted());
-        let back = self
+        let (prev_workspace, back_fitted, prev_filling) = self
             .shell
-            .window_mut(terminal)
-            .filter(|terminal| terminal.swallowed)?;
+            .window(terminal)
+            .filter(|terminal| terminal.swallowed)
+            .map(|terminal| {
+                (
+                    terminal.workspace,
+                    terminal.fitted(),
+                    terminal.filling().cloned(),
+                )
+            })?;
+        let target_workspace = self.restored_terminal_workspace(workspace, prev_workspace);
+        let from = prev_filling.or_else(|| {
+            self.shell
+                .workspaces
+                .output_of(prev_workspace)
+                .and_then(|name| self.output_named(name))
+        });
+        let to = self
+            .shell
+            .workspaces
+            .output_of(target_workspace)
+            .and_then(|name| self.output_named(name));
+        let back = self.shell.window_mut(terminal)?;
         back.swallowed = false;
-        back.workspace = workspace;
-        if !fitted && !back.fitted() {
-            back.location = frame.loc;
-            if back.frame().size != frame.size {
-                self.resize(terminal, frame.size);
-            }
-        }
+        back.workspace = target_workspace;
+        self.reposition_restored_terminal(
+            terminal,
+            target_workspace == workspace && !fitted && !back_fitted,
+            frame,
+            from.as_ref(),
+            to.as_ref(),
+        );
         // In the window's place among the others too.
         let windows = &mut self.shell.windows;
         if let Some(from) = windows.iter().position(|window| window.id == terminal) {
@@ -110,6 +143,66 @@ impl State {
         self.keep_above_on_top();
         self.queue_frame();
         Some(terminal)
+    }
+
+    fn restored_terminal_workspace(
+        &self,
+        child_workspace: WorkspaceId,
+        previous_workspace: WorkspaceId,
+    ) -> WorkspaceId {
+        let is_ordinary = |ws| {
+            ws != SCRATCHPAD
+                && self.shell.workspaces.row_of(ws).is_some()
+                && !self.shell.workspaces.is_stream(ws)
+        };
+        if is_ordinary(child_workspace) {
+            child_workspace
+        } else if is_ordinary(previous_workspace) {
+            previous_workspace
+        } else {
+            self.ordinary_workspace()
+        }
+    }
+
+    fn reposition_restored_terminal(
+        &mut self,
+        terminal: WindowId,
+        copy_floating_frame: bool,
+        frame: Rectangle<i32, Logical>,
+        from: Option<&Output>,
+        to: Option<&Output>,
+    ) {
+        if copy_floating_frame {
+            if let Some(back) = self.shell.window_mut(terminal) {
+                back.location = frame.loc;
+                if back.frame().size != frame.size {
+                    self.resize(terminal, frame.size);
+                }
+            }
+            if from != to {
+                let bounds_changed = self.update_window_bounds(terminal);
+                let caps_changed = self.sync_window_capabilities(terminal);
+                if (bounds_changed || caps_changed)
+                    && let Some(window) = self
+                        .shell
+                        .window(terminal)
+                        .filter(|window| window.configured())
+                {
+                    window.configure();
+                }
+            }
+            return;
+        }
+        let Some(to_output) = to else {
+            return;
+        };
+        let needs_refit = self
+            .shell
+            .window(terminal)
+            .is_some_and(|window| window.fitted() && window.filling() != Some(to_output));
+        if from != Some(to_output) || needs_refit {
+            self.relocate_window_to(terminal, from.map(zones_leave), to_output);
+        }
     }
 
     pub(crate) fn in_terminal_place(&self, id: WindowId) -> WindowId {
@@ -179,3 +272,6 @@ fn parent_pid(pid: i32) -> Option<i32> {
     let (_, rest) = stat.rsplit_once(')')?;
     rest.split_whitespace().nth(1)?.parse().ok()
 }
+
+#[cfg(test)]
+mod tests;

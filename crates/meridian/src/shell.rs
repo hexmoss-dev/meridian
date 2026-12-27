@@ -444,9 +444,12 @@ impl State {
             self.float_as_opened(id);
         }
         let stream = self.place_stream(id);
+        let background = (opening && parent.is_none() && !stream)
+            .then(|| self.take_autostart_on_map(id))
+            .flatten();
         if parent.is_none() && !stream {
             if opening {
-                self.finish_opening_window(id);
+                self.place_opening_toplevel(id, background.is_some());
             }
             self.shell.find_covering();
         }
@@ -467,9 +470,6 @@ impl State {
                 window.set_out(appearing.as_ref());
             }
         }
-        let background = (opening && parent.is_none() && !stream)
-            .then(|| self.take_autostart_on_map(id))
-            .flatten();
         if let Some(mode) = background {
             self.map_in_background(id, mode);
             return;
@@ -480,13 +480,18 @@ impl State {
         self.tidy_workspaces();
     }
 
-    fn finish_opening_window(&mut self, id: WindowId) {
+    fn place_opening_toplevel(&mut self, id: WindowId, background: bool) {
         self.apply_window_rule(id);
         self.follow_display(id);
         self.keep_picture_in_picture(id);
-        self.swallow_terminal(id);
+        if background {
+            if let Some(window) = self.shell.window_mut(id) {
+                window.in_place_of = None;
+            }
+        } else {
+            self.swallow_terminal(id);
+        }
     }
-
     fn map_in_background(&mut self, id: WindowId, mode: meridian_desktop::StartupWindowMode) {
         let hidden = mode == meridian_desktop::StartupWindowMode::Hidden;
         self.take_preview(id);
