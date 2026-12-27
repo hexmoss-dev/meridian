@@ -625,6 +625,15 @@ impl State {
                 }
             }
             Said::TouchUp { finger, time } => self.touch_up(finger, time),
+            Said::TouchShape {
+                finger,
+                major,
+                minor,
+            } => self.touch_shape_of(finger, major, minor),
+            Said::TouchOrientation {
+                finger,
+                orientation,
+            } => self.touch_orientation_of(finger, orientation),
             Said::TouchCancel(fingers) => self.touch_cancelled_many(&fingers),
             Said::TouchFrame => self.touch_frame(),
         }

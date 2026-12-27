@@ -307,3 +307,195 @@ fn flush_touch_segment_emits_frame_on_reused_slot_boundary() {
         "reused-slot Up segment did not emit wl_touch.frame"
     );
 }
+
+#[derive(Debug, PartialEq)]
+enum Received {
+    Down(i32),
+    Shape(i32, i32, i32),
+    Orientation(i32, i32),
+    Frame,
+}
+
+#[derive(Default)]
+struct MetricClient {
+    events: Vec<Received>,
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for MetricClient {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+macro_rules! ignore_metric_dispatch {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl Dispatch<$ty, ()> for MetricClient {
+                fn event(
+                    _: &mut Self,
+                    _: &$ty,
+                    _: <$ty as wayland_client::Proxy>::Event,
+                    (): &(),
+                    _: &Connection,
+                    _: &QueueHandle<Self>,
+                ) {}
+            }
+        )+
+    };
+}
+
+ignore_metric_dispatch!(WlCompositor, ClientSurface, WlSeat);
+
+impl Dispatch<ClientTouch, ()> for MetricClient {
+    fn event(
+        client: &mut Self,
+        _: &ClientTouch,
+        event: wayland_client::protocol::wl_touch::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wayland_client::protocol::wl_touch::Event::Down { id, .. } => {
+                client.events.push(Received::Down(id));
+            }
+            wayland_client::protocol::wl_touch::Event::Shape { id, major, minor } => {
+                client.events.push(Received::Shape(
+                    id,
+                    major.round() as i32,
+                    minor.round() as i32,
+                ));
+            }
+            wayland_client::protocol::wl_touch::Event::Orientation { id, orientation } => {
+                client
+                    .events
+                    .push(Received::Orientation(id, orientation.round() as i32));
+            }
+            wayland_client::protocol::wl_touch::Event::Frame => {
+                client.events.push(Received::Frame);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn spawn_metric_client(
+    event_loop: &mut EventLoop<'static, State>,
+    state: &mut State,
+    seat_version: u32,
+) -> (
+    WlSurface,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<Vec<Received>>,
+) {
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    let before = state.seat.touch.resources.len();
+    state.add_client(server_end);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let conn = Connection::from_socket(client_end).expect("wayland connection");
+        let (globals, mut queue) = registry_queue_init::<MetricClient>(&conn).expect("registry");
+        let qh = queue.handle();
+        let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+        let seat: WlSeat = globals
+            .bind(&qh, seat_version..=seat_version, ())
+            .expect("wl_seat");
+        let _touch = seat.get_touch(&qh, ());
+        let surf = compositor.create_surface(&qh, ());
+        surf.commit();
+        let mut client = MetricClient::default();
+        queue.roundtrip(&mut client).expect("roundtrip");
+        ready_tx.send(surf.id().protocol_id()).expect("ready");
+        let _ = done_rx.recv();
+        let _ = queue.roundtrip(&mut client);
+        client.events
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let surface_id = loop {
+        if let Ok(id) = ready_rx.try_recv() {
+            break id;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for client");
+        state
+            .turn(event_loop, Some(Duration::from_millis(5)))
+            .expect("turn");
+    };
+    let client = state.seat.touch.resources[before].client().expect("client");
+    let surface = client
+        .object_from_protocol_id::<WlSurface>(&state.display, surface_id)
+        .expect("client surface");
+    (surface, done_tx, handle)
+}
+
+#[test]
+fn touch_shape_and_orientation_emit_before_frame_only_for_v6_clients() {
+    let mut event_loop = EventLoop::try_new().expect("event loop");
+    let config = Config {
+        backend: BackendKind::Headless { outputs: 1 },
+        output_size: Some(Size::from((800, 600))),
+        settings: SettingsSource::Fixed,
+        ..Config::default()
+    };
+    let mut state = State::new(&config, &mut event_loop, false).expect("headless state");
+    state.add_touchscreen();
+
+    let (surf_v6, done_v6, handle_v6) = spawn_metric_client(&mut event_loop, &mut state, 7);
+    let (surf_v5, done_v5, handle_v5) = spawn_metric_client(&mut event_loop, &mut state, 5);
+    let now = InputTime::now();
+
+    state.touch_shape_of(0, 14.0, 9.0);
+    state.touch_orientation_of(0, 35.0);
+    state.touch_down_on(0, (surf_v6, (0.0, 0.0).into()), (100.0, 100.0).into(), now);
+    state.touch_shape_of(0, 0.0, 9.0);
+    state.touch_shape_of(0, f64::NAN, 9.0);
+    state.touch_orientation_of(0, f64::INFINITY);
+    state.touch_frame_end();
+
+    state.touch_shape_of(0, 18.0, 11.0);
+    state.touch_orientation_of(0, -15.0);
+    state.touch_frame_end();
+
+    state.touch_shape_of(1, 12.0, 8.0);
+    state.touch_orientation_of(1, 20.0);
+    state.touch_down_on(1, (surf_v5, (0.0, 0.0).into()), (100.0, 100.0).into(), now);
+    state.touch_frame_end();
+
+    let finish = |event_loop: &mut EventLoop<'static, State>,
+                  state: &mut State,
+                  done_tx: std::sync::mpsc::Sender<()>,
+                  handle: std::thread::JoinHandle<Vec<Received>>| {
+        done_tx.send(()).expect("done");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !handle.is_finished() {
+            assert!(Instant::now() < deadline, "timed out finishing client");
+            state
+                .turn(event_loop, Some(Duration::from_millis(5)))
+                .expect("turn");
+        }
+        handle.join().expect("join")
+    };
+
+    let v6_events = finish(&mut event_loop, &mut state, done_v6, handle_v6);
+    let v5_events = finish(&mut event_loop, &mut state, done_v5, handle_v5);
+
+    assert_eq!(
+        v6_events,
+        vec![
+            Received::Down(0),
+            Received::Shape(0, 14, 9),
+            Received::Orientation(0, 35),
+            Received::Frame,
+            Received::Shape(0, 18, 11),
+            Received::Orientation(0, -15),
+            Received::Frame,
+        ]
+    );
+    assert_eq!(v5_events, vec![Received::Down(1), Received::Frame]);
+}
