@@ -956,11 +956,11 @@ fn the_end_of_a_page_scrolls_out_from_under_its_pill() {
         run_until("the page", || green(pixel(250, 300)));
         let at = compositor.window(id);
         compositor.move_pointer(at.x + 250, at.y + 300);
-        // The pill is 60 tall and 30 above the bottom: scrolled to its
+        // The pill is 60 tall and 12 above the bottom: scrolled to its
         // end, the strip ends above it.
         run_until("the strip over the pill", || {
             compositor.scroll(0.0, 10.0);
-            red(pixel(250, 600 - 90 - 10))
+            red(pixel(250, 600 - 72 - 10))
         });
     })
     .expect("the test's own loop");

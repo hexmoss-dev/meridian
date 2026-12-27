@@ -665,7 +665,7 @@ fn pill_pressed(width: u32, at: &[(i32, i32)], told: usize) -> Vec<&'static str>
         });
         let (x, y) = (
             i32::try_from(width / 2).expect("a surface's width"),
-            600 - 30 - 30,
+            600 - 12 - 30,
         );
         run_until("the pill", || {
             compositor.screenshot().pixel(x, y) != bare.pixel(x, y)
@@ -684,8 +684,8 @@ fn pill_pressed(width: u32, at: &[(i32, i32)], told: usize) -> Vec<&'static str>
 #[test]
 fn the_actions_on_what_is_chosen_spread_along_the_bottom_of_a_narrow_window() {
     // 14 from each side and 10 inside its ends, the pill's three actions
-    // share 312 of 360; its middle is 30 above the bottom and 30 more.
-    let middle = 600 - 30 - 30;
+    // share 312 of 360; its middle is 12 above the bottom and 30 more.
+    let middle = 600 - 12 - 30;
     let told = pill_pressed(360, &[(76, middle), (180, middle), (284, middle)], 2);
     assert_eq!(told, ["share", "delete"]);
 }
@@ -694,7 +694,7 @@ fn the_actions_on_what_is_chosen_spread_along_the_bottom_of_a_narrow_window() {
 fn the_pill_keeps_to_its_width_in_the_middle_of_a_wide_window() {
     // 420 wide in the middle of 800: from 190 to 610, its actions a third
     // of the 400 inside its ends each.
-    let middle = 600 - 30 - 30;
+    let middle = 600 - 12 - 30;
     let told = pill_pressed(
         800,
         &[(100, middle), (200 + 66, middle), (610 - 76, middle)],

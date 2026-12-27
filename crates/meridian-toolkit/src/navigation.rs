@@ -47,7 +47,7 @@ pub(crate) const CRUMB_ARROW: f32 = 12.0;
 /// inside its ends, and how large their symbols are.
 pub(crate) const PILL: f32 = 60.0;
 pub(crate) const PILL_SIDES: f32 = 14.0;
-pub(crate) const PILL_BOTTOM: f32 = 30.0;
+pub(crate) const PILL_BOTTOM: f32 = 12.0;
 pub(crate) const PILL_MOST: f32 = 420.0;
 pub(crate) const PILL_ROOM: f32 = CAPSULE_ROOM;
 pub(crate) const PILL_SYMBOL: f32 = 18.0;
