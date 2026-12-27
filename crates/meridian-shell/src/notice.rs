@@ -37,6 +37,14 @@ const SPACING: f32 = 12.0;
 const LINE_SPACING: f32 = 2.0;
 const BUTTON_SPACING: f32 = 6.0;
 const DISMISS: f32 = 24.0;
+const TOUCH_MIN_TARGET: f32 = 44.0;
+const DISMISS_TOUCH_MARGIN: f32 = (TOUCH_MIN_TARGET - DISMISS) / 2.0;
+const DISMISS_TOUCH_SLOP: Insets = Insets {
+    top: DISMISS_TOUCH_MARGIN,
+    right: DISMISS_TOUCH_MARGIN,
+    bottom: DISMISS_TOUCH_MARGIN,
+    left: DISMISS_TOUCH_MARGIN,
+};
 const SYMBOL: f32 = 16.0;
 pub const PILL: f32 = 28.0;
 const ACTION: f32 = 32.0;
@@ -266,6 +274,7 @@ pub fn view<M: 'static>(
         ]
         .spacing(SPACING)
         .margin(PADDING)
+        .input_overflow()
     ]
     .radius(if shown.banner { BANNER_RADIUS } else { RADIUS });
     card = if shown.banner {
@@ -287,6 +296,7 @@ fn close<M: 'static>(tooltip: String, pressed: M) -> View<M> {
     overlay![icon("window-close-symbolic", SYMBOL).align(Align::Center, Align::Center)]
         .min_size(DISMISS, DISMISS)
         .radius(meridian_toolkit::style::control_radius(DISMISS))
+        .touch_hit_slop(DISMISS_TOUCH_SLOP)
         .item_control(true)
         .tooltip(tooltip)
         .on_press(pressed)

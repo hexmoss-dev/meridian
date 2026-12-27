@@ -35,6 +35,7 @@ const NOW_PLAYING_SIDES: f32 = 2.0;
 pub(super) const ICON: f32 = 16.0;
 pub(super) const MENU_GAP: f32 = 12.0;
 const PILL_HEIGHT: f32 = 24.0;
+const TOUCH_MIN_TARGET: f32 = 44.0;
 const KEPT: &[&str] = &[
     "search",
     "control-center",
@@ -594,6 +595,7 @@ fn pressable(spot: &Spot, button: View<Message>) -> View<Message> {
 }
 
 fn bar_pill(content: View<Message>, sides: f32, tall: f32) -> View<Message> {
+    let vertical_slop = ((TOUCH_MIN_TARGET - tall) / 2.0).max(0.0);
     overlay![
         content
             .margin(Insets {
@@ -606,6 +608,12 @@ fn bar_pill(content: View<Message>, sides: f32, tall: f32) -> View<Message> {
     ]
     .min_size(0.0, tall)
     .radius(meridian_toolkit::style::control_radius(tall))
+    .touch_hit_slop(Insets {
+        top: vertical_slop,
+        right: BUTTON_MARGIN.right,
+        bottom: vertical_slop,
+        left: BUTTON_MARGIN.left,
+    })
     .into()
 }
 
