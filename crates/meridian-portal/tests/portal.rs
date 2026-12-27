@@ -1398,7 +1398,7 @@ mod authorization {
         );
     }
 
-    fn assert_direct_wallpaper_and_secret_props_denied(other: &BusConnection) {
+    fn assert_direct_wallpaper_denied_and_metadata_readable(other: &BusConnection) {
         let wallpaper_options = HashMap::from([("show-preview".to_owned(), value(false))]);
         assert_denied(
             call_raw(
@@ -1417,15 +1417,16 @@ mod authorization {
             "Wallpaper.SetWallpaperURI",
         );
 
-        assert_denied(
-            call_raw(
-                other,
-                OBJECT,
-                "org.freedesktop.DBus.Properties",
-                "Get",
-                &("org.freedesktop.impl.portal.Secret", "version"),
-            ),
-            "Properties.Get on Secret",
+        let shortcuts_version = call_raw(
+            other,
+            OBJECT,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            &("org.freedesktop.impl.portal.GlobalShortcuts", "version"),
+        );
+        assert!(
+            shortcuts_version.is_ok(),
+            "unsandboxed startup metadata Get on GlobalShortcuts failed: {shortcuts_version:?}"
         );
     }
 
@@ -1470,7 +1471,7 @@ mod authorization {
         let other = portal.session.session_bus().connect();
 
         assert_direct_impl_calls_denied(&other);
-        assert_direct_wallpaper_and_secret_props_denied(&other);
+        assert_direct_wallpaper_denied_and_metadata_readable(&other);
 
         let desktop_request = format!("{OBJECT}/request/test/90");
         let asked = portal.call("Access", "AccessDialog", dialog(90, "Camera", Props::new()));
@@ -1590,6 +1591,18 @@ expect_denied(
     'org.freedesktop.impl.portal.Settings',
     'ReadAll',
     GLib.Variant('(as)', (['org.freedesktop.appearance'],)),
+)
+expect_denied(
+    '/org/freedesktop/portal/desktop',
+    'org.freedesktop.DBus.Properties',
+    'Get',
+    GLib.Variant('(ss)', ('org.freedesktop.impl.portal.GlobalShortcuts', 'version')),
+)
+expect_denied(
+    '/org/freedesktop/portal/desktop',
+    'org.freedesktop.DBus.Properties',
+    'GetAll',
+    GLib.Variant('(s)', ('org.freedesktop.impl.portal.ScreenCast',)),
 )
 ";
         run_in_sandbox(&portal, script);

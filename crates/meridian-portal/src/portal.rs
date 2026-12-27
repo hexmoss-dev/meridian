@@ -41,6 +41,7 @@ pub const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.meridian";
 /// The frontend expects every interface a backend implements on this path.
 pub const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 const DESKTOP_PORTAL: &str = "org.freedesktop.portal.Desktop";
+const IMPL_PORTAL_PREFIX: &str = "org.freedesktop.impl.portal.";
 const ACCESS_INTERFACE: &str = "org.freedesktop.impl.portal.Access";
 const REQUEST_INTERFACE: &str = "org.freedesktop.impl.portal.Request";
 const SHARING_INTERFACE: &str = "org.hexmoss.meridian.Sharing";
@@ -688,6 +689,33 @@ fn introspect(bus: &Bus, path: &str) -> Return {
     Return::with((xml,))
 }
 
+async fn authorize_properties(
+    bus: &Bus,
+    interface: &str,
+    path: &str,
+    sender: Option<&str>,
+) -> Result<CallerAuth, Refusal> {
+    if path == OBJECT_PATH && interface.starts_with(IMPL_PORTAL_PREFIX) {
+        let Some(sender) = sender else {
+            return Err(denied("caller identity is unavailable"));
+        };
+        if is_desktop_owner(bus, sender).await {
+            return Ok(CallerAuth::Desktop);
+        }
+        // xdg-desktop-portal reads backend capability properties in on_bus_acquired
+        // before claiming org.freedesktop.portal.Desktop.
+        return unsandboxed_pid(bus, sender)
+            .await
+            .map(CallerAuth::Unsandboxed)
+            .ok_or_else(|| {
+                denied(format!(
+                    "sandboxed caller cannot read {interface} properties"
+                ))
+            });
+    }
+    authorize(bus, interface, path, sender).await
+}
+
 async fn properties(
     bus: &Bus,
     call: &Message,
@@ -700,7 +728,7 @@ async fn properties(
         "GetAll" => (bus::args::<(String,)>(call)?.0, String::new()),
         _ => return Err(denied("the portal's properties are read only")),
     };
-    authorize(bus, &interface, path, sender).await?;
+    authorize_properties(bus, &interface, path, sender).await?;
     let objects = bus.0.objects.borrow();
     let Some(object) = objects
         .iter()
