@@ -435,6 +435,9 @@ impl Tty {
         for screen in &mut self.screens {
             screen.forget_contents();
         }
+        for display in &mut self.virtuals {
+            display.screen.forget_contents();
+        }
     }
 
     /// Writes an event of a `kind` into the pacing log, while it is kept.

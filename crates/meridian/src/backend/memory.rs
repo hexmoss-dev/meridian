@@ -351,6 +351,7 @@ impl MemoryScreen {
             transform.transform_size(Size::from((width.cast_signed(), height.cast_signed())));
         let clear = shell.desktop.look.wallpaper.primary;
         let view = shell.loupe_view(&self.output, at);
+        self.damage.set_transform(transform);
         let drawn = self
             .damage
             .changed_frame_view(elements, size, age, clear, view);

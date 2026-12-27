@@ -132,6 +132,7 @@ impl Screen {
         let (width, height) = target.size();
         let size =
             transform.transform_size(Size::from((width.cast_signed(), height.cast_signed())));
+        self.damage.set_transform(transform);
         let drawn = if from_client || self.modeset() {
             self.damage
                 .slot_frame_view(elements, size, slot, age == 0, clear, view)
@@ -277,6 +278,7 @@ impl Screen {
         let (width, height) = target.size();
         let size =
             transform.transform_size(Size::from((width.cast_signed(), height.cast_signed())));
+        self.damage.set_transform(transform);
         let drawn =
             self.damage
                 .changed_slot_frame_view(elements, size, slot, age == 0, clear, view);
@@ -331,7 +333,11 @@ impl Screen {
         let Some(swapchain) = &mut self.swapchain else {
             return false;
         };
-        if self.queued || self.dark || self.committed.as_ref() != Some(&self.wanted) {
+        if self.queued
+            || self.dark
+            || self.committed.as_ref() != Some(&self.wanted)
+            || ahead.transform != self.output.current_transform()
+        {
             swapchain.forget_ahead();
             return false;
         }

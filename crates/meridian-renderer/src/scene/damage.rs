@@ -12,7 +12,7 @@ use std::{
     ops::Range,
 };
 
-use crate::geometry::{Physical, Rectangle, Size};
+use crate::geometry::{Physical, Rectangle, Size, Transform};
 
 use super::{Element, Held, Id, Image, View};
 
@@ -88,6 +88,7 @@ pub struct Tracker<T> {
     size: Option<Size<i32, Physical>>,
     clear: Option<[u32; 4]>,
     view: Option<[u64; 3]>,
+    transform: Option<Transform>,
     instances: Map<Id, u32>,
     next_shown: Vec<Shown>,
     opaque_scratch: Vec<Rect>,
@@ -114,6 +115,7 @@ impl<T> Default for Tracker<T> {
             size: None,
             clear: None,
             view: None,
+            transform: None,
             instances: Map::default(),
             next_shown: Vec::new(),
             opaque_scratch: Vec::new(),
@@ -164,6 +166,15 @@ impl<T: Image> Tracker<T> {
     /// frame that failed to draw after it was planned.
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Records the output transform for subsequent frames, resetting damage
+    /// history whenever the orientation changes.
+    pub fn set_transform(&mut self, transform: Transform) {
+        if self.size.is_some() && self.transform.unwrap_or(Transform::Normal) != transform {
+            self.reset();
+        }
+        self.transform = Some(transform);
     }
 
     /// Plans a frame of `elements`, topmost first, on an output `size`

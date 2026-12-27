@@ -111,3 +111,50 @@ fn a_window_closed_fades_out_without_a_trace() {
     session.wait_count(1);
     assert_drawn_as_fresh(&session, "closing the window in front");
 }
+
+#[test]
+fn rotating_output_180_degrees_redraws_full_output() {
+    use support::displays::{self, Ask, Outcome};
+    use wayland_client::protocol::wl_output::Transform;
+
+    let session = Session::start();
+    let (_client, window) = session.open_window(
+        Solid::new("asymmetric", 0xE02020)
+            .decorations(Decorations::Client)
+            .size(200, 150),
+    );
+    session.move_window(window.id, 40, 30);
+    session.settle();
+
+    let is_red = |image: &Image, x: i32, y: i32| {
+        let pixel = image.pixel(x, y);
+        pixel[0] > 180 && pixel[1] < 80 && pixel[2] < 80
+    };
+    let before = session.shot(Shot::Drawn(OUTPUT.to_owned()));
+    let (w, h) = (before.width.cast_signed(), before.height.cast_signed());
+    assert!(
+        is_red(&before, 120, 100),
+        "expected red at top-left before rotation"
+    );
+    assert!(!is_red(&before, w - 120, h - 100));
+
+    let ask = Ask {
+        transform: Some(Transform::_180),
+        ..Ask::default()
+    };
+    assert_eq!(
+        displays::configure(session.connect(), OUTPUT, &ask, false),
+        Outcome::Succeeded
+    );
+    session.settle();
+
+    let after = session.shot(Shot::Drawn(OUTPUT.to_owned()));
+    assert!(
+        is_red(&after, w - 120, h - 100),
+        "expected red at bottom-right after 180-degree rotation"
+    );
+    assert!(
+        !is_red(&after, 120, 100),
+        "old top-left pixels remained after 180-degree rotation"
+    );
+}
