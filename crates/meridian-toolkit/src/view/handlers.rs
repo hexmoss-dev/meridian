@@ -346,6 +346,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) backdrop: bool,
     pub(crate) reach: Insets,
     pub(crate) touch_reach: Insets,
+    pub(crate) touch_min_target: bool,
     pub(crate) window: Option<WindowControl>,
     pub(crate) access: Option<Box<Access<M>>>,
     pub(crate) settled: Option<M>,
@@ -438,6 +439,7 @@ impl<M> Default for Handlers<M> {
             backdrop: false,
             reach: Insets::default(),
             touch_reach: Insets::default(),
+            touch_min_target: false,
             window: None,
             access: None,
             settled: None,
@@ -447,6 +449,10 @@ impl<M> Default for Handlers<M> {
 }
 
 impl<M> Handlers<M> {
+    pub(crate) fn has_touch_slop(&self) -> bool {
+        self.touch_min_target || self.touch_reach != Insets::default()
+    }
+
     pub(crate) fn pressable(&self) -> bool {
         self.press.is_some()
             || self.opens_popover

@@ -37,12 +37,14 @@ const HANDLE_OPACITY: f32 = 0.45;
 /// Standard leading grip handle for reorderable rows.
 #[track_caller]
 pub fn drag_handle<M>() -> View<M> {
-    icon("list-drag-handle-symbolic", HANDLE_ICON)
-        .opacity(HANDLE_OPACITY)
-        .drag_handle()
-        .cursor(Cursor::Grab)
-        .hit_slop(Insets::all(HANDLE_SLOP))
-        .into()
+    View::from(
+        icon("list-drag-handle-symbolic", HANDLE_ICON)
+            .opacity(HANDLE_OPACITY)
+            .drag_handle()
+            .cursor(Cursor::Grab)
+            .hit_slop(Insets::all(HANDLE_SLOP)),
+    )
+    .min_touch_target()
 }
 
 /// Events routed from reorderable rows and cards into [`Reorder::update`].

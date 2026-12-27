@@ -715,6 +715,79 @@ pub(super) fn deepest_for<M>(
     }
 }
 
+fn box_dist_sq<M>(frame: Frame, node: &Node<M>, at: (f32, f32)) -> f32 {
+    let Some((x, y)) = frame.local(at) else {
+        return f32::INFINITY;
+    };
+    let dx = if x < 0.0 {
+        -x
+    } else if x > node.place.width {
+        x - node.place.width
+    } else {
+        0.0
+    };
+    let dy = if y < 0.0 {
+        -y
+    } else if y > node.place.height {
+        y - node.place.height
+    } else {
+        0.0
+    };
+    dx * dx + dy * dy
+}
+
+fn hit_children<M>(
+    node: &Node<M>,
+    frame: Frame,
+    at: (f32, f32),
+    wanted: &dyn Fn(&Node<M>) -> bool,
+    child_hover: bool,
+    touch: bool,
+) -> Hit {
+    let clamp_siblings = touch
+        && matches!(
+            node.shown,
+            Shown::Boxed { .. }
+                | Shown::Centred(_)
+                | Shown::Grid { .. }
+                | Shown::Columns { .. }
+                | Shown::Wrap { .. }
+                | Shown::LazyGrid(_)
+                | Shown::LazyList(_)
+        );
+    if !clamp_siblings {
+        return topmost_first_indexed(node)
+            .map(|(idx, child)| {
+                hit(
+                    child,
+                    frame.within_child(node, idx),
+                    at,
+                    wanted,
+                    child_hover,
+                    touch,
+                )
+            })
+            .find(|hit| !matches!(hit, Hit::Missed))
+            .unwrap_or(Hit::Missed);
+    }
+    let mut best: Option<(f32, Hit)> = None;
+    for (idx, child) in topmost_first_indexed(node) {
+        let child_parent = frame.within_child(node, idx);
+        let found = hit(child, child_parent, at, wanted, child_hover, touch);
+        if matches!(found, Hit::Missed) {
+            continue;
+        }
+        let dist = box_dist_sq(child_parent.of(child), child, at);
+        if dist == 0.0 {
+            return found;
+        }
+        if best.as_ref().is_none_or(|&(best_dist, _)| dist < best_dist) {
+            best = Some((dist, found));
+        }
+    }
+    best.map_or(Hit::Missed, |(_, found)| found)
+}
+
 fn hit<M>(
     node: &Node<M>,
     parent: Frame,
@@ -742,19 +815,7 @@ fn hit<M>(
     } else {
         hover_revealed
     };
-    let under = topmost_first_indexed(node)
-        .map(|(idx, child)| {
-            hit(
-                child,
-                frame.within_child(node, idx),
-                at,
-                wanted,
-                child_hover,
-                touch,
-            )
-        })
-        .find(|hit| !matches!(hit, Hit::Missed))
-        .unwrap_or(Hit::Missed);
+    let under = hit_children(node, frame, at, wanted, child_hover, touch);
     match (under, id_of(node).filter(|_| covers && wanted(node))) {
         (Hit::Found(id), _) | (_, Some(id)) => Hit::Found(id),
         (Hit::Blocked, None) => Hit::Blocked,

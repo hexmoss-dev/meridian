@@ -397,6 +397,7 @@ fn handlers<M: 'static, N: 'static>(
         backdrop: handlers.backdrop,
         reach: handlers.reach,
         touch_reach: handlers.touch_reach,
+        touch_min_target: handlers.touch_min_target,
         window: handlers.window,
         access: handlers
             .access

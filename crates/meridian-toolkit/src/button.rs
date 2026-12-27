@@ -294,7 +294,8 @@ impl<M> Button<M> {
         };
         let square = self.square;
         let width = if square { height } else { 0.0 };
-        let shaped = self.min_size(width, height).radius(radius);
+        let mut shaped = self.min_size(width, height).radius(radius);
+        shaped.view.handlers_mut().touch_min_target = true;
         // A symbol's stays as wide as it is tall where it is given more room.
         if square {
             shaped.align(Align::Center, Align::Center)

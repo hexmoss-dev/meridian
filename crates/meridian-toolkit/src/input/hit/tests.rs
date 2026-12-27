@@ -124,3 +124,106 @@ fn node_index_accelerates_lookups_and_handles_mutations_scrollbars_and_hidden_st
         Some(Some(item_a_id))
     );
 }
+
+#[test]
+fn minimum_touch_target_expands_small_primitives_without_changing_pointer_bounds() {
+    use crate::{
+        Align,
+        button::icon_button,
+        controls::{check, radio, switch},
+        reorder::drag_handle,
+        view::Insets,
+    };
+
+    let view: View<&'static str> = crate::column![
+        icon_button("list-add-symbolic", "Add")
+            .small()
+            .on_press("btn")
+            .key("btn"),
+        radio(false).on_press("radio").key("radio"),
+        check(false).on_press("check").key("check"),
+        switch(false).on_press("switch").key("switch"),
+        drag_handle().key("handle"),
+    ]
+    .spacing(30.0)
+    .margin(Insets::all(24.0))
+    .align(Align::Start, Align::Start)
+    .into();
+    let root = drawn(view, 240.0, 360.0);
+
+    for key_name in ["btn", "radio", "check", "switch"] {
+        let center =
+            keyed_center(&root, Frame::SURFACE, crate::view::Key::of(key_name)).expect(key_name);
+        let id = pressable_for(&root, center, false).expect(key_name);
+        let (node, frame) = find(&root, id, Frame::SURFACE).expect(key_name);
+        // Point 18 px above center (inside 44 px touch target, outside <= 28 px visual box).
+        let slop_pt = (center.0, center.1 - 18.0);
+        assert!(
+            slop_pt.1 < frame.y,
+            "{key_name}: expected slop point above visual top {}",
+            frame.y
+        );
+        assert_eq!(
+            pressable_for(&root, slop_pt, false),
+            None,
+            "{key_name}: pointer hit-testing must keep visual height {}",
+            node.place.height
+        );
+        assert_eq!(
+            pressable_for(&root, slop_pt, true),
+            Some(id),
+            "{key_name}: touch hit-testing must enforce 44x44 minimum target"
+        );
+    }
+
+    let handle_center =
+        keyed_center(&root, Frame::SURFACE, crate::view::Key::of("handle")).expect("handle");
+    let handle_id = handle_under(&root, handle_center, false).expect("handle id");
+    let handle_slop = (handle_center.0, handle_center.1 - 18.0);
+    assert_eq!(handle_under(&root, handle_slop, false), None);
+    assert_eq!(handle_under(&root, handle_slop, true), Some(handle_id));
+}
+
+#[test]
+fn adjacent_sibling_touch_slop_splits_gap_at_midpoint() {
+    use crate::{Align, button::icon_button, view::Insets};
+
+    // Two 28x28 small buttons separated by an 8 px gap (0..28 and 36..64).
+    // Each expands to 44x44 on touch (+8 px per side), overlapping across the 8 px gap.
+    let view: View<&'static str> = crate::row![
+        icon_button("go-previous-symbolic", "Prev")
+            .small()
+            .on_press("left")
+            .key("left"),
+        icon_button("go-next-symbolic", "Next")
+            .small()
+            .on_press("right")
+            .key("right"),
+    ]
+    .spacing(8.0)
+    .margin(Insets::all(24.0))
+    .align(Align::Start, Align::Start)
+    .into();
+    let root = drawn(view, 200.0, 100.0);
+
+    let left_center =
+        keyed_center(&root, Frame::SURFACE, crate::view::Key::of("left")).expect("left");
+    let right_center =
+        keyed_center(&root, Frame::SURFACE, crate::view::Key::of("right")).expect("right");
+    let left_id = pressable_for(&root, left_center, true).expect("left id");
+    let right_id = pressable_for(&root, right_center, true).expect("right id");
+    let (_, left_frame) = find(&root, left_id, Frame::SURFACE).expect("left frame");
+    let (_, right_frame) = find(&root, right_id, Frame::SURFACE).expect("right frame");
+
+    // 2 px right of left button (6 px left of right button): must hit left, never stolen by right.
+    let nearer_left = (left_frame.x + 28.0 + 2.0, left_center.1);
+    assert_eq!(pressable_for(&root, nearer_left, true), Some(left_id));
+
+    // 2 px left of right button (6 px right of left button): must hit right.
+    let nearer_right = (right_frame.x - 2.0, right_center.1);
+    assert_eq!(pressable_for(&root, nearer_right, true), Some(right_id));
+
+    // Direct touch on left button's right edge must never be stolen by right button's slop.
+    let inside_left = (left_frame.x + 27.0, left_center.1);
+    assert_eq!(pressable_for(&root, inside_left, true), Some(left_id));
+}
