@@ -35,6 +35,8 @@ const HOST_NAME: &[u8] = b"meridian-stream host";
 
 const STEP_SPAKE_A: u8 = 0;
 const STEP_SPAKE_B: u8 = 1;
+// Ed25519Group SPAKE2 message: 1-byte side tag plus 32-byte compressed point.
+const SPAKE_MESSAGE_BYTES: usize = 33;
 const STEP_NOISE_1: u8 = 2;
 const STEP_NOISE_2: u8 = 3;
 const STEP_NOISE_3: u8 = 4;
@@ -335,17 +337,18 @@ pub fn with_client(
                 socket.send_to(&ours, from)?;
                 peer = Some((address, Trying::Spake(spake, theirs, ours)));
             }
-            // During Wrong linger, ignore fresh SPAKE_A so the cooldown holds.
+            // During Wrong linger or an active Spake exchange, ignore differing
+            // SPAKE_A messages until the cooldown or timeout clears the slot.
             (STEP_SPAKE_A, Some((address, Trying::Wrong(since)))) => {
                 peer = Some((address, Trying::Wrong(since)));
             }
-            (STEP_SPAKE_A, None) => {
+            (STEP_SPAKE_A, Some((address, Trying::Spake(spake, theirs, ours)))) => {
+                peer = Some((address, Trying::Spake(spake, theirs, ours)));
+            }
+            (STEP_SPAKE_A, None) if bytes.len() == SPAKE_MESSAGE_BYTES => {
                 let now = Instant::now();
                 heard = now;
                 peer_started = now;
-                peer = Some((from, answer_first(socket, from, bytes, code)?));
-            }
-            (STEP_SPAKE_A, Some((_, Trying::Spake(..)))) => {
                 peer = Some((from, answer_first(socket, from, bytes, code)?));
             }
             (STEP_NOISE_1, Some((address, Trying::Wrong(since)))) => {
