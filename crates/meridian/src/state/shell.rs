@@ -366,6 +366,14 @@ impl Shell {
                 .is_some_and(|locked| locked.coming(now))
     }
 
+    pub(crate) fn output_bounds(&self) -> crate::geometry::Rectangle<i32, Logical> {
+        self.outputs
+            .iter()
+            .map(crate::shell::output_area)
+            .reduce(crate::geometry::Rectangle::merge)
+            .unwrap_or_default()
+    }
+
     /// Draws the wallpaper as set, with the picture at `uri`, fading into
     /// it when it is drawn otherwise than before.
     pub fn show_wallpaper(&mut self, uri: Option<String>, picture: Option<Arc<Picture>>) {
@@ -380,7 +388,15 @@ impl Shell {
             .theme_fade
             .as_ref()
             .is_some_and(|fade| fade.holding(Instant::now()));
-        if !shown.draws_as(&self.wallpaper) && !held {
+        let reloading_same = self.wallpaper.uri == shown.uri
+            && self.wallpaper.look.draws_as(&shown.look)
+            && shown.picture.is_some()
+            && self
+                .wallpaper
+                .picture
+                .as_ref()
+                .is_some_and(|picture| !picture.has_pixels());
+        if !shown.draws_as(&self.wallpaper) && !held && !reloading_same {
             self.wallpaper_fade = wallpaper::Fade::new(Instant::now(), self.desktop.animations);
         }
         self.wallpaper = shown;

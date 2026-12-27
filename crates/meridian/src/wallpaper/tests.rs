@@ -11,10 +11,12 @@ fn a_picture_is_decoded_upright_and_premultiplied() {
     let uri = meridian_desktop::exec::uri_of_path(&path);
     let picture = Picture::load(None, &uri, None).expect("decoded");
     assert_eq!((picture.width, picture.height), (1, 2));
-    assert_eq!(picture.pixels.len(), 8);
-    // Turned clockwise, what was on the left is on top.
-    assert_eq!(picture.pixels[..4], [0xFF, 0, 0, 0xFF]);
-    assert_eq!(picture.pixels[4..], [0, 0, 0x80, 0x80]);
+    picture.with_pixels(|pixels| {
+        assert_eq!(pixels.len(), 8);
+        // Turned clockwise, what was on the left is on top.
+        assert_eq!(pixels[..4], [0xFF, 0, 0, 0xFF]);
+        assert_eq!(pixels[4..], [0, 0, 0x80, 0x80]);
+    });
 }
 
 #[test]
@@ -37,7 +39,7 @@ fn a_picture_is_kept_scaled_to_cover_and_read_from_its_copy() {
     assert!(copy::kept(&copies, &source, Some((8, 4))));
     let read = Picture::load(Some(&copies), &uri, Some((8, 4))).expect("read");
     assert_eq!((read.width, read.height), (16, 4));
-    assert_eq!(read.pixels[..4], [0, 128, 255, 255]);
+    read.with_pixels(|pixels| assert_eq!(pixels[..4], [0, 128, 255, 255]));
     Picture::make_ready(&copies, &uri, None).expect("made whole");
     assert!(
         copy::kept(&copies, &source, None),
@@ -85,4 +87,24 @@ fn write_turned_png(path: &std::path::Path) {
     writer
         .write_image_data(&[0xFF, 0, 0, 0xFF, 0, 0, 0xFF, 0x80])
         .expect("the pixels");
+}
+
+#[test]
+fn release_pixels_frees_backing_storage_and_preserves_identity() {
+    let picture = Arc::new(Picture::new(4, 4, vec![0xAA; 64]));
+    let kept = Arc::clone(&picture);
+    assert!(picture.has_pixels());
+
+    picture.release_pixels();
+    assert!(!picture.has_pixels());
+    assert!(Arc::ptr_eq(&picture, &kept));
+    picture.with_pixels(|pixels| assert_eq!(pixels.len(), 0));
+    assert_eq!(
+        picture
+            .pixels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .capacity(),
+        0
+    );
 }

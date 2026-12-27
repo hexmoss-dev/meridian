@@ -29,7 +29,7 @@ use crate::{
 pub struct Picture {
     pub(crate) width: i32,
     pub(crate) height: i32,
-    pub(crate) pixels: Vec<u8>,
+    pixels: Mutex<Vec<u8>>,
     staged: Mutex<Option<Staged>>,
 }
 
@@ -38,9 +38,26 @@ impl Picture {
         Self {
             width,
             height,
-            pixels,
+            pixels: Mutex::new(pixels),
             staged: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn has_pixels(&self) -> bool {
+        !self
+            .pixels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
+    pub(crate) fn release_pixels(&self) {
+        *self.pixels.lock().unwrap_or_else(PoisonError::into_inner) = Vec::new();
+    }
+
+    pub(crate) fn with_pixels<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        let pixels = self.pixels.lock().unwrap_or_else(PoisonError::into_inner);
+        f(&pixels)
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {
@@ -65,8 +82,12 @@ impl Picture {
             width,
             height,
         };
+        let pixels = self
+            .pixels
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
         let staged = reads.stage(
-            &mut self.pixels.as_slice(),
+            &mut pixels.as_slice(),
             DrmFourcc::Abgr8888 as u32,
             (width, height),
             width as usize * 4,

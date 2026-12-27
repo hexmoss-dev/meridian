@@ -368,6 +368,7 @@ impl State {
                 self.tell_colors();
                 self.captures.refresh_constraints(self.backend.gpu());
                 self.gpu_recovery.on_recovered();
+                self.load_wallpaper();
                 self.idle_warming.arm(now);
                 self.queue_frame();
                 tracing::info!(renderer = %self.backend.gpu().describe(), "GPU renderer recovered");

@@ -22,7 +22,7 @@ fn a_copy_is_read_back_for_the_same_file_and_size_only() {
     write(&copies, &source, Some((4, 2)), &picture(4, 3, 7)).expect("written");
     let copy = read(&copies, &source, Some((4, 2))).expect("read back");
     assert_eq!((copy.width, copy.height), (4, 3));
-    assert_eq!(copy.pixels, vec![7; 48]);
+    copy.with_pixels(|pixels| assert_eq!(pixels, vec![7; 48]));
     assert!(kept(&copies, &source, Some((4, 2))));
     assert!(
         read(&copies, &source, Some((8, 4))).is_none(),

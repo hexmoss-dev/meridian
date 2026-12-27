@@ -389,3 +389,18 @@ fn a_gradient_of_one_color_between_two_steps_is_dithered_across_both() {
         "{seen:?}"
     );
 }
+
+#[test]
+fn a_picture_repaints_after_placement_change_once_released() {
+    let desk = Desk::new();
+    desk.show(&desk.red(), Placement::Zoomed);
+    desk.screen_shows(&[((0, 0), RED), ((desk.width - 1, desk.height - 1), RED)]);
+
+    desk.set(|wallpaper| wallpaper.placement = Placement::Scaled);
+    let middle = desk.width / 2;
+    desk.screen_shows(&[
+        ((middle, 70), PRIMARY),
+        ((middle, 90), RED),
+        ((0, desk.height / 2), RED),
+    ]);
+}

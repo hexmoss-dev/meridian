@@ -273,6 +273,7 @@ impl State {
             self.flush();
         }
         let changed = self.render_frame(now, asked, pointer_moved, &later);
+        self.release_painted_wallpaper();
         // Not asked for: the frame is for what the displays left still owe.
         if let Some(due) = again.into_iter().flatten().min() {
             self.wake_frame_at(due);
@@ -480,6 +481,33 @@ impl State {
             self.frame_at(held);
         }
         changed
+    }
+
+    fn release_painted_wallpaper(&mut self) {
+        if self.shell.wallpaper.uri.is_none() || self.shell.outputs.is_empty() {
+            return;
+        }
+        let Some(picture) = &self.shell.wallpaper.picture else {
+            return;
+        };
+        if !picture.has_pixels() {
+            return;
+        }
+        let bounds = self.shell.output_bounds();
+        let device = self.backend.gpu().renderer.device();
+        let all_painted = self.shell.outputs.iter().all(|output| {
+            crate::render::wallpaper::is_painted(
+                output,
+                device,
+                &self.shell.wallpaper.look,
+                picture,
+                bounds,
+            )
+        });
+        if all_painted {
+            picture.release_pixels();
+            self.backend.gpu().assets.wallpaper.clear();
+        }
     }
 
     fn finish_frame_outputs(

@@ -780,3 +780,79 @@ fn output_unplugged_clears_only_that_outputs_panel_polarities() {
         "unplugging one output must keep another output's panel polarities"
     );
 }
+
+fn write_solid_png(path: &std::path::Path, width: u32, height: u32, rgba: [u8; 4]) {
+    let file = std::fs::File::create(path).expect("png file");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    let data = rgba.repeat((width * height) as usize);
+    writer.write_image_data(&data).expect("png data");
+}
+
+fn pump_until_picture_changes(
+    event_loop: &mut EventLoop<'static, State>,
+    state: &mut State,
+    previous: Option<&Arc<crate::wallpaper::Picture>>,
+) -> Arc<crate::wallpaper::Picture> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(current) = &state.shell.wallpaper.picture
+            && previous.is_none_or(|prev| !Arc::ptr_eq(prev, current))
+        {
+            return Arc::clone(current);
+        }
+        assert!(Instant::now() < deadline, "wallpaper load timed out");
+        event_loop
+            .dispatch(Some(Duration::from_millis(20)), state)
+            .expect("dispatch wallpaper channel");
+    }
+}
+
+#[test]
+fn file_backed_wallpaper_releases_pixels_and_vram_after_paint_and_reloads() {
+    let (mut event_loop, mut state, _primary) = headless_state_sized((128, 96));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("red.png");
+    write_solid_png(&path, 32, 32, [0xFF, 0, 0, 0xFF]);
+    state.wallpaper_copies = Some(dir.path().join("copies"));
+
+    state.shell.desktop.look.wallpaper.picture = meridian_desktop::exec::uri_of_path(&path);
+    state.shell.desktop.look.wallpaper.placement = crate::settings::Placement::Zoomed;
+    state.load_wallpaper();
+    let first = pump_until_picture_changes(&mut event_loop, &mut state, None);
+    assert!(first.has_pixels());
+
+    state.frame();
+    assert!(
+        !first.has_pixels(),
+        "file-backed wallpaper CPU pixels must be released once all active outputs paint"
+    );
+    assert!(
+        !state.backend.gpu().assets.wallpaper.has_texture(),
+        "Uploaded raw wallpaper texture must be cleared once all active outputs paint"
+    );
+
+    // Changing placement when cover is unchanged triggers async reload on released pixels.
+    state.shell.desktop.look.wallpaper.placement = crate::settings::Placement::Scaled;
+    state.load_wallpaper();
+    let reloaded = pump_until_picture_changes(&mut event_loop, &mut state, Some(&first));
+    assert!(reloaded.has_pixels());
+    state.frame();
+    assert!(!reloaded.has_pixels());
+    assert!(!state.backend.gpu().assets.wallpaper.has_texture());
+}
+
+#[test]
+fn synthetic_in_memory_wallpaper_retains_pixels_after_paint() {
+    let (_event_loop, mut state, _primary) = headless_state_sized((128, 96));
+    let picture = Arc::new(crate::wallpaper::Picture::new(4, 4, vec![0xFF; 64]));
+    state.shell.wallpaper.uri = None;
+    state.shell.wallpaper.picture = Some(Arc::clone(&picture));
+    state.frame();
+    assert!(
+        picture.has_pixels(),
+        "synthetic wallpaper without URI must keep its CPU pixels"
+    );
+}
