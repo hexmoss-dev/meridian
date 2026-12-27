@@ -296,6 +296,7 @@ impl Active {
             && sent.elapsed() >= UNCONFIRMED_FOR
         {
             self.recovery.report(&Report {
+                good: self.good,
                 lost: Some(number),
                 ..Report::default()
             });
@@ -424,7 +425,11 @@ impl Active {
         if newest.is_none() {
             self.report_unconfirmed_loss();
         }
-        let mut plan = self.recovery.plan();
+        let supports_refs = self
+            .encoder
+            .as_ref()
+            .is_some_and(Encoder::supports_long_term_refs);
+        let mut plan = self.recovery.plan(supports_refs);
         let now = Instant::now();
         let period = Duration::from_secs(1) / self.pictures_a_second.max(1);
         let started = Instant::now();
@@ -602,7 +607,15 @@ impl Active {
 
     pub(super) fn report(&mut self, report: &Report) {
         let now = Instant::now();
-        self.good = report.good.max(self.good);
+        if report.good.is_none()
+            && report
+                .lost
+                .is_some_and(|lost| lost >= self.recovery.dealt_with_before())
+        {
+            self.good = None;
+        } else {
+            self.good = report.good.max(self.good);
+        }
         if self.recovery.report(report) {
             self.rate.lost_a_picture(now);
         }

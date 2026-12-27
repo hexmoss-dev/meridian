@@ -589,7 +589,7 @@ impl Encoder {
                 let (converted_at, fenced) =
                     Self::wait_converted(&mut self.commands, kept, converted)?;
                 let coded = self.converter.coded;
-                let force_key = plan.is_some_and(|plan| plan.from.is_none());
+                let force_key = cpu_forces_key(plan, *order);
                 #[expect(unsafe_code, reason = "reads GPU buffer after commands.wait()")]
                 // SAFETY: `self.commands.wait()` completed above with no GPU write in flight.
                 let raw = unsafe { readable.bytes() };
@@ -606,6 +606,10 @@ impl Encoder {
                 })
             }
         }
+    }
+
+    pub fn supports_long_term_refs(&self) -> bool {
+        matches!(self.backend, Backend::Gpu { .. })
     }
 
     fn begin_convert(
@@ -788,6 +792,9 @@ pub fn run(cli: &EncodeArgs) -> Result<(), RunError> {
             return Ok(());
         }
     }
+}
+fn cpu_forces_key(plan: Option<&Plan>, last_order: u32) -> bool {
+    plan.is_some_and(|plan| plan.from != Some(last_order))
 }
 
 #[cfg(test)]

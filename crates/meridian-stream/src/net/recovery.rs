@@ -48,14 +48,18 @@ impl Recovery {
         self.around_loss
     }
 
+    pub fn dealt_with_before(&self) -> u32 {
+        self.dealt_with_before
+    }
+
     fn safe_within_reach(&self) -> Option<Kept> {
         self.safe
             .filter(|safe| self.next.saturating_sub(safe.number) < MAX_PICTURES_BACK)
     }
 
-    pub fn plan(&self) -> Plan {
+    pub fn plan(&self, supports_refs: bool) -> Plan {
         let (from, keep) = if self.around_loss {
-            let safe = self.safe_within_reach();
+            let safe = supports_refs.then(|| self.safe_within_reach()).flatten();
             (safe, safe.into_iter().collect())
         } else if let Some(last) = self.last {
             let keep = [Some(last), self.safe, self.candidate];
@@ -121,10 +125,15 @@ impl Recovery {
         if report
             .lost
             .is_some_and(|lost| lost >= self.dealt_with_before)
-            && !self.around_loss
         {
-            self.around_loss = true;
-            return true;
+            if report.good.is_none() {
+                self.safe = None;
+                self.candidate = None;
+            }
+            if !self.around_loss {
+                self.around_loss = true;
+                return true;
+            }
         }
         false
     }
