@@ -160,6 +160,9 @@ impl State {
                 && let Some(window) = self.shell.window_mut(id)
             {
                 window.shadow = rule.shadow;
+                if window.tell_states() && window.configured() {
+                    window.configure();
+                }
             }
             // Dialogs go with their parents, as they open.
             if !dialog {
@@ -264,3 +267,6 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

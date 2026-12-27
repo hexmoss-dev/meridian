@@ -351,6 +351,7 @@ impl State {
         }
         self.cancel_pointer_gestures(crate::seat::events::InputTime::now());
         self.end_show_desktop();
+        self.close_switcher(false);
         self.hide_scratchpad(true);
         let now = Instant::now();
         let before = self.shell.overview.take();

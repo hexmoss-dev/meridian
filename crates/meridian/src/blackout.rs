@@ -16,28 +16,39 @@ const PROMPTS: &[&str] = &["meridian-polkit-agent"];
 
 impl State {
     pub(crate) fn is_prompt(&self, client: &Client) -> bool {
+        self.is_prompt_with(client, exe_program)
+    }
+
+    fn is_prompt_with(&self, client: &Client, exe: impl FnOnce(i32) -> Option<String>) -> bool {
+        if !crate::security::unsandboxed(client) {
+            return false;
+        }
         let Ok(credentials) = client.get_credentials(&self.display) else {
             return false;
         };
-        program(credentials.pid).is_some_and(|program| is_prompt_program(&program))
+        exe(credentials.pid).is_some_and(|program| is_prompt_program(&program))
     }
 }
 
-pub(crate) fn program(pid: i32) -> Option<String> {
+fn exe_program(pid: i32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/exe"))
         .ok()
-        .and_then(|exe| exe.file_name()?.to_str().map(str::to_owned))
-        .or_else(|| {
-            std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                .ok()
-                .map(|name| name.trim_end().to_owned())
+        .and_then(|exe| {
+            let name = exe.file_name()?.to_str()?;
+            Some(name.strip_suffix(" (deleted)").unwrap_or(name).to_owned())
         })
 }
 
+pub(crate) fn program(pid: i32) -> Option<String> {
+    exe_program(pid).or_else(|| {
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()
+            .map(|name| name.trim_end().to_owned())
+    })
+}
+
 fn is_prompt_program(program: &str) -> bool {
-    PROMPTS
-        .iter()
-        .any(|prompt| program == *prompt || prompt.get(..15) == Some(program))
+    PROMPTS.contains(&program)
 }
 
 impl Shell {

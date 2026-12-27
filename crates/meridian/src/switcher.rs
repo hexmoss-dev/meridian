@@ -211,6 +211,7 @@ impl State {
                 self.shell.window(id).is_some_and(|window| {
                     self.shell.workspaces.shows(window)
                         && !window.swallowed
+                        && !window.tray_hidden
                         && app.as_ref().is_none_or(|app| window.app_id() == *app)
                 })
             })
