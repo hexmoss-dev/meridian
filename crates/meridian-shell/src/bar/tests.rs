@@ -233,3 +233,30 @@ fn workspace_wheel_uses_60px_continuous_threshold_dominant_axis_and_reset() {
         1
     );
 }
+
+#[test]
+fn output_disconnect_prunes_covered_tints_and_overflow_maps() {
+    use std::collections::{HashMap, HashSet};
+
+    use meridian_applets::Lane;
+
+    let mut covered = HashSet::from(["DP-1".to_owned(), "HDMI-A-1".to_owned()]);
+    let mut tints = HashMap::from([
+        ("DP-1".to_owned(), [0.1, 0.2, 0.3, 1.0]),
+        ("HDMI-A-1".to_owned(), [0.4, 0.5, 0.6, 1.0]),
+    ]);
+    let mut left_out = HashMap::from([
+        (("DP-1".to_owned(), Lane::End, 0), vec!["clock".to_owned()]),
+        (
+            ("HDMI-A-1".to_owned(), Lane::Start, 0),
+            vec!["apps".to_owned()],
+        ),
+    ]);
+
+    super::placement::retain_output_maps(&["DP-1"], &mut covered, &mut tints, &mut left_out);
+
+    assert!(covered.contains("DP-1") && !covered.contains("HDMI-A-1"));
+    assert!(tints.contains_key("DP-1") && !tints.contains_key("HDMI-A-1"));
+    assert!(left_out.contains_key(&("DP-1".to_owned(), Lane::End, 0)));
+    assert!(!left_out.contains_key(&("HDMI-A-1".to_owned(), Lane::Start, 0)));
+}

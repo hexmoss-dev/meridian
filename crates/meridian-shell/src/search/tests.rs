@@ -83,3 +83,14 @@ fn what_the_session_can_do_is_found_by_its_names() {
     assert_eq!(actions("off"), ["power-off"]);
     assert_eq!(actions("ower"), [""; 0]);
 }
+
+#[test]
+fn record_start_bounds_starts_strictly_on_count_ties_and_keeps_latest() {
+    let mut usage = Usage::default();
+    for idx in 0..(super::USAGE_KEPT + 15) {
+        usage.record_start(&format!("org.example.App{idx:03}.desktop"));
+    }
+    assert_eq!(usage.starts.len(), super::USAGE_KEPT);
+    let newest = format!("org.example.App{:03}.desktop", super::USAGE_KEPT + 14);
+    assert_eq!(usage.starts(&newest), 1);
+}

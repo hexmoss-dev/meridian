@@ -590,3 +590,28 @@ fn departed_poster_button_click_falls_back_to_entry_action_or_entry() {
         Activation::Fallback(None)
     );
 }
+
+#[test]
+fn bare_url_followed_by_angle_bracket_preserves_text_and_clean_link() {
+    let (markup, links) = markup_of("See http://example.com>details");
+    assert_eq!(links, vec!["http://example.com"]);
+    let (body, body_links) = plain(&markup);
+    assert_eq!(body, "See http://example.com>details");
+    assert_eq!(body_links, vec![(4..22, "http://example.com".to_owned())]);
+
+    let (empty_text, empty_links) = plain("<a href=\"\">click</a>");
+    assert_eq!(empty_text, "click");
+    assert_eq!(empty_links, Vec::new());
+}
+
+#[test]
+fn non_critical_banner_timeout_is_clamped_to_ceiling() {
+    let mut notification = from(10, "Chat");
+    notification.timeout = i32::MAX;
+    notification.critical = false;
+    let notice = Notice::of(&notification);
+    assert_eq!(notice.stays, Stay::For(Duration::from_secs(60)));
+
+    notification.critical = true;
+    assert_eq!(Notice::of(&notification).stays, Stay::UntilDismissed);
+}

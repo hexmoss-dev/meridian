@@ -1,7 +1,10 @@
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use meridian_applets::{BuiltIn, Lane, Placement};
-use meridian_toolkit::surface::Output;
+use meridian_toolkit::{canvas::Color, surface::Output};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::{Bars, Message, Spot, look};
@@ -187,10 +190,22 @@ impl Bars {
     pub(super) fn outputs(&mut self, outputs: Vec<Output>) {
         self.outputs = outputs;
         self.playback.set_outputs(&self.outputs);
+        let live: Vec<&str> = self
+            .outputs
+            .iter()
+            .map(|shown| shown.name.as_str())
+            .collect();
         self.surfaces
-            .retain(|name, _| self.outputs.iter().any(|shown| shown.name == *name));
+            .retain(|name, _| live.iter().any(|shown| *shown == name));
         self.shades
-            .retain(|name, _| self.outputs.iter().any(|shown| shown.name == *name));
+            .retain(|name, _| live.iter().any(|shown| *shown == name));
+        retain_output_maps(
+            &live,
+            &mut self.covered,
+            &mut self.tints,
+            &mut self.left_out,
+        );
+        self.center.retain_outputs(&live);
         self.wheels.retain_outputs(&self.outputs);
         self.sync_awake_surface();
         self.place();
@@ -245,4 +260,15 @@ impl Bars {
         }
         changed
     }
+}
+
+pub(super) fn retain_output_maps(
+    live: &[&str],
+    covered: &mut HashSet<String>,
+    tints: &mut HashMap<String, Color>,
+    left_out: &mut HashMap<(String, Lane, usize), Vec<String>>,
+) {
+    covered.retain(|name| live.iter().any(|shown| *shown == name));
+    tints.retain(|name, _| live.iter().any(|shown| *shown == name));
+    left_out.retain(|(name, _, _), _| live.iter().any(|shown| *shown == name));
 }
