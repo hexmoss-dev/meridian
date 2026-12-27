@@ -21,7 +21,7 @@ meridian-malloc.workspace = true
 meridian-services.workspace = true
 meridian-toolkit.workspace = true
 meridian-watchdog.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["net", "process"] }
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

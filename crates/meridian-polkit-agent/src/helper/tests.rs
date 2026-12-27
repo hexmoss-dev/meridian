@@ -238,3 +238,97 @@ fn dropping_helper_closes_stdin_so_term_ignoring_child_exits() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+#[test]
+fn helper_rejects_control_bytes_and_leading_dash_in_user_and_cookie() {
+    let _running = meridian_loop::Loop::new().expect("a loop");
+    for (user, cookie) in [
+        ("alice\nbob", "c00k1e"),
+        ("alice\rbob", "c00k1e"),
+        ("alice\0bob", "c00k1e"),
+        ("-alice", "c00k1e"),
+        ("", "c00k1e"),
+        ("alice", "bad\ncookie"),
+        ("alice", "bad\rcookie"),
+        ("alice", "bad\0cookie"),
+        ("alice", ""),
+    ] {
+        let (client, _server) = UnixStream::pair().expect("socket pair");
+        let Err(err) = Helper::from_socket(client, user, cookie, |_| {}) else {
+            panic!("expected InvalidInput for ({user:?}, {cookie:?})");
+        };
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::InvalidInput,
+            "for ({user:?}, {cookie:?})"
+        );
+    }
+}
+
+#[test]
+fn helper_answer_does_not_inject_multiple_lines() {
+    use std::io::{BufRead, BufReader};
+
+    let mut running = meridian_loop::Loop::new().expect("a loop");
+    let (client, server) = UnixStream::pair().expect("socket pair");
+    let helper =
+        Helper::from_socket(client, "alice", "c00k1e", |_| {}).expect("socket helper starts");
+    helper.answer("first\nsecond");
+    helper.answer("one\rtwo");
+    helper.answer("nul\0byte");
+
+    let reader = std::thread::spawn(move || {
+        BufReader::new(server)
+            .lines()
+            .map(|line| line.expect("utf8 line"))
+            .collect::<Vec<_>>()
+    });
+    let done = Rc::new(Cell::new(false));
+    let mark = Rc::clone(&done);
+    let _timer = meridian_loop::after(std::time::Duration::from_millis(100), move || {
+        mark.set(true);
+    });
+    running.turn_until(|| done.get());
+    drop(helper);
+    let lines = reader.join().expect("reader finished");
+    assert_eq!(
+        lines,
+        vec!["alice".to_owned(), "c00k1e".to_owned()],
+        "multiline or control-char answers must never be written to the helper"
+    );
+}
+
+#[test]
+fn helper_caps_oversized_stdout_line() {
+    use std::io::Write as _;
+
+    let mut running = meridian_loop::Loop::new().expect("a loop");
+    let (client, mut server) = UnixStream::pair().expect("socket pair");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let told = Rc::clone(&heard);
+    let _helper = Helper::from_socket(client, "alice", "c00k1e", move |said| {
+        told.borrow_mut().push(said);
+    })
+    .expect("socket helper starts");
+
+    let writer = std::thread::spawn(move || {
+        let mut oversized = b"PAM_TEXT_INFO ".to_vec();
+        oversized.resize(8192 + 64, b'A');
+        oversized.push(b'\n');
+        let _ = server.write_all(&oversized);
+    });
+    running.turn_until(|| !heard.borrow().is_empty());
+    let _ = writer.join();
+    assert_eq!(
+        *heard.borrow(),
+        vec![Said::Done(false)],
+        "oversized helper stdout line must fail closed as Said::Done(false)"
+    );
+}
+
+#[test]
+fn helper_socket_peer_check_accepts_only_root() {
+    assert!(is_root_peer_uid(0));
+    assert!(!is_root_peer_uid(1000));
+    assert!(!is_root_peer_uid(u32::MAX));
+}

@@ -21,11 +21,14 @@ use std::{
 };
 
 use async_io::Async;
-use futures_util::{AsyncBufReadExt, AsyncWrite as _, StreamExt, io::BufReader};
+use futures_util::{AsyncBufRead, AsyncBufReadExt, AsyncWrite as _, io::BufReader};
 use meridian_keyring::sys::Locked;
 use rustix::process::{Pid, Signal};
 
 const SOCKET: &str = "/run/polkit/agent-helper.socket";
+// Polkit helper protocol lines carry short PAM prompts or status words; 8 KiB
+// bounds stdout buffering against unbounded output.
+const MAX_HELPER_LINE_BYTES: usize = 8192;
 const HELPER_PATHS: &[&str] = &[
     "/run/wrappers/bin/polkit-agent-helper-1",
     "/usr/libexec/polkit-agent-helper-1",
@@ -103,11 +106,87 @@ fn unescape(line: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn locked_line(text: &str) -> Locked {
+fn has_line_control(text: &str) -> bool {
+    text.bytes().any(|byte| matches!(byte, b'\n' | b'\r' | 0))
+}
+
+fn validate_user(user: &str) -> io::Result<()> {
+    if user.is_empty() || user.starts_with('-') || has_line_control(user) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid polkit helper user",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_cookie(cookie: &str) -> io::Result<()> {
+    if cookie.is_empty() || has_line_control(cookie) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid polkit helper cookie",
+        ));
+    }
+    Ok(())
+}
+
+fn try_locked_line(text: &str) -> io::Result<Locked> {
+    if has_line_control(text) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "helper line contains control bytes",
+        ));
+    }
     let mut line = Locked::new(text.len() + 1);
     line[..text.len()].copy_from_slice(text.as_bytes());
     line[text.len()] = b'\n';
-    line
+    Ok(line)
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return String::from_utf8(buf)
+                .map(Some)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+        }
+        if let Some(newline) = available.iter().position(|&byte| byte == b'\n') {
+            if buf.len().saturating_add(newline) > limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "helper line exceeds limit",
+                ));
+            }
+            buf.extend_from_slice(&available[..newline]);
+            reader.consume_unpin(newline + 1);
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return String::from_utf8(buf)
+                .map(Some)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+        }
+        let chunk_len = available.len();
+        if buf.len().saturating_add(chunk_len) > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "helper line exceeds limit",
+            ));
+        }
+        buf.extend_from_slice(available);
+        reader.consume_unpin(chunk_len);
+    }
 }
 
 struct HelperWriter {
@@ -240,6 +319,8 @@ impl Helper {
     /// Starts authenticating `user` for the request with `cookie`, calling
     /// `heard` with what the helper says until it is done.
     pub fn start(user: &str, cookie: &str, heard: impl Fn(Said) + 'static) -> io::Result<Self> {
+        validate_user(user)?;
+        validate_cookie(cookie)?;
         if let Some(connection) = connect() {
             Self::from_socket(connection, user, cookie, heard)
         } else {
@@ -254,6 +335,8 @@ impl Helper {
         cookie: &str,
         heard: impl Fn(Said) + 'static,
     ) -> io::Result<Self> {
+        validate_user(user)?;
+        validate_cookie(cookie)?;
         let output = connection.try_clone()?;
         let input = connection.try_clone()?;
         Self::converse(
@@ -271,6 +354,8 @@ impl Helper {
         cookie: &str,
         heard: impl Fn(Said) + 'static,
     ) -> io::Result<Self> {
+        validate_user(user)?;
+        validate_cookie(cookie)?;
         let mut command = Command::new(program);
         command
             .arg(user)
@@ -298,18 +383,22 @@ impl Helper {
         initial: &[&str],
         heard: impl Fn(Said) + 'static,
     ) -> io::Result<Self> {
-        let writer = HelperWriter::new(Async::new(std::fs::File::from(output))?);
+        let mut encoded = Vec::with_capacity(initial.len());
         for line in initial {
-            writer.send(locked_line(line));
+            encoded.push(try_locked_line(line)?);
         }
-        let mut lines = BufReader::new(Async::new(std::fs::File::from(input))?).lines();
+        let writer = HelperWriter::new(Async::new(std::fs::File::from(output))?);
+        for line in encoded {
+            writer.send(line);
+        }
+        let mut lines = BufReader::new(Async::new(std::fs::File::from(input))?);
         let over = Rc::new(Cell::new(false));
         let listening = Rc::clone(&over);
         let reader = meridian_loop::Task::start(async move {
             loop {
-                let said = match lines.next().await {
-                    Some(Ok(line)) => Said::parse(&line),
-                    None | Some(Err(_)) => Said::Done(false),
+                let said = match read_bounded_line(&mut lines, MAX_HELPER_LINE_BYTES).await {
+                    Ok(Some(line)) => Said::parse(&line),
+                    Ok(None) | Err(_) => Said::Done(false),
                 };
                 if listening.get() {
                     return;
@@ -330,11 +419,17 @@ impl Helper {
         })
     }
 
-    /// Answers what PAM asked.
-    pub fn answer(&self, text: &str) {
-        if let Some(writer) = &self.writer {
-            writer.send(locked_line(text));
-        }
+    /// Answers what PAM asked, returning `false` when `text` contains line
+    /// control bytes or the helper writer is gone.
+    pub fn answer(&self, text: &str) -> bool {
+        let Ok(line) = try_locked_line(text) else {
+            return false;
+        };
+        let Some(writer) = &self.writer else {
+            return false;
+        };
+        writer.send(line);
+        true
     }
 }
 
@@ -363,15 +458,36 @@ impl Drop for Helper {
     }
 }
 
+fn is_root_peer_uid(uid: u32) -> bool {
+    uid == 0
+}
+
 fn connect() -> Option<UnixStream> {
     if !Path::new(SOCKET).exists() {
         return None;
     }
-    UnixStream::connect(SOCKET)
+    let stream = UnixStream::connect(SOCKET)
         .inspect_err(|error| {
             tracing::warn!("cannot reach polkit's helper at {SOCKET}, running it instead: {error}");
         })
-        .ok()
+        .ok()?;
+    let cred = match rustix::net::sockopt::socket_peercred(&stream) {
+        Ok(cred) => cred,
+        Err(error) => {
+            tracing::warn!(
+                "cannot verify polkit helper peer at {SOCKET}, running helper instead: {error}"
+            );
+            return None;
+        }
+    };
+    if !is_root_peer_uid(cred.uid.as_raw()) {
+        tracing::warn!(
+            "polkit helper socket at {SOCKET} has non-root peer uid {}, running helper instead",
+            cred.uid.as_raw()
+        );
+        return None;
+    }
+    Some(stream)
 }
 
 fn helper_program() -> PathBuf {

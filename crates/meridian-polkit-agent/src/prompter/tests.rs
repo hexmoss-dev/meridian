@@ -50,3 +50,26 @@ fn queue_room_caps_each_sender_and_total_waiting() {
     }
     assert!(queue_room(&waiting, ":1.999").is_err());
 }
+
+#[test]
+fn callers_cache_respects_bound() {
+    let mut callers = Callers::default();
+    for idx in 0..256 {
+        let sender = format!(":1.{idx}");
+        callers.begin_lookup(&sender);
+        assert!(callers.finish_lookup(&sender, Some(true)));
+    }
+    callers.begin_lookup(":1.256");
+    assert!(callers.finish_lookup(":1.256", Some(true)));
+    assert_eq!(
+        callers.cached(":1.256"),
+        None,
+        "caller cache must stay capped at 256 entries"
+    );
+
+    callers.clear();
+    assert_eq!(callers.cached(":1.0"), None);
+    callers.begin_lookup(":1.256");
+    assert!(callers.finish_lookup(":1.256", Some(true)));
+    assert_eq!(callers.cached(":1.256"), Some(true));
+}
