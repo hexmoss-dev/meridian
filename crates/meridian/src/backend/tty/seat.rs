@@ -105,18 +105,25 @@ impl State {
         let Some(tty) = self.tty() else {
             return;
         };
-        let (plugged, unplugged) = tty.scan();
-        for output in &unplugged {
+        let outcome = tty.scan();
+        for output in &outcome.unplugged {
             self.output_unplugged(output);
         }
-        for output in &plugged {
+        for output in &outcome.plugged {
             self.output_plugged(output);
         }
-        if !plugged.is_empty() {
+        if !outcome.plugged.is_empty() {
             self.follow_hdr_levels();
             self.restore_ten_bit();
             self.restore_layout();
             self.lid_outputs_changed();
+        } else if outcome.driven_changed {
+            self.follow_hdr_levels();
+            self.restore_hdr();
+            self.publish_outputs();
+        }
+        if outcome.needs_frame {
+            self.queue_frame();
         }
     }
 

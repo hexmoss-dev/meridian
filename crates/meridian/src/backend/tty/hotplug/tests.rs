@@ -1,6 +1,10 @@
 use libdisplay_info::info::Info;
+use meridian_kms::drm::control::{Mode as DrmMode, ModeTypeFlags};
 
-use super::{connector_edid_or_caps_changed, takes_ten_bits};
+use super::{
+    DrivenRefreshPlan, connector_edid_or_caps_changed, driven_refresh_plan, takes_ten_bits,
+};
+use crate::outputs::{Mode, Output, PhysicalProperties, Subpixel};
 
 fn edid_13_with_cta(blocks: &[u8]) -> Vec<u8> {
     let mut edid = vec![0_u8; 256];
@@ -132,4 +136,100 @@ fn driven_connector_detects_edid_and_vrr_capability_changes() {
     assert!(!connector_edid_or_caps_changed(&make(10, 0), &make(10, 0)));
     assert!(connector_edid_or_caps_changed(&make(10, 0), &make(11, 0)));
     assert!(connector_edid_or_caps_changed(&make(10, 0), &make(10, 1)));
+}
+
+fn test_drm_mode(width: u16, height: u16, hz: u32, preferred: bool) -> DrmMode {
+    let clock = (u64::from(width) * u64::from(height) * u64::from(hz) / 1000) as u32;
+    let raw = drm_ffi::drm_mode_modeinfo {
+        clock,
+        hdisplay: width,
+        hsync_start: width,
+        hsync_end: width,
+        htotal: width,
+        hskew: 0,
+        vdisplay: height,
+        vsync_start: height,
+        vsync_end: height,
+        vtotal: height,
+        vscan: 0,
+        vrefresh: hz,
+        flags: 0,
+        type_: if preferred {
+            ModeTypeFlags::PREFERRED.bits()
+        } else {
+            0
+        },
+        name: [0; 32],
+    };
+    DrmMode::from(raw)
+}
+
+#[test]
+fn bad_link_selects_fallback_mode_when_configured_mode_was_pruned() {
+    let pruned_4k = test_drm_mode(3840, 2160, 144, false);
+    let fallback_1080_pref = test_drm_mode(1920, 1080, 60, true);
+    let fallback_720 = test_drm_mode(1280, 720, 60, false);
+
+    // Link went BAD and kernel pruned 4K@144: must fall back to preferred mode, force modeset,
+    // and rebuild the swapchain.
+    let plan = driven_refresh_plan(pruned_4k, &[fallback_720, fallback_1080_pref], true);
+    assert_eq!(
+        plan,
+        DrivenRefreshPlan {
+            preferred: Some(fallback_1080_pref),
+            fallback_mode: Some(fallback_1080_pref),
+            force_modeset: true,
+            rebuild_swapchain: true,
+        }
+    );
+
+    // Link went BAD while configured mode remained available: still forces modeset to retrain
+    // link-status to GOOD without replacing the mode or swapchain.
+    let kept = driven_refresh_plan(fallback_1080_pref, &[fallback_1080_pref], true);
+    assert_eq!(
+        kept,
+        DrivenRefreshPlan {
+            preferred: Some(fallback_1080_pref),
+            fallback_mode: None,
+            force_modeset: true,
+            rebuild_swapchain: false,
+        }
+    );
+
+    // Unchanged healthy link with configured mode still listed needs no fallback or modeset.
+    let steady = driven_refresh_plan(fallback_1080_pref, &[fallback_1080_pref], false);
+    assert_eq!(
+        steady,
+        DrivenRefreshPlan {
+            preferred: Some(fallback_1080_pref),
+            fallback_mode: None,
+            force_modeset: false,
+            rebuild_swapchain: false,
+        }
+    );
+}
+
+#[test]
+fn replace_modes_prunes_removed_modes_and_keeps_current_mode_coherent() {
+    let output = Output::new(
+        "DP-1".to_owned(),
+        PhysicalProperties {
+            size: (600, 340).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Test".to_owned(),
+            model: "Monitor".to_owned(),
+            serial_number: String::new(),
+        },
+    );
+    let mode_4k = Mode::from(test_drm_mode(3840, 2160, 144, true));
+    let mode_1080 = Mode::from(test_drm_mode(1920, 1080, 60, true));
+    output.add_mode(mode_4k);
+    output.add_mode(mode_1080);
+    output.set_preferred(mode_4k);
+    output.change_current_state(Some(mode_4k), None, None, None);
+
+    output.replace_modes(&[mode_1080], Some(mode_1080));
+    assert_eq!(output.modes(), vec![mode_1080]);
+    assert_eq!(output.preferred_mode(), Some(mode_1080));
+    assert_eq!(output.current_mode(), Some(mode_1080));
 }

@@ -1,6 +1,7 @@
 use super::{
     commit::{
-        crtc_color_resets, plane_rotation_reset, signal_needs_modeset, try_vrr_modeset_fallback,
+        connector_link_status_reset, crtc_color_resets, plane_rotation_reset, signal_needs_modeset,
+        try_vrr_modeset_fallback,
     },
     cursor::{
         CursorFit, FitResult, cursor_cache_matches, cursor_hold_active, cursor_in_bounds,
@@ -988,4 +989,26 @@ fn vrr_modeset_revert_records_rejected_target_on_permanent_failure() {
         transient.rejected, None,
         "transient modeset error must allow later retry"
     );
+}
+
+#[test]
+fn modeset_resets_mutable_link_status_to_good_and_skips_immutable() {
+    use meridian_kms::{
+        Prop, Props,
+        drm::control::{from_u32, property},
+    };
+
+    let make = |value, mutable| {
+        Props::from(vec![Prop {
+            name: "link-status".to_owned(),
+            handle: from_u32(7).expect("prop handle"),
+            value,
+            kind: property::ValueType::UnsignedRange(0, 1),
+            mutable,
+        }])
+    };
+    assert_eq!(connector_link_status_reset(&make(1, true)), Some(0));
+    assert_eq!(connector_link_status_reset(&make(0, true)), Some(0));
+    assert_eq!(connector_link_status_reset(&make(1, false)), None);
+    assert_eq!(connector_link_status_reset(&Props::from(Vec::new())), None);
 }
