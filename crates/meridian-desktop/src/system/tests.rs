@@ -98,7 +98,6 @@ fn find_binary_falls_back_to_installed_directory() {
         find_binary("meridian-missing-probe", dir.path().to_str().unwrap()),
         None
     );
-
     let first = dir.path().join("libexec");
     let second = dir.path().join("lib-meridian");
     fs::create_dir_all(&first).unwrap();
@@ -116,6 +115,35 @@ fn find_binary_falls_back_to_installed_directory() {
     fs::set_permissions(&first, fs::Permissions::from_mode(0o777)).unwrap();
     assert!(!is_trusted_dir(&first, euid));
     fs::set_permissions(&first, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let sibling = dir.path().join("sibling");
+    let primary = dir.path().join("primary-libexec");
+    let usr_lib = dir.path().join("usr-lib");
+    let usr_lib_meridian = dir.path().join("usr-lib-meridian");
+    for folder in [&sibling, &primary, &usr_lib, &usr_lib_meridian] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let dirs = [
+        sibling.as_path(),
+        primary.as_path(),
+        usr_lib.as_path(),
+        usr_lib_meridian.as_path(),
+    ];
+
+    let in_meridian = usr_lib_meridian.join("meridian-keyboard");
+    fs::write(&in_meridian, b"").unwrap();
+    assert_eq!(
+        find_binary_in("meridian-keyboard", &dirs),
+        Some(in_meridian)
+    );
+
+    let in_usr_lib = usr_lib.join("meridian-keyboard");
+    fs::write(&in_usr_lib, b"").unwrap();
+    assert_eq!(find_binary_in("meridian-keyboard", &dirs), Some(in_usr_lib));
+
+    let in_sibling = sibling.join("meridian-keyboard");
+    fs::write(&in_sibling, b"").unwrap();
+    assert_eq!(find_binary_in("meridian-keyboard", &dirs), Some(in_sibling));
 }
 
 #[expect(
