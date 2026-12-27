@@ -74,6 +74,12 @@ pub enum HeifError {
     Depth(u8),
     #[error("a number {0} bytes long")]
     FieldSize(usize),
+    #[error("too many boxes")]
+    TooManyBoxes,
+    #[error("too many items")]
+    TooManyItems,
+    #[error("too many properties")]
+    TooManyProperties,
     #[error("too many item extents")]
     TooManyExtents,
     #[error("multiple item extents with zero length size")]
@@ -167,11 +173,34 @@ impl File<'_> {
         } else if let Some(colours) = colours {
             colour::from_signalled(&mut picture, colours);
         }
+        self.apply_transforms(id, picture)
+    }
+
+    fn apply_transforms(&self, id: u32, mut picture: Picture) -> Result<Picture, HeifError> {
+        let mut count = 0_usize;
+        let mut turned_once = false;
+        let mut mirrored_once = false;
         for property in self.properties_of(id) {
+            count += 1;
+            if count > boxes::MAX_ITEM_PROPERTIES {
+                return Err(HeifError::TooManyProperties);
+            }
             picture = match property {
                 Property::Crop(crop) => cropped(picture, crop),
-                Property::Turn(quarters) => turned(picture, quarters),
-                Property::Mirror(top_to_bottom) => mirrored(picture, top_to_bottom),
+                Property::Turn(quarters) => {
+                    if turned_once {
+                        return Err(HeifError::TooManyProperties);
+                    }
+                    turned_once = true;
+                    turned(picture, quarters)
+                }
+                Property::Mirror(top_to_bottom) => {
+                    if mirrored_once {
+                        return Err(HeifError::TooManyProperties);
+                    }
+                    mirrored_once = true;
+                    mirrored(picture, top_to_bottom)
+                }
                 _ => picture,
             };
         }

@@ -11,6 +11,12 @@ pub(super) const BRANDS: &[&[u8; 4]] = &[
 /// Caps total `iloc` extents parsed across all items so crafted headers with
 /// zero-byte extent fields cannot amplify memory or CPU usage.
 const MAX_ILOC_EXTENTS: usize = 16_384;
+// Bounds container metadata tables so crafted headers cannot amplify CPU or memory.
+const MAX_BOXES: usize = 65_536;
+const MAX_ITEMS: usize = 16_384;
+const MAX_PROPERTIES: usize = 4_096;
+const MAX_ASSOCIATIONS: usize = 65_536;
+pub(super) const MAX_ITEM_PROPERTIES: usize = 64;
 
 #[derive(Clone, Copy)]
 pub(super) struct Bx<'a> {
@@ -21,6 +27,9 @@ pub(super) struct Bx<'a> {
 pub(super) fn boxes(mut data: &[u8]) -> Result<Vec<Bx<'_>>, HeifError> {
     let mut found = Vec::new();
     while !data.is_empty() {
+        if found.len() >= MAX_BOXES {
+            return Err(HeifError::TooManyBoxes);
+        }
         let mut reader = Reader::new(data);
         let size = u64::from(reader.u32()?);
         let kind = reader.fourcc()?;
@@ -228,6 +237,9 @@ impl<'a> File<'a> {
                 reader.u32()?
             };
             reader.u16()?;
+            if !self.kinds.contains_key(&id) && self.kinds.len() >= MAX_ITEMS {
+                return Err(HeifError::TooManyItems);
+            }
             self.kinds.insert(id, reader.fourcc()?);
         }
         Ok(())
@@ -251,7 +263,7 @@ impl<'a> File<'a> {
             reader.u32()?
         };
         let mut total_extents = 0_usize;
-        for _ in 0..count {
+        for seen in 0..count {
             let id = if version < 2 {
                 u32::from(reader.u16()?)
             } else {
@@ -268,6 +280,9 @@ impl<'a> File<'a> {
                 .checked_add(extent_count)
                 .filter(|&total| total <= MAX_ILOC_EXTENTS)
                 .ok_or(HeifError::TooManyExtents)?;
+            if usize::try_from(seen).ok().is_none_or(|n| n >= MAX_ITEMS) {
+                return Err(HeifError::TooManyItems);
+            }
             let mut extents = Vec::with_capacity(extent_count);
             for _ in 0..extent_count {
                 reader.number(index_size)?;
@@ -278,6 +293,9 @@ impl<'a> File<'a> {
             }
             // Items made of other items' bytes are no pictures read here.
             if method < 2 {
+                if !self.locations.contains_key(&id) && self.locations.len() >= MAX_ITEMS {
+                    return Err(HeifError::TooManyItems);
+                }
                 self.locations.insert(
                     id,
                     Location {
@@ -296,15 +314,31 @@ impl<'a> File<'a> {
             let mut reader = Reader::new(reference.body);
             let from = reader.id(version)?;
             let count = reader.u16()?;
+            if usize::from(count) > MAX_ITEMS {
+                return Err(HeifError::TooManyItems);
+            }
             let to = (0..count)
                 .map(|_| reader.id(version))
                 .collect::<Result<Vec<_>, _>>()?;
             match &reference.kind {
                 b"dimg" => {
+                    if !self.tiles.contains_key(&from) && self.tiles.len() >= MAX_ITEMS {
+                        return Err(HeifError::TooManyItems);
+                    }
                     self.tiles.insert(from, to);
                 }
-                b"auxl" => self.auxiliary.push((from, to)),
-                b"prem" => self.premultiplied.push((from, to)),
+                b"auxl" => {
+                    if self.auxiliary.len() >= MAX_ITEMS {
+                        return Err(HeifError::TooManyItems);
+                    }
+                    self.auxiliary.push((from, to));
+                }
+                b"prem" => {
+                    if self.premultiplied.len() >= MAX_ITEMS {
+                        return Err(HeifError::TooManyItems);
+                    }
+                    self.premultiplied.push((from, to));
+                }
                 _ => {}
             }
         }
@@ -313,34 +347,66 @@ impl<'a> File<'a> {
 
     fn read_properties(&mut self, body: &'a [u8]) -> Result<(), HeifError> {
         for found in boxes(body)? {
-            let mut reader = Reader::new(found.body);
             match &found.kind {
                 b"ipco" => {
                     for property in boxes(found.body)? {
+                        if self.properties.len() >= MAX_PROPERTIES {
+                            return Err(HeifError::TooManyProperties);
+                        }
                         self.properties.push(property_of(property)?);
                     }
                 }
-                b"ipma" => {
-                    let (version, flags) = reader.full()?;
-                    for _ in 0..reader.u32()? {
-                        let id = reader.id(version)?;
-                        let mut places = Vec::new();
-                        for _ in 0..reader.u8()? {
-                            let index = if flags & 1 == 0 {
-                                usize::from(reader.u8()? & 0x7F)
-                            } else {
-                                usize::from(reader.u16()? & 0x7FFF)
-                            };
-                            // Index 0 says no property.
-                            if let Some(place) = index.checked_sub(1) {
-                                places.push(place);
-                            }
-                        }
-                        self.associated.entry(id).or_default().extend(places);
-                    }
-                }
+                b"ipma" => self.read_associations(&mut Reader::new(found.body))?,
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    fn read_associations(&mut self, reader: &mut Reader<'a>) -> Result<(), HeifError> {
+        let (version, flags) = reader.full()?;
+        let entry_count = reader.u32()?;
+        if usize::try_from(entry_count)
+            .ok()
+            .is_none_or(|entries| entries > MAX_ITEMS)
+        {
+            return Err(HeifError::TooManyItems);
+        }
+        let mut total_associations: usize = self.associated.values().map(Vec::len).sum();
+        for _ in 0..entry_count {
+            let id = reader.id(version)?;
+            let assoc_count = usize::from(reader.u8()?);
+            let mut places = Vec::with_capacity(assoc_count.min(MAX_ITEM_PROPERTIES));
+            for _ in 0..assoc_count {
+                let index = if flags & 1 == 0 {
+                    usize::from(reader.u8()? & 0x7F)
+                } else {
+                    usize::from(reader.u16()? & 0x7FFF)
+                };
+                // Index 0 says no property.
+                if let Some(place) = index.checked_sub(1) {
+                    places.push(place);
+                }
+            }
+            if places.is_empty() {
+                continue;
+            }
+            total_associations = total_associations
+                .checked_add(places.len())
+                .filter(|&total| total <= MAX_ASSOCIATIONS)
+                .ok_or(HeifError::TooManyProperties)?;
+            if !self.associated.contains_key(&id) && self.associated.len() >= MAX_ITEMS {
+                return Err(HeifError::TooManyItems);
+            }
+            let entry = self.associated.entry(id).or_default();
+            if entry
+                .len()
+                .checked_add(places.len())
+                .is_none_or(|len| len > MAX_ITEM_PROPERTIES)
+            {
+                return Err(HeifError::TooManyProperties);
+            }
+            entry.extend(places);
         }
         Ok(())
     }

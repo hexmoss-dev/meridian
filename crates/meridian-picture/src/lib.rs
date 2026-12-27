@@ -90,6 +90,8 @@ pub enum LoadError {
     Handover(io::Error),
     #[error("{}", format_ended(*status, detail))]
     Ended { status: ExitStatus, detail: String },
+    #[error("picture loader timed out")]
+    TimedOut,
     #[error(
         "picture loader returned truncated or invalid image data ({width}x{height} pixels, {length} bytes)"
     )]
@@ -335,7 +337,37 @@ async fn written(path: &Path, arguments: &[String]) -> Result<Vec<u8>, LoadError
     .map_err(LoadError::Handover)
 }
 
+// 30 s covers software HEIF/JPEG XL decodes on low-power CPUs while preventing permanent Turn leaks.
+const LOADER_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn with_timeout<T>(
+    timeout: Duration,
+    future: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let mut future = std::pin::pin!(future);
+    let mut deadline = std::pin::pin!(async_io::Timer::after(timeout));
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Some(value));
+        }
+        if deadline.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(None);
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
 async fn run_loader(file: File, arguments: &[String]) -> Result<File, LoadError> {
+    run_loader_program(loader(), file, arguments, LOADER_TIMEOUT).await
+}
+
+async fn run_loader_program(
+    program: PathBuf,
+    file: File,
+    arguments: &[String],
+    timeout: Duration,
+) -> Result<File, LoadError> {
     // The pixels are written to memory and read once the loader is done:
     // through a pipe, a wallpaper's many megabytes take a wake of this
     // loop for every few kilobytes.
@@ -344,15 +376,20 @@ async fn run_loader(file: File, arguments: &[String]) -> Result<File, LoadError>
         .map_err(|error| LoadError::Handover(error.into()))?;
     let given = pixels.try_clone().map_err(LoadError::Handover)?;
     let _turn = Turn::taken().await;
-    let program = loader();
-    let output = async_process::Command::new(&program)
+    let child = async_process::Command::new(&program)
         .args(arguments)
         .stdin(std::process::Stdio::from(file))
         .stdout(std::process::Stdio::from(given))
         .stderr(async_process::Stdio::piped())
         .kill_on_drop(true)
-        .output()
+        .spawn()
+        .map_err(|error| LoadError::Loader {
+            program: program.clone(),
+            error,
+        })?;
+    let output = with_timeout(timeout, child.output())
         .await
+        .ok_or(LoadError::TimedOut)?
         .map_err(|error| LoadError::Loader { program, error })?;
     if !output.status.success() {
         let told = String::from_utf8_lossy(&output.stderr);

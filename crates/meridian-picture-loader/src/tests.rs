@@ -403,3 +403,14 @@ fn batch_worker_announces_ready_and_exits_after_idle_timeout() {
         "expected startup ready handshake in stdout"
     );
 }
+
+#[test]
+fn read_stdin_bounded_rejects_input_exceeding_limit() {
+    let exact = super::read_stdin_bounded(std::io::Cursor::new(vec![1_u8; 16]), 16)
+        .expect("input at exact limit succeeds");
+    assert_eq!(exact.len(), 16);
+
+    let err = super::read_stdin_bounded(std::io::Cursor::new(vec![1_u8; 17]), 16)
+        .expect_err("input exceeding limit must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}

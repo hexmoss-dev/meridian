@@ -13,6 +13,7 @@ include = ["src/**", "LICENSE-MIT", "LICENSE-APACHE", "README.md"]
 
 [dependencies]
 async-channel.workspace = true
+async-io.workspace = true
 async-process.workspace = true
 meridian-loop.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }

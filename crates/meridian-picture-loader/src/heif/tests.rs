@@ -251,3 +251,55 @@ fn blank_rejects_zero_and_overflowing_dimensions() {
         );
     }
 }
+
+#[test]
+fn iloc_rejects_excessive_zero_extent_items() {
+    let pitm = boxed(*b"pitm", &[0, 0, 0, 0, 0, 1]);
+    let item_count: u32 = 16_385;
+    // version=2, offset_size=0, length_size=0, base_size=0, index_size=0.
+    let mut iloc = vec![2, 0, 0, 0, 0, 0];
+    iloc.extend(item_count.to_be_bytes());
+    for id in 1..=item_count {
+        iloc.extend(id.to_be_bytes());
+        iloc.extend([0, 0, 0, 0, 0, 0]);
+    }
+    let meta = boxed(
+        *b"meta",
+        &[&[0, 0, 0, 0][..], &pitm, &boxed(*b"iloc", &iloc)].concat(),
+    );
+    assert!(
+        File::read(&meta).is_err(),
+        "version-2 iloc with >16384 zero-extent items must be rejected"
+    );
+}
+
+#[test]
+fn ipma_rejects_repeated_transform_properties_on_primary() {
+    let pitm = boxed(*b"pitm", &[0, 0, 0, 0, 0, 1]);
+    let irot = boxed(*b"irot", &[1]);
+    let ipco = boxed(*b"ipco", &irot);
+
+    // 65 associations to item 1 must fail at container parse time.
+    let mut many_ipma = vec![0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 65];
+    many_ipma.extend(std::iter::repeat_n(1_u8, 65));
+    let many_iprp = boxed(
+        *b"iprp",
+        &[ipco.clone(), boxed(*b"ipma", &many_ipma)].concat(),
+    );
+    let many_meta = boxed(*b"meta", &[&[0, 0, 0, 0][..], &pitm, &many_iprp].concat());
+    assert!(
+        File::read(&many_meta).is_err(),
+        "item with >64 property associations must be rejected"
+    );
+
+    // Even two irot transforms on one item must be rejected when applying transforms.
+    let dup_ipma = boxed(*b"ipma", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 2, 1, 1]);
+    let dup_iprp = boxed(*b"iprp", &[ipco, dup_ipma].concat());
+    let dup_meta = boxed(*b"meta", &[&[0, 0, 0, 0][..], &pitm, &dup_iprp].concat());
+    let file = File::read(&dup_meta).expect("two associations parse");
+    let picture = blank((2, 2)).expect("2x2 blank");
+    assert!(
+        file.apply_transforms(1, picture).is_err(),
+        "duplicate irot transform on primary must be rejected"
+    );
+}
