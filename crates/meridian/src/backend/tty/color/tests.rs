@@ -6,8 +6,9 @@ use meridian_kms::{
 };
 
 use super::{
-    FallbackScreen, adopt_hdr_signal, clear_ten_bit_and_hdr, connect_ten_bit_bpc_range,
-    listed_mode, set_hdr_signal, shade_signal, switch_hdr_state, with_ten_bit_bpc,
+    ColorState, FallbackScreen, adopt_hdr_signal, clear_ten_bit_and_hdr, connect_ten_bit_bpc_range,
+    listed_mode, reapply_color_state, set_hdr_signal, shade_signal, switch_hdr_state,
+    with_ten_bit_bpc,
 };
 use crate::{
     backend::{
@@ -318,4 +319,62 @@ fn set_hdr_tests_modeset_and_rolls_back_on_rejection() {
     assert_eq!(pair.1.colorspace, Some(9));
     assert!(pair.1.metadata.is_some());
     assert!(pair.1.lut.is_some());
+}
+
+#[test]
+fn reapply_preserves_active_hdr_when_connector_lost_metadata_on_resume() {
+    let info = signal::sample_hdr_info();
+    let crtc = crtc_with_lut();
+    let mut hdr = Some(ScreenHdr {
+        info,
+        peak: None,
+        on: true,
+        picture: 1.0,
+    });
+    let mut target = Target::SDR;
+    let mut wanted = Signal::default();
+
+    let target_changed = reapply_color_state(
+        &mut ColorState {
+            ten_bit: Some(true),
+            hdr: &mut hdr,
+            target: &mut target,
+            wanted: &mut wanted,
+            crtc: &crtc,
+            gamma: None,
+        },
+        false,
+        203.0,
+        f64::from(night_light::NEUTRAL),
+        |on| Some(if on { 9 } else { 0 }),
+    );
+
+    assert!(target_changed);
+    assert!(hdr.as_ref().expect("hdr kept").on);
+    assert_eq!(wanted.colorspace, Some(9));
+    assert!(wanted.metadata.is_some());
+    assert!(wanted.lut.is_some());
+    assert_ne!(target, Target::SDR);
+
+    // Without 10-bit capability, reapply drops HDR back to SDR and clears metadata.
+    let target_changed = reapply_color_state(
+        &mut ColorState {
+            ten_bit: Some(false),
+            hdr: &mut hdr,
+            target: &mut target,
+            wanted: &mut wanted,
+            crtc: &crtc,
+            gamma: None,
+        },
+        false,
+        203.0,
+        f64::from(night_light::NEUTRAL),
+        |on| Some(if on { 9 } else { 0 }),
+    );
+    assert!(target_changed);
+    assert!(!hdr.as_ref().expect("hdr kept").on);
+    assert_eq!(wanted.colorspace, Some(0));
+    assert_eq!(wanted.metadata, None);
+    assert_eq!(wanted.lut, None);
+    assert_eq!(target, Target::SDR);
 }

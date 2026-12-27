@@ -492,12 +492,17 @@ fn wake_reset_restores_configured_mode_and_gates_seamless_probe() {
     let t0 = Instant::now();
     assert!(policy.note_idle(t0));
 
+    let mut dark = true;
     let mut wanted = Signal {
         mode: Some(m30),
         ..Signal::default()
     };
-    reset_for_wake(&mut wanted, &mut policy);
+    reset_for_wake(&mut dark, &mut wanted, &mut policy);
 
+    assert!(
+        !dark,
+        "resync must clear dark so unlit outputs turn off again"
+    );
     assert_eq!(wanted.mode, Some(m120));
     assert!(!policy.probed());
     assert_eq!(policy.idle_remaining(t0), None);

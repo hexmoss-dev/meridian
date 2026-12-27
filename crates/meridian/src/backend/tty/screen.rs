@@ -612,13 +612,7 @@ impl Screen {
 
     /// What it is drawn in, with SDR white at `sdr_white`.
     pub fn retarget(&mut self, sdr_white: f64) {
-        let target = match self.hdr.as_ref().filter(|hdr| hdr.on) {
-            Some(hdr) => {
-                let (black, peak) = hdr.levels();
-                Target::of(Description::hdr(black, peak, sdr_white.min(peak)))
-            }
-            None => Target::SDR,
-        };
+        let target = target_for(self.hdr.as_ref(), sdr_white);
         if target != self.target {
             self.target = target;
             // What is drawn changes color without changing otherwise.
@@ -767,7 +761,7 @@ impl Screen {
         self.committed_cursor = CursorShown::Unknown;
         self.async_refused = false;
         self.vrr_rejected = None;
-        reset_for_wake(&mut self.wanted, &mut self.refresh_policy);
+        reset_for_wake(&mut self.dark, &mut self.wanted, &mut self.refresh_policy);
         self.grid.forget();
         if let Some(swapchain) = &mut self.swapchain {
             swapchain.released();
@@ -949,7 +943,18 @@ fn on_panel_area(
     turn.invert().transform_rect_in(area, &shown)
 }
 
-pub(super) fn reset_for_wake(wanted: &mut Signal, policy: &mut refresh::Policy) {
+pub(super) fn target_for(hdr: Option<&ScreenHdr>, sdr_white: f64) -> Target {
+    match hdr.filter(|state| state.on) {
+        Some(state) => {
+            let (black, peak) = state.levels();
+            Target::of(Description::hdr(black, peak, sdr_white.min(peak)))
+        }
+        None => Target::SDR,
+    }
+}
+
+pub(super) fn reset_for_wake(dark: &mut bool, wanted: &mut Signal, policy: &mut refresh::Policy) {
+    *dark = false;
     policy.invalidate_probe();
     wanted.mode = Some(policy.configured());
 }
