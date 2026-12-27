@@ -503,3 +503,53 @@ fn face_root_foreground_adapts_to_glass_polarity_and_stays_white_when_opaque() {
     ));
     assert!(meridian_toolkit::style::contrast_ratio(flipped.error.color, look::WHITE) >= 4.5);
 }
+
+#[test]
+fn corner_and_layout_buttons_expose_accessible_names() {
+    use meridian_toolkit::Role;
+
+    let mut driver = Driver::with_size(1280.0, 800.0, |sender| {
+        FaceProbe::new(&sender, Choices::default(), None, None)
+    });
+    assert!(driver.shows(&tr!("on-screen-keyboard")));
+    assert!(driver.shows(&tr!("power")));
+    assert!(driver.shows("English"));
+
+    driver.press_as(Role::Button, &tr!("power"));
+    assert!(driver.with(|probe| probe.face.menu == Some(("eDP-1".to_owned(), Menu::Power))));
+
+    driver.press_as(Role::Button, "English");
+    assert!(driver.with(|probe| probe.face.menu == Some(("eDP-1".to_owned(), Menu::Layouts))));
+}
+
+#[test]
+fn escape_on_another_output_closes_open_menu_and_consumes_press() {
+    let driver = Driver::with_size(1280.0, 800.0, |sender| {
+        FaceProbe::new(&sender, Choices::default(), None, Some(Menu::Power))
+    });
+    let leaked = driver.with(|probe| probe.face.menu.clone());
+    assert_eq!(leaked, Some(("eDP-1".to_owned(), Menu::Power)));
+
+    let mut probe = FaceProbe::new(
+        &driver.sender(),
+        Choices::default(),
+        None,
+        Some(Menu::Power),
+    );
+    let forwarded = probe.face.update(Said::Escape {
+        output: "HDMI-1".to_owned(),
+        pressed: true,
+    });
+    assert!(forwarded.is_none());
+    assert_eq!(probe.face.menu, None);
+
+    // Pressing Escape once the menu is already closed still forwards to caller.
+    let forwarded = probe.face.update(Said::Escape {
+        output: "HDMI-1".to_owned(),
+        pressed: true,
+    });
+    assert!(matches!(
+        forwarded,
+        Some(Said::Escape { pressed: true, .. })
+    ));
+}

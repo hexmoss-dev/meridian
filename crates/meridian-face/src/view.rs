@@ -203,6 +203,12 @@ impl Face {
         let typing = if self.layouts.names.len() > 1 && self.pin.is_none() {
             let shown = self.layouts.active.saturating_sub(1);
             let short = self.layouts.short.get(shown).map_or("", String::as_str);
+            let layout_name = self
+                .layouts
+                .names
+                .get(shown)
+                .cloned()
+                .unwrap_or_else(|| tr!("keyboard-layout"));
             let layout_radius = meridian_toolkit::style::control_radius(LAYOUT);
             let inner_size = LAYOUT - 2.0 * CAPSULE_ROOM;
             let face = overlay![
@@ -213,6 +219,7 @@ impl Face {
             .min_size(inner_size, inner_size)
             .radius_within(layout_radius, CAPSULE_ROOM)
             .bar_control(true, open == Some(Menu::Layouts))
+            .accessible_name(layout_name)
             .on_press(wrap(Said::Toggle {
                 output: output.name.clone(),
                 menu: Menu::Layouts,
@@ -444,12 +451,19 @@ impl Face {
         }
         if self.keys.available {
             buttons.push(
-                round("input-keyboard-symbolic", capsule_radius, false).on_press(wrap(Said::Keys)),
+                round(
+                    "input-keyboard-symbolic",
+                    tr!("on-screen-keyboard"),
+                    capsule_radius,
+                    false,
+                )
+                .on_press(wrap(Said::Keys)),
             );
         }
         buttons.push(
             round(
                 "system-shutdown-symbolic",
+                tr!("power"),
                 capsule_radius,
                 open == Some(Menu::Power),
             )
@@ -526,11 +540,12 @@ impl Face {
     }
 }
 
-fn round<M>(name: &str, capsule_radius: f32, open: bool) -> View<M> {
+fn round<M>(name: &str, accessible: String, capsule_radius: f32, open: bool) -> View<M> {
     overlay![icon(name, ICON).align(Align::Center, Align::Center)]
         .min_size(ROUND, ROUND)
         .radius_within(capsule_radius, CAPSULE_ROOM)
         .bar_control(true, open)
+        .accessible_name(accessible)
         .focusable(false)
         .align(Align::Start, Align::Center)
         .into()
