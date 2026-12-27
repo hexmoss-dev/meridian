@@ -63,6 +63,21 @@ pub enum Message {
     /// One slid out.
     Gone(u32),
     Pointed(u32, bool),
+    Touched(u32),
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Dwell {
+    hovered: bool,
+    dragging: bool,
+    answering: bool,
+    going: bool,
+}
+
+impl Dwell {
+    fn paused(self) -> bool {
+        self.hovered || self.dragging || self.answering || self.going
+    }
 }
 
 struct Showing {
@@ -77,6 +92,7 @@ struct Card {
     notice: Notice,
     stays: Option<Duration>,
     staying: Option<Timer>,
+    dwell: Dwell,
     going: Option<(f32, f32)>,
     copied: bool,
     answer: Option<String>,
@@ -100,7 +116,8 @@ impl Showing {
         if let Some(shown) = self.find(id) {
             shown.notice = notice;
             shown.stays = stays;
-            shown.staying = staying;
+            shown.dwell.going = false;
+            shown.staying = (!shown.dwell.paused()).then_some(staying).flatten();
             shown.going = None;
         } else {
             self.shown.insert(
@@ -109,6 +126,7 @@ impl Showing {
                     notice,
                     stays,
                     staying,
+                    dwell: Dwell::default(),
                     going: None,
                     copied: false,
                     answer: None,
@@ -140,6 +158,8 @@ impl Showing {
             return;
         }
         if let Some(shown) = self.find(id) {
+            shown.dwell.going = true;
+            shown.dwell.dragging = false;
             shown.staying = None;
             shown.going = Some((toward, vx));
         }
@@ -159,11 +179,16 @@ impl Showing {
                 if let Some(shown) = self.find(id) {
                     shown.copied = true;
                 }
+                self.reset_dwell(id);
             }
             notice::Event::Dragged(id, drag) => match drag.phase {
-                DragPhase::Began | DragPhase::Moved => self.dragged = Some((id, drag.dx)),
+                DragPhase::Began | DragPhase::Moved => {
+                    self.dragged = Some((id, drag.dx));
+                    self.set_dragging(id, true);
+                }
                 DragPhase::Ended | DragPhase::Refused => {
                     self.dragged = None;
+                    self.set_dragging(id, false);
                     if drag.phase == DragPhase::Ended && notice::thrown(drag.dx, drag.vx, WIDTH) {
                         notifications.calm(id);
                         notifications.expire(id);
@@ -177,12 +202,15 @@ impl Showing {
                         } else {
                             self.slide_out(id, toward, drag.vx);
                         }
+                    } else {
+                        self.reset_dwell(id);
                     }
                 }
             },
             notice::Event::Reply(id) => {
                 if let Some(shown) = self.find(id) {
                     shown.answer = Some(String::new());
+                    shown.dwell.answering = true;
                     shown.staying = None;
                 }
             }
@@ -202,14 +230,27 @@ impl Showing {
     }
 
     fn pointed(&mut self, id: u32, on: bool) {
+        if let Some(shown) = self.find(id) {
+            shown.dwell.hovered = on;
+        }
+        self.reset_dwell(id);
+    }
+
+    fn set_dragging(&mut self, id: u32, dragging: bool) {
+        if let Some(shown) = self.find(id) {
+            shown.dwell.dragging = dragging;
+            if dragging {
+                shown.staying = None;
+            }
+        }
+    }
+
+    fn reset_dwell(&mut self, id: u32) {
         let sender = self.sender.clone();
         let Some(shown) = self.find(id) else {
             return;
         };
-        if shown.going.is_some() || shown.answer.is_some() {
-            return;
-        }
-        shown.staying = if on {
+        shown.staying = if shown.dwell.paused() {
             None
         } else {
             shown
@@ -267,6 +308,10 @@ impl Component for Showing {
                 self.pointed(id, on);
                 return false;
             }
+            Message::Touched(id) => {
+                self.reset_dwell(id);
+                return false;
+            }
         }
         true
     }
@@ -291,12 +336,7 @@ impl Component for Showing {
                 answer: shown.answer.as_deref(),
                 ..Shown::default()
             };
-            let mut view = notice::view(&shown.notice, drawn, WIDTH, &heard)
-                .min_size(WIDTH, 0.0)
-                .max_width(WIDTH)
-                .on_hover(move |on| Message::Pointed(id, on))
-                .input_region()
-                .key(id);
+            let mut view = banner_card_view(&shown.notice, drawn, &heard);
             if let Some(spring) = banner_spring(dragged) {
                 view = view.animate(spring);
             }
@@ -328,6 +368,21 @@ impl Component for Showing {
             column(banners).spacing(SPACING).margin(ROOM),
         )]
     }
+}
+
+fn banner_card_view(
+    notice: &Notice,
+    drawn: Shown<'_>,
+    heard: &Rc<dyn Fn(notice::Event) -> Message>,
+) -> meridian_toolkit::View<Message> {
+    let id = notice.id;
+    notice::view(notice, drawn, WIDTH, heard)
+        .min_size(WIDTH, 0.0)
+        .max_width(WIDTH)
+        .on_hover(move |on| Message::Pointed(id, on))
+        .on_press_within(move |_, _| Message::Touched(id))
+        .input_region()
+        .key(id)
 }
 
 fn banner_dwell(stay: Stay) -> Option<Duration> {
