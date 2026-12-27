@@ -8,7 +8,7 @@ use std::{rc::Rc, time::Instant};
 pub(crate) use self::carry::Taken;
 use super::{
     Away, ContextMenuOpen, DOUBLE_CLICK, DOUBLE_TAP_REACH, Fingers, Frame, Held, LONG_PRESS, Lift,
-    NEAR, Press, TOOLTIP_BROWSING, TOOLTIP_WAIT, WindowAsk,
+    POINTER_NEAR, Press, TOOLTIP_BROWSING, TOOLTIP_WAIT, TOUCH_NEAR, WindowAsk,
     band::{band_at_edge, drag_at_edge},
     gestures::{cancel_press, ended, felt_touch, moved, set_share, touched},
     hit::{
@@ -17,6 +17,7 @@ use super::{
         takes_text_pointer,
     },
     hover::{Resting, left_tooltips, mark, pointed, pointed_with, rested, rested_long, resting_in},
+    near_for,
     scroll::{step_code_glides, stop_glides},
 };
 use crate::{
@@ -537,6 +538,26 @@ impl Fingers {
             })
             .or_else(|| super::lens::scrub_down(root, (x, y), touch))
             .or_else(|| gesture(root, by, (x, y), (at, now)))?;
+        let clicks = if matches!(held, Held::Touch { .. }) {
+            let reach = if by == Finger::Pointer {
+                POINTER_NEAR
+            } else {
+                DOUBLE_TAP_REACH
+            };
+            let count = self
+                .touch_clicks
+                .filter(|&(prev_target, when, (px, py), _)| {
+                    prev_target == target
+                        && at.saturating_duration_since(when) <= DOUBLE_CLICK
+                        && f32::hypot(x - px, y - py) <= reach
+                })
+                .map_or(1, |(_, _, _, prev)| (prev % 3) + 1);
+            self.touch_clicks = Some((target, at, (x, y), count));
+            count
+        } else {
+            self.touch_clicks = None;
+            1
+        };
         let mut press = Press {
             by,
             target,
@@ -548,6 +569,7 @@ impl Fingers {
             motion: crate::lens::LensMotion::new(x, at),
             felt: None,
             keys,
+            clicks,
             drag_fallback: None,
         };
         if matches!(press.held, Held::Touch { started: true, .. }) {
@@ -586,8 +608,15 @@ impl Fingers {
         if let Held::Lifted(turned_down, _) = &press.held {
             turned_down.set(true);
         }
+        if matches!(press.held, Held::Touch { dragging: true, .. }) {
+            self.touch_clicks = None;
+        }
         self.ask_of_window(root, &press, now);
-        self.double_tap(root, &press, at, told);
+        if self.double_tap(root, &press, at, told)
+            && let Held::Gesture { done, .. } = &mut press.held
+        {
+            *done = true;
+        }
         self.double_click(root, &press, at, told);
         let pace = self.motion_pace().spatial_pace();
         let pressed = ended(
@@ -629,7 +658,7 @@ impl Fingers {
             }
             let again = self.clicked.take().is_some_and(|(when, (x, y))| {
                 now.saturating_duration_since(when) <= DOUBLE_CLICK
-                    && f32::hypot(press.at.0 - x, press.at.1 - y) <= NEAR
+                    && f32::hypot(press.at.0 - x, press.at.1 - y) <= near_for(press.by)
             });
             if again {
                 self.asks.push(WindowAsk::Control(WindowControl::Maximize));
@@ -645,7 +674,7 @@ impl Fingers {
         press: &Press,
         at: Instant,
         told: &mut Vec<M>,
-    ) {
+    ) -> bool {
         let last = self.tapped.take();
         let alone = self.presses.iter().all(|other| other.by == Finger::Pointer);
         let tap = matches!(press.by, Finger::Touch(_))
@@ -658,13 +687,18 @@ impl Fingers {
                     ..
                 }
             )
-            && f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) <= NEAR
+            && f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) <= TOUCH_NEAR
             && at.saturating_duration_since(press.since) < LONG_PRESS;
-        let Some(tapped) = find(root, press.target, Frame::SURFACE)
-            .filter(|(node, frame)| tap && frame.covers_for(node, press.at, true))
-            .and_then(|(node, _)| node.handlers.get()?.double_tap.as_ref())
+        let Some((node, frame)) =
+            find(root, press.target, Frame::SURFACE).filter(|(node, frame)| {
+                tap && frame.covers_for(node, press.at, true)
+                    && node
+                        .handlers
+                        .get()
+                        .is_some_and(|h| h.double_tap.is_some() || h.double_tap_at.is_some())
+            })
         else {
-            return;
+            return false;
         };
         let again = last.is_some_and(|(target, lifted, (x, y))| {
             target == press.target
@@ -675,9 +709,19 @@ impl Fingers {
                 && f32::hypot(press.at.0 - x, press.at.1 - y) <= DOUBLE_TAP_REACH
         });
         if again {
-            told.push(tapped.clone());
+            if let Some(handlers) = node.handlers.get() {
+                if let Some(tapped) = &handlers.double_tap {
+                    told.push(tapped.clone());
+                }
+                if let Some(tapped_at) = &handlers.double_tap_at {
+                    let (lx, ly) = frame.local(press.at).unwrap_or((0.0, 0.0));
+                    told.push(tapped_at(lx, ly));
+                }
+            }
+            true
         } else {
             self.tapped = Some((press.target, at, press.at));
+            false
         }
     }
 
@@ -699,7 +743,8 @@ impl Fingers {
                 done: false,
                 ..
             }
-        ) && f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) <= NEAR;
+        ) && f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1)
+            <= POINTER_NEAR;
         let Some(clicked) = find(root, press.target, Frame::SURFACE)
             .filter(|(node, frame)| click && frame.covers(node, press.at))
             .and_then(|(node, _)| node.handlers.get()?.double_click.as_ref())
@@ -712,7 +757,7 @@ impl Fingers {
                     .since
                     .checked_duration_since(lifted)
                     .is_some_and(|between| between <= DOUBLE_CLICK)
-                && f32::hypot(press.at.0 - x, press.at.1 - y) <= NEAR
+                && f32::hypot(press.at.0 - x, press.at.1 - y) <= POINTER_NEAR
         });
         if again {
             told.push(clicked.clone());

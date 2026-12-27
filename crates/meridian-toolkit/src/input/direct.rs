@@ -5,7 +5,7 @@ use std::time::Instant;
 use meridian_canvas::NodeId;
 
 use super::{
-    DOUBLE_CLICK, Fingers, Frame, NEAR,
+    DOUBLE_CLICK, Fingers, Frame, POINTER_NEAR,
     hit::{deepest, find, occludes_pointer, unoccluded_deepest},
 };
 use crate::{
@@ -144,7 +144,7 @@ impl Fingers {
                     if prev_id == target
                         && prev_btn == button
                         && now.saturating_duration_since(prev_at) <= DOUBLE_CLICK
-                        && f32::hypot(at.0 - prev_pos.0, at.1 - prev_pos.1) <= NEAR =>
+                        && f32::hypot(at.0 - prev_pos.0, at.1 - prev_pos.1) <= POINTER_NEAR =>
                 {
                     (prev_clicks % 3) + 1
                 }

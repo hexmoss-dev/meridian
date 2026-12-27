@@ -100,6 +100,17 @@ pub trait WidgetInput: Widget {
         })
     }
 
+    /// Like [`WidgetInput::on_double_tap`], but passes the local `(x, y)`
+    /// coordinates of the second tap so callers can act around the tapped
+    /// point.
+    #[must_use]
+    fn on_double_tap_at(self, double_tap: impl Fn(f32, f32) -> Self::Message + 'static) -> Self {
+        self.with_view(move |mut view| {
+            view.handlers_mut().double_tap_at = Some(Rc::new(double_tap));
+            view
+        })
+    }
+
     /// Has the component told `message` when the pointer's first button
     /// clicks it twice in quick succession at the same place.
     #[must_use]

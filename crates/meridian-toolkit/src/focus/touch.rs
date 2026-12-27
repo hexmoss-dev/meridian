@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     haptics::Haptic,
-    input::{DOUBLE_CLICK, LONG_PRESS, NEAR, has_custom_touch_long_press},
+    input::{DOUBLE_CLICK, LONG_PRESS, TOUCH_NEAR, has_custom_touch_long_press},
     navigation::CAPSULE_ROOM,
     tree::Node,
     view::Finger,
@@ -521,7 +521,7 @@ impl Focus {
                 ref mut moved,
                 ..
             }) if f == finger => {
-                if f32::hypot(at.0 - from.0, at.1 - from.1) > NEAR {
+                if f32::hypot(at.0 - from.0, at.1 - from.1) > TOUCH_NEAR {
                     *moved = true;
                 }
                 let target_pt = (at.0 + grab_offset.0, at.1 + grab_offset.1);
@@ -536,7 +536,7 @@ impl Focus {
                 ..
             }) if f == finger => {
                 *cur = at;
-                if f32::hypot(at.0 - from.0, at.1 - from.1) > NEAR {
+                if f32::hypot(at.0 - from.0, at.1 - from.1) > TOUCH_NEAR {
                     self.touch.gesture = None;
                     self.touch.on_scroll();
                 }

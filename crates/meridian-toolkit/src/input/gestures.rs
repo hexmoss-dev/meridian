@@ -5,13 +5,13 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 use meridian_canvas::NodeId;
 
 use super::{
-    Away, Fingers, Frame, Held, Lift, NEAR, PINCH_STEP, Pinching, Press, Pressed, RECENT,
+    Away, Fingers, Frame, Held, Lift, PINCH_STEP, Pinching, Press, Pressed, RECENT, TOUCH_NEAR,
     band::{band, band_moved, banded},
     hit::{
         self, dragger, find, handle_under, handled, link_under, pinch_taker, pressable,
         rich_link_under, scrolled, takes_text_pointer, zoomed,
     },
-    latest_span,
+    latest_span, near_for,
     scroll::{fling, fling_code, rest, scroll_with, scrolls, speed},
 };
 use crate::{
@@ -69,7 +69,7 @@ fn touch_of<'a, M>(root: &'a Node<M>, press: &Press, phase: Phase) -> Option<(&'
         height: node.place.height,
         set_from: press.set_from,
         modifiers: press.keys,
-        clicks: 1,
+        clicks: press.clicks,
     };
     Some((node, touch))
 }
@@ -151,9 +151,10 @@ fn move_touch_or_scrub<M: Clone>(
 ) -> bool {
     let dx = (press.at.0 - press.from.0).abs();
     let dy = (press.at.1 - press.from.1).abs();
+    let near = near_for(press.by);
     if let Held::Touch { started, dragging } = press.held {
         if !started {
-            if dy > NEAR && dy > dx && scroll_with(root, press, at, now) {
+            if dy > near && dy > dx && scroll_with(root, press, at, now) {
                 return true;
             }
             if dx > 4.0 {
@@ -189,7 +190,7 @@ fn move_touch_or_scrub<M: Clone>(
                 ..
             }
         ) && matches!(press.by, Finger::Touch(_))
-            && dy > NEAR
+            && dy > TOUCH_NEAR
             && dy > dx
             && scroll_with(root, press, at, now)
         {
@@ -242,7 +243,7 @@ pub(super) fn moved<M: Clone + 'static>(
     if matches!(press.held, Held::InBarDrag { .. }) {
         return super::lens::move_in_bar_drag(root, press, told);
     }
-    let far = f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) > NEAR;
+    let far = f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) > near_for(press.by);
     if matches!(press.held, Held::Band { .. }) {
         band_moved(root, press, far, told);
         return None;
@@ -662,7 +663,8 @@ fn activate_gesture_release<M: Clone>(
     let Some((node, frame)) = find(root, press.target, Frame::SURFACE) else {
         return;
     };
-    let near = f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) <= NEAR;
+    let near =
+        f32::hypot(press.at.0 - press.from.0, press.at.1 - press.from.1) <= near_for(press.by);
     if let Shown::RichText(rich) = &node.shown
         && near
         && !(rich.spec.selectable && rich.selected_range().is_some())
@@ -783,7 +785,9 @@ impl Fingers {
         };
         let apart = pinching.apart();
         let middle = pinching.middle();
-        if apart < NEAR || (zoomed(root, middle).is_none() && pinch_taker(root, middle).is_none()) {
+        if apart < TOUCH_NEAR
+            || (zoomed(root, middle).is_none() && pinch_taker(root, middle).is_none())
+        {
             return false;
         }
         let other = other.by;

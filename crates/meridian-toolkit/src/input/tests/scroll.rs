@@ -452,9 +452,9 @@ fn a_view_following_the_pointer_is_told_where_it_is_until_it_leaves() {
 fn a_finger_moving_on_a_list_scrolls_it_and_presses_nothing() {
     let mut surface = Surface::new(list());
     surface.take(&down(50.0, 50.0));
-    surface.take(&moved(50.0, 40.0));
+    surface.take(&moved(50.0, 37.0));
     assert_eq!(offset(&surface), (0.0, false));
-    surface.take(&moved(50.0, 20.0));
+    surface.take(&moved(50.0, 17.0));
     assert_eq!(offset(&surface), (20.0, false));
     assert_eq!(surface.take(&UP), []);
     assert_eq!(offset(&surface), (20.0, false));
@@ -612,9 +612,9 @@ fn the_pointer_dragging_on_a_list_scrolls_nothing() {
 fn a_list_let_go_of_moving_flies_on_and_a_finger_stops_it() {
     let mut surface = Surface::new(list());
     surface.take(&down(50.0, 90.0));
-    surface.take(&moved(50.0, 80.0));
+    surface.take(&moved(50.0, 77.0));
     surface.now += std::time::Duration::from_millis(50);
-    surface.take(&moved(50.0, 30.0));
+    surface.take(&moved(50.0, 27.0));
     surface.take(&UP);
     // 50 pixels in 50 ms, slowing by 4 a second: 250 pixels on.
     let (flown, gliding) = offset(&surface);
@@ -642,9 +642,9 @@ fn touch_swipe_stops_at_lift_off_under_reduced_motion_and_keeps_physical_decay_a
         let mut surface = Surface::new(list());
         surface.fingers.set_pace(pace);
         surface.take(&down(50.0, 90.0));
-        surface.take(&moved(50.0, 80.0));
+        surface.take(&moved(50.0, 77.0));
         surface.now += std::time::Duration::from_millis(50);
-        surface.take(&moved(50.0, 30.0));
+        surface.take(&moved(50.0, 27.0));
         surface.take(&UP);
         let (at, gliding) = offset(&surface);
         assert!(
@@ -661,9 +661,9 @@ fn touch_swipe_stops_at_lift_off_under_reduced_motion_and_keeps_physical_decay_a
             reduced: false,
         });
         surface.take(&down(50.0, 90.0));
-        surface.take(&moved(50.0, 80.0));
+        surface.take(&moved(50.0, 77.0));
         surface.now += std::time::Duration::from_millis(50);
-        surface.take(&moved(50.0, 30.0));
+        surface.take(&moved(50.0, 27.0));
         surface.take(&UP);
         surface.now += std::time::Duration::from_millis(100);
         surface.take(&down(50.0, 50.0));
