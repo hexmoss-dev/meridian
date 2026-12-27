@@ -259,10 +259,12 @@ pub mod window_boxes {
     #[cfg(feature = "client")]
     pub mod client {
         use wayland_client;
+        use wayland_protocols::ext::foreign_toplevel_list::v1::client::*;
         use wayland_protocols_wlr::foreign_toplevel::v1::client::*;
 
         pub mod __interfaces {
             use wayland_client::backend as wayland_backend;
+            use wayland_protocols::ext::foreign_toplevel_list::v1::client::__interfaces::*;
             use wayland_protocols_wlr::foreign_toplevel::v1::client::__interfaces::*;
             wayland_scanner::generate_interfaces!("protocols/meridian-window-boxes-v1.xml");
         }
@@ -273,10 +275,12 @@ pub mod window_boxes {
 
     #[cfg(feature = "server")]
     pub mod server {
+        use wayland_protocols::ext::foreign_toplevel_list::v1::server::*;
         use wayland_protocols_wlr::foreign_toplevel::v1::server::*;
         use wayland_server;
 
         pub mod __interfaces {
+            use wayland_protocols::ext::foreign_toplevel_list::v1::server::__interfaces::*;
             use wayland_protocols_wlr::foreign_toplevel::v1::server::__interfaces::*;
             use wayland_server::backend as wayland_backend;
             wayland_scanner::generate_interfaces!("protocols/meridian-window-boxes-v1.xml");

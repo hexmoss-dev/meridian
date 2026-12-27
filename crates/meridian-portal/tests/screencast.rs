@@ -864,3 +864,98 @@ fn creating_more_than_max_sessions_fails_closed_until_one_closes() {
     let (code, _): (u32, Props) = msg.body().deserialize().expect("response code");
     assert_eq!(code, 0);
 }
+
+#[test]
+fn select_sources_with_invalid_cursor_mode_closes_session() {
+    let cast = Cast::start();
+    let path = cast.next("session");
+    let created = cast.portal.call(
+        "ScreenCast",
+        "CreateSession",
+        (
+            object_path(&cast.next("request")),
+            object_path(&path),
+            "org.example.App".to_owned(),
+            Props::new(),
+        ),
+    );
+    assert_eq!(response(&created).0, 0);
+    let closed = SignalLog::subscribe(
+        &cast.portal.connection,
+        Some(BACKEND),
+        "org.freedesktop.impl.portal.Session",
+        Some("Closed"),
+        Some(&path),
+    );
+    cast.portal.version("ScreenCast");
+
+    let selected = cast.portal.call(
+        "ScreenCast",
+        "SelectSources",
+        (
+            object_path(&cast.next("request")),
+            object_path(&path),
+            "org.example.App".to_owned(),
+            Props::from([("cursor_mode".to_owned(), value(3u32))]),
+        ),
+    );
+    let err = selected
+        .recv_timeout(meridian_testing::PATIENCE)
+        .expect("SelectSources answered")
+        .expect_err("invalid cursor_mode must be refused");
+    assert_eq!(
+        support::error_name(&err),
+        Some("org.freedesktop.DBus.Error.InvalidArgs"),
+        "expected InvalidArgs, got {err}"
+    );
+    wait_until("the session closed signal", || {
+        !closed.snapshot().is_empty()
+    });
+
+    let after = cast.portal.call(
+        "ScreenCast",
+        "SelectSources",
+        (
+            object_path(&cast.next("request")),
+            object_path(&path),
+            "org.example.App".to_owned(),
+            Props::new(),
+        ),
+    );
+    assert!(
+        after
+            .recv_timeout(meridian_testing::PATIENCE)
+            .expect("second SelectSources answered")
+            .is_err(),
+        "session must stay closed after invalid cursor_mode"
+    );
+}
+
+#[test]
+fn hidpi_window_screencast_reports_logical_size() {
+    let cast = Cast::start();
+    let mut randr = cast.portal.session.command("wlr-randr");
+    randr.args(["--output", "HEADLESS-1", "--scale", "2"]);
+    let output = cast.portal.session.run(randr);
+    assert!(output.status.success(), "{output:?}");
+    cast.settle();
+
+    let _red = cast.open("red", RED, (40, 40));
+    cast.settle();
+    let window = cast.portal.session.compositor().wait_window("red");
+    let (_sharing, streams) = cast.share(&[("types", value(2u32))]);
+    let [shared] = streams.as_slice() else {
+        panic!("one stream: {streams:?}");
+    };
+    assert_eq!(shared.size, (window.width, window.height));
+    let consumer = cast.consume(shared, Wants::default());
+    consumer.wait_frames(1);
+    let heard = consumer.heard();
+    assert_eq!(
+        heard.frames[0].size,
+        (
+            window.width.unsigned_abs() * 2,
+            window.height.unsigned_abs() * 2
+        )
+    );
+}

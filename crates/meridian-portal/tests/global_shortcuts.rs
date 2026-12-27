@@ -875,3 +875,48 @@ fn oversized_bind_shortcuts_batch_is_capped() {
         first_desc.len()
     );
 }
+
+#[test]
+fn list_shortcuts_before_bind_returns_persisted_app_shortcuts() {
+    let shortcuts = Shortcuts::start();
+    let first = shortcuts.create(APP);
+    let (code, _) = shortcuts.bind(
+        &first,
+        &[("mute", "Mute", "CTRL+ALT+m")],
+        Some(&["Tab", "space"]),
+    );
+    assert_eq!(code, 0);
+    shortcuts.close(&first);
+
+    let second = shortcuts.create(APP);
+    let reply = shortcuts.portal.call(
+        INTERFACE,
+        "ListShortcuts",
+        (
+            object_path(&shortcuts.path("request")),
+            object_path(&second),
+        ),
+    );
+    let (list_code, results) = response(&reply);
+    assert_eq!(list_code, 0);
+    let described: Described = results.get("shortcuts").and_then(get).unwrap_or_default();
+    assert_eq!(triggers(&described), pairs(&[("mute", "Ctrl+Alt+M")]));
+    assert_eq!(
+        described[0].1.get("description").and_then(get::<String>),
+        Some("Mute".to_owned())
+    );
+
+    let anon = shortcuts.create("");
+    let anon_reply = shortcuts.portal.call(
+        INTERFACE,
+        "ListShortcuts",
+        (object_path(&shortcuts.path("request")), object_path(&anon)),
+    );
+    let (anon_code, anon_results) = response(&anon_reply);
+    assert_eq!(anon_code, 0);
+    let anon_described: Described = anon_results
+        .get("shortcuts")
+        .and_then(get)
+        .unwrap_or_default();
+    assert_eq!(triggers(&anon_described), pairs(&[]));
+}

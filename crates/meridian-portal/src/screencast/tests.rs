@@ -1,5 +1,6 @@
 use super::{
     MAX_RESTORE_TARGETS, RestoreEntry, restore, restore_data, restore_targets, screen_title,
+    valid_stream_node,
 };
 use crate::portal::Properties;
 use zbus::zvariant::Value;
@@ -57,4 +58,11 @@ fn a_screen_goes_by_its_make_and_model_or_its_connector() {
     );
     assert_eq!(screen_title(" -  - HEADLESS-1", "HEADLESS-1"), "HEADLESS-1");
     assert_eq!(screen_title("", "eDP-1"), "eDP-1");
+}
+
+#[test]
+fn valid_stream_node_rejects_missing_and_any_ids() {
+    assert!(!valid_stream_node(None));
+    assert!(!valid_stream_node(Some(pipewire::constants::ID_ANY)));
+    assert!(valid_stream_node(Some(42)));
 }

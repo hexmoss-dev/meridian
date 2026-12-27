@@ -77,6 +77,10 @@ use crate::protocols::{
         meridian_shortcut_v1::{self, MeridianShortcutV1},
         meridian_shortcuts_v1::MeridianShortcutsV1,
     },
+    window_boxes::{
+        meridian_window_box_v1::{self, MeridianWindowBoxV1},
+        meridian_window_boxes_v1::MeridianWindowBoxesV1,
+    },
 };
 
 /// Where an output sits in the layout, in logical pixels.
@@ -104,10 +108,12 @@ pub struct Window {
     pub identifier: String,
     pub title: String,
     pub app_id: String,
+    pub logical_size: Option<(i32, i32)>,
 }
 
 struct Toplevel {
     handle: ExtForeignToplevelHandleV1,
+    window_box: Option<MeridianWindowBoxV1>,
     pending: Window,
     current: Window,
 }
@@ -119,6 +125,7 @@ const MAX_OFFER_MIMES: usize = 256;
 
 pub struct State {
     xdg_outputs: ZxdgOutputManagerV1,
+    window_boxes: Option<MeridianWindowBoxesV1>,
     outputs: Vec<Output>,
     toplevels: Vec<Toplevel>,
     pointing: bool,
@@ -194,6 +201,7 @@ impl Wayland {
             xdg_outputs: list
                 .bind(&handle, 2..=3, ())
                 .map_err(|_| Error::Missing("zxdg_output_manager_v1"))?,
+            window_boxes: list.bind(&handle, 7..=7, ()).ok(),
             outputs: Vec::new(),
             toplevels: Vec::new(),
             pointing: false,
@@ -292,6 +300,15 @@ impl Wayland {
             .iter()
             .find(|toplevel| toplevel.current.identifier == identifier)?;
         Some(manager.create_source(&toplevel.handle, &self.handle(), ()))
+    }
+
+    pub fn window_logical_size(&self, identifier: &str) -> Option<(i32, i32)> {
+        self.state
+            .borrow()
+            .toplevels
+            .iter()
+            .find(|toplevel| toplevel.current.identifier == identifier)
+            .and_then(|toplevel| toplevel.current.logical_size)
     }
 
     /// The seat's pointer, for following it over a source; none when the
@@ -624,12 +641,20 @@ impl Dispatch<ExtForeignToplevelListV1, ()> for State {
         _: &ExtForeignToplevelListV1,
         event: ext_foreign_toplevel_list_v1::Event,
         (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
+        conn: &Connection,
+        handle: &QueueHandle<Self>,
     ) {
         if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } = event {
+            let window_box = state
+                .window_boxes
+                .as_ref()
+                .map(|boxes| boxes.get_for_toplevel(&toplevel, handle, ()));
+            if window_box.is_some() {
+                let _ = conn.flush();
+            }
             state.toplevels.push(Toplevel {
                 handle: toplevel,
+                window_box,
                 pending: Window::default(),
                 current: Window::default(),
             });
@@ -639,6 +664,28 @@ impl Dispatch<ExtForeignToplevelListV1, ()> for State {
     wayland_client::event_created_child!(State, ExtForeignToplevelListV1, [
         ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
     ]);
+}
+
+impl Dispatch<MeridianWindowBoxV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        window_box: &MeridianWindowBoxV1,
+        event: meridian_window_box_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let meridian_window_box_v1::Event::ContentSize { width, height } = event
+            && let Some(toplevel) = state
+                .toplevels
+                .iter_mut()
+                .find(|toplevel| toplevel.window_box.as_ref() == Some(window_box))
+        {
+            let size = (width > 0 && height > 0).then_some((width, height));
+            toplevel.pending.logical_size = size;
+            toplevel.current.logical_size = size;
+        }
+    }
 }
 
 impl Dispatch<ExtForeignToplevelHandleV1, ()> for State {
@@ -660,7 +707,11 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for State {
         let toplevel = &mut state.toplevels[index];
         match event {
             ext_foreign_toplevel_handle_v1::Event::Closed => {
-                state.toplevels.remove(index).handle.destroy();
+                let closed = state.toplevels.remove(index);
+                if let Some(window_box) = closed.window_box {
+                    window_box.destroy();
+                }
+                closed.handle.destroy();
             }
             ext_foreign_toplevel_handle_v1::Event::Done => {
                 toplevel.current = toplevel.pending.clone();
@@ -714,3 +765,4 @@ wayland_client::delegate_noop!(State: MeridianInputCaptureV1);
 wayland_client::delegate_noop!(State: MeridianIdleInhibitV1);
 wayland_client::delegate_noop!(State: MeridianIdleInhibitorV1);
 wayland_client::delegate_noop!(State: ExtDataControlManagerV1);
+wayland_client::delegate_noop!(State: ignore MeridianWindowBoxesV1);

@@ -54,6 +54,8 @@ pub struct Target {
     pub subtitle: String,
     /// Where a monitor sits in the layout: x, y, width and height.
     pub area: Option<(i32, i32, i32, i32)>,
+    /// A window's logical content size in compositor coordinates.
+    pub logical_size: Option<(i32, i32)>,
 }
 
 /// A source being recorded for the session.
