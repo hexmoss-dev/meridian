@@ -79,7 +79,13 @@ impl EditQueue {
     }
 }
 
-async fn apply_edits(connection: &Connection, path: &str, edits: Vec<Edit>) {
+async fn apply_edits(
+    connection: &Connection,
+    sender: &meridian_toolkit::Sender<Shown>,
+    path: &str,
+    edits: Vec<Edit>,
+    joined: Option<Rc<Joined>>,
+) {
     let mut settings = saved(connection, path).await;
     if settings.is_empty() {
         return;
@@ -98,6 +104,16 @@ async fn apply_edits(connection: &Connection, path: &str, edits: Vec<Edit>) {
         .await
     {
         tracing::warn!("{CONNECTION}.Update failed: {error}");
+        sender.send(Shown::Toast(tr!(
+            "could-not-save-changes",
+            error = error.to_string()
+        )));
+        let restored = saved(connection, path).await;
+        sender.send(Shown::Details(Message::Read(
+            path.to_owned(),
+            Rc::new(restored),
+            joined,
+        )));
     }
 }
 
@@ -283,20 +299,20 @@ impl Details {
                 self.joined.clone_from(joined);
             }
             &Message::Autoconnect(_, on) => {
-                self.edit(move |settings| {
+                self.edit(sender, move |settings| {
                     put(settings, "connection", "autoconnect", owned(on));
                 });
             }
             &Message::Metered(_, metered) => {
                 // Metered, or left for NetworkManager to guess.
                 let metered = i32::from(metered);
-                self.edit(move |settings| {
+                self.edit(sender, move |settings| {
                     put(settings, "connection", "metered", owned(metered));
                 });
             }
             &Message::PrivateAddress(_, at) => {
                 if let Some(chosen) = PRIVATE_ADDRESSES.get(at) {
-                    self.edit(move |settings| {
+                    self.edit(sender, move |settings| {
                         put(
                             settings,
                             "802-11-wireless",
@@ -337,7 +353,11 @@ impl Details {
         self.shared.take().is_some()
     }
 
-    fn edit(&mut self, change: impl Fn(&mut Settings) + 'static) {
+    fn edit(
+        &mut self,
+        sender: &meridian_toolkit::Sender<Shown>,
+        change: impl Fn(&mut Settings) + 'static,
+    ) {
         if let Some(settings) = &mut self.settings {
             change(settings);
         }
@@ -345,11 +365,15 @@ impl Details {
             return;
         };
         let path = self.path.clone();
+        let sender = sender.clone();
+        let joined = self.joined.clone();
         EDITS.with(|queue| {
             queue.enqueue(path, Box::new(change), move |path, edits| {
                 let connection = connection.clone();
+                let sender = sender.clone();
+                let joined = joined.clone();
                 async move {
-                    apply_edits(&connection, &path, edits).await;
+                    apply_edits(&connection, &sender, &path, edits, joined).await;
                 }
             });
         });

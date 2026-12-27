@@ -128,7 +128,8 @@ fn save_entry_options_persists_mode_args_and_updates_subtitle() {
         source_entry.info.path(),
         StartupWindowMode::Hidden,
         "--start-minimized",
-    );
+    )
+    .expect("saved hidden options");
     let saved_path = user.join("chat.desktop");
     let saved = DesktopEntry::load("chat.desktop", &saved_path).expect("saved entry");
     assert_eq!(saved.startup_window_mode(), StartupWindowMode::Hidden);
@@ -139,13 +140,15 @@ fn save_entry_options_persists_mode_args_and_updates_subtitle() {
         "Starts hidden · Custom arguments · Notes to self"
     );
 
-    save_entry_options_in(&user, &name, &saved_path, StartupWindowMode::Minimized, "");
+    save_entry_options_in(&user, &name, &saved_path, StartupWindowMode::Minimized, "")
+        .expect("saved minimized options");
     let updated = DesktopEntry::load("chat.desktop", &saved_path).expect("updated entry");
     assert_eq!(updated.startup_window_mode(), StartupWindowMode::Minimized);
     assert_eq!(updated.launch_args(), None);
     assert_eq!(entry_subtitle(&updated), "Starts minimized · Notes to self");
 
-    save_entry_options_in(&user, &name, &saved_path, StartupWindowMode::Normal, "");
+    save_entry_options_in(&user, &name, &saved_path, StartupWindowMode::Normal, "")
+        .expect("saved normal options");
     let raw = std::fs::read_to_string(&saved_path).expect("raw desktop");
     assert!(!raw.contains("X-Meridian-Start-In-Background"));
     assert!(!raw.contains("X-Meridian-Launch-Args"));
@@ -197,4 +200,64 @@ fn first_show_after_preload_refreshes_autostart_without_clearing_entries() {
         driver.with(|h| h.refreshed_generation == Some(2))
     });
     assert!(app.shows("Notes"));
+}
+
+#[test]
+fn autostart_write_failure_emits_toast_and_reloads_entries() {
+    use std::cell::{Cell, RefCell};
+
+    struct ToastHarness {
+        page: Autostart,
+        ui: Ui,
+        toasts: Rc<RefCell<Vec<String>>>,
+        entries_seen: Rc<Cell<bool>>,
+    }
+
+    impl App for ToastHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            match &message {
+                Shown::Toast(text) => self.toasts.borrow_mut().push(text.clone()),
+                Shown::Autostart(Message::Entries(..)) => self.entries_seen.set(true),
+                _ => {}
+            }
+            self.page.update(&self.ui, &message);
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(self.page.view(&self.ui)))
+        }
+    }
+
+    let toasts = Rc::new(RefCell::new(Vec::new()));
+    let entries_seen = Rc::new(Cell::new(false));
+    let t = Rc::clone(&toasts);
+    let e = Rc::clone(&entries_seen);
+    let mut app = AppDriver::new(move |sender| {
+        let mut page = Autostart {
+            sender,
+            apps: AppCatalog::new(),
+            generation: 0,
+            loaded: true,
+            refresh_on_show: false,
+            entries: Vec::new(),
+            adding: None,
+            editing: None,
+        };
+        page.update_entries(|| Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")));
+        ToastHarness {
+            page,
+            ui: Ui::default(),
+            toasts: t,
+            entries_seen: e,
+        }
+    });
+    app.run_until("entries reloaded after failed write", |_| {
+        entries_seen.get()
+    });
+    assert_eq!(
+        toasts.borrow().as_slice(),
+        &[tr!("could-not-save-changes", error = "denied")]
+    );
 }

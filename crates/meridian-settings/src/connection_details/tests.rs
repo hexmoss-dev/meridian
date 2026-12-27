@@ -109,3 +109,92 @@ fn overlapping_connection_edits_preserve_all_changes() {
     );
     assert_eq!(store.max_in_flight.get(), 1);
 }
+
+#[test]
+fn apply_edits_update_failure_emits_toast_and_re_reads_saved_settings() {
+    use meridian_testing::{Bus, Reply, Service};
+    use meridian_toolkit::{App, Body, Context, Page, empty, testing::AppDriver};
+    use std::cell::{Cell, RefCell};
+
+    const CONN_PATH: &str = "/org/freedesktop/NetworkManager/Settings/1";
+    const CONN_XML: &str = r#"<node><interface name="org.freedesktop.NetworkManager.Settings.Connection">
+      <method name="GetSettings"><arg type="a{sa{sv}}" direction="out"/></method>
+      <method name="Update"><arg type="a{sa{sv}}" direction="in"/></method>
+    </interface></node>"#;
+
+    struct Sink {
+        toasts: Rc<RefCell<Vec<String>>>,
+        read_back: Rc<Cell<bool>>,
+    }
+    impl App for Sink {
+        type Message = Shown;
+        fn update(&mut self, message: Self::Message) {
+            match message {
+                Shown::Toast(text) => self.toasts.borrow_mut().push(text),
+                Shown::Details(Message::Read(path, settings, _))
+                    if path == CONN_PATH
+                        && settings
+                            .get("connection")
+                            .and_then(|section| get::<bool>(section, "autoconnect"))
+                            == Some(true) =>
+                {
+                    self.read_back.set(true);
+                }
+                _ => {}
+            }
+        }
+        fn body(&self, _: &Context) -> Body<Self::Message> {
+            Body::page(Page::new(empty()))
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = Bus::start(dir.path());
+    let mut initial = Settings::new();
+    put(&mut initial, "connection", "autoconnect", owned(true));
+    let _service = Service::builder(SERVICE)
+        .object(CONN_PATH, CONN_XML, move |call| {
+            match call.method.as_str() {
+                "GetSettings" => Ok(Reply::with((initial.clone(),))),
+                "Update" => Err((
+                    "org.freedesktop.NetworkManager.Settings.PermissionDenied".to_owned(),
+                    "denied".to_owned(),
+                )),
+                _ => Ok(Reply::empty()),
+            }
+        })
+        .start(bus.address());
+
+    let toasts = Rc::new(RefCell::new(Vec::new()));
+    let read_back = Rc::new(Cell::new(false));
+    let t = Rc::clone(&toasts);
+    let r = Rc::clone(&read_back);
+    let address = bus.address().to_owned();
+    let mut app = AppDriver::new(move |sender| {
+        meridian_loop::spawn(async move {
+            let connection = zbus::connection::Builder::address(address.as_str())
+                .expect("address")
+                .build()
+                .await
+                .expect("connected");
+            apply_edits(
+                &connection,
+                &sender,
+                CONN_PATH,
+                vec![Box::new(|settings| {
+                    put(settings, "connection", "autoconnect", owned(false));
+                })],
+                None,
+            )
+            .await;
+        });
+        Sink {
+            toasts: t,
+            read_back: r,
+        }
+    });
+
+    app.run_until("re-read after failed update", |_| read_back.get());
+    assert_eq!(toasts.borrow().len(), 1);
+    assert!(toasts.borrow()[0].starts_with("Could not save changes:"));
+}

@@ -311,7 +311,7 @@ impl Streaming {
             }
             Message::Connect(key) => {
                 self.details = None;
-                connect(key);
+                connect(&self.sender, key);
             }
             Message::ForgetPc(key) => {
                 if let Some(pc) = self.pc(key).cloned() {

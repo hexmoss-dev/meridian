@@ -10,6 +10,7 @@ use futures_util::{
     future::{join3, try_join},
 };
 use meridian_displays::client::Outputs;
+use meridian_locale::tr;
 use meridian_paired::{List, Machine};
 use meridian_toolkit::Sender;
 
@@ -131,17 +132,23 @@ pub(super) fn update_machine_async(
 ) {
     let told = sender.clone();
     meridian_loop::spawn(async move {
-        if let Ok((devices, pcs)) = meridian_loop::off_thread(move || {
+        if let Ok((failed, devices, pcs)) = meridian_loop::off_thread(move || {
+            let mut failed = false;
             if let Some(mut machine) = Machine::read(file) {
                 choose(&mut machine);
                 if let Err(error) = machine.keep() {
                     tracing::warn!("what was chosen for {} is not kept: {error}", machine.name);
+                    failed = true;
                 }
             }
-            read_machines_sync()
+            let (devices, pcs) = read_machines_sync();
+            (failed, devices, pcs)
         })
         .await
         {
+            if failed {
+                told.send(Shown::Toast(tr!("could-not-change-streaming")));
+            }
             told.send(Shown::Streaming(Message::Machines {
                 devices: devices.into(),
                 pcs: pcs.into(),
@@ -153,14 +160,20 @@ pub(super) fn update_machine_async(
 pub(super) fn forget_machine_async(sender: &Sender<Shown>, machine: Machine) {
     let told = sender.clone();
     meridian_loop::spawn(async move {
-        if let Ok((devices, pcs)) = meridian_loop::off_thread(move || {
+        if let Ok((failed, devices, pcs)) = meridian_loop::off_thread(move || {
+            let mut failed = false;
             if let Err(error) = machine.forget() {
                 tracing::warn!("cannot forget {}: {error}", machine.name);
+                failed = true;
             }
-            read_machines_sync()
+            let (devices, pcs) = read_machines_sync();
+            (failed, devices, pcs)
         })
         .await
         {
+            if failed {
+                told.send(Shown::Toast(tr!("could-not-change-streaming")));
+            }
             told.send(Shown::Streaming(Message::Machines {
                 devices: devices.into(),
                 pcs: pcs.into(),
@@ -358,28 +371,34 @@ pub(super) fn pair_with_pc_within(
     }))
 }
 
-pub(super) fn connect(key: &str) {
-    let key = key.to_owned();
+pub(super) fn connect(sender: &Sender<Shown>, key: &str) {
+    let (sender, key) = (sender.clone(), key.to_owned());
     meridian_loop::spawn(async move {
         let called = async {
-            let activated = (
-                "stream-connect",
-                vec![zbus::zvariant::Value::from(key.as_str())],
-                HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
-            );
-            meridian_loop::bus::session()
-                .await?
-                .call_method(
-                    Some(SHELL),
-                    SHELL_PATH,
-                    Some("org.gtk.Actions"),
-                    "Activate",
-                    &activated,
-                )
-                .await
+            let connection = meridian_loop::bus::session().await?;
+            connect_on(&connection, &key).await
         };
         if let Err(error) = called.await {
             tracing::warn!("the shell did not connect to {key}: {error}");
+            sender.send(Shown::Toast(tr!("the-stream-could-not-start")));
         }
     });
+}
+
+pub(super) async fn connect_on(connection: &zbus::Connection, key: &str) -> zbus::Result<()> {
+    let activated = (
+        "stream-connect",
+        vec![zbus::zvariant::Value::from(key)],
+        HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
+    );
+    connection
+        .call_method(
+            Some(SHELL),
+            SHELL_PATH,
+            Some("org.gtk.Actions"),
+            "Activate",
+            &activated,
+        )
+        .await?;
+    Ok(())
 }

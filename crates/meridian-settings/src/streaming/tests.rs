@@ -192,10 +192,73 @@ fn first_show_after_preload_refreshes_streaming_without_clearing_ui() {
     });
     assert!(app.shows("Desk Tablet"));
 }
-
 #[test]
 fn spaced_splits_at_character_midpoint_for_ascii_and_multibyte_text() {
     assert_eq!(spaced("123456"), "123 456");
     assert_eq!(spaced("абв"), "а бв");
     assert_eq!(spaced("привет"), "при вет");
+}
+
+#[test]
+fn streaming_connect_and_forget_failures_emit_toasts() {
+    struct Sink {
+        toasts: Rc<RefCell<Vec<String>>>,
+        machines_seen: Rc<std::cell::Cell<bool>>,
+    }
+    impl Component for Sink {
+        type Message = Shown;
+        fn update(&mut self, message: Shown) {
+            match message {
+                Shown::Toast(text) => self.toasts.borrow_mut().push(text),
+                Shown::Streaming(Message::Machines { .. }) => self.machines_seen.set(true),
+                _ => {}
+            }
+        }
+        fn view(&self, _: &meridian_toolkit::Context) -> Vec<Surface<Shown>> {
+            Vec::new()
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(dir.path());
+    let address = bus.address().to_owned();
+    let toasts = Rc::new(RefCell::new(Vec::new()));
+    let machines_seen = Rc::new(std::cell::Cell::new(false));
+    let t = Rc::clone(&toasts);
+    let m = Rc::clone(&machines_seen);
+    let mut driver = Driver::new(move |_| Sink {
+        toasts: t,
+        machines_seen: m,
+    });
+
+    // Forget on a non-existent machine file fails and emits toast.
+    let missing = Machine {
+        file: dir.path().join("missing.toml"),
+        name: "Missing".to_owned(),
+        address: String::new(),
+        size: Size::Automatic,
+        millihertz: None,
+        quality: Quality::Automatic,
+        qualities: None,
+    };
+    service::forget_machine_async(&driver.sender(), missing);
+    driver.run_until("forget completes", |_| machines_seen.get());
+    assert_eq!(
+        toasts.borrow().as_slice(),
+        &[tr!("could-not-change-streaming")]
+    );
+
+    // D-Bus Activate failure on isolated bus without shell owner returns Err.
+    let failed = Rc::new(std::cell::Cell::new(false));
+    let failed_flag = Rc::clone(&failed);
+    meridian_loop::spawn(async move {
+        let connection = zbus::connection::Builder::address(address.as_str())
+            .expect("address")
+            .build()
+            .await
+            .expect("connected");
+        assert!(service::connect_on(&connection, "device-1").await.is_err());
+        failed_flag.set(true);
+    });
+    driver.run_until("connect_on fails", |_| failed.get());
 }

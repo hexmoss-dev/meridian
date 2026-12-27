@@ -7,9 +7,9 @@ use meridian_applets::{
 use meridian_config::groups;
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, Answer, Paint, Secret, Steps, View, Widget, WidgetInput, WidgetLayout, WidgetLook,
-    card_list, color_chooser, combo_row, dialog, empty, entry, entry_row, files, hex, icon,
-    list_row, paint, parse_hex, sections, spin_row, style::DISABLED, switch_row,
+    Align, Answer, Paint, Secret, Sender, Steps, View, Widget, WidgetInput, WidgetLayout,
+    WidgetLook, card_list, color_chooser, combo_row, dialog, empty, entry, entry_row, files, hex,
+    icon, list_row, paint, parse_hex, sections, spin_row, style::DISABLED, switch_row,
 };
 
 use super::{
@@ -522,7 +522,7 @@ fn choice_setting_row(
     .into()
 }
 
-pub(super) fn copy_settings(from: &str, to: &str) {
+pub(super) fn copy_settings(sender: &Sender<Shown>, from: &str, to: &str) {
     let kept = applet_settings::kept(&config::get(), from);
     let secrets = kept.values().any(|value| {
         value
@@ -538,7 +538,7 @@ pub(super) fn copy_settings(from: &str, to: &str) {
     if !secrets {
         return;
     }
-    let (from, to) = (from.to_owned(), to.to_owned());
+    let (sender, from, to) = (sender.clone(), from.to_owned(), to.to_owned());
     meridian_loop::spawn(async move {
         let copied = async {
             for (key, secret) in meridian_applets::secrets::read(&from).await? {
@@ -547,10 +547,20 @@ pub(super) fn copy_settings(from: &str, to: &str) {
             }
             Ok::<(), meridian_services::secret::SecretError>(())
         };
-        if let Err(error) = copied.await {
-            tracing::warn!("the secrets of {from} were not copied to {to}: {error}");
-        }
+        report_secret_copy_result(&sender, &from, &to, copied.await);
     });
+}
+
+pub(super) fn report_secret_copy_result(
+    sender: &Sender<Shown>,
+    from: &str,
+    to: &str,
+    result: Result<(), meridian_services::secret::SecretError>,
+) {
+    if let Err(error) = result {
+        tracing::warn!("the secrets of {from} were not copied to {to}: {error}");
+        sender.send(Shown::Toast(tr!("the-keyring-did-not-do-it")));
+    }
 }
 
 fn applet_value(instance: &str, key: &str) -> Option<AppletValue> {

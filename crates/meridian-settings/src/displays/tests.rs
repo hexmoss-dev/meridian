@@ -159,7 +159,6 @@ fn adaptive_refresh_row_shows_only_for_displays_with_seamless_modes() {
     );
     assert!(displays.vrr_rows(&head, &change).is_empty());
 }
-
 #[test]
 fn watch_error_sends_disconnected_and_clears_pending_keep_state() {
     let (keep_watching, event) = handle_watch_dispatch(Err(meridian_displays::client::Error::Lost));
@@ -253,5 +252,43 @@ fn displays_page_uses_async_config_writer_not_sync_disk_io() {
     assert!(
         !source.contains(".primary()"),
         "displays.rs must not call blocking outputs.primary() on view/changed"
+    );
+}
+
+#[test]
+fn apply_error_emits_toast_just_like_rejection() {
+    use std::cell::RefCell;
+
+    struct ToastSink(Rc<RefCell<Vec<String>>>);
+    impl meridian_toolkit::App for ToastSink {
+        type Message = Shown;
+        fn update(&mut self, message: Self::Message) {
+            if let Shown::Toast(text) = message {
+                self.0.borrow_mut().push(text);
+            }
+        }
+        fn body(&self, _: &meridian_toolkit::Context) -> meridian_toolkit::Body<Self::Message> {
+            meridian_toolkit::Body::page(meridian_toolkit::Page::new(meridian_toolkit::empty()))
+        }
+    }
+
+    let toasts = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&toasts);
+    let mut app = meridian_toolkit::testing::AppDriver::new(move |_| ToastSink(captured));
+    let mut displays = Displays {
+        sender: app.sender(),
+        outputs: None,
+        primary: None,
+        arrangement: Arrangement::default(),
+        can_vary_refresh: HashMap::new(),
+        seamless_outputs: Rc::from([]),
+        keeping: None,
+        watch: None,
+    };
+    displays.handle_apply_result(Err("compositor refused"), None);
+    app.settle();
+    assert_eq!(
+        toasts.borrow().as_slice(),
+        &[tr!("the-displays-could-not-be-set")]
     );
 }

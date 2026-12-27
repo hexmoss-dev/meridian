@@ -779,6 +779,15 @@ impl Displays {
             return;
         };
         let applied = outputs.borrow_mut().apply(setups);
+        self.handle_apply_result(applied, previous);
+        self.changed();
+    }
+
+    fn handle_apply_result(
+        &mut self,
+        applied: Result<bool, impl std::fmt::Display>,
+        previous: Option<Vec<Setup>>,
+    ) {
         match applied {
             Ok(true) => {
                 if let Some(previous) = previous {
@@ -792,9 +801,11 @@ impl Displays {
                 }
             }
             Ok(false) => self.toast(tr!("the-displays-could-not-be-set")),
-            Err(error) => tracing::warn!("cannot set up displays: {error}"),
+            Err(error) => {
+                tracing::warn!("cannot set up displays: {error}");
+                self.toast(tr!("the-displays-could-not-be-set"));
+            }
         }
-        self.changed();
     }
 
     fn revert(&mut self) {
