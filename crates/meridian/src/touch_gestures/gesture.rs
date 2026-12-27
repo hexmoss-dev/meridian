@@ -12,6 +12,9 @@ use crate::{
 };
 
 pub(super) const BAND: f64 = 20.0;
+/// Side-edge strip for pulling out the on-screen keyboard so edge scrollbars
+/// are not held back by edge-pull detection.
+pub(super) const KEYS_EDGE_BAND: f64 = 12.0;
 /// Bottom bezel capture strip used while an Always-visible bottom dock is shown
 /// so touches and drags on dock icons are not intercepted.
 pub(super) const BEZEL_BAND: f64 = 8.0;

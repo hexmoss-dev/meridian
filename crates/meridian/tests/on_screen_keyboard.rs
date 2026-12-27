@@ -981,3 +981,51 @@ fn shrunk_docked_glass_keyboard_does_not_bleed_wallpaper_clear_color() {
         "shrunk docked glass keyboard bled clear color near top edge: {near_top:02x?}"
     );
 }
+
+#[test]
+fn side_edge_pull_uses_12px_band_and_excludes_top_bar_and_titlebar_height() {
+    let session = Session::start();
+    let _bar = session.open(
+        Solid::new("bar", 0x202020)
+            .size(SIZE.0, 32)
+            .layered(Layered {
+                anchor: Anchor::Top | Anchor::Left | Anchor::Right,
+                zone: 32,
+                ..Layered::default()
+            }),
+    );
+    let _keys = floating_keyboard(&session, Anchor::Bottom, 60);
+    session.settle();
+
+    // 16 px from the left edge is outside the 12 px OSK pull strip.
+    finger_across(&session, (16.0, 220.0), 400.0);
+    lift(&session);
+    session.settle();
+    assert!(
+        !shown(&session),
+        "touch at x=16 px must not trigger side-edge OSK pull"
+    );
+
+    // 16 px from the right edge is outside the 12 px OSK pull strip.
+    finger_across(&session, (f64::from(SIZE.0) - 16.0, 220.0), 400.0);
+    lift(&session);
+    session.settle();
+    assert!(
+        !shown(&session),
+        "touch 16 px inside right edge must not trigger side-edge OSK pull"
+    );
+
+    // Within 12 px horizontally, but inside top bar (32 px) + SSD titlebar (40 px) = 72 px.
+    finger_across(&session, (4.0, 60.0), 400.0);
+    lift(&session);
+    session.settle();
+    assert!(
+        !shown(&session),
+        "touch inside top bar + titlebar Y range must not trigger side-edge OSK pull"
+    );
+
+    // Within 12 px horizontally and below top bar + titlebar opens the OSK.
+    finger_across(&session, (4.0, 120.0), 400.0);
+    lift(&session);
+    wait_until(|| shown(&session), "OSK pulled in below excluded top band");
+}

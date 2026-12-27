@@ -1,4 +1,4 @@
-use super::*;
+use super::{gesture::KEYS_EDGE_BAND, *};
 use crate::geometry::Rectangle;
 
 #[test]
@@ -49,6 +49,30 @@ fn a_finger_on_a_side_goes_away_from_it_across() {
         away_from(Edge::Left, (105.0, 300.0).into(), (145.0, 290.0).into()),
         (40.0, -10.0)
     );
+    assert!(on_edge_within(
+        area,
+        Edge::Left,
+        (111.0, 300.0).into(),
+        KEYS_EDGE_BAND
+    ));
+    assert!(!on_edge_within(
+        area,
+        Edge::Left,
+        (113.0, 300.0).into(),
+        KEYS_EDGE_BAND
+    ));
+    assert!(on_edge_within(
+        area,
+        Edge::Right,
+        (889.0, 300.0).into(),
+        KEYS_EDGE_BAND
+    ));
+    assert!(!on_edge_within(
+        area,
+        Edge::Right,
+        (887.0, 300.0).into(),
+        KEYS_EDGE_BAND
+    ));
 }
 
 #[test]
