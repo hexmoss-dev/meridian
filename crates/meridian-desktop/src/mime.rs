@@ -494,56 +494,78 @@ fn read_pairs(path: &Path, separator: char) -> Vec<(String, String)> {
         .collect()
 }
 
-fn glob_match(pattern: &str, name: &str) -> bool {
-    fn matches(pattern: &[char], name: &[char]) -> bool {
-        let Some((&first, rest)) = pattern.split_first() else {
-            return name.is_empty();
-        };
-        match first {
-            '*' => (0..=name.len()).any(|skipped| matches(rest, &name[skipped..])),
-            '?' => !name.is_empty() && matches(rest, &name[1..]),
-            '[' => {
-                let Some(close) = rest
-                    .iter()
-                    .skip(1)
-                    .position(|&char| char == ']')
-                    .map(|at| at + 1)
-                else {
-                    return name.first() == Some(&'[') && matches(rest, &name[1..]);
-                };
-                let Some(&char) = name.first() else {
-                    return false;
-                };
-                let set = &rest[..close];
-                let (negated, set) = match set.split_first() {
-                    Some(('!' | '^', set)) => (true, set),
-                    _ => (false, set),
-                };
-                let mut found = false;
-                let mut at = 0;
-                while at < set.len() {
-                    if at + 2 < set.len() && set[at + 1] == '-' {
-                        found |= (set[at]..=set[at + 2]).contains(&char);
-                        at += 3;
-                    } else {
-                        found |= set[at] == char;
-                        at += 1;
-                    }
-                }
-                found != negated && matches(&rest[close + 1..], &name[1..])
-            }
-            literal => name.first() == Some(&literal) && matches(rest, &name[1..]),
+fn match_char_class(rest: &[char], target: char) -> Option<(bool, usize)> {
+    let close = rest
+        .iter()
+        .skip(1)
+        .position(|&ch| ch == ']')
+        .map(|at| at + 1)?;
+    let set = &rest[..close];
+    let (negated, set) = match set.split_first() {
+        Some(('!' | '^', set)) => (true, set),
+        _ => (false, set),
+    };
+    let mut found = false;
+    let mut at = 0;
+    while at < set.len() {
+        if at + 2 < set.len() && set[at + 1] == '-' {
+            found |= (set[at]..=set[at + 2]).contains(&target);
+            at += 3;
+        } else {
+            found |= set[at] == target;
+            at += 1;
         }
     }
+    Some((found != negated, close + 1))
+}
+
+fn glob_match(pattern: &str, name: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let name: Vec<char> = name.chars().collect();
     // The usual pattern, `*.ext`, without trying every place a star can end.
     if let Some(suffix) = pattern.strip_prefix(&['*'])
-        && !suffix.iter().any(|char| matches!(char, '*' | '?' | '['))
+        && !suffix.iter().any(|ch| matches!(ch, '*' | '?' | '['))
     {
         return name.ends_with(suffix);
     }
-    matches(&pattern, &name)
+
+    let (mut pat_idx, mut name_idx) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while name_idx < name.len() {
+        if let Some(&token) = pattern.get(pat_idx) {
+            if token == '*' {
+                pat_idx += 1;
+                star = Some((pat_idx, name_idx));
+                continue;
+            }
+            let matched = match token {
+                '?' => Some(1),
+                '[' => match match_char_class(&pattern[pat_idx + 1..], name[name_idx]) {
+                    Some((true, consumed)) => Some(1 + consumed),
+                    Some((false, _)) => None,
+                    None => (name[name_idx] == '[').then_some(1),
+                },
+                literal => (name[name_idx] == literal).then_some(1),
+            };
+            if let Some(step) = matched {
+                pat_idx += step;
+                name_idx += 1;
+                continue;
+            }
+        }
+        if let Some((star_pat, star_name)) = star {
+            let next_name = star_name + 1;
+            star = Some((star_pat, next_name));
+            pat_idx = star_pat;
+            name_idx = next_name;
+        } else {
+            return false;
+        }
+    }
+    while pattern.get(pat_idx) == Some(&'*') {
+        pat_idx += 1;
+    }
+    pat_idx == pattern.len()
 }
 
 impl Rule {
@@ -614,19 +636,23 @@ fn parse_magic(bytes: &[u8]) -> Vec<Magic> {
     sections
 }
 
+// Shared-mime-info rules nest a few levels deep; 64 bounds tree construction and matching.
+const MAX_MAGIC_DEPTH: usize = 64;
+
 fn nest(lines: Vec<(usize, Rule)>) -> Vec<Rule> {
-    fn place(level: &mut Vec<Rule>, indent: usize, rule: Rule) {
-        if indent > 0
-            && let Some(last) = level.last_mut()
-        {
-            place(&mut last.children, indent - 1, rule);
-            return;
+    let mut roots: Vec<Rule> = Vec::new();
+    for (indent, rule) in lines {
+        if indent >= MAX_MAGIC_DEPTH {
+            continue;
+        }
+        let mut level = &mut roots;
+        for _ in 0..indent {
+            let Some(last) = level.len().checked_sub(1) else {
+                break;
+            };
+            level = &mut level[last].children;
         }
         level.push(rule);
-    }
-    let mut roots = Vec::new();
-    for (indent, rule) in lines {
-        place(&mut roots, indent, rule);
     }
     roots
 }

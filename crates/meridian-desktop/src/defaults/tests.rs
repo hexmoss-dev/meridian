@@ -136,3 +136,16 @@ fn set_default_in_propagates_read_error_without_clobbering() {
     );
     assert_eq!(fs::read_to_string(&list).unwrap(), original);
 }
+
+#[test]
+fn set_default_preserves_existing_file_on_non_not_found_read_error() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("mimeapps.list");
+    let invalid = b"[Default Applications]\n\xff\xfe\n";
+    fs::write(&user, invalid).unwrap();
+
+    let err = set_default_in(&user, &["text/plain"], "notes.desktop")
+        .expect_err("non-NotFound read error must propagate");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&user).unwrap(), invalid);
+}
