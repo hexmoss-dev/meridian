@@ -23,3 +23,9 @@ fn taken_crtcs_are_left_out_and_more_connectors_than_crtcs_leave_some_unpaired()
     assert_eq!(pair(&[0b11, 0b11], &[None, None], 0b01), [(0, 1)]);
     assert_eq!(pair(&[0b1, 0b1, 0b1], &[None, None, None], 0).len(), 1);
 }
+
+#[test]
+fn pair_handles_shorter_current_slice_without_panicking() {
+    assert_eq!(pair(&[0b01, 0b10], &[Some(0)], 0), [(0, 0), (1, 1)]);
+    assert_eq!(pair(&[0b11, 0b01], &[], 0), [(0, 1), (1, 0)]);
+}

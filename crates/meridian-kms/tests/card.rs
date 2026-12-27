@@ -335,3 +335,14 @@ fn device_with_explicit_import_fd_imports_framebuffers() {
         .expect("framebuffer via explicit import fd");
     assert!(device.card().get_framebuffer(fb.handle()).is_ok());
 }
+
+#[test]
+fn device_new_ensures_nonblocking_card_fd_for_flips() {
+    let (device, _) = device();
+    let flags = rustix::fs::fcntl_getfl(device.card().as_fd()).expect("fcntl getfl");
+    assert!(
+        flags.contains(rustix::fs::OFlags::NONBLOCK),
+        "Device::new must ensure O_NONBLOCK so flips() cannot block the compositor loop"
+    );
+    assert_eq!(device.flips().expect("non-blocking flips"), Vec::new());
+}
