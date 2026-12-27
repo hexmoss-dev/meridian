@@ -127,3 +127,30 @@ fn mirroring_handles_large_dimensions_without_area_overflow() {
     assert!(mirror(&mut setups));
     assert_eq!((setups[0].width, setups[0].height), (60_000, 60_000));
 }
+
+#[test]
+fn invalid_scale_and_extreme_positions_do_not_overflow_or_panic() {
+    for bad_scale in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+        let mut setup = Setup::of(&wide());
+        setup.scale = bad_scale;
+        assert_eq!(setup.logical_width(), 2560);
+        assert_eq!(setup.logical_height(), 1440);
+    }
+
+    let mut setups = vec![Setup::of(&wide()), Setup::of(&office(i32::MAX))];
+    let before = setups[1].clone();
+    setups[1].scale = 2.0;
+    let after = setups[1].clone();
+    keep_touching(&mut setups, &before, &after);
+
+    let mut off = office(0);
+    off.enabled = false;
+    let mut turn_setups = vec![Setup::of(&office(i32::MAX)), Setup::of(&off)];
+    turn_on(&mut turn_setups, 1);
+    assert_eq!(turn_setups[1].x, i32::MAX);
+
+    let mut join_setups = vec![Setup::of(&wide()), Setup::of(&office(0))];
+    join_setups[0].width = i32::MAX;
+    join(&mut join_setups);
+    assert_eq!(join_setups[1].x, i32::MAX);
+}

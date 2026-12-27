@@ -107,6 +107,14 @@ pub struct Setup {
     pub ten_bit: bool,
 }
 
+fn valid_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
 impl Setup {
     /// The display as it is.
     pub fn of(head: &Head) -> Self {
@@ -134,7 +142,7 @@ impl Setup {
         } else {
             self.height
         };
-        (f64::from(width) / self.scale).round() as i32
+        (f64::from(width) / valid_scale(self.scale)).round() as i32
     }
 
     /// The height it takes in the layout.
@@ -144,7 +152,7 @@ impl Setup {
         } else {
             self.width
         };
-        (f64::from(height) / self.scale).round() as i32
+        (f64::from(height) / valid_scale(self.scale)).round() as i32
     }
 
     /// The size it is set to, keeping the refresh rate where the display has
@@ -192,24 +200,24 @@ pub fn keep_touching(setups: &mut [Setup], before: &Setup, after: &Setup) {
     if !before.enabled {
         return;
     }
-    let right = before.x + before.logical_width();
-    let bottom = before.y + before.logical_height();
+    let right = before.x.saturating_add(before.logical_width());
+    let bottom = before.y.saturating_add(before.logical_height());
     let (width, height) = if after.enabled {
         (after.logical_width(), after.logical_height())
     } else {
         (0, 0)
     };
-    let width_change = width - before.logical_width();
-    let height_change = height - before.logical_height();
+    let width_change = width.saturating_sub(before.logical_width());
+    let height_change = height.saturating_sub(before.logical_height());
     for other in setups
         .iter_mut()
         .filter(|other| other.head.name != before.head.name && other.enabled)
     {
         if other.x >= right {
-            other.x += width_change;
+            other.x = other.x.saturating_add(width_change);
         }
         if other.y >= bottom {
-            other.y += height_change;
+            other.y = other.y.saturating_add(height_change);
         }
     }
 }
@@ -221,7 +229,7 @@ pub fn turn_on(setups: &mut [Setup], index: usize) {
         .iter()
         .enumerate()
         .filter(|&(other, setup)| other != index && setup.enabled)
-        .map(|(_, setup)| setup.x + setup.logical_width())
+        .map(|(_, setup)| setup.x.saturating_add(setup.logical_width()))
         .max()
         .unwrap_or(0)
         .max(0);
@@ -323,11 +331,11 @@ pub fn mirror(setups: &mut [Setup]) -> bool {
 pub fn join(setups: &mut [Setup]) {
     let mut enabled: Vec<&mut Setup> = setups.iter_mut().filter(|setup| setup.enabled).collect();
     enabled.sort_by_key(|setup| setup.x);
-    let mut x = 0;
+    let mut x = 0_i32;
     for setup in enabled {
         setup.x = x;
         setup.y = 0;
-        x += setup.logical_width();
+        x = x.saturating_add(setup.logical_width());
     }
 }
 
