@@ -1,32 +1,44 @@
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::{Rc, Weak},
+    time::Duration,
+};
 
+use meridian_motion::Spring;
 use meridian_style::Tier;
 use meridian_text::Font;
 
-use super::{AudioTrackInfo, QualityInfo, SubtitleTrackInfo, VideoEvent, VideoState};
+use super::{
+    AudioTrackInfo, QualityInfo, SubtitleTrackInfo, VideoEvent, VideoPlayerInner, VideoState,
+};
 use crate::{
     MenuItem, Side, View,
+    access::Role,
     button::{button, icon_button},
     controls::slider,
     i18n::tr,
     menu::menu,
     view::{
-        Align, Insets, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, first_fitting,
-        label, spinner,
+        Align, Insets, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, WidgetMotion,
+        first_fitting, icon, label, spinner,
     },
 };
 
 const SEEK_BAR_MIN_WIDTH: f32 = 120.0;
 const SEEK_BAR_NARROW_MIN_WIDTH: f32 = 72.0;
 const VOLUME_SLIDER_WIDTH: f32 = 64.0;
+const CENTER_PLAY_SIZE: f32 = 56.0;
+const CENTER_PLAY_ICON: f32 = 28.0;
 const SPEED_PRESETS: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 pub(super) const CONTROLS_HIDE_DELAY: Duration = Duration::from_secs(3);
 
 pub(super) struct ControlsAutoHide {
     pub(super) hidden: bool,
+    pub(super) touch_overlay: bool,
     pub(super) hovered: bool,
     pub(super) focused: bool,
     pub(super) scrubbing: bool,
+    pub(super) open_popovers: usize,
+    pub(super) mounts: usize,
     pub(super) external_hold: bool,
     pub(super) timer: Option<meridian_loop::Source>,
     pub(super) delay: Duration,
@@ -36,9 +48,12 @@ impl ControlsAutoHide {
     pub(super) fn new() -> Self {
         Self {
             hidden: false,
+            touch_overlay: false,
             hovered: false,
             focused: false,
             scrubbing: false,
+            open_popovers: 0,
+            mounts: 0,
             external_hold: false,
             timer: None,
             delay: CONTROLS_HIDE_DELAY,
@@ -50,7 +65,11 @@ impl ControlsAutoHide {
     }
 
     pub(super) fn is_held(&self) -> bool {
-        self.hovered || self.focused || self.scrubbing || self.external_hold
+        self.hovered
+            || self.focused
+            || self.scrubbing
+            || self.open_popovers > 0
+            || self.external_hold
     }
 
     pub(super) fn cancel(&mut self) {
@@ -62,18 +81,70 @@ impl ControlsAutoHide {
         self.hovered = false;
         self.focused = false;
         self.scrubbing = false;
+        self.open_popovers = 0;
+        self.touch_overlay = false;
         self.hidden = false;
     }
 }
 
+struct PopoverHold {
+    inner: Weak<VideoPlayerInner>,
+}
+
+impl PopoverHold {
+    fn acquire(inner: &Rc<VideoPlayerInner>) -> Self {
+        inner.update_controls_hold(|c| c.open_popovers += 1);
+        Self {
+            inner: Rc::downgrade(inner),
+        }
+    }
+}
+
+impl PartialEq for PopoverHold {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.ptr_eq(&other.inner)
+    }
+}
+
+impl Drop for PopoverHold {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.update_controls_hold(|c| c.open_popovers = c.open_popovers.saturating_sub(1));
+        }
+    }
+}
+
+fn wrap_popover_hold<M: 'static>(
+    hold: Option<&Weak<VideoPlayerInner>>,
+    content: View<M>,
+) -> View<M> {
+    let Some(inner) = hold.and_then(Weak::upgrade) else {
+        return content;
+    };
+    let guard = crate::view::memo(PopoverHold::acquire(&inner), |_| crate::empty())
+        .key("video-popover-hold");
+    crate::overlay![content, guard].into()
+}
+
 #[track_caller]
+#[cfg(test)]
 pub(super) fn controls_view<M: Clone + 'static>(
     state: &VideoState,
     map: impl Fn(VideoEvent) -> M + 'static,
 ) -> View<M> {
+    controls_view_held(state, map, None)
+}
+
+#[track_caller]
+pub(super) fn controls_view_held<M: Clone + 'static>(
+    state: &VideoState,
+    map: impl Fn(VideoEvent) -> M + 'static,
+    hold: Option<&Rc<VideoPlayerInner>>,
+) -> View<M> {
     let map: Rc<dyn Fn(VideoEvent) -> M> = Rc::new(map);
-    let wide = build_bar(state, &map, false);
-    let narrow = build_bar(state, &map, true);
+    let hold = hold.map(Rc::downgrade);
+    let wide = build_bar(state, &map, hold.as_ref(), false);
+    let narrow = build_bar(state, &map, hold.as_ref(), true);
     let bar = first_fitting([wide, narrow]);
     let metrics = crate::density::density_metrics();
     let bar_height = metrics.small_button.max(metrics.slider_height) + 12.0;
@@ -86,9 +157,41 @@ pub(super) fn controls_view<M: Clone + 'static>(
 }
 
 #[track_caller]
+pub(super) fn center_play_button<M: Clone + 'static>(
+    state: &VideoState,
+    map: &Rc<dyn Fn(VideoEvent) -> M>,
+) -> View<M> {
+    let (icon_name, name) = if state.playing {
+        ("media-playback-pause-symbolic", tr!("pause"))
+    } else if state.ended {
+        ("view-refresh-symbolic", tr!("replay"))
+    } else {
+        ("media-playback-start-symbolic", tr!("play"))
+    };
+    View::from(
+        crate::overlay![icon(icon_name, CENTER_PLAY_ICON).align(Align::Center, Align::Center)]
+            .min_size(CENTER_PLAY_SIZE, CENTER_PLAY_SIZE)
+            .max_width(CENTER_PLAY_SIZE)
+            .max_height(CENTER_PLAY_SIZE)
+            .align(Align::Center, Align::Center),
+    )
+    .styled(|look, style| {
+        crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+    })
+    .radius(CENTER_PLAY_SIZE / 2.0)
+    .role(Role::Button)
+    .accessible_name(name)
+    .on_press(map(VideoEvent::TogglePlay))
+    .fade_transition(Spring::QUICK)
+    .input_region()
+    .key("video-center-play")
+}
+
+#[track_caller]
 fn build_bar<M: Clone + 'static>(
     state: &VideoState,
     map: &Rc<dyn Fn(VideoEvent) -> M>,
+    hold: Option<&Weak<VideoPlayerInner>>,
     narrow: bool,
 ) -> View<M> {
     let play_btn = play_button(state, map);
@@ -103,13 +206,19 @@ fn build_bar<M: Clone + 'static>(
     let total = time_label(state.duration, "duration");
     let mute_btn = state.has_audio.then(|| mute_button(state, map));
     let vol_slider = (state.has_audio && !narrow).then(|| volume_slider(state, map));
-    let speed_btn = speed_popover(state.rate, map);
+    let speed_btn = speed_popover(state.rate, map, hold);
     let audio_btn = (state.audio_tracks.len() > 1)
-        .then(|| audio_track_popover(&state.audio_tracks, state.active_audio_track, map));
-    let sub_btn = (!state.subtitle_tracks.is_empty())
-        .then(|| subtitle_popover(&state.subtitle_tracks, state.active_subtitle_track, map));
+        .then(|| audio_track_popover(&state.audio_tracks, state.active_audio_track, map, hold));
+    let sub_btn = (!state.subtitle_tracks.is_empty()).then(|| {
+        subtitle_popover(
+            &state.subtitle_tracks,
+            state.active_subtitle_track,
+            map,
+            hold,
+        )
+    });
     let quality_btn = (state.qualities.len() > 1)
-        .then(|| quality_popover(&state.qualities, state.active_quality, map));
+        .then(|| quality_popover(&state.qualities, state.active_quality, map, hold));
 
     crate::row![
         play_btn,
@@ -239,8 +348,13 @@ fn volume_slider<M: Clone + 'static>(
 }
 
 #[track_caller]
-fn speed_popover<M: Clone + 'static>(rate: f32, map: &Rc<dyn Fn(VideoEvent) -> M>) -> View<M> {
+fn speed_popover<M: Clone + 'static>(
+    rate: f32,
+    map: &Rc<dyn Fn(VideoEvent) -> M>,
+    hold: Option<&Weak<VideoPlayerInner>>,
+) -> View<M> {
     let speed_map = Rc::clone(map);
+    let hold = hold.cloned();
     button(format_rate(rate))
         .flat()
         .small()
@@ -257,7 +371,7 @@ fn speed_popover<M: Clone + 'static>(rate: f32, map: &Rc<dyn Fn(VideoEvent) -> M
                             .checked((rate - preset).abs() < 0.01)
                     })
                     .collect();
-                menu([items])
+                wrap_popover_hold(hold.as_ref(), menu([items]))
             },
             None,
         )
@@ -270,9 +384,11 @@ fn audio_track_popover<M: Clone + 'static>(
     tracks: &[AudioTrackInfo],
     active: Option<usize>,
     map: &Rc<dyn Fn(VideoEvent) -> M>,
+    hold: Option<&Weak<VideoPlayerInner>>,
 ) -> View<M> {
     let tracks = tracks.to_vec();
     let track_map = Rc::clone(map);
+    let hold = hold.cloned();
     icon_button("audio-x-generic-symbolic", tr!("audio-track"))
         .flat()
         .small()
@@ -290,7 +406,7 @@ fn audio_track_popover<M: Clone + 'static>(
                         .checked(active == Some(track.index))
                     })
                     .collect();
-                menu([items])
+                wrap_popover_hold(hold.as_ref(), menu([items]))
             },
             None,
         )
@@ -303,9 +419,11 @@ fn subtitle_popover<M: Clone + 'static>(
     tracks: &[SubtitleTrackInfo],
     active: Option<usize>,
     map: &Rc<dyn Fn(VideoEvent) -> M>,
+    hold: Option<&Weak<VideoPlayerInner>>,
 ) -> View<M> {
     let tracks = tracks.to_vec();
     let sub_map = Rc::clone(map);
+    let hold = hold.cloned();
     icon_button("insert-text-symbolic", tr!("subtitles"))
         .flat()
         .small()
@@ -330,7 +448,7 @@ fn subtitle_popover<M: Clone + 'static>(
                         .checked(active == Some(track.index)),
                     );
                 }
-                menu([items])
+                wrap_popover_hold(hold.as_ref(), menu([items]))
             },
             None,
         )
@@ -343,9 +461,11 @@ fn quality_popover<M: Clone + 'static>(
     qualities: &[QualityInfo],
     active: Option<usize>,
     map: &Rc<dyn Fn(VideoEvent) -> M>,
+    hold: Option<&Weak<VideoPlayerInner>>,
 ) -> View<M> {
     let qualities = qualities.to_vec();
     let quality_map = Rc::clone(map);
+    let hold = hold.cloned();
     icon_button("emblem-system-symbolic", tr!("quality"))
         .flat()
         .small()
@@ -363,7 +483,7 @@ fn quality_popover<M: Clone + 'static>(
                         .checked(active == Some(opt.index))
                     })
                     .collect();
-                menu([items])
+                wrap_popover_hold(hold.as_ref(), menu([items]))
             },
             None,
         )
