@@ -62,3 +62,31 @@ fn look_alikes_are_kept_by_their_connector() {
         Some(1920)
     );
 }
+
+#[test]
+fn same_displays_rejects_mismatched_multiplicities_with_shared_serials() {
+    let a1 = identity("DP-1", "00000000");
+    let a2 = identity("DP-2", "00000000");
+    let b1 = identity("HDMI-1", "11111111");
+    let b2 = identity("HDMI-2", "11111111");
+    let layout = vec![kept(a1.clone()), kept(b1.clone()), kept(b2)];
+    let layouts = [layout];
+    assert_eq!(layout_for(&layouts, &[a1, a2, b1]), None);
+}
+
+#[test]
+fn match_layout_pairs_shifted_identical_monitors_one_to_one() {
+    let mut left = kept(identity("DP-1", "00000000"));
+    left.x = 0;
+    left.primary = true;
+    let mut right = kept(identity("DP-2", "00000000"));
+    right.x = 1920;
+    right.primary = false;
+    let layout = vec![left, right];
+
+    let connected = [identity("DP-3", "00000000"), identity("DP-4", "00000000")];
+    let matched = match_layout(&layout, &connected).expect("layout matches");
+    assert_eq!(matched.len(), 2);
+    assert_eq!((matched[0].x, matched[0].primary), (0, true));
+    assert_eq!((matched[1].x, matched[1].primary), (1920, false));
+}

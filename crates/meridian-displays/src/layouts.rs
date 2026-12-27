@@ -8,16 +8,40 @@ use meridian_config::{Store, groups::Displays};
 /// How the displays of one set were kept.
 pub type Layout = Vec<Kept>;
 
-fn same_displays(connected: &[Identity], layout: &Layout) -> bool {
-    layout.len() == connected.len()
-        && connected
+/// Matches each connected display to a distinct entry in `layout`, preferring
+/// exact connector matches before pairing remaining look-alikes one-to-one.
+pub fn match_layout<'a>(layout: &'a Layout, connected: &[Identity]) -> Option<Vec<&'a Kept>> {
+    if layout.len() != connected.len() {
+        return None;
+    }
+    let mut used = vec![false; layout.len()];
+    let mut matched: Vec<Option<&'a Kept>> = vec![None; connected.len()];
+    for (slot, identity) in connected.iter().enumerate() {
+        if let Some(index) = layout.iter().enumerate().position(|(index, kept)| {
+            !used[index]
+                && kept.identity.same_as(identity)
+                && kept.identity.connector == identity.connector
+        }) {
+            used[index] = true;
+            matched[slot] = Some(&layout[index]);
+        }
+    }
+    for (slot, identity) in connected.iter().enumerate() {
+        if matched[slot].is_some() {
+            continue;
+        }
+        let index = layout
             .iter()
-            .all(|identity| layout.iter().any(|kept| kept.identity.same_as(identity)))
-        && layout.iter().all(|kept| {
-            connected
-                .iter()
-                .any(|identity| kept.identity.same_as(identity))
-        })
+            .enumerate()
+            .position(|(index, kept)| !used[index] && kept.identity.same_as(identity))?;
+        used[index] = true;
+        matched[slot] = Some(&layout[index]);
+    }
+    matched.into_iter().collect()
+}
+
+fn same_displays(connected: &[Identity], layout: &Layout) -> bool {
+    match_layout(layout, connected).is_some()
 }
 
 /// The layout kept for exactly these displays.

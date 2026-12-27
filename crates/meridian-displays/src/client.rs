@@ -186,12 +186,12 @@ impl Outputs {
         let connected: Vec<_> = heads.iter().map(Head::identity).collect();
         let saved = layouts::load();
         let layout = layouts::layout_for(&saved, &connected)?;
+        let matched = layouts::match_layout(layout, &connected)?;
         heads
             .iter()
-            .find(|head| {
-                layouts::kept_in(layout, &head.identity()).is_some_and(|kept| kept.primary)
-            })
-            .map(|head| head.name.clone())
+            .zip(matched)
+            .find(|(_, kept)| kept.primary)
+            .map(|(head, _)| head.name.clone())
     }
 
     /// Keeps how the displays are, for when they are plugged in together
@@ -564,6 +564,11 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for State {
         if let Event::Finished = event {
             if let Some(index) = state.heads.iter().position(|entry| entry.proxy == *proxy) {
                 let entry = state.heads.remove(index);
+                for mode in entry.modes {
+                    if mode.proxy.version() >= 3 {
+                        mode.proxy.release();
+                    }
+                }
                 if let Some(display) = entry.hdr {
                     display.destroy();
                 }
@@ -595,7 +600,7 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for State {
             Event::Transform {
                 transform: WEnum::Value(transform),
             } => head.transform = transform.into(),
-            Event::Scale { scale } => head.scale = scale,
+            Event::Scale { scale } if scale.is_finite() && scale > 0.0 => head.scale = scale,
             Event::Make { make } => head.make = make,
             Event::Model { model } => head.model = model,
             Event::SerialNumber { serial_number } => head.serial = serial_number,
