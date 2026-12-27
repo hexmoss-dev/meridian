@@ -178,8 +178,32 @@ pub fn menu_at<M: Clone + 'static>(
     menu: impl IntoView<M>,
     dismissed: M,
 ) -> View<M> {
+    menu_at_for(at, downward, false, menu, dismissed)
+}
+
+/// A point `at` on its surface with `menu` beside it, below or above as
+/// `downward` says, offset with fingertip clearance for touch input:
+/// `dismissed` is told when it is tapped away or Escape is pressed.
+#[track_caller]
+pub fn menu_at_touch<M: Clone + 'static>(
+    at: (f32, f32),
+    downward: bool,
+    menu: impl IntoView<M>,
+    dismissed: M,
+) -> View<M> {
+    menu_at_for(at, downward, true, menu, dismissed)
+}
+
+#[track_caller]
+fn menu_at_for<M: Clone + 'static>(
+    at: (f32, f32),
+    downward: bool,
+    touch: bool,
+    menu: impl IntoView<M>,
+    dismissed: M,
+) -> View<M> {
     let menu = menu.into();
-    let (dx, vertical) = FROM_POINT;
+    let (dx, vertical) = from_point_for(touch);
     let (side, dy) = if downward {
         (Side::Bottom, vertical)
     } else {

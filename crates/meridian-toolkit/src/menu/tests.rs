@@ -764,3 +764,216 @@ fn menu_caps_long_labels_at_max_width_with_ellipsis_and_keeps_accessories() {
     ]]));
     assert!(compact.place.width < 200.0, "{}", compact.place.width);
 }
+
+#[test]
+fn menu_at_uses_pointer_offset_and_menu_at_touch_uses_touch_offset() {
+    use super::{FROM_POINT, FROM_POINT_TOUCH, menu_at, menu_at_touch};
+    use crate::view::Side;
+
+    let sample = || menu([vec![MenuItem::new("Open", 1)]]);
+
+    let pointer_down = crate::tree::Node::new(menu_at((40.0, 50.0), true, sample(), 0));
+    let pop = pointer_down.popover.as_ref().expect("pointer downward");
+    assert_eq!(pop.side, Side::Bottom);
+    assert_eq!(pop.options.offset, FROM_POINT);
+    assert!(pop.options.pointer);
+
+    let pointer_up = crate::tree::Node::new(menu_at((40.0, 50.0), false, sample(), 0));
+    let pop = pointer_up.popover.as_ref().expect("pointer upward");
+    assert_eq!(pop.side, Side::Top);
+    assert_eq!(pop.options.offset, (FROM_POINT.0, -FROM_POINT.1));
+
+    let touch_down = crate::tree::Node::new(menu_at_touch((40.0, 50.0), true, sample(), 0));
+    let pop = touch_down.popover.as_ref().expect("touch downward");
+    assert_eq!(pop.side, Side::Bottom);
+    assert_eq!(pop.options.offset, FROM_POINT_TOUCH);
+    assert!(pop.options.pointer);
+
+    let touch_up = crate::tree::Node::new(menu_at_touch((40.0, 50.0), false, sample(), 0));
+    let pop = touch_up.popover.as_ref().expect("touch upward");
+    assert_eq!(pop.side, Side::Top);
+    assert_eq!(
+        pop.options.offset,
+        (FROM_POINT_TOUCH.0, -FROM_POINT_TOUCH.1)
+    );
+}
+
+fn find_switch_page_node<M>(node: &crate::tree::Node<M>) -> Option<&crate::tree::Node<M>> {
+    if node.handlers.get().and_then(|h| h.switch_page).is_some() {
+        return Some(node);
+    }
+    node.children
+        .iter()
+        .filter(|child| node.shown.shows(child))
+        .find_map(find_switch_page_node)
+}
+
+fn tap_node_with_touch<M: Clone + 'static>(
+    root: &mut crate::tree::Node<M>,
+    target: meridian_canvas::NodeId,
+    finger: crate::view::Finger,
+) -> (crate::input::Fingers, Vec<M>) {
+    use std::time::Instant;
+
+    use crate::{seat::Input, view::Modifiers};
+
+    let (node, frame) =
+        crate::input::find(root, target, crate::input::Frame::SURFACE).expect("target frame");
+    let tap_at = (
+        frame.x + node.place.width / 2.0,
+        frame.y + node.place.height / 2.0,
+    );
+    let mut fingers = crate::input::Fingers::default();
+    let now = Instant::now();
+    let mut told = Vec::new();
+    let mut lifts = Vec::new();
+    let _ = fingers.take(
+        root,
+        &Input::Down {
+            by: finger,
+            x: tap_at.0,
+            y: tap_at.1,
+            keys: Modifiers::default(),
+        },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    let _ = fingers.take(
+        root,
+        &Input::Up { by: finger },
+        now,
+        now,
+        &mut told,
+        &mut lifts,
+    );
+    (fingers, told)
+}
+
+#[test]
+fn touch_opened_context_menu_and_lazy_popover_render_submenus_inline_without_hover() {
+    use std::{cell::RefCell, rc::Rc};
+
+    use meridian_style::{Choices, Style};
+
+    use crate::{
+        WidgetInput,
+        input::ContextMenuOpen,
+        view::{Finger, Side, empty},
+    };
+
+    let sample_menu = || {
+        menu([vec![
+            MenuItem::submenu("More", [vec![MenuItem::new("Deep", 2)]]),
+            MenuItem::new("Direct", 1),
+        ]])
+    };
+
+    crate::density::with_inline_submenus(false, || {
+        let mut typesetter = meridian_text::Typesetter::default();
+        let mut ids = crate::draw::Ids::default();
+
+        let mut pointer_root = drawn(
+            empty::<i32>()
+                .min_size(100.0, 40.0)
+                .context_menu(sample_menu),
+            200.0,
+            100.0,
+        );
+        let pointer_id = crate::input::id_of(&pointer_root).expect("pointer root id");
+        assert!(pointer_root.open_context_menu(ContextMenuOpen {
+            id: pointer_id,
+            local: (10.0, 10.0),
+            keyed: false,
+            touch: None,
+            builtin_text: false,
+        }));
+        let pointer_pop = pointer_root.popover.as_ref().expect("pointer context menu");
+        assert!(!pointer_pop.touch_inline);
+        assert!(
+            find_switch_page_node(&pointer_pop.root).is_none(),
+            "pointer context menu keeps cascading submenus when inline_submenus is off"
+        );
+
+        let mut touch_root = drawn(
+            empty::<i32>()
+                .min_size(100.0, 40.0)
+                .context_menu(sample_menu),
+            200.0,
+            100.0,
+        );
+        let touch_id = crate::input::id_of(&touch_root).expect("touch root id");
+        assert!(touch_root.open_context_menu(ContextMenuOpen {
+            id: touch_id,
+            local: (10.0, 10.0),
+            keyed: false,
+            touch: Some(Finger::Touch(0)),
+            builtin_text: false,
+        }));
+        {
+            let touch_pop = touch_root.popover.as_mut().expect("touch context menu");
+            assert!(touch_pop.touch_inline);
+            layout_unseen(&mut touch_pop.root, &mut typesetter, &mut ids);
+            let trigger = find_switch_page_node(&touch_pop.root)
+                .expect("touch context menu renders submenus inline");
+            let target_id = crate::input::id_of(trigger).expect("trigger id");
+            let (mut fingers, told) =
+                tap_node_with_touch(&mut touch_pop.root, target_id, Finger::Touch(1));
+            assert_eq!(told, [] as [i32; 0]);
+            assert_eq!(fingers.pressed.switches.len(), 1);
+            let (switch_id, page) = fingers.pressed.switches.remove(0);
+            assert!(touch_pop.root.switch_stack(switch_id, page));
+        }
+
+        let style = Style::new(Choices::default());
+        assert!(!style.inline_submenus);
+        let text_actions = Rc::new(RefCell::new(Vec::new()));
+        assert!(touch_root.restyle_lazy_popover(touch_id, &style, &text_actions));
+        assert!(
+            find_switch_page_node(&touch_root.popover.as_ref().expect("restyled").root).is_some(),
+            "restyling a touch-opened context menu preserves inline submenus"
+        );
+
+        let mut lazy_touch = drawn(
+            empty::<i32>().min_size(100.0, 40.0).popover_on_press_lazy(
+                Side::Bottom,
+                sample_menu,
+                None,
+            ),
+            200.0,
+            100.0,
+        );
+        let lazy_id = crate::input::id_of(&lazy_touch).expect("lazy root id");
+        assert!(lazy_touch.open_popover_for_touch(lazy_id));
+        let lazy_pop = lazy_touch.popover.as_ref().expect("lazy touch popover");
+        assert!(lazy_pop.touch_inline);
+        assert!(
+            find_switch_page_node(&lazy_pop.root).is_some(),
+            "touch-opened lazy popover renders submenus inline"
+        );
+    });
+}
+
+#[test]
+fn touch_tap_opens_cascading_submenu_without_hover() {
+    let mut typesetter = meridian_text::Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    let mut root = crate::density::with_inline_submenus(false, || {
+        crate::tree::Node::new(menu([vec![MenuItem::submenu(
+            "More",
+            [vec![MenuItem::new("Deep", 2)]],
+        )]]))
+    });
+    layout_unseen(&mut root, &mut typesetter, &mut ids);
+    let trigger = &root.children[0].children[0].children[0];
+    assert!(trigger.has_submenu_popover());
+    assert!(trigger.popover.is_none());
+    let trigger_id = crate::input::id_of(trigger).expect("trigger id");
+
+    let (fingers, told) = tap_node_with_touch(&mut root, trigger_id, crate::view::Finger::Touch(0));
+    assert_eq!(told, [] as [i32; 0]);
+    assert_eq!(fingers.pressed.opened, vec![trigger_id]);
+    assert!(root.open_popover(trigger_id, false));
+    assert!(root.children[0].children[0].children[0].popover.is_some());
+}

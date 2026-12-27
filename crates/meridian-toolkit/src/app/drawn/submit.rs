@@ -32,9 +32,14 @@ impl Drawn {
             .chain(std::mem::take(&mut self.focus.pressed.context_menus))
             .collect();
         let style = self.style;
+        let touch_inline = self.fingers.touch_active();
         self.with_active_style(|| {
             for id in opened_fingers {
-                any |= root.open_popover(id, false);
+                any |= if touch_inline {
+                    root.open_popover_for_touch(id)
+                } else {
+                    root.open_popover(id, false)
+                };
             }
             for id in opened_focus {
                 any |= root.open_popover(id, true);
