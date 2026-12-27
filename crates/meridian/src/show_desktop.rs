@@ -47,6 +47,14 @@ impl State {
         let closing = self.shell.overview.take_if(|overview| !overview.active);
         let now = Instant::now();
         for &id in &ids {
+            self.cancel_window_grabs(id);
+            if let Some(surface) = self
+                .shell
+                .window(id)
+                .map(|window| window.wl_surface().clone())
+            {
+                self.dismiss_popups_of(&surface);
+            }
             let from = self.shell.window(id).map(|window| {
                 let pose = window.pose(now);
                 closing
@@ -175,3 +183,6 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
