@@ -7,7 +7,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -327,6 +327,29 @@ impl State {
         }
     }
 
+    pub(crate) fn lock_output_gone(&mut self, output: &Output) {
+        let Some(locked) = &mut self.shell.locked else {
+            return;
+        };
+        if let Some(lock) = locked.holder.data::<Lock>() {
+            let mut surfaces = lock.surfaces.lock().expect("the lock surfaces");
+            surfaces.retain(Resource::is_alive);
+            for held in surfaces.iter() {
+                if let Some(role) = held.data::<Role>()
+                    && role.output.as_ref() == Some(output)
+                {
+                    role.inert.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        let before = locked.surfaces.len();
+        locked.surfaces.retain(|shown| shown.output != *output);
+        if locked.surfaces.len() != before {
+            self.queue_frame();
+            self.update_keyboard_focus();
+        }
+    }
+
     pub(crate) fn lock_focus(&self) -> Option<WlSurface> {
         let locked = self.shell.locked.as_ref()?;
         let shown: Vec<&WlSurface> = self
@@ -547,9 +570,10 @@ impl Lock {
                 .iter()
                 .any(|held| {
                     held.is_alive()
-                        && held
-                            .data::<Role>()
-                            .is_some_and(|role| role.output.as_ref() == Some(output))
+                        && held.data::<Role>().is_some_and(|role| {
+                            !role.inert.load(Ordering::Relaxed)
+                                && role.output.as_ref() == Some(output)
+                        })
                 })
         });
         if taken {
@@ -596,6 +620,7 @@ impl Requests<ExtSessionLockV1> for Lock {
                 let object = data_init.init(
                     id,
                     Role {
+                        inert: AtomicBool::new(output.is_none()),
                         output: output.clone(),
                         configures: Mutex::default(),
                     },
@@ -688,6 +713,7 @@ impl Requests<ExtSessionLockV1> for Lock {
 #[derive(Debug)]
 struct Role {
     output: Option<Output>,
+    inert: AtomicBool,
     configures: Mutex<Configures>,
 }
 

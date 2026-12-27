@@ -915,3 +915,75 @@ fn set_lit_and_wake_outputs_queue_frame_and_unknown_power_mode_posts_invalid_mod
         zwlr_output_power_v1::Error::InvalidMode as u32
     );
 }
+
+#[test]
+fn plugging_output_after_zero_outputs_rescues_fullscreen_maximized_and_offscreen_windows() {
+    use crate::{
+        geometry::{Point, Rectangle, Size},
+        tiling::Fit,
+    };
+
+    let (mut event_loop, mut state) = headless_state_with(1, (3840, 2160), false);
+    let first = state.shell.outputs[0].clone();
+    let (_client, ids) = MappedHarness::spawn(
+        &mut state,
+        &mut event_loop,
+        vec![
+            TestWindowSpec {
+                app_id: "fullscreen",
+                size: (400, 300),
+                ..TestWindowSpec::default()
+            },
+            TestWindowSpec {
+                app_id: "maximized",
+                size: (400, 300),
+                ..TestWindowSpec::default()
+            },
+            TestWindowSpec {
+                app_id: "floating",
+                size: (400, 300),
+                ..TestWindowSpec::default()
+            },
+        ],
+    );
+    let (full, maxed, floating) = (ids[0], ids[1], ids[2]);
+    state.arrange(full, Fit::Floating, Some(first.clone()));
+    state.arrange(
+        maxed,
+        Fit::Maximized {
+            output: first.clone(),
+            from: None,
+        },
+        None,
+    );
+    state.move_to(floating, Point::from((2500, 1400)));
+    state.shell.pointer = Point::from((3000.0, 1800.0));
+
+    state.remove_output(&first).expect("unplug only output");
+    assert_eq!(state.shell.outputs, [] as [super::Output; 0]);
+
+    let replacement = state
+        .add_output(Some(Size::from((1920, 1080))), Some(60_000), Some("PLUG-1"))
+        .expect("plug replacement output");
+
+    let full_window = state.shell.window(full).expect("fullscreen window");
+    assert_eq!(full_window.fullscreen_on.as_ref(), Some(&replacement));
+    assert!(full_window.covers(&replacement));
+
+    let maxed_window = state.shell.window(maxed).expect("maximized window");
+    assert_eq!(maxed_window.fit.output(), Some(&replacement));
+    assert!(maxed_window.maximized());
+
+    let floating_window = state.shell.window(floating).expect("floating window");
+    let area = Rectangle::from_size((1920, 1080).into());
+    assert!(
+        area.contains(floating_window.location),
+        "floating window stayed off-screen at {:?}",
+        floating_window.location
+    );
+    assert!(
+        state.shell.pointer.x < 1920.0 && state.shell.pointer.y < 1080.0,
+        "pointer stayed off-screen at {:?}",
+        state.shell.pointer
+    );
+}
