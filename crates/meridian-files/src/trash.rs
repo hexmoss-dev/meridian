@@ -67,7 +67,9 @@ fn put_in(path: &Path, home: &Path) -> Result<PathBuf, Error> {
         make_folder(home).map_err(failed)?;
         (home.to_owned(), None)
     } else {
-        let top = drive_top_of(&path, device);
+        let Some(top) = drive_top_of(&path, device) else {
+            return Err(failed(io::Error::from(rustix::io::Errno::XDEV)));
+        };
         if is_system_path(&top) {
             return Err(Error::SystemDrive(path));
         }
@@ -268,15 +270,18 @@ fn absolute(path: &Path) -> io::Result<PathBuf> {
     Ok(folder.canonicalize()?.join(name))
 }
 
-fn drive_top_of(path: &Path, device: u64) -> PathBuf {
-    let mut top = path.parent().unwrap_or(path);
+fn drive_top_of(path: &Path, device: u64) -> Option<PathBuf> {
+    let mut top = path.parent()?;
+    if top.metadata().map(|meta| meta.dev()).ok() != Some(device) {
+        return None;
+    }
     while let Some(above) = top.parent() {
         if above.metadata().map(|above| above.dev()).ok() != Some(device) {
             break;
         }
         top = above;
     }
-    top.to_owned()
+    Some(top.to_owned())
 }
 
 fn drive_trash(top: &Path, uid: u32) -> io::Result<PathBuf> {
@@ -598,23 +603,25 @@ pub fn empty(trashes: &[PathBuf]) {
 }
 
 fn make_owned_dirs_writable(folder: &Path, uid: u32) {
-    let Ok(meta) = folder.symlink_metadata() else {
-        return;
-    };
-    if !meta.is_dir() || meta.uid() != uid {
-        return;
-    }
-    let mode = meta.permissions().mode();
-    if mode & 0o700 != 0o700 {
-        let _ = fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700));
-    }
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            make_owned_dirs_writable(&path, uid);
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(meta) = dir.symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_dir() || meta.uid() != uid {
+            continue;
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(mode | 0o700));
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                stack.push(entry.path());
+            }
         }
     }
 }

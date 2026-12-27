@@ -172,18 +172,34 @@ pub fn folder(folder: Folder) -> Option<PathBuf> {
 }
 
 fn folder_in(named: &str, folder: Folder, home: &Path) -> Option<PathBuf> {
-    let value = named.lines().find_map(|line| {
-        let (key, value) = line.trim().split_once('=')?;
+    let value = named.lines().rev().find_map(|line| {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            return None;
+        }
+        let (key, value) = trimmed.split_once('=')?;
         (key.trim() == folder.key()).then(|| unquote(value.trim()))
     });
-    let path = value.and_then(|value| {
-        if let Some(rest) = value.strip_prefix("$HOME") {
-            Some(home.join(rest.trim_start_matches('/')))
-        } else {
-            value.starts_with('/').then(|| PathBuf::from(value))
+    match value {
+        Some(value) => resolve_user_dir(&value, home),
+        None => (folder == Folder::Desktop).then(|| home.join("Desktop")),
+    }
+}
+
+fn resolve_user_dir(value: &str, home: &Path) -> Option<PathBuf> {
+    if let Some(rest) = value.strip_prefix("$HOME") {
+        let sub = rest.strip_prefix('/')?;
+        let trimmed = sub.trim_start_matches('/');
+        if trimmed.is_empty() {
+            return None;
         }
-    });
-    path.or_else(|| (folder == Folder::Desktop).then(|| home.join("Desktop")))
+        return Some(home.join(trimmed));
+    }
+    if value.starts_with('/') {
+        let path = PathBuf::from(value);
+        return (path != home).then_some(path);
+    }
+    None
 }
 
 fn unquote(value: &str) -> String {
