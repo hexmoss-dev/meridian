@@ -224,23 +224,29 @@ impl Page for Behaviour {
                 self.desktop_icons_on = on;
                 let told = self.sender.clone();
                 meridian_loop::spawn(async move {
-                    if let Ok((available, enabled)) = meridian_loop::off_thread(move || {
-                        autostart::set_entry_enabled(
+                    if let Ok((failed, available, enabled)) = meridian_loop::off_thread(move || {
+                        let failed = autostart::set_entry_enabled(
                             DESKTOP_ICONS_ENTRY,
                             on,
                             DESKTOP_ICONS_FALLBACK,
-                        );
-                        read_desktop_icons()
+                        )
+                        .err()
+                        .map(|error| error.to_string());
+                        let (available, enabled) = read_desktop_icons();
+                        (failed, available, enabled)
                     })
                     .await
                     {
+                        if let Some(error) = failed {
+                            told.send(Shown::Toast(tr!("could-not-save-changes", error = &error)));
+                        }
                         told.send(Shown::Behaviour(Message::DesktopIconsState {
                             available,
                             enabled,
                         }));
                     }
                 });
-                apply_desktop_icons(on);
+                apply_desktop_icons(&self.sender, on);
             }
             Message::DesktopIconsState { available, enabled } => {
                 self.desktop_icons_available = available;
@@ -430,13 +436,14 @@ impl Behaviour {
     }
 }
 
-fn apply_desktop_icons(on: bool) {
+fn apply_desktop_icons(sender: &Sender<Shown>, on: bool) {
+    let sender = sender.clone();
     meridian_loop::spawn(async move {
         if on {
             if let Err(error) =
                 meridian_control::ask_json::<serde_json::Value>(&["spawn", "spiral-desktop"]).await
             {
-                tracing::warn!("cannot start {DESKTOP_ICONS_PROGRAM}: {error}");
+                report_desktop_icons_spawn_error(&sender, &error).await;
             }
             return;
         }
@@ -518,6 +525,20 @@ fn shown_folder(chosen: &str, folder: Folder) -> String {
     match path.strip_prefix(meridian_dirs::home()) {
         Ok(inside) => format!("~/{}", inside.display()),
         Err(_) => path.display().to_string(),
+    }
+}
+
+async fn report_desktop_icons_spawn_error(sender: &Sender<Shown>, error: &impl std::fmt::Display) {
+    tracing::warn!("cannot start {DESKTOP_ICONS_PROGRAM}: {error}");
+    sender.send(Shown::Toast(tr!(
+        "could-not-save-changes",
+        error = error.to_string()
+    )));
+    if let Ok((available, enabled)) = meridian_loop::off_thread(read_desktop_icons).await {
+        sender.send(Shown::Behaviour(Message::DesktopIconsState {
+            available,
+            enabled,
+        }));
     }
 }
 

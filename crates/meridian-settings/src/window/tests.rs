@@ -91,12 +91,66 @@ fn needing_text_answer_is_disabled_when_empty_or_whitespace() {
     assert!(super::asked_has_text(&plain, Some("ada"), ""));
 
     assert!(!super::asked_has_text(&secret, Some("ignored"), ""));
-    assert!(!super::asked_has_text(&secret, Some("ignored"), "  "));
+    assert!(super::asked_has_text(&secret, Some("ignored"), "  "));
     assert!(super::asked_has_text(&secret, None, "s3cr3t"));
 
     assert!(super::asked_answer_enabled(&cancel, false));
     assert!(!super::asked_answer_enabled(&submit, false));
     assert!(super::asked_answer_enabled(&submit, true));
+}
+
+#[test]
+fn answer_question_accepts_spaces_only_secret_and_rejects_spaces_only_plain() {
+    use std::{cell::RefCell, rc::Rc};
+
+    let answered = Rc::new(RefCell::new(Vec::<String>::new()));
+    let captured = Rc::clone(&answered);
+    let mut app = meridian_toolkit::testing::AppDriver::new(|sender| {
+        test_settings(sender, super::Availability::all())
+    });
+
+    // Spaces-only password must submit intact.
+    let mut secret_asked = super::Asked::new(
+        "Password",
+        "",
+        vec![super::Reply::with_text(
+            "Unlock",
+            meridian_toolkit::Answer::Suggested,
+            move |text| {
+                captured.borrow_mut().push(text.to_owned());
+                super::Message::Refresh
+            },
+        )],
+    );
+    secret_asked.secret = true;
+    app.send(super::Message::Ask(Rc::new(secret_asked)));
+    app.send(super::Message::AskedSecret(meridian_toolkit::Secret::from(
+        "   ",
+    )));
+    app.send(super::Message::Answer(0));
+    assert_eq!(answered.borrow().as_slice(), &["   "]);
+
+    // Spaces-only non-secret input must still be rejected.
+    let captured = Rc::clone(&answered);
+    let plain_asked = super::Asked::new(
+        "Name",
+        "",
+        vec![super::Reply::with_text(
+            "Save",
+            meridian_toolkit::Answer::Suggested,
+            move |text| {
+                captured.borrow_mut().push(text.to_owned());
+                super::Message::Refresh
+            },
+        )],
+    );
+    app.send(super::Message::Ask(Rc::new(plain_asked)));
+    app.send(super::Message::Draft(
+        super::ASKED_FIELD.to_owned(),
+        "   ".to_owned(),
+    ));
+    app.send(super::Message::Answer(0));
+    assert_eq!(answered.borrow().as_slice(), &["   "]);
 }
 
 #[test]

@@ -414,3 +414,18 @@ fn admin_locked_custom_sliders_are_detected_by_config_cache() {
     assert!(store.is_locked::<Keyboard>(|k| k.repeat_delay = 100));
     assert!(store.is_locked::<Keyboard>(|k| k.repeat_interval = 100));
 }
+
+#[test]
+fn wallpaper_finish_added_reports_first_copy_error_and_keeps_first_success() {
+    let (first, error) = super::wallpaper::finish_added(vec![
+        Err("permission denied"),
+        Ok(std::path::PathBuf::from("/tmp/good.png")),
+        Err("disk full"),
+    ]);
+    assert_eq!(first.as_deref(), Some("file:///tmp/good.png"));
+    assert_eq!(error.as_deref(), Some("permission denied"));
+
+    let (first_none, only_error) = super::wallpaper::finish_added::<&str>(vec![Err("unreadable")]);
+    assert_eq!(first_none, None);
+    assert_eq!(only_error.as_deref(), Some("unreadable"));
+}

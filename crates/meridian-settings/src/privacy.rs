@@ -595,6 +595,9 @@ impl Store {
             };
             if forgotten.is_none() {
                 tracing::warn!("cannot forget {id} in {table}");
+                store
+                    .sender
+                    .send(Shown::Toast(tr!("could-not-save-changes", error = &id)));
             }
             store.show();
         });

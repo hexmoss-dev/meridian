@@ -33,6 +33,78 @@ fn granted_from_raw_uses_supplied_unknown_app_label_and_id_fallback() {
     assert_eq!(unknown.name, "org.example.nonexistent.App");
 }
 
+#[test]
+fn forget_emits_toast_when_permission_store_call_fails() {
+    use std::cell::{Cell, RefCell};
+
+    struct ToastHarness {
+        toasts: Rc<RefCell<Vec<String>>>,
+        refreshed: Rc<Cell<bool>>,
+    }
+
+    impl App for ToastHarness {
+        type Message = Shown;
+
+        fn update(&mut self, message: Self::Message) {
+            match message {
+                Shown::Toast(text) => self.toasts.borrow_mut().push(text),
+                Shown::Privacy(Message::Remembered(_)) => self.refreshed.set(true),
+                _ => {}
+            }
+        }
+
+        fn body(&self, _cx: &Context) -> Body<Self::Message> {
+            Body::page(ToolkitPage::new(meridian_toolkit::empty()))
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(dir.path());
+    let address = bus.address().to_owned();
+    let toasts = Rc::new(RefCell::new(Vec::new()));
+    let refreshed = Rc::new(Cell::new(false));
+    let toasts_h = Rc::clone(&toasts);
+    let refreshed_h = Rc::clone(&refreshed);
+    let mut app = AppDriver::new(move |sender| {
+        meridian_loop::spawn(async move {
+            let connection = zbus::connection::Builder::address(address.as_str())
+                .expect("address")
+                .build()
+                .await
+                .expect("connected");
+            let store = Rc::new(Store {
+                connection,
+                sender,
+                wrap: Shown::Privacy,
+                catalog: AppCatalog::new(),
+                reading: Cell::new(0),
+                following: std::cell::OnceCell::new(),
+            });
+            let granted = Granted::from_raw(
+                RawGranted {
+                    table: "screencast",
+                    id: "perm-1".to_owned(),
+                    app: None,
+                    app_id: String::new(),
+                    does: "shares-the-screen-without-asking",
+                },
+                "An application",
+                None,
+            );
+            store.forget(&granted);
+        });
+        ToastHarness {
+            toasts: toasts_h,
+            refreshed: refreshed_h,
+        }
+    });
+    app.run_until("forget completes", |_| refreshed.get());
+    assert_eq!(
+        toasts.borrow().as_slice(),
+        &[tr!("could-not-save-changes", error = "perm-1")]
+    );
+}
+
 struct PrivacyHarness {
     page: Privacy,
     ui: Ui,

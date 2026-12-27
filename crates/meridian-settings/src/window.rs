@@ -563,8 +563,13 @@ impl Settings {
         } else {
             typed.trim()
         };
+        let empty = if asked.secret {
+            text.is_empty()
+        } else {
+            text.trim().is_empty()
+        };
         if let Some(reply) = asked.answers.get(at)
-            && !(reply.needing_text && text.trim().is_empty())
+            && !(reply.needing_text && empty)
         {
             self.update((reply.told)(text));
         } else {

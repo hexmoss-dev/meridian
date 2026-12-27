@@ -272,7 +272,7 @@ impl Applets {
         let moved = if anywhere.iter().any(|placed| placed == instance) {
             let named = meridian_applets::new_instance(kind, anywhere.iter().map(String::as_str));
             anywhere.push(named.clone());
-            copy_settings(instance, &named);
+            copy_settings(&self.sender, instance, &named);
             named
         } else {
             instance.to_owned()

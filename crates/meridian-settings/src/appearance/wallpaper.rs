@@ -240,17 +240,15 @@ impl Appearance {
             })
             .await
             .unwrap_or_default();
-            let mut first = None;
-            for copy in copied {
-                match copy {
-                    Ok(copy) => {
-                        first.get_or_insert(meridian_desktop::exec::uri_of_path(&copy));
-                    }
-                    Err(error) => tracing::warn!("cannot add a picture: {error}"),
-                }
-            }
+            let (first, first_error) = finish_added(copied);
             if let Some(first) = first {
                 Self::set_picture(&first, &first);
+            }
+            if let Some(error) = first_error {
+                sender.send(Shown::Toast(tr!(
+                    "the-picture-cannot-be-read-error",
+                    error = &error
+                )));
             }
             sender.send(Shown::Appearance(Message::Added(Rc::from([]))));
         });
@@ -606,4 +604,23 @@ pub(super) fn outlined(view: View<Shown>, radius: f32, offset: f32, chosen: bool
 fn is_picture(path: &std::path::Path, mime: &meridian_desktop::mime::Database) -> bool {
     let name = path.file_name().map(|name| name.to_string_lossy());
     mime.guess(name.as_deref(), None).starts_with("image/")
+}
+
+pub(super) fn finish_added<E: std::fmt::Display>(
+    copied: Vec<Result<PathBuf, E>>,
+) -> (Option<String>, Option<String>) {
+    let mut first = None;
+    let mut first_error = None;
+    for copy in copied {
+        match copy {
+            Ok(copy) => {
+                first.get_or_insert(meridian_desktop::exec::uri_of_path(&copy));
+            }
+            Err(error) => {
+                tracing::warn!("cannot add a picture: {error}");
+                first_error.get_or_insert_with(|| error.to_string());
+            }
+        }
+    }
+    (first, first_error)
 }

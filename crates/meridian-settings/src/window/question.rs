@@ -168,7 +168,7 @@ pub(super) fn question_view(ui: &Ui, asked: &Asked, asked_secret: &Secret) -> Vi
 
 pub(super) fn asked_has_text(asked: &Asked, draft: Option<&str>, secret: &str) -> bool {
     if asked.secret {
-        !secret.trim().is_empty()
+        !secret.is_empty()
     } else {
         draft.is_some_and(|text| !text.trim().is_empty())
     }

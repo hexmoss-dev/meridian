@@ -6,6 +6,7 @@
 use meridian_locale::tr;
 use std::{
     ffi::OsString,
+    io,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -173,20 +174,23 @@ pub(crate) fn entries() -> Vec<Entry> {
 
 impl Autostart {
     fn reload(&mut self) {
-        self.update_entries(|| {});
+        self.update_entries(|| Ok(()));
     }
 
-    fn update_entries(&mut self, write: impl FnOnce() + Send + 'static) {
+    fn update_entries(&mut self, write: impl FnOnce() -> io::Result<()> + Send + 'static) {
         self.generation += 1;
         let generation = self.generation;
         let reply = self.sender.clone();
         meridian_loop::spawn(async move {
-            if let Ok(listed) = meridian_loop::off_thread(move || {
-                write();
-                entries()
+            if let Ok((failed, listed)) = meridian_loop::off_thread(move || {
+                let failed = write().err().map(|error| error.to_string());
+                (failed, entries())
             })
             .await
             {
+                if let Some(error) = failed {
+                    reply.send(Shown::Toast(tr!("could-not-save-changes", error = &error)));
+                }
                 reply.send(Shown::Autostart(Message::Entries(
                     generation,
                     listed.into(),
@@ -217,7 +221,7 @@ impl Autostart {
             return;
         };
         self.update_entries(move || {
-            save_entry_options(&form.name, &form.source, form.mode, &form.launch_args);
+            save_entry_options(&form.name, &form.source, form.mode, &form.launch_args)
         });
     }
 
@@ -569,38 +573,40 @@ fn app_icon(app: &DesktopEntry) -> View<Shown> {
     )
 }
 
-fn remove_user_entry(name: &OsString) {
+fn remove_user_entry(name: &OsString) -> io::Result<()> {
     let path = user_directory().join(name);
     if let Err(error) = std::fs::remove_file(&path) {
         tracing::warn!("cannot remove {}: {error}", path.display());
+        return Err(error);
     }
+    Ok(())
 }
 
-fn load_or_copy(path: &Path, source: Option<&Path>) -> Option<KeyFile> {
+fn load_or_copy(path: &Path, source: Option<&Path>) -> io::Result<KeyFile> {
     let loaded = KeyFile::load(path).or_else(|error| match source {
         Some(source) => KeyFile::load(source),
         None => Err(error),
     });
-    match loaded {
-        Ok(keyfile) => Some(keyfile),
-        Err(error) => {
-            tracing::warn!("cannot read {}: {error}", path.display());
-            None
-        }
+    if let Err(error) = &loaded {
+        tracing::warn!("cannot read {}: {error}", path.display());
     }
+    loaded
 }
 
-fn set_hidden(name: &OsString, source: Option<&Path>, hidden: bool) {
+fn set_hidden(name: &OsString, source: Option<&Path>, hidden: bool) -> io::Result<()> {
     let path = user_directory().join(name);
-    let Some(mut keyfile) = load_or_copy(&path, source) else {
-        return;
-    };
+    let mut keyfile = load_or_copy(&path, source)?;
     keyfile.set_boolean(GROUP, "Hidden", hidden);
-    save(&keyfile, &path);
+    save(&keyfile, &path)
 }
 
-fn save_entry_options(name: &OsString, source: &Path, mode: StartupWindowMode, launch_args: &str) {
-    save_entry_options_in(&user_directory(), name, source, mode, launch_args);
+fn save_entry_options(
+    name: &OsString,
+    source: &Path,
+    mode: StartupWindowMode,
+    launch_args: &str,
+) -> io::Result<()> {
+    save_entry_options_in(&user_directory(), name, source, mode, launch_args)
 }
 
 fn save_entry_options_in(
@@ -609,26 +615,24 @@ fn save_entry_options_in(
     source: &Path,
     mode: StartupWindowMode,
     launch_args: &str,
-) {
+) -> io::Result<()> {
     let path = user_dir.join(name);
-    let Some(mut keyfile) = load_or_copy(&path, Some(source)) else {
-        return;
-    };
+    let mut keyfile = load_or_copy(&path, Some(source))?;
     set_startup_window_mode(&mut keyfile, mode);
     set_launch_args(&mut keyfile, launch_args);
-    save(&keyfile, &path);
+    save(&keyfile, &path)
 }
 
-fn start_at_login(app: &DesktopEntry) {
+fn start_at_login(app: &DesktopEntry) -> io::Result<()> {
     let mut keyfile = match KeyFile::load(app.path()) {
         Ok(keyfile) => keyfile,
         Err(error) => {
             tracing::warn!("cannot read {}: {error}", app.path().display());
-            return;
+            return Err(error);
         }
     };
     keyfile.remove(GROUP, "Hidden");
-    save(&keyfile, &user_directory().join(app.id()));
+    save(&keyfile, &user_directory().join(app.id()))
 }
 
 pub(crate) fn is_enabled(name: &str) -> bool {
@@ -644,7 +648,7 @@ pub(crate) fn is_enabled(name: &str) -> bool {
     DesktopEntry::load(name, &path).is_some_and(|info| info.startable() && !info.hidden())
 }
 
-pub(crate) fn set_entry_enabled(name: &str, enabled: bool, fallback: &str) {
+pub(crate) fn set_entry_enabled(name: &str, enabled: bool, fallback: &str) -> io::Result<()> {
     let user = user_directory();
     let systems = system_directories();
     let user_path = user.join(name);
@@ -654,11 +658,10 @@ pub(crate) fn set_entry_enabled(name: &str, enabled: bool, fallback: &str) {
         .find(|path| path.exists());
     let os_name = OsString::from(name);
     if let Some(source) = source {
-        set_hidden(&os_name, Some(&source), !enabled);
-        return;
+        return set_hidden(&os_name, Some(&source), !enabled);
     }
     if !enabled {
-        return;
+        return Ok(());
     }
     let mut keyfile = meridian_desktop::apps::application_folders()
         .into_iter()
@@ -668,17 +671,18 @@ pub(crate) fn set_entry_enabled(name: &str, enabled: bool, fallback: &str) {
         .unwrap_or_else(|| KeyFile::parse(fallback));
     keyfile.remove(GROUP, "Hidden");
     keyfile.remove(GROUP, "NoDisplay");
-    save(&keyfile, &user_path);
+    save(&keyfile, &user_path)
 }
 
-fn save(keyfile: &KeyFile, path: &Path) {
+fn save(keyfile: &KeyFile, path: &Path) -> io::Result<()> {
     let saved = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| keyfile.save(path));
-    if let Err(error) = saved {
+    if let Err(error) = &saved {
         tracing::warn!("cannot write {}: {error}", path.display());
     }
+    saved
 }
 
 #[cfg(test)]

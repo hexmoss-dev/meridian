@@ -380,3 +380,36 @@ fn hiding_page_or_switching_display_cancels_active_reorder() {
     );
     app.pointer_up();
 }
+
+#[test]
+fn secret_copy_failure_emits_keyring_toast() {
+    use std::cell::RefCell;
+
+    struct ToastSink(Rc<RefCell<Vec<String>>>);
+    impl App for ToastSink {
+        type Message = Shown;
+        fn update(&mut self, message: Self::Message) {
+            if let Shown::Toast(text) = message {
+                self.0.borrow_mut().push(text);
+            }
+        }
+        fn body(&self, _: &Context) -> Body<Self::Message> {
+            Body::page(Page::new(empty()))
+        }
+    }
+
+    let toasts = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&toasts);
+    let mut app = AppDriver::new(move |_| ToastSink(captured));
+    super::editor::report_secret_copy_result(
+        &app.sender(),
+        "a",
+        "b",
+        Err(meridian_services::secret::SecretError::NoKeyring),
+    );
+    app.settle();
+    assert_eq!(
+        toasts.borrow().as_slice(),
+        &[meridian_locale::tr!("the-keyring-did-not-do-it")]
+    );
+}
