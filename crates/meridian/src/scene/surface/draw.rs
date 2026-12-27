@@ -413,7 +413,7 @@ fn element_of(
         view.src.to_buffer(
             f64::from(state.scale),
             state.transform,
-            &state.surface_size().to_f64(),
+            &state.buffer_extent(),
         )
     });
     let Snapped {

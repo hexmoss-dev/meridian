@@ -98,7 +98,7 @@ fn zero_extent_view_avoids_nan_and_infinite_damage() {
             &zero_dst,
             2,
             Transform::Normal,
-            (0, 0).into(),
+            (0.0, 0.0).into(),
             whole,
         ),
         Some(whole)
@@ -109,10 +109,37 @@ fn zero_extent_view_avoids_nan_and_infinite_damage() {
             &zero_dst,
             2,
             Transform::Normal,
-            (0, 0).into(),
+            (0.0, 0.0).into(),
             whole,
         ),
         None
+    );
+}
+
+#[test]
+fn non_multiple_buffer_extent_preserves_fractional_edge_texel() {
+    let mut state = State::new();
+    state.size = (1001, 751).into();
+    state.scale = 2;
+    state.transform = Transform::Normal;
+    assert_eq!(state.buffer_extent(), Size::from((500.5, 375.5)));
+
+    let view = View {
+        src: Rectangle::from_size(state.buffer_extent()),
+        dst: (500, 375).into(),
+        offset: Point::default(),
+    };
+    let whole = Rectangle::<i32, Buffer>::from_size(state.size);
+    assert_eq!(
+        damage_to_buffer(
+            &Damage::Surface(logical(0, 0, 500, 375)),
+            &view,
+            state.scale,
+            state.transform,
+            state.buffer_extent(),
+            whole,
+        ),
+        Some(whole)
     );
 }
 

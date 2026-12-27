@@ -54,7 +54,7 @@ pub fn viewport_of(states: &SurfaceData) -> Viewport {
 
 /// Checks a surface's viewport as its state is applied, `buffer` the size
 /// its buffer is in surface coordinates while it has one.
-pub fn check(states: &SurfaceData, buffer: Option<Size<i32, Logical>>) {
+pub fn check(states: &SurfaceData, buffer: Option<Size<f64, Logical>>) {
     let Some(object) = attached::<WpViewport>(states) else {
         return;
     };
@@ -72,7 +72,7 @@ pub fn check(states: &SurfaceData, buffer: Option<Size<i32, Logical>>) {
     let (Some(buffer), Some(src)) = (buffer, viewport.src) else {
         return;
     };
-    let area = Rectangle::from_size(buffer.to_f64());
+    let area = Rectangle::from_size(buffer);
     if !area.contains_rect(src) {
         object.post_error(
             wp_viewport::Error::OutOfBuffer,

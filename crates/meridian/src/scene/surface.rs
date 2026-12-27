@@ -82,19 +82,14 @@ pub struct View {
 }
 
 impl View {
-    fn of(states: &SurfaceData, surface: Size<i32, Logical>, client_scale: f64) -> Self {
+    fn of(states: &SurfaceData, extent: Size<f64, Logical>, client_scale: f64) -> Self {
         let viewport = viewport_of(states);
-        let src = viewport
-            .src
-            .unwrap_or_else(|| Rectangle::from_size(surface.to_f64()));
+        let src = viewport.src.unwrap_or_else(|| Rectangle::from_size(extent));
         // An X11 client scaled by Xwayland draws in its own pixels, which
         // its scale turns into the compositor's.
         let dst = viewport.size().unwrap_or_else(|| {
-            Size::<f64, Logical>::from((
-                f64::from(surface.w) / client_scale,
-                f64::from(surface.h) / client_scale,
-            ))
-            .to_i32_round()
+            Size::<f64, Logical>::from((extent.w / client_scale, extent.h / client_scale))
+                .to_i32_round()
         });
         let offset = if states.role == Some(Role::Subsurface) {
             states.location
@@ -185,7 +180,7 @@ impl State {
         let mut attributes = states.cached_state.get::<SurfaceAttributes>();
         let attributes = attributes.current();
         attributes.damage.clear();
-        let view = View::of(states, size, client_scale);
+        let view = View::of(states, size.to_f64(), client_scale);
         self.view = Some(view);
         self.opaque = opaque_of(true, attributes, view.dst);
     }
@@ -200,8 +195,10 @@ impl State {
         }
     }
 
-    fn surface_size(&self) -> Size<i32, Logical> {
-        self.size.to_logical(self.scale, self.transform)
+    fn buffer_extent(&self) -> Size<f64, Logical> {
+        self.size
+            .to_f64()
+            .to_logical(f64::from(self.scale), self.transform)
     }
 
     fn update(&mut self, states: &SurfaceData, client_scale: f64) {
@@ -221,9 +218,6 @@ impl State {
                 self.kind = Some(kind);
                 self.size = size;
                 self.alpha = alpha;
-                self.scale = attributes.buffer_scale.max(1);
-                self.transform = attributes.buffer_transform;
-                self.encoding = encoding_of(states);
                 self.attached = Some(Rc::new(Attached {
                     buffer,
                     release: RefCell::new(release),
@@ -241,22 +235,33 @@ impl State {
         if self.kind.is_none() {
             return;
         }
-        let surface = self.surface_size();
-        let view = View::of(states, surface, client_scale);
-        let view_changed = self.view.replace(view) != Some(view);
-        if new_buffer {
+        let scale = attributes.buffer_scale.max(1);
+        let transform = attributes.buffer_transform;
+        let encoding = encoding_of(states);
+        let state_changed = !new_buffer
+            && (self.scale != scale || self.transform != transform || self.encoding != encoding);
+        self.scale = scale;
+        self.transform = transform;
+        self.encoding = encoding;
+        let extent = self.buffer_extent();
+        let view = View::of(states, extent, client_scale);
+        self.view = Some(view);
+        let opaque = opaque_of(self.alpha, attributes, view.dst);
+        let opaque_changed = !new_buffer && self.opaque != opaque;
+        self.opaque = opaque;
+        if state_changed || opaque_changed {
+            attributes.damage.clear();
+            self.history.changed(vec![Rectangle::from_size(self.size)]);
+        } else if new_buffer || !attributes.damage.is_empty() {
             let whole = Rectangle::from_size(self.size);
             let damage = attributes
                 .damage
                 .drain(..)
                 .filter_map(|damage| {
-                    damage_to_buffer(&damage, &view, self.scale, self.transform, surface, whole)
+                    damage_to_buffer(&damage, &view, self.scale, self.transform, extent, whole)
                 })
                 .collect();
             self.history.changed(damage);
-        }
-        if new_buffer || view_changed {
-            self.opaque = opaque_of(self.alpha, attributes, view.dst);
         }
     }
 }
@@ -330,7 +335,7 @@ pub fn committed(surface: &WlSurface, client_scale: f64, animations: crate::sett
                     state.show_canvas(states, size, client_scale);
                 }
             }
-            let buffer = state.kind.is_some().then(|| state.surface_size());
+            let buffer = state.kind.is_some().then(|| state.buffer_extent());
             viewporter::check(states, buffer);
             let yuv = state.yuv();
             representation::check(states, yuv);
@@ -531,7 +536,7 @@ fn damage_to_buffer(
     view: &View,
     scale: i32,
     transform: Transform,
-    surface: Size<i32, Logical>,
+    extent: Size<f64, Logical>,
     whole: Rectangle<i32, Buffer>,
 ) -> Option<Rectangle<i32, Buffer>> {
     let rect = match *damage {
@@ -541,7 +546,9 @@ fn damage_to_buffer(
                 return None;
             }
             view.shown(rect).map_or(whole, |shown| {
-                shown.to_i32_up().to_buffer(scale, transform, &surface)
+                shown
+                    .to_buffer(f64::from(scale), transform, &extent)
+                    .to_i32_up()
             })
         }
     };

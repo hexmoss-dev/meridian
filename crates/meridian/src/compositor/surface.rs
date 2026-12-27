@@ -467,20 +467,19 @@ fn sized_to_scale(surface: &WlSurface) -> bool {
         (size, pending.buffer_scale)
     };
     inner.buffer_size = size;
-    let cropped = inner
+    let viewport = *inner
         .data
         .cached_state
         .get::<crate::viewporter::Viewport>()
-        .pending()
-        .src
-        .is_some();
+        .pending();
+    let overridden = viewport.src.is_some() || viewport.dst.is_some();
     let exempt = matches!(
         inner.data.role,
         None | Some(Role::Cursor | Role::ToolCursor)
     );
     drop(inner);
     let whole = size.is_none_or(|size| size.w % scale == 0 && size.h % scale == 0);
-    if whole || cropped || exempt {
+    if whole || overridden || exempt {
         return true;
     }
     surface.post_error(
