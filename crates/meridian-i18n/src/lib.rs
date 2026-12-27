@@ -9,10 +9,19 @@
 //! variables. A message kept as an id and translated later is marked with
 //! [`tr_noop!`].
 
-use std::{borrow::Cow, path::PathBuf, sync::OnceLock};
+use std::{
+    borrow::Cow,
+    fs::File,
+    io::{self, Read as _},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use fluent_bundle::{FluentArgs, FluentResource, FluentValue, concurrent::FluentBundle};
 use unic_langid::{CharacterDirection, LanguageIdentifier};
+
+/// Upper bound on an installed `.ftl` catalog file read from disk.
+const MAX_FTL_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Looks up `id` in `$catalog`, with optional variables:
 /// `tr!(@ CATALOG, "saved-name", name = file_name)`.
@@ -220,7 +229,7 @@ impl Catalog {
             .filter_map(|language| self.translation(language, folders))
             .collect();
         let english: LanguageIdentifier = "en-US".parse().expect("English");
-        bundles.extend(bundle(english, self.english.to_owned(), self.name));
+        bundles.push(bundle(english, self.english.to_owned(), self.name));
         bundles
     }
 
@@ -235,10 +244,10 @@ impl Catalog {
             .map(|folder| folder.join(&file))
             .find(|path| path.is_file())
         {
-            let text = std::fs::read_to_string(&path)
+            let text = read_ftl_file(&path)
                 .inspect_err(|error| tracing::warn!("{} is not read: {error}", path.display()))
                 .ok()?;
-            return bundle(language.clone(), text, &path.display().to_string());
+            return Some(bundle(language.clone(), text, &path.display().to_string()));
         }
         let exact = language.to_string();
         let base = language.language.as_str();
@@ -251,15 +260,37 @@ impl Catalog {
                     .iter()
                     .find(|(tag, _)| tag.eq_ignore_ascii_case(base))
             })?;
-        bundle(language.clone(), (*text).to_owned(), self.name)
+        Some(bundle(language.clone(), (*text).to_owned(), self.name))
     }
 }
 
-fn bundle(
-    language: LanguageIdentifier,
-    text: String,
-    from: &str,
-) -> Option<FluentBundle<FluentResource>> {
+fn read_ftl_file(path: &Path) -> io::Result<String> {
+    use rustix::fs::{Mode, OFlags};
+
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FTL_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FTL_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {MAX_FTL_BYTES} bytes", path.display()),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn bundle(language: LanguageIdentifier, text: String, from: &str) -> FluentBundle<FluentResource> {
     let resource = FluentResource::try_new(text).unwrap_or_else(|(resource, errors)| {
         tracing::warn!("{from} is read in part: {errors:?}");
         resource
@@ -270,11 +301,10 @@ fn bundle(
     let isolating = language.character_direction() == CharacterDirection::RTL;
     let mut bundle = FluentBundle::new_concurrent(vec![language]);
     bundle.set_use_isolating(isolating);
+    if let Err(errors) = bundle.add_resource(resource) {
+        tracing::warn!("{from} repeats messages: {errors:?}");
+    }
     bundle
-        .add_resource(resource)
-        .inspect_err(|errors| tracing::warn!("{from} repeats messages: {errors:?}"))
-        .ok()?;
-    Some(bundle)
 }
 
 fn languages(locale: Option<&str>, listed: Option<&str>) -> Vec<LanguageIdentifier> {
@@ -288,8 +318,14 @@ fn languages(locale: Option<&str>, listed: Option<&str>) -> Vec<LanguageIdentifi
         let Some(language) = posix_language(name) else {
             continue;
         };
+        let with_script = language.script.map(|script| {
+            LanguageIdentifier::from_parts(language.language, Some(script), None, &[])
+        });
         let alone = LanguageIdentifier::from_parts(language.language, None, None, &[]);
-        for candidate in [language, alone] {
+        for candidate in std::iter::once(language)
+            .chain(with_script)
+            .chain(std::iter::once(alone))
+        {
             if !languages.contains(&candidate) {
                 languages.push(candidate);
             }
@@ -298,14 +334,33 @@ fn languages(locale: Option<&str>, listed: Option<&str>) -> Vec<LanguageIdentifi
     languages
 }
 
-/// The language of a POSIX locale, as in `pt_BR.UTF-8@euro`; none for the
-/// C locale.
+/// The language of a POSIX locale, as in `pt_BR.UTF-8@euro` or
+/// `sr_RS.UTF-8@latin`; none for the C locale.
 fn posix_language(posix: &str) -> Option<LanguageIdentifier> {
-    let name = posix.split(['.', '@']).next().unwrap_or_default();
-    if matches!(name, "C" | "POSIX" | "") {
+    let (before_mod, modifier) = posix
+        .split_once('@')
+        .map_or((posix, None), |(head, tail)| (head, Some(tail)));
+    let base = before_mod.split('.').next().unwrap_or_default();
+    if matches!(base, "C" | "POSIX" | "") {
         return None;
     }
-    name.replace('_', "-").parse().ok()
+    let script = modifier.and_then(posix_script);
+    let tag = match (base.split_once('_'), script) {
+        (Some((lang, region)), Some(script)) => format!("{lang}-{script}-{region}"),
+        (None, Some(script)) => format!("{base}-{script}"),
+        _ => base.replace('_', "-"),
+    };
+    tag.parse().ok()
+}
+
+fn posix_script(modifier: &str) -> Option<&'static str> {
+    match modifier.to_ascii_lowercase().as_str() {
+        "latin" | "latn" => Some("Latn"),
+        "cyrillic" | "cyrl" => Some("Cyrl"),
+        "arabic" | "arab" => Some("Arab"),
+        "devanagari" | "deva" => Some("Deva"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,13 @@
 //! The locale data file: `MERIDIAN_LOCALE_DATA` when it is set, for a build
 //! not installed, else `meridian/locale-data.postcard` in the data folders.
 
-use std::{ffi::OsString, path::PathBuf, sync::OnceLock};
+use std::{
+    ffi::OsString,
+    fs::File,
+    io::{self, Read as _},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterLoadError, DateTimeFormatterPreferences,
@@ -12,6 +18,43 @@ use icu_provider_adapters::fallback::LocaleFallbackProvider;
 use icu_provider_blob::BlobDataProvider;
 
 type Provider = LocaleFallbackProvider<BlobDataProvider>;
+
+/// Upper bound on the ICU postcard locale blob loaded on first format call.
+const MAX_LOCALE_DATA_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_locale_data(path: &Path) -> io::Result<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags};
+
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let file = File::from(fd);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    if metadata.len() > MAX_LOCALE_DATA_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {MAX_LOCALE_DATA_BYTES} bytes", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_LOCALE_DATA_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_LOCALE_DATA_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {MAX_LOCALE_DATA_BYTES} bytes", path.display()),
+        ));
+    }
+    Ok(bytes)
+}
 
 fn load_provider(bytes: Vec<u8>) -> Result<Provider, icu_provider::DataError> {
     let blob = BlobDataProvider::try_new_from_blob(bytes.into_boxed_slice())?;
@@ -24,7 +67,7 @@ fn provider() -> Option<&'static Provider> {
     PROVIDER
         .get_or_init(|| {
             let path = file()?;
-            let bytes = match std::fs::read(&path) {
+            let bytes = match read_locale_data(&path) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     tracing::warn!(

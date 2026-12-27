@@ -84,4 +84,37 @@ fn languages_are_tried_as_listed_then_the_locale_s_each_then_alone() {
     );
     assert_eq!(languages(Some("C.UTF-8"), Some("de")), [""; 0]);
     assert_eq!(languages(None, None), [""; 0]);
+    assert_eq!(
+        names(languages(Some("sr_RS.UTF-8@latin"), None)),
+        ["sr-Latn-RS", "sr-Latn", "sr"]
+    );
+}
+
+#[test]
+fn duplicate_message_does_not_discard_the_rest_of_a_translation() {
+    let (catalog, _data) =
+        with_german("quit = Erste\nquit = Zweite\nsaved-name = { $name } gespeichert\n");
+    assert_eq!(
+        crate::tr!(@ catalog, "saved-name", name = "doc.txt"),
+        "doc.txt gespeichert",
+        "a single duplicate key must not drop the whole locale bundle"
+    );
+    assert_ne!(crate::tr!(@ catalog, "quit"), "Quit");
+}
+
+#[test]
+fn ftl_reader_rejects_fifo_and_oversized_files() {
+    let data = tempfile::tempdir().expect("temp dir");
+    let fifo = data.path().join("test.ftl");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .expect("fifo");
+    assert!(super::read_ftl_file(&fifo).is_err());
+
+    let big = data.path().join("big.ftl");
+    std::fs::write(&big, "a".repeat(super::MAX_FTL_BYTES as usize + 1)).expect("write big");
+    assert!(super::read_ftl_file(&big).is_err());
 }

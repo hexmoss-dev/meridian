@@ -14,6 +14,7 @@ include = ["src/**", "LICENSE-MIT", "LICENSE-APACHE", "README.md"]
 [dependencies]
 fluent-bundle.workspace = true
 meridian-dirs.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 tracing.workspace = true
 unic-langid.workspace = true
 
