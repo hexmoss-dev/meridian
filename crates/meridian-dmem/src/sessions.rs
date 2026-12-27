@@ -3,13 +3,18 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    fs,
+    io::{self, Read, Write},
+    os::{fd::OwnedFd, unix::fs::DirBuilderExt},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use meridian_dmem::{
-    MEMORY_LOW_BEFORE, Places, children, is_meridian_session, memory_low_for_holder,
-    total_ram_bytes, xattr,
+    Places, children, is_meridian_session, max_total_memory_low, memory_low_for_holder,
+    total_ram_bytes,
 };
+use rustix::fs::{AtFlags, Mode, OFlags};
 use tracing::{debug, warn};
 use zbus::{
     blocking::Connection,
@@ -28,6 +33,11 @@ const LOGIN1_MANAGER: &str = "org.freedesktop.login1.Manager";
 const LOGIN1_SESSION: &str = "org.freedesktop.login1.Session";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const NO_SUCH_UNIT: &str = "org.freedesktop.systemd1.NoSuchUnit";
+const DEFAULT_STATE_DIR: &str = "/run/meridian-dmem";
+// A saved u64 decimal baseline is at most 20 bytes; 64 bytes bounds state file reads.
+const MAX_STATE_FILE_BYTES: u64 = 64;
+// Caps protected scopes per user to bound MemoryLow inflation and D-Bus work.
+const MAX_PROTECTED_SCOPES_PER_USER: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WriteOutcome {
@@ -43,17 +53,24 @@ struct HolderFloor {
 }
 
 impl HolderFloor {
-    fn apply(&mut self, bus: &Connection, cgroup: &Path, unit: &str, interface: &str, wanted: u64) {
+    fn apply(
+        &mut self,
+        bus: &Connection,
+        state_dir: &Path,
+        unit: &str,
+        interface: &str,
+        wanted: u64,
+    ) {
         if wanted == 0 {
             return;
         }
         if self.saved.is_none() {
-            let prior = read_saved_low(cgroup).or_else(|| {
+            let prior = read_saved_low(state_dir, unit).or_else(|| {
                 let current = unit_property::<u64>(bus, unit, interface, "MemoryLow")?;
                 if current >= wanted {
                     return None;
                 }
-                write_saved_low(cgroup, current);
+                write_saved_low(state_dir, unit, current);
                 Some(current)
             });
             let Some(prior) = prior else {
@@ -72,8 +89,8 @@ impl HolderFloor {
         }
     }
 
-    fn restore(&mut self, bus: &Connection, cgroup: &Path, unit: &str) -> bool {
-        let Some(bytes) = self.saved.or_else(|| read_saved_low(cgroup)) else {
+    fn restore(&mut self, bus: &Connection, state_dir: &Path, unit: &str) -> bool {
+        let Some(bytes) = self.saved.or_else(|| read_saved_low(state_dir, unit)) else {
             self.applied = None;
             return true;
         };
@@ -81,7 +98,7 @@ impl HolderFloor {
             WriteOutcome::Applied | WriteOutcome::NoSuchUnit => {
                 self.saved = None;
                 self.applied = None;
-                xattr::remove(cgroup, MEMORY_LOW_BEFORE);
+                remove_saved_low(state_dir, unit);
                 true
             }
             WriteOutcome::Failed => false,
@@ -103,6 +120,8 @@ struct SavedUser {
 pub struct SessionProtector {
     bus: Connection,
     holder_memory_low: u64,
+    max_total_memory_low: u64,
+    state_dir: PathBuf,
     user_slice: HolderFloor,
     users: HashMap<u32, SavedUser>,
     scopes: HashMap<String, SavedScope>,
@@ -113,16 +132,26 @@ impl SessionProtector {
         let bus = Connection::system()
             .inspect_err(|error| warn!("no system bus for session protection: {error}"))
             .ok()?;
-        Some(Self::with_bus(
+        let total_ram = total_ram_bytes();
+        Some(Self::with_bus_and_state(
             bus,
-            memory_low_for_holder(total_ram_bytes()),
+            memory_low_for_holder(total_ram),
+            max_total_memory_low(total_ram),
+            PathBuf::from(DEFAULT_STATE_DIR),
         ))
     }
 
-    pub(crate) fn with_bus(bus: Connection, holder_memory_low: u64) -> Self {
+    pub(crate) fn with_bus_and_state(
+        bus: Connection,
+        holder_memory_low: u64,
+        max_total_memory_low: u64,
+        state_dir: PathBuf,
+    ) -> Self {
         Self {
             bus,
             holder_memory_low,
+            max_total_memory_low,
+            state_dir,
             user_slice: HolderFloor::default(),
             users: HashMap::new(),
             scopes: HashMap::new(),
@@ -137,19 +166,25 @@ impl SessionProtector {
             return;
         };
         let mut by_user: HashMap<u32, Vec<String>> = HashMap::new();
-        let mut active_scopes = HashSet::new();
         for (uid, scope) in active {
-            active_scopes.insert(scope.clone());
             by_user.entry(uid).or_default().push(scope);
+        }
+        let mut active_scopes = HashSet::new();
+        for scopes in by_user.values_mut() {
+            scopes.sort_unstable();
+            scopes.dedup();
+            scopes.truncate(MAX_PROTECTED_SCOPES_PER_USER);
+            active_scopes.extend(scopes.iter().cloned());
         }
 
         self.restore_gone_scopes(&active_scopes);
-        self.restore_gone_users(places, &by_user);
+        self.restore_gone_users(&by_user);
         let users_dir = places.cgroups.join("user.slice");
         self.restore_orphan_users(&users_dir, &by_user);
 
         if by_user.is_empty() {
-            self.user_slice.restore(&self.bus, &users_dir, "user.slice");
+            self.user_slice
+                .restore(&self.bus, &self.state_dir, "user.slice");
             return;
         }
 
@@ -157,36 +192,45 @@ impl SessionProtector {
         for (&uid, scopes) in &by_user {
             let user_holders = (scopes.len() as u64).saturating_add(1);
             total_holders = total_holders.saturating_add(user_holders);
-            self.protect_user(places, uid, user_holders);
+            self.protect_user(uid, user_holders);
             for scope in scopes {
                 self.protect_scope(scope);
             }
         }
-        let wanted = self.holder_memory_low.saturating_mul(total_holders);
-        self.user_slice
-            .apply(&self.bus, &users_dir, "user.slice", SYSTEMD_SLICE, wanted);
+        let wanted = self
+            .holder_memory_low
+            .saturating_mul(total_holders)
+            .min(self.max_total_memory_low);
+        self.user_slice.apply(
+            &self.bus,
+            &self.state_dir,
+            "user.slice",
+            SYSTEMD_SLICE,
+            wanted,
+        );
     }
 
-    fn protect_user(&mut self, places: &Places, uid: u32, holders: u64) {
-        let unit_low = self.holder_memory_low;
+    fn protect_user(&mut self, uid: u32, holders: u64) {
+        let unit_low = self.holder_memory_low.min(self.max_total_memory_low);
         if unit_low == 0 {
             return;
         }
         let slice_name = format!("user-{uid}.slice");
         let manager_name = format!("user@{uid}.service");
-        let slice_dir = places.cgroups.join("user.slice").join(&slice_name);
-        let manager_dir = slice_dir.join(&manager_name);
         let saved = self.users.entry(uid).or_default();
+        let slice_wanted = unit_low
+            .saturating_mul(holders)
+            .min(self.max_total_memory_low);
         saved.slice.apply(
             &self.bus,
-            &slice_dir,
+            &self.state_dir,
             &slice_name,
             SYSTEMD_SLICE,
-            unit_low.saturating_mul(holders),
+            slice_wanted,
         );
         saved.manager.apply(
             &self.bus,
-            &manager_dir,
+            &self.state_dir,
             &manager_name,
             SYSTEMD_SERVICE,
             unit_low,
@@ -253,7 +297,7 @@ impl SessionProtector {
         }
     }
 
-    fn restore_gone_users(&mut self, places: &Places, active: &HashMap<u32, Vec<String>>) {
+    fn restore_gone_users(&mut self, active: &HashMap<u32, Vec<String>>) {
         let gone: Vec<u32> = self
             .users
             .keys()
@@ -266,12 +310,10 @@ impl SessionProtector {
             };
             let slice_name = format!("user-{uid}.slice");
             let manager_name = format!("user@{uid}.service");
-            let slice_dir = places.cgroups.join("user.slice").join(&slice_name);
-            let manager_ok =
-                saved
-                    .manager
-                    .restore(&self.bus, &slice_dir.join(&manager_name), &manager_name);
-            let slice_ok = saved.slice.restore(&self.bus, &slice_dir, &slice_name);
+            let manager_ok = saved
+                .manager
+                .restore(&self.bus, &self.state_dir, &manager_name);
+            let slice_ok = saved.slice.restore(&self.bus, &self.state_dir, &slice_name);
             if !manager_ok || !slice_ok {
                 self.users.insert(uid, saved);
             }
@@ -294,27 +336,112 @@ impl SessionProtector {
                 continue;
             }
             let manager_name = format!("user@{uid}.service");
-            HolderFloor::default().restore(
-                &self.bus,
-                &slice_dir.join(&manager_name),
-                &manager_name,
-            );
-            HolderFloor::default().restore(&self.bus, &slice_dir, slice_name);
+            HolderFloor::default().restore(&self.bus, &self.state_dir, &manager_name);
+            HolderFloor::default().restore(&self.bus, &self.state_dir, slice_name);
         }
     }
 }
 
-fn read_saved_low(cgroup: &Path) -> Option<u64> {
-    xattr::read_u64(cgroup, MEMORY_LOW_BEFORE)
+fn state_file_name(unit: &str) -> Option<String> {
+    let valid = !unit.is_empty()
+        && unit != "."
+        && unit != ".."
+        && unit
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@'));
+    valid.then(|| format!("{unit}.memory-low"))
 }
 
-fn write_saved_low(cgroup: &Path, bytes: u64) {
-    if let Err(error) = xattr::save_once(cgroup, MEMORY_LOW_BEFORE, &bytes.to_string()) {
-        debug!(
-            "could not stash {MEMORY_LOW_BEFORE} on {}: {error}",
-            cgroup.display()
-        );
+fn open_state_dir(state_dir: &Path, create: bool) -> io::Result<OwnedFd> {
+    if create {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(state_dir)?;
     }
+    let dir_fd = rustix::fs::open(
+        state_dir,
+        OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY,
+        Mode::empty(),
+    )?;
+    if create {
+        rustix::fs::fchmod(&dir_fd, Mode::from_raw_mode(0o700))?;
+    }
+    Ok(dir_fd)
+}
+
+fn read_saved_low(state_dir: &Path, unit: &str) -> Option<u64> {
+    let name = state_file_name(unit)?;
+    let dir_fd = open_state_dir(state_dir, false).ok()?;
+    let fd = rustix::fs::openat(
+        &dir_fd,
+        &name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = fs::File::from(fd);
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_STATE_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+    file.take(MAX_STATE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_STATE_FILE_BYTES {
+        return None;
+    }
+    std::str::from_utf8(&bytes).ok()?.trim().parse().ok()
+}
+
+fn write_saved_low(state_dir: &Path, unit: &str, bytes: u64) {
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let Some(name) = state_file_name(unit) else {
+        return;
+    };
+    let dir_fd = match open_state_dir(state_dir, true) {
+        Ok(fd) => fd,
+        Err(error) => {
+            debug!("could not open state dir {}: {error}", state_dir.display());
+            return;
+        }
+    };
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = format!(".tmp-{}-{seq}", std::process::id());
+    let fd = match rustix::fs::openat(
+        &dir_fd,
+        &temp,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    ) {
+        Ok(fd) => fd,
+        Err(error) => {
+            debug!("could not create state temp for {unit}: {error}");
+            return;
+        }
+    };
+    let write_result = fs::File::from(fd).write_all(bytes.to_string().as_bytes());
+    if let Err(error) = write_result {
+        let _ = rustix::fs::unlinkat(&dir_fd, &temp, AtFlags::empty());
+        debug!("could not write saved MemoryLow for {unit}: {error}");
+        return;
+    }
+    match rustix::fs::linkat(&dir_fd, &temp, &dir_fd, &name, AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(error) => debug!("could not publish saved MemoryLow for {unit}: {error}"),
+    }
+    let _ = rustix::fs::unlinkat(&dir_fd, &temp, AtFlags::empty());
+}
+
+fn remove_saved_low(state_dir: &Path, unit: &str) {
+    let Some(name) = state_file_name(unit) else {
+        return;
+    };
+    let Ok(dir_fd) = open_state_dir(state_dir, false) else {
+        return;
+    };
+    let _ = rustix::fs::unlinkat(&dir_fd, &name, AtFlags::empty());
 }
 
 type SessionEntry = (String, u32, String, String, OwnedObjectPath);
@@ -341,7 +468,7 @@ fn active_meridian_sessions(bus: &Connection, places: &Places) -> Option<Vec<(u3
         }
     };
     let mut found = Vec::new();
-    for (_, uid, _, _, path) in sessions {
+    for (_, uid, _, seat, path) in sessions {
         let Some(scope) = session_string(bus, &path, "Scope") else {
             continue;
         };
@@ -349,7 +476,9 @@ fn active_meridian_sessions(bus: &Connection, places: &Places) -> Option<Vec<(u3
             continue;
         };
         let desktop = session_string(bus, &path, "Desktop").unwrap_or_default();
-        if !scope.is_empty() && is_meridian_session(places, uid, &scope, &session_type, &desktop) {
+        if !scope.is_empty()
+            && is_meridian_session(places, uid, &scope, &session_type, &desktop, &seat)
+        {
             found.push((uid, scope));
         }
     }

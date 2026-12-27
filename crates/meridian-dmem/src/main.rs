@@ -13,6 +13,7 @@ use std::{
     os::fd::AsFd,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::{Duration, Instant},
 };
 
 use meridian_dmem::{Places, children, lift_users_clamps, set_up_users};
@@ -21,6 +22,9 @@ use rustix::{
     fs::inotify,
 };
 use sessions::SessionProtector;
+
+// Coalesces burst inotify wakeups from user-owned cgroup trees into bounded syncs.
+const MIN_SYNC_INTERVAL: Duration = Duration::from_millis(200);
 
 fn follow_dir(watcher: impl AsFd, cgroup: &Path) -> rustix::io::Result<i32> {
     inotify::add_watch(
@@ -43,24 +47,13 @@ fn register_watches(watcher: impl AsFd, users: &Path) {
         follow_file(&watcher, slice.join("cpu.uclamp.min"));
         for manager in children(&slice, "user@", ".service") {
             let _ = follow_dir(&watcher, &manager);
-            let _ = follow_dir(&watcher, &manager.join("session.slice"));
             follow_file(&watcher, manager.join("cgroup.subtree_control"));
             follow_file(&watcher, manager.join("cpu.uclamp.min"));
         }
     }
 }
 
-fn wait_and_drain<T>(
-    mut wait: impl FnMut() -> rustix::io::Result<()>,
-    mut next: impl FnMut() -> rustix::io::Result<T>,
-) -> rustix::io::Result<usize> {
-    loop {
-        match wait() {
-            Ok(()) => break,
-            Err(rustix::io::Errno::INTR) => {}
-            Err(error) => return Err(error),
-        }
-    }
+fn drain_ready<T>(mut next: impl FnMut() -> rustix::io::Result<T>) -> rustix::io::Result<usize> {
     let mut drained = 0;
     loop {
         match next() {
@@ -70,6 +63,37 @@ fn wait_and_drain<T>(
             Err(error) => return Err(error),
         }
     }
+}
+
+fn wait_and_drain<T>(
+    mut wait: impl FnMut() -> rustix::io::Result<()>,
+    next: impl FnMut() -> rustix::io::Result<T>,
+) -> rustix::io::Result<usize> {
+    loop {
+        match wait() {
+            Ok(()) => break,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    drain_ready(next)
+}
+
+fn wait_debounced<T>(
+    last_sync: Instant,
+    min_interval: Duration,
+    wait: impl FnMut() -> rustix::io::Result<()>,
+    mut next: impl FnMut() -> rustix::io::Result<T>,
+    mut sleep: impl FnMut(Duration),
+) -> rustix::io::Result<usize> {
+    let mut drained = wait_and_drain(wait, &mut next)?;
+    if let Some(remaining) = min_interval.checked_sub(last_sync.elapsed())
+        && !remaining.is_zero()
+    {
+        sleep(remaining);
+        drained += drain_ready(&mut next)?;
+    }
+    Ok(drained)
 }
 
 fn poll_readable(fd: impl AsFd) -> rustix::io::Result<()> {
@@ -115,7 +139,14 @@ fn main() -> ExitCode {
             protector.sync(&places);
         }
         register_watches(&watcher, &users);
-        if let Err(error) = wait_and_drain(|| poll_readable(&watcher), || events.next().map(drop)) {
+        let last_sync = Instant::now();
+        if let Err(error) = wait_debounced(
+            last_sync,
+            MIN_SYNC_INTERVAL,
+            || poll_readable(&watcher),
+            || events.next().map(drop),
+            std::thread::sleep,
+        ) {
             tracing::error!("lost track of the cgroups: {error}");
             return ExitCode::FAILURE;
         }

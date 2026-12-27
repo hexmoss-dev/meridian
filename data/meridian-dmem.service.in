@@ -4,11 +4,24 @@ Description=VRAM, CPU clamps, and session memory protection for Meridian
 [Service]
 ExecStart=@libexecdir@/meridian-dmem
 Restart=on-failure
+RuntimeDirectory=meridian-dmem
+RuntimeDirectoryMode=0700
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SYS_PTRACE
+AmbientCapabilities=
 NoNewPrivileges=yes
 PrivateNetwork=yes
 PrivateTmp=yes
+DevicePolicy=closed
+RestrictAddressFamilies=AF_UNIX
 ProtectHome=yes
 ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=no
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
 ReadWritePaths=/sys/fs/cgroup
 
 [Install]

@@ -15,9 +15,17 @@ pub mod xattr;
 
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+
+use rustix::fs::{Mode, OFlags};
+
+// Bounds per-scope /proc reads so a user cannot force unbounded allocation or
+// PID scans inside the root daemon.
+const MAX_PROC_READ_BYTES: usize = 64 * 1024;
+const MAX_PIDS_PER_SCOPE: usize = 256;
+const TRUSTED_COMPOSITOR_EXES: &[&str] = &["/usr/libexec/meridian-compositor", "/usr/bin/meridian"];
 
 /// Where cgroups and processes are found: the system's own, or a made up
 /// tree to try things on.
@@ -125,6 +133,11 @@ pub fn memory_low_for_holder(total_ram_bytes: u64) -> u64 {
     (total_ram_bytes / 16).min(256 << 20)
 }
 
+/// Hard ceiling on aggregate `user.slice` `MemoryLow`: one quarter of physical RAM.
+pub fn max_total_memory_low(total_ram_bytes: u64) -> u64 {
+    total_ram_bytes / 4
+}
+
 /// Installed physical RAM in bytes from `/proc/meminfo`, or `0` if unreadable.
 pub fn total_ram_bytes() -> u64 {
     let Ok(meminfo) = fs::read_to_string("/proc/meminfo") else {
@@ -152,11 +165,35 @@ pub fn is_meridian_session(
     scope: &str,
     session_type: &str,
     desktop: &str,
+    seat: &str,
+) -> bool {
+    is_meridian_session_with(
+        places,
+        uid,
+        scope,
+        session_type,
+        desktop,
+        seat,
+        TRUSTED_COMPOSITOR_EXES,
+    )
+}
+
+fn is_meridian_session_with(
+    places: &Places,
+    uid: u32,
+    scope: &str,
+    session_type: &str,
+    desktop: &str,
+    seat: &str,
+    trusted_exes: &[&str],
 ) -> bool {
     if session_type == "wayland" && desktop.eq_ignore_ascii_case("meridian") {
         return true;
     }
-    if session_type != "tty" {
+    if session_type != "tty" || seat.is_empty() {
+        return false;
+    }
+    if scope.is_empty() || scope.contains('/') || scope == "." || scope == ".." {
         return false;
     }
     let procs_path = places
@@ -165,30 +202,54 @@ pub fn is_meridian_session(
         .join(format!("user-{uid}.slice"))
         .join(scope)
         .join("cgroup.procs");
-    let Ok(procs) = fs::read_to_string(procs_path) else {
+    let Some(bytes) = read_bounded_bytes(&procs_path, MAX_PROC_READ_BYTES) else {
         return false;
     };
-    procs.lines().any(|line| {
+    let procs = String::from_utf8_lossy(&bytes);
+    procs.lines().take(MAX_PIDS_PER_SCOPE).any(|line| {
         let Ok(pid) = line.trim().parse::<u32>() else {
             return false;
         };
-        is_meridian_compositor_pid(places, pid)
+        is_meridian_compositor_pid(places, pid, trusted_exes)
     })
 }
 
-fn is_meridian_compositor_pid(places: &Places, pid: u32) -> bool {
+fn read_bounded_bytes(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = fs::File::from(fd);
+    let mut bytes = Vec::new();
+    file.take(u64::try_from(limit).unwrap_or(u64::MAX))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+fn is_meridian_compositor_pid(places: &Places, pid: u32, trusted_exes: &[&str]) -> bool {
     let dir = places.processes.join(pid.to_string());
-    let Ok(comm) = fs::read_to_string(dir.join("comm")) else {
+    let Ok(exe) = fs::read_link(dir.join("exe")) else {
         return false;
     };
-    let comm = comm.trim();
-    if comm == "meridian-compos" {
-        return true;
-    }
-    if comm != "meridian" {
+    let Some(exe_str) = exe.to_str() else {
+        return false;
+    };
+    if !trusted_exes.contains(&exe_str) {
         return false;
     }
-    let Ok(cmdline) = fs::read(dir.join("cmdline")) else {
+    let Some(name) = exe.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    if name == "meridian-compositor" {
+        return true;
+    }
+    if name != "meridian" {
+        return false;
+    }
+    let Some(cmdline) = read_bounded_bytes(&dir.join("cmdline"), MAX_PROC_READ_BYTES) else {
         return false;
     };
     cmdline
