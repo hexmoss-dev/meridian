@@ -2,15 +2,18 @@
 //! the controls' fills, their function's label or icon on them, and round
 //! buttons along the top.
 
+use std::collections::HashMap;
+
+use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, Font, Insets, Paint, Phase, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
-    empty, icon, label, overlay, paint,
+    Align, Font, Insets, Paint, Phase, Role, View, WidgetAccess, WidgetInput, WidgetLayout,
+    WidgetLook, empty, icon, label, overlay, paint,
     style::{Style, alpha},
     surface::WidgetMaterial,
 };
 
 use super::{Keys, Latch, Message, Shift};
-use crate::layout::{Action, Key, Page};
+use crate::layout::{Action, Key, Modifier, Page};
 
 /// Around each key, between it and the next.
 pub const KEY_MARGIN: f32 = 3.0;
@@ -40,45 +43,81 @@ impl Keys {
         down: &[Action],
         pressed: bool,
     ) -> View<Message> {
-        let mut on = false;
-        let mut locked = false;
-        let face = match &key.action {
-            Action::Text { plain, shifted } => label(if upper { shifted } else { plain }.clone())
-                .font(font(20.0))
-                .into(),
-            Action::Shift => {
-                on = upper;
-                function(if self.shift == Shift::Locked {
-                    "⇪"
-                } else {
-                    "⇧"
-                })
-            }
-            Action::Modifier(modifier) => {
-                let latch = self.modifiers.get(modifier);
-                on = latch.is_some() || down.contains(&key.action);
-                locked = latch == Some(&Latch::Locked);
-                function(modifier.label())
-            }
-            action => face(action, layout_name),
-        };
-        let mut layers = vec![face.align(Align::Center, Align::Center)];
-        if let Some(hint) = key_corner_hint(key) {
-            layers.push(hint);
+        key_view_for(
+            self.shift,
+            &self.modifiers,
+            style,
+            key,
+            layout_name,
+            upper,
+            down,
+            pressed,
+        )
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches Keys::key_view rendering inputs cleanly without boxing"
+)]
+fn key_view_for(
+    shift: Shift,
+    modifiers: &HashMap<Modifier, Latch>,
+    style: &Style,
+    key: &Key,
+    layout_name: &str,
+    upper: bool,
+    down: &[Action],
+    pressed: bool,
+) -> View<Message> {
+    let mut on = false;
+    let mut locked = false;
+    let face = match &key.action {
+        Action::Text { plain, shifted } => label(if upper { shifted } else { plain }.clone())
+            .font(font(20.0))
+            .into(),
+        Action::Shift => {
+            on = upper;
+            function(if shift == Shift::Locked { "⇪" } else { "⇧" })
         }
-        // A modifier tapped twice, on until tapped again.
-        if locked {
-            layers.push(
-                empty()
-                    .margin(Insets::all(3.0))
-                    .radius(KEY_RADIUS - 3.0)
-                    .border(2.0, alpha(style.accent.foreground, 0.85)),
-            );
+        Action::Modifier(modifier) => {
+            let latch = modifiers.get(modifier);
+            on = latch.is_some() || down.contains(&key.action);
+            locked = latch == Some(&Latch::Locked);
+            function(modifier.label())
         }
-        let base = overlay(layers)
-            .margin(Insets::all(KEY_MARGIN))
-            .radius(KEY_RADIUS);
-        style_key(base, style, &key.action, on, pressed)
+        action => face(action, layout_name),
+    };
+    let mut layers = vec![face.align(Align::Center, Align::Center)];
+    if let Some(hint) = key_corner_hint(key) {
+        layers.push(hint);
+    }
+    // A modifier tapped twice, on until tapped again.
+    if locked {
+        layers.push(
+            empty()
+                .margin(Insets::all(3.0))
+                .radius(KEY_RADIUS - 3.0)
+                .border(2.0, alpha(style.accent.foreground, 0.85)),
+        );
+    }
+    let mut base = overlay(layers)
+        .margin(Insets::all(KEY_MARGIN))
+        .radius(KEY_RADIUS)
+        .role(Role::Button);
+    if let Some(name) = action_accessible_name(&key.action, layout_name) {
+        base = base.accessible_name(name);
+    }
+    style_key(base, style, &key.action, on, pressed)
+}
+
+fn action_accessible_name(action: &Action, layout_name: &str) -> Option<String> {
+    match action {
+        Action::Backspace => Some(tr!("delete")),
+        Action::NextLayout => Some(tr!("keyboard-layout")),
+        Action::Page(Page::Controls) => Some(tr!("extra-keys")),
+        Action::Space if layout_name.is_empty() => Some(tr!("space")),
+        _ => None,
     }
 }
 
@@ -159,10 +198,14 @@ fn style_key(
 /// Backspace deleting as it is held, the others doing what they do as they
 /// are let go of.
 pub fn working_key(key: &Key, layout_name: &str) -> View<Message> {
-    let key_view = overlay![face(&key.action, layout_name).align(Align::Center, Align::Center)]
+    let mut key_view = overlay![face(&key.action, layout_name).align(Align::Center, Align::Center)]
         .margin(Insets::all(KEY_MARGIN))
         .radius(KEY_RADIUS)
-        .control(true);
+        .control(true)
+        .role(Role::Button);
+    if let Some(name) = action_accessible_name(&key.action, layout_name) {
+        key_view = key_view.accessible_name(name);
+    }
     if key.action == Action::Backspace {
         key_view
             .on_touch(|touch| match touch.phase {
