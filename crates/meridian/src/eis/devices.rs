@@ -114,12 +114,15 @@ impl State {
                 let geometry = window.geometry().size;
                 size = (geometry.w, geometry.h);
                 let area = Rectangle::from_size((geometry.w.max(1), geometry.h.max(1)).into());
+                let scale = self
+                    .home_of(window)
+                    .map_or(1.0, |output| output.current_scale());
                 (
                     "meridian window",
                     absolute,
                     vec![Region {
                         area,
-                        scale: 1.0,
+                        scale,
                         mapping: mapping.clone(),
                     }],
                 )
@@ -343,7 +346,13 @@ impl State {
                         Some(window) => {
                             device.holds_nothing() && {
                                 let size = window.geometry().size;
+                                let output_scale = self
+                                    .home_of(window)
+                                    .map_or(1.0, |output| output.current_scale());
                                 (size.w, size.h) != device.size
+                                    || device.regions.first().is_some_and(|region| {
+                                        (region.scale - output_scale).abs() > 1e-6
+                                    })
                             }
                         }
                     }

@@ -156,7 +156,7 @@ fn answer(recorder: &Rc<Recorder>, call: Call) {
             .map(|()| screencast::succeeded()),
         "Start" => {
             match call.args::<(OwnedObjectPath, OwnedObjectPath, String, String, Properties)>() {
-                Ok((handle, session, app_id, parent_window, _)) => {
+                Ok((handle, session, app_id, parent_window, options)) => {
                     let recorder = Rc::clone(recorder);
                     meridian_loop::spawn(async move {
                         let start = Start {
@@ -164,6 +164,7 @@ fn answer(recorder: &Rc<Recorder>, call: Call) {
                             session,
                             app_id,
                             parent_window,
+                            options,
                         };
                         let answer = recorder.start(call.bus(), start).await;
                         call.reply(answer);

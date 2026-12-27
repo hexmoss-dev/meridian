@@ -26,7 +26,7 @@ server = [
 [dependencies]
 bitflags.workspace = true
 wayland-client = { workspace = true, optional = true }
-wayland-protocols.workspace = true
+wayland-protocols = { workspace = true, features = ["staging"] }
 wayland-protocols-wlr.workspace = true
 wayland-scanner.workspace = true
 wayland-server = { workspace = true, optional = true }

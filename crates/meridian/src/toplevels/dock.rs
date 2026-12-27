@@ -41,7 +41,7 @@ use crate::{
     xdg::popups_of,
 };
 
-const BOXES_VERSION: u32 = 6;
+const BOXES_VERSION: u32 = 7;
 const ICONS_VERSION: u32 = 4;
 const LIVE_BUFFERS: usize = 3;
 
@@ -70,6 +70,7 @@ struct WindowBox {
     told_tiled: Option<bool>,
     told_identifier: bool,
     told_workspace: Option<(String, String)>,
+    told_content_size: Option<Size<i32, Logical>>,
 }
 
 #[derive(Debug)]
@@ -390,6 +391,15 @@ impl State {
                 window_box.told_workspace = Some(workspace);
             }
         }
+        if window_box.resource.version() >= 7 {
+            let content_size = window.geometry().size;
+            if window_box.told_content_size != Some(content_size) {
+                window_box.told_content_size = Some(content_size);
+                window_box
+                    .resource
+                    .content_size(content_size.w, content_size.h);
+            }
+        }
         if window_box.told != Some(frame) {
             window_box.told = Some(frame);
             window_box
@@ -704,25 +714,33 @@ impl Requests<MeridianWindowBoxesV1> for Boxes {
         _display: &DisplayHandle,
         data_init: &mut DataInit<'_, State>,
     ) {
-        if let meridian_window_boxes_v1::Request::GetBox { id, toplevel } = request {
-            let resource = data_init.init(id, BoxData);
-            if let Some(window) = window_of(state, &toplevel) {
-                let mut window_box = WindowBox {
-                    resource,
-                    window,
-                    told: None,
-                    told_corners: None,
-                    told_tiled: None,
-                    told_identifier: false,
-                    told_workspace: None,
-                };
-                // Sent immediately without waiting for the next frame, which may
-                // be a long way off when nothing moves.
-                if let Some(window) = state.shell.window(window) {
-                    state.tell_box(&mut window_box, window);
-                }
-                state.dock.boxes.push(window_box);
+        let (id, window) = match request {
+            meridian_window_boxes_v1::Request::GetBox { id, toplevel } => {
+                (id, window_of(state, &toplevel))
             }
+            meridian_window_boxes_v1::Request::GetForToplevel { id, toplevel } => {
+                (id, state.toplevels.window_of(&toplevel))
+            }
+            _ => return,
+        };
+        let resource = data_init.init(id, BoxData);
+        if let Some(window) = window {
+            let mut window_box = WindowBox {
+                resource,
+                window,
+                told: None,
+                told_corners: None,
+                told_tiled: None,
+                told_identifier: false,
+                told_workspace: None,
+                told_content_size: None,
+            };
+            // Sent immediately without waiting for the next frame, which may
+            // be a long way off when nothing moves.
+            if let Some(window) = state.shell.window(window) {
+                state.tell_box(&mut window_box, window);
+            }
+            state.dock.boxes.push(window_box);
         }
     }
 

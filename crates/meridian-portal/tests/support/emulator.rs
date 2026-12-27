@@ -129,6 +129,14 @@ impl Emulator {
             .collect()
     }
 
+    pub fn region_scales(&self) -> Vec<(Option<String>, f32)> {
+        self.devices
+            .iter()
+            .flat_map(|device| device.regions().iter())
+            .map(|region| (region.mapping_id.clone(), region.scale))
+            .collect()
+    }
+
     pub fn can(&self, capability: DeviceCapability) -> bool {
         self.devices
             .iter()

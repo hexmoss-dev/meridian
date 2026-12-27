@@ -93,6 +93,7 @@ pub struct Start {
     pub session: OwnedObjectPath,
     pub app_id: String,
     pub parent_window: String,
+    pub options: Properties,
 }
 
 impl Asked {
@@ -113,7 +114,7 @@ impl Asked {
                 Ok(Self::SelectSources { session, options })
             }
             "Start" => {
-                let (handle, session, app_id, parent_window, _): (
+                let (handle, session, app_id, parent_window, options): (
                     OwnedObjectPath,
                     OwnedObjectPath,
                     String,
@@ -125,6 +126,7 @@ impl Asked {
                     session,
                     app_id,
                     parent_window,
+                    options,
                 }))
             }
             method => Err(portal::unknown_method(method)),
@@ -249,6 +251,7 @@ pub fn restore_targets(entries: Vec<RestoreEntry>) -> Vec<Target> {
             title,
             subtitle: app_id,
             area: None,
+            logical_size: None,
         })
         .collect()
 }
@@ -275,6 +278,12 @@ impl Recorder {
             .find(path)
             .filter(|session| session.waiting())
             .ok_or_else(|| not_waiting(path, "for sources"))?;
+        if let Some(mode) = options::option::<u32>(options, "cursor_mode")
+            && !matches!(mode, CURSOR_HIDDEN | CURSOR_EMBEDDED | CURSOR_METADATA)
+        {
+            self.sessions.close(path, true);
+            return Err(portal::invalid(format!("unsupported cursor_mode {mode}")));
+        }
         let mut selection = session.selection.borrow_mut();
         if let Some(types) = options::option::<u32>(options, "types") {
             selection.types = types & (SOURCE_MONITOR | SOURCE_WINDOW);
@@ -370,6 +379,12 @@ impl Recorder {
         if session.remote && wayland.globals.eis.is_none() {
             tracing::warn!("the compositor offers no meridian_eis_v1 to emulate input with");
             return Err(Response::Other);
+        }
+        if session.remote
+            && let Some(mode) = options::option::<u32>(&start.options, "persist_mode")
+                .filter(|&mode| mode <= PERSIST_UNTIL_REVOKED)
+        {
+            session.selection.borrow_mut().persist_mode = mode;
         }
         let (persist, devices, clipboard, restored) = {
             let selection = session.selection.borrow();
@@ -574,14 +589,20 @@ impl Recorder {
             // The sessions hold on to what they record; the source was
             // only a way to name it.
             source.destroy();
+            let mut target = target.clone();
+            if target.kind == SOURCE_WINDOW
+                && let Some(size) = wayland.window_logical_size(&target.key)
+            {
+                target.logical_size = Some(size);
+            }
             shared.push(Shared {
-                target: target.clone(),
+                target,
                 stream,
                 mapping_id: uuid::Uuid::new_v4().to_string(),
             });
         }
         for each in &shared {
-            if !each.stream.ready().await {
+            if !each.stream.ready().await || !valid_stream_node(each.stream.node()) {
                 return Err(Response::Other);
             }
         }
@@ -603,6 +624,7 @@ fn offered(wayland: &Wayland, selection: &Selection) -> Vec<Target> {
                 output.area.width,
                 output.area.height,
             )),
+            logical_size: None,
         }));
     }
     if selection.types & SOURCE_WINDOW != 0 {
@@ -616,6 +638,7 @@ fn offered(wayland: &Wayland, selection: &Selection) -> Vec<Target> {
             subtitle: window.app_id,
             key: window.identifier,
             area: None,
+            logical_size: window.logical_size,
         }));
     }
     offered
@@ -675,6 +698,10 @@ pub fn restorable(wanted: &[Target], offered: &[Target], multiple: bool) -> Vec<
     found
 }
 
+fn valid_stream_node(node: Option<u32>) -> bool {
+    node.is_some_and(|node| node != pipewire::constants::ID_ANY)
+}
+
 fn streams(shared: &[Shared], remote: bool) -> OwnedValue {
     let streams: Vec<(u32, HashMap<&str, Value<'_>>)> = shared
         .iter()
@@ -684,7 +711,11 @@ fn streams(shared: &[Shared], remote: bool) -> OwnedValue {
                 properties.insert("position", Value::from((x, y)));
                 properties.insert("size", Value::from((width, height)));
             } else {
-                properties.insert("size", Value::from(shared.stream.size()));
+                let size = shared
+                    .target
+                    .logical_size
+                    .unwrap_or_else(|| shared.stream.size());
+                properties.insert("size", Value::from(size));
             }
             if let Some(serial) = shared.stream.serial() {
                 properties.insert("pipewire-serial", Value::from(serial));

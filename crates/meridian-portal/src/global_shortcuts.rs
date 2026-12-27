@@ -5,7 +5,7 @@
 
 use meridian_locale::tr;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     sync::{Arc, Mutex},
@@ -186,6 +186,7 @@ impl Drop for Held {
 struct AppSession {
     path: String,
     app_id: String,
+    bound_once: Cell<bool>,
     held: RefCell<Vec<Held>>,
     bound: Arc<Mutex<Vec<String>>>,
     presses: mpsc::UnboundedSender<(String, bool, u32)>,
@@ -220,21 +221,41 @@ impl AppSession {
                 } else {
                     String::new()
                 };
-                let details = Properties::from([
-                    (
-                        "description".to_owned(),
-                        portal::owned(held.description.as_str()),
-                    ),
-                    ("trigger_description".to_owned(), portal::owned(trigger)),
-                ]);
-                (held.id.clone(), details)
+                describe_shortcut(&held.id, &held.description, trigger)
             })
             .collect()
+    }
+
+    fn persisted_results(&self, kept: &[AppShortcut]) -> portal::Results {
+        let described: Described = if self.app_id.is_empty() {
+            Vec::new()
+        } else {
+            kept.iter()
+                .filter(|entry| entry.app_id == self.app_id)
+                .map(|entry| {
+                    let trigger = if entry.accelerator.is_empty() {
+                        String::new()
+                    } else {
+                        accelerator::label(&entry.accelerator)
+                    };
+                    describe_shortcut(&entry.id, &entry.description, trigger)
+                })
+                .collect()
+        };
+        portal::Results::from([("shortcuts".to_owned(), portal::owned(described))])
     }
 
     fn results(&self) -> portal::Results {
         portal::Results::from([("shortcuts".to_owned(), portal::owned(self.described()))])
     }
+}
+
+fn describe_shortcut(id: &str, description: &str, trigger: String) -> (String, Properties) {
+    let details = Properties::from([
+        ("description".to_owned(), portal::owned(description)),
+        ("trigger_description".to_owned(), portal::owned(trigger)),
+    ]);
+    (id.to_owned(), details)
 }
 
 pub struct GlobalShortcuts {
@@ -321,7 +342,14 @@ impl Shortcuts {
             "ListShortcuts" => call
                 .args::<(OwnedObjectPath, OwnedObjectPath)>()
                 .and_then(|(_, path)| self.session(path.as_str()))
-                .map(|session| portal::response(Response::Success, session.results())),
+                .map(|session| {
+                    let results = if session.bound_once.get() {
+                        session.results()
+                    } else {
+                        session.persisted_results(&Self::kept().apps)
+                    };
+                    portal::response(Response::Success, results)
+                }),
             "ConfigureShortcuts" => call
                 .args::<(OwnedObjectPath, String, Properties)>()
                 .and_then(|(path, _, _)| self.session(path.as_str()))
@@ -385,6 +413,7 @@ impl Shortcuts {
             Rc::new(AppSession {
                 path: path.to_owned(),
                 app_id,
+                bound_once: Cell::new(false),
                 held: RefCell::default(),
                 bound: Arc::default(),
                 presses,
@@ -512,6 +541,7 @@ impl Shortcuts {
             wayland.flush();
             return Ok(portal::response(Response::Other, portal::Results::new()));
         }
+        session.bound_once.set(true);
         Ok(portal::response(Response::Success, session.results()))
     }
 

@@ -1082,3 +1082,72 @@ fn touch_goes_to_the_stream_it_is_on() {
     let seen = remote.seen(since, |seen| in_order(seen, &expected));
     assert!(in_order(&seen, &expected), "{seen:?}");
 }
+
+#[test]
+fn start_options_persist_mode_returns_restore_data() {
+    let remote = Remote::start();
+    let session = remote.next("session");
+    let app = "org.example.App".to_owned();
+    remote.succeeds(
+        "RemoteDesktop",
+        "CreateSession",
+        (
+            remote.next("request"),
+            session.clone(),
+            app.clone(),
+            Props::new(),
+        ),
+    );
+    remote.succeeds(
+        "RemoteDesktop",
+        "SelectDevices",
+        (
+            remote.next("request"),
+            session.clone(),
+            app.clone(),
+            HashMap::from([("types".to_owned(), value(KEYBOARD | POINTER))]),
+        ),
+    );
+    let answer = remote.portal.call(
+        "RemoteDesktop",
+        "Start",
+        (
+            remote.next("request"),
+            session,
+            app,
+            String::new(),
+            HashMap::from([("persist_mode".to_owned(), value(2u32))]),
+        ),
+    );
+    remote.answer(&["Shift_L+Tab", "space", "Tab", "Tab", "space"]);
+    let (code, results) = response(&answer);
+    assert_eq!(code, 0, "{results:?}");
+    assert_eq!(get::<u32>(&results["persist_mode"]), Some(2));
+    assert!(
+        results.contains_key("restore_data"),
+        "Start options persist_mode must produce restore_data: {results:?}"
+    );
+}
+
+#[test]
+fn hidpi_window_eis_region_uses_output_scale() {
+    let remote = Remote::start();
+    let mut randr = remote.portal.session.command("wlr-randr");
+    randr.args(["--output", "HEADLESS-1", "--scale", "2"]);
+    let output = remote.portal.session.run(randr);
+    assert!(output.status.success(), "{output:?}");
+    remote.portal.session.compositor().settle();
+
+    let (sharing, results) = remote.allowed(Asking {
+        devices: POINTER,
+        sources: Some(2),
+        ..Asking::default()
+    });
+    let (_, map_id) = mapping(&results);
+    let emulator = remote.connect(&sharing);
+    let scale = emulator
+        .region_scales()
+        .into_iter()
+        .find_map(|(mapping, scale)| (mapping.as_deref() == Some(&map_id)).then_some(scale));
+    assert_eq!(scale, Some(2.0), "{:?}", emulator.region_scales());
+}
