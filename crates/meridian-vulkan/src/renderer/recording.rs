@@ -80,6 +80,7 @@ pub(crate) struct Recording {
     kept: Vec<Box<dyn Any>>,
     fenced: Vec<Box<dyn Fenced>>,
     saved_layouts: Vec<(Texture, ImageState)>,
+    saved_fresh: Vec<Texture>,
     arena_used: usize,
 }
 
@@ -103,6 +104,12 @@ impl Recording {
             .any(|(saved, _)| saved.same(texture))
         {
             self.saved_layouts.push((texture.clone(), old));
+        }
+    }
+
+    pub(super) fn save_fresh(&mut self, texture: &Texture) {
+        if !self.saved_fresh.iter().any(|saved| saved.same(texture)) {
+            self.saved_fresh.push(texture.clone());
         }
     }
 
@@ -307,6 +314,11 @@ impl Renderer {
                 image.layout.replace(layout);
             }
         }
+        for texture in recording.saved_fresh.drain(..) {
+            if let Storage::Shared { image } = &texture.0.storage {
+                image.restore_fresh();
+            }
+        }
         self.runs[recording.run].commands.reset();
     }
 
@@ -363,6 +375,7 @@ impl Renderer {
             kept: Vec::new(),
             fenced: Vec::new(),
             saved_layouts: Vec::new(),
+            saved_fresh: Vec::new(),
             arena_used: 0,
         };
         self.record_uploads(&mut recording);
@@ -454,7 +467,10 @@ impl Renderer {
             offset = 0;
         }
         let arena = run.arena.as_mut().expect("made above");
-        arena.bytes_mut()[offset..offset + data.len()].copy_from_slice(data);
+        // SAFETY: `run.commands` was waited on in `begin()` before reusing
+        // this run's arena, so no GPU command reads `[offset..offset + data.len()]`.
+        let arena_bytes = unsafe { arena.bytes_mut() };
+        arena_bytes[offset..offset + data.len()].copy_from_slice(data);
         arena.flush(offset..offset + data.len());
         recording.arena_used = offset + data.len();
         Ok((arena.buffer, offset))

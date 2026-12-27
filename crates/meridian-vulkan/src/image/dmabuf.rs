@@ -111,7 +111,7 @@ pub fn modifiers(device: &Device, format: vk::Format) -> Vec<vk::DrmFormatModifi
     modifiers
 }
 
-pub(crate) fn makes(device: &Device, format: vk::Format, usage: vk::ImageUsageFlags) -> bool {
+pub(crate) fn optimal_features(device: &Device, format: vk::Format) -> vk::FormatFeatureFlags2 {
     let mut features = vk::FormatProperties3::default();
     let mut properties = vk::FormatProperties2::default().push_next(&mut features);
     // SAFETY: the chain is valid for the call.
@@ -122,9 +122,11 @@ pub(crate) fn makes(device: &Device, format: vk::Format, usage: vk::ImageUsageFl
             &mut properties,
         );
     }
-    features
-        .optimal_tiling_features
-        .contains(features_for(usage))
+    features.optimal_tiling_features
+}
+
+pub(crate) fn makes(device: &Device, format: vk::Format, usage: vk::ImageUsageFlags) -> bool {
+    optimal_features(device, format).contains(features_for(usage))
 }
 
 pub(crate) fn features_for(usage: vk::ImageUsageFlags) -> vk::FormatFeatureFlags2 {
@@ -223,6 +225,46 @@ fn one_file(planes: &[Plane<'_>]) -> bool {
         .is_some_and(|first| first.is_some() && ids.iter().all(|id| id == first))
 }
 
+fn validate_plane_layouts(dmabuf: &Dmabuf<'_>, format: Format) -> Result<(), VulkanError> {
+    for (index, plane) in dmabuf.planes.iter().enumerate() {
+        if plane.stride == 0 {
+            return Err(VulkanError::Misuse("dmabuf plane has zero stride"));
+        }
+        if dmabuf.modifier != 0 {
+            continue;
+        }
+        let (min_row, plane_height) =
+            linear_plane_bounds(format, dmabuf.width, dmabuf.height, index);
+        let stride = u64::from(plane.stride);
+        if stride < min_row {
+            return Err(VulkanError::Misuse(
+                "dmabuf plane stride narrower than image width",
+            ));
+        }
+        stride
+            .checked_mul(plane_height)
+            .and_then(|bytes| bytes.checked_add(u64::from(plane.offset)))
+            .ok_or(VulkanError::Misuse("dmabuf plane layout overflows"))?;
+    }
+    Ok(())
+}
+
+fn linear_plane_bounds(format: Format, width: u32, height: u32, plane: usize) -> (u64, u64) {
+    let (w, h) = (u64::from(width), u64::from(height));
+    if !format.yuv {
+        return (w * format.bytes_per_pixel() as u64, h);
+    }
+    let sample_bytes = match format.vk {
+        vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 => 2_u64,
+        _ => 1_u64,
+    };
+    if plane == 0 {
+        (w * sample_bytes, h)
+    } else {
+        (w.div_ceil(2) * 2 * sample_bytes, h.div_ceil(2))
+    }
+}
+
 fn check(
     device: &Device,
     dmabuf: &Dmabuf<'_>,
@@ -244,6 +286,7 @@ fn check(
     if modifier.drm_format_modifier_plane_count as usize != planes.len() {
         return Err(VulkanError::Planes(planes.len()));
     }
+    validate_plane_layouts(dmabuf, format)?;
     let disjoint = planes.len() > 1 && !one_file(planes);
     let needed = features_for(usage)
         | if disjoint {
@@ -628,7 +671,7 @@ impl Imported {
         layout: vk::ImageLayout,
         stage: vk::PipelineStageFlags2,
         access: vk::AccessFlags2,
-    ) -> vk::ImageMemoryBarrier2<'static> {
+    ) -> (vk::ImageMemoryBarrier2<'static>, bool) {
         let barrier = vk::ImageMemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .dst_stage_mask(stage)
@@ -637,15 +680,25 @@ impl Imported {
             .image(self.image)
             .subresource_range(color_range());
         if self.fresh.swap(false, Ordering::Relaxed) {
-            return barrier
-                .old_layout(vk::ImageLayout::UNDEFINED)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+            return (
+                barrier
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED),
+                true,
+            );
         }
-        barrier
-            .old_layout(vk::ImageLayout::GENERAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
-            .dst_queue_family_index(self.device.graphics.family)
+        (
+            barrier
+                .old_layout(vk::ImageLayout::GENERAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+                .dst_queue_family_index(self.device.graphics.family),
+            false,
+        )
+    }
+
+    pub(crate) fn restore_fresh(&self) {
+        self.fresh.store(true, Ordering::Relaxed);
     }
 
     /// Barrier giving the image back after the commands before, which left

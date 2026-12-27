@@ -10,11 +10,11 @@ impl Spare for Kept {
 
 #[test]
 fn a_flush_covers_the_atoms_written_and_runs_to_the_end_past_the_buffer() {
-    assert_eq!(atoms(300..700, 4096), (256, 512));
-    assert_eq!(atoms(0..1, 4096), (0, 256));
-    assert_eq!(atoms(512..768, 4096), (512, 256));
-    assert_eq!(atoms(3900..4000, 4000), (3840, vk::WHOLE_SIZE));
-    assert_eq!(atoms(3900..4000, 4096), (3840, vk::WHOLE_SIZE));
+    assert_eq!(atoms(300..700, 4096), Some((256, 512)));
+    assert_eq!(atoms(0..1, 4096), Some((0, 256)));
+    assert_eq!(atoms(512..768, 4096), Some((512, 256)));
+    assert_eq!(atoms(3900..4000, 4000), Some((3840, vk::WHOLE_SIZE)));
+    assert_eq!(atoms(3900..4000, 4096), Some((3840, vk::WHOLE_SIZE)));
 }
 
 #[test]
@@ -208,4 +208,22 @@ fn idle_flush_drains_waiting_and_open_once_last_run_completes() {
         assert_fd_closed(reader);
     }
     assert_eq!(device.validation_errors(), 0);
+}
+
+#[test]
+fn mapped_rejects_zero_size_and_atoms_clamps_out_of_bounds_ranges() {
+    let _lock = crate::device::test_lock();
+    let device = Device::open(None, crate::Priority::Normal, true).expect("a Vulkan device");
+    let zero = Mapped::new(&device, 0, vk::BufferUsageFlags::TRANSFER_SRC, Host::Writes);
+    assert!(
+        matches!(zero, Err(VulkanError::Misuse(_))),
+        "Mapped::new with size=0 must fail with Misuse, got {:?}",
+        zero.err()
+    );
+    assert_eq!(device.validation_errors(), 0);
+
+    // Offset past buffer size must clamp to an empty no-op flush.
+    assert_eq!(atoms(4096..5000, 4096), None);
+    // Range ending near usize::MAX must not overflow next_multiple_of.
+    assert_eq!(atoms(0..usize::MAX, usize::MAX), Some((0, vk::WHOLE_SIZE)));
 }

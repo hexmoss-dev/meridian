@@ -31,7 +31,7 @@ use crate::commands::Timeline;
 
 #[cfg(test)]
 pub(crate) use self::dmabuf::test_released_placeholder;
-pub(crate) use self::dmabuf::{Released, features_for, makes};
+pub(crate) use self::dmabuf::{Released, features_for, makes, optimal_features};
 pub use self::{
     dmabuf::{Exported, Imported, importable, modifiers},
     mapped::{Host, Mapped},

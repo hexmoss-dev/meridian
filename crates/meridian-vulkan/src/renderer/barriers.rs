@@ -104,7 +104,13 @@ pub(crate) fn before(
             }
             own_barrier(image, old, wanted)
         }
-        Storage::Shared { image, .. } => Some(image.acquiring(layout, stage, access)),
+        Storage::Shared { image, .. } => {
+            let (barrier, was_fresh) = image.acquiring(layout, stage, access);
+            if was_fresh {
+                recording.save_fresh(texture);
+            }
+            Some(barrier)
+        }
         Storage::Split { luma, .. } => before(recording, luma, wanted),
         Storage::External {
             image,

@@ -10,7 +10,6 @@ use ash::vk;
 
 use crate::{
     Ended, Params, Pass, Shader, VulkanError,
-    image::Ycbcr,
     pipeline::{Fragment, PARAMS, SECOND, Standard, TEXTURE},
     renderer::{
         Fenced, Recording, Region, Renderer, Texture, Use, after, before, push_standard_bytes,
@@ -51,7 +50,7 @@ pub(crate) struct FrameScratch {
     /// Kept alive until the run drawing the frame ends.
     kept: Vec<Box<dyn Any>>,
     fenced: Vec<Box<dyn Fenced>>,
-    pipelines: Vec<(vk::Pipeline, Option<Ycbcr>)>,
+    pipelines: Vec<(vk::Pipeline, vk::PipelineLayout)>,
 }
 
 impl FrameScratch {
@@ -635,7 +634,7 @@ fn resolve_pipelines(
     format: vk::Format,
     draws: &[Draw],
     sampled: &[Texture],
-    out: &mut Vec<(vk::Pipeline, Option<Ycbcr>)>,
+    out: &mut Vec<(vk::Pipeline, vk::PipelineLayout)>,
 ) -> Result<(), VulkanError> {
     out.clear();
     out.reserve(draws.len());
@@ -644,7 +643,8 @@ fn resolve_pipelines(
         let pipeline = renderer
             .pipelines
             .get(draw.fragment, format, draw.blend, ycbcr)?;
-        out.push((pipeline, ycbcr));
+        let layout = renderer.pipelines.layout_for(ycbcr)?;
+        out.push((pipeline, layout));
     }
     Ok(())
 }
@@ -930,7 +930,7 @@ fn record(
     buffer: vk::CommandBuffer,
     (target, size, pass): (&Texture, (u32, u32), PassArea),
     draws: &[Draw],
-    pipelines: &[(vk::Pipeline, Option<Ycbcr>)],
+    pipelines: &[(vk::Pipeline, vk::PipelineLayout)],
     sampled: &[Texture],
     (arena, base): (vk::Buffer, usize),
 ) {
@@ -973,12 +973,11 @@ fn record(
         if arena != vk::Buffer::null() {
             raw.cmd_bind_vertex_buffers(buffer, 0, &[arena], &[base as u64]);
         }
-        for (draw, &(pipeline, ycbcr)) in draws.iter().zip(pipelines) {
+        for (draw, &(pipeline, layout)) in draws.iter().zip(pipelines) {
             if pipeline != bound {
                 raw.cmd_bind_pipeline(buffer, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 bound = pipeline;
             }
-            let layout = renderer.pipelines.layout_of(ycbcr);
             push_sets(
                 renderer,
                 buffer,

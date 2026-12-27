@@ -557,15 +557,19 @@ impl Pipelines {
         Ok(made)
     }
 
-    pub(crate) fn layout_of(&self, ycbcr: Option<Ycbcr>) -> vk::PipelineLayout {
-        ycbcr
-            .and_then(|ycbcr| {
-                self.conversions
-                    .borrow()
-                    .get(&ycbcr)
-                    .map(|made| made.layout)
-            })
-            .unwrap_or(self.layout)
+    pub(crate) fn layout_for(
+        &self,
+        ycbcr: Option<Ycbcr>,
+    ) -> Result<vk::PipelineLayout, VulkanError> {
+        match ycbcr {
+            Some(ycbcr) => Ok(self.conversion(ycbcr)?.layout),
+            None => Ok(self.layout),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_conversion(&self, ycbcr: Ycbcr) -> bool {
+        self.conversions.borrow().contains_key(&ycbcr)
     }
 
     /// The pipeline drawing `fragment` into images of `format`, from one
@@ -594,14 +598,12 @@ impl Pipelines {
         let pipeline = if let Some(pipeline) = self.made.get(&key) {
             pipeline
         } else {
+            let layout = self.layout_for(ycbcr)?;
             self.make_ahead(format)?;
             let started = Instant::now();
-            let pipeline = self.maker.make(
-                self.fragment(fragment)?,
-                format,
-                blend,
-                self.layout_of(ycbcr),
-            )?;
+            let pipeline = self
+                .maker
+                .make(self.fragment(fragment)?, format, blend, layout)?;
             debug!(
                 ?fragment,
                 ?format,

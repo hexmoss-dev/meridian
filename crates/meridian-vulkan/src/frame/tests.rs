@@ -172,7 +172,7 @@ fn frame_scratch_reuses_capacities_and_renders_identically() {
     assert!(renderer.frame_scratch.kept.is_empty());
     assert_eq!(
         renderer.frame_scratch.pipelines,
-        [] as [(vk::Pipeline, Option<Ycbcr>); 0]
+        [] as [(vk::Pipeline, vk::PipelineLayout); 0]
     );
 
     let draws_ptr = renderer.frame_scratch.draws.as_ptr();
