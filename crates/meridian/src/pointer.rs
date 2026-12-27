@@ -270,6 +270,33 @@ impl State {
         self.cross_barriers(from, moved);
     }
 
+    pub(crate) fn pointer_moved_absolute(
+        &mut self,
+        location: Point<f64, Logical>,
+        time: InputTime,
+    ) {
+        if self.input_capture.taken() {
+            self.seat_used();
+            self.capture_motion(location - self.shell.pointer, time);
+            return;
+        }
+        let under = self.surface_under(self.shell.pointer);
+        let hold = under.as_ref().and_then(|hit| Some((hit, self.hold(hit)?)));
+        let location = match hold {
+            Some((_, Hold::Locked)) => {
+                self.seat_used();
+                self.pointer_frame();
+                return;
+            }
+            Some((hit, Hold::Confined(region))) => {
+                let delta = self.confined(location - self.shell.pointer, hit, region.as_ref());
+                self.clamp_to_layout(self.shell.pointer + delta)
+            }
+            None => self.clamp_to_layout(location),
+        };
+        self.pointer_moved(location, time);
+    }
+
     fn hot_corner_blocked(&self) -> bool {
         self.seat.pointer.is_grabbed()
             || !self.seat.pointer.pressed().is_empty()

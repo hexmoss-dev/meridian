@@ -328,6 +328,9 @@ impl State {
     }
 
     fn drawn_on(&self, tool: &Tool, at: Point<f64, Logical>) -> Option<SurfaceHit> {
+        if self.input_capture.taken() || self.picking() || self.seat.pointer.is_grabbed() {
+            return None;
+        }
         self.surface_under(at)
             .filter(|(surface, _)| self.takes_tool(tool, surface))
     }
