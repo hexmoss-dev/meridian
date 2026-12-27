@@ -497,3 +497,89 @@ fn suspend_within_look_of_granted_renews_silently_on_resume() {
     }
     keep_with(|_, _, _, _| panic!("absent rtkit must not retry after resume"));
 }
+
+#[test]
+fn join_ignores_non_positive_tids_and_caps_joined_list() {
+    let _serial = KEEPER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let _cleanup = TestCleanup;
+    JOINED.lock().unwrap().clear();
+
+    join(0);
+    join(-1);
+    join(i32::MIN);
+    assert!(
+        JOINED.lock().unwrap().is_empty(),
+        "non-positive tids must not be recorded in JOINED"
+    );
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let done_rx = Arc::new(Mutex::new(done_rx));
+    let mut handles = Vec::new();
+    let mut live_tids = Vec::new();
+    for _ in 0..(MAX_THREADS + 2) {
+        let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+        let rx = Arc::clone(&done_rx);
+        handles.push(std::thread::spawn(move || {
+            let tid = rustix::thread::gettid().as_raw_nonzero().get();
+            let _ = tid_tx.send(tid);
+            let _ = rx.lock().unwrap().recv();
+        }));
+        live_tids.push(tid_rx.recv().expect("worker tid"));
+    }
+    for &tid in &live_tids {
+        join(tid);
+    }
+    let joined_len = JOINED.lock().unwrap().len();
+    for &tid in &live_tids {
+        leave(tid);
+    }
+    drop(done_tx);
+    for handle in handles {
+        handle.join().expect("worker exited");
+    }
+    assert!(
+        joined_len <= MAX_THREADS,
+        "JOINED grew to {joined_len} past MAX_THREADS ({MAX_THREADS})"
+    );
+}
+
+#[test]
+fn answered_granted_while_suspended_demotes_and_marks_due() {
+    let _serial = KEEPER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let _cleanup = TestCleanup;
+    let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let tid = rustix::thread::gettid().as_raw_nonzero().get();
+        set_plain_other(tid);
+        tid_tx.send(tid).expect("send tid");
+        let _ = done_rx.recv();
+    });
+    let worker_tid = tid_rx.recv().expect("worker tid");
+    let self_tid = rustix::thread::gettid().as_raw_nonzero().get();
+    let generation = install_keeper(vec![self_tid, worker_tid], true, false, Instant::now());
+    keeper().as_mut().expect("keeper active").asking = true;
+
+    set_suspended(true);
+    answered(generation, &[self_tid, worker_tid], Answer::Granted);
+
+    let (had, due) = {
+        let guard = keeper();
+        let current = guard.as_ref().expect("keeper active");
+        (current.had, current.due)
+    };
+    let policy_after_grant = policy_of(worker_tid);
+    drop(done_tx);
+    worker.join().expect("worker exited");
+
+    assert!(!had, "had must be cleared when demoted under suspend");
+    assert!(due, "due must be set when demoted under suspend");
+    assert_eq!(
+        policy_after_grant,
+        libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK
+    );
+}
