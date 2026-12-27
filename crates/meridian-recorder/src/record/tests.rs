@@ -345,3 +345,101 @@ fn pre_origin_audio_is_bounded_and_dropped_before_first_video_frame_anchor() {
     }
     assert_eq!(capped.packets.len(), MAX_PRE_VIDEO_AUDIO_PACKETS);
 }
+
+#[test]
+fn lazy_file_refuses_symlink_and_fifo_and_enforces_0600_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = temp_mp4_path("symlink-check");
+    let target = temp_mp4_path("symlink-target");
+    std::os::unix::fs::symlink(&target, &path).expect("create symlink");
+    {
+        let mut file = LazyFile::new(path.clone());
+        let err = file
+            .write_all(b"secret")
+            .expect_err("symlink output path must fail");
+        assert!(err.raw_os_error().is_some());
+    }
+    assert!(!target.exists(), "symlink target must not be created");
+    let _ = std::fs::remove_file(&path);
+
+    let mode_path = temp_mp4_path("mode-tighten");
+    std::fs::write(&mode_path, b"old").expect("write existing file");
+    std::fs::set_permissions(&mode_path, std::fs::Permissions::from_mode(0o644))
+        .expect("set loose permissions");
+    {
+        let mut file = LazyFile::new(mode_path.clone());
+        file.write_all(b"fresh").expect("write existing regular");
+        file.flush().expect("flush existing regular");
+    }
+    let meta = std::fs::metadata(&mode_path).expect("metadata");
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    let _ = std::fs::remove_file(&mode_path);
+
+    let fifo_path = temp_mp4_path("fifo-check");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo_path,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("create fifo");
+    {
+        let mut file = LazyFile::new(fifo_path.clone());
+        assert!(
+            file.write_all(b"data").is_err(),
+            "fifo output must fail without blocking"
+        );
+    }
+    let _ = std::fs::remove_file(&fifo_path);
+}
+
+#[test]
+fn finalize_recording_flushes_and_patches_duration_after_loop_error() {
+    let path = temp_mp4_path("finalize-after-error");
+    let mut mp4 = Mp4::new(LazyFile::new(path.clone()), None);
+    mp4.describe_video(Video {
+        codec: VideoCodec::H264,
+        width: 64,
+        height: 64,
+        config: vec![1, 0x42, 0, 0x1e, 0xff, 0xe1, 0, 1, 0x67, 1, 0, 1, 0x68],
+    });
+    mp4.add_video(Duration::ZERO, vec![0, 0, 0, 1, 0x65], true)
+        .expect("first frame");
+    mp4.add_video(Duration::from_millis(500), vec![0, 0, 0, 1, 0x65], true)
+        .expect("second keyframe flushes first fragment");
+
+    let mut encoder_finished = false;
+    let mut sound_stopped = false;
+    let err = finalize_recording(
+        Err(RecordError::Unreadable),
+        |_mp4| {
+            encoder_finished = true;
+            Ok(())
+        },
+        |_mp4| {
+            sound_stopped = true;
+            Ok(())
+        },
+        mp4,
+        Duration::from_millis(1000),
+        path.clone(),
+    )
+    .err()
+    .expect("loop error must still be returned");
+    assert!(matches!(err, RecordError::Unreadable));
+    assert!(encoder_finished, "encoder must finish on loop error");
+    assert!(sound_stopped, "sound must stop on loop error");
+
+    let bytes = std::fs::read(&path).expect("finalized mp4 on disk");
+    let index = meridian_media::mp4::Mp4Index::parse(&mut std::io::Cursor::new(&bytes))
+        .expect("finalized mp4 must parse cleanly");
+    assert_eq!(index.video.samples.len(), 2);
+    assert!(
+        index.duration() >= Duration::from_millis(900),
+        "mvhd/mehd duration must be patched, got {:?}",
+        index.duration()
+    );
+    let _ = std::fs::remove_file(&path);
+}

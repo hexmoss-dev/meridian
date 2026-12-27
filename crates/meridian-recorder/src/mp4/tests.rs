@@ -236,3 +236,40 @@ fn finish_populates_mvhd_and_mehd_duration() {
         "mehd duration must reflect recording length"
     );
 }
+
+#[test]
+fn pre_video_audio_packets_are_bounded_when_video_never_arrives() {
+    let mut mp4 = Mp4::new(
+        Vec::new(),
+        Some(Audio {
+            channels: 2,
+            pre_skip: 312,
+        }),
+    );
+    for packet in 0_u64..1_000 {
+        mp4.add_audio(at_ms(packet * 20), vec![0xaa, 0xbb], 960)
+            .unwrap();
+    }
+    // Insert a gap so pending_audio_runs is also exercised before video starts.
+    for packet in 0_u64..1_000 {
+        mp4.add_audio(at_ms(25_000 + packet * 20), vec![0xcc, 0xdd], 960)
+            .unwrap();
+    }
+    let buffered: usize = mp4
+        .pending_audio_runs
+        .iter()
+        .map(|run| run.samples.len())
+        .sum::<usize>()
+        + mp4.audio_run.samples.len();
+    assert!(
+        buffered <= 500,
+        "pre-video audio queue grew unboundedly to {buffered} packets"
+    );
+
+    mp4.describe_video(video());
+    mp4.add_video(at_ms(45_000), picture(1), true).unwrap();
+    let file = mp4.finish(at_ms(45_500)).unwrap();
+    let index = Mp4Index::parse(&mut Cursor::new(&file)).expect("valid mp4");
+    assert_eq!(index.audio.len(), 1);
+    assert_eq!(index.audio[0].samples.len(), buffered);
+}
