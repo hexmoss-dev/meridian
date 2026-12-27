@@ -143,10 +143,42 @@ impl State {
             self.publish_outputs();
             return;
         }
+        let was_empty = self.shell.outputs.is_empty();
         self.enable(output);
         self.rehome_layers();
+        self.rescue_orphaned_windows(output, was_empty);
+        self.shell.pointer = self.clamp_to_layout(self.shell.pointer);
+        self.repoint(crate::seat::events::InputTime::now());
+        self.load_wallpaper();
+        self.fit_lock();
         self.publish_outputs();
         self.lid_outputs_changed();
+        self.queue_frame();
+    }
+
+    fn rescue_orphaned_windows(&mut self, target: &Output, was_empty: bool) {
+        let orphaned: Vec<WindowId> = self
+            .shell
+            .windows
+            .iter()
+            .filter(|window| {
+                window.filling().is_some_and(|on| !self.enabled(on))
+                    || !self.shell.outputs.iter().any(|enabled| {
+                        output_area(enabled)
+                            .to_f64()
+                            .contains(center(window.frame()))
+                    })
+            })
+            .map(|window| window.id)
+            .collect();
+        let relocated = !orphaned.is_empty();
+        for id in orphaned {
+            self.relocate_window_to(id, None, target);
+        }
+        if was_empty || relocated {
+            self.update_keyboard_focus();
+            self.overview_sync();
+        }
     }
 
     pub(crate) fn output_unplugged(&mut self, output: &Output) {
@@ -554,6 +586,7 @@ impl State {
         self.reconsider_accelerometer();
         self.power_gone(output);
         self.gamma_gone(output);
+        self.lock_output_gone(output);
         self.unplace_layers(output);
         let Some(global) = wl_output::withdraw(output) else {
             return;

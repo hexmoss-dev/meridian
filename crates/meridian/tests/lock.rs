@@ -727,3 +727,66 @@ fn committing_a_lock_surface_without_a_buffer_is_a_protocol_error() {
     let locker = Locker::lock_in(session.connect(), AMBER, Manner::BufferlessCommit);
     locker.wait_error("ext_session_lock_surface_v1", 1);
 }
+
+#[test]
+fn disable_and_reenable_output_while_locked_accepts_new_lock_surface_without_duplicate_output_error()
+ {
+    let session = Session::configured(|config| {
+        config.backend = BackendKind::Headless { outputs: 2 };
+        config.output_size = Some(Size::from((640, 480)));
+    });
+    let second = session.outputs()[1].name.clone();
+
+    let locker = Locker::lock_in(session.connect(), AMBER, Manner::FollowsDisplays);
+    locker.wait_locked();
+    wait_shown(&session, rgb(AMBER));
+
+    assert_eq!(
+        displays::configure(
+            session.connect(),
+            &second,
+            &Ask {
+                off: true,
+                ..Ask::default()
+            },
+            false,
+        ),
+        Outcome::Succeeded
+    );
+    let mark = locker.heard().mark();
+    assert_eq!(
+        displays::configure(session.connect(), &second, &Ask::default(), false),
+        Outcome::Succeeded
+    );
+
+    wait_until(
+        || {
+            let heard = locker.heard().heard();
+            assert!(
+                !heard
+                    .iter()
+                    .any(|event| matches!(event, Locking::Error(..))),
+                "locker ended with protocol error: {heard:?}"
+            );
+            heard[mark..].iter().any(|event| {
+                *event
+                    == Locking::Configured {
+                        width: 640,
+                        height: 480,
+                    }
+            })
+        },
+        "re-enabled output received configure without DuplicateOutput error",
+    );
+
+    wait_until(
+        || covered(&session.shot(Shot::Output(second.clone())), rgb(AMBER)),
+        "re-enabled output covered by the new lock surface",
+    );
+
+    locker.unlock();
+    wait_until(
+        || close_to(session.screenshot().pixel(0, 0), BACKGROUND),
+        "the desktop back",
+    );
+}
