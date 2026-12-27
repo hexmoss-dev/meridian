@@ -510,9 +510,14 @@ impl VideoDecoder {
         flush_reorder: bool,
         reorder_poc: i32,
     ) -> Result<DecodeStatus, GpuError> {
-        self.record_copying(slot, output)?;
-        self.copying.wait()?;
-        self.decoding.wait()?;
+        finish_after_decode(
+            self,
+            |decoder| {
+                decoder.record_copying(slot, output)?;
+                decoder.copying.wait()
+            },
+            |decoder| decoder.decoding.wait(),
+        )?;
         if flush_reorder {
             self.reorder.drain_into(&mut self.done);
         }
@@ -745,6 +750,16 @@ impl ReorderQueue {
 fn checked_bitstream_size(largest: usize, alignment: u64) -> Option<usize> {
     let align = usize::try_from(alignment).ok()?.max(4096);
     largest.checked_next_multiple_of(align)?.checked_add(align)
+}
+
+fn finish_after_decode<T, E>(
+    state: &mut T,
+    copy_and_wait: impl FnOnce(&mut T) -> Result<(), E>,
+    decode_wait: impl FnOnce(&mut T) -> Result<(), E>,
+) -> Result<(), E> {
+    let copy = copy_and_wait(state);
+    let decode = decode_wait(state);
+    copy.and(decode)
 }
 
 #[cfg(test)]

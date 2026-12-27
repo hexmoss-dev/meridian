@@ -1,6 +1,9 @@
 use ash::vk;
 
-use super::dmabuf::{is_sampled_modifier_importable, select_import_disjoint};
+use super::{
+    dmabuf::{is_sampled_modifier_importable, select_import_disjoint},
+    init_commands,
+};
 
 fn modifier_props(
     planes: u32,
@@ -66,4 +69,27 @@ fn select_import_disjoint_handles_single_contiguous_and_disjoint_planes() {
         select_import_disjoint(1, true, vk::FormatFeatureFlags2::empty(), true, true).is_err(),
         "missing SAMPLED_IMAGE must be rejected"
     );
+}
+
+#[test]
+fn init_commands_destroys_pool_on_buffer_or_fence_error() {
+    let mut destroyed = Vec::new();
+    let buffer_err: Result<(u32, u32, u32), &str> = init_commands(
+        || Ok(11),
+        |_| Err("buffer failed"),
+        || Ok(22),
+        |pool| destroyed.push(pool),
+    );
+    assert_eq!(buffer_err, Err("buffer failed"));
+    assert_eq!(destroyed, vec![11]);
+
+    destroyed.clear();
+    let fence_err: Result<(u32, u32, u32), &str> = init_commands(
+        || Ok(17),
+        |_| Ok(29),
+        || Err("fence failed"),
+        |pool| destroyed.push(pool),
+    );
+    assert_eq!(fence_err, Err("fence failed"));
+    assert_eq!(destroyed, vec![17]);
 }

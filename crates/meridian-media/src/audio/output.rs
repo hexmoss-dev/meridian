@@ -137,7 +137,13 @@ impl SharedAudio {
         };
         let channels = self.channels.max(1);
         for frame in out.chunks_mut(channels) {
+            while state.phase >= 1.0 && state.ring.len() >= channels {
+                state.ring.drain(..channels);
+                state.phase -= 1.0;
+                state.played_frames = state.played_frames.saturating_add(1);
+            }
             if state.ring.len() < channels {
+                state.phase = 0.0;
                 frame.fill(0.0);
                 continue;
             }

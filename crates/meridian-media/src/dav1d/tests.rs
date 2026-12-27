@@ -64,3 +64,23 @@ fn structures_are_read_where_dav1d_puts_them() {
         assert_eq!(offset_of!(Picture, bits), 68);
     }
 }
+
+#[test]
+fn decode_progress_breaks_double_again_livelock_within_bound() {
+    let mut progress = DecodeProgress::new();
+    let mut iterations = 0;
+    while iterations < MAX_DECODE_STALLS + 8 {
+        iterations += 1;
+        if progress.on_again(128, 128) == StallAction::Stop {
+            break;
+        }
+    }
+    assert_eq!(iterations, MAX_DECODE_STALLS);
+
+    let mut recovering = DecodeProgress::new();
+    for _ in 0..(MAX_DECODE_STALLS - 1) {
+        assert_eq!(recovering.on_again(128, 128), StallAction::Continue);
+    }
+    assert_eq!(recovering.on_again(128, 64), StallAction::Continue);
+    assert_eq!(recovering.on_again(64, 64), StallAction::Continue);
+}

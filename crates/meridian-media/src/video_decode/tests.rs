@@ -155,3 +155,33 @@ fn layout_and_bitstream_size_reject_zero_and_overflow() {
     assert_eq!(checked_bitstream_size(usize::MAX, 4096), None);
     assert_eq!(checked_bitstream_size(100, 65536), Some(131_072));
 }
+
+#[test]
+fn finish_after_decode_waits_for_decode_even_when_copy_fails() {
+    let mut decode_waited = false;
+    let err = finish_after_decode(
+        &mut decode_waited,
+        |_| Err(GpuError::Call("copy", vk::Result::ERROR_DEVICE_LOST)),
+        |waited| {
+            *waited = true;
+            Ok(())
+        },
+    );
+    assert!(matches!(err, Err(GpuError::Call("copy", _))));
+    assert!(
+        decode_waited,
+        "decoding fence wait must run even if copying fails"
+    );
+
+    let mut both_failed_waited = false;
+    let err = finish_after_decode(
+        &mut both_failed_waited,
+        |_| Err(GpuError::Call("copy", vk::Result::ERROR_OUT_OF_HOST_MEMORY)),
+        |waited| {
+            *waited = true;
+            Err(GpuError::Call("decode", vk::Result::ERROR_DEVICE_LOST))
+        },
+    );
+    assert!(both_failed_waited);
+    assert!(matches!(err, Err(GpuError::Call("copy", _))));
+}

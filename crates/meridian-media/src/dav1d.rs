@@ -286,8 +286,9 @@ impl Dav1d {
         }
         // SAFETY: zeroed is an empty Dav1dPicture.
         let mut picture: Box<Picture> = Box::new(unsafe { std::mem::zeroed() });
-        let mut drained = false;
+        let mut progress = DecodeProgress::new();
         let got = loop {
+            let before_size = data.size;
             if data.size > 0 {
                 // SAFETY: the context and data are this one's.
                 let sent = unsafe { (api.send_data)(context, &raw mut data) };
@@ -298,11 +299,10 @@ impl Dav1d {
             // SAFETY: as above; a picture got is held by the one returned.
             match unsafe { (api.get_picture)(context, &raw mut *picture) } {
                 0 => break Ok(()),
-                AGAIN if data.size > 0 => {}
-                // Asked once more with every byte taken, dav1d hands out
-                // what it still holds.
-                AGAIN if !drained => drained = true,
-                AGAIN => break Err(Dav1dError::NoPicture),
+                AGAIN => match progress.on_again(before_size, data.size) {
+                    StallAction::Continue => {}
+                    StallAction::Stop => break Err(Dav1dError::NoPicture),
+                },
                 failed => break Err(Dav1dError::Decode(failed)),
             }
         };
@@ -317,6 +317,51 @@ impl Dav1d {
         };
         decoded.strides = strides(&decoded.picture)?;
         Ok(decoded)
+    }
+}
+
+// Bounds consecutive double-AGAIN iterations without progress on malformed streams.
+const MAX_DECODE_STALLS: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StallAction {
+    Continue,
+    Stop,
+}
+
+struct DecodeProgress {
+    drained: bool,
+    stalls: usize,
+}
+
+impl DecodeProgress {
+    fn new() -> Self {
+        Self {
+            drained: false,
+            stalls: 0,
+        }
+    }
+
+    fn on_again(&mut self, before_size: usize, after_size: usize) -> StallAction {
+        if after_size > 0 {
+            if after_size == before_size {
+                self.stalls += 1;
+                if self.stalls >= MAX_DECODE_STALLS {
+                    return StallAction::Stop;
+                }
+            } else {
+                self.stalls = 0;
+            }
+            return StallAction::Continue;
+        }
+        // Asked once more with every byte taken, dav1d hands out what it still holds.
+        if self.drained {
+            StallAction::Stop
+        } else {
+            self.drained = true;
+            self.stalls = 0;
+            StallAction::Continue
+        }
     }
 }
 
