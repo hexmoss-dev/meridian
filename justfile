@@ -23,7 +23,7 @@ libexec := prefix + "/libexec"
 bindir := destdir + prefix + "/bin"
 libexecdir := destdir + libexec
 datadir := destdir + prefix + "/share"
-userunitdir := destdir + prefix + "/lib/systemd/user"
+userunitdir := if prefix == "/usr" { destdir + prefix + "/lib/systemd/user" } else if prefix == "/usr/local" { destdir + prefix + "/lib/systemd/user" } else { datadir + "/systemd/user" }
 systemunitdir := destdir + prefix + "/lib/systemd/system"
 sysusersdir := destdir + prefix + "/lib/sysusers.d"
 tmpfilesdir := destdir + prefix + "/lib/tmpfiles.d"
@@ -67,13 +67,14 @@ run *args:
 demo:
     cargo run --locked -p meridian-toolkit-demo
 
-# Formatting, clippy and the settings app's desktop entry.
+# Formatting, clippy and the desktop entries.
 check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     mkdir -p {{check_dir}}
     {{paths}} data/org.hexmoss.meridian.Settings.desktop.in > {{check_dir}}/org.hexmoss.meridian.Settings.desktop
     desktop-file-validate {{check_dir}}/org.hexmoss.meridian.Settings.desktop
+    for entry in data/meridian.desktop.in data/desktop-menu/meridian-background.desktop.in data/desktop-menu/meridian-displays.desktop.in data/item-menu/meridian-wallpaper.desktop.in; do name="$(basename "${entry%.in}")"; out="{{check_dir}}/$name"; check="{{check_dir}}/validate-$name"; {{paths}} "$entry" > "$out"; ! grep -q '@[a-z]*dir@' "$out"; sed -e '/^DesktopNames=/d' -e '/^OnlyShowIn=meridian;$/d' "$out" > "$check"; desktop-file-validate "$check"; rm -f "$check"; done
 
 # Every crate's tests, each in a process of its own (cargo-nextest, settings in
 # .config/nextest.toml). They run a headless compositor on the GPU's render node.
