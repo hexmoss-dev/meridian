@@ -327,6 +327,7 @@ impl Screenshots {
             Ok(path) => path,
             Err(error) => {
                 tracing::warn!("{error}");
+                notify_recording_failed(&error.to_string()).await;
                 return;
             }
         };
@@ -482,21 +483,53 @@ fn failure_detail(stderr: &str, fallback: &str) -> String {
         .to_owned()
 }
 
-async fn notify_recording_failed(detail: &str) {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct FailureNotice {
+    pub(super) icon: &'static str,
+    pub(super) summary: String,
+    pub(super) detail: String,
+}
+
+pub(super) fn recording_failure_notice(detail: &str) -> FailureNotice {
+    FailureNotice {
+        icon: "camera-video-symbolic",
+        summary: tr!("recording-failed"),
+        detail: detail.to_owned(),
+    }
+}
+
+pub(super) fn screenshot_failure_notice(detail: &str) -> FailureNotice {
+    FailureNotice {
+        icon: "camera-photo-symbolic",
+        summary: tr!("screenshot-failed"),
+        detail: detail.to_owned(),
+    }
+}
+
+pub(super) async fn notify_failure(icon: &str, summary: &str, detail: &str) {
     let app = tr!("screenshot");
-    let summary = tr!("recording-failed");
     let notice = notify::Notice {
         app: &app,
         replaces: 0,
-        icon: "camera-video-symbolic",
-        summary: &summary,
+        icon,
+        summary,
         body: detail,
         actions: &[],
         hints: HashMap::new(),
     };
     if let Err(error) = notify::post(notice).await {
-        tracing::warn!("a recording failure was not told of: {error}");
+        tracing::warn!("a capture failure was not told of: {error}");
     }
+}
+
+async fn notify_recording_failed(detail: &str) {
+    let notice = recording_failure_notice(detail);
+    notify_failure(notice.icon, &notice.summary, &notice.detail).await;
+}
+
+pub(super) async fn notify_screenshot_failed(detail: &str) {
+    let notice = screenshot_failure_notice(detail);
+    notify_failure(notice.icon, &notice.summary, &notice.detail).await;
 }
 
 fn discard(part: PathBuf) {
