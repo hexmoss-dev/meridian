@@ -8,18 +8,22 @@
 
 use std::{
     cell::Cell,
-    collections::VecDeque,
     ffi::{CString, c_void},
     ptr,
     rc::Rc,
     sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        Arc, PoisonError,
+        atomic::{AtomicU64, Ordering},
         mpsc,
     },
     thread,
     time::Duration,
 };
+
+mod ring;
+#[cfg(test)]
+use ring::compute_rms;
+use ring::{SharedCallState, decode_capture_chunk};
 
 use pipewire::{
     context::ContextRc,
@@ -41,6 +45,8 @@ pub const CALL_SAMPLE_RATE: u32 = 48_000;
 pub const CALL_QUANTUM_FRAMES: u32 = 480;
 /// Maximum queued playback audio in a call jitter buffer (120 ms).
 const MAX_CALL_PLAYBACK_MS: usize = 120;
+const MIN_QUANTUM_FRAMES: u32 = 128;
+const MAX_QUANTUM_FRAMES: u32 = 4096;
 
 static AEC_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -100,76 +106,6 @@ enum CallControl {
     Stop,
 }
 
-struct SharedCallState {
-    playback_ring: Mutex<VecDeque<f32>>,
-    max_playback_samples: usize,
-    channels: usize,
-    mic_muted: AtomicBool,
-    speaker_muted: AtomicBool,
-    input_level_bits: AtomicU32,
-    output_level_bits: AtomicU32,
-    alive: AtomicBool,
-}
-
-impl SharedCallState {
-    fn new(sample_rate: u32, channels: usize) -> Self {
-        let channels = channels.max(1);
-        let max_frames = ((sample_rate as usize) * MAX_CALL_PLAYBACK_MS / 1000)
-            .max(CALL_QUANTUM_FRAMES as usize);
-        Self {
-            playback_ring: Mutex::new(VecDeque::new()),
-            max_playback_samples: max_frames * channels,
-            channels,
-            mic_muted: AtomicBool::new(false),
-            speaker_muted: AtomicBool::new(false),
-            input_level_bits: AtomicU32::new(0),
-            output_level_bits: AtomicU32::new(0),
-            alive: AtomicBool::new(true),
-        }
-    }
-
-    fn push_playback(&self, samples: &[f32], channels: usize) {
-        let frame_channels = channels.max(1);
-        let aligned_len = samples.len() - (samples.len() % frame_channels);
-        if aligned_len == 0 {
-            return;
-        }
-        let mut ring = self
-            .playback_ring
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        ring.extend(samples[..aligned_len].iter().copied());
-        if ring.len() > self.max_playback_samples {
-            let excess = ring.len() - self.max_playback_samples;
-            let drop_count = excess.next_multiple_of(frame_channels).min(ring.len());
-            ring.drain(..drop_count);
-        }
-    }
-
-    fn pull_playback(&self, out: &mut [f32]) {
-        let muted = self.speaker_muted.load(Ordering::Acquire);
-        let mut ring = self
-            .playback_ring
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let avail = ring.len().min(out.len());
-        let aligned = avail - (avail % self.channels);
-        if muted {
-            ring.drain(..aligned);
-            out.fill(0.0);
-            self.output_level_bits.store(0, Ordering::Release);
-            return;
-        }
-        for slot in &mut out[..aligned] {
-            *slot = ring.pop_front().unwrap_or(0.0);
-        }
-        out[aligned..].fill(0.0);
-        let rms = compute_rms(&out[..aligned]);
-        self.output_level_bits
-            .store(rms.to_bits(), Ordering::Release);
-    }
-}
-
 /// Full-duplex low-latency PipeWire call audio session with optional WebRTC AEC/NS.
 pub struct CallAudio {
     shared: Arc<SharedCallState>,
@@ -196,7 +132,11 @@ impl CallAudio {
         }
         let channels = usize::from(config.channels);
         let sample_rate = config.sample_rate.clamp(8_000, 192_000);
-        let shared = Arc::new(SharedCallState::new(sample_rate, channels));
+        let shared = Arc::new(SharedCallState::new(
+            sample_rate,
+            channels,
+            config.quantum_frames,
+        ));
         let (control_tx, control_rx) = pipewire::channel::channel();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<bool, PipeWireError>>();
 
@@ -318,7 +258,11 @@ impl AudioCapture {
         }
         let channels = usize::from(config.channels);
         let sample_rate = config.sample_rate.clamp(8_000, 192_000);
-        let shared = Arc::new(SharedCallState::new(sample_rate, channels));
+        let shared = Arc::new(SharedCallState::new(
+            sample_rate,
+            channels,
+            config.quantum_frames,
+        ));
         let (control_tx, control_rx) = pipewire::channel::channel();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), PipeWireError>>();
 
@@ -492,7 +436,9 @@ fn build_echo_cancel_args(
         .map(|t| format!(" target.object = \"{}\"", escape_pw_string(t)))
         .unwrap_or_default();
     let rate = config.sample_rate.clamp(8_000, 192_000);
-    let quantum = config.quantum_frames.clamp(128, 4096);
+    let quantum = config
+        .quantum_frames
+        .clamp(MIN_QUANTUM_FRAMES, MAX_QUANTUM_FRAMES);
     let channels = config.channels.clamp(1, 2);
     format!(
         "{{ \
@@ -664,7 +610,9 @@ fn setup_call_streams(
         .or(config.output_target.as_deref());
 
     let rate = config.sample_rate.clamp(8_000, 192_000);
-    let quantum = config.quantum_frames.clamp(128, 4096);
+    let quantum = config
+        .quantum_frames
+        .clamp(MIN_QUANTUM_FRAMES, MAX_QUANTUM_FRAMES);
     let latency = format!("{quantum}/{rate}");
 
     let capture = build_capture_stream(
@@ -720,7 +668,9 @@ fn setup_capture_stream(
     let core = context.connect_rc(None)?;
     let core_listener = attach_core_error_listener(&core, &main_loop);
     let rate = config.sample_rate.clamp(8_000, 192_000);
-    let quantum = config.quantum_frames.clamp(128, 4096);
+    let quantum = config
+        .quantum_frames
+        .clamp(MIN_QUANTUM_FRAMES, MAX_QUANTUM_FRAMES);
     let latency = format!("{quantum}/{rate}");
     let capture = build_capture_stream(
         &core,
@@ -829,21 +779,13 @@ fn build_capture_stream(
                 return;
             }
             let slice = &bytes[offset..end];
-            let sample_count = slice.len() / size_of::<f32>();
-            scratch.clear();
-            scratch.reserve(sample_count);
-            if shared.mic_muted.load(Ordering::Acquire) {
-                scratch.resize(sample_count, 0.0);
-                shared.input_level_bits.store(0, Ordering::Release);
-            } else {
-                for chunk in slice.as_chunks::<{ size_of::<f32>() }>().0 {
-                    scratch.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-                }
-                let rms = compute_rms(&scratch);
-                shared
-                    .input_level_bits
-                    .store(rms.to_bits(), Ordering::Release);
-            }
+            let muted = shared.mic_muted.load(Ordering::Acquire);
+            let Some(rms) = decode_capture_chunk(slice, channels, muted, &mut scratch) else {
+                return;
+            };
+            shared
+                .input_level_bits
+                .store(rms.to_bits(), Ordering::Release);
             on_capture(&scratch);
         })
         .register()?;
@@ -950,14 +892,6 @@ fn channel_positions(channels: u8) -> &'static [u32] {
         1 => &[spa_sys::SPA_AUDIO_CHANNEL_MONO],
         _ => &[spa_sys::SPA_AUDIO_CHANNEL_FL, spa_sys::SPA_AUDIO_CHANNEL_FR],
     }
-}
-
-fn compute_rms(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
-    (sum_sq / samples.len() as f32).sqrt().clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

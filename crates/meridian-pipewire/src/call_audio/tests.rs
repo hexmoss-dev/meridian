@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn call_jitter_ring_bounds_latency_and_mutes_cleanly() {
-    let state = SharedCallState::new(48_000, 1);
+    let state = SharedCallState::new(48_000, 1, CALL_QUANTUM_FRAMES);
     let chunk = vec![0.5f32; 480];
     for _ in 0..30 {
         state.push_playback(&chunk, 1);
@@ -52,7 +52,7 @@ fn aec_destroy_hook_clears_raw_pointer_and_ignores_null_data() {
 
 #[test]
 fn stereo_playback_push_and_pull_keep_channel_alignment() {
-    let state = SharedCallState::new(48_000, 2);
+    let state = SharedCallState::new(48_000, 2, CALL_QUANTUM_FRAMES);
     // Push 2 full stereo frames plus 1 trailing odd sample (must be ignored).
     state.push_playback(&[0.25, -0.25, 0.5, -0.5, 0.99], 2);
     state.push_playback(&[0.75, -0.75], 2);
@@ -70,4 +70,44 @@ fn stereo_playback_push_and_pull_keep_channel_alignment() {
     for (actual, expected) in rest.iter().zip([0.5, -0.5, 0.75, -0.75]) {
         assert!((actual - expected).abs() < f32::EPSILON);
     }
+}
+
+#[test]
+fn compute_rms_rejects_non_finite_samples() {
+    let rms = compute_rms(&[f32::NAN, 0.5]);
+    assert!(rms.is_finite(), "RMS must never leak NaN");
+    assert_eq!(rms, 0.0);
+    assert_eq!(compute_rms(&[f32::INFINITY, 0.5]), 0.0);
+}
+
+#[test]
+fn low_rate_playback_ring_holds_full_quantum_without_truncation() {
+    let state = SharedCallState::new(8_000, 1, 2048);
+    let chunk: Vec<f32> = (0..2048).map(|i| (i as f32) / 2048.0).collect();
+    state.push_playback(&chunk, 1);
+    let mut out = vec![0.0f32; 2048];
+    state.pull_playback(&mut out);
+    assert!(
+        (out[2047] - chunk[2047]).abs() < 1e-6,
+        "playback ring must retain a full 2048-frame quantum at 8 kHz"
+    );
+}
+
+#[test]
+fn capture_chunk_aligns_stereo_samples_and_sanitizes_rms() {
+    let mut bytes = Vec::new();
+    for sample in [0.25f32, -0.25, 0.5, -0.5, 0.99] {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    let mut scratch = Vec::new();
+    let rms = decode_capture_chunk(&bytes, 2, false, &mut scratch).expect("two stereo frames");
+    assert_eq!(scratch.len(), 4);
+    assert!((scratch[3] - (-0.5)).abs() < f32::EPSILON);
+    assert!(rms.is_finite() && rms > 0.0);
+
+    let single_sample = 0.5f32.to_le_bytes();
+    assert!(
+        decode_capture_chunk(&single_sample, 2, false, &mut scratch).is_none(),
+        "partial stereo frame must be dropped"
+    );
 }
