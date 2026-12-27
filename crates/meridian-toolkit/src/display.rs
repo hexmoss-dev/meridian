@@ -256,6 +256,7 @@ pub(crate) struct Heard {
     pub(crate) touchscreen_changed: bool,
     pub(crate) motor_changed: bool,
     pub(crate) clipboard_files_lost: bool,
+    pub(crate) pointers: HashSet<ObjectId>,
     pub(crate) touchscreens: HashSet<ObjectId>,
     pub(crate) outputs: Outputs,
     pub(crate) pressed: Option<(WlSeat, u32)>,
@@ -588,6 +589,10 @@ impl Display {
     /// Whether a seat has a touchscreen.
     pub fn touchscreen(&self) -> bool {
         !self.0.heard.borrow().touchscreens.is_empty()
+    }
+
+    pub(crate) fn has_pointer(&self) -> bool {
+        !self.0.heard.borrow().pointers.is_empty()
     }
 
     /// Calls `changed` with whether there is a touchscreen each time the

@@ -630,3 +630,30 @@ fn repeat_keystroke_reflects_modifier_changes_mid_repeat() {
         "repeat keystroke kept stale modifiers after Shift changed: {stroke:?}"
     );
 }
+
+#[test]
+fn seat_pointer_capability_tracks_hotplug_and_release() {
+    let mut harness = SeatHarness::new();
+    let seat = harness.add_seat(2);
+    assert!(harness.heard.pointers.is_empty());
+
+    harness.heard.changed = false;
+    harness.dispatch_capabilities(&seat, Capability::Touch);
+    assert!(harness.heard.pointers.is_empty());
+    assert!(!harness.heard.changed);
+
+    harness.dispatch_capabilities(&seat, Capability::Touch | Capability::Pointer);
+    assert!(harness.heard.pointers.contains(&seat.id()));
+    assert!(harness.heard.changed);
+
+    harness.heard.changed = false;
+    harness.dispatch_capabilities(&seat, Capability::Touch);
+    assert!(harness.heard.pointers.is_empty());
+    assert!(harness.heard.changed);
+
+    harness.dispatch_capabilities(&seat, Capability::Pointer);
+    harness.heard.changed = false;
+    harness.remove_global(2);
+    assert!(harness.heard.pointers.is_empty());
+    assert!(harness.heard.changed);
+}

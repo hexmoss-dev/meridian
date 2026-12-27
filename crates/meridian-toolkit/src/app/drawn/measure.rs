@@ -135,6 +135,7 @@ impl Drawn {
                     snap_color: transition.snap_color,
                     recolor_all: transition.recolor.is_some(),
                     corner_morph: transition.corner_morph,
+                    touch_reveal: self.fingers.touch_active() || !display.has_pointer(),
                 },
                 scale: on.surface.scale(),
                 now,

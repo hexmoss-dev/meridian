@@ -209,6 +209,7 @@ pub(crate) struct Fingers {
     modifiers: Modifiers,
     pub(crate) direct_consumed: bool,
     long_press_touch: Option<Finger>,
+    touch_active: bool,
     pace: crate::draw::Pace,
 }
 

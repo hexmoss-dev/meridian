@@ -437,20 +437,30 @@ pub(crate) fn secondary<M>(root: &Node<M>, x: f32, y: f32) -> Option<Secondary<M
 }
 
 fn finger_menu_holder<M>(root: &Node<M>, at: (f32, f32)) -> Option<NodeId> {
-    deepest(root, Frame::SURFACE, at, &|node| {
-        node.handlers.get().is_some_and(|h| {
-            h.finger_menu.is_some() || h.secondary.is_some() || h.context_menu.is_some()
-        })
-    })
+    deepest_for(
+        root,
+        Frame::SURFACE,
+        at,
+        &|node| {
+            node.handlers.get().is_some_and(|h| {
+                h.finger_menu.is_some() || h.secondary.is_some() || h.context_menu.is_some()
+            })
+        },
+        true,
+    )
 }
 
 pub(crate) fn has_custom_touch_long_press<M>(root: &Node<M>, at: (f32, f32)) -> bool {
     if finger_menu_holder(root, at).is_some() {
         return true;
     }
-    deepest(root, Frame::SURFACE, at, &|node| {
-        node.handlers.get().is_some_and(|h| h.long_press.is_some())
-    })
+    deepest_for(
+        root,
+        Frame::SURFACE,
+        at,
+        &|node| node.handlers.get().is_some_and(|h| h.long_press.is_some()),
+        true,
+    )
     .is_some()
 }
 
@@ -718,7 +728,8 @@ fn hit<M>(
         || node.handlers.insensitive()
         || node.handlers.inert()
         || (node.look.reveal_on_hover
-            && !(hover_revealed
+            && !(touch
+                || hover_revealed
                 || node.touched.hovered
                 || node.touched.pressed
                 || node.touched.focused))

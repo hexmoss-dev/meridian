@@ -35,6 +35,36 @@ impl Fingers {
         self.pace
     }
 
+    pub(crate) fn touch_active(&self) -> bool {
+        self.touch_active
+    }
+
+    fn update_input_modality(&mut self, input: &Input) {
+        match *input {
+            Input::Down {
+                by: Finger::Touch(_),
+                ..
+            }
+            | Input::Moved {
+                by: Finger::Touch(_),
+                ..
+            } => self.touch_active = true,
+            Input::Down {
+                by: Finger::Pointer,
+                ..
+            }
+            | Input::Moved {
+                by: Finger::Pointer,
+                ..
+            }
+            | Input::Secondary { .. }
+            | Input::Middle { .. }
+            | Input::ExtraButton { .. }
+            | Input::Scroll { .. } => self.touch_active = false,
+            _ => {}
+        }
+    }
+
     pub(crate) fn cursor<M>(&self, root: &Node<M>) -> Option<Cursor> {
         let active = self
             .presses
@@ -196,6 +226,7 @@ impl Fingers {
         path: &mut Option<Vec<usize>>,
     ) -> Option<Instant> {
         self.direct_consumed = false;
+        self.update_input_modality(input);
         match *input {
             Input::Modifiers(keys) => self.modifiers = keys,
             Input::Moved { by, x, y } => {

@@ -2,11 +2,20 @@ use meridian_canvas::{Border, Clip, Color, Filter, Group, NodeData, Point, Rect,
 use meridian_motion::Spring;
 use meridian_text::Spot;
 
-use super::{INSENSITIVE, MARQUEE_FADE, PULSE_DIMS, SUNK};
+use super::{HoverReveal, INSENSITIVE, MARQUEE_FADE, PULSE_DIMS, REVEAL_TOUCH_REST, SUNK};
 use crate::{
     tree::{self, BAR_ROOM, BAR_SLIM, BAR_WIDE, Node, Place, Shown, Touched},
     view::{Axis, Insets, Look, Paint, Slide},
 };
+
+#[derive(Clone, Copy)]
+pub(super) struct InheritedLook {
+    pub(super) foreground: Color,
+    pub(super) link: Color,
+    pub(super) recolor: Option<Spring>,
+    pub(super) held: bool,
+    pub(super) hover_revealed: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct DrawnFrom {
@@ -18,6 +27,7 @@ pub(crate) struct DrawnFrom {
     recolor: Option<Spring>,
     held: bool,
     hover_revealed: bool,
+    touch_reveal: bool,
     reduced_motion: bool,
     cut_spring: Option<Spring>,
     stuck: Option<meridian_canvas::Sticky>,
@@ -29,15 +39,7 @@ pub(crate) struct DrawnFrom {
 }
 
 impl DrawnFrom {
-    pub(super) fn of<M>(
-        node: &Node<M>,
-        foreground: Color,
-        link: Color,
-        recolor: Option<Spring>,
-        held: bool,
-        hover_revealed: bool,
-        reduced_motion: bool,
-    ) -> Self {
+    pub(super) fn of<M>(node: &Node<M>, inherited: InheritedLook, mode: super::DrawMode) -> Self {
         let mut place = node.place;
         if width_free_label(node) {
             place.width = f32::INFINITY;
@@ -46,12 +48,13 @@ impl DrawnFrom {
             place,
             touched: touched(node),
             raw_touched: node.touched,
-            foreground,
-            link,
-            recolor,
-            held,
-            hover_revealed,
-            reduced_motion,
+            foreground: inherited.foreground,
+            link: inherited.link,
+            recolor: inherited.recolor,
+            held: inherited.held,
+            hover_revealed: inherited.hover_revealed,
+            touch_reveal: mode.touch_reveal,
+            reduced_motion: mode.pace.snaps_spatial(),
             cut_spring: node.cut_spring,
             stuck: node.stuck,
             slide: node.slide,
@@ -102,7 +105,7 @@ pub(super) fn group_of<M>(
     node: &Node<M>,
     whole: Rect,
     keep_pivot: bool,
-    hover_revealed: bool,
+    hover_reveal: HoverReveal,
     reduced_motion: bool,
 ) -> NodeData {
     let look = &node.look;
@@ -123,15 +126,19 @@ pub(super) fn group_of<M>(
         scale_x,
         scale_y,
     );
-    let hidden_until_hover = look.reveal_on_hover && !hover_revealed;
-    let base_opacity = if hidden_until_hover || node.touched.torn_off {
+    let reveal_scale = match hover_reveal {
+        HoverReveal::Hidden => 0.0,
+        HoverReveal::TouchRest => REVEAL_TOUCH_REST,
+        HoverReveal::Shown => 1.0,
+    };
+    let base_opacity = if reveal_scale == 0.0 || node.touched.torn_off {
         0.0
     } else if node.handlers.insensitive() {
-        look.opacity * INSENSITIVE
-    } else if dims_text_only(node) {
+        look.opacity * reveal_scale * INSENSITIVE
+    } else if dims_text_only(node) && hover_reveal == HoverReveal::Shown {
         1.0
     } else {
-        look.opacity
+        look.opacity * reveal_scale
     };
     let opacity = if look.pulse && look.pulse_phase.is_some() {
         base_opacity * (1.0 - PULSE_DIMS / 2.0)
