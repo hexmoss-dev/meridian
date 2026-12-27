@@ -2157,3 +2157,63 @@ fn edge_gestures_pulse_edge_haptics_when_crossing_thresholds() {
         "top-edge Control Center swipe did not pulse edge haptics"
     );
 }
+
+#[test]
+fn touch_hits_window_before_neighbor_resize_border_and_dismisses_scratchpad_glass() {
+    let session = Session::start();
+    session.request(Request::Fake(Fake::Touchscreen(true)));
+    let (lower_client, lower) = session.open_window(
+        Solid::new("lower", 0x30_60C0)
+            .size(300, 220)
+            .hearing_pointer(),
+    );
+    session.move_window(lower.id, 100, 100);
+    let (_upper_client, upper) = session.open_window(Solid::new("upper", 0xC0_3030).size(300, 220));
+    session.move_window(upper.id, 300, 100);
+    session.settle();
+    let upper = session.window(upper.id);
+
+    // Touch 10 px left of upper's left edge: inside lower's surface AND within
+    // upper's 24 px FINGER_BORDER. Window hit-testing must win over resize border.
+    let tap_x = f64::from(upper.x - 10);
+    let tap_y = f64::from(upper.y + 120);
+    let mark = lower_client.heard().mark();
+    session.request(Request::Touch(TouchAction::Down {
+        finger: 1,
+        x: tap_x,
+        y: tap_y,
+    }));
+    session.request(Request::Touch(TouchAction::Up { finger: 1 }));
+    session.settle();
+    let lower_heard = lower_client.heard().heard().split_off(mark);
+    assert!(
+        lower_heard
+            .iter()
+            .any(|heard| matches!(heard, Heard::Touch(Touching::Down { .. }))),
+        "touch over lower window content must reach lower window instead of upper resize border: {lower_heard:?}"
+    );
+    assert!(session.window(lower.id).focused);
+
+    // Send upper to scratchpad, open scratchpad, then tap the dim glass outside it.
+    session.focus(upper.id);
+    session.settle();
+    session.request(Request::Action(meridian::control::Action::MoveToScratchpad));
+    session.request(Request::Action(meridian::control::Action::Scratchpad));
+    session.settle();
+    assert!(
+        session.window(upper.id).focused,
+        "scratchpad window must be open and focused"
+    );
+
+    session.request(Request::Touch(TouchAction::Down {
+        finger: 2,
+        x: 20.0,
+        y: 20.0,
+    }));
+    session.request(Request::Touch(TouchAction::Up { finger: 2 }));
+    session.settle();
+    assert!(
+        !session.window(upper.id).focused,
+        "tapping scratchpad dim glass must dismiss scratchpad on touch"
+    );
+}
