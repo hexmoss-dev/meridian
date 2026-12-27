@@ -28,8 +28,8 @@ use meridian_face::{
 use meridian_loop::bus;
 use meridian_services::login1;
 use meridian_toolkit::{
-    Align, Context, Display, Secret, Sender, View, Widget, WidgetInput, WidgetLayout, avatar,
-    label, row,
+    Align, Context, Display, Secret, Sender, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
+    avatar, label, row,
     style::Choices,
     surface::{
         Component, Locking, Output, Running, SessionLock, Surface, WidgetMaterial, lock_surface,
@@ -653,7 +653,8 @@ impl Greeter {
         let rows = self.users.iter().enumerate().map(|(index, user)| {
             let shown = user.real_name.as_deref().unwrap_or(&user.name);
             let avatar_picture = self.pictures.get(index).and_then(Option::as_deref);
-            menu_row(
+            let active = index == self.user;
+            let row = menu_row(
                 row![
                     avatar(shown, PERSON_AVATAR)
                         .when_some(avatar_picture, meridian_toolkit::Avatar::picture),
@@ -663,7 +664,10 @@ impl Greeter {
                 .into(),
             )
             .flat_control()
-            .on_press(Message::Pick(index))
+            .accessible_name(shown)
+            .selected(active)
+            .on_press(Message::Pick(index));
+            if active { row.autofocus() } else { row }
         });
         menu(rows.collect())
             .min_size(PEOPLE_WIDTH, 0.0)
