@@ -18,6 +18,7 @@ use wayland_client::{
         wl_buffer::{self, WlBuffer},
         wl_compositor::WlCompositor,
         wl_output::WlOutput,
+        wl_region::WlRegion,
         wl_registry,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
@@ -188,6 +189,42 @@ pub fn uneven_where_allowed(stream: UnixStream) -> Option<ProtocolError> {
     client.ended()
 }
 
+pub fn uneven_viewport_destination_and_half_pixel_source(
+    stream: UnixStream,
+) -> Option<ProtocolError> {
+    let mut tree = Tree::new(stream, "uneven-vp");
+    let dest_only = tree.sub(None, [0xFF, 0, 0], (10, 10));
+    let client = &mut tree.client;
+    let vp_dest = client
+        .viewporter
+        .get_viewport(&dest_only.surface, &client.handle, ());
+    vp_dest.set_destination(50, 38);
+    dest_only.surface.set_buffer_scale(2);
+    dest_only
+        .surface
+        .attach(Some(&client.buffer([0xFF, 0, 0], (101, 75))), 0, 0);
+    dest_only.surface.commit();
+    tree.root.commit();
+    if let Some(error) = tree.client.ended() {
+        return Some(error);
+    }
+
+    let half_pixel = tree.sub(None, [0, 0, 0xFF], (10, 10));
+    let client = &mut tree.client;
+    let vp_src = client
+        .viewporter
+        .get_viewport(&half_pixel.surface, &client.handle, ());
+    vp_src.set_source(0.0, 0.0, 50.5, 37.5);
+    vp_src.set_destination(50, 38);
+    half_pixel.surface.set_buffer_scale(2);
+    half_pixel
+        .surface
+        .attach(Some(&client.buffer([0, 0, 0xFF], (101, 75))), 0, 0);
+    half_pixel.surface.commit();
+    tree.root.commit();
+    tree.client.ended()
+}
+
 fn send_number(object: &impl Proxy, opcode: u16, number: i32) {
     let backend = object.backend().upgrade().expect("the connection");
     backend
@@ -324,6 +361,58 @@ impl Tree {
         self.client.roundtrip();
     }
 
+    pub fn sub_split(&mut self, left: [u8; 3], right: [u8; 3], size: (i32, i32)) -> Sub {
+        let surface = self
+            .client
+            .compositor
+            .create_surface(&self.client.handle, ());
+        let subsurface =
+            self.client
+                .subcompositor
+                .get_subsurface(&surface, &self.root, &self.client.handle, ());
+        let buffer = self.client.split_buffer(left, right, size);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, size.0, size.1);
+        surface.commit();
+        self.client.roundtrip();
+        Sub {
+            surface,
+            subsurface,
+        }
+    }
+
+    pub fn sub_clear_argb(&mut self, size: (i32, i32)) -> Sub {
+        let surface = self
+            .client
+            .compositor
+            .create_surface(&self.client.handle, ());
+        let subsurface =
+            self.client
+                .subcompositor
+                .get_subsurface(&surface, &self.root, &self.client.handle, ());
+        let buffer = self.client.clear_argb_buffer(size);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, size.0, size.1);
+        surface.commit();
+        self.client.roundtrip();
+        Sub {
+            surface,
+            subsurface,
+        }
+    }
+
+    pub fn set_opaque(&mut self, surface: &WlSurface, size: Option<(i32, i32)>) {
+        let region: WlRegion = self
+            .client
+            .compositor
+            .create_region(&self.client.handle, ());
+        if let Some((w, h)) = size {
+            region.add(0, 0, w, h);
+        }
+        surface.set_opaque_region(Some(&region));
+        region.destroy();
+    }
+
     pub fn commit_sub(&mut self, sub: &Sub) {
         sub.surface.commit();
         self.client.roundtrip();
@@ -410,6 +499,57 @@ impl Client {
             height,
             width * 4,
             wl_shm::Format::Xrgb8888,
+            &self.handle,
+            (),
+        );
+        pool.destroy();
+        buffer
+    }
+
+    fn split_buffer(
+        &self,
+        [lr, lg, lb]: [u8; 3],
+        [rr, rg, rb]: [u8; 3],
+        (width, height): (i32, i32),
+    ) -> WlBuffer {
+        let length = width * height * 4;
+        let mut file = tempfile::tempfile().expect("a file for the pool");
+        for _ in 0..height {
+            for x in 0..width {
+                let pixel = if x < width / 2 {
+                    [lb, lg, lr, 0xFF]
+                } else {
+                    [rb, rg, rr, 0xFF]
+                };
+                file.write_all(&pixel).expect("room for the pool");
+            }
+        }
+        let pool = self.shm.create_pool(file.as_fd(), length, &self.handle, ());
+        let buffer = pool.create_buffer(
+            0,
+            width,
+            height,
+            width * 4,
+            wl_shm::Format::Xrgb8888,
+            &self.handle,
+            (),
+        );
+        pool.destroy();
+        buffer
+    }
+
+    fn clear_argb_buffer(&self, (width, height): (i32, i32)) -> WlBuffer {
+        let length = width * height * 4;
+        let mut file = tempfile::tempfile().expect("a file for the pool");
+        file.write_all(&vec![0u8; usize::try_from(length).expect("a size")])
+            .expect("room for the pool");
+        let pool = self.shm.create_pool(file.as_fd(), length, &self.handle, ());
+        let buffer = pool.create_buffer(
+            0,
+            width,
+            height,
+            width * 4,
+            wl_shm::Format::Argb8888,
             &self.handle,
             (),
         );
@@ -544,6 +684,7 @@ macro_rules! ignore_events {
 
 ignore_events!(
     WlCompositor,
+    WlRegion,
     WlSubcompositor,
     WlSubsurface,
     WlOutput,

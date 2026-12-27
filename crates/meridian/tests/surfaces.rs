@@ -244,3 +244,71 @@ fn surfaces_and_subsurfaces_used_wrongly_end_their_client() {
     assert!(subsurfaces::uneven_where_allowed(session.connect()).is_none());
     assert!(session.alive());
 }
+
+#[test]
+fn viewport_destination_and_half_pixel_source_on_uneven_scaled_buffer_succeed() {
+    let session = Session::start();
+    let error = subsurfaces::uneven_viewport_destination_and_half_pixel_source(session.connect());
+    assert!(error.is_none(), "unexpected protocol error: {error:?}");
+    assert!(session.alive());
+}
+
+#[test]
+fn bufferless_commit_applies_scale_transform_and_opaque_region() {
+    use wayland_client::protocol::wl_output::Transform;
+
+    let session = Session::start();
+    let (mut tree, window) = open(&session, "bufferless");
+    let split = tree.sub_split(RED, BLUE, (100, 100));
+    tree.commit();
+    shows(&session, &window, (10, 10), RED);
+    shows(&session, &window, (80, 10), BLUE);
+
+    // Flip 180 degrees without attaching a new buffer.
+    split.surface.set_buffer_transform(Transform::_180);
+    tree.commit_sub(&split);
+    tree.commit();
+    shows(&session, &window, (10, 10), BLUE);
+    shows(&session, &window, (80, 10), RED);
+
+    // Double buffer scale without attaching a new buffer: logical size halves to 50x50.
+    split.surface.set_buffer_scale(2);
+    tree.commit_sub(&split);
+    tree.commit();
+    shows(&session, &window, (10, 10), BLUE);
+    shows(&session, &window, (40, 10), RED);
+    shows(&session, &window, (80, 10), GREY);
+
+    // Transparent ARGB overlay mapped with an opaque region, then cleared via bufferless commit.
+    let under = tree.sub(None, RED, (100, 100));
+    let cover = tree.sub_clear_argb((100, 100));
+    tree.set_opaque(&cover.surface, Some((100, 100)));
+    tree.commit_sub(&cover);
+    tree.commit();
+    session.settle();
+
+    // Update under to BLUE while cover is still marked opaque: drawn swapchain occludes under
+    // away from the rounded top-left window corner.
+    tree.draw(&under, BLUE, (100, 100));
+    tree.commit();
+    session.settle();
+    let drawn_occluded = session.shot(meridian::control::Shot::Drawn("HEADLESS-1".to_owned()));
+    let at = (
+        u32::try_from(window.x + 50).expect("x"),
+        u32::try_from(window.y + 50).expect("y"),
+    );
+    let idx = usize::try_from((at.1 * drawn_occluded.width + at.0) * 4).expect("idx");
+    assert_ne!(
+        &drawn_occluded.pixels[idx..idx + 3],
+        &BLUE,
+        "opaque cover must occlude under-surface update in drawn swapchain"
+    );
+
+    // Clear cover's opaque region without attaching a new buffer: BLUE beneath must appear.
+    tree.set_opaque(&cover.surface, None);
+    tree.commit_sub(&cover);
+    tree.commit();
+    session.settle();
+    let drawn_revealed = session.shot(meridian::control::Shot::Drawn("HEADLESS-1".to_owned()));
+    assert_color(&drawn_revealed, (window.x + 50, window.y + 50), BLUE);
+}
