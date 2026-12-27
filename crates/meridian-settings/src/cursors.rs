@@ -74,7 +74,6 @@ fn read_cursor_file(path: &Path) -> Option<Vec<u8>> {
         .ok()?;
     (bytes.len() as u64 <= MAX_CURSOR_FILE_BYTES).then_some(bytes)
 }
-
 fn picture(bytes: &[u8], size: u32) -> Option<Picture> {
     if bytes.get(..4)? != MAGIC {
         return None;

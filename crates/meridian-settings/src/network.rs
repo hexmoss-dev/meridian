@@ -494,23 +494,49 @@ fn import_vpn(sender: &Sender<Shown>) {
         } else {
             "openvpn"
         };
-        let imported = async_process::Command::new("nmcli")
-            .args(["connection", "import", "type", kind, "file"])
-            .arg(&path)
-            .stdout(async_process::Stdio::null())
-            .output()
-            .await;
-        let told = match imported {
-            Ok(output) if !output.status.success() => {
-                Some(String::from_utf8_lossy(&output.stderr).into_owned())
-            }
-            Ok(_) => None,
-            Err(error) => Some(error.to_string()),
-        };
+        let told = run_nmcli_import(kind, &path).await;
         if let Some(told) = told {
             sender.send(Shown::Network(Message::NotImported(told)));
         }
     });
+}
+
+// Bounds nmcli import wait time and captured error text.
+const NMCLI_IMPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const MAX_NMCLI_STDERR_BYTES: usize = 64 * 1024;
+
+async fn run_nmcli_import(kind: &str, path: &std::path::Path) -> Option<String> {
+    use futures_util::AsyncReadExt as _;
+
+    let mut child = match async_process::Command::new("nmcli")
+        .args(["connection", "import", "type", kind, "file"])
+        .arg(path)
+        .stdout(async_process::Stdio::null())
+        .stderr(async_process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => return Some(error.to_string()),
+    };
+    let Some(stderr) = child.stderr.take() else {
+        return Some("missing nmcli stderr".to_owned());
+    };
+    let work = async {
+        let mut buf = Vec::new();
+        let _ = stderr
+            .take(MAX_NMCLI_STDERR_BYTES as u64)
+            .read_to_end(&mut buf)
+            .await;
+        let status = child.status().await?;
+        Ok::<_, std::io::Error>((status, buf))
+    };
+    match meridian_loop::within(NMCLI_IMPORT_TIMEOUT, work).await {
+        Some(Ok((status, _))) if status.success() => None,
+        Some(Ok((_, stderr))) => Some(String::from_utf8_lossy(&stderr).into_owned()),
+        Some(Err(error)) => Some(error.to_string()),
+        None => Some("timed out importing VPN configuration".to_owned()),
+    }
 }
 
 async fn read_active_connections(

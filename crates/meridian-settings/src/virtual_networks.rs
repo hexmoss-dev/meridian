@@ -122,6 +122,10 @@ impl VirtualNetworks {
 
 // Caps each virsh query so an unresponsive libvirtd does not wedge the page.
 const VIRSH_TIMEOUT: Duration = Duration::from_secs(5);
+// Caps stdout buffered from a single virsh query so oversized output cannot OOM Settings.
+const MAX_VIRSH_OUTPUT_BYTES: usize = 1024 * 1024;
+// Caps concurrent virsh subprocesses fanned out across networks and running VMs.
+const MAX_CONCURRENT_VIRSH: usize = 4;
 
 async fn virsh(arguments: &[&str]) -> Option<String> {
     let mut args = vec!["-r", "-c", "qemu:///system"];
@@ -130,19 +134,48 @@ async fn virsh(arguments: &[&str]) -> Option<String> {
 }
 
 async fn run_command_within(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
-    let child = async_process::Command::new(program)
+    use futures_util::AsyncReadExt as _;
+
+    let mut child = async_process::Command::new(program)
         .args(args)
         .stdout(async_process::Stdio::piped())
         .stderr(async_process::Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .ok()?;
-    let output = meridian_loop::within(timeout, child.output()).await?.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8(output.stdout).ok())
-        .flatten()
+    let stdout = child.stdout.take()?;
+    let work = async {
+        let mut buf = Vec::new();
+        stdout
+            .take((MAX_VIRSH_OUTPUT_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .await
+            .ok()?;
+        if buf.len() > MAX_VIRSH_OUTPUT_BYTES {
+            return None;
+        }
+        let status = child.status().await.ok()?;
+        status.success().then(|| String::from_utf8(buf).ok())?
+    };
+    meridian_loop::within(timeout, work).await?
+}
+
+struct Permit(async_channel::Sender<()>);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(());
+    }
+}
+
+async fn virsh_limited(
+    permits: &async_channel::Receiver<()>,
+    release: &async_channel::Sender<()>,
+    arguments: &[&str],
+) -> Option<String> {
+    permits.recv().await.ok()?;
+    let _guard = Permit(release.clone());
+    virsh(arguments).await
 }
 
 async fn read() -> Vec<VirtualNetwork> {
@@ -165,26 +198,39 @@ async fn read() -> Vec<VirtualNetwork> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .collect();
+    let (release, permits) = async_channel::bounded(MAX_CONCURRENT_VIRSH);
+    for _ in 0..MAX_CONCURRENT_VIRSH {
+        let _ = release.try_send(());
+    }
     let (mut networks, machine_interfaces) = futures_util::future::join(
-        futures_util::future::join_all(net_names.into_iter().map(|name| async move {
-            let (info, definition) = futures_util::future::join(
-                virsh(&["net-info", name]),
-                virsh(&["net-dumpxml", name]),
-            )
-            .await;
-            let info = info.unwrap_or_default();
-            let definition = definition.unwrap_or_default();
-            VirtualNetwork {
-                name: name.to_owned(),
-                active: field(&info, "Active") == Some("yes"),
-                bridge: field(&info, "Bridge").unwrap_or_default().to_owned(),
-                address: address(&definition),
-                machines: Vec::new(),
+        futures_util::future::join_all(net_names.into_iter().map(|name| {
+            let permits = permits.clone();
+            let release = release.clone();
+            async move {
+                let info = virsh_limited(&permits, &release, &["net-info", name])
+                    .await
+                    .unwrap_or_default();
+                let definition = virsh_limited(&permits, &release, &["net-dumpxml", name])
+                    .await
+                    .unwrap_or_default();
+                VirtualNetwork {
+                    name: name.to_owned(),
+                    active: field(&info, "Active") == Some("yes"),
+                    bridge: field(&info, "Bridge").unwrap_or_default().to_owned(),
+                    address: address(&definition),
+                    machines: Vec::new(),
+                }
             }
         })),
-        futures_util::future::join_all(machine_names.into_iter().map(|machine| async move {
-            let interfaces = virsh(&["domiflist", machine]).await.unwrap_or_default();
-            (machine, interfaces)
+        futures_util::future::join_all(machine_names.into_iter().map(|machine| {
+            let permits = permits.clone();
+            let release = release.clone();
+            async move {
+                let interfaces = virsh_limited(&permits, &release, &["domiflist", machine])
+                    .await
+                    .unwrap_or_default();
+                (machine, interfaces)
+            }
         })),
     )
     .await;

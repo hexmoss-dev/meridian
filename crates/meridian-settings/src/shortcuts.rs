@@ -1,6 +1,9 @@
 //! The shortcuts meridian takes before the focused window sees the keys.
 
+use std::{collections::HashMap, rc::Rc};
+
 use meridian_config::groups::{AppShortcut, CustomShortcut, Shortcuts as Kept};
+use meridian_desktop::DesktopEntry;
 use meridian_locale::{tr, tr_noop};
 use meridian_toolkit::{
     Align, Font, Insets, Keystroke, Keysym, Modifiers, Sender, View, Weight, Widget, WidgetAccess,
@@ -9,10 +12,11 @@ use meridian_toolkit::{
 };
 
 use crate::{
+    app_catalog::AppCatalog,
     applets::flat_button,
     config,
     rows::row_button,
-    window::{Message as Shown, Page, Ui},
+    window::{Message as Shown, Page, Preload, Ui},
 };
 
 struct Action {
@@ -330,21 +334,54 @@ pub enum Message {
     CloseEditing,
     RemoveCustom(usize),
     RemoveApp(usize),
+    AppNames(Rc<HashMap<String, String>>),
 }
 
 struct Shortcuts {
+    sender: Sender<Shown>,
+    catalog: Rc<AppCatalog>,
+    app_names: Rc<HashMap<String, String>>,
     recording: Option<Recording>,
     editing: Option<Editing>,
 }
 
-pub fn page(_: &Sender<Shown>) -> Box<dyn Page> {
-    Box::new(Shortcuts {
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    let catalog = preload.apps();
+    let app_names = catalog
+        .cached()
+        .map(|entries| Rc::new(map_app_names(&entries)))
+        .unwrap_or_default();
+    let page = Shortcuts {
+        sender: sender.clone(),
+        catalog,
+        app_names,
         recording: None,
         editing: None,
-    })
+    };
+    if page.app_names.is_empty() {
+        page.load_app_names();
+    }
+    Box::new(page)
 }
 
 impl Shortcuts {
+    fn load_app_names(&self) {
+        let sender = self.sender.clone();
+        self.catalog.get(move |entries| {
+            sender.send(Shown::Shortcuts(Message::AppNames(Rc::new(map_app_names(
+                &entries,
+            )))));
+        });
+    }
+
+    fn app_name(&self, app_id: &str) -> String {
+        let trimmed = app_id.strip_suffix(".desktop").unwrap_or(app_id);
+        self.app_names
+            .get(app_id)
+            .or_else(|| self.app_names.get(trimmed))
+            .cloned()
+            .unwrap_or_else(|| app_id.to_owned())
+    }
     fn actions() -> impl Iterator<Item = (usize, &'static Action)> {
         ACTIONS.iter().enumerate()
     }
@@ -553,13 +590,13 @@ impl Shortcuts {
             .into()
     }
 
-    fn apps_group() -> Option<View<Shown>> {
+    fn apps_group(&self) -> Option<View<Shown>> {
         let rows: Vec<View<Shown>> = Self::app_shortcuts()
             .into_iter()
             .enumerate()
             .map(|(index, shortcut)| {
                 list_row(shortcut.description.clone())
-                    .subtitle(app_name(&shortcut.app_id))
+                    .subtitle(self.app_name(&shortcut.app_id))
                     .suffix(keycaps(&Self::accelerators_of(Holder::App(index))))
                     .suffix(row_button(
                         "user-trash-symbolic",
@@ -836,6 +873,7 @@ impl Page for Shortcuts {
             Message::CloseEditing => self.editing = None,
             &Message::RemoveCustom(index) => Self::remove_custom(index),
             &Message::RemoveApp(index) => Self::remove_app(index),
+            Message::AppNames(names) => self.app_names = Rc::clone(names),
         }
     }
 
@@ -852,7 +890,7 @@ impl Page for Shortcuts {
             .map(Into::into)
             .collect();
         groups.push(Self::custom_group());
-        groups.extend(Self::apps_group());
+        groups.extend(self.apps_group());
         sections(groups).into()
     }
 
@@ -881,8 +919,14 @@ const fn shortcut_modifiers(held: Modifiers) -> Modifiers {
     }
 }
 
-fn app_name(app_id: &str) -> String {
-    meridian_desktop::apps::find(app_id).map_or_else(|| app_id.to_owned(), |app| app.name())
+fn map_app_names(entries: &[DesktopEntry]) -> HashMap<String, String> {
+    let mut names = HashMap::with_capacity(entries.len() * 2);
+    for entry in entries {
+        let name = entry.name();
+        names.insert(entry.id().to_owned(), name.clone());
+        names.insert(entry.app_id().to_owned(), name);
+    }
+    names
 }
 
 /// The keys of the shortcuts `accelerator::listed` picks, so a row keeps room
@@ -895,3 +939,6 @@ fn keycaps(accelerators: &[String]) -> View<Shown> {
     }
     meridian_toolkit::keycaps(accelerators)
 }
+
+#[cfg(test)]
+mod tests;

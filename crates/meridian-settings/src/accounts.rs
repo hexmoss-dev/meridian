@@ -260,14 +260,16 @@ pub async fn shaped_picture(chosen: PathBuf) -> Result<PathBuf, PictureError> {
     let picture = meridian_picture::load(&chosen, None).await?;
     let (width, height) = (picture.width, picture.height);
     let pixels = picture.pixels;
-    let directory = meridian_dirs::runtime_dir().unwrap_or_else(meridian_dirs::cache_home);
+    let directory = meridian_dirs::runtime_dir()
+        .unwrap_or_else(meridian_dirs::cache_home)
+        .join("meridian-settings");
     meridian_loop::off_thread(move || write_shaped_picture_in(&directory, width, height, &pixels))
         .await
         .map_err(|_| PictureError::Unsaved(std::io::Error::other("picture worker panicked")))?
 }
 
 fn write_shaped_picture_in(
-    directory: &std::path::Path,
+    directory: &Path,
     width: u32,
     height: u32,
     pixels: &[u8],
@@ -287,7 +289,7 @@ fn write_shaped_picture_in(
     }
     let file = directory.join(format!(
         "meridian-settings-picture-{}.png",
-        jiff::Timestamp::now().as_microsecond()
+        uuid::Uuid::new_v4()
     ));
     meridian_files::write_whole(&file, &png, meridian_files::WriteOptions::PRIVATE)?;
     Ok(file)

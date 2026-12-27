@@ -177,6 +177,9 @@ fn terminal() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((main, side))
 }
 
+// Caps buffered passwd PTY output so verbose or looping output stays bounded.
+const MAX_PTY_OUTPUT_BYTES: usize = 64 * 1024;
+
 #[derive(Default)]
 struct Said {
     text: String,
@@ -185,6 +188,18 @@ struct Said {
 }
 
 impl Said {
+    fn push(&mut self, chunk: &str) {
+        self.text.push_str(chunk);
+        if self.text.len() > MAX_PTY_OUTPUT_BYTES {
+            let mut drop_len = self.text.len() - MAX_PTY_OUTPUT_BYTES;
+            while drop_len < self.text.len() && !self.text.is_char_boundary(drop_len) {
+                drop_len += 1;
+            }
+            self.text.drain(..drop_len);
+            self.read = self.read.saturating_sub(drop_len);
+        }
+    }
+
     fn prompt(
         &mut self,
         mut main: &std::fs::File,
@@ -220,8 +235,7 @@ impl Said {
                 }
                 read => read?,
             };
-            self.text
-                .push_str(&String::from_utf8_lossy(&buffer[..read]));
+            self.push(&String::from_utf8_lossy(&buffer[..read]));
         }
     }
 

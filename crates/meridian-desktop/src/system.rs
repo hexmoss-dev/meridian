@@ -333,10 +333,15 @@ pub fn listen_unix(path: &Path, mode: u32) -> io::Result<(UnixListener, bool)> {
 
 /// The value of `key` in `/etc/os-release` or `/usr/lib/os-release`.
 pub fn os_info(key: &str) -> Option<String> {
-    let text = fs::read_to_string("/etc/os-release")
-        .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
-        .ok()?;
-    parse_os_release(&text, key)
+    static OS_RELEASE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let text = OS_RELEASE
+        .get_or_init(|| {
+            fs::read_to_string("/etc/os-release")
+                .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
+                .ok()
+        })
+        .as_deref()?;
+    parse_os_release(text, key)
 }
 
 /// Looks up `uid` in the system password database (including NSS sources).

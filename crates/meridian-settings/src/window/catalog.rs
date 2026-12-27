@@ -147,11 +147,11 @@ pub(super) const SECTIONS: [(&str, &[Entry]); 5] = [
                 "input-keyboard-symbolic",
                 keyboard::page,
             ),
-            entry(
+            preloaded_entry(
                 "shortcuts",
                 tr_noop!("keyboard-shortcuts"),
                 "preferences-desktop-keyboard-shortcuts-symbolic",
-                Some(shortcuts::page),
+                shortcuts::page,
             ),
             entry(
                 "mouse",

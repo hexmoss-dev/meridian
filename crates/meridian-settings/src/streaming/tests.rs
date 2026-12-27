@@ -192,3 +192,10 @@ fn first_show_after_preload_refreshes_streaming_without_clearing_ui() {
     });
     assert!(app.shows("Desk Tablet"));
 }
+
+#[test]
+fn spaced_splits_at_character_midpoint_for_ascii_and_multibyte_text() {
+    assert_eq!(spaced("123456"), "123 456");
+    assert_eq!(spaced("абв"), "а бв");
+    assert_eq!(spaced("привет"), "при вет");
+}
