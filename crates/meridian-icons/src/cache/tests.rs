@@ -287,3 +287,40 @@ fn decode_rejects_traversal_entries_and_spec_paths_in_cache() {
         "cache with folder path outside base_paths must be rejected"
     );
 }
+
+#[test]
+fn cache_read_rejects_fifo_and_write_atomic_retries_stale_temp() {
+    let root = tempfile::tempdir().unwrap();
+    let cache_dir = root.path().join("cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let fifo = file_path(&cache_dir, "PipeTheme");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dir_for_read = cache_dir.clone();
+    let worker = std::thread::spawn(move || {
+        let got = read(&dir_for_read, "PipeTheme", &[], 0);
+        let _ = tx.send(got.is_some());
+    });
+    let outcome = rx.recv_timeout(Duration::from_millis(250));
+    if outcome.is_err() {
+        let _ = OpenOptions::new().write(true).open(&fifo);
+        let _ = worker.join();
+        panic!("cache::read blocked on FIFO");
+    }
+    worker.join().unwrap();
+    assert!(!outcome.unwrap());
+
+    let pid = std::process::id();
+    let seq = TEMP_SEQ.load(Ordering::Relaxed);
+    let stale = cache_dir.join(format!(".icon-theme-{pid}-{seq}.tmp"));
+    fs::write(&stale, b"stale").unwrap();
+    let target = cache_dir.join("target.cache");
+    write_atomic(&cache_dir, &target, b"fresh").expect("write_atomic must retry past stale temp");
+    assert_eq!(fs::read(&target).unwrap(), b"fresh");
+}

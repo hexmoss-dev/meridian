@@ -38,6 +38,7 @@ const MAX_FOLDERS_PER_DIR: usize = 64;
 const MAX_ENTRIES_PER_FOLDER: usize = 65_536;
 /// Upper bound on any serialized path or filename in bytes.
 const MAX_STRING_BYTES: usize = 4096;
+const MAX_TEMP_ATTEMPTS: usize = 64;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -55,7 +56,18 @@ pub(super) fn read(
     base_paths: &[PathBuf],
     revision: u64,
 ) -> Option<IconTheme> {
-    let file = File::open(file_path(cache_dir, name)).ok()?;
+    use rustix::fs::{Mode, OFlags};
+
+    let fd = rustix::fs::open(
+        file_path(cache_dir, name),
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(fd);
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut bytes = Vec::new();
     file.take(MAX_CACHE_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -110,19 +122,34 @@ impl Drop for TempGuard {
 fn write_atomic(cache_dir: &Path, target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     ensure_cache_dir(cache_dir)?;
     let pid = std::process::id();
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp_path = cache_dir.join(format!(".icon-theme-{pid}-{seq}.tmp"));
+    let (temp_path, mut file) = create_unique_temp(cache_dir, pid)?;
     let mut guard = TempGuard(Some(temp_path.clone()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp_path)?;
     file.write_all(bytes)?;
     drop(file);
     fs::rename(&temp_path, target)?;
     guard.0 = None;
     Ok(())
+}
+
+fn create_unique_temp(cache_dir: &Path, pid: u32) -> std::io::Result<(PathBuf, File)> {
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp_path = cache_dir.join(format!(".icon-theme-{pid}-{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp_path)
+        {
+            Ok(file) => return Ok((temp_path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "exhausted temporary cache file names",
+    ))
 }
 
 fn encode(out: &mut Vec<u8>, name: &str, theme: &IconTheme) -> bool {
