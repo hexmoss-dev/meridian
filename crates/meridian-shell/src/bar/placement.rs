@@ -261,7 +261,6 @@ impl Bars {
         changed
     }
 }
-
 pub(super) fn retain_output_maps(
     live: &[&str],
     covered: &mut HashSet<String>,

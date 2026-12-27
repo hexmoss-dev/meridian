@@ -60,6 +60,20 @@ pub(super) struct Notices {
     clearing_ids: Vec<u32>,
 }
 
+impl Notices {
+    fn clear_expanded(&mut self) {
+        self.expanded.clear();
+    }
+
+    fn prune_expanded<U, G: AsRef<[U]>>(&mut self, groups: &[(String, G)]) {
+        self.expanded.retain(|app| {
+            groups
+                .iter()
+                .any(|(name, group)| name == app && group.as_ref().len() > 1)
+        });
+    }
+}
+
 fn heard(heard: NoticesEvent) -> Message {
     Message::Center(Event::Notices(heard))
 }
@@ -72,6 +86,8 @@ impl Bars {
             NoticesEvent::Gone(id) => {
                 self.center.notices.going.remove(&id);
                 notifications.dismiss(id);
+                let remaining = notifications.notices();
+                self.center.notices.prune_expanded(&remaining);
             }
             NoticesEvent::Clear => self.clear_all(),
             NoticesEvent::Aside(id) => {
@@ -92,6 +108,8 @@ impl Bars {
                 notices.clearing.clear();
                 let ids = std::mem::take(&mut notices.clearing_ids);
                 notifications.clear_ids(&ids);
+                let remaining = notifications.notices();
+                notices.prune_expanded(&remaining);
             }
             NoticesEvent::More(app) => {
                 let expanded = &mut self.center.notices.expanded;
@@ -156,6 +174,8 @@ impl Bars {
         if wait.is_zero() {
             self.center.notices.going.remove(&id);
             self.shell.notifications.dismiss(id);
+            let remaining = self.shell.notifications.notices();
+            self.center.notices.prune_expanded(&remaining);
             return;
         }
         let gone = self.sender.after(wait, heard(NoticesEvent::Gone(id)));
@@ -192,6 +212,7 @@ impl Bars {
                 self.center.notices.going.clear();
                 self.center.notices.clearing.clear();
                 self.center.notices.clearing_ids.clear();
+                self.center.notices.clear_expanded();
                 self.shell.notifications.clear_ids(&all_ids);
             }
             ClearSchedule::Together(finish) => {

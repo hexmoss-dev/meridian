@@ -233,7 +233,6 @@ fn workspace_wheel_uses_60px_continuous_threshold_dominant_axis_and_reset() {
         1
     );
 }
-
 #[test]
 fn output_disconnect_prunes_covered_tints_and_overflow_maps() {
     use std::collections::{HashMap, HashSet};

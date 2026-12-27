@@ -63,6 +63,8 @@ mod spawn;
 mod startup;
 mod suspended;
 
+#[cfg(test)]
+pub(crate) use self::shell::MAX_STYLE_SILENT;
 pub use self::shell::{Closing, DragIcon, Leaving, PcPointer, Shell};
 
 /// The frame clock's tick while no output has a refresh rate.
@@ -301,6 +303,7 @@ impl State {
     /// captures, and backend so the old Vulkan logical device can be freed.
     fn drop_gpu_caches(&mut self) {
         self.shell.drop_gpu_caches();
+        self.prune_dead_style_silent();
         self.captures.drop_gpu_caches();
         self.dmabuf_imports.drop_all();
         self.backend.drop_gpu_caches();

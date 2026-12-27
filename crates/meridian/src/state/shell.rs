@@ -41,6 +41,10 @@ const UNTIL_DRAWN: Duration = Duration::from_secs(1);
 
 /// The windows and outputs, apart from the rest so that rendering can borrow
 /// them while the backend is borrowed too.
+/// Caps retained style-silent clients so repeated theme changes across long
+/// sessions cannot grow `style_silent` without bound.
+pub(crate) const MAX_STYLE_SILENT: usize = 256;
+
 #[derive(Debug, Default)]
 pub struct Shell {
     /// Bottom to top.
@@ -405,8 +409,22 @@ impl Shell {
     }
 
     pub(crate) fn keep_silent(&mut self, fade: Option<ThemeFade>) {
-        self.style_silent
-            .extend(fade.into_iter().flat_map(ThemeFade::silent));
+        for client in fade.into_iter().flat_map(ThemeFade::silent) {
+            if !self.style_silent.contains(&client) {
+                self.style_silent.push(client);
+            }
+        }
+        if self.style_silent.len() > MAX_STYLE_SILENT {
+            let excess = self.style_silent.len() - MAX_STYLE_SILENT;
+            self.style_silent.drain(..excess);
+        }
+    }
+
+    pub(crate) fn prune_style_silent(
+        &mut self,
+        mut alive: impl FnMut(&wayland_server::backend::ClientId) -> bool,
+    ) {
+        self.style_silent.retain(|id| alive(id));
     }
 
     /// Drops every cached GPU texture, snapshot, and staging buffer held by the

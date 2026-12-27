@@ -351,7 +351,6 @@ fn initial_load_populates_off_thread_and_notifies_without_blocking_ui() {
     assert!(find("org.example.Demo").is_some());
     assert!(apps.for_app_id("org.example.Demo").is_some());
 }
-
 #[test]
 fn default_app_during_settling_does_not_load_mime_database_on_main_thread() {
     let _loop = meridian_loop::Loop::new().expect("loop");
@@ -439,5 +438,42 @@ fn pinned_caches_defaults_off_thread_and_refreshes_on_reload() {
     assert_eq!(
         resolve_pinned(&favorites)[0],
         "org.example.Browser.desktop-1"
+    );
+}
+
+#[test]
+fn unmatched_app_id_misses_are_bounded_without_evicting_installed_hits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = dir.path().to_path_buf();
+    fs::write(folder.join("org.example.Installed.desktop"), DEMO_APP).expect("write desktop entry");
+    let entries = meridian_desktop::apps::all_in(std::slice::from_ref(&folder));
+    let apps = Apps::with_loader(
+        None,
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+        Arc::new(move || entries.clone()),
+    );
+    INSTALLED.set(Some(
+        meridian_desktop::apps::all_in(std::slice::from_ref(&folder)).into(),
+    ));
+
+    assert!(apps.for_app_id("org.example.Installed").is_some());
+    for i in 0..1_000 {
+        assert!(apps.for_app_id(&format!("ephemeral.app.{i}")).is_none());
+    }
+
+    assert!(
+        apps.found.borrow().len() <= 1 + MAX_MISSING_APP_IDS,
+        "found cache grew to {} past {}",
+        apps.found.borrow().len(),
+        1 + MAX_MISSING_APP_IDS
+    );
+    assert_eq!(apps.missing_order.borrow().len(), MAX_MISSING_APP_IDS);
+    assert!(
+        matches!(
+            apps.found.borrow().get("org.example.Installed"),
+            Some(Some(_))
+        ),
+        "installed app cache hit must not be evicted by negative misses"
     );
 }

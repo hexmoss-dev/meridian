@@ -498,7 +498,11 @@ impl State {
         self.lock_drawn();
         self.tell_idle();
         let had_overview = self.shell.overview.is_some();
+        let had_theme_fade = self.shell.theme_fade.is_some();
         self.shell.finish_animations(settled);
+        if had_theme_fade && self.shell.theme_fade.is_none() {
+            self.prune_dead_style_silent();
+        }
         if had_overview && self.shell.overview.is_none() {
             self.tty_refresh_policy();
         }
