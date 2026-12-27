@@ -393,6 +393,10 @@ impl Settings {
             .unwrap_or(name);
         if let Some(at) = in_order().position(|entry| entry.name == name) {
             self.show(at);
+            if self.narrow.get() {
+                self.narrow_sidebar_open.set(false);
+                self.search.clear();
+            }
             if reveal_sidebar
                 && self.search.trim().is_empty()
                 && let Some(entry) = in_order().nth(at)

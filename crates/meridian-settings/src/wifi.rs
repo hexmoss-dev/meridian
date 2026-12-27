@@ -315,11 +315,13 @@ impl Wifi {
                 ]),
             );
         }
-        self.nm.call(
+        self.nm.call_or_toast(
+            &self.sender,
             PATH,
             MANAGER,
             "AddAndActivateConnection",
             (settings, object_path(&device), object_path("/")),
+            tr!("could-not-join-wifi"),
         );
     }
 
@@ -335,7 +337,8 @@ impl Wifi {
             .map(|known| known.path.clone());
         drop(snapshot);
         match saved {
-            Some(saved) => self.nm.call(
+            Some(saved) => self.nm.call_or_toast(
+                &self.sender,
                 PATH,
                 MANAGER,
                 "ActivateConnection",
@@ -344,6 +347,7 @@ impl Wifi {
                     object_path(&device),
                     object_path(&point.path),
                 ),
+                tr!("could-not-join-wifi"),
             ),
             None if point.security.is_secured() => self.ask_password(point),
             None => self.add_and_activate(&device, point, None),
@@ -369,15 +373,15 @@ impl Wifi {
     }
 
     fn add_and_activate(&self, device: &str, point: &AccessPoint, password: Option<&Secret>) {
-        if let Some(connection) = self.nm.connection() {
-            nm::add_and_activate(
-                &connection,
-                device,
-                &point.path,
-                point.security,
-                password.map(Secret::as_str),
-            );
-        }
+        let settings = nm::join_settings(point.security, password.map(Secret::as_str));
+        self.nm.call_or_toast(
+            &self.sender,
+            PATH,
+            MANAGER,
+            "AddAndActivateConnection",
+            (settings, object_path(device), object_path(&point.path)),
+            tr!("could-not-join-wifi"),
+        );
     }
 }
 

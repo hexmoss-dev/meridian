@@ -81,3 +81,96 @@ fn checking_date_time_reserves_set_automatically_row_slot() {
     });
     assert!(app.shows("Set Automatically"));
 }
+
+#[test]
+fn month_stepping_clamps_year_within_valid_bounds() {
+    let driver = Driver::new(|_| Empty);
+    let mut page = DateTime {
+        sender: driver.sender(),
+        service: ServiceState::Available,
+        timedated: Properties::new(),
+        zones: None,
+        open: Some(Open::Time(Chosen {
+            year: 2100,
+            month: 12,
+            day: 31,
+            hour: 12.0,
+            minute: 0.0,
+        })),
+    };
+    let ui = Ui::default();
+    page.update(&ui, &Shown::DateTime(Message::Month(1)));
+    let Some(Open::Time(chosen)) = &page.open else {
+        panic!("time dialog remained open");
+    };
+    assert_eq!((chosen.year, chosen.month), (2100, 12));
+
+    page.open = Some(Open::Time(Chosen {
+        year: 1970,
+        month: 1,
+        day: 1,
+        hour: 0.0,
+        minute: 0.0,
+    }));
+    page.update(&ui, &Shown::DateTime(Message::Month(-1)));
+    let Some(Open::Time(chosen)) = &page.open else {
+        panic!("time dialog remained open");
+    };
+    assert_eq!((chosen.year, chosen.month), (1970, 1));
+}
+
+#[test]
+fn invalid_manual_time_emits_toast_instead_of_dropping_silently() {
+    use std::{cell::RefCell, rc::Rc};
+
+    struct Capture {
+        toasts: Rc<RefCell<Vec<String>>>,
+    }
+    impl Component for Capture {
+        type Message = Shown;
+        fn update(&mut self, message: Shown) {
+            if let Shown::Toast(text) = message {
+                self.toasts.borrow_mut().push(text);
+            }
+        }
+        fn view(&self, _: &meridian_toolkit::Context) -> Vec<Surface<Shown>> {
+            Vec::new()
+        }
+    }
+
+    let toasts = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&toasts);
+    let mut driver = Driver::new(move |_| Capture { toasts: captured });
+    let mut page = DateTime {
+        sender: driver.sender(),
+        service: ServiceState::Available,
+        timedated: Properties::new(),
+        zones: None,
+        open: Some(Open::Time(Chosen {
+            year: 2025,
+            month: 2,
+            day: 31,
+            hour: 12.0,
+            minute: 0.0,
+        })),
+    };
+    let ui = Ui::default();
+    page.update(&ui, &Shown::DateTime(Message::Set));
+    driver.settle();
+    assert!(
+        !toasts.borrow().is_empty(),
+        "invalid local_time must emit a toast instead of failing silently"
+    );
+}
+
+#[test]
+fn calendar_weekday_headers_and_lead_follow_first_weekday() {
+    let jan_2024 = jiff::civil::date(2024, 1, 1); // Monday
+    assert_eq!(month_lead(jan_2024, jiff::civil::Weekday::Monday), 0);
+    assert_eq!(month_lead(jan_2024, jiff::civil::Weekday::Sunday), 1);
+
+    let mon = weekday_headers(jiff::civil::Weekday::Monday);
+    let sun = weekday_headers(jiff::civil::Weekday::Sunday);
+    assert_eq!(sun[0], mon[6]);
+    assert_eq!(sun[1], mon[0]);
+}

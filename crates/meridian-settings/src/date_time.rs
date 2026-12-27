@@ -279,10 +279,7 @@ impl Page for DateTime {
             }
             &Message::Month(by) => {
                 if let Some(Open::Time(chosen)) = &mut self.open {
-                    let months = chosen.year * 12 + chosen.month - 1 + by;
-                    chosen.year = months.div_euclid(12);
-                    chosen.month = months.rem_euclid(12) + 1;
-                    chosen.day = chosen.day.min(days_in(chosen.year, chosen.month));
+                    step_month(chosen, by);
                 }
             }
             &Message::Day(day) => {
@@ -314,6 +311,8 @@ impl Page for DateTime {
                             chosen.hour,
                             chosen.minute
                         );
+                        self.sender
+                            .send(Shown::Toast(tr!("could-not-update-date-time")));
                     }
                 }
             }
@@ -544,33 +543,61 @@ pub fn zones_dialog(
     dialog(title, close, content).width(ZONES_WIDTH).into()
 }
 
+const MIN_YEAR: i32 = 1970;
+const MAX_YEAR: i32 = 2100;
+
+fn step_month(chosen: &mut Chosen, by: i32) {
+    let min_months = MIN_YEAR * 12;
+    let max_months = MAX_YEAR * 12 + 11;
+    let months = (chosen.year * 12 + chosen.month - 1 + by).clamp(min_months, max_months);
+    chosen.year = months.div_euclid(12);
+    chosen.month = months.rem_euclid(12) + 1;
+    chosen.day = chosen.day.min(days_in(chosen.year, chosen.month));
+}
+
+fn month_lead(first: jiff::civil::Date, first_weekday: jiff::civil::Weekday) -> i32 {
+    i32::from(first_weekday.until(first.weekday()))
+}
+
+fn weekday_headers(first_weekday: jiff::civil::Weekday) -> [String; 7] {
+    // 2024-01-01 is a Monday.
+    let offset = jiff::civil::Weekday::Monday.until(first_weekday);
+    std::array::from_fn(|at| {
+        let day = 1 + offset + i8::try_from(at).unwrap_or(0);
+        meridian_time::date(
+            jiff::civil::date(2024, 1, day),
+            meridian_time::Written::ShortWeekday,
+        )
+    })
+}
+
 fn time_dialog(chosen: &Chosen) -> View<Shown> {
     let first = first_of(chosen.year, chosen.month);
     let title = first
         .map(|first| meridian_time::date(first, meridian_time::Written::MonthYear))
         .unwrap_or_default();
-    let turn = |name: &str, called: String, by: i32| {
-        row_button(name, &called, Shown::DateTime(Message::Month(by)))
+    let can_previous = (chosen.year, chosen.month) > (MIN_YEAR, 1);
+    let can_next = (chosen.year, chosen.month) < (MAX_YEAR, 12);
+    let turn = |name: &str, called: String, by: i32, enabled: bool| {
+        row_button(name, &called, Shown::DateTime(Message::Month(by))).enabled(enabled)
     };
     let heading = row![
-        turn("go-previous-symbolic", tr!("previous-month"), -1),
+        turn(
+            "go-previous-symbolic",
+            tr!("previous-month"),
+            -1,
+            can_previous
+        ),
         label(title)
             .font(meridian_toolkit::Font::HEADING)
             .align(Align::Center, Align::Center)
             .expand_width(),
-        turn("go-next-symbolic", tr!("next-month"), 1),
+        turn("go-next-symbolic", tr!("next-month"), 1, can_next),
     ];
-    // Weeks start on Monday.
-    let lead = first.map_or(0, |first| {
-        i32::from(first.weekday().to_monday_zero_offset())
-    });
+    let first_weekday = meridian_time::first_weekday();
+    let lead = first.map_or(0, |first| month_lead(first, first_weekday));
     let mut cells: Vec<View<_>> = Vec::new();
-    for at in 0..7 {
-        // 2024-01-01 is a Monday.
-        let day = meridian_time::date(
-            jiff::civil::date(2024, 1, 1 + i8::try_from(at).unwrap_or(0)),
-            meridian_time::Written::ShortWeekday,
-        );
+    for (at, day) in weekday_headers(first_weekday).into_iter().enumerate() {
         cells.push(
             label(day)
                 .opacity(meridian_toolkit::style::DIM)

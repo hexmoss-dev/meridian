@@ -127,11 +127,13 @@ pub enum Message {
     ModeResult {
         request: u64,
         outcome: ModeOutcome,
+        dismissed: bool,
     },
     LimitCharging(bool),
     LimitResult {
         request: u64,
         outcome: LimitOutcome,
+        dismissed: bool,
     },
     LidSwitch(bool),
     HistoryRange(HistoryRange),
@@ -325,12 +327,20 @@ impl Page for Power {
             &Message::OnBattery(on_battery) => self.on_battery = on_battery,
             Message::Device(device, health) => self.on_device_changed(device, health),
             &Message::LimitCharging(on) => self.request_limit(on),
-            Message::LimitResult { request, outcome } if *request == self.limit_request => {
-                self.apply_limit_result(*outcome);
+            Message::LimitResult {
+                request,
+                outcome,
+                dismissed,
+            } if *request == self.limit_request => {
+                self.apply_limit_result(*outcome, *dismissed);
             }
             &Message::SetMode(mode) => self.request_mode(mode),
-            Message::ModeResult { request, outcome } if *request == self.mode_request => {
-                self.apply_mode_result(outcome);
+            Message::ModeResult {
+                request,
+                outcome,
+                dismissed,
+            } if *request == self.mode_request => {
+                self.apply_mode_result(outcome, *dismissed);
             }
             &Message::LidSwitch(has_lid) => self.has_lid = has_lid,
             &Message::HistoryRange(range) => self.select_history_range(range),
@@ -567,18 +577,28 @@ impl Power {
         );
     }
 
-    fn apply_mode_result(&mut self, outcome: &ModeOutcome) {
+    fn apply_mode_result(&mut self, outcome: &ModeOutcome, dismissed: bool) {
         match outcome {
             ModeOutcome::Applied(mode) => self.confirmed_active = Some(mode.clone()),
             ModeOutcome::Reverted(Some(actual)) => {
                 self.confirmed_active = Some(actual.clone());
                 self.active = Some(actual.clone());
+                if !dismissed {
+                    self.sender
+                        .send(Shown::Toast(tr!("could-not-change-power-mode")));
+                }
             }
-            ModeOutcome::Reverted(None) => self.active.clone_from(&self.confirmed_active),
+            ModeOutcome::Reverted(None) => {
+                self.active.clone_from(&self.confirmed_active);
+                if !dismissed {
+                    self.sender
+                        .send(Shown::Toast(tr!("could-not-change-power-mode")));
+                }
+            }
         }
     }
 
-    fn apply_limit_result(&mut self, outcome: LimitOutcome) {
+    fn apply_limit_result(&mut self, outcome: LimitOutcome, dismissed: bool) {
         match outcome {
             LimitOutcome::Applied(on) => self.confirmed_limit = Some(on),
             LimitOutcome::Reverted(actual) => {
@@ -590,6 +610,10 @@ impl Power {
                     && let Some(limit) = &mut health.limit
                 {
                     limit.0 = reverted;
+                }
+                if !dismissed {
+                    self.sender
+                        .send(Shown::Toast(tr!("could-not-change-charge-limit")));
                 }
             }
         }

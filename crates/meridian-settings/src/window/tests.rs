@@ -876,3 +876,29 @@ fn date_time_clock_stops_ticking_when_window_suspended() {
         "date-time clock must not tick after leaving date-time"
     );
 }
+
+#[test]
+fn narrow_navigation_closes_sidebar_drawer_and_clears_search() {
+    let mut app = meridian_toolkit::testing::AppDriver::with_size(480.0, 600.0, |sender| {
+        test_settings(sender, super::Availability::all())
+    });
+    assert!(app.with(|settings| settings.narrow.get()));
+
+    app.send(super::Message::ToggleNarrowSidebar);
+    app.send(super::Message::Search("appearance".to_owned()));
+    assert!(app.with(|settings| settings.narrow_sidebar_open.get()));
+
+    app.send(super::Message::Pick("appearance".to_owned()));
+    assert!(
+        app.with(|settings| !settings.narrow_sidebar_open.get() && settings.search.is_empty()),
+        "Pick in narrow mode must close the sidebar drawer and clear search"
+    );
+
+    app.send(super::Message::ToggleNarrowSidebar);
+    app.send(super::Message::Search("night".to_owned()));
+    app.send(super::Message::Found("displays", "night-light"));
+    assert!(
+        app.with(|settings| !settings.narrow_sidebar_open.get() && settings.search.is_empty()),
+        "Found in narrow mode must close the sidebar drawer and clear search"
+    );
+}

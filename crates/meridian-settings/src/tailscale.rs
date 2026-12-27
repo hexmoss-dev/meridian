@@ -179,6 +179,10 @@ fn told(message: Message) -> Shown {
 fn refused(switched: Result<(), meridian_tailscale::Error>, sender: &Sender<Shown>) {
     if let Err(error) = switched {
         tracing::warn!("{error}");
+        sender.send(Shown::Toast(tr!("could-not-change-tailscale")));
         sender.send(told(Message::Changed));
     }
 }
+
+#[cfg(test)]
+mod tests;
