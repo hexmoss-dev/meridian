@@ -85,7 +85,6 @@ fn snapshot_picks_first_sorted_adapter_and_filters_unnamed_nearby_devices() {
         "bluetooth-symbolic"
     );
 }
-
 #[test]
 fn snapshot_prefers_powered_adapter_and_filters_devices_by_adapter() {
     let mut objects: Objects = HashMap::new();
@@ -195,4 +194,45 @@ fn pair_and_connect_continues_when_pair_returns_already_exists() {
         bluez.properties(device_path).get_as::<bool>("Trusted"),
         Some(true)
     );
+}
+
+#[test]
+fn checked_helpers_return_errors_when_service_is_missing() {
+    use std::{
+        pin::pin,
+        task::Poll,
+        time::{Duration, Instant},
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(dir.path());
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let address = bus.address().to_owned();
+    let mut future = pin!(async move {
+        let connection = zbus::connection::Builder::address(address.as_str())
+            .expect("address")
+            .build()
+            .await
+            .expect("connected");
+        let powered = super::set_powered_checked(&connection, "/org/bluez/hci0", true).await;
+        let connected =
+            super::set_connected_checked(&connection, "/org/bluez/hci0/dev_1", true).await;
+        (powered, connected)
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let waker = std::task::Waker::noop();
+    let (powered, connected) = loop {
+        if let Poll::Ready(done) = future
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(waker))
+        {
+            break done;
+        }
+        assert!(Instant::now() < deadline, "timed out");
+        running
+            .turn(Some(Duration::from_millis(5)))
+            .expect("loop turns");
+    };
+    assert!(powered.is_err());
+    assert!(connected.is_err());
 }

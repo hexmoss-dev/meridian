@@ -43,7 +43,7 @@ use zbus::{
 
 #[cfg(test)]
 use self::bus::should_forward_strength;
-use self::bus::{call, said, saved_connection, snapshot};
+use self::bus::{call, call_checked, said, saved_connection, snapshot};
 use super::{Event, Page};
 use crate::{
     apps,
@@ -110,6 +110,7 @@ pub(in crate::bar) enum NetworkEvent {
     Settled,
     Read(Box<Snapshot>),
     Switch,
+    SwitchFailed(u64),
     WifiSwitch,
     Link(String),
     Vpn(String),
@@ -123,12 +124,15 @@ pub(in crate::bar) enum NetworkEvent {
 }
 
 pub(super) struct Network {
+    sender: Sender<Message>,
     connection: Option<Connection>,
     running: bool,
     snapshot: Snapshot,
     modems: Vec<Mobile>,
-    switched: Option<bool>,
-    data_switched: Option<bool>,
+    switched: Option<(u64, bool)>,
+    switch_gen: u64,
+    data_switched: Option<(u64, bool)>,
+    data_switch_gen: u64,
     set_up: HashSet<String>,
     sim_lock: sim_lock::SimLock,
     vpn_asked: HashMap<String, bool>,
@@ -156,12 +160,15 @@ impl Network {
         });
         let changed = sender.clone();
         Self {
+            sender: sender.clone(),
             connection: None,
             running: false,
             snapshot: Snapshot::default(),
             modems: Vec::new(),
             switched: None,
+            switch_gen: 0,
             data_switched: None,
+            data_switch_gen: 0,
             set_up: HashSet::new(),
             sim_lock: sim_lock::SimLock::default(),
             vpn_asked: HashMap::new(),
@@ -235,8 +242,10 @@ impl Network {
     }
 
     fn on(&self) -> bool {
-        self.switched
-            .unwrap_or_else(|| link_shown(&self.snapshot).map_or(self.snapshot.wifi_on, Link::on))
+        self.switched.map_or_else(
+            || link_shown(&self.snapshot).map_or(self.snapshot.wifi_on, Link::on),
+            |(_, on)| on,
+        )
     }
 
     fn active_point(&self) -> Option<&AccessPoint> {
@@ -296,6 +305,54 @@ impl Network {
         } else {
             self.call(&link.path, DEVICE, "Disconnect", ());
         }
+    }
+
+    fn switch_primary(&mut self, on: bool) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        self.switch_gen = self.switch_gen.wrapping_add(1);
+        let token = self.switch_gen;
+        self.switched = Some((token, on));
+        let link = link_shown(&self.snapshot).map(|link| link.path.clone());
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let result = match link {
+                Some(path) if on => {
+                    call_checked(
+                        &connection,
+                        PATH,
+                        MANAGER,
+                        "ActivateConnection",
+                        (object_path("/"), object_path(&path), object_path("/")),
+                    )
+                    .await
+                }
+                Some(path) => call_checked(&connection, &path, DEVICE, "Disconnect", ()).await,
+                None => {
+                    call_checked(
+                        &connection,
+                        PATH,
+                        "org.freedesktop.DBus.Properties",
+                        "Set",
+                        (MANAGER, "WirelessEnabled", owned(on)),
+                    )
+                    .await
+                }
+            };
+            if let Err(error) = result {
+                tracing::warn!("NetworkManager refused: {error}");
+                sender.send(heard(NetworkEvent::SwitchFailed(token)));
+            }
+        });
+    }
+
+    fn switch_failed(&mut self, token: u64) -> bool {
+        if self.switched.is_some_and(|(current, _)| current == token) {
+            self.switched = None;
+            return true;
+        }
+        false
     }
 
     pub(super) fn wifi_on(&self) -> bool {
@@ -359,11 +416,10 @@ impl Bars {
             NetworkEvent::Switch => {
                 let network = &mut self.center.network;
                 let on = !network.on();
-                network.switched = Some(on);
-                match link_shown(&network.snapshot) {
-                    Some(link) => network.set_link_on(link, on),
-                    None => network.set_wifi_on(on),
-                }
+                network.switch_primary(on);
+            }
+            NetworkEvent::SwitchFailed(token) => {
+                return self.center.network.switch_failed(token);
             }
             NetworkEvent::WifiSwitch => {
                 let network = &self.center.network;

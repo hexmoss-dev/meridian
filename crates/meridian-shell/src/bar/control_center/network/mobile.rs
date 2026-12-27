@@ -12,10 +12,12 @@ use futures_util::StreamExt;
 use meridian_loop::bus::{object_path, owned};
 use meridian_modem::{Gsm, Modem, State};
 use meridian_toolkit::{Align, View, WidgetInput, WidgetLayout, empty, style::Style, switch};
+use serde::Serialize;
+use zbus::{Connection, zvariant::DynamicType};
 
 use super::{
     CONNECTION, DEVICE, Link, MANAGER, Network, PATH, SETTINGS, SETTINGS_PATH, UNAVAILABLE, call,
-    modem_shown,
+    call_checked, modem_shown,
 };
 use crate::{
     apps,
@@ -38,6 +40,7 @@ const SETTINGS_PAGE: &str = "mobile-network";
 #[derive(Clone, Copy)]
 pub(in crate::bar) enum MobileEvent {
     Switch,
+    SwitchFailed(u64),
     Roaming,
     Unlock,
     Open,
@@ -119,6 +122,46 @@ fn status(modem: &Modem, on: bool) -> String {
     }
 }
 
+async fn apply_data_on(
+    connection: &Connection,
+    gsm_path: &str,
+    updated: impl Serialize + DynamicType + zbus::zvariant::Type,
+    action: Option<(String, bool, bool)>,
+) -> zbus::Result<()> {
+    call_checked(connection, gsm_path, CONNECTION, "Update", (updated,)).await?;
+    match action {
+        Some((link_path, true, activate)) => {
+            call_checked(
+                connection,
+                &link_path,
+                "org.freedesktop.DBus.Properties",
+                "Set",
+                (DEVICE, "Autoconnect", owned(true)),
+            )
+            .await?;
+            if activate {
+                call_checked(
+                    connection,
+                    PATH,
+                    MANAGER,
+                    "ActivateConnection",
+                    (
+                        object_path(gsm_path),
+                        object_path(&link_path),
+                        object_path("/"),
+                    ),
+                )
+                .await?;
+            }
+        }
+        Some((link_path, false, _)) => {
+            call_checked(connection, &link_path, DEVICE, "Disconnect", ()).await?;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
 impl Network {
     pub(in crate::bar::control_center) fn mobile_shows(&self) -> bool {
         !self.modems.is_empty()
@@ -142,52 +185,56 @@ impl Network {
     }
 
     fn data_on(&self) -> bool {
-        self.data_switched
-            .unwrap_or_else(|| self.data_connection().is_some_and(Gsm::comes_up))
+        self.data_switched.map_or_else(
+            || self.data_connection().is_some_and(Gsm::comes_up),
+            |(_, on)| on,
+        )
     }
 
     fn set_data_on(&mut self, on: bool) {
-        let Some(gsm) = self.data_connection() else {
+        let (Some(gsm), Some(connection)) = (self.data_connection(), self.connection.clone())
+        else {
             return;
         };
-        self.call(
-            &gsm.path,
-            CONNECTION,
-            "Update",
-            (gsm.with("connection", "autoconnect", Some(owned(on))),),
-        );
+        let gsm_path = gsm.path.clone();
+        let updated = gsm.with("connection", "autoconnect", Some(owned(on)));
         // Taken down just now, the device may still be read as up.
-        let taken_down = self.data_switched == Some(false);
-        match self.data_link() {
+        let taken_down = self.data_switched.is_some_and(|(_, prev)| !prev);
+        let action = match self.data_link() {
             // A device taken down by hand stays down until it is asked,
             // and one with no network yet until it is let come up again.
             Some(link) if on => {
-                self.call(
-                    &link.path,
-                    "org.freedesktop.DBus.Properties",
-                    "Set",
-                    (DEVICE, "Autoconnect", owned(true)),
-                );
                 let down = !link.on() && !link.coming_up();
-                if link.state > UNAVAILABLE && (down || taken_down) {
-                    self.call(
-                        PATH,
-                        MANAGER,
-                        "ActivateConnection",
-                        (
-                            object_path(&gsm.path),
-                            object_path(&link.path),
-                            object_path("/"),
-                        ),
-                    );
-                }
+                Some((
+                    link.path.clone(),
+                    true,
+                    link.state > UNAVAILABLE && (down || taken_down),
+                ))
             }
-            Some(link) if link.state > UNAVAILABLE => {
-                self.call(&link.path, DEVICE, "Disconnect", ());
+            Some(link) if link.state > UNAVAILABLE => Some((link.path.clone(), false, false)),
+            _ => None,
+        };
+        self.data_switch_gen = self.data_switch_gen.wrapping_add(1);
+        let token = self.data_switch_gen;
+        self.data_switched = Some((token, on));
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            if let Err(error) = apply_data_on(&connection, &gsm_path, updated, action).await {
+                tracing::warn!("NetworkManager refused: {error}");
+                sender.send(heard(MobileEvent::SwitchFailed(token)));
             }
-            _ => {}
+        });
+    }
+
+    pub(super) fn data_switch_failed(&mut self, token: u64) -> bool {
+        if self
+            .data_switched
+            .is_some_and(|(current, _)| current == token)
+        {
+            self.data_switched = None;
+            return true;
         }
-        self.data_switched = Some(on);
+        false
     }
 
     fn switch_roaming(&self) {
@@ -248,6 +295,9 @@ impl Bars {
         let network = &mut self.center.network;
         match event {
             MobileEvent::Switch => network.set_data_on(!network.data_on()),
+            MobileEvent::SwitchFailed(token) => {
+                network.data_switch_failed(token);
+            }
             MobileEvent::Roaming => network.switch_roaming(),
             // Asked once the card is gone, which would otherwise take the
             // focus back.

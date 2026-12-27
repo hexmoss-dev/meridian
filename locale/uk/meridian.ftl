@@ -1751,3 +1751,6 @@ could-not-change-charge-limit = Не вдалося змінити обмеже�
 could-not-change-tailscale = Не вдалося оновити стан Tailscale.
 could-not-change-network = Не вдалося змінити мережеве з'єднання.
 could-not-join-wifi = Не вдалося підключитися до мережі Wi-Fi.
+could-not-connect-bluetooth = Не вдалося підключитися до пристрою Bluetooth.
+could-not-disconnect-bluetooth = Не вдалося відключити пристрій Bluetooth.
+could-not-pair-bluetooth = Не вдалося створити пару з пристроєм Bluetooth.

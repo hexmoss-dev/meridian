@@ -29,6 +29,7 @@ pub(in crate::bar) enum BluetoothEvent {
     Connected(Connection, Rc<Objects>),
     Changed(Rc<Objects>),
     Switch,
+    PowerFailed(u64),
     Device(String),
     Open,
 }
@@ -46,9 +47,11 @@ impl Shown {
 }
 
 pub(super) struct Bluetooth {
+    sender: Sender<Message>,
     connection: Option<Connection>,
     objects: Rc<Objects>,
-    switched: Option<bool>,
+    switched: Option<(u64, bool)>,
+    switch_gen: u64,
     shown: Option<Shown>,
     _following: meridian_loop::Task,
 }
@@ -59,7 +62,7 @@ fn heard(heard: BluetoothEvent) -> Message {
 
 impl Bluetooth {
     pub(super) fn new(sender: &Sender<Message>) -> Self {
-        let sender = sender.clone();
+        let told = sender.clone();
         let following = meridian_loop::Task::start(async move {
             let followed = async {
                 let connection = meridian_loop::bus::system().await?;
@@ -78,15 +81,17 @@ impl Bluetooth {
             let Some(now) = objects.next().await else {
                 return;
             };
-            sender.send(heard(BluetoothEvent::Connected(connection, Rc::new(now))));
+            told.send(heard(BluetoothEvent::Connected(connection, Rc::new(now))));
             while let Some(now) = objects.next().await {
-                sender.send(heard(BluetoothEvent::Changed(Rc::new(now))));
+                told.send(heard(BluetoothEvent::Changed(Rc::new(now))));
             }
         });
         Self {
+            sender: sender.clone(),
             connection: None,
             objects: Rc::default(),
             switched: None,
+            switch_gen: 0,
             shown: None,
             _following: following,
         }
@@ -106,7 +111,7 @@ impl Bluetooth {
             .collect();
         devices.sort_by(|a, b| a.name.cmp(&b.name));
         Some(Shown {
-            powered: self.switched.unwrap_or(snap.powered),
+            powered: self.switched.map_or(snap.powered, |(_, on)| on),
             adapter,
             devices,
         })
@@ -122,10 +127,27 @@ impl Bluetooth {
 
     pub(super) fn set_powered(&mut self, on: bool) {
         if let (Some(shown), Some(connection)) = (&self.shown, &self.connection) {
-            bluez::set_powered(connection, &shown.adapter, on);
-            self.switched = Some(on);
+            let adapter = shown.adapter.clone();
+            let connection = connection.clone();
+            let sender = self.sender.clone();
+            self.switch_gen = self.switch_gen.wrapping_add(1);
+            let token = self.switch_gen;
+            self.switched = Some((token, on));
+            meridian_loop::spawn(async move {
+                if let Err(error) = bluez::set_powered_checked(&connection, &adapter, on).await {
+                    tracing::warn!("BlueZ refused Powered: {error}");
+                    sender.send(heard(BluetoothEvent::PowerFailed(token)));
+                }
+            });
         }
         self.shown = self.read();
+    }
+
+    pub(super) fn power_failed(&mut self, token: u64) {
+        if self.switched.is_some_and(|(current, _)| current == token) {
+            self.switched = None;
+            self.shown = self.read();
+        }
     }
 }
 
@@ -156,6 +178,7 @@ impl Bars {
                 }
             }
             BluetoothEvent::Switch => bluetooth.set_powered(!bluetooth.powered()),
+            BluetoothEvent::PowerFailed(token) => bluetooth.power_failed(token),
             // Connecting can take a while; the list follows once `BlueZ`
             // says.
             BluetoothEvent::Device(path) => {
@@ -247,3 +270,6 @@ impl Bars {
             .then(|| symbol("bluetooth-active-symbolic", ICON).align(Align::Center, Align::Center))
     }
 }
+
+#[cfg(test)]
+mod tests;

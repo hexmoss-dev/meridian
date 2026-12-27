@@ -1699,3 +1699,6 @@ could-not-change-charge-limit = Could not update battery charge limit.
 could-not-change-tailscale = Could not update Tailscale.
 could-not-change-network = Could not change network connection.
 could-not-join-wifi = Could not join Wi-Fi network.
+could-not-connect-bluetooth = Could not connect to the Bluetooth device.
+could-not-disconnect-bluetooth = Could not disconnect the Bluetooth device.
+could-not-pair-bluetooth = Could not pair with the Bluetooth device.

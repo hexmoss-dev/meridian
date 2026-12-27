@@ -213,3 +213,84 @@ fn strength_updates_ignore_inactive_aps_and_unchanged_bars_when_closed() {
         signal_bars(90)
     ));
 }
+
+#[test]
+fn switch_failed_reverts_matching_generation_and_preserves_newer_toggle() {
+    use meridian_toolkit::{
+        Context,
+        surface::{Component, Surface},
+        testing::Driver,
+    };
+
+    struct Harness(RefCell<Network>);
+
+    impl Component for Harness {
+        type Message = Message;
+
+        fn update(&mut self, _: Self::Message) {}
+
+        fn view(&self, _: &Context) -> Vec<Surface<Self::Message>> {
+            Vec::new()
+        }
+    }
+
+    let driver = Driver::new(|sender| {
+        let tailscale = sender.spawn(std::future::pending::<Message>());
+        Harness(RefCell::new(Network {
+            sender,
+            connection: None,
+            running: true,
+            snapshot: Snapshot {
+                wifi_device: Some("/wifi".to_owned()),
+                wifi_on: false,
+                ..Snapshot::default()
+            },
+            modems: Vec::new(),
+            switched: None,
+            switch_gen: 0,
+            data_switched: None,
+            data_switch_gen: 0,
+            set_up: HashSet::new(),
+            sim_lock: sim_lock::SimLock::default(),
+            vpn_asked: HashMap::new(),
+            settling: None,
+            reading: None,
+            _starting: meridian_loop::Task::start(std::future::pending::<()>()),
+            _tailscale: tailscale,
+            following: Vec::new(),
+            watch_all_strengths: Rc::new(Cell::new(false)),
+            active_point: Rc::default(),
+        }))
+    });
+
+    driver.with(|harness| {
+        let mut network = harness.0.borrow_mut();
+        // Without a bus connection, switch_primary must not leave switched stuck.
+        network.switch_primary(true);
+        assert!(!network.on());
+        assert_eq!(network.switched, None);
+
+        // Matching failure token clears optimistic state back to snapshot (false).
+        network.switch_gen = 1;
+        network.switched = Some((1, true));
+        assert!(network.on());
+        assert!(network.switch_failed(1));
+        assert!(!network.on());
+
+        // Stale failure token leaves newer toggle untouched.
+        network.switch_gen = 2;
+        network.switched = Some((2, true));
+        assert!(!network.switch_failed(1));
+        assert!(network.on());
+        assert!(network.switch_failed(2));
+        assert!(!network.on());
+
+        // Mobile data optimistic toggle follows the same generation rules.
+        network.data_switch_gen = 2;
+        network.data_switched = Some((2, true));
+        assert!(!network.data_switch_failed(1));
+        assert_eq!(network.data_switched, Some((2, true)));
+        assert!(network.data_switch_failed(2));
+        assert_eq!(network.data_switched, None);
+    });
+}
