@@ -190,8 +190,8 @@ fn a_wav_claiming_a_rate_beyond_its_length_is_decoded_no_further_than_the_most_k
     let folders = Folders::new();
     let file = folders.base("fast.wav");
     let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: 1_000_000_000,
+        channels: 2,
+        sample_rate: 384_000,
         bits_per_sample: 8,
         sample_format: hound::SampleFormat::Int,
     };
@@ -464,4 +464,99 @@ fn key_decode_guard_deduplicates_concurrent_cold_decodes_and_releases_on_drop() 
             .is_some(),
         "dropping guard must release in-flight slot"
     );
+}
+
+#[test]
+fn float_wav_sanitizes_samples_and_rejects_invalid_rate_or_empty_clip() {
+    let folders = Folders::new();
+
+    let dirty = folders.base("dirty-float.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&dirty, spec).expect("writer");
+    for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30, -1e30, 0.5] {
+        writer.write_sample(sample).expect("sample");
+    }
+    writer.finalize().expect("finalize");
+    let clip = decode(&dirty).expect("sanitized float clip");
+    assert_eq!(clip.samples, [0.0, 0.0, 0.0, 1.0, -1.0, 0.5]);
+
+    let fast = folders.base("too-fast.wav");
+    let fast_spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 10_000_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&fast, fast_spec).expect("writer");
+    writer.write_sample(1000_i16).expect("sample");
+    writer.finalize().expect("finalize");
+    assert_eq!(decode(&fast), None);
+
+    let slow = folders.base("too-slow.wav");
+    let slow_spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 4_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&slow, slow_spec).expect("writer");
+    writer.write_sample(1000_i16).expect("sample");
+    writer.finalize().expect("finalize");
+    assert_eq!(decode(&slow), None);
+
+    let empty = folders.base("empty.wav");
+    let writer = hound::WavWriter::create(&empty, spec).expect("writer");
+    writer.finalize().expect("finalize");
+    assert_eq!(decode(&empty), None);
+}
+
+#[test]
+fn place_and_voice_mixer_clamp_non_finite_and_overdriven_output() {
+    let mut place = Place {
+        clip: Rc::new(Clip {
+            rate: 48_000,
+            channels: 1,
+            samples: vec![f32::NAN, 5.0, -5.0],
+        }),
+        gain: 2.0,
+        at: 0,
+        end: 3,
+        cut: Rc::default(),
+        fading_from: None,
+        draining: false,
+    };
+    let mut bytes = vec![0_u8; 3 * BYTES_PER_SAMPLE];
+    assert_eq!(place.fill(&mut bytes, 3), 3);
+    let out: Vec<f32> = bytes
+        .as_chunks::<BYTES_PER_SAMPLE>()
+        .0
+        .iter()
+        .map(|&sample| f32::from_le_bytes(sample))
+        .collect();
+    assert_eq!(out, [0.0, 1.0, -1.0]);
+
+    let mut mixer = VoiceMixer::new(48_000);
+    mixer.push(
+        Rc::new(Clip {
+            rate: 48_000,
+            channels: 2,
+            samples: vec![f32::NAN, f32::INFINITY],
+        }),
+        1.0,
+    );
+    let mut mix_bytes = vec![0_u8; 2 * BYTES_PER_SAMPLE];
+    let (frames, _) = mixer.fill(&mut mix_bytes, 1);
+    assert_eq!(frames, 1);
+    let samples: Vec<f32> = mix_bytes
+        .as_chunks::<BYTES_PER_SAMPLE>()
+        .0
+        .iter()
+        .map(|&sample| f32::from_le_bytes(sample))
+        .collect();
+    assert_eq!(samples, [0.0, 0.0]);
 }

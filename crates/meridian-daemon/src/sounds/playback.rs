@@ -50,6 +50,14 @@ pub(super) struct Place {
     pub(super) draining: bool,
 }
 
+fn clamped_sample(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 impl Place {
     pub(super) fn fill(&mut self, bytes: &mut [u8], requested: usize) -> usize {
         let channels = self.clip.channels;
@@ -73,7 +81,7 @@ impl Place {
             let faded = self.fading_from.map_or(1.0, |from| {
                 1.0 - (self.at + index - from) as f32 / (self.end - from) as f32
             });
-            to.copy_from_slice(&(sample * self.gain * faded).to_le_bytes());
+            to.copy_from_slice(&clamped_sample(sample * self.gain * faded).to_le_bytes());
         }
         self.at += frames * channels;
         frames
@@ -132,8 +140,8 @@ impl VoiceMixer {
                 }
             }
             let base = frame * CHANNELS;
-            chunks[base].copy_from_slice(&left.clamp(-1.0, 1.0).to_le_bytes());
-            chunks[base + 1].copy_from_slice(&right.clamp(-1.0, 1.0).to_le_bytes());
+            chunks[base].copy_from_slice(&clamped_sample(left).to_le_bytes());
+            chunks[base + 1].copy_from_slice(&clamped_sample(right).to_le_bytes());
         }
         self.voices
             .retain(|voice| voice.at + 1 < voice.clip.samples.len());

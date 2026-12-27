@@ -432,6 +432,7 @@ fn device_params_skips_unchanged_profiles_on_route_only_updates() {
             route: true,
             enum_profile: true,
             profile: true,
+            cleared: false,
         }
     );
 
@@ -450,6 +451,7 @@ fn device_params_skips_unchanged_profiles_on_route_only_updates() {
             route: true,
             enum_profile: false,
             profile: false,
+            cleared: false,
         }
     );
 
@@ -460,6 +462,7 @@ fn device_params_skips_unchanged_profiles_on_route_only_updates() {
             route: true,
             enum_profile: false,
             profile: false,
+            cleared: false,
         }
     );
 
@@ -481,6 +484,7 @@ fn device_params_skips_unchanged_profiles_on_route_only_updates() {
             route: true,
             enum_profile: false,
             profile: true,
+            cleared: false,
         }
     );
 
@@ -505,6 +509,7 @@ fn device_params_skips_unchanged_profiles_on_route_only_updates() {
             route: false,
             enum_profile: true,
             profile: false,
+            cleared: false,
         }
     );
 
@@ -696,5 +701,60 @@ fn staged_duplex_volumes_are_isolated_by_direction() {
     assert_eq!(
         graph.effective_volume_for(7, Some(spa::SPA_DIRECTION_INPUT)),
         Some(input_vol)
+    );
+}
+
+#[test]
+fn device_params_clears_stale_routes_profiles_and_profile_when_absent() {
+    let mut params = DeviceParams::default();
+    let initial = [
+        (ParamType::Route, ParamInfoFlags::READWRITE),
+        (ParamType::EnumProfile, ParamInfoFlags::READ),
+        (ParamType::Profile, ParamInfoFlags::READWRITE),
+    ];
+    let _ = params.take_changed_params(initial);
+    params.routes.push(Route {
+        index: 1,
+        device: 2,
+        direction: None,
+        volume: Volume {
+            channels: vec![0.8],
+            muted: false,
+            positions: Vec::new(),
+        },
+    });
+    params.profiles.push(Profile {
+        index: 1,
+        name: "a2dp-sink".to_owned(),
+        description: "High Fidelity".to_owned(),
+        available: true,
+        priority: 10,
+    });
+    params.profile = Some(1);
+
+    let updates = params.take_changed_params([]);
+    assert_eq!(
+        updates,
+        DeviceParamUpdates {
+            route: false,
+            enum_profile: false,
+            profile: false,
+            cleared: true,
+        }
+    );
+    assert!(params.routes.is_empty(), "stale routes must be cleared");
+    assert!(params.profiles.is_empty(), "stale profiles must be cleared");
+    assert_eq!(params.profile, None, "stale active profile must be cleared");
+}
+
+#[test]
+fn default_metadata_value_clears_property_for_empty_name() {
+    assert_eq!(default_metadata_value(""), None);
+    assert_eq!(
+        default_metadata_value("alsa_output.pci"),
+        Some((
+            "Spa:String:JSON",
+            r#"{"name":"alsa_output.pci"}"#.to_owned()
+        ))
     );
 }

@@ -50,16 +50,22 @@ impl Meters {
 }
 
 fn level((squares, samples): (f64, u32)) -> f64 {
-    if samples == 0 {
+    if samples == 0 || !squares.is_finite() || squares <= 0.0 {
         return 0.0;
     }
     let decibels = 10.0 * (squares / f64::from(samples)).log10();
+    if !decibels.is_finite() {
+        return 0.0;
+    }
     (1.0 - decibels / FLOOR_DB).clamp(0.0, 1.0)
 }
 
 fn accumulate_chunk(heard: (f64, u32), bytes: &[u8], offset: u32, size: u32) -> (f64, u32) {
     meridian_pipewire::f32_samples(bytes, offset, size).fold(heard, |(squares, samples), sample| {
         let sample = f64::from(sample);
+        if !sample.is_finite() {
+            return (squares, samples);
+        }
         (squares + sample * sample, samples.saturating_add(1))
     })
 }
