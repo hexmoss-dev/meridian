@@ -35,7 +35,7 @@ jobs:
           libinput-devel libseat-devel libdrm-devel mesa-libgbm-devel libdisplay-info-devel
           pipewire-devel pam-devel systemd-devel wayland-devel libxkbcommon-devel
           cmake fontconfig-devel glslang spirv-tools
-          desktop-file-utils
+          desktop-file-utils rpmlint
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -46,6 +46,8 @@ jobs:
           cache-on-failure: true
       - name: Lint
         run: just check
+      - name: Spec
+        run: rpmlint packaging/fedora/meridian.spec
       - name: Docs
         env:
           RUSTDOCFLAGS: "-D warnings"

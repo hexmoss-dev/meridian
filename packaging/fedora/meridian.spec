@@ -91,6 +91,7 @@ Recommends:     power-profiles-daemon
 Recommends:     pulse
 Recommends:     reel
 Recommends:     spiral
+Recommends:     tally
 Recommends:     udisks2
 Recommends:     upower
 Recommends:     wireplumber

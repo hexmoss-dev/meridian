@@ -44,7 +44,16 @@ jobs:
                   for pkg in tomllib.load(f)["package"]
                   if pkg["name"] == "meridian"
               )
-          found = {"Cargo.toml": cargo_version, "Cargo.lock": lock_version}
+          with open("packaging/fedora/meridian.spec", encoding="utf-8") as f:
+              spec_match = re.search(r"^Version:\s*(\S+)", f.read(), re.MULTILINE)
+          if spec_match is None:
+              sys.exit("packaging/fedora/meridian.spec has no Version field")
+          spec_version = spec_match.group(1)
+          found = {
+              "Cargo.toml": cargo_version,
+              "Cargo.lock": lock_version,
+              "packaging/fedora/meridian.spec": spec_version,
+          }
           mismatched = [f"{where} has {value}" for where, value in found.items() if value != version]
           if mismatched:
               sys.exit(f"tag is {version}, but " + ", ".join(mismatched))
