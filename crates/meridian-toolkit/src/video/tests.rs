@@ -752,3 +752,136 @@ fn video_stage_uses_fallback_name_when_media_name_is_empty() {
     assert!(player.controls_visible());
     assert!(driver.shows("Pause"));
 }
+
+#[test]
+fn touch_stage_tap_reveals_center_play_without_pausing_and_second_stage_tap_hides() {
+    let mut event_loop = meridian_loop::Loop::new().expect("loop");
+    let style = Style::new(Choices::default());
+    let player = test_player();
+    set_playback(&player, true, false, false, None);
+
+    let build = |player: &VideoPlayer| {
+        let view: View<VideoEvent> = video_player(player, |event| event).expand();
+        crate::draw::drawn(view.styled_in(&style), 640.0, 360.0)
+    };
+
+    let _initial = build(&player);
+    spin_loop(&mut event_loop, SHORT_HIDE_DELAY * 3);
+    assert!(player.0.controls.borrow().hidden);
+
+    // First tap on stage while hidden reveals controls and center play/pause without pausing.
+    let mut fingers = Fingers::default();
+    let mut root = build(&player);
+    let mut told = send_input(
+        &mut fingers,
+        &mut root,
+        &crate::seat::Input::Down {
+            by: Finger::Touch(1),
+            x: 80.0,
+            y: 80.0,
+            keys: Modifiers::default(),
+        },
+    );
+    told.extend(send_input(
+        &mut fingers,
+        &mut root,
+        &crate::seat::Input::Up {
+            by: Finger::Touch(1),
+        },
+    ));
+    assert!(
+        told.is_empty(),
+        "first touch tap revealing controls must not emit TogglePlay: {told:?}"
+    );
+    assert!(!player.0.controls.borrow().hidden);
+    assert!(player.0.controls.borrow().touch_overlay);
+
+    // Rebuilding exposes a touch-sized centered play/pause button alongside the bottom bar.
+    root = build(&player);
+    assert!(keyed_bounds(&root, "video-controls").is_some());
+    let (cx, cy, cw, ch) =
+        keyed_bounds(&root, "video-center-play").expect("centered touch play/pause button");
+    assert!(
+        cw >= 44.0 && ch >= 44.0,
+        "centered play/pause button must be touch-sized, got {cw}x{ch}"
+    );
+
+    // Tapping the centered play/pause button emits TogglePlay and keeps controls visible.
+    let mut center_told = send_input(
+        &mut fingers,
+        &mut root,
+        &crate::seat::Input::Down {
+            by: Finger::Touch(2),
+            x: cx + cw / 2.0,
+            y: cy + ch / 2.0,
+            keys: Modifiers::default(),
+        },
+    );
+    center_told.extend(send_input(
+        &mut fingers,
+        &mut root,
+        &crate::seat::Input::Up {
+            by: Finger::Touch(2),
+        },
+    ));
+    assert_eq!(center_told, vec![VideoEvent::TogglePlay]);
+    assert!(!player.0.controls.borrow().hidden);
+
+    // Tapping the stage outside controls while visible hides controls immediately.
+    let mut hide_told = send_input(
+        &mut fingers,
+        &mut root,
+        &crate::seat::Input::Down {
+            by: Finger::Touch(3),
+            x: 80.0,
+            y: 80.0,
+            keys: Modifiers::default(),
+        },
+    );
+    hide_told.extend(send_input(
+        &mut fingers,
+        &mut root,
+        &crate::seat::Input::Up {
+            by: Finger::Touch(3),
+        },
+    ));
+    assert_eq!(hide_told, []);
+    assert!(
+        player.0.controls.borrow().hidden,
+        "tapping stage outside controls while visible must hide controls"
+    );
+    assert!(!player.0.controls.borrow().touch_overlay);
+}
+
+#[test]
+fn open_transport_popover_holds_controls_visible_without_pointer_hover() {
+    let player = test_player();
+    let tracked = player.clone();
+    let mut driver = AppDriver::new(move |_| AutoHideApp {
+        player: tracked,
+        mounted: true,
+    });
+
+    set_playback(&player, true, false, false, None);
+    driver.settle();
+    assert!(driver.shows("Playback Speed"));
+
+    driver.press("Playback Speed");
+    assert!(driver.shows("1.5x"));
+    assert_eq!(player.0.controls.borrow().open_popovers, 1);
+
+    spin_driver(&mut driver, SHORT_HIDE_DELAY * 3);
+    assert!(
+        driver.shows("1.5x") && player.controls_visible(),
+        "open transport popover must hold controls visible past auto-hide delay without hover"
+    );
+
+    driver.press("1.5x");
+    assert_eq!(player.0.controls.borrow().open_popovers, 0);
+    assert!((player.state().rate - 1.5).abs() < 1e-6);
+
+    driver.run_until("controls auto-hide after popover closes", |app| {
+        !app.shows("Playback Speed")
+    });
+    assert!(!player.controls_visible());
+}

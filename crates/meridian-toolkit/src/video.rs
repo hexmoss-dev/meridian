@@ -559,7 +559,7 @@ impl VideoPlayer {
     /// suitable for [`crate::Lightbox::bottom`].
     #[track_caller]
     pub fn controls<M: Clone + 'static>(&self, map: impl Fn(VideoEvent) -> M + 'static) -> View<M> {
-        controls::controls_view(&self.state(), map)
+        controls::controls_view_held(&self.state(), map, Some(&self.0))
     }
 }
 
