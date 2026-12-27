@@ -62,3 +62,21 @@ fn held_calls_cap_distinct_senders() {
     ));
     assert_eq!(held[existing].len(), 2);
 }
+
+#[test]
+fn resolve_poster_runs_off_thread_and_handles_missing_owner() {
+    let mut running = meridian_loop::Loop::new().expect("event loop");
+    let results = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = std::rc::Rc::clone(&results);
+    meridian_loop::spawn(async move {
+        let gone = resolve_poster(Err(zbus::fdo::Error::NameHasNoOwner("gone".to_owned()))).await;
+        let failed = resolve_poster(Err(zbus::fdo::Error::Failed("err".to_owned()))).await;
+        let own = resolve_poster(Ok(std::process::id())).await;
+        captured.borrow_mut().extend([gone, failed, own]);
+    });
+    running.turn_until(|| results.borrow().len() == 3);
+    let results = results.borrow();
+    assert_eq!(results[0], None);
+    assert_eq!(results[1], Some(Poster::App(None)));
+    assert_eq!(results[2], Some(Poster::Session));
+}
