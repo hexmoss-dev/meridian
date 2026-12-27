@@ -288,6 +288,16 @@ impl Workspaces {
     }
 
     fn detach(&mut self, output: &str, into: Option<&str>) -> Vec<(WorkspaceId, WorkspaceId)> {
+        if self.scratchpad.as_deref() == Some(output) {
+            self.scratchpad = None;
+        }
+        if self
+            .scratchpad_leaving
+            .as_ref()
+            .is_some_and(|(leaving, _)| leaving == output)
+        {
+            self.scratchpad_leaving = None;
+        }
         let Some(into) = into.filter(|&into| into != output && self.row(into).is_some()) else {
             return Vec::new();
         };
@@ -347,6 +357,8 @@ impl State {
     }
 
     pub(crate) fn workspaces_detach(&mut self, output: &Output) {
+        let scratchpad_was_here =
+            self.shell.workspaces.scratchpad() == Some(output.name().as_str());
         let into = self.shell.outputs.first().map(Output::name);
         let merged = self
             .shell
@@ -355,6 +367,16 @@ impl State {
         for window in &mut self.shell.windows {
             if let Some(&(_, into)) = merged.iter().find(|(gone, _)| *gone == window.workspace) {
                 window.workspace = into;
+            }
+        }
+        if scratchpad_was_here {
+            self.shell.scratchpad.clear_before();
+            if self
+                .focused()
+                .and_then(|id| self.shell.window(id))
+                .is_some_and(|window| window.workspace == SCRATCHPAD)
+            {
+                self.focus_front();
             }
         }
         self.tidy_workspaces();

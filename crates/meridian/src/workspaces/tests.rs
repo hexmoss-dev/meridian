@@ -387,3 +387,25 @@ fn sticky_windows_hide_on_streams_and_stay_pinned_across_ordinary_workspaces() {
     assert_eq!(row(&workspaces).sticky_offset(now, 1000.0), Some(0.0));
     assert!((row(&workspaces).sticky_opacity(now) - 0.5).abs() < 1e-6);
 }
+
+#[test]
+fn detaching_the_scratchpad_output_clears_scratchpad_state() {
+    let mut workspaces = Workspaces::default();
+    workspaces.attach("left", &[]);
+    workspaces.attach("right", &["left".to_owned()]);
+    workspaces.call_scratchpad_up("right".to_owned());
+    assert_eq!(workspaces.scratchpad(), Some("right"));
+    assert!(workspaces.is_active(SCRATCHPAD));
+
+    workspaces.detach("right", Some("left"));
+    assert_eq!(workspaces.scratchpad(), None);
+    assert!(!workspaces.is_active(SCRATCHPAD));
+    assert_eq!(workspaces.scratchpad_shown("right", Instant::now()), None);
+
+    let now = Instant::now();
+    workspaces.call_scratchpad_up("left".to_owned());
+    workspaces.send_scratchpad_away(Spring::SWIFT, now);
+    assert!(workspaces.scratchpad_shown("left", now).is_some());
+    workspaces.detach("left", None);
+    assert_eq!(workspaces.scratchpad_shown("left", now), None);
+}
