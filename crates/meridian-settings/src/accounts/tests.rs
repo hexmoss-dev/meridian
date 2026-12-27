@@ -183,9 +183,15 @@ fn write_shaped_picture_writes_private_0600_png_without_temp_residue() {
 
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     let dir = tempfile::tempdir().unwrap();
+    let target_dir = dir.path().join("meridian-settings");
     let pixels = vec![255u8; 4 * 2 * 4];
-    let path = write_shaped_picture_in(dir.path(), 4, 2, &pixels).unwrap();
+    let path = write_shaped_picture_in(&target_dir, 4, 2, &pixels).unwrap();
 
+    assert_eq!(
+        std::fs::metadata(&target_dir).unwrap().permissions().mode() & 0o777,
+        0o700,
+        "avatar directory must be created with 0o700 permissions"
+    );
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600,
@@ -194,5 +200,5 @@ fn write_shaped_picture_writes_private_0600_png_without_temp_residue() {
     let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
     let reader = decoder.read_info().unwrap();
     assert_eq!((reader.info().width, reader.info().height), (2, 2));
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&target_dir).unwrap().count(), 1);
 }

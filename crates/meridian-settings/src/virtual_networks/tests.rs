@@ -51,3 +51,31 @@ fn hung_virsh_helper_times_out_and_returns_none() {
     running.run().expect("run loop");
     assert!(done.get());
 }
+
+#[test]
+fn oversized_virsh_output_is_rejected() {
+    use std::cell::Cell;
+
+    let mut running = meridian_loop::Loop::new().expect("event loop");
+    let done = Rc::new(Cell::new(false));
+    let mark = Rc::clone(&done);
+    meridian_loop::spawn(async move {
+        let output = run_command_within(
+            "sh",
+            &[
+                "-c",
+                "dd if=/dev/zero bs=4096 count=300 2>/dev/null | tr '\\0' 'a'",
+            ],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(
+            output.is_none(),
+            "output larger than 1 MiB must be rejected"
+        );
+        mark.set(true);
+        meridian_loop::quit();
+    });
+    running.run().expect("run loop");
+    assert!(done.get());
+}

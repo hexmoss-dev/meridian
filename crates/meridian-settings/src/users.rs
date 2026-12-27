@@ -410,7 +410,8 @@ impl Users {
                 Ok(()) => sender.send(told(Message::PictureSet(shaped.unwrap_or_default()))),
                 Err(_) => {
                     if let Some(shaped) = shaped {
-                        let _ = std::fs::remove_file(shaped);
+                        let _ =
+                            meridian_loop::off_thread(move || std::fs::remove_file(shaped)).await;
                     }
                 }
             }
@@ -729,7 +730,10 @@ impl Page for Users {
                     && shown != *shaped
                     && !shown.as_os_str().is_empty()
                 {
-                    let _ = std::fs::remove_file(shown);
+                    meridian_loop::spawn(async move {
+                        let _ =
+                            meridian_loop::off_thread(move || std::fs::remove_file(shown)).await;
+                    });
                 }
             }
             Message::Done(answer) => self.done(answer),

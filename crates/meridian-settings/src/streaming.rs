@@ -215,7 +215,12 @@ fn quality_name(quality: Quality) -> String {
 }
 
 fn spaced(code: &str) -> String {
-    let (start, end) = code.split_at(code.len() / 2);
+    let half = code.chars().count() / 2;
+    let split = code
+        .char_indices()
+        .nth(half)
+        .map_or(code.len(), |(index, _)| index);
+    let (start, end) = code.split_at(split);
     format!("{start} {end}")
 }
 

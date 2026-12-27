@@ -17,6 +17,8 @@ const LISTS: &str = "meridian/wallpapers";
 /// Matches the sandboxed picture loader's 64 MiB encoded input budget while
 /// leaving headroom for high-DPI wallpapers.
 pub const MAX_WALLPAPER_BYTES: u64 = 64 * 1024 * 1024;
+// Caps wallpaper XML list reads so special or oversized files cannot block or OOM workers.
+const MAX_WALLPAPER_XML_BYTES: u64 = 2 * 1024 * 1024;
 const SVG_HEADER_SCAN_BYTES: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,8 +73,12 @@ struct Name {
 /// The wallpapers installed, in the order of the lists' names; those whose
 /// pictures are missing, and slideshows, are left out.
 pub fn installed() -> Vec<Wallpaper> {
+    installed_in(&meridian_dirs::data_dirs())
+}
+
+fn installed_in(dirs: &[PathBuf]) -> Vec<Wallpaper> {
     let mut wallpapers: Vec<Wallpaper> = Vec::new();
-    for folder in meridian_dirs::data_dirs() {
+    for folder in dirs {
         let Ok(entries) = std::fs::read_dir(folder.join(LISTS)) else {
             continue;
         };
@@ -83,7 +89,10 @@ pub fn installed() -> Vec<Wallpaper> {
             .collect();
         lists.sort();
         for list in lists {
-            let Ok(text) = std::fs::read_to_string(&list) else {
+            let Ok(bytes) = read_regular_bounded(&list, MAX_WALLPAPER_XML_BYTES) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
                 continue;
             };
             for wallpaper in parse(&text) {
@@ -197,12 +206,10 @@ pub fn add(path: &Path) -> io::Result<PathBuf> {
     if path.parent() == Some(folder.as_path()) {
         return Ok(path.to_owned());
     }
-    let copy = copy_name(path);
-    meridian_files::write_whole(&copy, &bytes, meridian_files::WriteOptions::PRIVATE_SYNCED)
-        .map(|()| copy)
+    write_unique_copy(&folder, path, &bytes)
 }
 
-fn read_wallpaper_bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+fn read_regular_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     // O_NONBLOCK prevents FIFOs from blocking a worker thread in open(2).
     let file = File::options()
         .read(true)
@@ -212,13 +219,13 @@ fn read_wallpaper_bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "wallpaper source is not a regular file",
+            "source is not a regular file",
         ));
     }
     if metadata.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "wallpaper file exceeds size limit",
+            "file exceeds size limit",
         ));
     }
     let mut bytes = Vec::new();
@@ -226,9 +233,14 @@ fn read_wallpaper_bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     if bytes.len() as u64 > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "wallpaper file exceeds size limit",
+            "file exceeds size limit",
         ));
     }
+    Ok(bytes)
+}
+
+fn read_wallpaper_bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let bytes = read_regular_bounded(path, limit)?;
     if !is_supported_image(&bytes) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -271,28 +283,63 @@ fn is_svg(bytes: &[u8]) -> bool {
     trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
 }
 
+fn candidate_name(folder: &Path, path: &Path, count: u16) -> PathBuf {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    if count == 1 {
+        return folder.join(name);
+    }
+    let stem = path.file_stem().unwrap_or(name).to_string_lossy();
+    if let Some(extension) = path.extension().map(|ext| ext.to_string_lossy()) {
+        folder.join(format!("{stem}-{count}.{extension}"))
+    } else {
+        folder.join(format!("{stem}-{count}"))
+    }
+}
+
+fn write_unique_copy(folder: &Path, path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    use std::{
+        fs::{DirBuilder, OpenOptions},
+        io::Write as _,
+        os::unix::fs::DirBuilderExt as _,
+    };
+
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    for count in 1..=u16::MAX {
+        let candidate = candidate_name(folder, path, count);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(error);
+                }
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "too many wallpaper copies with the same name",
+    ))
+}
+
 /// A name in the added folder for a copy of `path`, which is its own name
 /// unless a picture has it already.
 pub fn copy_name(path: &Path) -> PathBuf {
     let folder = added_folder();
-    let name = path.file_name().unwrap_or(path.as_os_str());
-    let (stem, extension) = (
-        path.file_stem().unwrap_or(name).to_string_lossy(),
-        path.extension()
-            .map(|extension| extension.to_string_lossy()),
-    );
     (1..=u16::MAX)
-        .map(|count| {
-            if count == 1 {
-                folder.join(name)
-            } else if let Some(extension) = &extension {
-                folder.join(format!("{stem}-{count}.{extension}"))
-            } else {
-                folder.join(format!("{stem}-{count}"))
-            }
-        })
+        .map(|count| candidate_name(&folder, path, count))
         .find(|copy| !copy.exists())
-        .unwrap_or_else(|| folder.join(name))
+        .unwrap_or_else(|| candidate_name(&folder, path, 1))
 }
 
 #[cfg(test)]

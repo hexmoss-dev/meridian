@@ -107,3 +107,13 @@ fn refused_passwd_exits_on_pty_eof_without_needing_kill() {
         Changed::Refused("too short".to_owned())
     );
 }
+
+#[test]
+fn pty_output_buffer_stays_bounded_and_keeps_latest_refusal() {
+    let mut said = Said::default();
+    let filler = "a".repeat(MAX_PTY_OUTPUT_BYTES);
+    said.push(&filler);
+    said.push("\nBAD PASSWORD: too weak\n");
+    assert!(said.text.len() <= MAX_PTY_OUTPUT_BYTES);
+    assert_eq!(said.refusal().as_deref(), Some("too weak"));
+}
