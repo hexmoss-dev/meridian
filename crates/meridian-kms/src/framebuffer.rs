@@ -22,6 +22,35 @@ pub struct DmabufPlane<'a> {
     pub stride: u32,
 }
 
+const fn drm_iowr<T>(nr: u8) -> u32 {
+    #[cfg(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    ))]
+    const DIR_AND_SHIFT: (u32, u32, u32) = (2 | 4, 29, 0x1fff);
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    )))]
+    const DIR_AND_SHIFT: (u32, u32, u32) = (2 | 1, 30, 0x3fff);
+
+    let (dir, dir_shift, size_mask) = DIR_AND_SHIFT;
+    let size = (std::mem::size_of::<T>() as u32) & size_mask;
+    (dir << dir_shift) | (size << 16) | ((b'd' as u32) << 8) | (nr as u32)
+}
+
 #[cfg_attr(
     target_env = "musl",
     expect(
@@ -29,7 +58,7 @@ pub struct DmabufPlane<'a> {
         reason = "musl takes the request as an int, of which the kernel reads the 32 bits"
     )
 )]
-const CLOSEFB: libc::Ioctl = 0xC008_64D0_u32 as libc::Ioctl;
+const CLOSEFB: libc::Ioctl = drm_iowr::<drm_ffi::drm_sys::drm_mode_closefb>(0xD0) as libc::Ioctl;
 
 #[expect(unsafe_code, reason = "the framebuffer is closed by ioctl")]
 pub(crate) fn close(card: &Card, handle: framebuffer::Handle) -> std::io::Result<()> {

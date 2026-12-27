@@ -86,6 +86,7 @@ impl Device {
 
     fn from_fds(fd: OwnedFd, import_fd: Option<OwnedFd>) -> Result<Self, KmsError> {
         let card = Card(fd);
+        ensure_nonblocking(card.as_fd())?;
         card.set_client_capability(ClientCapability::UniversalPlanes, true)
             .map_err(|error| KmsError::Call("listing every plane", error))?;
         card.set_client_capability(ClientCapability::Atomic, true)
@@ -256,10 +257,15 @@ impl Device {
     /// # Errors
     /// When reading the card fails.
     pub fn flips(&self) -> Result<Vec<Flip>, KmsError> {
-        let events = match self.card.receive_events() {
-            Ok(events) => events,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(Vec::new()),
-            Err(error) => return Err(KmsError::Call("reading flips", error)),
+        let events = loop {
+            match self.card.receive_events() {
+                Ok(events) => break events,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    return Ok(Vec::new());
+                }
+                Err(error) => return Err(KmsError::Call("reading flips", error)),
+            }
         };
         Ok(events
             .filter_map(|event| match event {
@@ -401,6 +407,29 @@ fn open_import_card_with(
         }
         Err(error) => Err(KmsError::Call("opening the card again", error)),
     }
+}
+
+#[expect(unsafe_code, reason = "setting O_NONBLOCK on the card fd via fcntl")]
+fn ensure_nonblocking(fd: BorrowedFd<'_>) -> Result<(), KmsError> {
+    let raw = fd.as_raw_fd();
+    // SAFETY: `raw` is a live open file descriptor borrowed for this call.
+    let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(KmsError::Call(
+            "reading card descriptor flags",
+            std::io::Error::last_os_error(),
+        ));
+    }
+    if flags & libc::O_NONBLOCK == 0 {
+        // SAFETY: `raw` is a live open file descriptor and `F_SETFL` takes an int flag bitmask.
+        if unsafe { libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(KmsError::Call(
+                "setting O_NONBLOCK on the card",
+                std::io::Error::last_os_error(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

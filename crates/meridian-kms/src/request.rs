@@ -125,7 +125,7 @@ pub fn pair(possible: &[u32], current: &[Option<usize>], taken: u32) -> Vec<(usi
     // Those keeping their CRTC first, so that the search for a path for the
     // rest moves them only if there is no other way.
     let mut order: Vec<usize> = (0..possible.len()).collect();
-    order.sort_by_key(|&connector| current[connector].is_none());
+    order.sort_by_key(|&connector| current.get(connector).copied().flatten().is_none());
     for connector in order {
         let mut seen = 0u32;
         augment(connector, possible, current, crtcs, &mut owner, &mut seen);
@@ -152,10 +152,13 @@ fn augment(
     candidates.sort_by_key(|&crtc| {
         let rank = match owner[crtc] {
             None => 0,
-            Some(other) if current[other] != Some(crtc) => 1,
+            Some(other) if current.get(other).copied().flatten() != Some(crtc) => 1,
             Some(_) => 2,
         };
-        (current[connector] != Some(crtc), rank)
+        (
+            current.get(connector).copied().flatten() != Some(crtc),
+            rank,
+        )
     });
     for crtc in candidates {
         if *seen & (1 << crtc) != 0 {

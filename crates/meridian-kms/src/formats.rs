@@ -21,10 +21,12 @@ const ENTRY: usize = 24;
 /// not one of version 1.
 pub fn in_formats(blob: &[u8]) -> Option<Vec<Format>> {
     let word = |at: usize| -> Option<u32> {
-        Some(u32::from_ne_bytes(blob.get(at..at + 4)?.try_into().ok()?))
+        let end = at.checked_add(4)?;
+        Some(u32::from_ne_bytes(blob.get(at..end)?.try_into().ok()?))
     };
     let long = |at: usize| -> Option<u64> {
-        Some(u64::from_ne_bytes(blob.get(at..at + 8)?.try_into().ok()?))
+        let end = at.checked_add(8)?;
+        Some(u64::from_ne_bytes(blob.get(at..end)?.try_into().ok()?))
     };
     if blob.len() < HEADER || word(0)? != 1 {
         return None;
@@ -33,20 +35,25 @@ pub fn in_formats(blob: &[u8]) -> Option<Vec<Format>> {
     let formats_offset = word(12)? as usize;
     let count_modifiers = word(16)? as usize;
     let modifiers_offset = word(20)? as usize;
+    if formats_offset.checked_add(count_formats.checked_mul(4)?)? > blob.len()
+        || modifiers_offset.checked_add(count_modifiers.checked_mul(ENTRY)?)? > blob.len()
+    {
+        return None;
+    }
     let fourccs: Vec<u32> = (0..count_formats)
-        .map(|index| word(formats_offset + index * 4))
+        .map(|index| word(formats_offset.checked_add(index.checked_mul(4)?)?))
         .collect::<Option<_>>()?;
     let mut formats = Vec::new();
     for index in 0..count_modifiers {
-        let at = modifiers_offset + index * ENTRY;
+        let at = modifiers_offset.checked_add(index.checked_mul(ENTRY)?)?;
         let mask = long(at)?;
-        let offset = word(at + 8)? as usize;
-        let modifier = long(at + 16)?;
+        let offset = word(at.checked_add(8)?)? as usize;
+        let modifier = long(at.checked_add(16)?)?;
         for bit in 0..64 {
             if mask & (1 << bit) == 0 {
                 continue;
             }
-            if let Some(&fourcc) = fourccs.get(offset + bit) {
+            if let Some(&fourcc) = offset.checked_add(bit).and_then(|pos| fourccs.get(pos)) {
                 formats.push(Format { fourcc, modifier });
             }
         }

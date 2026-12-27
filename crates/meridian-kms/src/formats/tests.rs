@@ -60,3 +60,15 @@ fn a_blob_of_another_version_or_cut_short_is_refused() {
     let whole = blob(&[XR24], &[(1, 0, MOD_LINEAR)]);
     assert_eq!(in_formats(&whole[..whole.len() - 1]), None);
 }
+
+#[test]
+fn extreme_offsets_and_counts_in_blob_return_none_without_overflow() {
+    let mut bad = Vec::new();
+    for word in [1_u32, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX] {
+        bad.extend(word.to_ne_bytes());
+    }
+    assert_eq!(in_formats(&bad), None);
+
+    let huge_offset = blob(&[XR24], &[(1, u32::MAX, MOD_LINEAR)]);
+    assert_eq!(in_formats(&huge_offset), Some(Vec::new()));
+}
