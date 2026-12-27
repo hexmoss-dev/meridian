@@ -771,7 +771,7 @@ impl State {
         true
     }
 
-    fn pointer_is_touch(&self) -> bool {
+    pub(crate) fn pointer_is_touch(&self) -> bool {
         self.touches
             .values()
             .any(|finger| matches!(finger, crate::touch::Finger::Pointer))

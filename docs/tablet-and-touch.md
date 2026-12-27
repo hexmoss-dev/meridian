@@ -55,7 +55,9 @@ Super+F and the window menu do.
 
 In the overview, a finger dragged across beside the windows moves the row of
 workspaces, which settles on the nearest when let go. A finger on a window
-still carries the window.
+still carries the window; dragging it down near the bottom of the screen or
+flicking it down closes it, while tapping focuses it because the top-right
+close button appears only for a hovering pointer.
 
 A finger hides the pointer and puts it out of the way: nothing it was over
 stays lit up or shows a tooltip for it, and after a finger has worked a

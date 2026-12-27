@@ -287,7 +287,10 @@ impl State {
     }
 
     pub(crate) fn overview_hover(&mut self, point: Point<f64, Logical>) {
-        self.stream_closer_follows(point);
+        let from_touch = self.pointer_is_touch();
+        if !from_touch {
+            self.stream_closer_follows(point);
+        }
         let line = self.close_line(point);
         let speed = self.overview_speed();
         let Some(overview) = self.shell.overview.as_mut() else {
@@ -348,6 +351,10 @@ impl State {
                 }
                 return;
             }
+        }
+        // Top-right close buttons are pointer-hover only; touch-down must not reveal one.
+        if from_touch {
+            return;
         }
         let now = Instant::now();
         // Not while it opens or closes: windows on their way would be

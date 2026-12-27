@@ -3640,3 +3640,105 @@ fn overview_title_pill_blurs_live_glass_during_enter_transition() {
         "mid-exit Overview title pill must keep live blurred glass across seam: exit_pill={exit_pill_px:?}, unblurred={unblurred_px:?}"
     );
 }
+
+#[test]
+fn touch_tap_on_card_top_right_focuses_instead_of_closing_and_downward_drag_closes() {
+    let overview = Overview::start(false);
+    overview
+        .session
+        .request(Request::Fake(Fake::Touchscreen(true)));
+    let red = overview.window("red").id;
+    let green = overview.window("green").id;
+    let touch = |action| overview.session.request(Request::Touch(action));
+
+    // Tap the top-right corner of the card where the pointer-only close button overlaps it.
+    overview.open();
+    let place = *overview
+        .shown(None)
+        .places
+        .iter()
+        .find(|place| place.id == red)
+        .unwrap();
+    let corner_inside = (f64::from(place.x + place.width - 4), f64::from(place.y + 4));
+    touch(TouchAction::Down {
+        finger: 0,
+        x: corner_inside.0,
+        y: corner_inside.1,
+    });
+    touch(TouchAction::Up { finger: 0 });
+    overview.session.settle();
+    assert!(!closed(&overview, "red"), "touch tap must not close window");
+    assert!(!overview.active(), "touch tap on card should focus it");
+    assert!(overview.session.window(red).focused);
+
+    // Hovering with the pointer before tapping still clears hover on touch-down
+    // and never closes the window.
+    overview.open();
+    let place = *overview
+        .shown(None)
+        .places
+        .iter()
+        .find(|place| place.id == red)
+        .unwrap();
+    point_to(&overview.session, (place.x + place.width, place.y));
+    overview.session.settle();
+    touch(TouchAction::Down {
+        finger: 0,
+        x: f64::from(place.x + place.width),
+        y: f64::from(place.y),
+    });
+    touch(TouchAction::Up { finger: 0 });
+    overview.session.settle();
+    assert!(
+        !closed(&overview, "red"),
+        "touch tap on top-right corner must not close window"
+    );
+
+    // Downward touch drag still closes the dragged window.
+    overview.open();
+    let place = *overview
+        .shown(None)
+        .places
+        .iter()
+        .find(|place| place.id == red)
+        .unwrap();
+    let height = f64::from(overview.session.size.1);
+    let mid_x = f64::from(place.x + place.width / 2);
+    let mid_y = f64::from(place.y + place.height / 2);
+    touch(TouchAction::Down {
+        finger: 0,
+        x: mid_x,
+        y: mid_y,
+    });
+    touch(TouchAction::Move {
+        finger: 0,
+        x: mid_x,
+        y: mid_y + 24.0,
+    });
+    touch(TouchAction::Move {
+        finger: 0,
+        x: mid_x,
+        y: height - 16.0,
+    });
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    overview.session.settle();
+    touch(TouchAction::Up { finger: 0 });
+    wait_until(|| closed(&overview, "red"), "red closed by touch drag");
+    assert!(overview.active());
+
+    // Pointer hover + click on the top-right close button still closes the window.
+    let green_place = *overview
+        .shown(None)
+        .places
+        .iter()
+        .find(|place| place.id == green)
+        .unwrap();
+    let close_pos = (green_place.x + green_place.width, green_place.y);
+    point_to(&overview.session, green_place.center());
+    overview.session.settle();
+    overview.session.click(close_pos.0, close_pos.1);
+    wait_until(
+        || closed(&overview, "green"),
+        "green closed by pointer click",
+    );
+}
