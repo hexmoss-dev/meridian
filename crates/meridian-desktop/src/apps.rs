@@ -82,16 +82,31 @@ fn is_app(entry: &DesktopEntry) -> bool {
 }
 
 fn path_of_id(folder: &Path, id: &str) -> Option<PathBuf> {
+    path_of_id_at(folder, id, 0)
+}
+
+fn path_of_id_at(folder: &Path, id: &str, depth: usize) -> Option<PathBuf> {
+    if depth > MAX_DEPTH || id.contains('/') {
+        return None;
+    }
     let direct = folder.join(id);
     if direct.is_file() {
         return Some(direct);
     }
-    let (first, rest) = id.split_once('-')?;
-    if matches!(first, "" | "." | "..") {
-        return None;
+    for (idx, _) in id.match_indices('-') {
+        let first = &id[..idx];
+        let rest = &id[idx + 1..];
+        if matches!(first, "" | "." | "..") || rest.is_empty() {
+            continue;
+        }
+        let below = folder.join(first);
+        if below.is_dir()
+            && let Some(found) = path_of_id_at(&below, rest, depth + 1)
+        {
+            return Some(found);
+        }
     }
-    let below = folder.join(first);
-    below.is_dir().then(|| path_of_id(&below, rest)).flatten()
+    None
 }
 
 // Caps recursion depth in nested application folders.
@@ -144,7 +159,9 @@ const CHANGES: WatchFlags = WatchFlags::CLOSE_WRITE
     .union(WatchFlags::MOVED_TO)
     .union(WatchFlags::MOVED_FROM)
     .union(WatchFlags::CREATE)
-    .union(WatchFlags::DELETE);
+    .union(WatchFlags::DELETE)
+    .union(WatchFlags::DELETE_SELF)
+    .union(WatchFlags::MOVE_SELF);
 
 impl Watcher {
     /// Watches the application folders.
@@ -184,7 +201,12 @@ impl Watcher {
         let mut reader = inotify::Reader::new(&self.fd, &mut buffer);
         let mut changed = false;
         let mut rewatch = false;
-        while let Ok(event) = reader.next() {
+        loop {
+            let event = match reader.next() {
+                Ok(event) => event,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => break,
+            };
             let flags = event.events();
             let structural = flags.intersects(
                 ReadFlags::ISDIR

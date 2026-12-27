@@ -197,7 +197,11 @@ pub fn set_default_in(path: &Path, kinds: &[&str], id: &str) -> std::io::Result<
     if kinds.is_empty() {
         return Ok(());
     }
-    let mut list = KeyFile::load(path).unwrap_or_default();
+    let mut list = match KeyFile::load(path) {
+        Ok(list) => list,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => KeyFile::default(),
+        Err(error) => return Err(error),
+    };
     for &kind in kinds {
         list.set_strings(DEFAULTS, kind, &[id]);
         let mut added = list.strings(ADDED, kind).unwrap_or_default();

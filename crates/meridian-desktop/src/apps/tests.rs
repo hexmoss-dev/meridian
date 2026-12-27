@@ -141,3 +141,36 @@ fn directory_symlink_cycles_do_not_recurse_and_valid_symlinks_work() {
         ["ext-org.example.Ext.desktop", "org.example.App.desktop"]
     );
 }
+
+#[test]
+fn hyphenated_subdirectory_ids_are_found_and_moved_watched_dir_rearms() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let folder = root.path().join("applications");
+    write(&folder, "my-vendor/app.desktop", APP);
+    write(&folder, "a-b/c-d/org.example.Deep.desktop", APP);
+
+    assert!(
+        find_in(std::slice::from_ref(&folder), "my-vendor-app.desktop").is_some(),
+        "path_of_id must resolve hyphenated subdirectories"
+    );
+    assert!(
+        find_in(std::slice::from_ref(&folder), "a-b-c-d-org.example.Deep").is_some(),
+        "path_of_id must resolve nested hyphenated subdirectories"
+    );
+
+    let mut watcher = Watcher::of(vec![folder.clone()]).expect("watcher");
+    assert!(!watcher.changed());
+    let moved = root.path().join("applications-old");
+    fs::rename(&folder, &moved).expect("rename watched folder");
+    assert!(
+        watcher.changed(),
+        "renaming watched applications folder must trigger MOVE_SELF"
+    );
+    fs::create_dir_all(&folder).expect("recreate applications folder");
+    let _ = watcher.changed();
+    write(&folder, "org.example.AfterMove.desktop", APP);
+    assert!(
+        watcher.changed(),
+        "recreated applications folder must continue reporting new desktop entries"
+    );
+}
