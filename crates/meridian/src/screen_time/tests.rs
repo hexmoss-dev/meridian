@@ -86,3 +86,37 @@ fn screen_time_caps_distinct_apps_per_day_while_keeping_total() {
     );
     assert_eq!(kept.seconds(DAY, TOTAL), (MAX_APPS_PER_DAY + 25) as u64);
 }
+
+#[test]
+fn save_timer_arms_only_while_enabled_unlocked_and_lit() {
+    let (_event_loop, mut state, output) = crate::state::tests::headless_state();
+    assert!(
+        state.shell.screen_time.save_timer.is_none(),
+        "disabled screen time must not arm a periodic save timer"
+    );
+
+    state.shell.desktop.behaviour.screen_time = true;
+    state.count_screen_time();
+    assert!(
+        state.shell.screen_time.save_timer.is_some(),
+        "enabled screen time on lit unlocked session must arm save timer"
+    );
+
+    state.shell.unlit.push(output.clone());
+    state.count_screen_time();
+    assert!(
+        state.shell.screen_time.save_timer.is_none(),
+        "blanking all displays must disarm save timer"
+    );
+
+    state.shell.unlit.retain(|unlit| unlit != &output);
+    state.count_screen_time();
+    assert!(state.shell.screen_time.save_timer.is_some());
+
+    state.shell.desktop.behaviour.screen_time = false;
+    state.count_screen_time();
+    assert!(
+        state.shell.screen_time.save_timer.is_none(),
+        "disabling screen time must disarm save timer"
+    );
+}

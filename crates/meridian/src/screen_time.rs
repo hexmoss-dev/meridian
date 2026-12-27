@@ -9,6 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use calloop::{
+    RegistrationToken,
+    timer::{TimeoutAction, Timer},
+};
 use meridian_desktop::KeyFile;
 
 use crate::{disk::Disk, state::State, window::Window};
@@ -32,6 +36,7 @@ pub struct ScreenTime {
     days: BTreeMap<String, BTreeMap<String, f64>>,
     counting: Option<(Instant, Option<String>)>,
     saved: Option<Instant>,
+    save_timer: Option<RegistrationToken>,
 }
 
 impl ScreenTime {
@@ -163,15 +168,44 @@ impl State {
             .map(Window::app_id);
         let screen_time = &mut self.shell.screen_time;
         let due = always && counting;
-        if !due && screen_time.counts_as(counting, front.as_deref()) {
-            return;
+        if due || !screen_time.counts_as(counting, front.as_deref()) {
+            let (today, now) = (meridian_time::now().date(), Instant::now());
+            let day = today.to_string();
+            let counted = screen_time.counting.is_some();
+            screen_time.count(now, &day, counting, front);
+            if counted && (always || !counting) {
+                screen_time.save(now, today, &mut self.shell.disk);
+            }
         }
-        let (today, now) = (meridian_time::now().date(), Instant::now());
-        let day = today.to_string();
-        let counted = screen_time.counting.is_some();
-        screen_time.count(now, &day, counting, front);
-        if counted && (always || !counting) {
-            screen_time.save(now, today, &mut self.shell.disk);
+        self.sync_screen_time_timer();
+    }
+
+    fn sync_screen_time_timer(&mut self) {
+        let active = self.shell.screen_time.counting.is_some();
+        match (active, self.shell.screen_time.save_timer) {
+            (true, None) => {
+                let inserted = self.loop_handle.insert_source(
+                    Timer::from_duration(SAVE_EVERY),
+                    |_, (), state| {
+                        state.keep_screen_time();
+                        if state.shell.screen_time.counting.is_some() {
+                            TimeoutAction::ToDuration(SAVE_EVERY)
+                        } else {
+                            state.shell.screen_time.save_timer = None;
+                            TimeoutAction::Drop
+                        }
+                    },
+                );
+                match inserted {
+                    Ok(token) => self.shell.screen_time.save_timer = Some(token),
+                    Err(error) => tracing::warn!("starting the screen time clock: {error}"),
+                }
+            }
+            (false, Some(token)) => {
+                self.loop_handle.remove(token);
+                self.shell.screen_time.save_timer = None;
+            }
+            _ => {}
         }
     }
 }
