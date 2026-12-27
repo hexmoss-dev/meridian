@@ -44,6 +44,33 @@ impl BoundedQueue {
         true
     }
 
+    fn push_back_all(
+        &mut self,
+        entries: Vec<Zeroizing<Vec<u8>>>,
+        max_len: usize,
+        max_bytes: usize,
+    ) -> bool {
+        let Some(next_len) = self.entries.len().checked_add(entries.len()) else {
+            return false;
+        };
+        if next_len > max_len {
+            return false;
+        }
+        let mut next_bytes = self.bytes;
+        for entry in &entries {
+            let Some(total) = next_bytes.checked_add(entry.len()) else {
+                return false;
+            };
+            if total > max_bytes {
+                return false;
+            }
+            next_bytes = total;
+        }
+        self.bytes = next_bytes;
+        self.entries.extend(entries);
+        true
+    }
+
     fn push_front_evicting(
         &mut self,
         entry: Zeroizing<Vec<u8>>,
@@ -121,6 +148,20 @@ impl Control {
         self.waiting.clear();
         self.bulk.clear();
         self.send(&Message::Bye(why));
+    }
+
+    /// Enqueues a bulk batch atomically so multi-part messages either all fit
+    /// or leave the bulk queue untouched.
+    pub fn send_bulk_all(&mut self, messages: &[Message]) -> bool {
+        let encoded: Vec<Zeroizing<Vec<u8>>> = messages.iter().map(Message::to_bytes).collect();
+        let queued = self.bulk.push_back_all(encoded, MAX_BULK, MAX_BULK_BYTES);
+        if !queued {
+            tracing::debug!(
+                count = messages.len(),
+                "control bulk queue full; dropping message batch"
+            );
+        }
+        queued
     }
 
     /// Takes in what came in a sealed datagram: a message new to it, if any.

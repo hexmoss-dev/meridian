@@ -7,7 +7,7 @@ use std::{
     os::fd::{BorrowedFd, OwnedFd},
 };
 
-use meridian_eis::{DispatchError, Sender as EisSender, button_state, key_state};
+use meridian_eis::{Area, DispatchError, Sender as EisSender, button_state, key_state};
 use reis::{ei, event::DeviceCapability};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
@@ -115,10 +115,7 @@ impl Emulation {
     /// Hands the compositor `inputs`, in order, as soon as the devices they
     /// need are there.
     pub fn apply(&mut self, inputs: &[Input]) {
-        self.waiting.extend(inputs);
-        while self.waiting.len() > MAX_WAITING {
-            self.waiting.pop_front();
-        }
+        enqueue_waiting(&mut self.waiting, inputs);
         self.flush_waiting();
         self.sender.flush();
     }
@@ -135,49 +132,57 @@ impl Emulation {
     fn send(&mut self, input: Input) -> bool {
         match input {
             Input::Key { code, pressed } => {
-                if pressed {
-                    self.keys.insert(code);
-                } else {
-                    self.keys.remove(&code);
-                }
-                self.sender.emulate(DeviceCapability::Keyboard, |device| {
+                let sent = self.sender.emulate(DeviceCapability::Keyboard, |device| {
                     device
                         .interface::<ei::Keyboard>()?
                         .key(code, key_state(pressed));
                     Some(())
-                })
+                });
+                track_emulated_code(&mut self.keys, code, pressed, sent)
             }
             Input::Button { code, pressed } => {
-                if pressed {
-                    self.buttons.insert(code);
-                } else {
-                    self.buttons.remove(&code);
-                }
-                self.sender.emulate(DeviceCapability::Button, |device| {
+                let sent = self.sender.emulate(DeviceCapability::Button, |device| {
                     device
                         .interface::<ei::Button>()?
                         .button(code, button_state(pressed));
                     Some(())
+                });
+                track_emulated_code(&mut self.buttons, code, pressed, sent)
+            }
+            Input::PointerTo { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return true;
+                }
+                self.sender.emulate_at(
+                    DeviceCapability::PointerAbsolute,
+                    MAPPING,
+                    |device, area| {
+                        let (px, py) = map_point(area, x, y)?;
+                        device
+                            .interface::<ei::PointerAbsolute>()?
+                            .motion_absolute(px, py);
+                        Some(())
+                    },
+                )
+            }
+            Input::PointerBy { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return true;
+                }
+                self.sender.emulate(DeviceCapability::Pointer, |device| {
+                    device.interface::<ei::Pointer>()?.motion_relative(x, y);
+                    Some(())
                 })
             }
-            Input::PointerTo { x, y } => self.sender.emulate_at(
-                DeviceCapability::PointerAbsolute,
-                MAPPING,
-                |device, area| {
-                    device
-                        .interface::<ei::PointerAbsolute>()?
-                        .motion_absolute(area.left + x * area.width, area.top + y * area.height);
+            Input::Scroll { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return true;
+                }
+                self.sender.emulate(DeviceCapability::Scroll, |device| {
+                    device.interface::<ei::Scroll>()?.scroll(x, y);
                     Some(())
-                },
-            ),
-            Input::PointerBy { x, y } => self.sender.emulate(DeviceCapability::Pointer, |device| {
-                device.interface::<ei::Pointer>()?.motion_relative(x, y);
-                Some(())
-            }),
-            Input::Scroll { x, y } => self.sender.emulate(DeviceCapability::Scroll, |device| {
-                device.interface::<ei::Scroll>()?.scroll(x, y);
-                Some(())
-            }),
+                })
+            }
             Input::ScrollSteps { x, y } => {
                 self.sender.emulate(DeviceCapability::Scroll, |device| {
                     device.interface::<ei::Scroll>()?.scroll_discrete(x, y);
@@ -190,12 +195,20 @@ impl Emulation {
                     .scroll_stop(u32::from(x), u32::from(y), 0);
                 Some(())
             }),
-            Input::TouchDown { finger, x, y } => self.sender.touch_down(MAPPING, finger, |area| {
-                (area.left + x * area.width, area.top + y * area.height)
-            }),
+            Input::TouchDown { finger, x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return true;
+                }
+                self.sender.touch_down(MAPPING, finger, |area| {
+                    map_point(area, x, y).unwrap_or((area.left, area.top))
+                })
+            }
             Input::TouchMove { finger, x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return true;
+                }
                 self.sender.touch_motion(MAPPING, finger, |area| {
-                    (area.left + x * area.width, area.top + y * area.height)
+                    map_point(area, x, y).unwrap_or((area.left, area.top))
                 });
                 true
             }
@@ -277,3 +290,67 @@ impl Dispatch<WlRegistry, GlobalListContents> for Session {
     ) {
     }
 }
+
+fn map_point(area: Area, x: f32, y: f32) -> Option<(f32, f32)> {
+    if !x.is_finite() || !y.is_finite() || area.width <= 0.0 || area.height <= 0.0 {
+        return None;
+    }
+    let axis = |origin: f32, extent: f32, fraction: f32| {
+        let upper = (origin + extent).next_down().max(origin);
+        (origin + fraction.clamp(0.0, 1.0) * extent).clamp(origin, upper)
+    };
+    Some((
+        axis(area.left, area.width, x),
+        axis(area.top, area.height, y),
+    ))
+}
+
+fn track_emulated_code(codes: &mut HashSet<u32>, code: u32, pressed: bool, sent: bool) -> bool {
+    if sent {
+        if pressed {
+            codes.insert(code);
+        } else {
+            codes.remove(&code);
+        }
+    }
+    sent
+}
+
+fn is_replaceable_motion(input: &Input) -> bool {
+    matches!(
+        input,
+        Input::PointerTo { .. }
+            | Input::PointerBy { .. }
+            | Input::TouchMove { .. }
+            | Input::Scroll { .. }
+    )
+}
+
+fn enqueue_waiting(waiting: &mut VecDeque<Input>, inputs: &[Input]) {
+    for &input in inputs {
+        if waiting.len() >= MAX_WAITING {
+            if let Some(pos) = waiting.iter().position(is_replaceable_motion) {
+                waiting.remove(pos);
+            } else if is_replaceable_motion(&input) {
+                continue;
+            } else {
+                let pos = waiting
+                    .iter()
+                    .position(|queued| {
+                        matches!(
+                            queued,
+                            Input::Key { pressed: true, .. }
+                                | Input::Button { pressed: true, .. }
+                                | Input::TouchDown { .. }
+                        )
+                    })
+                    .unwrap_or(0);
+                waiting.remove(pos);
+            }
+        }
+        waiting.push_back(input);
+    }
+}
+
+#[cfg(test)]
+mod tests;

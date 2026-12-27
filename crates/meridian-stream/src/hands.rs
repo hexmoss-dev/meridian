@@ -1,8 +1,10 @@
 //! The client's hands: while the window has the shortcuts to itself, what they do
 //! goes to the PC, on a thread of its own, as decoding keeps the main one busy.
 
+mod looks;
+
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::HashSet,
     fs::File,
     io::{self, Write as _},
     net::{SocketAddr, UdpSocket},
@@ -58,6 +60,9 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
+use self::looks::LookCache;
+#[cfg(test)]
+use self::looks::MAX_LOOKS;
 use crate::{
     net::{
         input::{Input, Sending},
@@ -71,9 +76,6 @@ use crate::{
 
 const KEY_LEFTMETA: u32 = 125;
 const KEY_RIGHTMETA: u32 = 126;
-/// Caps cached remote cursor surfaces so animated or long-session cursors
-/// cannot leak unbounded shared-memory pools and file descriptors.
-const MAX_LOOKS: usize = 64;
 
 /// How input gets to the PC, shared with the thread listening to it. It
 /// follows the connection as it is made again after one is lost.
@@ -172,6 +174,7 @@ pub enum FromPc {
     Show(u64),
     Hide,
     Held(bool),
+    Reset,
 }
 
 impl std::fmt::Debug for FromPc {
@@ -182,6 +185,7 @@ impl std::fmt::Debug for FromPc {
             Self::Show(id) => write!(f, "shown as {id:x}"),
             Self::Hide => f.write_str("hidden"),
             Self::Held(held) => write!(f, "held {held}"),
+            Self::Reset => f.write_str("reset"),
         }
     }
 }
@@ -212,73 +216,6 @@ struct Drawn {
     buffer: WlBuffer,
     size: (u16, u16),
     hotspot: (u16, u16),
-}
-
-struct LookCache<T> {
-    entries: HashMap<u64, T>,
-    order: VecDeque<u64>,
-    showing: Option<u64>,
-}
-
-impl<T> Default for LookCache<T> {
-    fn default() -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-            showing: None,
-        }
-    }
-}
-
-impl<T> LookCache<T> {
-    fn get_showing(&self) -> Option<&T> {
-        self.showing.and_then(|id| self.entries.get(&id))
-    }
-
-    fn showing(&self) -> Option<u64> {
-        self.showing
-    }
-
-    fn show(&mut self, id: u64) {
-        self.showing = Some(id);
-        if self.entries.contains_key(&id) {
-            self.touch(id);
-        }
-    }
-
-    fn hide(&mut self) {
-        self.showing = None;
-    }
-
-    fn insert(&mut self, id: u64, value: T) -> Option<T> {
-        if let Some(old) = self.entries.insert(id, value) {
-            self.touch(id);
-            return Some(old);
-        }
-        let evicted = if self.entries.len() > MAX_LOOKS {
-            self.evict_oldest_unshown(id)
-        } else {
-            None
-        };
-        self.order.push_back(id);
-        evicted
-    }
-
-    fn touch(&mut self, id: u64) {
-        if let Some(pos) = self.order.iter().position(|&key| key == id) {
-            self.order.remove(pos);
-        }
-        self.order.push_back(id);
-    }
-
-    fn evict_oldest_unshown(&mut self, keep: u64) -> Option<T> {
-        let pos = self
-            .order
-            .iter()
-            .position(|&key| self.showing != Some(key) && key != keep)?;
-        let victim = self.order.remove(pos)?;
-        self.entries.remove(&victim)
-    }
 }
 
 struct Hands {
@@ -559,8 +496,38 @@ impl Hands {
                 self.show_look();
             }
             FromPc::Held(held) => self.hold(held, handle),
+            FromPc::Reset => {
+                if let Some(locked) = self.locked.take() {
+                    locked.destroy();
+                }
+                clear_held_input(
+                    &mut self.held,
+                    &mut self.keys,
+                    &mut self.buttons,
+                    &mut self.fingers,
+                    &mut self.super_waiting,
+                    &mut self.looks,
+                );
+                self.show_look();
+            }
         }
     }
+}
+
+fn clear_held_input<T>(
+    held: &mut bool,
+    keys: &mut HashSet<u32>,
+    buttons: &mut HashSet<u32>,
+    fingers: &mut HashSet<i32>,
+    super_waiting: &mut Option<u32>,
+    looks: &mut LookCache<T>,
+) {
+    *held = false;
+    keys.clear();
+    buttons.clear();
+    fingers.clear();
+    *super_waiting = None;
+    looks.hide();
 }
 
 fn bound<I>(globals: &GlobalList, handle: &QueueHandle<Hands>, most: u32) -> Option<I>
