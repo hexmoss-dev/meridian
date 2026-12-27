@@ -82,7 +82,9 @@ pub struct Authentication {
     details: Vec<(String, String)>,
     cookie: String,
     users: Vec<u32>,
-    names: Vec<String>,
+    names: RefCell<Vec<String>>,
+    logins: RefCell<Vec<Option<String>>>,
+    accounts_loaded: Cell<bool>,
     avatar: RefCell<Option<PathBuf>>,
     invocation: RefCell<Option<Pending>>,
     on_done: Box<dyn Fn()>,
@@ -116,22 +118,26 @@ impl Authentication {
         on_done: impl Fn() + 'static,
     ) -> Rc<Self> {
         let details = detail_rows(&request.action, &request.details);
-        let names = request.users.iter().copied().map(display_name).collect();
+        let fallback_names: Vec<String> = request
+            .users
+            .iter()
+            .map(|uid| tr!("uid-uid", uid = &uid.to_string()))
+            .collect();
         let current = rustix::process::getuid().as_raw();
         let chosen = request
             .users
             .iter()
             .position(|&user| user == current)
             .unwrap_or(0);
-        let single_login = (request.users.len() == 1)
-            .then(|| meridian_desktop::system::account_of(request.users[0]).map(|a| a.login))
-            .flatten();
+        let users_to_resolve = request.users.clone();
         let this = Rc::new(Self {
             message: request.message,
             details,
             cookie: request.cookie,
             users: request.users,
-            names,
+            names: RefCell::new(fallback_names),
+            logins: RefCell::new(vec![None; users_to_resolve.len()]),
+            accounts_loaded: Cell::new(false),
             avatar: RefCell::new(None),
             invocation: RefCell::new(Some(invocation)),
             on_done: Box::new(on_done),
@@ -144,21 +150,25 @@ impl Authentication {
                 ..Form::default()
             }),
         });
-        if let Some(login) = single_login {
-            let weak = Rc::downgrade(&this);
-            meridian_loop::spawn(async move {
-                let path = meridian_loop::off_thread(move || {
-                    avatar_path_in(Path::new(ACCOUNTS_ICONS), &login)
-                })
+        let weak = Rc::downgrade(&this);
+        meridian_loop::spawn(async move {
+            let resolved = meridian_loop::off_thread(move || resolve_accounts(&users_to_resolve))
                 .await
-                .ok()
-                .flatten();
-                if let (Some(path), Some(auth)) = (path, weak.upgrade()) {
-                    *auth.avatar.borrow_mut() = Some(path);
-                    auth.asking.changed();
-                }
-            });
-        }
+                .ok();
+            let Some(auth) = weak.upgrade() else {
+                return;
+            };
+            if let Some((names, logins, avatar)) = resolved {
+                *auth.names.borrow_mut() = names;
+                *auth.logins.borrow_mut() = logins;
+                *auth.avatar.borrow_mut() = avatar;
+            }
+            auth.accounts_loaded.set(true);
+            auth.asking.changed();
+            if auth.begun.get() && !auth.is_done() && auth.helper.borrow().is_none() {
+                auth.converse();
+            }
+        });
         this
     }
 
@@ -212,14 +222,18 @@ impl Authentication {
     }
 
     fn converse(self: &Rc<Self>) {
+        if !self.accounts_loaded.get() {
+            return;
+        }
         self.asked.set(false);
-        let user = self
-            .users
-            .get(self.form.borrow().chosen)
-            .copied()
-            .unwrap_or(self.users[0]);
-        let name = meridian_desktop::system::account_of(user)
-            .map_or_else(|| user.to_string(), |account| account.login);
+        let chosen = self.form.borrow().chosen;
+        let user = self.users.get(chosen).copied().unwrap_or(self.users[0]);
+        let name = self
+            .logins
+            .borrow()
+            .get(chosen)
+            .and_then(Clone::clone)
+            .unwrap_or_else(|| user.to_string());
         let weak = Rc::downgrade(self);
         match Helper::start(&name, &self.cookie, move |said| {
             if let Some(this) = weak.upgrade() {
@@ -282,13 +296,17 @@ impl Authentication {
         if form.prompt.is_none() {
             return false;
         }
+        if !helper.answer(form.password.as_str()) {
+            form.password = Secret::default();
+            form.status = Some((tr!("sorry-that-didn-t-work-please"), true));
+            return true;
+        }
         // Insensitive while PAM checks the password.
         form.prompt = None;
         form.echo = false;
         form.focused = false;
         form.revealed = false;
         form.status = None;
-        helper.answer(form.password.as_str());
         form.password = Secret::default();
         true
     }
@@ -323,7 +341,8 @@ impl Card for Authentication {
             text(self.message.clone()).key("message").into(),
         ];
         let mut rows = Vec::new();
-        if let [name] = &self.names[..] {
+        let names = self.names.borrow();
+        if let [name] = &names[..] {
             let mut badge = avatar(name, AVATAR).margin(Insets {
                 top: SPACING,
                 ..Insets::default()
@@ -337,7 +356,7 @@ impl Card for Authentication {
             rows.push(
                 combo_row(
                     tr!("authenticate-as"),
-                    &self.names,
+                    &*names,
                     form.chosen,
                     move |chosen| to.said(overlay::Said::Picked(chosen)),
                 )
@@ -345,6 +364,7 @@ impl Card for Authentication {
                 .into(),
             );
         }
+        drop(names);
         rows.push(prompt_row(&form, to, caps_lock));
         card.push(
             card_list(rows)
@@ -479,13 +499,30 @@ fn avatar_path_in(icons_dir: &Path, login: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn display_name(uid: u32) -> String {
-    let Some(account) = meridian_desktop::system::account_of(uid) else {
-        // Translators: an account that has no name, by its number.
-        return tr!("uid-uid", uid = &uid.to_string());
-    };
-    let full = account.full_name();
-    if full.is_empty() { account.login } else { full }
+fn resolve_accounts(users: &[u32]) -> (Vec<String>, Vec<Option<String>>, Option<PathBuf>) {
+    let mut names = Vec::with_capacity(users.len());
+    let mut logins = Vec::with_capacity(users.len());
+    for &uid in users {
+        if let Some(account) = meridian_desktop::system::account_of(uid) {
+            let full = account.full_name();
+            let display = if full.is_empty() {
+                account.login.clone()
+            } else {
+                full
+            };
+            names.push(display);
+            logins.push(Some(account.login));
+        } else {
+            // Translators: an account that has no name, by its number.
+            names.push(tr!("uid-uid", uid = &uid.to_string()));
+            logins.push(None);
+        }
+    }
+    let avatar = (users.len() == 1)
+        .then(|| logins[0].as_deref())
+        .flatten()
+        .and_then(|login| avatar_path_in(Path::new(ACCOUNTS_ICONS), login));
+    (names, logins, avatar)
 }
 
 fn row_title(prompt: &str) -> String {

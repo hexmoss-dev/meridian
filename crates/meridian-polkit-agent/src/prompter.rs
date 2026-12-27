@@ -5,16 +5,16 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     num::NonZeroU32,
     rc::{Rc, Weak},
     time::Duration,
 };
 
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use meridian_desktop::access::{Lookups, sandboxed};
 use meridian_keyring::exchange::Exchange;
-use meridian_loop::bus::{self, Outbox, Return};
+use meridian_loop::bus::{self, Outbox, Return, SignalEvent};
 use serde::Serialize;
 use zbus::{
     Message, MessageStream,
@@ -53,6 +53,8 @@ const MAX_WAITING: usize = 32;
 // Caps queued prompts per bus connection so one caller cannot fill the global
 // queue and block keyring or pinentry prompts from other clients.
 const MAX_WAITING_PER_SENDER: usize = 4;
+// Caps cached caller authorization entries across transient bus connections.
+const MAX_CACHED_CALLERS: usize = 256;
 // A caller holding the screen after BeginPrompting has no dialog on screen
 // for the user to dismiss, so reclaim the lock if PerformPrompt does not arrive.
 const PERFORM_WITHIN: Duration = Duration::from_secs(5);
@@ -106,7 +108,11 @@ impl Callers {
         let present = self.lookups.end(sender);
         match (present, allowed) {
             (true, Some(allowed)) => {
-                self.known.insert(sender.to_owned(), allowed);
+                if let Some(slot) = self.known.get_mut(sender) {
+                    *slot = allowed;
+                } else if self.known.len() < MAX_CACHED_CALLERS {
+                    self.known.insert(sender.to_owned(), allowed);
+                }
                 allowed
             }
             _ => false,
@@ -116,6 +122,10 @@ impl Callers {
     fn left(&mut self, sender: &str) {
         self.known.remove(sender);
         self.lookups.left(sender);
+    }
+
+    fn clear(&mut self) {
+        self.known.clear();
     }
 }
 
@@ -156,7 +166,16 @@ impl Prompter {
             .cache_properties(CacheProperties::No)
             .build()
             .await?;
-        let owners = names.receive_name_owner_changed().await?;
+        let owners = bus::signals_with_overflow(
+            &connection,
+            (
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+            ),
+            Some("NameOwnerChanged"),
+        )
+        .await?;
         let (outbox, sending) = Outbox::sending(&connection);
         let shared = Rc::new(Shared {
             dbus: names,
@@ -225,27 +244,67 @@ async fn answer(shared: Weak<Shared>, mut calls: MessageStream) {
     }
 }
 
-async fn follow_clients(shared: Weak<Shared>, mut owners: zbus::fdo::NameOwnerChangedStream) {
-    while let Some(changed) = owners.next().await {
+async fn follow_clients(shared: Weak<Shared>, owners: impl Stream<Item = SignalEvent>) {
+    let mut owners = std::pin::pin!(owners);
+    while let Some(event) = owners.next().await {
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        let Ok(args) = changed.args() else {
+        match event {
+            SignalEvent::Message(signal) => {
+                let Ok((name, _, new_owner)) =
+                    signal.body().deserialize::<(String, String, String)>()
+                else {
+                    continue;
+                };
+                if !new_owner.is_empty() || !name.starts_with(':') {
+                    continue;
+                }
+                shared.client_left(&name);
+            }
+            SignalEvent::Overflow => {
+                shared.callers.borrow_mut().clear();
+                reconcile_clients(&shared).await;
+            }
+        }
+    }
+}
+
+async fn reconcile_clients(shared: &Rc<Shared>) {
+    let tracked: BTreeSet<String> = shared
+        .waiting
+        .borrow()
+        .iter()
+        .map(|callback| callback.name.clone())
+        .chain(
+            shared
+                .active
+                .borrow()
+                .as_ref()
+                .map(|active| active.callback.name.clone()),
+        )
+        .collect();
+    for sender in tracked {
+        let Ok(name) = BusName::try_from(sender.as_str()) else {
+            shared.client_left(&sender);
             continue;
         };
-        if args.new_owner().is_some() || !args.name().starts_with(':') {
-            continue;
+        if matches!(shared.dbus.name_has_owner(name).await, Ok(false)) {
+            shared.client_left(&sender);
         }
-        let name = args.name().as_str();
-        shared.callers.borrow_mut().left(name);
-        let gone: Vec<Callback> = shared
+    }
+}
+
+impl Shared {
+    fn client_left(self: &Rc<Self>, name: &str) {
+        self.callers.borrow_mut().left(name);
+        let gone: Vec<Callback> = self
             .waiting
             .borrow()
             .iter()
             .cloned()
             .chain(
-                shared
-                    .active
+                self.active
                     .borrow()
                     .as_ref()
                     .map(|active| active.callback.clone()),
@@ -253,12 +312,9 @@ async fn follow_clients(shared: Weak<Shared>, mut owners: zbus::fdo::NameOwnerCh
             .filter(|callback| callback.name == name)
             .collect();
         for callback in gone {
-            shared.stop(&callback, false);
+            self.stop(&callback, false);
         }
     }
-}
-
-impl Shared {
     async fn call(self: &Rc<Self>, call: &Message) {
         if let Some(answer) = bus::standard(call, PATH, INTROSPECTION) {
             self.outbox.reply(call, answer);
@@ -296,12 +352,17 @@ impl Shared {
             return false;
         };
         self.callers.borrow_mut().begin_lookup(sender);
-        let allowed = self
+        let pid = self
             .dbus
             .get_connection_unix_process_id(bus_name)
             .await
-            .ok()
-            .map(|pid| !sandboxed(pid));
+            .ok();
+        let allowed = match pid {
+            Some(pid) => meridian_loop::off_thread(move || !sandboxed(pid))
+                .await
+                .ok(),
+            None => None,
+        };
         self.callers.borrow_mut().finish_lookup(sender, allowed)
     }
 
