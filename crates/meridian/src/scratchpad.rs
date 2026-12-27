@@ -12,7 +12,7 @@ use crate::{
     scene::Id,
     shell::output_area,
     state::State,
-    window::{WindowId, center},
+    window::{Window, WindowId, center},
     workspaces::{Row, SCRATCHPAD},
 };
 
@@ -22,6 +22,12 @@ pub struct Scratchpad {
     /// The glass under its windows.
     pub pane: Id,
     before: Option<WindowId>,
+}
+
+impl Scratchpad {
+    pub(crate) fn clear_before(&mut self) {
+        self.before = None;
+    }
 }
 
 impl State {
@@ -96,15 +102,30 @@ impl State {
         self.queue_frame();
     }
 
+    pub(crate) fn hide_empty_scratchpad(&mut self) {
+        if self.shell.workspaces.scratchpad().is_none() {
+            return;
+        }
+        let has_mapped = self
+            .shell
+            .windows
+            .iter()
+            .any(|window| window.workspace == SCRATCHPAD && window.mapped);
+        if !has_mapped {
+            self.hide_scratchpad(true);
+        }
+    }
+
     pub(crate) fn scratchpad_glass_at(&self, point: Point<f64, Logical>) -> bool {
         self.output_at(point)
             .is_some_and(|output| self.shell.scratchpad_over(&output))
     }
 
     pub(crate) fn move_to_scratchpad(&mut self) {
-        let Some(id) = self.focused() else {
+        let Some(focused) = self.focused() else {
             return;
         };
+        let id = self.attached_root(focused);
         if self.is_stream_window(id) {
             return;
         }
@@ -121,11 +142,20 @@ impl State {
         } else {
             SCRATCHPAD
         };
-        for member in self.family(id) {
+        let family = self.family(id);
+        if !leaving {
+            for &member in &family {
+                if self.shell.window(member).is_some_and(Window::fitted) {
+                    self.float(member);
+                }
+            }
+        }
+        for member in family {
             if let Some(window) = self.shell.window_mut(member) {
                 window.workspace = target;
             }
         }
+        self.shell.find_covering();
         if leaving || self.shell.workspaces.scratchpad().is_some() {
             self.focus(Some(id));
         } else {
@@ -136,3 +166,6 @@ impl State {
         self.queue_frame();
     }
 }
+
+#[cfg(test)]
+mod tests;

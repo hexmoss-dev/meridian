@@ -176,6 +176,7 @@ impl State {
         if was_focused {
             self.focus_back(terminal);
         }
+        self.hide_empty_scratchpad();
         self.tidy_workspaces();
         if let Some(output) = stream_changed {
             self.after_active_workspace_changed(&[output]);
@@ -562,6 +563,7 @@ impl State {
         if was_focused {
             self.focus_back(terminal);
         }
+        self.hide_empty_scratchpad();
         self.tidy_workspaces();
         if let Some(output) = stream_changed {
             self.after_active_workspace_changed(&[output]);

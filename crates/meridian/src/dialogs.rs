@@ -121,6 +121,16 @@ impl State {
         self.queue_frame();
     }
 
+    pub(crate) fn attached_root(&self, mut id: WindowId) -> WindowId {
+        for _ in 0..self.shell.windows.len() {
+            let Some(parent) = self.attached_to(id) else {
+                break;
+            };
+            id = parent;
+        }
+        id
+    }
+
     pub(crate) fn place_over(&self, dialog: &Window, parent: &Window) -> Point<i32, Logical> {
         let frame = parent.frame();
         let area = self
