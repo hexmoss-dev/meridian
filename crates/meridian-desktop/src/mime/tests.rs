@@ -298,3 +298,50 @@ fn load_from_skips_oversized_and_fifo_mime_tables() {
         "oversized globs2 table must be skipped, got {matched:?}"
     );
 }
+
+#[test]
+fn glob_match_multi_star_non_match_completes_quickly() {
+    assert!(glob_match("*.tar.gz", "archive.tar.gz"));
+    assert!(glob_match("file?[0-9].txt", "fileA7.txt"));
+    assert!(!glob_match("file?[!0-9].txt", "fileA7.txt"));
+    assert!(glob_match("file?[a-z].txt", "fileAk.txt"));
+    assert!(glob_match("unclosed[bracket", "unclosed[bracket"));
+
+    let pattern = "*a*a*a*a*a*a*a*a*a*a*b";
+    let input = format!("{}c", "a".repeat(40));
+    let started = std::time::Instant::now();
+    assert!(!glob_match(pattern, &input));
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(50),
+        "glob_match backtracked for {:?}",
+        started.elapsed()
+    );
+}
+
+fn max_rule_depth(rules: &[Rule]) -> usize {
+    let mut stack: Vec<(&Rule, usize)> = rules.iter().map(|rule| (rule, 1)).collect();
+    let mut deepest = 0;
+    while let Some((rule, depth)) = stack.pop() {
+        deepest = deepest.max(depth);
+        for child in &rule.children {
+            stack.push((child, depth + 1));
+        }
+    }
+    deepest
+}
+
+#[test]
+fn deeply_nested_magic_rules_do_not_overflow_stack() {
+    let mut raw = b"MIME-Magic\0\n[50:application/x-deep]\n".to_vec();
+    for indent in 0..20_000 {
+        raw.extend_from_slice(format!("{indent}>0=\x00\x01a\n").as_bytes());
+    }
+    let sections = parse_magic(&raw);
+    assert_eq!(sections.len(), 1);
+    assert!(
+        max_rule_depth(&sections[0].rules) <= MAX_MAGIC_DEPTH,
+        "magic tree depth exceeded cap: {}",
+        max_rule_depth(&sections[0].rules)
+    );
+    assert!(sections[0].rules.iter().any(|rule| rule.matches(b"a")));
+}
