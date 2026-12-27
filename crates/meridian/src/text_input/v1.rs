@@ -108,24 +108,42 @@ impl Requests<ZwpTextInputV1> for FieldData {
     ) {
         let id = resource.id();
         let focus = state.shell.text_input.focus.clone();
+        if let zwp_text_input_v1::Request::Activate { surface, .. } = request {
+            let prev_active = state.shell.text_input.active.clone();
+            if let Some(prev_id) = prev_active.as_ref().filter(|prev| *prev != &id)
+                && let Some(prev_field) = state.shell.text_input.field_mut(prev_id)
+            {
+                prev_field.state.enabled = Some(false);
+                if let Object::V1(prev_obj) = &prev_field.object
+                    && prev_field.activated_on.take().is_some()
+                {
+                    prev_obj.leave();
+                }
+            }
+            let Some(field) = state.shell.text_input.field_mut(&id) else {
+                return;
+            };
+            field.activated_on = Some(surface.clone());
+            field.preediting = false;
+            if focus.as_ref() != Some(&surface) {
+                return;
+            }
+            resource.enter(&surface);
+            field.state = Said {
+                enabled: Some(true),
+                ..Said::default()
+            };
+            if let Some(method) = &mut state.shell.text_input.method {
+                method.told_active = false;
+            }
+            state.shell.text_input.active = Some(id);
+            state.tell_method();
+            return;
+        }
         let Some(field) = state.shell.text_input.field_mut(&id) else {
             return;
         };
         match request {
-            zwp_text_input_v1::Request::Activate { surface, .. } => {
-                field.activated_on = Some(surface.clone());
-                field.preediting = false;
-                if focus.as_ref() != Some(&surface) {
-                    return;
-                }
-                resource.enter(&surface);
-                field.state = Said {
-                    enabled: Some(true),
-                    ..Said::default()
-                };
-                state.shell.text_input.active = Some(id);
-                state.tell_method();
-            }
             zwp_text_input_v1::Request::Deactivate { .. } => {
                 if field.activated_on.take().is_some() {
                     resource.leave();
