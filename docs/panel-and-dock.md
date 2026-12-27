@@ -101,11 +101,11 @@ underneath.
 
 ### When it shows
 
-Settings > Dock has three modes:
+Settings > Dock sets Auto-Hide to one of three modes:
 
-- Always: shown, and windows keep clear of it.
-- Dodge: hidden while the window in use, or another tiled window beside it, covers it.
-- Autohide: hidden until the pointer reaches its edge.
+- Off (`always`): shown, and windows keep clear of it.
+- Smart (`dodge`): hidden while the window in use, or another tiled window beside it, covers it.
+- Always (`autohide`): hidden until the pointer reaches its edge.
 
 It never shows over an app in fullscreen. While the apps are open it always
 shows, beside their card.
