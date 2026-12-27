@@ -24,6 +24,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         search: View<M>,
         top_inset: f32,
         on_sidebar: bool,
+        has_top: bool,
     ) -> View<M> {
         let side_inset = self.window.inset().max(crate::preferences::SIDEBAR_SIDES);
         let fade_height = top_inset + navigation::capsule_height();
@@ -40,7 +41,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         let fade = self
             .window
             .page_scrolled(SIDEBAR_SEARCH_SCROLL_KEY)
-            .then(|| sidebar_search_fade(top_inset, fade_height, on_sidebar));
+            .then(|| sidebar_search_fade(top_inset, fade_height, on_sidebar, has_top));
         let pill = sidebar_search_pill(search)
             .align(Align::Fill, Align::Start)
             .margin(Insets {
@@ -143,7 +144,69 @@ fn prepare_sidebar_search_scroll<M: 'static>(view: &mut View<M>, clearance: f32)
 }
 
 #[track_caller]
-fn sidebar_search_fade<M: 'static>(top_inset: f32, fade_height: f32, on_sidebar: bool) -> View<M> {
+fn glass_sidebar_search_fade<M: 'static>(
+    style: &meridian_style::Style,
+    ground: meridian_style::Color,
+    cap_height: f32,
+    fade_height: f32,
+    on_sidebar: bool,
+    has_top: bool,
+) -> View<M> {
+    let frost = crate::view::widget::material::surface_glass(style, Tier::Bar).frost;
+    let bottom = meridian_style::alpha(ground, 0.0);
+    let grad_height = (fade_height - cap_height).max(0.0);
+    if has_top && cap_height > 0.0 {
+        let top = meridian_style::alpha(ground, SIDEBAR_SEARCH_FADE_GLASS_ALPHA);
+        let cap = empty()
+            .min_size(0.0, cap_height)
+            .align(Align::Fill, Align::Start)
+            .background(ground)
+            .key("sidebar-search-fade-cap");
+        let grad = empty()
+            .min_size(0.0, grad_height)
+            .align(Align::Fill, Align::Start)
+            .glass(
+                crate::view::Glass::frosted(frost, meridian_canvas::Contrast::None)
+                    .fade(grad_height)
+                    .at_edge([true; 4]),
+            )
+            .background(crate::view::Fill::Gradient { top, bottom })
+            .key("sidebar-search-fade-grad");
+        return crate::column![cap, grad]
+            .min_size(0.0, fade_height)
+            .align(Align::Fill, Align::Start)
+            .input_region()
+            .hidden_from_access()
+            .key("sidebar-search-fade")
+            .into();
+    }
+    let top_alpha = if on_sidebar && style.app_glass() {
+        SIDEBAR_SEARCH_FADE_GLASS_ALPHA.min(style.app_sidebar_glass().fill[3])
+    } else {
+        SIDEBAR_SEARCH_FADE_GLASS_ALPHA
+    };
+    let top = meridian_style::alpha(ground, top_alpha);
+    empty()
+        .min_size(0.0, fade_height)
+        .align(Align::Fill, Align::Start)
+        .glass(
+            crate::view::Glass::frosted(frost, meridian_canvas::Contrast::None)
+                .fade(fade_height)
+                .at_edge([true; 4]),
+        )
+        .background(crate::view::Fill::Gradient { top, bottom })
+        .input_region()
+        .hidden_from_access()
+        .key("sidebar-search-fade")
+}
+
+#[track_caller]
+fn sidebar_search_fade<M: 'static>(
+    top_inset: f32,
+    fade_height: f32,
+    on_sidebar: bool,
+    has_top: bool,
+) -> View<M> {
     let cap_height = top_inset.max(0.0);
     let grad_height = (fade_height - cap_height).max(0.0);
     crate::view::with_style(move |style| -> View<M> {
@@ -152,49 +215,37 @@ fn sidebar_search_fade<M: 'static>(top_inset: f32, fade_height: f32, on_sidebar:
         } else {
             style.dialog.background
         };
-        let bottom = meridian_style::alpha(ground, 0.0);
         if crate::view::widget::material::app_glass_active(style) {
-            let frost = crate::view::widget::material::surface_glass(style, Tier::Bar).frost;
-            let top_alpha = if on_sidebar && style.app_glass() {
-                SIDEBAR_SEARCH_FADE_GLASS_ALPHA.min(style.app_sidebar_glass().fill[3])
-            } else {
-                SIDEBAR_SEARCH_FADE_GLASS_ALPHA
-            };
-            let top = meridian_style::alpha(ground, top_alpha);
-            empty()
-                .min_size(0.0, fade_height)
-                .align(Align::Fill, Align::Start)
-                .glass(
-                    crate::view::Glass::frosted(frost, meridian_canvas::Contrast::None)
-                        .fade(fade_height)
-                        .at_edge([true; 4]),
-                )
-                .background(crate::view::Fill::Gradient { top, bottom })
-                .input_region()
-                .hidden_from_access()
-                .key("sidebar-search-fade")
-        } else {
-            let cap = (cap_height > 0.0).then(|| {
-                empty()
-                    .min_size(0.0, cap_height)
-                    .align(Align::Fill, Align::Start)
-                    .background(ground)
-            });
-            let grad = empty()
-                .min_size(0.0, grad_height)
-                .align(Align::Fill, Align::Start)
-                .background(crate::view::Fill::Gradient {
-                    top: ground,
-                    bottom,
-                });
-            crate::column![..cap, grad]
-                .min_size(0.0, fade_height)
-                .align(Align::Fill, Align::Start)
-                .input_region()
-                .hidden_from_access()
-                .key("sidebar-search-fade")
-                .into()
+            return glass_sidebar_search_fade(
+                style,
+                ground,
+                cap_height,
+                fade_height,
+                on_sidebar,
+                has_top,
+            );
         }
+        let bottom = meridian_style::alpha(ground, 0.0);
+        let cap = (cap_height > 0.0).then(|| {
+            empty()
+                .min_size(0.0, cap_height)
+                .align(Align::Fill, Align::Start)
+                .background(ground)
+        });
+        let grad = empty()
+            .min_size(0.0, grad_height)
+            .align(Align::Fill, Align::Start)
+            .background(crate::view::Fill::Gradient {
+                top: ground,
+                bottom,
+            });
+        crate::column![..cap, grad]
+            .min_size(0.0, fade_height)
+            .align(Align::Fill, Align::Start)
+            .input_region()
+            .hidden_from_access()
+            .key("sidebar-search-fade")
+            .into()
     })
     .min_size(0.0, fade_height)
     .align(Align::Fill, Align::Start)
