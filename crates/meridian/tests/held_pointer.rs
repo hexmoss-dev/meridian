@@ -734,3 +734,442 @@ fn committing_constraint_region_deactivates_excluded_and_activates_included_lock
     let _ = cmd_tx.send(RegionLockCmd::Quit);
     thread.join().expect("region client");
 }
+
+mod warp_client {
+    use std::{io::Write, os::fd::AsFd};
+
+    use wayland_client::{
+        Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{
+            wl_buffer::WlBuffer,
+            wl_compositor::WlCompositor,
+            wl_pointer::{self, WlPointer},
+            wl_registry,
+            wl_seat::WlSeat,
+            wl_shm::{self, WlShm},
+            wl_shm_pool::WlShmPool,
+            wl_subcompositor::WlSubcompositor,
+            wl_subsurface::WlSubsurface,
+            wl_surface::WlSurface,
+        },
+    };
+    use wayland_protocols::{
+        wp::{
+            pointer_constraints::zv1::client::{
+                zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+                zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1},
+            },
+            pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
+        },
+        xdg::shell::client::{
+            xdg_surface::{self, XdgSurface},
+            xdg_toplevel::XdgToplevel,
+            xdg_wm_base::{self, XdgWmBase},
+        },
+    };
+
+    pub struct Client {
+        queue: EventQueue<State>,
+        state: State,
+        pub surface: WlSurface,
+        pub subsurface: Option<WlSurface>,
+        _subsurface_role: Option<WlSubsurface>,
+        pub pointer: WlPointer,
+        warper: WpPointerWarpV1,
+        _lock: Option<ZwpLockedPointerV1>,
+        _toplevel: XdgToplevel,
+        _xdg_surface: XdgSurface,
+        _buffers: Vec<WlBuffer>,
+    }
+
+    #[derive(Default)]
+    struct State {
+        configured: bool,
+        last_enter: Option<(WlSurface, u32, (f64, f64))>,
+        motions: Vec<(f64, f64)>,
+        locked: bool,
+    }
+
+    fn shm_buffer(shm: &WlShm, handle: &QueueHandle<State>, width: i32, height: i32) -> WlBuffer {
+        let mut file = tempfile::tempfile().expect("shm file");
+        let pixels = [0xFFu8; 4].repeat((width * height) as usize);
+        file.write_all(&pixels).expect("write pixels");
+        let pool = shm.create_pool(file.as_fd(), width * height * 4, handle, ());
+        let buffer = pool.create_buffer(
+            0,
+            width,
+            height,
+            width * 4,
+            wl_shm::Format::Argb8888,
+            handle,
+            (),
+        );
+        pool.destroy();
+        buffer
+    }
+
+    impl Client {
+        pub fn open(
+            socket: std::os::unix::net::UnixStream,
+            app_id: &str,
+            size: (i32, i32),
+            sub: Option<((i32, i32), (i32, i32))>,
+            lock: bool,
+        ) -> Self {
+            let connection = Connection::from_socket(socket).expect("wayland connection");
+            let (globals, mut queue) = registry_queue_init::<State>(&connection).expect("registry");
+            let handle = queue.handle();
+            let compositor: WlCompositor = globals.bind(&handle, 4..=6, ()).expect("compositor");
+            let subcompositor: WlSubcompositor =
+                globals.bind(&handle, 1..=1, ()).expect("subcompositor");
+            let shm: WlShm = globals.bind(&handle, 1..=2, ()).expect("shm");
+            let wm: XdgWmBase = globals.bind(&handle, 1..=6, ()).expect("xdg_wm_base");
+            let seat: WlSeat = globals.bind(&handle, 1..=9, ()).expect("wl_seat");
+            let warper: WpPointerWarpV1 = globals.bind(&handle, 1..=1, ()).expect("pointer_warp");
+            let constraints: Option<ZwpPointerConstraintsV1> =
+                lock.then(|| globals.bind(&handle, 1..=1, ()).expect("constraints"));
+
+            let pointer = seat.get_pointer(&handle, ());
+            let surface = compositor.create_surface(&handle, ());
+            let xdg_surface = wm.get_xdg_surface(&surface, &handle, ());
+            let toplevel = xdg_surface.get_toplevel(&handle, ());
+            toplevel.set_app_id(app_id.to_owned());
+            surface.commit();
+
+            let mut state = State::default();
+            while !state.configured {
+                queue.blocking_dispatch(&mut state).expect("configure");
+            }
+
+            let mut buffers = vec![shm_buffer(&shm, &handle, size.0, size.1)];
+            surface.attach(Some(&buffers[0]), 0, 0);
+            surface.damage_buffer(0, 0, size.0, size.1);
+
+            let (subsurface, subsurface_role) = if let Some(((sx, sy), (sw, sh))) = sub {
+                let sub_surf = compositor.create_surface(&handle, ());
+                let role = subcompositor.get_subsurface(&sub_surf, &surface, &handle, ());
+                role.set_position(sx, sy);
+                let sub_buf = shm_buffer(&shm, &handle, sw, sh);
+                sub_surf.attach(Some(&sub_buf), 0, 0);
+                sub_surf.damage_buffer(0, 0, sw, sh);
+                sub_surf.commit();
+                buffers.push(sub_buf);
+                (Some(sub_surf), Some(role))
+            } else {
+                (None, None)
+            };
+
+            let lock_obj = constraints.map(|c| {
+                c.lock_pointer(
+                    &surface,
+                    &pointer,
+                    None,
+                    zwp_pointer_constraints_v1::Lifetime::Persistent,
+                    &handle,
+                    (),
+                )
+            });
+
+            surface.commit();
+            queue.roundtrip(&mut state).expect("mapped");
+
+            Self {
+                queue,
+                state,
+                surface,
+                subsurface,
+                _subsurface_role: subsurface_role,
+                pointer,
+                warper,
+                _lock: lock_obj,
+                _toplevel: toplevel,
+                _xdg_surface: xdg_surface,
+                _buffers: buffers,
+            }
+        }
+
+        pub fn roundtrip(&mut self) {
+            self.queue.roundtrip(&mut self.state).expect("roundtrip");
+        }
+
+        pub fn enter_serial(&mut self) -> (WlSurface, u32, (f64, f64)) {
+            self.roundtrip();
+            self.state.last_enter.clone().expect("pointer enter serial")
+        }
+
+        pub fn is_locked(&mut self) -> bool {
+            self.roundtrip();
+            self.state.locked
+        }
+
+        pub fn clear_motions(&mut self) {
+            self.roundtrip();
+            self.state.motions.clear();
+        }
+
+        pub fn motions(&mut self) -> Vec<(f64, f64)> {
+            self.roundtrip();
+            self.state.motions.clone()
+        }
+
+        pub fn warp(&mut self, surface: &WlSurface, x: f64, y: f64, serial: u32) {
+            self.warper
+                .warp_pointer(surface, &self.pointer, x, y, serial);
+            self.roundtrip();
+        }
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<XdgWmBase, ()> for State {
+        fn event(
+            _: &mut Self,
+            wm: &XdgWmBase,
+            event: xdg_wm_base::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                wm.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<XdgSurface, ()> for State {
+        fn event(
+            state: &mut Self,
+            xdg_surface: &XdgSurface,
+            event: xdg_surface::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                xdg_surface.ack_configure(serial);
+                state.configured = true;
+            }
+        }
+    }
+
+    impl Dispatch<WlPointer, ()> for State {
+        fn event(
+            state: &mut Self,
+            _: &WlPointer,
+            event: wl_pointer::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            match event {
+                wl_pointer::Event::Enter {
+                    serial,
+                    surface,
+                    surface_x,
+                    surface_y,
+                } => {
+                    state.last_enter = Some((surface, serial, (surface_x, surface_y)));
+                }
+                wl_pointer::Event::Motion {
+                    surface_x,
+                    surface_y,
+                    ..
+                } => {
+                    state.motions.push((surface_x, surface_y));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    impl Dispatch<ZwpLockedPointerV1, ()> for State {
+        fn event(
+            state: &mut Self,
+            _: &ZwpLockedPointerV1,
+            event: zwp_locked_pointer_v1::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            match event {
+                zwp_locked_pointer_v1::Event::Locked => state.locked = true,
+                zwp_locked_pointer_v1::Event::Unlocked => state.locked = false,
+                _ => {}
+            }
+        }
+    }
+
+    macro_rules! ignore {
+        ($($ty:ty),* $(,)?) => {$(
+            impl Dispatch<$ty, ()> for State {
+                fn event(_: &mut Self, _: &$ty, _: <$ty as Proxy>::Event, (): &(), _: &Connection, _: &QueueHandle<Self>) {}
+            }
+        )*};
+    }
+
+    ignore!(
+        WlBuffer,
+        WlCompositor,
+        WlSeat,
+        WlShm,
+        WlShmPool,
+        WlSubcompositor,
+        WlSubsurface,
+        WlSurface,
+        WpPointerWarpV1,
+        XdgToplevel,
+        ZwpPointerConstraintsV1,
+    );
+}
+
+fn pointer_place(session: &Session) -> (f64, f64) {
+    match session.request(Request::PointerPlace) {
+        Response::PointerPlace { x, y, .. } => (x, y),
+        other => panic!("pointer place: {other:?}"),
+    }
+}
+
+#[test]
+fn warp_pointer_succeeds_during_implicit_click_grab_outside_surface() {
+    let session = Session::start();
+    let mut client =
+        warp_client::Client::open(session.connect(), "warp-grab", (300, HEIGHT), None, false);
+    let window = session.wait_window("warp-grab");
+    session.move_window(window.id, 200, 150);
+    session.focus(window.id);
+    session.settle();
+    let window = session.window(window.id);
+    let content_top = f64::from(window.y + window.height - HEIGHT);
+
+    let (mx, my) = middle(&window);
+    pointer(&session, PointerAction::MoveTo { x: mx, y: my });
+    session.settle();
+    let (_, serial, _) = client.enter_serial();
+
+    pointer(&session, PointerAction::Press(BTN_LEFT));
+    pointer(&session, PointerAction::MoveTo { x: 20.0, y: 20.0 });
+    session.settle();
+    client.clear_motions();
+
+    let surface = client.surface.clone();
+    client.warp(&surface, 30.0, 40.0, serial);
+    session.settle();
+    let motions = client.motions();
+    assert!(
+        motions
+            .iter()
+            .any(|&(x, y)| (x - 30.0).abs() < 1e-3 && (y - 40.0).abs() < 1e-3),
+        "expected warped motion at (30, 40) during implicit click grab, got {motions:?}"
+    );
+    let (px, py) = pointer_place(&session);
+    assert!(
+        (px - (f64::from(window.x) + 30.0)).abs() < 1e-3
+            && (py - (content_top + 40.0)).abs() < 1e-3,
+        "pointer place mismatch: ({px}, {py})"
+    );
+}
+
+#[test]
+fn warp_pointer_is_refused_during_active_pointer_lock() {
+    let session = Session::start();
+    let mut client =
+        warp_client::Client::open(session.connect(), "warp-lock", (300, HEIGHT), None, true);
+    let window = session.wait_window("warp-lock");
+    session.move_window(window.id, 200, 150);
+    session.focus(window.id);
+    session.settle();
+    let window = session.window(window.id);
+
+    let (mx, my) = middle(&window);
+    pointer(&session, PointerAction::MoveTo { x: mx, y: my });
+    session.settle();
+    assert!(client.is_locked(), "expected pointer lock active");
+    let (_, serial, _) = client.enter_serial();
+    client.clear_motions();
+
+    let surface = client.surface.clone();
+    client.warp(&surface, 30.0, 40.0, serial);
+    session.settle();
+    let motions = client.motions();
+    assert!(
+        motions.is_empty(),
+        "warp must not deliver absolute motion during active lock, got {motions:?}"
+    );
+    assert_eq!(pointer_place(&session), (mx, my));
+}
+
+#[test]
+fn warp_pointer_allows_cross_surface_subsurface_and_refuses_offscreen_target() {
+    let session = Session::start();
+    let mut client = warp_client::Client::open(
+        session.connect(),
+        "warp-sub",
+        (300, HEIGHT),
+        Some(((120, 60), (100, 80))),
+        false,
+    );
+    let window = session.wait_window("warp-sub");
+    session.move_window(window.id, 200, 150);
+    session.focus(window.id);
+    session.settle();
+    let window = session.window(window.id);
+    let content_top = f64::from(window.y + window.height - HEIGHT);
+
+    // Enter main surface away from the subsurface at (120..220, 60..140).
+    pointer(
+        &session,
+        PointerAction::MoveTo {
+            x: f64::from(window.x) + 20.0,
+            y: content_top + 20.0,
+        },
+    );
+    session.settle();
+    let (entered, serial, _) = client.enter_serial();
+    assert_eq!(entered, client.surface);
+
+    let sub = client.subsurface.clone().expect("subsurface");
+    client.warp(&sub, 15.0, 25.0, serial);
+    session.settle();
+    let (entered_after, _, (ex, ey)) = client.enter_serial();
+    assert_eq!(entered_after, sub, "warp should enter target subsurface");
+    assert!((ex - 15.0).abs() < 1e-3 && (ey - 25.0).abs() < 1e-3);
+    assert_eq!(
+        pointer_place(&session),
+        (f64::from(window.x) + 135.0, content_top + 85.0)
+    );
+
+    // Move window partially off the left edge of the output and try warping off-screen.
+    session.move_window(window.id, -150, 150);
+    session.settle();
+    let moved = session.window(window.id);
+    let moved_top = f64::from(moved.y + moved.height - HEIGHT);
+    let visible = (20.0, moved_top + 20.0);
+    pointer(
+        &session,
+        PointerAction::MoveTo {
+            x: visible.0,
+            y: visible.1,
+        },
+    );
+    session.settle();
+    let (_, new_serial, _) = client.enter_serial();
+    let main_surface = client.surface.clone();
+    client.warp(&main_surface, 10.0, 40.0, new_serial);
+    session.settle();
+    assert_eq!(
+        pointer_place(&session),
+        visible,
+        "warp outside output layout must be refused"
+    );
+}

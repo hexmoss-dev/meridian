@@ -52,15 +52,15 @@ impl Requests<WpPointerWarpV1> for Warp {
     ) {
         if let wp_pointer_warp_v1::Request::WarpPointer {
             surface,
+            pointer,
             x,
             y,
             serial,
-            ..
         } = request
         {
             let scale = crate::compositor::client_scale_of(&surface);
             let at = Point::<f64, Logical>::from((x, y)).downscale(scale);
-            state.warp_pointer(&surface, at, Serial::from(serial));
+            state.warp_pointer(&surface, &pointer, at, Serial::from(serial));
         }
     }
 }

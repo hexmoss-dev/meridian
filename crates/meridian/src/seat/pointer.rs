@@ -115,6 +115,10 @@ impl Pointer {
         self.last_enter
     }
 
+    pub fn owns(&self, pointer: &WlPointer) -> bool {
+        pointer.is_alive() && self.resources.iter().any(|held| held.id() == pointer.id())
+    }
+
     pub fn is_grabbed(&self) -> bool {
         self.grab.is_some()
     }

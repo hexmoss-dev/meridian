@@ -4,18 +4,26 @@
 //! asked, until it is used no more. A surface the pointer is over can also
 //! move it to another point of itself.
 
-use wayland_server::protocol::wl_surface::WlSurface;
+use wayland_server::{
+    Resource,
+    protocol::{wl_pointer::WlPointer, wl_surface::WlSurface},
+};
 
 use crate::{
-    compositor::{RegionAttributes, get_parent},
-    geometry::{Logical, Point},
+    compositor::{RegionAttributes, SurfaceAttributes, get_parent, with_states},
+    geometry::{Logical, Point, Rectangle},
+    layers::{layer_geometry, map_of},
     render::SurfaceHit,
+    scene,
     seat::{
         constraints::{Constraint, Object},
         events::InputTime,
+        pointer::PointerGrab,
     },
     serial::Serial,
+    shell::output_area,
     state::State,
+    xdg::{popup_of, popups_of},
 };
 
 /// How the window under the pointer holds it.
@@ -265,37 +273,209 @@ impl State {
     pub(crate) fn warp_pointer(
         &mut self,
         surface: &WlSurface,
+        pointer: &WlPointer,
         at: Point<f64, Logical>,
         serial: Serial,
     ) {
-        let refused = |state: &mut Self, why: &str| {
-            state.backend.log_event(
-                "input",
-                format_args!("warp x={:.1} y={:.1} refused={why}", at.x, at.y),
-            );
+        let to = match self.warp_target(surface, pointer, at, serial) {
+            Ok(to) => to,
+            Err(why) => {
+                self.backend.log_event(
+                    "input",
+                    format_args!("warp x={:.1} y={:.1} refused={why}", at.x, at.y),
+                );
+                return;
+            }
         };
-        if self.seat.pointer.last_enter() != Some(serial) {
-            refused(self, "serial");
-            return;
-        }
-        let Some((under, origin)) = self.surface_under(self.shell.pointer) else {
-            refused(self, "nothing-under");
-            return;
-        };
-        let to = origin + at;
-        let stays = self
-            .surface_under(to)
-            .is_some_and(|(there, _)| there == *surface);
-        if under != *surface || !stays {
-            refused(self, "elsewhere");
-            return;
-        }
         self.backend
             .log_event("input", format_args!("warp x={:.1} y={:.1}", at.x, at.y));
         self.shell.pointer = to;
         self.repoint(InputTime::now());
         self.queue_frame();
     }
+
+    fn warp_target(
+        &self,
+        surface: &WlSurface,
+        pointer: &WlPointer,
+        at: Point<f64, Logical>,
+        serial: Serial,
+    ) -> Result<Point<f64, Logical>, &'static str> {
+        if self.locked() {
+            return Err("locked");
+        }
+        if !at.x.is_finite() || !at.y.is_finite() {
+            return Err("coordinates");
+        }
+        if !surface.id().same_client_as(&pointer.id()) || !self.seat.pointer.owns(pointer) {
+            return Err("pointer");
+        }
+        if self.seat.pointer.last_enter() != Some(serial) {
+            return Err("serial");
+        }
+        let Some((focused, focused_origin)) = self.seat.pointer.focus_hit() else {
+            return Err("unfocused");
+        };
+        if !focused.id().same_client_as(&surface.id()) {
+            return Err("client");
+        }
+        if matches!(
+            self.seat.pointer.grab(),
+            Some(
+                PointerGrab::Move(_)
+                    | PointerGrab::Resize(_)
+                    | PointerGrab::Pick(_)
+                    | PointerGrab::Drag(_)
+            )
+        ) {
+            return Err("grabbed");
+        }
+        self.warp_constraint_allows(focused, surface, at)?;
+        let origin = if focused == surface {
+            *focused_origin
+        } else {
+            self.surface_layout_origin(surface).ok_or("unmapped")?
+        };
+        let to = origin + at;
+        let on_output = self
+            .shell
+            .outputs
+            .iter()
+            .any(|output| output_area(output).to_f64().contains(to));
+        if !on_output {
+            return Err("off-screen");
+        }
+        if !surface_takes_local(surface, at) {
+            return Err("outside");
+        }
+        let click_held = matches!(
+            self.seat.pointer.grab(),
+            Some(PointerGrab::Click(Some((held, _)))) if held == surface
+        );
+        if !click_held
+            && !self
+                .surface_under(to)
+                .is_some_and(|(there, _)| there == *surface)
+        {
+            return Err("elsewhere");
+        }
+        Ok(to)
+    }
+
+    fn warp_constraint_allows(
+        &self,
+        focused: &WlSurface,
+        surface: &WlSurface,
+        at: Point<f64, Logical>,
+    ) -> Result<(), &'static str> {
+        if let Some(constraint) = self
+            .constraint_of(focused)
+            .filter(|constraint| constraint.is_active())
+        {
+            match &constraint.object {
+                Object::Locked(_) => return Err("locked-pointer"),
+                Object::Confined(_) => {
+                    let inside = focused == surface
+                        && constraint
+                            .region
+                            .as_ref()
+                            .is_none_or(|region| region.contains(at.to_i32_round()));
+                    if !inside {
+                        return Err("confined");
+                    }
+                }
+            }
+        }
+        if focused != surface
+            && let Some(constraint) = self
+                .constraint_of(surface)
+                .filter(|constraint| constraint.is_active())
+        {
+            match &constraint.object {
+                Object::Locked(_) => return Err("locked-pointer"),
+                Object::Confined(_) => {
+                    if !constraint
+                        .region
+                        .as_ref()
+                        .is_none_or(|region| region.contains(at.to_i32_round()))
+                    {
+                        return Err("confined");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn surface_layout_origin(&self, surface: &WlSurface) -> Option<Point<f64, Logical>> {
+        let mut offset = Point::<i32, Logical>::default();
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            offset += scene::view(&root)?.offset;
+            root = parent;
+        }
+        scene::view(&root)?;
+        let root_origin = self.root_surface_origin(&root)?;
+        Some((root_origin + offset).to_f64())
+    }
+
+    fn root_surface_origin(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
+        if let Some(window) = self.shell.window_by_surface(root) {
+            return self
+                .shell
+                .shows(window)
+                .then(|| window.content_origin() - window.geometry().loc);
+        }
+        if let Some(popup) = popup_of(root) {
+            if popup.dismissed() {
+                return None;
+            }
+            for window in &self.shell.windows {
+                if !self.shell.shows(window) {
+                    continue;
+                }
+                if let Some((_, offset)) = popups_of(window.wl_surface())
+                    .into_iter()
+                    .find(|(candidate, _)| candidate.wl_surface() == root)
+                {
+                    return Some(window.content_origin() + offset);
+                }
+            }
+            return self.shell.outputs.iter().find_map(|output| {
+                let map = map_of(output);
+                map.layers().find_map(|layer| {
+                    let geometry = layer_geometry(layer)?;
+                    let (_, offset) = popups_of(layer.wl_surface())
+                        .into_iter()
+                        .find(|(candidate, _)| candidate.wl_surface() == root)?;
+                    Some(output.current_location() + geometry.loc + offset)
+                })
+            });
+        }
+        self.shell.outputs.iter().find_map(|output| {
+            let map = map_of(output);
+            let layer = map.layer_of(root)?;
+            let geometry = layer_geometry(layer)?;
+            Some(output.current_location() + geometry.loc)
+        })
+    }
+}
+
+fn surface_takes_local(surface: &WlSurface, at: Point<f64, Logical>) -> bool {
+    let Some(view) = scene::view(surface) else {
+        return false;
+    };
+    if !Rectangle::from_size(view.dst).to_f64().contains(at) {
+        return false;
+    }
+    with_states(surface, |states| {
+        let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+        attributes
+            .current()
+            .input_region
+            .as_ref()
+            .is_none_or(|region| region.contains(at.to_i32_floor()))
+    })
 }
 
 fn clamp_axis(
