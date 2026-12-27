@@ -392,6 +392,7 @@ impl Screen {
         let (width, height) = target.size();
         let raw_size = Size::from((width.cast_signed(), height.cast_signed()));
         let size = transform.transform_size(raw_size);
+        self.damage.set_transform(transform);
         let drawn = self.damage.frame_view(elements, size, age, clear, view);
         if drawn.is_empty() {
             return false;

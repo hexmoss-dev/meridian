@@ -27,6 +27,55 @@ fn nothing_changed_draws_nothing() {
 }
 
 #[test]
+fn same_size_180_degree_transform_change_resets_damage_and_redraws_full_output() {
+    let elements = [solid(Id::new(), rect(10, 10, 10, 10), 1.0)];
+
+    let mut tracker = Tracker::default();
+    tracker.set_transform(Transform::Normal);
+    assert_eq!(
+        tracker
+            .changed_frame(elements.to_vec(), Size::from(SIZE), 0, CLEAR)
+            .damage,
+        whole()
+    );
+    tracker.set_transform(Transform::Normal);
+    assert!(
+        tracker
+            .changed_frame(elements.to_vec(), Size::from(SIZE), 1, CLEAR)
+            .is_empty()
+    );
+    tracker.set_transform(Transform::_180);
+    assert_eq!(
+        tracker
+            .changed_frame(elements.to_vec(), Size::from(SIZE), 1, CLEAR)
+            .damage,
+        whole()
+    );
+    tracker.set_transform(Transform::_180);
+    assert!(
+        tracker
+            .changed_frame(elements.to_vec(), Size::from(SIZE), 1, CLEAR)
+            .is_empty()
+    );
+
+    let mut slotted = Tracker::default();
+    slotted.set_transform(Transform::Normal);
+    assert_eq!(
+        slotted
+            .changed_slot_frame(elements.to_vec(), Size::from(SIZE), 0, true, CLEAR)
+            .damage,
+        whole()
+    );
+    slotted.set_transform(Transform::Flipped);
+    assert_eq!(
+        slotted
+            .changed_slot_frame(elements.to_vec(), Size::from(SIZE), 0, false, CLEAR)
+            .damage,
+        whole()
+    );
+}
+
+#[test]
 fn an_element_drawn_differently_damages_where_it_is_without_saying_so() {
     let mut tracker = Tracker::default();
     let id = Id::new();

@@ -725,3 +725,193 @@ fn follow_refresh_rates_reconciles_reverted_vrr_and_queues_only_when_busy() {
     assert!(changed);
     assert!(queue_followup);
 }
+
+fn drain_frames(
+    state: &mut crate::state::State,
+    event_loop: &mut calloop::EventLoop<'static, crate::state::State>,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while state.frame_queued() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "state never became idle"
+        );
+        state.frame();
+        state
+            .turn(event_loop, Some(std::time::Duration::from_millis(5)))
+            .expect("turn");
+    }
+}
+
+#[test]
+fn disabling_pointer_output_clamps_pointer_repoints_and_queues_frame() {
+    use super::Setting;
+    use crate::geometry::Point;
+
+    let (mut event_loop, mut state) = headless_state_with(2, (800, 600), false);
+    let second = state.shell.outputs[1].clone();
+    state.shell.pointer = Point::from((1200.0, 300.0));
+    drain_frames(&mut state, &mut event_loop);
+    assert!(!state.frame_queued());
+
+    state
+        .configure_outputs(vec![(second, Setting::Disabled)], false)
+        .expect("disable second output");
+
+    assert!(
+        state.shell.pointer.x < 800.0 && state.shell.pointer.x >= 0.0,
+        "pointer must be clamped into the remaining output, got {:?}",
+        state.shell.pointer
+    );
+    assert!(state.frame_queued(), "outputs_changed must queue a frame");
+}
+
+#[derive(Default)]
+struct PowerPeer;
+
+impl
+    wayland_client::Dispatch<
+        wayland_client::protocol::wl_registry::WlRegistry,
+        wayland_client::globals::GlobalListContents,
+    > for PowerPeer
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl wayland_client::Dispatch<wayland_client::protocol::wl_output::WlOutput, ()> for PowerPeer {
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_output::WlOutput,
+        _: wayland_client::protocol::wl_output::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
+        (),
+    > for PowerPeer
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
+        _: wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_manager_v1::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl
+    wayland_client::Dispatch<
+        wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_v1::ZwlrOutputPowerV1,
+        (),
+    > for PowerPeer
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_v1::ZwlrOutputPowerV1,
+        _: wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_power_v1::Event,
+        (): &(),
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+#[test]
+fn set_lit_and_wake_outputs_queue_frame_and_unknown_power_mode_posts_invalid_mode() {
+    use std::{
+        os::unix::net::UnixStream,
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+    use wayland_client::{
+        Connection, Proxy,
+        backend::{WaylandError, protocol::Argument, protocol::Message},
+        globals::registry_queue_init,
+        protocol::wl_output::WlOutput,
+    };
+    use wayland_protocols_wlr::output_power_management::v1::client::{
+        zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1, zwlr_output_power_v1,
+    };
+
+    let (mut event_loop, mut state) = headless_state_with(1, (800, 600), false);
+    let output = state.shell.outputs[0].clone();
+
+    drain_frames(&mut state, &mut event_loop);
+    assert!(!state.frame_queued());
+    state.set_lit(&output, false);
+    assert!(state.frame_queued(), "set_lit(false) must queue a frame");
+
+    drain_frames(&mut state, &mut event_loop);
+    assert!(!state.frame_queued());
+    state.wake_outputs();
+    assert!(
+        state.frame_queued(),
+        "wake_outputs must queue a frame when waking unlit displays"
+    );
+
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let conn = Connection::from_socket(client_end).expect("connection");
+        let (globals, mut queue) = registry_queue_init::<PowerPeer>(&conn).expect("registry");
+        let qh = queue.handle();
+        let manager: ZwlrOutputPowerManagerV1 = globals.bind(&qh, 1..=1, ()).expect("manager");
+        let wl_output: WlOutput = globals.bind(&qh, 1..=4, ()).expect("wl_output");
+        let power = manager.get_output_power(&wl_output, &qh, ());
+        let mut peer = PowerPeer;
+        queue.roundtrip(&mut peer).expect("power created");
+        power
+            .backend()
+            .upgrade()
+            .expect("backend")
+            .send_request(
+                Message {
+                    sender_id: power.id(),
+                    opcode: zwlr_output_power_v1::REQ_SET_MODE_OPCODE,
+                    args: [Argument::Uint(99)].into_iter().collect(),
+                },
+                None,
+                None,
+            )
+            .expect("send invalid mode");
+        let err = queue.roundtrip(&mut peer).err();
+        let _ = done_tx.send(err);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let err = loop {
+        if let Ok(err) = done_rx.try_recv() {
+            break err;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting on power test");
+        state
+            .turn(&mut event_loop, Some(Duration::from_millis(5)))
+            .expect("turn");
+    };
+    worker.join().expect("worker");
+    let Some(wayland_client::DispatchError::Backend(WaylandError::Protocol(protocol))) = err else {
+        panic!("expected InvalidMode protocol error, got {err:?}");
+    };
+    assert_eq!(
+        protocol.code,
+        zwlr_output_power_v1::Error::InvalidMode as u32
+    );
+}

@@ -7,7 +7,7 @@ use wayland_protocols_wlr::output_power_management::v1::server::{
     zwlr_output_power_manager_v1::{self, ZwlrOutputPowerManagerV1},
     zwlr_output_power_v1::{self, Mode, ZwlrOutputPowerV1},
 };
-use wayland_server::{Client, DataInit, DisplayHandle, New, WEnum, backend::ClientId};
+use wayland_server::{Client, DataInit, DisplayHandle, New, Resource, WEnum, backend::ClientId};
 
 use crate::{
     dispatch::{Binds, Requests},
@@ -62,6 +62,7 @@ impl State {
         self.reconsider_light();
         self.reconsider_accelerometer();
         self.sync_suspended(Instant::now());
+        self.queue_frame();
     }
 
     pub(crate) fn wake_outputs(&mut self) {
@@ -82,6 +83,7 @@ impl State {
             self.reconsider_light();
             self.reconsider_accelerometer();
             self.sync_suspended(Instant::now());
+            self.queue_frame();
         }
     }
 
@@ -179,6 +181,16 @@ impl Requests<ZwlrOutputPowerV1> for Control {
         let zwlr_output_power_v1::Request::SetMode { mode } = request else {
             return;
         };
+        let mode = match mode {
+            WEnum::Value(mode) => mode,
+            WEnum::Unknown(raw) => {
+                resource.post_error(
+                    zwlr_output_power_v1::Error::InvalidMode,
+                    format!("unknown output power mode {raw}"),
+                );
+                return;
+            }
+        };
         let Some(output) = state
             .power
             .controls
@@ -188,11 +200,10 @@ impl Requests<ZwlrOutputPowerV1> for Control {
         else {
             return;
         };
-        match mode {
-            WEnum::Value(mode) if state.enabled(&output) => {
-                state.set_lit(&output, mode == Mode::On);
-            }
-            _ => resource.failed(),
+        if state.enabled(&output) {
+            state.set_lit(&output, mode == Mode::On);
+        } else {
+            resource.failed();
         }
     }
 

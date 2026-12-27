@@ -333,10 +333,17 @@ impl State {
             .collect();
         let before_outputs = self.snapshot_output_bounds();
         self.apply_backend_modes(&settings, &homes, &before_outputs)?;
+        let mut transform_changed = false;
         for (output, setting) in settings {
             match setting {
                 Setting::Disabled => self.disable(&output),
                 Setting::Enabled(change) => {
+                    if change
+                        .transform
+                        .is_some_and(|transform| transform != output.current_transform())
+                    {
+                        transform_changed = true;
+                    }
                     output.change_current_state(
                         change.mode,
                         change.transform,
@@ -351,6 +358,9 @@ impl State {
                     self.enable(&output);
                 }
             }
+        }
+        if transform_changed {
+            self.backend.forget_contents();
         }
         self.outputs_changed(&homes, &before_outputs);
         self.publish_outputs();
@@ -771,6 +781,7 @@ impl State {
         let Some(first) = self.shell.outputs.first().cloned() else {
             self.update_keyboard_focus();
             self.overview_sync();
+            self.queue_frame();
             return;
         };
         for (id, home) in homes {
@@ -783,8 +794,11 @@ impl State {
             let from = home.as_ref().map(|&(_, from)| from);
             self.relocate_window_to(*id, from, &target);
         }
+        self.shell.pointer = self.clamp_to_layout(self.shell.pointer);
+        self.repoint(crate::seat::events::InputTime::now());
         self.update_keyboard_focus();
         self.overview_sync();
+        self.queue_frame();
     }
 }
 
