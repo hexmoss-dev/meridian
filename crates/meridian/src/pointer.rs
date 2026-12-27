@@ -698,6 +698,7 @@ impl State {
             return false;
         }
         if button == BTN_LEFT
+            && (!self.pointer_is_touch() || self.window_under(point).is_none())
             && let Some((id, edges)) = self.resize_target_at(point, self.press_reach())
         {
             self.focus(Some(id));

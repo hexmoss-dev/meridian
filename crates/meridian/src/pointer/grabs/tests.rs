@@ -631,12 +631,15 @@ fn resize_target_and_touch_respect_scratchpad_glass_and_switcher() {
         "desktop window behind scratchpad glass must not be resizable"
     );
 
-    // Tapping empty scratchpad glass must block delivery instead of falling
-    // through past the glass.
+    // Tapping empty scratchpad glass stays on the glass without falling
+    // through to desktop windows underneath.
     let glass_pt = Point::from((10.0, 10.0));
     assert!(state.scratchpad_glass_at(glass_pt));
     assert!(
-        matches!(state.finger_at(glass_pt), crate::touch::Finger::Nothing),
+        matches!(
+            state.finger_at(glass_pt),
+            crate::touch::Finger::ScratchpadGlass { .. }
+        ),
         "touch on scratchpad glass must not fall through past glass"
     );
 

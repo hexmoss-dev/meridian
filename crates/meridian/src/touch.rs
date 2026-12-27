@@ -38,6 +38,11 @@ pub enum Finger {
     /// A client's surface, whose origin in the layout stays where it was
     /// when the finger came down, and where the finger is.
     Surface(SurfaceHit, Point<f64, Logical>),
+    /// Dim glass behind an open scratchpad; a tap dismisses the scratchpad on lift.
+    ScratchpadGlass {
+        from: Point<f64, Logical>,
+        moved: bool,
+    },
     Nothing,
 }
 
@@ -135,7 +140,7 @@ impl State {
             Finger::Surface(hit, _) => {
                 self.touch_down_on(id, hit.clone(), at, time);
             }
-            Finger::Nothing => {}
+            Finger::ScratchpadGlass { .. } | Finger::Nothing => {}
         }
         if let Finger::Untouched(untouched) = &mut finger {
             untouched.long_press = self
@@ -180,6 +185,11 @@ impl State {
                 *last = at;
                 self.touch_motion(id, at, time);
             }
+            Some(Finger::ScratchpadGlass { from, moved }) => {
+                if (at.x - from.x).hypot(at.y - from.y) > NEAR {
+                    *moved = true;
+                }
+            }
             Some(Finger::Nothing) | None => {}
         }
     }
@@ -219,7 +229,10 @@ impl State {
             Some(Finger::Surface(..)) => {
                 self.touch_up_of(id, time);
             }
-            Some(Finger::Nothing) | None => {}
+            Some(Finger::ScratchpadGlass { moved: false, .. }) => {
+                self.hide_scratchpad(true);
+            }
+            Some(Finger::ScratchpadGlass { moved: true, .. } | Finger::Nothing) | None => {}
         }
         if self.touches.is_empty() && !self.seat.touch.has_fingers() {
             self.hide_text_loupe();
@@ -295,7 +308,7 @@ impl State {
                 let surface = surface.clone();
                 self.withdraw_surface_touch(id, &surface);
             }
-            Some(Finger::Nothing) => {
+            Some(Finger::ScratchpadGlass { .. } | Finger::Nothing) => {
                 self.touches.remove(&id);
             }
             None => {}
@@ -561,12 +574,6 @@ impl State {
         if self.press_lost_stream(at) {
             return Finger::Nothing;
         }
-        if self
-            .resize_target_at(at, crate::pointer::FINGER_BORDER)
-            .is_some()
-        {
-            return self.pointer_finger();
-        }
         match self.window_under(at) {
             Some((_, None)) => self.pointer_finger(),
             Some((id, Some(hit))) => {
@@ -577,7 +584,16 @@ impl State {
                     self.surface_finger(hit, at, by)
                 }
             }
-            None if self.scratchpad_glass_at(at) => Finger::Nothing,
+            None if self
+                .resize_target_at(at, crate::pointer::FINGER_BORDER)
+                .is_some() =>
+            {
+                self.pointer_finger()
+            }
+            None if self.scratchpad_glass_at(at) => Finger::ScratchpadGlass {
+                from: at,
+                moved: false,
+            },
             None => match self.layer_below(at) {
                 Some((layer, hit)) => {
                     self.press_layer(&layer);
