@@ -276,7 +276,9 @@ impl Server<'_> {
             },
             Some(&wire::STEER) if active.hidden.is_none() => {
                 if let Some(steer) = Steer::read(plain) {
-                    active.source.steer(steer.period_ns, steer.shift_ns);
+                    let (period_ns, shift_ns) =
+                        active::clamp_steer(active.millihertz, steer.period_ns, steer.shift_ns);
+                    active.source.steer(period_ns, shift_ns);
                 }
             }
             _ => {}

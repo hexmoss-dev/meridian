@@ -577,3 +577,25 @@ fn noop_fit_keeps_size_for_clamped_and_named_outputs() {
     assert!(!fit_keeps_size(false, Some((2560, 1440)), &clamped));
     assert!(fit_keeps_size(true, Some((2560, 1440)), &clamped));
 }
+
+#[test]
+fn hidden_and_steer_bounds_clamp_extreme_client_values() {
+    assert_eq!(active::hidden_period_ns(120_000, 0), 1_000_000_000);
+    let fast_hidden = active::hidden_period_ns(120_000, u32::MAX);
+    assert!(
+        fast_hidden >= 8_000_000,
+        "hidden preview must not exceed display rate, got {fast_hidden} ns"
+    );
+    assert_eq!(active::hidden_period_ns(1_000_000, u32::MAX), 2_000_000);
+
+    let (period, shift) = active::clamp_steer(120_000, 0, i32::MAX);
+    assert!(
+        (2_000_000..=1_000_000_000).contains(&period),
+        "clamped period out of bounds: {period}"
+    );
+    assert_eq!(shift, period.cast_signed());
+
+    let (slow_period, neg_shift) = active::clamp_steer(60_000, u32::MAX, i32::MIN);
+    assert_eq!(slow_period, 1_000_000_000);
+    assert_eq!(neg_shift, -1_000_000_000);
+}

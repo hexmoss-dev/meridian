@@ -366,3 +366,81 @@ fn helper_socket_send_overflow_tears_down_pad() {
     );
     assert!(mirrors.waiting_on().is_empty());
 }
+
+#[test]
+fn dropping_rumble_told_stops_gamepads_thread() {
+    use crate::{
+        hands::Way,
+        net::secure::{Channel, SESSION, handshake, new_key},
+    };
+    use std::net::UdpSocket;
+
+    let key_a = new_key().expect("key a");
+    let key_b = new_key().expect("key b");
+    let mut init = handshake(SESSION, &key_a, None, true).expect("init");
+    let mut resp = handshake(SESSION, &key_b, None, false).expect("resp");
+    let (mut msg, mut buf) = (vec![0u8; 1024], vec![0u8; 1024]);
+    let n = init.write_message(&[], &mut msg).expect("m1");
+    resp.read_message(&msg[..n], &mut buf).expect("r1");
+    let n = resp.write_message(&[], &mut msg).expect("m2");
+    init.read_message(&msg[..n], &mut buf).expect("r2");
+    let n = init.write_message(&[], &mut msg).expect("m3");
+    resp.read_message(&msg[..n], &mut buf).expect("r3");
+    let channel = Arc::new(Channel::new(init).expect("channel"));
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("udp"));
+    let pc = socket.local_addr().expect("addr");
+    let link = Link::new(socket, Way { pc, channel }).expect("link");
+    let (tx, _rx) = mpsc::channel();
+    let said = ToPc::for_test(tx, link.clone());
+    let taken = Arc::new(AtomicBool::new(false));
+
+    let dir = tempfile::tempdir().expect("input dir");
+    let told =
+        follow_in(dir.path().to_path_buf(), link, Arc::clone(&taken), said).expect("follow starts");
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(
+        Arc::strong_count(&taken),
+        2,
+        "gamepads thread should stay running while RumbleTold is alive"
+    );
+    drop(told);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        Arc::strong_count(&taken),
+        1,
+        "gamepads thread must exit when RumbleTold is dropped"
+    );
+}
+
+#[test]
+fn next_unused_id_skips_active_slots_and_mirrors_respects_cap() {
+    let mut open = HashMap::new();
+    open.insert(0u8, 0u8);
+    open.insert(1u8, 1u8);
+    assert_eq!(next_unused_id(&open, 0), Some(2));
+    assert_eq!(next_unused_id(&open, 255), Some(255));
+    open.insert(255u8, 255u8);
+    assert_eq!(next_unused_id(&open, 255), Some(2));
+
+    let mut full = HashMap::new();
+    for id in 0..=u8::MAX {
+        full.insert(id, id);
+    }
+    assert_eq!(next_unused_id(&full, 0), None);
+
+    let mut mirrors = Mirrors::default();
+    let mut peers = Vec::new();
+    for id in 0..MAX_MIRRORS {
+        let (client, helper) = UnixStream::pair().expect("socket pair");
+        mirrors.pads.insert(id as u8, helper_mirror(client));
+        peers.push(helper);
+    }
+    let mut extra = pad_with("extra", &[KeyCode::BTN_SOUTH]);
+    extra.pad = MAX_MIRRORS as u8;
+    mirrors.add(&extra);
+    assert_eq!(
+        mirrors.pads.len(),
+        MAX_MIRRORS,
+        "Mirrors::add must refuse pads beyond MAX_MIRRORS"
+    );
+}

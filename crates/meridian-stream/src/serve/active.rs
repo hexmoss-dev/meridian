@@ -44,6 +44,9 @@ const EMPTY_PICTURE_PIXELS: u32 = 64 * 64;
 /// How often the display refreshes while the client does not show the stream
 /// and wants no preview of it: as seldom as windows out of sight draw.
 const RESTING_PERIOD_NS: u32 = 1_000_000_000;
+/// Hard floor on client-steered frame period (500 Hz) so a peer cannot drive
+/// the compositor cadence arbitrarily fast.
+const MIN_STEER_PERIOD_NS: u32 = 2_000_000;
 
 pub(super) struct Active {
     pub(super) address: SocketAddr,
@@ -600,13 +603,7 @@ impl Active {
     pub(super) fn hide(&mut self, millihertz: u32) {
         self.hidden = Some(millihertz);
         self.sound_away.store(true, Ordering::Relaxed);
-        let period_ns = if millihertz == 0 {
-            RESTING_PERIOD_NS
-        } else {
-            u32::try_from(1_000_000_000_000 / u64::from(millihertz))
-                .unwrap_or(RESTING_PERIOD_NS)
-                .min(RESTING_PERIOD_NS)
-        };
+        let period_ns = hidden_period_ns(self.millihertz, millihertz);
         self.source.steer(period_ns, 0);
     }
 
@@ -640,4 +637,29 @@ impl Active {
             self.told_bits = bits;
         }
     }
+}
+
+pub(super) fn hidden_period_ns(display_millihertz: u32, millihertz: u32) -> u32 {
+    if millihertz == 0 {
+        return RESTING_PERIOD_NS;
+    }
+    let requested =
+        u32::try_from(1_000_000_000_000_u64 / u64::from(millihertz)).unwrap_or(RESTING_PERIOD_NS);
+    let display_period =
+        u32::try_from(1_000_000_000_000_u64 / u64::from(display_millihertz.max(1_000)))
+            .unwrap_or(RESTING_PERIOD_NS);
+    let floor = display_period.clamp(MIN_STEER_PERIOD_NS, RESTING_PERIOD_NS);
+    requested.clamp(floor, RESTING_PERIOD_NS)
+}
+
+pub(super) fn clamp_steer(display_millihertz: u32, period_ns: u32, shift_ns: i32) -> (u32, i32) {
+    let display_period =
+        u32::try_from(1_000_000_000_000_u64 / u64::from(display_millihertz.max(1_000)))
+            .unwrap_or(RESTING_PERIOD_NS);
+    // Allow 10% clock-drift margin faster than the nominal mode period without
+    // dropping below MIN_STEER_PERIOD_NS.
+    let floor = (display_period / 10 * 9).clamp(MIN_STEER_PERIOD_NS, RESTING_PERIOD_NS);
+    let clamped_period = period_ns.clamp(floor, RESTING_PERIOD_NS);
+    let max_shift = i32::try_from(clamped_period).unwrap_or(i32::MAX);
+    (clamped_period, shift_ns.clamp(-max_shift, max_shift))
 }

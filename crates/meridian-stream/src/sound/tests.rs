@@ -165,9 +165,74 @@ fn speakers_heard_wraps_past_u32_max_without_panicking() {
         next: None,
         told,
         resting,
+        thread: None,
     };
     speakers.heard(&datagram(u32::MAX, &[], &[]));
     assert_eq!(speakers.next, Some(0));
     speakers.heard(&datagram(0, &[], &[]));
     assert_eq!(speakers.next, Some(1));
+}
+
+#[test]
+fn push_stereo_held_keeps_lr_parity_across_odd_chunks_and_overflow() {
+    let mut held = VecDeque::with_capacity(MAX_HELD);
+    let mut fill_bytes = Vec::with_capacity((MAX_HELD + 3) * size_of::<f32>());
+    for frame in 0..(MAX_HELD / CHANNELS) {
+        let left = frame as f32;
+        let right = -(frame as f32) - 1.0;
+        fill_bytes.extend_from_slice(&left.to_le_bytes());
+        fill_bytes.extend_from_slice(&right.to_le_bytes());
+    }
+    // Add one extra complete stereo pair plus a trailing odd sample that must be dropped.
+    fill_bytes.extend_from_slice(&999.0f32.to_le_bytes());
+    fill_bytes.extend_from_slice(&(-999.0f32).to_le_bytes());
+    fill_bytes.extend_from_slice(&12345.0f32.to_le_bytes());
+
+    push_stereo_held(&mut held, &fill_bytes);
+    assert_eq!(held.len(), MAX_HELD);
+    assert_eq!(held.len() % CHANNELS, 0);
+    assert_eq!(held[0], 1.0, "oldest stereo pair must drop together");
+    assert_eq!(held[1], -2.0, "right channel stays aligned");
+    assert_eq!(held[held.len() - 2], 999.0);
+    assert_eq!(held[held.len() - 1], -999.0);
+}
+
+#[test]
+fn default_sink_io_is_atomic_bounded_and_rejects_non_regular_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sink_file = dir.path().join("default-sink");
+    write_default_sink(&sink_file, "{\"name\":\"alsa\"}").expect("atomic write");
+    assert_eq!(
+        read_default_sink(&sink_file).as_deref(),
+        Some("{\"name\":\"alsa\"}")
+    );
+
+    let big = dir.path().join("oversized");
+    fs::write(&big, "x".repeat(MAX_DEFAULT_SINK_BYTES + 1)).expect("write big");
+    assert_eq!(read_default_sink(&big), None);
+
+    let fifo = dir.path().join("fifo");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .expect("fifo");
+    assert_eq!(read_default_sink(&fifo), None);
+
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&sink_file, &link).expect("symlink");
+    assert_eq!(read_default_sink(&link), None);
+}
+
+#[test]
+fn dropping_speakers_joins_worker_thread() {
+    let speakers = Speakers::start().expect("speakers start");
+    let playout = Arc::clone(&speakers.playout);
+    drop(speakers);
+    assert_eq!(
+        Arc::strong_count(&playout),
+        1,
+        "speakers thread must exit before Speakers::drop returns"
+    );
 }
