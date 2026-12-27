@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 meridian-dirs.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 unicode-normalization.workspace = true
 
 [lints]

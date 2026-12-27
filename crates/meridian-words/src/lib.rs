@@ -9,7 +9,8 @@ mod typed;
 use std::{
     cmp::Ordering,
     collections::HashMap,
-    io,
+    fs::File,
+    io::{self, Read as _},
     path::{Path, PathBuf},
 };
 
@@ -18,6 +19,10 @@ use unicode_normalization::UnicodeNormalization;
 pub use keys::Keys;
 
 const OWN_RANK: usize = 2000;
+/// Upper bound on a word-frequency `.tsv` lexicon file.
+const MAX_LEXICON_BYTES: u64 = 16 * 1024 * 1024;
+/// Upper bound on an XKB `evdev.xml` layout registry file.
+const MAX_REGISTRY_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The words of a language and the user's.
 #[derive(Debug, Clone, Default)]
@@ -59,7 +64,7 @@ impl Lexicon {
             .filter_map(|line| {
                 let (word, count) = line.split_once('\t')?;
                 let count: f32 = count.trim().parse().ok()?;
-                (!word.is_empty() && count > 0.0).then_some((word, count))
+                (!word.is_empty() && count.is_finite() && count > 0.0).then_some((word, count))
             })
             .collect();
         let most = counted.iter().map(|&(_, count)| count).fold(1.0, f32::max);
@@ -78,20 +83,23 @@ impl Lexicon {
     }
 
     fn load(path: &Path) -> io::Result<Self> {
-        Ok(Self::parse(&std::fs::read_to_string(path)?))
+        Ok(Self::parse(&read_bounded_text(path, MAX_LEXICON_BYTES)?))
     }
 
     /// The words of the language of the XKB layout described as
     /// `description`, as the session's keymap names its layouts.
     pub fn of_layout(description: &str) -> Option<Self> {
         let registry = xkb_root().join("rules/evdev.xml");
-        let registry = std::fs::read_to_string(registry).ok()?;
+        let registry = read_bounded_text(&registry, MAX_REGISTRY_BYTES).ok()?;
         Self::of_language(&language(&registry, description)?)
     }
 
     /// The words of the language of an ISO 639-2 code, from the first data
     /// folder that has them.
     pub fn of_language(language: &str) -> Option<Self> {
+        if !is_safe_language_code(language) {
+            return None;
+        }
         let path = meridian_dirs::data_folders()
             .into_iter()
             .map(|dir| dir.join("meridian/words").join(format!("{language}.tsv")))
@@ -199,6 +207,39 @@ impl Lexicon {
     }
 }
 
+fn is_safe_language_code(language: &str) -> bool {
+    !language.is_empty()
+        && language != "."
+        && language != ".."
+        && !language.contains(['/', '\\', '\0'])
+}
+
+fn read_bounded_text(path: &Path, limit: u64) -> io::Result<String> {
+    use rustix::fs::{Mode, OFlags};
+
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} exceeds {limit} bytes", path.display()),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 fn xkb_root() -> PathBuf {
     std::env::var_os("XKB_CONFIG_ROOT")
         .map_or_else(|| PathBuf::from("/usr/share/X11/xkb"), PathBuf::from)
@@ -218,7 +259,9 @@ fn language(registry: &str, description: &str) -> Option<String> {
         return Some(code);
     }
     let layout = registry[..at].rfind("<layout>")?;
-    first_code(&registry[layout..])
+    let layout_slice = &registry[layout..];
+    let layout_end = layout_slice.find("</layout>").unwrap_or(layout_slice.len());
+    first_code(&layout_slice[..layout_end])
 }
 
 fn weight(count: f32, most: f32) -> f32 {
