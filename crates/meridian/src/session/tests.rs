@@ -240,3 +240,30 @@ fn rename_tracks_added_variables_for_unset_without_duplicates() {
             .contains(&("XCURSOR_SIZE".to_owned(), "32".to_owned()))
     );
 }
+
+#[test]
+fn systemd_user_unit_dirs_includes_lib_systemd_user() {
+    let dirs = systemd_user_unit_dirs(Path::new("/run/user/1000"));
+    let usr_lib = dirs
+        .iter()
+        .position(|dir| dir == Path::new("/usr/lib/systemd/user"));
+    let lib = dirs
+        .iter()
+        .position(|dir| dir == Path::new("/lib/systemd/user"));
+    assert!(usr_lib.is_some());
+    assert!(lib.is_some_and(|idx| idx > usr_lib.unwrap()));
+
+    let root = tempfile::tempdir().unwrap();
+    let usr_dir = root.path().join("usr/lib/systemd/user");
+    let lib_dir = root.path().join("lib/systemd/user");
+    std::fs::create_dir_all(&usr_dir).unwrap();
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::write(lib_dir.join(SSH_SOCKET), b"[Unit]\n").unwrap();
+
+    assert!(unit_installed_in(&[usr_dir.clone(), lib_dir], SSH_SOCKET));
+    std::os::unix::fs::symlink("/dev/null", usr_dir.join(SSH_SOCKET)).unwrap();
+    assert!(!unit_installed_in(
+        &[usr_dir, root.path().join("lib/systemd/user")],
+        SSH_SOCKET
+    ));
+}
