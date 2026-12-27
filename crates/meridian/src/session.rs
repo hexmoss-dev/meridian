@@ -308,24 +308,33 @@ pub(crate) fn system_bus(address: Option<&str>) -> Option<Connection> {
     bus_at(address)
 }
 
-fn keyring_agent() -> Option<String> {
-    let runtime = meridian_dirs::runtime_dir()?;
-    let agent = runtime.join("meridian/keyring/ssh");
-    // As systemd searches for user units, the first found deciding.
-    let unit = [
+fn systemd_user_unit_dirs(runtime: &Path) -> Vec<PathBuf> {
+    vec![
         meridian_dirs::config_home().join("systemd/user"),
         PathBuf::from("/etc/systemd/user"),
         runtime.join("systemd/user"),
         meridian_dirs::data_home().join("systemd/user"),
         PathBuf::from("/usr/local/lib/systemd/user"),
         PathBuf::from("/usr/lib/systemd/user"),
+        PathBuf::from("/lib/systemd/user"),
     ]
-    .into_iter()
-    .map(|directory| directory.join(SSH_SOCKET))
-    .find(|unit| unit.symlink_metadata().is_ok());
-    let installed = unit.is_some_and(|unit| {
-        std::fs::canonicalize(unit).is_ok_and(|target| target != std::path::Path::new("/dev/null"))
-    });
+}
+
+fn unit_installed_in(dirs: &[PathBuf], name: &str) -> bool {
+    // As systemd searches for user units, the first found deciding.
+    let unit = dirs
+        .iter()
+        .map(|directory| directory.join(name))
+        .find(|unit| unit.symlink_metadata().is_ok());
+    unit.is_some_and(|unit| {
+        std::fs::canonicalize(unit).is_ok_and(|target| target != Path::new("/dev/null"))
+    })
+}
+
+fn keyring_agent() -> Option<String> {
+    let runtime = meridian_dirs::runtime_dir()?;
+    let agent = runtime.join("meridian/keyring/ssh");
+    let installed = unit_installed_in(&systemd_user_unit_dirs(&runtime), SSH_SOCKET);
     (installed || agent.exists()).then(|| agent.to_str().map(ToOwned::to_owned))?
 }
 
