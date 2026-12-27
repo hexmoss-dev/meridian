@@ -26,7 +26,10 @@ const NEW_ROUTE: u16 = 24;
 const DELETED_ROUTE: u16 = 25;
 const GET_ROUTE: u16 = 26;
 const DUMP: u16 = 0x1 | 0x300;
+#[cfg(test)]
 const MAIN_TABLE: u8 = 254;
+const LOCAL_TABLE: u8 = 255;
+const RTA_TABLE: u16 = 15;
 const UNICAST: u8 = 1;
 /// The size of `nlmsghdr`, and of the `rtmsg` after it.
 const HEADER: usize = 16;
@@ -181,13 +184,36 @@ fn messages(read: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     })
 }
 
+fn route_table(body: &[u8], fallback: u8) -> u32 {
+    let mut rest = body.get(ROUTE..).unwrap_or_default();
+    while rest.len() >= 4 {
+        let length = usize::from(u16::from_ne_bytes([rest[0], rest[1]]));
+        let kind = u16::from_ne_bytes([rest[2], rest[3]]);
+        if length < 4 || length > rest.len() {
+            break;
+        }
+        if kind == RTA_TABLE && length >= 8 {
+            return u32::from_ne_bytes([rest[4], rest[5], rest[6], rest[7]]);
+        }
+        rest = rest.get(length.next_multiple_of(4)..).unwrap_or_default();
+    }
+    u32::from(fallback)
+}
+
 fn is_default(kind: u16, body: &[u8]) -> bool {
     // rtmsg: family, destination length, source length, tos, table,
     // protocol, scope, type.
-    kind == NEW_ROUTE
-        && body
-            .get(..ROUTE)
-            .is_some_and(|route| route[1] == 0 && route[4] == MAIN_TABLE && route[7] == UNICAST)
+    if kind != NEW_ROUTE {
+        return false;
+    }
+    let Some(route) = body.get(..ROUTE) else {
+        return false;
+    };
+    if route[1] != 0 || route[2] != 0 || route[7] != UNICAST {
+        return false;
+    }
+    let table = route_table(body, route[4]);
+    table != 0 && table != u32::from(LOCAL_TABLE)
 }
 
 #[cfg(test)]
