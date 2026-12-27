@@ -79,7 +79,7 @@ fn refused_talking_entries_can_be_evicted_when_pending_is_full() {
     pending.insert(
         unpaired,
         Pending::Refusing(Box::new(Refusing::new(
-            server_channel(),
+            Arc::new(server_channel()),
             "unpaired".to_owned(),
             Instant::now(),
         ))),
@@ -343,4 +343,140 @@ fn send_sealed_and_pending_prune_reuse_scratch_buffer() {
     }
     assert_eq!(out.as_ptr(), ptr);
     assert_eq!(out.capacity(), cap);
+}
+
+#[test]
+fn concurrent_auth_for_same_key_is_refused_while_checking_and_inherits_tries_when_idle() {
+    let mut pending = HashMap::new();
+    let now = Instant::now();
+    let key = vec![0x42; 32];
+    let first: SocketAddr = "127.0.0.1:4100".parse().unwrap();
+    let second: SocketAddr = "127.0.0.1:4101".parse().unwrap();
+    let third: SocketAddr = "127.0.0.1:4102".parse().unwrap();
+
+    admit_talking(
+        &mut pending,
+        first,
+        server_channel(),
+        key.clone(),
+        "tablet".to_owned(),
+        now,
+    );
+    let (_tx, rx) = std::sync::mpsc::channel::<bool>();
+    if let Some(Pending::Talking(talking)) = pending.get_mut(&first) {
+        talking.tries_left = 1;
+        talking.checking = Some(rx);
+    }
+
+    // While first is actively checking PAM, a second handshake for the same key is refused.
+    admit_talking(
+        &mut pending,
+        second,
+        server_channel(),
+        key.clone(),
+        "tablet".to_owned(),
+        now,
+    );
+    assert!(
+        matches!(pending.get(&second), Some(Pending::Refusing(_))),
+        "second handshake for same key during active PAM check must be refused"
+    );
+    assert!(matches!(pending.get(&first), Some(Pending::Talking(_))));
+
+    // Once first is idle, a newer connection for the same key replaces it and inherits tries_left.
+    if let Some(Pending::Talking(talking)) = pending.get_mut(&first) {
+        talking.checking = None;
+    }
+    admit_talking(
+        &mut pending,
+        third,
+        server_channel(),
+        key,
+        "tablet".to_owned(),
+        now,
+    );
+    assert!(!pending.contains_key(&first));
+    match pending.get(&third) {
+        Some(Pending::Talking(talking)) => assert_eq!(talking.tries_left, 1),
+        _ => panic!("expected replacement Talking entry inheriting tries_left"),
+    }
+}
+
+#[test]
+fn to_talking_rejects_invalid_turn_and_ignores_duplicate_hello_mid_auth() {
+    let mut talking = Talking {
+        channel: server_channel(),
+        control: Control::default(),
+        tries_left: PASSWORD_TRIES,
+        checking: None,
+        key: vec![1; 32],
+        asking: None,
+        device: "tablet".to_owned(),
+        codecs: wire::CODEC_H265,
+        turn: None,
+        wanted: None,
+        quality: Quality::Automatic,
+        heard: Instant::now(),
+    };
+    let wanted = display(1920, 1080);
+
+    // Invalid rotation angle must fail closed instead of sending AskPassword.
+    Server::to_talking(
+        &mut talking,
+        Message::Hello {
+            version: wire::VERSION,
+            codecs: wire::CODEC_H265,
+            turn: 45,
+            wanted,
+            quality: Quality::Automatic,
+        },
+        None,
+    );
+    assert_eq!(
+        talking.tries_left, 0,
+        "invalid turn must close talking session"
+    );
+    assert!(talking.wanted.is_none());
+
+    // Valid Hello followed by duplicate Hello must ignore the duplicate mutation.
+    talking.tries_left = PASSWORD_TRIES;
+    talking.control = Control::default();
+    Server::to_talking(
+        &mut talking,
+        Message::Hello {
+            version: wire::VERSION,
+            codecs: wire::CODEC_H265,
+            turn: 90,
+            wanted,
+            quality: Quality::Sharper,
+        },
+        None,
+    );
+    Server::to_talking(
+        &mut talking,
+        Message::Hello {
+            version: wire::VERSION,
+            codecs: wire::CODEC_H264,
+            turn: 180,
+            wanted: display(800, 600),
+            quality: Quality::Faster,
+        },
+        None,
+    );
+    assert_eq!(talking.codecs, wire::CODEC_H265);
+    assert_eq!(talking.wanted, Some(wanted));
+    assert_eq!(talking.quality, Quality::Sharper);
+}
+
+#[test]
+fn check_passwords_treats_disconnected_auth_channel_as_failed_and_evictable() {
+    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    drop(tx);
+    let mut slot = Some(rx);
+    assert_eq!(
+        poll_auth_channel(&mut slot),
+        Some(false),
+        "disconnected auth worker channel must resolve as false"
+    );
+    assert!(slot.is_none());
 }

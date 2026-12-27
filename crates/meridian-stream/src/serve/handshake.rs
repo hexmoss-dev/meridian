@@ -63,13 +63,13 @@ impl Pending {
 }
 
 pub(super) struct Refusing {
-    pub(super) channel: Channel,
+    pub(super) channel: Arc<Channel>,
     pub(super) control: Control,
     pub(super) heard: Instant,
 }
 
 impl Refusing {
-    pub(super) fn new(channel: Channel, why: String, heard: Instant) -> Self {
+    pub(super) fn new(channel: Arc<Channel>, why: String, heard: Instant) -> Self {
         let mut control = Control::default();
         control.send(&Message::Bye(why));
         Self {
@@ -119,6 +119,77 @@ impl GreetingsLately {
         }
         self.answered += 1;
         self.answered <= MAX_GREETINGS_A_SECOND
+    }
+}
+
+pub(super) fn admit_talking(
+    pending: &mut HashMap<SocketAddr, Pending>,
+    from: SocketAddr,
+    channel: Channel,
+    key: Vec<u8>,
+    device: String,
+    now: Instant,
+) {
+    let existing = pending.iter().find_map(|(&addr, entry)| match entry {
+        Pending::Talking(talking) if addr != from && talking.key == key => {
+            Some((addr, talking.checking.is_some() || talking.asking.is_some()))
+        }
+        _ => None,
+    });
+    let tries_left = match existing {
+        Some((_, true)) => {
+            let refusing = Refusing::new(
+                Arc::new(channel),
+                "authentication already in progress".to_owned(),
+                now,
+            );
+            pending.insert(from, Pending::Refusing(Box::new(refusing)));
+            return;
+        }
+        Some((old_addr, false)) => match pending.remove(&old_addr) {
+            Some(Pending::Talking(old)) if old.tries_left == 0 => {
+                let refusing = Refusing::new(
+                    Arc::new(channel),
+                    "too many wrong passwords".to_owned(),
+                    now,
+                );
+                pending.insert(from, Pending::Refusing(Box::new(refusing)));
+                return;
+            }
+            Some(Pending::Talking(old)) => old.tries_left,
+            _ => PASSWORD_TRIES,
+        },
+        None => PASSWORD_TRIES,
+    };
+    let talking = Talking {
+        channel,
+        control: Control::default(),
+        tries_left,
+        checking: None,
+        key,
+        asking: None,
+        device,
+        codecs: wire::CODEC_H265,
+        turn: None,
+        wanted: None,
+        quality: Quality::Automatic,
+        heard: now,
+    };
+    pending.insert(from, Pending::Talking(Box::new(talking)));
+}
+
+pub(super) fn poll_auth_channel(slot: &mut Option<Receiver<bool>>) -> Option<bool> {
+    let got = slot.as_ref()?;
+    match got.try_recv() {
+        Ok(answer) => {
+            *slot = None;
+            Some(answer)
+        }
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            *slot = None;
+            Some(false)
+        }
     }
 }
 
@@ -189,7 +260,7 @@ impl Server<'_> {
         let Some(device) = self.identity.name_of(List::Devices, &key) else {
             tracing::info!("a device that was not paired came from {from}");
             let refusing = Refusing::new(
-                channel,
+                Arc::new(channel),
                 "this device is not paired with the PC".to_owned(),
                 now,
             );
@@ -199,28 +270,17 @@ impl Server<'_> {
         };
         if !self.guesses.may_try(&key, now) {
             tracing::info!("{device} has to wait to try again");
-            let refusing = Refusing::new(channel, "too many wrong passwords".to_owned(), now);
+            let refusing = Refusing::new(
+                Arc::new(channel),
+                "too many wrong passwords".to_owned(),
+                now,
+            );
             self.pending
                 .insert(from, Pending::Refusing(Box::new(refusing)));
             return Ok(());
         }
         tracing::info!("a paired device came from {from}");
-        let talking = Talking {
-            channel,
-            control: Control::default(),
-            tries_left: PASSWORD_TRIES,
-            checking: None,
-            key,
-            asking: None,
-            device,
-            codecs: wire::CODEC_H265,
-            turn: None,
-            wanted: None,
-            quality: Quality::Automatic,
-            heard: now,
-        };
-        self.pending
-            .insert(from, Pending::Talking(Box::new(talking)));
+        admit_talking(&mut self.pending, from, channel, key, device, now);
         Ok(())
     }
 
@@ -247,7 +307,7 @@ impl Server<'_> {
         }
     }
 
-    fn to_talking(talking: &mut Talking, message: Message, service: Option<&str>) {
+    pub(super) fn to_talking(talking: &mut Talking, message: Message, service: Option<&str>) {
         match message {
             Message::Hello {
                 version,
@@ -256,18 +316,29 @@ impl Server<'_> {
                 wanted,
                 quality,
             } => {
-                if talking.tries_left == 0 {
+                if talking.tries_left == 0
+                    || talking.wanted.is_some()
+                    || talking.checking.is_some()
+                    || talking.asking.is_some()
+                {
                     return;
                 }
                 if version != wire::VERSION || codecs & (wire::CODEC_H265 | wire::CODEC_H264) == 0 {
                     talking.tries_left = 0;
-                    talking.control.send(&Message::Bye(
-                        "the two machines do not speak the same version".to_owned(),
-                    ));
+                    talking
+                        .control
+                        .close("the two machines do not speak the same version".to_owned());
                     return;
                 }
+                let Some(parsed_turn) = turn_from_degrees(turn) else {
+                    talking.tries_left = 0;
+                    talking
+                        .control
+                        .close("unsupported display rotation".to_owned());
+                    return;
+                };
                 talking.codecs = codecs;
-                talking.turn = turn_from_degrees(turn);
+                talking.turn = Some(parsed_turn);
                 talking.wanted = Some(wanted);
                 talking.quality = quality;
                 talking.control.send(&Message::AskPassword);
@@ -293,8 +364,7 @@ impl Server<'_> {
             let Pending::Talking(talking) = pending else {
                 continue;
             };
-            if let Some(allowed) = talking.asking.as_ref().and_then(|got| got.try_recv().ok()) {
-                talking.asking = None;
+            if let Some(allowed) = poll_auth_channel(&mut talking.asking) {
                 if allowed {
                     right = Some(*address);
                     break;
@@ -306,14 +376,9 @@ impl Server<'_> {
                     .send(&Message::Bye("nobody at the PC allowed this".to_owned()));
                 continue;
             }
-            let Some(answer) = talking
-                .checking
-                .as_ref()
-                .and_then(|got| got.try_recv().ok())
-            else {
+            let Some(answer) = poll_auth_channel(&mut talking.checking) else {
                 continue;
             };
-            talking.checking = None;
             let now = Instant::now();
             // Tried on another connection meanwhile, it may be too late for this one.
             let answer = answer && self.guesses.may_try(&talking.key, now);
@@ -359,12 +424,23 @@ impl Server<'_> {
     fn replace_active(&mut self, address: SocketAddr) -> Result<(), ServeError> {
         if let Some(mut old) = self.active.take() {
             tracing::info!("{address} takes the stream over from {}", old.address);
-            old.control.send(&Message::Bye(
-                "another device took the stream over".to_owned(),
-            ));
-            if let Some(word) = old.control.due(Instant::now()) {
+            self.arrivals.stream_to(None);
+            let now = Instant::now();
+            old.control
+                .close("another device took the stream over".to_owned());
+            if let Some(word) = old.control.due(now) {
                 let (mut out, socket, urgent) = (Vec::new(), &self.socket, Carries::Urgent);
                 send_sealed(socket, old.address, &old.channel, &word, &mut out, urgent)?;
+            }
+            if old.address != address && !old.control.is_settled() {
+                self.pending.insert(
+                    old.address,
+                    Pending::Refusing(Box::new(Refusing {
+                        channel: old.channel,
+                        control: old.control,
+                        heard: now,
+                    })),
+                );
             }
         }
         self.pictures.clear_kept();
@@ -495,9 +571,9 @@ impl Server<'_> {
 
     fn refuse(&mut self, address: SocketAddr, talking: Talking, why: String) {
         let mut control = talking.control;
-        control.send(&Message::Bye(why));
+        control.close(why);
         let refusing = Refusing {
-            channel: talking.channel,
+            channel: Arc::new(talking.channel),
             control,
             heard: talking.heard,
         };
@@ -528,7 +604,7 @@ pub(super) fn prune_and_send_pending(
                 talking.tries_left == 0,
             ),
             Pending::Refusing(refusing) => (
-                &refusing.channel,
+                refusing.channel.as_ref(),
                 &mut refusing.control,
                 refusing.heard,
                 true,

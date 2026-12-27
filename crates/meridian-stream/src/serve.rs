@@ -25,7 +25,9 @@ use active::{
 };
 use handshake::{GreetingsLately, Pending, prune_and_send_pending};
 #[cfg(test)]
-use handshake::{PASSWORD_TRIES, Refusing, Talking, evictable_pending};
+use handshake::{
+    PASSWORD_TRIES, Refusing, Talking, admit_talking, evictable_pending, poll_auth_channel,
+};
 
 #[cfg(test)]
 use crate::net::{

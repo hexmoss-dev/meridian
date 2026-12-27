@@ -75,6 +75,11 @@ impl BoundedQueue {
         Some(entry)
     }
 
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
     fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -110,6 +115,12 @@ impl Control {
         if !queued {
             tracing::debug!("control queue full; dropping {message:?}");
         }
+    }
+
+    pub fn close(&mut self, why: String) {
+        self.waiting.clear();
+        self.bulk.clear();
+        self.send(&Message::Bye(why));
     }
 
     /// Takes in what came in a sealed datagram: a message new to it, if any.
