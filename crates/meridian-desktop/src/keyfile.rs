@@ -6,6 +6,7 @@
 use std::{
     fmt, fs,
     io::{self, Read as _},
+    os::unix::fs::OpenOptionsExt as _,
     path::Path,
 };
 
@@ -75,7 +76,7 @@ impl KeyFile {
     /// Reads the file at `path`.
     ///
     /// # Errors
-    /// When it cannot be read, is a directory, exceeds 4 MiB, or is not UTF-8.
+    /// When it cannot be read, is not a regular file, exceeds 4 MiB, or is not UTF-8.
     pub fn load(path: &Path) -> io::Result<Self> {
         Ok(Self::parse(&read_bounded_utf8(path, MAX_KEYFILE_BYTES)?))
     }
@@ -297,15 +298,19 @@ impl fmt::Display for KeyFile {
 }
 
 fn read_bounded_utf8(path: &Path, max_bytes: u64) -> io::Result<String> {
-    let file = fs::File::open(path)?;
+    // O_NONBLOCK prevents opening a FIFO with no writer from blocking the caller.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)?;
     let metadata = file.metadata()?;
-    if metadata.is_dir() {
+    if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{} is a directory", path.display()),
+            format!("{} is not a regular file", path.display()),
         ));
     }
-    if metadata.is_file() && metadata.len() > max_bytes {
+    if metadata.len() > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} exceeds {max_bytes} bytes", path.display()),

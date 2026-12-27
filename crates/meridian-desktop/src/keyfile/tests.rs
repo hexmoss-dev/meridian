@@ -170,7 +170,7 @@ fn load_rejects_oversized_files_and_directories() {
     assert_eq!(dir_err.kind(), io::ErrorKind::InvalidInput);
 
     let zero_err = KeyFile::load(Path::new("/dev/zero")).unwrap_err();
-    assert_eq!(zero_err.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(zero_err.kind(), io::ErrorKind::InvalidInput);
 }
 
 fn make_fifo(path: &Path) {
@@ -183,45 +183,25 @@ fn make_fifo(path: &Path) {
 }
 
 #[test]
-fn load_reads_fifo_within_limit_and_rejects_oversized_fifo() {
-    use std::io::Write as _;
-
+fn load_rejects_fifo_without_blocking() {
     let folder = tempfile::tempdir().unwrap();
-    let readable = folder.path().join("readable.desktop");
-    make_fifo(&readable);
-    let writer_path = readable.clone();
-    let writer = std::thread::spawn(move || {
-        let mut pipe = fs::OpenOptions::new()
-            .write(true)
-            .open(&writer_path)
-            .unwrap();
-        pipe.write_all(b"[Desktop Entry]\nName=Piped\n").unwrap();
-    });
-    let loaded = KeyFile::load(&readable).unwrap();
-    writer.join().unwrap();
-    assert_eq!(
-        loaded.string("Desktop Entry", "Name").as_deref(),
-        Some("Piped")
-    );
+    let fifo = folder.path().join("blocked.desktop");
+    make_fifo(&fifo);
 
-    let huge = folder.path().join("huge.desktop");
-    make_fifo(&huge);
-    let huge_writer_path = huge.clone();
-    let huge_writer = std::thread::spawn(move || {
-        let mut pipe = fs::OpenOptions::new()
-            .write(true)
-            .open(&huge_writer_path)
-            .unwrap();
-        let chunk = vec![b'a'; 64 * 1024];
-        for _ in 0..=(MAX_KEYFILE_BYTES / chunk.len() as u64) {
-            if pipe.write_all(&chunk).is_err() {
-                break;
-            }
-        }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    let handle = std::thread::spawn(move || {
+        let _ = tx.send(KeyFile::load(&path));
     });
-    let err = KeyFile::load(&huge).unwrap_err();
-    huge_writer.join().unwrap();
-    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    let outcome = if let Ok(result) = rx.recv_timeout(std::time::Duration::from_millis(500)) {
+        handle.join().expect("reader thread");
+        result
+    } else {
+        drop(fs::OpenOptions::new().write(true).open(&fifo));
+        let _ = handle.join();
+        panic!("KeyFile::load blocked on a FIFO with no writer");
+    };
+    assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::InvalidInput);
 }
 
 #[test]

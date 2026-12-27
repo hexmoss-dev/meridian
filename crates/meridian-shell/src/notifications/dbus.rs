@@ -140,6 +140,12 @@ impl Poster {
     }
 }
 
+async fn resolve_poster(pid: zbus::fdo::Result<u32>) -> Option<Poster> {
+    meridian_loop::off_thread(move || Poster::of(&pid))
+        .await
+        .unwrap_or(Some(Poster::App(None)))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum IconChoice {
     Direct(String),
@@ -225,6 +231,7 @@ impl Notifications {
                 Ok(name) => lookup.get_connection_unix_process_id(name).await,
                 Err(error) => Err(zbus::fdo::Error::InvalidArgs(error.to_string())),
             };
+            let resolved = resolve_poster(pid).await;
             let Some(notifications) = weak.upgrade() else {
                 return;
             };
@@ -234,7 +241,7 @@ impl Notifications {
                 .unwrap_or_default();
             // One gone before it was known still posts, as an app with no
             // id, with nobody to tell what becomes of it.
-            let Some(poster) = Poster::of(&pid).filter(|_| here) else {
+            let Some(poster) = resolved.filter(|_| here) else {
                 for call in held {
                     notifications.answer(&call, None, &Poster::App(None));
                 }

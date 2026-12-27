@@ -1,7 +1,13 @@
-use std::rc::Rc;
+use std::{
+    collections::{BTreeSet, HashMap, VecDeque},
+    rc::Rc,
+};
 
 use futures_util::StreamExt;
-use meridian_loop::Task;
+use meridian_loop::{
+    Task,
+    bus::{self, SignalEvent},
+};
 use zbus::{
     Connection,
     fdo::DBusProxy,
@@ -46,6 +52,46 @@ impl Caller {
     }
 }
 
+const MAX_PENDING_SENDERS: usize = 64;
+const MAX_CACHED_CALLERS: usize = 256;
+
+#[derive(Debug, PartialEq, Eq)]
+enum PendingOutcome {
+    StartLookup,
+    Queued,
+    SenderFull,
+    SendersFull,
+}
+
+fn queue_pending(
+    pending: &mut HashMap<String, VecDeque<Message>>,
+    sender: &str,
+    message: Message,
+) -> PendingOutcome {
+    if let Some(queue) = pending.get_mut(sender) {
+        if queue.len() >= MAX_PENDING_CALLS {
+            return PendingOutcome::SenderFull;
+        }
+        queue.push_back(message);
+        return PendingOutcome::Queued;
+    }
+    if pending.len() >= MAX_PENDING_SENDERS {
+        return PendingOutcome::SendersFull;
+    }
+    let mut queue = VecDeque::with_capacity(1);
+    queue.push_back(message);
+    pending.insert(sender.to_owned(), queue);
+    PendingOutcome::StartLookup
+}
+
+fn cache_caller(callers: &mut HashMap<String, Caller>, sender: String, caller: Caller) {
+    if let Some(slot) = callers.get_mut(&sender) {
+        *slot = caller;
+    } else if callers.len() < MAX_CACHED_CALLERS {
+        callers.insert(sender, caller);
+    }
+}
+
 impl Daemon {
     pub(super) fn dispatch(self: &Rc<Self>, message: &Message) {
         let header = message.header();
@@ -61,10 +107,11 @@ impl Daemon {
             self.dispatch_as(message, &caller);
             return;
         }
-        let start_lookup = {
-            let mut pending = self.pending.borrow_mut();
-            let queue = pending.entry(sender.to_owned()).or_default();
-            if queue.len() >= MAX_PENDING_CALLS {
+        let outcome = queue_pending(&mut self.pending.borrow_mut(), sender, message.clone());
+        match outcome {
+            PendingOutcome::StartLookup => self.lookup_caller(sender.to_owned()),
+            PendingOutcome::Queued => {}
+            PendingOutcome::SenderFull => {
                 self.reply_error(
                     &header,
                     &Refusal::new(
@@ -72,14 +119,16 @@ impl Daemon {
                         format!("{sender} has {MAX_PENDING_CALLS} calls waiting"),
                     ),
                 );
-                return;
             }
-            let first = queue.is_empty();
-            queue.push_back(message.clone());
-            first
-        };
-        if start_lookup {
-            self.lookup_caller(sender.to_owned());
+            PendingOutcome::SendersFull => {
+                self.reply_error(
+                    &header,
+                    &Refusal::new(
+                        LIMITS_EXCEEDED,
+                        format!("{MAX_PENDING_SENDERS} keyring senders are already waiting"),
+                    ),
+                );
+            }
         }
     }
 
@@ -96,10 +145,11 @@ impl Daemon {
                 daemon.pending.borrow_mut().remove(&sender);
                 return;
             }
-            daemon
-                .callers
-                .borrow_mut()
-                .insert(sender.clone(), caller.clone());
+            cache_caller(
+                &mut daemon.callers.borrow_mut(),
+                sender.clone(),
+                caller.clone(),
+            );
             let queued = daemon.pending.borrow_mut().remove(&sender);
             if let Some(queued) = queued {
                 for message in queued {
@@ -238,38 +288,69 @@ impl Daemon {
     pub(super) fn follow_clients(self: &Rc<Self>) {
         let (weak, bus) = (Rc::downgrade(self), self.bus.clone());
         let following = Task::start(async move {
-            let changes = async {
-                DBusProxy::builder(&bus)
-                    .cache_properties(CacheProperties::No)
-                    .build()
-                    .await?
-                    .receive_name_owner_changed()
-                    .await
-            };
-            let mut changes = match changes.await {
-                Ok(changes) => changes,
+            let changes = bus::signals_with_overflow(
+                &bus,
+                (
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                ),
+                Some("NameOwnerChanged"),
+            )
+            .await;
+            let mut changes = match changes {
+                Ok(changes) => Box::pin(changes),
                 Err(error) => {
                     tracing::warn!("clients leaving the bus are not followed: {error}");
                     return;
                 }
             };
-            while let Some(change) = changes.next().await {
+            while let Some(event) = changes.next().await {
                 let Some(daemon) = weak.upgrade() else {
                     return;
                 };
-                if let Ok(args) = change.args() {
-                    if args.new_owner().is_none() && args.name().starts_with(':') {
-                        daemon.forget_client(args.name());
-                    } else if args.name() == crate::prompter::NAME
-                        && let Some(old) = args.old_owner().as_deref()
-                        && args.new_owner().as_deref() != Some(old)
-                    {
-                        daemon.cancel_owner(old);
+                match event {
+                    SignalEvent::Message(signal) => {
+                        if let Ok((name, old_owner, new_owner)) =
+                            signal.body().deserialize::<(String, String, String)>()
+                        {
+                            if new_owner.is_empty() && name.starts_with(':') {
+                                daemon.forget_client(&name);
+                            } else if name == crate::prompter::NAME
+                                && !old_owner.is_empty()
+                                && new_owner != old_owner
+                            {
+                                daemon.cancel_owner(&old_owner);
+                            }
+                        }
+                    }
+                    SignalEvent::Overflow => {
+                        daemon.callers.borrow_mut().clear();
+                        reconcile_clients(&weak, &bus).await;
                     }
                 }
             }
         });
         self.tasks.borrow_mut().push(following);
+    }
+
+    fn tracked_senders(&self) -> Vec<String> {
+        let mut senders = BTreeSet::new();
+        for session in self.sessions.borrow().iter() {
+            senders.insert(session.sender.clone());
+        }
+        for prompt in self.prompts.borrow().iter() {
+            senders.insert(prompt.sender.clone());
+        }
+        for other in self.others.borrow().values() {
+            if let Some(owner) = &other.owner {
+                senders.insert(owner.clone());
+            }
+        }
+        for sender in self.pending.borrow().keys() {
+            senders.insert(sender.clone());
+        }
+        senders.into_iter().collect()
     }
 
     fn forget_client(self: &Rc<Self>, name: &str) {
@@ -304,6 +385,41 @@ pub(super) fn own_session<'a>(
         .ok_or_else(|| Refusal::new(NO_SESSION, format!("no session {path} of {sender}")))
 }
 
+async fn reconcile_clients(weak: &std::rc::Weak<Daemon>, bus: &Connection) {
+    let tracked = {
+        let Some(daemon) = weak.upgrade() else {
+            return;
+        };
+        daemon.tracked_senders()
+    };
+    if tracked.is_empty() {
+        return;
+    }
+    let Ok(proxy) = DBusProxy::builder(bus)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+    else {
+        return;
+    };
+    let mut gone = Vec::new();
+    for sender in tracked {
+        let Ok(name) = zbus::names::BusName::try_from(sender.as_str()) else {
+            gone.push(sender);
+            continue;
+        };
+        if matches!(proxy.name_has_owner(name).await, Ok(false)) {
+            gone.push(sender);
+        }
+    }
+    let Some(daemon) = weak.upgrade() else {
+        return;
+    };
+    for sender in gone {
+        daemon.forget_client(&sender);
+    }
+}
+
 async fn identify_caller(bus: &Connection, sender: &str) -> Caller {
     let Ok(proxy) = DBusProxy::builder(bus)
         .cache_properties(CacheProperties::No)
@@ -315,9 +431,19 @@ async fn identify_caller(bus: &Connection, sender: &str) -> Caller {
     let Ok(name) = zbus::names::BusName::try_from(sender) else {
         return Caller::App(None);
     };
-    match proxy.get_connection_unix_process_id(name).await {
-        Ok(pid) if !meridian_desktop::access::sandboxed(pid) => Caller::Session,
-        Ok(pid) => Caller::App(meridian_desktop::access::app_id(pid)),
-        Err(_) => Caller::App(None),
-    }
+    let Ok(pid) = proxy.get_connection_unix_process_id(name).await else {
+        return Caller::App(None);
+    };
+    meridian_loop::off_thread(move || {
+        if meridian_desktop::access::sandboxed(pid) {
+            Caller::App(meridian_desktop::access::app_id(pid))
+        } else {
+            Caller::Session
+        }
+    })
+    .await
+    .unwrap_or(Caller::App(None))
 }
+
+#[cfg(test)]
+mod tests;
