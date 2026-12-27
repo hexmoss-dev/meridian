@@ -90,3 +90,15 @@ fn a_second_sampler_binds_to_second_binding() {
     );
     assert!(translate("uniform sampler2D second;\nuniform sampler2D second;\n").is_err());
 }
+
+#[test]
+fn duplicate_tex_sampler_and_uniform_overflow_are_refused() {
+    assert!(
+        translate("uniform sampler2D tex;\nuniform sampler2D tex;\n").is_err(),
+        "duplicate tex sampler must be rejected"
+    );
+    assert!(
+        translate("uniform vec4 huge[300000000];\n").is_err(),
+        "overflowing std140 uniform array must return an error"
+    );
+}

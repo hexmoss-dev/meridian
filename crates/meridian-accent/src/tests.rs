@@ -279,3 +279,11 @@ fn non_finite_inputs_return_finite_tints_and_terminate_in_gamut() {
         .recv_timeout(Duration::from_millis(300))
         .expect("in_gamut must terminate on non-finite chroma");
 }
+
+#[test]
+fn parse_rejects_sign_prefix_and_srgb_to_hsl_guards_out_of_gamut() {
+    assert_eq!(parse("#+12345"), None);
+    assert_eq!(parse("#-12345"), None);
+    assert!(srgb_to_hsl([1.2, 1.0, 0.8]).1.is_finite());
+    assert!(srgb_to_hsl([-0.2, 0.0, 0.2]).1.is_finite());
+}

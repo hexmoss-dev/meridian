@@ -287,15 +287,22 @@ fn parse_uniform(
         return Err(refused("a uniform this does not carry over"));
     }
     let (align, size) = ty.std140();
-    *offset = offset.next_multiple_of(align);
-    let uniform = Uniform {
+    let aligned = offset
+        .checked_next_multiple_of(align)
+        .ok_or_else(|| refused("uniform block offset overflows"))?;
+    let bytes = size
+        .checked_mul(length.unwrap_or(1))
+        .ok_or_else(|| refused("uniform size overflows"))?;
+    let next = aligned
+        .checked_add(bytes)
+        .ok_or_else(|| refused("uniform block size overflows"))?;
+    *offset = next;
+    Ok(Uniform {
         ty,
         name: name.to_owned(),
-        offset: *offset,
+        offset: aligned,
         length,
-    };
-    *offset += size * length.unwrap_or(1);
-    Ok(uniform)
+    })
 }
 
 fn emit_header(uniforms: &[Uniform]) -> String {
@@ -359,6 +366,7 @@ pub fn translate(preprocessed: &str) -> Result<Translated, ShaderError> {
     let mut uniforms = Vec::new();
     let mut offset = 0u32;
     let mut body = String::new();
+    let mut tex = false;
     let mut second = false;
     for line in preprocessed.lines() {
         let words: Vec<&str> = line
@@ -376,10 +384,7 @@ pub fn translate(preprocessed: &str) -> Result<Translated, ShaderError> {
                 "alpha" | "tint" | "simple_corners" | "dither_step",
             ] => continue,
             ["uniform", "sampler2D", "tex"] => {
-                let _ = writeln!(
-                    body,
-                    "layout(set = 0, binding = {TEXTURE_BINDING}) uniform sampler2D tex;"
-                );
+                translate_sampler("tex", TEXTURE_BINDING, &mut tex, line, &mut body)?;
                 continue;
             }
             ["uniform", "sampler2D", "second"] => {
@@ -405,10 +410,13 @@ pub fn translate(preprocessed: &str) -> Result<Translated, ShaderError> {
     }
     let mut source = emit_header(&uniforms);
     source.push_str(&body);
+    let size = offset
+        .checked_next_multiple_of(16)
+        .ok_or_else(|| refused("uniform block size overflows", ""))?;
     Ok(Translated {
         source,
         uniforms,
-        size: offset.next_multiple_of(16),
+        size,
         second,
     })
 }

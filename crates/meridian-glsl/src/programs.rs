@@ -67,6 +67,9 @@ struct Sources<'a> {
     values: &'a [(&'a str, &'a str)],
 }
 
+// Caps recursive shader includes well above shader nesting while preventing stack overflow.
+const MAX_SPLICE_DEPTH: usize = 16;
+
 impl Sources<'_> {
     fn find(&self, file: &str) -> Option<PathBuf> {
         self.dirs
@@ -76,25 +79,50 @@ impl Sources<'_> {
     }
 
     fn spliced(&self, file: &str) -> Result<String, ShaderError> {
+        let mut stack = Vec::new();
+        self.spliced_within(file, &mut stack)
+    }
+
+    fn spliced_within(&self, file: &str, stack: &mut Vec<PathBuf>) -> Result<String, ShaderError> {
+        if stack.len() >= MAX_SPLICE_DEPTH {
+            return Err(ShaderError::NotCarried {
+                what: "shader splice nesting exceeds limit",
+                line: file.to_owned(),
+            });
+        }
         let path = self.find(file).ok_or_else(|| ShaderError::Missing {
             file: file.to_owned(),
             dirs: self.dirs.iter().map(|dir| dir.to_path_buf()).collect(),
         })?;
-        let mut source = String::new();
-        for line in read(&path)?.split_inclusive('\n') {
-            let piece = line
-                .trim()
-                .strip_prefix("//_")
-                .and_then(|mark| mark.strip_suffix('_'))
-                .filter(|name| name.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
-                .map(|name| format!("{}.glsl", name.to_ascii_lowercase()))
-                .filter(|piece| self.find(piece).is_some());
-            match piece {
-                Some(piece) => source.push_str(&line.replace(line.trim(), &self.spliced(&piece)?)),
-                None => source.push_str(line),
-            }
+        if stack.contains(&path) {
+            return Err(ShaderError::NotCarried {
+                what: "cyclic shader splice",
+                line: file.to_owned(),
+            });
         }
-        Ok(source)
+        stack.push(path.clone());
+        let result = (|| {
+            let mut source = String::new();
+            for line in read(&path)?.split_inclusive('\n') {
+                let piece = line
+                    .trim()
+                    .strip_prefix("//_")
+                    .and_then(|mark| mark.strip_suffix('_'))
+                    .filter(|name| name.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+                    .map(|name| format!("{}.glsl", name.to_ascii_lowercase()))
+                    .filter(|piece| self.find(piece).is_some());
+                match piece {
+                    Some(piece) => {
+                        let expanded = self.spliced_within(&piece, stack)?;
+                        source.push_str(&line.replace(line.trim(), &expanded));
+                    }
+                    None => source.push_str(line),
+                }
+            }
+            Ok(source)
+        })();
+        stack.pop();
+        result
     }
 
     fn vulkan(&self, program: &Program) -> Result<String, ShaderError> {
