@@ -113,8 +113,9 @@ fn choices(input: &DeriveInput) -> syn::Result<Tokens> {
     } else {
         quote! { #root::Shape::Value }
     };
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
-        impl #root::Described for #name {
+        impl #impl_generics #root::Described for #name #ty_generics #where_clause {
             fn shape() -> #root::Shape {
                 #shape
             }
@@ -170,11 +171,11 @@ fn description(attrs: &[Attribute]) -> String {
 }
 
 fn limit(attrs: &[Attribute], root: &Tokens) -> syn::Result<Tokens> {
-    let mut limit = quote! { #root::Limit::None };
+    let mut found = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("key")) {
         attr.parse_nested_meta(|meta| {
             let value: Expr = meta.value()?.parse()?;
-            limit = if meta.path.is_ident("range") {
+            let parsed = if meta.path.is_ident("range") {
                 quote! { #root::Limit::range(#value) }
             } else if meta.path.is_ident("items") {
                 quote! { #root::Limit::Items(#value as usize) }
@@ -183,22 +184,35 @@ fn limit(attrs: &[Attribute], root: &Tokens) -> syn::Result<Tokens> {
             } else {
                 return Err(meta.error("a key takes range, items or one_of"));
             };
+            if found.replace(parsed).is_some() {
+                return Err(meta.error("duplicate #[key] limit on the same field"));
+            }
             Ok(())
         })?;
     }
-    Ok(limit)
+    Ok(found.unwrap_or_else(|| quote! { #root::Limit::None }))
+}
+
+fn skip_serde_arg(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {
+    if meta.input.peek(syn::token::Paren) {
+        let content;
+        syn::parenthesized!(content in meta.input);
+        let _: Tokens = content.parse()?;
+    } else if let Ok(value) = meta.value() {
+        let _: Expr = value.parse()?;
+    }
+    Ok(())
 }
 
 fn serde_value(attrs: &[Attribute], name: &str) -> syn::Result<Option<String>> {
     let mut found = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident(name) {
+            if meta.path.is_ident(name) && !meta.input.peek(syn::token::Paren) {
                 let value: LitStr = meta.value()?.parse()?;
                 found = Some(value.value());
-            } else if let Ok(value) = meta.value() {
-                // Skip what another argument holds.
-                let _: Expr = value.parse()?;
+            } else {
+                skip_serde_arg(&meta)?;
             }
             Ok(())
         })?;
@@ -212,9 +226,8 @@ fn serde_flag(attrs: &[Attribute], name: &str) -> syn::Result<bool> {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident(name) {
                 found = true;
-            } else if let Ok(value) = meta.value() {
-                let _: Expr = value.parse()?;
             }
+            skip_serde_arg(&meta)?;
             Ok(())
         })?;
     }
@@ -225,10 +238,32 @@ fn renamed_as(ident: &str, rule: Option<&str>) -> String {
     let words = words_of(ident);
     match rule {
         Some("kebab-case") => words.join("-"),
+        Some("SCREAMING-KEBAB-CASE") => words.join("-").to_uppercase(),
         Some("snake_case") => words.join("_"),
-        Some("lowercase") => words.concat(),
         Some("SCREAMING_SNAKE_CASE") => words.join("_").to_uppercase(),
+        Some("lowercase") => words.concat(),
+        Some("UPPERCASE") => words.concat().to_uppercase(),
+        Some("PascalCase") => words.iter().map(|word| capitalize(word)).collect(),
+        Some("camelCase") => words
+            .iter()
+            .enumerate()
+            .map(|(index, word)| {
+                if index == 0 {
+                    word.clone()
+                } else {
+                    capitalize(word)
+                }
+            })
+            .collect(),
         _ => ident.to_owned(),
+    }
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 

@@ -21,7 +21,7 @@ pub struct Watcher {
     fd: OwnedFd,
     folders: Vec<Folder>,
     system: Vec<i32>,
-    linked: HashMap<i32, Vec<(OsString, String)>>,
+    linked: HashMap<i32, Vec<(usize, OsString, String)>>,
 }
 
 struct Folder {
@@ -79,20 +79,24 @@ impl Watcher {
         };
         for folder in folders {
             let watch = inotify::add_watch(&watcher.fd, *folder, FOLDER_CHANGES)?;
+            let index = watcher.folders.len();
             watcher.folders.push(Folder {
                 path: folder.to_path_buf(),
                 watch,
             });
-            watcher.follow_links_in(folder);
+            watcher.follow_links_in(index);
         }
         for folder in system
             .into_iter()
             .flat_map(|system| [system.to_owned(), system.join("locked")])
         {
             if folder.is_dir() {
-                watcher
-                    .system
-                    .push(inotify::add_watch(&watcher.fd, &folder, CHANGES)?);
+                match inotify::add_watch(&watcher.fd, &folder, CHANGES) {
+                    Ok(watch) => watcher.system.push(watch),
+                    Err(error) => {
+                        tracing::warn!("{} is not followed: {error}", folder.display());
+                    }
+                }
             }
         }
         Ok(watcher)
@@ -105,7 +109,12 @@ impl Watcher {
         let mut taken_away = Vec::new();
         let mut linked = Vec::new();
         let mut reader = inotify::Reader::new(&self.fd, &mut buffer);
-        while let Ok(event) = reader.next() {
+        loop {
+            let event = match reader.next() {
+                Ok(event) => event,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => break,
+            };
             let flags = event.events();
             if flags.contains(ReadFlags::QUEUE_OVERFLOW) {
                 written.every = true;
@@ -132,8 +141,8 @@ impl Watcher {
             {
                 written.names.extend(
                     (targets.iter())
-                        .filter(|(target, _)| target == name)
-                        .map(|(_, group)| group.clone()),
+                        .filter(|(_, target, _)| target == name)
+                        .map(|(_, _, group)| group.clone()),
                 );
             }
         }
@@ -144,7 +153,7 @@ impl Watcher {
         for (folder, name) in linked {
             if let Some(name) = name {
                 let file = self.folders[folder].path.join(name);
-                self.follow_link(&file);
+                self.follow_link(folder, &file);
             }
         }
         written
@@ -154,6 +163,7 @@ impl Watcher {
         let old_watch = self.folders[index].watch;
         // A folder moved away is still watched where it went.
         let _ = inotify::remove_watch(&self.fd, old_watch);
+        self.drop_links_matching(|folder_index, _| folder_index == index);
         self.linked.remove(&old_watch);
         let path = self.folders[index].path.clone();
         let watched = fs::create_dir_all(&path)
@@ -161,32 +171,28 @@ impl Watcher {
         match watched {
             Ok(watch) => {
                 self.folders[index].watch = watch;
-                self.follow_links_in(&path);
+                self.follow_links_in(index);
             }
             Err(error) => tracing::warn!("{} is no longer followed: {error}", path.display()),
         }
     }
 
-    fn follow_links_in(&mut self, folder: &Path) {
-        let Ok(entries) = fs::read_dir(folder) else {
+    fn follow_links_in(&mut self, folder_index: usize) {
+        let folder = self.folders[folder_index].path.clone();
+        let Ok(entries) = fs::read_dir(&folder) else {
             return;
         };
         for entry in entries.flatten() {
             if group_of(&entry.file_name()).is_some() {
-                self.follow_link(&entry.path());
+                self.follow_link(folder_index, &entry.path());
             }
         }
     }
 
-    /// Watches the folder of what the settings file `file` links to, if it
-    /// is a link, so that the target written in place of the file is seen.
-    fn follow_link(&mut self, file: &Path) {
-        let Some(group) = file.file_name().and_then(group_of) else {
-            return;
-        };
+    fn drop_links_matching(&mut self, mut predicate: impl FnMut(usize, &str) -> bool) {
         let mut dropped = Vec::new();
         for (&watch, targets) in &mut self.linked {
-            targets.retain(|(_, kept)| kept != group);
+            targets.retain(|(idx, _, kept)| !predicate(*idx, kept));
             if targets.is_empty() {
                 dropped.push(watch);
             }
@@ -199,6 +205,15 @@ impl Watcher {
                 let _ = inotify::remove_watch(&self.fd, watch);
             }
         }
+    }
+
+    /// Watches the folder of what the settings file `file` links to, if it
+    /// is a link, so that the target written in place of the file is seen.
+    fn follow_link(&mut self, folder_index: usize, file: &Path) {
+        let Some(group) = file.file_name().and_then(group_of) else {
+            return;
+        };
+        self.drop_links_matching(|idx, kept| idx == folder_index && kept == group);
         let is_link = fs::symlink_metadata(file).is_ok_and(|kept| kept.file_type().is_symlink());
         if !is_link {
             return;
@@ -215,7 +230,7 @@ impl Watcher {
             }
         };
         let targets = self.linked.entry(watch).or_default();
-        let followed = (name.to_owned(), group.to_owned());
+        let followed = (folder_index, name.to_owned(), group.to_owned());
         if !targets.contains(&followed) {
             targets.push(followed);
         }
@@ -233,3 +248,6 @@ impl AsFd for Watcher {
         self.fd.as_fd()
     }
 }
+
+#[cfg(test)]
+mod tests;
