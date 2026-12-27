@@ -509,4 +509,4 @@ pub(crate) fn refresh_period(output: &Output) -> Option<Duration> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

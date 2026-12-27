@@ -9,12 +9,7 @@ use std::{
 };
 
 use anyhow::Context;
-use calloop::{
-    EventLoop, Interest, LoopHandle, Mode, PostAction, channel,
-    generic::Generic,
-    ping,
-    timer::{TimeoutAction, Timer},
-};
+use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic, ping};
 use wayland_server::{Display, DisplayHandle, ListeningSocket, backend::ClientId};
 
 use super::{Shell, State, Waits, frame};
@@ -31,11 +26,10 @@ use crate::{
     idle::Idle,
     input_capture::InputCapture,
     keyboard::SuperTap,
-    night_light,
     outputs::{gamma::GammaControls, management::OutputManagement, power::PowerManagement},
     pointer::HotCorner,
     priority::Priority,
-    screen_time::{self, ScreenTime},
+    screen_time::ScreenTime,
     seat::{Seat, keyboard::XkbConfig, tablet::Tablets},
     session::{self, ShellActions},
     settings::Input,
@@ -321,7 +315,8 @@ impl State {
         crate::virtual_pointer::create_global(&self.display);
         crate::seat::virtual_keyboard::create_global(&self.display);
         self.start_outputs_and_watchers(config, system_bus)?;
-        self.install_periodic_timers()?;
+        self.count_screen_time();
+        self.follow_night_light();
         self.watch_memory_pressure();
         if config.fade_in {
             self.draw_curtain();
@@ -403,25 +398,6 @@ impl State {
         {
             self.follow_sensors(asked, &initial_orientation);
         }
-        Ok(())
-    }
-
-    fn install_periodic_timers(&self) -> anyhow::Result<()> {
-        self.loop_handle
-            .insert_source(
-                Timer::from_duration(screen_time::SAVE_EVERY),
-                |_, (), state| {
-                    state.keep_screen_time();
-                    TimeoutAction::ToDuration(screen_time::SAVE_EVERY)
-                },
-            )
-            .map_err(|error| anyhow::anyhow!("starting the screen time clock: {error}"))?;
-        self.loop_handle
-            .insert_source(Timer::immediate(), |_, (), state| {
-                state.follow_night_light();
-                TimeoutAction::ToDuration(night_light::EVERY)
-            })
-            .map_err(|error| anyhow::anyhow!("starting night light: {error}"))?;
         Ok(())
     }
 }

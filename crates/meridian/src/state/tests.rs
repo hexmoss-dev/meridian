@@ -20,7 +20,7 @@ fn headless_state_sized(size: (i32, i32)) -> (EventLoop<'static, State>, State, 
     (event_loop, state, output)
 }
 
-fn headless_state() -> (EventLoop<'static, State>, State, Output) {
+pub(crate) fn headless_state() -> (EventLoop<'static, State>, State, Output) {
     headless_state_sized((64, 48))
 }
 
