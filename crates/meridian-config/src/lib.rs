@@ -451,14 +451,27 @@ impl Store {
     }
 
     fn lock(&self, name: &str) -> Result<fs::File, Error> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
         fs::create_dir_all(&self.config).map_err(io_error(&self.config))?;
         let path = self.config.join(format!(".{name}.lock"));
         let file = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                    .bits()
+                    .cast_signed(),
+            )
             .open(&path)
             .map_err(io_error(&path))?;
+        if !file.metadata().map_err(io_error(&path))?.is_file() {
+            return Err(io_error(&path)(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "lock target is not a regular file",
+            )));
+        }
         file.lock().map_err(io_error(&path))?;
         Ok(file)
     }
