@@ -25,6 +25,36 @@ const MAX_WATCHED_PATHS: usize = 4096;
 
 static CACHE: OnceLock<Mutex<HashMap<String, Arc<IconTheme>>>> = OnceLock::new();
 static REVISION: AtomicU64 = AtomicU64::new(0);
+static EXTRA_BASES: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+
+/// Adds `folder` to the icon base directories searched after the user's
+/// `XDG_DATA_HOME/icons` and ahead of system `XDG_DATA_DIRS/icons`.
+pub fn register_base_dir(folder: &Path) {
+    let mut extra = EXTRA_BASES
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !extra.iter().any(|existing| existing == folder) {
+        extra.push(folder.to_path_buf());
+        drop(extra);
+        IconTheme::invalidate_cache();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn unregister_base_dir(folder: &Path) {
+    let mut extra = EXTRA_BASES
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let before = extra.len();
+    extra.retain(|existing| existing != folder);
+    let removed = extra.len() != before;
+    drop(extra);
+    if removed {
+        IconTheme::invalidate_cache();
+    }
+}
 
 /// A theme and all it inherits from, in the order icons are looked for.
 #[derive(Debug, Default)]
@@ -635,14 +665,19 @@ fn parse_index(text: &str) -> (Vec<Spec>, Vec<String>) {
 }
 
 fn base_directories() -> Vec<PathBuf> {
-    std::iter::once(meridian_dirs::home().join(".icons"))
-        .chain(
-            meridian_dirs::data_folders()
-                .into_iter()
-                .map(|folder| folder.join("icons")),
-        )
-        .chain(std::iter::once(PathBuf::from("/usr/share/pixmaps")))
-        .collect()
+    let extra = EXTRA_BASES
+        .get()
+        .map(|dirs| dirs.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        .unwrap_or_default();
+    let mut folders = vec![meridian_dirs::home().join(".icons")];
+    let mut data = meridian_dirs::data_folders().into_iter();
+    if let Some(home_data) = data.next() {
+        folders.push(home_data.join("icons"));
+    }
+    folders.extend(extra);
+    folders.extend(data.map(|folder| folder.join("icons")));
+    folders.push(PathBuf::from("/usr/share/pixmaps"));
+    folders
 }
 
 #[cfg(test)]

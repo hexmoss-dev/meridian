@@ -25,6 +25,7 @@ const LOCALE_DATA: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../data/locale-data.postcard"
 );
+const ICONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons");
 
 const ACCESSIBILITY_REGISTRY: &str =
     "/usr/share/dbus-1/accessibility-services/org.a11y.atspi.Registry.service";
@@ -232,12 +233,9 @@ impl SessionBuilder {
             configure(&config);
         }
         register_font();
+        meridian_icons::register_base_dir(Path::new(ICONS));
         write_font_config(&root.join("config"));
-        fs::create_dir_all(root.join("data/meridian")).expect("the session's directories");
-        std::os::unix::fs::symlink(WORDS, root.join("data/meridian/words"))
-            .expect("the word lists linked");
-        std::os::unix::fs::symlink(LOCALE_DATA, root.join("data/meridian/locale-data.postcard"))
-            .expect("the locale data linked");
+        link_session_data(root);
         activate_dconf(root);
         let session_bus = Bus::start(&root.join("session-bus"));
         // On before any app starts: one that finds it off may miss it
@@ -544,6 +542,17 @@ fn environment(
         environment.push(("MERIDIAN_PICTURE_LOADER", loader));
     }
     environment
+}
+
+fn link_session_data(root: &Path) {
+    fs::create_dir_all(root.join("data/meridian")).expect("the session's directories");
+    std::os::unix::fs::symlink(WORDS, root.join("data/meridian/words"))
+        .expect("the word lists linked");
+    std::os::unix::fs::symlink(LOCALE_DATA, root.join("data/meridian/locale-data.postcard"))
+        .expect("the locale data linked");
+    let actions = root.join("data/icons/hicolor/scalable");
+    fs::create_dir_all(&actions).expect("the session's icon directory");
+    std::os::unix::fs::symlink(ICONS, actions.join("actions")).expect("the own icons linked");
 }
 
 fn activate_dconf(root: &Path) {

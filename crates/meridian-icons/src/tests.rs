@@ -193,6 +193,7 @@ fn missing_spec_folder_watches_nearest_existing_ancestor() {
 
 #[test]
 fn invalidate_cache_advances_revision_and_watched_paths_deduplicate() {
+    let _guard = REVISION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let base = tempfile::tempdir().unwrap();
     let hicolor = base.path().join("hicolor");
     std::fs::create_dir_all(hicolor.join("scalable/apps")).unwrap();
@@ -572,4 +573,37 @@ fn in_folder_and_theme_loading_reject_path_traversal() {
     .unwrap();
     let child = IconTheme::load_in(vec![icons_base], "Child");
     assert_eq!(child.find("leaked", 16, 1), None);
+}
+
+static REVISION_LOCK: Mutex<()> = Mutex::new(());
+
+struct RegisteredBaseDir(PathBuf);
+
+impl RegisteredBaseDir {
+    fn new(path: &Path) -> Self {
+        register_base_dir(path);
+        Self(path.to_path_buf())
+    }
+}
+
+impl Drop for RegisteredBaseDir {
+    fn drop(&mut self) {
+        unregister_base_dir(&self.0);
+    }
+}
+
+#[test]
+fn register_base_dir_resolves_icons_and_invalidates_cache() {
+    let _guard = REVISION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let icon = dir.path().join("registered-test-icon-symbolic.svg");
+    std::fs::write(&icon, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+    let before = IconTheme::revision();
+    let _registered = RegisteredBaseDir::new(dir.path());
+    assert!(IconTheme::revision() > before);
+    let theme = IconTheme::cached("hicolor");
+    assert_eq!(
+        theme.find("registered-test-icon-symbolic", 16, 1),
+        Some(icon)
+    );
 }

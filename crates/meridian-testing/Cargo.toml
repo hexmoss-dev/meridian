@@ -14,6 +14,7 @@ meridian.workspace = true
 meridian-config.workspace = true
 meridian-desktop.workspace = true
 meridian-dmem.workspace = true
+meridian-icons.workspace = true
 meridian-loop.workspace = true
 meridian-text.workspace = true
 rustix = { workspace = true, features = ["fs", "pipe", "process"] }
