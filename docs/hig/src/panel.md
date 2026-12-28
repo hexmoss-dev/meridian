@@ -1,7 +1,7 @@
 # The panel
 
 The panel runs along the top of each display. It holds applets: the
-clock, the workspaces, the window in front, the tray, Search, the Control
+clock, the workspaces, the global menu, the tray, Search, the Control
 Center and anything else placed there. Each display has a layout of its own,
 in three lanes, start, middle and end, arranged on the Panel page in
 Settings, by dragging or from each applet's menu, so it can be arranged by
@@ -53,6 +53,22 @@ the middle of each lane leave for a button with three dots at the lane's
 inner end, whose card holds them as the panel would. Search, the Control
 Center, the privacy indicators and the workspaces always stay, and so does
 Record while a recording runs. Nothing on the panel becomes unreachable.
+
+## Global menu
+
+By default, the start lane carries the Global Menu applet beside Search and
+Workspace Dots. For an app that exports a menu bar, the applet shows the
+app's name in bold followed by its top-level menus in regular weight.
+Moving the pointer across sibling menus while one is open switches directly
+between them, and Left and Right arrow keys step across visible menus. The
+panel stays non-focusable so keyboard focus remains in the app window.
+
+When horizontal room runs low, trailing top-level menus move into an
+overflow button while the bold app name remains visible. If the focused
+window does not export a menu bar, the applet shows the bold app name with
+window actions (New Window and Quit). On an empty desktop, the applet shows
+nothing. Focused Window remains available in Settings as an optional
+standalone applet.
 
 ## What is on
 

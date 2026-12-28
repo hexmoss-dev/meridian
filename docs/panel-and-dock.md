@@ -58,6 +58,7 @@ default order, for the display shown, after asking. Applets' own settings stay.
 | Search | The magnifier that opens Search | |
 | Workspace Dots | A dot for each workspace (default) | |
 | Workspaces | The shown workspace's apps, with dots for the others | |
+| Global Menu | The focused app's name and top-level menus, with overflow and fallback window actions (default) | |
 | Focused Window | The focused window's icon and name | Icon on or off; the title, the app's name or nothing |
 | Clock | The time; opens the calendar | City, for another time zone |
 | Privacy Indicators | What records, films or shares the screen | |
