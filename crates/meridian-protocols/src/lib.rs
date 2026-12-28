@@ -10,6 +10,8 @@
     reason = "wayland-scanner's code needs the interfaces in scope, where an expect is never fulfilled"
 )]
 
+pub mod app_menu;
+
 /// `meridian_canvas_v1`: surfaces drawn by the compositor from a tree of nodes.
 pub mod canvas {
     #[cfg(feature = "client")]
