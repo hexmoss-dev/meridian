@@ -80,19 +80,6 @@ fn a_time_zone_found_by_typing() {
 }
 
 #[test]
-fn a_city_found_by_typing_is_kept_for_the_calendar() {
-    let (settings, _timedated) = with_timedated(true);
-    let (x, y) = settings.place(Role::Button, "Add City");
-    settings.click_to_open(x, y);
-    settings.session.compositor().type_text("kyiv");
-    settings.session.compositor().settle();
-    settings.keys(&["Return"]);
-    wait_until("Kyiv kept", || {
-        panel(&settings).world_clocks == ["Europe/Kyiv"]
-    });
-}
-
-#[test]
 fn the_time_set_by_hand_an_hour_on() {
     let (settings, timedated) = with_timedated(false);
     let now = jiff::ZonedDateTime::now();

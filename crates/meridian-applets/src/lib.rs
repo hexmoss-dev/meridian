@@ -216,7 +216,7 @@ pub struct BuiltIn {
     pub id: &'static str,
     pub icon: &'static str,
     pub places: &'static [Place],
-    /// Placed once at most, on one display: there is one of it to show.
+    /// Placed at most once per display.
     pub once: bool,
 }
 
@@ -255,7 +255,7 @@ pub const BUILT_INS: &[BuiltIn] = &[
         id: "clock",
         icon: "preferences-system-time-symbolic",
         places: &[Place::Panel],
-        once: false,
+        once: true,
     },
     BuiltIn {
         id: "privacy",
@@ -384,6 +384,11 @@ impl BuiltIn {
         BUILT_INS.iter().find(|built_in| built_in.id == id)
     }
 
+    /// Whether this applet can appear on only one display across the session.
+    pub fn single_display(&self) -> bool {
+        self.id == "tray"
+    }
+
     pub fn name(&self) -> String {
         match self.id {
             "search" => tr!("search"),
@@ -391,7 +396,7 @@ impl BuiltIn {
             "workspace-dots" => tr!("workspace-dots"),
             "global-menu" => tr!("global-menu"),
             "window" => tr!("focused-window"),
-            "clock" => tr!("clock"),
+            "clock" => tr!("notification-center"),
             "privacy" => tr!("privacy-indicators"),
             "tray" => tr!("tray"),
             "keyboard-layout" => tr!("keyboard-layout"),
@@ -423,7 +428,7 @@ impl BuiltIn {
             "workspace-dots" => tr!("a-dot-for-each-workspace-which"),
             "global-menu" => tr!("the-focused-apps-menu-bar"),
             "window" => tr!("the-focused-windows-app-and-its"),
-            "clock" => tr!("the-time-and-a-calendar-under"),
+            "clock" => tr!("the-time-and-notifications"),
             "privacy" => tr!("shows-while-apps-record-film-or"),
             "tray" => tr!("the-icons-apps-keep-running-in"),
             "keyboard-layout" => tr!("the-layout-in-use-while-there"),

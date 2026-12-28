@@ -129,16 +129,29 @@ fn resetting_them() {
 }
 
 #[test]
-fn adding_a_second_clock() {
+fn adding_a_second_space() {
     let settings = settings();
     add_to_center(&settings);
-    settings.click_within(&[ADDING], Role::Button, "Clock");
-    wait_until("a second clock", || {
+    settings.click_within(&[ADDING], Role::Button, "Space");
+    wait_until("a space", || holds(&layout(&settings), "space"));
+    add_to_center(&settings);
+    settings.click_within(&[ADDING], Role::Button, "Space");
+    wait_until("a second space", || {
         in_a_row(
             &layout(&settings),
-            &[("center", "privacy"), ("center", "clock#2")],
+            &[("center", "space"), ("center", "space#2")],
         )
     });
+}
+
+#[test]
+fn notification_center_is_not_added_twice() {
+    let settings = settings();
+    let before = layout(&settings);
+    add_to_center(&settings);
+    settings.click_within(&[ADDING], Role::Panel, "Notification Center");
+    settings.keys(&["Escape"]);
+    assert_eq!(layout(&settings), before);
 }
 
 #[test]

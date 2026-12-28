@@ -67,8 +67,6 @@ const PANEL_CLOCK: &[&str] = &[
     "clock-date",
     "clock-weekday",
     "clock-seconds",
-    "week-numbers",
-    "world-clocks",
 ];
 const BUTTON_LAYOUT: &str = "button-layout";
 /// Caps pattern count per `Settings.ReadAll` call to bound matching work on

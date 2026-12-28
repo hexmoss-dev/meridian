@@ -7,11 +7,11 @@
 
 mod actions;
 mod applets;
-mod calendar;
 mod clock;
 pub(crate) mod control_center;
 pub(crate) mod dots;
 mod look;
+mod notices;
 mod placement;
 mod privacy;
 mod switcher;
@@ -26,7 +26,7 @@ use meridian_applets::{Lane, Placement};
 use meridian_config::groups;
 use meridian_control::Layouts;
 use meridian_toolkit::{
-    Context, Sender, Subscription, Timer,
+    Context, Placed, Sender, Subscription, Timer,
     canvas::Color,
     style::Choices,
     subscription,
@@ -39,8 +39,8 @@ use self::{
         Choice,
         global_menu::{GlobalMenuEvent, GlobalMenuState},
     },
-    calendar::Calendar,
     control_center::Center,
+    notices::Notices,
     privacy::Privacy,
     tray::Tray,
 };
@@ -48,7 +48,7 @@ use crate::{
     Shell, config, monitor, now_playing,
     program::{self, Enabled},
     system_monitor,
-    wayland::{Change, ListenerId},
+    wayland::{Change, ListenerId, Rect},
 };
 
 pub struct Bar {
@@ -201,13 +201,20 @@ enum Message {
     MenuClosed,
     Chose(Choice),
     GlobalMenu(GlobalMenuEvent),
-    Turn(i32),
-    Today,
-    Choose(i32),
     Tray(tray::Event),
+    Notifications,
+    Notices(notices::NoticesEvent),
+    Card(CardPlace),
     Center(control_center::Event),
     Action(String, bool),
     BrightnessShown(f64),
+}
+
+#[derive(Clone)]
+enum CardPlace {
+    Button(String, &'static str, Placed),
+    Surface(Placed),
+    Body(Placed),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,7 +265,10 @@ struct Bars {
     looks: HashMap<String, now_playing::Look>,
     playback: now_playing::Playback<Message>,
     programs: HashMap<String, program::Applet<Message>>,
-    calendar: Calendar,
+    notices: Notices,
+    card_buttons: HashMap<(String, &'static str), Placed>,
+    card_surface: Option<Placed>,
+    card_placed: Option<Placed>,
     tray: Tray,
     center: Center,
     switcher: switcher::Switcher,
@@ -334,11 +344,10 @@ impl Bars {
         let changed = sender.clone();
         shell
             .notifications
-            .follow(move || changed.send(Message::Center(control_center::Event::Changed)));
+            .follow(move || changed.send(Message::Notifications));
         follow_availability(shell, &sender, local_probe);
         let playback =
             now_playing::Playback::new(&shell.media, &shell.display, &sender, Message::NowPlaying);
-        let calendar = Calendar::default();
         Self {
             sender,
             shell: Rc::clone(shell),
@@ -366,7 +375,10 @@ impl Bars {
             looks: HashMap::new(),
             playback,
             programs: HashMap::new(),
-            calendar,
+            notices: Notices::default(),
+            card_buttons: HashMap::new(),
+            card_surface: None,
+            card_placed: None,
             tray,
             center,
             switcher: switcher::Switcher::default(),
@@ -394,9 +406,6 @@ impl Bars {
                 ));
             }
         }
-        if self.calendar.past(&now) {
-            self.day_turned();
-        }
         self.now = Some(now);
     }
 
@@ -415,6 +424,10 @@ impl Bars {
         let Some(open) = self.open.take() else {
             return;
         };
+        self.card_surface = None;
+        self.card_placed = None;
+        self.shell.open_card.set(None);
+        self.shell.notifications.hide_banners(false);
         self.center_closed();
         if self.looks.contains_key(&open.instance) {
             self.playback.closed();
@@ -439,9 +452,82 @@ impl Bars {
         if self.center_open() {
             self.check_made();
             self.refresh_torch();
-            // Out of the card's way while it is open.
+        }
+        if self.notification_center_open() {
+            // Out of the Notification Center's way while it is open.
             self.shell.notifications.hide_banners(true);
         }
+    }
+
+    pub(super) fn notification_center_open(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| meridian_applets::kind(&open.instance) == "clock")
+    }
+
+    pub(super) fn open_notification_center(&mut self, output: Option<&str>) {
+        if let Some(spot) = self.applet_spot("clock", output)
+            && self.open.as_ref() != Some(&spot)
+        {
+            self.open(spot);
+        }
+    }
+
+    pub(super) fn applet_spot(&self, kind: &str, output: Option<&str>) -> Option<Spot> {
+        let on = |name: &str| output.is_none_or(|output| output == name);
+        self.outputs
+            .iter()
+            .filter(|shown| on(&shown.name))
+            .find_map(|output| {
+                self.placed.get(&output.name)?.iter().find_map(|placement| {
+                    (placement.kind() == kind).then(|| Spot {
+                        output: output.name.clone(),
+                        instance: placement.instance.clone(),
+                    })
+                })
+            })
+    }
+
+    fn card_place(&mut self, place: CardPlace) {
+        match place {
+            CardPlace::Button(output, kind, placed) => {
+                self.card_buttons.insert((output, kind), placed);
+            }
+            CardPlace::Surface(placed) => self.card_surface = Some(placed),
+            CardPlace::Body(placed) => self.card_placed = Some(placed),
+        }
+        self.tell_card_place();
+    }
+
+    fn tell_card_place(&self) {
+        let kind = if self.center_open() {
+            "control-center"
+        } else if self.notification_center_open() {
+            "clock"
+        } else {
+            return;
+        };
+        let Some((spot, surface, card)) = self
+            .open
+            .as_ref()
+            .zip(self.card_surface)
+            .zip(self.card_placed)
+            .map(|((spot, surface), card)| (spot, surface, card))
+        else {
+            return;
+        };
+        let Some(button) = self.card_buttons.get(&(spot.output.clone(), kind)) else {
+            return;
+        };
+        self.shell.open_card.set(Some((
+            spot.output.clone(),
+            Rect {
+                x: (button.x + surface.x + card.x) as i32,
+                y: (button.y + surface.y + card.y) as i32,
+                width: card.width as i32,
+                height: card.height as i32,
+            },
+        )));
     }
 
     fn now_playing(&mut self, event: now_playing::Event) {
@@ -529,7 +615,8 @@ impl Component for Bars {
             | Message::Room
             | Message::Quiet
             | Message::Recorded
-            | Message::Readings => {}
+            | Message::Readings
+            | Message::Notifications => {}
             Message::Settings => {
                 let panel = Self::panel();
                 for applet in self.programs.values() {
@@ -606,10 +693,9 @@ impl Component for Bars {
             Message::MenuClosed => self.menu_closed(),
             Message::Chose(choice) => self.chose(choice),
             Message::GlobalMenu(event) => self.global_menu_heard(event),
-            Message::Turn(months) => self.turn(months),
-            Message::Today => self.show_today(),
-            Message::Choose(index) => self.choose(index),
             Message::Tray(event) => self.tray_heard(event),
+            Message::Notices(event) => self.notices_heard(event),
+            Message::Card(place) => self.card_place(place),
             Message::Center(event) => {
                 let _ = self.center_heard(event);
             }

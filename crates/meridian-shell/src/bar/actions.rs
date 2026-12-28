@@ -10,6 +10,7 @@ use crate::{
 
 pub(super) const ACTIONS: &[&str] = &[
     "control-center",
+    "notification-center",
     "new-window",
     "quit-app",
     "settings",
@@ -54,6 +55,7 @@ impl Bars {
     pub(super) fn run_action(&mut self, name: &str, confirmed: bool) {
         match (name, confirmed) {
             ("control-center", _) => self.open_center(None),
+            ("notification-center", _) => self.open_notification_center(None),
             ("new-window", _) => {
                 if let Some(window) = self.focused() {
                     self.new_window(&window);

@@ -93,3 +93,20 @@ fn global_menu_is_default_in_start_lane_and_window_remains_available() {
         .collect();
     assert_eq!(start_lane, ["search", "workspace-dots", "global-menu"]);
 }
+
+#[test]
+fn clock_is_single_instance_per_display_notification_center_without_timezone_setting() {
+    let clock = BuiltIn::find("clock").expect("clock built-in");
+    assert!(clock.once);
+    assert!(!clock.single_display());
+    assert_eq!(clock.name(), "Notification Center");
+    assert_eq!(settings::built_in("clock"), []);
+
+    let tray = BuiltIn::find("tray").expect("tray built-in");
+    assert!(tray.once);
+    assert!(tray.single_display());
+
+    let center = BuiltIn::find("control-center").expect("control-center built-in");
+    assert!(center.once);
+    assert!(!center.single_display());
+}

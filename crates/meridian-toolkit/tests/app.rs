@@ -7275,7 +7275,7 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
         .object(PORTAL_PATH, SETTINGS_XML, |_| {
             let panel: HashMap<&str, OwnedVariant> = HashMap::from([
                 ("clock-seconds", value(true)),
-                ("world-clocks", value(vec![value("Europe/Kyiv")])),
+                ("clock-weekday", value(true)),
                 ("height", value(4000u32)),
             ]);
             Ok(Reply::with((HashMap::from([(
@@ -7298,7 +7298,7 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
         });
         let panel = settings.get::<meridian_config::groups::Panel>();
         assert!(panel.clock_seconds);
-        assert_eq!(panel.world_clocks, ["Europe/Kyiv"]);
+        assert!(panel.clock_weekday);
         // Past its limit, as a file's would be: left on its default.
         let defaults = meridian_config::groups::Panel::default();
         assert_eq!(panel.height, defaults.height);
@@ -7318,7 +7318,7 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
             &("org.hexmoss.meridian.panel", "clock-seconds", value(false)),
         );
         run_until("told the change", || {
-            app.with(|reader| !reader.panel.clock_seconds && reader.panel.world_clocks.len() == 1)
+            app.with(|reader| !reader.panel.clock_seconds && reader.panel.clock_weekday)
         });
         settings.change::<meridian_config::groups::Panel>(|panel| panel.clock_seconds = true);
         assert!(

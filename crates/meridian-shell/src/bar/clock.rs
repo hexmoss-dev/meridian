@@ -1,11 +1,26 @@
-//! The time, as the session's clock settings have it, in a city of its own
-//! where a clock is set to one.
+//! The local session time and Notification Center panel button.
 
+use meridian_config::groups;
+use meridian_locale::tr;
 use meridian_time::{Clock, Written, ZonedDateTime};
+use meridian_toolkit::{
+    Align, Keysym, Side, View, WidgetAccess, WidgetInput, WidgetLayout, label, row, symbol,
+};
 
-use super::Bars;
+use super::{
+    Bars, CardPlace, Message, Spot,
+    applets::{BarSurface, FONT, ICON, MENU_GAP},
+    control_center::CARD_MARGIN,
+};
+
+const BUTTON_SIDES: f32 = 12.0;
+const INDICATOR_SPACING: f32 = 6.0;
 
 impl Bars {
+    pub(super) fn twelve_hour() -> bool {
+        Self::panel().clock_format == groups::HourFormat::TwelveHour
+    }
+
     fn clock_time(at: &ZonedDateTime, dated: bool, twelve_hour: bool) -> String {
         let panel = Self::panel();
         let clock = if twelve_hour {
@@ -26,31 +41,59 @@ impl Bars {
         }
     }
 
-    pub(super) fn clock_text(&self, instance: &str) -> String {
-        self.clock_written(instance, true)
-    }
-
-    pub(super) fn clock_written(&self, instance: &str, dated: bool) -> String {
+    pub(super) fn clock_text(&self) -> String {
         let Some(now) = &self.now else {
             return String::new();
         };
-        let twelve_hour = Self::twelve_hour();
-        let zone = meridian_applets::settings::values(
-            &Self::panel(),
-            instance,
-            &meridian_applets::settings::built_in("clock"),
-        )
-        .into_iter()
-        .next()
-        .and_then(|(_, zone)| zone.as_str().map(str::to_owned))
-        .filter(|zone| !zone.is_empty());
-        let here = || Self::clock_time(now, dated, twelve_hour);
-        let Some(zone) = zone else {
-            return here();
-        };
-        let city = zone.rsplit('/').next().unwrap_or(&zone).replace('_', " ");
-        meridian_time::zone(&zone)
-            .map(|there| Self::clock_time(&now.with_time_zone(there), dated, twelve_hour))
-            .map_or_else(here, |time| format!("{city} {time}"))
+        Self::clock_time(now, true, Self::twelve_hour())
     }
+
+    pub(super) fn notification_center_view(
+        &self,
+        surface: BarSurface,
+        spot: &Spot,
+    ) -> View<Message> {
+        let mut content = Vec::new();
+        if Self::quiet() {
+            content.push(
+                symbol("notifications-disabled-symbolic", ICON).align(Align::Center, Align::Center),
+            );
+        }
+        content.push(label(self.clock_text()).font(FONT).into());
+        let output = spot.output.clone();
+        let button = self
+            .button(
+                surface,
+                spot,
+                row(content).spacing(INDICATOR_SPACING).into(),
+                BUTTON_SIDES,
+            )
+            .opens_menu()
+            .tooltip(tr!("notification-center"))
+            .on_placed(move |placed| {
+                Message::Card(CardPlace::Button(output.clone(), "clock", placed))
+            });
+        if self.open.as_ref() != Some(spot) {
+            return button;
+        }
+        button
+            .popover(Side::Bottom, self.notification_center_frame(&spot.output))
+            .popover_offset(0.0, MENU_GAP - CARD_MARGIN.top)
+            .on_popover_placed(|placed| Message::Card(CardPlace::Surface(placed)))
+            .on_popover_dismissed(Message::MenuClosed)
+    }
+
+    fn notification_center_frame(&self, output: &str) -> View<Message> {
+        self.card_frame(
+            output,
+            "clock",
+            self.notification_center_content(),
+            None,
+            notification_center_escape,
+        )
+    }
+}
+
+fn notification_center_escape(keystroke: &meridian_toolkit::Keystroke) -> Option<Message> {
+    (keystroke.pressed && keystroke.keysym == Keysym::Escape).then_some(Message::MenuClosed)
 }

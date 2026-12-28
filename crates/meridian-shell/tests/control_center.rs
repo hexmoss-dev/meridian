@@ -891,6 +891,7 @@ fn notify_replacing(session: &Session, replaces: u32) -> u32 {
 // the Control Center, then places in the card with every service there, and
 // on the page a tile or a button opens in its place.
 const STATUS: (i32, i32) = (930, 16);
+const NOTIFICATION_CENTER: (i32, i32) = (480, 16);
 const MENU: (i32, i32) = (576, 120);
 const MENU_COLOR: [u8; 3] = [0x2b, 0x32, 0x32];
 const ACCENT: [u8; 3] = [0x0F, 0x8B, 0x8D];
@@ -1253,10 +1254,43 @@ impl Center {
         self.session.compositor().settle();
     }
 
+    fn notification_center_pos(&self) -> (i32, i32) {
+        let width = self.session.compositor().outputs()[0].width;
+        let panel = self.session.config().get::<groups::Panel>();
+        let lane = panel
+            .layouts
+            .get("")
+            .and_then(|items| items.iter().find(|(_, id)| id == "clock"))
+            .map(|(lane, _)| lane.as_str());
+        match lane {
+            Some("end") => (width - 30, 16),
+            Some("start") => (30, 16),
+            _ => (width / 2, 16),
+        }
+    }
+
     fn open_menu(&self) {
         self.click(STATUS);
         wait_until("the menu to open", || self.menu_shown());
         self.session.compositor().settle();
+    }
+
+    fn open_notification_center(&self) {
+        self.click(self.notification_center_pos());
+        wait_until("the notification center to open", || {
+            card_edges_in(&self.screenshot()).is_some()
+        });
+        self.session.compositor().settle();
+    }
+
+    fn clear_all_pos(&self) -> (i32, i32) {
+        let (_, right) = self.card_edges();
+        (right - 52, CLEAR_ALL_Y)
+    }
+
+    fn listed_dismiss_pos(&self) -> (i32, i32) {
+        let (_, right) = self.card_edges();
+        (right - 36, LISTED_DISMISS_Y)
     }
 
     fn key(&self, keysym: &str) {
@@ -1291,12 +1325,16 @@ impl Center {
     }
 
     fn card_edges(&self) -> (i32, i32) {
-        let image = self.screenshot();
-        let inside: Vec<i32> = (0..i32::try_from(image.width).expect("a width"))
-            .filter(|&x| close_to(image.pixel(x, MENU.1), MENU_COLOR, 8))
-            .collect();
-        (inside[0], inside[inside.len() - 1])
+        card_edges_in(&self.screenshot()).expect("card edges")
     }
+}
+
+fn card_edges_in(image: &Image) -> Option<(i32, i32)> {
+    let inside: Vec<i32> = (0..i32::try_from(image.width).expect("a width"))
+        .filter(|&x| close_to(image.pixel(x, MENU.1), MENU_COLOR, 8))
+        .collect();
+    let (&first, &last) = inside.first().zip(inside.last())?;
+    (last - first >= 300).then_some((first, last))
 }
 
 #[track_caller]
@@ -2688,10 +2726,12 @@ fn a_long_network_name_leaves_the_menu_its_width() {
 #[test]
 fn notifications_with_long_buttons_leave_the_menu_its_width() {
     let center = Center::start();
-    center.open_menu();
+    center.open_notification_center();
     let edges = center.card_edges();
     center.key("Escape");
-    wait_until("the menu to close", || !center.menu_shown());
+    wait_until("the menu to close", || {
+        card_edges_in(&center.screenshot()).is_none()
+    });
     // Two from it, for the list to offer the one under the other by the
     // app's name.
     let app = "A Tester Whose Name Goes On Well Past Where Any Card Ends";
@@ -2711,7 +2751,7 @@ fn notifications_with_long_buttons_leave_the_menu_its_width() {
         false,
     );
     // Over its right end, wherever its left one is.
-    center.click(STATUS);
+    center.click(center.notification_center_pos());
     wait_until("the menu to open", || {
         center.shows((edges.1 - 8, MENU.1), MENU_COLOR)
     });
@@ -4404,13 +4444,12 @@ fn the_brightness_keys_step_it() {
     });
 }
 
-// A banner under the bar, and the notification listed in the Control
-// Center.
+// A banner under the bar, and the notification listed in Notification Center.
 const BANNER: (i32, i32) = (850, 140);
 const BANNER_CLICK: (i32, i32) = (850, 120);
 const BANNER_REPLY: (i32, i32) = (663, 141);
-const CLEAR_ALL: (i32, i32) = (892, 358);
-const LISTED_DISMISS: (i32, i32) = (908, 412);
+const CLEAR_ALL_Y: i32 = 70;
+const LISTED_DISMISS_Y: i32 = 115;
 const DISMISSED: &str = "Closed 2";
 
 impl Center {
@@ -4489,8 +4528,8 @@ fn a_banner_dragged_aside_goes_and_stays_listed() {
     assert!(center.banner_shown(), "a short drag threw the banner away");
     compositor.drag((640, BANNER.1), (950, BANNER.1));
     wait_until("the banner to go", || !center.banner_shown());
-    center.open_menu();
-    center.click(LISTED_DISMISS);
+    center.open_notification_center();
+    center.click(center.listed_dismiss_pos());
     notifier.wait_heard(DISMISSED);
 }
 
@@ -4498,9 +4537,10 @@ fn a_banner_dragged_aside_goes_and_stays_listed() {
 fn a_notification_dragged_aside_in_the_list_is_dismissed() {
     let center = Center::start_configured(quiet);
     let notifier = Notifier::send(&center.session, false);
-    center.open_menu();
+    center.open_notification_center();
+    let (left, right) = center.card_edges();
     let compositor = center.session.compositor();
-    compositor.drag((600, LISTED_DISMISS.1), (950, LISTED_DISMISS.1));
+    compositor.drag((left + 36, LISTED_DISMISS_Y), (right + 6, LISTED_DISMISS_Y));
     notifier.wait_heard(DISMISSED);
 }
 
@@ -4555,8 +4595,8 @@ fn a_link_s_button_opens_it_and_the_banner_goes_leaving_it_listed() {
     center.click(LINK_BUTTON);
     wait_opened(&opened, "https://example.org/page");
     wait_until("the banner to go", || !center.banner_shown());
-    center.open_menu();
-    center.click(LISTED_DISMISS);
+    center.open_notification_center();
+    center.click(center.listed_dismiss_pos());
     notifier.wait_heard(DISMISSED);
 }
 
@@ -4881,8 +4921,8 @@ fn do_not_disturb_keeps_it_to_the_list() {
     let notifier = Notifier::send(&center.session, false);
     center.session.compositor().settle();
     assert!(!center.banner_shown(), "a banner showed");
-    center.open_menu();
-    center.click(CLEAR_ALL);
+    center.open_notification_center();
+    center.click(center.clear_all_pos());
     notifier.wait_heard(DISMISSED);
 }
 
@@ -4902,15 +4942,23 @@ fn clear_all_closes_the_card_up_to_the_end() {
     wait_until("the notifications served", || {
         bus.has_owner(&connection, "org.freedesktop.Notifications")
     });
-    let notifier = Notifier::send(&session, false);
+    let first = Notifier::send_from(&session, "Alpha", false);
+    let second = Notifier::send_from(&session, "Beta", false);
     let compositor = session.compositor();
     bar_shown(compositor);
-    compositor.click(930, 16);
+    compositor.click(NOTIFICATION_CENTER.0, NOTIFICATION_CENTER.1);
+    let mut edges = None;
+    wait_until("the card edges", || {
+        edges = card_edges_in(&compositor.screenshot());
+        edges.is_some()
+    });
+    let (left, right) = edges.expect("card edges");
+    let mid = i32::midpoint(left, right);
     let card_bottom = || {
         let image = compositor.screenshot();
-        (0..1000)
+        (0..900)
             .rev()
-            .find(|&y| close_to(image.pixel(760, y), MENU_COLOR, 8))
+            .find(|&y| close_to(image.pixel(mid, y), MENU_COLOR, 8))
     };
     let mut last = None;
     wait_until("the card at rest", || {
@@ -4920,7 +4968,7 @@ fn clear_all_closes_the_card_up_to_the_end() {
     });
     let listed = last.expect("a card");
     // Clear All, beside the heading over the list.
-    compositor.click(892, 333);
+    compositor.click(right - 52, CLEAR_ALL_Y);
     let mut seen = Vec::new();
     wait_until("the card closed up", || {
         let now = card_bottom().expect("a card");
@@ -4938,7 +4986,8 @@ fn clear_all_closes_the_card_up_to_the_end() {
             .all(|pair| pair[0] != pair[1] || pair[0] == listed || pair[0] == closed),
         "the card stopped on its way up: {seen:?}"
     );
-    notifier.wait_heard(DISMISSED);
+    first.wait_heard(DISMISSED);
+    second.wait_heard(DISMISSED);
 }
 
 #[test]
@@ -4948,8 +4997,8 @@ fn clear_all_dismisses_every_one() {
         .into_iter()
         .map(|app| Notifier::send_from(&center.session, app, false))
         .collect();
-    center.open_menu();
-    center.click(CLEAR_ALL);
+    center.open_notification_center();
+    center.click(center.clear_all_pos());
     for notifier in &notifiers {
         notifier.wait_heard(DISMISSED);
     }
@@ -4960,8 +5009,8 @@ fn one_is_dismissed_from_the_list() {
     let center = Center::start();
     let notifier = Notifier::send(&center.session, true);
     wait_until("a banner", || center.banner_shown());
-    center.open_menu();
-    center.click(LISTED_DISMISS);
+    center.open_notification_center();
+    center.click(center.listed_dismiss_pos());
     notifier.wait_heard(DISMISSED);
 }
 
@@ -4970,11 +5019,11 @@ fn a_notification_s_dismiss_hovered_on_glass_lights_up_as_much_as_without() {
     let center = Center::start_configured(SessionBuilder::dark);
     let _notifier = Notifier::send(&center.session, true);
     wait_until("a banner", || center.banner_shown());
-    center.open_menu();
+    center.open_notification_center();
+    let (x, y) = center.listed_dismiss_pos();
     // Found by its color without glass.
     set_glass(&center, true);
     let compositor = center.session.compositor();
-    let (x, y) = LISTED_DISMISS;
     compositor.move_pointer(x, y + 60);
     compositor.settle();
     let before = center.screenshot();
@@ -5003,7 +5052,7 @@ fn a_notification_s_dismiss_hovered_on_glass_lights_up_as_much_as_without() {
     );
 }
 
-fn listed(count: usize, check: impl FnOnce(&Image, i32, i32)) {
+fn listed(count: usize, check: impl FnOnce(&Image, i32, i32, i32)) {
     let session = Session::builder()
         .system_bus()
         .dark()
@@ -5024,11 +5073,17 @@ fn listed(count: usize, check: impl FnOnce(&Image, i32, i32)) {
     let compositor = session.compositor();
     // Wherever the banners went, the notifications are listed.
     bar_shown(compositor);
-    compositor.click(930, 16);
-    let x = 760;
+    compositor.click(NOTIFICATION_CENTER.0, NOTIFICATION_CENTER.1);
+    let mut edges = None;
+    wait_until("the card edges", || {
+        edges = card_edges_in(&compositor.screenshot());
+        edges.is_some()
+    });
+    let (left, right) = edges.expect("card edges");
+    let x = i32::midpoint(left, right);
     let card_bottom = || {
         let image = compositor.screenshot();
-        (0..1000)
+        (0..900)
             .rev()
             .find(|&y| close_to(image.pixel(x, y), MENU_COLOR, 8))
     };
@@ -5046,7 +5101,7 @@ fn listed(count: usize, check: impl FnOnce(&Image, i32, i32)) {
         .rev()
         .find(|&y| !close_to(image.pixel(x, y), MENU_COLOR, 8))
         .expect("the notifications");
-    check(&image, bottom, list_bottom);
+    check(&image, left, bottom, list_bottom);
 }
 
 #[test]
@@ -5062,23 +5117,28 @@ fn notifications_are_listed_again_once_the_shell_starts_again() {
     let bus = session.session_bus();
     let connection = bus.connect();
     let served = || bus.has_owner(&connection, "org.freedesktop.Notifications");
-    let card_bottom = || {
-        let image = compositor.screenshot();
-        (0..1000)
-            .rev()
-            .find(|&y| close_to(image.pixel(760, y), MENU_COLOR, 8))
-    };
     let open_card = || {
         bar_shown(compositor);
-        compositor.click(930, 16);
-        wait_until("the card", || card_bottom().is_some());
+        compositor.click(NOTIFICATION_CENTER.0, NOTIFICATION_CENTER.1);
+        let mut edges = None;
+        wait_until("the card", || {
+            edges = card_edges_in(&compositor.screenshot());
+            edges.is_some()
+        });
+        let (left, right) = edges.expect("card edges");
+        let mid = i32::midpoint(left, right);
         compositor.settle();
-        card_bottom().expect("a card")
+        let image = compositor.screenshot();
+        (0..900)
+            .rev()
+            .find(|&y| close_to(image.pixel(mid, y), MENU_COLOR, 8))
+            .expect("a card")
     };
     let shell = session.client(session.command(SHELL));
     wait_until("the notifications served", served);
     let empty = open_card();
-    drop(Notifier::send(&session, false));
+    drop(Notifier::send_from(&session, "Alpha", false));
+    drop(Notifier::send_from(&session, "Beta", false));
     // Written down off the main loop, a moment after it came.
     let kept = session.directory().join("state/meridian/notifications");
     wait_until("the notification kept", || {
@@ -5098,17 +5158,17 @@ fn notifications_are_listed_again_once_the_shell_starts_again() {
 #[test]
 fn the_card_ends_right_under_the_notifications() {
     // The card's padding, less its rim.
-    listed(1, |_, bottom, list_bottom| {
+    listed(1, |_, _, bottom, list_bottom| {
         assert_eq!(bottom - list_bottom, 11);
     });
 }
 
 #[test]
 fn a_notification_cut_off_by_the_list_s_end_keeps_its_corners() {
-    listed(8, |image, _, list_bottom| {
+    listed(8, |image, card_left, _, list_bottom| {
         let middle = list_bottom - 14;
         // From inside the card, past its side.
-        let left = (MENU.0..760)
+        let left = (card_left + 8..card_left + 190)
             .find(|&x| !close_to(image.pixel(x, middle), MENU_COLOR, 8))
             .expect("the notification's side");
         // At the list's clipped bottom edge, the rounded corner clips the side
@@ -5125,15 +5185,24 @@ fn a_notification_cut_off_by_the_list_s_end_keeps_its_corners() {
 }
 
 #[test]
-fn the_banners_step_aside_for_the_control_center() {
+fn the_banners_step_aside_for_the_notification_center() {
     let center = Center::start();
     let _notifier = Notifier::send(&center.session, true);
-    wait_until("a banner", || center.banner_shown());
-    center.open_menu();
-    // The media tile, where the banner would be over it.
-    assert!(!center.banner_shown(), "the banner is over the menu");
-    center.click((300, 300));
-    wait_until("the banner to come back", || center.banner_shown());
+    let banner_layer = || {
+        center
+            .session
+            .compositor()
+            .layers()
+            .iter()
+            .any(|layer| layer.namespace == "notifications")
+    };
+    wait_until("a banner", || center.banner_shown() && banner_layer());
+    center.open_notification_center();
+    wait_until("the banner to step aside", || !banner_layer());
+    center.click((100, 300));
+    wait_until("the banner to come back", || {
+        banner_layer() && center.banner_shown()
+    });
 }
 
 impl Center {
@@ -5486,8 +5555,6 @@ fn the_lock_screen_is_signaled_when_notifications_change() {
 
 #[test]
 fn an_app_s_notifications_go_together_until_all_are_asked_for() {
-    // Under the newest of three from Tester, below one from Other.
-    const MORE: (i32, i32) = (757, 529);
     let session = Session::builder()
         .system_bus()
         .dark()
@@ -5505,17 +5572,25 @@ fn an_app_s_notifications_go_together_until_all_are_asked_for() {
     let _other = Notifier::send_from(&session, "Other", false);
     let compositor = session.compositor();
     bar_shown(compositor);
-    compositor.click(930, 16);
+    compositor.click(NOTIFICATION_CENTER.0, NOTIFICATION_CENTER.1);
+    let mut edges = None;
+    wait_until("the card edges", || {
+        edges = card_edges_in(&compositor.screenshot());
+        edges.is_some()
+    });
+    let (left, right) = edges.expect("card edges");
+    let mid = i32::midpoint(left, right);
     let card_bottom = || {
         let image = compositor.screenshot();
-        (0..1000)
+        (0..900)
             .rev()
-            .find(|&y| close_to(image.pixel(760, y), MENU_COLOR, 8))
+            .find(|&y| close_to(image.pixel(mid, y), MENU_COLOR, 8))
     };
     wait_until("the card", || card_bottom().is_some());
     compositor.settle();
     let grouped = card_bottom().expect("a card");
-    compositor.click(MORE.0, MORE.1);
+    // The "N more from Tester" pill sits at the foot of the list, above card padding.
+    compositor.click(mid, grouped - 24);
     wait_until("the rest of Tester's listed", || {
         card_bottom().is_some_and(|bottom| bottom > grouped + 20)
     });
@@ -5574,25 +5649,32 @@ fn the_dark_style_comes_on_for_its_hours_and_goes_as_they_end() {
 #[test]
 fn a_notification_dismissed_from_the_list_slides_aside_and_closes_up() {
     // Across the listed card, from the menu at its left.
-    const ROW: i32 = 402;
+    const ROW: i32 = 115;
     const BACKDROP: [u8; 3] = [0xD0, 0xD0, 0xD0];
     let center = Center::start_animated(0.25);
-    let notifier = Notifier::send(&center.session, true);
-    wait_until("a banner", || center.banner_shown());
-    center.open_menu();
+    let _first = Notifier::send_from(&center.session, "Alpha", false);
+    let second = Notifier::send_from(&center.session, "Beta", false);
+    center.open_notification_center();
     center.session.compositor().settle();
-    let left_edge =
-        |image: &Image| (MENU.0..700).find(|&x| !close_to(image.pixel(x, ROW), MENU_COLOR, 3));
+    let (left, right) = center.card_edges();
+    let mid = i32::midpoint(left, right);
+    let left_edge = |image: &Image| {
+        (left + 8..left + 140).find(|&x| !close_to(image.pixel(x, ROW), MENU_COLOR, 3))
+    };
     let listed = left_edge(&center.screenshot()).expect("the listed card");
-    center.click(LISTED_DISMISS);
+    let before_bottom = (0..600)
+        .rev()
+        .find(|&y| close_to(center.screenshot().pixel(mid, y), MENU_COLOR, 8))
+        .expect("card bottom");
+    center.click(center.listed_dismiss_pos());
     let mut aside = false;
     wait_until("the menu to close up over the card", || {
         let image = center.screenshot();
         aside |= left_edge(&image).is_some_and(|edge| edge > listed + 4);
-        close_to(image.pixel(760, ROW), BACKDROP, 3)
+        close_to(image.pixel(mid, before_bottom - 4), BACKDROP, 3)
     });
     assert!(aside, "the card went without moving");
-    notifier.wait_heard(DISMISSED);
+    second.wait_heard(DISMISSED);
 }
 
 #[test]
@@ -5984,27 +6066,27 @@ fn a_level_shown_over_a_song_takes_its_own_size() {
 }
 
 #[test]
-fn the_notifications_move_down_for_add_controls_rather_than_jump() {
-    let center = Center::started(&[], false, None, SIZE, |builder| {
-        quiet(builder.animated(0.25))
-    });
-    let _notifier = Notifier::send(&center.session, false);
+fn the_card_grows_for_add_controls_rather_than_jump() {
+    let center = Center::start_animated(0.25);
     center.open_menu();
-    // The top of what is listed, down the side Clear All is on.
-    let list_top = |center: &Center| {
+    // Down the card's right side, above the dock.
+    let bottom = |center: &Center| {
         let image = center.screenshot();
-        (340..760).find(|&y| !close_to(image.pixel(CLEAR_ALL.0, y), MENU_COLOR, 8))
+        (MENU.1..560)
+            .rev()
+            .find(|&y| close_to(image.pixel(900, y), MENU_COLOR, 12))
+            .expect("the card")
     };
-    let mut seen = vec![list_top(&center).expect("the list")];
+    let mut seen = vec![bottom(&center)];
     center.click(EDIT);
-    wait_until("the list moved down", || {
-        let top = list_top(&center).expect("the list");
-        seen.push(top);
-        top > seen[0] + 30 && seen[seen.len() - 2] == top
+    wait_until("the card grew down", || {
+        let now = bottom(&center);
+        seen.push(now);
+        now > seen[0] + 20 && seen[seen.len() - 2] == now
     });
     let last = seen[seen.len() - 1];
     assert!(
-        seen.iter().any(|&top| top > seen[0] + 5 && top < last - 5),
+        seen.iter().any(|&now| now > seen[0] + 5 && now < last - 5),
         "it jumped: {seen:?}"
     );
 }
@@ -6260,7 +6342,17 @@ fn plate_shown(image: &Image, height: i32) -> bool {
 #[test]
 fn the_dock_gives_way_only_while_the_card_reaches_it() {
     const HEIGHT: i32 = 800;
-    let center = Center::started(&[], false, None, (960, HEIGHT), quiet);
+    let center = Center::started(
+        &["org.freedesktop.NetworkManager"],
+        false,
+        None,
+        (960, HEIGHT),
+        |builder| {
+            quiet(builder).config::<groups::Panel>(|panel| {
+                panel.layouts = groups::Panel::laid_out(&[("end", "clock")]);
+            })
+        },
+    );
     let plate = |shown: bool, what: &str| {
         wait_until(what, || {
             center.session.compositor().settle();
@@ -6268,13 +6360,13 @@ fn the_dock_gives_way_only_while_the_card_reaches_it() {
         });
     };
     plate(true, "the dock out");
-    center.open_menu();
+    center.open_notification_center();
     center.session.compositor().settle();
     assert!(
         plate_shown(&center.screenshot(), HEIGHT),
         "the dock went from a card above it"
     );
-    let _sent: Vec<Notifier> = ["A", "B", "C", "D", "E", "F"]
+    let _sent: Vec<Notifier> = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
         .iter()
         .map(|app| Notifier::send_from(&center.session, app, false))
         .collect();
@@ -6286,18 +6378,29 @@ fn the_dock_gives_way_only_while_the_card_reaches_it() {
 #[test]
 fn a_press_where_the_dock_was_reaches_the_card() {
     const HEIGHT: i32 = 800;
-    let center = Center::started(&[], false, None, (960, HEIGHT), quiet);
-    let sent: Vec<Notifier> = ["A", "B", "C", "D", "E", "F"]
+    let center = Center::started(
+        &["org.freedesktop.NetworkManager"],
+        false,
+        None,
+        (960, HEIGHT),
+        |builder| {
+            quiet(builder).config::<groups::Panel>(|panel| {
+                panel.layouts = groups::Panel::laid_out(&[("end", "clock")]);
+            })
+        },
+    );
+    let sent: Vec<Notifier> = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
         .iter()
         .map(|app| Notifier::send_from(&center.session, app, false))
         .collect();
-    center.open_menu();
+    center.open_notification_center();
+    let (left, right) = center.card_edges();
     wait_until("the dock gone from under the card", || {
         center.session.compositor().settle();
         !plate_shown(&center.screenshot(), HEIGHT)
     });
     // In the list, on the plate's way.
-    center.click((600, HEIGHT - 60));
+    center.click((i32::midpoint(left, right), HEIGHT - 60));
     wait_until("a row told of the press", || {
         sent.iter()
             .any(|notifier| !notifier.heard.lock().expect("what it heard").is_empty())
@@ -6307,18 +6410,23 @@ fn a_press_where_the_dock_was_reaches_the_card() {
 #[test]
 fn the_notifications_scroll_at_the_foot_of_the_display() {
     let center = Center::started(&[], false, None, (960, 600), quiet);
-    let _sent: Vec<Notifier> = ["A", "B", "C", "D", "E", "F"]
+    let _sent: Vec<Notifier> = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
         .iter()
         .map(|app| Notifier::send_from(&center.session, app, false))
         .collect();
     // Under the card's foot, the room left at the display's, where its
     // shadow falls.
-    let under = (900, 592);
-    let desktop = center.screenshot().pixel(under.0, under.1);
-    center.open_menu();
-    assert!(center.shows((900, 575), MENU_COLOR), "the card short of it");
+    let desktop = center.screenshot();
+    center.open_notification_center();
+    let (_, right) = center.card_edges();
+    let under = (right - 44, 592);
+    let backdrop = desktop.pixel(under.0, under.1);
     assert!(
-        close_to(center.screenshot().pixel(under.0, under.1), desktop, 32),
+        center.shows((under.0, 575), MENU_COLOR),
+        "the card short of it"
+    );
+    assert!(
+        close_to(center.screenshot().pixel(under.0, under.1), backdrop, 32),
         "the card past the foot of the display"
     );
 }

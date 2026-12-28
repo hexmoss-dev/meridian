@@ -17,7 +17,7 @@ use super::{
     sound::volume_icon,
 };
 use crate::bar::{
-    Bars, Message, Spot,
+    Bars, CardPlace, Message, Spot,
     applets::{BarSurface, FONT, ICON, MENU_GAP},
     privacy::is_streamed,
 };
@@ -55,11 +55,6 @@ impl Bars {
         }
         indicators.extend(self.network_indicators());
         indicators.extend(self.bluetooth_indicator());
-        if Self::quiet() {
-            indicators.push(
-                symbol("notifications-disabled-symbolic", ICON).align(Align::Center, Align::Center),
-            );
-        }
         if let Some((level, silent)) = center.volume() {
             indicators
                 .push(symbol(volume_icon(level, silent), ICON).align(Align::Center, Align::Center));
@@ -94,14 +89,16 @@ impl Bars {
             )
             .opens_menu()
             .tooltip(tr!("control-center"))
-            .on_placed(move |placed| Message::Center(Event::ButtonPlaced(output.clone(), placed)));
+            .on_placed(move |placed| {
+                Message::Card(CardPlace::Button(output.clone(), "control-center", placed))
+            });
         if self.open.as_ref() != Some(spot) {
             return button;
         }
         button
             .popover(Side::Bottom, self.center_frame(style, &spot.output))
             .popover_offset(0.0, MENU_GAP - CARD_MARGIN.top)
-            .on_popover_placed(|placed| Message::Center(Event::SurfacePlaced(placed)))
+            .on_popover_placed(|placed| Message::Card(CardPlace::Surface(placed)))
             .on_popover_dismissed(Message::MenuClosed)
     }
 
@@ -109,41 +106,60 @@ impl Bars {
     /// of `output`, keeping the layer surface fixed height across pages;
     /// clicking outside the card closes it.
     fn center_frame(&self, style: &Style, output: &str) -> View<Message> {
-        let center = &self.center;
+        self.card_frame(
+            output,
+            "control-center",
+            self.pages_view(style),
+            Some(|x, y| Message::Center(Event::PressedAt(x, y))),
+            frame_escape,
+        )
+    }
+
+    pub(in crate::bar) fn card_frame(
+        &self,
+        output: &str,
+        kind: &'static str,
+        content: View<Message>,
+        on_press_within: Option<fn(f32, f32) -> Message>,
+        on_escape: fn(&meridian_toolkit::Keystroke) -> Option<Message>,
+    ) -> View<Message> {
         let bottom = self
             .outputs
             .iter()
             .find(|shown| shown.name == output)
             .map_or(0.0, |shown| shown.height as f32);
-        let under = center
-            .buttons
-            .get(output)
+        let under = self
+            .card_buttons
+            .get(&(output.to_owned(), kind))
             .map_or(0.0, |button| button.y + button.height)
             + MENU_GAP
             - CARD_MARGIN.top;
-        let inside = overlay![self.pages_view(style).margin(CARD_PADDING)]
+        let inside = overlay![content.margin(CARD_PADDING)]
             .radius(CARD_RADIUS)
             .clip()
             .animate(GLIDE);
         // As wide as it is whatever is on it, which is cut short.
         let width = self.card_across(output);
-        let card = overlay![inside]
+        let mut card = overlay![inside]
             .min_size(width, 0.0)
             .max_width(width)
             .radius(CARD_RADIUS)
             .part(Tier::Card)
             .animate(GLIDE)
-            .absorbs_presses()
-            .on_press_within(|x, y| Message::Center(Event::PressedAt(x, y)))
-            .on_placed(|placed| Message::Center(Event::CardPlaced(placed)))
+            .absorbs_presses();
+        if let Some(pressed) = on_press_within {
+            card = card.on_press_within(pressed);
+        }
+        let card = card
+            .on_placed(|placed| Message::Card(CardPlace::Body(placed)))
             .margin(CARD_MARGIN)
             .align(Align::Fill, Align::Start);
         overlay![card]
             .min_size(0.0, (bottom - under).max(0.0))
             .max_height((bottom - under).max(0.0))
             .focusable(false)
-            .on_press(Message::Center(Event::Close))
-            .on_key(frame_escape)
+            .on_press(Message::MenuClosed)
+            .on_key(on_escape)
             .into()
     }
 
@@ -162,7 +178,7 @@ impl Bars {
         self.card_inside() + CARD_PADDING.left + CARD_PADDING.right
     }
 
-    pub(super) fn card_inside(&self) -> f32 {
+    pub(in crate::bar) fn card_inside(&self) -> f32 {
         let across = self
             .open
             .as_ref()
@@ -186,9 +202,7 @@ impl Bars {
     fn page_view(&self, style: &Style, shown: Page) -> View<Message> {
         match shown {
             Page::Card => {
-                let mut parts = vec![self.top_row()];
-                parts.push(self.controls_view());
-                parts.extend(self.notices_view());
+                let parts = vec![self.top_row(), self.controls_view()];
                 column(parts).spacing(SPACING).into()
             }
             Page::Gallery => self.gallery_page(style),

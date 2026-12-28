@@ -8,7 +8,7 @@ use meridian_config::groups;
 use meridian_toolkit::{
     Align, Axis, Insets, Keysym, Paint, Sender, View, Widget, WidgetInput, WidgetLayout,
     WidgetLook, button, column, dialog, grid, label, list_row, overlay, paint, row, scroll,
-    search_entry, section, sections, switch, switch_row,
+    search_entry, sections, switch, switch_row,
 };
 
 use crate::{
@@ -25,20 +25,13 @@ const ZONES_HEIGHT: f32 = 400.0;
 /// A day in the calendar of the dialog setting the time.
 const DAY: f32 = 36.0;
 
-/// What a zone chosen is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum For {
-    TimeZone,
-    Clock,
-}
-
 #[derive(Clone)]
 pub enum Message {
     /// What timedated tells, none while it is not running.
     Timedated(Properties),
     Tick,
     Automatic(bool),
-    Zones(For),
+    Zones,
     Listed(Rc<[String]>),
     Search(String),
     Zone(String),
@@ -51,7 +44,7 @@ pub enum Message {
 }
 
 enum Open {
-    Zones { purpose: For, search: String },
+    Zones { search: String },
     Time(Chosen),
 }
 
@@ -123,27 +116,15 @@ impl DateTime {
     }
 
     fn chosen(&mut self, zone: &str) {
-        let Some(Open::Zones { purpose, .. }) = self.open.take() else {
+        if !matches!(self.open.take(), Some(Open::Zones { .. })) {
             return;
-        };
-        match purpose {
-            For::TimeZone => {
-                call(
-                    &self.sender,
-                    "SetTimezone",
-                    (zone.to_owned(), true),
-                    tr!("could-not-update-date-time"),
-                );
-            }
-            For::Clock => {
-                let zone = zone.to_owned();
-                config::change::<groups::Panel>(move |panel| {
-                    if !panel.world_clocks.contains(&zone) {
-                        panel.world_clocks.push(zone);
-                    }
-                });
-            }
         }
+        call(
+            &self.sender,
+            "SetTimezone",
+            (zone.to_owned(), true),
+            tr!("could-not-update-date-time"),
+        );
     }
 
     fn system_time_group(&self) -> View<Shown> {
@@ -214,7 +195,7 @@ impl DateTime {
         rows.push(
             list_row(tr!("time-zone"))
                 .subtitle(zone_label)
-                .on_press(Shown::DateTime(Message::Zones(For::TimeZone)))
+                .on_press(Shown::DateTime(Message::Zones))
                 .key("zone")
                 .into(),
         );
@@ -253,9 +234,8 @@ impl Page for DateTime {
                 (on, true),
                 tr!("could-not-update-date-time"),
             ),
-            &Message::Zones(purpose) => {
+            Message::Zones => {
                 self.open = Some(Open::Zones {
-                    purpose,
                     search: String::new(),
                 });
                 self.list_zones();
@@ -321,59 +301,19 @@ impl Page for DateTime {
     }
 
     fn view(&self, _: &Ui) -> View<Shown> {
-        let mut groups = vec![self.system_time_group(), clock_group()];
-        {
-            let clocks: Vec<View<Shown>> = config::get::<groups::Panel>()
-                .world_clocks
-                .into_iter()
-                .map(|zone| {
-                    let removed = zone.clone();
-                    list_row(describe_zone(&zone))
-                        .suffix(row_button(
-                            "list-remove-symbolic",
-                            &tr!("remove"),
-                            config::changing::<groups::Panel>(move |panel| {
-                                panel.world_clocks.retain(|kept| *kept != removed);
-                            }),
-                        ))
-                        .key(zone)
-                })
-                .map(Into::into)
-                .collect();
-            let add = row_button(
-                "list-add-symbolic",
-                &tr!("add-city"),
-                Shown::DateTime(Message::Zones(For::Clock)),
-            );
-            let content = (!clocks.is_empty()).then(|| meridian_toolkit::card_list(clocks));
-            groups.push(
-                section(tr!("world-clocks"))
-                    .description(tr!("cities-whose-time-the-calendar-shows"))
-                    .suffix(add)
-                    .contents(content)
-                    .key("clocks")
-                    .into(),
-            );
-        }
-        sections(groups).into()
+        sections([self.system_time_group(), clock_group()]).into()
     }
 
     fn dialog(&self, _: &Ui) -> Option<View<Shown>> {
         match self.open.as_ref()? {
-            Open::Zones { purpose, search } => {
-                let title = match purpose {
-                    For::TimeZone => tr!("time-zone"),
-                    For::Clock => tr!("add-city"),
-                };
-                Some(zones_dialog(
-                    title,
-                    self.zones.as_deref(),
-                    search,
-                    |text| Shown::DateTime(Message::Search(text)),
-                    |zone| Shown::DateTime(Message::Zone(zone)),
-                    Shown::DateTime(Message::Close),
-                ))
-            }
+            Open::Zones { search } => Some(zones_dialog(
+                tr!("time-zone"),
+                self.zones.as_deref(),
+                search,
+                |text| Shown::DateTime(Message::Search(text)),
+                |zone| Shown::DateTime(Message::Zone(zone)),
+                Shown::DateTime(Message::Close),
+            )),
             Open::Time(chosen) => Some(time_dialog(chosen)),
         }
     }
@@ -393,12 +333,6 @@ fn clock_group() -> View<Shown> {
                     (groups::HourFormat::TwentyFourHour, tr!("n-24-hour")),
                     (groups::HourFormat::TwelveHour, tr!("am-pm")),
                 ],
-            ),
-            config::switch::<groups::Panel>(
-                |panel| &mut panel.week_numbers,
-                "show-weekdate",
-                tr!("week-numbers-in-the-calendar"),
-                "",
             ),
             nav_row(
                 tr!("panel-clock"),
