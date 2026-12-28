@@ -113,10 +113,11 @@ impl Row {
     }
 
     fn open_popup(&mut self, key: String, popup: Popup) {
-        if let Some(applet) = self.programs.get_mut(instance_of(&key)) {
-            applet.opened(popup);
-        }
-        self.hold_for(key);
+        self.replace_menu(key, false, |row, key| {
+            if let Some(applet) = row.programs.get_mut(instance_of(key)) {
+                applet.opened(popup);
+            }
+        });
     }
 
     pub(super) fn program_closed(&mut self, key: &str) {

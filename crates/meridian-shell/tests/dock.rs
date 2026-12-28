@@ -1714,6 +1714,40 @@ fn icons_grown_go_back_to_rest_as_a_menu_opens() {
 }
 
 #[test]
+fn closing_a_window_whose_dock_menu_is_open_restores_magnification() {
+    let dock = Dock::start();
+    let (_alpha, alpha_win) = dock.open(ALPHA);
+    let (beta, beta_win) = dock.open(BETA);
+    dock.change_dock(|dock| dock.magnification = true);
+    dock.change_dock(|dock| dock.magnification_scale = 2.0);
+    dock.move_pointer(dock.width - 1, 0);
+    dock.settle();
+
+    let alpha_rest = dock.resting_icon(alpha_win.id);
+    let (beta_x, beta_y) = centre(dock.resting_icon(beta_win.id));
+    dock.session.compositor().right_click(beta_x, beta_y);
+    wait_until("Beta's menu to open", || dock.card_width() > 0);
+    dock.settle();
+
+    drop(beta);
+    wait_until("Beta's icon to disappear", || {
+        dock.session
+            .compositor()
+            .windows()
+            .into_iter()
+            .all(|win| win.id != beta_win.id)
+    });
+    dock.settle();
+
+    let (alpha_x, alpha_y) = centre(dock.resting_icon(alpha_win.id));
+    dock.move_pointer(alpha_x, alpha_y);
+    wait_until(
+        "Alpha's icon to magnify after Beta's menu anchor vanished",
+        || dock.icon_of(alpha_win.id).height > alpha_rest.height,
+    );
+}
+
+#[test]
 fn an_icon_grown_under_the_pointer_bounces_inside_the_dock() {
     let dock = Dock::start_with(Dock::builder().animated(1.0));
     let compositor = dock.session.compositor();
@@ -4374,6 +4408,118 @@ fn program_in_dock(shown: &str) -> (Dock, PathBuf) {
         fs::read_to_string(&events).is_ok_and(|events| !events.is_empty())
     });
     (dock, events)
+}
+
+const DOCK_NOTIFICATIONS_XML: &str = r#"<node><interface name="org.freedesktop.Notifications">
+  <method name="Notify">
+    <arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
+    <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
+    <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/>
+    <arg type="u" direction="out"/>
+  </method>
+  <signal name="ActionInvoked">
+    <arg type="u"/><arg type="s"/>
+  </signal>
+</interface></node>"#;
+
+fn write_dock_applet(dir: &std::path::Path, id: &str, name: &str, shown: &str) -> PathBuf {
+    fs::create_dir_all(dir).expect("applet folder");
+    fs::write(
+        dir.join("applet.ini"),
+        format!("[Applet]\nId={id}\nName={name}\nExec=run\nPlaces=dock;\n"),
+    )
+    .expect("manifest");
+    fs::write(dir.join("shown"), format!("{shown}\n")).expect("shown");
+    let run = dir.join("run");
+    fs::write(
+        &run,
+        "#!/bin/sh\ncat shown\nwhile read -r line; do echo \"$line\" >> events; done\n",
+    )
+    .expect("program");
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).expect("executable");
+    dir.join("events")
+}
+
+#[test]
+fn opening_a_dock_program_card_from_notification_closes_the_previous_card() {
+    let mut alpha_events = PathBuf::new();
+    let mut beta_events = PathBuf::new();
+    let mut notifications: Option<Service> = None;
+    let enabled = || groups::EnabledApplet {
+        source: "local".to_owned(),
+        commit: String::new(),
+    };
+    let dock = Dock::start_running(
+        Dock::builder()
+            .config::<groups::Dock>(|dock| {
+                dock.applets = list(&["someone/alpha", "someone/beta"]);
+            })
+            .config::<groups::Panel>(move |panel| {
+                panel.enabled_applets = BTreeMap::from([
+                    ("someone/alpha".to_owned(), enabled()),
+                    ("someone/beta".to_owned(), enabled()),
+                ]);
+            }),
+        |session| {
+            notifications = Some(
+                Service::builder("org.freedesktop.Notifications")
+                    .object(
+                        "/org/freedesktop/Notifications",
+                        DOCK_NOTIFICATIONS_XML,
+                        |_| Ok(Reply::with(42_u32)),
+                    )
+                    .start(session.session_bus().address()),
+            );
+            let root = session.directory().join("data/meridian/applets");
+            alpha_events = write_dock_applet(
+                &root.join("alpha"),
+                "someone/alpha",
+                "Alpha",
+                r#"{"icon": "emblem-ok-symbolic", "card": {"title": "Alpha", "widgets": []}}"#,
+            );
+            beta_events = write_dock_applet(
+                &root.join("beta"),
+                "someone/beta",
+                "Beta",
+                r#"{"icon": "emblem-default-symbolic", "card": {"title": "Beta", "widgets": []}, "notify": {"id": "wake", "summary": "Beta"}}"#,
+            );
+            session.command(SHELL)
+        },
+    );
+    let notifications = notifications.expect("notifications service");
+    let heard = |path: &PathBuf, line: &str| {
+        fs::read_to_string(path).is_ok_and(|events| events.contains(line))
+    };
+    wait_until("both dock applets running and beta notified", || {
+        heard(&alpha_events, "settings")
+            && heard(&beta_events, "settings")
+            && !notifications.calls_to("Notify").is_empty()
+    });
+    dock.settle();
+
+    let (left, _right) = dock.plate_ends();
+    let alpha_pos = (left + 30, dock.dock_centre().1);
+    dock.click(alpha_pos);
+    wait_until("Alpha's card to open", || {
+        heard(&alpha_events, "{\"event\":\"opened\"}")
+    });
+    dock.settle();
+
+    notifications.emit(
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+        "ActionInvoked",
+        &(42_u32, "default"),
+    );
+    wait_until("Beta's card to open from notification", || {
+        heard(&beta_events, "{\"event\":\"opened\"}")
+    });
+    dock.settle();
+    assert!(
+        heard(&alpha_events, "{\"event\":\"closed\"}"),
+        "replacing an open dock card with another popup must close the previous card; alpha saw: {:?}",
+        fs::read_to_string(&alpha_events)
+    );
 }
 
 #[test]

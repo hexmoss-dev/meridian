@@ -283,8 +283,7 @@ impl Row {
     }
 
     pub(super) fn open_grid(&mut self, key: &str) {
-        self.hold_for(key.to_owned());
-        self.grid_open = true;
+        self.replace_menu(key.to_owned(), true, |_, _| {});
     }
 
     pub(super) fn folder_grid(&self, item: &Item) -> Option<View<Message>> {
