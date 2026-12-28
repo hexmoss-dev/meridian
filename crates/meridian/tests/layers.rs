@@ -283,16 +283,28 @@ fn escape_closes_the_menu_of_a_panel_that_does_not_ask_for_keys() {
         .heard()
         .wait_for("the popup", |heard| *heard == Heard::PopupShown);
     session.settle();
-    let mark = victim.heard().mark();
+    let panel_mark = panel.heard().mark();
+    let victim_mark = victim.heard().mark();
+    session.key("Down", KeyAction::Tap);
+    panel
+        .heard()
+        .wait_since(panel_mark, "arrow key on panel menu", |heard| {
+            matches!(heard, Heard::Key { pressed: true, .. })
+        });
     session.key("Escape", KeyAction::Tap);
     wait_until(
         || session.screenshot().pixel(60, 80)[..3] != [0xF0, 0xF0, 0xF0],
         "the popup to close",
     );
-    let heard: Vec<Heard> = victim.heard().heard().into_iter().skip(mark).collect();
+    let heard: Vec<Heard> = victim
+        .heard()
+        .heard()
+        .into_iter()
+        .skip(victim_mark)
+        .collect();
     assert!(
         !heard.iter().any(|heard| matches!(heard, Heard::Key { .. })),
-        "the window heard the Escape: {heard:?}"
+        "the window heard menu keys: {heard:?}"
     );
     typed(&session, "a", &victim);
 }

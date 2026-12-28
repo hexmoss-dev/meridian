@@ -2619,6 +2619,24 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
                 }
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
                 client.hear(Heard::Key { code: key, pressed });
+                if pressed
+                    && (client.options.menu
+                        || client.options.layered.is_some_and(|layered| layered.menu))
+                    && client.xkb.as_ref().is_some_and(|xkb| {
+                        xkb.key_get_one_sym(xkb::Keycode::new(key + 8)) == xkb::Keysym::Escape
+                    })
+                {
+                    for window in &mut client.windows {
+                        if !window.closed
+                            && let Role::Popup { xdg, popup } = &window.role
+                        {
+                            popup.destroy();
+                            xdg.destroy();
+                            window.surface.destroy();
+                            window.closed = true;
+                        }
+                    }
+                }
                 if pressed && client.options.own_maximize {
                     client.press_own_maximize(handle);
                 }

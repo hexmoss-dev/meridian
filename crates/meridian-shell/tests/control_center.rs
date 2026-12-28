@@ -3614,12 +3614,35 @@ fn closing_the_card_ends_laying_out() {
     let center = Center::start();
     center.open_menu();
     center.click_and_settle(EDIT);
-    center.key("Escape");
+    center.click((100, 300));
     wait_until("the menu to close", || !center.menu_shown());
     center.open_menu();
     let dark = center.dark();
     center.click(DARK_STYLE);
     wait_until("the dark style switched", || center.dark() != dark);
+}
+
+#[test]
+fn escape_exits_edit_mode_before_closing_the_card() {
+    let center = Center::start();
+    center.open_menu();
+    center.click_and_settle(EDIT);
+    center.key("Escape");
+    center.session.compositor().settle();
+    assert!(
+        center.menu_shown(),
+        "first Escape in edit mode must exit edit mode while keeping Control Center open"
+    );
+    let dark = center.dark();
+    center.click(DARK_STYLE);
+    wait_until(
+        "the dark style switched after Escape exited edit mode",
+        || center.dark() != dark,
+    );
+    center.key("Escape");
+    wait_until("second Escape to close Control Center", || {
+        !center.menu_shown()
+    });
 }
 
 fn custom_tile(

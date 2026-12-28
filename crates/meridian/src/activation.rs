@@ -67,7 +67,7 @@ impl State {
         let keyboard = &self.seat.keyboard;
         let ours = |surface: &WlSurface| surface.id().same_client_as(&token.id());
         let since_entered = keyboard
-            .last_enter()
+            .last_focus_change()
             .is_none_or(|entered| serial.is_no_older_than(entered));
         let focused = keyboard.current_focus().is_some_and(ours);
         let pressed = self
@@ -103,7 +103,7 @@ impl State {
             .map(crate::window::Window::app_id)
             .unwrap_or_default();
         let newest = self.newest_press().map(|(serial, _)| serial);
-        let last_enter = self.seat.keyboard.last_enter();
+        let last_enter = self.seat.keyboard.last_focus_change();
         let tokens = &mut self.activation.given;
         let Some(at) = tokens.iter().rposition(|token| {
             token.for_input

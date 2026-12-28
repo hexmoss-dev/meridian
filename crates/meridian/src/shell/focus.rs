@@ -38,15 +38,23 @@ impl State {
     }
 
     pub(crate) fn update_keyboard_focus(&mut self) {
+        self.update_keyboard_focus_with(true);
+    }
+
+    pub(crate) fn update_keyboard_focus_after_menu(&mut self) {
+        self.update_keyboard_focus_with(false);
+    }
+
+    fn update_keyboard_focus_with(&mut self, record_focus_change: bool) {
         self.count_screen_time();
         self.release_hold();
         if self.locked() {
             let target = self.lock_focus();
-            self.set_keyboard_focus(target);
+            self.set_keyboard_focus_with(target, record_focus_change);
             return;
         }
         if let Some(menu) = self.menu_keyboard_focus() {
-            self.set_keyboard_focus(Some(menu));
+            self.set_keyboard_focus_with(Some(menu), record_focus_change);
             return;
         }
         let pressed = self.layer_focus.clone().filter(|layer| {
@@ -64,7 +72,7 @@ impl State {
                     .and_then(|id| self.shell.window(id))
                     .map(|window| window.wl_surface().clone())
             });
-        self.set_keyboard_focus(target);
+        self.set_keyboard_focus_with(target, record_focus_change);
     }
 
     /// The first in the focus order that is shown, on whichever display.

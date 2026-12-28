@@ -53,6 +53,7 @@ pub struct Keyboard {
     resources: Vec<WlKeyboard>,
     focus: Option<WlSurface>,
     last_enter: Option<Serial>,
+    focus_moved: Option<Serial>,
     last_press: Option<(Serial, WlSurface)>,
     held: Vec<Keycode>,
     forwarded: Vec<Keycode>,
@@ -83,6 +84,7 @@ impl Keyboard {
             resources: Vec::new(),
             focus: None,
             last_enter: None,
+            focus_moved: None,
             last_press: None,
             held: Vec::new(),
             forwarded: Vec::new(),
@@ -100,8 +102,15 @@ impl Keyboard {
         self.focus.as_ref()
     }
 
+    #[cfg(test)]
     pub fn last_enter(&self) -> Option<Serial> {
         self.last_enter
+    }
+
+    /// Serial of the latest explicit keyboard focus change, ignoring focus
+    /// restored to the active window when a grabbed menu popup closes.
+    pub fn last_focus_change(&self) -> Option<Serial> {
+        self.focus_moved
     }
 
     pub fn last_press(&self) -> Option<&(Serial, WlSurface)> {
@@ -409,7 +418,7 @@ impl Keyboard {
         }
     }
 
-    fn enter(&mut self, surface: &WlSurface, serial: Serial) {
+    fn enter(&mut self, surface: &WlSurface, serial: Serial, record_focus_change: bool) {
         let keys = self.entered_keys();
         let modifiers = self.source_modifiers();
         for keyboard in self.ready_keyboards_of(surface) {
@@ -418,6 +427,9 @@ impl Keyboard {
         }
         serials::note(surface, serial);
         self.last_enter = Some(serial);
+        if record_focus_change {
+            self.focus_moved = Some(serial);
+        }
     }
 
     fn leave(&self, surface: &WlSurface, serial: Serial) {
@@ -597,6 +609,14 @@ impl State {
     }
 
     pub(crate) fn set_keyboard_focus(&mut self, focus: Option<WlSurface>) {
+        self.set_keyboard_focus_with(focus, true);
+    }
+
+    pub(crate) fn set_keyboard_focus_with(
+        &mut self,
+        focus: Option<WlSurface>,
+        record_focus_change: bool,
+    ) {
         let keyboard = &mut self.seat.keyboard;
         if keyboard.focus == focus {
             return;
@@ -607,9 +627,12 @@ impl State {
             keyboard.leave(left, serial);
         }
         keyboard.last_enter = None;
+        if record_focus_change {
+            keyboard.focus_moved = None;
+        }
         keyboard.text_typed = false;
         if let Some(entered) = &focus {
-            keyboard.enter(entered, serial);
+            keyboard.enter(entered, serial, record_focus_change);
         }
         let focused = focus.clone();
         keyboard.focus = focus;
