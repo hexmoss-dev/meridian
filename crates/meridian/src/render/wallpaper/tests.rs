@@ -265,8 +265,8 @@ fn wallpaper_upsampled_cache_reuses_in_place_on_clarity_drag_and_expires_after_t
     assert!(h1.blur.same(&h0.blur));
     assert_eq!(upsampled_cache_len(&output), 2);
 
-    // Idle TTL expires upsampled and scratch textures past 30 s while
-    // keeping the base downsample pyramid resident.
+    // Idle TTL expires upsampled textures past 30 s while keeping the base
+    // downsample pyramid resident.
     let deadline = kept_until(&output).expect("ttl deadline");
     assert!(deadline >= t1 + UPSAMPLED_TTL);
     let_go_of_kept(&output, t3 + Duration::from_secs(10));
@@ -492,4 +492,47 @@ fn released_picture_keeps_painted_identity_and_preserves_drawn_on_change() {
         first_id
     );
     assert!(!uploaded.has_texture());
+}
+
+#[test]
+fn wallpaper_pyramid_serves_frost2_half_gaussian_and_frost3_quarter_kawase() {
+    let mut renderer = renderer::open_test_software();
+    let output = test_pyramid_output("TEST-PYRAMID-TIERS", (128, 96));
+    let uploaded = Uploaded::default();
+    let bounds = Rectangle::from_size((128, 96).into());
+    let wp = Wallpaper {
+        primary: [0.2, 0.4, 0.7, 1.0],
+        ..Wallpaper::default()
+    };
+    let _ = elements(&mut renderer, &uploaded, &output, &wp, None, bounds, None).expect("paint");
+    let t0 = Instant::now();
+
+    let frost2 = meridian_renderer::glass::thinned(2, 0.25, 1.75);
+    assert!(meridian_renderer::glass::is_half_gaussian(
+        frost2.0, frost2.1
+    ));
+    let bar_sample = sample_blur(&mut renderer, &output, frost2, t0)
+        .expect("frost 2 half gaussian")
+        .expect("sampled");
+    assert_eq!(bar_sample.blur.size(), (64, 48));
+
+    let frost3 = meridian_renderer::glass::thinned(3, 0.25, 1.75);
+    assert_eq!(frost3.0, 4);
+    let menu_sample = sample_blur(&mut renderer, &output, frost3, t0)
+        .expect("frost 3 kawase")
+        .expect("sampled");
+    assert_eq!(menu_sample.blur.size(), (32, 24));
+
+    // A spread right above FULL_RES_GAUSSIAN_MAX_SIGMA clamps above the
+    // half-res threshold instead of rounding down and failing validation.
+    let edge_sigma = meridian_renderer::glass::FULL_RES_GAUSSIAN_MAX_SIGMA + 0.01;
+    let edge_sample = sample_blur(
+        &mut renderer,
+        &output,
+        (0, edge_sigma),
+        t0 + Duration::from_millis(16),
+    )
+    .expect("edge half gaussian")
+    .expect("sampled");
+    assert_eq!(edge_sample.blur.size(), (64, 48));
 }

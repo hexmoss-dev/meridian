@@ -730,8 +730,12 @@ fn allocation_bounds(
     }
     let growing_w = prev_area.is_some_and(|prev| ctx.needed.size.w > prev.size.w);
     let growing_h = prev_area.is_some_and(|prev| ctx.needed.size.h > prev.size.h);
-    if allow_oversize && (ctx.resizing || growing_w || growing_h) {
-        let bounds = ctx.move_bounds.merge(ctx.whole).merge(ctx.needed);
+    if ctx.resizing || growing_w || growing_h {
+        let bounds = if allow_oversize {
+            ctx.move_bounds.merge(ctx.whole).merge(ctx.needed)
+        } else {
+            ctx.whole
+        };
         let w = if ctx.resizing || growing_w {
             bucket_axis(ctx.needed.size.w, bounds.size.w, RESIZE_BACKDROP_BUCKET)
         } else {

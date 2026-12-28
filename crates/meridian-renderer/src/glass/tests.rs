@@ -20,18 +20,32 @@ fn clearer_glass_is_halved_fewer_times_and_spreads_less() {
     assert!(near(thinned(3, 0.0, 1.0), (3, 1.0)));
     let mid_drop = CLEAREST * 0.5 * (0.42 + 0.58 * 0.5);
     let mid_bar_sigma = (GAUSSIAN_AT_ONE * 2f64.powf(3.0 - mid_drop - 1.0)) as f32;
-    let mid_card_sigma = (GAUSSIAN_AT_ONE * 2f64.powf(4.0 - mid_drop - 1.0)) as f32;
     assert!((3.2..=4.0).contains(&mid_bar_sigma));
-    assert!((6.0..=7.5).contains(&mid_card_sigma));
     assert!(near(thinned(3, 0.5, 1.0), (0, mid_bar_sigma)));
-    assert!(near(thinned(4, 0.5, 1.0), (0, mid_card_sigma)));
-    // At 2x scale, clarity = 0.25 and 0.5 stay on half-res Gaussian for frost = 3
-    // while Card (frost = 4) stays on Dual Kawase above the 14 px physical Gaussian cap.
+    // Card (frost = 4) at clarity = 0.5 has logical_halvings ~2.72 >= 2.4 so it stays on Dual Kawase.
+    assert_eq!(thinned(4, 0.5, 1.0).0, 3);
+    // At 1.75x and 2x scale, default clarity = 0.25 keeps frost = 3 on Dual Kawase
+    // (halvings = 4, quarter-res pyramid) while frost = 2 uses half-res Gaussian.
+    for scale in [1.75, 2.0] {
+        let menu_default = thinned(3, 0.25, scale);
+        assert_eq!(
+            menu_default.0, 4,
+            "frost=3 clarity=0.25 scale={scale}: expected Kawase halvings=4, got {menu_default:?}"
+        );
+        let pill_default = thinned(2, 0.25, scale);
+        assert!(
+            is_half_gaussian(pill_default.0, pill_default.1),
+            "frost=2 clarity=0.25 scale={scale}: expected HalfGaussian, got {pill_default:?}"
+        );
+    }
+    assert!(!is_half_gaussian(
+        thinned(2, 0.25, 1.0).0,
+        thinned(2, 0.25, 1.0).1
+    ));
     assert!(near(thinned(3, 0.5, 2.0), (0, mid_bar_sigma * 2.0)));
-    assert_eq!(thinned(3, 0.25, 2.0).0, 0);
     assert!(is_half_gaussian(
-        thinned(3, 0.25, 2.0).0,
-        thinned(3, 0.25, 2.0).1
+        thinned(3, 0.5, 2.0).0,
+        thinned(3, 0.5, 2.0).1
     ));
     assert_eq!(thinned(4, 0.5, 2.0).0, 4);
     // At clarity = 1.0, both frost = 3 and frost = 4 reach crystal Gaussian
@@ -139,10 +153,11 @@ fn an_output_too_small_to_even_takes_all_of_it() {
 #[test]
 fn blur_unit_locks_half_gaussian_and_pyramid_boundaries() {
     assert_eq!(blur_unit(0, 0.0), 1);
-    assert_eq!(blur_unit(0, 3.5), 1);
-    assert_eq!(blur_unit(0, 4.0), 1);
+    assert_eq!(blur_unit(0, 2.5), 1);
+    assert_eq!(blur_unit(0, 3.0), 1);
+    assert_eq!(blur_unit(0, 3.5), 2);
     assert_eq!(blur_unit(0, 6.2), 2);
-    assert_eq!(blur_unit(0, 12.0), 2);
+    assert_eq!(blur_unit(0, 8.0), 2);
     assert_eq!(blur_unit(1, 1.0), 2);
     assert_eq!(blur_unit(3, 0.7), 8);
     assert_eq!(blur_unit(4, 0.72), 16);

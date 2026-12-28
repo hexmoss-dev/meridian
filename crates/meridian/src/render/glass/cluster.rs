@@ -530,12 +530,13 @@ fn merge_key_chunk(
     prepared: &[Prepared],
     elements: &[OutputElement],
     behind_window: bool,
+    app: bool,
 ) -> Vec<Vec<usize>> {
     let mut groups: Vec<(Vec<usize>, Rectangle<i32, Physical>)> = chunk
         .iter()
         .filter_map(|&idx| Some((vec![idx], prepared[idx].needed?)))
         .collect();
-    let allow_wide = behind_window && groups.len() >= 3;
+    let allow_wide = behind_window && app && groups.len() >= 3;
     let mut combined = Vec::new();
     while let Some((i, j)) = best_merge_pair(
         &groups,
@@ -634,7 +635,13 @@ pub(super) fn build_clusters(
     for (key, bucket) in keyed {
         let behind_window = matches!(key.scope, ClusterScope::BehindWindow);
         for chunk in bucket.chunks(MAX_CLUSTER_CANDIDATES) {
-            index_groups.extend(merge_key_chunk(chunk, &prepared, elements, behind_window));
+            index_groups.extend(merge_key_chunk(
+                chunk,
+                &prepared,
+                elements,
+                behind_window,
+                key.app,
+            ));
         }
     }
     let mut slots: Vec<Option<Prepared>> = prepared.into_iter().map(Some).collect();

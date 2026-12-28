@@ -82,6 +82,59 @@ fn interactive_resize_glass_backdrop_reuses_bucketed_texture() {
 }
 
 #[test]
+fn growing_shell_card_backdrop_buckets_to_128_within_output() {
+    let mut renderer = renderer::open_test_software();
+    let output = Rectangle::from_size((2880, 1800).into());
+    let blur = thinned(2, 0.25, 1.75);
+    let now = Instant::now();
+    let mut panes = Panes::default();
+    let key = Id::new();
+
+    let mut allocs = 0usize;
+    let mut last_id = None;
+    for height in [120, 140, 160, 180, 200, 220, 240, 250] {
+        let needed = Rectangle::new((900, 160).into(), (1080, height).into());
+        panes
+            .fit_in(
+                &mut renderer,
+                key,
+                FitContext {
+                    needed,
+                    whole: output,
+                    move_bounds: output,
+                    blur,
+                    fourcc: DrmFourcc::Abgr8888,
+                    allow_oversize: false,
+                    intra_window: false,
+                    stretched: false,
+                    resizing: false,
+                    last_within: None,
+                    min_backdrop: None,
+                    now,
+                },
+            )
+            .expect("fit growing shell card");
+        let id = panes.surfaces[&key].id;
+        if last_id.replace(id) != Some(id) {
+            allocs += 1;
+        }
+    }
+    let area = panes.surfaces[&key].backdrop.area;
+    assert_eq!(
+        allocs, 2,
+        "growing shell card height 120..=250 must allocate once initially and once on 128 px bucket, got {allocs}"
+    );
+    assert_eq!(
+        area.size.h, 256,
+        "bucketed shell card height should quantize to 128 px step, got {area:?}"
+    );
+    assert!(
+        output.contains_rect(area),
+        "growing shell card backdrop must remain contained within output: {area:?}"
+    );
+}
+
+#[test]
 fn active_resize_quantizes_to_128_and_holds_shrink_after_grace() {
     let mut renderer = renderer::open_test_software();
     let output = Rectangle::from_size((2880, 1800).into());
