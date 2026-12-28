@@ -976,8 +976,8 @@ impl Shots {
 
     fn pill_columns(&self) -> Vec<i32> {
         let image = self.screenshot();
-        let middle = i32::try_from(image.width).expect("a width") / 2;
-        (middle..middle + 160)
+        let width = i32::try_from(image.width).expect("a width");
+        (0..width)
             .filter(|&x| {
                 let [r, g, b] = image.pixel(x, 16);
                 r > 0xB0 && g > 0x70 && g < r && b < 0x40
@@ -1328,7 +1328,9 @@ exit 1
     wait_until("partial recording removed", || {
         fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none())
     });
-    assert_eq!(shots.pill_columns(), [] as [i32; 0]);
+    wait_until("recording indicator cleared", || {
+        shots.pill_columns().is_empty()
+    });
 }
 
 #[test]

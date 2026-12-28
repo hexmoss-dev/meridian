@@ -203,6 +203,76 @@ pub fn take_off_everywhere(panel: &mut Panel, dock: &mut Dock, kind_of: &str) ->
     taken
 }
 
+const STATUS_APPLETS: &[&str] = &["network", "bluetooth", "volume", "battery"];
+
+fn normalize_clock_placements(
+    placements: &mut Vec<(String, String)>,
+    removed_clocks: &mut Vec<String>,
+) -> bool {
+    let mut changed = false;
+    let mut kept_clock = placements.iter().any(|(_, instance)| instance == "clock");
+    placements.retain_mut(|(_, instance)| {
+        if kind(instance) != "clock" || instance == "clock" {
+            return true;
+        }
+        removed_clocks.push(instance.clone());
+        changed = true;
+        if !kept_clock {
+            "clock".clone_into(instance);
+            kept_clock = true;
+            return true;
+        }
+        false
+    });
+    changed
+}
+
+/// Splices the standalone status applets ahead of `"control-center"` on saved
+/// custom layouts that do not yet carry any of them, normalizes a sole
+/// numbered clock instance (`"clock#2"`) to `"clock"`, removes extra clock
+/// duplicates, and clears stale `"timezone"` settings. Runs once per
+/// configuration via [`Panel::status_applets_placed`].
+pub fn migrate_status_applets(panel: &mut Panel) -> bool {
+    if panel.status_applets_placed {
+        return false;
+    }
+    let mut changed = false;
+    let mut removed_clocks = Vec::new();
+    for placements in panel.layouts.values_mut() {
+        changed |= normalize_clock_placements(placements, &mut removed_clocks);
+        let has_status = placements
+            .iter()
+            .any(|(_, instance)| STATUS_APPLETS.contains(&kind(instance)));
+        if !has_status
+            && let Some(at) = placements
+                .iter()
+                .position(|(_, instance)| kind(instance) == "control-center")
+        {
+            let lane = placements[at].0.clone();
+            let spliced = STATUS_APPLETS
+                .iter()
+                .map(|&id| (lane.clone(), id.to_owned()));
+            placements.splice(at..at, spliced);
+            changed = true;
+        }
+    }
+    for instance in removed_clocks {
+        panel.applet_settings.remove(&instance);
+    }
+    if let Some(clock_settings) = panel.applet_settings.get_mut("clock")
+        && clock_settings.remove("timezone").is_some()
+    {
+        changed = true;
+        if clock_settings.is_empty() {
+            panel.applet_settings.remove("clock");
+        }
+    }
+    if changed {
+        panel.status_applets_placed = true;
+    }
+    changed
+}
+
 /// Where an applet can be placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -282,8 +352,32 @@ pub const BUILT_INS: &[BuiltIn] = &[
         once: true,
     },
     BuiltIn {
+        id: "network",
+        icon: "network-wireless-symbolic",
+        places: &[Place::Panel],
+        once: true,
+    },
+    BuiltIn {
+        id: "bluetooth",
+        icon: "bluetooth-symbolic",
+        places: &[Place::Panel],
+        once: true,
+    },
+    BuiltIn {
+        id: "volume",
+        icon: "audio-volume-high-symbolic",
+        places: &[Place::Panel],
+        once: true,
+    },
+    BuiltIn {
+        id: "battery",
+        icon: "battery-good-symbolic",
+        places: &[Place::Panel],
+        once: true,
+    },
+    BuiltIn {
         id: "control-center",
-        icon: "emblem-system-symbolic",
+        icon: "control-center-symbolic",
         places: &[Place::Panel],
         once: true,
     },
@@ -401,6 +495,10 @@ impl BuiltIn {
             "tray" => tr!("tray"),
             "keyboard-layout" => tr!("keyboard-layout"),
             "on-screen-keyboard" => tr!("on-screen-keyboard"),
+            "network" => tr!("network"),
+            "bluetooth" => tr!("bluetooth"),
+            "volume" => tr!("volume"),
+            "battery" => tr!("battery"),
             "control-center" => tr!("control-center"),
             "system-monitor" => tr!("system-monitor"),
             "now-playing" => tr!("now-playing"),
@@ -433,6 +531,10 @@ impl BuiltIn {
             "tray" => tr!("the-icons-apps-keep-running-in"),
             "keyboard-layout" => tr!("the-layout-in-use-while-there"),
             "on-screen-keyboard" => tr!("brings-the-on-screen-keyboard-up"),
+            "network" => tr!("wi-fi-wired-and-mobile"),
+            "bluetooth" => tr!("bluetooth-power-and-paired-devices"),
+            "volume" => tr!("sound-volume-output-devices-and-apps"),
+            "battery" => tr!("battery-charge-and-power-mode"),
             "control-center" => tr!("quick-settings-sound-brightness-and-power"),
             "system-monitor" => tr!("how-busy-the-processor-memory-and"),
             "now-playing" => tr!("the-song-playing-with-its-cover"),

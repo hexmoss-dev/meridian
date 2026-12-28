@@ -109,4 +109,160 @@ fn clock_is_single_instance_per_display_notification_center_without_timezone_set
     let center = BuiltIn::find("control-center").expect("control-center built-in");
     assert!(center.once);
     assert!(!center.single_display());
+    assert_eq!(center.icon, "control-center-symbolic");
+
+    for id in ["network", "bluetooth", "volume", "battery"] {
+        let built_in = BuiltIn::find(id).expect("status built-in");
+        assert!(built_in.once, "{id} should be once per display");
+        assert!(!built_in.single_display(), "{id} must show on all displays");
+    }
+}
+
+#[test]
+fn status_applet_migration_splices_once_and_drops_secondary_clocks() {
+    // Untouched default layout already carries the status applets.
+    let mut default_panel = Panel::default();
+    assert!(!migrate_status_applets(&mut default_panel));
+    assert!(!default_panel.status_applets_placed);
+
+    // Pre-0.10.0 custom layout with control-center and a secondary clock.
+    let mut panel = Panel {
+        layouts: BTreeMap::from([
+            (
+                EVERY_DISPLAY.to_owned(),
+                vec![
+                    ("start".to_owned(), "search".to_owned()),
+                    ("center".to_owned(), "clock".to_owned()),
+                    ("center".to_owned(), "clock#2".to_owned()),
+                    ("end".to_owned(), "tray".to_owned()),
+                    ("end".to_owned(), "control-center".to_owned()),
+                ],
+            ),
+            (
+                "DP-1".to_owned(),
+                vec![
+                    ("start".to_owned(), "control-center".to_owned()),
+                    ("end".to_owned(), "clock".to_owned()),
+                ],
+            ),
+        ]),
+        ..Panel::default()
+    };
+    settings::set(
+        &mut panel,
+        "clock#2",
+        "timezone",
+        &settings::AppletValue::Text("Asia/Tokyo".to_owned()),
+    );
+
+    assert!(migrate_status_applets(&mut panel));
+    assert!(panel.status_applets_placed);
+    assert!(!panel.applet_settings.contains_key("clock#2"));
+    assert_eq!(
+        layout(&panel, EVERY_DISPLAY),
+        [
+            Placement::new(Lane::Start, "search"),
+            Placement::new(Lane::Center, "clock"),
+            Placement::new(Lane::End, "tray"),
+            Placement::new(Lane::End, "network"),
+            Placement::new(Lane::End, "bluetooth"),
+            Placement::new(Lane::End, "volume"),
+            Placement::new(Lane::End, "battery"),
+            Placement::new(Lane::End, "control-center"),
+        ]
+    );
+    assert_eq!(
+        layout(&panel, "DP-1"),
+        [
+            Placement::new(Lane::Start, "network"),
+            Placement::new(Lane::Start, "bluetooth"),
+            Placement::new(Lane::Start, "volume"),
+            Placement::new(Lane::Start, "battery"),
+            Placement::new(Lane::Start, "control-center"),
+            Placement::new(Lane::End, "clock"),
+        ]
+    );
+
+    // Removing the status applets after migration must not re-add them.
+    set_layout(
+        &mut panel,
+        EVERY_DISPLAY,
+        &[Placement::new(Lane::End, "control-center")],
+    );
+    assert!(!migrate_status_applets(&mut panel));
+    assert_eq!(
+        layout(&panel, EVERY_DISPLAY),
+        [Placement::new(Lane::End, "control-center")]
+    );
+
+    // A custom layout already carrying one status applet is not spliced.
+    let mut partial = Panel {
+        layouts: Panel::laid_out(&[("end", "volume"), ("end", "control-center")]),
+        ..Panel::default()
+    };
+    assert!(!migrate_status_applets(&mut partial));
+    assert_eq!(
+        layout(&partial, EVERY_DISPLAY),
+        [
+            Placement::new(Lane::End, "volume"),
+            Placement::new(Lane::End, "control-center"),
+        ]
+    );
+}
+
+#[test]
+fn status_applet_migration_normalizes_sole_numbered_clock_and_clears_timezone() {
+    let mut panel = Panel {
+        layouts: BTreeMap::from([
+            (
+                EVERY_DISPLAY.to_owned(),
+                vec![
+                    ("center".to_owned(), "clock#2".to_owned()),
+                    ("end".to_owned(), "clock#3".to_owned()),
+                    ("end".to_owned(), "control-center".to_owned()),
+                ],
+            ),
+            (
+                "DP-1".to_owned(),
+                vec![("end".to_owned(), "clock#2".to_owned())],
+            ),
+        ]),
+        ..Panel::default()
+    };
+    settings::set(
+        &mut panel,
+        "clock",
+        "timezone",
+        &settings::AppletValue::Text("UTC".to_owned()),
+    );
+    settings::set(
+        &mut panel,
+        "clock#2",
+        "timezone",
+        &settings::AppletValue::Text("Asia/Tokyo".to_owned()),
+    );
+    settings::set(
+        &mut panel,
+        "clock#3",
+        "timezone",
+        &settings::AppletValue::Text("Europe/London".to_owned()),
+    );
+
+    assert!(migrate_status_applets(&mut panel));
+    assert!(panel.status_applets_placed);
+    assert!(!panel.applet_settings.contains_key("clock"));
+    assert!(!panel.applet_settings.contains_key("clock#2"));
+    assert!(!panel.applet_settings.contains_key("clock#3"));
+    assert_eq!(
+        layout(&panel, EVERY_DISPLAY),
+        [
+            Placement::new(Lane::Center, "clock"),
+            Placement::new(Lane::End, "network"),
+            Placement::new(Lane::End, "bluetooth"),
+            Placement::new(Lane::End, "volume"),
+            Placement::new(Lane::End, "battery"),
+            Placement::new(Lane::End, "control-center"),
+        ]
+    );
+    assert_eq!(layout(&panel, "DP-1"), [Placement::new(Lane::End, "clock")]);
 }

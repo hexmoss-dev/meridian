@@ -269,9 +269,12 @@ pub struct Panel {
     /// when a source is added or updated.
     pub applet_sources: BTreeMap<String, AppletSource>,
     /// What each applet placed is set to, by instance as the layouts name
-    /// them: each setting its kind has, such as a clock's "timezone", or
-    /// those an applet's manifest lists.
+    /// them: each setting its kind has, or those an applet's manifest lists.
     pub applet_settings: BTreeMap<String, BTreeMap<String, AppletValue>>,
+    /// Network, Bluetooth, Volume and Battery were spliced ahead of Control
+    /// Center on saved custom layouts once on upgrade; removed after that,
+    /// they are not put back.
+    pub status_applets_placed: bool,
     /// The focused window's icon is shown.
     pub window_icon: bool,
     /// What names the focused window; clicking it opens the app's menu.
@@ -321,7 +324,7 @@ impl Panel {
 impl Default for Panel {
     fn default() -> Self {
         Self {
-            style: EdgeStyle::FloatingBar,
+            style: EdgeStyle::Transparent,
             solid_color: "#000000".to_owned(),
             width: 100,
             height: 32,
@@ -329,15 +332,20 @@ impl Default for Panel {
                 ("start", "search"),
                 ("start", "workspace-dots"),
                 ("start", "global-menu"),
-                ("center", "clock"),
-                ("center", "privacy"),
+                ("end", "privacy"),
                 ("end", "tray"),
                 ("end", "keyboard-layout"),
+                ("end", "network"),
+                ("end", "bluetooth"),
+                ("end", "volume"),
+                ("end", "battery"),
                 ("end", "control-center"),
+                ("end", "clock"),
             ]),
             enabled_applets: BTreeMap::new(),
             applet_sources: BTreeMap::new(),
             applet_settings: BTreeMap::new(),
+            status_applets_placed: false,
             window_icon: true,
             window_label: WindowLabel::Title,
             battery_percentage: false,

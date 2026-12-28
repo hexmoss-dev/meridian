@@ -14,6 +14,7 @@ use meridian_toolkit::{
     WidgetLayout, WidgetLook, WidgetMotion, empty, icon, menu_card, overlay, paint, row,
     style::Style,
     surface::{Output, WidgetMaterial},
+    symbol,
 };
 
 use self::views::PRIVACY_MARGIN;
@@ -29,11 +30,12 @@ pub(super) const BUTTON_MARGIN: Insets = Insets {
     left: 1.0,
 };
 const SIDES: f32 = 12.0;
-const ICON_SIDES: f32 = 6.0;
-const PROGRAM_SIDES: f32 = 10.0;
+pub(in crate::bar) const ICON_SIDES: f32 = 6.0;
+pub(in crate::bar) const PROGRAM_SIDES: f32 = 10.0;
 const LAYOUT_SIDES: f32 = 8.0;
 const NOW_PLAYING_SIDES: f32 = 2.0;
 pub(super) const ICON: f32 = 16.0;
+pub(in crate::bar) const DISABLED_ICON_OPACITY: f32 = 0.45;
 pub(super) const MENU_GAP: f32 = 12.0;
 const PILL_HEIGHT: f32 = 24.0;
 const TOUCH_MIN_TARGET: f32 = 44.0;
@@ -425,6 +427,10 @@ impl Bars {
                 self.opening(spot, button(pill, NOW_PLAYING_SIDES), card)
             }
             "tray" => self.tray_view(surface, spot)?,
+            "network" => self.network_applet_view(style, surface, spot)?,
+            "bluetooth" => self.bluetooth_applet_view(style, surface, spot)?,
+            "volume" => self.volume_applet_view(style, surface, spot)?,
+            "battery" => self.battery_applet_view(style, surface, spot)?,
             "control-center" => self.center_view(style, surface, spot, placed),
             _ => self.program_view(surface, spot)?,
         };
@@ -452,7 +458,7 @@ impl Bars {
         Self::height() - BUTTON_MARGIN.top - BUTTON_MARGIN.bottom
     }
 
-    fn opening(
+    pub(in crate::bar) fn opening(
         &self,
         spot: &Spot,
         button: View<Message>,
@@ -495,7 +501,8 @@ impl Bars {
                 }
             }
             "clock" | "global-menu" | "window" | "keyboard-layout" | "system-monitor"
-            | "now-playing" | "privacy" | "control-center" => {
+            | "now-playing" | "privacy" | "network" | "bluetooth" | "volume" | "battery"
+            | "control-center" => {
                 self.open(spot);
             }
             _ => self.press_program(spot, 1),
@@ -503,7 +510,9 @@ impl Bars {
     }
 
     pub(super) fn middle(&mut self, spot: Spot) {
-        if self.looks.contains_key(&spot.instance) {
+        if meridian_applets::kind(&spot.instance) == "volume" {
+            self.toggle_mute(false);
+        } else if self.looks.contains_key(&spot.instance) {
             self.now_playing(now_playing::Event::Act(now_playing::Action::PlayPause));
         } else {
             self.press_program(spot, 2);
@@ -558,6 +567,16 @@ impl Bars {
             Choice::StopRecording => self.shell.screenshots.stop_recording(),
         }
     }
+}
+
+pub(in crate::bar) const fn status_icon_opacity(disabled: bool) -> f32 {
+    if disabled { DISABLED_ICON_OPACITY } else { 1.0 }
+}
+
+pub(in crate::bar) fn status_symbol(name: &str, disabled: bool) -> View<Message> {
+    symbol(name, ICON)
+        .opacity(status_icon_opacity(disabled))
+        .align(Align::Center, Align::Center)
 }
 
 pub(super) fn bar_button(

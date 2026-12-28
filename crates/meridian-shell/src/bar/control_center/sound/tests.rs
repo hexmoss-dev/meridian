@@ -159,3 +159,279 @@ fn control_center_level_slider_updates_value_under_shell_glass() {
     assert!((driver.numeric_value_of("Volume").expect("updated slider") - 75.0).abs() < 1e-3);
     assert!(driver.with(|host| { host.events.iter().any(|&(v, _)| (v - 0.75).abs() < 1e-3) }));
 }
+
+struct StandaloneHost;
+
+impl meridian_toolkit::surface::Component for StandaloneHost {
+    type Message = crate::bar::Message;
+
+    fn update(&mut self, _: crate::bar::Message) {}
+
+    fn view(
+        &self,
+        _: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<crate::bar::Message>> {
+        use meridian_toolkit::{
+            Align, WidgetLayout, column, icon, menu_card,
+            surface::{WindowOptions, window},
+        };
+
+        use crate::bar::{
+            Bars,
+            control_center::{Event, view::STATUS_CARD_WIDTH},
+        };
+
+        let output = Bars::knob_level(
+            Slider::Volume,
+            super::slider_button(
+                "audio-volume-medium-symbolic",
+                "Mute".to_owned(),
+                Event::Mute,
+            ),
+            "Speakers".to_owned(),
+            (0.5, 1.0),
+        );
+        let app = Bars::compact_app_level(
+            Slider::App(7),
+            icon("audio-x-generic-symbolic", 16.0).into(),
+            "Player".to_owned(),
+            (1.2, 1.5),
+        );
+        let card = menu_card(
+            column![output, app]
+                .min_size(STATUS_CARD_WIDTH, 0.0)
+                .max_width(STATUS_CARD_WIDTH),
+        )
+        .align(Align::Start, Align::Start);
+        vec![window("standalone", WindowOptions::new(), card)]
+    }
+}
+
+struct CenterHost;
+
+impl meridian_toolkit::surface::Component for CenterHost {
+    type Message = crate::bar::Message;
+
+    fn update(&mut self, _: crate::bar::Message) {}
+
+    fn view(
+        &self,
+        _: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<crate::bar::Message>> {
+        use meridian_toolkit::{
+            empty,
+            surface::{WindowOptions, window},
+        };
+
+        let bar = crate::bar::Bars::level(
+            Slider::Volume,
+            (empty(), "Speakers".to_owned()),
+            None,
+            (0.5, 1.0),
+        );
+        vec![window("center", WindowOptions::new(), bar)]
+    }
+}
+
+#[test]
+fn standalone_volume_sliders_render_circular_knobs_while_control_center_keeps_level_bars() {
+    use meridian_toolkit::testing::Driver;
+
+    use crate::bar::control_center::controls::CARD_TILES;
+
+    let metrics = meridian_toolkit::density_metrics();
+    let standalone = Driver::with_size(320.0, 220.0, |_| StandaloneHost);
+    let standalone_rects: Vec<(f32, f32)> = standalone
+        .drawn_backgrounds()
+        .into_iter()
+        .map(|rect| (rect.rect.width, rect.rect.height))
+        .collect();
+    let is_knob = |&(width, height): &(f32, f32)| {
+        (width - metrics.slider_knob).abs() < 0.5 && (height - metrics.slider_knob).abs() < 0.5
+    };
+    let is_track =
+        |&(width, height): &(f32, f32)| (height - metrics.slider_track).abs() < 0.5 && width > 80.0;
+    let is_level_bar =
+        |&(width, height): &(f32, f32)| (height - CARD_TILES.height).abs() < 0.5 && width > 80.0;
+
+    assert_eq!(
+        standalone_rects.iter().filter(|rect| is_knob(rect)).count(),
+        2,
+        "standalone volume and app sliders must each draw a circular knob: {standalone_rects:?}"
+    );
+    assert!(
+        standalone_rects
+            .iter()
+            .filter(|rect| is_track(rect))
+            .count()
+            >= 2,
+        "standalone sliders must draw thin tracks: {standalone_rects:?}"
+    );
+    assert!(
+        !standalone_rects.iter().any(is_level_bar),
+        "standalone volume card must not draw Control Center pill level bars"
+    );
+    assert!(
+        (standalone
+            .numeric_value_of("Speakers")
+            .expect("output slider")
+            - 50.0)
+            .abs()
+            < 1e-3
+    );
+    assert!((standalone.numeric_value_of("Player").expect("app slider") - 80.0).abs() < 1e-3);
+
+    let center = Driver::with_size(268.0, CARD_TILES.height, |_| CenterHost);
+    let center_rects: Vec<(f32, f32)> = center
+        .drawn_backgrounds()
+        .into_iter()
+        .map(|rect| (rect.rect.width, rect.rect.height))
+        .collect();
+    assert!(
+        center_rects.iter().any(is_level_bar),
+        "Control Center must keep level_slider pill bars: {center_rects:?}"
+    );
+    assert!(
+        !center_rects.iter().any(is_knob) && !center_rects.iter().any(is_track),
+        "Control Center level_slider must not draw knob sliders"
+    );
+}
+
+struct KnobHost {
+    output: f64,
+    input: f64,
+    app: f64,
+    slides: Vec<(Slider, f64, bool)>,
+    muted: bool,
+    input_muted: bool,
+}
+
+impl meridian_toolkit::surface::Component for KnobHost {
+    type Message = crate::bar::Message;
+
+    fn update(&mut self, message: crate::bar::Message) {
+        use crate::bar::{Message, control_center::Event};
+
+        let Message::Center(event) = message else {
+            return;
+        };
+        match event {
+            Event::Slide(slider, value, held) => {
+                match slider {
+                    Slider::Volume => self.output = value,
+                    Slider::Input => self.input = value,
+                    Slider::App(7) => self.app = value,
+                    _ => {}
+                }
+                self.slides.push((slider, value, held));
+            }
+            Event::Mute => self.muted = !self.muted,
+            Event::InputMute => self.input_muted = !self.input_muted,
+            _ => {}
+        }
+    }
+
+    fn view(
+        &self,
+        _: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<crate::bar::Message>> {
+        use meridian_toolkit::{
+            Align, WidgetLayout, column, icon, menu_card,
+            surface::{WindowOptions, window},
+        };
+
+        use crate::bar::{
+            Bars,
+            control_center::{Event, view::STATUS_CARD_WIDTH},
+        };
+
+        let output = Bars::knob_level(
+            Slider::Volume,
+            super::slider_button(
+                "audio-volume-medium-symbolic",
+                "Mute Output".to_owned(),
+                Event::Mute,
+            ),
+            "Speakers".to_owned(),
+            (self.output, 1.5),
+        );
+        let input = Bars::knob_level(
+            Slider::Input,
+            super::slider_button(
+                "audio-input-microphone-symbolic",
+                "Mute Mic".to_owned(),
+                Event::InputMute,
+            ),
+            "Microphone".to_owned(),
+            (self.input, 1.0),
+        );
+        let app = Bars::compact_app_level(
+            Slider::App(7),
+            icon("audio-x-generic-symbolic", 16.0).into(),
+            "Player".to_owned(),
+            (self.app, 1.5),
+        );
+        let card = menu_card(
+            column![output, input, app]
+                .min_size(STATUS_CARD_WIDTH, 0.0)
+                .max_width(STATUS_CARD_WIDTH),
+        )
+        .align(Align::Start, Align::Start);
+        vec![window("knob-host", WindowOptions::new(), card)]
+    }
+}
+
+#[test]
+fn standalone_knob_sliders_forward_drag_release_keyboard_mute_and_overdrive() {
+    use meridian_toolkit::testing::Driver;
+
+    let mut driver = Driver::with_size(320.0, 240.0, |_| KnobHost {
+        output: 0.5,
+        input: 0.4,
+        app: 0.6,
+        slides: Vec::new(),
+        muted: false,
+        input_muted: false,
+    });
+
+    // Drag across the output knob slider past normal 100% into overdrive (top = 1.5).
+    driver.drag_pointer((90.0, 21.0), (220.0, 21.0));
+    driver.with(|host| {
+        let held_move = host
+            .slides
+            .iter()
+            .any(|(s, v, held)| *s == Slider::Volume && *held && *v > 1.0);
+        let released = host
+            .slides
+            .last()
+            .is_some_and(|(s, v, held)| *s == Slider::Volume && !*held && *v > 1.0);
+        assert!(held_move, "expected held overdrive drag: {:?}", host.slides);
+        assert!(released, "expected overdrive release: {:?}", host.slides);
+    });
+
+    // Keyboard/AT-SPI adjustment preserves range scaling for output, input, and app sliders.
+    driver.set_value("Speakers", 80.0);
+    driver.set_value("Microphone", 25.0);
+    driver.set_value("Player", 100.0);
+    driver.with(|host| {
+        assert!((host.output - 1.2).abs() < 1e-3, "output {}", host.output);
+        assert!((host.input - 0.25).abs() < 1e-3, "input {}", host.input);
+        assert!((host.app - 1.5).abs() < 1e-3, "app {}", host.app);
+    });
+    driver.decrement("Microphone");
+    driver.with(|host| {
+        assert!(
+            (host.input - 0.20).abs() < 1e-3,
+            "stepped input {}",
+            host.input
+        );
+    });
+
+    // Mute buttons retain their toggle behavior.
+    driver.press("Mute Output");
+    driver.press("Mute Mic");
+    driver.with(|host| {
+        assert!(host.muted);
+        assert!(host.input_muted);
+    });
+}

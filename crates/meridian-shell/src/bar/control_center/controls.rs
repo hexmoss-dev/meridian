@@ -99,6 +99,13 @@ const PROFILES: &[(&str, &str, &str)] = &[
 ];
 const POWER_MODE_ICON: &str = "power-profile-balanced-symbolic";
 
+pub(super) fn profile_display(mode: &str) -> Option<(&'static str, String)> {
+    PROFILES
+        .iter()
+        .find(|(name, _, _)| *name == mode)
+        .map(|&(_, label, icon)| (icon, tr!(label)))
+}
+
 pub(super) struct Control {
     pub(super) id: Cow<'static, str>,
     title: Cow<'static, str>,
@@ -544,13 +551,8 @@ impl Bars {
             "sound" => self.sound_view(),
             "power-mode" => {
                 let (_, active) = self.center.power_modes();
-                let (mode, icon) = PROFILES
-                    .iter()
-                    .find(|(name, _, _)| *name == active)
-                    .map_or_else(
-                        || (control.title(), POWER_MODE_ICON),
-                        |&(_, mode, icon)| (tr!(mode), icon),
-                    );
+                let (icon, mode) =
+                    profile_display(&active).unwrap_or_else(|| (POWER_MODE_ICON, control.title()));
                 let tooltip = tr!("power-mode-mode", mode = &mode);
                 plain_tile(
                     CARD_TILES,
@@ -658,7 +660,7 @@ impl super::Center {
         layout::read(config::get::<groups::ControlCenter>().layout)
     }
 
-    fn power_modes(&self) -> (Vec<&'static str>, String) {
+    pub(super) fn power_modes(&self) -> (Vec<&'static str>, String) {
         let profiles = self.services.profiles.as_ref();
         let offered: Vec<String> = bus::cached::<Vec<bus::Properties>>(profiles, "Profiles")
             .unwrap_or_default()
@@ -675,15 +677,19 @@ impl super::Center {
         (modes, active)
     }
 
+    pub(super) fn set_power_mode(&self, mode: &str) {
+        if let Some(profiles) = &self.services.profiles {
+            profiles.set_property("ActiveProfile", meridian_loop::bus::owned(mode));
+        }
+    }
+
     fn next_power_mode(&self) {
         let (modes, active) = self.power_modes();
         let Some(current) = modes.iter().position(|mode| *mode == active) else {
             return;
         };
         let next = modes[(current + 1) % modes.len()];
-        if let Some(profiles) = &self.services.profiles {
-            profiles.set_property("ActiveProfile", meridian_loop::bus::owned(next));
-        }
+        self.set_power_mode(next);
     }
 }
 

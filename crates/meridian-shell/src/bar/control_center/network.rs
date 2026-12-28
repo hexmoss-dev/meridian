@@ -95,6 +95,12 @@ pub(in crate::bar) struct Snapshot {
     tailnet: Option<Tailnet>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SwitchTarget {
+    Wifi,
+    Link(String),
+}
+
 #[derive(Clone)]
 pub(in crate::bar) enum NetworkEvent {
     Connected(Connection),
@@ -109,6 +115,7 @@ pub(in crate::bar) enum NetworkEvent {
     Switch,
     SwitchFailed(u64),
     WifiSwitch,
+    WifiSwitchFailed(u64),
     Link(String),
     Vpn(String),
     VpnAsked(String, Option<String>),
@@ -126,8 +133,10 @@ pub(super) struct Network {
     running: bool,
     snapshot: Snapshot,
     modems: Vec<Mobile>,
-    switched: Option<(u64, bool)>,
+    switched: Option<(u64, SwitchTarget, bool)>,
     switch_gen: u64,
+    wifi_switched: Option<(u64, bool)>,
+    wifi_switch_gen: u64,
     data_switched: Option<(u64, bool)>,
     data_switch_gen: u64,
     set_up: HashSet<String>,
@@ -164,6 +173,8 @@ impl Network {
             modems: Vec::new(),
             switched: None,
             switch_gen: 0,
+            wifi_switched: None,
+            wifi_switch_gen: 0,
             data_switched: None,
             data_switch_gen: 0,
             set_up: HashSet::new(),
@@ -239,10 +250,25 @@ impl Network {
     }
 
     fn on(&self) -> bool {
-        self.switched.map_or_else(
-            || link_shown(&self.snapshot).map_or(self.snapshot.wifi_on, Link::on),
-            |(_, on)| on,
-        )
+        match &self.switched {
+            Some((_, SwitchTarget::Link(path), on))
+                if link_shown(&self.snapshot).is_some_and(|link| link.path == *path) =>
+            {
+                *on
+            }
+            Some((_, SwitchTarget::Wifi, on)) if link_shown(&self.snapshot).is_none() => *on,
+            _ => link_shown(&self.snapshot).map_or_else(|| self.effective_wifi_on(), Link::on),
+        }
+    }
+
+    pub(super) fn effective_wifi_on(&self) -> bool {
+        if let Some((_, on)) = self.wifi_switched {
+            return on;
+        }
+        if let Some((_, SwitchTarget::Wifi, on)) = &self.switched {
+            return *on;
+        }
+        self.snapshot.wifi_on
     }
 
     fn active_point(&self) -> Option<&AccessPoint> {
@@ -308,10 +334,16 @@ impl Network {
         let Some(connection) = self.connection.clone() else {
             return;
         };
+        let link = link_shown(&self.snapshot).map(|link| link.path.clone());
+        let target = link
+            .as_ref()
+            .map_or(SwitchTarget::Wifi, |path| SwitchTarget::Link(path.clone()));
+        if matches!(target, SwitchTarget::Wifi) {
+            self.wifi_switched = None;
+        }
         self.switch_gen = self.switch_gen.wrapping_add(1);
         let token = self.switch_gen;
-        self.switched = Some((token, on));
-        let link = link_shown(&self.snapshot).map(|link| link.path.clone());
+        self.switched = Some((token, target, on));
         let sender = self.sender.clone();
         meridian_loop::spawn(async move {
             let result = match link {
@@ -345,36 +377,150 @@ impl Network {
     }
 
     fn switch_failed(&mut self, token: u64) -> bool {
-        if self.switched.is_some_and(|(current, _)| current == token) {
+        if self
+            .switched
+            .as_ref()
+            .is_some_and(|(current, ..)| *current == token)
+        {
             self.switched = None;
             return true;
         }
         false
     }
 
-    pub(super) fn wifi_on(&self) -> bool {
-        self.snapshot.wifi_device.is_some() && self.snapshot.wifi_on
+    fn switch_wifi(&mut self, on: bool) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        if matches!(self.switched, Some((_, SwitchTarget::Wifi, _))) {
+            self.switched = None;
+        }
+        self.wifi_switch_gen = self.wifi_switch_gen.wrapping_add(1);
+        let token = self.wifi_switch_gen;
+        self.wifi_switched = Some((token, on));
+        let sender = self.sender.clone();
+        meridian_loop::spawn(async move {
+            let result = call_checked(
+                &connection,
+                PATH,
+                "org.freedesktop.DBus.Properties",
+                "Set",
+                (MANAGER, "WirelessEnabled", owned(on)),
+            )
+            .await;
+            if let Err(error) = result {
+                tracing::warn!("NetworkManager refused: {error}");
+                sender.send(heard(NetworkEvent::WifiSwitchFailed(token)));
+            }
+        });
     }
 
-    pub(super) fn set_wifi_on(&self, on: bool) {
-        self.set_radio_on("WirelessEnabled", on);
+    fn wifi_switch_failed(&mut self, token: u64) -> bool {
+        if self
+            .wifi_switched
+            .is_some_and(|(current, _)| current == token)
+        {
+            self.wifi_switched = None;
+            return true;
+        }
+        false
+    }
+
+    fn reconcile_switches(&mut self) {
+        if !self.running {
+            self.switched = None;
+            self.wifi_switched = None;
+            self.data_switched = None;
+            return;
+        }
+        let primary_settled = match &self.switched {
+            Some((_, SwitchTarget::Wifi, wanted)) => {
+                self.snapshot.wifi_device.is_none() || self.snapshot.wifi_on == *wanted
+            }
+            Some((_, SwitchTarget::Link(path), wanted)) => self
+                .snapshot
+                .links
+                .iter()
+                .find(|link| link.path == *path)
+                .is_none_or(|link| link.on() == *wanted),
+            None => false,
+        };
+        if primary_settled {
+            self.switched = None;
+        }
+        if self.snapshot.wifi_device.is_none()
+            || self
+                .wifi_switched
+                .is_some_and(|(_, wanted)| self.snapshot.wifi_on == wanted)
+        {
+            self.wifi_switched = None;
+        }
+        if self.data_connection().is_none()
+            || self
+                .data_switched
+                .is_some_and(|(_, wanted)| self.raw_data_on() == wanted)
+        {
+            self.data_switched = None;
+        }
+    }
+
+    fn apply_snapshot(&mut self, mut snapshot: Snapshot) {
+        self.reading = None;
+        for point in &mut snapshot.in_reach {
+            if let Some(shown) = self
+                .snapshot
+                .in_reach
+                .iter()
+                .find(|shown| shown.path == point.path)
+            {
+                point.bars = signal_bars_from(shown.bars, point.strength);
+            }
+        }
+        snapshot.points = strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
+        self.active_point.replace(snapshot.active_point.clone());
+        self.snapshot = snapshot;
+        self.sort_modem_links();
+        self.reconcile_switches();
+    }
+
+    pub(super) fn wifi_on(&self) -> bool {
+        self.snapshot.wifi_device.is_some() && self.effective_wifi_on()
+    }
+
+    pub(super) fn set_wifi_on(&mut self, on: bool) {
+        self.switch_wifi(on);
     }
 
     pub(super) fn set_modems_on(&self, on: bool) {
-        self.set_radio_on("WwanEnabled", on);
-    }
-
-    fn set_radio_on(&self, radio: &str, on: bool) {
         self.call(
             PATH,
             "org.freedesktop.DBus.Properties",
             "Set",
-            (MANAGER, radio.to_owned(), owned(on)),
+            (MANAGER, "WwanEnabled", owned(on)),
         );
     }
 }
 
 impl Bars {
+    pub(in crate::bar) fn network_open(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| meridian_applets::kind(&open.instance) == "network")
+    }
+
+    pub(in crate::bar) fn open_network_scan(&mut self) {
+        self.center.network.set_watching_strengths(true);
+        if let Some(device) = &self.center.network.snapshot.wifi_device {
+            self.center.network.call(
+                device,
+                WIRELESS,
+                "RequestScan",
+                (HashMap::<String, OwnedVariant>::new(),),
+            );
+        }
+        self.read_network();
+    }
+
     pub(super) fn network_heard(&mut self, event: NetworkEvent) -> bool {
         match event {
             NetworkEvent::Changed => {
@@ -382,7 +528,8 @@ impl Bars {
                 return false;
             }
             NetworkEvent::Strength(path, strength) => {
-                let showing_network = self.center_open() && self.center.showing_network();
+                let showing_network =
+                    (self.center_open() && self.center.showing_network()) || self.network_open();
                 return self
                     .center
                     .network
@@ -396,6 +543,9 @@ impl Bars {
             NetworkEvent::Connected(connection) => self.network_connected(connection),
             NetworkEvent::Running(running) => {
                 self.center.network.running = running;
+                if !running {
+                    self.center.network.reconcile_switches();
+                }
                 self.network_changed();
             }
             NetworkEvent::Modems(modems) => {
@@ -406,6 +556,7 @@ impl Bars {
                 self.center.place_airplane_mode();
                 self.set_up_mobile_data();
                 self.check_sim_lock();
+                self.close_network_if_absent();
             }
             NetworkEvent::Mobile(heard) => self.mobile_heard(heard),
             NetworkEvent::SimLock(heard) => self.sim_lock_heard(heard),
@@ -419,8 +570,12 @@ impl Bars {
                 return self.center.network.switch_failed(token);
             }
             NetworkEvent::WifiSwitch => {
-                let network = &self.center.network;
-                network.set_wifi_on(!network.snapshot.wifi_on);
+                let network = &mut self.center.network;
+                let on = !network.effective_wifi_on();
+                network.switch_wifi(on);
+            }
+            NetworkEvent::WifiSwitchFailed(token) => {
+                return self.center.network.wifi_switch_failed(token);
             }
             NetworkEvent::Link(path) => {
                 let network = &self.center.network;
@@ -452,43 +607,31 @@ impl Bars {
             NetworkEvent::Join(path) => self.join(&path),
             NetworkEvent::Saved(point, saved) => self.join_saved(point, saved),
             NetworkEvent::Open => {
-                self.center.network.set_watching_strengths(true);
-                if let Some(device) = &self.center.network.snapshot.wifi_device {
-                    self.center.network.call(
-                        device,
-                        WIRELESS,
-                        "RequestScan",
-                        (HashMap::<String, OwnedVariant>::new(),),
-                    );
-                }
-                self.read_network();
+                self.open_network_scan();
                 self.turn_to(Page::Network);
             }
         }
         true
     }
 
-    fn network_read(&mut self, mut snapshot: Snapshot) {
-        let network = &mut self.center.network;
-        network.reading = None;
-        network.switched = None;
-        network.data_switched = None;
-        for point in &mut snapshot.in_reach {
-            if let Some(shown) =
-                (network.snapshot.in_reach.iter()).find(|shown| shown.path == point.path)
-            {
-                point.bars = signal_bars_from(shown.bars, point.strength);
-            }
+    fn close_network_if_absent(&mut self) {
+        if !self.network_open() {
+            return;
         }
-        snapshot.points = strongest_access_points(&snapshot.in_reach, &snapshot.active_point);
-        network.active_point.replace(snapshot.active_point.clone());
+        let available = self.shell.availability.get();
+        if !(self.center.network.shows(available.wifi) || self.center.network.mobile_shows()) {
+            self.menu_closed();
+        }
+    }
+
+    fn network_read(&mut self, snapshot: Snapshot) {
         let has_wifi = snapshot.wifi_device.is_some();
-        network.snapshot = snapshot;
-        network.sort_modem_links();
+        self.center.network.apply_snapshot(snapshot);
         if has_wifi {
             self.shell.update_availability(|avail| avail.wifi = true);
         }
         self.set_up_mobile_data();
+        self.close_network_if_absent();
     }
 
     fn network_connected(&mut self, connection: Connection) {
@@ -771,7 +914,7 @@ fn apply_closed_strength(
         shown.strength = strength;
         shown.bars = new_bars;
     }
-    snapshot.primary == "802-11-wireless"
+    snapshot.wifi_on && !snapshot.active_point.is_empty()
 }
 
 #[cfg(test)]

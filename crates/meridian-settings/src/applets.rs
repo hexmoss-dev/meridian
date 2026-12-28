@@ -186,6 +186,7 @@ impl Applets {
                 config::change::<groups::Panel>(move |panel| {
                     let (kept, _) = Self::layout(panel, &connector);
                     meridian_applets::set_layout(panel, &kept, &placements);
+                    panel.status_applets_placed = true;
                 });
             }
             Owner::Dock => {
@@ -236,12 +237,14 @@ impl Applets {
                     if kept == EVERY_DISPLAY && !others {
                         panel.layouts =
                             groups::Panel::default_on(meridian_device::current()).layouts;
+                        panel.status_applets_placed = false;
                     } else {
                         meridian_applets::set_layout(
                             panel,
                             &kept,
                             &meridian_applets::default_layout(),
                         );
+                        panel.status_applets_placed = true;
                     }
                 });
             }

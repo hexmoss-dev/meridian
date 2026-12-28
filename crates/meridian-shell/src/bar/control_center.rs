@@ -8,6 +8,7 @@
 //! it as it fades in; going back, it shrinks into it as it fades out.
 
 mod airplane;
+mod battery;
 mod bluetooth;
 pub(crate) mod controls;
 mod custom;
@@ -105,6 +106,7 @@ pub(super) enum Event {
     Escape,
     Raise,
     Pressed(String),
+    PowerMode(&'static str),
     Held(&'static str),
     Slide(Slider, f64, bool),
     SliderFlush,
@@ -551,6 +553,11 @@ impl Bars {
                 self.ask_for_light_sensor();
                 self.center.place_auto_brightness();
                 self.follow_airplane_mode();
+                if (self.volume_open() && self.center.volume().is_none())
+                    || (self.battery_open() && self.center.battery().is_none())
+                {
+                    self.menu_closed();
+                }
             }
             Event::Open(page) => self.turn_to(page),
             Event::Back => self.turn_to(Page::Card),
@@ -567,6 +574,7 @@ impl Bars {
             Event::Escape => self.escape_pressed(),
             Event::Raise => self.media_raised(),
             Event::Pressed(id) => self.control_pressed(&id),
+            Event::PowerMode(mode) => self.center.set_power_mode(mode),
             Event::Held(page) => {
                 self.menu_closed();
                 apps::open_settings_page(page);

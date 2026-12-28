@@ -399,7 +399,9 @@ impl Drawn {
                 clamp_to_parent,
             );
             if popup.placement != placement {
-                popup.surface.reposition(placement);
+                let size_changed =
+                    popup.placement.size != placement.size && popup.drawn.root.is_some();
+                popup.surface.reposition(placement, size_changed);
                 popup.placement = placement;
             }
             return (popup, placement);
@@ -459,7 +461,7 @@ impl Drawn {
         };
         let (popup, placement) = self.ensure_popup(parent, anchor, rect, popover, ctx);
         let passive = popover.options.passive || popup.deferred_touch.is_some();
-        if popup.surface.closed() {
+        if popup.surface.closed() || popup.surface.awaiting_reposition() {
             return;
         }
         let Some(configured) = popup.surface.size() else {

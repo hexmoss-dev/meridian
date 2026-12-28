@@ -124,6 +124,11 @@ impl Bars {
                 .into()
             })
             .collect();
-        page(&tr!("stream"), None, Message::Center(Event::Back), list)
+        page(
+            &tr!("stream"),
+            None,
+            Some(Message::Center(Event::Back)),
+            list,
+        )
     }
 }

@@ -1,5 +1,4 @@
 use meridian_applets::Placement;
-use meridian_config::groups;
 use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Font, Insets, Keysym, Side, Spring, View, Widget, WidgetAccess, WidgetInput,
@@ -7,18 +6,16 @@ use meridian_toolkit::{
     row,
     style::{Style, Tier},
     surface::WidgetMaterial,
-    symbol,
 };
 
 use super::{
     CARD_ACROSS, CARD_MARGIN, CARD_PADDING, CARD_RADIUS, Center, Event, Page, TURN,
     parts::{TOP_BUTTON, TOP_SYMBOL, choice, page, top_button},
     percent,
-    sound::volume_icon,
 };
 use crate::bar::{
     Bars, CardPlace, Message, Spot,
-    applets::{BarSurface, FONT, ICON, MENU_GAP},
+    applets::{BarSurface, ICON, ICON_SIDES, MENU_GAP},
     privacy::is_streamed,
 };
 
@@ -28,9 +25,10 @@ const BATTERY_FONT: Font = Font::BODY.size(11.25);
 const BATTERY_OPACITY: f32 = 0.8;
 const BATTERY_SIDES: f32 = 12.0;
 const INDICATOR_SPACING: f32 = 8.0;
-const BATTERY_SPACING: f32 = 4.0;
 const SIDES: f32 = 12.0;
 const GLIDE: Spring = Spring::SWIFT;
+pub(super) const STATUS_CARD_WIDTH: f32 = 268.0;
+pub(super) const BATTERY_CARD_WIDTH: f32 = 240.0;
 
 impl Bars {
     pub(in crate::bar) fn center_view(
@@ -40,7 +38,6 @@ impl Bars {
         spot: &Spot,
         placed: &[Placement],
     ) -> View<Message> {
-        let center = &self.center;
         let mut indicators = Vec::new();
         if !placed.iter().any(|placement| placement.kind() == "privacy") {
             let streamed = is_streamed(&spot.output);
@@ -49,43 +46,23 @@ impl Bars {
                     .map(|pill| pill.align(Align::Start, Align::Center)),
             );
         }
-        if center.airplane {
-            indicators
-                .push(symbol("airplane-mode-symbolic", ICON).align(Align::Center, Align::Center));
-        }
-        indicators.extend(self.network_indicators());
-        indicators.extend(self.bluetooth_indicator());
-        if let Some((level, silent)) = center.volume() {
-            indicators
-                .push(symbol(volume_icon(level, silent), ICON).align(Align::Center, Align::Center));
-        }
-        let written = Self::panel().battery_percentage;
-        let inside = written
-            && Self::panel().battery_percentage_place == groups::BatteryPercentagePlace::Inside;
-        if let Some((level, charge)) = self.charge(inside) {
-            let mut shown = vec![battery(&charge, ICON).align(Align::Center, Align::Center)];
-            if written && !inside {
-                shown.push(
-                    label(percent(level))
-                        .font(FONT)
-                        .align(Align::Start, Align::Center)
-                        .into(),
-                );
-            }
-            indicators.push(row(shown).spacing(BATTERY_SPACING).into());
-        }
         indicators.push(
-            icon("system-shutdown-symbolic", ICON)
+            icon("control-center-symbolic", ICON)
                 .align(Align::Center, Align::Center)
                 .into(),
         );
+        let sides = if indicators.len() > 1 {
+            SIDES
+        } else {
+            ICON_SIDES
+        };
         let output = spot.output.clone();
         let button = self
             .button(
                 surface,
                 spot,
                 row(indicators).spacing(INDICATOR_SPACING).into(),
-                SIDES,
+                sides,
             )
             .opens_menu()
             .tooltip(tr!("control-center"))
@@ -163,6 +140,21 @@ impl Bars {
             .into()
     }
 
+    pub(super) fn status_card(
+        &self,
+        output: &str,
+        max_width: f32,
+        content: View<Message>,
+    ) -> View<Message> {
+        let output_width = self
+            .outputs
+            .iter()
+            .find(|shown| shown.name == output)
+            .map(|shown| shown.width as f32);
+        let width = status_card_width(output_width, max_width);
+        meridian_toolkit::menu_card(content.min_size(width, 0.0).max_width(width))
+    }
+
     fn card_across(&self, output: &str) -> f32 {
         self.outputs
             .iter()
@@ -206,9 +198,9 @@ impl Bars {
                 column(parts).spacing(SPACING).into()
             }
             Page::Gallery => self.gallery_page(style),
-            Page::Network => self.network_page(style),
-            Page::Mobile => self.mobile_page(style),
-            Page::Bluetooth => self.bluetooth_page(style),
+            Page::Network => self.network_page(style, Some(Message::Center(Event::Back))),
+            Page::Mobile => self.mobile_page(style, Some(Message::Center(Event::Back))),
+            Page::Bluetooth => self.bluetooth_page(style, Some(Message::Center(Event::Back))),
             Page::Stream => self.stream_page(style),
             Page::Hdr => self.hdr_page(style),
             Page::Outputs => self.devices_page(style, false),
@@ -216,7 +208,7 @@ impl Bars {
             Page::Power => page(
                 &tr!("power"),
                 None,
-                Message::Center(Event::Back),
+                Some(Message::Center(Event::Back)),
                 [
                     (tr!("suspend"), "suspend"),
                     (tr!("restart-4"), "restart"),
@@ -309,6 +301,15 @@ impl Bars {
             .into(),
         ])
     }
+}
+
+pub(super) fn status_card_width(output_width: Option<f32>, max_width: f32) -> f32 {
+    output_width.map_or(max_width, |width| {
+        let inner_limit =
+            (width - CARD_MARGIN.left - CARD_MARGIN.right - 2.0 * meridian_toolkit::MENU_PADDING)
+                .max(0.0);
+        max_width.min(inner_limit)
+    })
 }
 
 pub(super) fn frame_escape(keystroke: &meridian_toolkit::Keystroke) -> Option<Message> {

@@ -15,8 +15,9 @@ use meridian_services::audio::{
     self, HELD as SLID_KEPT, HeldSlider, PaceAction, Stream as Playing,
 };
 use meridian_toolkit::{
-    Align, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, column, icon,
-    level_slider, overlay, style::Style, surface::WidgetMaterial, symbol,
+    Align, Axis, Font, Insets, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
+    column, icon, label, level_slider, overlay, row, scroll, style::Style, surface::WidgetMaterial,
+    symbol, volume_slider,
 };
 use serde::Serialize;
 use zbus::DynamicType;
@@ -24,10 +25,17 @@ use zbus::DynamicType;
 use super::{
     Event, Page,
     controls::Tiles,
-    parts::{SYMBOL, choice, heading, page},
+    parts::{
+        COMPACT_CHOICES_SPACING, COMPACT_HEADER, COMPACT_HEADER_PADDING, COMPACT_PAGE_SPACING,
+        LIST_HEIGHT, PAGE_TITLE_FONT, SYMBOL, choice_sized, page, section_heading,
+    },
+    view::STATUS_CARD_WIDTH,
 };
 use crate::{
-    bar::{Bars, Message},
+    bar::{
+        Bars, Message, Spot,
+        applets::{BarSurface, ICON_SIDES, status_symbol},
+    },
     config,
     control_center::{bus, osd::Sets},
 };
@@ -38,6 +46,22 @@ const KEY_HOLD: Duration = Duration::from_secs(1);
 const SLIDER_ICON: f32 = 28.0;
 const SLIDER_SYMBOL: f32 = 18.0;
 const APP_ICON: f32 = 24.0;
+const COMPACT_APP_ICON: f32 = 16.0;
+const COMPACT_SLIDER_SPACING: f32 = 8.0;
+const COMPACT_SLIDER_PADDING: Insets = Insets {
+    top: 0.0,
+    right: 10.0,
+    bottom: 0.0,
+    left: 6.0,
+};
+const COMPACT_APP_PADDING: Insets = Insets {
+    top: 2.0,
+    right: 10.0,
+    bottom: 0.0,
+    left: 10.0,
+};
+const PERCENT_WIDTH: f32 = 34.0;
+const VALUE_OPACITY: f32 = meridian_toolkit::style::Glass::DIM_OPACITY;
 
 type Displays = Vec<(String, f64, bool)>;
 
@@ -154,6 +178,61 @@ impl Bars {
         .on_wheel(move |_, dy| Message::Center(Event::Wheel(turned.clone(), dy)))
     }
 
+    pub(super) fn knob_level(
+        slider: Slider,
+        lead: View<Message>,
+        name: String,
+        (value, top): (f64, f64),
+    ) -> View<Message> {
+        let turned = slider.clone();
+        let percent = overlay![
+            label(percent_text(value))
+                .font(Font::SMALL.tabular())
+                .opacity(VALUE_OPACITY)
+                .align(Align::End, Align::Center)
+                .hidden_from_access()
+        ]
+        .min_size(PERCENT_WIDTH, 0.0)
+        .align(Align::End, Align::Center);
+        row![
+            lead.align(Align::Start, Align::Center),
+            knob_slider(slider, name, (value, top)),
+            percent,
+        ]
+        .spacing(COMPACT_SLIDER_SPACING)
+        .margin(COMPACT_SLIDER_PADDING)
+        .on_wheel(move |_, dy| Message::Center(Event::Wheel(turned.clone(), dy)))
+        .into()
+    }
+
+    pub(super) fn compact_app_level(
+        slider: Slider,
+        face: View<Message>,
+        name: String,
+        (value, top): (f64, f64),
+    ) -> View<Message> {
+        let turned = slider.clone();
+        let header = row![
+            face.align(Align::Start, Align::Center),
+            label(name.clone())
+                .font(Font::SMALL.bold())
+                .ellipsize()
+                .expand_width()
+                .align(Align::Start, Align::Center)
+                .hidden_from_access(),
+            label(percent_text(value))
+                .font(Font::SMALL.tabular())
+                .opacity(VALUE_OPACITY)
+                .align(Align::End, Align::Center)
+                .hidden_from_access(),
+        ]
+        .spacing(COMPACT_SLIDER_SPACING);
+        column![header, knob_slider(slider, name, (value, top))]
+            .margin(COMPACT_APP_PADDING)
+            .on_wheel(move |_, dy| Message::Center(Event::Wheel(turned.clone(), dy)))
+            .into()
+    }
+
     pub(super) fn display_view(&self) -> View<Message> {
         let rows = brightness_rows(
             self.brightness().as_ref(),
@@ -223,12 +302,7 @@ impl Bars {
             .map_or(fallback, |(_, description)| description)
     }
 
-    pub(super) fn output_level(
-        &self,
-        volume: f64,
-        silent: bool,
-        more: Option<View<Message>>,
-    ) -> View<Message> {
+    fn output_parts(&self, volume: f64, silent: bool) -> (View<Message>, String, f64, f64) {
         let shown = self.slid(&Slider::Volume, if silent { 0.0 } else { volume });
         let top = Self::top_volume().max(volume).max(shown);
         let mute = slider_button(
@@ -240,11 +314,10 @@ impl Bars {
             },
             Event::Mute,
         );
-        let named = (mute, self.device_name(false, tr!("volume")));
-        Self::level(Slider::Volume, named, more, (shown, top))
+        (mute, self.device_name(false, tr!("volume")), shown, top)
     }
 
-    pub(super) fn input_level(&self, more: Option<View<Message>>) -> View<Message> {
+    fn input_parts(&self) -> (View<Message>, String, f64, f64) {
         let audio = self.center.services.audio.as_ref();
         let muted = bus::flag(audio, "InputMuted");
         let level: f64 = bus::cached(audio, "InputVolume").unwrap_or_default();
@@ -263,36 +336,70 @@ impl Bars {
             },
             Event::InputMute,
         );
-        let named = (mute, self.device_name(true, tr!("input")));
-        Self::level(Slider::Input, named, more, (shown, 1.0))
+        (mute, self.device_name(true, tr!("input")), shown, 1.0)
+    }
+
+    pub(super) fn output_level(
+        &self,
+        volume: f64,
+        silent: bool,
+        more: Option<View<Message>>,
+    ) -> View<Message> {
+        let (mute, name, shown, top) = self.output_parts(volume, silent);
+        Self::level(Slider::Volume, (mute, name), more, (shown, top))
+    }
+
+    pub(super) fn input_level(&self, more: Option<View<Message>>) -> View<Message> {
+        let (mute, name, shown, top) = self.input_parts();
+        Self::level(Slider::Input, (mute, name), more, (shown, top))
+    }
+
+    fn compact_output_level(&self, volume: f64, silent: bool) -> View<Message> {
+        let (mute, name, shown, top) = self.output_parts(volume, silent);
+        Self::knob_level(Slider::Volume, mute, name, (shown, top))
+    }
+
+    fn compact_input_level(&self) -> View<Message> {
+        let (mute, name, shown, top) = self.input_parts();
+        Self::knob_level(Slider::Input, mute, name, (shown, top))
     }
 
     fn playing(&self) -> Vec<Playing> {
         bus::cached(self.center.services.audio.as_ref(), "Streams").unwrap_or_default()
     }
 
-    pub(super) fn app_levels(&self) -> Vec<View<Message>> {
+    fn app_face(&self, app_id: &str, icon_name: &str, size: f32) -> View<Message> {
+        let entry = self.shell.apps.for_app_id(app_id);
+        match entry.as_ref().and_then(crate::apps::Face::of_app) {
+            Some(app_face) => app_face.view(size),
+            None if !icon_name.is_empty() => icon(icon_name, size).into(),
+            None => icon("audio-x-generic-symbolic", size).into(),
+        }
+    }
+
+    pub(super) fn app_levels(&self, compact: bool) -> Vec<View<Message>> {
         let playing = self.playing();
         if playing.is_empty() {
             return Vec::new();
         }
         let top = Self::top_volume();
+        let icon_size = if compact { COMPACT_APP_ICON } else { APP_ICON };
         let rows = playing
             .into_iter()
             .map(|(id, name, icon_name, app_id, volume, ..)| {
-                let entry = self.shell.apps.for_app_id(&app_id);
-                let face = match entry.as_ref().and_then(crate::apps::Face::of_app) {
-                    Some(app_face) => app_face.view(APP_ICON),
-                    None if !icon_name.is_empty() => icon(&icon_name, APP_ICON).into(),
-                    None => icon("audio-x-generic-symbolic", APP_ICON).into(),
-                };
+                let face = self.app_face(&app_id, &icon_name, icon_size);
                 let slider = Slider::App(id);
                 let value = self.slid(&slider, volume);
-                let face = overlay![face.align(Align::Center, Align::Center)];
-                Self::level(slider, (face.into(), name), None, (value, top.max(volume)))
-                    .key(("app", id))
+                let ceiling = top.max(volume).max(value);
+                if compact {
+                    Self::compact_app_level(slider, face, name, (value, ceiling))
+                } else {
+                    let face = overlay![face.align(Align::Center, Align::Center)];
+                    Self::level(slider, (face.into(), name), None, (value, ceiling))
+                }
+                .key(("app", id))
             });
-        std::iter::once(heading(&tr!("apps"), None))
+        std::iter::once(section_heading(&tr!("apps"), None, compact))
             .chain(rows)
             .collect()
     }
@@ -303,14 +410,80 @@ impl Bars {
         } else {
             tr!("sound-output")
         };
-        let mut choices = self.device_choices(style, inputs);
+        let mut choices = self.device_choices(style, inputs, false);
         if !inputs {
-            choices.extend(self.app_levels());
+            choices.extend(self.app_levels(false));
         }
-        page(&title, None, Message::Center(Event::Back), choices)
+        page(&title, None, Some(Message::Center(Event::Back)), choices)
     }
 
-    pub(super) fn device_choices(&self, style: &Style, inputs: bool) -> Vec<View<Message>> {
+    pub(in crate::bar) fn volume_applet_view(
+        &self,
+        style: &Style,
+        surface: BarSurface,
+        spot: &Spot,
+    ) -> Option<View<Message>> {
+        let (level, silent) = self.center.volume()?;
+        let button = self
+            .button(
+                surface,
+                spot,
+                status_symbol(volume_icon(level, silent), silent),
+                ICON_SIDES,
+            )
+            .tooltip(tr!("volume"))
+            .on_wheel(|_, dy| Message::Center(Event::Wheel(Slider::Volume, dy)));
+        Some(self.opening(spot, button, || {
+            self.volume_card(style, &spot.output, level, silent)
+        }))
+    }
+
+    fn volume_card(&self, style: &Style, output: &str, level: f64, silent: bool) -> View<Message> {
+        let title = label(tr!("volume"))
+            .font(PAGE_TITLE_FONT)
+            .ellipsize()
+            .expand_width()
+            .align(Align::Start, Align::Center)
+            .margin(COMPACT_HEADER_PADDING)
+            .min_size(0.0, COMPACT_HEADER);
+        let mut sliders = vec![self.compact_output_level(level, silent)];
+        let audio = self.center.services.audio.as_ref();
+        let recording: Vec<String> =
+            bus::cached(self.center.services.privacy.as_ref(), "Recording").unwrap_or_default();
+        if bus::flag(audio, "HasInput") && !recording.is_empty() {
+            sliders.push(self.compact_input_level());
+        }
+        let mut list = Vec::new();
+        let outputs = self.device_choices(style, false, true);
+        if !outputs.is_empty() {
+            list.push(section_heading(&tr!("sound-output"), None, true));
+            list.extend(outputs);
+        }
+        list.extend(self.app_levels(true));
+        let mut parts: Vec<View<Message>> = vec![
+            title.into(),
+            column(sliders).spacing(COMPACT_PAGE_SPACING).into(),
+        ];
+        if !list.is_empty() {
+            parts.push(
+                scroll(Axis::Down, column(list).spacing(COMPACT_CHOICES_SPACING))
+                    .max_content_size(LIST_HEIGHT)
+                    .into(),
+            );
+        }
+        self.status_card(
+            output,
+            STATUS_CARD_WIDTH,
+            column(parts).spacing(COMPACT_PAGE_SPACING).into(),
+        )
+    }
+
+    pub(super) fn device_choices(
+        &self,
+        style: &Style,
+        inputs: bool,
+        compact: bool,
+    ) -> Vec<View<Message>> {
         let icon = if inputs {
             "audio-input-microphone-symbolic"
         } else {
@@ -326,11 +499,12 @@ impl Bars {
                 } else {
                     Event::Output(name)
                 };
-                choice(
+                choice_sized(
                     style,
                     Some(icon),
                     &description,
                     checked,
+                    compact,
                     Message::Center(event),
                 )
             })
@@ -495,7 +669,7 @@ impl Bars {
         }
     }
 
-    pub(super) fn toggle_mute(&mut self, input: bool) {
+    pub(in crate::bar) fn toggle_mute(&mut self, input: bool) {
         let target = if input { Slider::Input } else { Slider::Volume };
         self.clear_held(|held| *held == target);
         self.center.slider_pace.clear(&target);
@@ -527,6 +701,12 @@ impl Bars {
             .is_some_and(|open| meridian_applets::kind(&open.instance) == "control-center")
     }
 
+    pub(in crate::bar) fn volume_open(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| meridian_applets::kind(&open.instance) == "volume")
+    }
+
     pub(in crate::bar) fn show_level(&self, icon: &str, level: f64, top: f64) {
         if !self.center_open() {
             self.center
@@ -536,7 +716,7 @@ impl Bars {
     }
 
     fn show_volume(&mut self, level: f64, silent: bool, top: f64) {
-        if self.center_open() {
+        if self.center_open() || self.volume_open() {
             return;
         }
         self.center
@@ -715,6 +895,19 @@ pub(super) fn slider_tile(tiles: Tiles, levels: Vec<View<Message>>) -> View<Mess
             .into();
     }
     column(levels).spacing(tiles.spacing).into()
+}
+
+fn knob_slider(slider: Slider, name: String, (value, top): (f64, f64)) -> View<Message> {
+    volume_slider(value as f32, top as f32, 0.0, move |value, held| {
+        Message::Center(Event::Slide(slider.clone(), f64::from(value), held))
+    })
+    .accessible_name(name)
+    .align(Align::Fill, Align::Center)
+}
+
+fn percent_text(value: f64) -> String {
+    let shown = if value.is_finite() { value } else { 0.0 };
+    super::percent(shown * 100.0)
 }
 
 pub(super) fn slider_button(name: &str, tooltip: String, pressed: Event) -> View<Message> {

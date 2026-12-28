@@ -1089,3 +1089,171 @@ fn touch_finger_menu_popover_tears_down_when_drag_lifts() {
     drop(display);
     server.join().expect("server thread");
 }
+
+fn write_popup_configure(
+    server: &mut std::os::unix::net::UnixStream,
+    popup_id: u32,
+    xdg_id: u32,
+    size: (i32, i32),
+    serial: &mut u32,
+    token: Option<u32>,
+) {
+    use std::io::Write;
+
+    let mut msg = Vec::with_capacity(48);
+    if let Some(token) = token {
+        msg.extend_from_slice(&popup_id.to_ne_bytes());
+        msg.extend_from_slice(&((12_u32 << 16) | 2).to_ne_bytes());
+        msg.extend_from_slice(&token.to_ne_bytes());
+    }
+    msg.extend_from_slice(&popup_id.to_ne_bytes());
+    msg.extend_from_slice(&(24_u32 << 16).to_ne_bytes());
+    msg.extend_from_slice(&0_i32.to_ne_bytes());
+    msg.extend_from_slice(&0_i32.to_ne_bytes());
+    msg.extend_from_slice(&size.0.to_ne_bytes());
+    msg.extend_from_slice(&size.1.to_ne_bytes());
+    msg.extend_from_slice(&xdg_id.to_ne_bytes());
+    msg.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+    msg.extend_from_slice(&serial.to_ne_bytes());
+    *serial += 1;
+    let _ = server.write_all(&msg);
+}
+
+fn spawn_reposition_popup_stub() -> (
+    std::os::unix::net::UnixStream,
+    std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+
+    let (client, mut server) = UnixStream::pair().expect("socket pair");
+    let tokens = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&tokens);
+    let thread = std::thread::spawn(move || {
+        let (mut reg_id, mut wm_base_id, mut serial) = (None, None, 1_u32);
+        let (mut xdg_surfaces, mut popups): (Vec<u32>, Vec<(u32, u32)>) = (Vec::new(), Vec::new());
+        let (mut header, mut payload) = ([0_u8; 8], Vec::new());
+        while server.read_exact(&mut header).is_ok() {
+            let object = u32::from_ne_bytes(header[..4].try_into().expect("obj"));
+            let word = u32::from_ne_bytes(header[4..8].try_into().expect("word"));
+            let (size, opcode) = ((word >> 16) as usize, word & 0xFFFF);
+            if size < 8 {
+                break;
+            }
+            payload.resize(size - 8, 0);
+            if server.read_exact(&mut payload).is_err() {
+                break;
+            }
+            if object == 1 && opcode == 1 && payload.len() >= 4 {
+                let reg = u32::from_ne_bytes(payload[..4].try_into().expect("reg"));
+                reg_id = Some(reg);
+                super::write_wl_global(&mut server, reg, 1, "wl_compositor", 4);
+                super::write_wl_global(&mut server, reg, 2, "xdg_wm_base", 3);
+                super::write_wl_global(
+                    &mut server,
+                    reg,
+                    3,
+                    "meridian_canvas_manager_v1",
+                    meridian_canvas::WIRE_PROTOCOL_VERSION,
+                );
+            } else if object == 1 && opcode == 0 && payload.len() >= 4 {
+                let cb = u32::from_ne_bytes(payload[..4].try_into().expect("cb"));
+                let mut reply = Vec::with_capacity(24);
+                reply.extend_from_slice(&cb.to_ne_bytes());
+                reply.extend_from_slice(&(12_u32 << 16).to_ne_bytes());
+                reply.extend_from_slice(&0_u32.to_ne_bytes());
+                reply.extend_from_slice(&1_u32.to_ne_bytes());
+                reply.extend_from_slice(&((12_u32 << 16) | 1).to_ne_bytes());
+                reply.extend_from_slice(&cb.to_ne_bytes());
+                let _ = server.write_all(&reply);
+            } else if Some(object) == reg_id && opcode == 0 && payload.len() >= 8 {
+                let name = u32::from_ne_bytes(payload[..4].try_into().expect("name"));
+                let new_id =
+                    u32::from_ne_bytes(payload[payload.len() - 4..].try_into().expect("id"));
+                if name == 2 {
+                    wm_base_id = Some(new_id);
+                }
+            } else if Some(object) == wm_base_id && opcode == 2 && payload.len() >= 4 {
+                xdg_surfaces.push(u32::from_ne_bytes(payload[..4].try_into().expect("xdg")));
+            } else if xdg_surfaces.contains(&object) && opcode == 2 && payload.len() >= 4 {
+                let popup_id = u32::from_ne_bytes(payload[..4].try_into().expect("popup"));
+                popups.push((popup_id, object));
+                write_popup_configure(&mut server, popup_id, object, (268, 200), &mut serial, None);
+            } else if let Some(&(_, xdg_id)) = popups.iter().find(|&&(pid, _)| pid == object)
+                && opcode == 2
+                && payload.len() >= 8
+            {
+                let token = u32::from_ne_bytes(payload[4..8].try_into().expect("token"));
+                seen.lock().expect("tokens").push(token);
+                write_popup_configure(
+                    &mut server,
+                    object,
+                    xdg_id,
+                    (268, 64),
+                    &mut serial,
+                    Some(token),
+                );
+            }
+        }
+    });
+    (client, tokens, thread)
+}
+
+#[test]
+fn size_changing_reposition_waits_for_repositioned_configure_before_drawing() {
+    use crate::{
+        app::Popup,
+        display::Display,
+        surface::{Parent, Placement, Showing, WindowOptions, WindowSurface},
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let (client, tokens, server) = spawn_reposition_popup_stub();
+    let display = Display::from_socket(client).expect("display");
+    let window = WindowSurface::new(&display, &WindowOptions::default(), (0, 0), (0, 0), None);
+    let mut pop = dismissible_popover(1_u8, false);
+    let initial = Placement {
+        size: (268, 200),
+        ..dummy_placement()
+    };
+    let popup = Popup::new(
+        test_node_id(1),
+        initial,
+        &mut pop,
+        (&display, Parent::Window(&window)),
+        None,
+        false,
+    );
+    display.roundtrip();
+    assert_eq!(popup.surface.size(), Some((268, 200)));
+    assert!(!popup.surface.awaiting_reposition());
+
+    // Repositioning with a new size holds off draws until the paired repositioned+configure arrives.
+    let collapsed = Placement {
+        size: (268, 64),
+        ..initial
+    };
+    popup.surface.reposition(collapsed, true);
+    assert!(popup.surface.awaiting_reposition());
+    display.roundtrip();
+    assert!(!popup.surface.awaiting_reposition());
+    assert_eq!(popup.surface.size(), Some((268, 64)));
+    assert_eq!(*tokens.lock().expect("tokens"), vec![1]);
+
+    // Anchor-only reposition does not block draws.
+    let shifted = Placement {
+        anchor: (12, 10, 40, 20),
+        ..collapsed
+    };
+    popup.surface.reposition(shifted, false);
+    assert!(!popup.surface.awaiting_reposition());
+    display.roundtrip();
+    assert_eq!(*tokens.lock().expect("tokens"), vec![1, 2]);
+
+    drop(popup);
+    drop(window);
+    drop(display);
+    server.join().expect("server thread");
+}
