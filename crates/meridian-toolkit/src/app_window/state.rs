@@ -149,17 +149,7 @@ impl AppWindow {
                 changed
             }
             AppWindowMessage::ActionsLeftOut(title, actions) => {
-                if !self.toolbar_key_active(&title) {
-                    return false;
-                }
-                let mut left_out = self.left_out.borrow_mut();
-                if actions.is_empty() {
-                    left_out.remove(&title).is_some()
-                } else {
-                    let changed = left_out.get(&title) != Some(&actions);
-                    left_out.insert(title, actions);
-                    changed
-                }
+                self.apply_actions_left_out(title, actions)
             }
             AppWindowMessage::ToolbarSized(title, height) => self.apply_toolbar_size(title, height),
             AppWindowMessage::BottomBarSized(title, height) => {
@@ -174,6 +164,11 @@ impl AppWindow {
             }
             AppWindowMessage::PageScrolled(title, past_top) => {
                 self.apply_page_scrolled(title, past_top)
+            }
+            AppWindowMessage::GlobalMenuActive(active) => {
+                let changed = self.global_menu_active != active;
+                self.global_menu_active = active;
+                changed
             }
             AppWindowMessage::Open(uri) => {
                 if let Some(display) = &self.display {
@@ -193,6 +188,20 @@ impl AppWindow {
                 true
             }
             AppWindowMessage::ToastAway => self.toast.take().is_some(),
+        }
+    }
+
+    fn apply_actions_left_out(&self, title: String, actions: Vec<usize>) -> bool {
+        if !self.toolbar_key_active(&title) {
+            return false;
+        }
+        let mut left_out = self.left_out.borrow_mut();
+        if actions.is_empty() {
+            left_out.remove(&title).is_some()
+        } else {
+            let changed = left_out.get(&title) != Some(&actions);
+            left_out.insert(title, actions);
+            changed
         }
     }
 

@@ -62,6 +62,7 @@ use crate::{
 };
 use crate::{
     protocol::{
+        app_menu::meridian_app_menu_manager_v1::MeridianAppMenuManagerV1,
         meridian_canvas_font_v1::{self, MeridianCanvasFontV1},
         meridian_canvas_manager_v1::MeridianCanvasManagerV1,
         meridian_canvas_timeline_v1::MeridianCanvasTimelineV1,
@@ -157,6 +158,7 @@ impl Heard {
         heard.toplevel_tags = globals.bind(handle, 1..=1, ()).ok();
         heard.shortcuts_inhibit = globals.bind(handle, 1..=1, ()).ok();
         heard.haptics = globals.bind(handle, 1..=1, ()).ok();
+        heard.app_menus = globals.bind(handle, 1..=1, ()).ok();
         heard
     }
 
@@ -433,6 +435,7 @@ wayland_client::delegate_noop!(Heard: ignore XdgToplevelDragManagerV1);
 wayland_client::delegate_noop!(Heard: ignore XdgToplevelDragV1);
 wayland_client::delegate_noop!(Heard: ignore XdgToplevelTagManagerV1);
 wayland_client::delegate_noop!(Heard: ignore ZwpKeyboardShortcutsInhibitManagerV1);
+wayland_client::delegate_noop!(Heard: ignore MeridianAppMenuManagerV1);
 
 impl Dispatch<XdgWmBase, ()> for Heard {
     fn event(

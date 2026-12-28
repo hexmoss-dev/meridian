@@ -112,6 +112,8 @@ struct Laid<M> {
     title: Option<String>,
     window_options: Option<crate::surface::WindowOptions>,
     window_state: crate::surface::WindowState,
+    app_menu: Option<crate::app::AppMenuSurface<M>>,
+    app_menu_open: Option<Rc<Cell<Option<u32>>>>,
     root: Node<M>,
     ids: Ids,
     focus: Focus,
@@ -515,11 +517,15 @@ impl<C: Component + 'static> Driver<C> {
                 title,
                 window_options,
                 view,
+                app_menu,
+                app_menu_open,
             } = surface.laid_out(&self.style);
             let mut laid = if let Some(at) = self.surfaces.iter().position(|laid| laid.key == key) {
                 let mut laid = self.surfaces.swap_remove(at);
                 laid.title = title;
                 laid.window_options = window_options;
+                laid.app_menu = app_menu;
+                laid.app_menu_open = app_menu_open;
                 laid.root.update(view, &mut Vec::new());
                 laid
             } else {
@@ -532,6 +538,8 @@ impl<C: Component + 'static> Driver<C> {
                     title,
                     window_options,
                     window_state: crate::surface::WindowState::default(),
+                    app_menu,
+                    app_menu_open,
                     root,
                     ids: Ids::default(),
                     focus,

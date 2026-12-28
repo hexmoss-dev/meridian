@@ -78,7 +78,10 @@ use crate::drawing::OwnCanvas;
 use crate::{
     display::{Display, Heard},
     error::ArcError,
-    protocol::meridian_canvas_v1::{self, MeridianCanvasV1},
+    protocol::{
+        app_menu::meridian_app_menu_v1::MeridianAppMenuV1,
+        meridian_canvas_v1::{self, MeridianCanvasV1},
+    },
     seat::Input,
     view::{Align, Cursor, Modifiers, Side},
 };
@@ -417,6 +420,8 @@ pub(crate) struct Told {
     orphaned: bool,
     keeps_shortcuts: bool,
     shortcuts_taken_back: Option<Modifiers>,
+    app_menu_active: Option<bool>,
+    app_menu_activations: Vec<u32>,
     opened_from: Option<ObjectId>,
 }
 
@@ -698,6 +703,8 @@ pub(crate) struct WindowSurface {
     xdg: XdgSurface,
     dialog: Option<XdgDialogV1>,
     imported: Option<ZxdgImportedV2>,
+    app_menu: Option<MeridianAppMenuV1>,
+    app_menu_wire: RefCell<window::AppMenuWire>,
     inhibitor: RefCell<Option<ZwpKeyboardShortcutsInhibitorV1>>,
     painted: Painted,
     corners: Cell<u32>,

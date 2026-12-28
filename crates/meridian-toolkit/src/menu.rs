@@ -7,7 +7,8 @@ mod rows;
 use meridian_style::Tier;
 use xkbcommon::xkb::Keysym;
 
-pub use item::{MenuItem, fitted};
+pub(crate) use item::Toggle;
+pub use item::{MenuItem, TopMenu, fitted};
 use rows::{owned_menu_pages, rows, title_row};
 
 use crate::access::Role;

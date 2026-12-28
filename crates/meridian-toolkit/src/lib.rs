@@ -199,8 +199,8 @@ pub mod prelude {
         SearchOptions, Secret, Section, Sections, Segment, Selection, Sender, SettingsDialog,
         ShortcutSection, Side, SidebarItem, Sorted, SpinButton, SpinRow, Spring, Stack, Steps,
         Subscription, SwitchRow, SyntaxHighlighter, TabBar, TabItem, Table, TableColumn, Task,
-        TextArea, TextPurpose, TextSpan, Timer, Tint, Toast, Toggle, ToolbarItem, Touch, Trace,
-        Transform, TreeRow, View, Weight, Widget, WidgetAccess, WidgetInput, WidgetLayout,
+        TextArea, TextPurpose, TextSpan, Timer, Tint, Toast, Toggle, ToolbarItem, TopMenu, Touch,
+        Trace, Transform, TreeRow, View, Weight, Widget, WidgetAccess, WidgetInput, WidgetLayout,
         WidgetLook, WidgetMotion, WindowGeometry, WindowState, WrapBox, about, action_pill, alert,
         avatar, badge, balance_slider, banner, battery, busy_dialog, button, callout_box, capsule,
         card_list, carousel, centered_row, check, check_state, code_editor, col, color_chooser,
@@ -302,7 +302,7 @@ pub use image::{
 pub use launch::LaunchError;
 pub use levels::{Levels, LevelsHandle, MAX_LEVEL_BARS, levels};
 pub use menu::{
-    MAX_WIDTH as MENU_MAX_WIDTH, MenuItem, PADDING as MENU_PADDING, fitted, menu, menu_at,
+    MAX_WIDTH as MENU_MAX_WIDTH, MenuItem, PADDING as MENU_PADDING, TopMenu, fitted, menu, menu_at,
     menu_at_touch, menu_card, submenu,
 };
 pub use meridian_canvas::{self as canvas, Transform};

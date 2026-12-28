@@ -69,6 +69,7 @@ use crate::{
     outputs::{Output, Outputs},
     picture::Pictures,
     protocol::{
+        app_menu::meridian_app_menu_manager_v1::MeridianAppMenuManagerV1,
         haptics::meridian_haptics_v1::MeridianHapticsV1,
         meridian_canvas_font_v1::MeridianCanvasFontV1,
         meridian_canvas_manager_v1::MeridianCanvasManagerV1, meridian_canvas_v1::MeridianCanvasV1,
@@ -282,6 +283,7 @@ pub(crate) struct Heard {
     pub(crate) exporter: Option<ZxdgExporterV2>,
     pub(crate) shortcuts_inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     pub(crate) haptics: Option<MeridianHapticsV1>,
+    pub(crate) app_menus: Option<MeridianAppMenuManagerV1>,
     pub(crate) motor: bool,
     pub(crate) pictured: Vec<(ImageId, Option<(u32, u32)>)>,
     main_device: Option<u64>,
@@ -606,6 +608,10 @@ impl Display {
 
     pub(crate) fn pressed(&self) -> Option<(WlSeat, u32)> {
         self.0.heard.borrow().pressed.clone()
+    }
+
+    pub(crate) fn key_serial(&self) -> Option<u32> {
+        self.0.heard.borrow().keys.serial
     }
 
     pub(crate) fn last_input(&self) -> Option<(WlSeat, u32)> {

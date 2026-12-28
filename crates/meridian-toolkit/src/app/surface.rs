@@ -1,4 +1,4 @@
-use std::{hash::Hash, rc::Rc};
+use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc};
 
 use meridian_style::{Choices, Style};
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -9,11 +9,18 @@ use crate::{
     lock::SessionLock,
     outputs::Output,
     surface::{CopyError, LayerOptions, WindowOptions, WindowState},
-    view::{Key, Modifiers, View},
+    view::{Key, Modifiers, Sink, View},
 };
 use meridian_motion::Spring;
 
 pub(super) type OnBoundsRun = Rc<dyn Fn(Option<(u32, u32)>)>;
+pub(super) type OnAppMenuActive<M> = Rc<dyn Fn(bool) -> M>;
+
+pub(crate) struct AppMenuSurface<M> {
+    pub(crate) snapshot: Vec<u8>,
+    pub(crate) actions: HashMap<u32, Sink<M>>,
+    pub(crate) modal_open: bool,
+}
 
 #[derive(Default)]
 pub(super) struct SurfaceRuns {
@@ -22,6 +29,7 @@ pub(super) struct SurfaceRuns {
     pub(super) bounds: Option<OnBoundsRun>,
     pub(super) scale: Option<Rc<dyn Fn(f32)>>,
     pub(super) output_info: Option<Rc<dyn Fn(Option<Output>)>>,
+    pub(super) app_menu_active: Option<Rc<dyn Fn(bool)>>,
     pub(super) made: Option<Box<dyn Fn(WlSurface)>>,
 }
 
@@ -46,6 +54,9 @@ pub struct Surface<M> {
     pub(super) state: Option<OnState<M>>,
     pub(super) bounds: Option<OnBounds<M>>,
     pub(super) shortcuts: Option<OnTakenBack<M>>,
+    pub(super) app_menu: Option<AppMenuSurface<M>>,
+    pub(super) app_menu_active: Option<OnAppMenuActive<M>>,
+    pub(super) app_menu_open: Option<Rc<Cell<Option<u32>>>>,
     pub(super) runs: SurfaceRuns,
     pub(super) hidden: bool,
     pub(super) style_override: Option<Rc<Style>>,
@@ -227,6 +238,26 @@ impl<M> Surface<M> {
         self
     }
 
+    pub(crate) fn on_app_menu_active(mut self, changed: impl Fn(bool) -> M + 'static) -> Self {
+        self.app_menu_active = Some(Rc::new(changed));
+        self
+    }
+
+    pub(crate) fn on_app_menu_active_run(mut self, run: impl Fn(bool) + 'static) -> Self {
+        self.runs.app_menu_active = Some(Rc::new(run));
+        self
+    }
+
+    pub(crate) fn with_app_menu(mut self, menu: Option<AppMenuSurface<M>>) -> Self {
+        self.app_menu = menu;
+        self
+    }
+
+    pub(crate) fn with_app_menu_open(mut self, slot: Rc<Cell<Option<u32>>>) -> Self {
+        self.app_menu_open = Some(slot);
+        self
+    }
+
     pub(crate) fn on_made_run(mut self, run: impl Fn(WlSurface) + 'static) -> Self {
         self.runs.made = Some(Box::new(run));
         self
@@ -278,6 +309,9 @@ pub fn layer<M>(key: impl Hash, options: LayerOptions, root: impl IntoView<M>) -
         state: None,
         bounds: None,
         shortcuts: None,
+        app_menu: None,
+        app_menu_active: None,
+        app_menu_open: None,
         runs: SurfaceRuns::default(),
         hidden: false,
         style_override: None,
@@ -317,6 +351,9 @@ pub fn copy<M>(
         state: None,
         bounds: None,
         shortcuts: None,
+        app_menu: None,
+        app_menu_active: None,
+        app_menu_open: None,
         runs: SurfaceRuns::default(),
         hidden: false,
         style_override: None,
@@ -330,6 +367,8 @@ pub(crate) struct LaidSurface<M> {
     pub(crate) title: Option<String>,
     pub(crate) window_options: Option<WindowOptions>,
     pub(crate) view: View<M>,
+    pub(crate) app_menu: Option<AppMenuSurface<M>>,
+    pub(crate) app_menu_open: Option<Rc<Cell<Option<u32>>>>,
 }
 
 impl<M: 'static> Surface<M> {
@@ -353,6 +392,8 @@ impl<M: 'static> Surface<M> {
             title,
             window_options,
             view: self.root,
+            app_menu: self.app_menu,
+            app_menu_open: self.app_menu_open,
         }
     }
 
@@ -417,6 +458,9 @@ pub(crate) fn window_keyed<M>(
         state: None,
         bounds: None,
         shortcuts: None,
+        app_menu: None,
+        app_menu_active: None,
+        app_menu_open: None,
         runs: SurfaceRuns::default(),
         hidden: false,
         style_override: None,
@@ -452,6 +496,9 @@ pub fn lock_surface<M>(
         state: None,
         bounds: None,
         shortcuts: None,
+        app_menu: None,
+        app_menu_active: None,
+        app_menu_open: None,
         runs: SurfaceRuns::default(),
         hidden: false,
         style_override: None,

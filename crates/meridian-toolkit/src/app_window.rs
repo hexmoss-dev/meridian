@@ -7,6 +7,7 @@
 mod body;
 mod chrome;
 mod dispatch;
+mod menu_bar;
 mod page;
 mod relocation;
 mod sidebar_search;
@@ -159,6 +160,8 @@ pub enum AppWindowMessage {
     ToolbarMiddleFit(String, f32, f32),
     /// Whether the scrolled page of this title has scrolled past its top edge.
     PageScrolled(String, crate::view::ScrollPastTop),
+    /// Whether a global menu host is active on the window's primary output.
+    GlobalMenuActive(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +230,8 @@ pub struct AppWindow {
     toast_gen: u64,
     tell_not_opened: NotOpened,
     quit: Option<Rc<dyn Fn()>>,
+    global_menu_active: bool,
+    pending_open_menu: Rc<Cell<Option<u32>>>,
 }
 
 struct Rooms {
@@ -246,6 +251,8 @@ struct WindowBindings<M> {
     sidebar_toggle: Sink<M>,
     info_toggle: Sink<M>,
     keys: Option<Keys<M>>,
+    global_menu_mnemonics: Vec<(char, u32)>,
+    global_menu_open_active: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -347,6 +354,8 @@ impl AppWindow {
             toast_gen: 0,
             tell_not_opened,
             quit: None,
+            global_menu_active: false,
+            pending_open_menu: Rc::new(Cell::new(None)),
         }
     }
 
@@ -524,6 +533,9 @@ impl AppWindow {
         );
         collect_page_overlays(&mut body.page, &mut body.panel, &mut body.over);
         let close = body.close.take().map_or(close, Sink::Tell);
+        let modal_open = self.shown.is_some() || body.over.iter().any(View::has_modal);
+        let prepared_menu =
+            self.prepare_menu_bar(&mut body, &options.title, &told, &close, modal_open);
         let (controlled_sidebar, sidebar_toggle, sidebar_away) = resolve_panel_controls(
             body.sidebar_open.take(),
             &told,
@@ -549,24 +561,16 @@ impl AppWindow {
                 controlled_info,
             },
         );
-        let chrome = Chrome {
-            window: self,
-            told: told.clone(),
-            close: close.clone(),
-            sidebar_toggle: sidebar_toggle.clone(),
-            sidebar_away,
-            info_toggle: info_toggle.clone(),
-            menu: RefCell::new(std::mem::take(&mut body.menu)),
-            menu_footer: RefCell::new(std::mem::take(&mut body.menu_footer)),
-            leading: RefCell::new(std::mem::take(&mut body.list_leading)),
-            panel_title: RefCell::new(body.list_title.take()),
-            sidebar_search: RefCell::new(body.sidebar_search.take()),
-            actions: RefCell::new(std::mem::take(&mut body.actions)),
-            end_on_info: rooms.right > 0.0,
-            sidebars: self.sidebar_visibility(body.panel.as_ref(), &rooms),
-            info_label: body.info_label.take(),
-            show_window_menu: body.window_menu,
-        };
+        let chrome = self.build_chrome(
+            &mut body,
+            &rooms,
+            (&told, &close),
+            (&sidebar_toggle, sidebar_away, &info_toggle),
+            prepared_menu.folded_menus,
+            prepared_menu.folded_preferences,
+            prepared_menu.folded_app_section,
+            (prepared_menu.has_menu_bar, prepared_menu.active),
+        );
         let shown = self.compose_body(
             &chrome,
             body.panel.take(),
@@ -596,14 +600,58 @@ impl AppWindow {
             sidebar_toggle,
             info_toggle,
             keys: body.keys.take(),
+            global_menu_mnemonics: prepared_menu.mnemonics,
+            global_menu_open_active: prepared_menu.open_active,
         };
         let root = self.attach_window_shortcuts(root, bindings, &told, &close);
         bind_window_surface(
-            window_keyed(key, options, root),
+            window_keyed(key, options, root)
+                .with_app_menu(prepared_menu.surface)
+                .with_app_menu_open(Rc::clone(&self.pending_open_menu)),
             close,
             told,
             body.taken_back.take(),
         )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal window chrome constructor assembling resolved body parts"
+    )]
+    fn build_chrome<'a, M: Clone + 'static>(
+        &'a self,
+        body: &mut Body<M>,
+        rooms: &Rooms,
+        (told, close): (&Dispatch<M>, &Sink<M>),
+        (sidebar_toggle, sidebar_away, info_toggle): (&Sink<M>, Sink<M>, &Sink<M>),
+        folded_menus: Vec<crate::MenuItem<M>>,
+        folded_preferences: Option<crate::MenuItem<M>>,
+        folded_app_section: Vec<crate::MenuItem<M>>,
+        (has_menu_bar, global_menu_active): (bool, bool),
+    ) -> Chrome<'a, M> {
+        Chrome {
+            window: self,
+            told: told.clone(),
+            close: close.clone(),
+            sidebar_toggle: sidebar_toggle.clone(),
+            sidebar_away,
+            info_toggle: info_toggle.clone(),
+            menu: RefCell::new(std::mem::take(&mut body.menu)),
+            menu_footer: RefCell::new(std::mem::take(&mut body.menu_footer)),
+            folded_menu_bar: RefCell::new(folded_menus),
+            folded_preferences: RefCell::new(folded_preferences),
+            folded_app_section: RefCell::new(folded_app_section),
+            has_menu_bar,
+            global_menu_active,
+            leading: RefCell::new(std::mem::take(&mut body.list_leading)),
+            panel_title: RefCell::new(body.list_title.take()),
+            sidebar_search: RefCell::new(body.sidebar_search.take()),
+            actions: RefCell::new(std::mem::take(&mut body.actions)),
+            end_on_info: rooms.right > 0.0,
+            sidebars: self.sidebar_visibility(body.panel.as_ref(), rooms),
+            info_label: body.info_label.take(),
+            show_window_menu: body.window_menu,
+        }
     }
 
     fn record_panel_rooms<M>(
@@ -779,9 +827,32 @@ impl AppWindow {
         } else {
             root
         };
-        match bindings.keys {
-            Some(keys) => root.on_key(move |keystroke| keys(keystroke)),
-            None => root,
+        let allow_f10 = bindings.default_shortcuts && !self.app_overrides_shortcut("F10");
+        let open_active = bindings.global_menu_open_active;
+        let mnemonics = bindings.global_menu_mnemonics;
+        let open_slot = Rc::clone(&self.pending_open_menu);
+        match (bindings.keys, open_active) {
+            (Some(keys), true) => root.on_key(move |keystroke| {
+                if let Some(msg) = keys(keystroke) {
+                    return Some(msg);
+                }
+                if let Some(top_id) =
+                    menu_bar::match_global_menu_key(keystroke, allow_f10, &mnemonics)
+                {
+                    open_slot.set(Some(top_id));
+                }
+                None
+            }),
+            (Some(keys), false) => root.on_key(move |keystroke| keys(keystroke)),
+            (None, true) => root.on_key(move |keystroke| {
+                if let Some(top_id) =
+                    menu_bar::match_global_menu_key(keystroke, allow_f10, &mnemonics)
+                {
+                    open_slot.set(Some(top_id));
+                }
+                None
+            }),
+            (None, false) => root,
         }
     }
 }

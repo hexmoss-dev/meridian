@@ -208,50 +208,73 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .into();
         let handlers = button.handlers_mut();
         handlers.opens_popover = true;
-        if self.window.default_shortcuts.get() && !self.window.app_overrides_shortcut("F10") {
+        if !self.global_menu_active
+            && self.window.default_shortcuts.get()
+            && !self.window.app_overrides_shortcut("F10")
+        {
             handlers.opened_by = Some("F10".to_owned());
         }
         let about = tr!("about-name", name = &self.window.about.name);
         let mut sections: Vec<Vec<MenuItem<M>>> =
             (!page.is_empty()).then_some(page).into_iter().collect();
         sections.extend(self.menu.take());
-        if self.show_window_menu {
+        let folded = self.folded_menu_bar.take();
+        if !folded.is_empty() {
+            sections.push(folded);
+        }
+        let folded_app_section = self.folded_app_section.take();
+        if !folded_app_section.is_empty() {
+            sections.push(folded_app_section);
+        }
+        let folded_preferences = self.folded_preferences.take();
+        if self.show_window_menu || folded_preferences.is_some() {
             let (sidebar, info) = self.sidebars;
-            let sidebar = sidebar.map(|shown| {
-                let name = if shown {
-                    tr!("hide-sidebar")
-                } else {
-                    tr!("show-sidebar")
-                };
-                MenuItem::with_sink(name, self.sidebar_toggle.clone())
+            let sidebar = self
+                .show_window_menu
+                .then_some(sidebar)
+                .flatten()
+                .map(|shown| {
+                    let name = if shown {
+                        tr!("hide-sidebar")
+                    } else {
+                        tr!("show-sidebar")
+                    };
+                    MenuItem::with_sink(name, self.sidebar_toggle.clone())
+                });
+            let info = self
+                .show_window_menu
+                .then_some(info)
+                .flatten()
+                .map(|shown| {
+                    let name = if let Some(custom) =
+                        self.info_label.as_deref().filter(|text| !text.is_empty())
+                    {
+                        custom.to_owned()
+                    } else if shown {
+                        tr!("hide-details")
+                    } else {
+                        tr!("show-details")
+                    };
+                    MenuItem::with_sink(name, self.info_toggle.clone())
+                });
+            let built_ins = self.show_window_menu.then(|| {
+                [
+                    MenuItem::with_sink(
+                        tr!("keyboard-shortcuts"),
+                        told.sink(AppWindowMessage::Shortcuts),
+                    ),
+                    MenuItem::with_sink(about, told.sink(AppWindowMessage::About)),
+                ]
             });
-            let info = info.map(|shown| {
-                let name = if let Some(custom) =
-                    self.info_label.as_deref().filter(|text| !text.is_empty())
-                {
-                    custom.to_owned()
-                } else if shown {
-                    tr!("hide-details")
-                } else {
-                    tr!("show-details")
-                };
-                MenuItem::with_sink(name, self.info_toggle.clone())
-            });
-            let shortcuts = MenuItem::with_sink(
-                tr!("keyboard-shortcuts"),
-                told.sink(AppWindowMessage::Shortcuts),
-            );
-            sections.push(
-                sidebar
-                    .into_iter()
-                    .chain(info)
-                    .chain([shortcuts])
-                    .chain([MenuItem::with_sink(
-                        about,
-                        told.sink(AppWindowMessage::About),
-                    )])
-                    .collect(),
-            );
+            let section: Vec<MenuItem<M>> = sidebar
+                .into_iter()
+                .chain(info)
+                .chain(folded_preferences)
+                .chain(built_ins.into_iter().flatten())
+                .collect();
+            if !section.is_empty() {
+                sections.push(section);
+            }
         }
         let footer = self.menu_footer.take();
         if !footer.is_empty() {
@@ -275,7 +298,8 @@ impl<M: Clone + 'static> Chrome<'_, M> {
     }
 
     fn has_app_menu(&self) -> bool {
-        self.menu.borrow().iter().any(|section| !section.is_empty())
+        self.has_menu_bar
+            || self.menu.borrow().iter().any(|section| !section.is_empty())
             || !self.menu_footer.borrow().is_empty()
     }
 

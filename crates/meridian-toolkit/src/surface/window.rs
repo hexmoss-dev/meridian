@@ -29,9 +29,16 @@ use super::{Canvas, FRAME_ROOM};
 use crate::drawing::Frame;
 use crate::{
     display::{Display, Heard},
+    protocol::app_menu::meridian_app_menu_v1::{self, MeridianAppMenuV1},
     seat::Input,
     view::{Cursor, Finger, Modifiers},
 };
+
+#[derive(Debug, Default)]
+pub(super) struct AppMenuWire {
+    last_sent: Option<Vec<u8>>,
+    revision: u32,
+}
 
 impl Showing for WindowSurface {
     fn size(&self) -> Option<(u32, u32)> {
@@ -217,6 +224,10 @@ impl WindowSurface {
         ) {
             tags.set_toplevel_tag(&toplevel, tag.to_owned());
         }
+        let app_menu = heard
+            .app_menus
+            .as_ref()
+            .map(|manager| manager.get_menu(&toplevel, handle, Arc::clone(&painted.told)));
         drop(heard);
         painted.paint();
         painted.told().compositor_constrained = toplevel.version() >= 7;
@@ -228,6 +239,8 @@ impl WindowSurface {
             xdg,
             dialog,
             imported,
+            app_menu,
+            app_menu_wire: RefCell::new(AppMenuWire::default()),
             inhibitor: RefCell::default(),
             painted,
             corners: Cell::new(options.corners),
@@ -512,10 +525,54 @@ impl WindowSurface {
         self.toplevel
             .show_window_menu(seat, serial, at.0.round() as i32, at.1.round() as i32);
     }
+
+    pub(crate) fn app_menu_active(&self) -> Option<bool> {
+        self.painted.told().app_menu_active
+    }
+
+    pub(crate) fn take_app_menu_activations(&self) -> Vec<u32> {
+        std::mem::take(&mut self.painted.told().app_menu_activations)
+    }
+
+    pub(crate) fn sync_app_menu_snapshot(&self, encoded: Option<&[u8]>) {
+        let Some(menu) = &self.app_menu else {
+            return;
+        };
+        let mut wire = self.app_menu_wire.borrow_mut();
+        let next = encoded.filter(|bytes| !bytes.is_empty());
+        if wire.last_sent.as_deref() == next {
+            return;
+        }
+        wire.revision = wire.revision.wrapping_add(1);
+        let revision = wire.revision;
+        if let Some(bytes) = next {
+            let (chunks, last) = meridian_protocols::app_menu::snapshot::wire_chunks(bytes);
+            for chunk in chunks {
+                menu.snapshot_chunk(chunk.to_vec());
+            }
+            menu.set_snapshot(revision, last.to_vec());
+            wire.last_sent = Some(bytes.to_vec());
+        } else {
+            menu.set_snapshot(revision, Vec::new());
+            wire.last_sent = None;
+        }
+        drop(wire);
+        self.painted.display.flush();
+    }
+
+    pub(crate) fn open_app_menu(&self, top_item_id: u32, serial: u32) {
+        if let Some(menu) = &self.app_menu {
+            menu.open_menu(top_item_id, serial);
+            self.painted.display.flush();
+        }
+    }
 }
 
 impl Drop for WindowSurface {
     fn drop(&mut self) {
+        if let Some(app_menu) = &self.app_menu {
+            app_menu.destroy();
+        }
         if let Some(dialog) = &self.dialog {
             dialog.destroy();
         }
@@ -668,6 +725,29 @@ impl Dispatch<XdgToplevel, Shared> for Heard {
                 }
             }
             xdg_toplevel::Event::Close => told.close_asked = true,
+            _ => return,
+        }
+        heard.changed = true;
+    }
+}
+
+impl Dispatch<MeridianAppMenuV1, Shared> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &MeridianAppMenuV1,
+        event: meridian_app_menu_v1::Event,
+        told: &Shared,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+        match event {
+            meridian_app_menu_v1::Event::Active { active } => {
+                told.app_menu_active = Some(active != 0);
+            }
+            meridian_app_menu_v1::Event::Activate { item_id, .. } => {
+                told.app_menu_activations.push(item_id);
+            }
             _ => return,
         }
         heard.changed = true;

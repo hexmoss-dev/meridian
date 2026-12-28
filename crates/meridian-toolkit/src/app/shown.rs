@@ -18,7 +18,7 @@ use crate::{
     input::WindowAsk,
     surface::{KeyboardInteractivity, Parent, Showing, Tint},
     tree::Place,
-    view::WindowControl,
+    view::{Sink, WindowControl},
 };
 
 pub(super) struct WindowTold<M> {
@@ -248,6 +248,28 @@ impl<M: 'static> Shown<M> {
                 run(bounds);
             }
         }
+        if let Some(active) = surface.app_menu_active()
+            && self.app_menu_active != Some(active)
+        {
+            self.app_menu_active = Some(active);
+            if let Some(changed) = &self.told_app_menu_active {
+                told.push(changed(active));
+            }
+            if let Some(run) = &self.runs.app_menu_active {
+                run(active);
+            }
+        }
+        for item_id in surface.take_app_menu_activations() {
+            if let Some(menu) = &self.app_menu
+                && !menu.modal_open
+                && let Some(sink) = menu.actions.get(&item_id)
+            {
+                match sink {
+                    Sink::Tell(message) => told.push(message.clone()),
+                    Sink::Run(run) => run(),
+                }
+            }
+        }
         WindowTold {
             told,
             active_changed,
@@ -260,6 +282,11 @@ impl<M: 'static> Shown<M> {
         let Shell::Window { surface, .. } = &self.surface else {
             return;
         };
+        if let Some(slot) = &self.app_menu_open
+            && let Some(top_item_id) = slot.take()
+        {
+            surface.open_app_menu(top_item_id, display.key_serial().unwrap_or(0));
+        }
         if asks.is_empty() {
             return;
         }
@@ -322,7 +349,13 @@ impl<M: 'static> Shown<M> {
         self.told_state = described.state;
         self.told_bounds = described.bounds;
         self.told_shortcuts = described.shortcuts;
+        self.app_menu = described.app_menu;
+        self.told_app_menu_active = described.app_menu_active;
+        self.app_menu_open = described.app_menu_open;
         self.runs = described.runs;
+        if let Shell::Window { surface, .. } = &self.surface {
+            surface.sync_app_menu_snapshot(self.app_menu.as_ref().map(|m| m.snapshot.as_slice()));
+        }
         match (&mut self.surface, described.role) {
             (Shell::Layer { options, .. }, Role::Layer(mut layer)) => {
                 if described.hidden {

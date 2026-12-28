@@ -8,7 +8,7 @@ use xkbcommon::xkb::Keysym;
 
 use super::{
     ARROW_OPACITY, CHECK, ITEM_SIDES, LINE, LINE_ENDS, LINE_SIDES, MenuItem, PADDING, SPACING,
-    SWATCH, item_corners, item_height, menu,
+    SWATCH, item::Toggle, item_corners, item_height, menu,
 };
 use crate::access::Role;
 use crate::view::{
@@ -17,6 +17,43 @@ use crate::view::{
 };
 
 const SUBMENU_GAP: f32 = 2.0;
+const RADIO_DOT: f32 = 6.0;
+
+#[track_caller]
+fn toggle_indicator<M: 'static>(toggle: Option<Toggle>) -> View<M> {
+    match toggle {
+        Some(Toggle::Checkbox(true)) => icon("object-select-symbolic", CHECK)
+            .align(Align::Center, Align::Center)
+            .into(),
+        Some(Toggle::Radio(true)) => crate::overlay![
+            empty()
+                .min_size(RADIO_DOT, RADIO_DOT)
+                .max_width(RADIO_DOT)
+                .max_height(RADIO_DOT)
+                .radius(RADIO_DOT / 2.0)
+                .background(Paint::Foreground(1.0))
+                .align(Align::Center, Align::Center)
+        ]
+        .min_size(CHECK, CHECK)
+        .align(Align::Center, Align::Center)
+        .into(),
+        _ => empty()
+            .min_size(CHECK, CHECK)
+            .align(Align::Center, Align::Center),
+    }
+}
+
+#[track_caller]
+fn leading_view<M: 'static>(
+    leading: Option<View<M>>,
+    icon_name: Option<String>,
+) -> Option<View<M>> {
+    leading
+        .map(|view| view.align(Align::Center, Align::Center))
+        .or_else(|| {
+            icon_name.map(|name| icon(name, CHECK).align(Align::Center, Align::Center).into())
+        })
+}
 
 #[track_caller]
 pub(super) fn owned_menu_pages<M: Clone + 'static>(
@@ -90,13 +127,9 @@ fn submenu_trigger_row<M: Clone + 'static>(
     slot: (usize, usize),
     target_page: usize,
 ) -> View<M> {
-    let check = indented.then(|| {
-        icon("object-select-symbolic", CHECK)
-            .opacity(if item.check == Some(true) { 1.0 } else { 0.0 })
-            .align(Align::Center, Align::Center)
-    });
+    let check = indented.then(|| toggle_indicator(item.toggle));
     let dot = swatched.then(|| swatch_view(item.swatch));
-    let leading = item.leading.map(|v| v.align(Align::Center, Align::Center));
+    let leading = leading_view(item.leading, item.icon_name);
     let key = ("item", slot, item.label.clone());
     let name = item.label.clone();
     let text = item_label(item.label, item.destructive, item.widest);
@@ -190,10 +223,12 @@ fn build_rows<M: Clone + 'static>(
         .into_iter()
         .filter(|items| !items.is_empty())
         .collect();
-    let indented = sections
-        .iter()
-        .flatten()
-        .any(|item| item.check == Some(true));
+    let indented = sections.iter().flatten().any(|item| {
+        matches!(
+            item.toggle,
+            Some(Toggle::Checkbox(true) | Toggle::Radio(true))
+        )
+    });
     let swatched = sections.iter().flatten().any(|item| item.swatch.is_some());
     let mut rows = Vec::new();
     let has_leading = first.is_some();
@@ -293,13 +328,9 @@ fn submenu_popup_row<M: Clone + 'static>(
     slot: (usize, usize),
     sections: Vec<Vec<MenuItem<M>>>,
 ) -> View<M> {
-    let check = indented.then(|| {
-        icon("object-select-symbolic", CHECK)
-            .opacity(if item.check == Some(true) { 1.0 } else { 0.0 })
-            .align(Align::Center, Align::Center)
-    });
+    let check = indented.then(|| toggle_indicator(item.toggle));
     let dot = swatched.then(|| swatch_view(item.swatch));
-    let leading = item.leading.map(|v| v.align(Align::Center, Align::Center));
+    let leading = leading_view(item.leading, item.icon_name);
     let key = ("item", slot, item.label.clone());
     let name = item.label.clone();
     let text = item_label(item.label, item.destructive, item.widest);
@@ -334,13 +365,9 @@ fn item_row<M: Clone + 'static>(
     swatched: bool,
     slot: (usize, usize),
 ) -> View<M> {
-    let check = indented.then(|| {
-        icon("object-select-symbolic", CHECK)
-            .opacity(if item.check == Some(true) { 1.0 } else { 0.0 })
-            .align(Align::Center, Align::Center)
-    });
+    let check = indented.then(|| toggle_indicator(item.toggle));
     let dot = swatched.then(|| swatch_view(item.swatch));
-    let leading = item.leading.map(|v| v.align(Align::Center, Align::Center));
+    let leading = leading_view(item.leading, item.icon_name);
     let key = ("item", slot, item.label.clone());
     let name = item.label.clone();
     let text = item_label(item.label, item.destructive, item.widest);
@@ -377,8 +404,9 @@ fn item_row<M: Clone + 'static>(
         .accessible_name(name)
         .key(key),
     );
-    let row = match item.check {
-        Some(on) => row.role(Role::MenuItemCheckBox).toggled(on),
+    let row = match item.toggle {
+        Some(Toggle::Checkbox(on)) => row.role(Role::MenuItemCheckBox).toggled(on),
+        Some(Toggle::Radio(selected)) => row.role(Role::MenuItemRadio).toggled(selected),
         None => row.role(Role::MenuItem),
     };
     if !item.opens {
