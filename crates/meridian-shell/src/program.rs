@@ -203,6 +203,10 @@ pub struct State {
 }
 
 impl State {
+    pub fn has_popup(&self) -> bool {
+        self.broken.is_some() || self.card.is_some() || !self.menu.is_empty()
+    }
+
     fn merge(&mut self, update: &Map<String, Value>) -> bool {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         let mut changed = false;

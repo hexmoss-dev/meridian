@@ -887,28 +887,46 @@ fn selectable_label_inside_window_handle_keeps_pointer_and_links_working() {
 
 #[test]
 fn opens_menu_with_sends_menu_message_instead_of_press_when_switching_menus() {
+    use crate::view::MenuTrigger;
+
     let mut surface = Surface::new(
         crate::row![
             empty()
-                .min_size(100.0, 100.0)
+                .min_size(60.0, 100.0)
                 .on_press(Told::Pressed(1))
                 .opens_menu(),
             empty()
-                .min_size(100.0, 100.0)
+                .min_size(60.0, 100.0)
                 .on_press(Told::Pressed(2))
                 .opens_menu_with(Told::Menu(0.0, 0.0)),
+            empty()
+                .min_size(60.0, 100.0)
+                .on_press(Told::Pressed(3))
+                .opens_on_click(),
         ]
         .into(),
     );
     assert_eq!(
-        super::super::other_menu(&surface.root, (50.0, 50.0), &[]).map(|(_, msg)| msg),
+        super::super::other_menu(&surface.root, (30.0, 50.0), &[], MenuTrigger::Hover)
+            .map(|(_, msg)| msg),
         Some(Told::Pressed(1))
     );
     assert_eq!(
-        super::super::other_menu(&surface.root, (150.0, 50.0), &[]).map(|(_, msg)| msg),
+        super::super::other_menu(&surface.root, (90.0, 50.0), &[], MenuTrigger::Hover)
+            .map(|(_, msg)| msg),
         Some(Told::Menu(0.0, 0.0))
     );
-    surface.take(&down_pointer(150.0, 50.0));
+    assert_eq!(
+        super::super::other_menu(&surface.root, (150.0, 50.0), &[], MenuTrigger::Hover)
+            .map(|(_, msg)| msg),
+        None
+    );
+    assert_eq!(
+        super::super::other_menu(&surface.root, (150.0, 50.0), &[], MenuTrigger::Click)
+            .map(|(_, msg)| msg),
+        Some(Told::Pressed(3))
+    );
+    surface.take(&down_pointer(90.0, 50.0));
     assert_eq!(
         surface.take(&Input::Up {
             by: Finger::Pointer,

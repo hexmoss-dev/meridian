@@ -503,11 +503,6 @@ impl BuiltIn {
         BUILT_INS.iter().find(|built_in| built_in.id == id)
     }
 
-    /// Whether this applet can appear on only one display across the session.
-    pub fn single_display(&self) -> bool {
-        self.id == "tray"
-    }
-
     pub fn name(&self) -> String {
         match self.id {
             "search" => tr!("search"),

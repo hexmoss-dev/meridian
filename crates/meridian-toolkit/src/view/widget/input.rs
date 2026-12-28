@@ -143,13 +143,24 @@ pub trait WidgetInput: Widget {
         })
     }
 
-    /// Has the component told what it is pressed with by a click that
-    /// closes the menu of another view of its surface too, as one of the
-    /// buttons of a bar opening menus instead of only closing that menu.
+    /// Has the component told what it is pressed with when the pointer moves
+    /// onto it or clicks it while another menu of its surface is open,
+    /// closing that menu in place of it.
     #[must_use]
     fn opens_menu(self) -> Self {
         self.with_view(move |mut view| {
-            view.handlers_mut().opens_menu = true;
+            view.handlers_mut().opens_menu = crate::view::MenuSwitch::OnHover;
+            view
+        })
+    }
+
+    /// Has the component told what it is pressed with by a click that
+    /// closes the menu of another view of its surface, without switching on
+    /// pointer hover.
+    #[must_use]
+    fn opens_on_click(self) -> Self {
+        self.with_view(move |mut view| {
+            view.handlers_mut().opens_menu = crate::view::MenuSwitch::OnClick;
             view
         })
     }
@@ -161,7 +172,7 @@ pub trait WidgetInput: Widget {
     fn opens_menu_with(self, message: Self::Message) -> Self {
         self.with_view(move |mut view| {
             let handlers = view.handlers_mut();
-            handlers.opens_menu = true;
+            handlers.opens_menu = crate::view::MenuSwitch::OnHover;
             handlers.menu_open = Some(message);
             view
         })

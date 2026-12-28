@@ -313,3 +313,189 @@ fn bar_pill_touch_hit_slop_covers_bar_margin_only_for_touch() {
         "touch tap in top bar margin must hit 24 px pill via touch_hit_slop"
     );
 }
+
+#[test]
+fn once_built_ins_are_deduplicated_per_output_not_across_outputs() {
+    use meridian_applets::{EVERY_DISPLAY, Lane, Placement};
+    use meridian_config::groups::Panel;
+
+    let mut panel = Panel::default();
+    meridian_applets::set_layout(
+        &mut panel,
+        EVERY_DISPLAY,
+        &[
+            Placement::new(Lane::End, "tray"),
+            Placement::new(Lane::End, "tray#2"),
+            Placement::new(Lane::End, "control-center"),
+            Placement::new(Lane::End, "now-playing"),
+        ],
+    );
+    let placed = super::placement::place_outputs(&["DP-1", "HDMI-A-1"], &panel, |_| false);
+    for output in ["DP-1", "HDMI-A-1"] {
+        let instances: Vec<&str> = placed[output]
+            .iter()
+            .map(|placement| placement.instance.as_str())
+            .collect();
+        assert_eq!(
+            instances,
+            vec!["tray", "control-center", "now-playing"],
+            "once built-ins must appear once on {output} without being stripped by DP-1"
+        );
+    }
+}
+
+#[test]
+fn layout_edit_clears_stale_left_out_entries_and_bumps_changed_lane_revision() {
+    use std::collections::HashMap;
+
+    use meridian_applets::{Lane, Placement};
+
+    use super::Spot;
+
+    let previous = HashMap::from([(
+        "DP-1".to_owned(),
+        vec![
+            Placement::new(Lane::Start, "search"),
+            Placement::new(Lane::End, "system-monitor"),
+            Placement::new(Lane::End, "space"),
+            Placement::new(Lane::End, "custom#1"),
+        ],
+    )]);
+    // Remove the space and move custom#1 to Start while leaving Start/End changed.
+    let current = HashMap::from([(
+        "DP-1".to_owned(),
+        vec![
+            Placement::new(Lane::Start, "search"),
+            Placement::new(Lane::End, "system-monitor"),
+            Placement::new(Lane::End, "control-center"),
+        ],
+    )]);
+    let mut left_out = HashMap::from([
+        (
+            ("DP-1".to_owned(), Lane::Start, 0),
+            vec!["search".to_owned()],
+        ),
+        (
+            ("DP-1".to_owned(), Lane::End, 1),
+            vec!["custom#1".to_owned()],
+        ),
+    ]);
+    let mut revisions = HashMap::new();
+    let more_end = Spot::more("DP-1", Lane::End);
+
+    let open_changed = super::placement::sync_lane_overflow(
+        &previous,
+        &current,
+        &mut left_out,
+        &mut revisions,
+        Some(&more_end),
+    );
+
+    assert!(
+        open_changed,
+        "changing a lane invalidates its open More spot"
+    );
+    assert!(
+        !left_out.contains_key(&("DP-1".to_owned(), Lane::End, 1)),
+        "stale run index must be cleared when lane layout changes"
+    );
+    assert_eq!(
+        left_out.get(&("DP-1".to_owned(), Lane::Start, 0)),
+        Some(&vec!["search".to_owned()]),
+        "untouched lane must keep its overflow entries"
+    );
+    assert_eq!(revisions.get(&("DP-1".to_owned(), Lane::End)), Some(&1));
+    assert!(!revisions.contains_key(&("DP-1".to_owned(), Lane::Start)));
+    assert!(
+        !super::placement::spot_is_placed(&current, &left_out, &more_end),
+        "Spot::more must not stay placed once its lane has no left-out items"
+    );
+}
+
+#[test]
+fn program_state_has_popup_only_with_card_menu_or_broken_state() {
+    use serde_json::json;
+
+    use crate::program::State;
+
+    let empty = State::default();
+    assert!(!empty.has_popup());
+
+    let with_card = State {
+        card: Some(json!({"widgets": []})),
+        ..State::default()
+    };
+    assert!(with_card.has_popup());
+
+    let with_menu = State {
+        menu: vec![json!({"id": "a", "label": "A"})],
+        ..State::default()
+    };
+    assert!(with_menu.has_popup());
+
+    let broken = State {
+        broken: Some("stopped".to_owned()),
+        ..State::default()
+    };
+    assert!(broken.has_popup());
+}
+
+#[test]
+fn bumping_overflow_run_key_re_emits_same_overflow_indices_after_replacement() {
+    use meridian_toolkit::{
+        Align, Context, Widget, WidgetLayout, centered_row, empty, row,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    #[derive(Clone)]
+    enum Msg {
+        Replace,
+        Left(Vec<usize>),
+    }
+
+    struct OverflowHarness {
+        revision: u64,
+        reported: Vec<Vec<usize>>,
+    }
+
+    impl Component for OverflowHarness {
+        type Message = Msg;
+
+        fn update(&mut self, msg: Msg) {
+            match msg {
+                Msg::Replace => self.revision += 1,
+                Msg::Left(left) => self.reported.push(left),
+            }
+        }
+
+        fn view(&self, _cx: &Context) -> Vec<Surface<Msg>> {
+            let run = row![
+                empty().min_size(60.0, 20.0),
+                empty().min_size(60.0, 20.0).overflow_priority(1),
+                empty().min_size(20.0, 20.0).overflow_indicator(),
+            ]
+            .on_overflow(Msg::Left)
+            .key(("end", 0usize, self.revision));
+            let bar = centered_row(
+                empty().min_size(40.0, 20.0),
+                empty().min_size(40.0, 20.0),
+                row![run].align(Align::End, Align::Center),
+            );
+            vec![window("overflow-key", WindowOptions::default(), bar)]
+        }
+    }
+
+    let mut driver = Driver::with_size(170.0, 32.0, |_| OverflowHarness {
+        revision: 0,
+        reported: Vec::new(),
+    });
+    assert_eq!(driver.with(|s| s.reported.clone()), vec![vec![1]]);
+
+    driver.send(Msg::Replace);
+    assert_eq!(
+        driver.with(|s| s.reported.clone()),
+        vec![vec![1], vec![1]],
+        "bumping the run key must re-emit on_overflow even when the same index overflows"
+    );
+}
