@@ -18,12 +18,13 @@ use std::{
 };
 
 pub use self::call::{CallClient, CallSnapshot};
+pub(crate) use self::graph::is_dummy_sink;
 #[cfg(test)]
 use self::{
     call::{is_audio_input, is_bluez_internal_capture},
     graph::{
-        find_route, is_own_internal_stream, matches_endpoint_class, recorded_further_in,
-        recording_label, stream_keeps_awake,
+        find_route, is_endpoint_node, is_own_internal_stream, matches_endpoint_class,
+        recorded_further_in, recording_label, stream_keeps_awake,
     },
     volume::{DeviceParamUpdates, DeviceParams, Route, Volume, offered, resolve_volume_mute},
 };

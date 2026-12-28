@@ -17,6 +17,18 @@ fn output_audible_rejects_muted_zero_volume_and_missing_default_sink() {
     assert!(output_audible(&sound), "unmuted positive volume");
 }
 
+#[test]
+fn available_property_excludes_virtual_auto_null_dummy_sink() {
+    let mut state = AudioState::default();
+    assert_eq!(bool::try_from(value_of(&state, "Available")), Ok(false));
+
+    state.sound.default_output = Some("auto_null".to_owned());
+    assert_eq!(bool::try_from(value_of(&state, "Available")), Ok(false));
+
+    state.sound.default_output = Some("alsa_output.pci-0000_00_1f.3.analog-stereo".to_owned());
+    assert_eq!(bool::try_from(value_of(&state, "Available")), Ok(true));
+}
+
 fn at(ms: u64) -> Instant {
     thread_local!(static START: Instant = Instant::now());
     START.with(|start| *start + Duration::from_millis(ms))

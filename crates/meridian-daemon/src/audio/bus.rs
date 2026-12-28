@@ -460,7 +460,11 @@ pub(super) fn value_of(state: &AudioState, name: &str) -> Variant<'static> {
             .collect::<Vec<_>>()
     };
     match name {
-        "Available" => sound.default_output.is_some().into(),
+        "Available" => sound
+            .default_output
+            .as_deref()
+            .is_some_and(|name| !crate::mixer::is_dummy_sink(Some(name)))
+            .into(),
         "Active" => sound.active.into(),
         "Volume" => sound.volume.into(),
         "Muted" => sound.muted.into(),

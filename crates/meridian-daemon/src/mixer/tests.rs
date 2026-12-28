@@ -631,6 +631,33 @@ fn endpoint_class_matches_duplex_for_sinks_and_sources() {
 }
 
 #[test]
+fn endpoint_node_excludes_virtual_auto_null_dummy_sink() {
+    let dummy = NodeFacts {
+        name: Some("auto_null".to_owned()),
+        description: Some("Dummy Output".to_owned()),
+        media_class: SINK.to_owned(),
+        ..NodeFacts::default()
+    };
+    assert!(!is_endpoint_node(&dummy, SINK));
+
+    let duplex_dummy = NodeFacts {
+        name: Some("auto_null".to_owned()),
+        media_class: DUPLEX.to_owned(),
+        ..NodeFacts::default()
+    };
+    assert!(!is_endpoint_node(&duplex_dummy, SINK));
+    assert!(is_endpoint_node(&duplex_dummy, SOURCE));
+
+    let speakers = NodeFacts {
+        name: Some("alsa_output.pci-0000_00_1f.3.analog-stereo".to_owned()),
+        description: Some("Built-in Audio Analog Stereo".to_owned()),
+        media_class: SINK.to_owned(),
+        ..NodeFacts::default()
+    };
+    assert!(is_endpoint_node(&speakers, SINK));
+}
+
+#[test]
 fn routes_with_same_device_and_distinct_directions_are_retained_and_matched() {
     use pipewire::spa::pod::ValueArray;
 

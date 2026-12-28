@@ -191,8 +191,7 @@ impl Graph {
         self.nodes
             .iter()
             .find(|(_, node)| {
-                node.facts.name.as_deref() == Some(name)
-                    && matches_endpoint_class(&node.facts.media_class, class)
+                node.facts.name.as_deref() == Some(name) && is_endpoint_node(&node.facts, class)
             })
             .map(|(&id, _)| id)
     }
@@ -233,7 +232,7 @@ impl Graph {
         let mut endpoints: Vec<Output> = self
             .nodes
             .values()
-            .filter(|node| matches_endpoint_class(&node.facts.media_class, class))
+            .filter(|node| is_endpoint_node(&node.facts, class))
             .filter_map(|node| {
                 let name = node.facts.name.clone()?;
                 let description = node
@@ -634,6 +633,19 @@ impl Graph {
                 .push((sync, PendingSync::VolumeSet(key, stage)));
         }
     }
+}
+
+/// PipeWire/WirePlumber creates a virtual sink named `auto_null` ("Dummy Output")
+/// when no audio output hardware is present.
+const DUMMY_SINK: &str = "auto_null";
+
+pub(crate) fn is_dummy_sink(name: Option<&str>) -> bool {
+    name == Some(DUMMY_SINK)
+}
+
+pub(super) fn is_endpoint_node(facts: &NodeFacts, class: &str) -> bool {
+    matches_endpoint_class(&facts.media_class, class)
+        && !(class == SINK && is_dummy_sink(facts.name.as_deref()))
 }
 
 pub(super) fn matches_endpoint_class(media_class: &str, class: &str) -> bool {
