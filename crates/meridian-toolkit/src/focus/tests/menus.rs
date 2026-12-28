@@ -182,3 +182,117 @@ fn menu_arrow_navigation_wraps_at_ends() {
         vec![Told::Pressed(1)]
     );
 }
+
+fn step_on_left_right(keystroke: &crate::Keystroke) -> Option<Told> {
+    if !keystroke.pressed {
+        return None;
+    }
+    match keystroke.keysym {
+        Keysym::Left => Some(Told::Pressed(100)),
+        Keysym::Right => Some(Told::Pressed(101)),
+        _ => None,
+    }
+}
+
+fn apply_inline_switch(
+    focus: &mut Focus,
+    root: &mut crate::tree::Node<Told>,
+    typesetter: &mut Typesetter,
+    ids: &mut crate::draw::Ids,
+) {
+    assert_eq!(focus.pressed.switches.len(), 1);
+    let (switch_id, page) = focus.pressed.switches.remove(0);
+    assert!(root.switch_stack(switch_id, page));
+    root.allocate_root(
+        Place {
+            x: 0.0,
+            y: 0.0,
+            width: 220.0,
+            height: 200.0,
+        },
+        typesetter,
+    );
+    crate::draw::unseen(root, typesetter, ids);
+    focus.mark(root);
+}
+
+#[test]
+fn menu_on_key_left_right_yields_to_cascading_submenu() {
+    let cascading = crate::density::with_inline_submenus(false, || {
+        crate::menu::menu([vec![
+            crate::menu::MenuItem::submenu(
+                "More",
+                [vec![crate::menu::MenuItem::new("Deep", Told::Pressed(9))]],
+            ),
+            crate::menu::MenuItem::new("Direct", Told::Pressed(1)),
+        ]])
+        .on_key(step_on_left_right)
+    });
+    let mut root = drawn(cascading, 220.0, 200.0);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    focus.mark(&mut root);
+
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Right, false),
+        vec![],
+        "Right on cascading submenu row opens submenu without stepping"
+    );
+    assert_eq!(focus.pressed.opened.len(), 1);
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Left, false),
+        vec![Told::Pressed(100)],
+        "Left on root menu steps to previous top-level menu"
+    );
+}
+
+#[test]
+fn menu_on_key_left_right_yields_to_inline_submenu() {
+    let mut typesetter = Typesetter::default();
+    let mut ids = crate::draw::Ids::default();
+    let mut inline = crate::menu::menu([vec![
+        crate::menu::MenuItem::inline_submenu(
+            "More",
+            [vec![crate::menu::MenuItem::new("Deep", Told::Pressed(9))]],
+        ),
+        crate::menu::MenuItem::new("Direct", Told::Pressed(1)),
+    ]])
+    .on_key(step_on_left_right);
+    inline.in_style(&meridian_style::Style::new(
+        meridian_style::Choices::default(),
+    ));
+    let mut root = crate::tree::Node::new(inline);
+    root.allocate_root(
+        Place {
+            x: 0.0,
+            y: 0.0,
+            width: 220.0,
+            height: 200.0,
+        },
+        &mut typesetter,
+    );
+    crate::draw::unseen(&mut root, &mut typesetter, &mut ids);
+    let mut focus = Focus::default();
+    focus.keyboard(true);
+    focus.mark(&mut root);
+
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Right, false),
+        vec![],
+        "Right on inline submenu row enters submenu without stepping"
+    );
+    apply_inline_switch(&mut focus, &mut root, &mut typesetter, &mut ids);
+
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Left, false),
+        vec![],
+        "Left inside inline submenu returns to parent page without stepping"
+    );
+    apply_inline_switch(&mut focus, &mut root, &mut typesetter, &mut ids);
+
+    assert_eq!(
+        tap(&mut focus, &mut root, Keysym::Left, false),
+        vec![Told::Pressed(100)],
+        "Left back on root menu steps to previous top-level menu"
+    );
+}

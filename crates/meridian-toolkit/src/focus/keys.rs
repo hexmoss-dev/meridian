@@ -54,12 +54,16 @@ impl Focus {
             return None;
         }
         let active = scope(root);
-        if let Some(message) = ancestor_key(active, focused, keystroke) {
-            told.push(message);
-            return None;
-        }
         if let Some(switch) = key_switch_target(active, focused, keystroke) {
             self.pressed.switches.push(switch);
+            return None;
+        }
+        if let Some(id) = submenu_open_target(active, focused, keystroke) {
+            self.pressed.opened.push(id);
+            return None;
+        }
+        if let Some(message) = ancestor_key(active, focused, keystroke) {
+            told.push(message);
             return None;
         }
         if let Some(message) = self.stepped(root, keystroke) {
@@ -122,11 +126,6 @@ impl Focus {
                     self.select_taken(root, before);
                 } else {
                     self.fire_shortcut(root, keystroke, told);
-                }
-            }
-            (Keysym::Right, true) if alone && action.opens && action.opens_submenu => {
-                if let Some(id) = self.node {
-                    self.pressed.opened.push(id);
                 }
             }
             (Keysym::Left | Keysym::Right, true) if !held.control && !held.alt && !held.logo => {
@@ -791,10 +790,28 @@ fn key_switch_target<M>(
     })
 }
 
+fn submenu_open_target<M>(
+    root: &Node<M>,
+    focused: Option<NodeId>,
+    keystroke: &Keystroke,
+) -> Option<NodeId> {
+    if !keystroke.pressed
+        || keystroke.repeat
+        || keystroke.keysym != Keysym::Right
+        || keystroke.modifiers.control
+        || keystroke.modifiers.alt
+        || keystroke.modifiers.logo
+    {
+        return None;
+    }
+    let id = focused?;
+    let (node, _) = find(root, id, Frame::SURFACE)?;
+    (node.handlers.opens_popover() && node.has_submenu_popover()).then_some(id)
+}
+
 struct FocusedAction<M> {
     pressing: Option<crate::view::Sink<M>>,
     opens: bool,
-    opens_submenu: bool,
     keeps: bool,
     switch: Option<crate::view::Key>,
     toggle_reveal: bool,
@@ -822,7 +839,6 @@ impl<M: Clone> FocusedAction<M> {
         Self {
             pressing,
             opens: node.is_some_and(|node| node.handlers.opens_popover()),
-            opens_submenu: node.is_some_and(Node::has_submenu_popover),
             keeps: node.is_some_and(|node| node.handlers.keeps_popover()),
             switch: node.and_then(|node| node.handlers.get()?.switch_page),
             toggle_reveal: node
