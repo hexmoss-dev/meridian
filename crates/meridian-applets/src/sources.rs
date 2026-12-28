@@ -112,13 +112,21 @@ pub fn add(panel: &mut Panel, kind: Kind, location: &str) -> Source {
     source
 }
 
-/// Takes the source `name` away, with its applets; [`delete_fetched`]
-/// then deletes what was fetched for it.
-pub fn take_away(panel: &mut Panel, name: &str) {
+/// Takes the source `name` away, with its applets, returning the ids of the
+/// applets enabled from it; [`delete_fetched`] then deletes what was fetched
+/// for it.
+pub fn take_away(panel: &mut Panel, name: &str) -> Vec<String> {
     panel.applet_sources.remove(name);
-    panel
-        .enabled_applets
-        .retain(|_, enabled| enabled.source != name);
+    let mut removed = Vec::new();
+    panel.enabled_applets.retain(|id, enabled| {
+        let keep = enabled.source != name;
+        if !keep {
+            removed.push(id.clone());
+        }
+        keep
+    });
+    removed.sort();
+    removed
 }
 
 /// Deletes what was fetched for the source `name`, once taken away.

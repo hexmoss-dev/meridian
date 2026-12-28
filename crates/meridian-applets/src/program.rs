@@ -485,17 +485,21 @@ pub fn move_enabled(panel: &mut Panel, source: &str, commit: &str) {
 }
 
 /// Disables the applets enabled that are placed nowhere, on no display's
-/// panel and not in `dock`, for placing one again to ask again.
-pub fn disable_unplaced(panel: &mut Panel, dock: &Dock) {
+/// panel and not in `dock`, for placing one again to ask again. Returns the
+/// disabled ids so callers can delete their shared folders once on the UI
+/// loop.
+pub fn disable_unplaced(panel: &mut Panel, dock: &Dock) -> Vec<String> {
     let placed = crate::instances_anywhere(panel, dock);
+    let mut disabled = Vec::new();
     panel.enabled_applets.retain(|id, _| {
         let kept = placed.iter().any(|instance| crate::kind(instance) == id);
-        // The folders a program shared by its instances had.
         if !kept {
-            crate::folders::delete(id);
+            disabled.push(id.clone());
         }
         kept
     });
+    disabled.sort();
+    disabled
 }
 
 /// Enables the applet `id` as approved: from a source, at a commit; with

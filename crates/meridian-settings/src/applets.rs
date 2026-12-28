@@ -20,6 +20,7 @@ use meridian_toolkit::{
 };
 
 pub use self::rows::flat_button;
+pub(crate) use self::sources::revoke_applets;
 use self::{
     editor::{Open, copy_settings},
     sources::SETTLED,
@@ -97,6 +98,7 @@ pub struct Applets {
     found: Rc<[Found]>,
     unreadable: Rc<[Unreadable]>,
     looks: u64,
+    scanning: bool,
     settled: u64,
     settling: Option<Timer>,
     following: Option<meridian_toolkit::Task>,
@@ -116,6 +118,7 @@ impl Applets {
             found: Rc::from([]),
             unreadable: Rc::from([]),
             looks: 0,
+            scanning: false,
             settled: 0,
             settling: None,
             following: None,
@@ -256,12 +259,21 @@ impl Applets {
     }
 
     fn forget_unplaced(instance: &str) {
-        let (dock, instance) = (config::get::<groups::Dock>(), instance.to_owned());
+        let (mut panel, dock) = (
+            config::get::<groups::Panel>(),
+            config::get::<groups::Dock>(),
+        );
+        if meridian_applets::placed_anywhere(&panel, &dock, |placed| placed == instance) {
+            return;
+        }
+        let kept_secrets = applet_settings::remove(&mut panel, instance);
+        let removed = instance.to_owned();
         config::change::<groups::Panel>(move |panel| {
-            if !meridian_applets::placed_anywhere(panel, &dock, |placed| placed == instance) {
-                applet_settings::forget(panel, &instance);
+            if !meridian_applets::placed_anywhere(panel, &dock, |placed| placed == removed) {
+                applet_settings::remove(panel, &removed);
             }
         });
+        applet_settings::forget_storage(instance, kept_secrets);
     }
 
     /// Moves `instance` from the panel to the end of the dock, or from
@@ -322,10 +334,20 @@ impl Applets {
         });
     }
 
+    fn has_visible_dialog(&self) -> bool {
+        match &self.open {
+            Some(Open::Settings(instance)) => {
+                self.offered_as(meridian_applets::kind(instance)).is_some()
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
     pub fn update(&mut self, ui: &Ui, message: &Shown) {
         let message = match message {
             Shown::Applets(owner, message) if *owner == self.owner => message,
-            Shown::Escape if self.open.is_some() => &Message::Close,
+            Shown::Escape if self.has_visible_dialog() => &Message::Close,
             _ => return,
         };
         if cancels_reorder(message) {
@@ -334,8 +356,16 @@ impl Applets {
         match message {
             Message::Found(look, found, unreadable) => {
                 if *look == self.looks {
+                    self.scanning = false;
                     self.found = Rc::clone(found);
                     self.unreadable = Rc::clone(unreadable);
+                    if matches!(
+                        &self.open,
+                        Some(Open::Settings(instance))
+                            if self.offered_as(meridian_applets::kind(instance)).is_none()
+                    ) {
+                        self.open = None;
+                    }
                 }
             }
             Message::Changed => {
@@ -383,7 +413,11 @@ impl Applets {
                 self.reset(ui);
                 Self::disable_unplaced();
             }
-            Message::Settings(instance) => self.open = Some(Open::Settings(instance.clone())),
+            Message::Settings(instance) => {
+                if self.scanning || self.offered_as(meridian_applets::kind(instance)).is_some() {
+                    self.open = Some(Open::Settings(instance.clone()));
+                }
+            }
             Message::AskSecret(instance, key, name) => self.ask_secret(instance, key, name),
             Message::KeepSecret(instance, key, secret) => {
                 self.keep_secret(instance, key, Some(secret.clone()));

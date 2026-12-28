@@ -391,15 +391,20 @@ pub fn set(panel: &mut Panel, instance: &str, key: &str, value: &AppletValue) {
         .insert(key.to_owned(), value.clone());
 }
 
-/// Forgets what `instance` kept, its settings, its secrets and its
-/// folders, once it is no longer placed.
-pub fn forget(panel: &mut Panel, instance: &str) {
-    let kept_secrets = panel
+/// Removes what `instance` kept in `panel.applet_settings` and returns
+/// whether any removed value recorded a secret in the keyring.
+pub fn remove(panel: &mut Panel, instance: &str) -> bool {
+    panel
         .applet_settings
         .remove(instance)
         .unwrap_or_default()
         .values()
-        .any(|value| matches!(value, AppletValue::Text(marked) if marked.starts_with(SECRET_KEPT)));
+        .any(|value| matches!(value, AppletValue::Text(marked) if marked.starts_with(SECRET_KEPT)))
+}
+
+/// Deletes the data folders of `instance` and, when `kept_secrets` is true,
+/// schedules keyring secret deletion on the main loop.
+pub fn forget_storage(instance: &str, kept_secrets: bool) {
     crate::folders::delete(instance);
     if kept_secrets {
         let instance = instance.to_owned();

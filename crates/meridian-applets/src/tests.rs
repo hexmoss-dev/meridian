@@ -266,3 +266,36 @@ fn status_applet_migration_normalizes_sole_numbered_clock_and_clears_timezone() 
     );
     assert_eq!(layout(&panel, "DP-1"), [Placement::new(Lane::End, "clock")]);
 }
+
+#[test]
+fn take_off_panel_and_take_off_dock_filter_independently() {
+    let mut panel = Panel::default();
+    set_layout(
+        &mut panel,
+        EVERY_DISPLAY,
+        &[
+            Placement::new(Lane::Start, "someone/weather"),
+            Placement::new(Lane::End, "clock"),
+        ],
+    );
+    let mut dock = Dock {
+        applets: vec![
+            ("center".to_owned(), "someone/weather#2".to_owned()),
+            ("end".to_owned(), "trash".to_owned()),
+        ],
+        ..Dock::default()
+    };
+    assert_eq!(
+        take_off_panel(&mut panel, "someone/weather"),
+        ["someone/weather"]
+    );
+    assert_eq!(
+        take_off_dock(&mut dock, "someone/weather"),
+        ["someone/weather#2"]
+    );
+    assert_eq!(
+        layout(&panel, EVERY_DISPLAY),
+        [Placement::new(Lane::End, "clock")]
+    );
+    assert_eq!(dock_applets(&dock), ["trash"]);
+}
