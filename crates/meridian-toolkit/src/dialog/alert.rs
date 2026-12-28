@@ -140,7 +140,7 @@ pub(super) fn alert_answer_button<M: Clone>(
     enabled: bool,
     auto_focus: bool,
 ) -> crate::button::Button<M> {
-    let button = button(text).large();
+    let button = button(text).large().floating();
     let button = match look {
         Answer::Plain => button,
         Answer::Suggested => button.suggested(),

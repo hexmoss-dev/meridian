@@ -359,12 +359,8 @@ impl<M: 'static> From<SpinButton<M>> for View<M> {
             metrics.regular_button
         };
         let mut pill = pill;
-        pill.styling[0] = Box::new(move |_, look, style| {
-            if !on_toolbar && style.app_glass() {
-                crate::controls::app_glass_plate(look, style);
-            } else {
-                look.fill = Some(Paint::Foreground(0.1).into());
-            }
+        pill.styling[0] = Box::new(move |_, look, _| {
+            look.fill = Some(Paint::Foreground(0.1).into());
         });
         let mut pill = size_control_pill(pill, small, on_toolbar);
         // Named, it holds its field and buttons as one, the field called

@@ -818,13 +818,13 @@ fn glass_builders_forward_clear_lens_at_edge_and_behind_window_to_canvas_edits()
 
     let light_lens = glass_node(empty().glass(Glass::for_lens(&light)));
     assert_eq!(light_lens.frost, 0);
-    assert_eq!(light_lens.contrast, Contrast::Adaptive);
+    assert_eq!(light_lens.contrast, Contrast::Clear);
     assert_eq!(light_lens.at_edge, [false; 4]);
     assert!(!light_lens.behind_window);
 
     let dark_lens = glass_node(empty().glass(Glass::for_lens(&dark)));
     assert_eq!(dark_lens.frost, 0);
-    assert_eq!(dark_lens.contrast, Contrast::Adaptive);
+    assert_eq!(dark_lens.contrast, Contrast::Clear);
 
     let docked = glass_node(empty().glass(Glass::for_sidebar(&dark)));
     assert_eq!(docked.frost, dark.app_sidebar_glass().frost);
@@ -834,19 +834,31 @@ fn glass_builders_forward_clear_lens_at_edge_and_behind_window_to_canvas_edits()
 
     let floating = glass_node(
         empty().glass(
-            Glass::for_tier(&light, Tier::Card)
+            Glass::for_tier(&light, Tier::Bar)
                 .at_edge([false; 4])
                 .behind_window(true)
                 .opacity(0.85)
                 .fade(6.0),
         ),
     );
-    assert_eq!(floating.frost, light.glass(Tier::Card).frost);
+    assert_eq!(floating.frost, light.glass(Tier::Bar).frost);
     assert_eq!(floating.contrast, Contrast::Adaptive);
     assert_eq!(floating.at_edge, [false; 4]);
     assert!(floating.behind_window);
     assert!((floating.opacity - 0.85).abs() < 1e-6);
     assert!((floating.fade - 6.0).abs() < 1e-6);
+
+    let frosted_card = glass_node(empty().glass(Glass::for_tier(&light, Tier::Card)));
+    assert_eq!(frosted_card.frost, light.glass(Tier::Card).frost);
+    assert_eq!(frosted_card.contrast, Contrast::None);
+    assert_eq!(frosted_card.at_edge, [true; 4]);
+    assert!(!frosted_card.behind_window);
+
+    let frame = glass_node(empty().frosted_frame().styled_in(&light));
+    assert_eq!(frame.frost, light.glass(Tier::Card).frost);
+    assert_eq!(frame.contrast, Contrast::None);
+    assert_eq!(frame.at_edge, [true; 4]);
+    assert!(frame.behind_window);
 }
 
 #[test]

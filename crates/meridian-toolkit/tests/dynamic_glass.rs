@@ -30,11 +30,11 @@ fn turn_for(duration: Duration) {
 }
 
 fn is_dark_ink([r, g, b]: [u8; 3]) -> bool {
-    r <= 0x24 && g <= 0x24 && b <= 0x24
+    r <= 0x38 && g <= 0x38 && b <= 0x38
 }
 
 fn is_white_ink([r, g, b]: [u8; 3]) -> bool {
-    r >= 0xF0 && g >= 0xF0 && b >= 0xF0
+    r >= 0xDE && g >= 0xDE && b >= 0xDE
 }
 
 fn is_light_opaque_ink([r, g, b]: [u8; 3]) -> bool {
@@ -78,7 +78,7 @@ impl Component for DynamicCard {
         let card = overlay![swatch]
             .min_size(240.0, 160.0)
             .radius(20.0)
-            .part(Tier::Card);
+            .adaptive_bar();
         vec![
             layer(
                 "backdrop",
@@ -192,14 +192,14 @@ impl Component for SplitBarAndPopup {
         let popup_card = overlay![popup_swatch]
             .min_size(240.0, 140.0)
             .radius(20.0)
-            .part(Tier::Card);
+            .adaptive_bar();
         let bar_swatch = empty()
             .min_size(32.0, 24.0)
             .background(Paint::Foreground(1.0))
             .align(Align::Center, Align::Center);
         let anchor = overlay![bar_swatch]
             .min_size(240.0, 40.0)
-            .part(Tier::Bar)
+            .adaptive_bar()
             .popover(Side::Bottom, popup_card)
             .popover_offset(0.0, 60.0);
         vec![
@@ -269,7 +269,7 @@ impl Component for IntraCanvasGlass {
         let card = overlay![swatch]
             .min_size(240.0, 160.0)
             .radius(20.0)
-            .part(Tier::Card)
+            .adaptive_bar()
             .align(Align::Center, Align::Center);
         // Bright intra-canvas backdrop drawn under the glass card (matching Lock
         // Screen wallpaper / Screenshot frozen image / Polkit scrim structure).

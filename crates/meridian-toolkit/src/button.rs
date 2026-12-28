@@ -56,6 +56,7 @@ pub struct Button<M> {
     view: View<M>,
     kind: Kind,
     active: bool,
+    floating: bool,
     on_glass: bool,
     on_toolbar: bool,
     large: bool,
@@ -121,6 +122,7 @@ impl<M> Button<M> {
             view,
             kind: Kind::Plain,
             active: false,
+            floating: false,
             on_glass: false,
             on_toolbar: false,
             large: false,
@@ -232,6 +234,17 @@ impl<M> Button<M> {
         .restyled()
     }
 
+    /// Floating or dialog standalone action button rendered in physical crystal
+    /// glass when app glass is enabled. Ordinary inline buttons on flat opaque
+    /// pages omit this and stay standard flat or tinted controls.
+    pub fn floating(self) -> Self {
+        Self {
+            floating: true,
+            ..self
+        }
+        .restyled()
+    }
+
     /// As large as a dialog's answers and a page's main action.
     pub fn large(self) -> Self {
         Self {
@@ -305,9 +318,14 @@ impl<M> Button<M> {
     }
 
     fn restyled(mut self) -> Self {
-        let (kind, on_glass, on_toolbar, active) =
-            (self.kind, self.on_glass, self.on_toolbar, self.active);
-        let lifted_app_glass = !on_glass && !on_toolbar;
+        let (kind, floating, on_glass, on_toolbar, active) = (
+            self.kind,
+            self.floating,
+            self.on_glass,
+            self.on_toolbar,
+            self.active,
+        );
+        let lifted_app_glass = floating && !on_glass && !on_toolbar;
         self.view.styling[0] = Box::new(move |_, look: &mut Look, style: &Style| {
             if active && matches!(kind, Kind::Plain | Kind::Flat) {
                 if lifted_app_glass && kind == Kind::Plain && style.app_glass() {

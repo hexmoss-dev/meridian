@@ -4,7 +4,6 @@ use std::{
 };
 
 use meridian_motion::Spring;
-use meridian_style::Tier;
 use meridian_text::Font;
 
 use super::{
@@ -150,7 +149,7 @@ pub(super) fn controls_view_held<M: Clone + 'static>(
     let bar_height = metrics.small_button.max(metrics.slider_height) + 12.0;
     View::from(crate::overlay![bar])
         .styled(|look, style| {
-            crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+            crate::view::widget::material::adaptive_bar_part(look, style, style.floating);
         })
         .radius(meridian_style::control_radius(bar_height))
         .input_region()
@@ -176,7 +175,7 @@ pub(super) fn center_play_button<M: Clone + 'static>(
             .align(Align::Center, Align::Center),
     )
     .styled(|look, style| {
-        crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+        crate::view::widget::material::adaptive_bar_part(look, style, style.floating);
     })
     .radius(CENTER_PLAY_SIZE / 2.0)
     .role(Role::Button)

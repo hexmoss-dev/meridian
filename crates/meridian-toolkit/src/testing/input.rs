@@ -239,9 +239,21 @@ impl<C: Component + 'static> Driver<C> {
     #[must_use]
     pub fn drawn_background_of_key(&self, key: impl Hash) -> Option<meridian_canvas::Rectangle> {
         let key = Key::of(key);
-        self.surfaces
-            .iter()
-            .find_map(|laid| find_background_of_key(&laid.root, crate::input::Frame::SURFACE, key))
+        self.surfaces.iter().find_map(|laid| {
+            find_node_of_key(&laid.root, crate::input::Frame::SURFACE, key)
+                .and_then(|(node, frame)| background_at(node, frame))
+        })
+    }
+
+    /// Drawn glass node of the visible node keyed `key` (with `rect` in
+    /// surface coordinates), if it currently paints glass.
+    #[must_use]
+    pub fn drawn_glass_of_key(&self, key: impl Hash) -> Option<meridian_canvas::Glass> {
+        let key = Key::of(key);
+        self.surfaces.iter().find_map(|laid| {
+            find_node_of_key(&laid.root, crate::input::Frame::SURFACE, key)
+                .and_then(|(node, frame)| glass_at(node, frame))
+        })
     }
 
     /// Drawn background rectangles across open surfaces and popovers (with each
@@ -565,26 +577,40 @@ fn background_at<M>(
     Some(rect)
 }
 
-fn find_background_of_key<M>(
+fn glass_at<M>(node: &Node<M>, frame: crate::input::Frame) -> Option<meridian_canvas::Glass> {
+    let (_, meridian_canvas::NodeData::Glass(glass)) = node.sent.glass.as_ref()? else {
+        return None;
+    };
+    let mut glass = *glass;
+    glass.rect.x = frame.x + glass.rect.x * frame.scale;
+    glass.rect.y = frame.y + glass.rect.y * frame.scale;
+    glass.rect.width *= frame.scale;
+    glass.rect.height *= frame.scale;
+    glass.radii = glass.radii.map(|radius| radius * frame.scale);
+    glass.fade *= frame.scale;
+    Some(glass)
+}
+
+fn find_node_of_key<M>(
     node: &Node<M>,
     frame: crate::input::Frame,
     key: Key,
-) -> Option<meridian_canvas::Rectangle> {
+) -> Option<(&Node<M>, crate::input::Frame)> {
     let here = frame.of(node);
     if node.key == Some(key) {
-        return background_at(node, here);
+        return Some((node, here));
     }
     for (index, child) in node.children.iter().enumerate() {
         if !node.shown.shows(child) {
             continue;
         }
-        if let Some(found) = find_background_of_key(child, here.within_child(node, index), key) {
+        if let Some(found) = find_node_of_key(child, here.within_child(node, index), key) {
             return Some(found);
         }
     }
-    node.popover.as_ref().and_then(|popover| {
-        find_background_of_key(&popover.root, crate::input::Frame::SURFACE, key)
-    })
+    node.popover
+        .as_ref()
+        .and_then(|popover| find_node_of_key(&popover.root, crate::input::Frame::SURFACE, key))
 }
 
 fn collect_backgrounds<M>(

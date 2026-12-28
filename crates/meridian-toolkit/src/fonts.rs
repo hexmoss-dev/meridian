@@ -269,7 +269,6 @@ fn build_popover<M: 'static>(picker: &FontPickerRow<M>, default_label: &str) -> 
     let mut filter = search_entry(&picker.search, tr!("search-font-name"), move |text| {
         on_search(text)
     })
-    .on_glass()
     .autofocus()
     .key("search");
     if let Some(first) = first_match {
@@ -284,7 +283,7 @@ fn build_popover<M: 'static>(picker: &FontPickerRow<M>, default_label: &str) -> 
     let body = crate::column![filter, list.key("list"), ..preview]
         .spacing(MENU_PADDING)
         .margin(Insets::all(MENU_PADDING));
-    View::from(
+    let mut popover = View::from(
         crate::overlay![body]
             .min_size(SEARCHED_MENU_WIDTH, 0.0)
             .clip(),
@@ -292,7 +291,9 @@ fn build_popover<M: 'static>(picker: &FontPickerRow<M>, default_label: &str) -> 
     .styled(|look, style| {
         crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
         crate::menu::card_corners(look, style);
-    })
+    });
+    popover.look_mut().scheme_glass_polarity = true;
+    popover
 }
 
 fn build_choice_items<M: 'static>(

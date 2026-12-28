@@ -234,9 +234,7 @@ impl<M: 'static> From<Dropdown<M>> for View<M> {
         access.name.get_or_insert(shown.clone());
         access.shows.get_or_insert(shown);
         button.styling[0] = Box::new(move |_, look, style| {
-            if !flat && !on_toolbar && style.app_glass() {
-                crate::controls::app_glass_interactive(look, style);
-            } else if flat {
+            if flat {
                 crate::controls::flat(look, style);
             } else {
                 crate::controls::control(look, style, false);
@@ -350,7 +348,7 @@ impl<M: 'static> Widget for ComboRow<M> {
 #[track_caller]
 pub fn popover_card<M>(list: impl IntoView<M>) -> View<M> {
     let list = list.into();
-    View::from(
+    let mut card = View::from(
         crate::overlay![list.margin(Insets::all(MENU_PADDING))]
             .min_size(MENU_WIDTH, 0.0)
             .clip(),
@@ -358,7 +356,9 @@ pub fn popover_card<M>(list: impl IntoView<M>) -> View<M> {
     .styled(|look, style| {
         crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
         crate::menu::card_corners(look, style);
-    })
+    });
+    card.look_mut().scheme_glass_polarity = true;
+    card
 }
 
 /// A choice in a combo row with a search: its icon, if it has one, and
@@ -501,17 +501,14 @@ fn search_combo_menu<M: 'static>(
         column(items).arrow_navigation().role(Role::Menu),
     )
     .max_content_size(SEARCHED_LIST);
-    let mut filter = search_entry(search, "", searched)
-        .on_glass()
-        .autofocus()
-        .key("search");
+    let mut filter = search_entry(search, "", searched).autofocus().key("search");
     if let Some(at) = first_match {
         filter = filter.on_submit(picked(at));
     }
     let menu = crate::column![filter, list.key("list")]
         .spacing(MENU_PADDING)
         .margin(Insets::all(MENU_PADDING));
-    View::from(
+    let mut card = View::from(
         crate::overlay![menu]
             .min_size(SEARCHED_MENU_WIDTH, 0.0)
             .clip(),
@@ -519,7 +516,9 @@ fn search_combo_menu<M: 'static>(
     .styled(|look, style| {
         crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
         crate::menu::card_corners(look, style);
-    })
+    });
+    card.look_mut().scheme_glass_polarity = true;
+    card
 }
 
 impl<M> SearchComboRow<M> {

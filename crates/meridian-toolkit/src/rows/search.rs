@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use meridian_motion::Spring;
-use meridian_style::{DIM, Tier};
+use meridian_style::DIM;
 
 use super::{SPIN_BUTTON_TEXT, compact_inline, control_pill_unset, revealer, size_control_pill};
 use crate::{
@@ -30,7 +30,6 @@ pub struct SearchEntry<M> {
     enabled: bool,
     small: bool,
     on_toolbar: bool,
-    on_glass: bool,
     on_focus: Option<Rc<dyn Fn(bool) -> M>>,
     on_submit: Option<M>,
     suffixes: Vec<View<M>>,
@@ -68,7 +67,6 @@ pub fn search_entry<M: 'static>(
         enabled: true,
         small: false,
         on_toolbar: false,
-        on_glass: false,
         on_focus: None,
         on_submit: None,
         suffixes: Vec::new(),
@@ -86,11 +84,6 @@ impl<M: 'static> SearchEntry<M> {
     pub fn on_toolbar(mut self) -> Self {
         self.small = true;
         self.on_toolbar = true;
-        self
-    }
-
-    pub(crate) fn on_glass(mut self) -> Self {
-        self.on_glass = true;
         self
     }
 
@@ -150,19 +143,14 @@ impl<M: 'static> From<SearchEntry<M>> for View<M> {
             enabled,
             small,
             on_toolbar,
-            on_glass,
             on_focus,
             on_submit,
             suffixes,
         } = search;
         let metrics = crate::density::density_metrics();
         let mut pill = pill;
-        pill.styling[0] = Box::new(move |_, look, style| {
-            if !on_toolbar && !on_glass && style.app_glass() {
-                crate::controls::app_glass_plate(look, style);
-            } else {
-                look.fill = Some(Paint::Foreground(0.1).into());
-            }
+        pill.styling[0] = Box::new(move |_, look, _| {
+            look.fill = Some(Paint::Foreground(0.1).into());
         });
         let mut pill = size_control_pill(pill, small, on_toolbar);
         let inline_cap = (metrics.small_button - 4.0).max(16.0);
@@ -305,13 +293,7 @@ pub fn search_bar<M>(revealed: bool, entry: impl IntoView<M>) -> View<M> {
     let radius = crate::density::density_metrics().regular_button_radius;
     let glass_surface = |look: &mut crate::view::Look, style: &meridian_style::Style| {
         if crate::view::widget::material::app_glass_active(style) {
-            let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
-            look.glass = Some(crate::view::Glass::for_tier(style, Tier::Bar));
-            look.fill = Some(glass.fill.into());
-            look.foreground = Some(glass.foreground.into());
-            if let Some(depth) = glass.depth {
-                look.box_shadow = Some(crate::controls::cast(depth));
-            }
+            crate::controls::app_glass_plate(look, style);
         }
     };
     let inner = entry.into().styled(|look, style| {

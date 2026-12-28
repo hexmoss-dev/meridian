@@ -321,18 +321,20 @@ fn form_action_buttons<M: Clone>(
 ) -> Vec<View<M>> {
     let mut buttons = Vec::new();
     if let Some((text, msg)) = cancel {
-        let btn = button(text.clone()).on_press(msg.clone());
+        let btn = button(text.clone()).floating().on_press(msg.clone());
         buttons.push(style_form_button(btn, along_bottom).key("cancel").into());
     }
     if let Some((text, msg, destructive)) = confirm {
         let styled = if *destructive {
             if along_bottom {
-                button(text.clone()).foreground(paint::DESTRUCTIVE_TEXT)
+                button(text.clone())
+                    .floating()
+                    .foreground(paint::DESTRUCTIVE_TEXT)
             } else {
-                button(text.clone()).destructive()
+                button(text.clone()).floating().destructive()
             }
         } else {
-            button(text.clone()).suggested()
+            button(text.clone()).floating().suggested()
         };
         let btn = match msg {
             Some(pressed) => styled.on_press(pressed.clone()),
@@ -503,6 +505,7 @@ impl<M: Clone> From<BusyDialog<M>> for View<M> {
         if let Some((text, msg)) = cancel {
             parts.push(
                 button(text)
+                    .floating()
                     .on_press(msg)
                     .align(Align::Center, Align::Start)
                     .margin(Insets {

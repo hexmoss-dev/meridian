@@ -74,6 +74,7 @@ pub fn navigation<M: 'static>(
             } else {
                 let button = View::from(
                     icon_button("go-previous-symbolic", tr!("back"))
+                        .floating()
                         .on_press(back(at))
                         .align(Align::Start, Align::Start)
                         .margin(Insets::all(CORNER_ROOM)),

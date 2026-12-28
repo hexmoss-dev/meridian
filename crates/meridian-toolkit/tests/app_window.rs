@@ -61,6 +61,14 @@ fn kit(display: &Display, counting: bool) -> Running<Windowed<Kit>> {
 impl App for Kit {
     type Message = Told;
 
+    fn choices(&self, session: Choices) -> Choices {
+        Choices {
+            scheme: meridian_toolkit::style::Scheme::Light,
+            glass: false,
+            ..session
+        }
+    }
+
     fn update(&mut self, told: Told) {
         match told {
             Told::Close => self.closes += 1,
@@ -798,6 +806,14 @@ impl App for Climbing {
 
     fn update(&mut self, (): ()) {}
 
+    fn choices(&self, session: Choices) -> Choices {
+        Choices {
+            scheme: meridian_toolkit::style::Scheme::Light,
+            glass: false,
+            ..session
+        }
+    }
+
     fn body(&self, _: &Context) -> Body<()> {
         let button = |icon, name| meridian_toolkit::icon_button(icon, name).on_press(());
         Body::page(
@@ -920,6 +936,8 @@ impl App for Choosing {
 
     fn choices(&self, session: Choices) -> Choices {
         Choices {
+            scheme: meridian_toolkit::style::Scheme::Light,
+            glass: self.glass_apps,
             glass_apps: self.glass_apps,
             ..session
         }
@@ -969,7 +987,12 @@ fn the_end_of_a_page_scrolls_out_from_under_its_pill() {
 #[test]
 fn a_page_scrolled_up_shows_docked_header_band_with_and_without_app_glass() {
     for glass_apps in [true, false] {
-        let session = Session::builder().size(1000, 800).start();
+        let builder = Session::builder().size(1000, 800);
+        let session = if glass_apps {
+            builder.glass().start()
+        } else {
+            builder.start()
+        };
         let compositor = session.compositor();
         crate::looping::on_loop(|| {
             let display =

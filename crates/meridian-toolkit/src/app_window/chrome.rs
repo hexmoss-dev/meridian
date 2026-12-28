@@ -282,10 +282,12 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         } else {
             apply_panel_top_pad(content, PANEL_TOP + window_inset)
         };
-        build_panel_box(top, content, floating, start)
-            .styled(move |look, style| style_panel(look, style, floating, start))
+        let mut panel = build_panel_box(top, content, start)
+            .styled(move |look, style| style_panel(look, style, floating))
             .input_region()
-            .align(Align::Fill, Align::Fill)
+            .align(Align::Fill, Align::Fill);
+        panel.look_mut().scheme_glass_polarity = true;
+        panel
     }
 
     fn attach_floating_sidebar_controls(
@@ -789,18 +791,11 @@ fn clear_panel_scroll_corners<M: 'static>(
 }
 
 #[track_caller]
-fn build_panel_box<M>(
-    top: Option<View<M>>,
-    content: View<M>,
-    floating: bool,
-    start: bool,
-) -> View<M> {
+fn build_panel_box<M>(top: Option<View<M>>, content: View<M>, start: bool) -> View<M> {
     let divider = empty()
         .min_size(1.0, 0.0)
         .styled(move |look, style| {
-            if !(floating && crate::view::widget::material::app_glass_active(style)) {
-                look.fill = Some(style.sidebar.rim.into());
-            }
+            look.fill = Some(style.sidebar.rim.into());
         })
         .align(if start { Align::End } else { Align::Start }, Align::Fill)
         .hidden_from_access()
@@ -811,17 +806,11 @@ fn build_panel_box<M>(
         .into()
 }
 
-fn style_panel(
-    look: &mut crate::view::Look,
-    style: &meridian_style::Style,
-    floating: bool,
-    start: bool,
-) {
+fn style_panel(look: &mut crate::view::Look, style: &meridian_style::Style, floating: bool) {
     if floating {
         if crate::view::widget::material::app_glass_active(style) {
-            let at_edge = [true, !start, true, start];
             let glass = crate::view::widget::material::surface_glass(style, Tier::Card);
-            look.glass = Some(crate::view::Glass::for_tier(style, Tier::Card).at_edge(at_edge));
+            look.glass = Some(crate::view::Glass::for_tier(style, Tier::Card));
             look.fill = Some(glass.fill.into());
             look.foreground = Some(glass.foreground.into());
         } else {
