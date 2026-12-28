@@ -45,16 +45,19 @@ filled with a signal color.
 Parts are told apart by shade. Rows sit on the window's ground; the sidebar
 is a shade apart from it, and raised parts are lighter. A dialog opens over
 the rest as an opaque sheet in the window's ground with a shadow when surface
-shadows are on. Menus, popovers, tooltips, toasts, sidebar search pills, toolbar pills, and
-standalone buttons, search fields, dropdowns, and spin buttons sit on frosted
-glass when App Glass is on ([Glass and depth](glass.md)) with tinted glass
-tones for suggested and destructive buttons, falling back to solid surfaces
-with a hairline round them when App Glass is off, so interactive chrome reads
-as one kind of thing. A wide sidebar, list panel, or info sidebar docks flush full-height
-against the window's edge with a 1 px inner divider, using subdued
+shadows are on. Floating chrome (toolbar capsules, floating tabs, floating window buttons,
+sidebar search pills, collapsible search bars, and opt-in floating or dialog
+action buttons, with tinted glass tones for suggested and destructive actions)
+sits on physical crystal glass when App Glass is on ([Glass and
+depth](glass.md)), while menus, popovers, tooltips, toasts, banners, and narrow
+slide-over drawers sit on theme-toned frosted glass anchored to the sidebar
+tone with a 1 px hairline rim; all fall back to solid surfaces with a hairline
+round them when App Glass is off. Ordinary inline buttons, search fields,
+dropdown triggers, and spin buttons on flat opaque pages stay flat or tinted
+controls without glass. A wide sidebar, list panel, or info sidebar docks flush
+full-height against the window's edge with a 1 px inner divider, using subdued
 window-backed glass when App Glass is on and staying solid when App Glass is
-off; sliding over a narrow window as a drawer, it uses frosted App Glass when
-enabled.
+off.
 By default, these grays carry a trace of the accent's hue at 25% strength
 (configurable or turned off in Settings, apart from the glass's own tint) using
 perceptual Oklab toning with calibrated per-tier lightness: the window's ground,

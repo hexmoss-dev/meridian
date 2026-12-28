@@ -35,7 +35,11 @@ and a symbol is {{#include values.txt:button-symbol}} across.
 On a toolbar, buttons are small, and a plain one is flat; a suggested or
 destructive one keeps its fill. Dropdowns, search fields, and spin controls
 placed on a toolbar take the same small toolbar height and concentric radius
-so neighboring pills stay flush at every density. A button set into a part of
+so neighboring pills stay flush at every density. Ordinary inline buttons,
+search fields, dropdown triggers, and spin buttons on flat opaque pages stay
+flat or tinted controls without glass even while App Glass is on, while
+floating and dialog action buttons opt into physical crystal glass (with tinted
+glass tones for suggested and destructive actions). A button set into a part of
 the shell's glass, such as the Control Center, takes its fill from that glass.
 
 A button showing only a symbol has a name. The name is read out by assistive
@@ -225,8 +229,8 @@ their name picks, so the same person always has the same color:
 ## Tooltips
 
 A tooltip names what a control does, in a few words on a floating pill
-{{#include values.txt:tooltip}} tall (frosted App Glass when enabled, or the
-sidebar's shade with a 1 px rim when off), the words
+{{#include values.txt:tooltip}} tall (theme-toned frosted App Glass when
+enabled, or an opaque floating card with a 1 px rim when off), the words
 {{#include values.txt:tooltip-sides}} inside its ends. It shows once the pointer has rested on
 the control for {{#include values.txt:tooltip-wait}}, and goes when the
 control is pressed. Only the pointer rests on a control, so a finger never

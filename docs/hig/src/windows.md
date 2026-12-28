@@ -24,8 +24,8 @@ leave it room, and is cut short where they do not.
 
 The toolbar has no ground of its own while a page sits at its top: its
 controls float over the page on capsules, {{#include values.txt:capsule}} tall,
-backed by frosted glass when App Glass is on (or the sidebar's shade with a
-1 px rim when off) and casting the bars' shadow when surface shadows are
+backed by physical crystal glass when App Glass is on (or the sidebar's shade
+with a 1 px rim when off) and casting the bars' shadow when surface shadows are
 enabled, so every control group reads as the same kind of thing. Back and
 Forward share one capsule, Up has its own beside them where the page has a
 parent (going up is not a step through history), a path bar or view switcher
@@ -34,9 +34,9 @@ its own. A static page title sits on its own pill so titles match path bars and 
 capsules across apps. The window's own buttons are small circles off any capsule (Minimize,
 Maximize, and Close on the right by default, configurable in Settings). By
 default, Colored Window Buttons is off: windows use neutral circles (backed by
-frosted App Glass over the page or docked scrolled header when App Glass is
-enabled, or flat on a panel's top row, with a red highlight on Close when
-hovered). Turning Colored Window Buttons on in Settings > Appearance > Windows
+physical crystal App Glass over the page or docked scrolled header when App
+Glass is enabled, or flat on a panel's top row, with a red highlight on Close
+when hovered). Turning Colored Window Buttons on in Settings > Appearance > Windows
 paints red, yellow, and green circles with 1 px darkening rims and subtle dark
 symbols on active windows, sharpening the symbol ink on hover and deepening
 the fill when pressed, while unfocused windows mute the circles to neutral gray
@@ -279,8 +279,9 @@ selection action pill temporarily takes its place while items are selected.
 
 Documents open side by side are tabs along the top, each on a capsule of
 its own as tall as the path's, {{#include values.txt:tabs-spacing}} apart,
-using frosted App Glass when enabled (coalesced across the tab strip into a
-single backdrop blur) and solid sidebar surface with a 1 px rim when off.
+using physical crystal App Glass when enabled (coalesced across the tab strip
+into a single backdrop blur) and solid sidebar surface with a 1 px rim when
+off.
 A tab is as wide as its title, {{#include values.txt:tab-widths}}, and the
 tabs scroll across when they do not fit. A tab's close button, or the
 middle button of the pointer, closes it. The button for a new tab is on a

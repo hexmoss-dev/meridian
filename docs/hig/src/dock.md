@@ -20,7 +20,10 @@ Dodge mode.
 The dock has the panel's styles, all but App Color. Its default is Floating Islands:
 each group of applets on a separate plate, {{#include shell-values.txt:dock-radius}} round. In any
 style it can span its whole edge, its applets set at its start, middle or
-end.
+end. While Glass is on, Full Bar, Floating Bar, Floating Islands, and Attached
+dock plates use adaptive high-transmission physical glass so running-app
+indicators and separators adapt to what lies behind them, and hovering an icon
+shows its name on a theme-toned frosted pill.
 
 Its icons are {{#include shell-values.txt:dock-icons}}. When they do not fit
 along the display, they shrink, and growing near the pointer is limited so
