@@ -75,9 +75,9 @@ ANCHOR_END: avatar-colors
 ANCHOR: glass-tiers
 | Tier | Frost | Light fill | Dark fill |
 | --- | --- | --- | --- |
-| Bar, dock, pill | 2 | `#f2f4f8` at 6.75% | `#f2f4f8` at 6.75% |
-| Card | 4 | `#f2f4f8` at 9% | `#f2f4f8` at 9% |
-| Menu, tooltip | 4 | `#f2f4f8` at 9% | `#f2f4f8` at 9% |
+| Bar, dock, pill | 2 | `#f2f4f8` at 6.75% | `#000000` at 0% |
+| Card | 3 | `#edeef0` at 77% | `#1e1f21` at 79% |
+| Menu, tooltip | 3 | `#edeef0` at 77% | `#1e1f21` at 79% |
 | Dialog | 4 | `#f9fafc` at 70% | `#232427` at 52% |
 | All of the screen | 6 | `#f9fafc` at 8% | `#17181b` at 22% |
 ANCHOR_END: glass-tiers
@@ -399,7 +399,7 @@ ANCHOR: pill
 60 px
 ANCHOR_END: pill
 ANCHOR: pill-bottom
-30 px
+12 px
 ANCHOR_END: pill-bottom
 ANCHOR: pill-sides
 14 px

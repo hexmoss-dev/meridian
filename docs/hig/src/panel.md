@@ -20,8 +20,9 @@ The panel takes one of these looks, Floating Bar unless another is chosen:
 - Floating Islands: an island for each lane.
 - Attached: a bar hanging from the top edge, its top corners curving out
   into it.
-- Transparent: no plate at all; its text and icons are white over what
-  is dark under them and near black over what is light.
+- Transparent: no plate at all; its text and icons are light over what
+  is dark under them and dark over what is light, and hovering or opening an
+  applet lifts an adaptive glass pill behind it while Glass is on.
 - App Color: over an app the color of the app's top rows under it, and
   Transparent over the wallpaper. It is offered only while it is set. The
   dock has every style but this one.
@@ -29,8 +30,9 @@ The panel takes one of these looks, Floating Bar unless another is chosen:
 Whatever its look, a press on the panel where no applet is opens the
 Control Center.
 
-Full Bar, Floating Bar, Floating Islands and Attached are glass while Glass
-is on, and the window color of the style in use while it is off.
+Full Bar, Floating Bar, Floating Islands and Attached use adaptive physical
+shell glass while Glass is on, and the window color of the style in use while
+it is off.
 
 ## Size
 

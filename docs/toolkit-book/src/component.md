@@ -30,7 +30,7 @@ Configure surfaces with the `LayerOptions::new()` and `WindowOptions::new()` flu
 - `surface::layer` anchors a surface to screen edges with `Anchor`, places it on a `Layer` (`Background`, `Bottom`, `Top`, `Overlay`), reserves space with `.exclusive_zone(...)`, and configures focus with `KeyboardInteractivity`.
 - `surface::window` creates an `xdg_toplevel` without `App`'s automatic toolbar, menus, or dialogs. Attach `.on_close(...)` to clear the window from your state when the compositor requests a close.
 - `surface::lock_surface(&lock, output_name, root)` attaches a lock-screen view to a `surface::SessionLock` acquired from `Display::lock`.
-- `surface::WidgetMaterial::part(Tier::Bar)` applies shell tier materials (and glass blur where enabled) to non-window desktop surfaces.
+- `surface::WidgetMaterial` provides shell glass materials for non-window desktop surfaces: `.part(Tier::Bar)` and `.adaptive_bar()` for adaptive physical crystal bars and pills, `.part(Tier::Card)` and `.part(Tier::Menu)` for theme-toned frosted containers, and `.frosted_frame()` paired with `.crystal_control()` children coalesced into one shared blur pyramid.
 
 ## Running a component
 

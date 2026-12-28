@@ -74,8 +74,8 @@ answer has the focus, or none when every answer is destructive.
 ## Menus
 
 A menu holds actions on what it opened from, as a window menu, an icon's menu
-on the dock, or the menu of a file opened at the pointer. It floats as the
-toolbar's pills do ([Color](color.md)),
+on the dock, or the menu of a file opened at the pointer. It floats over the
+content on a theme-toned frosted card ([Color](color.md)),
 {{#include values.txt:menu-radius}} round with
 {{#include values.txt:menu-room}} round its items, each
 {{#include values.txt:menu-item}} tall, their labels

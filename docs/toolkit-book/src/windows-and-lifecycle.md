@@ -18,22 +18,29 @@ cargo run -p meridian-toolkit-book --bin guide-windows
   inner divider, using subdued window-backed glass when App Glass is on (the
   default in Meridian) and solid sidebar surface when off.
 - Narrow-window drawers slide modally over the page flush to the window edge
-  over a scrim (`Tier::Card` glass when App Glass is on).
-- Top toolbar controls and static page titles sit on lifted `Tier::Bar` glass
-  capsules that stay seamless at the top of a page (and float over un-scrolled
-  `Page::under_toolbar()` content) and sit over a full-width docked scrolled
-  header band with a 1 px bottom hairline once the page scrolls.
+  over a scrim (`Tier::Card` theme-toned frosted glass when App Glass is on).
+- Top toolbar controls and static page titles sit on lifted `Tier::Bar`
+  physical crystal glass capsules that float over the page at its top (and over
+  un-scrolled `Page::under_toolbar()` content) and sit over a full-width docked
+  frosted header band with a 1 px bottom hairline once the page scrolls.
 - Bottom controls (`Page::bottom_bar`, `Page::action_pill`, and relocated view
   switchers or toolbar capsules) float without a docked bottom panel while
   scrolled content flows full-bleed behind them.
 - Attach `Body::sidebar_search(...)` on a `Body::sidebar` or `Body::list` window
-  to pin an always-visible glass search pill at the top of the panel while
-  sidebar items scroll underneath with a soft top fade.
+  to pin an always-visible physical crystal glass search pill at the top of the
+  panel while sidebar items scroll underneath with a soft top fade.
+- Menus, dropdown popovers, tooltips, toasts, and banners use theme-toned
+  frosted glass (`Tier::Menu`) anchored to the active light or dark style with
+  a 1 px hairline rim; floating video controls use adaptive physical crystal
+  glass.
 - Window buttons default to Minimize, Maximize, and Close on the right as
-  neutral circles, while standalone buttons (including tinted `.suggested()` and
-  `.destructive()` actions), search fields, dropdowns, and spin buttons pick up
-  App Glass automatically without nesting glass inside toolbar capsules, tabs,
-  or search bars.
+  neutral circles (backed by `Tier::Bar` crystal glass when floating over a
+  page). Ordinary inline buttons, `SearchEntry`, `Dropdown` triggers, and
+  `SpinButton` controls on flat opaque pages stay flat or tinted controls
+  without glass; call `Button::floating()` on standalone floating or dialog
+  action buttons to opt into physical crystal glass (with tinted glass tones
+  for `.suggested()` and `.destructive()` actions) without nesting glass inside
+  toolbar capsules, tabs, or search bars.
 
 ## Secondary windows
 

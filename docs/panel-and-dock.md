@@ -12,8 +12,8 @@ Settings > Panel has these looks; Floating Bar is the one a panel starts
 with:
 
 - Full Bar sits flush along the top screen edge, edge to edge, using adaptive
-  shell glass when Glass is enabled and following the light or dark style when
-  Glass is off.
+  physical shell glass when Glass is enabled and following the light or dark
+  style when Glass is off.
 - Solid is one color, black to begin with, picked with the color button
   shown while Solid is chosen; its text is white or black, whichever reads.
   It is the one style that never takes glass.
@@ -23,9 +23,10 @@ with:
 - Attached hangs the bar from the top edge, its upper corners curving out
   into the edge.
 - Transparent has no bar: the applets sit on whatever is under them,
-  their text and icons white over what is dark and near black over what is
-  light. Over something about as light as it is dark they stay as they were,
-  with a 500 ms settle cooldown so they do not flicker.
+  their text and icons light over what is dark and dark over what is light.
+  Over something about as light as it is dark they stay as they were, with a
+  500 ms settle cooldown so they do not flicker. While Glass is enabled,
+  hovering or opening an applet lifts an adaptive glass pill behind it.
 - App Color fills the bar with the color along the top of the window
   right under it, so that the app's header runs on up to the top of the
   display, its text white or near black by that color. Over the desktop,
@@ -35,9 +36,9 @@ with:
 Floating Islands, Floating Bar and Attached take a width, from 30% to 100% of
 the display, centered. At 100% their sides line up with the edges of tiled
 windows. Full Bar, the floating styles and Attached follow the glass setting;
-when Glass is enabled, their glass plates use a constant neutral fill that does
-not shift as bright or dark windows pass behind them, while text and icons
-crossfade smoothly to match what lies underneath.
+when Glass is enabled, their glass plates use adaptive physical crystal glass
+so text and icons crossfade smoothly to stay readable over passing bright or
+dark windows.
 
 ### Laying it out
 
@@ -92,12 +93,12 @@ color for Solid. Floating Islands is the dock's default. Full Bar and Solid run
 along the whole edge; the floating styles and Attached can too, with Along the
 Whole Edge, and otherwise are as long as what is on them, in the middle of the
 edge. Along the whole edge, the floating styles end as far in from the
-display's ends, and from the panel, as tiled windows do. When Glass is enabled,
-the dock's glass plate (Full Bar, Floating Bar, Floating Islands, and Attached)
-uses the same constant neutral fill as the panel and other adaptive glass
-surfaces, staying steady as bright or dark windows pass behind it while
-running-app indicators and separators crossfade smoothly to match what lies
-underneath.
+display's ends, and from the panel, as tiled windows do. When Glass is enabled, the dock's glass plate (Full Bar, Floating Bar, Floating
+Islands, and Attached) uses adaptive high-transmission physical crystal glass
+so wallpapers and passing windows stay luminous underneath while running-app
+indicator dots and separators crossfade smoothly to match what lies behind
+them. Hovering a dock icon shows its name on a theme-toned frosted pill
+anchored to the active light or dark style.
 
 ### When it shows
 
