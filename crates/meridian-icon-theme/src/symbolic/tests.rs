@@ -158,6 +158,7 @@ fn symbolic_links_resolve_and_cover_required_workspace_and_app_icons() {
         "format-justify-left",
         "view-sort-ascending",
         "view-sort-descending",
+        "control-center",
     ] {
         assert!(
             all_names.contains(required),

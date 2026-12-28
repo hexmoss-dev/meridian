@@ -196,7 +196,7 @@ pub(super) const SECTIONS: [(&str, &[Entry]); 5] = [
             entry(
                 "control-center",
                 tr_noop!("control-center"),
-                "view-grid-symbolic",
+                "control-center-symbolic",
                 Some(control_center::page),
             ),
             entry(

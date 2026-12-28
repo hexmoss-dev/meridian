@@ -646,6 +646,7 @@ done
 
 %files icon-theme
 %license LICENSE
+%{_datadir}/icons/hicolor/scalable/actions/control-center-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/actions/display-brightness-auto-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/actions/display-hdr-symbolic.svg
 %{_datadir}/icons/hicolor/scalable/actions/file-transfer-symbolic.svg
