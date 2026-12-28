@@ -3810,6 +3810,7 @@ dependencies = [
  "meridian-config",
  "meridian-desktop",
  "meridian-dmem",
+ "meridian-icons",
  "meridian-loop",
  "meridian-text",
  "rustix 1.1.6",
