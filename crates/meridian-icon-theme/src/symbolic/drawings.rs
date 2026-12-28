@@ -1190,6 +1190,11 @@ pub const ICONS: &[(&str, &str, &str)] = &[
 /// Meridian's own names, installed in hicolor too so that any theme has them.
 pub const OWN: &[(&str, &str, &str)] = &[
     (
+        "actions",
+        "control-center",
+        r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.25H6C7.371 2.25 7.75 2.629 7.75 4V4.5C7.75 5.871 7.371 6.25 6 6.25H3C1.629 6.25 1.25 5.871 1.25 4.5V4C1.25 2.629 1.629 2.25 3 2.25Z" /><path d="M12.5 2.25H13C14.371 2.25 14.75 2.629 14.75 4V4.5C14.75 5.871 14.371 6.25 13 6.25H12.5C11.129 6.25 10.75 5.871 10.75 4.5V4C10.75 2.629 11.129 2.25 12.5 2.25Z" /><path d="M3 9.75H3.5C4.871 9.75 5.25 10.129 5.25 11.5V12C5.25 13.371 4.871 13.75 3.5 13.75H3C1.629 13.75 1.25 13.371 1.25 12V11.5C1.25 10.129 1.629 9.75 3 9.75Z" /><path d="M10 9.75H13C14.371 9.75 14.75 10.129 14.75 11.5V12C14.75 13.371 14.371 13.75 13 13.75H10C8.629 13.75 8.25 13.371 8.25 12V11.5C8.25 10.129 8.629 9.75 10 9.75Z" /></g>"##,
+    ),
+    (
         "status",
         "display-brightness-auto",
         r##"<g fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.75 8L14.75 8" /><path d="M12.007 12.007L12.774 12.774" /><path d="M8 13.75L8 14.75" /><path d="M3.993 12.007L3.226 12.774" /><path d="M2.25 8L1.25 8" /><path d="M3.993 3.993L3.226 3.226" /><path d="M8 2.25L8 1.25" /><path d="M12.007 3.993L12.774 3.226" /></g><g fill="none" stroke="#2e3436" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 10.25L8 5.75L9.75 10.25M6.704 8.918H9.296" /></g>"##,
