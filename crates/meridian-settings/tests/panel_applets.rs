@@ -652,7 +652,13 @@ fn an_unencrypted_repository_is_added_after_a_warning() {
 
 #[test]
 fn the_focused_window_shown_without_its_icon() {
-    let settings = settings();
+    let settings = Settings::start(Session::builder().size(1600, 1500).config::<groups::Panel>(
+        |panel| {
+            panel.layouts = groups::Panel::laid_out(&[("start", "window")]);
+        },
+    ))
+    .tall(1500)
+    .at(Page::Panel);
     open_settings(&settings, "Focused Window");
     settings.click_on(Role::ToggleButton, "Show the Icon");
     wait_until("the icon hidden", || !panel(&settings).window_icon);

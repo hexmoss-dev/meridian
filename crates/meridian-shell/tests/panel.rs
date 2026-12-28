@@ -6063,3 +6063,449 @@ fn switcher_keeps_stable_workspace_activation_after_dynamic_pruning() {
         compositor.shown_workspace() == 2
     });
 }
+
+mod app_menu_client {
+    use std::{
+        io,
+        net::Shutdown,
+        os::unix::net::UnixStream,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread::{self, JoinHandle},
+        time::Duration,
+    };
+
+    use meridian_protocols::app_menu::{
+        client::{
+            meridian_app_menu_manager_v1::MeridianAppMenuManagerV1,
+            meridian_app_menu_v1::{self, MeridianAppMenuV1},
+        },
+        snapshot::{MenuSnapshot, encode, wire_chunks},
+    };
+    use wayland_client::{
+        Connection, Dispatch, Proxy, QueueHandle,
+        backend::WaylandError,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{wl_buffer, wl_compositor, wl_registry, wl_surface},
+    };
+    use wayland_protocols::wp::{
+        single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    };
+    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+    #[derive(Default)]
+    struct Shared {
+        active: AtomicBool,
+        about_to_show: Mutex<Vec<u32>>,
+        activated: Mutex<Vec<u32>>,
+        closed: Mutex<Vec<u32>>,
+    }
+
+    struct State {
+        configured: Option<u32>,
+        shared: Arc<Shared>,
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
+        fn event(
+            _: &mut Self,
+            base: &xdg_wm_base::XdgWmBase,
+            event: xdg_wm_base::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                base.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<xdg_surface::XdgSurface, ()> for State {
+        fn event(
+            state: &mut Self,
+            _: &xdg_surface::XdgSurface,
+            event: xdg_surface::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                state.configured = Some(serial);
+            }
+        }
+    }
+
+    impl Dispatch<MeridianAppMenuV1, ()> for State {
+        fn event(
+            state: &mut Self,
+            _: &MeridianAppMenuV1,
+            event: meridian_app_menu_v1::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            match event {
+                meridian_app_menu_v1::Event::Active { active } => {
+                    state.shared.active.store(active != 0, Ordering::Release);
+                }
+                meridian_app_menu_v1::Event::AboutToShow { item_id, .. } => {
+                    state
+                        .shared
+                        .about_to_show
+                        .lock()
+                        .expect("about_to_show")
+                        .push(item_id);
+                }
+                meridian_app_menu_v1::Event::Activate { item_id, .. } => {
+                    state
+                        .shared
+                        .activated
+                        .lock()
+                        .expect("activated")
+                        .push(item_id);
+                }
+                meridian_app_menu_v1::Event::Closed { serial } => {
+                    state.shared.closed.lock().expect("closed").push(serial);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    macro_rules! ignore {
+        ($($iface:ty),* $(,)?) => {$(
+            impl Dispatch<$iface, ()> for State {
+                fn event(
+                    _: &mut Self,
+                    _: &$iface,
+                    _: <$iface as Proxy>::Event,
+                    (): &(),
+                    _: &Connection,
+                    _: &QueueHandle<Self>,
+                ) {}
+            }
+        )*};
+    }
+
+    ignore!(
+        wl_compositor::WlCompositor,
+        wl_surface::WlSurface,
+        wl_buffer::WlBuffer,
+        xdg_toplevel::XdgToplevel,
+        WpSinglePixelBufferManagerV1,
+        WpViewporter,
+        WpViewport,
+        MeridianAppMenuManagerV1,
+    );
+
+    enum Command {
+        OpenMenu(u32, u32),
+        SetSnapshot(u32, MenuSnapshot),
+        Quit,
+    }
+
+    pub struct AppMenuGuard {
+        killer: UnixStream,
+        commands: mpsc::Sender<Command>,
+        shared: Arc<Shared>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl AppMenuGuard {
+        pub fn is_active(&self) -> bool {
+            self.shared.active.load(Ordering::Acquire)
+        }
+
+        pub fn about_to_show(&self) -> Vec<u32> {
+            self.shared
+                .about_to_show
+                .lock()
+                .expect("about_to_show")
+                .clone()
+        }
+
+        pub fn activated(&self) -> Vec<u32> {
+            self.shared.activated.lock().expect("activated").clone()
+        }
+
+        pub fn closed(&self) -> Vec<u32> {
+            self.shared.closed.lock().expect("closed").clone()
+        }
+
+        pub fn open_menu(&self, top_item_id: u32, serial: u32) {
+            let _ = self.commands.send(Command::OpenMenu(top_item_id, serial));
+        }
+
+        pub fn set_snapshot(&self, revision: u32, snapshot: MenuSnapshot) {
+            let _ = self.commands.send(Command::SetSnapshot(revision, snapshot));
+        }
+    }
+
+    impl Drop for AppMenuGuard {
+        fn drop(&mut self) {
+            let _ = self.commands.send(Command::Quit);
+            let _ = self.killer.shutdown(Shutdown::Both);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn send_snapshot(menu: &MeridianAppMenuV1, revision: u32, snapshot: &MenuSnapshot) {
+        let encoded = encode(snapshot).expect("valid test snapshot");
+        let (prefix, last) = wire_chunks(&encoded);
+        for chunk in prefix {
+            menu.snapshot_chunk(chunk.to_vec());
+        }
+        menu.set_snapshot(revision, last.to_vec());
+    }
+
+    fn pump_events(
+        connection: &Connection,
+        queue: &mut wayland_client::EventQueue<State>,
+        state: &mut State,
+    ) -> bool {
+        if queue.dispatch_pending(state).is_err() {
+            return false;
+        }
+        if connection.flush().is_err() {
+            return false;
+        }
+        let Some(guard) = connection.prepare_read() else {
+            return queue.dispatch_pending(state).is_ok();
+        };
+        match guard.read() {
+            Ok(_) => queue.dispatch_pending(state).is_ok(),
+            Err(WaylandError::Io(err)) if err.kind() == io::ErrorKind::WouldBlock => true,
+            Err(_) => false,
+        }
+    }
+
+    pub fn open(socket: UnixStream, snapshot: MenuSnapshot) -> AppMenuGuard {
+        let killer = socket.try_clone().expect("cloned app-menu socket");
+        let nonblock = socket.try_clone().expect("cloned nonblocking socket");
+        let shared = Arc::new(Shared::default());
+        let shared_thread = Arc::clone(&shared);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            let connection = Connection::from_socket(socket).expect("wayland connection");
+            let (globals, mut queue) =
+                registry_queue_init::<State>(&connection).expect("wayland globals");
+            let handle = queue.handle();
+            let compositor: wl_compositor::WlCompositor =
+                globals.bind(&handle, 1..=6, ()).expect("wl_compositor");
+            let wm_base: xdg_wm_base::XdgWmBase =
+                globals.bind(&handle, 1..=6, ()).expect("xdg_wm_base");
+            let single_pixel: WpSinglePixelBufferManagerV1 = globals
+                .bind(&handle, 1..=1, ())
+                .expect("wp_single_pixel_buffer_manager_v1");
+            let viewporter: WpViewporter = globals.bind(&handle, 1..=1, ()).expect("wp_viewporter");
+            let manager: MeridianAppMenuManagerV1 = globals
+                .bind(&handle, 1..=1, ())
+                .expect("meridian_app_menu_manager_v1");
+
+            let surface = compositor.create_surface(&handle, ());
+            let viewport = viewporter.get_viewport(&surface, &handle, ());
+            viewport.set_destination(300, 200);
+            let xdg_surface = wm_base.get_xdg_surface(&surface, &handle, ());
+            let toplevel = xdg_surface.get_toplevel(&handle, ());
+            toplevel.set_app_id("org.example.MenuDemo".to_owned());
+            toplevel.set_title("Menu Demo".to_owned());
+            let menu = manager.get_menu(&toplevel, &handle, ());
+            surface.commit();
+
+            let mut state = State {
+                configured: None,
+                shared: shared_thread,
+            };
+            let buffer = single_pixel.create_u32_rgba_buffer(u32::MAX, 0, 0, u32::MAX, &handle, ());
+            while state.configured.is_none() {
+                if queue.roundtrip(&mut state).is_err() {
+                    return;
+                }
+            }
+            xdg_surface.ack_configure(state.configured.take().expect("configure serial"));
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+            send_snapshot(&menu, 1, &snapshot);
+            if queue.roundtrip(&mut state).is_err() {
+                return;
+            }
+            let _ = ready_tx.send(());
+            let _ = nonblock.set_nonblocking(true);
+            loop {
+                match cmd_rx.recv_timeout(Duration::from_millis(10)) {
+                    Ok(Command::OpenMenu(top_item_id, serial)) => {
+                        menu.open_menu(top_item_id, serial);
+                    }
+                    Ok(Command::SetSnapshot(revision, snapshot)) => {
+                        send_snapshot(&menu, revision, &snapshot);
+                    }
+                    Ok(Command::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                if !pump_events(&connection, &mut queue, &mut state) {
+                    break;
+                }
+            }
+        });
+        ready_rx.recv().expect("app-menu client mapped");
+        AppMenuGuard {
+            killer,
+            commands: cmd_tx,
+            shared,
+            thread: Some(thread),
+        }
+    }
+}
+
+#[test]
+fn global_menu_falls_back_to_window_actions_for_non_exporting_apps() {
+    let panel = Panel::start_in(Panel::builder().config::<groups::Panel>(|panel| {
+        panel.layouts =
+            groups::Panel::laid_out(&[("start", "global-menu"), ("end", "control-center")]);
+    }));
+    let compositor = panel.session.compositor();
+    let (_stray, _) = panel.open("stray", 1);
+    let (_alpha, alpha) = panel.open(ALPHA, 2);
+    compositor.focus(alpha[0]);
+    compositor.settle();
+
+    let x = 116;
+    wait_until("the fallback app menu", || {
+        compositor.click(30, 16);
+        compositor.settle();
+        panel.menu_top(x).is_some()
+    });
+    let top = panel.menu_top(x).expect("the fallback menu open");
+    let image = panel.screenshot();
+    let bottom = (top..top + 200)
+        .find(|&y| !Panel::on_card(&image, x, y))
+        .expect("the menu's bottom");
+    compositor.click(70, bottom - 21);
+    wait_until("only the other app's window to stay", || {
+        compositor
+            .windows()
+            .iter()
+            .map(|window| window.app_id.as_str())
+            .eq(["stray"])
+    });
+}
+
+#[test]
+fn global_menu_relays_snapshot_activation_and_active_toggles() {
+    use meridian_protocols::app_menu::snapshot::{
+        MenuItemKind, MenuItemSnapshot, MenuSnapshot, ToggleState, TopMenuSnapshot,
+    };
+
+    let panel = Panel::start_in(Panel::builder().config::<groups::Panel>(|panel| {
+        panel.layouts =
+            groups::Panel::laid_out(&[("start", "global-menu"), ("end", "control-center")]);
+    }));
+    let snapshot = MenuSnapshot {
+        menus: vec![
+            TopMenuSnapshot {
+                id: 10,
+                label: "Demo".to_owned(),
+                mnemonic: None,
+                items: vec![MenuItemSnapshot {
+                    id: 11,
+                    label: "About Demo".to_owned(),
+                    mnemonic: None,
+                    kind: MenuItemKind::Action,
+                    enabled: true,
+                    destructive: false,
+                    toggle: ToggleState::None,
+                    icon: None,
+                    accelerator: None,
+                }],
+            },
+            TopMenuSnapshot {
+                id: 20,
+                label: "File".to_owned(),
+                mnemonic: Some('F'),
+                items: vec![MenuItemSnapshot {
+                    id: 21,
+                    label: "Save Document".to_owned(),
+                    mnemonic: Some('S'),
+                    kind: MenuItemKind::Action,
+                    enabled: true,
+                    destructive: false,
+                    toggle: ToggleState::None,
+                    icon: None,
+                    accelerator: Some("Ctrl+S".to_owned()),
+                }],
+            },
+        ],
+    };
+
+    let app_only = MenuSnapshot {
+        menus: vec![snapshot.menus[0].clone()],
+    };
+    let compositor = panel.session.compositor();
+    let app = app_menu_client::open(compositor.connect(), snapshot);
+    wait_until("app menu active on output with global-menu applet", || {
+        app.is_active()
+    });
+
+    // Click the leading emphasized app-name menu button and activate its item.
+    wait_until("Demo menu opened on click", || {
+        compositor.click(30, 16);
+        compositor.settle();
+        app.about_to_show().contains(&10) && panel.menu_top(90).is_some()
+    });
+    let lines = panel.card_lines(90);
+    assert!(!lines.is_empty(), "expected at least one item in Demo menu");
+    compositor.click(panel.card_middle(lines[0]), lines[0]);
+    wait_until("item 11 activated", || app.activated().contains(&11));
+
+    // App-delegated open_menu opens the requested top-level menu in the panel.
+    app.open_menu(20, 7);
+    wait_until("File menu opened via open_menu", || {
+        app.about_to_show().contains(&20) && panel.menu_top(110).is_some()
+    });
+    let file_lines = panel.card_lines(110);
+    assert!(
+        !file_lines.is_empty(),
+        "expected at least one item in File menu"
+    );
+    compositor.click(panel.card_middle(file_lines[0]), file_lines[0]);
+    wait_until("item 21 activated", || app.activated().contains(&21));
+
+    // Removing the currently open top-level menu in a non-empty snapshot update
+    // clears open state and sends app_menu_closed to the client.
+    app.open_menu(20, 9);
+    wait_until("File menu re-opened before removal", || {
+        panel.menu_top(110).is_some()
+    });
+    app.set_snapshot(2, app_only);
+    wait_until("removed open menu emits closed", || {
+        app.closed().contains(&9) && panel.menu_top(110).is_none()
+    });
+
+    // Removing the global-menu applet from the panel unregisters the output.
+    panel.change_panel(|config| {
+        config.layouts = groups::Panel::laid_out(&[("end", "control-center")]);
+    });
+    wait_until("app menu inactive after removing applet", || {
+        !app.is_active()
+    });
+}

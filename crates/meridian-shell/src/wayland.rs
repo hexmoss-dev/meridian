@@ -16,6 +16,7 @@ mod typing;
 
 use std::{
     cell::RefCell,
+    collections::{HashMap, HashSet},
     future::Future,
     os::fd::OwnedFd,
     rc::{Rc, Weak},
@@ -25,9 +26,12 @@ use std::{
 };
 
 use meridian_locale::tr;
-use meridian_protocols::idle_inhibit::client::{
-    meridian_idle_inhibit_v1::MeridianIdleInhibitV1,
-    meridian_idle_inhibitor_v1::MeridianIdleInhibitorV1,
+use meridian_protocols::{
+    app_menu::snapshot::MenuSnapshot,
+    idle_inhibit::client::{
+        meridian_idle_inhibit_v1::MeridianIdleInhibitV1,
+        meridian_idle_inhibitor_v1::MeridianIdleInhibitorV1,
+    },
 };
 use meridian_toolkit::Image;
 use wayland_client::{
@@ -59,6 +63,11 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
 
 use self::{clipboard::Clipboard, dispatch::CaughtUp};
 use crate::protocols::{
+    app_menu::{
+        meridian_app_menu_host_v1::MeridianAppMenuHostV1,
+        meridian_app_menu_output_v1::MeridianAppMenuOutputV1,
+        meridian_app_menu_window_v1::MeridianAppMenuWindowV1,
+    },
     window_boxes::{
         meridian_window_box_v1::MeridianWindowBoxV1,
         meridian_window_boxes_v1::MeridianWindowBoxesV1,
@@ -68,6 +77,16 @@ use crate::protocols::{
         meridian_window_icons_v1::MeridianWindowIconsV1,
     },
 };
+
+/// An app-delegated request (from unhandled `F10` or `Alt+<mnemonic>`) asking
+/// the panel on `output` to open a top-level menu for `window_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenMenuRequest {
+    pub window_id: u32,
+    pub top_item_id: u32,
+    pub serial: u32,
+    pub output: String,
+}
 
 /// A box in layout or surface coordinates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -134,6 +153,9 @@ struct Toplevel {
     handle: ZwlrForeignToplevelHandleV1,
     frame_watch: Option<MeridianWindowBoxV1>,
     icon_watch: Option<MeridianWindowIconV1>,
+    menu_watch: Option<MeridianAppMenuWindowV1>,
+    pending_menu_bytes: Vec<u8>,
+    menu_snapshot: Option<Arc<MenuSnapshot>>,
     pending_icon_name: Option<String>,
     pending_icon_image: Option<Image>,
     picture_buffers: Vec<(u32, Arc<PictureBuffer>)>,
@@ -194,6 +216,8 @@ pub enum Change {
     Workspaces,
     /// Something else was copied, for [`Wayland::take_copied`].
     Copied,
+    /// An exported application menu snapshot or open request arrived.
+    AppMenu,
 }
 
 #[derive(Default)]
@@ -203,6 +227,7 @@ struct Changes {
     pictures: bool,
     workspaces: bool,
     copied: bool,
+    app_menu: bool,
 }
 
 struct State {
@@ -210,6 +235,9 @@ struct State {
     display: meridian_toolkit::Display,
     boxes: Option<MeridianWindowBoxesV1>,
     icons: Option<MeridianWindowIconsV1>,
+    app_menu_host: Option<MeridianAppMenuHostV1>,
+    app_menu_outputs: HashMap<String, (WlOutput, MeridianAppMenuOutputV1)>,
+    open_menu: Option<OpenMenuRequest>,
     toplevels: Vec<Toplevel>,
     workspaces: Vec<Workspace>,
     groups: Vec<(ExtWorkspaceGroupHandleV1, Vec<WlOutput>)>,
@@ -298,6 +326,9 @@ impl Wayland {
             display: display.clone(),
             boxes: globals.bind(&handle, 1..=6, ()).ok(),
             icons: globals.bind(&handle, 1..=4, ()).ok(),
+            app_menu_host: globals.bind(&handle, 1..=1, ()).ok(),
+            app_menu_outputs: HashMap::new(),
+            open_menu: None,
             toplevels: Vec::new(),
             workspaces: Vec::new(),
             groups: Vec::new(),
@@ -387,6 +418,73 @@ impl Wayland {
             .iter()
             .find(|toplevel| toplevel.complete && toplevel.window.id == id)
             .map(|toplevel| toplevel.window.clone())
+    }
+
+    /// Registers `meridian_app_menu_host_v1` output handles for exactly the
+    /// connector names in `wanted`, destroying registrations for any other
+    /// output or replaced `WlOutput` handle so affected windows stay in sync.
+    pub fn sync_app_menu_outputs(&self, wanted: &HashSet<String>) {
+        let mut state = self.state.borrow_mut();
+        let Some(host) = state.app_menu_host.clone() else {
+            return;
+        };
+        let handle = state.handle.clone();
+        let changed = sync_output_registrations(
+            &mut state.app_menu_outputs,
+            wanted,
+            |name| self.display.output(name),
+            |output| host.register_output(output, &handle, ()),
+            |reg| reg.destroy(),
+        );
+        drop(state);
+        if changed {
+            self.flush();
+        }
+    }
+
+    /// Latest validated menu snapshot exported by window `id`, if any.
+    pub fn window_menu(&self, id: u32) -> Option<Arc<MenuSnapshot>> {
+        self.state
+            .borrow()
+            .toplevels
+            .iter()
+            .find(|toplevel| toplevel.window.id == id)
+            .and_then(|toplevel| toplevel.menu_snapshot.clone())
+    }
+
+    /// Takes the pending app-delegated `open_menu` request, if any.
+    pub fn take_open_menu(&self) -> Option<OpenMenuRequest> {
+        self.state.borrow_mut().open_menu.take()
+    }
+
+    pub fn app_menu_about_to_show(&self, window_id: u32, item_id: u32, serial: u32) {
+        self.with_menu_handle(window_id, |menu| menu.about_to_show(item_id, serial));
+    }
+
+    pub fn app_menu_activate(&self, window_id: u32, item_id: u32, serial: u32) {
+        self.with_menu_handle(window_id, |menu| menu.activate(item_id, serial));
+    }
+
+    pub fn app_menu_opened(&self, window_id: u32, serial: u32) {
+        self.with_menu_handle(window_id, |menu| menu.opened(serial));
+    }
+
+    pub fn app_menu_closed(&self, window_id: u32, serial: u32) {
+        self.with_menu_handle(window_id, |menu| menu.closed(serial));
+    }
+
+    fn with_menu_handle(&self, id: u32, request: impl FnOnce(&MeridianAppMenuWindowV1)) {
+        let state = self.state.borrow();
+        if let Some(menu) = state
+            .toplevels
+            .iter()
+            .find(|toplevel| toplevel.window.id == id)
+            .and_then(|toplevel| toplevel.menu_watch.as_ref())
+        {
+            request(menu);
+        }
+        drop(state);
+        self.flush();
     }
 
     pub fn activate(&self, id: u32) {
@@ -579,6 +677,7 @@ impl Wayland {
             (changes.pictures, Change::Pictures),
             (changes.workspaces, Change::Workspaces),
             (changes.copied, Change::Copied),
+            (changes.app_menu, Change::AppMenu),
         ] {
             if changed {
                 for listener in &listeners {
@@ -653,6 +752,9 @@ fn dispatch_as_events_come(wayland: &Rc<Wayland>) {
 
 impl Drop for Wayland {
     fn drop(&mut self) {
+        for (_, (_, reg)) in self.state.borrow_mut().app_menu_outputs.drain() {
+            reg.destroy();
+        }
         let mut awake = self.awake.borrow_mut();
         if let Some(inhibitor) = awake.global_inhibitor.take() {
             inhibitor.destroy();
@@ -688,6 +790,48 @@ fn force_close_words(identifier: &str) -> [String; 3] {
         "kill".to_owned(),
         format!("identifier:{identifier}"),
     ]
+}
+
+fn sync_output_registrations<O: PartialEq, R>(
+    registrations: &mut HashMap<String, (O, R)>,
+    wanted: &HashSet<String>,
+    lookup: impl Fn(&str) -> Option<O>,
+    mut register: impl FnMut(&O) -> R,
+    mut destroy: impl FnMut(R),
+) -> bool {
+    let remove: Vec<String> = registrations
+        .keys()
+        .filter(|name| !wanted.contains(*name))
+        .cloned()
+        .collect();
+    let mut changed = !remove.is_empty();
+    for name in remove {
+        if let Some((_, reg)) = registrations.remove(&name) {
+            destroy(reg);
+        }
+    }
+    for name in wanted {
+        let Some(output) = lookup(name) else {
+            if let Some((_, reg)) = registrations.remove(name) {
+                destroy(reg);
+                changed = true;
+            }
+            continue;
+        };
+        if registrations
+            .get(name)
+            .is_some_and(|(current, _)| *current == output)
+        {
+            continue;
+        }
+        if let Some((_, stale)) = registrations.remove(name) {
+            destroy(stale);
+        }
+        let reg = register(&output);
+        registrations.insert(name.clone(), (output, reg));
+        changed = true;
+    }
+    changed
 }
 
 #[cfg(test)]

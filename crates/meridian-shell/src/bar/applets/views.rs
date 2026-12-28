@@ -100,22 +100,26 @@ impl Bars {
                 .window_menu
                 .as_ref()
                 .map_or((app, name), |opened_for| self.app_of(opened_for));
-            let mut items = Vec::new();
-            if app.is_some() {
-                items.push(MenuItem::new(
-                    tr!("new-window"),
-                    Message::Chose(Choice::NewWindow),
-                ));
-            }
-            items.push(MenuItem::new(
-                tr!("quit-app", app = &name),
-                Message::Chose(Choice::Quit),
-            ));
-            menu([items])
+            Self::fallback_window_menu(app.is_some(), &name)
         }))
     }
 
-    fn app_of(
+    pub(super) fn fallback_window_menu(has_app: bool, name: &str) -> View<Message> {
+        let mut items = Vec::new();
+        if has_app {
+            items.push(MenuItem::new(
+                tr!("new-window"),
+                Message::Chose(Choice::NewWindow),
+            ));
+        }
+        items.push(MenuItem::new(
+            tr!("quit-app", app = name),
+            Message::Chose(Choice::Quit),
+        ));
+        menu([items])
+    }
+
+    pub(super) fn app_of(
         &self,
         window: &crate::wayland::Window,
     ) -> (Option<meridian_desktop::DesktopEntry>, String) {

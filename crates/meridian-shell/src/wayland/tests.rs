@@ -47,3 +47,67 @@ fn named_connector_without_matching_group_does_not_fall_back_to_first_display() 
     assert_eq!(select_workspace_group(&groups, None, true), None);
     assert_eq!(select_workspace_group(&groups, None, false), Some(0));
 }
+
+#[test]
+fn sync_output_registrations_replaces_stale_handle_on_same_name_hotplug() {
+    let mut regs: HashMap<String, (u32, u32)> = HashMap::new();
+    let wanted = HashSet::from(["DP-1".to_owned()]);
+    let mut next_reg = 0u32;
+    let mut destroyed = Vec::new();
+
+    assert!(sync_output_registrations(
+        &mut regs,
+        &wanted,
+        |_| Some(1),
+        |_| {
+            next_reg += 1;
+            next_reg
+        },
+        |reg| destroyed.push(reg),
+    ));
+    assert_eq!(regs.get("DP-1"), Some(&(1, 1)));
+    assert_eq!(destroyed, Vec::<u32>::new());
+
+    // Unchanged WlOutput identity is a no-op.
+    assert!(!sync_output_registrations(
+        &mut regs,
+        &wanted,
+        |_| Some(1),
+        |_| {
+            next_reg += 1;
+            next_reg
+        },
+        |reg| destroyed.push(reg),
+    ));
+    assert_eq!(regs.get("DP-1"), Some(&(1, 1)));
+    assert_eq!(destroyed, Vec::<u32>::new());
+
+    // Same connector name with a replacement WlOutput destroys the stale handle
+    // and registers the replacement output immediately.
+    assert!(sync_output_registrations(
+        &mut regs,
+        &wanted,
+        |_| Some(2),
+        |_| {
+            next_reg += 1;
+            next_reg
+        },
+        |reg| destroyed.push(reg),
+    ));
+    assert_eq!(regs.get("DP-1"), Some(&(2, 2)));
+    assert_eq!(destroyed, [1]);
+
+    // Missing connector destroys the stale registration even while still wanted.
+    assert!(sync_output_registrations(
+        &mut regs,
+        &wanted,
+        |_| None,
+        |_| {
+            next_reg += 1;
+            next_reg
+        },
+        |reg| destroyed.push(reg),
+    ));
+    assert!(regs.is_empty());
+    assert_eq!(destroyed, [1, 2]);
+}

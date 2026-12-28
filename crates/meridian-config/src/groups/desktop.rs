@@ -333,7 +333,7 @@ impl Default for Panel {
             layouts: Self::laid_out(&[
                 ("start", "search"),
                 ("start", "workspace-dots"),
-                ("start", "window"),
+                ("start", "global-menu"),
                 ("center", "clock"),
                 ("center", "privacy"),
                 ("end", "tray"),

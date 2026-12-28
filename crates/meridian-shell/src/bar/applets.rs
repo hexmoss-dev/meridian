@@ -4,6 +4,7 @@
 //! keyboard, recording, the clipboard, keeping the screen on, Do Not
 //! Disturb, the System Monitor, Now Playing and the programs.
 
+pub(super) mod global_menu;
 mod views;
 
 use meridian_applets::{Lane, Placement};
@@ -378,6 +379,7 @@ impl Bars {
                     .on_scroll_end(Message::WheelEnd(wheel_end))
                     .on_hover(move |inside| Message::WheelHover(hover_out.clone(), inside))
             }
+            "global-menu" => self.global_menu_view(surface, spot)?,
             "window" => self.window_view(surface, spot)?,
             "clock" => {
                 let time = label(self.clock_text(&placement.instance))
@@ -500,8 +502,8 @@ impl Bars {
                 self.show_today();
                 self.open(spot);
             }
-            "window" | "keyboard-layout" | "system-monitor" | "now-playing" | "privacy"
-            | "control-center" => {
+            "global-menu" | "window" | "keyboard-layout" | "system-monitor" | "now-playing"
+            | "privacy" | "control-center" => {
                 self.open(spot);
             }
             _ => self.press_program(spot, 1),

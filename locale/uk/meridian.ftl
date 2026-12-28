@@ -3,6 +3,7 @@
 search = Пошук
 workspaces = Робочі простори
 workspace-dots = Крапки робочих просторів
+global-menu = Глобальне меню
 focused-window = Активне вікно
 clock = Годинник
 privacy-indicators = Індикатори приватності
@@ -28,6 +29,8 @@ trash = Кошик
 a-magnifier-that-opens-search = Лупа, що відкриває пошук
 the-shown-workspaces-apps-dots-for = Програми поточного робочого простору та крапки для інших
 a-dot-for-each-workspace-which = Крапка для кожного робочого простору; відкриває огляд і перемикає прокручуванням
+the-focused-apps-menu-bar = Рядок меню активної програми та дії програми
+more-menus = Більше меню
 the-focused-windows-app-and-its = Програма активного вікна та її меню
 the-time-and-a-calendar-under = Час і календар під ним
 shows-while-apps-record-film-or = Показується, коли програми записують звук, знімають відео або діляться екраном
