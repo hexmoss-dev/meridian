@@ -406,14 +406,12 @@ pub const PAGES: &[Page] = &[
         name: "date-time",
         title: tr_noop!("date-time"),
         icon: "preferences-system-time-symbolic",
-        keywords: "clock time zone timezone network ntp calendar day",
+        keywords: "clock time zone timezone network ntp day",
         rows: &[
             row(tr_noop!("set-automatically"), "automatic"),
             row(tr_noop!("date-time"), "now"),
             row(tr_noop!("time-zone"), "zone"),
             row(tr_noop!("time-format"), "clock-format"),
-            row(tr_noop!("week-numbers-in-the-calendar"), "show-weekdate"),
-            row(tr_noop!("world-clocks"), "clocks"),
         ],
     },
     Page {

@@ -16,15 +16,20 @@ impl Bars {
     }
 
     pub(super) fn place(&mut self) {
-        let mut placed_once: Vec<String> = Vec::new();
+        let mut placed_single_display: Vec<&'static str> = Vec::new();
         let mut placed = HashMap::new();
         for output in &self.outputs {
             let layout = meridian_applets::layout(&Self::panel(), &output.name);
             let mut shown: Vec<Placement> = Vec::new();
             for placement in layout {
-                let once = BuiltIn::find(placement.kind()).map(|built_in| built_in.once);
-                let wanted = match once {
-                    Some(once) => !once || !placed_once.iter().any(|kind| kind == placement.kind()),
+                let built_in = BuiltIn::find(placement.kind());
+                let wanted = match built_in {
+                    Some(built_in) => {
+                        (!built_in.single_display()
+                            || !placed_single_display.contains(&built_in.id))
+                            && (!built_in.once
+                                || !shown.iter().any(|other| other.kind() == built_in.id))
+                    }
                     None => self.program(placement.kind()).is_some(),
                 };
                 if !wanted
@@ -34,8 +39,10 @@ impl Bars {
                 {
                     continue;
                 }
-                if once == Some(true) {
-                    placed_once.push(placement.kind().to_owned());
+                if let Some(built_in) = built_in
+                    && built_in.single_display()
+                {
+                    placed_single_display.push(built_in.id);
                 }
                 shown.push(placement);
             }
@@ -215,7 +222,8 @@ impl Bars {
             &mut self.tints,
             &mut self.left_out,
         );
-        self.center.retain_outputs(&live);
+        self.card_buttons
+            .retain(|(name, _), _| live.iter().any(|shown| *shown == name));
         self.wheels.retain_outputs(&self.outputs);
         self.global_menu.retain_outputs(&live);
         self.sync_awake_surface();

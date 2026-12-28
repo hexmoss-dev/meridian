@@ -283,11 +283,6 @@ pub struct Panel {
     /// Tray icons kept behind the chevron, by the ids their apps give
     /// them. Icons an app says are passive go there too.
     pub hidden_tray_items: Vec<String>,
-    /// Cities whose time the calendar shows, by time zone names such as
-    /// "Asia/Tokyo", each a row under the month.
-    pub world_clocks: Vec<String>,
-    /// The calendar has each week's number beside it.
-    pub week_numbers: bool,
     /// How the session's clocks write the hours: the panel's, the lock
     /// screen's and those in Settings.
     pub clock_format: HourFormat,
@@ -348,8 +343,6 @@ impl Default for Panel {
             battery_percentage: false,
             battery_percentage_place: BatteryPercentagePlace::Beside,
             hidden_tray_items: Vec::new(),
-            world_clocks: Vec::new(),
-            week_numbers: false,
             clock_format: HourFormat::TwentyFourHour,
             clock_date: true,
             clock_weekday: false,

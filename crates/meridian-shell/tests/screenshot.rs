@@ -1167,15 +1167,36 @@ fn a_recording_shows_on_a_bar_short_of_room() {
         |panel| {
             panel.layouts = groups::Panel::laid_out(&[
                 ("start", "search"),
-                ("start", "clock"),
-                ("start", "clock#2"),
-                ("start", "clock#3"),
+                ("start", "space"),
+                ("start", "system-monitor"),
                 ("start", "record"),
                 ("end", "control-center"),
             ]);
+            panel.applet_settings = std::collections::BTreeMap::from([(
+                "space".to_owned(),
+                std::collections::BTreeMap::from([(
+                    "width".to_owned(),
+                    groups::AppletValue::Number(180),
+                )]),
+            )]);
         },
     ));
     let compositor = shots.session.compositor();
+    // Before recording starts, system-monitor and record overflow behind the
+    // single chevron after the 180 px space.
+    wait_until(
+        "overflow button holds record before recording starts",
+        || {
+            let image = shots.screenshot();
+            let marks: Vec<i32> = (200..width - 60)
+                .filter(|&x| image.pixel(x, 16).iter().all(|&c| c > 120))
+                .collect();
+            marks
+                .first()
+                .zip(marks.last())
+                .is_some_and(|(&first, &last)| last - first < 24)
+        },
+    );
     compositor.chord(&["Control_L", "Shift_L", "Print"]);
     shots.recorder_arguments();
     wait_until("the recording on the bar", || {

@@ -369,7 +369,7 @@ impl Bars {
     }
 
     fn turn_at_side(&mut self, x: f32) {
-        let Some(card) = self.center.card_placed else {
+        let Some(card) = self.card_placed else {
             return;
         };
         let way = if x < card.x + SIDE {

@@ -15,14 +15,13 @@ pub(crate) mod editing;
 mod hdr;
 mod media;
 mod network;
-mod notices;
 mod parts;
 mod sound;
 mod stream;
 mod torch;
 mod view;
 
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 use meridian_config::groups;
 use meridian_services::audio::{self, CallQueue, HeldSlider, KeySoundPace, SliderPace};
@@ -33,7 +32,7 @@ use self::{
     controls::{AUTO_BRIGHTNESS, MOBILE_DATA},
     sound::{KeyStep, Slider},
 };
-use super::{Bars, Message, Spot};
+use super::{Bars, Message};
 use crate::{
     apps, config,
     control_center::{
@@ -42,14 +41,13 @@ use crate::{
         osd::{self, Osd},
     },
     motion,
-    wayland::Rect,
 };
 
 /// The card: how far it keeps from the bar and the display's sides and
 /// bottom, which leaves its shadow room, how far in its content is, how
 /// wide it is, and how round; how round a tile on it is, its corner bending
 /// over as far as the card's less the padding.
-const CARD_MARGIN: Insets = Insets {
+pub(super) const CARD_MARGIN: Insets = Insets {
     top: 8.0,
     right: 12.0,
     bottom: 16.0,
@@ -63,6 +61,7 @@ const CARD_PADDING: Insets = Insets {
 };
 pub(crate) const CARD_ACROSS: f32 = 380.0;
 pub(crate) const CARD_RADIUS: f32 = 18.5;
+#[cfg(test)]
 pub(crate) const TILE_RADIUS: f32 =
     CARD_RADIUS - CARD_PADDING.left / meridian_toolkit::style::CONTINUOUS;
 const TURN: Spring = Spring::QUICK;
@@ -97,9 +96,6 @@ pub(super) enum Service {
 pub(super) enum Event {
     Connected(Service, bus::Watched),
     Changed,
-    ButtonPlaced(String, Placed),
-    SurfacePlaced(Placed),
-    CardPlaced(Placed),
     Open(Page),
     Back,
     Faded,
@@ -107,7 +103,6 @@ pub(super) enum Event {
     Shoot(String),
     Run(&'static str),
     Escape,
-    Close,
     Raise,
     Pressed(String),
     Held(&'static str),
@@ -139,7 +134,6 @@ pub(super) enum Event {
     HdrSwitch(String),
     HdrLost,
     Custom(custom::CustomEvent),
-    Notices(notices::NoticesEvent),
     Torch(torch::TorchEvent),
     LightProbed(u64),
     OsdSlid(osd::Sets, f64, bool),
@@ -175,9 +169,6 @@ pub(super) struct Center {
     page: Page,
     leaving: Option<Page>,
     faded: Option<Timer>,
-    buttons: HashMap<String, Placed>,
-    surface_placed: Option<Placed>,
-    card_placed: Option<Placed>,
     shooting: Option<meridian_loop::Task>,
     _connecting: Vec<meridian_loop::Task>,
     _following: [config::Following; 8],
@@ -198,7 +189,6 @@ pub(super) struct Center {
     airplane: bool,
     hdr: Option<hdr::Hdr>,
     custom: custom::Custom,
-    notices: notices::Notices,
     torch: Option<torch::Torch>,
     torch_task: Option<meridian_loop::Task>,
 }
@@ -262,9 +252,6 @@ impl Center {
             page: Page::Card,
             leaving: None,
             faded: None,
-            buttons: HashMap::new(),
-            surface_placed: None,
-            card_placed: None,
             shooting: None,
             _connecting: connecting,
             _following: following,
@@ -290,7 +277,6 @@ impl Center {
             airplane,
             hdr: hdr::Hdr::new(sender),
             custom: custom::Custom::new(sender),
-            notices: notices::Notices::default(),
             torch: None,
             torch_task: Some(torch::Torch::probe(sender)),
         }
@@ -304,16 +290,9 @@ impl Center {
         self.held_settle = None;
         self.slider_pace.clear_all();
         self.slider_flush = None;
-        self.surface_placed = None;
-        self.card_placed = None;
         self.tile_page = 0;
         self.editing.end();
         self.network.set_watching_strengths(false);
-    }
-
-    pub(super) fn retain_outputs(&mut self, live: &[&str]) {
-        self.buttons
-            .retain(|name, _| live.iter().any(|shown| *shown == name));
     }
 
     pub(super) fn showing_network(&self) -> bool {
@@ -573,18 +552,6 @@ impl Bars {
                 self.center.place_auto_brightness();
                 self.follow_airplane_mode();
             }
-            Event::ButtonPlaced(output, placed) => {
-                self.center.buttons.insert(output, placed);
-                self.tell_card_place();
-            }
-            Event::SurfacePlaced(placed) => {
-                self.center.surface_placed = Some(placed);
-                self.tell_card_place();
-            }
-            Event::CardPlaced(placed) => {
-                self.center.card_placed = Some(placed);
-                self.tell_card_place();
-            }
             Event::Open(page) => self.turn_to(page),
             Event::Back => self.turn_to(Page::Card),
             Event::Faded => self.page_faded(),
@@ -598,7 +565,6 @@ impl Bars {
                 self.run_action(action, false);
             }
             Event::Escape => self.escape_pressed(),
-            Event::Close => self.menu_closed(),
             Event::Raise => self.media_raised(),
             Event::Pressed(id) => self.control_pressed(&id),
             Event::Held(page) => {
@@ -638,7 +604,6 @@ impl Bars {
             }
             Event::HdrLost => self.center.hdr = None,
             Event::Custom(heard) => self.custom_heard(heard),
-            Event::Notices(heard) => self.notices_heard(heard),
             Event::Torch(heard) => return self.torch_heard(heard),
             Event::LightProbed(generation) => {
                 finish_light_probe(&mut self.center.light_probe, generation);
@@ -709,58 +674,15 @@ impl Bars {
     }
 
     pub(super) fn open_center(&mut self, output: Option<&str>) {
-        if let Some(spot) = self.center_spot(output)
+        if let Some(spot) = self.applet_spot("control-center", output)
             && self.open.as_ref() != Some(&spot)
         {
             self.open(spot);
         }
     }
 
-    fn center_spot(&self, output: Option<&str>) -> Option<Spot> {
-        let on = |name: &str| output.is_none_or(|output| output == name);
-        self.outputs
-            .iter()
-            .filter(|shown| on(&shown.name))
-            .find_map(|output| {
-                self.placed.get(&output.name)?.iter().find_map(|placement| {
-                    (placement.kind() == "control-center").then(|| Spot {
-                        output: output.name.clone(),
-                        instance: placement.instance.clone(),
-                    })
-                })
-            })
-    }
-
     pub(super) fn center_closed(&mut self) {
         self.center.reset();
-        self.shell.notifications.hide_banners(false);
-        self.shell.open_card.set(None);
-    }
-
-    fn tell_card_place(&self) {
-        let center = &self.center;
-        let Some((spot, surface, card)) = self
-            .open
-            .as_ref()
-            .filter(|_| self.center_open())
-            .zip(center.surface_placed)
-            .zip(center.card_placed)
-            .map(|((spot, surface), card)| (spot, surface, card))
-        else {
-            return;
-        };
-        let Some(button) = center.buttons.get(&spot.output) else {
-            return;
-        };
-        self.shell.open_card.set(Some((
-            spot.output.clone(),
-            Rect {
-                x: (button.x + surface.x + card.x) as i32,
-                y: (button.y + surface.y + card.y) as i32,
-                width: card.width as i32,
-                height: card.height as i32,
-            },
-        )));
     }
 }
 

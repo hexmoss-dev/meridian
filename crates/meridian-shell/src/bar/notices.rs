@@ -1,10 +1,10 @@
-//! The notifications listed at the bottom of the card, by app, the app
-//! with the newest first: the newest of each, and the rest of an app's
-//! under it once asked for. A click on one does what it offers and closes
-//! the card; dragged aside far enough, or dismissed, it slides out as its
-//! room closes, and Clear All slides them all out one after another. Rows
-//! come and go folding, so that none is drawn over another as the list
-//! makes room or closes up.
+//! The notifications listed in Notification Center, by app, the app with
+//! the newest first: the newest of each, and the rest of an app's under it
+//! once asked for, or an empty placeholder when none remain. A click on one
+//! does what it offers and closes the card; dragged aside far enough, or
+//! dismissed, it slides out as its room closes, and Clear All slides them
+//! all out one after another. Rows come and go folding, so that none is
+//! drawn over another as the list makes room or closes up.
 
 use meridian_locale::tr;
 use std::{
@@ -19,7 +19,6 @@ use meridian_toolkit::{
     WidgetMotion, column, label, overlay, row, scroll,
 };
 
-use super::Event;
 use crate::{
     apps,
     bar::{Bars, Message},
@@ -28,7 +27,8 @@ use crate::{
 };
 
 const ROW_SPACING: f32 = 7.0;
-const HEADING_ABOVE: f32 = 7.0;
+const EMPTY_OPACITY: f32 = 0.7;
+const EMPTY_ENDS: f32 = 36.0;
 const GLIDE: Spring = Spring::SWIFT;
 /// How long after the one above it each row starts sliding out for Clear
 /// All, at the usual pace.
@@ -75,7 +75,7 @@ impl Notices {
 }
 
 fn heard(heard: NoticesEvent) -> Message {
-    Message::Center(Event::Notices(heard))
+    Message::Notices(heard)
 }
 
 impl Bars {
@@ -84,14 +84,14 @@ impl Bars {
         match event {
             NoticesEvent::Row(row) => self.row_heard(row),
             NoticesEvent::Gone(id) => {
-                self.center.notices.going.remove(&id);
+                self.notices.going.remove(&id);
                 notifications.dismiss(id);
                 let remaining = notifications.notices();
-                self.center.notices.prune_expanded(&remaining);
+                self.notices.prune_expanded(&remaining);
             }
             NoticesEvent::Clear => self.clear_all(),
             NoticesEvent::Aside(id) => {
-                self.center.notices.going.insert(
+                self.notices.going.insert(
                     id,
                     (
                         Going {
@@ -103,7 +103,7 @@ impl Bars {
                 );
             }
             NoticesEvent::Cleared => {
-                let notices = &mut self.center.notices;
+                let notices = &mut self.notices;
                 notices.going.clear();
                 notices.clearing.clear();
                 let ids = std::mem::take(&mut notices.clearing_ids);
@@ -112,7 +112,7 @@ impl Bars {
                 notices.prune_expanded(&remaining);
             }
             NoticesEvent::More(app) => {
-                let expanded = &mut self.center.notices.expanded;
+                let expanded = &mut self.notices.expanded;
                 if !expanded.remove(&app) {
                     expanded.insert(app);
                 }
@@ -133,7 +133,7 @@ impl Bars {
             }
             notice::Event::Copy(id, code) => {
                 self.shell.wayland.copy(&code);
-                self.center.notices.copied = Some(id);
+                self.notices.copied = Some(id);
             }
             // Answered in place only on a banner.
             notice::Event::Reply(_) | notice::Event::Answered(..) | notice::Event::Send(_) => {}
@@ -141,10 +141,10 @@ impl Bars {
                 let moved = drag.dx;
                 match drag.phase {
                     DragPhase::Began | DragPhase::Moved => {
-                        self.center.notices.dragged = Some((id, moved));
+                        self.notices.dragged = Some((id, moved));
                     }
                     DragPhase::Ended | DragPhase::Refused => {
-                        self.center.notices.dragged = None;
+                        self.notices.dragged = None;
                         if drag.phase == DragPhase::Ended
                             && notice::thrown(moved, drag.vx, self.card_inside())
                         {
@@ -163,34 +163,32 @@ impl Bars {
 
     fn slide_aside(&mut self, id: u32, toward: f32, velocity: f32) {
         if self
-            .center
             .notices
             .dragged
             .is_some_and(|(dragged, _)| dragged == id)
         {
-            self.center.notices.dragged = None;
+            self.notices.dragged = None;
         }
         let wait = motion::settles(GLIDE);
         if wait.is_zero() {
-            self.center.notices.going.remove(&id);
+            self.notices.going.remove(&id);
             self.shell.notifications.dismiss(id);
             let remaining = self.shell.notifications.notices();
-            self.center.notices.prune_expanded(&remaining);
+            self.notices.prune_expanded(&remaining);
             return;
         }
         let gone = self.sender.after(wait, heard(NoticesEvent::Gone(id)));
-        self.center
-            .notices
+        self.notices
             .going
             .insert(id, (Going { toward, velocity }, Some(gone)));
     }
 
     fn clear_all(&mut self) {
-        if !self.center.notices.clearing.is_empty() {
+        if !self.notices.clearing.is_empty() {
             return;
         }
         let groups = self.shell.notifications.notices();
-        let expanded = &self.center.notices.expanded;
+        let expanded = &self.notices.expanded;
         let all_ids: Vec<u32> = groups
             .iter()
             .flat_map(|(_, group)| group.iter().map(|notice| notice.id))
@@ -209,15 +207,15 @@ impl Bars {
         let settings = crate::config::get();
         match clear_schedule(&settings, shown.len()) {
             ClearSchedule::Immediate => {
-                self.center.notices.going.clear();
-                self.center.notices.clearing.clear();
-                self.center.notices.clearing_ids.clear();
-                self.center.notices.clear_expanded();
+                self.notices.going.clear();
+                self.notices.clearing.clear();
+                self.notices.clearing_ids.clear();
+                self.notices.clear_expanded();
                 self.shell.notifications.clear_ids(&all_ids);
             }
             ClearSchedule::Together(finish) => {
                 for &id in &shown {
-                    self.center.notices.going.insert(
+                    self.notices.going.insert(
                         id,
                         (
                             Going {
@@ -228,9 +226,9 @@ impl Bars {
                         ),
                     );
                 }
-                self.center.notices.clearing =
+                self.notices.clearing =
                     vec![self.sender.after(finish, heard(NoticesEvent::Cleared))];
-                self.center.notices.clearing_ids = all_ids;
+                self.notices.clearing_ids = all_ids;
             }
             ClearSchedule::Staggered { apart, finish } => {
                 let mut clearing: Vec<Timer> = (0u32..)
@@ -241,97 +239,122 @@ impl Bars {
                     })
                     .collect();
                 clearing.push(self.sender.after(finish, heard(NoticesEvent::Cleared)));
-                self.center.notices.clearing = clearing;
-                self.center.notices.clearing_ids = all_ids;
+                self.notices.clearing = clearing;
+                self.notices.clearing_ids = all_ids;
             }
         }
     }
 
-    pub(super) fn notices_view(&self) -> Option<View<Message>> {
+    pub(super) fn notification_center_content(&self) -> View<Message> {
         let groups = self.shell.notifications.notices();
-        if groups.is_empty() {
-            return None;
-        }
-        let notices = &self.center.notices;
-        let clearing = !notices.clearing.is_empty();
-        let width = self.card_inside();
-        let row_heard: Rc<dyn Fn(notice::Event) -> Message> =
-            Rc::new(|row| heard(NoticesEvent::Row(row)));
-        let mut rows = Vec::new();
-        // Room above every one but the first that stays.
-        let mut above = 0.0;
-        for (app, group) in groups.iter() {
-            let expanded = notices.expanded.contains(app);
-            let shown = if expanded { group.len() } else { 1 };
-            for notice in &group[..shown] {
-                let going = notices.going.get(&notice.id).map(|(going, _)| *going);
-                let dragged = notices
-                    .dragged
-                    .filter(|(dragged, _)| *dragged == notice.id)
-                    .map(|(_, dx)| dx);
-                let shown = Shown {
-                    copied: notices.copied == Some(notice.id),
-                    dragged,
-                    going: going.map(|going| going.toward),
-                    going_velocity: going.map(|going| going.velocity),
-                    sideways: true,
-                    ..Shown::default()
-                };
-                let mut row = notice::view(notice, shown, width, &row_heard);
-                if let Some(spring) = row_spring(dragged) {
-                    row = row.animate(spring);
-                }
-                rows.push(element(row, notice.id, above, going.is_some()));
-                if going.is_none() {
-                    above = ROW_SPACING;
-                }
+        render_notification_center(&groups, &self.notices, self.card_inside())
+    }
+}
+
+fn render_notification_center(
+    groups: &[(String, Rc<[crate::notifications::Notice]>)],
+    notices: &Notices,
+    width: f32,
+) -> View<Message> {
+    if groups.is_empty() {
+        return empty_notices_view(width);
+    }
+    let rows = notice_rows(groups, notices, width);
+    let heading = row![
+        label(tr!("notifications"))
+            .font(Font::HEADING)
+            .expand_width()
+            .align(Align::Start, Align::Center),
+        pill(&tr!("clear-all"), PILL, heard(NoticesEvent::Clear)),
+    ]
+    .spacing(ROW_SPACING);
+    // The list's own clip and scroll glide with the rows, for those
+    // folding away not to be cut off at once.
+    let list = overlay![
+        scroll(Axis::Down, column(rows))
+            .max_content_size(f32::INFINITY)
+            .animate(GLIDE)
+    ]
+    .radius(notice::RADIUS)
+    .clip()
+    .animate(GLIDE);
+    column![heading, list]
+        .spacing(ROW_SPACING)
+        .key("notices")
+        .clip()
+        .collapse_transition()
+        .animate(GLIDE)
+        .into()
+}
+
+fn notice_rows(
+    groups: &[(String, Rc<[crate::notifications::Notice]>)],
+    notices: &Notices,
+    width: f32,
+) -> Vec<View<Message>> {
+    let clearing = !notices.clearing.is_empty();
+    let row_heard: Rc<dyn Fn(notice::Event) -> Message> =
+        Rc::new(|row| heard(NoticesEvent::Row(row)));
+    let mut rows = Vec::new();
+    // Room above every one but the first that stays.
+    let mut above = 0.0;
+    for (app, group) in groups {
+        let expanded = notices.expanded.contains(app);
+        let shown = if expanded { group.len() } else { 1 };
+        for notice in &group[..shown] {
+            let going = notices.going.get(&notice.id).map(|(going, _)| *going);
+            let dragged = notices
+                .dragged
+                .filter(|(dragged, _)| *dragged == notice.id)
+                .map(|(_, dx)| dx);
+            let shown = Shown {
+                copied: notices.copied == Some(notice.id),
+                dragged,
+                going: going.map(|going| going.toward),
+                going_velocity: going.map(|going| going.velocity),
+                sideways: true,
+                ..Shown::default()
+            };
+            let mut row = notice::view(notice, shown, width, &row_heard);
+            if let Some(spring) = row_spring(dragged) {
+                row = row.animate(spring);
             }
-            if group.len() > 1 && !clearing {
-                let text = if expanded {
-                    tr!("show-less")
-                } else {
-                    let more = group.len() - 1;
-                    tr!("count-more-from-app", count = more, app = app)
-                };
-                let more = pill(&text, PILL, heard(NoticesEvent::More(app.clone())))
-                    .align(Align::Center, Align::Start)
-                    .animate(GLIDE);
-                rows.push(element(more, format!("more {app}"), above, false));
+            rows.push(element(row, notice.id, above, going.is_some()));
+            if going.is_none() {
                 above = ROW_SPACING;
             }
         }
-        let heading = row![
-            label(tr!("notifications"))
-                .font(Font::HEADING)
-                .expand_width()
-                .align(Align::Start, Align::Center),
-            pill(&tr!("clear-all"), PILL, heard(NoticesEvent::Clear)),
-        ]
-        .spacing(ROW_SPACING);
-        // The list's own clip and scroll glide with the rows, for those
-        // folding away not to be cut off at once.
-        let list = overlay![
-            scroll(Axis::Down, column(rows))
-                .max_content_size(f32::INFINITY)
-                .animate(GLIDE)
-        ]
-        .radius(notice::RADIUS)
-        .clip()
-        .animate(GLIDE);
-        Some(
-            column![heading, list]
-                .spacing(ROW_SPACING)
-                .margin(Insets {
-                    top: HEADING_ABOVE,
-                    ..Insets::default()
-                })
-                .key("notices")
-                .clip()
-                .collapse_transition()
-                .animate(GLIDE)
-                .into(),
-        )
+        if group.len() > 1 && !clearing {
+            let text = if expanded {
+                tr!("show-less")
+            } else {
+                let more = group.len() - 1;
+                tr!("count-more-from-app", count = more, app = app)
+            };
+            let more = pill(&text, PILL, heard(NoticesEvent::More(app.clone())))
+                .align(Align::Center, Align::Start)
+                .animate(GLIDE);
+            rows.push(element(more, format!("more {app}"), above, false));
+            above = ROW_SPACING;
+        }
     }
+    rows
+}
+
+fn empty_notices_view(width: f32) -> View<Message> {
+    overlay![
+        label(tr!("no-notifications"))
+            .opacity(EMPTY_OPACITY)
+            .align(Align::Center, Align::Center)
+            .margin(Insets {
+                top: EMPTY_ENDS,
+                bottom: EMPTY_ENDS,
+                ..Insets::default()
+            })
+    ]
+    .min_size(width, 0.0)
+    .key("empty-notices")
+    .into()
 }
 
 fn element(content: View<Message>, key: impl Hash, above: f32, going: bool) -> View<Message> {

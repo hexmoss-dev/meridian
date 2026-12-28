@@ -38,13 +38,6 @@ fn the_weekday_and_seconds() {
 }
 
 #[test]
-fn week_numbers_in_the_calendar() {
-    let settings = on_date_time();
-    settings.click_on(Role::ToggleButton, "Week Numbers in the Calendar");
-    wait_until("week numbers on", || panel(&settings).week_numbers);
-}
-
-#[test]
 fn date_time_link_opens_date_time_from_panel() {
     let settings = on_panel();
     settings.click_on(Role::Button, "Date & Time");

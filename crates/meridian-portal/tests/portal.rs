@@ -362,8 +362,6 @@ mod settings {
                 "clock-format",
                 "clock-seconds",
                 "clock-weekday",
-                "week-numbers",
-                "world-clocks",
             ]
         );
     }

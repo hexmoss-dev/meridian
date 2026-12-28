@@ -1,5 +1,5 @@
-//! The settings of each applet placed, as its kind lists them: a city for
-//! a clock, what a program's manifest asks for. Kept by instance, so that
+//! The settings of each applet placed, as its kind lists them: built-in
+//! options and what a program's manifest asks for. Kept by instance, so that
 //! two of a kind each have their own.
 
 use meridian_locale::tr;
@@ -215,12 +215,6 @@ pub enum SettingFault {
 /// The settings of the applets that come with the shell, by kind.
 pub fn built_in(kind: &str) -> Vec<Setting> {
     match kind {
-        "clock" => vec![Setting {
-            key: "timezone".to_owned(),
-            name: tr!("city"),
-            kind: Kind::TimeZone,
-            default: AppletValue::Text(String::new()),
-        }],
         "system-monitor" => {
             let mut settings = vec![Setting {
                 key: "shown-as".to_owned(),

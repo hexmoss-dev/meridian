@@ -60,8 +60,6 @@ const ITEM_XML: &str = r#"<node><interface name="org.kde.StatusNotifierItem">
   <property name="ItemIsMenu" type="b" access="read"/>
 </interface></node>"#;
 const MENU_PATH: &str = "/Menu";
-/// Of a day in the calendar, and as far from the next.
-const DAY_WIDTH: i32 = 38;
 const CAPSULE_SIDES: i32 = 2;
 const ICON_ROOM: i32 = 20;
 const DOT_ROOM: i32 = 14;
@@ -363,27 +361,6 @@ impl Panel {
             .filter(|&x| Self::on_card(&image, x, y))
             .collect();
         (on_card[0], on_card[on_card.len() - 1])
-    }
-
-    fn click_clock(&self) {
-        let compositor = self.session.compositor();
-        compositor.click(compositor.outputs()[0].width / 2, 16);
-        compositor.settle();
-    }
-
-    fn calendar_bottom(&self) -> i32 {
-        let x = self.session.compositor().outputs()[0].width / 2;
-        let mut top = None;
-        wait_until("the calendar to open", || {
-            top = self.menu_top(x);
-            top.is_some()
-        });
-        let top = top.expect("a top") + 60;
-        let (left, _) = self.card_ends(top);
-        let image = self.screenshot();
-        (top..i32::try_from(image.height).expect("a height"))
-            .find(|&y| !Self::on_card(&image, left + 8, y))
-            .expect("the card to end")
     }
 }
 
@@ -1936,20 +1913,17 @@ fn a_bar_made_narrower_keeps_its_applets_inside_it() {
 #[test]
 fn a_bar_short_of_room_holds_what_leaves_it_on_a_card() {
     let width = 400;
-    let panel = Panel::start_in(
-        Panel::builder()
-            .size(width, 640)
-            .config::<groups::Panel>(|panel| {
-                panel.layouts = groups::Panel::laid_out(&[
-                    ("start", "search"),
-                    ("start", "clock"),
-                    ("start", "clock#2"),
-                    ("start", "clock#3"),
-                    ("end", "control-center"),
-                ]);
-            })
-            .config::<groups::Panel>(|panel| panel.clock_date = true),
-    );
+    let panel = Panel::start_in(Panel::builder().size(width, 640).config::<groups::Panel>(
+        |panel| {
+            panel.layouts = groups::Panel::laid_out(&[
+                ("start", "search"),
+                ("start", "system-monitor"),
+                ("start", "system-monitor#2"),
+                ("start", "system-monitor#3"),
+                ("end", "control-center"),
+            ]);
+        },
+    ));
     let compositor = panel.session.compositor();
     compositor.settle();
     wait_until("the Control Center's card from the bar's end", || {
@@ -1961,27 +1935,38 @@ fn a_bar_short_of_room_holds_what_leaves_it_on_a_card() {
     wait_until("the card to close", || panel.menu_top(width - 20).is_none());
     // The light marks along the bar before its end, the last of which,
     // a few pixels apart, is the button for what left.
-    let image = panel.screenshot();
     let y = panel.usable_top() / 2;
-    let light: Vec<i32> = (0..width - 60)
-        .filter(|&x| {
-            image
-                .pixel(x, y)
-                .iter()
-                .map(|&channel| u32::from(channel))
-                .sum::<u32>()
-                > 3 * 90
-        })
-        .collect();
-    let mut more = vec![*light.last().expect("marks on the bar")];
-    for &x in light.iter().rev().skip(1) {
-        if more[more.len() - 1] - x > 8 {
-            break;
+    let mut more = Vec::new();
+    wait_until("the overflow button on the bar", || {
+        let image = panel.screenshot();
+        let light: Vec<i32> = (0..width - 60)
+            .filter(|&x| {
+                image
+                    .pixel(x, y)
+                    .iter()
+                    .map(|&channel| u32::from(channel))
+                    .sum::<u32>()
+                    > 3 * 90
+            })
+            .collect();
+        let Some(&last) = light.last() else {
+            return false;
+        };
+        let mut group = vec![last];
+        for &x in light.iter().rev().skip(1) {
+            if group[group.len() - 1] - x > 8 {
+                break;
+            }
+            group.push(x);
         }
-        more.push(x);
-    }
+        // Must sit past Search and System Monitor, and be a narrow chevron button.
+        let ok = group[0] > 120 && group[0] - group[group.len() - 1] < 24;
+        if ok {
+            more = group;
+        }
+        ok
+    });
     let x = i32::midpoint(more[0], more[more.len() - 1]);
-    assert!(more[0] - more[more.len() - 1] < 24, "a button, not a clock");
     let mut top = None;
     wait_until("the card of what left", || {
         compositor.click(x, 16);
@@ -1996,13 +1981,16 @@ fn a_bar_short_of_room_holds_what_leaves_it_on_a_card() {
     let bottom = (top..top + 100)
         .find(|&y| !Panel::on_card(&image, middle, y))
         .expect("the card to end");
-    compositor.click(middle, i32::midpoint(top, bottom));
-    wait_until("the calendar under the card", || {
-        let image = panel.screenshot();
-        Panel::on_card(&image, middle, top + 4)
-            && !Panel::on_card(&image, middle, bottom + 4)
-            && (bottom + 20..bottom + 60).any(|y| Panel::on_card(&image, middle, y))
-    });
+    compositor.click(left + 24, i32::midpoint(top, bottom));
+    wait_until(
+        "the overflowed applet's card under the overflow card",
+        || {
+            let image = panel.screenshot();
+            Panel::on_card(&image, middle, top + 4)
+                && !Panel::on_card(&image, middle, bottom + 4)
+                && (bottom + 20..bottom + 60).any(|y| Panel::on_card(&image, middle, y))
+        },
+    );
 }
 
 #[test]
@@ -2014,17 +2002,18 @@ fn the_bar_places_the_applets_as_the_layout_has_them() {
         .session
         .config()
         .update(|panel: &mut groups::Panel| {
-            panel.layouts = groups::Panel::laid_out(&[("start", "clock"), ("end", "clock#2")]);
+            panel.layouts =
+                groups::Panel::laid_out(&[("start", "clock"), ("end", "control-center")]);
         })
         .expect("the panel's settings written");
-    for x in [40, width - 40] {
-        wait_until(&format!("a calendar to open from {x}"), || {
-            compositor.click(x, 16);
+    for (click_x, probe_x) in [(40, 40), (width - 20, width - 40)] {
+        wait_until(&format!("a card to open from {click_x}"), || {
+            compositor.click(click_x, 16);
             compositor.settle();
-            panel.menu_top(x).is_some()
+            panel.menu_top(probe_x).is_some()
         });
         compositor.tap("Escape");
-        wait_until("the calendar to close", || panel.menu_top(x).is_none());
+        wait_until("the card to close", || panel.menu_top(probe_x).is_none());
     }
     compositor.click(width / 2, 16);
     compositor.settle();
@@ -2069,11 +2058,11 @@ fn each_display_has_a_bar_of_its_own() {
         wait_until("the menu to close", || !menu(output, x));
         open
     };
-    wait_until("a calendar on the first display's left", || {
+    wait_until("Notification Center on the first display's left", || {
         opens(&first, 40)
     });
     // The clock, before the Control Center there is none of.
-    wait_until("a calendar on the second display's right", || {
+    wait_until("Notification Center on the second display's right", || {
         opens(&second, second.width - 40)
     });
     assert!(!opens(&second, 40), "nothing on the second display's left");
@@ -2152,7 +2141,7 @@ fn the_control_center_stays_as_what_is_before_it_on_the_bar_grows() {
 }
 
 #[test]
-fn the_calendar_hangs_under_the_clock_as_far_down_as_the_control_center() {
+fn the_notification_center_hangs_under_the_clock_as_far_down_as_the_control_center() {
     let panel = Panel::start();
     let compositor = panel.session.compositor();
     let width = compositor.outputs()[0].width;
@@ -2166,7 +2155,7 @@ fn the_calendar_hangs_under_the_clock_as_far_down_as_the_control_center() {
     compositor.settle();
     let top = panel.card_top(under);
     compositor.click(clock.0, clock.1);
-    wait_until("the calendar to open in its place", || {
+    wait_until("Notification Center to open in its place", || {
         panel.menu_top(clock.0).is_some() && panel.menu_top(under).is_none()
     });
     compositor.settle();
@@ -2187,7 +2176,7 @@ fn a_click_on_another_menu_of_the_bar_opens_it_and_on_the_same_only_closes() {
     let calendar_open = || panel.menu_top(clock.0).is_some();
     let control_center_open = || panel.menu_top(width - 120).is_some();
     compositor.click(clock.0, clock.1);
-    wait_until("the calendar to open", calendar_open);
+    wait_until("Notification Center to open", calendar_open);
     compositor.settle();
     compositor.click(control_center.0, control_center.1);
     wait_until("the Control Center to open in its place", || {
@@ -2201,7 +2190,7 @@ fn a_click_on_another_menu_of_the_bar_opens_it_and_on_the_same_only_closes() {
     assert!(!control_center_open(), "opened again");
 
     compositor.click(clock.0, clock.1);
-    wait_until("the calendar to open", calendar_open);
+    wait_until("Notification Center to open", calendar_open);
     compositor.settle();
     compositor.click(20, panel.usable_top() / 2);
     wait_until("the magnifier to open Search", || search_shown(&panel));
@@ -2215,10 +2204,12 @@ fn a_click_on_the_bar_off_its_menus_only_closes_the_one_open() {
     wait_until("workspaces on the bar", || !panel.dots().is_empty());
     let first = panel.dots()[0];
     compositor.click(clock.0, clock.1);
-    wait_until("the calendar to open", || panel.menu_top(clock.0).is_some());
+    wait_until("Notification Center to open", || {
+        panel.menu_top(clock.0).is_some()
+    });
     compositor.settle();
     compositor.click(first.0.midpoint(first.1), panel.usable_top() / 2);
-    wait_until("the calendar to close", || {
+    wait_until("Notification Center to close", || {
         panel.menu_top(clock.0).is_none()
     });
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -2239,11 +2230,13 @@ fn a_finger_off_the_bar_s_menus_closes_them() {
     compositor.settle();
     for (x, y) in [(width - 100, 700), (200, panel.usable_top() + 400)] {
         compositor.tap_touch(clock.0, clock.1);
-        wait_until("the calendar to open", || panel.menu_top(clock.0).is_some());
+        wait_until("Notification Center to open", || {
+            panel.menu_top(clock.0).is_some()
+        });
         compositor.settle();
         compositor.tap_touch(x, y);
         wait_until(
-            &format!("the calendar to close for a finger at {x}, {y}"),
+            &format!("Notification Center to close for a finger at {x}, {y}"),
             || panel.menu_top(clock.0).is_none(),
         );
     }
@@ -2359,14 +2352,16 @@ fn tooltip_text(image: &Image, top: i32, width: i32) -> Option<(i32, i32)> {
 }
 
 #[test]
-fn the_calendar_fades_out_as_it_closes() {
+fn the_notification_center_fades_out_as_it_closes() {
     let panel = Panel::start_animated(0.25);
     let compositor = panel.session.compositor();
     let width = compositor.outputs()[0].width;
     let clock = (width / 2, 16);
     let backdrop = panel.screenshot().pixel(clock.0, 500);
     compositor.click(clock.0, clock.1);
-    wait_until("the calendar to open", || panel.card_top(clock.0).is_some());
+    wait_until("Notification Center to open", || {
+        panel.card_top(clock.0).is_some()
+    });
     // Past the way in.
     std::thread::sleep(std::time::Duration::from_millis(1600));
     compositor.settle();
@@ -2380,12 +2375,12 @@ fn the_calendar_fades_out_as_it_closes() {
             .any(|(&channel, from)| channel.abs_diff(from) > 16)
     };
     let mut between = false;
-    wait_until("the calendar to go", || {
+    wait_until("Notification Center to go", || {
         let pixel = panel.screenshot().pixel(inside.0, inside.1);
         between |= far(pixel, card) && far(pixel, backdrop);
         !far(pixel, backdrop)
     });
-    assert!(between, "the calendar went at once");
+    assert!(between, "Notification Center went at once");
 }
 
 #[test]
@@ -2662,7 +2657,9 @@ fn the_bar_is_as_tall_as_set_and_its_buttons_with_it() {
     let clock = (width / 2, 50);
     assert_eq!(panel.menu_top(clock.0), None);
     compositor.click(clock.0, clock.1);
-    wait_until("the calendar open", || panel.menu_top(clock.0).is_some());
+    wait_until("Notification Center open", || {
+        panel.menu_top(clock.0).is_some()
+    });
 }
 
 #[test]
@@ -3324,113 +3321,9 @@ fn a_microphone_alone_opens_no_menu() {
     assert!(panel.menu_top(x).is_none());
 }
 
-#[test]
-fn a_city_kept_has_its_time_under_the_month() {
-    let panel = Panel::start();
-    panel.click_clock();
-    let bare = panel.calendar_bottom();
-    panel.click_clock();
-    panel
-        .session
-        .config()
-        .update(|panel: &mut groups::Panel| panel.world_clocks = vec!["Asia/Tokyo".to_owned()])
-        .expect("the panel's settings written");
-    panel.click_clock();
-    wait_until("Tokyo's time to show", || {
-        panel.calendar_bottom() > bare + 30
-    });
-}
-
-#[test]
-fn week_numbers_are_a_column_before_the_days() {
-    let panel = Panel::start();
-    let width = |panel: &Panel| {
-        let (left, right) = panel.card_ends(panel.calendar_bottom() - 100);
-        right - left
-    };
-    panel.click_clock();
-    let bare = width(&panel);
-    panel.click_clock();
-    (panel.session.config())
-        .update(|panel: &mut groups::Panel| panel.week_numbers = true)
-        .expect("the panel's settings written");
-    panel.click_clock();
-    wait_until("a column of week numbers", || width(&panel) > bare);
-}
-
-#[test]
-fn the_calendar_keeps_its_size_from_month_to_month() {
-    let panel = Panel::start();
-    let compositor = panel.session.compositor();
-    panel.click_clock();
-    let size = || {
-        let bottom = panel.calendar_bottom();
-        (panel.card_ends(bottom - 100), bottom)
-    };
-    let first = size();
-    let top = panel
-        .menu_top(compositor.outputs()[0].width / 2)
-        .expect("the calendar open");
-    // The arrow on to the next month, at the end of the month's title.
-    let next = (first.0.1 - 29, top + 86);
-    for _ in 0..12 {
-        compositor.click(next.0, next.1);
-        compositor.settle();
-        assert_eq!(size(), first);
-    }
-}
-
 fn accented([red, green, blue]: [u8; 3]) -> bool {
     let least = u16::from(green.min(blue));
     least > 90 && least > u16::from(red) + 60
-}
-
-fn today_rim(panel: &Panel) -> ((i32, i32), f64) {
-    let image = panel.screenshot();
-    // Under the bar, where the shown workspace is in the accent too.
-    let accent: Vec<(i32, i32)> = (panel.usable_top()..400)
-        .flat_map(|y| (0..image.width.cast_signed()).map(move |x| (x, y)))
-        .filter(|&(x, y)| accented(image.pixel(x, y)))
-        .collect();
-    let left = accent.iter().map(|&(x, _)| x).min().expect("today drawn");
-    let edge: Vec<i32> = accent
-        .iter()
-        .filter(|&&(x, _)| x == left)
-        .map(|&(_, y)| y)
-        .collect();
-    let y = edge[edge.len() / 2];
-    (
-        (left, y),
-        luminance(image.pixel(left, y)) - luminance(image.pixel(left + 5, y)),
-    )
-}
-
-#[test]
-fn today_is_set_into_the_calendar_s_glass_chosen_or_not() {
-    let panel = glass_panel();
-    panel.click_clock();
-    std::thread::sleep(Duration::from_millis(300));
-    panel.session.compositor().settle();
-    let ((left, y), rim) = today_rim(&panel);
-    // Today's cell carries a 1 px inset rim over the frosted calendar card.
-    assert!(rim.abs() > 0.02, "today's rim {rim:.3} from its fill");
-    // A day a week away, in the grid whatever the day.
-    let day = jiff::ZonedDateTime::now().day();
-    let other = if day > 7 {
-        y - DAY_WIDTH
-    } else {
-        y + DAY_WIDTH
-    };
-    let compositor = panel.session.compositor();
-    compositor.click(left + DAY_WIDTH / 2, other);
-    compositor.move_pointer(10, 500);
-    std::thread::sleep(Duration::from_millis(300));
-    compositor.settle();
-    let (_, rim) = today_rim(&panel);
-    assert!(
-        rim.abs() > 0.02,
-        "today's rim {rim:.3} from its fill, another day chosen"
-    );
 }
 
 fn put_applet(session: &Session, name: &str, script: &str) -> PathBuf {

@@ -11,7 +11,7 @@ use meridian_applets::{Lane, Placement};
 use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Font, Insets, MENU_PADDING, Side, Spring, View, Widget, WidgetAccess, WidgetInput,
-    WidgetLayout, WidgetLook, WidgetMotion, empty, icon, label, menu_card, overlay, paint, row,
+    WidgetLayout, WidgetLook, WidgetMotion, empty, icon, menu_card, overlay, paint, row,
     style::Style,
     surface::{Output, WidgetMaterial},
 };
@@ -40,6 +40,7 @@ const TOUCH_MIN_TARGET: f32 = 44.0;
 const KEPT: &[&str] = &[
     "search",
     "control-center",
+    "clock",
     "privacy",
     "workspaces",
     "workspace-dots",
@@ -381,12 +382,7 @@ impl Bars {
             }
             "global-menu" => self.global_menu_view(surface, spot)?,
             "window" => self.window_view(surface, spot)?,
-            "clock" => {
-                let time = label(self.clock_text(&placement.instance))
-                    .font(FONT)
-                    .into();
-                self.opening(spot, button(time, SIDES), || self.calendar_card())
-            }
+            "clock" => self.notification_center_view(surface, spot),
             "privacy" => self.privacy_view(spot, placed)?,
             "keyboard-layout" => self.layout_view(surface, spot)?,
             "on-screen-keyboard" => {
@@ -498,12 +494,8 @@ impl Bars {
                     self.shell.screenshots.open_to_record();
                 }
             }
-            "clock" => {
-                self.show_today();
-                self.open(spot);
-            }
-            "global-menu" | "window" | "keyboard-layout" | "system-monitor" | "now-playing"
-            | "privacy" | "control-center" => {
+            "clock" | "global-menu" | "window" | "keyboard-layout" | "system-monitor"
+            | "now-playing" | "privacy" | "control-center" => {
                 self.open(spot);
             }
             _ => self.press_program(spot, 1),
