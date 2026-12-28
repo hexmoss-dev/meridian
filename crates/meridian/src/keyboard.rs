@@ -45,7 +45,6 @@ enum Taken {
     Switcher(Keysym),
     GiveUpPick,
     ResetLoupe,
-    CloseMenus,
     Release,
     Captured,
     GiveInputBack,
@@ -115,20 +114,12 @@ impl State {
             self.loop_handle.remove(repeat);
         }
         let serial = Serial::next();
-        let keyless_menus = self
-            .open_menus()
-            .is_some_and(|menus| !menus.takes_keyboard());
         let Some((changed, syms)) = self.update_key(code, state) else {
             return;
         };
         self.follow_super(pressed, &syms);
         let modifiers = self.seat.keyboard.modifier_state();
-        let taken = if pressed && keyless_menus && syms.modified.contains(&Keysym::Escape) {
-            self.taken_keys.insert(code);
-            Some(Taken::CloseMenus)
-        } else {
-            self.take_key(code, pressed, &modifiers, &syms, time, origin)
-        };
+        let taken = self.take_key(code, pressed, &modifiers, &syms, time, origin);
         if taken.is_some() {
             self.tell_modifiers(changed);
         } else {
@@ -187,7 +178,6 @@ impl State {
             }
             Taken::GiveUpPick => self.give_up_pick(time),
             Taken::ResetLoupe => self.reset_loupe(),
-            Taken::CloseMenus => self.release_menus(time),
             Taken::Overview(keysym, typed) => self.overview_key(keysym, typed),
             Taken::SearchHandoff(keysym, typed) => {
                 self.search_handoff_key(keysym, typed, true);

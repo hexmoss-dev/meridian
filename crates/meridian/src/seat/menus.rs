@@ -7,7 +7,6 @@ use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 use super::{events::InputTime, pointer::PointerGrab};
 use crate::{
-    layers::KeyboardInteractivity,
     render::SurfaceHit,
     serial::Serial,
     state::State,
@@ -18,7 +17,6 @@ pub struct Menus {
     root: WlSurface,
     open: Vec<Popup>,
     serials: Vec<Serial>,
-    keyboard: bool,
     pub(super) held: Option<SurfaceHit>,
 }
 
@@ -44,10 +42,6 @@ impl Menus {
     pub fn ended(&self) -> bool {
         self.current().is_none()
     }
-
-    pub fn takes_keyboard(&self) -> bool {
-        self.keyboard
-    }
 }
 
 impl State {
@@ -60,10 +54,7 @@ impl State {
     }
 
     pub(crate) fn menu_keyboard_focus(&self) -> Option<WlSurface> {
-        self.open_menus()
-            .filter(|menus| menus.keyboard)
-            .and_then(Menus::current)
-            .cloned()
+        self.open_menus().and_then(Menus::current).cloned()
     }
 
     pub(crate) fn grab_menu(&mut self, popup: Popup, serial: Serial) {
@@ -133,16 +124,10 @@ impl State {
             menus.serials.push(serial);
         } else {
             self.dismiss_menus();
-            // A bar that leaves the keyboard with the window in use leaves
-            // it there while its menus are open too.
-            let keyboard = layer.is_none_or(|layer| {
-                layer.asked().keyboard_interactivity != KeyboardInteractivity::None
-            });
             self.seat.menus = Some(Menus {
                 root,
                 open: vec![popup],
                 serials: vec![serial],
-                keyboard,
                 held: None,
             });
         }
@@ -182,7 +167,7 @@ impl State {
         if menus.ended() {
             self.release_menus(InputTime::now());
         } else {
-            self.update_keyboard_focus();
+            self.update_keyboard_focus_after_menu();
         }
     }
 
@@ -194,7 +179,7 @@ impl State {
         if matches!(self.seat.pointer.grab(), Some(PointerGrab::Menus)) {
             self.unset_pointer_grab(time);
         }
-        self.update_keyboard_focus();
+        self.update_keyboard_focus_after_menu();
     }
 
     fn dismiss_menus(&mut self) {
