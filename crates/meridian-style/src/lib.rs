@@ -35,7 +35,7 @@ pub use glass::{
 #[cfg(feature = "settings")]
 pub use settings::{Rendering, Session, choices};
 use shadows::shadow;
-pub use shadows::{Shadow, ShadowLayer, Shadows, WindowShadow};
+pub use shadows::{Shadow, ShadowLayer, Shadows, WindowRim, WindowShadow};
 
 pub type Color = [f32; 4];
 

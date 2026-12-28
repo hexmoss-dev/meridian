@@ -90,7 +90,11 @@ impl Look {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cast {
     /// A window's, the focused one's or another's, rounded by this much.
-    Window { active: bool, radius: i32 },
+    Window {
+        active: bool,
+        dark: bool,
+        radius: i32,
+    },
     /// A card's rounded by this much.
     Card { radius: i32 },
 }
@@ -99,13 +103,13 @@ impl Cast {
     fn look(self) -> Look {
         match self {
             Self::Window {
-                active: true,
+                active,
+                dark,
                 radius,
-            } => Look { radius, ..ACTIVE },
-            Self::Window {
-                active: false,
+            } => Look {
                 radius,
-            } => Look { radius, ..INACTIVE },
+                ..window(WindowShadow::of(active, dark))
+            },
             Self::Card { radius } => Look::card(radius),
         }
     }

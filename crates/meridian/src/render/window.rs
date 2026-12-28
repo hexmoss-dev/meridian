@@ -209,10 +209,11 @@ impl Painter<'_> {
             self.dim(window, &framing, dimmed);
         }
         let surfaces_start = self.elements.len();
-        let in_place = self.surfaces(window, &framing, false);
+        let framed = window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none();
+        let in_place = self.surfaces(window, &framing, false, framed && !covered);
         self.record_window_cover(window, &framing, surfaces_start, in_place);
         // One drawn as a card casts none, as cards do.
-        if window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none() {
+        if framed {
             // Keep the canvas floor behind this window's own border and shadow
             // so behind-window glass and gauges read the scene underneath, while
             // leaving `content_floor` right below the canvas' own elements so
@@ -236,6 +237,29 @@ impl Painter<'_> {
                 self.elements.push(floor);
             }
         }
+    }
+
+    fn inner_rim(&mut self, window: &Window, framing: &Framing) {
+        if self.look.border.is_some() {
+            return;
+        }
+        let alpha = framing.pose.alpha * framing.pose.round as f32;
+        if alpha <= 0.0 {
+            return;
+        }
+        let in_use = window.in_use.value(self.now) as f32;
+        let active = meridian_style::WindowRim::of(true, self.look.dark);
+        let inactive = meridian_style::WindowRim::of(false, self.look.dark);
+        let top = inactive.top + (active.top - inactive.top) * in_use;
+        let bottom = inactive.bottom + (active.bottom - inactive.bottom) * in_use;
+        let frame = framing.pose.frame;
+        let area = Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size);
+        let radii = Radii::all(framing.radius());
+        self.shape(
+            RoundedRect::new(window.ids.inner_rim, area, [top; 4], radii, alpha)
+                .shaded_to([bottom; 4])
+                .hollowed([1.0; 4]),
+        );
     }
 
     fn border(&mut self, window: &Window, framing: &Framing) {
@@ -283,7 +307,7 @@ impl Painter<'_> {
         if dimmed > 0.0 {
             self.dim(window, &framing, dimmed);
         }
-        self.surfaces(window, &framing, true);
+        self.surfaces(window, &framing, true, false);
     }
 
     fn blacked_out(&mut self, window: &Window, pose: Pose) {
@@ -293,6 +317,9 @@ impl Painter<'_> {
             Framing::new(window, pose, self.live_corner_scale)
         };
         let covered = frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
+        if !covered && window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none() {
+            self.inner_rim(window, &framing);
+        }
         self.shape(RoundedRect::new(
             window.ids.blackout,
             Rectangle::new(pose.frame.loc - self.place.origin.to_f64(), pose.frame.size),
@@ -319,6 +346,7 @@ impl Painter<'_> {
                 &window.ids.shadow[usize::from(active)],
                 Cast::Window {
                     active,
+                    dark: self.look.dark,
                     radius: framing.corners,
                 },
                 framing.pose.frame,
@@ -343,7 +371,13 @@ impl Painter<'_> {
         ));
     }
 
-    fn surfaces(&mut self, window: &mut Window, framing: &Framing, skip_titlebar: bool) -> bool {
+    fn surfaces(
+        &mut self,
+        window: &mut Window,
+        framing: &Framing,
+        skip_titlebar: bool,
+        draw_inner_rim: bool,
+    ) -> bool {
         let place = self.place;
         let alpha = framing.pose.alpha;
         let posing = window_posing(place, framing);
@@ -359,6 +393,10 @@ impl Painter<'_> {
             }
             let origin = surface_origin(offset);
             self.posed_surface_tree(popup.wl_surface(), origin, alpha, posing);
+        }
+
+        if draw_inner_rim {
+            self.inner_rim(window, framing);
         }
 
         if !skip_titlebar {

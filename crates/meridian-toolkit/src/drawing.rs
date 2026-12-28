@@ -93,6 +93,7 @@ pub(crate) struct Look {
     pub(crate) clarity: f32,
     pub(crate) corner_scale: f32,
     pub(crate) simple_corners: bool,
+    pub(crate) dark: bool,
 }
 
 impl Look {
@@ -128,6 +129,7 @@ impl Look {
             clarity,
             corner_scale: choices.corner_scale,
             simple_corners: choices.simple_corners,
+            dark: choices.scheme == meridian_style::Scheme::Dark,
         }
     }
 }
@@ -144,6 +146,7 @@ impl Default for Look {
             clarity: defaults.glass_clarity,
             corner_scale: defaults.corner_scale,
             simple_corners: defaults.simple_corners,
+            dark: defaults.scheme == meridian_style::Scheme::Dark,
         }
     }
 }
@@ -153,6 +156,7 @@ pub(crate) struct Frame {
     pub(crate) room: u32,
     pub(crate) radius: f32,
     pub(crate) active: bool,
+    pub(crate) dark: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -423,6 +427,7 @@ impl OwnDrawing {
             return false;
         }
         let same_corners = prev.simple_corners == look.simple_corners;
+        let dark_changed = prev.dark != look.dark;
         let pace = look.pace;
         let now = Instant::now();
         if prev.corner_scale.to_bits() != look.corner_scale.to_bits() {
@@ -436,11 +441,16 @@ impl OwnDrawing {
             };
             self.corner_motion.set(next);
         }
+        let dark = look.dark;
         self.look.replace(look);
         for canvas in self.canvases.borrow().iter().filter_map(Weak::upgrade) {
             canvas.model.borrow_mut().set_pace(pace, now);
             if !same_corners {
                 canvas.drawn.set(None);
+            }
+            if dark_changed && let Some(mut frame) = canvas.frame.get() {
+                frame.dark = dark;
+                canvas.frame.set(Some(frame));
             }
             canvas.due.set(true);
         }
@@ -734,6 +744,7 @@ impl OwnDrawing {
             attached: Cell::new(false),
             frame: Cell::new(None),
             framing: RefCell::default(),
+            rim_id: scene::Id::new(),
             effect: RefCell::default(),
             blurred: RefCell::default(),
             synced: RefCell::default(),

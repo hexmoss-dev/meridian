@@ -273,6 +273,10 @@ impl WindowSurface {
                 corners => corners as f32,
             },
             active: self.state().active,
+            dark: match &self.painted.canvas {
+                Some(Canvas::Own(canvas)) => canvas.dark(),
+                _ => false,
+            },
         })
     }
 

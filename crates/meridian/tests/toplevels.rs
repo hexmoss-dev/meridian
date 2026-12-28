@@ -958,7 +958,8 @@ fn a_magic_lamp_bends_the_shadow_along_with_the_window() {
                 .filter(|&x| close_to(shot.pixel(x, row), color))
                 .count()
         };
-        let full = usize::try_from(window.width - 4).unwrap();
+        // Reserve 4 px per side for the 1 px inner rim and warp filtering.
+        let full = usize::try_from(window.width - 8).unwrap();
         let bottom = across(window.y + window.height - 10);
         if across(y) >= full && bottom > 0 && bottom + 40 < full {
             break shot.pixel(x, y);
@@ -996,7 +997,8 @@ fn a_window_coming_back_out_of_its_icon_has_the_shadow_of_the_one_in_use() {
                 .filter(|&x| close_to(shot.pixel(x, row), color))
                 .count()
         };
-        let full = usize::try_from(window.width - 4).unwrap();
+        // Reserve 4 px per side for the 1 px inner rim and warp filtering.
+        let full = usize::try_from(window.width - 8).unwrap();
         let bottom = across(window.y + window.height - 10);
         if across(window.y + 50) >= full && bottom > 0 && bottom + 40 < full {
             break beside(&shot);

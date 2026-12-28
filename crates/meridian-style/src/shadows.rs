@@ -57,10 +57,9 @@ pub struct ShadowLayer {
 }
 
 impl WindowShadow {
-    /// The focused window's: the shadow clients drawing their own frames
-    /// draw, measured and fitted, so that frames drawn by Meridian and by
-    /// clients look alike
-    /// side by side.
+    /// The focused window's in the light scheme: the shadow clients drawing
+    /// their own frames draw, measured and fitted, so that frames drawn by
+    /// Meridian and by clients look alike side by side.
     pub const ACTIVE: Self = Self {
         layers: [
             ShadowLayer {
@@ -74,9 +73,9 @@ impl WindowShadow {
                 alpha: 0.12,
             },
         ],
-        outline: 0.05,
+        outline: 0.22,
     };
-    /// Every other window's, fitted alike.
+    /// Every other window's in the light scheme, fitted alike.
     pub const INACTIVE: Self = Self {
         layers: [
             ShadowLayer {
@@ -90,10 +89,67 @@ impl WindowShadow {
                 alpha: 0.129,
             },
         ],
-        outline: 0.048,
+        outline: 0.15,
+    };
+    /// The focused window's in the dark scheme.
+    pub const ACTIVE_DARK: Self = Self {
+        outline: 0.85,
+        ..Self::ACTIVE
+    };
+    /// Every other window's in the dark scheme.
+    pub const INACTIVE_DARK: Self = Self {
+        outline: 0.55,
+        ..Self::INACTIVE
     };
 
-    pub const fn of(active: bool) -> Self {
-        if active { Self::ACTIVE } else { Self::INACTIVE }
+    pub const fn of(active: bool, dark: bool) -> Self {
+        match (active, dark) {
+            (true, true) => Self::ACTIVE_DARK,
+            (false, true) => Self::INACTIVE_DARK,
+            (true, false) => Self::ACTIVE,
+            (false, false) => Self::INACTIVE,
+        }
+    }
+}
+
+/// A window's inner 1 px specular rim: translucent white drawn inside its
+/// rounded clip on top of the surface, shading from `top` to `bottom`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowRim {
+    /// White alpha at the top edge, from 0 to 1.
+    pub top: f32,
+    /// White alpha at the bottom edge, from 0 to 1.
+    pub bottom: f32,
+}
+
+impl WindowRim {
+    /// Focused window's inner specular rim in the light scheme.
+    pub const ACTIVE: Self = Self {
+        top: 0.65,
+        bottom: 0.45,
+    };
+    /// Unfocused window's softer inner specular rim in the light scheme.
+    pub const INACTIVE: Self = Self {
+        top: 0.40,
+        bottom: 0.28,
+    };
+    /// Focused window's inner specular rim in the dark scheme.
+    pub const ACTIVE_DARK: Self = Self {
+        top: 0.28,
+        bottom: 0.20,
+    };
+    /// Unfocused window's softer inner specular rim in the dark scheme.
+    pub const INACTIVE_DARK: Self = Self {
+        top: 0.14,
+        bottom: 0.11,
+    };
+
+    pub const fn of(active: bool, dark: bool) -> Self {
+        match (active, dark) {
+            (true, true) => Self::ACTIVE_DARK,
+            (false, true) => Self::INACTIVE_DARK,
+            (true, false) => Self::ACTIVE,
+            (false, false) => Self::INACTIVE,
+        }
     }
 }

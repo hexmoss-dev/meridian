@@ -8,6 +8,7 @@ fn a_frame_outline_follows_continuous_and_simple_corners() {
             room: 40,
             radius: 30.0,
             active: true,
+            dark: false,
         },
         (200, 200),
     );
@@ -442,6 +443,13 @@ fn look_uses_app_glass_optics_when_app_glass_enabled_and_shell_optics_otherwise(
     };
     let app_off_look = Look::of(&rendering, [0.5; 4], &app_off);
     assert_eq!(app_off_look.clarity, 0.72);
+    assert!(!app_off_look.dark);
+
+    let dark_choices = meridian_style::Choices {
+        scheme: meridian_style::Scheme::Dark,
+        ..base
+    };
+    assert!(Look::of(&rendering, [0.1; 4], &dark_choices).dark);
 }
 
 #[test]
@@ -631,4 +639,238 @@ fn own_drawing_flushes_released_dmabufs_on_draw_and_drains_when_idle() {
     assert!(next.is_none(), "no idle work should remain past spares TTL");
     assert!(drawing.renderer.borrow().spares_until().is_none());
     assert_eq!(drawing.renderer.borrow().gpu_memory().1, 0);
+}
+
+fn outline_alpha(frame: Frame) -> f32 {
+    framed(frame, (200, 160))
+        .into_iter()
+        .find_map(|edit| match edit {
+            Edit::Node {
+                node: NodeData::Rectangle(rect),
+                ..
+            } => rect.border.map(|border| border.color[3]),
+            _ => None,
+        })
+        .expect("outline node")
+}
+
+fn effect_top_bottom_alpha(draw: &scene::Draw<Texture>) -> Option<(f32, f32)> {
+    let scene::Draw::Effect { params, .. } = draw else {
+        return None;
+    };
+    let f32_at = |offset: usize| {
+        f32::from_ne_bytes([
+            params[offset],
+            params[offset + 1],
+            params[offset + 2],
+            params[offset + 3],
+        ])
+    };
+    (params.len() >= 32).then(|| (f32_at(12), f32_at(28)))
+}
+
+fn framed_scene_model(now: Instant, with_glass: bool) -> Model {
+    use meridian_canvas::{Contrast, Glass};
+
+    let id = |n: u32| NodeId(NonZeroU32::new(n).expect("node id"));
+    let rect = |w| Rect {
+        x: 24.0,
+        y: 24.0,
+        width: w,
+        height: 160.0,
+    };
+    let mut edits = vec![
+        Edit::Size {
+            width: 248,
+            height: 208,
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: NodeData::Rectangle(Filled {
+                rect: rect(200.0),
+                radii: [0.0; 4],
+                color: [0.09, 0.094, 0.102, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+    ];
+    let mut children = vec![id(2)];
+    if with_glass {
+        edits.push(Edit::Node {
+            id: id(3),
+            node: NodeData::Glass(Glass {
+                rect: rect(100.0),
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [true; 4],
+                behind_window: false,
+            }),
+        });
+        children.push(id(3));
+    }
+    edits.push(Edit::Children {
+        group: id(1),
+        children,
+    });
+    edits.push(Edit::Root(Some(id(1))));
+    let mut bytes = Vec::new();
+    for edit in edits {
+        edit.write_within_limits(&mut bytes);
+    }
+    let mut model = Model::default();
+    model.apply(&bytes, now, Pace::default());
+    model
+}
+
+#[test]
+fn framed_outline_and_own_canvas_inner_rim_follow_scheme_focus_and_radius() {
+    use meridian_style::{WindowRim, WindowShadow};
+
+    let make = |active, dark| Frame {
+        room: 24,
+        radius: 15.0,
+        active,
+        dark,
+    };
+    for (active, dark) in [(true, true), (false, true), (true, false), (false, false)] {
+        assert_eq!(
+            outline_alpha(make(active, dark)),
+            WindowShadow::of(active, dark).outline
+        );
+    }
+
+    let drawing = Rc::new(DrawingHarness::new().drawing);
+    let surface = drawing
+        .bound
+        .compositor
+        .create_surface(&drawing.handle, crate::surface::Shared::default());
+    let canvas = drawing.canvas(&surface, crate::surface::Shared::default(), true);
+    let now = Instant::now();
+    let mut model = framed_scene_model(now, false);
+    let paint = |model: &mut Model| {
+        let mut renderer = drawing.renderer.borrow_mut();
+        canvas.elements(model, &mut renderer, Size::from((248, 208)), 120, now)
+    };
+
+    assert!(paint(&mut model).iter().all(|el| el.id != canvas.rim_id));
+
+    let scaled_radius = 15.0 * Look::default().corner_scale;
+    canvas.set_frame(Some(make(true, false)));
+    let light_els = paint(&mut model);
+    assert_eq!(light_els[0].id, canvas.rim_id);
+    assert!(light_els[0].hole.is_some());
+    assert_eq!(
+        effect_top_bottom_alpha(&light_els[0].draw),
+        Some((WindowRim::ACTIVE.top, WindowRim::ACTIVE.bottom))
+    );
+    assert_eq!(
+        canvas.framing.borrow().made_for,
+        Some((
+            Frame {
+                radius: scaled_radius,
+                ..make(true, false)
+            },
+            (248, 208)
+        ))
+    );
+
+    assert!(drawing.set_look(Look {
+        dark: true,
+        ..Look::default()
+    }));
+    let dark_els = paint(&mut model);
+    assert_eq!(dark_els[0].id, canvas.rim_id);
+    assert_eq!(
+        effect_top_bottom_alpha(&dark_els[0].draw),
+        Some((WindowRim::ACTIVE_DARK.top, WindowRim::ACTIVE_DARK.bottom))
+    );
+    assert_eq!(
+        canvas.framing.borrow().made_for,
+        Some((
+            Frame {
+                radius: scaled_radius,
+                ..make(true, true)
+            },
+            (248, 208)
+        ))
+    );
+
+    canvas.set_frame(Some(Frame {
+        radius: 0.0,
+        ..make(true, true)
+    }));
+    let square_els = paint(&mut model);
+    assert_eq!(square_els[0].id, canvas.rim_id);
+    assert!(square_els[0].hole.is_some());
+
+    canvas.set_frame(None);
+    assert!(paint(&mut model).iter().all(|el| el.id != canvas.rim_id));
+}
+
+#[test]
+fn own_canvas_inner_rim_is_inserted_after_frost_so_intra_window_glass_does_not_sample_it() {
+    let drawing = Rc::new(DrawingHarness::new().drawing);
+    let surface = drawing
+        .bound
+        .compositor
+        .create_surface(&drawing.handle, crate::surface::Shared::default());
+    let canvas = drawing.canvas(&surface, crate::surface::Shared::default(), true);
+    let now = Instant::now();
+    let mut model = framed_scene_model(now, true);
+
+    canvas.set_frame(Some(Frame {
+        room: 24,
+        radius: 15.0,
+        active: true,
+        dark: true,
+    }));
+    let size = Size::from((248, 208));
+    let mut renderer = drawing.renderer.borrow_mut();
+    let elements = canvas.elements(&mut model, &mut renderer, size, 120, now);
+    assert_eq!(elements[0].id, canvas.rim_id);
+
+    let target =
+        gpu::texture_of(&mut renderer, "rim-frost", DrmFourcc::Argb8888, (248, 208)).expect("tex");
+    scene::draw_into(
+        &mut renderer,
+        &target,
+        elements,
+        size,
+        Transform::Normal,
+        CLEAR,
+    )
+    .expect("draw");
+    let pixels = renderer
+        .read(
+            &target,
+            Region {
+                x: 0,
+                y: 0,
+                width: 248,
+                height: 208,
+            },
+        )
+        .expect("read")
+        .stored()
+        .expect("stored")
+        .to_vec();
+    let edge = pixel_at(&pixels, 248, 24, 104);
+    let glass_near_edge = pixel_at(&pixels, 248, 28, 104);
+    let plain_interior = pixel_at(&pixels, 248, 180, 104);
+    assert!(
+        edge[2] >= plain_interior[2].saturating_add(40),
+        "edge={edge:02x?} plain={plain_interior:02x?}"
+    );
+    assert!(
+        glass_near_edge[2].abs_diff(plain_interior[2]) <= 3,
+        "glass_near_edge={glass_near_edge:02x?} plain={plain_interior:02x?}"
+    );
 }

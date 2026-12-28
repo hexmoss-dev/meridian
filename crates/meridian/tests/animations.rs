@@ -248,7 +248,7 @@ fn a_maximized_window_grows_only_once_its_app_has_drawn_the_new_size() {
         (reds.first(), reds.last()),
         (
             Some(&(window.y + TITLEBAR)),
-            Some(&(window.y + window.height - 1))
+            Some(&(window.y + window.height - 2))
         ),
         "moved before its app drew the new size"
     );

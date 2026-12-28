@@ -3,10 +3,22 @@ use crate::{backend::gpu::Gpu, renderer::programs::MAX_REACH};
 
 const FOCUSED: Cast = Cast::Window {
     active: true,
+    dark: false,
     radius: CORNER_RADIUS,
 };
 const UNFOCUSED: Cast = Cast::Window {
     active: false,
+    dark: false,
+    radius: CORNER_RADIUS,
+};
+const FOCUSED_DARK: Cast = Cast::Window {
+    active: true,
+    dark: true,
+    radius: CORNER_RADIUS,
+};
+const UNFOCUSED_DARK: Cast = Cast::Window {
+    active: false,
+    dark: true,
     radius: CORNER_RADIUS,
 };
 const CARD: Cast = Cast::Card { radius: 28 };
@@ -63,6 +75,19 @@ fn a_focused_window_casts_the_deeper_shadow() {
     let just_below =
         |shadow: &(Baked, i32, Vec<u8>)| at(shadow, shadow.1 / 2, shadow.1 - shadow.0.margin + 2);
     assert!(just_below(&baked(FOCUSED, 1)) > just_below(&baked(UNFOCUSED, 1)));
+}
+
+#[test]
+fn dark_scheme_window_shadow_has_stronger_outer_outline_than_light() {
+    let outline_px =
+        |shadow: &(Baked, i32, Vec<u8>)| at(shadow, shadow.1 / 2, shadow.1 - shadow.0.margin);
+    let dark_active = outline_px(&baked(FOCUSED_DARK, 1));
+    let dark_inactive = outline_px(&baked(UNFOCUSED_DARK, 1));
+    let light_active = outline_px(&baked(FOCUSED, 1));
+    assert!(
+        dark_active > dark_inactive && dark_inactive > light_active,
+        "dark_active={dark_active} dark_inactive={dark_inactive} light_active={light_active}"
+    );
 }
 
 #[test]
