@@ -890,8 +890,7 @@ fn notify_replacing(session: &Session, replaces: u32) -> u32 {
 // Places on the display the default session's size: the button that opens
 // the Control Center, then places in the card with every service there, and
 // on the page a tile or a button opens in its place.
-const STATUS: (i32, i32) = (930, 16);
-const NOTIFICATION_CENTER: (i32, i32) = (480, 16);
+const NOTIFICATION_CENTER: (i32, i32) = (930, 16);
 const MENU: (i32, i32) = (576, 120);
 const MENU_COLOR: [u8; 3] = [0x2b, 0x32, 0x32];
 const ACCENT: [u8; 3] = [0x0F, 0x8B, 0x8D];
@@ -1206,13 +1205,27 @@ impl Center {
         if let Some(bluez) = &center.bluez {
             wait_called(bluez, "GetManagedObjects");
         }
-        if center.network.is_some() {
-            wait_until("the network's icon in the bar", || {
-                network_icon_shown(&center.screenshot())
-            });
-        }
+        center.wait_network_icon();
         center.session.compositor().settle();
         center
+    }
+
+    fn wait_network_icon(&self) {
+        if self.network.is_none()
+            || self.session.config().get::<groups::Panel>().layouts
+                != groups::Panel::default().layouts
+        {
+            return;
+        }
+        let quiet = self
+            .session
+            .config()
+            .get::<groups::Toggles>()
+            .do_not_disturb;
+        let has_bluetooth = self.bluez.is_some();
+        wait_until("the network's icon in the bar", || {
+            network_icon_shown(&self.screenshot(), has_bluetooth, quiet)
+        });
     }
 
     fn network(&self) -> &Service {
@@ -1254,6 +1267,16 @@ impl Center {
         self.session.compositor().settle();
     }
 
+    fn status_pos(&self) -> (i32, i32) {
+        let width = self.session.compositor().outputs()[0].width;
+        let quiet = self
+            .session
+            .config()
+            .get::<groups::Toggles>()
+            .do_not_disturb;
+        (width - 85 - if quiet { 22 } else { 0 }, 16)
+    }
+
     fn notification_center_pos(&self) -> (i32, i32) {
         let width = self.session.compositor().outputs()[0].width;
         let panel = self.session.config().get::<groups::Panel>();
@@ -1263,14 +1286,14 @@ impl Center {
             .and_then(|items| items.iter().find(|(_, id)| id == "clock"))
             .map(|(lane, _)| lane.as_str());
         match lane {
-            Some("end") => (width - 30, 16),
+            Some("end") | None => (width - 30, 16),
             Some("start") => (30, 16),
             _ => (width / 2, 16),
         }
     }
 
     fn open_menu(&self) {
-        self.click(STATUS);
+        self.click(self.status_pos());
         wait_until("the menu to open", || self.menu_shown());
         self.session.compositor().settle();
     }
@@ -1845,10 +1868,11 @@ fn toggling_a_second_vpn_while_the_first_is_activating_activates_both() {
     );
 }
 
-fn network_icon_shown(image: &Image) -> bool {
+fn network_icon_shown(image: &Image, has_bluetooth: bool, quiet: bool) -> bool {
     let end = i32::try_from(image.width).expect("a width");
-    let bg = image.pixel(end - 122, 4);
-    (end - 120..end - 98)
+    let shift = if quiet { 22 } else { 0 } + if has_bluetooth { 30 } else { 0 };
+    let bg = image.pixel(end - 212 - shift, 4);
+    (end - 210 - shift..end - 165 - shift)
         .flat_map(|x| (8..24).map(move |y| (x, y)))
         .any(|(x, y)| {
             let pixel = image.pixel(x, y);
@@ -1860,7 +1884,7 @@ fn network_icon_shown(image: &Image) -> bool {
 }
 
 fn bar(image: &Image) -> Vec<[u8; 3]> {
-    (840..900)
+    (660..800)
         .flat_map(|x| (8..24).map(move |y| (x, y)))
         .map(|(x, y)| image.pixel(x, y))
         .collect()
@@ -2211,13 +2235,7 @@ impl Center {
 fn airplane_mode_switches_the_radios_off_together_and_those_that_were_on_back_on() {
     let center = Center::start();
     let_services_be_read();
-    // Its symbol comes before the icons there are.
-    let icons = |image: &Image| -> Vec<[u8; 3]> {
-        (800..900)
-            .flat_map(|x| (8..24).map(move |y| image.pixel(x, y)))
-            .collect()
-    };
-    let before = icons(&center.screenshot());
+    let before = bar(&center.screenshot());
     center.set_airplane_mode(true);
     for (service, radio) in [
         (center.network(), "WirelessEnabled"),
@@ -2227,7 +2245,7 @@ fn airplane_mode_switches_the_radios_off_together_and_those_that_were_on_back_on
         wait_set(service, radio, &value(false));
     }
     wait_until("its symbol in the bar", || {
-        icons(&center.screenshot()) != before
+        bar(&center.screenshot()) != before
     });
     assert_eq!(
         center.toggles().airplane_mode_restores,
@@ -2241,7 +2259,7 @@ fn airplane_mode_switches_the_radios_off_together_and_those_that_were_on_back_on
     ] {
         wait_set(service, radio, &value(true));
     }
-    wait_until("its symbol gone", || icons(&center.screenshot()) == before);
+    wait_until("its symbol gone", || bar(&center.screenshot()) == before);
 }
 
 #[test]
@@ -2411,7 +2429,7 @@ fn a_switch_on_takes_an_accent_beyond_the_named_ones() {
     .overlay
     .background
     .map(|channel| (channel * 255.0).round() as u8);
-    center.click(STATUS);
+    center.click(center.status_pos());
     wait_until("the menu to open in the accent's greys", || {
         center.shows(MENU, [menu[0], menu[1], menu[2]])
     });
@@ -2540,7 +2558,7 @@ fn the_card_is_there_at_once_and_goes_as_one_with_what_is_on_it() {
         let card = image.pixel(MENU.0, MENU.1);
         !close_to(card, behind, 20) && !close_to(card, MENU_COLOR, 20)
     };
-    center.click(STATUS);
+    center.click(center.status_pos());
     let (mut seen_bare, mut seen_faded) = (false, false);
     wait_until("the menu to open", || {
         let image = center.screenshot();
@@ -2674,7 +2692,7 @@ fn the_menu_s_tooltips_are_glass() {
     compositor.move_window(red.id, 540, 40);
     compositor.settle();
     let shut = center.screenshot();
-    center.click(STATUS);
+    center.click(center.status_pos());
     wait_until("the menu to open", || {
         center.screenshot().pixel(MENU.0, MENU.1) != shut.pixel(MENU.0, MENU.1)
     });
@@ -2770,7 +2788,7 @@ fn a_click_under_the_menu_closes_it() {
 #[test]
 fn dark_style_is_switched_on() {
     let center = Center::start_configured(SessionBuilder::light);
-    center.click(STATUS);
+    center.click(center.status_pos());
     wait_until("the menu to open, light", || {
         center.shows(MENU, [0xFF, 0xFF, 0xFF])
     });
@@ -3430,7 +3448,7 @@ fn without_connections_the_media_takes_their_place() {
 fn the_controls_go_where_the_layout_puts_them() {
     let center = Center::start_configured(SessionBuilder::light);
     set_layout(&center, "[('dark-style', 'medium'), ('media', 'wide')]");
-    center.click(STATUS);
+    center.click(center.status_pos());
     wait_until("the menu to open, light", || {
         center.shows(MENU, [0xFF, 0xFF, 0xFF])
     });
@@ -5747,7 +5765,7 @@ fn a_tile_lights_up_whole_under_the_pointer() {
 
 fn symbols(center: &Center) -> Vec<u32> {
     let image = center.screenshot();
-    let pixels = (840..956)
+    let pixels = (700..860)
         .flat_map(|x| (4..28).map(move |y| (x, y)))
         .map(|(x, y)| image.pixel(x, y))
         .collect::<Vec<_>>();
@@ -5792,9 +5810,16 @@ fn a_symbol_put_in_the_place_of_another_fades_in_as_that_one_fades_out() {
     let after = &seen[seen.len() - 1];
     // Pixels of the one symbol alone, in part there.
     let partly = |frame: &[u32], of: &[u32], not: &[u32]| {
+        let peak = (0..frame.len())
+            .filter(|&at| not[at] < 30)
+            .map(|at| of[at])
+            .max()
+            .unwrap_or(0);
+        let strong = peak / 2;
+        let margin = (peak / 10).max(20);
         (0..frame.len())
-            .filter(|&at| of[at] > 300 && not[at] < 30)
-            .filter(|&at| frame[at] > 60 && frame[at] + 60 < of[at])
+            .filter(|&at| strong >= 80 && of[at] > strong && not[at] < 30)
+            .filter(|&at| frame[at] > margin && frame[at] + margin < of[at])
             .count()
     };
     assert!(
@@ -6327,7 +6352,7 @@ fn the_player_and_the_sliders_take_their_sizes_by_a_corner_badge() {
 #[test]
 fn a_narrow_display_has_the_card_across_it() {
     let center = Center::start_sized(400, 760);
-    center.click((370, 16));
+    center.click(center.status_pos());
     wait_until("the card", || center.shows((22, MENU.1), MENU_COLOR));
     center.session.compositor().settle();
     let edges = center.card_edges();
@@ -6342,17 +6367,7 @@ fn plate_shown(image: &Image, height: i32) -> bool {
 #[test]
 fn the_dock_gives_way_only_while_the_card_reaches_it() {
     const HEIGHT: i32 = 800;
-    let center = Center::started(
-        &["org.freedesktop.NetworkManager"],
-        false,
-        None,
-        (960, HEIGHT),
-        |builder| {
-            quiet(builder).config::<groups::Panel>(|panel| {
-                panel.layouts = groups::Panel::laid_out(&[("end", "clock")]);
-            })
-        },
-    );
+    let center = Center::started(&[], false, None, (960, HEIGHT), quiet);
     let plate = |shown: bool, what: &str| {
         wait_until(what, || {
             center.session.compositor().settle();
@@ -6378,17 +6393,7 @@ fn the_dock_gives_way_only_while_the_card_reaches_it() {
 #[test]
 fn a_press_where_the_dock_was_reaches_the_card() {
     const HEIGHT: i32 = 800;
-    let center = Center::started(
-        &["org.freedesktop.NetworkManager"],
-        false,
-        None,
-        (960, HEIGHT),
-        |builder| {
-            quiet(builder).config::<groups::Panel>(|panel| {
-                panel.layouts = groups::Panel::laid_out(&[("end", "clock")]);
-            })
-        },
-    );
+    let center = Center::started(&[], false, None, (960, HEIGHT), quiet);
     let sent: Vec<Notifier> = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
         .iter()
         .map(|app| Notifier::send_from(&center.session, app, false))
@@ -7169,4 +7174,632 @@ fn notification_images_are_written_privately_and_cleaned_up_on_close() {
     });
     close_notification(&center.session, sentinel);
     wait_until("all notification PNGs removed", || pngs().is_empty());
+}
+
+fn bright_pixels_in(image: &Image, xs: std::ops::Range<i32>) -> Vec<(i32, i32)> {
+    xs.flat_map(|x| (6..26).map(move |y| (x, y)))
+        .filter(|&(x, y)| image.pixel(x, y).iter().all(|&channel| channel > 180))
+        .collect()
+}
+
+fn dimmed_pixels_in(image: &Image, xs: std::ops::Range<i32>) -> Vec<(i32, i32)> {
+    xs.flat_map(|x| (6..26).map(move |y| (x, y)))
+        .filter(|&(x, y)| {
+            image
+                .pixel(x, y)
+                .iter()
+                .all(|&channel| (80..=175).contains(&channel))
+        })
+        .collect()
+}
+
+fn popover_edges(image: &Image, y: i32) -> Option<(i32, i32)> {
+    let width = i32::try_from(image.width).expect("a width");
+    let inside: Vec<i32> = (0..width)
+        .filter(|&x| close_to(image.pixel(x, y), MENU_COLOR, 10))
+        .collect();
+    let (&first, &last) = inside.first().zip(inside.last())?;
+    Some((first, last))
+}
+
+#[test]
+fn standalone_network_applet_prioritizes_wifi_over_ethernet_and_opens_popover() {
+    let center = Center::start_configured(|builder| {
+        builder.config::<groups::Panel>(|panel| {
+            panel.layouts =
+                groups::Panel::laid_out(&[("end", "network"), ("end", "control-center")]);
+            panel.status_applets_placed = true;
+        })
+    });
+    let width = center.session.compositor().outputs()[0].width;
+    let slot = width - 64..width - 34;
+    wait_until("wired network icon shown", || {
+        !bright_pixels_in(&center.screenshot(), slot.clone()).is_empty()
+    });
+    let wired = bright_pixels_in(&center.screenshot(), slot.clone());
+
+    // Connecting Wi-Fi while Ethernet stays primary switches the panel icon to Wi-Fi.
+    center
+        .network()
+        .properties_of(WIFI, "org.freedesktop.NetworkManager.Device.Wireless")
+        .set("ActiveAccessPoint", value(path(HOME)));
+    wait_until("Wi-Fi icon overrides Ethernet in panel", || {
+        let now = bright_pixels_in(&center.screenshot(), slot.clone());
+        !now.is_empty() && now != wired
+    });
+    let strong_wifi = bright_pixels_in(&center.screenshot(), slot.clone());
+
+    // Live signal strength drops update the closed-card panel icon even while wired is primary.
+    center
+        .network()
+        .properties(HOME)
+        .set("Strength", value(15u8));
+    wait_until(
+        "Wi-Fi signal icon updates live while Ethernet is primary",
+        || {
+            let now = bright_pixels_in(&center.screenshot(), slot.clone());
+            !now.is_empty() && now != strong_wifi && now != wired
+        },
+    );
+
+    // Clicking the standalone applet opens the Network popover directly (narrower than CC).
+    center.click((width - 49, 16));
+    wait_until("standalone network popover open", || {
+        popover_edges(&center.screenshot(), 120)
+            .is_some_and(|(left, right)| right - left > 260 && right - left < 365)
+    });
+    center.key("Escape");
+    wait_until("standalone network popover closed", || {
+        popover_edges(&center.screenshot(), 120).is_none()
+    });
+
+    // Disabling Wi-Fi with no wired link dims the disabled network icon in the panel.
+    center
+        .network()
+        .properties(NM)
+        .set("PrimaryConnectionType", value(""));
+    center
+        .network()
+        .properties(NM)
+        .set("Devices", paths(&[WIFI]));
+    center
+        .network()
+        .properties(NM)
+        .set("WirelessEnabled", value(false));
+    wait_until("disabled network icon renders dimmed", || {
+        let image = center.screenshot();
+        bright_pixels_in(&image, slot.clone()).is_empty()
+            && !dimmed_pixels_in(&image, slot.clone()).is_empty()
+    });
+}
+
+#[test]
+fn standalone_network_applet_opens_mobile_controls_when_cellular_only_and_mixed() {
+    let center = Center::start_configured(|builder| {
+        builder.config::<groups::Panel>(|panel| {
+            panel.layouts =
+                groups::Panel::laid_out(&[("end", "network"), ("end", "control-center")]);
+            panel.status_applets_placed = true;
+        })
+    });
+    let width = center.session.compositor().outputs()[0].width;
+    let slot = width - 96..width - 34;
+    let _modems = ModemManager::start(&center.session);
+    center
+        .network()
+        .properties(NM)
+        .set("Devices", paths(&[MOBILE]));
+    wait_until("cellular-only modem icon shown in network applet", || {
+        let pixels = bright_pixels_in(&center.screenshot(), slot.clone());
+        !pixels.is_empty()
+    });
+    let pixels = bright_pixels_in(&center.screenshot(), slot.clone());
+    let click_x = pixels[pixels.len() / 2].0;
+
+    // Cellular-only popover opens Mobile Data controls instead of Wi-Fi controls.
+    center.click((click_x, 16));
+    let mut card_top = None;
+    let mut edges = None;
+    wait_until("cellular-only network popover open", || {
+        let image = center.screenshot();
+        card_top = (32..96).find(|&y| popover_edges(&image, y).is_some());
+        edges = card_top.and_then(|top| popover_edges(&image, top + 60));
+        edges.is_some()
+    });
+    let top = card_top.expect("popover top");
+    let (left, right) = edges.expect("popover edges");
+    center.click((right - 30, top + 19));
+    assert_eq!(wait_called(center.network(), "Disconnect").path, MOBILE);
+    wait_until("cellular-only header switch turns mobile data off", || {
+        mobile_setting(&center, "connection", "autoconnect") == Some(false)
+    });
+    assert_eq!(Center::last_set(center.network(), "WirelessEnabled"), None);
+
+    // Data While Roaming is reachable inside the cellular-only popover.
+    let mut toggled_roaming = false;
+    for offset in [76, 86, 96] {
+        center.click((i32::midpoint(left, right), top + offset));
+        center.session.compositor().settle();
+        if mobile_setting(&center, "gsm", "home-only") == Some(false) {
+            toggled_roaming = true;
+            break;
+        }
+    }
+    assert!(
+        toggled_roaming,
+        "Data While Roaming toggled in cellular-only popover"
+    );
+    center.key("Escape");
+    wait_until("cellular-only popover closed", || {
+        popover_edges(&center.screenshot(), top + 60).is_none()
+    });
+
+    // Adding Wi-Fi and Ethernet alongside the modem keeps Mobile Data controls
+    // inside the standalone Network popover.
+    center
+        .network()
+        .properties(NM)
+        .set("Devices", paths(&[WIRED, WIFI, MOBILE]));
+    center.session.compositor().settle();
+    let mixed_pixels = bright_pixels_in(&center.screenshot(), slot);
+    center.click((mixed_pixels[mixed_pixels.len() / 2].0, 16));
+    let mut mixed_edges = None;
+    wait_until("mixed network popover open", || {
+        mixed_edges = popover_edges(&center.screenshot(), top + 120);
+        mixed_edges.is_some()
+    });
+    let (mleft, mright) = mixed_edges.expect("mixed popover edges");
+    let mut mixed_roaming = false;
+    for y in (top + 74..top + 240).step_by(14) {
+        center.click((i32::midpoint(mleft, mright), y));
+        center.session.compositor().settle();
+        if mobile_setting(&center, "gsm", "home-only") == Some(true) {
+            mixed_roaming = true;
+            break;
+        }
+    }
+    assert!(
+        mixed_roaming,
+        "Data While Roaming reachable in mixed Wi-Fi + modem Network popover"
+    );
+}
+
+#[test]
+fn standalone_network_popover_omits_vpn_and_tailscale_while_control_center_shows_them() {
+    let center = Center::started(&[], true, None, (960, 900), |builder| {
+        builder.config::<groups::Panel>(|panel| {
+            panel.layouts =
+                groups::Panel::laid_out(&[("end", "network"), ("end", "control-center")]);
+            panel.status_applets_placed = true;
+        })
+    });
+    let tailscaled = Tailscaled::start(&center.session, &tailnet(false), true);
+    center
+        .network()
+        .properties(NM)
+        .set("Devices", paths(&[WIFI]));
+    let width = center.session.compositor().outputs()[0].width;
+    let slot = width - 96..width - 34;
+    wait_until("network applet icon shown", || {
+        !bright_pixels_in(&center.screenshot(), slot.clone()).is_empty()
+    });
+    let before_vpn = bright_pixels_in(&center.screenshot(), slot.clone());
+    center.network().properties(NM).set(
+        "ActiveConnections",
+        paths(&[ACTIVE, TUNNEL_ACTIVE, WIREGUARD_ACTIVE]),
+    );
+    wait_until("VPN lock indicator shown on panel bar", || {
+        let now = bright_pixels_in(&center.screenshot(), slot.clone());
+        let before_left = before_vpn.iter().map(|&(x, _)| x).min().unwrap_or(width);
+        let now_left = now.iter().map(|&(x, _)| x).min().unwrap_or(width);
+        now_left + 12 < before_left
+    });
+
+    // Open standalone panel Network applet popover and measure its height.
+    let pixels = bright_pixels_in(&center.screenshot(), slot);
+    center.click((pixels[pixels.len() / 2].0, 16));
+    let mut standalone_edges = None;
+    wait_until("standalone network popover open", || {
+        standalone_edges = popover_edges(&center.screenshot(), 120);
+        standalone_edges.is_some()
+    });
+    let (sleft, sright) = standalone_edges.expect("standalone popover edges");
+    let smid = i32::midpoint(sleft, sright);
+    let standalone_bottom = (120..880)
+        .rev()
+        .find(|&y| close_to(center.screenshot().pixel(smid, y), MENU_COLOR, 12))
+        .expect("standalone bottom");
+    // Clicking every row inside the standalone popover must never activate VPN or toggle Tailscale.
+    for y in (95..standalone_bottom - 12).step_by(34) {
+        center.click((smid, y));
+        center.session.compositor().settle();
+    }
+    assert!(
+        center
+            .network()
+            .calls_to("ActivateConnection")
+            .iter()
+            .all(|call| {
+                let (conn, _, _): (OwnedObjectPath, OwnedObjectPath, OwnedObjectPath) = call.args();
+                conn.as_str() != OFFICE
+            }),
+        "standalone network popover must omit VPN rows"
+    );
+    assert!(
+        tailscaled.edits().is_empty(),
+        "standalone network popover must omit Tailscale rows"
+    );
+    center.key("Escape");
+    wait_until("standalone network popover closed", || {
+        popover_edges(&center.screenshot(), 120).is_none()
+    });
+
+    // Control Center's Network page still includes VPN and Tailscale rows (and is taller).
+    center.click((width - 20, 16));
+    wait_until("Control Center open", || center.menu_shown());
+    center.click_and_settle(NETWORK_PAGE);
+    let (cleft, cright) = center.card_edges();
+    let cmid = i32::midpoint(cleft, cright);
+    let cc_bottom = (120..880)
+        .rev()
+        .find(|&y| close_to(center.screenshot().pixel(cmid, y), MENU_COLOR, 8))
+        .expect("Control Center network page bottom");
+    assert!(
+        cc_bottom > standalone_bottom + 70,
+        "Control Center Network page ({cc_bottom}) must include VPN and Tailscale rows omitted by standalone popover ({standalone_bottom})"
+    );
+    // With Wi-Fi only, VPN is the first section right under the page header.
+    center.click((cmid, choice_under(1, 0).1));
+    let activate = wait_called(center.network(), "ActivateConnection");
+    let (connection, _, _): (OwnedObjectPath, OwnedObjectPath, OwnedObjectPath) = activate.args();
+    assert_eq!(connection.as_str(), OFFICE);
+}
+
+#[test]
+fn standalone_bluetooth_applet_stays_visible_while_powered_off_and_opens_popover() {
+    let center = Center::start_configured(|builder| {
+        builder.config::<groups::Panel>(|panel| {
+            panel.layouts =
+                groups::Panel::laid_out(&[("end", "bluetooth"), ("end", "control-center")]);
+            panel.status_applets_placed = true;
+        })
+    });
+    let width = center.session.compositor().outputs()[0].width;
+    let slot = width - 64..width - 34;
+    let powered = bright_pixels_in(&center.screenshot(), slot.clone());
+    assert!(!powered.is_empty(), "bluetooth icon shown while powered on");
+
+    center
+        .bluez()
+        .properties(ADAPTER)
+        .set("Powered", value(false));
+    wait_until("bluetooth stays visible with dimmed disabled icon", || {
+        let image = center.screenshot();
+        let bright = bright_pixels_in(&image, slot.clone());
+        let dimmed = dimmed_pixels_in(&image, slot.clone());
+        bright.is_empty() && !dimmed.is_empty() && dimmed != powered
+    });
+
+    center.click((width - 49, 16));
+    wait_until("standalone bluetooth popover open", || {
+        popover_edges(&center.screenshot(), 75)
+            .is_some_and(|(left, right)| right - left > 260 && right - left < 365)
+    });
+    center.key("Escape");
+    wait_until("standalone bluetooth popover closed", || {
+        popover_edges(&center.screenshot(), 75).is_none()
+    });
+}
+
+#[test]
+fn standalone_volume_applet_scrolls_mutes_opens_popover_and_suppresses_osd() {
+    let center = Center::start_configured(|builder| {
+        builder.config::<groups::Panel>(|panel| {
+            panel.layouts =
+                groups::Panel::laid_out(&[("end", "volume"), ("end", "control-center")]);
+            panel.status_applets_placed = true;
+        })
+    });
+    let compositor = center.session.compositor();
+    let width = compositor.outputs()[0].width;
+    let slot = width - 64..width - 34;
+    let button = (width - 49, 16);
+    wait_until("volume icon shown", || {
+        !bright_pixels_in(&center.screenshot(), slot.clone()).is_empty()
+    });
+
+    // Scroll wheel on the bar button raises volume.
+    compositor.move_pointer(button.0, button.1);
+    compositor.settle();
+    compositor.scroll(0.0, -1.0);
+    wait_until("volume raised by scroll", || center.volume() > 0.51);
+
+    // Middle-click mutes output and dims the panel volume icon.
+    compositor.middle_click(button.0, button.1);
+    wait_until("output muted by middle-click", || {
+        center.audio::<bool>("Muted") == Some(true)
+    });
+    wait_until("muted volume icon renders dimmed", || {
+        let image = center.screenshot();
+        bright_pixels_in(&image, slot.clone()).is_empty()
+            && !dimmed_pixels_in(&image, slot.clone()).is_empty()
+    });
+
+    // Opening the Volume popover suppresses the volume OSD when volume keys press.
+    center.click(button);
+    wait_until("standalone volume popover open", || {
+        popover_edges(&center.screenshot(), 120)
+            .is_some_and(|(left, right)| right - left > 260 && right - left < 365)
+    });
+    let before_key = center.volume();
+    center.key("XF86AudioRaiseVolume");
+    wait_until("volume raised while popover open", || {
+        center.volume() > before_key + 0.01
+    });
+    compositor.settle();
+    assert!(
+        !center.shows(OSD, MENU_COLOR),
+        "volume OSD must stay hidden while Volume popover is open"
+    );
+
+    // Losing audio hardware closes the popover and hides the Volume applet.
+    center
+        .daemon
+        .properties(AUDIO_PATH)
+        .set("Available", value(false));
+    wait_until("volume popover closes when audio unavailable", || {
+        popover_edges(&center.screenshot(), 120).is_none()
+    });
+    wait_until("volume icon hides when audio unavailable", || {
+        bright_pixels_in(&center.screenshot(), slot.clone()).is_empty()
+    });
+}
+
+fn open_standalone_volume_popover(center: &Center) -> (i32, i32, i32) {
+    let width = center.session.compositor().outputs()[0].width;
+    wait_until("volume icon shown", || {
+        !bright_pixels_in(&center.screenshot(), width - 64..width - 34).is_empty()
+    });
+    center.click((width - 49, 16));
+    let mut card_top = None;
+    let mut edges = None;
+    wait_until("standalone volume popover open", || {
+        let image = center.screenshot();
+        card_top = (32..96).find(|&y| popover_edges(&image, y).is_some());
+        edges = card_top.and_then(|top| popover_edges(&image, top + 60));
+        edges.is_some()
+    });
+    let (left, right) = edges.expect("popover edges");
+    (card_top.expect("popover top"), left, right)
+}
+
+#[test]
+fn standalone_volume_popover_uses_knob_sliders_for_output_input_and_apps() {
+    const KNOB_COLOR: [u8; 3] = [0xd1, 0xd2, 0xd4];
+
+    let center = Center::start_configured(|builder| {
+        builder.config::<groups::Panel>(|panel| {
+            panel.layouts =
+                groups::Panel::laid_out(&[("end", "volume"), ("end", "control-center")]);
+            panel.status_applets_placed = true;
+        })
+    });
+    let compositor = center.session.compositor();
+    let (top, left, right) = open_standalone_volume_popover(&center);
+    let image = center.screenshot();
+
+    // Output slider row (below the 28px header + 5px menu padding + 4px spacing) draws a
+    // circular knob over the card background without a 52px tinted pill bar.
+    let output_y = top + 5 + 28 + 4 + 16;
+    let slider_start = left + 5 + 6 + 28 + 8;
+    let slider_end = right - 5 - 10 - 34 - 8;
+    let knob_x = i32::midpoint(slider_start, slider_end);
+    let has_knob =
+        (knob_x - 8..=knob_x + 8).any(|x| close_to(image.pixel(x, output_y), KNOB_COLOR, 8));
+    assert!(
+        has_knob,
+        "standalone volume popover must render a circular slider knob at y={output_y}"
+    );
+    assert!(
+        !close_to(image.pixel(slider_start + 12, output_y - 12), FILLED, 8),
+        "standalone volume slider must not draw a tall Control Center level bar"
+    );
+
+    // Clicking and scrolling the output knob slider adjusts output volume.
+    let quarter_x = slider_start + (slider_end - slider_start) / 4;
+    center.click((quarter_x, output_y));
+    wait_until("standalone output slider sets volume", || {
+        (center.volume() - 0.25).abs() < 0.08
+    });
+    let after_click = center.volume();
+    compositor.move_pointer(quarter_x, output_y);
+    compositor.settle();
+    compositor.scroll(0.0, -1.0);
+    wait_until("scrolling output knob row raises volume", || {
+        center.volume() > after_click + 0.02
+    });
+
+    // Recording reveals the input knob slider directly beneath the output row.
+    center
+        .daemon
+        .properties(PRIVACY_PATH)
+        .set("Recording", value(vec!["Recorder"]));
+    let input_y = output_y + 32 + 4;
+    wait_until("standalone input knob appears while recording", || {
+        let shot = center.screenshot();
+        (knob_x - 8..=knob_x + 8).any(|x| close_to(shot.pixel(x, input_y), KNOB_COLOR, 8))
+    });
+    center.click((quarter_x, input_y));
+    wait_until("standalone input slider sets microphone volume", || {
+        center
+            .audio::<f64>("InputVolume")
+            .is_some_and(|volume| (volume - 0.25).abs() < 0.08)
+    });
+    let input_after_click = center.audio::<f64>("InputVolume").expect("input volume");
+    compositor.move_pointer(quarter_x, input_y);
+    compositor.settle();
+    compositor.scroll(0.0, -1.0);
+    wait_until("scrolling input knob row raises microphone volume", || {
+        center
+            .audio::<f64>("InputVolume")
+            .is_some_and(|volume| volume > input_after_click + 0.02)
+    });
+
+    // Clicking and scrolling the app stream knob slider adjusts stream volume.
+    let click_x = left + 15 + (right - left - 30) / 4;
+    let app_y = [204, 220, 236, 252, 268, 284]
+        .into_iter()
+        .find_map(|dy| {
+            center.click((click_x, top + dy));
+            center.session.compositor().settle();
+            center
+                .daemon
+                .calls_to("SetStreamVolume")
+                .last()
+                .is_some_and(|call| {
+                    let (id, volume): (u32, f64) = call.args();
+                    id == 7 && volume < 0.5
+                })
+                .then_some(top + dy)
+        })
+        .expect("standalone volume popover adjusts per-app stream volume");
+    let before_wheel = center.daemon.calls_to("SetStreamVolume").len();
+    compositor.move_pointer(click_x, app_y);
+    compositor.settle();
+    compositor.scroll(0.0, -1.0);
+    wait_until("scrolling app knob row steps stream volume", || {
+        center.daemon.calls_to("SetStreamVolume").len() > before_wheel
+    });
+}
+
+#[test]
+fn standalone_battery_applet_opens_compact_card_and_switches_power_mode() {
+    let center = Center::start_configured(|builder| {
+        builder.config::<groups::Panel>(|panel| {
+            panel.layouts =
+                groups::Panel::laid_out(&[("end", "battery"), ("end", "control-center")]);
+            panel.status_applets_placed = true;
+        })
+    });
+    let width = center.session.compositor().outputs()[0].width;
+    let slot = width - 74..width - 34;
+    wait_until("battery icon shown", || {
+        !bright_pixels_in(&center.screenshot(), slot.clone()).is_empty()
+    });
+
+    // Open compact battery status + power-profile card.
+    let battery_pixels = bright_pixels_in(&center.screenshot(), slot.clone());
+    let click_x = battery_pixels[battery_pixels.len() / 2].0;
+    center.click((click_x, 16));
+    let mut edges = None;
+    wait_until("compact battery card open", || {
+        edges = popover_edges(&center.screenshot(), 120);
+        edges.is_some_and(|(left, right)| right - left > 220 && right - left < 330)
+    });
+    let (left, right) = edges.expect("battery card edges");
+    // Power Saver is the first choice button under the Battery header & percentage.
+    let mut switched = false;
+    for y in [156, 174, 192] {
+        center.click((i32::midpoint(left, right), y));
+        center.session.compositor().settle();
+        if center
+            .profiles
+            .properties(PROFILES_PATH)
+            .get_as::<String>("ActiveProfile")
+            .as_deref()
+            == Some("power-saver")
+        {
+            switched = true;
+            break;
+        }
+    }
+    assert!(switched, "battery card switched active power profile");
+
+    // Removing the battery closes the card and hides the applet.
+    center
+        .battery
+        .properties(BATTERY_PATH)
+        .set("IsPresent", value(false));
+    wait_until("battery card closes when battery disappears", || {
+        popover_edges(&center.screenshot(), 120).is_none()
+    });
+    wait_until("battery icon hides when no battery is present", || {
+        bright_pixels_in(&center.screenshot(), slot.clone()).is_empty()
+    });
+}
+
+#[test]
+fn notification_center_action_opens_card_and_shows_dnd_bell() {
+    let center = Center::start();
+    let width = center.session.compositor().outputs()[0].width;
+    let clock_slot = width - 110..width - 4;
+    let normal_clock = bright_pixels_in(&center.screenshot(), clock_slot.clone());
+
+    let connection = center.session.session_bus().connect();
+    zbus::block_on(connection.call_method(
+        Some("org.hexmoss.meridian.Shell"),
+        "/org/hexmoss/meridian/Shell",
+        Some("org.gtk.Actions"),
+        "Activate",
+        &(
+            "notification-center",
+            Vec::<OwnedVariant>::new(),
+            HashMap::<String, OwnedVariant>::new(),
+        ),
+    ))
+    .expect("notification-center action runs");
+    wait_until("notification center opened by action", || {
+        center.menu_shown()
+    });
+    center.key("Escape");
+    wait_until("notification center closed", || !center.menu_shown());
+
+    center
+        .session
+        .config()
+        .update(|toggles: &mut groups::Toggles| toggles.do_not_disturb = true)
+        .expect("DND enabled");
+    wait_until(
+        "DND crossed bell appears on Notification Center button",
+        || {
+            let quiet_clock = bright_pixels_in(&center.screenshot(), clock_slot.clone());
+            let normal_left = normal_clock.iter().map(|&(x, _)| x).min().unwrap_or(width);
+            let quiet_left = quiet_clock.iter().map(|&(x, _)| x).min().unwrap_or(width);
+            quiet_left + 12 < normal_left
+        },
+    );
+}
+
+#[test]
+fn legacy_panel_layout_migrates_status_applets_once() {
+    let center = Center::start_configured(|builder| {
+        builder.config::<groups::Panel>(|panel| {
+            panel.status_applets_placed = false;
+            panel.layouts = groups::Panel::laid_out(&[
+                ("start", "search"),
+                ("center", "clock"),
+                ("center", "clock#2"),
+                ("end", "tray"),
+                ("end", "control-center"),
+            ]);
+        })
+    });
+    wait_until("legacy panel layout migrated once", || {
+        let panel = center.session.config().get::<groups::Panel>();
+        let shared = panel.layouts.get("").cloned().unwrap_or_default();
+        panel.status_applets_placed
+            && !shared.iter().any(|(_, id)| id == "clock#2")
+            && shared
+                == [
+                    ("start", "search"),
+                    ("center", "clock"),
+                    ("end", "tray"),
+                    ("end", "network"),
+                    ("end", "bluetooth"),
+                    ("end", "volume"),
+                    ("end", "battery"),
+                    ("end", "control-center"),
+                ]
+                .map(|(lane, id)| (lane.to_owned(), id.to_owned()))
+    });
 }

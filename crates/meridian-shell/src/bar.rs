@@ -1,9 +1,8 @@
 //! The bar across the top of each display, its applets in three lanes as
 //! the layout in the panel's settings places them: out of the box Search,
-//! the workspaces and the focused window, whose app's menu it opens, on the
-//! left; the clock in the middle, and beside it what apps listen to or
-//! watch; the tray, the keyboard layout and the Control Center on the
-//! right.
+//! Workspace Dots and Focused Window on the left; Privacy Indicators, the
+//! tray, the keyboard layout, Network, Bluetooth, Volume, Battery, Control
+//! Center and Notification Center on the right.
 
 mod actions;
 mod applets;
@@ -337,6 +336,12 @@ impl Bars {
         application: &crate::actions::Actions,
         local_probe: meridian_pages::Probe,
     ) -> Self {
+        let mut panel = Self::panel();
+        if meridian_applets::migrate_status_applets(&mut panel) {
+            config::change::<groups::Panel>(|kept| {
+                meridian_applets::migrate_status_applets(kept);
+            });
+        }
         sender.send(Message::Settings);
         sender.send(Message::Tick);
         let tray = Tray::new(&sender);
@@ -452,6 +457,9 @@ impl Bars {
         if self.center_open() {
             self.check_made();
             self.refresh_torch();
+        }
+        if self.network_open() {
+            self.open_network_scan();
         }
         if self.notification_center_open() {
             // Out of the Notification Center's way while it is open.

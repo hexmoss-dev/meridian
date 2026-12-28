@@ -1,7 +1,7 @@
 //! Bluetooth on the card and the bar, from `BlueZ` over D-Bus: a tile
 //! switching the adapter, a page of the paired devices to connect and
-//! disconnect, with their battery when they tell it, and an icon while one
-//! is connected. Pairing new devices is left to Settings.
+//! disconnect, with their battery when they tell it, and an icon while an
+//! adapter is present. Pairing new devices is left to Settings.
 
 use meridian_locale::tr;
 use std::rc::Rc;
@@ -10,17 +10,21 @@ use futures_util::StreamExt;
 use meridian_loop::bus::Objects;
 use meridian_services::bluez::{self, Device, SERVICE};
 use meridian_toolkit::{
-    Align, Sender, View, WidgetInput, WidgetLayout, style::Style, switch, symbol,
+    Align, Sender, View, WidgetAccess, WidgetInput, WidgetLayout, style::Style, switch,
 };
 use zbus::Connection;
 
 use super::{
     Event, Page,
     controls::{Switchable, switch_tile},
-    parts::{choice, page},
+    parts::{choice_sized, page},
+    view::STATUS_CARD_WIDTH,
 };
 use crate::{
-    bar::{Bars, Message, applets::ICON},
+    bar::{
+        Bars, Message, Spot,
+        applets::{BarSurface, ICON_SIDES, status_symbol},
+    },
     control_center::layout::Size,
 };
 
@@ -117,6 +121,19 @@ impl Bluetooth {
         })
     }
 
+    fn apply_objects(&mut self, objects: Rc<Objects>) {
+        self.objects = objects;
+        let snap = bluez::snapshot_from_objects(&self.objects);
+        if snap.adapter.is_none()
+            || self
+                .switched
+                .is_some_and(|(_, wanted)| snap.powered == wanted)
+        {
+            self.switched = None;
+        }
+        self.shown = self.read();
+    }
+
     pub(super) fn shows(&self) -> bool {
         self.shown().is_some()
     }
@@ -152,13 +169,18 @@ impl Bluetooth {
 }
 
 impl Bars {
+    pub(in crate::bar) fn bluetooth_open(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| meridian_applets::kind(&open.instance) == "bluetooth")
+    }
+
     pub(super) fn bluetooth_heard(&mut self, event: BluetoothEvent) {
         let bluetooth = &mut self.center.bluetooth;
         match event {
             BluetoothEvent::Connected(connection, objects) => {
                 bluetooth.connection = Some(connection);
-                bluetooth.objects = objects;
-                bluetooth.shown = bluetooth.read();
+                bluetooth.apply_objects(objects);
                 // `BlueZ` switches its adapters on as the computer starts.
                 if self.center.airplane && bluetooth.powered() {
                     bluetooth.set_powered(false);
@@ -166,15 +188,17 @@ impl Bars {
                 if bluetooth.shows() {
                     self.shell
                         .update_availability(|avail| avail.bluetooth = true);
+                } else if self.bluetooth_open() {
+                    self.menu_closed();
                 }
             }
             BluetoothEvent::Changed(objects) => {
-                bluetooth.objects = objects;
-                bluetooth.switched = None;
-                bluetooth.shown = bluetooth.read();
+                bluetooth.apply_objects(objects);
                 if bluetooth.shows() {
                     self.shell
                         .update_availability(|avail| avail.bluetooth = true);
+                } else if self.bluetooth_open() {
+                    self.menu_closed();
                 }
             }
             BluetoothEvent::Switch => bluetooth.set_powered(!bluetooth.powered()),
@@ -226,7 +250,8 @@ impl Bars {
         )
     }
 
-    pub(super) fn bluetooth_page(&self, style: &Style) -> View<Message> {
+    pub(super) fn bluetooth_page(&self, style: &Style, back: Option<Message>) -> View<Message> {
+        let compact = back.is_none();
         let shown = self.center.bluetooth.shown();
         let powered = shown.as_ref().is_some_and(|shown| shown.powered);
         let list = shown
@@ -243,11 +268,12 @@ impl Bars {
                     _ => device.name.clone(),
                 };
                 let icon = device.icon_name("bluetooth-active-symbolic");
-                choice(
+                choice_sized(
                     style,
                     Some(&icon),
                     &text,
                     device.connected,
+                    compact,
                     heard(BluetoothEvent::Device(device.path.clone())),
                 )
             })
@@ -259,15 +285,47 @@ impl Bars {
                     .on_press(heard(BluetoothEvent::Switch))
                     .align(Align::End, Align::Center),
             ),
-            Message::Center(Event::Back),
+            back,
             list,
         )
     }
 
-    pub(super) fn bluetooth_indicator(&self) -> Option<View<Message>> {
+    pub(in crate::bar) fn bluetooth_applet_view(
+        &self,
+        style: &Style,
+        surface: BarSurface,
+        spot: &Spot,
+    ) -> Option<View<Message>> {
+        if !self.shell.availability.get().bluetooth {
+            return None;
+        }
         let shown = self.center.bluetooth.shown()?;
-        (shown.powered && shown.connected().next().is_some())
-            .then(|| symbol("bluetooth-active-symbolic", ICON).align(Align::Center, Align::Center))
+        let icon = bluetooth_bar_icon(shown.powered, shown.connected().next().is_some());
+        let button = self
+            .button(
+                surface,
+                spot,
+                status_symbol(icon, !shown.powered),
+                ICON_SIDES,
+            )
+            .tooltip(tr!("bluetooth"));
+        Some(self.opening(spot, button, || {
+            self.status_card(
+                &spot.output,
+                STATUS_CARD_WIDTH,
+                self.bluetooth_page(style, None),
+            )
+        }))
+    }
+}
+
+fn bluetooth_bar_icon(powered: bool, connected: bool) -> &'static str {
+    if !powered {
+        "bluetooth-disabled-symbolic"
+    } else if connected {
+        "bluetooth-active-symbolic"
+    } else {
+        "bluetooth-symbolic"
     }
 }
 

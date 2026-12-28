@@ -1,25 +1,30 @@
 use meridian_locale::tr;
 use meridian_modem::{State, Technology};
-use meridian_services::nm::{Link, SIGNAL_ICONS};
+use meridian_services::nm::{AccessPoint, Link, SIGNAL_ICONS, UNAVAILABLE};
 use meridian_tailscale::Tailnet;
 use meridian_toolkit::{
     Align, Font, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetMotion, label, row,
     style::Style, switch, symbol,
 };
 
-use super::{MOBILE_TYPES, NetworkEvent, heard, link_shown, modem_shown, primary_icon};
+use super::{
+    MOBILE_TYPES, NetworkEvent, Snapshot, heard, link_shown, mobile, modem_shown, primary_icon,
+};
 use crate::{
     bar::{
-        Bars, Message,
-        applets::ICON,
+        Bars, Message, Spot,
+        applets::{BarSurface, ICON, ICON_SIDES, PROGRAM_SIDES, status_symbol},
         control_center::{
-            Center, Event,
+            Center,
             controls::{CARD_TILES, Switchable, switch_tile},
-            parts::{choice, heading, page},
+            parts::{choice, choice_sized, heading, page, section_heading},
+            view::STATUS_CARD_WIDTH,
         },
     },
     control_center::layout::Size,
 };
+
+const INDICATOR_SPACING: f32 = 6.0;
 
 const MOBILE_SIGNAL_ICONS: [&str; 5] = [
     "network-cellular-signal-none-symbolic",
@@ -37,10 +42,11 @@ impl Bars {
     pub(in crate::bar::control_center) fn network_view(&self, size: Size) -> View<Message> {
         let network = &self.center.network;
         let snapshot = &network.snapshot;
+        let wifi_on = network.effective_wifi_on();
         let link_shown = link_shown(snapshot);
         let subtitle = if let Some(link) = link_shown {
             link.status()
-        } else if !snapshot.wifi_on {
+        } else if !wifi_on {
             tr!("off")
         } else {
             network
@@ -56,7 +62,7 @@ impl Bars {
         };
         let icon = if let Some(link) = link_shown {
             link.icon()
-        } else if snapshot.wifi_on {
+        } else if wifi_on {
             "network-wireless-symbolic"
         } else {
             "network-wireless-disabled-symbolic"
@@ -69,7 +75,7 @@ impl Bars {
                 title: link_shown.map_or_else(|| tr!("wi-fi"), Link::title),
                 subtitle,
                 on: network.on(),
-                waiting: link_shown.map_or(snapshot.wifi_coming_up, Link::coming_up),
+                waiting: link_shown.map_or(wifi_on && snapshot.wifi_coming_up, Link::coming_up),
             },
             size,
             heard(NetworkEvent::Switch),
@@ -77,150 +83,121 @@ impl Bars {
         )
     }
 
-    pub(in crate::bar::control_center) fn network_page(&self, style: &Style) -> View<Message> {
+    pub(in crate::bar::control_center) fn network_page(
+        &self,
+        style: &Style,
+        back: Option<Message>,
+    ) -> View<Message> {
+        let compact = back.is_none();
         let network = &self.center.network;
-        let snapshot = &network.snapshot;
+        let has_non_mobile = network.shows(self.shell.availability.get().wifi);
+        let include_mobile = compact && network.mobile_shows();
+        let mobile_primary = include_mobile && !has_non_mobile;
         let mut list = Vec::new();
-        let (wired, mobile): (Vec<&Link>, Vec<&Link>) =
-            snapshot.links.iter().partition(|link| link.wired());
-        for (title, links) in [(tr!("wired"), wired), (tr!("mobile"), mobile)] {
-            if links.is_empty() {
-                continue;
-            }
-            list.push(heading(&title, None));
-            list.extend(links.into_iter().map(|link| {
-                let text = if link.on() {
-                    link.status()
-                } else {
-                    link.title()
-                };
-                choice(
-                    style,
-                    Some(link.icon()),
-                    &text,
-                    link.on(),
-                    heard(NetworkEvent::Link(link.path.clone())),
-                )
-            }));
+        link_choices(&network.snapshot, style, compact, &mut list);
+        if include_mobile {
+            self.mobile_section(style, !mobile_primary, compact, &mut list);
         }
-        self.vpn_choices(style, &mut list);
-        if snapshot.wifi_device.is_some() {
-            let switch = link_shown(snapshot).is_some().then(|| {
-                switch(snapshot.wifi_on)
-                    .tooltip(tr!("wi-fi"))
-                    .on_press(heard(NetworkEvent::WifiSwitch))
-                    .align(Align::End, Align::Center)
-            });
-            list.push(heading(&tr!("wi-fi"), switch));
-            if snapshot.wifi_on {
-                list.extend(snapshot.points.iter().map(|point| {
-                    choice(
-                        style,
-                        Some(SIGNAL_ICONS[point.bars]),
-                        &point.ssid,
-                        point.path == snapshot.active_point,
-                        heard(NetworkEvent::Join(point.path.clone())),
-                    )
-                }));
-            }
+        if !compact {
+            vpn_choices(&network.snapshot, style, &mut list);
         }
-        page(
-            &tr!("network"),
-            Some(
-                switch(network.on())
-                    .on_press(heard(NetworkEvent::Switch))
-                    .align(Align::End, Align::Center),
-            ),
-            Message::Center(Event::Back),
-            list,
-        )
-    }
-
-    fn vpn_choices(&self, style: &Style, list: &mut Vec<View<Message>>) {
-        let snapshot = &self.center.network.snapshot;
-        if !snapshot.vpns.is_empty() || snapshot.tailnet.is_some() {
-            list.push(heading(&tr!("vpn"), None));
-        }
-        list.extend(snapshot.vpns.iter().map(|vpn| {
-            choice(
-                style,
-                Some("network-vpn-symbolic"),
-                &vpn.name,
-                vpn.active.is_some(),
-                heard(NetworkEvent::Vpn(vpn.path.clone())),
-            )
-        }));
-        let Some(tailnet) = &snapshot.tailnet else {
-            return;
-        };
-        let running = tailnet.running();
-        list.push(choice(
+        wifi_choices(
+            &network.snapshot,
+            network.effective_wifi_on(),
             style,
-            Some("network-mesh-symbolic"),
-            "Tailscale",
-            running,
-            heard(NetworkEvent::Tailscale),
-        ));
-        if !running {
-            return;
-        }
-        let offered: Vec<_> = tailnet
-            .exit_nodes
-            .iter()
-            .filter(|node| node.online || tailnet.exit_node.as_ref() == Some(&node.id))
-            .collect();
-        if offered.is_empty() {
-            return;
-        }
-        list.push(heading(&tr!("exit-node"), None));
-        let choices = std::iter::once((None, tr!("none"))).chain(
-            offered
-                .iter()
-                .map(|node| (Some(node.id.clone()), node.name.clone())),
+            compact,
+            &mut list,
         );
-        list.extend(choices.map(|(id, name)| {
-            let chosen = tailnet.exit_node == id;
-            choice(
-                style,
-                None,
-                &name,
-                chosen,
-                heard(NetworkEvent::ExitNode(id)),
-            )
-        }));
+        let toggle = if mobile_primary {
+            switch(network.data_on())
+                .on_press(mobile::heard(mobile::MobileEvent::Switch))
+                .align(Align::End, Align::Center)
+        } else {
+            switch(network.on())
+                .on_press(heard(NetworkEvent::Switch))
+                .align(Align::End, Align::Center)
+        };
+        page(&tr!("network"), Some(toggle), back, list)
     }
 
-    pub(in crate::bar::control_center) fn network_indicators(&self) -> Vec<View<Message>> {
+    fn mobile_section(
+        &self,
+        style: &Style,
+        with_switch: bool,
+        compact: bool,
+        list: &mut Vec<View<Message>>,
+    ) {
+        let network = &self.center.network;
+        let toggle = with_switch.then(|| {
+            switch(network.data_on())
+                .tooltip(tr!("mobile-data"))
+                .on_press(mobile::heard(mobile::MobileEvent::Switch))
+                .align(Align::End, Align::Center)
+        });
+        list.push(section_heading(&tr!("mobile-data"), toggle, compact));
+        list.extend(self.mobile_choices(style, false, compact));
+    }
+
+    pub(in crate::bar) fn network_applet_view(
+        &self,
+        style: &Style,
+        surface: BarSurface,
+        spot: &Spot,
+    ) -> Option<View<Message>> {
+        let available = self.shell.availability.get();
+        let network = &self.center.network;
+        let has_non_mobile = network.shows(available.wifi);
+        let has_mobile = network.mobile_shows();
+        if !(has_non_mobile || has_mobile) {
+            return None;
+        }
+        let indicators = self.network_bar_indicators();
+        let sides = if indicators.len() > 1 {
+            PROGRAM_SIDES
+        } else {
+            ICON_SIDES
+        };
+        let button = self
+            .button(
+                surface,
+                spot,
+                row(indicators).spacing(INDICATOR_SPACING).into(),
+                sides,
+            )
+            .tooltip(tr!("network"));
+        Some(self.opening(spot, button, || {
+            let content = match standalone_network_popover(has_non_mobile, has_mobile) {
+                NetworkPopover::MobileOnly => self.mobile_page(style, None),
+                NetworkPopover::Network => self.network_page(style, None),
+            };
+            self.status_card(&spot.output, STATUS_CARD_WIDTH, content)
+        }))
+    }
+
+    fn network_bar_indicators(&self) -> Vec<View<Message>> {
         let network = &self.center.network;
         let snapshot = &network.snapshot;
-        let active = network.active_point();
-        let wifi_in_use = snapshot.primary == "802-11-wireless";
+        let wifi_on = network.effective_wifi_on();
         let mut indicators = Vec::new();
+        if self.center.airplane {
+            indicators.push(status_symbol("airplane-mode-symbolic", false));
+        }
         let modem = self.modem_indicator();
-        // A modem's own signal stands for the connection over it.
-        let primary = primary_icon(&snapshot.primary)
-            .filter(|_| modem.is_none() || !MOBILE_TYPES.contains(&snapshot.primary.as_str()));
-        let shown = primary.or_else(|| {
-            if let (true, Some(active)) = (wifi_in_use, active) {
-                Some(SIGNAL_ICONS[active.bars])
-            } else if snapshot.wifi_on && snapshot.wifi_device.is_some() {
-                Some("network-wireless-offline-symbolic")
-            } else if !snapshot.links.is_empty() {
-                Some("network-wired-disconnected-symbolic")
-            } else {
-                None
-            }
-        });
-        if let Some(shown) = shown {
-            let up = primary.is_some() || (wifi_in_use && active.is_some());
-            let coming_up = snapshot.wifi_coming_up || snapshot.links.iter().any(Link::coming_up);
-            indicators.push(
-                symbol(shown, ICON)
-                    .pulses(!up && coming_up)
-                    .align(Align::Center, Align::Center),
-            );
+        if let Some((shown, up)) = primary_bar_icon(
+            snapshot,
+            wifi_on,
+            network.active_point(),
+            modem.is_some(),
+            self.center.airplane,
+        ) {
+            let coming_up =
+                (wifi_on && snapshot.wifi_coming_up) || snapshot.links.iter().any(Link::coming_up);
+            indicators.push(status_symbol(shown, !up && !coming_up).pulses(!up && coming_up));
         }
         indicators.extend(modem);
+        if indicators.is_empty() && network.mobile_shows() {
+            indicators.push(status_symbol("network-cellular-disabled-symbolic", true));
+        }
         let through = if snapshot.tunnel_up {
             Some("network-vpn-symbolic")
         } else if snapshot.tailnet.as_ref().is_some_and(Tailnet::exiting) {
@@ -228,9 +205,7 @@ impl Bars {
         } else {
             None
         };
-        indicators.extend(
-            through.map(|through| symbol(through, ICON).align(Align::Center, Align::Center)),
-        );
+        indicators.extend(through.map(|through| status_symbol(through, false)));
         indicators
     }
 
@@ -262,4 +237,186 @@ impl Bars {
                 .into(),
         )
     }
+}
+
+#[cfg(test)]
+pub(super) fn network_page_sections(
+    snapshot: &Snapshot,
+    wifi_on: bool,
+    style: &Style,
+    in_control_center: bool,
+) -> Vec<View<Message>> {
+    let compact = !in_control_center;
+    let mut list = Vec::new();
+    link_choices(snapshot, style, compact, &mut list);
+    if in_control_center {
+        vpn_choices(snapshot, style, &mut list);
+    }
+    wifi_choices(snapshot, wifi_on, style, compact, &mut list);
+    list
+}
+
+fn link_choices(snapshot: &Snapshot, style: &Style, compact: bool, list: &mut Vec<View<Message>>) {
+    let (wired, mobile_links): (Vec<&Link>, Vec<&Link>) = snapshot
+        .links
+        .iter()
+        .filter(|link| !compact || !link.wired() || link.state > UNAVAILABLE)
+        .partition(|link| link.wired());
+    for (title, links) in [(tr!("wired"), wired), (tr!("mobile"), mobile_links)] {
+        if links.is_empty() {
+            continue;
+        }
+        list.push(section_heading(&title, None, compact));
+        list.extend(links.into_iter().map(|link| {
+            let text = if link.on() {
+                link.status()
+            } else {
+                link.title()
+            };
+            choice_sized(
+                style,
+                Some(link.icon()),
+                &text,
+                link.on(),
+                compact,
+                heard(NetworkEvent::Link(link.path.clone())),
+            )
+        }));
+    }
+}
+
+fn wifi_choices(
+    snapshot: &Snapshot,
+    wifi_on: bool,
+    style: &Style,
+    compact: bool,
+    list: &mut Vec<View<Message>>,
+) {
+    if snapshot.wifi_device.is_none() {
+        return;
+    }
+    let toggle = link_shown(snapshot).is_some().then(|| {
+        switch(wifi_on)
+            .tooltip(tr!("wi-fi"))
+            .on_press(heard(NetworkEvent::WifiSwitch))
+            .align(Align::End, Align::Center)
+    });
+    list.push(section_heading(&tr!("wi-fi"), toggle, compact));
+    if wifi_on {
+        list.extend(snapshot.points.iter().map(|point| {
+            choice_sized(
+                style,
+                Some(SIGNAL_ICONS[point.bars]),
+                &point.ssid,
+                point.path == snapshot.active_point,
+                compact,
+                heard(NetworkEvent::Join(point.path.clone())),
+            )
+        }));
+    }
+}
+
+fn vpn_choices(snapshot: &Snapshot, style: &Style, list: &mut Vec<View<Message>>) {
+    if !snapshot.vpns.is_empty() || snapshot.tailnet.is_some() {
+        list.push(heading(&tr!("vpn"), None));
+    }
+    list.extend(snapshot.vpns.iter().map(|vpn| {
+        choice(
+            style,
+            Some("network-vpn-symbolic"),
+            &vpn.name,
+            vpn.active.is_some(),
+            heard(NetworkEvent::Vpn(vpn.path.clone())),
+        )
+    }));
+    let Some(tailnet) = &snapshot.tailnet else {
+        return;
+    };
+    let running = tailnet.running();
+    list.push(choice(
+        style,
+        Some("network-mesh-symbolic"),
+        "Tailscale",
+        running,
+        heard(NetworkEvent::Tailscale),
+    ));
+    if !running {
+        return;
+    }
+    let offered: Vec<_> = tailnet
+        .exit_nodes
+        .iter()
+        .filter(|node| node.online || tailnet.exit_node.as_ref() == Some(&node.id))
+        .collect();
+    if offered.is_empty() {
+        return;
+    }
+    list.push(heading(&tr!("exit-node"), None));
+    let choices = std::iter::once((None, tr!("none"))).chain(
+        offered
+            .iter()
+            .map(|node| (Some(node.id.clone()), node.name.clone())),
+    );
+    list.extend(choices.map(|(id, name)| {
+        let chosen = tailnet.exit_node == id;
+        choice(
+            style,
+            None,
+            &name,
+            chosen,
+            heard(NetworkEvent::ExitNode(id)),
+        )
+    }));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NetworkPopover {
+    MobileOnly,
+    Network,
+}
+
+pub(super) fn standalone_network_popover(has_non_mobile: bool, has_mobile: bool) -> NetworkPopover {
+    if !has_non_mobile && has_mobile {
+        NetworkPopover::MobileOnly
+    } else {
+        NetworkPopover::Network
+    }
+}
+
+/// Resolves the primary connection icon and whether that connection is up.
+/// Wi-Fi takes priority whenever Wi-Fi is enabled and connected, even when
+/// Ethernet also holds `NetworkManager`'s primary route.
+pub(super) fn primary_bar_icon(
+    snapshot: &Snapshot,
+    wifi_on: bool,
+    active: Option<&AccessPoint>,
+    modem_shown: bool,
+    airplane: bool,
+) -> Option<(&'static str, bool)> {
+    if wifi_on && let Some(active) = active {
+        return Some((SIGNAL_ICONS[active.bars], true));
+    }
+    if let Some(icon) = primary_icon(&snapshot.primary)
+        .filter(|_| !modem_shown || !MOBILE_TYPES.contains(&snapshot.primary.as_str()))
+    {
+        return Some((icon, true));
+    }
+    if let Some(link) = snapshot.links.iter().find(|link| link.on()) {
+        return Some((link.icon(), true));
+    }
+    if airplane {
+        return None;
+    }
+    if snapshot.wifi_device.is_some() {
+        let icon = if wifi_on {
+            "network-wireless-offline-symbolic"
+        } else {
+            "network-wireless-disabled-symbolic"
+        };
+        return Some((icon, false));
+    }
+    if !snapshot.links.is_empty() {
+        return Some(("network-wired-disconnected-symbolic", false));
+    }
+    None
 }

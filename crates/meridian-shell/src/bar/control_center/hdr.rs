@@ -210,7 +210,7 @@ impl Bars {
                 )
             })
             .collect();
-        page(&tr!("hdr"), None, Message::Center(Event::Back), list)
+        page(&tr!("hdr"), None, Some(Message::Center(Event::Back)), list)
     }
 }
 

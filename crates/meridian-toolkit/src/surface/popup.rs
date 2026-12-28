@@ -1,6 +1,9 @@
 //! Popups placed against their parent.
 
-use std::sync::{Arc, PoisonError};
+use std::{
+    cell::Cell,
+    sync::{Arc, PoisonError},
+};
 
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, protocol::wl_seat::WlSeat};
 use wayland_protocols::xdg::shell::client::{
@@ -74,6 +77,7 @@ impl PopupSurface {
             xdg,
             painted,
             grab: grabbing,
+            reposition_token: Cell::new(0),
         }
     }
 
@@ -105,10 +109,22 @@ impl PopupSurface {
             .retain(|surface| surface.id() != id);
     }
 
-    pub(crate) fn reposition(&self, placement: Placement) {
+    pub(crate) fn reposition(&self, placement: Placement, wait_for_configure: bool) {
+        let token = self.reposition_token.get().wrapping_add(1).max(1);
+        self.reposition_token.set(token);
+        {
+            let mut told = self.painted.told();
+            if wait_for_configure || told.reposition_pending.is_some() {
+                told.reposition_pending = Some(token);
+            }
+        }
         let positioner = positioner(&self.painted.display, placement);
-        self.popup.reposition(&positioner, 0);
+        self.popup.reposition(&positioner, token);
         positioner.destroy();
+    }
+
+    pub(crate) fn awaiting_reposition(&self) -> bool {
+        self.painted.told().reposition_pending.is_some()
     }
 
     pub(crate) fn placed(&self) -> Option<Bounds> {
@@ -240,6 +256,10 @@ impl Dispatch<XdgPopup, Shared> for Heard {
     ) {
         let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
         match event {
+            xdg_popup::Event::Repositioned { token } => {
+                told.reposition_done = Some(token);
+                return;
+            }
             xdg_popup::Event::Configure {
                 x,
                 y,
@@ -249,6 +269,11 @@ impl Dispatch<XdgPopup, Shared> for Heard {
                 let side = |side: i32| u32::try_from(side).unwrap_or(0);
                 told.size = Some((side(width), side(height)));
                 told.placed = Some((x, y, width, height));
+                if told.reposition_pending.is_some()
+                    && told.reposition_pending == told.reposition_done
+                {
+                    told.reposition_pending = None;
+                }
             }
             xdg_popup::Event::PopupDone => told.closed = true,
             _ => return,

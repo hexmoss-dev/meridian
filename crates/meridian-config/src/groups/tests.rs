@@ -1,19 +1,28 @@
-use super::{LidClose, Panel, Power};
+use super::{EdgeStyle, LidClose, Panel, Power};
 use crate::{Device, read_table};
 
 #[test]
-fn panel_default_places_global_menu_in_start_lane() {
+fn panel_defaults_use_transparent_style_global_menu_and_split_status_layout() {
     let panel = Panel::default();
-    let default_layout = panel
-        .layouts
-        .get(Panel::EVERY_DISPLAY)
-        .expect("default layout for every display");
-    let start: Vec<&str> = default_layout
-        .iter()
-        .filter(|(lane, _)| lane == "start")
-        .map(|(_, applet)| applet.as_str())
-        .collect();
-    assert_eq!(start, ["search", "workspace-dots", "global-menu"]);
+    assert_eq!(panel.style, EdgeStyle::Transparent);
+    assert!(!panel.status_applets_placed);
+    assert_eq!(
+        panel.layouts,
+        Panel::laid_out(&[
+            ("start", "search"),
+            ("start", "workspace-dots"),
+            ("start", "global-menu"),
+            ("end", "privacy"),
+            ("end", "tray"),
+            ("end", "keyboard-layout"),
+            ("end", "network"),
+            ("end", "bluetooth"),
+            ("end", "volume"),
+            ("end", "battery"),
+            ("end", "control-center"),
+            ("end", "clock"),
+        ])
+    );
 }
 
 #[test]

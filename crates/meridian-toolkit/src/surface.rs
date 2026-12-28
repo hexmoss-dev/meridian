@@ -402,6 +402,8 @@ pub(crate) struct Told {
     occluded: Option<meridian_canvas::Rect>,
     occluded_dirty: bool,
     placed: Option<Bounds>,
+    reposition_pending: Option<u32>,
+    reposition_done: Option<u32>,
     /// Its role's state was set since it last committed.
     pub(crate) uncommitted: bool,
     pub(crate) entered: Vec<WlOutput>,
@@ -903,6 +905,7 @@ pub(crate) struct PopupSurface {
     xdg: XdgSurface,
     painted: Painted,
     grab: Option<(wayland_client::protocol::wl_seat::WlSeat, u32)>,
+    reposition_token: Cell<u32>,
 }
 
 showing!(PopupSurface, xdg);

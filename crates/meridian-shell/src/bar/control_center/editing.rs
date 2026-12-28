@@ -298,7 +298,7 @@ impl Bars {
         page(
             &tr!("add-controls"),
             None,
-            Message::Center(Event::Back),
+            Some(Message::Center(Event::Back)),
             left_out,
         )
     }

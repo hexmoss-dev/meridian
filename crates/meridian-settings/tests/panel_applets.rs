@@ -1348,7 +1348,7 @@ fn dragging_one_on_a_scrolled_page() {
     wait_until("Search to go before the tray", || {
         in_a_row(
             &layout(&settings),
-            &[("center", "privacy"), ("end", "search"), ("end", "tray")],
+            &[("end", "privacy"), ("end", "search"), ("end", "tray")],
         )
     });
 }
@@ -1386,7 +1386,7 @@ fn dragging_one_to_another_lane() {
     wait_until("Search to go before the tray", || {
         in_a_row(
             &layout(&settings),
-            &[("center", "privacy"), ("end", "search"), ("end", "tray")],
+            &[("end", "privacy"), ("end", "search"), ("end", "tray")],
         )
     });
 }

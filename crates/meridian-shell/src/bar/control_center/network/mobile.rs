@@ -24,9 +24,9 @@ use crate::{
     bar::{
         Bars, Message,
         control_center::{
-            Event, Page,
+            Page,
             controls::{Switchable, switch_tile},
-            parts::{choice, heading, page},
+            parts::{choice_sized, page, section_heading},
         },
     },
     control_center::layout::Size,
@@ -46,7 +46,7 @@ pub(in crate::bar) enum MobileEvent {
     Open,
 }
 
-fn heard(heard: MobileEvent) -> Message {
+pub(super) fn heard(heard: MobileEvent) -> Message {
     super::heard(super::NetworkEvent::Mobile(heard))
 }
 
@@ -174,7 +174,7 @@ impl Network {
             .map(|mobile| &mobile.modem)
     }
 
-    fn data_connection(&self) -> Option<&Gsm> {
+    pub(super) fn data_connection(&self) -> Option<&Gsm> {
         let sim = self.tile_modem()?.sim.as_ref();
         Gsm::for_sim(&self.snapshot.gsm, sim.map(|sim| sim.iccid.as_str()))
     }
@@ -184,11 +184,13 @@ impl Network {
         (self.snapshot.modem_links.iter()).find(|link| link.udi == modem.path)
     }
 
-    fn data_on(&self) -> bool {
-        self.data_switched.map_or_else(
-            || self.data_connection().is_some_and(Gsm::comes_up),
-            |(_, on)| on,
-        )
+    pub(super) fn raw_data_on(&self) -> bool {
+        self.data_connection().is_some_and(Gsm::comes_up)
+    }
+
+    pub(super) fn data_on(&self) -> bool {
+        self.data_switched
+            .map_or_else(|| self.raw_data_on(), |(_, on)| on)
     }
 
     fn set_data_on(&mut self, on: bool) {
@@ -332,33 +334,55 @@ impl Bars {
         )
     }
 
-    pub(in crate::bar::control_center) fn mobile_page(&self, style: &Style) -> View<Message> {
+    pub(super) fn mobile_choices(
+        &self,
+        style: &Style,
+        include_status: bool,
+        compact: bool,
+    ) -> Vec<View<Message>> {
         let network = &self.center.network;
-        let mut list: Vec<View<Message>> = (network.tile_modem())
-            .map(|modem| heading(&status(modem, true), None))
-            .into_iter()
-            .collect();
+        let mut list: Vec<View<Message>> = if include_status {
+            network
+                .tile_modem()
+                .map(|modem| section_heading(&status(modem, true), None, compact))
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
         if network
             .tile_modem()
             .is_some_and(|modem| modem.state == State::Locked)
         {
-            list.push(choice(
+            list.push(choice_sized(
                 style,
                 Some("system-lock-screen-symbolic"),
                 &tr!("unlock-sim-2"),
                 false,
+                compact,
                 heard(MobileEvent::Unlock),
             ));
         }
         list.extend(network.data_connection().map(|gsm| {
-            choice(
+            choice_sized(
                 style,
                 None,
                 &tr!("data-while-roaming"),
                 gsm.roams(),
+                compact,
                 heard(MobileEvent::Roaming),
             )
         }));
+        list
+    }
+
+    pub(in crate::bar::control_center) fn mobile_page(
+        &self,
+        style: &Style,
+        back: Option<Message>,
+    ) -> View<Message> {
+        let compact = back.is_none();
+        let network = &self.center.network;
         page(
             &tr!("mobile-data"),
             Some(
@@ -366,8 +390,8 @@ impl Bars {
                     .on_press(heard(MobileEvent::Switch))
                     .align(Align::End, Align::Center),
             ),
-            Message::Center(Event::Back),
-            list,
+            back,
+            self.mobile_choices(style, true, compact),
         )
     }
 }

@@ -341,3 +341,77 @@ fn applet_card_and_control_center_tiles_use_frosted_plate_with_inset_separation(
         }
     }
 }
+
+struct PopoverProbe(bool);
+
+impl meridian_toolkit::surface::Component for PopoverProbe {
+    type Message = Message;
+
+    fn update(&mut self, _: Message) {}
+
+    fn view(
+        &self,
+        cx: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<Message>> {
+        use meridian_toolkit::{
+            Widget, WidgetLayout,
+            surface::{WindowOptions, window},
+        };
+
+        let back = (!self.0).then_some(Message::Center(Event::Back));
+        let row = parts::choice_sized(
+            cx.style(),
+            Some("network-wireless-symbolic"),
+            "Home",
+            true,
+            self.0,
+            Message::Center(Event::Back),
+        )
+        .key("row");
+        let content = parts::page("Network", None, back, vec![row])
+            .min_size(view::STATUS_CARD_WIDTH, 0.0)
+            .max_width(view::STATUS_CARD_WIDTH);
+        let card = meridian_toolkit::menu_card(content)
+            .align(
+                meridian_toolkit::Align::Start,
+                meridian_toolkit::Align::Start,
+            )
+            .key("card");
+        vec![window("popover-probe", WindowOptions::new(), card)]
+    }
+}
+
+#[test]
+fn status_card_width_and_compact_popover_density_match_menu_card() {
+    use meridian_toolkit::testing::Driver;
+
+    assert_eq!(view::STATUS_CARD_WIDTH, 268.0);
+    assert_eq!(view::BATTERY_CARD_WIDTH, 240.0);
+    assert_eq!(view::status_card_width(None, 268.0), 268.0);
+    assert_eq!(view::status_card_width(Some(1280.0), 268.0), 268.0);
+    assert_eq!(
+        view::status_card_width(Some(240.0), 268.0),
+        240.0 - CARD_MARGIN.left - CARD_MARGIN.right - 2.0 * meridian_toolkit::MENU_PADDING
+    );
+
+    let compact = Driver::with_size(400.0, 400.0, |_| PopoverProbe(true));
+    let full = Driver::with_size(400.0, 400.0, |_| PopoverProbe(false));
+    let compact_row = compact
+        .drawn_background_of_key("row")
+        .expect("compact choice background");
+    let full_row = full
+        .drawn_background_of_key("row")
+        .expect("full choice background");
+    assert!((compact_row.rect.height - 30.0).abs() < 0.5);
+    assert!((full_row.rect.height - 38.0).abs() < 0.5);
+    let card_bg = compact
+        .drawn_background_of_key("card")
+        .expect("menu card background");
+    assert!((card_bg.rect.width - (268.0 + 2.0 * meridian_toolkit::MENU_PADDING)).abs() < 0.5);
+    let expected_compact_radius = 15.0 / meridian_toolkit::style::CONTINUOUS;
+    assert!(
+        (compact_row.radii[0] - expected_compact_radius).abs() < 0.1,
+        "compact radius {} != expected {expected_compact_radius}",
+        compact_row.radii[0]
+    );
+}

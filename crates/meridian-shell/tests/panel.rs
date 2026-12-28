@@ -604,11 +604,11 @@ fn floating_it_takes_room_down_to_its_islands() {
             .light(),
     );
     let top = panel.usable_top();
-    let middle = panel.session.compositor().outputs()[0].width / 2;
+    let end = panel.session.compositor().outputs()[0].width - 40;
     let image = panel.screenshot();
-    // The clock's island reaches down to the room left for windows, with
+    // The end island reaches down to the room left for windows, with
     // the wallpaper below.
-    let (island, below) = (image.pixel(middle, top - 2), image.pixel(middle, top + 6));
+    let (island, below) = (image.pixel(end, top - 2), image.pixel(end, top + 6));
     let light = |pixel: [u8; 3]| pixel.iter().map(|&channel| i32::from(channel)).sum::<i32>();
     assert!(
         light(island) > light(below) + 30,
@@ -2093,7 +2093,7 @@ fn the_end_of_the_bar_stays_as_what_is_before_it_grows() {
     let compositor = panel.session.compositor();
     let width = compositor.outputs()[0].width;
     let row = |image: &Image, from: i32, to: i32| -> Vec<[u8; 3]> {
-        (from..to).map(|x| image.pixel(x, 16)).collect()
+        (from..to).map(|x| image.pixel(x, 13)).collect()
     };
     wait_until("the bar to rest", || {
         let image = panel.screenshot();
@@ -2101,20 +2101,20 @@ fn the_end_of_the_bar_stays_as_what_is_before_it_grows() {
         row(&image, 0, width) == row(&panel.screenshot(), 0, width)
     });
     let before = panel.screenshot();
-    let end = row(&before, width - 50, width);
+    let end = row(&before, width - 30, width);
     // On its way past, the clock may show over them, but they stay.
     let icon: Vec<usize> = (0..end.len()).filter(|&x| end[x][0] > 200).collect();
     assert!(!icon.is_empty(), "no icon there");
     widen_clock(&panel);
     for _ in 0..30 {
-        let shown = row(&panel.screenshot(), width - 50, width);
+        let shown = row(&panel.screenshot(), width - 30, width);
         assert!(
             icon.iter().all(|&x| shown[x][0] > 200),
             "it moved: {shown:?}"
         );
     }
     wait_until("the clock wider", || {
-        row(&panel.screenshot(), 0, width - 50) != row(&before, 0, width - 50)
+        row(&panel.screenshot(), 0, width - 30) != row(&before, 0, width - 30)
     });
 }
 
@@ -2145,26 +2145,31 @@ fn the_notification_center_hangs_under_the_clock_as_far_down_as_the_control_cent
     let panel = Panel::start();
     let compositor = panel.session.compositor();
     let width = compositor.outputs()[0].width;
-    let (clock, control_center) = ((width / 2, 16), (width - 30, 16));
-    // Clear of the Control Center's rounded corners.
+    let (clock, control_center) = ((width - 30, 16), (width - 80, 16));
+    // Clear of the card's rounded corners.
     let under = width - 120;
+    let card_bottom = |top: i32| {
+        let (left, _) = panel.card_ends(top + 60);
+        let image = panel.screenshot();
+        (top + 60..i32::try_from(image.height).expect("a height"))
+            .find(|&y| !Panel::on_card(&image, left + 8, y))
+            .expect("the card to end")
+    };
     compositor.click(control_center.0, control_center.1);
     wait_until("the Control Center to open", || {
         panel.card_top(under).is_some()
     });
     compositor.settle();
-    let top = panel.card_top(under);
+    let top = panel.card_top(under).expect("a top");
+    let center_ends = panel.card_ends(top + 60);
+    let center_bottom = card_bottom(top);
     compositor.click(clock.0, clock.1);
     wait_until("Notification Center to open in its place", || {
-        panel.menu_top(clock.0).is_some() && panel.menu_top(under).is_none()
+        panel.card_top(under) == Some(top) && card_bottom(top) != center_bottom
     });
     compositor.settle();
-    assert_eq!(panel.card_top(clock.0), top);
-    let (left, right) = panel.card_ends(top.expect("a top") + 60);
-    assert!(
-        (left + right - width).abs() <= 2,
-        "the calendar runs from {left} to {right}"
-    );
+    assert_eq!(panel.card_top(under), Some(top));
+    assert_eq!(panel.card_ends(top + 60), center_ends);
 }
 
 #[test]
@@ -2172,25 +2177,40 @@ fn a_click_on_another_menu_of_the_bar_opens_it_and_on_the_same_only_closes() {
     let panel = Panel::start();
     let compositor = panel.session.compositor();
     let width = compositor.outputs()[0].width;
-    let (clock, control_center) = ((width / 2, 16), (width - 30, 16));
-    let calendar_open = || panel.menu_top(clock.0).is_some();
-    let control_center_open = || panel.menu_top(width - 120).is_some();
+    let (clock, control_center) = ((width - 30, 16), (width - 80, 16));
+    let under = width - 120;
+    let card_bottom = || {
+        let top = panel.menu_top(under)?;
+        let (left, _) = panel.card_ends(top + 60);
+        let image = panel.screenshot();
+        (top + 60..i32::try_from(image.height).expect("a height"))
+            .find(|&y| !Panel::on_card(&image, left + 8, y))
+    };
     compositor.click(clock.0, clock.1);
-    wait_until("Notification Center to open", calendar_open);
+    let mut center_end = None;
+    wait_until("Notification Center to open", || {
+        center_end = card_bottom();
+        center_end.is_some()
+    });
     compositor.settle();
+    let center_end = center_end.expect("Notification Center's bottom");
     compositor.click(control_center.0, control_center.1);
     wait_until("the Control Center to open in its place", || {
-        control_center_open() && !calendar_open()
+        card_bottom().is_some_and(|bottom| bottom != center_end)
     });
     compositor.settle();
     compositor.click(control_center.0, control_center.1);
-    wait_until("the Control Center to close", || !control_center_open());
+    wait_until("the Control Center to close", || {
+        panel.menu_top(under).is_none()
+    });
     std::thread::sleep(std::time::Duration::from_millis(300));
     compositor.settle();
-    assert!(!control_center_open(), "opened again");
+    assert!(panel.menu_top(under).is_none(), "opened again");
 
     compositor.click(clock.0, clock.1);
-    wait_until("Notification Center to open", calendar_open);
+    wait_until("Notification Center to open", || {
+        panel.menu_top(under).is_some()
+    });
     compositor.settle();
     compositor.click(20, panel.usable_top() / 2);
     wait_until("the magnifier to open Search", || search_shown(&panel));
@@ -2223,7 +2243,8 @@ fn a_finger_off_the_bar_s_menus_closes_them() {
     let compositor = panel.session.compositor();
     compositor.fake(Fake::Touchscreen(true));
     let width = compositor.outputs()[0].width;
-    let clock = (width / 2, 16);
+    let clock = (width - 30, 16);
+    let under = width - 120;
     let window = Window::open(compositor, "other");
     let other = compositor.wait_window("other");
     compositor.move_window(other.id, 100, panel.usable_top() + 300);
@@ -2231,13 +2252,13 @@ fn a_finger_off_the_bar_s_menus_closes_them() {
     for (x, y) in [(width - 100, 700), (200, panel.usable_top() + 400)] {
         compositor.tap_touch(clock.0, clock.1);
         wait_until("Notification Center to open", || {
-            panel.menu_top(clock.0).is_some()
+            panel.menu_top(under).is_some()
         });
         compositor.settle();
         compositor.tap_touch(x, y);
         wait_until(
             &format!("Notification Center to close for a finger at {x}, {y}"),
-            || panel.menu_top(clock.0).is_none(),
+            || panel.menu_top(under).is_none(),
         );
     }
     assert!(
@@ -2356,16 +2377,17 @@ fn the_notification_center_fades_out_as_it_closes() {
     let panel = Panel::start_animated(0.25);
     let compositor = panel.session.compositor();
     let width = compositor.outputs()[0].width;
-    let clock = (width / 2, 16);
-    let backdrop = panel.screenshot().pixel(clock.0, 500);
+    let clock = (width - 30, 16);
+    let under = width - 120;
+    let backdrop = panel.screenshot().pixel(under, 500);
     compositor.click(clock.0, clock.1);
     wait_until("Notification Center to open", || {
-        panel.card_top(clock.0).is_some()
+        panel.card_top(under).is_some()
     });
     // Past the way in.
     std::thread::sleep(std::time::Duration::from_millis(1600));
     compositor.settle();
-    let inside = (clock.0, panel.card_top(clock.0).expect("a card") + 8);
+    let inside = (under, panel.card_top(under).expect("a card") + 8);
     let card = panel.screenshot().pixel(inside.0, inside.1);
     compositor.click(100, 500);
     let far = |pixel: [u8; 3], from: [u8; 3]| {
@@ -2654,11 +2676,12 @@ fn the_bar_is_as_tall_as_set_and_its_buttons_with_it() {
     wait_until("the bar 56 high", || panel.usable_top() == 56);
     let compositor = panel.session.compositor();
     let width = compositor.outputs()[0].width;
-    let clock = (width / 2, 50);
-    assert_eq!(panel.menu_top(clock.0), None);
+    let clock = (width - 30, 50);
+    let under = width - 120;
+    assert_eq!(panel.menu_top(under), None);
     compositor.click(clock.0, clock.1);
     wait_until("Notification Center open", || {
-        panel.menu_top(clock.0).is_some()
+        panel.menu_top(under).is_some()
     });
 }
 
@@ -2904,12 +2927,12 @@ fn an_icon_hidden_stays_hidden_when_its_app_calls_it_another_way_next_time() {
     assert!(panel.red_icon(bar).is_none());
 }
 
-const KEYBOARD_LAYOUT: (i32, i32) = (891, 16);
-const RUSSIAN: (i32, i32) = (875, 93);
+const KEYBOARD_LAYOUT: (i32, i32) = (842, 16);
+const RUSSIAN: (i32, i32) = (826, 93);
 
 fn layout_name(panel: &Panel) -> Vec<(i32, i32)> {
     let image = panel.screenshot();
-    (878..905)
+    (826..856)
         .flat_map(|x| (8..25).map(move |y| (x, y)))
         .filter(|&(x, y)| image.pixel(x, y)[0] > 0x80)
         .collect()
@@ -2956,7 +2979,7 @@ fn the_layout_menu_reads_at_the_size_of_other_menus() {
     let inked = || {
         let image = panel.screenshot();
         (55..100)
-            .filter(|&y| (841..922).any(|x| image.pixel(x, y)[0] > 0xC0))
+            .filter(|&y| (780..880).any(|x| image.pixel(x, y)[0] > 0xC0))
             .count()
     };
     wait_until("the menu open", || inked() > 0);
@@ -2974,7 +2997,7 @@ fn the_layout_s_name_is_in_the_middle_of_its_button() {
     let image = panel.screenshot();
     // The name inks light; the button lit under the pointer, dim.
     let (mut name, mut button) = (Vec::new(), Vec::new());
-    for x in 860..920 {
+    for x in 818..862 {
         for y in 0..32 {
             match image.pixel(x, y)[0] {
                 0x81.. => name.push((x, y)),
@@ -3091,8 +3114,8 @@ fn privacy(panel: &Panel) -> Service {
 
 fn warning_columns(panel: &Panel) -> Vec<i32> {
     let image = panel.screenshot();
-    let middle = i32::try_from(image.width).expect("a width") / 2;
-    (middle..middle + 160)
+    let width = i32::try_from(image.width).expect("a width");
+    (width - 240..width - 92)
         .filter(|&x| {
             let [r, g, b] = image.pixel(x, 16);
             r > 0xB0 && g > 0x70 && g < r && b < 0x40
