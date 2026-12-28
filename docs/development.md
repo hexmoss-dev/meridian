@@ -284,6 +284,7 @@ crate around them makes their client and server code:
 
 | Protocol | For |
 | --- | --- |
+| `meridian_app_menu_v1` | Structured app menu bars exported by windows and hosted by the panel |
 | `meridian_canvas_v1` | Surfaces drawn by the compositor from a tree of nodes (rectangles, glass, shadows, text, icons, images and paths) |
 | `meridian_frames_v1` | Frames of a memory or virtual display delivered as they are drawn for encoding |
 | `meridian_haptics_v1` | Tactile feedback on the device's vibration motor for the shell, on-screen keyboard and Settings |

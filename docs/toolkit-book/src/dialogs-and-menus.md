@@ -39,7 +39,38 @@ Because `SettingsDialog` implements `Widget`, you can attach `.key(...)` or `.wh
 ```
 
 - `MenuItem::shortcut` renders a dimmed accelerator hint at the trailing end of the item (such as `"<Control>r"`). Wire the actual shortcut on `Body::shortcut` or `Body::shortcut_in`.
+- `MenuItem::radio` renders an exclusive radio selection indicator (`Role::MenuItemRadio`), `MenuItem::mnemonic` sets a menu access key, and `MenuItem::icon` adds a leading symbolic icon.
 - `MenuItem::map` translates a reusable sub-component's menu items into the parent's message type, including any nested submenus and icon strips.
+
+### Menu bars and the global menu
+
+Attach top-level menus to a window with `Body::menu_bar`, passing `TopMenu` values (`TopMenu::new(label, sections)` with optional `.mnemonic(char)`):
+
+```rust,ignore
+Body::page(page)
+    .app_menu_preferences(
+        MenuItem::new("Preferences", Msg::OpenPreferences).shortcut("<Control>comma"),
+    )
+    .menu_bar([
+        TopMenu::new("File", [[
+            MenuItem::new("Save", Msg::Save)
+                .shortcut("<Control>s")
+                .mnemonic('S'),
+        ]])
+        .mnemonic('F'),
+        TopMenu::new("View", [[
+            MenuItem::new("Compact", Msg::Density(Density::Compact))
+                .radio(self.density == Density::Compact),
+            MenuItem::new("Regular", Msg::Density(Density::Regular))
+                .radio(self.density == Density::Regular),
+        ]])
+        .mnemonic('V'),
+    ])
+```
+
+When `Body::menu_bar` is set, `AppWindow` synthesizes the leading App menu automatically in standard order: `About <App>`, `Preferences` (when `Body::app_menu_preferences` is attached), `Keyboard Shortcuts`, any extra items from `Body::app_menu_section`, and `Quit`.
+
+When the display showing the window hosts the panel's Global Menu applet, the toolkit exports the menu bar over `meridian_app_menu_v1`, routes activations back into `App::update` while suppressing them during open modal sheets, and delegates unhandled `F10` and `Alt+<mnemonic>` keys to the panel. When no global menu host is active on that display, or when the app runs standalone under another compositor, `Body::menu_bar` collapses into submenus inside the window's toolbar menu (`⋯`) without shifting toolbar layout. Apps that use `Body::menu` or `Page::menu` without `Body::menu_bar` keep their existing `⋯` menu unchanged.
 
 ## Banners
 
