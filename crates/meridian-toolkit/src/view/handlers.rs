@@ -262,6 +262,29 @@ pub(crate) struct DirectHandlers {
     pub(crate) ime: Option<DirectIme>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MenuSwitch {
+    #[default]
+    None,
+    OnClick,
+    OnHover,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuTrigger {
+    Hover,
+    Click,
+}
+
+impl MenuSwitch {
+    pub(crate) const fn matches(self, trigger: MenuTrigger) -> bool {
+        match (self, trigger) {
+            (Self::None, _) | (Self::OnClick, MenuTrigger::Hover) => false,
+            (Self::OnClick, MenuTrigger::Click) | (Self::OnHover, _) => true,
+        }
+    }
+}
+
 pub(crate) struct Handlers<M> {
     pub(crate) press: Option<M>,
     pub(crate) finger_press: Option<M>,
@@ -333,7 +356,7 @@ pub(crate) struct Handlers<M> {
     pub(crate) whole_window: bool,
     pub(crate) inert: bool,
     pub(crate) tooltip: Option<String>,
-    pub(crate) opens_menu: bool,
+    pub(crate) opens_menu: MenuSwitch,
     pub(crate) menu_open: Option<M>,
     pub(crate) opens_popover: bool,
     pub(crate) keeps_popover: bool,
@@ -427,7 +450,7 @@ impl<M> Default for Handlers<M> {
             whole_window: false,
             inert: false,
             tooltip: None,
-            opens_menu: false,
+            opens_menu: MenuSwitch::None,
             menu_open: None,
             opens_popover: false,
             keeps_popover: false,

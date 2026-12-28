@@ -16,39 +16,22 @@ impl Bars {
     }
 
     pub(super) fn place(&mut self) {
-        let mut placed_single_display: Vec<&'static str> = Vec::new();
-        let mut placed = HashMap::new();
-        for output in &self.outputs {
-            let layout = meridian_applets::layout(&Self::panel(), &output.name);
-            let mut shown: Vec<Placement> = Vec::new();
-            for placement in layout {
-                let built_in = BuiltIn::find(placement.kind());
-                let wanted = match built_in {
-                    Some(built_in) => {
-                        (!built_in.single_display()
-                            || !placed_single_display.contains(&built_in.id))
-                            && (!built_in.once
-                                || !shown.iter().any(|other| other.kind() == built_in.id))
-                    }
-                    None => self.program(placement.kind()).is_some(),
-                };
-                if !wanted
-                    || shown
-                        .iter()
-                        .any(|other| other.instance == placement.instance)
-                {
-                    continue;
-                }
-                if let Some(built_in) = built_in
-                    && built_in.single_display()
-                {
-                    placed_single_display.push(built_in.id);
-                }
-                shown.push(placement);
-            }
-            placed.insert(output.name.clone(), shown);
-        }
-        self.placed = placed;
+        let output_names: Vec<&str> = self
+            .outputs
+            .iter()
+            .map(|output| output.name.as_str())
+            .collect();
+        let next = place_outputs(&output_names, &Self::panel(), |kind| {
+            self.program(kind).is_some()
+        });
+        let previous = std::mem::replace(&mut self.placed, next);
+        let open_lane_changed = sync_lane_overflow(
+            &previous,
+            &self.placed,
+            &mut self.left_out,
+            &mut self.lane_revisions,
+            self.open.as_ref(),
+        );
         let bars = self
             .outputs
             .iter()
@@ -70,7 +53,7 @@ impl Bars {
         let menu_outputs = super::applets::global_menu::outputs_with_global_menu(&self.placed);
         self.shell.wayland.sync_app_menu_outputs(&menu_outputs);
         self.tell_visible();
-        if self.open.as_ref().is_some_and(|open| !self.places(open)) {
+        if open_lane_changed || self.open.as_ref().is_some_and(|open| !self.places(open)) {
             self.menu_closed();
         }
         if self.global_menu.open.as_ref().is_some_and(|open| {
@@ -96,12 +79,7 @@ impl Bars {
     }
 
     fn places(&self, spot: &Spot) -> bool {
-        self.placed.get(&spot.output).is_some_and(|placed| {
-            placed.iter().any(|placement| {
-                placement.instance == spot.instance
-                    || Spot::more(&spot.output, placement.lane) == *spot
-            })
-        })
+        spot_is_placed(&self.placed, &self.left_out, spot)
     }
 
     pub(super) fn left_out(&mut self, output: &str, lane: Lane, run: usize, left: Vec<String>) {
@@ -216,6 +194,8 @@ impl Bars {
             .retain(|name, _| live.iter().any(|shown| *shown == name));
         self.shades
             .retain(|name, _| live.iter().any(|shown| *shown == name));
+        self.lane_revisions
+            .retain(|(name, _), _| live.iter().any(|shown| *shown == name));
         retain_output_maps(
             &live,
             &mut self.covered,
@@ -280,6 +260,95 @@ impl Bars {
         changed
     }
 }
+pub(super) fn place_outputs(
+    outputs: &[&str],
+    panel: &meridian_config::groups::Panel,
+    has_program: impl Fn(&str) -> bool,
+) -> HashMap<String, Vec<Placement>> {
+    let mut placed = HashMap::new();
+    for &output in outputs {
+        let mut placed_once: Vec<String> = Vec::new();
+        let layout = meridian_applets::layout(panel, output);
+        let mut shown: Vec<Placement> = Vec::new();
+        for placement in layout {
+            let once = BuiltIn::find(placement.kind()).map(|built_in| built_in.once);
+            let wanted = match once {
+                Some(once) => !once || !placed_once.iter().any(|kind| kind == placement.kind()),
+                None => has_program(placement.kind()),
+            };
+            if !wanted
+                || shown
+                    .iter()
+                    .any(|other| other.instance == placement.instance)
+            {
+                continue;
+            }
+            if once == Some(true) {
+                placed_once.push(placement.kind().to_owned());
+            }
+            shown.push(placement);
+        }
+        placed.insert(output.to_owned(), shown);
+    }
+    placed
+}
+
+pub(super) fn spot_is_placed(
+    placed: &HashMap<String, Vec<Placement>>,
+    left_out: &HashMap<(String, Lane, usize), Vec<String>>,
+    spot: &Spot,
+) -> bool {
+    placed.get(&spot.output).is_some_and(|placed| {
+        placed.iter().any(|placement| {
+            placement.instance == spot.instance
+                || (Spot::more(&spot.output, placement.lane) == *spot
+                    && left_out
+                        .keys()
+                        .any(|(of, of_lane, _)| of == &spot.output && *of_lane == placement.lane))
+        })
+    })
+}
+
+pub(super) fn sync_lane_overflow(
+    previous: &HashMap<String, Vec<Placement>>,
+    current: &HashMap<String, Vec<Placement>>,
+    left_out: &mut HashMap<(String, Lane, usize), Vec<String>>,
+    revisions: &mut HashMap<(String, Lane), u64>,
+    open: Option<&Spot>,
+) -> bool {
+    let mut open_changed = false;
+    let outputs: HashSet<&str> = previous
+        .keys()
+        .chain(current.keys())
+        .map(String::as_str)
+        .collect();
+    for output in outputs {
+        let old = previous.get(output).map_or(&[][..], Vec::as_slice);
+        let new = current.get(output).map_or(&[][..], Vec::as_slice);
+        for lane in Lane::ALL {
+            let old_lane: Vec<&Placement> = old.iter().filter(|p| p.lane == lane).collect();
+            let new_lane: Vec<&Placement> = new.iter().filter(|p| p.lane == lane).collect();
+            if old_lane == new_lane {
+                continue;
+            }
+            left_out.retain(|(of, of_lane, _), _| of != output || *of_lane != lane);
+            if new_lane.is_empty() {
+                revisions.remove(&(output.to_owned(), lane));
+            } else {
+                *revisions.entry((output.to_owned(), lane)).or_insert(0) += 1;
+            }
+            if open.is_some_and(|spot| {
+                spot.output == output
+                    && (Spot::more(output, lane) == *spot
+                        || old_lane.iter().any(|p| p.instance == spot.instance))
+            }) {
+                open_changed = true;
+            }
+        }
+    }
+    open_changed
+}
+
 pub(super) fn retain_output_maps(
     live: &[&str],
     covered: &mut HashSet<String>,

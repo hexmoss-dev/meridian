@@ -847,7 +847,9 @@ fn search_shown(panel: &Panel) -> bool {
     let image = panel.screenshot();
     let width = i32::try_from(image.width).expect("a width");
     let height = i32::try_from(image.height).expect("a height");
-    (panel.usable_top()..height / 2).any(|y| Panel::on_card(&image, width / 2 + 200, y))
+    (panel.usable_top()..height / 2).any(|y| {
+        Panel::on_card(&image, width / 2 - 200, y) && Panel::on_card(&image, width / 2 + 200, y)
+    })
 }
 
 #[test]
@@ -2214,6 +2216,38 @@ fn a_click_on_another_menu_of_the_bar_opens_it_and_on_the_same_only_closes() {
     compositor.settle();
     compositor.click(20, panel.usable_top() / 2);
     wait_until("the magnifier to open Search", || search_shown(&panel));
+}
+
+#[test]
+fn hovering_search_while_a_bar_menu_is_open_leaves_the_menu_open() {
+    let panel = Panel::start();
+    let compositor = panel.session.compositor();
+    let width = compositor.outputs()[0].width;
+    let clock = (width - 30, 16);
+    let under = width - 120;
+    let magnifier = (20, panel.usable_top() / 2);
+    let menu_open = || panel.menu_top(under).is_some();
+
+    compositor.click(clock.0, clock.1);
+    wait_until("Notification Center to open", menu_open);
+    compositor.settle();
+
+    compositor.move_pointer(magnifier.0, magnifier.1);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    compositor.settle();
+    assert!(
+        !search_shown(&panel),
+        "hovering the Search button while a bar menu is open must not open Search"
+    );
+    assert!(
+        menu_open(),
+        "hovering the Search button must leave the open bar menu open"
+    );
+
+    compositor.click(magnifier.0, magnifier.1);
+    wait_until("clicking the magnifier to open Search", || {
+        search_shown(&panel)
+    });
 }
 
 #[test]

@@ -29,8 +29,8 @@ pub use events::{
     PointerEvent, ScrollDelta, ScrollSource, TextPurpose, Touch,
 };
 pub(crate) use handlers::{
-    CarriedData, Carries, DirectIme, Edited, HandlerBox, Handlers, LazyPopover, MakesIcon, Popover,
-    PopoverOptions, RunHandlers, ScrollPastTop, Sink,
+    CarriedData, Carries, DirectIme, Edited, HandlerBox, Handlers, LazyPopover, MakesIcon,
+    MenuSwitch, MenuTrigger, Popover, PopoverOptions, RunHandlers, ScrollPastTop, Sink,
 };
 pub use handlers::{Placed, Side};
 pub use layout::{Align, Axis, FrameFit, Insets, Length, ScrollBounds};

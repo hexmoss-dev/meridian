@@ -183,10 +183,16 @@ impl Bars {
             let more = self.more_view(style, surface, output, lane, placed);
             pieces.insert(at, Piece::Applet(Box::new(more.input_region()), None));
         }
+        let revision = self
+            .lane_revisions
+            .get(&(output.name.clone(), lane))
+            .copied()
+            .unwrap_or(0);
         Some(Self::runs(
             style,
             output,
             lane,
+            revision,
             look == Look::Floating,
             pieces,
         ))
@@ -196,6 +202,7 @@ impl Bars {
         style: &Style,
         output: &Output,
         lane: Lane,
+        revision: u64,
         islands: bool,
         pieces: Vec<Piece>,
     ) -> View<Message> {
@@ -222,7 +229,8 @@ impl Bars {
                                 .collect(),
                         )
                     })
-                    .align(Align::Start, Align::Center);
+                    .align(Align::Start, Align::Center)
+                    .key((lane, number, revision));
                 shown.push(if islands {
                     Self::island(style, row.into()).collapse_when_empty()
                 } else {
@@ -358,10 +366,10 @@ impl Bars {
         let symbol = |name: &str| icon(name, ICON);
         let shown = match placement.kind() {
             "search" => button(symbol("system-search-symbolic").into(), ICON_SIDES)
-                .opens_menu()
+                .opens_on_click()
                 .tooltip(tr!("search")),
             "clipboard" => button(symbol("edit-paste-symbolic").into(), PROGRAM_SIDES)
-                .opens_menu()
+                .opens_on_click()
                 .tooltip(tr!("clipboard")),
             "workspaces" => self.switcher_view(surface.on_glass(), dot_accent, spot)?,
             "workspace-dots" => {

@@ -222,7 +222,8 @@ impl Drawn {
             y,
         } = *input
             && !open.is_empty()
-            && let Some((drawn_as, next)) = input::other_menu(root, (x, y), &open)
+            && let Some((drawn_as, next)) =
+                input::other_menu(root, (x, y), &open, crate::view::MenuTrigger::Hover)
         {
             self.dismiss(root, told);
             told.push(next);

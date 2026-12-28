@@ -253,9 +253,7 @@ impl Bars {
             return icon.on_secondary_press(move |_, _| going.clone()).into();
         }
         let menu_of = Message::Switcher(Event::Menu(spot.clone(), resident.key.clone()));
-        let icon = icon
-            .on_secondary_press(move |_, _| menu_of.clone())
-            .opens_menu();
+        let icon = icon.on_secondary_press(move |_, _| menu_of.clone());
         if self.open.as_ref() != Some(spot) || self.switcher.menu.as_ref() != Some(&resident.key) {
             return icon.into();
         }

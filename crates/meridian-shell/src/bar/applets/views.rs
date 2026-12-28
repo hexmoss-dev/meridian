@@ -338,6 +338,7 @@ impl Bars {
         };
         let mut content = vec![face];
         let state = program.state();
+        let opens_menu = state.has_popup();
         if !state.label.is_empty() {
             let shown = |text: &str| label(text).font(FONT).align(Align::Start, Align::Center);
             content.push(if state.label_room.is_empty() {
@@ -360,8 +361,10 @@ impl Bars {
             .on_wheel(move |dx, dy| {
                 Message::Program(wheeled.clone(), program::Event::Scrolled(dx, dy))
             })
-            .opens_menu()
             .accessible_name(program.accessible_name());
+        if opens_menu {
+            button = button.opens_menu();
+        }
         let tooltip = program.tooltip();
         if tooltip != program.name() {
             button = button.accessible_description(tooltip.clone());

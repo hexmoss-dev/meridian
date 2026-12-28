@@ -486,6 +486,7 @@ pub(crate) fn other_menu<M: Clone>(
     root: &Node<M>,
     at: (f32, f32),
     open: &[NodeId],
+    trigger: crate::view::MenuTrigger,
 ) -> Option<(Option<NodeId>, M)> {
     let id = deepest(root, Frame::SURFACE, at, &|node| {
         node.handlers.gestures()
@@ -495,7 +496,8 @@ pub(crate) fn other_menu<M: Clone>(
     let (node, _) = find(root, id, Frame::SURFACE)?;
     let drawn_as = node.sent.group.as_ref().map(|(group, _)| *group);
     let handlers = node.handlers.get()?;
-    if !handlers.opens_menu || drawn_as.is_some_and(|group| open.contains(&group)) {
+    if !handlers.opens_menu.matches(trigger) || drawn_as.is_some_and(|group| open.contains(&group))
+    {
         return None;
     }
     let next = handlers

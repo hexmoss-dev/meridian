@@ -360,7 +360,8 @@ impl Drawn {
                 } = input
                 {
                     heard.told.extend(
-                        input::other_menu(root, (x, y), &closed).map(|(_, pressed)| pressed),
+                        input::other_menu(root, (x, y), &closed, crate::view::MenuTrigger::Click)
+                            .map(|(_, pressed)| pressed),
                     );
                 }
             }
