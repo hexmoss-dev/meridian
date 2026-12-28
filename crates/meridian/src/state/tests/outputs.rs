@@ -731,56 +731,6 @@ fn output_unplugged_forgets_wallpaper_textures_and_sdr_capture_panes() {
     drop((held_extra, primary));
 }
 
-#[test]
-fn output_unplugged_clears_only_that_outputs_panel_polarities() {
-    let (_event_loop, mut state, primary) = headless_state_sized((128, 96));
-    let extra = state
-        .add_output(Some((128, 96).into()), None, Some("EXTRA-POLARITY"))
-        .expect("add second output");
-    let look = crate::settings::Look {
-        dark: true,
-        shell_dark: true,
-        glass: true,
-        ..crate::settings::Look::default()
-    };
-    let anim = crate::settings::Animations::default();
-    let now = Instant::now();
-    let primary_panel = crate::scene::Id::new();
-    let extra_panel = crate::scene::Id::new();
-
-    state
-        .shell
-        .panel_polarities
-        .update(&primary.name(), primary_panel, 230, &look, anim, now);
-    state
-        .shell
-        .panel_polarities
-        .update(&extra.name(), extra_panel, 230, &look, anim, now);
-
-    state.remove_output(&extra).expect("remove second output");
-
-    assert!(
-        (state
-            .shell
-            .panel_polarities
-            .polarity(extra_panel, &look, now)
-            - 0.0)
-            .abs()
-            < 1e-6,
-        "unplugging output must clear its panel polarities"
-    );
-    assert!(
-        (state
-            .shell
-            .panel_polarities
-            .polarity(primary_panel, &look, now)
-            - 1.0)
-            .abs()
-            < 1e-6,
-        "unplugging one output must keep another output's panel polarities"
-    );
-}
-
 fn write_solid_png(path: &std::path::Path, width: u32, height: u32, rgba: [u8; 4]) {
     let file = std::fs::File::create(path).expect("png file");
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);

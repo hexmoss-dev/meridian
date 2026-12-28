@@ -4,14 +4,10 @@
 //! them blurred, over ext-background-effect, get plain panes of it. The
 //! renderer draws both.
 
-mod polarity;
-
 use std::cell::Cell;
 
 use meridian_style::{Choices, Scheme, Style, Tier};
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
-
-pub use self::polarity::PanelPolarities;
 
 use crate::{
     background_effect::blur_region_of,
@@ -68,15 +64,6 @@ thread_local! {
     static CARD_GLASS_CACHE: Cell<[Option<(CardGlassKey, CardGlass)>; 2]> = const { Cell::new([None, None]) };
 }
 
-fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-        a[3] + (b[3] - a[3]) * t,
-    ]
-}
-
 impl CardGlass {
     #[cfg(test)]
     pub fn of(dark: bool) -> Self {
@@ -99,53 +86,6 @@ impl CardGlass {
             look.glass_clarity,
             look.surface_tint,
         )
-    }
-
-    /// Theme-independent adaptive glass look whose ink and interactive overlays
-    /// interpolate smoothly between white-ink (`polarity = 0`) and dark-ink
-    /// (`polarity = 1`) over a seamless neutral glass plate.
-    pub fn adaptive(look: &crate::settings::Look, polarity: f32) -> Self {
-        let p = polarity.clamp(0.0, 1.0);
-        let dark = Self::cached(
-            true,
-            look.accent,
-            look.glass_tint,
-            look.glass_clarity,
-            look.surface_tint,
-        );
-        let light = Self::cached(
-            false,
-            look.accent,
-            look.glass_tint,
-            look.glass_clarity,
-            look.surface_tint,
-        );
-        let plain_base = if look.shell_is_dark() { dark } else { light };
-        let base = if p <= 0.001 {
-            dark
-        } else if p >= 0.999 {
-            light
-        } else {
-            Self {
-                tint: lerp4(dark.tint, light.tint, p),
-                bar_tint: lerp4(dark.bar_tint, light.bar_tint, p),
-                selected: lerp4(dark.selected, light.selected, p),
-                inset_rim: lerp4(dark.inset_rim, light.inset_rim, p),
-                ink: lerp4(dark.ink, light.ink, p),
-                contrast: Contrast::Adaptive,
-                plain: plain_base.plain,
-                plain_rim: plain_base.plain_rim,
-                backdrop: lerp4(dark.backdrop, light.backdrop, p),
-                destructive: lerp4(dark.destructive, light.destructive, p),
-                destructive_pressed: lerp4(dark.destructive_pressed, light.destructive_pressed, p),
-            }
-        };
-        Self {
-            contrast: Contrast::Adaptive,
-            plain: plain_base.plain,
-            plain_rim: plain_base.plain_rim,
-            ..base
-        }
     }
 
     fn cached(
@@ -185,15 +125,15 @@ impl CardGlass {
     }
 
     fn in_style(style: &Style) -> Self {
-        let card = style.glass(Tier::Card);
         let bar = style.glass(Tier::Bar);
+        let fill = premultiplied(bar.fill);
         Self {
-            tint: premultiplied(card.fill),
-            bar_tint: premultiplied(bar.fill),
-            selected: premultiplied(meridian_style::alpha(card.foreground, 0.1)),
+            tint: fill,
+            bar_tint: fill,
+            selected: premultiplied(meridian_style::alpha(bar.foreground, 0.1)),
             inset_rim: premultiplied(style.inset().rim),
-            ink: card.foreground,
-            contrast: if card.dark_content {
+            ink: bar.foreground,
+            contrast: if bar.dark_content {
                 Contrast::Light
             } else {
                 Contrast::Dark
@@ -201,7 +141,7 @@ impl CardGlass {
             plain: style.overlay.background,
             plain_rim: style.overlay.rim,
             backdrop: premultiplied(style.glass(Tier::Backdrop).fill),
-            destructive: premultiplied(card.destructive),
+            destructive: premultiplied(bar.destructive),
             destructive_pressed: premultiplied(meridian_style::alpha(
                 style.destructive.background,
                 0.9,
@@ -292,7 +232,7 @@ pub fn pictured_glass(surface: &WlSurface) -> Option<Glass> {
                     shapes: canvas.model.glass.iter().map(|pane| pane.shape).collect(),
                     contrast: first.contrast,
                     frost: first.frost,
-                    bends: true,
+                    bends: first.placed.at_edge != [true; 4],
                 })
             })
             .flatten()

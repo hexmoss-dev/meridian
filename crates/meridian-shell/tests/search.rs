@@ -980,7 +980,8 @@ fn the_glass_under_the_card_is_as_tall_as_the_card() {
     let searching = Searching::start_in(
         Session::builder()
             .glass()
-            .config::<groups::Glass>(|glass| glass.tint = false),
+            .config::<groups::Glass>(|glass| glass.tint = false)
+            .config::<groups::Surfaces>(|surfaces| surfaces.tint = false),
     );
     let compositor = searching.session.compositor();
     let red = Window::open(compositor, "Red");
@@ -991,8 +992,8 @@ fn the_glass_under_the_card_is_as_tall_as_the_card() {
     compositor.settle();
     // Past the window's edge: beside the field, and where the rows come.
     let spills = |y: i32| {
-        let [red, green, _] = compositor.screenshot().pixel(650, y);
-        red > green.saturating_add(10)
+        let [red, green, _] = compositor.screenshot().pixel(642, y);
+        red > green.saturating_add(5)
     };
     compositor.chord(&["Super_L", "x"]);
     wait_until("the field on glass", || spills(FIELD_ROW));

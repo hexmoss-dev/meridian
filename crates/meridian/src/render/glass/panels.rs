@@ -31,22 +31,16 @@ pub struct Panel {
     pub min_backdrop: Option<Size<i32, Physical>>,
 }
 
-fn adaptive_for(shell: &crate::state::Shell, id: Id, now: Instant) -> CardGlass {
-    let look = &shell.desktop.look;
-    CardGlass::adaptive(look, shell.panel_polarities.polarity(id, look, now))
-}
-
 fn card_panel(
     shell: &crate::state::Shell,
     id: Id,
     size: Size<f64, Logical>,
     radius: i32,
     room: Option<Rectangle<i32, Physical>>,
-    now: Instant,
 ) -> Panel {
     Panel {
         id,
-        glass: adaptive_for(shell, id, now).under(size.to_i32_round(), radius),
+        glass: CardGlass::for_look(&shell.desktop.look).under(size.to_i32_round(), radius),
         size,
         room,
         min_backdrop: None,
@@ -59,11 +53,10 @@ fn bar_panel(
     size: Size<f64, Logical>,
     radius: i32,
     room: Option<Rectangle<i32, Physical>>,
-    now: Instant,
 ) -> Panel {
     Panel {
         id,
-        glass: adaptive_for(shell, id, now).bar(size.to_i32_round(), radius),
+        glass: CardGlass::for_look(&shell.desktop.look).bar(size.to_i32_round(), radius),
         size,
         room,
         min_backdrop: None,
@@ -123,7 +116,6 @@ fn overview_selected_panels(
             title.size.to_f64(),
             (title.size.h + 1) / 2,
             None,
-            now,
         );
         panel.min_backdrop = Some(title_pill_min_backdrop(
             title.size.h,
@@ -166,7 +158,6 @@ fn overview_close_panel(
         area.size,
         (area.size.h / 2.0).round() as i32,
         room,
-        now,
     );
     if hovered || pressed {
         panel.glass.contrast = Contrast::Dark;
@@ -178,7 +169,6 @@ fn overview_strip_panels(
     shell: &crate::state::Shell,
     overview: &crate::overview::Overview,
     output: &Output,
-    now: Instant,
     panels: &mut Vec<Panel>,
 ) {
     for thumbnail in overview
@@ -197,7 +187,6 @@ fn overview_strip_panels(
                 close.size,
                 (close.size.h / 2.0).round() as i32,
                 None,
-                now,
             ));
         }
         if !shell.workspaces.is_active(thumbnail.workspace) {
@@ -208,7 +197,6 @@ fn overview_strip_panels(
                 chip.size,
                 (chip.size.h / 2.0).round() as i32,
                 None,
-                now,
             ));
         }
     }
@@ -219,7 +207,6 @@ fn pill_panel(
     id: Id,
     rect: Rectangle<f64, Logical>,
     contrast: Option<Contrast>,
-    now: Instant,
 ) -> Panel {
     let mut panel = bar_panel(
         shell,
@@ -227,7 +214,6 @@ fn pill_panel(
         rect.size,
         (rect.size.h / 2.0).round() as i32,
         None,
-        now,
     );
     if let Some(contrast) = contrast {
         panel.glass.contrast = contrast;
@@ -274,7 +260,7 @@ fn stream_window_panels(
         }
         if active_overview && shell.workspaces.is_active(window.workspace) {
             let chip = crate::render::stream::chip_rect(stream, frame, false);
-            panels.push(pill_panel(shell, stream.ids.chip, chip, None, now));
+            panels.push(pill_panel(shell, stream.ids.chip, chip, None));
         }
         if let Some(lost) = &stream.lost {
             let places = lost.places(frame, scale);
@@ -283,14 +269,12 @@ fn stream_window_panels(
                 stream.ids.lost_close,
                 places.close,
                 Some(Contrast::Dark),
-                now,
             ));
             panels.push(pill_panel(
                 shell,
                 stream.ids.connect,
                 places.connect,
                 Some(Contrast::Dark),
-                now,
             ));
         }
     }
@@ -308,13 +292,12 @@ fn stream_glass_panels(
         && let Some(question) = &stream.question
     {
         let places = question.places(card_rect);
-        panels.push(pill_panel(shell, stream.ids.keep, places.keep, None, now));
+        panels.push(pill_panel(shell, stream.ids.keep, places.keep, None));
         panels.push(pill_panel(
             shell,
             stream.ids.end,
             places.end,
             Some(Contrast::Dark),
-            now,
         ));
     }
     stream_window_panels(shell, output, (output_rect, now), panels);
@@ -334,7 +317,7 @@ fn overview_panels(
     let place = Place::of(output);
     overview_selected_panels(shell, overview, (output_rect, place, now), panels);
     overview_close_panel(shell, overview, (output_rect, place, now), panels);
-    overview_strip_panels(shell, overview, output, now, panels);
+    overview_strip_panels(shell, overview, output, panels);
 }
 
 /// The panels Meridian draws on glass on `output`, while glass is on.
@@ -370,7 +353,6 @@ pub fn panels(shell: &crate::state::Shell, output: &Output, now: Instant) -> Vec
             layouts.panel.size,
             rounded(crate::snap_layouts::PANEL_RADIUS),
             None,
-            now,
         ));
     }
     if shell
@@ -406,7 +388,6 @@ pub fn panels(shell: &crate::state::Shell, output: &Output, now: Instant) -> Vec
             size,
             rounded(f64::from(crate::window::CORNER_RADIUS)),
             Some(place.physical_rect(snapping.room()).to_i32_up()),
-            now,
         );
         panel.glass.contrast = Contrast::Clear;
         panels.push(panel);
@@ -418,7 +399,6 @@ pub fn panels(shell: &crate::state::Shell, output: &Output, now: Instant) -> Vec
             panel.card_size(),
             rounded(crate::performance::RADIUS),
             None,
-            now,
         ));
     }
     if let Some(area) = shell.rotate_button.shown(output, now) {
@@ -428,7 +408,6 @@ pub fn panels(shell: &crate::state::Shell, output: &Output, now: Instant) -> Vec
             area.size,
             (crate::sensors::rotation::SIZE / 2.0) as i32,
             None,
-            now,
         ));
     }
     overview_panels(shell, output, now, &mut panels);

@@ -206,10 +206,11 @@ fn lightness([red, green, blue]: [u8; 3]) -> i32 {
 }
 
 #[test]
-fn the_glass_adapts_to_its_backdrop_independent_of_the_style() {
+fn the_glass_follows_scheme_contrast_across_backdrops() {
     let beside = (158, 300);
 
-    // Over the same dark backdrop, light and dark schemes resolve to identical dark glass.
+    // Over the same dark backdrop, light scheme lifts via Contrast::Light
+    // while dark scheme stays dark smoked via Contrast::Dark.
     let dark_session = Session::start();
     let _dark_windows = three(&dark_session);
     let dark_bg = Some([0.05, 0.05, 0.07, 1.0]);
@@ -218,11 +219,12 @@ fn the_glass_adapts_to_its_backdrop_independent_of_the_style() {
     let in_dark_scheme =
         lightness(glass_switcher_for(&dark_session, true, dark_bg, RED).pixel(beside.0, beside.1));
     assert!(
-        in_light_scheme.abs_diff(in_dark_scheme) <= 6,
-        "switcher glass over identical dark backdrop must ignore scheme: light={in_light_scheme}, dark={in_dark_scheme}"
+        in_light_scheme > in_dark_scheme + 120,
+        "light switcher over dark backdrop must read markedly brighter than dark switcher: light={in_light_scheme}, dark={in_dark_scheme}"
     );
 
-    // Over a bright white backdrop, switcher adapts to luminous light glass even in dark mode.
+    // Over a bright white backdrop, dark scheme keeps dark-smoked optical
+    // contrast so light ink stays readable without flipping polarity.
     let bright_session = Session::start();
     let white_a = 0xFF_FFF0;
     let white_b = 0xF0_FFFF;
@@ -233,12 +235,15 @@ fn the_glass_adapts_to_its_backdrop_independent_of_the_style() {
         open(&bright_session, "white-c", white_c, 540),
     ];
     let bright_bg = Some([0.98, 0.98, 0.99, 1.0]);
-    let over_bright = lightness(
+    let dark_over_bright = lightness(
         glass_switcher_for(&bright_session, true, bright_bg, white_a).pixel(beside.0, beside.1),
     );
+    let light_over_bright = lightness(
+        glass_switcher_for(&bright_session, false, bright_bg, white_a).pixel(beside.0, beside.1),
+    );
     assert!(
-        over_bright > in_dark_scheme + 120,
-        "switcher glass over bright backdrop must adapt to light glass: bright={over_bright}, dark={in_dark_scheme}"
+        light_over_bright > dark_over_bright + 120,
+        "switcher over bright backdrop must follow scheme contrast: light={light_over_bright}, dark={dark_over_bright}"
     );
 }
 

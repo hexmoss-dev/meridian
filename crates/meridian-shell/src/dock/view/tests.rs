@@ -542,18 +542,34 @@ fn dock_plates_keep_neutral_glass_fill_while_dots_follow_ink() {
         glass_tint: 0.0,
         ..Choices::default()
     });
+    let base_light = Style::new(Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        glass_clarity: 0.5,
+        glass_tint: 0.0,
+        ..Choices::default()
+    });
     let flipped_light = base_dark.for_glass_polarity(true);
 
-    // Dock plates use one seamless neutral fill independent of ink polarity.
+    // Dock plates keep their scheme-matched fill independent of ink polarity.
     assert_eq!(
         base_dark.glass(Tier::Bar).fill,
         flipped_light.glass(Tier::Bar).fill,
-        "dock glass fill must stay neutral across polarity flips"
+        "dark dock glass fill must stay stable across polarity flips"
+    );
+    assert_eq!(
+        base_light.glass(Tier::Bar).fill,
+        base_light.for_glass_polarity(false).glass(Tier::Bar).fill,
+        "light dock glass fill must stay stable across polarity flips"
+    );
+    assert_eq!(
+        base_dark.glass(Tier::Bar).fill,
+        [0.0; 4],
+        "dark dock glass fill must stay clear so shader contrast shapes tone"
     );
     assert!(
-        base_dark.glass(Tier::Bar).fill[0] > 0.90 && base_dark.glass(Tier::Bar).fill[3] <= 0.08,
-        "dock glass fill must stay light neutral frost mist: {:?}",
-        base_dark.glass(Tier::Bar).fill
+        base_light.glass(Tier::Bar).fill[3] > 0.0,
+        "light dock glass keeps its subtle cool glass sheen"
     );
     assert_ne!(
         base_dark.glass(Tier::Bar).foreground,
@@ -569,11 +585,15 @@ fn dock_plates_keep_neutral_glass_fill_while_dots_follow_ink() {
 
     // Verify Scheme, floating, and attached dock plates lay out cleanly with glass on.
     let driver = Driver::with_size(320.0, 120.0, |_| PlateProbe);
-    let expected = Style::new(Choices::default()).glass(Tier::Bar).fill;
+    let default_bar = Style::new(Choices::default()).glass(Tier::Bar).fill;
     for key in ["scheme-plate", "floating-plate"] {
-        let bg = driver
+        let drawn = driver
             .drawn_background_of_key(key)
-            .expect("dock plate fill");
-        assert_eq!(bg.color, expected);
+            .expect("light default dock plate paints subtle cool sheen");
+        assert_eq!(drawn.color, default_bar);
+        let glass = driver
+            .drawn_glass_of_key(key)
+            .expect("dock plate emits glass");
+        assert_eq!(glass.frost, 2);
     }
 }

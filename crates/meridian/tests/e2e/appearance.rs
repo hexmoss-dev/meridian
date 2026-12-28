@@ -201,7 +201,7 @@ fn appearance_and_glass_round_trip() {
         .resize_window(settings.id, 920, TALL_SETTINGS_HEIGHT);
     e2e.open_settings_page("appearance");
 
-    let client = e2e.spawn_toolkit_app("org.hexmoss.meridian.E2eAppearance", "Glass App", 580, 480);
+    let client = e2e.spawn_toolkit_app("org.hexmoss.meridian.E2eAppearance", "Glass App", 620, 480);
     let compositor = e2e.session.compositor();
     compositor.move_window(client.id, 960, 120);
     compositor.focus(settings.id);

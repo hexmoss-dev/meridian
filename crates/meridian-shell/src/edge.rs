@@ -125,16 +125,11 @@ impl Shade {
         }
     }
 
-    /// What is drawn over it: white over dark, near black over light.
+    /// What is drawn over it: soft off-white over dark, deep slate over light.
     pub fn foreground(self) -> Color {
         match self {
-            Self::Dark => [1.0, 1.0, 1.0, 1.0],
-            Self::Light => [
-                0x12 as f32 / 255.0,
-                0x12 as f32 / 255.0,
-                0x12 as f32 / 255.0,
-                1.0,
-            ],
+            Self::Dark => meridian_toolkit::style::DARK_GLASS_INK,
+            Self::Light => meridian_toolkit::style::LIGHT_GLASS_INK,
         }
     }
 }
@@ -425,16 +420,26 @@ fn alpha(color: Color, amount: f32) -> Color {
     [color[0], color[1], color[2], color[3] * amount]
 }
 
-/// White or black, whichever has more contrast on `background`.
+/// Soft off-white or deep slate, whichever has more contrast on `background`.
 pub fn text_on(background: Color) -> Color {
     let linear = |channel: f32| meridian_accent::srgb_to_linear(f64::from(channel)) as f32;
     let luminance = 0.2126 * linear(background[0])
         + 0.7152 * linear(background[1])
         + 0.0722 * linear(background[2]);
     if 1.05 / (luminance + 0.05) >= (luminance + 0.05) / 0.05 {
-        [1.0; 4]
+        [
+            0xf5 as f32 / 255.0,
+            0xf6 as f32 / 255.0,
+            0xf9 as f32 / 255.0,
+            0.95,
+        ]
     } else {
-        [0.0, 0.0, 0.0, 1.0]
+        [
+            0x18 as f32 / 255.0,
+            0x19 as f32 / 255.0,
+            0x1c as f32 / 255.0,
+            0.90,
+        ]
     }
 }
 

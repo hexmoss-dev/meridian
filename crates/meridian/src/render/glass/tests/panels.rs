@@ -944,7 +944,7 @@ fn main_header_pill_reuses_across_overview_while_sidebar_pill_tracks_live_glass(
 }
 
 #[test]
-fn ink_free_scratchpad_and_snap_preview_use_clear_contrast_while_cards_use_adaptive() {
+fn ink_free_scratchpad_and_snap_preview_use_clear_contrast_while_cards_match_scheme() {
     use crate::{
         outputs::{Mode, Output, PhysicalProperties, Subpixel},
         performance::Session,
@@ -1024,5 +1024,5 @@ fn ink_free_scratchpad_and_snap_preview_use_clear_contrast_while_cards_use_adapt
 
     assert_eq!(scratchpad.glass.contrast, Contrast::Clear);
     assert_eq!(snap.glass.contrast, Contrast::Clear);
-    assert_eq!(perf.glass.contrast, Contrast::Adaptive);
+    assert_eq!(perf.glass.contrast, Contrast::Light);
 }

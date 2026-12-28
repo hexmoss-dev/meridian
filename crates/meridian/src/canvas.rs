@@ -464,7 +464,7 @@ pub fn has_adaptive_glass(surface: &WlSurface) -> bool {
                         meridian_canvas::NodeData::Glass(glass)
                             if glass.frost > 0
                                 && !glass.behind_window
-                                && glass.contrast == meridian_canvas::Contrast::Adaptive
+                                && glass.contrast.is_adaptive()
                     )
                 })
         })

@@ -73,8 +73,8 @@ impl Painter<'_> {
         let rect = Rectangle::new(at - self.place.origin.to_f64(), size);
         let radii = Radii::all(size.h / 2.0);
         if glass {
-            let card = self.adaptive_glass(overview.title_pill);
-            self.text_on_glass(&title.text, text, (1.0, 1.0), card.ink, alpha);
+            let card = crate::glass::CardGlass::for_look(self.look);
+            self.text(&title.text, text, (1.0, 1.0), card.ink, alpha);
             self.card_shadow(
                 &overview.title_shadow,
                 pill,
@@ -129,7 +129,7 @@ impl Painter<'_> {
         let area = overview::close_button_area(pose.frame, hovered, pressed);
         let origin = self.place.origin.to_f64();
         let (tint, ink) = if glass {
-            let card = self.adaptive_glass(overview.close_button);
+            let card = crate::glass::CardGlass::for_look(self.look);
             if pressed {
                 (card.destructive_pressed, overview::WHITE_INK)
             } else if hovered {
@@ -151,11 +151,7 @@ impl Painter<'_> {
                 area.loc - origin + Point::from((inset, inset)),
                 (ICON_SIZE, ICON_SIZE).into(),
             );
-            if glass && !hovered && !pressed {
-                self.icon_on_glass(overview.close_icon, icon.texture, icon_area, ink, alpha);
-            } else {
-                self.icon(overview.close_icon, icon.texture, icon_area, ink, alpha);
-            }
+            self.icon(overview.close_icon, icon.texture, icon_area, ink, alpha);
         }
         let radius = area.size.h / 2.0;
         if glass {

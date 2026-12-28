@@ -590,7 +590,6 @@ impl State {
             .switcher_leaving
             .take_if(|switcher| switcher.output == *output);
         self.shell.unlit.retain(|other| other != output);
-        self.shell.panel_polarities.remove_output(&output.name());
         self.reconsider_accelerometer();
         self.power_gone(output);
         self.gamma_gone(output);

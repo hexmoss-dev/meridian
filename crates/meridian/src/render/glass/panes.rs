@@ -63,8 +63,6 @@ pub struct Panes {
     /// What is behind each canvas measured, by the canvas' floor.
     pub(super) gauges: HashMap<Id, Gauge>,
     pub(super) tints: HashMap<Id, Gauge>,
-    /// What is behind each compositor-drawn adaptive glass panel, by panel id.
-    pub(super) panel_gauges: HashMap<Id, Gauge>,
     pub(super) index_by_id: HashMap<Id, usize>,
     pub(super) tracks_scratch: bool,
 }
@@ -75,7 +73,6 @@ impl Panes {
         self.gauges
             .values()
             .chain(self.tints.values())
-            .chain(self.panel_gauges.values())
             .filter_map(Gauge::due)
             .min()
     }
@@ -157,7 +154,6 @@ impl Panes {
         self.clear_backdrops();
         self.gauges.clear();
         self.tints.clear();
-        self.panel_gauges.clear();
     }
 
     pub(super) fn clear_own_backdrops(&mut self) {

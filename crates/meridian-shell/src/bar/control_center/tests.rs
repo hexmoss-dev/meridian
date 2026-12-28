@@ -216,3 +216,128 @@ fn frame_escape_emits_escape_event_on_escape_press() {
     driver.shortcut("Escape");
     assert!(driver.with(|probe| probe.0));
 }
+
+struct FrostedTileProbe(meridian_toolkit::style::Choices);
+
+impl meridian_toolkit::surface::Component for FrostedTileProbe {
+    type Message = Message;
+
+    fn choices(&self, _: meridian_toolkit::style::Choices) -> meridian_toolkit::style::Choices {
+        self.0
+    }
+
+    fn update(&mut self, _: Message) {}
+
+    fn view(
+        &self,
+        _cx: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<Message>> {
+        use meridian_toolkit::{
+            Align, View, Widget, WidgetLayout, WidgetLook, column,
+            style::Tier,
+            surface::{WidgetMaterial, WindowOptions, window},
+        };
+
+        use crate::control_center::layout::Size;
+
+        let tile = controls::plain_tile(
+            controls::CARD_TILES,
+            ("network-wireless-symbolic", "Wi-Fi", Some("Off")),
+            Size::Medium,
+            (false, false),
+            "network",
+        )
+        .key("tile");
+        let card: View<Message> = crate::program::applet_card(
+            column![tile]
+                .min_size(240.0, 0.0)
+                .align(Align::Fill, Align::Start),
+        )
+        .key("applet-card");
+        let cc_card: View<Message> = meridian_toolkit::overlay![
+            controls::plain_tile(
+                controls::CARD_TILES,
+                ("bluetooth-symbolic", "Bluetooth", Some("Off")),
+                Size::Medium,
+                (false, false),
+                "bluetooth",
+            )
+            .key("cc-tile")
+        ]
+        .min_size(240.0, 0.0)
+        .radius(CARD_RADIUS)
+        .part(Tier::Card)
+        .key("cc-card")
+        .into();
+        vec![window(
+            "frosted-probe",
+            WindowOptions::default(),
+            column![card, cc_card],
+        )]
+    }
+}
+
+fn assert_frosted_plate(
+    driver: &meridian_toolkit::testing::Driver<FrostedTileProbe>,
+    key: &str,
+    style: &meridian_toolkit::style::Style,
+) {
+    let glass = driver
+        .drawn_glass_of_key(key)
+        .expect("frosted shell card emits glass");
+    assert_eq!(glass.contrast, meridian_toolkit::canvas::Contrast::None);
+    assert_eq!(glass.frost, 3);
+    assert_eq!(glass.at_edge, [true; 4]);
+    let bg = driver
+        .drawn_background_of_key(key)
+        .expect("frosted shell card paints fill and 1 px rim");
+    assert_eq!(
+        bg.color,
+        style.glass(meridian_toolkit::style::Tier::Card).fill
+    );
+    let border = bg.border.expect("frosted card draws 1 px hairline rim");
+    assert_eq!(border.width, 1.0);
+    assert_eq!(border.color, style.overlay.rim);
+}
+
+#[test]
+fn applet_card_and_control_center_tiles_use_frosted_plate_with_inset_separation() {
+    use meridian_toolkit::style::{Choices, DARK_GLASS_INK, LIGHT_GLASS_INK, Scheme, Style};
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let choices = Choices {
+            scheme,
+            glass: true,
+            ..Choices::default()
+        };
+        let style = Style::new(choices);
+        let driver = meridian_toolkit::testing::Driver::with_size(600.0, 600.0, |_| {
+            FrostedTileProbe(choices)
+        });
+        assert_frosted_plate(&driver, "applet-card", &style);
+        assert_frosted_plate(&driver, "cc-card", &style);
+        let expected_ink = if scheme == Scheme::Light {
+            LIGHT_GLASS_INK
+        } else {
+            DARK_GLASS_INK
+        };
+        let expected_fill = meridian_toolkit::style::alpha(expected_ink, style.controls(true).fill);
+        for key in ["tile", "cc-tile"] {
+            assert_eq!(driver.drawn_glass_of_key(key), None);
+            let bg = driver
+                .drawn_background_of_key(key)
+                .expect("control center tile paints GLASS_CONTROL fill and inset rim");
+            assert!(
+                bg.color
+                    .iter()
+                    .zip(expected_fill)
+                    .all(|(a, b)| (a - b).abs() < 1e-3),
+                "{scheme:?} {key} fill {:?} != expected {expected_fill:?}",
+                bg.color
+            );
+            let border = bg.border.expect("tile keeps 1 px inset rim");
+            assert_eq!(border.width, 1.0);
+            assert_eq!(border.color, style.inset().rim);
+        }
+    }
+}

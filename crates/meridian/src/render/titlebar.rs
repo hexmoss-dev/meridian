@@ -2,7 +2,7 @@
 //! the bar, its top corners and its buttons, whose icons come from the icon
 //! theme and are colored there too.
 
-use meridian_renderer::ink_shadow::{self, InkShadow};
+use meridian_renderer::ink_shadow;
 use meridian_style::window_buttons::CIRCLE;
 use meridian_vulkan::Texture;
 
@@ -66,19 +66,6 @@ pub fn icon(
     color: [f32; 4],
     alpha: f32,
 ) -> OutputElement {
-    icon_with_shadow(id, texture, (area, scale), color, None, alpha)
-}
-
-/// A symbolic icon in `color`, over `area` relative to an output at `scale`,
-/// with an optional single-pass legibility shadow behind it.
-pub fn icon_with_shadow(
-    id: Id,
-    texture: Texture,
-    (area, scale): (Rectangle<f64, Logical>, Scale<f64>),
-    color: [f32; 4],
-    shadow: Option<InkShadow>,
-    alpha: f32,
-) -> OutputElement {
     let (width, height) = texture.size();
     let sampled = Sampled {
         image: texture,
@@ -91,7 +78,7 @@ pub fn icon_with_shadow(
         area.to_physical_precise_round(scale),
         sampled,
         color,
-        shadow,
+        None,
     );
     element.alpha = alpha;
     element

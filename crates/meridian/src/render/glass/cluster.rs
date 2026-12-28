@@ -22,9 +22,10 @@ use crate::{
 const SIBLING_GLYPH_SLACK: i32 = 2;
 // Upper physical thickness for a 1 logical px header divider up to 4x scale.
 const BAND_HAIRLINE_MAX_PX: i32 = 4;
-// Maximum compatible intra-window panes considered in one pairwise
-// coalescing group, keeping worst-case clustering work bounded.
-const MAX_CLUSTER_CANDIDATES: usize = 32;
+// Maximum compatible panes considered in one pairwise coalescing group:
+// covers frosted frames with mounted crystal controls and app glass groups
+// while keeping worst-case clustering work bounded.
+const MAX_CLUSTER_CANDIDATES: usize = 64;
 // Maximum `elements` span scanned between the topmost and bottommost
 // pane of a coalesced cluster.
 const MAX_CLUSTER_ELEMENT_SPAN: usize = 512;
@@ -44,7 +45,6 @@ enum ClusterScope {
 struct ClusterKey {
     scope: ClusterScope,
     frost: u32,
-    bends: bool,
     app: bool,
 }
 
@@ -191,7 +191,6 @@ pub(super) fn prepare_found(
             overlaps_behind_window: false,
         },
         frost: found.glass.frost,
-        bends: found.glass.bends,
         app: found.app,
     });
     let raw_behind = found.behind;
@@ -235,8 +234,11 @@ fn shapes_compatible(a: &[usize], b: &[usize], prepared: &[Prepared]) -> bool {
         for &ib in b {
             let pa = &prepared[ia];
             let pb = &prepared[ib];
-            let band_under = (is_backdrop_band(pa) && pa.found.index > pb.found.index)
-                || (is_backdrop_band(pb) && pb.found.index > pa.found.index);
+            let band_under =
+                (is_backdrop_band(pa) && !is_backdrop_band(pb) && pa.found.index > pb.found.index)
+                    || (is_backdrop_band(pb)
+                        && !is_backdrop_band(pa)
+                        && pb.found.index > pa.found.index);
             if band_under {
                 continue;
             }
@@ -572,10 +574,15 @@ fn build_cluster(mut members: Vec<Prepared>, panes: &Panes) -> Cluster {
         .reduce(Rectangle::merge);
     let optics = members[0].optics;
     let blur = members[0].blur;
+    let first_within = members[0].found.within;
     let within = if members.len() > 1 && members[0].found.behind_window {
-        None
+        first_within.filter(|_| {
+            members
+                .iter()
+                .all(|member| member.found.within == first_within)
+        })
     } else {
-        members[0].found.within
+        first_within
     };
     let app = members[0].found.app;
     let first_stamp = members[0].found.content_stamp;
@@ -708,7 +715,6 @@ pub(super) fn resolve_behind_window_spatial(prepared: &mut [Prepared], elements:
         item.cluster_key = Some(ClusterKey {
             scope: ClusterScope::BehindWindow,
             frost: item.found.glass.frost,
-            bends: item.found.glass.bends,
             app: item.found.app,
         });
     }

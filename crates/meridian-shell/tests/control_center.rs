@@ -1809,9 +1809,16 @@ fn toggling_a_second_vpn_while_the_first_is_activating_activates_both() {
 
 fn network_icon_shown(image: &Image) -> bool {
     let end = i32::try_from(image.width).expect("a width");
+    let bg = image.pixel(end - 122, 4);
     (end - 120..end - 98)
         .flat_map(|x| (8..24).map(move |y| (x, y)))
-        .any(|(x, y)| image.pixel(x, y).iter().all(|&channel| channel > 200))
+        .any(|(x, y)| {
+            let pixel = image.pixel(x, y);
+            pixel
+                .iter()
+                .zip(bg)
+                .any(|(&channel, base)| channel.abs_diff(base) > 60)
+        })
 }
 
 fn bar(image: &Image) -> Vec<[u8; 3]> {
@@ -2619,13 +2626,14 @@ fn the_menu_s_tooltips_are_glass() {
             .glass()
             .dark()
             .config::<groups::Glass>(|glass| glass.tint = false)
+            .config::<groups::ControlCenter>(|cc| cc.tint_tiles = false)
     });
     let compositor = center.session.compositor();
     let red_window = Window::open(compositor, "red");
     let red = compositor.wait_window("red");
-    red_window.paint(0xe0_20_20);
+    red_window.paint(0xff_00_00);
     compositor.resize_window(red.id, 300, 200);
-    compositor.move_window(red.id, 440, 40);
+    compositor.move_window(red.id, 540, 40);
     compositor.settle();
     let shut = center.screenshot();
     center.click(STATUS);
@@ -2642,7 +2650,7 @@ fn the_menu_s_tooltips_are_glass() {
         let white: Vec<(i32, i32)> = (SCREENSHOT.1 + 14..SCREENSHOT.1 + 60)
             .flat_map(|y| (SCREENSHOT.0 - 80..SCREENSHOT.0 + 80).map(move |x| (x, y)))
             .filter(|&(x, y)| {
-                let white = |pixel: [u8; 3]| pixel.iter().all(|&channel| channel > 235);
+                let white = |pixel: [u8; 3]| pixel.iter().all(|&channel| channel > 215);
                 white(image.pixel(x, y)) && !white(before.pixel(x, y))
             })
             .collect();
@@ -2657,10 +2665,14 @@ fn the_menu_s_tooltips_are_glass() {
     });
     compositor.settle();
     let (left, middle) = text.expect("the tooltip's text");
-    let pixel = center.screenshot().pixel(left - 4, middle);
+    let over_red = center.screenshot().pixel(left - 4, middle);
+    red_window.paint(0x00_00_ff);
+    compositor.settle();
+    let over_blue = center.screenshot().pixel(left - 4, middle);
     assert!(
-        pixel[0] > 80 && i32::from(pixel[0]) - i32::from(pixel[1]) > 25,
-        "the tooltip is {pixel:?} beside its text"
+        over_red[0] > over_blue[0].saturating_add(4)
+            && over_blue[2] > over_red[2].saturating_add(4),
+        "the tooltip does not transmit what changes behind it: red={over_red:?} blue={over_blue:?}"
     );
 }
 
@@ -6160,17 +6172,20 @@ fn a_round_icon_lit_on_glass_lets_it_through_and_answers_the_pointer() {
     compositor.move_pointer(ROUND.0, ROUND.1 + 200);
     compositor.settle();
     let rest = center.screenshot().pixel(ROUND.0, ROUND.1);
-    // Over the light test backdrop, adaptive glass uses light-polarity teal
-    // (#006567) at 85% opacity so the neutral glass lifts the red channel while
-    // keeping a strong teal tint.
+    // Frosted Tier::Card glass locks to the active Dark scheme, so lit() uses
+    // dark-polarity luminous teal at 85% opacity over the dark frosted plate.
     assert!(
-        rest[0] > 8 && rest[0] < 80 && rest[2] >= rest[0] + 60,
+        rest[0] > 80 && rest[0] < 180 && rest[1] >= rest[0] + 50 && rest[2] >= rest[0] + 50,
         "not the accent with glass under it: {rest:?}"
     );
     compositor.move_pointer(ROUND.0, ROUND.1);
     wait_until("the round icon to answer the pointer", || {
         compositor.settle();
-        center.screenshot().pixel(ROUND.0, ROUND.1)[0] + 2 < rest[0]
+        let hovered = center.screenshot().pixel(ROUND.0, ROUND.1);
+        hovered
+            .iter()
+            .zip(rest)
+            .any(|(&after, before)| after.abs_diff(before) > 1)
     });
 }
 

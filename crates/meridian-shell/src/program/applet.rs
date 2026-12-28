@@ -646,7 +646,7 @@ fn described_sections<M>(
 pub fn applet_card<M: 'static>(content: impl IntoView<M>) -> View<M> {
     overlay![content.into().margin(Insets::all(CARD_PADDING))]
         .radius(crate::bar::control_center::CARD_RADIUS)
-        .part(Tier::Menu)
+        .part(Tier::Card)
         .into()
 }
 

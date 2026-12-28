@@ -8,7 +8,7 @@ use std::rc::Rc;
 use meridian_toolkit::{
     Align, Context, Font, Insets, Keysym, Sender, Spring, View, Weight, Widget, WidgetAccess,
     WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, column, label, overlay, paint, row,
-    style::{Choices, Tier},
+    style::Choices,
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
         WidgetMaterial, layer,
@@ -145,7 +145,7 @@ fn tile_view<M: Clone + 'static>(
     overlay![content]
         .min_size(TILE_WIDTH, TILE_HEIGHT)
         .radius(TILE_RADIUS)
-        .control(true)
+        .crystal_control()
         .accessible_name(name)
         .on_press(on_choose(choice))
         .key(("power-tile", choice))
@@ -169,7 +169,7 @@ fn popup_card_with<M: Clone + 'static>(
     .spacing(TILE_GAP);
     overlay![tiles.margin(Insets::all(CARD_PADDING))]
         .radius(CARD_RADIUS)
-        .part(Tier::Card)
+        .frosted_frame()
         .absorbs_presses()
         .fade_scaled(Spring::SWIFT, OPEN_SCALE)
         .margin(Insets::all(CARD_MARGIN))

@@ -1,6 +1,6 @@
 use meridian_toolkit::{
     Context, overlay,
-    style::{Choices, Scheme, Style, Tier},
+    style::{Choices, Scheme, Style},
     surface::{Component, Surface, WindowOptions, window},
     testing::Driver,
 };
@@ -48,13 +48,27 @@ fn size_label_uses_bar_glass_and_opaque_fallback_across_schemes() {
                 scale: 2.0,
             });
             assert!(driver.shows("640 × 480"));
-            let drawn = driver
-                .drawn_background_of_key("size-label")
-                .expect("size-label background drawn");
+            let drawn = driver.drawn_background_of_key("size-label");
             if glass {
-                assert_eq!(drawn.color, style.glass(Tier::Bar).fill);
-                assert_eq!(drawn.border, None);
+                if scheme == Scheme::Light {
+                    let drawn = drawn.expect("light glass size-label cool sheen drawn");
+                    assert_eq!(
+                        drawn.color,
+                        style.glass(meridian_toolkit::style::Tier::Bar).fill
+                    );
+                    assert_eq!(drawn.border, None);
+                } else {
+                    assert_eq!(drawn, None);
+                }
+                assert_eq!(
+                    driver
+                        .drawn_glass_of_key("size-label")
+                        .expect("size-label glass emitted")
+                        .frost,
+                    2
+                );
             } else {
+                let drawn = drawn.expect("opaque size-label background drawn");
                 assert_eq!(drawn.color, style.overlay.background);
                 let border = drawn.border.expect("opaque bar border");
                 assert_eq!(border.color, style.overlay.rim);

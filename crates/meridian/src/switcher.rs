@@ -105,10 +105,10 @@ impl Switcher {
         }
     }
 
-    /// The adaptive glass under the panel, in `look`.
+    /// The glass under the panel, in `look`.
     pub fn glass(&self, look: &crate::settings::Look, corner_scale: f32) -> Glass {
         let radius = (PANEL_RADIUS * f64::from(corner_scale)).round() as i32;
-        CardGlass::adaptive(look, 0.0).under(self.panel.size.to_i32_round(), radius)
+        CardGlass::for_look(look).under(self.panel.size.to_i32_round(), radius)
     }
 
     pub fn selected_slot(&self) -> Option<Rectangle<f64, Logical>> {

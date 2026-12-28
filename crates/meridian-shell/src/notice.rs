@@ -11,7 +11,7 @@ use std::{collections::HashMap, rc::Rc};
 use meridian_desktop::DesktopEntry;
 use meridian_toolkit::{
     Align, Axis, Drag, Font, Insets, View, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook,
-    WidgetMotion, column, entry, icon, label, overlay, paint, picture, row, style::Tier,
+    WidgetMotion, column, entry, icon, label, overlay, paint, picture, row,
     surface::WidgetMaterial,
 };
 use zbus::Variant;
@@ -278,7 +278,7 @@ pub fn view<M: 'static>(
     ]
     .radius(if shown.banner { BANNER_RADIUS } else { RADIUS });
     card = if shown.banner {
-        card.part(Tier::Card)
+        card.frosted_frame()
     } else {
         card.background(paint::GLASS_CONTROL).inset()
     };
@@ -324,6 +324,13 @@ fn buttons<M: 'static>(
     shown: Shown<'_>,
     heard: &Rc<dyn Fn(Event) -> M>,
 ) -> Vec<View<M>> {
+    let make_pill = |text: &str, pressed: M| {
+        if shown.banner {
+            crystal_pill(text, ACTION, pressed)
+        } else {
+            pill(text, ACTION, pressed)
+        }
+    };
     let mut buttons = Vec::new();
     if let Some(code) = &notice.code {
         let text = if shown.copied {
@@ -331,9 +338,8 @@ fn buttons<M: 'static>(
         } else {
             tr!("copy-code", code = code)
         };
-        buttons.push(pill(
+        buttons.push(make_pill(
             &text,
-            ACTION,
             heard(Event::Copy(notice.id, code.clone())),
         ));
     }
@@ -344,22 +350,17 @@ fn buttons<M: 'static>(
             tr!("open-place", place = place)
         };
         buttons.push(
-            pill(
-                &text,
-                ACTION,
-                heard(Event::OpenLink(notice.id, link.clone())),
-            )
-            .tooltip(link.clone()),
+            make_pill(&text, heard(Event::OpenLink(notice.id, link.clone()))).tooltip(link.clone()),
         );
     }
     buttons.extend(
         notice
             .actions
             .iter()
-            .map(|(key, text)| pill(text, ACTION, heard(Event::Activate(notice.id, key.clone())))),
+            .map(|(key, text)| make_pill(text, heard(Event::Activate(notice.id, key.clone())))),
     );
     if let (true, Some((text, _))) = (shown.banner, &notice.reply) {
-        buttons.push(pill(text, ACTION, heard(Event::Reply(notice.id))));
+        buttons.push(make_pill(text, heard(Event::Reply(notice.id))));
     }
     buttons
 }
@@ -379,7 +380,7 @@ fn answer_field<M: 'static>(
             .on_submit(heard(Event::Send(id)))
             .expand_width()
             .align(Align::Fill, Align::Center),
-        pill(&tr!("send"), ACTION, heard(Event::Send(id))),
+        crystal_pill(&tr!("send"), ACTION, heard(Event::Send(id))),
     ]
     .spacing(BUTTON_SPACING)
     .margin(Insets {
@@ -392,6 +393,16 @@ fn answer_field<M: 'static>(
 /// A pill `height` tall of `text` doing `pressed`, cut short where it is
 /// too long.
 pub fn pill<M: 'static>(text: &str, height: f32, pressed: M) -> View<M> {
+    pill_box(text, height).control(true).on_press(pressed)
+}
+
+/// A physical crystal pill `height` tall mounted directly over a frosted
+/// notification banner.
+pub fn crystal_pill<M: 'static>(text: &str, height: f32, pressed: M) -> View<M> {
+    pill_box(text, height).crystal_control().on_press(pressed)
+}
+
+fn pill_box<M: 'static>(text: &str, height: f32) -> View<M> {
     overlay![
         label(text)
             .font(PILL_FONT)
@@ -406,8 +417,6 @@ pub fn pill<M: 'static>(text: &str, height: f32, pressed: M) -> View<M> {
     ]
     .min_size(0.0, height)
     .radius(meridian_toolkit::style::control_radius(height))
-    .control(true)
-    .on_press(pressed)
     .into()
 }
 
