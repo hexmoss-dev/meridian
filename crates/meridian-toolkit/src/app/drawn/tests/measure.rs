@@ -522,7 +522,7 @@ fn glass_card_view() -> crate::View<()> {
     use crate::{Widget, WidgetLayout, surface::WidgetMaterial};
     crate::overlay![crate::label("Status")]
         .min_size(180.0, 44.0)
-        .part(meridian_style::Tier::Card)
+        .adaptive_bar()
         .key("card")
         .into()
 }
@@ -555,7 +555,7 @@ fn quick_glass_card_view() -> crate::View<()> {
         .key("quick-child");
     crate::overlay![quick_child]
         .min_size(180.0, 44.0)
-        .part(meridian_style::Tier::Card)
+        .adaptive_bar()
         .key("card")
         .into()
 }
@@ -755,7 +755,7 @@ fn build_recolor_scene(style: &meridian_style::Style) -> crate::View<()> {
     crate::View::from(
         crate::overlay![crate::column![rimmed, gradient, vector, symbol]]
             .min_size(200.0, 80.0)
-            .part(meridian_style::Tier::Card)
+            .adaptive_bar()
             .key("card"),
     )
     .styled_in(style)

@@ -44,23 +44,25 @@ pub(crate) fn toast_sink_at<M>(
     bottom: f32,
 ) -> Toast<M> {
     let height = toast_height();
+    let mut bar = View::from(
+        overlay(Vec::<View<M>>::new())
+            .min_size(0.0, height)
+            .radius(meridian_style::control_radius(height)),
+    )
+    .styled(|look, style| {
+        crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+    })
+    .align(Align::Center, Align::End)
+    .margin(Insets {
+        top: TOAST_SIDES,
+        right: TOAST_SIDES,
+        bottom,
+        left: TOAST_SIDES,
+    })
+    .slide_fade_transition(Spring::SWIFT, 0.0, 16.0);
+    bar.look_mut().scheme_glass_polarity = true;
     Toast {
-        bar: View::from(
-            overlay(Vec::<View<M>>::new())
-                .min_size(0.0, height)
-                .radius(meridian_style::control_radius(height)),
-        )
-        .styled(|look, style| {
-            crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
-        })
-        .align(Align::Center, Align::End)
-        .margin(Insets {
-            top: TOAST_SIDES,
-            right: TOAST_SIDES,
-            bottom,
-            left: TOAST_SIDES,
-        })
-        .slide_fade_transition(Spring::SWIFT, 0.0, 16.0),
+        bar,
         text: text.into(),
         action: None,
         dismissed,
@@ -249,18 +251,20 @@ impl<M> From<Banner<M>> for View<M> {
             dismiss,
         } = banner;
         if bar.look.fill.is_none() {
+            bar.look_mut().scheme_glass_polarity = true;
             bar = bar.styled(move |look, style| {
                 if crate::view::widget::material::app_glass_active(style) {
-                    let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
+                    let glass = crate::view::widget::material::surface_glass(style, Tier::Menu);
                     let signal = match tone {
                         BannerTone::Accent => style.accent.background,
                         BannerTone::Success => style.success.background,
                         BannerTone::Warning => style.warning.background,
                         BannerTone::Error => style.error.background,
                     };
-                    look.glass = Some(crate::view::Glass::for_tier(style, Tier::Bar));
+                    look.glass = Some(crate::view::Glass::for_tier(style, Tier::Menu));
                     look.fill = Some(banner_glass_fill(glass.fill, signal).into());
                     look.foreground = Some(glass.foreground.into());
+                    look.border = Some((1.0, style.floating.rim.into()));
                     if let Some(depth) = glass.depth {
                         look.box_shadow = Some(controls::cast(depth));
                     }

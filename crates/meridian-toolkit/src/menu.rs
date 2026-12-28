@@ -160,12 +160,14 @@ pub(crate) fn item_height() -> f32 {
 #[track_caller]
 pub fn menu_card<M: 'static>(content: impl IntoView<M>) -> View<M> {
     let content = content.into();
-    View::from(crate::overlay![content.margin(Insets::all(PADDING))].clip()).styled(
+    let mut card = View::from(crate::overlay![content.margin(Insets::all(PADDING))].clip()).styled(
         |look, style| {
             crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
             card_corners(look, style);
         },
-    )
+    );
+    card.look_mut().scheme_glass_polarity = true;
+    card
 }
 
 /// A point `at` on its surface with `menu` beside it, below it or above as

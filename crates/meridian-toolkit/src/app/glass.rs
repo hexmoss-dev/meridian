@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use meridian_canvas::{Contrast, Edit, Group, NodeData, NodeId};
+use meridian_canvas::{Edit, Group, NodeData, NodeId};
 use meridian_style::{BackdropPolarity, PolarityChange, Style};
 
 use super::{Drawn, Popup, Shell, Shown, drawn::popover_ref};
@@ -307,7 +307,7 @@ fn walk_intra_canvas_backdrop<M>(
         && let Some(glass) = node.look.glass
         && !glass.behind_window
         && glass.frost > 0
-        && glass.contrast == Contrast::Adaptive
+        && glass.contrast.is_adaptive()
         && !node.look.touched_only
     {
         state.reached_glass = true;
@@ -560,7 +560,7 @@ fn collect_glass_bounds<M>(
         && let Some(glass) = node.look.glass
         && !glass.behind_window
         && glass.frost > 0
-        && glass.contrast == Contrast::Adaptive
+        && glass.contrast.is_adaptive()
         && !node.look.touched_only
     {
         let x0 = f64::from(frame.x).clamp(0.0, limit_w);

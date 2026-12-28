@@ -1,6 +1,6 @@
 use meridian_canvas::{Color, Contrast, DropShadow, Filter, Point, Sine};
 use meridian_motion::Spring;
-use meridian_style::{Style, Tier};
+use meridian_style::{Scheme, Style, Tier};
 
 use super::Key;
 
@@ -166,20 +166,70 @@ impl Glass {
         }
     }
 
-    /// Frosted glass for `tier` using the session's shared `style` tokens.
+    /// Glass for `tier` using the session's shared `style` tokens:
+    /// `Tier::Bar` uses adaptive physical crystal (`Contrast::AdaptiveDark`
+    /// in Dark mode, `Contrast::Adaptive` in Light mode); `Tier::Card` and
+    /// `Tier::Menu` use theme-toned frosted glass (`Contrast::None`, zero
+    /// bevel refraction).
     #[must_use]
     pub fn for_tier(style: &Style, tier: Tier) -> Self {
+        let glass = crate::view::widget::material::surface_glass(style, tier);
+        match tier {
+            Tier::Card | Tier::Menu => {
+                Self::frosted(glass.frost, Contrast::None).at_edge([true; 4])
+            }
+            Tier::Bar => Self::frosted(glass.frost, Self::adaptive_contrast(style)),
+            Tier::Dialog | Tier::Backdrop => Self::frosted(
+                glass.frost,
+                if glass.dark_content {
+                    Contrast::Light
+                } else {
+                    Contrast::Dark
+                },
+            ),
+        }
+    }
+
+    const fn adaptive_contrast(style: &Style) -> Contrast {
+        if matches!(style.scheme, Scheme::Dark) {
+            Contrast::AdaptiveDark
+        } else {
+            Contrast::Adaptive
+        }
+    }
+
+    /// Adaptive physical crystal bar glass (`Contrast::AdaptiveDark` in Dark
+    /// mode, `Contrast::Adaptive` in Light mode), matching [`Self::for_tier`]
+    /// at [`Tier::Bar`].
+    #[must_use]
+    pub fn for_adaptive_bar(style: &Style) -> Self {
         Self::frosted(
-            crate::view::widget::material::surface_glass(style, tier).frost,
-            Contrast::Adaptive,
+            crate::view::widget::material::surface_glass(style, Tier::Bar).frost,
+            Self::adaptive_contrast(style),
         )
+    }
+
+    /// Physical refractive crystal glass mounted over a theme-toned frosted
+    /// shell frame, sharing `frost` and `behind_window: true` so frame and
+    /// mounted controls coalesce into one blur pyramid.
+    #[must_use]
+    pub(crate) fn for_mounted_crystal(style: &Style, dark_content: bool) -> Self {
+        Self::frosted(
+            style.crystal_control().frost,
+            if dark_content {
+                Contrast::Light
+            } else {
+                Contrast::Dark
+            },
+        )
+        .behind_window(true)
     }
 
     /// Clear refractive optical drag lens using the session's shared `style`
     /// lens tokens.
     #[must_use]
     pub fn for_lens(style: &Style) -> Self {
-        Self::frosted(style.lens().frost, Contrast::Adaptive)
+        Self::frosted(style.lens().frost, Contrast::Clear)
     }
 
     /// Subdued docked sidebar glass sampling what lies behind the window using

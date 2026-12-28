@@ -456,6 +456,60 @@ fn drawn_background_excludes_fading_out_and_scales_bounds() {
     assert!((scaled.rect.height - 20.0).abs() < 0.5);
     assert!(scaled.radii[0] > 0.0 && scaled.radii[0] < 10.0);
 }
+
+#[test]
+fn drawn_glass_of_key_reports_glass_nodes_and_omits_plain_views() {
+    use crate::{
+        WidgetLayout,
+        canvas::Contrast,
+        style::{Choices, Scheme, Tier},
+        surface::WidgetMaterial,
+    };
+
+    struct GlassProbe;
+
+    impl Component for GlassProbe {
+        type Message = ();
+
+        fn choices(&self, _session: Choices) -> Choices {
+            Choices {
+                scheme: Scheme::Dark,
+                glass: true,
+                ..Choices::default()
+            }
+        }
+
+        fn update(&mut self, (): ()) {}
+
+        fn view(&self, _: &Context) -> Vec<Surface<()>> {
+            let content = crate::col![
+                empty().min_size(80.0, 40.0).part(Tier::Card).key("card"),
+                empty().min_size(80.0, 40.0).frosted_frame().key("frame"),
+                empty().min_size(80.0, 40.0).key("plain"),
+            ]
+            .align(crate::Align::Start, crate::Align::Start);
+            vec![window(
+                "glass-probe",
+                WindowOptions::default().size(200, 160),
+                content,
+            )]
+        }
+    }
+
+    let driver = Driver::with_size(200.0, 160.0, |_| GlassProbe);
+    assert_eq!(driver.drawn_glass_of_key("missing"), None);
+    assert_eq!(driver.drawn_glass_of_key("plain"), None);
+
+    let card = driver.drawn_glass_of_key("card").expect("card glass");
+    assert_eq!(card.contrast, Contrast::None);
+    assert_eq!(card.at_edge, [true; 4]);
+    assert!(!card.behind_window);
+
+    let frame = driver.drawn_glass_of_key("frame").expect("frame glass");
+    assert_eq!(frame.contrast, Contrast::None);
+    assert_eq!(frame.at_edge, [true; 4]);
+    assert!(frame.behind_window);
+}
 #[test]
 fn context_clock_24h_defaults_true_and_propagates_to_main_and_extra_windows() {
     use crate::ExtraWindow;

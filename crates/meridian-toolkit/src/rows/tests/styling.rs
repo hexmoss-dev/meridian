@@ -371,8 +371,15 @@ fn control_pills_preserve_zero_and_exact_zero_radius_in_all_call_orders() {
 }
 
 #[test]
-fn standalone_search_dropdown_and_spin_button_use_app_glass() {
+fn inline_search_dropdown_and_spin_button_stay_flat_while_search_bar_uses_crystal_glass() {
     use meridian_style::{Choices, Scheme, Style, Tier};
+
+    fn first_glass<M>(node: &crate::tree::Node<M>) -> Option<crate::view::Glass> {
+        if let Some(glass) = node.look.glass {
+            return Some(glass);
+        }
+        node.children.iter().find_map(first_glass)
+    }
 
     for scheme in [Scheme::Light, Scheme::Dark] {
         let app_on = Style::new(Choices {
@@ -409,13 +416,27 @@ fn standalone_search_dropdown_and_spin_button_use_app_glass() {
         ];
         for (name, view) in cases {
             let on_look = view.styled_in(&app_on).look;
-            let glass = on_look
-                .glass
-                .unwrap_or_else(|| panic!("{name} must emit glass ({scheme:?})"));
-            assert_eq!(glass.frost, bar.frost);
-            assert_eq!(on_look.fill, Some(bar.fill.into()));
-            assert!(on_look.border.is_none() && on_look.box_shadow.is_some());
+            assert!(
+                on_look.glass.is_none() && on_look.box_shadow.is_none(),
+                "inline {name} on flat opaque page must stay standard flat/tinted ({scheme:?})"
+            );
         }
+
+        let bar_node = crate::draw::drawn_in_style(
+            super::super::search_bar(true, super::super::search_entry("", "Find", |_| ())),
+            &app_on,
+            400.0,
+            60.0,
+        );
+        let bar_glass =
+            first_glass(&bar_node).expect("floating search_bar must emit crystal glass");
+        let expected_contrast = if matches!(scheme, Scheme::Dark) {
+            meridian_canvas::Contrast::AdaptiveDark
+        } else {
+            meridian_canvas::Contrast::Adaptive
+        };
+        assert_eq!(bar_glass.frost, bar.frost);
+        assert_eq!(bar_glass.contrast, expected_contrast);
 
         for view in [
             crate::View::from(super::super::search_entry("", "Find", |_| ())),
@@ -475,7 +496,7 @@ fn toolbar_search_bar_suffix_and_combo_filter_avoid_nested_app_glass() {
     let with_suffix = super::super::search_entry("q", "Find", |_| ())
         .suffix(crate::icon_button("edit-find-symbolic", "Go").key("sfx"));
     let sfx_node = crate::draw::drawn_in_style(with_suffix, &app_on, 300.0, 60.0);
-    assert!(sfx_node.look.glass.is_some());
+    assert!(sfx_node.look.glass.is_none());
     let sfx = keyed(&sfx_node, Key::of("sfx")).expect("suffix");
     assert!(sfx.look.glass.is_none() && sfx.look.box_shadow.is_none());
 

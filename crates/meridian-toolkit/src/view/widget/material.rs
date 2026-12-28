@@ -19,18 +19,19 @@ pub(crate) fn surface_glass(style: &meridian_style::Style, tier: Tier) -> meridi
     }
 }
 
-pub(crate) fn app_part(
+fn apply_surface_part(
     look: &mut Look,
     style: &meridian_style::Style,
-    tier: Tier,
+    glass: meridian_style::Glass,
+    pane: Glass,
+    rim_on_glass: bool,
     plain: meridian_style::Card,
 ) {
-    let glass = surface_glass(style, tier);
     if app_glass_active(style) {
-        look.glass = Some(Glass::for_tier(style, tier));
+        look.glass = Some(pane);
         look.fill = Some(glass.fill.into());
         look.foreground = Some(glass.foreground.into());
-        look.border = None;
+        look.border = rim_on_glass.then(|| (1.0, plain.rim.into()));
     } else {
         look.glass = None;
         look.fill = Some(plain.background.into());
@@ -40,6 +41,37 @@ pub(crate) fn app_part(
     if let Some(depth) = glass.depth {
         look.box_shadow = Some(controls::cast(depth));
     }
+}
+
+pub(crate) fn app_part(
+    look: &mut Look,
+    style: &meridian_style::Style,
+    tier: Tier,
+    plain: meridian_style::Card,
+) {
+    apply_surface_part(
+        look,
+        style,
+        surface_glass(style, tier),
+        Glass::for_tier(style, tier),
+        matches!(tier, Tier::Card | Tier::Menu),
+        plain,
+    );
+}
+
+pub(crate) fn adaptive_bar_part(
+    look: &mut Look,
+    style: &meridian_style::Style,
+    plain: meridian_style::Card,
+) {
+    apply_surface_part(
+        look,
+        style,
+        surface_glass(style, Tier::Bar),
+        Glass::for_adaptive_bar(style),
+        false,
+        plain,
+    );
 }
 
 /// Shell surface materials: desktop tiers, control surfaces, and glass.
@@ -58,7 +90,8 @@ pub trait WidgetMaterial: Widget {
     /// drawn in. Its corners are its own.
     #[must_use]
     fn part(self, tier: Tier) -> Self {
-        self.with_view(move |view| {
+        self.with_view(move |mut view| {
+            view.look_mut().scheme_glass_polarity = matches!(tier, Tier::Card | Tier::Menu);
             view.styled(move |look, style| {
                 let plain = if tier == Tier::Menu {
                     style.floating
@@ -67,6 +100,15 @@ pub trait WidgetMaterial: Widget {
                 };
                 controls::part(look, style, tier, plain);
             })
+        })
+    }
+
+    /// High-transmission adaptive physical crystal bar plate (for icon-led
+    /// docks), keeping backdrop polarity probing for indicator dots.
+    #[must_use]
+    fn adaptive_bar(self) -> Self {
+        self.with_view(move |view| {
+            view.styled(move |look, style| adaptive_bar_part(look, style, style.overlay))
         })
     }
 
@@ -184,7 +226,7 @@ pub trait WidgetMaterial: Widget {
                 );
                 look.ringless = true;
                 if style.glass {
-                    look.glass = Some(Glass::for_tier(style, Tier::Bar));
+                    look.glass = Some(Glass::for_adaptive_bar(style));
                     look.touched_only = !open;
                 }
             })
@@ -288,6 +330,31 @@ pub trait WidgetMaterial: Widget {
         self.with_view(move |view| {
             view.styled(move |look, style| controls::destructive(look, style, on_glass))
         })
+    }
+
+    /// Theme-toned frosted shell frame that hosts mounted [`Self::crystal_control`]
+    /// children, setting `behind_window: true` on shell glass so the frame and
+    /// its crystal controls share one blur pyramid.
+    #[must_use]
+    fn frosted_frame(self) -> Self {
+        self.with_view(move |mut view| {
+            view.look_mut().scheme_glass_polarity = true;
+            view.styled(move |look, style| {
+                controls::part(look, style, Tier::Card, style.overlay);
+                if style.glass
+                    && let Some(glass) = &mut look.glass
+                {
+                    glass.behind_window = true;
+                }
+            })
+        })
+    }
+
+    /// Interactive physical refractive crystal control mounted over a
+    /// theme-toned frosted shell frame.
+    #[must_use]
+    fn crystal_control(self) -> Self {
+        self.with_view(move |view| view.styled(controls::crystal_control))
     }
 }
 

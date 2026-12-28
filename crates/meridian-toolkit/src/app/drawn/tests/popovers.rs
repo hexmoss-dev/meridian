@@ -799,7 +799,7 @@ fn builtin_text_context_menu_restyles_to_measured_backdrop_matching_base_style()
 }
 
 #[test]
-fn tooltip_restyles_on_live_polarity_flip_without_pointer_rest() {
+fn frosted_tooltip_keeps_scheme_ink_across_backdrop_polarity_readings() {
     use std::time::Instant;
 
     use meridian_style::{Choices, Scheme, Style, Tier};
@@ -836,11 +836,8 @@ fn tooltip_restyles_on_live_polarity_flip_without_pointer_rest() {
     let mut drawn_state = Drawn::default();
     assert!(!drawn_state.fingers.rests());
     let tooltip = root.tooltip.as_mut().expect("tooltip built");
-    let dark_ink = base_style
-        .for_glass_polarity(true)
-        .app_glass_surface(Tier::Menu)
-        .foreground;
-    assert_ne!(tooltip.root.look.foreground, Some(Paint::Color(dark_ink)));
+    let scheme_ink = base_style.app_glass_surface(Tier::Menu).foreground;
+    assert_eq!(tooltip.root.look.foreground, Some(Paint::Color(scheme_ink)));
 
     let mut popup = Popup::new(
         anchor,
@@ -860,8 +857,8 @@ fn tooltip_restyles_on_live_polarity_flip_without_pointer_rest() {
     let tooltip = shown.root.tooltip.as_ref().expect("tooltip stays open");
     assert_eq!(
         tooltip.root.look.foreground,
-        Some(Paint::Color(dark_ink)),
-        "open tooltip must restyle on live backdrop polarity flip even when fingers.rests() is false"
+        Some(Paint::Color(scheme_ink)),
+        "frosted Tier::Menu tooltip keeps fixed theme ink across backdrop polarity readings"
     );
 
     drop(shown);
@@ -877,7 +874,7 @@ fn draw_popover_stages_popup_gauge_atomically_on_draw() {
     use meridian_text::Typesetter;
 
     use crate::{
-        WidgetLayout,
+        WidgetLayout, WidgetLook,
         app::{Drawn, Popup, glass::GlassProbe},
         display::Display,
         draw::drawn,
@@ -903,7 +900,12 @@ fn draw_popover_stages_popup_gauge_atomically_on_draw() {
     let mut root = drawn(root_view, 400.0, 300.0);
     let anchor = crate::input::id_of(&root).expect("anchor");
 
-    let mut card = crate::menu_card(empty::<()>().min_size(120.0, 60.0));
+    let mut card = empty::<()>()
+        .min_size(120.0, 60.0)
+        .glass(crate::view::Glass::frosted(
+            2,
+            meridian_canvas::Contrast::Adaptive,
+        ));
     card.in_style(&style);
     let mut popover = dismissible_popover((), false);
     popover.root = crate::tree::Node::new(card);

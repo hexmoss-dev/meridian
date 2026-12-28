@@ -3131,16 +3131,18 @@ fn narrow_drawers_use_card_glass_and_flush_edge_layout() {
     let drawer_on = find_modal_panel(&narrow_on, Key::of("sidebar")).expect("modal sidebar");
     let drawer_glass = drawer_on.look.glass.expect("narrow overlay glass");
     assert!(!drawer_glass.behind_window);
-    assert_eq!(drawer_glass.at_edge, [true, false, true, true]);
+    assert_eq!(drawer_glass.at_edge, [true; 4]);
+    assert_eq!(drawer_glass.contrast, meridian_canvas::Contrast::None);
     assert_eq!(
         drawer_on.look.fill,
         Some(app_on.app_glass_surface(Tier::Card).fill.into())
     );
     assert!(drawer_on.look.box_shadow.is_some());
     let (div_on, _, _) = find_key(drawer_on, Key::of("sidebar-divider")).expect("drawer divider");
-    assert!(
-        div_on.look.fill.is_none(),
-        "narrow glass drawer omits sidebar-divider fill so optical rim draws cleanly"
+    assert_eq!(
+        div_on.look.fill,
+        Some(app_on.sidebar.rim.into()),
+        "narrow frosted glass drawer keeps its 1 px hairline sidebar divider"
     );
 
     let narrow_off = draw_sidebar_window(&narrow_win, "narrow", 420.0, &app_off);
@@ -3160,7 +3162,8 @@ fn narrow_drawers_use_card_glass_and_flush_edge_layout() {
     let info_drawer = find_modal_panel(&info_on, Key::of("info")).expect("modal info");
     let info_glass = info_drawer.look.glass.expect("narrow info glass");
     assert!(!info_glass.behind_window);
-    assert_eq!(info_glass.at_edge, [true, true, true, false]);
+    assert_eq!(info_glass.at_edge, [true; 4]);
+    assert_eq!(info_glass.contrast, meridian_canvas::Contrast::None);
 }
 
 fn find_scroll_mut<M>(node: &mut crate::tree::Node<M>) -> Option<&mut crate::tree::Scrolled> {

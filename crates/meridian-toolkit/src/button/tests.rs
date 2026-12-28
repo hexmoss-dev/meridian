@@ -248,17 +248,39 @@ fn app_glass_lifts_plain_suggested_destructive_and_active_buttons_across_schemes
             ..Choices::default()
         });
 
+        // Ordinary inline buttons on flat opaque pages stay flat/tinted without glass.
+        for inline in [
+            button::<()>("Cancel"),
+            button("Save").suggested(),
+            button("Delete").destructive(),
+            button("Filter").active(true),
+        ] {
+            let look = View::from(inline).styled_in(&app_on).look;
+            assert!(
+                look.glass.is_none(),
+                "ordinary inline button on flat page must stay flat/tinted"
+            );
+        }
+
+        // Floating / dialog standalone action buttons emit physical crystal glass.
         let bar = app_on.app_glass_surface(Tier::Bar);
-        let plain = View::from(button::<()>("Cancel")).styled_in(&app_on).look;
-        let plain_glass = plain.glass.expect("plain button app glass");
+        let plain = View::from(button::<()>("Cancel").floating())
+            .styled_in(&app_on)
+            .look;
+        let plain_glass = plain.glass.expect("floating plain button app glass");
+        let expected_contrast = if matches!(scheme, Scheme::Dark) {
+            Contrast::AdaptiveDark
+        } else {
+            Contrast::Adaptive
+        };
         assert_eq!(plain_glass.frost, bar.frost);
-        assert_eq!(plain_glass.contrast, Contrast::Adaptive);
+        assert_eq!(plain_glass.contrast, expected_contrast);
         assert_eq!(plain.fill, Some(bar.fill.into()));
         assert!(plain.hovered.is_some() && plain.hovered != plain.fill);
         assert!(plain.pressed.is_some() && plain.pressed != plain.hovered);
         assert!(plain.border.is_none() && plain.box_shadow.is_some());
 
-        let active = View::from(button::<()>("Filter").active(true))
+        let active = View::from(button::<()>("Filter").floating().active(true))
             .styled_in(&app_on)
             .look;
         assert!(active.glass.is_some());
@@ -267,11 +289,11 @@ fn app_glass_lifts_plain_suggested_destructive_and_active_buttons_across_schemes
 
         for (btn, token) in [
             (
-                button::<()>("Save").suggested(),
+                button::<()>("Save").floating().suggested(),
                 app_on.app_glass_suggested(),
             ),
             (
-                button::<()>("Delete").destructive(),
+                button::<()>("Delete").floating().destructive(),
                 app_on.app_glass_destructive(),
             ),
         ] {
@@ -289,10 +311,10 @@ fn app_glass_lifts_plain_suggested_destructive_and_active_buttons_across_schemes
         // App Glass OFF and shell surfaces keep non-glass button styling.
         for other in [&app_off, &shell] {
             for btn in [
-                button::<()>("Cancel"),
-                button("Save").suggested(),
-                button("Delete").destructive(),
-                button("Filter").active(true),
+                button::<()>("Cancel").floating(),
+                button("Save").floating().suggested(),
+                button("Delete").floating().destructive(),
+                button("Filter").floating().active(true),
             ] {
                 assert!(View::from(btn).styled_in(other).look.glass.is_none());
             }

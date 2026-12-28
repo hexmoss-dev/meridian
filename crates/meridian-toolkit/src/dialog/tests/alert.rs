@@ -318,7 +318,7 @@ fn assert_dialogs_follow_scheme_ink(
     let scheme = base.scheme;
     let alert_view: View<u8> = super::super::alert("Unsaved Edits")
         .body("You have unsaved edits.")
-        .content(button("Secondary").expand_width().key("extra"))
+        .content(button("Secondary").floating().expand_width().key("extra"))
         .answer("Save a Copy", super::super::Answer::Suggested, 1)
         .answer("Discard", super::super::Answer::Destructive, 2)
         .answer("Keep Editing", super::super::Answer::Plain, 0)
@@ -337,11 +337,13 @@ fn assert_dialogs_follow_scheme_ink(
         &format!("{scheme:?} {layout_name} Alert content plain button"),
     );
 
-    let form_view: View<u8> =
-        super::super::form_dialog("Rename", button("More").expand_width().key("form-extra"))
-            .cancel("Cancel", 0)
-            .confirm("Save", Some(1))
-            .into();
+    let form_view: View<u8> = super::super::form_dialog(
+        "Rename",
+        button("More").floating().expand_width().key("form-extra"),
+    )
+    .cancel("Cancel", 0)
+    .confirm("Save", Some(1))
+    .into();
     let form_root = crate::draw::drawn_in_style(form_view, flipped, width, height);
     assert_scheme_plain_ink(
         &form_root,
@@ -385,11 +387,11 @@ fn opaque_modal_dialogs_keep_scheme_plain_button_ink_under_flipped_glass_polarit
         let flipped = base.for_glass_polarity(flipped_dark_ink);
         assert_ne!(flipped.glass_dark_ink(), base.glass_dark_ink());
 
-        let outside = View::from(button::<()>("Outside")).styled_in(&flipped);
+        let outside = View::from(button::<()>("Outside").floating()).styled_in(&flipped);
         assert_eq!(
             outside.look.foreground,
             Some(flipped.app_glass_surface(Tier::Bar).foreground.into()),
-            "{scheme:?}: controls outside opaque dialogs keep flipped backdrop polarity"
+            "{scheme:?}: floating controls outside opaque dialogs keep flipped backdrop polarity"
         );
 
         assert_dialogs_follow_scheme_ink(&base, &flipped, (600.0, 500.0), "wide");

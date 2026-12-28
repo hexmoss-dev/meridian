@@ -47,10 +47,10 @@ fn active_glass_bounds_measures_only_visible_shell_glass_panes() {
         glass: true,
         ..Choices::default()
     });
-    // Full-screen transparent overlay holding a centered 300x200 glass card.
+    // Full-screen transparent overlay holding a centered 300x200 adaptive bar pane.
     let card = empty()
         .min_size(300.0, 200.0)
-        .part(Tier::Card)
+        .adaptive_bar()
         .align(Align::Center, Align::Center);
     let full: View<()> = overlay![card].into();
     let root = layout(full, &style, (1000, 800));
@@ -59,10 +59,20 @@ fn active_glass_bounds_measures_only_visible_shell_glass_panes() {
         Some((350.0, 300.0, 300.0, 200.0))
     );
 
-    // Hidden (zero-opacity) glass card produces no gauge rect.
+    // Theme-toned frosted Card and Menu panes never trigger backdrop probing.
+    for tier in [Tier::Card, Tier::Menu] {
+        let frosted = empty()
+            .min_size(300.0, 200.0)
+            .part(tier)
+            .align(Align::Center, Align::Center);
+        let root = layout(overlay![frosted].into(), &style, (1000, 800));
+        assert_eq!(active_glass_bounds(&root, (1000, 800)), None);
+    }
+
+    // Hidden (zero-opacity) glass bar produces no gauge rect.
     let invisible = empty()
         .min_size(300.0, 200.0)
-        .part(Tier::Card)
+        .adaptive_bar()
         .opacity(0.0)
         .align(Align::Center, Align::Center);
     let root = layout(overlay![invisible].into(), &style, (1000, 800));
@@ -76,7 +86,7 @@ fn active_glass_bounds_measures_only_visible_shell_glass_panes() {
     });
     let card = empty()
         .min_size(300.0, 200.0)
-        .part(Tier::Card)
+        .adaptive_bar()
         .align(Align::Center, Align::Center);
     let root = layout(overlay![card].into(), &opaque, (1000, 800));
     assert_eq!(active_glass_bounds(&root, (1000, 800)), None);
@@ -126,17 +136,21 @@ fn active_glass_bounds_gauges_only_adaptive_floating_panes() {
         .min_size(32.0, 24.0)
         .glass(Glass::for_lens(&app_style))
         .align(Align::Start, Align::End);
+    let frosted_card = empty()
+        .min_size(140.0, 36.0)
+        .glass(Glass::for_tier(&app_style, Tier::Card))
+        .align(Align::Center, Align::Start);
     let floating_pill = empty()
         .min_size(180.0, 44.0)
         .glass(Glass::for_tier(&app_style, Tier::Bar))
         .align(Align::Center, Align::Center);
 
-    // Non-adaptive panes alone produce no gauge rect.
-    let non_adaptive: View<()> = overlay![sidebar, header, toned, lens].into();
+    // Non-adaptive panes alone (sidebar, frosted header/card, toned, clear lens) produce no gauge rect.
+    let non_adaptive: View<()> = overlay![sidebar, header, toned, lens, frosted_card].into();
     let root = layout(non_adaptive, &app_style, (1000, 800));
     assert_eq!(active_glass_bounds(&root, (1000, 800)), None);
 
-    // Adding an adaptive floating pill gauges strictly that pill's rect.
+    // Adding an adaptive Tier::Bar floating pill gauges strictly that pill's rect.
     let mixed: View<()> = overlay![
         empty()
             .min_size(240.0, 800.0)
@@ -271,7 +285,7 @@ fn probe_step_commits_empty_group_with_staged_gauge_and_destroys_on_real_draw() 
     });
     let card = empty()
         .min_size(300.0, 200.0)
-        .part(Tier::Card)
+        .adaptive_bar()
         .align(Align::Center, Align::Center);
     let mut root = layout(overlay![card].into(), &light_style, (1000, 800));
     let mut drawn = Drawn::default();
@@ -375,7 +389,7 @@ fn probe_step_releases_on_matching_polarity_timeout_and_bypass_cases() {
     });
     let card = empty()
         .min_size(240.0, 120.0)
-        .part(Tier::Card)
+        .adaptive_bar()
         .align(Align::Center, Align::Center);
     let root = layout(overlay![card].into(), &dark_style, (800, 600));
     let t0 = Instant::now();
@@ -480,7 +494,10 @@ fn draw_with_gauge_stages_resized_glass_bounds_in_single_commit() {
     });
     let card = empty()
         .min_size(200.0, 44.0)
-        .glass(crate::view::Glass::for_tier(&style, Tier::Bar))
+        .glass(crate::view::Glass::frosted(
+            2,
+            meridian_canvas::Contrast::Adaptive,
+        ))
         .align(Align::Center, Align::End);
     let mut view: View<()> = overlay![card].into();
     view.in_style(&style);
@@ -552,9 +569,7 @@ fn active_glass_bounds_excludes_touched_only_and_disconnected_gaps() {
 
     let style = Style::new(Choices {
         scheme: Scheme::Dark,
-        app: true,
         glass: true,
-        glass_apps: true,
         ..Choices::default()
     });
 
@@ -562,11 +577,11 @@ fn active_glass_bounds_excludes_touched_only_and_disconnected_gaps() {
     // surface's backdrop gauge even while hovered.
     let bar = empty()
         .min_size(200.0, 40.0)
-        .glass(Glass::for_tier(&style, Tier::Bar))
+        .glass(Glass::for_adaptive_bar(&style))
         .align(Align::Center, Align::Start);
     let hover_pill = empty()
         .min_size(100.0, 40.0)
-        .glass(Glass::for_tier(&style, Tier::Bar))
+        .glass(Glass::for_adaptive_bar(&style))
         .align(Align::Start, Align::Start)
         .margin(Insets {
             top: 500.0,
@@ -587,7 +602,7 @@ fn active_glass_bounds_excludes_touched_only_and_disconnected_gaps() {
     // interior between them; the dominant cluster wins.
     let top_bar = empty()
         .min_size(300.0, 44.0)
-        .glass(Glass::for_tier(&style, Tier::Bar))
+        .glass(Glass::for_adaptive_bar(&style))
         .align(Align::Center, Align::Start)
         .margin(Insets {
             top: 12.0,
@@ -597,7 +612,7 @@ fn active_glass_bounds_excludes_touched_only_and_disconnected_gaps() {
         });
     let bottom_bar = empty()
         .min_size(180.0, 44.0)
-        .glass(Glass::for_tier(&style, Tier::Bar))
+        .glass(Glass::for_adaptive_bar(&style))
         .align(Align::Center, Align::End)
         .margin(Insets {
             top: 0.0,
@@ -615,7 +630,7 @@ fn active_glass_bounds_excludes_touched_only_and_disconnected_gaps() {
     // Tightly adjacent pills with small gap still merge into one cluster.
     let left_pill = empty()
         .min_size(100.0, 40.0)
-        .glass(Glass::for_tier(&style, Tier::Bar))
+        .glass(Glass::for_adaptive_bar(&style))
         .align(Align::Start, Align::Start)
         .margin(Insets {
             top: 10.0,
@@ -625,7 +640,7 @@ fn active_glass_bounds_excludes_touched_only_and_disconnected_gaps() {
         });
     let right_pill = empty()
         .min_size(100.0, 40.0)
-        .glass(Glass::for_tier(&style, Tier::Bar))
+        .glass(Glass::for_adaptive_bar(&style))
         .align(Align::Start, Align::Start)
         .margin(Insets {
             top: 10.0,
@@ -862,7 +877,7 @@ fn intra_canvas_scrim_folds_into_pre_show_probe_polarity() {
 
     let card = empty()
         .min_size(300.0, 200.0)
-        .part(Tier::Dialog)
+        .adaptive_bar()
         .align(Align::Center, Align::Center);
     let mut scrim_view: View<()> = overlay![card].background([0.0, 0.0, 0.0, 0.45]).into();
     scrim_view.in_style(&light_style);
@@ -912,7 +927,7 @@ fn probe_timeout_marks_revealed_so_late_reading_crossfades_without_snap() {
 
     let card = empty()
         .min_size(240.0, 120.0)
-        .part(Tier::Card)
+        .adaptive_bar()
         .align(Align::Center, Align::Center);
     let mut view: View<()> = overlay![card].into();
     view.in_style(&dark_style);
@@ -983,7 +998,7 @@ fn mapped_layer_keeps_glass_probe_done_and_polarity_across_covered_toggle() {
 
     let bar = empty()
         .min_size(300.0, 40.0)
-        .part(Tier::Bar)
+        .adaptive_bar()
         .align(Align::Center, Align::Start);
     let mut view: View<()> = overlay![bar].into();
     view.in_style(&dark_style);
@@ -1076,7 +1091,7 @@ fn unrevealed_or_hidden_layer_still_resets_glass_probe_when_inactive() {
 
     let bar = empty()
         .min_size(300.0, 40.0)
-        .part(Tier::Bar)
+        .adaptive_bar()
         .align(Align::Center, Align::Start);
     let mut view: View<()> = overlay![bar].into();
     view.in_style(&dark_style);

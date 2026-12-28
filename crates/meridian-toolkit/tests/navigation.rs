@@ -507,6 +507,17 @@ struct Located {
 impl Component for Located {
     type Message = usize;
 
+    fn choices(
+        &self,
+        session: meridian_toolkit::style::Choices,
+    ) -> meridian_toolkit::style::Choices {
+        meridian_toolkit::style::Choices {
+            scheme: meridian_toolkit::style::Scheme::Light,
+            glass: false,
+            ..session
+        }
+    }
+
     fn update(&mut self, at: usize) {
         self.opened.push(at);
     }
@@ -534,6 +545,17 @@ struct LocatedMenu {
 
 impl Component for LocatedMenu {
     type Message = usize;
+
+    fn choices(
+        &self,
+        session: meridian_toolkit::style::Choices,
+    ) -> meridian_toolkit::style::Choices {
+        meridian_toolkit::style::Choices {
+            scheme: meridian_toolkit::style::Scheme::Light,
+            glass: false,
+            ..session
+        }
+    }
 
     fn update(&mut self, at: usize) {
         self.asked.push(at);
@@ -637,6 +659,17 @@ struct Chosen {
 
 impl Component for Chosen {
     type Message = &'static str;
+
+    fn choices(
+        &self,
+        session: meridian_toolkit::style::Choices,
+    ) -> meridian_toolkit::style::Choices {
+        meridian_toolkit::style::Choices {
+            scheme: meridian_toolkit::style::Scheme::Light,
+            glass: false,
+            ..session
+        }
+    }
 
     fn update(&mut self, pressed: &'static str) {
         self.pressed.push(pressed);

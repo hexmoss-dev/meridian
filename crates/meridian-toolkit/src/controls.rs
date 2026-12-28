@@ -33,7 +33,7 @@ use crate::access::Role;
 use crate::density;
 use crate::paint;
 use crate::view::{
-    Align, BoxShadow, Glass, Insets, Length, Look, Paint, View, WidgetAccess, WidgetLayout,
+    Align, BoxShadow, Fill, Glass, Insets, Length, Look, Paint, View, WidgetAccess, WidgetLayout,
     WidgetLook, WidgetMaterial, WidgetMotion, empty, icon, label, stack,
 };
 
@@ -306,7 +306,7 @@ pub(crate) fn part(look: &mut Look, style: &Style, tier: Tier, plain: Card) {
         look.glass = Some(Glass::for_tier(style, tier));
         look.fill = Some(glass.fill.into());
         look.foreground = Some(glass.foreground.into());
-        look.border = None;
+        look.border = matches!(tier, Tier::Card | Tier::Menu).then(|| (1.0, plain.rim.into()));
     } else if tier == Tier::Backdrop {
         look.glass = None;
         look.fill = Some(style.backdrop.background.into());
@@ -438,7 +438,7 @@ pub(crate) fn app_glass_interaction_shares(dark_ink: bool) -> (f32, f32) {
 }
 
 pub(crate) fn app_glass_plate(look: &mut Look, style: &Style) {
-    let glass = style.app_glass_surface(Tier::Bar);
+    let glass = crate::view::widget::material::surface_glass(style, Tier::Bar);
     look.glass = Some(Glass::for_tier(style, Tier::Bar));
     look.fill = Some(glass.fill.into());
     look.foreground
@@ -481,6 +481,25 @@ pub(crate) fn app_glass_active_toggle(look: &mut Look, style: &Style) {
     look.foreground = Some(accent.color.into());
     look.border = None;
     look.box_shadow = glass.depth.map(cast);
+}
+
+pub(crate) fn crystal_control(look: &mut Look, style: &Style) {
+    if !style.glass {
+        control(look, style, true);
+        return;
+    }
+    let token = style.crystal_control();
+    look.glass = Some(Glass::for_mounted_crystal(style, token.dark_content));
+    look.fill = Some(Fill::Gradient {
+        top: token.fill_top,
+        bottom: token.fill_bottom,
+    });
+    look.hovered = Some(token.hover.into());
+    look.pressed = Some(token.pressed.into());
+    look.border = Some((1.0, token.rim.into()));
+    look.foreground
+        .get_or_insert_with(|| token.foreground.into());
+    look.box_shadow = Some(cast(token.depth));
 }
 
 pub(crate) fn strip_glass_surface(look: &mut Look) {
