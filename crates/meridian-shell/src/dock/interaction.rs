@@ -336,7 +336,10 @@ impl Row {
             Message::DismissDock => self.dismiss_rise(),
             Message::Risen(rise) => self.follow_finger(rise),
             Message::OverApps(shown) => self.show_over_apps(shown),
-            Message::CardMoved => self.give_way_to_card(),
+            Message::CardMoved => {
+                self.give_way_to_card();
+                self.give_way_to_popup();
+            }
             Message::HideNow => self.hide_now(),
             Message::Closed(key) => self.closed(&key),
             Message::Landed(key) => self.landed(&key),

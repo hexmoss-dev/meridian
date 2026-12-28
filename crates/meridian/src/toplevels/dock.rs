@@ -22,7 +22,7 @@ use crate::{
     dispatch::{Binds, Requests},
     dmabuf::Dmabuf,
     geometry::{Logical, Rectangle, Size},
-    layers::{BELOW, layer_location, map_of},
+    layers::{BELOW, DOCK, Layer, layer_location, map_of, popup_accepts_input},
     protocols::{
         window_boxes::{
             meridian_window_box_v1::{self, MeridianWindowBoxV1},
@@ -456,20 +456,9 @@ impl State {
             }
             let map = map_of(output);
             for &layer in &BELOW {
-                for surface in map.stacked(layer) {
-                    if self.shell.layer_hidden(surface.namespace(), output) {
-                        continue;
-                    }
-                    let Some(origin) = layer_location(output, surface) else {
-                        continue;
-                    };
-                    for (popup, offset) in popups_of(surface.wl_surface()) {
-                        if let Some(rect) = popup_bounds(&popup, origin, offset) {
-                            include(rect);
-                        }
-                    }
-                }
+                self.include_layer_popups(output, map.stacked(layer), false, &mut include);
             }
+            self.include_layer_popups(output, map.stacked(Layer::Top), true, &mut include);
         }
         for menu in &self.shell.x11_menus {
             if menu.wl_surface().is_none() {
@@ -481,6 +470,33 @@ impl State {
             }
         }
         union.unwrap_or_default()
+    }
+
+    fn include_layer_popups(
+        &self,
+        output: &crate::outputs::Output,
+        surfaces: &[crate::layers::LayerSurface],
+        top_layer: bool,
+        include: &mut impl FnMut(Rectangle<i32, Logical>),
+    ) {
+        for surface in surfaces {
+            if (top_layer && surface.namespace() == DOCK)
+                || self.shell.layer_hidden(surface.namespace(), output)
+            {
+                continue;
+            }
+            let Some(origin) = layer_location(output, surface) else {
+                continue;
+            };
+            for (popup, offset) in popups_of(surface.wl_surface()) {
+                if top_layer && !popup_accepts_input(&popup) {
+                    continue;
+                }
+                if let Some(rect) = popup_bounds(&popup, origin, offset) {
+                    include(rect);
+                }
+            }
+        }
     }
 
     fn tell_icon(resource: &MeridianWindowIconV1, icon: &Icon) {

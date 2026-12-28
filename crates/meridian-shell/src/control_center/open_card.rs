@@ -8,6 +8,7 @@ use crate::wayland::Rect;
 #[derive(Default)]
 pub struct OpenCard {
     place: RefCell<Option<(String, Rect)>>,
+    center_output: RefCell<Option<String>>,
     followers: RefCell<Vec<Box<dyn Fn()>>>,
 }
 
@@ -23,9 +24,23 @@ impl OpenCard {
             return;
         }
         self.place.replace(place);
-        for follower in self.followers.borrow().iter() {
-            follower();
+        self.notify();
+    }
+
+    /// Marks which output currently hosts an open Control Center popup so the
+    /// dock dodges only the visible card bounds and ignores the full-height
+    /// dismiss frame.
+    pub fn set_center_open(&self, output: Option<String>) {
+        if *self.center_output.borrow() == output {
+            return;
         }
+        self.center_output.replace(output);
+        self.notify();
+    }
+
+    /// Whether Control Center currently owns the panel popup on `output`.
+    pub fn owned_by_center_on(&self, output: &str) -> bool {
+        self.center_output.borrow().as_deref() == Some(output)
     }
 
     /// Whether the card, open on the display `output`, is over `rect` there.
@@ -34,5 +49,11 @@ impl OpenCard {
             .borrow()
             .as_ref()
             .is_some_and(|(on, place)| on == output && place.intersects(rect))
+    }
+
+    fn notify(&self) {
+        for follower in self.followers.borrow().iter() {
+            follower();
+        }
     }
 }

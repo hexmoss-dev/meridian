@@ -221,3 +221,21 @@ fn dock_covered_ignores_other_display_and_zero_sized_frames() {
         resting,
     ));
 }
+
+#[test]
+fn popup_covers_dock_dodges_panel_popups_while_deferring_control_center_to_open_card() {
+    let resting = rect(500, 830, 440, 70);
+    let tall_panel_popup = Some(rect(600, 40, 320, 840));
+    assert!(popup_covers_dock(false, tall_panel_popup, resting));
+    assert!(
+        !popup_covers_dock(true, tall_panel_popup, resting),
+        "Control Center transparent backdrop must defer to open_card bounds"
+    );
+
+    let open_card = crate::control_center::open_card::OpenCard::default();
+    open_card.set_center_open(Some("DP-1".to_owned()));
+    assert!(open_card.owned_by_center_on("DP-1"));
+    assert!(!open_card.owned_by_center_on("HDMI-A-1"));
+    open_card.set_center_open(None);
+    assert!(!open_card.owned_by_center_on("DP-1"));
+}

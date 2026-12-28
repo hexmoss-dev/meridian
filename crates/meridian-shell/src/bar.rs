@@ -435,6 +435,7 @@ impl Bars {
         self.card_surface = None;
         self.card_frame = None;
         self.card_placed = None;
+        self.shell.open_card.set_center_open(None);
         self.shell.open_card.set(None);
         self.shell.notifications.hide_banners(false);
         self.center_closed();
@@ -457,7 +458,11 @@ impl Bars {
         ) {
             self.window_menu = self.focused();
         }
+        let output = spot.output.clone();
         self.open = Some(spot);
+        if self.center_open() || self.notification_center_open() {
+            self.shell.open_card.set_center_open(Some(output));
+        }
         if self.center_open() {
             self.check_made();
             self.refresh_torch();

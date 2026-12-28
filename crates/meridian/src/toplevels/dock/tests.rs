@@ -554,3 +554,315 @@ fn publish_dock_delivers_glass_lamp_preview_before_minimized_handle_and_prunes_p
     drop((state, event_loop));
     dock_thread.join().expect("dock client");
 }
+
+mod panel_popup_dodge {
+    use std::{
+        io::Write as _,
+        os::{fd::AsFd, unix::net::UnixStream},
+        sync::mpsc,
+        thread,
+    };
+
+    use wayland_client::{
+        Connection, Dispatch, QueueHandle, delegate_noop,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{
+            wl_buffer::WlBuffer,
+            wl_compositor::WlCompositor,
+            wl_region::WlRegion,
+            wl_registry::WlRegistry,
+            wl_shm::{self, WlShm},
+            wl_shm_pool::WlShmPool,
+            wl_surface::WlSurface,
+        },
+    };
+    use wayland_protocols::xdg::shell::client::{
+        xdg_popup::XdgPopup,
+        xdg_positioner::{self, XdgPositioner},
+        xdg_surface::{self, XdgSurface},
+        xdg_wm_base::{self, XdgWmBase},
+    };
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::{Layer as ClientLayer, ZwlrLayerShellV1},
+        zwlr_layer_surface_v1::{self, Anchor as ClientAnchor, ZwlrLayerSurfaceV1},
+    };
+
+    use crate::{
+        geometry::Rectangle,
+        handlers::tests::{headless_state, turn_until},
+    };
+
+    #[derive(Default)]
+    struct ClientData;
+
+    impl Dispatch<WlRegistry, GlobalListContents> for ClientData {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: wayland_client::protocol::wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    delegate_noop!(ClientData: ignore WlCompositor);
+    delegate_noop!(ClientData: ignore WlRegion);
+    delegate_noop!(ClientData: ignore WlSurface);
+    delegate_noop!(ClientData: ignore WlShm);
+    delegate_noop!(ClientData: ignore WlShmPool);
+    delegate_noop!(ClientData: ignore WlBuffer);
+    delegate_noop!(ClientData: ignore ZwlrLayerShellV1);
+    delegate_noop!(ClientData: ignore XdgPositioner);
+    delegate_noop!(ClientData: ignore XdgPopup);
+
+    impl Dispatch<XdgWmBase, ()> for ClientData {
+        fn event(
+            _: &mut Self,
+            wm_base: &XdgWmBase,
+            event: xdg_wm_base::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                wm_base.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientData {
+        fn event(
+            _: &mut Self,
+            layer: &ZwlrLayerSurfaceV1,
+            event: zwlr_layer_surface_v1::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+                layer.ack_configure(serial);
+            }
+        }
+    }
+
+    impl Dispatch<XdgSurface, ()> for ClientData {
+        fn event(
+            _: &mut Self,
+            surface: &XdgSurface,
+            event: xdg_surface::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                surface.ack_configure(serial);
+            }
+        }
+    }
+
+    enum Cmd {
+        OpenPanelPopup { passive: bool },
+        OpenDockPopup,
+        ClosePopup,
+        Quit,
+    }
+
+    struct OpenPopup {
+        surface: WlSurface,
+        xdg: XdgSurface,
+        popup: XdgPopup,
+        _pool: WlShmPool,
+        _buffer: WlBuffer,
+    }
+
+    fn open_popup(
+        compositor: &WlCompositor,
+        shm: &WlShm,
+        wm_base: &XdgWmBase,
+        layer: &ZwlrLayerSurfaceV1,
+        queue: &mut wayland_client::EventQueue<ClientData>,
+        data: &mut ClientData,
+        passive: bool,
+    ) -> OpenPopup {
+        let qh = queue.handle();
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+        let pos = wm_base.create_positioner(&qh, ());
+        pos.set_size(240, 500);
+        pos.set_anchor_rect(100, 4, 40, 24);
+        pos.set_anchor(xdg_positioner::Anchor::Bottom);
+        pos.set_gravity(xdg_positioner::Gravity::Bottom);
+        let popup = xdg.get_popup(None, &pos, &qh, ());
+        layer.get_popup(&popup);
+        pos.destroy();
+        if passive {
+            let empty = compositor.create_region(&qh, ());
+            surface.set_input_region(Some(&empty));
+            empty.destroy();
+        }
+        surface.commit();
+        queue.roundtrip(data).expect("popup configure roundtrip");
+
+        let byte_len = 240 * 500 * 4;
+        let mut file = tempfile::tempfile().expect("shm file");
+        file.write_all(&vec![0xFF_u8; byte_len as usize])
+            .expect("write shm");
+        let pool = shm.create_pool(file.as_fd(), byte_len, &qh, ());
+        let buffer = pool.create_buffer(0, 240, 500, 240 * 4, wl_shm::Format::Argb8888, &qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 240, 500);
+        surface.commit();
+        queue.roundtrip(data).expect("popup map roundtrip");
+        OpenPopup {
+            surface,
+            xdg,
+            popup,
+            _pool: pool,
+            _buffer: buffer,
+        }
+    }
+
+    fn spawn_panel_and_dock(
+        client_end: UnixStream,
+        step_tx: mpsc::Sender<()>,
+        cmd_rx: mpsc::Receiver<Cmd>,
+    ) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            let conn = Connection::from_socket(client_end).expect("connection");
+            let (globals, mut queue) = registry_queue_init::<ClientData>(&conn).expect("registry");
+            let qh = queue.handle();
+            let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("wl_compositor");
+            let shm: WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+            let shell: ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).expect("layer_shell");
+            let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
+
+            let panel_surface = compositor.create_surface(&qh, ());
+            let panel = shell.get_layer_surface(
+                &panel_surface,
+                None,
+                ClientLayer::Top,
+                "panel".into(),
+                &qh,
+                (),
+            );
+            panel.set_anchor(ClientAnchor::Top | ClientAnchor::Left | ClientAnchor::Right);
+            panel.set_size(0, 32);
+            panel.set_exclusive_zone(32);
+            panel_surface.commit();
+
+            let dock_surface = compositor.create_surface(&qh, ());
+            let dock = shell.get_layer_surface(
+                &dock_surface,
+                None,
+                ClientLayer::Top,
+                "dock".into(),
+                &qh,
+                (),
+            );
+            dock.set_anchor(ClientAnchor::Bottom | ClientAnchor::Left | ClientAnchor::Right);
+            dock.set_size(0, 60);
+            dock.set_exclusive_zone(60);
+            dock_surface.commit();
+
+            let mut data = ClientData;
+            queue.roundtrip(&mut data).expect("layer roundtrip");
+            step_tx.send(()).expect("ready");
+
+            let mut popup_objs: Option<OpenPopup> = None;
+            while let Ok(cmd) = cmd_rx.recv() {
+                match cmd {
+                    Cmd::OpenPanelPopup { passive } => {
+                        popup_objs = Some(open_popup(
+                            &compositor,
+                            &shm,
+                            &wm_base,
+                            &panel,
+                            &mut queue,
+                            &mut data,
+                            passive,
+                        ));
+                        step_tx.send(()).expect("panel popup ready");
+                    }
+                    Cmd::OpenDockPopup => {
+                        popup_objs = Some(open_popup(
+                            &compositor,
+                            &shm,
+                            &wm_base,
+                            &dock,
+                            &mut queue,
+                            &mut data,
+                            false,
+                        ));
+                        step_tx.send(()).expect("dock popup ready");
+                    }
+                    Cmd::ClosePopup => {
+                        if let Some(open) = popup_objs.take() {
+                            open.popup.destroy();
+                            open.xdg.destroy();
+                            open.surface.destroy();
+                            queue.roundtrip(&mut data).expect("close roundtrip");
+                        }
+                        step_tx.send(()).expect("closed");
+                    }
+                    Cmd::Quit => break,
+                }
+            }
+            drop((popup_objs, dock, dock_surface, panel, panel_surface));
+        })
+    }
+
+    #[test]
+    fn active_window_popup_box_includes_interactive_panel_popups_and_excludes_passive_and_dock() {
+        let (mut event_loop, mut state) = headless_state(1, (800, 600), false);
+        let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+        state.add_client(server_end);
+        let (step_tx, step_rx) = mpsc::channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let client = spawn_panel_and_dock(client_end, step_tx, cmd_rx);
+        let wait = |state: &mut crate::state::State, event_loop: &mut _| {
+            turn_until(state, event_loop, |_| step_rx.try_recv().is_ok());
+        };
+        wait(&mut state, &mut event_loop);
+
+        cmd_tx
+            .send(Cmd::OpenPanelPopup { passive: false })
+            .expect("open interactive panel popup");
+        wait(&mut state, &mut event_loop);
+        let panel_box = state.active_window_popup_box();
+        assert_eq!(
+            panel_box,
+            Rectangle::new((0, 28).into(), (240, 500).into()),
+            "interactive panel popup must be reported for dock dodging"
+        );
+
+        cmd_tx.send(Cmd::ClosePopup).expect("close");
+        wait(&mut state, &mut event_loop);
+        assert_eq!(state.active_window_popup_box(), Rectangle::default());
+
+        cmd_tx
+            .send(Cmd::OpenPanelPopup { passive: true })
+            .expect("open passive panel popup");
+        wait(&mut state, &mut event_loop);
+        assert_eq!(
+            state.active_window_popup_box(),
+            Rectangle::default(),
+            "passive panel tooltip must not trigger dock dodging"
+        );
+
+        cmd_tx.send(Cmd::ClosePopup).expect("close");
+        wait(&mut state, &mut event_loop);
+
+        cmd_tx.send(Cmd::OpenDockPopup).expect("open dock popup");
+        wait(&mut state, &mut event_loop);
+        assert_eq!(
+            state.active_window_popup_box(),
+            Rectangle::default(),
+            "dock's own popup must not trigger dock dodging"
+        );
+
+        let _ = cmd_tx.send(Cmd::Quit);
+        client.join().expect("client finished");
+    }
+}

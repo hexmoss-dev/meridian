@@ -100,7 +100,7 @@ pub fn layer_geometry(layer: &LayerSurface) -> Option<Rectangle<i32, Logical>> {
     Some(Rectangle::new(placed.loc + offset, drawn))
 }
 
-fn popup_accepts_input(popup: &crate::xdg::Popup) -> bool {
+pub(crate) fn popup_accepts_input(popup: &crate::xdg::Popup) -> bool {
     with_states(popup.wl_surface(), |states| {
         states
             .cached_state
