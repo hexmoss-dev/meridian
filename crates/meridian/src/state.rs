@@ -219,6 +219,7 @@ pub struct State {
     pub captures: Captures,
     pub toplevels: Toplevels,
     pub dock: Dock,
+    pub app_menus: crate::app_menu::AppMenus,
     pub workspace_list: WorkspaceList,
     /// The button whose press only closed the menus, and whose release goes
     /// nowhere either.
