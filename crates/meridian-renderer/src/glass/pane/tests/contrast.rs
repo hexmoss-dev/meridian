@@ -275,6 +275,86 @@ fn derived_refraction_and_veil_scale_monotonically() {
     assert_eq!(glass_thickness(3), 1.0);
     assert_eq!(Contrast::Clear.veil(), None);
     assert_eq!(Contrast::Adaptive.veil(), None);
+    assert_eq!(Contrast::AdaptiveDark.veil(), None);
+    assert!(Contrast::Adaptive.is_adaptive());
+    assert!(Contrast::AdaptiveDark.is_adaptive());
+    assert!(!Contrast::Clear.is_adaptive());
     assert_eq!(Contrast::Dark.veil(), Some([0.0, 0.0, 0.0, 0.6]));
     assert_eq!(Contrast::Light.veil(), Some([0.6, 0.6, 0.6, 0.6]));
+}
+
+#[test]
+fn adaptive_dark_glass_lifts_blacks_softly_and_keeps_white_legible_for_dark_ink() {
+    let mut renderer = renderer();
+    let dark_ink = [0x12 as f32 / 255.0; 3];
+    let white_ink = [1.0, 1.0, 1.0];
+    let dark_app = ((30.0_f32 / 255.0).powf(2.2) * 255.0).round() as u8;
+
+    for (thickness, label) in [(0.0_f32, "bar"), (1.0, "card")] {
+        for clarity in [0.0_f32, 0.25, 0.5, 1.0] {
+            let black = sample_center(
+                &mut renderer,
+                [0, 0, 0, 255],
+                Contrast::AdaptiveDark,
+                clarity,
+                thickness,
+            );
+            let white = sample_center(
+                &mut renderer,
+                [255, 255, 255, 255],
+                Contrast::AdaptiveDark,
+                clarity,
+                thickness,
+            );
+            assert!(
+                black[1] >= 3 && black[1] <= 26,
+                "{label} clarity={clarity}: pure black must lift softly without turning gray: {black:?}"
+            );
+            assert!(
+                white[1] >= 170 && white[1] <= 245,
+                "{label} clarity={clarity}: pure white must settle into soft silver-crystal: {white:?}"
+            );
+            assert!(
+                wcag_contrast(white_ink, [black[0], black[1], black[2]]) >= 15.0,
+                "{label} clarity={clarity}: white ink over dark glass must stay high contrast: {black:?}"
+            );
+            assert!(
+                wcag_contrast(dark_ink, [white[0], white[1], white[2]]) >= 7.5,
+                "{label} clarity={clarity}: dark ink over bright adaptive dark glass must stay WCAG AAA: {white:?}"
+            );
+        }
+
+        let app_bg = sample_center(
+            &mut renderer,
+            [dark_app, dark_app, dark_app, 255],
+            Contrast::AdaptiveDark,
+            0.25,
+            thickness,
+        );
+        assert!(
+            app_bg[1] > 32 && app_bg[1] < 50,
+            "{label}: dark app ground #1e1e20 must lift softly above page instead of sinking black: {app_bg:?}"
+        );
+    }
+
+    let bar_black = sample_center(
+        &mut renderer,
+        [0, 0, 0, 255],
+        Contrast::AdaptiveDark,
+        0.25,
+        0.0,
+    );
+    let card_black = sample_center(
+        &mut renderer,
+        [0, 0, 0, 255],
+        Contrast::AdaptiveDark,
+        0.25,
+        1.0,
+    );
+    let bar_white = sample_center(&mut renderer, [255; 4], Contrast::AdaptiveDark, 0.25, 0.0);
+    let card_white = sample_center(&mut renderer, [255; 4], Contrast::AdaptiveDark, 0.25, 1.0);
+    assert!(
+        card_black[1] > bar_black[1] && card_white[1] < bar_white[1],
+        "card thickness must soften contrast slightly more than bar: bar=({bar_black:?},{bar_white:?}) card=({card_black:?},{card_white:?})"
+    );
 }

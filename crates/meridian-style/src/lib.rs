@@ -28,8 +28,9 @@ pub use density::{Density, DensityMetrics};
 #[cfg(test)]
 use glass::within_glass;
 pub use glass::{
-    BackdropPolarity, GLASS_DARK_INK_THRESHOLD, GLASS_LIGHT_INK_THRESHOLD, Glass, Inset, Lens,
-    PolarityChange, SWITCH_SETTLE, Tier, glass_polarity,
+    BackdropPolarity, CrystalControl, DARK_GLASS_INK, GLASS_DARK_INK_THRESHOLD,
+    GLASS_LIGHT_INK_THRESHOLD, Glass, Inset, LIGHT_GLASS_INK, Lens, PolarityChange, SWITCH_SETTLE,
+    Tier, glass_polarity,
 };
 #[cfg(feature = "settings")]
 pub use settings::{Rendering, Session, choices};

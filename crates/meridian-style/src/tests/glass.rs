@@ -3,10 +3,18 @@ use super::{composite_over, dark, near, untinted};
 
 #[test]
 fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
-    let plain = Style::new(untinted(Scheme::Light)).glass(Tier::Card);
-    assert!(near(plain.fill, rgb(0xf2f4f8, 0.09)));
-    assert!(plain.dark_content);
-    assert_eq!(plain.depth, Some(shadow(4.0, 16.0, black(0.2))));
+    let untinted_light = Style::new(untinted(Scheme::Light));
+    let plain_card = untinted_light.glass(Tier::Card);
+    assert!(near(
+        plain_card.fill,
+        alpha(untinted_light.sidebar.background, 0.77)
+    ));
+    assert_eq!(plain_card.frost, 3);
+    assert!(plain_card.dark_content);
+    assert_eq!(plain_card.depth, Some(shadow(4.0, 16.0, black(0.2))));
+    let plain_bar = untinted_light.glass(Tier::Bar);
+    assert!(near(plain_bar.fill, rgb(0xf2f4f8, 0.08 - 0.05 * 0.25)));
+    assert_eq!(plain_bar.frost, 2);
     let default_card = Style::new(Choices::default()).glass(Tier::Card);
     assert_eq!(default_card.depth, None);
     let tinted = Style::new(Choices {
@@ -17,22 +25,10 @@ fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
         ..Choices::default()
     })
     .glass(Tier::Bar);
-    // Source-over wash of the accent at 1.25x glass_tint over neutral #f2f4f8 @ 0.08.
-    let base_alpha = 0.08_f32;
+    // Source-over wash of the accent at 1.25x glass_tint over clear dark physical glass.
     let wash = 0.125_f32;
-    let out_alpha = wash + base_alpha * (1.0 - wash);
-    let base = rgb(0xf2f4f8, 1.0);
-    let accent = rgb(0xff0000, 1.0);
-    let base_weight = base_alpha * (1.0 - wash);
-    assert!(near(
-        tinted.fill,
-        [
-            (accent[0] * wash + base[0] * base_weight) / out_alpha,
-            (accent[1] * wash + base[1] * base_weight) / out_alpha,
-            (accent[2] * wash + base[2] * base_weight) / out_alpha,
-            out_alpha,
-        ]
-    ));
+    let accent = rgb(0xff0000, wash);
+    assert!(near(tinted.fill, accent));
     assert_eq!(tinted.frost, 2);
     assert!(!tinted.dark_content);
     let app_bar = Style::new(Choices {
@@ -111,34 +107,42 @@ fn cross_polarity_glass_keeps_primary_text_readable_across_clarity_range() {
 #[test]
 fn crystal_clarity_tapers_shell_glass_fill_alpha_smoothly() {
     for scheme in [Scheme::Light, Scheme::Dark] {
-        let frosted = Style::new(Choices {
-            scheme,
-            glass_clarity: 0.0,
-            glass_tint: 0.0,
-            ..Choices::default()
-        })
-        .glass(Tier::Card);
-        let balanced = Style::new(Choices {
-            scheme,
-            glass_clarity: 0.5,
-            glass_tint: 0.0,
-            ..Choices::default()
-        })
-        .glass(Tier::Card);
-        let crystal = Style::new(Choices {
-            scheme,
-            glass_clarity: 1.0,
-            glass_tint: 0.0,
-            ..Choices::default()
-        })
-        .glass(Tier::Card);
+        let make = |clarity| {
+            Style::new(Choices {
+                scheme,
+                glass_clarity: clarity,
+                glass_tint: 0.0,
+                ..Choices::default()
+            })
+        };
+        let (frosted, balanced, crystal) = (make(0.0), make(0.5), make(1.0));
+        let (bar_f, bar_b, bar_c) = (
+            frosted.glass(Tier::Bar),
+            balanced.glass(Tier::Bar),
+            crystal.glass(Tier::Bar),
+        );
+        if scheme == Scheme::Light {
+            assert!(
+                bar_c.fill[3] < bar_b.fill[3] && bar_b.fill[3] < bar_f.fill[3],
+                "Light Bar sheen should taper smoothly with clarity"
+            );
+        } else {
+            assert_eq!(bar_f.fill, [0.0; 4]);
+            assert_eq!(bar_b.fill, [0.0; 4]);
+            assert_eq!(bar_c.fill, [0.0; 4]);
+        }
+        let (card_f, card_b, card_c) = (
+            frosted.glass(Tier::Card),
+            balanced.glass(Tier::Card),
+            crystal.glass(Tier::Card),
+        );
         assert!(
-            crystal.fill[3] < balanced.fill[3]
-                && balanced.fill[3] < frosted.fill[3]
-                && (0.025..=0.045).contains(&crystal.fill[3]),
-            "{scheme:?}: crystal fill alpha {} should taper smoothly below {}",
-            crystal.fill[3],
-            balanced.fill[3]
+            card_c.fill[3] < card_b.fill[3]
+                && card_b.fill[3] < card_f.fill[3]
+                && (0.65..=0.72).contains(&card_c.fill[3]),
+            "{scheme:?}: frosted card alpha {} should taper smoothly below {}",
+            card_c.fill[3],
+            card_b.fill[3]
         );
     }
 }
@@ -255,13 +259,13 @@ fn app_glass_surface_uses_neutral_fill_and_delegates_dialog_backdrop() {
         ..Choices::default()
     });
     let dark_bar = dark_untinted.app_glass_surface(Tier::Bar);
-    assert!(near(dark_bar.fill, rgb(0xf2f4f8, 0.0675)));
-    assert_eq!(dark_bar.foreground, WHITE);
+    assert_eq!(dark_bar.fill, [0.0; 4]);
+    assert!(near(dark_bar.foreground, rgb(0xf5f6f9, 0.94)));
     assert!(!dark_bar.dark_content);
     let flipped_light = dark_untinted.for_glass_polarity(true);
     let light_bar = flipped_light.app_glass_surface(Tier::Bar);
     assert_eq!(light_bar.fill, dark_bar.fill);
-    assert!(near(light_bar.foreground, rgb(0x121212, 1.0)));
+    assert!(near(light_bar.foreground, rgb(0x18191c, 0.88)));
     assert!(light_bar.dark_content);
     assert_eq!(
         dark_untinted.app_glass_surface(Tier::Dialog),
@@ -422,6 +426,10 @@ fn shell_and_app_clarity_scale_independently() {
         glass_tint: 0.0,
         ..Choices::default()
     });
+    assert!(base.glass(Tier::Card).fill[3] > swapped.glass(Tier::Card).fill[3]);
+    assert!(
+        base.app_glass_surface(Tier::Card).fill[3] < swapped.app_glass_surface(Tier::Card).fill[3]
+    );
     assert!(base.glass(Tier::Bar).fill[3] > swapped.glass(Tier::Bar).fill[3]);
     assert!(
         base.app_glass_surface(Tier::Bar).fill[3] < swapped.app_glass_surface(Tier::Bar).fill[3]
@@ -436,7 +444,7 @@ fn app_glass_toned_keeps_aa_contrast_for_all_accents_and_destructive() {
     let check = |glass: Glass, clarity: f32, ceiling: f32, label: &str| {
         assert_eq!(glass.frost, 3);
         assert!(!glass.dark_content);
-        assert_eq!(glass.foreground, WHITE);
+        assert!(near(glass.foreground, rgb(0xf5f6f9, 0.94)));
         assert!((glass.fill[3] - (0.84 - 0.04 * clarity)).abs() < 1e-6);
         for backdrop in [[0.0, 0.0, 0.0, 1.0], [ceiling, ceiling, ceiling, 1.0]] {
             let composited = composite_over(glass.fill, backdrop);
@@ -654,19 +662,19 @@ fn for_glass_polarity_adapts_glass_tokens_without_mutating_scheme_or_neutral_fil
     assert_eq!(flipped_light.sidebar, base_dark.sidebar);
     assert_eq!(flipped_dark, base_dark);
 
-    let light_card = flipped_light.glass(Tier::Card);
-    let dark_card = flipped_dark.glass(Tier::Card);
-    assert!(light_card.dark_content);
-    assert!(!dark_card.dark_content);
-    assert!(near(light_card.foreground, rgb(0x121212, 1.0)));
-    assert_eq!(dark_card.foreground, WHITE);
+    let light_bar = flipped_light.glass(Tier::Bar);
+    let dark_bar = flipped_dark.glass(Tier::Bar);
+    assert!(light_bar.dark_content);
+    assert!(!dark_bar.dark_content);
+    assert!(near(light_bar.foreground, rgb(0x18191c, 0.88)));
+    assert!(near(dark_bar.foreground, rgb(0xf5f6f9, 0.94)));
     assert!(near(
-        light_card.dimmed_foreground(),
-        alpha(rgb(0x121212, 1.0), Glass::DIM_OPACITY)
+        light_bar.dimmed_foreground(),
+        alpha(rgb(0x18191c, 0.88), Glass::DIM_OPACITY)
     ));
     assert!(near(
-        dark_card.dimmed_foreground(),
-        alpha(WHITE, Glass::DIM_OPACITY)
+        dark_bar.dimmed_foreground(),
+        alpha(rgb(0xf5f6f9, 0.94), Glass::DIM_OPACITY)
     ));
     assert!(near(flipped_light.inset().rim, black(0.10)));
     assert!(near(flipped_dark.inset().rim, white(0.14)));
@@ -677,10 +685,19 @@ fn for_glass_polarity_adapts_glass_tokens_without_mutating_scheme_or_neutral_fil
     assert!(flipped_light.lens().dark_content);
     assert!(!flipped_dark.lens().dark_content);
     assert_eq!(flipped_light.lens().fill, flipped_dark.lens().fill);
-    assert_eq!(light_card.fill, dark_card.fill);
-    assert!(near(light_card.fill, rgb(0xf2f4f8, 0.07)));
+    assert_eq!(light_bar.fill, dark_bar.fill);
+    assert_eq!(light_bar.fill, [0.0; 4]);
 
-    // Crystal clarity tapers shell neutral mist smoothly to 0.03 across tiers.
+    // Frosted Card and Menu tiers remain anchored to self.scheme across flips.
+    for tier in [Tier::Card, Tier::Menu] {
+        let flipped_frosted = flipped_light.glass(tier);
+        let base_frosted = base_dark.glass(tier);
+        assert!(!flipped_frosted.dark_content);
+        assert!(near(flipped_frosted.foreground, rgb(0xf5f6f9, 0.94)));
+        assert_eq!(flipped_frosted.fill, base_frosted.fill);
+    }
+
+    // Untinted Dark Bar stays clear across clarity while shader contrast adapts.
     let crystal = Style::new(Choices {
         scheme: Scheme::Dark,
         glass: true,
@@ -689,8 +706,7 @@ fn for_glass_polarity_adapts_glass_tokens_without_mutating_scheme_or_neutral_fil
         ..Choices::default()
     })
     .for_glass_polarity(true);
-    assert!((crystal.glass(Tier::Bar).fill[3] - 0.03).abs() < 1e-6);
-    assert!((crystal.glass(Tier::Card).fill[3] - 0.03).abs() < 1e-6);
+    assert_eq!(crystal.glass(Tier::Bar).fill, [0.0; 4]);
 
     // Opt-in accent glass tint adds a visible wash across polarity flips.
     let tinted = Style::new(Choices {
@@ -702,7 +718,7 @@ fn for_glass_polarity_adapts_glass_tokens_without_mutating_scheme_or_neutral_fil
         ..Choices::default()
     });
     let tinted_light = tinted.for_glass_polarity(true);
-    assert!(tinted_light.glass(Tier::Card).fill[3] > flipped_light.glass(Tier::Card).fill[3]);
+    assert!(tinted_light.glass(Tier::Bar).fill[3] > flipped_light.glass(Tier::Bar).fill[3]);
     assert_ne!(
         tinted_light.glass(Tier::Card).fill[..3],
         flipped_light.glass(Tier::Card).fill[..3]
@@ -804,7 +820,7 @@ fn lit_tile_on_and_glass_signals_keep_aa_contrast_across_cross_scheme_flips() {
                     );
                     let tile = style.tile_on();
                     let tile_bg = composite_over(tile.fill, backdrop);
-                    let ink = style.glass(Tier::Card).foreground;
+                    let ink = style.glass(Tier::Bar).foreground;
                     assert!(
                         contrast_ratio(ink, tile_bg) >= 4.5,
                         "app={app} {scheme:?} {} dark_ink={dark_ink}: tile_on contrast {}",
@@ -907,7 +923,6 @@ fn glass_tint_applies_visible_accent_wash_across_tiers_and_clarity() {
 
 #[test]
 fn adaptive_glass_fills_match_resolved_polarity_independent_of_app_scheme() {
-    let adaptive_tiers = [Tier::Bar, Tier::Card, Tier::Menu];
     for clarity in [0.0_f32, 0.25, 0.5, 1.0] {
         for glass_tint in [
             0.0,
@@ -955,23 +970,69 @@ fn adaptive_glass_fills_match_resolved_polarity_independent_of_app_scheme() {
                 ..Choices::default()
             });
 
-            for tier in adaptive_tiers {
+            for dark_ink in [true, false] {
+                let s_from_light = light_shell.for_glass_polarity(dark_ink).glass(Tier::Bar);
+                let s_from_dark = dark_shell.for_glass_polarity(dark_ink).glass(Tier::Bar);
+                let a_from_light = light_app
+                    .for_glass_polarity(dark_ink)
+                    .app_glass_surface(Tier::Bar);
+                let a_from_dark = dark_app
+                    .for_glass_polarity(dark_ink)
+                    .app_glass_surface(Tier::Bar);
+                assert_eq!(s_from_light.fill, light_shell.glass(Tier::Bar).fill);
+                assert_eq!(s_from_dark.fill, dark_shell.glass(Tier::Bar).fill);
+                assert_eq!(s_from_light.fill, a_from_light.fill);
+                assert_eq!(s_from_dark.fill, a_from_dark.fill);
+                assert!(s_from_light.fill[3] > s_from_dark.fill[3]);
+                assert_eq!(s_from_light.foreground, s_from_dark.foreground);
+                assert_eq!(s_from_light.dark_content, dark_ink);
+            }
+
+            // Frosted Card and Menu tiers stay scheme-anchored across flips.
+            for tier in [Tier::Card, Tier::Menu] {
                 for dark_ink in [true, false] {
-                    let s_from_light = light_shell.for_glass_polarity(dark_ink).glass(tier);
-                    let s_from_dark = dark_shell.for_glass_polarity(dark_ink).glass(tier);
-                    let a_from_light = light_app
-                        .for_glass_polarity(dark_ink)
-                        .app_glass_surface(tier);
-                    let a_from_dark = dark_app
-                        .for_glass_polarity(dark_ink)
-                        .app_glass_surface(tier);
-                    assert_eq!(s_from_light.fill, s_from_dark.fill);
-                    assert_eq!(a_from_light.fill, a_from_dark.fill);
-                    assert_eq!(s_from_light.fill, a_from_light.fill);
-                    assert_eq!(s_from_light.foreground, s_from_dark.foreground);
-                    assert_eq!(s_from_light.dark_content, dark_ink);
+                    assert!(
+                        light_shell
+                            .for_glass_polarity(dark_ink)
+                            .glass(tier)
+                            .dark_content
+                    );
+                    assert!(
+                        !dark_shell
+                            .for_glass_polarity(dark_ink)
+                            .glass(tier)
+                            .dark_content
+                    );
+                    assert_eq!(
+                        light_shell.for_glass_polarity(dark_ink).glass(tier).fill,
+                        light_app
+                            .for_glass_polarity(dark_ink)
+                            .app_glass_surface(tier)
+                            .fill
+                    );
                 }
             }
         }
+    }
+}
+
+#[test]
+fn crystal_control_matches_frosted_frost_and_keeps_distinct_light_mode_separation() {
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let style = Style::new(Choices {
+            scheme,
+            glass: true,
+            ..Choices::default()
+        });
+        let card = style.glass(Tier::Card);
+        let menu = style.glass(Tier::Menu);
+        let control = style.crystal_control();
+        assert_eq!(control.frost, card.frost);
+        assert_eq!(control.frost, menu.frost);
+        assert_eq!(control.dark_content, scheme == Scheme::Light);
+        assert_eq!(control.foreground, card.foreground);
+        assert!(control.fill_top[3] > control.fill_bottom[3]);
+        assert!(control.rim[3] >= 0.10);
+        assert!(control.depth.blur > 0.0 && control.depth.color[3] > 0.0);
     }
 }

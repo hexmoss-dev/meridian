@@ -28,15 +28,25 @@ pub enum Contrast {
     Adaptive,
     /// Unattenuated clear optical transmission for ink-free lenses and previews.
     Clear,
+    /// Soft dark-scheme adaptive optical contrast with shadow floor lift and
+    /// gentle highlight compression, keeping adaptive ink polarity.
+    AdaptiveDark,
 }
 
 impl Contrast {
+    /// Whether this glass probes backdrop luminance for adaptive foreground
+    /// ink polarity and legibility shadows.
+    #[must_use]
+    pub const fn is_adaptive(self) -> bool {
+        matches!(self, Self::Adaptive | Self::AdaptiveDark)
+    }
+
     /// What keeps a blur drawn with no contrast within the bounds glass
     /// keeps, over any backdrop: black or white, premultiplied, laid over
     /// it.
     pub fn veil(self) -> Option<[f32; 4]> {
         match self {
-            Self::None | Self::Adaptive | Self::Clear => None,
+            Self::None | Self::Adaptive | Self::Clear | Self::AdaptiveDark => None,
             Self::Dark => Some([0.0, 0.0, 0.0, 0.6]),
             Self::Light => Some([0.6, 0.6, 0.6, 0.6]),
         }
@@ -656,6 +666,7 @@ pub fn pane_params_in(
         Contrast::Light => 2.0,
         Contrast::Adaptive => 3.0,
         Contrast::Clear => 4.0,
+        Contrast::AdaptiveDark => 5.0,
     };
     let white = if bt2020 { -white.abs() } else { white };
     glass::Params {

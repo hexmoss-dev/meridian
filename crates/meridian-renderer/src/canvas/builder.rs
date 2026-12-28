@@ -25,7 +25,6 @@ use super::{
 use crate::{
     OutputElement,
     geometry::{Physical, Point, Rectangle},
-    glass::Contrast,
     ink_shadow::{self, GlassCoverage, InkShadow},
     raster::Rule,
     scene::{Draw, Element, Id, Sampled},
@@ -196,7 +195,7 @@ impl Building<'_, '_> {
             }
             NodeData::Glass(glass) => {
                 if let Some(pane) = pane(ids[0], glass, placing, spot) {
-                    if pane.contrast == Contrast::Adaptive
+                    if pane.contrast.is_adaptive()
                         && pane.frost > 0
                         && pane.placed.opacity * self.group_opacity > 0.0
                         && let Some(clipped) =

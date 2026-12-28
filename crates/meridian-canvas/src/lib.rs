@@ -347,6 +347,22 @@ pub enum Contrast {
     /// Continuous optical glass that preserves vibrant backdrop color while
     /// adapting rim contrast per pixel.
     Adaptive,
+    /// Continuous optical glass with fixed theme ink, without backdrop
+    /// polarity probing or ink shadows.
+    Clear,
+    /// Soft dark-scheme adaptive optical contrast that lifts deep shadows and
+    /// gently compresses bright highlights while keeping backdrop polarity
+    /// probing and 9-tap ink shadows.
+    AdaptiveDark,
+}
+
+impl Contrast {
+    /// Whether foreground text and icons over this glass probe backdrop
+    /// luminance for ink polarity and draw adaptive legibility shadows.
+    #[must_use]
+    pub const fn is_adaptive(self) -> bool {
+        matches!(self, Self::Adaptive | Self::AdaptiveDark)
+    }
 }
 
 /// Glyphs of one font at one size, placed from a point on their baseline.

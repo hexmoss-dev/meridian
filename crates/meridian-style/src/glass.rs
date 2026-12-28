@@ -1,19 +1,23 @@
 use std::time::{Duration, Instant};
 
-use crate::{Color, Scheme, Shadow, Signal, Style, WHITE, alpha, black, rgb, shadow, white};
+use crate::{Color, Scheme, Shadow, Signal, Style, alpha, black, rgb, shadow, white};
 
 /// Backdrop lightness (`0..=255`, ~0.65) at or above which dynamic glass
-/// flips to dark ink (`#121212`) over bright backdrops.
+/// flips to dark ink (`LIGHT_GLASS_INK`, `#18191c`) over bright backdrops.
 pub const GLASS_DARK_INK_THRESHOLD: u8 = 166;
 /// Backdrop lightness (`0..=255`, ~0.54) at or below which dynamic glass
-/// flips to white ink (`#ffffff`) over dark, mid, or vivid backdrops.
+/// flips to light ink (`DARK_GLASS_INK`, `#f5f6f9`) over dark, mid, or vivid
+/// backdrops.
 pub const GLASS_LIGHT_INK_THRESHOLD: u8 = 138;
 /// Minimum settle interval after a polarity switch before another live flip
 /// commits, preventing rapid back-and-forth flicker when scrolling or dragging
 /// windows behind glass.
 pub const SWITCH_SETTLE: Duration = Duration::from_millis(500);
 
-const LIGHT_GLASS_INK: Color = rgb(0x121212, 1.0);
+/// Soft cool-graphite light foreground ink for dark glass surfaces.
+pub const DARK_GLASS_INK: Color = rgb(0xf5f6f9, 0.94);
+/// Soft cool-graphite dark foreground ink for light glass surfaces.
+pub const LIGHT_GLASS_INK: Color = rgb(0x18191c, 0.88);
 
 /// Result of updating [`BackdropPolarity`] with a new backdrop sample or timer tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,8 +119,8 @@ impl BackdropPolarity {
             .and_then(|_| self.last_flip.map(|at| at + SWITCH_SETTLE))
     }
 
-    /// Resolved ink polarity for `style` (`true` for dark `#121212` ink,
-    /// `false` for white ink).
+    /// Resolved ink polarity for `style` (`true` for dark `LIGHT_GLASS_INK`
+    /// `#18191c`, `false` for light `DARK_GLASS_INK` `#f5f6f9`).
     #[must_use]
     pub const fn dark_ink(self, style: &Style) -> bool {
         let theme_dark_ink = matches!(style.scheme, Scheme::Light);
@@ -274,6 +278,28 @@ pub struct Lens {
     pub depth: Shadow,
 }
 
+/// Shared optical tokens for a physical refractive crystal control mounted
+/// over a theme-toned frosted shell frame (notification banner actions and
+/// power menu tiles).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrystalControl {
+    /// Matches frosted [`Tier::Card`] / [`Tier::Menu`] so mounted controls and
+    /// their outer frame coalesce into one shared blur pyramid.
+    pub frost: u8,
+    /// Scheme-anchored ink polarity (`true` in Light mode, `false` in Dark).
+    pub dark_content: bool,
+    /// Upper bevel sheen stop of the resting crystal fill gradient.
+    pub fill_top: Color,
+    /// Lower body stop of the resting crystal fill gradient.
+    pub fill_bottom: Color,
+    pub hover: Color,
+    pub pressed: Color,
+    pub rim: Color,
+    pub foreground: Color,
+    /// Subtle shadow lift separating mounted crystal controls from frosted frames.
+    pub depth: Shadow,
+}
+
 /// A control set into another part's glass, as a tile into a card, which
 /// keeps its own colors, with a rim of its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -282,9 +308,9 @@ pub struct Inset {
 }
 
 impl Style {
-    /// Whether floating and shell glass surfaces resolve dark `#121212` ink
-    /// (`true`) or white ink (`false`), falling back to the active scheme when
-    /// no backdrop override is set.
+    /// Whether floating and shell glass surfaces resolve dark `LIGHT_GLASS_INK`
+    /// (`#18191c`, `true`) or light `DARK_GLASS_INK` (`#f5f6f9`, `false`),
+    /// falling back to the active scheme when no backdrop override is set.
     #[must_use]
     pub const fn glass_dark_ink(&self) -> bool {
         match self.glass_dark_ink {
@@ -337,7 +363,18 @@ impl Style {
     }
 
     pub fn glass(&self, tier: Tier) -> Glass {
-        let light = self.glass_dark_ink();
+        let scheme_light = self.scheme == Scheme::Light;
+        let light = match tier {
+            Tier::Card | Tier::Menu => scheme_light,
+            Tier::Bar | Tier::Dialog | Tier::Backdrop => self.glass_dark_ink(),
+        };
+        let (accent_bg, destructive_bg) = if matches!(tier, Tier::Card | Tier::Menu) {
+            let accent = crate::accent_signal(self.accent_rgb, self.scheme);
+            let (destructive, _, _) = crate::status_signals(self.scheme);
+            (accent.background, destructive.background)
+        } else {
+            (self.accent.background, self.destructive.background)
+        };
         let fill = match tier {
             Tier::Dialog => {
                 let background = if light {
@@ -345,11 +382,7 @@ impl Style {
                 } else {
                     rgb(0x232427, 0.52)
                 };
-                mixed(
-                    background,
-                    within_glass(self.accent.background, light),
-                    self.glass_tint,
-                )
+                mixed(background, within_glass(accent_bg, light), self.glass_tint)
             }
             Tier::Backdrop => {
                 let background = if light {
@@ -359,23 +392,38 @@ impl Style {
                 };
                 tinted(
                     background,
-                    within_glass(self.accent.background, light),
+                    within_glass(accent_bg, light),
                     self.glass_tint * 1.5,
                 )
             }
-            Tier::Bar | Tier::Card | Tier::Menu => {
-                unified_glass_fill(tier, self.glass_clarity, self.accent_rgb, self.glass_tint)
-            }
+            Tier::Bar => crystal_glass_fill(
+                self.scheme,
+                self.glass_clarity,
+                self.accent_rgb,
+                self.glass_tint,
+            ),
+            Tier::Card | Tier::Menu => frosted_glass_fill(
+                self.sidebar.background,
+                scheme_light,
+                self.glass_clarity,
+                accent_bg,
+                self.glass_tint,
+            ),
         };
         Glass {
             frost: match tier {
                 Tier::Bar => 2,
-                Tier::Card | Tier::Menu | Tier::Dialog => 4,
+                Tier::Card | Tier::Menu => 3,
+                Tier::Dialog => 4,
                 Tier::Backdrop => 6,
             },
             dark_content: light,
             fill,
-            foreground: if light { LIGHT_GLASS_INK } else { WHITE },
+            foreground: if light {
+                LIGHT_GLASS_INK
+            } else {
+                DARK_GLASS_INK
+            },
             depth: if self.shadows_enabled {
                 match tier {
                     Tier::Bar | Tier::Menu => Some(self.shadows.bar),
@@ -386,8 +434,8 @@ impl Style {
             } else {
                 None
             },
-            accent: alpha(self.accent.background, 0.75),
-            destructive: alpha(self.destructive.background, 0.75),
+            accent: alpha(accent_bg, 0.75),
+            destructive: alpha(destructive_bg, 0.75),
         }
     }
 
@@ -399,21 +447,68 @@ impl Style {
         self.glass_apps
     }
 
-    /// Frosted glass tokens for floating controls, capsules, menus, popovers,
-    /// tooltips, toasts, banners, and narrow drawers inside toolkit apps.
+    /// Glass tokens for floating crystal controls (`Tier::Bar`) and
+    /// theme-toned frosted containers (`Tier::Card`, `Tier::Menu`) inside
+    /// toolkit apps.
     #[must_use]
     pub fn app_glass_surface(&self, tier: Tier) -> Glass {
         let mut glass = self.glass(tier);
-        if matches!(tier, Tier::Dialog | Tier::Backdrop) {
-            return glass;
+        match tier {
+            Tier::Dialog | Tier::Backdrop => glass,
+            Tier::Bar => {
+                glass.fill = crystal_glass_fill(
+                    self.scheme,
+                    self.glass_apps_clarity,
+                    self.accent_rgb,
+                    self.glass_tint,
+                );
+                glass
+            }
+            Tier::Card | Tier::Menu => {
+                let accent = crate::accent_signal(self.accent_rgb, self.scheme);
+                glass.fill = frosted_glass_fill(
+                    self.sidebar.background,
+                    self.scheme == Scheme::Light,
+                    self.glass_apps_clarity,
+                    accent.background,
+                    self.glass_tint,
+                );
+                glass
+            }
         }
-        glass.fill = unified_glass_fill(
-            tier,
-            self.glass_apps_clarity,
-            self.accent_rgb,
-            self.glass_tint,
-        );
-        glass
+    }
+
+    /// Physical refractive crystal tokens for interactive tiles, buttons, and
+    /// sliders mounted over theme-toned frosted shell frames.
+    #[must_use]
+    pub fn crystal_control(&self) -> CrystalControl {
+        let light = self.scheme == Scheme::Light;
+        if light {
+            let base = white(0.35);
+            CrystalControl {
+                frost: 3,
+                dark_content: true,
+                fill_top: white(0.46),
+                fill_bottom: white(0.24),
+                hover: tinted(base, LIGHT_GLASS_INK, 0.07),
+                pressed: tinted(base, LIGHT_GLASS_INK, 0.14),
+                rim: black(0.11),
+                foreground: LIGHT_GLASS_INK,
+                depth: shadow(1.5, 5.0, black(0.09)),
+            }
+        } else {
+            CrystalControl {
+                frost: 3,
+                dark_content: false,
+                fill_top: white(0.11),
+                fill_bottom: white(0.05),
+                hover: white(0.14),
+                pressed: white(0.21),
+                rim: white(0.14),
+                foreground: DARK_GLASS_INK,
+                depth: shadow(2.0, 6.0, black(0.24)),
+            }
+        }
     }
 
     /// Frosted glass tokens for a docked scrolled app header band: a heavier
@@ -432,7 +527,11 @@ impl Style {
             frost: 3,
             dark_content: light,
             fill: alpha(self.dialog.background, opacity),
-            foreground: if light { LIGHT_GLASS_INK } else { WHITE },
+            foreground: if light {
+                LIGHT_GLASS_INK
+            } else {
+                DARK_GLASS_INK
+            },
             depth: None,
             accent: alpha(self.accent.background, 0.75),
             destructive: alpha(self.destructive.background, 0.75),
@@ -449,7 +548,11 @@ impl Style {
             frost: 4,
             dark_content: light,
             fill: alpha(self.sidebar.background, opacity),
-            foreground: if light { LIGHT_GLASS_INK } else { WHITE },
+            foreground: if light {
+                LIGHT_GLASS_INK
+            } else {
+                DARK_GLASS_INK
+            },
             depth: None,
             accent: alpha(self.accent.background, 0.75),
             destructive: alpha(self.destructive.background, 0.75),
@@ -464,14 +567,14 @@ impl Style {
     pub fn app_glass_toned(&self, signal: Signal) -> Glass {
         let opacity = 0.84 - 0.04 * self.glass_apps_clarity;
         let tone = rgb(
-            meridian_accent::under_white(pack_rgb(signal.button), 6.2),
+            meridian_accent::under_white(pack_rgb(signal.button), 6.8),
             1.0,
         );
         Glass {
             frost: 3,
             dark_content: false,
             fill: alpha(tone, opacity),
-            foreground: WHITE,
+            foreground: DARK_GLASS_INK,
             depth: self.shadows_enabled.then_some(self.shadows.bar),
             accent: alpha(self.accent.background, 0.75),
             destructive: alpha(self.destructive.background, 0.75),
@@ -557,12 +660,27 @@ fn mixed(base: Color, over: Color, amount: f32) -> Color {
     [channel(0), channel(1), channel(2), alpha]
 }
 
-fn unified_glass_fill(tier: Tier, clarity: f32, accent_rgb: u32, glass_tint: f32) -> Color {
-    let alpha = match tier {
-        Tier::Bar | Tier::Dialog | Tier::Backdrop => 0.08 - 0.05 * clarity,
-        Tier::Card | Tier::Menu => 0.11 - 0.08 * clarity,
+fn frosted_glass_fill(
+    ground: Color,
+    light: bool,
+    clarity: f32,
+    accent_bg: Color,
+    glass_tint: f32,
+) -> Color {
+    let clarity = clarity.clamp(0.0, 1.0);
+    let opacity = (if light { 0.80 } else { 0.82 }) - 0.12 * clarity;
+    mixed(
+        alpha(ground, opacity),
+        within_glass(accent_bg, light),
+        glass_tint.clamp(0.0, 1.0),
+    )
+}
+
+fn crystal_glass_fill(scheme: Scheme, clarity: f32, accent_rgb: u32, glass_tint: f32) -> Color {
+    let base = match scheme {
+        Scheme::Light => rgb(0xf2f4f8, 0.08 - 0.05 * clarity.clamp(0.0, 1.0)),
+        Scheme::Dark => [0.0; 4],
     };
-    let base = rgb(0xf2f4f8, alpha);
     tinted(base, rgb(accent_rgb, 1.0), glass_tint * 1.25)
 }
 
