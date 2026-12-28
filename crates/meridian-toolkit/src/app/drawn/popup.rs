@@ -612,17 +612,27 @@ impl Popup {
     }
 }
 
-fn shadow_room<M>(node: &Node<M>) -> Room {
-    let Some(shadow) = node.look.box_shadow.filter(|shadow| !shadow.inset) else {
+pub(super) fn shadow_room<M>(node: &Node<M>) -> Room {
+    let (shadow, margin) = if let Some(shadow) = node.look.box_shadow.filter(|shadow| !shadow.inset)
+    {
+        (shadow, crate::Insets::default())
+    } else if node.children.len() == 1
+        && node.look.fill.is_none()
+        && node.look.glass.is_none()
+        && let Some(child) = node.children.first()
+        && let Some(shadow) = child.look.box_shadow.filter(|shadow| !shadow.inset)
+    {
+        (shadow, child.layout.margin)
+    } else {
         return Room::default();
     };
     let reach = shadow.blur + shadow.spread;
-    let side = |toward: f32| (reach + toward).max(0.0).ceil() as u32;
+    let side = |toward: f32, kept: f32| (reach + toward - kept).max(0.0).ceil() as u32;
     Room {
-        top: side(-shadow.offset.y),
-        right: side(shadow.offset.x),
-        bottom: side(shadow.offset.y),
-        left: side(-shadow.offset.x),
+        top: side(-shadow.offset.y, margin.top),
+        right: side(shadow.offset.x, margin.right),
+        bottom: side(shadow.offset.y, margin.bottom),
+        left: side(-shadow.offset.x, margin.left),
     }
 }
 

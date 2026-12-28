@@ -1257,3 +1257,67 @@ fn size_changing_reposition_waits_for_repositioned_configure_before_drawing() {
     drop(display);
     server.join().expect("server thread");
 }
+
+#[test]
+fn shadow_room_measures_direct_root_and_transparent_single_child_wrapper() {
+    use crate::{
+        BoxShadow, Insets, View, WidgetLayout, WidgetLook,
+        app::drawn::popup::shadow_room,
+        empty, overlay,
+        style::{Choices, Style, Tier},
+        surface::{Room, WidgetMaterial},
+        tree::Node,
+    };
+
+    let style = Style::new(Choices {
+        glass: false,
+        shadows: true,
+        ..Choices::default()
+    });
+    let expected = Room {
+        top: 12,
+        right: 16,
+        bottom: 20,
+        left: 16,
+    };
+    let direct = Node::new(
+        empty::<()>()
+            .min_size(120.0, 80.0)
+            .part(Tier::Card)
+            .styled_in(&style),
+    );
+    assert_eq!(shadow_room(&direct), expected);
+
+    let wrapped = Node::new(
+        View::from(
+            overlay![empty::<()>().min_size(120.0, 80.0).part(Tier::Card)].min_size(120.0, 400.0),
+        )
+        .styled_in(&style),
+    );
+    assert_eq!(shadow_room(&wrapped), expected);
+
+    let margined = Node::new(
+        View::from(overlay![
+            empty::<()>()
+                .min_size(120.0, 80.0)
+                .box_shadow(BoxShadow {
+                    offset: crate::canvas::Point { x: 0.0, y: 4.0 },
+                    blur: 16.0,
+                    spread: 0.0,
+                    color: [0.0, 0.0, 0.0, 0.2],
+                    inset: false,
+                })
+                .margin(Insets::all(12.0))
+        ])
+        .styled_in(&style),
+    );
+    assert_eq!(
+        shadow_room(&margined),
+        Room {
+            top: 0,
+            right: 4,
+            bottom: 8,
+            left: 4,
+        }
+    );
+}

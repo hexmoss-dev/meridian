@@ -10,7 +10,6 @@ use meridian_toolkit::{
 use super::{
     Bars, CardPlace, Message, Spot,
     applets::{BarSurface, FONT, ICON, MENU_GAP},
-    control_center::CARD_MARGIN,
 };
 
 const BUTTON_SIDES: f32 = 12.0;
@@ -78,7 +77,7 @@ impl Bars {
         }
         button
             .popover(Side::Bottom, self.notification_center_frame(&spot.output))
-            .popover_offset(0.0, MENU_GAP - CARD_MARGIN.top)
+            .popover_offset(0.0, MENU_GAP)
             .on_popover_placed(|placed| Message::Card(CardPlace::Surface(placed)))
             .on_popover_dismissed(Message::MenuClosed)
     }

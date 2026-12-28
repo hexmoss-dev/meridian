@@ -391,7 +391,7 @@ fn status_card_width_and_compact_popover_density_match_menu_card() {
     assert_eq!(view::status_card_width(Some(1280.0), 268.0), 268.0);
     assert_eq!(
         view::status_card_width(Some(240.0), 268.0),
-        240.0 - CARD_MARGIN.left - CARD_MARGIN.right - 2.0 * meridian_toolkit::MENU_PADDING
+        240.0 - 2.0 * CARD_EDGE_MARGIN - 2.0 * meridian_toolkit::MENU_PADDING
     );
 
     let compact = Driver::with_size(400.0, 400.0, |_| PopoverProbe(true));
@@ -413,5 +413,94 @@ fn status_card_width_and_compact_popover_density_match_menu_card() {
         (compact_row.radii[0] - expected_compact_radius).abs() < 0.1,
         "compact radius {} != expected {expected_compact_radius}",
         compact_row.radii[0]
+    );
+}
+
+#[test]
+fn center_frame_box_omits_outer_margin_and_card_place_rect_strips_frame_origin() {
+    use meridian_toolkit::{
+        Align, Context, WidgetLayout, empty,
+        surface::{Component, Surface, WindowOptions, window},
+        testing::Driver,
+    };
+
+    use crate::bar::CardPlace;
+
+    struct FrameBoxProbe {
+        frame: Option<Placed>,
+        card: Option<Placed>,
+    }
+
+    impl Component for FrameBoxProbe {
+        type Message = Message;
+
+        fn update(&mut self, message: Message) {
+            match message {
+                Message::Card(CardPlace::Frame(placed)) => self.frame = Some(placed),
+                Message::Card(CardPlace::Body(placed)) => self.card = Some(placed),
+                _ => {}
+            }
+        }
+
+        fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
+            let inside = empty().min_size(CARD_ACROSS, 200.0);
+            let boxed = view::card_frame_box(
+                CARD_ACROSS,
+                500.0,
+                inside,
+                Some(|x, y| Message::Center(Event::PressedAt(x, y))),
+                view::frame_escape,
+            )
+            .align(Align::Start, Align::Start);
+            vec![window("cc-box", WindowOptions::default(), boxed)]
+        }
+    }
+
+    let driver = Driver::with_size(600.0, 600.0, |_| FrameBoxProbe {
+        frame: None,
+        card: None,
+    });
+    let frame = driver.with(|probe| probe.frame).expect("frame placed");
+    let card = driver.with(|probe| probe.card).expect("card placed");
+    assert!((frame.width - CARD_ACROSS).abs() < 0.5);
+    assert!((card.width - CARD_ACROSS).abs() < 0.5);
+    assert!((card.x - frame.x).abs() < 0.5);
+    assert!((card.y - frame.y).abs() < 0.5);
+
+    // Shadow room offsets both frame and card identically; subtracting frame origin preserves output coords.
+    let rect = card_place_rect(
+        Placed {
+            x: 1800.0,
+            y: 4.0,
+            width: 110.0,
+            height: 24.0,
+        },
+        Placed {
+            x: -272.0,
+            y: 36.0,
+            width: CARD_ACROSS,
+            height: 1028.0,
+        },
+        Placed {
+            x: 16.0,
+            y: 12.0,
+            width: CARD_ACROSS,
+            height: 1028.0,
+        },
+        Placed {
+            x: 16.0,
+            y: 12.0,
+            width: CARD_ACROSS,
+            height: 320.0,
+        },
+    );
+    assert_eq!(
+        rect,
+        Rect {
+            x: 1528,
+            y: 40,
+            width: 380,
+            height: 320,
+        }
     );
 }

@@ -47,7 +47,7 @@ use crate::{
     Shell, config, monitor, now_playing,
     program::{self, Enabled},
     system_monitor,
-    wayland::{Change, ListenerId, Rect},
+    wayland::{Change, ListenerId},
 };
 
 pub struct Bar {
@@ -213,6 +213,7 @@ enum Message {
 enum CardPlace {
     Button(String, &'static str, Placed),
     Surface(Placed),
+    Frame(Placed),
     Body(Placed),
 }
 
@@ -267,6 +268,7 @@ struct Bars {
     notices: Notices,
     card_buttons: HashMap<(String, &'static str), Placed>,
     card_surface: Option<Placed>,
+    card_frame: Option<Placed>,
     card_placed: Option<Placed>,
     tray: Tray,
     center: Center,
@@ -383,6 +385,7 @@ impl Bars {
             notices: Notices::default(),
             card_buttons: HashMap::new(),
             card_surface: None,
+            card_frame: None,
             card_placed: None,
             tray,
             center,
@@ -430,6 +433,7 @@ impl Bars {
             return;
         };
         self.card_surface = None;
+        self.card_frame = None;
         self.card_placed = None;
         self.shell.open_card.set(None);
         self.shell.notifications.hide_banners(false);
@@ -502,6 +506,7 @@ impl Bars {
                 self.card_buttons.insert((output, kind), placed);
             }
             CardPlace::Surface(placed) => self.card_surface = Some(placed),
+            CardPlace::Frame(placed) => self.card_frame = Some(placed),
             CardPlace::Body(placed) => self.card_placed = Some(placed),
         }
         self.tell_card_place();
@@ -527,14 +532,15 @@ impl Bars {
         let Some(button) = self.card_buttons.get(&(spot.output.clone(), kind)) else {
             return;
         };
+        let frame = self.card_frame.unwrap_or(Placed {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        });
         self.shell.open_card.set(Some((
             spot.output.clone(),
-            Rect {
-                x: (button.x + surface.x + card.x) as i32,
-                y: (button.y + surface.y + card.y) as i32,
-                width: card.width as i32,
-                height: card.height as i32,
-            },
+            control_center::card_place_rect(*button, surface, frame, card),
         )));
     }
 

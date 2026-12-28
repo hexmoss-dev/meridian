@@ -2409,19 +2409,20 @@ fn a_popover_with_no_room_on_either_side_slides_onto_the_output() {
     crate::looping::on_loop(|| {
         let display = Display::from_socket(compositor.connect()).unwrap();
         let app = Running::new(&display, |_| Crowded::default());
-        // 300 down a 640 tall output, a 400 tall card fits under its view
-        // or over it only once slid up to end at the output's bottom.
+        // 300 down a 640 tall output with the 12 px bottom inset (628), a 400
+        // tall card fits under its view or over it only once slid up to end at
+        // the inset bottom edge.
         let placed = Placed {
             x: 20.0,
-            y: -60.0,
+            y: -72.0,
             width: 60.0,
             height: 400.0,
         };
         run_until("the card slid onto the output", || {
             app.with(|crowded| crowded.told.last() == Some(&placed))
         });
-        run_until("the card drawn at the output's bottom", || {
-            compositor.screenshot().pixel(50, 630) == [0, 0xFF, 0]
+        run_until("the card drawn at the output's bottom inset", || {
+            compositor.screenshot().pixel(50, 618) == [0, 0xFF, 0]
         });
     })
     .unwrap();
@@ -2476,21 +2477,21 @@ fn a_menu_taller_than_the_output_is_cut_to_it_and_scrolls() {
     crate::looping::on_loop(|| {
         let display = Display::from_socket(compositor.connect()).unwrap();
         let app = Running::new(&display, |_| Towering::default());
-        // Slid up to the output's top, 300 over its view, and cut at its
-        // bottom, 640 down.
+        // Slid up to the output's top, 300 over its view, and cut at the 12 px
+        // bottom inset, 628 down.
         run_until("the menu cut to the output", || {
             app.with(|towering| {
                 towering.placed.is_some_and(|placed| {
                     (placed.y + 300.0).abs() < f32::EPSILON
-                        && (placed.height - 640.0).abs() < f32::EPSILON
+                        && (placed.height - 628.0).abs() < f32::EPSILON
                 })
             })
         });
         let placed = app.with(|towering| towering.placed).unwrap();
         let x = (placed.x + placed.width / 2.0) as i32;
-        run_until("the card drawn down to the output's bottom", || {
+        run_until("the card drawn down to the output's bottom inset", || {
             let shown = compositor.screenshot();
-            shown.pixel(x, 635) != shown.pixel(600, 635)
+            shown.pixel(x, 623) != shown.pixel(600, 623)
         });
         compositor.move_pointer(x, 320);
         for _ in 0..60 {
@@ -2502,7 +2503,7 @@ fn a_menu_taller_than_the_output_is_cut_to_it_and_scrolls() {
         run_until("the rows at rest", || {
             wheeled.elapsed() > Duration::from_secs(2)
         });
-        compositor.click(x, 620);
+        compositor.click(x, 608);
         run_until("the last item pressed", || {
             app.with(|towering| towering.chosen) == Some(39)
         });

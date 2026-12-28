@@ -42,18 +42,14 @@ use crate::{
         osd::{self, Osd},
     },
     motion,
+    wayland::Rect,
 };
 
-/// The card: how far it keeps from the bar and the display's sides and
-/// bottom, which leaves its shadow room, how far in its content is, how
-/// wide it is, and how round; how round a tile on it is, its corner bending
-/// over as far as the card's less the padding.
-pub(super) const CARD_MARGIN: Insets = Insets {
-    top: 8.0,
-    right: 12.0,
-    bottom: 16.0,
-    left: 12.0,
-};
+/// Matches the compositor's outer screen-edge inset for layer popups so the
+/// card aligns to display borders without double-padding; the bottom keeps
+/// extra room for the card's downward shadow.
+pub(super) const CARD_EDGE_MARGIN: f32 = 12.0;
+const CARD_BOTTOM_MARGIN: f32 = 16.0;
 const CARD_PADDING: Insets = Insets {
     top: 12.0,
     right: 12.0,
@@ -691,6 +687,20 @@ impl Bars {
 
     pub(super) fn center_closed(&mut self) {
         self.center.reset();
+    }
+}
+
+pub(super) fn card_place_rect(
+    button: Placed,
+    surface: Placed,
+    frame: Placed,
+    card: Placed,
+) -> Rect {
+    Rect {
+        x: (button.x + surface.x + (card.x - frame.x)) as i32,
+        y: (button.y + surface.y + (card.y - frame.y)) as i32,
+        width: card.width as i32,
+        height: card.height as i32,
     }
 }
 

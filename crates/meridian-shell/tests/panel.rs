@@ -645,7 +645,7 @@ fn quit_in_the_window_menu_closes_the_app_it_names() {
     compositor.focus(alpha[0]);
     compositor.settle();
     // On its menu, right of its items' labels.
-    let x = 116;
+    let x = 128;
     wait_until("the window menu", || {
         compositor.click(30, 16);
         compositor.settle();
@@ -6305,7 +6305,7 @@ fn global_menu_falls_back_to_window_actions_for_non_exporting_apps() {
     compositor.focus(alpha[0]);
     compositor.settle();
 
-    let x = 116;
+    let x = 128;
     wait_until("the fallback app menu", || {
         compositor.click(30, 16);
         compositor.settle();

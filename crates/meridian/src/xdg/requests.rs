@@ -322,9 +322,13 @@ impl State {
     }
 }
 
+const LAYER_POPUP_EDGE_MARGIN: i32 = 12;
+
 fn layer_popup_area(output: &Output, layer: &LayerSurface) -> Rectangle<i32, Logical> {
     let asked = layer.asked();
-    if asked.layer == Layer::Overlay || (asked.layer == Layer::Top && asked.exclusive_zone < 0) {
+    let area = if asked.layer == Layer::Overlay
+        || (asked.layer == Layer::Top && asked.exclusive_zone < 0)
+    {
         output_area(output)
     } else if asked.layer == Layer::Top
         && asked.exclusive_zone > 0
@@ -340,5 +344,52 @@ fn layer_popup_area(output: &Output, layer: &LayerSurface) -> Rectangle<i32, Log
         area
     } else {
         usable_area(output)
-    }
+    };
+    inset_layer_popup_area(area, asked.anchor, LAYER_POPUP_EDGE_MARGIN)
 }
+
+fn inset_layer_popup_area(
+    area: Rectangle<i32, Logical>,
+    anchor: Anchor,
+    margin: i32,
+) -> Rectangle<i32, Logical> {
+    let anchored_left = anchor.contains(Anchor::Left) && !anchor.contains(Anchor::Right);
+    let anchored_right = anchor.contains(Anchor::Right) && !anchor.contains(Anchor::Left);
+    let anchored_top = anchor.contains(Anchor::Top) && !anchor.contains(Anchor::Bottom);
+    let anchored_bottom = anchor.contains(Anchor::Bottom) && !anchor.contains(Anchor::Top);
+    let (x, w) = inset_span(
+        area.loc.x,
+        area.size.w,
+        if anchored_left { 0 } else { margin },
+        if anchored_right { 0 } else { margin },
+    );
+    let (y, h) = inset_span(
+        area.loc.y,
+        area.size.h,
+        if anchored_top { 0 } else { margin },
+        if anchored_bottom { 0 } else { margin },
+    );
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+fn inset_span(start: i32, length: i32, before: i32, after: i32) -> (i32, i32) {
+    if length <= 1 {
+        return (start, length);
+    }
+    let budget = length - 1;
+    let total = before.saturating_add(after);
+    let (before, after) = if total <= budget {
+        (before, after)
+    } else if before > 0 && after > 0 {
+        let half = budget / 2;
+        (half.min(before), (budget - half).min(after))
+    } else if before > 0 {
+        (budget.min(before), 0)
+    } else {
+        (0, budget.min(after))
+    };
+    (start + before, length - before - after)
+}
+
+#[cfg(test)]
+mod tests;
