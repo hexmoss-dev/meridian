@@ -9,7 +9,8 @@ use meridian_toolkit::{
 };
 
 use super::{
-    CARD_ACROSS, CARD_MARGIN, CARD_PADDING, CARD_RADIUS, Center, Event, Page, TURN,
+    CARD_ACROSS, CARD_BOTTOM_MARGIN, CARD_EDGE_MARGIN, CARD_PADDING, CARD_RADIUS, Center, Event,
+    Page, TURN,
     parts::{TOP_BUTTON, TOP_SYMBOL, choice, page, top_button},
     percent,
 };
@@ -74,14 +75,14 @@ impl Bars {
         }
         button
             .popover(Side::Bottom, self.center_frame(style, &spot.output))
-            .popover_offset(0.0, MENU_GAP - CARD_MARGIN.top)
+            .popover_offset(0.0, MENU_GAP)
             .on_popover_placed(|placed| Message::Card(CardPlace::Surface(placed)))
             .on_popover_dismissed(Message::MenuClosed)
     }
 
-    /// The card, over the room under it down to the bottom of the display
-    /// of `output`, keeping the layer surface fixed height across pages;
-    /// clicking outside the card closes it.
+    /// The card, over the room under it down to the display's bottom inset
+    /// on `output`, keeping the popup fixed height across pages; clicking
+    /// outside the card closes it.
     fn center_frame(&self, style: &Style, output: &str) -> View<Message> {
         self.card_frame(
             output,
@@ -104,40 +105,27 @@ impl Bars {
             .outputs
             .iter()
             .find(|shown| shown.name == output)
-            .map_or(0.0, |shown| shown.height as f32);
+            .map_or(0.0, |shown| {
+                (shown.height as f32 - CARD_BOTTOM_MARGIN).max(0.0)
+            });
         let under = self
             .card_buttons
             .get(&(output.to_owned(), kind))
             .map_or(0.0, |button| button.y + button.height)
-            + MENU_GAP
-            - CARD_MARGIN.top;
+            + MENU_GAP;
         let inside = overlay![content.margin(CARD_PADDING)]
             .radius(CARD_RADIUS)
             .clip()
             .animate(GLIDE);
         // As wide as it is whatever is on it, which is cut short.
         let width = self.card_across(output);
-        let mut card = overlay![inside]
-            .min_size(width, 0.0)
-            .max_width(width)
-            .radius(CARD_RADIUS)
-            .part(Tier::Card)
-            .animate(GLIDE)
-            .absorbs_presses();
-        if let Some(pressed) = on_press_within {
-            card = card.on_press_within(pressed);
-        }
-        let card = card
-            .on_placed(|placed| Message::Card(CardPlace::Body(placed)))
-            .margin(CARD_MARGIN)
-            .align(Align::Fill, Align::Start);
-        overlay![card]
-            .min_size(0.0, (bottom - under).max(0.0))
-            .max_height((bottom - under).max(0.0))
-            .focusable(false)
-            .on_press(Message::MenuClosed)
-            .on_key(on_escape)
-            .into()
+        card_frame_box(
+            width,
+            (bottom - under).max(0.0),
+            inside.into(),
+            on_press_within,
+            on_escape,
+        )
     }
 
     pub(super) fn status_card(
@@ -160,7 +148,7 @@ impl Bars {
             .iter()
             .find(|shown| shown.name == output)
             .map_or(CARD_ACROSS, |shown| {
-                CARD_ACROSS.min(shown.width as f32 - CARD_MARGIN.left - CARD_MARGIN.right)
+                CARD_ACROSS.min((shown.width as f32 - 2.0 * CARD_EDGE_MARGIN).max(0.0))
             })
     }
 
@@ -306,10 +294,39 @@ impl Bars {
 pub(super) fn status_card_width(output_width: Option<f32>, max_width: f32) -> f32 {
     output_width.map_or(max_width, |width| {
         let inner_limit =
-            (width - CARD_MARGIN.left - CARD_MARGIN.right - 2.0 * meridian_toolkit::MENU_PADDING)
-                .max(0.0);
+            (width - 2.0 * CARD_EDGE_MARGIN - 2.0 * meridian_toolkit::MENU_PADDING).max(0.0);
         max_width.min(inner_limit)
     })
+}
+
+pub(super) fn card_frame_box(
+    width: f32,
+    room_height: f32,
+    inside: View<Message>,
+    on_press_within: Option<fn(f32, f32) -> Message>,
+    on_escape: fn(&meridian_toolkit::Keystroke) -> Option<Message>,
+) -> View<Message> {
+    let mut card = overlay![inside]
+        .min_size(width, 0.0)
+        .max_width(width)
+        .radius(CARD_RADIUS)
+        .part(Tier::Card)
+        .animate(GLIDE)
+        .absorbs_presses();
+    if let Some(pressed) = on_press_within {
+        card = card.on_press_within(pressed);
+    }
+    let card = card
+        .on_placed(|placed| Message::Card(CardPlace::Body(placed)))
+        .align(Align::Fill, Align::Start);
+    overlay![card]
+        .min_size(0.0, room_height)
+        .max_height(room_height)
+        .focusable(false)
+        .on_press(Message::MenuClosed)
+        .on_key(on_escape)
+        .on_placed(|placed| Message::Card(CardPlace::Frame(placed)))
+        .into()
 }
 
 pub(super) fn frame_escape(keystroke: &meridian_toolkit::Keystroke) -> Option<Message> {

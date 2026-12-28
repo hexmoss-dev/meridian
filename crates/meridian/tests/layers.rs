@@ -1489,15 +1489,17 @@ fn top_bar_popup_stays_below_panel_and_reaches_display_bottom_while_dock_popup_c
     wait_usable(&session, (0, bar_height, 800, dock_top - bar_height));
 
     // A tall top-bar popup stays below the bar without sliding over it,
-    // while reaching the display edge so the dock can yield to Control Center.
+    // extending past the dock's exclusive zone to the display's 12 px bottom
+    // inset so the dock can yield to Control Center.
     let (_bar_popup, (_bx, by, _bw, bh)) = bar.popup_at(
         (600, bar_height, 10, 1),
         (180, 500 - bar_height),
         ConstraintAdjustment::FlipY | ConstraintAdjustment::SlideY | ConstraintAdjustment::ResizeY,
     );
+    let expected_bottom = 500 - 12;
     assert!(
-        by >= bar_height && by + bh == 500,
-        "Layer::Top bar popup must stay below bar and reach display bottom [{bar_height}..500], got y={by} h={bh}"
+        by >= bar_height && by + bh == expected_bottom && by + bh > dock_top,
+        "Layer::Top bar popup must stay below bar and reach bottom inset [{bar_height}..{expected_bottom}] past dock_top={dock_top}, got y={by} h={bh}"
     );
 
     // A tall bottom-dock popup must stay inside usable_area without overlapping
