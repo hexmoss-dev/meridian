@@ -5,23 +5,32 @@ use meridian_style::Color;
 use super::{CHECK, ITEM_SIDES, PADDING, SPACING, SWATCH};
 use crate::view::{IntoView, Length, Sink, View};
 
+/// Toggle style of a menu item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Toggle {
+    Checkbox(bool),
+    Radio(bool),
+}
+
 /// An item of a menu, telling its message as it is pressed.
 #[must_use]
 pub struct MenuItem<M> {
-    pub(super) label: String,
-    pub(super) pressed: Sink<M>,
-    pub(super) check: Option<bool>,
+    pub(crate) label: String,
+    pub(crate) pressed: Sink<M>,
+    pub(crate) toggle: Option<Toggle>,
+    pub(crate) mnemonic: Option<char>,
+    pub(crate) icon_name: Option<String>,
     pub(super) swatch: Option<Color>,
     pub(super) widest: Option<f32>,
     pub(super) opens: bool,
-    pub(super) submenu: Option<Vec<Vec<MenuItem<M>>>>,
+    pub(crate) submenu: Option<Vec<Vec<MenuItem<M>>>>,
     pub(super) inline_submenu: bool,
     pub(super) leading: Option<View<M>>,
-    pub(super) shortcut: Option<String>,
-    pub(super) enabled: bool,
-    pub(super) heading: bool,
-    pub(super) destructive: bool,
-    pub(super) strip: Option<Vec<MenuItem<M>>>,
+    pub(crate) shortcut: Option<String>,
+    pub(crate) enabled: bool,
+    pub(crate) heading: bool,
+    pub(crate) destructive: bool,
+    pub(crate) strip: Option<Vec<MenuItem<M>>>,
 }
 
 impl<M> MenuItem<M> {
@@ -50,7 +59,9 @@ impl<M> MenuItem<M> {
                 Sink::Tell(message) => Sink::Tell(told(message)),
                 Sink::Run(run) => Sink::Run(run),
             },
-            check: self.check,
+            toggle: self.toggle,
+            mnemonic: self.mnemonic,
+            icon_name: self.icon_name,
             swatch: self.swatch,
             widest: self.widest,
             opens: self.opens,
@@ -96,7 +107,9 @@ impl<M> MenuItem<M> {
         Self {
             label: label.into(),
             pressed: Sink::Run(std::rc::Rc::new(|| {})),
-            check: None,
+            toggle: None,
+            mnemonic: None,
+            icon_name: None,
             swatch: None,
             widest: None,
             opens: false,
@@ -117,7 +130,9 @@ impl<M> MenuItem<M> {
         Self {
             label: String::new(),
             pressed: Sink::Run(std::rc::Rc::new(|| {})),
-            check: None,
+            toggle: None,
+            mnemonic: None,
+            icon_name: None,
             swatch: None,
             widest: None,
             opens: false,
@@ -142,7 +157,9 @@ impl<M> MenuItem<M> {
         Self {
             label: label.into(),
             pressed: Sink::Run(std::rc::Rc::new(|| {})),
-            check: None,
+            toggle: None,
+            mnemonic: None,
+            icon_name: None,
             swatch: None,
             widest: None,
             opens: true,
@@ -178,7 +195,9 @@ impl<M> MenuItem<M> {
         Self {
             label: label.into(),
             pressed,
-            check: None,
+            toggle: None,
+            mnemonic: None,
+            icon_name: None,
             swatch: None,
             widest: None,
             opens: false,
@@ -203,9 +222,38 @@ impl<M> MenuItem<M> {
         self.enabled
     }
 
-    /// A toggle, marked while `on`.
+    /// Returns the optional keyboard mnemonic character for this item.
+    pub fn mnemonic_char(&self) -> Option<char> {
+        self.mnemonic
+    }
+
+    /// Returns the optional symbolic icon name for this item.
+    pub fn icon_name(&self) -> Option<&str> {
+        self.icon_name.as_deref()
+    }
+
+    /// A checkbox toggle, marked while `on`.
     pub fn checked(mut self, on: bool) -> Self {
-        self.check = Some(on);
+        self.toggle = Some(Toggle::Checkbox(on));
+        self
+    }
+
+    /// A radio toggle, marked while `selected` and exposed with
+    /// [`Role::MenuItemRadio`](crate::Role::MenuItemRadio).
+    pub fn radio(mut self, selected: bool) -> Self {
+        self.toggle = Some(Toggle::Radio(selected));
+        self
+    }
+
+    /// Sets the keyboard mnemonic character for this item.
+    pub fn mnemonic(mut self, mnemonic: char) -> Self {
+        self.mnemonic = Some(mnemonic);
+        self
+    }
+
+    /// Sets a symbolic icon name for this item.
+    pub fn icon(mut self, name: impl Into<String>) -> Self {
+        self.icon_name = Some(name.into());
         self
     }
 
@@ -256,6 +304,71 @@ impl<M> MenuItem<M> {
     }
 }
 
+/// A top-level menu category (such as File, Edit, or View) published to the
+/// desktop panel global menu bar through [`Body::menu_bar`](crate::Body::menu_bar).
+#[must_use]
+pub struct TopMenu<M> {
+    pub(crate) title: String,
+    pub(crate) mnemonic: Option<char>,
+    pub(crate) sections: Vec<Vec<MenuItem<M>>>,
+}
+
+impl<M> TopMenu<M> {
+    /// Creates a top-level menu titled `title` containing `sections` of items.
+    pub fn new(
+        title: impl Into<String>,
+        sections: impl IntoIterator<Item = impl IntoIterator<Item = MenuItem<M>>>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            mnemonic: None,
+            sections: sections
+                .into_iter()
+                .map(|section| section.into_iter().collect())
+                .collect(),
+        }
+    }
+
+    /// Sets the `Alt+<mnemonic>` keyboard mnemonic character for this top-level menu.
+    pub fn mnemonic(mut self, mnemonic: char) -> Self {
+        self.mnemonic = Some(mnemonic);
+        self
+    }
+
+    /// Returns the menu title.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Returns the optional mnemonic character.
+    pub fn mnemonic_char(&self) -> Option<char> {
+        self.mnemonic
+    }
+
+    /// Transforms the message produced by all items inside this top-level menu.
+    pub fn map<N: 'static, F: Fn(M) -> N + 'static>(self, told: F) -> TopMenu<N>
+    where
+        M: 'static,
+    {
+        let meta = crate::view::MapperMeta::of::<F>();
+        let told: std::rc::Rc<dyn Fn(M) -> N> = std::rc::Rc::new(told);
+        TopMenu {
+            title: self.title,
+            mnemonic: self.mnemonic,
+            sections: self
+                .sections
+                .into_iter()
+                .map(|section| {
+                    section
+                        .into_iter()
+                        .map(|item| item.mapped_meta(&told, meta))
+                        .collect()
+                })
+                .collect(),
+        }
+    }
+}
+
 /// `sections` with their labels cut short for a menu of them to be no
 /// wider than `width`.
 pub fn fitted<M>(
@@ -269,7 +382,12 @@ pub fn fitted<M>(
         .collect();
     let items = || sections.iter().flatten();
     let mut room = width - 2.0 * (PADDING + ITEM_SIDES);
-    if items().any(|item| item.check == Some(true)) {
+    if items().any(|item| {
+        matches!(
+            item.toggle,
+            Some(Toggle::Checkbox(true) | Toggle::Radio(true))
+        )
+    }) {
         room -= CHECK + SPACING;
     }
     if items().any(|item| item.swatch.is_some()) {

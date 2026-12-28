@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::{
     IntoView,
-    menu::MenuItem,
+    menu::{MenuItem, TopMenu},
     shortcuts::ShortcutSection,
     surface::WindowState,
     view::{Keystroke, Length, Modifiers, View},
@@ -98,6 +98,9 @@ pub struct Body<M> {
     pub(super) page: Option<Page<M>>,
     pub(super) menu: Vec<Vec<MenuItem<M>>>,
     pub(super) menu_footer: Vec<MenuItem<M>>,
+    pub(super) menu_bar: Option<Vec<TopMenu<M>>>,
+    pub(super) app_menu_preferences: Option<MenuItem<M>>,
+    pub(super) app_menu_section: Vec<MenuItem<M>>,
     pub(super) over: Vec<View<M>>,
     pub(super) list_leading: Vec<View<M>>,
     pub(super) list_title: Option<String>,
@@ -138,6 +141,9 @@ impl<M> Body<M> {
             page,
             menu: Vec::new(),
             menu_footer: Vec::new(),
+            menu_bar: None,
+            app_menu_preferences: None,
+            app_menu_section: Vec::new(),
             over: Vec::new(),
             list_leading: Vec::new(),
             list_title: None,
@@ -334,6 +340,31 @@ impl<M> Body<M> {
     /// Shortcuts and About (for example a custom Quit action).
     pub fn menu_footer(mut self, items: impl IntoIterator<Item = MenuItem<M>>) -> Self {
         self.menu_footer = items.into_iter().collect();
+        self
+    }
+
+    /// Opts this window into publishing a structured menu bar to the desktop
+    /// panel (`meridian-app-menu-v1`) with an automatically synthesized leading
+    /// App menu. When no global menu host is active on the window's output (or
+    /// on another compositor), these menus fold cleanly into submenus inside
+    /// the in-window `⋯` window menu without altering toolbar layout.
+    pub fn menu_bar(mut self, menus: impl IntoIterator<Item = TopMenu<M>>) -> Self {
+        self.menu_bar = Some(menus.into_iter().collect());
+        self
+    }
+
+    /// Configures the `Preferences` (or `Settings`) item placed inside the
+    /// synthesized App menu when [`Self::menu_bar`] is set.
+    pub fn app_menu_preferences(mut self, item: MenuItem<M>) -> Self {
+        self.app_menu_preferences = Some(item);
+        self
+    }
+
+    /// Adds an optional app-specific section inside the synthesized App menu
+    /// (between Preferences/Keyboard Shortcuts and Quit) when [`Self::menu_bar`]
+    /// is set.
+    pub fn app_menu_section(mut self, items: impl IntoIterator<Item = MenuItem<M>>) -> Self {
+        self.app_menu_section = items.into_iter().collect();
         self
     }
 

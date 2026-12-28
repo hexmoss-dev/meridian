@@ -125,6 +125,9 @@ fn make_shown<M: 'static>(
         described.hidden,
         parent_toplevel,
     )?;
+    if let Shell::Window { surface, .. } = &surface {
+        surface.sync_app_menu_snapshot(described.app_menu.as_ref().map(|m| m.snapshot.as_slice()));
+    }
     if let Some(made) = &described.made {
         told.push(made(surface.showing().wl_surface().clone()));
     }
@@ -168,6 +171,10 @@ fn make_shown<M: 'static>(
         told_bounds: described.bounds,
         bounds: None,
         told_shortcuts: described.shortcuts,
+        app_menu: described.app_menu,
+        told_app_menu_active: described.app_menu_active,
+        app_menu_active: None,
+        app_menu_open: described.app_menu_open,
         runs: described.runs,
         access,
         access_keyboard: None,

@@ -188,20 +188,24 @@ pub(super) fn bind_window_surface<M: 'static>(
             let state = Rc::clone(&told);
             let bounds = Rc::clone(&told);
             let output = Rc::clone(&told);
+            let active = Rc::clone(&told);
             window
                 .on_window_state(move |changed| state(AppWindowMessage::State(changed)))
                 .on_window_bounds(move |changed| bounds(AppWindowMessage::Bounds(changed)))
                 .on_output_info(move |info| output(AppWindowMessage::Output(info)))
+                .on_app_menu_active(move |on| active(AppWindowMessage::GlobalMenuActive(on)))
                 .on_scale(move |scale| told(AppWindowMessage::Scale(scale)))
         }
         Dispatch::Run(run) => {
             let state = Rc::clone(&run);
             let bounds = Rc::clone(&run);
             let output = Rc::clone(&run);
+            let active = Rc::clone(&run);
             window
                 .on_window_state_run(move |changed| state(AppWindowMessage::State(changed)))
                 .on_window_bounds_run(move |changed| bounds(AppWindowMessage::Bounds(changed)))
                 .on_output_info_run(move |info| output(AppWindowMessage::Output(info)))
+                .on_app_menu_active_run(move |on| active(AppWindowMessage::GlobalMenuActive(on)))
                 .on_scale_run(move |scale| run(AppWindowMessage::Scale(scale)))
         }
     };

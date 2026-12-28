@@ -36,11 +36,12 @@ pub(crate) use self::context::WindowFacts;
 pub(crate) use self::describe::{chosen_for_size, limits_with_request};
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use self::drawn::anchor_of;
+pub(crate) use self::surface::AppMenuSurface;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use self::surface::LaidSurface;
 use self::surface::{
-    Fading, OnBehind, OnBounds, OnCopied, OnCovered, OnOutput, OnOutputInfo, OnScale, OnState,
-    OnTakenBack, OnTint, Role, SurfaceRuns,
+    Fading, OnAppMenuActive, OnBehind, OnBounds, OnCopied, OnCovered, OnOutput, OnOutputInfo,
+    OnScale, OnState, OnTakenBack, OnTint, Role, SurfaceRuns,
 };
 pub use self::surface::{Surface, copy, layer, lock_surface, window};
 pub(crate) use self::surface::{unfocused_app_style, window_keyed};
@@ -194,6 +195,10 @@ struct Shown<M> {
     told_bounds: Option<OnBounds<M>>,
     bounds: Option<(u32, u32)>,
     told_shortcuts: Option<OnTakenBack<M>>,
+    app_menu: Option<AppMenuSurface<M>>,
+    told_app_menu_active: Option<OnAppMenuActive<M>>,
+    app_menu_active: Option<bool>,
+    app_menu_open: Option<Rc<Cell<Option<u32>>>>,
     runs: SurfaceRuns,
     access: Option<access::Window>,
     access_keyboard: Option<bool>,
