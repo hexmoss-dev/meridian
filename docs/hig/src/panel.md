@@ -1,15 +1,17 @@
 # The panel
 
-The panel runs along the top of each display. It holds applets: the
-clock, the workspaces, the global menu, the tray, Search, the Control
-Center and anything else placed there. Each display has a layout of its own,
-in three lanes, start, middle and end, arranged on the Panel page in
-Settings, by dragging or from each applet's menu, so it can be arranged by
-keyboard as well.
+The panel runs along the top of each display. It holds applets: Search,
+the workspaces, the global menu, privacy indicators, the tray, the
+keyboard layout, standalone status applets (Network, Bluetooth, Volume,
+and Battery), the Control Center, Notification Center, and anything else
+placed there. Each display has a layout of its own, in three lanes,
+start, middle and end, arranged on the Panel page in Settings, by
+dragging or from each applet's menu, so it can be arranged by keyboard
+as well.
 
 ## Styles
 
-The panel takes one of these looks, Floating Bar unless another is chosen:
+The panel takes one of these looks, Transparent unless another is chosen:
 
 - Full Bar: a flush bar across the full width of the display, on shell glass
   while Glass is on and in the window color of the light or dark style with a
@@ -50,9 +52,10 @@ just enough.
 
 When the applets do not fit even across the whole display, those nearest
 the middle of each lane leave for a button with three dots at the lane's
-inner end, whose card holds them as the panel would. Search, the Control
-Center, the privacy indicators and the workspaces always stay, and so does
-Record while a recording runs. Nothing on the panel becomes unreachable.
+inner end, whose card holds them as the panel would. Search, Notification
+Center, the Control Center, the privacy indicators, and the workspaces
+always stay, and so does Record while a recording runs. Nothing on the
+panel becomes unreachable.
 
 ## Global menu
 

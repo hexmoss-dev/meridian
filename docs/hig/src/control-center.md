@@ -1,9 +1,9 @@
 # The Control Center
 
 The Control Center holds the settings changed often: connections, sound and
-brightness, the dark style, Do Not Disturb, power, and the notifications
-under them. It opens from its button on the panel or from a finger swiping
-down from the top edge. It is a theme-toned frosted glass card {{#include shell-values.txt:card-width}}
+brightness, the dark style, Do Not Disturb, and power. It opens from its
+standalone icon on the panel or from a finger swiping down from the top
+edge. It is a theme-toned frosted glass card {{#include shell-values.txt:card-width}}
 wide and {{#include shell-values.txt:card-radius}} round, opening at once, with
 inset controls and level sliders inside it.
 
@@ -57,4 +57,6 @@ typed text.
 
 The battery and its level stand at the start of the card's top row, then the
 screenshot, edit, Settings, Lock and power buttons, backed by glass by default.
-Notifications follow the tiles as rows under a heading with Clear All.
+Notifications live in Notification Center, opened from the clock on the panel,
+where they appear as rows under a Notifications heading with Clear All, or a
+muted placeholder when none remain.

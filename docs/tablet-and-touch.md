@@ -47,7 +47,7 @@ from the bottom edge makes them instead:
 - Over a fullscreen window, a first swipe up reveals the dock (or arms the
   bottom edge for a few seconds), and a second swipe goes home, opens the
   overview, or switches workspaces.
-- While Search, the app grid, the Control Center, the calendar, the scratchpad,
+- While Search, the app grid, the Control Center, Notification Center, the scratchpad,
   or any menu is open, bottom-edge and top-edge gestures wait until it closes.
 
 It is off by default; nothing stands in for spreading and pinching, which

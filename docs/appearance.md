@@ -103,7 +103,7 @@ accent tinting:
   light or dark style with symmetric optical contrast curves.
 - Theme-toned frosted glass uses a calm blur anchored to the active light or
   dark style with flat edges, fixed theme ink, and a 1 px hairline rim. It
-  covers the Control Center, panel applet cards, the app launcher, Search,
+  covers the Control Center, Notification Center, panel applet cards, the app launcher, Search,
   menus, dropdowns, popovers, tooltips, dock hover labels, toasts, banners,
   notification banners, the power menu, shell pickers, lock and login cards
   and menus, the on-screen keyboard, narrow slide-over drawers, wide docked

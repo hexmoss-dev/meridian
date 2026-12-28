@@ -6,11 +6,13 @@ opens from one of those, or from a shortcut.
 
 ## The panel
 
-Out of the box the panel holds, from left to right: the Search magnifier,
-Workspace Dots, the focused window's name; the clock and the privacy indicators
-in the middle; the tray, the keyboard layout and the Control Center at the right.
-Each of these is an applet that can be moved, removed, placed more than once or
-joined by others; see [the panel and the dock](panel-and-dock.md).
+Out of the box the panel uses the Transparent style and holds, from left to
+right: the Search magnifier, Workspace Dots, and the focused window's name at
+the left; Privacy Indicators, the tray, the keyboard layout, Network,
+Bluetooth, Volume, Battery, the Control Center, and Notification Center (the
+clock) at the right. Network, Bluetooth, Volume, and Battery appear only on
+machines with matching hardware. Each applet can be moved, removed, or joined
+by others; see [the panel and the dock](panel-and-dock.md).
 
 - **Workspace Dots** shows a dot for each workspace of the display, the one shown
   lit, and each streamed computer as a ringed dot after a gap. Clicking opens
@@ -18,13 +20,17 @@ joined by others; see [the panel and the dock](panel-and-dock.md).
   to it. A workspace with a window asking for attention is marked. The
   **Workspaces** applet shows app icons for the active workspace in place of
   plain dots.
-- **The clock** opens the calendar.
 - **Privacy** shows a microphone while an app records sound, a camera while
   one films, a display while the screen is shared and a remote control icon
   while an app controls input. Its menu stops screen sharing and remote
   control, and a button stops a screen recording being made.
 - **The tray** holds the status icons apps put there. Icons can be kept
   behind a chevron in Settings > Panel.
+- **Network, Bluetooth, Volume, and Battery** open compact popovers for their
+  own controls. Scrolling over Volume adjusts the output level, and
+  middle-clicking mutes it.
+- **Notification Center** shows the local time (and a crossed bell while Do Not
+  Disturb is active) and opens the notifications list.
 
 With a menu of the panel open, clicking another item opens that item's menu
 immediately on the same click.
@@ -115,12 +121,12 @@ the app in use. Add Shift to go backward.
 
 ## The Control Center
 
-The Control Center, at the right of the panel, holds the quick settings on a
-grid of four columns: the network and Bluetooth, the media playing, Do Not
-Disturb, Night Light, Dark Style, Keep the Screen On, Power Mode, and sliders
-for the displays' brightness and the sound. A row along the top takes a
-screenshot, shows the battery, and opens Settings, the lock and the power menu.
-Under the grid are the notifications.
+The Control Center, beside Notification Center at the right of the panel, holds
+the quick settings on a grid of four columns: the network and Bluetooth, the
+media playing, Do Not Disturb, Night Light, Dark Style, Keep the Screen On,
+Power Mode, and sliders for the displays' brightness and the sound. A row along
+the top takes a screenshot, shows the battery, and opens Settings, the lock and
+the power menu.
 
 - A click on a small tile toggles it; a long press or a right-click on a
   built-in control opens its page in Settings.
@@ -160,7 +166,7 @@ Data tile's page and in Settings > Mobile Network.
 
 ## Notifications
 
-Notifications come in as banners at the top right and are kept in the Control
+Notifications come in as banners at the top right and are kept in Notification
 Center.
 
 - A banner under the pointer waits. Drag a banner sideways to send it to the
@@ -172,12 +178,10 @@ Center.
   Settings > Notifications, where each app's notifications can also be
   limited or turned off.
 
-## The calendar
+## Notification Center
 
-The clock opens the calendar: the day and date over the month, with a way back
-to today and week numbers when the date settings ask for them. World clocks
-kept on the Date & Time page of Settings are listed with their time and
-offset.
+Clicking the clock opens Notification Center: incoming notifications grouped by
+app with a Clear All control, or a "No notifications" placeholder when empty.
 
 ## Clipboard history and emoji
 
@@ -197,7 +201,7 @@ to 8x) and pan as the pointer moves. Press Super+Ctrl+0 to reset the zoom.
 
 ## What holds the desktop
 
-While Search, the Control Center, the calendar or any menu is
+While Search, the Control Center, Notification Center or any menu is
 open, it holds the desktop: other shortcuts, the hot corner, touchpad gestures,
 and screen-edge gestures wait until it closes. Its own shortcut, Escape or a click outside
 closes it, and that click does nothing else. The volume and brightness keys,
