@@ -82,16 +82,17 @@ impl Row {
             && !self.in_overview
             && !self.over_apps
             && self.display().is_some_and(|display| {
-                let Some(popup) = self.shell.wayland.popup() else {
-                    return false;
-                };
                 let plate = self.plate_on_display(display);
                 let resting = Rect {
                     x: display.x + plate.x,
                     y: display.y + plate.y,
                     ..plate
                 };
-                popup.intersects(&resting)
+                popup_covers_dock(
+                    self.shell.open_card.owned_by_center_on(&display.name),
+                    self.shell.wayland.popup(),
+                    resting,
+                )
             });
         if std::mem::replace(&mut self.under_popup, under_popup) == under_popup {
             return;
@@ -224,6 +225,10 @@ fn dock_covered(windows: &[crate::wayland::Window], display: Rect, resting: Rect
             && !window.minimized
             && window.frame.is_none_or(|frame| touches(frame, resting))
     })
+}
+
+fn popup_covers_dock(owned_by_center: bool, popup: Option<Rect>, resting: Rect) -> bool {
+    !owned_by_center && popup.is_some_and(|popup| popup.intersects(&resting))
 }
 
 fn should_restore_after_popup(
