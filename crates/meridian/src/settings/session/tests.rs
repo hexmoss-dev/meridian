@@ -70,7 +70,7 @@ fn shell_dark_keeps_shell_dark_without_changing_app_style() {
     };
     assert_eq!(read(Style::Light, false, false), (false, false, false));
     assert_eq!(read(Style::Light, true, false), (false, true, true));
-    assert_eq!(read(Style::Light, true, true), (false, true, false));
+    assert_eq!(read(Style::Light, true, true), (false, true, true));
     assert_eq!(read(Style::Dark, false, false), (true, false, true));
     assert_eq!(read(Style::Dark, false, true), (true, false, true));
 }

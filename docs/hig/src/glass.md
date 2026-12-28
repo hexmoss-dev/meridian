@@ -146,9 +146,8 @@ over about 350 ms. On translucent adaptive glass, text and monochrome symbolic
 icons carry a single-pass 9-tap Gaussian legibility shadow (dark drop shadow
 under light ink, crisp light lift under dark ink, ramping to zero
 mid-crossfade and suppressed inside opaque fills or on full-color icons and
-color emoji). When Glass is off, **Always Dark** keeps solid shell surfaces
-dark in the light style; while Glass is on, Always Dark is disabled in Settings
-and shell glass follows the active light or dark style.
+color emoji). **Always Dark** keeps shell surfaces dark in the light style,
+whether Glass is on or off.
 
 Settings exposes one clarity slider per scope: **Clarity** (default 25%) for
 shell glass, and **App Clarity** (default 25%) under App Glass for app windows

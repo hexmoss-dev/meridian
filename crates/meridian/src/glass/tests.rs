@@ -143,23 +143,31 @@ fn card_glass_cache_reuses_hits_and_invalidates_per_look_field() {
 
 #[test]
 fn card_glass_uses_dark_style_when_shell_dark_is_set_in_light_mode() {
+    use crate::{settings::Desktop, state::Shell};
+
     let light = Look {
         dark: false,
         shell_dark: false,
         ..Look::default()
     };
-    let light_shell_dark = Look {
-        dark: false,
-        shell_dark: true,
+    let light_shell_dark = Shell::new(Desktop {
         glass: false,
-        ..Look::default()
-    };
-    let light_shell_dark_glass = Look {
-        dark: false,
-        shell_dark: true,
+        look: Look {
+            dark: false,
+            shell_dark: true,
+            ..Look::default()
+        },
+        ..Desktop::default()
+    });
+    let light_shell_dark_glass = Shell::new(Desktop {
         glass: true,
-        ..Look::default()
-    };
+        look: Look {
+            dark: false,
+            shell_dark: true,
+            ..Look::default()
+        },
+        ..Desktop::default()
+    });
     let dark = Look {
         dark: true,
         shell_dark: false,
@@ -167,10 +175,13 @@ fn card_glass_uses_dark_style_when_shell_dark_is_set_in_light_mode() {
     };
 
     assert_eq!(CardGlass::for_look(&light), CardGlass::of(false));
-    assert_eq!(CardGlass::for_look(&light_shell_dark), CardGlass::of(true));
     assert_eq!(
-        CardGlass::for_look(&light_shell_dark_glass),
-        CardGlass::of(false)
+        CardGlass::for_look(&light_shell_dark.desktop.look),
+        CardGlass::of(true)
+    );
+    assert_eq!(
+        CardGlass::for_look(&light_shell_dark_glass.desktop.look),
+        CardGlass::of(true)
     );
     assert_eq!(CardGlass::for_look(&dark), CardGlass::of(true));
 }

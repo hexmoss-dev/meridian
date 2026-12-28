@@ -57,7 +57,6 @@ fn compositor_card_panels_match_scheme_contrast() {
             look: Look {
                 dark,
                 shell_dark,
-                glass: true,
                 ..Look::default()
             },
             ..Desktop::default()
@@ -83,7 +82,7 @@ fn compositor_card_panels_match_scheme_contrast() {
             .iter()
             .find(|panel| panel.id == perf_id)
             .expect("performance panel");
-        let expected_contrast = if dark {
+        let expected_contrast = if dark || shell_dark {
             Contrast::Dark
         } else {
             Contrast::Light

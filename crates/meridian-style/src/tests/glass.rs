@@ -156,7 +156,7 @@ fn controls_set_into_glass_let_it_show() {
 }
 
 #[test]
-fn the_shell_kept_dark_applies_only_when_glass_is_off() {
+fn the_shell_kept_dark_applies_with_and_without_glass() {
     let opaque_kept = Choices {
         glass: false,
         shell_dark: true,
@@ -168,7 +168,7 @@ fn the_shell_kept_dark_applies_only_when_glass_is_off() {
         shell_dark: true,
         ..Choices::default()
     };
-    assert_eq!(glass_kept.for_shell().scheme, Scheme::Light);
+    assert_eq!(glass_kept.for_shell().scheme, Scheme::Dark);
     assert_eq!(Choices::default().for_shell().scheme, Scheme::Light);
     let dark = Choices {
         scheme: Scheme::Dark,

@@ -409,9 +409,8 @@ pub struct Appearance {
     /// The accent is taken from the wallpaper, a color for each style,
     /// in place of `accent`.
     pub accent_from_wallpaper: bool,
-    /// Keeps solid shell surfaces (the dock, the top bar, and their menus)
-    /// dark in the light style when glass is off; with glass on, shell glass
-    /// adapts to what is behind it.
+    /// Keeps shell surfaces (the dock, the top bar, and their menus) dark in
+    /// the light style, with or without glass.
     pub shell_dark: bool,
     /// How round corners are: windows, every part in them and the shell's.
     pub corners: Corners,

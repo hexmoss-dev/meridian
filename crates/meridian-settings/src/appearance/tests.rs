@@ -211,7 +211,7 @@ fn active_window_only_switch_disables_when_app_glass_is_off() {
 }
 
 #[test]
-fn always_dark_stays_shown_and_disables_while_glass_is_on() {
+fn always_dark_stays_enabled_with_and_without_glass() {
     use meridian_config::groups;
 
     let mut app = AppDriver::new(|_| GlassHarness {
@@ -223,10 +223,10 @@ fn always_dark_stays_shown_and_disables_while_glass_is_on() {
     });
     assert!(app.shows("Always Dark"));
     assert!(
-        !focusable_names(&mut app)
+        focusable_names(&mut app)
             .iter()
             .any(|name| name == "Always Dark"),
-        "Always Dark must be disabled while Glass is on"
+        "Always Dark must stay enabled while Glass is on"
     );
 
     app.send(groups::Glass {
@@ -238,7 +238,7 @@ fn always_dark_stays_shown_and_disables_while_glass_is_on() {
         focusable_names(&mut app)
             .iter()
             .any(|name| name == "Always Dark"),
-        "Always Dark must enable when Glass is off"
+        "Always Dark must stay enabled when Glass is off"
     );
 }
 

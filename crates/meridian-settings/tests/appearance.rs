@@ -772,13 +772,14 @@ fn a_shell_kept_dark() {
     settings.click_on(Role::ToggleButton, "Glass");
     wait_until("glass on", || glass(&settings).enabled);
     let _ = settings.view(&[], Role::ToggleButton, "App Glass");
-    let always_dark = settings.view(&[], Role::ToggleButton, "Always Dark");
-    let (x, y) = always_dark.middle();
-    settings.click(x, y);
-    assert!(
-        !appearance(&settings).shell_dark,
-        "Always Dark stays disabled while Glass is on"
-    );
+    settings.click_on(Role::ToggleButton, "Always Dark");
+    wait_until("the shell kept dark with glass on", || {
+        appearance(&settings).shell_dark
+    });
+    settings.click_on(Role::ToggleButton, "Always Dark");
+    wait_until("the shell back to light with glass on", || {
+        !appearance(&settings).shell_dark
+    });
 
     settings.click_on(Role::ToggleButton, "Glass");
     wait_until("glass off", || !glass(&settings).enabled);
