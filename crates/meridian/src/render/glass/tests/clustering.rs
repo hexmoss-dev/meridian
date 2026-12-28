@@ -1323,3 +1323,83 @@ fn overlapping_behind_window_frosted_frames_stay_separate() {
         "overlapping frosted frames on separate surfaces must not coalesce"
     );
 }
+
+#[test]
+fn disjoint_behind_window_shell_frames_and_tiles_stay_separate() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((2880, 1800).into());
+    let scale = 1.75_f64;
+
+    // Top-right notification banner with 1 crystal action button, plus centered
+    // power menu with 4 crystal buttons (7 behind_window app=false panes total).
+    let banner_rect = Rectangle::new((2100, 100).into(), (660, 180).into());
+    let banner_btn = Rectangle::new((2540, 148).into(), (180, 64).into());
+    let power_rect = Rectangle::new((960, 720).into(), (960, 320).into());
+    let power_btns = [
+        Rectangle::new((1000, 820).into(), (190, 160).into()),
+        Rectangle::new((1220, 820).into(), (190, 160).into()),
+        Rectangle::new((1440, 820).into(), (190, 160).into()),
+        Rectangle::new((1660, 820).into(), (190, 160).into()),
+    ];
+
+    let mut elements = vec![
+        glass_marker(banner_btn),
+        OutputElement::new(
+            Id::new(),
+            banner_rect,
+            Draw::Solid([0.16, 0.17, 0.19, 0.79]),
+        ),
+        glass_marker(banner_rect),
+        OutputElement::new(
+            Id::new(),
+            Rectangle::new(banner_rect.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        glass_marker(power_btns[0]),
+        glass_marker(power_btns[1]),
+        glass_marker(power_btns[2]),
+        glass_marker(power_btns[3]),
+        OutputElement::new(Id::new(), power_rect, Draw::Solid([0.16, 0.17, 0.19, 0.79])),
+        glass_marker(power_rect),
+        OutputElement::new(
+            Id::new(),
+            Rectangle::new(power_rect.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        OutputElement::new(Id::new(), whole, Draw::Solid([0.18, 0.28, 0.45, 1.0])),
+    ];
+    let behind_all = 11;
+    let found = vec![
+        mounted_crystal_tile_found(0, behind_all, banner_btn, Contrast::Dark, 3, scale),
+        frosted_shell_frame_found(2, behind_all, banner_rect, 3, scale),
+        mounted_crystal_tile_found(4, behind_all, power_btns[0], Contrast::Dark, 3, scale),
+        mounted_crystal_tile_found(5, behind_all, power_btns[1], Contrast::Dark, 3, scale),
+        mounted_crystal_tile_found(6, behind_all, power_btns[2], Contrast::Dark, 3, scale),
+        mounted_crystal_tile_found(7, behind_all, power_btns[3], Contrast::Dark, 3, scale),
+        frosted_shell_frame_found(9, behind_all, power_rect, 3, scale),
+    ];
+
+    let mut panes = Panes::default();
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, scale),
+        found,
+        ([0.0; 4], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut elements,
+    );
+    assert_eq!(
+        panes.surfaces.len(),
+        2,
+        "disjoint top-right banner and centered power menu must keep 2 compact backdrops while merging each frame's own crystal tiles"
+    );
+    assert_eq!(panes.slots.len(), 7, "all 7 shell panes must emit glass");
+    for glazed in panes.surfaces.values() {
+        assert!(
+            glazed.backdrop.area.size.w < 1400 && glazed.backdrop.area.size.h < 700,
+            "disjoint shell frames must not merge into an oversized bounding box: {:?}",
+            glazed.backdrop.area
+        );
+    }
+}

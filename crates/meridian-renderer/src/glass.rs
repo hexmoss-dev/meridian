@@ -17,13 +17,14 @@ pub const SLACK: i32 = 32;
 const CLEAREST: f64 = 3.60;
 const GAUSSIAN_AT_ONE: f64 = 2.15;
 const MIN_SIGMA: f64 = 0.50;
-pub(crate) const FULL_RES_GAUSSIAN_MAX_SIGMA: f32 = 4.0;
+pub const FULL_RES_GAUSSIAN_MAX_SIGMA: f32 = 3.0;
 // 2.5 standard deviations captures 98.8% of Gaussian mass (< 0.6% tail per side).
 pub(crate) const GAUSSIAN_REACH_SIGMAS: f32 = 2.5;
-const MAX_GAUSSIAN_SIGMA: f64 = 14.0;
+pub const MAX_GAUSSIAN_SIGMA: f64 = 8.0;
+const GAUSSIAN_MAX_LOGICAL_HALVINGS: f64 = 2.4;
 
 /// Whether `(halvings, spread)` selects the half-resolution separable
-/// Gaussian tier (`halvings == 0` with `spread > 4.0` physical px).
+/// Gaussian tier (`halvings == 0` with `spread > FULL_RES_GAUSSIAN_MAX_SIGMA`).
 #[must_use]
 pub fn is_half_gaussian(halvings: u32, spread: f32) -> bool {
     halvings == 0 && spread > FULL_RES_GAUSSIAN_MAX_SIGMA
@@ -99,9 +100,9 @@ pub fn reach(halvings: u32, spread: f32) -> i32 {
 /// each pass spreads, as clear as `clarity`, from 0 to 1, has it, scaled for
 /// an output of `scale` physical pixels per logical pixel: the blur loses up
 /// to `CLEAREST` halvings, and a part of one by spreading less, so that it
-/// thins out smoothly. Within the separable Gaussian cap (`<= 14` physical px)
+/// thins out smoothly. Within the separable Gaussian cap (`<= 8` physical px)
 /// it switches to a separable Gaussian (`halvings == 0`, full-resolution up to
-/// `4 px` and half-resolution FP16 for `(4, 14] px`) with `spread` as its
+/// `3 px` and half-resolution FP16 for `(3, 8] px`) with `spread` as its
 /// physical standard deviation.
 pub fn thinned(frost: u32, clarity: f64, scale: f64) -> (u32, f32) {
     let base_frost = match frost {
@@ -116,7 +117,9 @@ pub fn thinned(frost: u32, clarity: f64, scale: f64) -> (u32, f32) {
     let logical_halvings = base_frost - CLEAREST * clarity_blur;
     let halvings = logical_halvings + scale.log2();
     let gaussian_sigma = GAUSSIAN_AT_ONE * 2f64.powf(halvings - 1.0);
-    if (logical_halvings < 3.0 && gaussian_sigma <= MAX_GAUSSIAN_SIGMA) || halvings <= 1.0 {
+    if (logical_halvings < GAUSSIAN_MAX_LOGICAL_HALVINGS && gaussian_sigma <= MAX_GAUSSIAN_SIGMA)
+        || halvings <= 1.0
+    {
         let sigma = gaussian_sigma
             .max(MIN_SIGMA * scale)
             .min(MAX_GAUSSIAN_SIGMA);

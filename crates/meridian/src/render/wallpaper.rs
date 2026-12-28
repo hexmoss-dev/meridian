@@ -123,7 +123,7 @@ const MAX_UPSAMPLED_ENTRIES: usize = 2;
 // Quantizes spread into 0.05 increments so continuous Overview zoom reuses
 // cached upsampled textures instead of allocating a unique texture per frame.
 const SPREAD_STEPS: f32 = 20.0;
-// Idle TTL before pruning cached upsampled wallpaper textures and scratch levels.
+// Idle TTL before pruning cached upsampled wallpaper textures.
 const UPSAMPLED_TTL: Duration = Duration::from_secs(30);
 
 type UpsampleKey = (u32, u32, u32);
@@ -142,8 +142,6 @@ struct WallpaperPyramid {
     chain: Chain,
     history: Rc<History>,
     upsampled: VecDeque<CachedUpsample>,
-    scratch: Vec<Option<Texture>>,
-    scratch_used: Option<Instant>,
 }
 
 fn quantize_spread_step(spread: f32) -> u32 {
@@ -161,18 +159,13 @@ impl WallpaperPyramid {
         (halvings, q_spread, stop_level): (u32, f32, u32),
         dst: &mut Option<Texture>,
     ) -> Result<Texture, VulkanError> {
+        let mut scratch = Vec::new();
         if halvings == 0 {
             self.chain
-                .blur_half_gaussian_into(renderer, q_spread, dst, &mut self.scratch)
+                .blur_half_gaussian_into(renderer, q_spread, dst, &mut scratch)
         } else {
-            self.chain.upsample_into(
-                renderer,
-                halvings,
-                q_spread,
-                stop_level,
-                dst,
-                &mut self.scratch,
-            )
+            self.chain
+                .upsample_into(renderer, halvings, q_spread, stop_level, dst, &mut scratch)
         }
     }
 
@@ -188,7 +181,6 @@ impl WallpaperPyramid {
         };
         let mut dst = Some(entry.texture);
         let texture = self.produce_blur(renderer, (halvings, q_spread, key.2), &mut dst)?;
-        self.scratch_used = Some(now);
         let (w, h) = texture.size();
         entry.history.changed(vec![Rectangle::from_size(
             (w.cast_signed(), h.cast_signed()).into(),
@@ -233,14 +225,12 @@ impl WallpaperPyramid {
             else {
                 let texture =
                     self.produce_blur(renderer, (halvings, q_spread, stop_level), &mut None)?;
-                self.scratch_used = Some(now);
                 return Ok((texture, Rc::new(History::default())));
             };
             self.upsampled.remove(evict);
         }
         let mut dst = None;
         let texture = self.produce_blur(renderer, (halvings, q_spread, stop_level), &mut dst)?;
-        self.scratch_used = Some(now);
         let history = Rc::new(History::default());
         self.upsampled.push_back(CachedUpsample {
             key,
@@ -270,13 +260,14 @@ impl WallpaperPyramid {
         }
         let q_spread = spread_bin as f32 / SPREAD_STEPS;
         if halvings <= stop_level {
+            let mut scratch = Vec::new();
             let texture = self.chain.upsample_into(
                 renderer,
                 halvings,
                 q_spread,
                 stop_level,
                 &mut None,
-                &mut self.scratch,
+                &mut scratch,
             )?;
             return Ok((texture, Rc::clone(&self.history)));
         }
@@ -297,7 +288,12 @@ impl WallpaperPyramid {
         spread: f32,
         now: Instant,
     ) -> Result<(Texture, Rc<History>), VulkanError> {
-        let sigma_bin = (spread.clamp(4.0, 12.0) * SPREAD_STEPS).round() as u32;
+        let min_bin = (meridian_renderer::glass::FULL_RES_GAUSSIAN_MAX_SIGMA * SPREAD_STEPS).floor()
+            as u32
+            + 1;
+        let max_bin =
+            (meridian_renderer::glass::MAX_GAUSSIAN_SIGMA as f32 * SPREAD_STEPS).round() as u32;
+        let sigma_bin = ((spread * SPREAD_STEPS).round() as u32).clamp(min_bin, max_bin);
         let key = (0, sigma_bin, 1);
         if let Some(hit) = self.hit_upsampled(renderer, key, now) {
             return Ok(hit);
@@ -464,8 +460,6 @@ fn ensure_pyramid<'a>(
             chain,
             history: Rc::new(History::default()),
             upsampled: VecDeque::new(),
-            scratch: Vec::new(),
-            scratch_used: None,
         });
     } else if let Some(py) = drawn.pyramid.as_mut()
         && levels > py.chain.levels()
@@ -582,8 +576,7 @@ pub fn painted_info(renderer: &Renderer, output: &Output) -> Option<PaintedInfo>
     })
 }
 
-/// When the next idle cached wallpaper upsample or scratch texture expires for
-/// `output`.
+/// When the next idle cached wallpaper upsample texture expires for `output`.
 pub fn kept_until(output: &Output) -> Option<Instant> {
     let drawn = output.user_data().get::<ThreadBound<RefCell<Drawn>>>()?;
     let drawn = drawn.borrow();
@@ -591,11 +584,10 @@ pub fn kept_until(output: &Output) -> Option<Instant> {
     py.upsampled
         .iter()
         .map(|entry| entry.last_used + UPSAMPLED_TTL)
-        .chain(py.scratch_used.map(|used| used + UPSAMPLED_TTL))
         .min()
 }
 
-/// Drops cached wallpaper upsample and scratch textures unused for at least
+/// Drops cached wallpaper upsample textures unused for at least
 /// `UPSAMPLED_TTL` while keeping the base downsample pyramid.
 pub fn let_go_of_kept(output: &Output, now: Instant) {
     let Some(cell) = output.user_data().get::<ThreadBound<RefCell<Drawn>>>() else {
@@ -607,16 +599,9 @@ pub fn let_go_of_kept(output: &Output, now: Instant) {
     };
     py.upsampled
         .retain(|entry| now.saturating_duration_since(entry.last_used) < UPSAMPLED_TTL);
-    if py
-        .scratch_used
-        .is_some_and(|used| now.saturating_duration_since(used) >= UPSAMPLED_TTL)
-    {
-        py.scratch.clear();
-        py.scratch_used = None;
-    }
 }
 
-/// Drops all cached wallpaper upsample and scratch textures at once.
+/// Drops all cached wallpaper upsample textures at once.
 pub fn let_go_of_all_kept(output: &Output) {
     let Some(cell) = output.user_data().get::<ThreadBound<RefCell<Drawn>>>() else {
         return;
@@ -624,8 +609,6 @@ pub fn let_go_of_all_kept(output: &Output) {
     let mut drawn = cell.borrow_mut();
     if let Some(py) = drawn.pyramid.as_mut() {
         py.upsampled.clear();
-        py.scratch.clear();
-        py.scratch_used = None;
     }
 }
 
