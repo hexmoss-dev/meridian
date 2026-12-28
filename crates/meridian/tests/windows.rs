@@ -285,10 +285,25 @@ fn a_client_side_frame_is_drawn_where_it_is_reported() {
     );
     assert_eq!((window.width, window.height), (300, 200));
     let image = session.screenshot();
-    // Along its edges, clear of its round corners.
+    // Along its edges, clear of its round corners: the 1 px outer edge carries
+    // the translucent white inner rim and the next pixel in is pure red.
     let (x, y) = (window.x, window.y);
-    assert_color(&image, (x + 150, y), RED);
-    assert_color(&image, (x + 299, y + 100), RED);
+    let rim = meridian_style::WindowRim::ACTIVE;
+    let rimmed = |alpha: f32| {
+        [
+            0xFF,
+            (255.0 * alpha).round() as u8,
+            (255.0 * alpha).round() as u8,
+        ]
+    };
+    assert_color(&image, (x + 150, y), rimmed(rim.top));
+    assert_color(
+        &image,
+        (x + 299, y + 100),
+        rimmed(f32::midpoint(rim.top, rim.bottom)),
+    );
+    assert_color(&image, (x + 150, y + 1), RED);
+    assert_color(&image, (x + 298, y + 100), RED);
     assert!(!close_to(image.pixel(x + 150, y - 1), RED));
     assert!(!close_to(image.pixel(x + 300, y + 100), RED));
 }
@@ -402,8 +417,16 @@ fn a_window_is_pictured_alone_with_its_shadow() {
     let shadowed = (0..width / 2).any(|x| (1..255).contains(&alpha(x, height / 2)));
     assert!(shadowed, "no shadow at the side");
     let middle = top + frame_height / 2;
-    assert_color(&image, (left, middle), RED);
-    assert_color(&image, (left + frame_width - 1, middle), RED);
+    let inactive = meridian_style::WindowRim::INACTIVE;
+    let rim_ch = (255.0 * f32::midpoint(inactive.top, inactive.bottom)).round() as u8;
+    assert_color(&image, (left, middle), [0xFF, rim_ch, rim_ch]);
+    assert_color(
+        &image,
+        (left + frame_width - 1, middle),
+        [0xFF, rim_ch, rim_ch],
+    );
+    assert_color(&image, (left + 1, middle), RED);
+    assert_color(&image, (left + frame_width - 2, middle), RED);
     assert!(alpha(left - 1, middle) < 255, "the frame starts at {left}");
     assert!(
         alpha(left + frame_width, middle) < 255,

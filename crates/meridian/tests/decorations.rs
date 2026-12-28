@@ -196,6 +196,10 @@ fn a_server_side_frame_is_round_at_all_four_corners() {
     assert!(close_to(at(&image, &window, 15, -15), RED));
 }
 
+fn rimmed(color: [u8; 3], alpha: f32) -> [u8; 3] {
+    color.map(|c| (f32::from(c) * (1.0 - alpha) + 255.0 * alpha).round() as u8)
+}
+
 #[test]
 fn a_window_s_corners_follow_the_corner_size() {
     let corner = |corner_scale: f32, simple_corners: bool| {
@@ -207,8 +211,14 @@ fn a_window_s_corners_follow_the_corner_size() {
         let image = session.screenshot();
         move |dx, dy| at(&image, &window, dx, dy)
     };
+    let bottom_red = rimmed(RED, meridian_style::WindowRim::ACTIVE.bottom);
     let square = corner(0.0, false);
-    assert!(close_to(square(0, -1), RED), "{:02x?}", square(0, -1));
+    assert!(
+        close_to(square(0, -1), bottom_red),
+        "{:02x?}",
+        square(0, -1)
+    );
+    assert!(close_to(square(1, -2), RED), "{:02x?}", square(1, -2));
     let round = corner(1.0, false);
     assert!(!close_to(round(1, -2), RED), "{:02x?}", round(1, -2));
     // Twice as round, the corner cuts in past where the default one ends.
@@ -223,12 +233,12 @@ fn a_window_s_corners_follow_the_corner_size() {
         .collect();
     assert!(
         row.iter()
-            .any(|&(arc, curve)| close_to(arc, RED) && !close_to(curve, RED)),
+            .any(|&(arc, curve)| close_to(arc, bottom_red) && !close_to(curve, bottom_red)),
         "{row:02x?}"
     );
     assert!(
         !row.iter()
-            .any(|&(arc, curve)| close_to(curve, RED) && !close_to(arc, RED)),
+            .any(|&(arc, curve)| close_to(curve, bottom_red) && !close_to(arc, bottom_red)),
         "{row:02x?}"
     );
 }
@@ -336,7 +346,21 @@ fn a_client_side_window_is_as_round_as_the_others() {
             "{corner:02x?} at ({dx}, {dy})"
         );
     }
-    for (dx, dy) in [(150, 0), (0, 100), (-1, 100), (150, -1)] {
+    let rim = meridian_style::WindowRim::ACTIVE;
+    let mid = f32::midpoint(rim.top, rim.bottom);
+    for (dx, dy, alpha) in [
+        (150, 0, rim.top),
+        (0, 100, mid),
+        (-1, 100, mid),
+        (150, -1, rim.bottom),
+    ] {
+        assert!(
+            close_to(at(&image, &window, dx, dy), rimmed(RED, alpha)),
+            "({dx}, {dy}): {:02x?}",
+            at(&image, &window, dx, dy)
+        );
+    }
+    for (dx, dy) in [(150, 1), (1, 100), (-2, 100), (150, -2)] {
         assert!(close_to(at(&image, &window, dx, dy), RED), "({dx}, {dy})");
     }
 
@@ -636,4 +660,226 @@ fn covered_windows_do_not_stack_borders_or_shadows() {
         "identical stacked windows must not darken drop shadow: single={single_shadow:?} five={stacked_shadow:?}"
     );
     drop(stacked);
+}
+
+#[test]
+fn default_inner_rim_lifts_dark_windows_vanishes_on_white_and_dims_unfocused() {
+    const DARK: [u8; 3] = [0x17, 0x18, 0x1a];
+    const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
+
+    let session = Session::configured(|config| {
+        config.desktop.behaviour.cascade_windows = false;
+        config.desktop.look.border = None;
+    });
+    let (_dark_client, dark) = session.open_window(
+        Solid::new("dark", 0x17_181a)
+            .decorations(Decorations::Client)
+            .size(300, 200),
+    );
+    session.move_window(dark.id, 60, 80);
+    session.settle();
+    let dark = session.window(dark.id);
+    let shot = session.screenshot();
+    let active = meridian_style::WindowRim::ACTIVE;
+    let active_mid = f32::midpoint(active.top, active.bottom);
+
+    let top = at(&shot, &dark, dark.width / 2, 0);
+    let side = at(&shot, &dark, 0, dark.height / 2);
+    let bottom = at(&shot, &dark, dark.width / 2, -1);
+    assert!(close_to(top, rimmed(DARK, active.top)), "top: {top:02x?}");
+    assert!(
+        close_to(side, rimmed(DARK, active_mid)),
+        "side: {side:02x?}"
+    );
+    assert!(
+        close_to(bottom, rimmed(DARK, active.bottom)),
+        "bottom: {bottom:02x?}"
+    );
+    assert!(top[0] > bottom[0], "top {top:02x?} vs bottom {bottom:02x?}");
+    assert!(close_to(at(&shot, &dark, 2, dark.height / 2), DARK));
+
+    let (_white_client, white) = session.open_window(
+        Solid::new("white", 0xff_ffff)
+            .decorations(Decorations::Client)
+            .size(220, 160),
+    );
+    session.move_window(white.id, 460, 80);
+    session.settle();
+    let white = session.window(white.id);
+    let shot = session.screenshot();
+    assert!(close_to(at(&shot, &white, white.width / 2, 0), WHITE));
+    assert!(close_to(at(&shot, &white, 0, white.height / 2), WHITE));
+
+    let unfocused_side = at(&shot, &dark, 0, dark.height / 2);
+    let inactive = meridian_style::WindowRim::INACTIVE;
+    let inactive_mid = f32::midpoint(inactive.top, inactive.bottom);
+    assert!(close_to(unfocused_side, rimmed(DARK, inactive_mid)));
+    assert!(side[0] > unfocused_side[0] && unfocused_side[0] > DARK[0]);
+}
+
+#[test]
+fn dark_scheme_frame_uses_dark_outer_outline_and_dark_inner_rim_tokens() {
+    const DARK: [u8; 3] = [0x17, 0x18, 0x1a];
+
+    let session = Session::configured(|config| {
+        config.desktop.behaviour.cascade_windows = false;
+        config.desktop.look.border = None;
+        config.desktop.look.dark = true;
+    });
+    let (_first_client, first) = session.open_window(
+        Solid::new("dark-a", 0x17_181a)
+            .decorations(Decorations::Client)
+            .size(300, 200),
+    );
+    session.move_window(first.id, 60, 80);
+    session.settle();
+    let first = session.window(first.id);
+    let shot = session.screenshot();
+    let active = meridian_style::WindowRim::ACTIVE_DARK;
+    assert!(close_to(
+        at(&shot, &first, first.width / 2, 0),
+        rimmed(DARK, active.top)
+    ));
+    assert!(close_to(
+        at(&shot, &first, first.width / 2, -1),
+        rimmed(DARK, active.bottom)
+    ));
+    let outer = shot.pixel(first.x + first.width / 2, first.y + first.height);
+    assert!(
+        outer[0] < 40,
+        "dark scheme outer hairline must be crisp black, got {outer:02x?}"
+    );
+
+    let (_second_client, second) = session.open_window(
+        Solid::new("dark-b", 0x17_181a)
+            .decorations(Decorations::Client)
+            .size(220, 160),
+    );
+    session.move_window(second.id, 460, 80);
+    session.settle();
+    let shot = session.screenshot();
+    let inactive = meridian_style::WindowRim::INACTIVE_DARK;
+    let mid = f32::midpoint(inactive.top, inactive.bottom);
+    assert!(close_to(
+        at(&shot, &first, 0, first.height / 2),
+        rimmed(DARK, mid)
+    ));
+}
+
+#[test]
+fn default_inner_rim_hides_in_fullscreen_and_when_custom_border_is_enabled() {
+    const DARK: [u8; 3] = [0x17, 0x18, 0x1a];
+
+    let session = Session::configured(|config| {
+        config.desktop.behaviour.cascade_windows = false;
+        config.desktop.look.border = None;
+    });
+    let (_dark_client, dark) = session.open_window(
+        Solid::new("dark", 0x17_181a)
+            .decorations(Decorations::Client)
+            .size(300, 200),
+    );
+    session.move_window(dark.id, 60, 80);
+    session.fullscreen(dark.id, Switch::On);
+    session.settle();
+    let full = session.window(dark.id);
+    let shot = session.screenshot();
+    assert_color(&shot, (full.width / 2, 0), DARK);
+    assert_color(&shot, (0, full.height / 2), DARK);
+    assert_color(&shot, (full.width / 2, full.height - 1), DARK);
+
+    session.fullscreen(dark.id, Switch::Off);
+    session.change_settings(|desktop| {
+        desktop.look.border = Some(WindowBorder {
+            width: 1,
+            colors: None,
+        });
+    });
+    session.settle();
+    let restored = session.window(dark.id);
+    let shot = session.screenshot();
+    assert!(close_to(at(&shot, &restored, restored.width / 2, 0), DARK));
+    assert!(close_to(at(&shot, &restored, 0, restored.height / 2), DARK));
+}
+
+#[test]
+fn inner_rim_does_not_leak_into_intra_window_glass_backdrop() {
+    use meridian_canvas::{Contrast, Edit, Glass, Group, NodeData, NodeId, Rect, Rectangle};
+    use std::num::NonZeroU32;
+    use support::canvas::Painted;
+
+    let session = Session::configured(|config| {
+        config.desktop.glass = true;
+        config.desktop.behaviour.cascade_windows = false;
+        config.desktop.look.border = None;
+    });
+    let mut painted = Painted::window(session.connect(), "rim-glass-test", 0);
+    let id = |n: u32| NodeId(NonZeroU32::new(n).expect("non-zero node id"));
+    let rect = |w, h| Rect {
+        x: 0.0,
+        y: 0.0,
+        width: w,
+        height: h,
+    };
+    painted.edit(&[
+        Edit::Size {
+            width: 300,
+            height: 200,
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: NodeData::Rectangle(Rectangle {
+                rect: rect(300.0, 200.0),
+                radii: [0.0; 4],
+                color: [0.09, 0.094, 0.102, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: id(3),
+            node: NodeData::Glass(Glass {
+                rect: rect(120.0, 200.0),
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [true; 4],
+                behind_window: false,
+            }),
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2), id(3)],
+        },
+        Edit::Root(Some(id(1))),
+    ]);
+    let info = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "rim-glass-test")
+        .expect("canvas window");
+    session.move_window(info.id, 100, 100);
+    session.focus(info.id);
+    session.settle();
+    let info = session.window(info.id);
+    let shot = session.screenshot();
+
+    let edge = at(&shot, &info, 0, info.height / 2);
+    let glass_near_edge = at(&shot, &info, 4, info.height / 2);
+    let plain_interior = at(&shot, &info, 200, info.height / 2);
+    assert!(
+        edge[0] >= plain_interior[0].saturating_add(30),
+        "edge={edge:02x?}"
+    );
+    assert!(
+        close_to(glass_near_edge, plain_interior),
+        "near_edge={glass_near_edge:02x?} interior={plain_interior:02x?}"
+    );
+    drop(painted);
 }

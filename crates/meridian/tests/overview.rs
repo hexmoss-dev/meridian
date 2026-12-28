@@ -145,9 +145,12 @@ fn a_maximized_window_is_round_in_the_overview() {
     let place = overview.place(red);
     let shot = overview.session.screenshot();
     let bottom = place.y + place.height - 1;
-    assert!(!close_to(shot.pixel(place.x, bottom), rgb(WINDOWS[0].1)));
+    assert!(!close_to(
+        shot.pixel(place.x, bottom - 1),
+        rgb(WINDOWS[0].1)
+    ));
     assert!(close_to(
-        shot.pixel(place.x + place.width / 2, bottom),
+        shot.pixel(place.x + place.width / 2, bottom - 1),
         rgb(WINDOWS[0].1)
     ));
 }
@@ -982,12 +985,13 @@ fn super_and_the_wheel_as_the_overview_closes_slide_the_desktop_alone() {
     overview.session.key("Super_L", KeyAction::Release);
     assert_eq!(workspaces(&overview.session), (2, 2));
     // Blue slides away whole, not shrunk into a card going with the row.
+    // The 1 px inner rim sits on the bottom row of its 250 px content.
     let shot = overview.session.screenshot();
     let blue = rgb(WINDOWS[2].1);
     let rows = (0..shot.height.cast_signed())
         .filter(|&y| (0..shot.width.cast_signed()).any(|x| close_to(shot.pixel(x, y), blue)))
         .count();
-    assert_eq!(rows, 250, "blue drawn {rows} rows high");
+    assert_eq!(rows, 249, "blue drawn {rows} rows high");
 }
 
 #[test]
@@ -2852,10 +2856,12 @@ fn no_line_of_the_backdrop_shows_between_a_spread_window_and_its_shadow() {
             while close_to(shot.pixel(at.0, at.1), rgb(color)) {
                 at = (at.0 + dx, at.1 + dy);
             }
-            // The shadow lightens going out; what is behind showing through
-            // at the edge is lighter than the shadow past it.
-            let (edge, past) = (light(at), light((at.0 + dx, at.1 + dy)));
-            assert!(edge <= past, "{name} past {at:?}: {edge} then {past}");
+            // Step past the 1 px inner rim to the first shadow pixel outside
+            // the window; the shadow lightens going out, whereas a backdrop
+            // gap at the edge is lighter than the shadow past it.
+            let outside = (at.0 + dx, at.1 + dy);
+            let (edge, past) = (light(outside), light((outside.0 + dx, outside.1 + dy)));
+            assert!(edge <= past, "{name} past {outside:?}: {edge} then {past}");
         }
     }
 }

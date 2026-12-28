@@ -437,3 +437,48 @@ fn colored_window_buttons_tokens_keep_legible_contrast_and_darkening_rims() {
         );
     }
 }
+
+#[test]
+fn window_shadow_outline_and_inner_rim_tokens_keep_focus_hierarchy_and_surface_balance() {
+    const {
+        assert!(WindowShadow::ACTIVE.outline > WindowShadow::INACTIVE.outline);
+        assert!(WindowShadow::ACTIVE_DARK.outline > WindowShadow::INACTIVE_DARK.outline);
+        assert!(WindowShadow::ACTIVE_DARK.outline > WindowShadow::ACTIVE.outline);
+        assert!(WindowShadow::INACTIVE_DARK.outline > WindowShadow::INACTIVE.outline);
+        assert!(WindowRim::ACTIVE.top >= WindowRim::ACTIVE.bottom);
+        assert!(WindowRim::ACTIVE.bottom > WindowRim::INACTIVE.top);
+        assert!(WindowRim::INACTIVE.top >= WindowRim::INACTIVE.bottom);
+        assert!(WindowRim::ACTIVE_DARK.top >= WindowRim::ACTIVE_DARK.bottom);
+        assert!(WindowRim::ACTIVE_DARK.bottom > WindowRim::INACTIVE_DARK.top);
+        assert!(WindowRim::INACTIVE_DARK.top >= WindowRim::INACTIVE_DARK.bottom);
+        assert!(WindowRim::INACTIVE_DARK.bottom > 0.0);
+    }
+    assert_eq!(WindowShadow::of(true, false), WindowShadow::ACTIVE);
+    assert_eq!(WindowShadow::of(false, false), WindowShadow::INACTIVE);
+    assert_eq!(WindowShadow::of(true, true), WindowShadow::ACTIVE_DARK);
+    assert_eq!(WindowShadow::of(false, true), WindowShadow::INACTIVE_DARK);
+    assert_eq!(WindowRim::of(true, false), WindowRim::ACTIVE);
+    assert_eq!(WindowRim::of(false, false), WindowRim::INACTIVE);
+    assert_eq!(WindowRim::of(true, true), WindowRim::ACTIVE_DARK);
+    assert_eq!(WindowRim::of(false, true), WindowRim::INACTIVE_DARK);
+
+    let dark_ground = dark().dialog.background;
+    let active_dark_mid = f32::midpoint(WindowRim::ACTIVE_DARK.top, WindowRim::ACTIVE_DARK.bottom);
+    let inactive_dark_mid = f32::midpoint(
+        WindowRim::INACTIVE_DARK.top,
+        WindowRim::INACTIVE_DARK.bottom,
+    );
+    let dark_active = composite_over(white(active_dark_mid), dark_ground);
+    let dark_inactive = composite_over(white(inactive_dark_mid), dark_ground);
+    let light_active_mid = f32::midpoint(WindowRim::ACTIVE.top, WindowRim::ACTIVE.bottom);
+    let light_active = composite_over(white(light_active_mid), WHITE);
+
+    assert!(
+        dark_active[0] > dark_inactive[0] && dark_inactive[0] > dark_ground[0],
+        "unfocused inner rim must soften while staying visible over dark ground"
+    );
+    assert_eq!(
+        light_active, WHITE,
+        "white inner rim over white window must vanish naturally"
+    );
+}

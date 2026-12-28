@@ -18,11 +18,11 @@ use meridian_renderer::{
     geometry::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform},
     glass::backdrop::Backdrop,
     gpu,
-    rounded::Radii,
+    rounded::{Radii, RoundedRect},
     scene::{self, History, Id, Tracker},
     target::Target,
 };
-use meridian_style::WindowShadow;
+use meridian_style::{WindowRim, WindowShadow};
 use meridian_vulkan::{Ended, Region, Renderer, Texture};
 use wayland_client::{
     Proxy,
@@ -77,6 +77,7 @@ pub(crate) struct OwnCanvas {
     pub(super) attached: Cell<bool>,
     pub(super) frame: Cell<Option<Frame>>,
     pub(super) framing: RefCell<Framing>,
+    pub(super) rim_id: Id,
     pub(super) effect: RefCell<Option<ExtBackgroundEffectSurfaceV1>>,
     pub(super) blurred: RefCell<Vec<Bounds>>,
     pub(super) synced: RefCell<Option<WpLinuxDrmSyncobjSurfaceV1>>,
@@ -123,6 +124,10 @@ impl OwnCanvas {
 
     pub(crate) fn corner_scale(&self) -> f32 {
         self.drawing.look.borrow().corner_scale
+    }
+
+    pub(crate) fn dark(&self) -> bool {
+        self.drawing.look.borrow().dark
     }
 
     /// Whether the compositor showed what was last committed, so that a
@@ -426,21 +431,7 @@ impl OwnCanvas {
             radius: frame.radius * clip_corner_scale,
             ..frame
         });
-        // The window's edges sit on whole pixels, as its content does.
-        let shape = self.frame.get().map(|frame| {
-            let room = (f64::from(frame.room) * spot.scale.x).round();
-            let rect = Rectangle::new(
-                Point::from((room, room)),
-                Size::from((
-                    f64::from(size.w) - 2.0 * room,
-                    f64::from(size.h) - 2.0 * room,
-                )),
-            );
-            (
-                rect,
-                Radii::all(f64::from(frame.radius * clip_corner_scale) * spot.scale.x),
-            )
-        });
+        let shape = frame.map(|frame| frame_shape(frame, size, spot.scale));
         let painting = Painting {
             now,
             target: &Target::SDR,
@@ -458,6 +449,9 @@ impl OwnCanvas {
         };
         let window = shape.map_or(Rectangle::from_size(size), |(rect, _)| rect.to_i32_round());
         self.frost(&mut elements, &model.glass, renderer, window, spot.scale.x);
+        if let Some(rim) = frame.and_then(|frame| self.inner_rim(frame, shape, spot.scale)) {
+            elements.insert(0, rim);
+        }
         elements.extend(self.glass(&elements, &model.glass, spot.scale));
         if let Some(frame) = frame {
             let painting = Painting {
@@ -467,6 +461,31 @@ impl OwnCanvas {
             elements.extend(self.shadow(frame, model.tree.size(), renderer, spot, painting));
         }
         elements
+    }
+
+    fn inner_rim(
+        &self,
+        frame: Frame,
+        shape: Option<(Rectangle<f64, Physical>, Radii)>,
+        scale: Scale<f64>,
+    ) -> Option<meridian_renderer::OutputElement> {
+        let (rect, _) = shape?;
+        if rect.size.w <= 0.0 || rect.size.h <= 0.0 {
+            return None;
+        }
+        let rim = WindowRim::of(frame.active, frame.dark);
+        Some(
+            RoundedRect::new(
+                self.rim_id,
+                rect.to_logical(scale),
+                [rim.top; 4],
+                Radii::all(f64::from(frame.radius.max(0.0))),
+                1.0,
+            )
+            .shaded_to([rim.bottom; 4])
+            .hollowed([1.0; 4])
+            .element(scale),
+        )
     }
 
     fn target(
@@ -561,6 +580,23 @@ impl OwnCanvas {
     }
 }
 
+fn frame_shape(
+    frame: Frame,
+    size: Size<i32, Physical>,
+    scale: Scale<f64>,
+) -> (Rectangle<f64, Physical>, Radii) {
+    // The window's edges sit on whole pixels, as its content does.
+    let room = (f64::from(frame.room) * scale.x).round();
+    let rect = Rectangle::new(
+        Point::from((room, room)),
+        Size::from((
+            f64::from(size.w) - 2.0 * room,
+            f64::from(size.h) - 2.0 * room,
+        )),
+    );
+    (rect, Radii::all(f64::from(frame.radius) * scale.x))
+}
+
 pub(super) fn framed(frame: Frame, (width, height): (u32, u32)) -> Vec<Edit> {
     let id = |id: u32| NodeId(NonZeroU32::new(id).expect("a frame's ids start at 1"));
     let room = frame.room as f32;
@@ -581,7 +617,7 @@ pub(super) fn framed(frame: Frame, (width, height): (u32, u32)) -> Vec<Edit> {
             inset: false,
         })
     };
-    let shadow = WindowShadow::of(frame.active);
+    let shadow = WindowShadow::of(frame.active, frame.dark);
     // A blur radius is twice the deviation, as CSS's.
     let [near, far] = shadow
         .layers

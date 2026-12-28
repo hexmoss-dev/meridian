@@ -268,18 +268,24 @@ fn a_window_past_the_edge_stays_on_its_workspace_as_it_slides_away() {
     session.move_window(first.id, width - 100, first.y);
     session.settle();
     let y = first.y + first.height / 2;
-    let red_along = |image: &Image| {
-        (0..width)
-            .filter(|&x| close_to(image.pixel(x, y), rgb(RED)))
-            .count()
+    let red_span = |image: &Image| {
+        let mut count = 0;
+        let mut first_x = None;
+        for x in 0..width {
+            if close_to(image.pixel(x, y), rgb(RED)) {
+                first_x.get_or_insert(x);
+                count += 1;
+            }
+        }
+        (count, first_x)
     };
-    assert_eq!(red_along(&session.screenshot()), 100);
+    assert_eq!(red_span(&session.screenshot()), (99, Some(width - 99)));
     session.chord(&["Super_L", "Page_Down"]);
     let mut sliding = 0;
     for _ in 0..40 {
-        let red = red_along(&session.screenshot());
-        assert!(red <= 100, "{red} red pixels across, sliding away");
-        if (1..100).contains(&red) {
+        let (red, first_x) = red_span(&session.screenshot());
+        assert!(red <= 99, "{red} red pixels across, sliding away");
+        if red > 0 && first_x.is_some_and(|x| x < width - 99) {
             sliding += 1;
         }
     }

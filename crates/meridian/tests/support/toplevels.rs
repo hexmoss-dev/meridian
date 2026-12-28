@@ -876,7 +876,8 @@ impl Iconic {
                     .count()
             };
             let (top, bottom) = (across(top), across(bottom));
-            let full = usize::try_from(window.width - 4).unwrap();
+            // Reserve 4 px per side for the 1 px inner rim and warp filtering.
+            let full = usize::try_from(window.width - 8).unwrap();
             if top >= full && bottom > 0 && bottom + 40 < full {
                 return true;
             }

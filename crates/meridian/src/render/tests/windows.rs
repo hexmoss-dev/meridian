@@ -245,7 +245,8 @@ fn spawn_window(
 
 fn has_chrome(elements: &[OutputElement], window: &crate::window::Window) -> bool {
     elements.iter().any(|el| {
-        window.ids.border.contains(&el.id)
+        el.id == window.ids.inner_rim
+            || window.ids.border.contains(&el.id)
             || window.ids.shadow.iter().any(|slice| slice.contains(&el.id))
     })
 }
@@ -574,4 +575,109 @@ fn adjacent_zero_gap_tiles_jointly_cull_straddling_lower_window() {
     lower_client.join().expect("lower client");
     left_client.join().expect("left client");
     right_client.join().expect("right client");
+}
+
+fn rounded_rect_top_bottom_alpha(draw: &Draw<Texture>) -> Option<(f32, f32)> {
+    let Draw::Effect { params, .. } = draw else {
+        return None;
+    };
+    let f32_at = |offset: usize| {
+        f32::from_ne_bytes([
+            params[offset],
+            params[offset + 1],
+            params[offset + 2],
+            params[offset + 3],
+        ])
+    };
+    (params.len() >= 32).then(|| (f32_at(12), f32_at(28)))
+}
+
+fn paint_elements(state: &mut State, output: &Output, now: Instant) -> Vec<OutputElement> {
+    let gpu = state.backend.gpu_mut();
+    output_elements(
+        &mut gpu.renderer,
+        &gpu.assets,
+        output,
+        &Target::SDR,
+        &mut state.shell,
+        now,
+        false,
+        None,
+    )
+    .elements
+}
+
+#[test]
+fn inner_rim_renders_above_surface_dims_unfocused_and_hides_in_fullscreen_or_custom_border() {
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.look.border = None;
+    let (win_id, client) = spawn_window(&mut state, &mut event_loop, (320, 220), "Rim");
+    let now = Instant::now();
+
+    state.shell.window_mut(win_id).expect("window").in_use = crate::animation::Animated::at(1.0);
+    let focused = paint_elements(&mut state, &output, now);
+    let window = state.shell.window(win_id).expect("window");
+    let (rim_id, surface_id) = (window.ids.inner_rim, scene::surface_id(window.wl_surface()));
+    let rim_pos = focused.iter().position(|el| el.id == rim_id).expect("rim");
+    let surface_pos = focused
+        .iter()
+        .position(|el| el.id == surface_id)
+        .expect("surface");
+    assert!(
+        rim_pos < surface_pos,
+        "rim {rim_pos} above surface {surface_pos}"
+    );
+    assert!(focused[rim_pos].hole.is_some() && focused[rim_pos].opaque.is_empty());
+    let (active_top, active_bottom) =
+        rounded_rect_top_bottom_alpha(&focused[rim_pos].draw).expect("rounded_rect");
+    let light_active = meridian_style::WindowRim::ACTIVE;
+    assert!((active_top - light_active.top).abs() < 1e-4);
+    assert!((active_bottom - light_active.bottom).abs() < 1e-4);
+
+    state.shell.desktop.look.dark = true;
+    let dark_focused = paint_elements(&mut state, &output, now);
+    let dark_rim = dark_focused.iter().find(|el| el.id == rim_id).expect("rim");
+    let (dark_top, dark_bottom) =
+        rounded_rect_top_bottom_alpha(&dark_rim.draw).expect("rounded_rect");
+    let dark_active = meridian_style::WindowRim::ACTIVE_DARK;
+    assert!((dark_top - dark_active.top).abs() < 1e-4);
+    assert!((dark_bottom - dark_active.bottom).abs() < 1e-4);
+    state.shell.desktop.look.dark = false;
+
+    state.shell.window_mut(win_id).expect("window").in_use = crate::animation::Animated::at(0.0);
+    let unfocused = paint_elements(&mut state, &output, now);
+    let unfocused_rim = unfocused.iter().find(|el| el.id == rim_id).expect("rim");
+    let (inactive_top, inactive_bottom) =
+        rounded_rect_top_bottom_alpha(&unfocused_rim.draw).expect("rounded_rect");
+    assert!(active_top > inactive_top && inactive_top > 0.0);
+    assert!(active_bottom > inactive_bottom && inactive_bottom > 0.0);
+
+    state
+        .shell
+        .window_mut(win_id)
+        .expect("window")
+        .fullscreen_on = Some(output.clone());
+    assert!(
+        paint_elements(&mut state, &output, now)
+            .iter()
+            .all(|el| el.id != rim_id)
+    );
+
+    state
+        .shell
+        .window_mut(win_id)
+        .expect("window")
+        .fullscreen_on = None;
+    state.shell.desktop.look.border = Some(WindowBorder {
+        width: 1,
+        colors: None,
+    });
+    assert!(
+        paint_elements(&mut state, &output, now)
+            .iter()
+            .all(|el| el.id != rim_id)
+    );
+
+    drop((state, event_loop));
+    client.join().expect("client");
 }
