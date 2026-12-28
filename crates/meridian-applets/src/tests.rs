@@ -71,3 +71,25 @@ fn an_applet_taken_off_everywhere_leaves_every_bar_and_the_dock() {
     );
     assert_eq!(instances_anywhere(&panel, &dock), [""; 0]);
 }
+
+#[test]
+fn global_menu_is_default_in_start_lane_and_window_remains_available() {
+    let global_menu = BuiltIn::find("global-menu").expect("global-menu built-in");
+    assert_eq!(global_menu.places, &[Place::Panel]);
+    assert!(!global_menu.once);
+    assert_ne!(global_menu.name(), "");
+    assert_ne!(global_menu.description(), "");
+
+    assert!(
+        BuiltIn::find("window").is_some(),
+        "window applet must remain available as an optional standalone applet"
+    );
+
+    let default = default_layout();
+    let start_lane: Vec<&str> = default
+        .iter()
+        .filter(|placement| placement.lane == Lane::Start)
+        .map(Placement::kind)
+        .collect();
+    assert_eq!(start_lane, ["search", "workspace-dots", "global-menu"]);
+}

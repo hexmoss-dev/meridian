@@ -35,7 +35,14 @@ use meridian_toolkit::{
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use self::{
-    applets::Choice, calendar::Calendar, control_center::Center, privacy::Privacy, tray::Tray,
+    applets::{
+        Choice,
+        global_menu::{GlobalMenuEvent, GlobalMenuState},
+    },
+    calendar::Calendar,
+    control_center::Center,
+    privacy::Privacy,
+    tray::Tray,
 };
 use crate::{
     Shell, config, monitor, now_playing,
@@ -100,6 +107,7 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
     let wayland = shell.wayland.connect_changed(move |change| match change {
         Change::Windows => told.send(Message::Windows),
         Change::Workspaces => told.send(Message::Workspaces),
+        Change::AppMenu => told.send(Message::AppMenu),
         Change::Moved | Change::Pictures | Change::Copied => {}
     });
     let told = sender.clone();
@@ -158,6 +166,7 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
 #[derive(Clone)]
 enum Message {
     Windows,
+    AppMenu,
     Workspaces,
     Settings,
     Room,
@@ -191,6 +200,7 @@ enum Message {
     Switcher(switcher::Event),
     MenuClosed,
     Chose(Choice),
+    GlobalMenu(GlobalMenuEvent),
     Turn(i32),
     Today,
     Choose(i32),
@@ -240,6 +250,7 @@ struct Bars {
     recording: bool,
     privacy: Privacy,
     open: Option<Spot>,
+    global_menu: GlobalMenuState,
     window_menu: Option<crate::wayland::Window>,
     left_out: HashMap<(String, Lane, usize), Vec<String>>,
     monitors: HashMap<String, system_monitor::Choice>,
@@ -347,6 +358,7 @@ impl Bars {
             recording: shell.screenshots.recording(),
             privacy: Privacy::default(),
             open: None,
+            global_menu: GlobalMenuState::default(),
             window_menu: None,
             left_out: HashMap::new(),
             monitors: HashMap::new(),
@@ -397,6 +409,7 @@ impl Bars {
     }
 
     fn menu_closed(&mut self) {
+        self.close_global_menu();
         self.window_menu = None;
         self.tray.closed();
         let Some(open) = self.open.take() else {
@@ -416,7 +429,10 @@ impl Bars {
         if self.looks.contains_key(&spot.instance) {
             self.playback.opened();
         }
-        if meridian_applets::kind(&spot.instance) == "window" {
+        if matches!(
+            meridian_applets::kind(&spot.instance),
+            "window" | "global-menu"
+        ) {
             self.window_menu = self.focused();
         }
         self.open = Some(spot);
@@ -508,8 +524,8 @@ impl Component for Bars {
 
     fn update(&mut self, message: Message) {
         match message {
-            Message::Windows
-            | Message::Workspaces
+            Message::Windows | Message::AppMenu => self.sync_global_menu_state(),
+            Message::Workspaces
             | Message::Room
             | Message::Quiet
             | Message::Recorded
@@ -589,6 +605,7 @@ impl Component for Bars {
             }
             Message::MenuClosed => self.menu_closed(),
             Message::Chose(choice) => self.chose(choice),
+            Message::GlobalMenu(event) => self.global_menu_heard(event),
             Message::Turn(months) => self.turn(months),
             Message::Today => self.show_today(),
             Message::Choose(index) => self.choose(index),

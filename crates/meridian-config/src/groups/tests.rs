@@ -1,5 +1,20 @@
-use super::{LidClose, Power};
+use super::{LidClose, Panel, Power};
 use crate::{Device, read_table};
+
+#[test]
+fn panel_default_places_global_menu_in_start_lane() {
+    let panel = Panel::default();
+    let default_layout = panel
+        .layouts
+        .get(Panel::EVERY_DISPLAY)
+        .expect("default layout for every display");
+    let start: Vec<&str> = default_layout
+        .iter()
+        .filter(|(lane, _)| lane == "start")
+        .map(|(_, applet)| applet.as_str())
+        .collect();
+    assert_eq!(start, ["search", "workspace-dots", "global-menu"]);
+}
 
 #[test]
 fn power_defaults_enable_cover_sleep_and_lid_suspend() {

@@ -3,6 +3,7 @@
 search = Search
 workspaces = Workspaces
 workspace-dots = Workspace Dots
+global-menu = Global Menu
 focused-window = Focused Window
 clock = Clock
 privacy-indicators = Privacy Indicators
@@ -28,6 +29,8 @@ trash = Trash
 a-magnifier-that-opens-search = A magnifier that opens Search
 the-shown-workspaces-apps-dots-for = The shown workspace's apps, dots for the others
 a-dot-for-each-workspace-which = A dot for each workspace; opens the overview and scrolls to switch
+the-focused-apps-menu-bar = The focused app's menu bar, and its app actions
+more-menus = More Menus
 the-focused-windows-app-and-its = The focused window's app, and its menu
 the-time-and-a-calendar-under = The time, and a calendar under it
 shows-while-apps-record-film-or = Shows while apps record, film or share the screen

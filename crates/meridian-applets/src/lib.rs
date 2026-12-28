@@ -240,6 +240,12 @@ pub const BUILT_INS: &[BuiltIn] = &[
         once: false,
     },
     BuiltIn {
+        id: "global-menu",
+        icon: "open-menu-symbolic",
+        places: &[Place::Panel],
+        once: false,
+    },
+    BuiltIn {
         id: "window",
         icon: "focus-windows-symbolic",
         places: &[Place::Panel],
@@ -383,6 +389,7 @@ impl BuiltIn {
             "search" => tr!("search"),
             "workspaces" => tr!("workspaces"),
             "workspace-dots" => tr!("workspace-dots"),
+            "global-menu" => tr!("global-menu"),
             "window" => tr!("focused-window"),
             "clock" => tr!("clock"),
             "privacy" => tr!("privacy-indicators"),
@@ -414,6 +421,7 @@ impl BuiltIn {
             "search" => tr!("a-magnifier-that-opens-search"),
             "workspaces" => tr!("the-shown-workspaces-apps-dots-for"),
             "workspace-dots" => tr!("a-dot-for-each-workspace-which"),
+            "global-menu" => tr!("the-focused-apps-menu-bar"),
             "window" => tr!("the-focused-windows-app-and-its"),
             "clock" => tr!("the-time-and-a-calendar-under"),
             "privacy" => tr!("shows-while-apps-record-film-or"),

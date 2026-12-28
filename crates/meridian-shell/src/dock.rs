@@ -163,7 +163,7 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
         Change::Windows => told.send(Message::Windows),
         Change::Moved => told.send(Message::Moved),
         Change::Pictures => told.send(Message::Pictures),
-        Change::Workspaces | Change::Copied => {}
+        Change::Workspaces | Change::Copied | Change::AppMenu => {}
     });
     let told = sender.clone();
     let apps = shell

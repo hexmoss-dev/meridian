@@ -4,9 +4,12 @@ use std::{
     task::Waker,
 };
 
-use meridian_protocols::idle_inhibit::client::{
-    meridian_idle_inhibit_v1::MeridianIdleInhibitV1,
-    meridian_idle_inhibitor_v1::MeridianIdleInhibitorV1,
+use meridian_protocols::{
+    app_menu::snapshot::{MAX_SNAPSHOT_BYTES, decode},
+    idle_inhibit::client::{
+        meridian_idle_inhibit_v1::MeridianIdleInhibitV1,
+        meridian_idle_inhibitor_v1::MeridianIdleInhibitorV1,
+    },
 };
 use meridian_toolkit::{Dmabuf, Image};
 use wayland_client::{
@@ -36,8 +39,13 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
-use super::{PictureBuffer, Rect, State, Toplevel, Window, Workspace};
+use super::{OpenMenuRequest, PictureBuffer, Rect, State, Toplevel, Window, Workspace};
 use crate::protocols::{
+    app_menu::{
+        meridian_app_menu_host_v1::MeridianAppMenuHostV1,
+        meridian_app_menu_output_v1::MeridianAppMenuOutputV1,
+        meridian_app_menu_window_v1::{self, MeridianAppMenuWindowV1},
+    },
     window_boxes::{
         meridian_window_box_v1::{self, MeridianWindowBoxV1},
         meridian_window_boxes_v1::{self, MeridianWindowBoxesV1},
@@ -105,6 +113,10 @@ impl State {
             .icons
             .as_ref()
             .map(|icons| icons.get_icon(&handle, &self.handle, id));
+        let menu_watch = self
+            .app_menu_host
+            .as_ref()
+            .map(|host| host.get_window_menu(&handle, &self.handle, id));
         self.toplevels.push(Toplevel {
             window: Window {
                 id,
@@ -128,6 +140,9 @@ impl State {
             handle,
             frame_watch,
             icon_watch,
+            menu_watch,
+            pending_menu_bytes: Vec::new(),
+            menu_snapshot: None,
             pending_icon_name: None,
             pending_icon_image: None,
             picture_buffers: Vec::new(),
@@ -207,6 +222,9 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
                     watch.destroy();
                 }
                 if let Some(watch) = toplevel.icon_watch {
+                    watch.destroy();
+                }
+                if let Some(watch) = toplevel.menu_watch {
                     watch.destroy();
                 }
             }
@@ -599,7 +617,80 @@ impl Dispatch<MeridianWindowBoxesV1, ()> for State {
     }
 }
 
+impl Dispatch<MeridianAppMenuWindowV1, u32> for State {
+    fn event(
+        state: &mut Self,
+        _: &MeridianAppMenuWindowV1,
+        event: meridian_app_menu_window_v1::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(toplevel) = state.by_id(*id) else {
+            return;
+        };
+        match event {
+            meridian_app_menu_window_v1::Event::SnapshotChunk { data } => {
+                if toplevel
+                    .pending_menu_bytes
+                    .len()
+                    .checked_add(data.len())
+                    .is_none_or(|total| total > MAX_SNAPSHOT_BYTES)
+                {
+                    toplevel.pending_menu_bytes.clear();
+                    return;
+                }
+                toplevel.pending_menu_bytes.extend_from_slice(&data);
+            }
+            meridian_app_menu_window_v1::Event::Snapshot { data, .. } => {
+                let mut assembled = std::mem::take(&mut toplevel.pending_menu_bytes);
+                if assembled
+                    .len()
+                    .checked_add(data.len())
+                    .is_none_or(|total| total > MAX_SNAPSHOT_BYTES)
+                {
+                    return;
+                }
+                assembled.extend_from_slice(&data);
+                if assembled.is_empty() {
+                    toplevel.menu_snapshot = None;
+                } else {
+                    match decode(&assembled) {
+                        Ok(snapshot) => {
+                            toplevel.menu_snapshot =
+                                (!snapshot.menus.is_empty()).then(|| Arc::new(snapshot));
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                "ignoring invalid app menu snapshot for window {id}: {error}"
+                            );
+                            return;
+                        }
+                    }
+                }
+                state.changes.app_menu = true;
+            }
+            meridian_app_menu_window_v1::Event::OpenMenu {
+                top_item_id,
+                serial,
+                output,
+            } => {
+                state.open_menu = Some(OpenMenuRequest {
+                    window_id: *id,
+                    top_item_id,
+                    serial,
+                    output,
+                });
+                state.changes.app_menu = true;
+            }
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(State: ignore MeridianWindowIconsV1);
+delegate_noop!(State: ignore MeridianAppMenuHostV1);
+delegate_noop!(State: ignore MeridianAppMenuOutputV1);
 delegate_noop!(State: ignore MeridianIdleInhibitV1);
 delegate_noop!(State: ignore MeridianIdleInhibitorV1);
 delegate_noop!(State: ignore ZwpIdleInhibitManagerV1);

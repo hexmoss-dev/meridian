@@ -60,9 +60,19 @@ impl Bars {
             .collect();
         self.follow_built_ins(&instances);
         self.follow_programs(&instances);
+        let menu_outputs = super::applets::global_menu::outputs_with_global_menu(&self.placed);
+        self.shell.wayland.sync_app_menu_outputs(&menu_outputs);
         self.tell_visible();
         if self.open.as_ref().is_some_and(|open| !self.places(open)) {
             self.menu_closed();
+        }
+        if self.global_menu.open.as_ref().is_some_and(|open| {
+            !self.places(&Spot {
+                output: open.output.clone(),
+                instance: open.instance.clone(),
+            })
+        }) {
+            self.close_global_menu();
         }
     }
 
@@ -207,6 +217,7 @@ impl Bars {
         );
         self.center.retain_outputs(&live);
         self.wheels.retain_outputs(&self.outputs);
+        self.global_menu.retain_outputs(&live);
         self.sync_awake_surface();
         self.place();
     }
