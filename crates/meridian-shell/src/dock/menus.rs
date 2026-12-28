@@ -48,14 +48,20 @@ impl Row {
             Kind::Minimized if item.windows.is_empty() => return,
             _ => {}
         }
-        self.card_shown(&key, true);
-        self.hold_for(key);
-        self.grid_open = false;
+        self.replace_menu(key, false, |row, key| row.card_shown(key, true));
     }
 
-    pub(super) fn hold_for(&mut self, key: String) {
+    pub(super) fn replace_menu(
+        &mut self,
+        key: String,
+        grid_open: bool,
+        open: impl FnOnce(&mut Self, &str),
+    ) {
+        self.dismiss_menu_without_zoom();
+        open(self, &key);
         self.hovered = None;
         self.menu = Some(key);
+        self.grid_open = grid_open;
         self.zoom_to(false);
     }
 

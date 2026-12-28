@@ -222,6 +222,12 @@ impl Row {
         let mut row = drawn_lines(groups, kept, &old, &mut shown);
         let leaving = keep_leaving(&mut row, &old, &mut shown, goes_kept);
         self.row = row;
+        self.prune_stale_state();
+        self.close_later(leaving);
+        self.show_row();
+    }
+
+    fn prune_stale_state(&mut self) {
         for item in &self.row {
             if !item.leaving {
                 self.timers.remove(&format!("closed:{}", item.key));
@@ -231,8 +237,13 @@ impl Row {
         self.folders
             .retain(|key, _| row.iter().any(|item| item.key == *key));
         self.prune_device_state();
-        self.close_later(leaving);
-        self.show_row();
+        if self
+            .menu
+            .as_deref()
+            .is_some_and(|key| !has_live_menu_anchor(&self.row, key))
+        {
+            self.menu_closed();
+        }
     }
 
     fn show_row(&mut self) {
@@ -524,6 +535,10 @@ fn reclaim_item(shown: &mut HashMap<String, Item>, key: String, kind: Kind, comi
     let mut item = Item::new(kind, key);
     item.coming = coming;
     item
+}
+
+fn has_live_menu_anchor(row: &[Item], key: &str) -> bool {
+    row.iter().any(|item| item.key == key && !item.leaving)
 }
 
 fn close_delay_for(motion: &meridian_config::groups::Motion) -> Duration {

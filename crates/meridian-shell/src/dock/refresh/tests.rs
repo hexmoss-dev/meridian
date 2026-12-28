@@ -84,3 +84,16 @@ fn close_delay_uses_full_swift_settle_and_zero_when_animations_off() {
     };
     assert_eq!(close_delay_for(&off), Duration::ZERO);
 }
+
+#[test]
+fn menu_anchor_is_absent_when_missing_or_leaving() {
+    let mut live = Item::new(Kind::App, "org.example.Live.desktop".to_owned());
+    live.leaving = false;
+    let mut leaving = Item::new(Kind::App, "org.example.Leaving.desktop".to_owned());
+    leaving.leaving = true;
+    let row = [live, leaving];
+
+    assert!(has_live_menu_anchor(&row, "org.example.Live.desktop"));
+    assert!(!has_live_menu_anchor(&row, "org.example.Leaving.desktop"));
+    assert!(!has_live_menu_anchor(&row, "org.example.Gone.desktop"));
+}
