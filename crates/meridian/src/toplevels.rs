@@ -12,6 +12,7 @@ use std::time::Instant;
 use wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
 use wayland_server::DisplayHandle;
 
+pub(crate) use self::management::window_of as foreign_window_of;
 pub use self::{dock::Dock, management::Request};
 use self::{
     list::ToplevelList,

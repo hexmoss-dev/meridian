@@ -306,6 +306,7 @@ impl State {
         if !self.dock.has_pending_previews() {
             self.publish_toplevels();
         }
+        self.publish_app_menus();
         self.publish_workspaces();
         self.tell_changes();
         self.eis_windows_changed();

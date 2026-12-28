@@ -4,6 +4,7 @@ mod accent_icons;
 mod activation;
 mod alpha_modifier;
 mod animation;
+mod app_menu;
 mod autostart;
 mod backend;
 mod background_effect;

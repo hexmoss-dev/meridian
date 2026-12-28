@@ -182,6 +182,7 @@ impl State {
             selections: crate::selection::Selections::default(),
             toplevels: Toplevels::new(&dh),
             dock: Dock::new(&dh),
+            app_menus: crate::app_menu::AppMenus::new(&dh),
             workspace_list: WorkspaceList::new(&dh),
             activation: crate::activation::Tokens::default(),
             autostart: crate::autostart::Autostart::new(config.tray_grace),
