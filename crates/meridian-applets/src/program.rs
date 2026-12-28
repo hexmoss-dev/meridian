@@ -82,7 +82,7 @@
 //! then every half hour.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -230,10 +230,14 @@ impl Manifest {
             shared: string("Instances").as_deref() == Some("shared"),
             protocol,
             folder: folder.to_owned(),
-            settings: keyfile
-                .groups()
-                .filter_map(|group| Setting::read(&keyfile, group))
-                .collect(),
+            settings: {
+                let mut seen = HashSet::new();
+                keyfile
+                    .groups()
+                    .filter_map(|group| Setting::read(&keyfile, group))
+                    .filter(|setting| seen.insert(setting.key.clone()))
+                    .collect()
+            },
         })
     }
 }

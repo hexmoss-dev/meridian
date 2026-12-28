@@ -149,3 +149,11 @@ fn a_value_kept_that_the_setting_does_not_take_is_its_default() {
     assert!(!every.takes(&AppletValue::Number(90)));
     assert!(!every.takes(&AppletValue::Text("30".to_owned())));
 }
+
+#[test]
+fn empty_setting_keys_and_empty_choices_are_rejected() {
+    assert!(read("[Setting ]\nType=text\n").is_none());
+    assert!(read("[Setting    ]\nType=text\n").is_none());
+    assert!(read("[Setting units]\nType=choice\n").is_none());
+    assert!(read("[Setting units]\nType=choice\nChoices=\n").is_none());
+}
