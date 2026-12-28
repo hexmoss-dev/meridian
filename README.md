@@ -43,9 +43,8 @@ for work, with frame pacing and variable refresh rate handled in the compositor.
   pages, calculations and session actions, and a flat grid of apps with
   category filter chips on the same card.
 - A [Control Center](docs/getting-around.md#the-control-center) you rearrange in
-  place, with custom tiles that run commands, and notifications with
+  place, with custom tiles that run commands, and a Notification Center with
   inline replies, clickable links and one-tap copying of codes.
-- A calendar with week numbers and world clocks.
 - A [screenshot tool](docs/screenshots-and-recording.md) that lets you paint on
   the shot before taking it, screen recording encoded on the GPU, a color
   picker with a loupe, clipboard history and an emoji picker.

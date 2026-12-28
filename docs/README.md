@@ -17,7 +17,7 @@ and install it, how to use it, how its parts fit together, and how to extend it.
 ## Using it
 
 - [Getting around](getting-around.md): the panel, Search and the apps, the
-  overview, workspaces, the Control Center, notifications and the calendar.
+  overview, workspaces, the Control Center and Notification Center.
 - [Windows](windows.md): where windows open, moving, resizing, tiling, snap
   layouts, the scratchpad, window rules and X11 apps.
 - [Tablet and touch](tablet-and-touch.md): gestures on the touchscreen, the

@@ -11,7 +11,7 @@ them.
 The dock runs along the bottom, left or right edge, chosen apart for a
 display held wide and one held upright; it starts along the bottom. It shows
 always, hides while the active window or a tiled group containing it covers it (Dodge), or hides
-until the pointer or a finger brings it, as set. It never shows over a fullscreen app, and goes while the Control Center's card
+until the pointer or a finger brings it, as set. It never shows over a fullscreen app, and goes while the Control Center or Notification Center card
 reaches down to it or while an interactive window menu overlaps its plate in
 Dodge mode.
 

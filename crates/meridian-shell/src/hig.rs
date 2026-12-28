@@ -101,7 +101,7 @@ fn cited() -> Cited {
     control_center(&mut cited);
     cited.value(
         "notice-radius",
-        "How round a notification is in the Control Center or a menu",
+        "How round a notification is in Notification Center or a menu",
         px(crate::notice::RADIUS),
     );
     cited.value(

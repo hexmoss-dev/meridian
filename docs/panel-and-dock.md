@@ -1,15 +1,15 @@
 # The panel and the dock
 
 Everything on the panel and in the dock is an applet: added, removed, moved and
-set up on the Panel and Dock pages of Settings. An applet can be placed more than
-once, each with settings of its own, such as a second clock for another city.
+set up on the Panel and Dock pages of Settings. Repeatable applets, such as
+Space or System Monitor, can be placed more than once, each with settings of
+its own.
 
 ## The panel
 
 ### Styles
 
-Settings > Panel has these looks; Floating Bar is the one a panel starts
-with:
+Settings > Panel has these looks; Transparent is the one a panel starts with:
 
 - Full Bar sits flush along the top screen edge, edge to edge, using adaptive
   physical shell glass when Glass is enabled and following the light or dark
@@ -60,11 +60,15 @@ default order, for the display shown, after asking. Applets' own settings stay.
 | Workspaces | The shown workspace's apps, with dots for the others | |
 | Global Menu | The focused app's name and top-level menus, with overflow and fallback window actions (default) | |
 | Focused Window | The focused window's icon and name | Icon on or off; the title, the app's name or nothing |
-| Clock | The time; opens the calendar | City, for another time zone |
+| Notification Center | The time and Do Not Disturb indicator; opens notifications (one per display) | |
 | Privacy Indicators | What records, films or shares the screen | |
 | Tray | Apps' status icons | |
 | Keyboard Layout | The layout in use, to switch | |
-| Control Center | The quick settings and notifications; one only | |
+| Network | Wi-Fi, wired, mobile, and Airplane Mode status (plus VPN and Tailscale status icons on the bar); opens Wi-Fi, wired, and mobile controls while VPN and Tailscale controls stay in Control Center; shown when network hardware is present | |
+| Bluetooth | Bluetooth power and paired devices; shown while an adapter is present | |
+| Volume | Output volume, scroll-wheel adjustment, middle-click mute, devices, and apps; shown when audio output hardware is present | |
+| Battery | Charge level, optional percentage, and compact power-mode card; shown on devices with a battery | |
+| Control Center | Quick settings grid, sliders, and session actions; one per display | |
 | System Monitor | Processor, memory, graphics, video memory, temperature and network | As numbers or graphs, with or without labels, which readings show |
 | Now Playing | The song playing, with its cover and moving bars | The bars, colors from the cover, shown while nothing plays |
 | Record | Starts and stops a screen recording | |

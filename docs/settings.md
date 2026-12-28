@@ -32,7 +32,7 @@ at the top of the sidebar finds pages and settings too.
 
 | Page | Argument | Summary |
 | --- | --- | --- |
-| Panel | `panel` | Panel style, size, clock options, and applets. See [the panel and the dock](panel-and-dock.md). |
+| Panel | `panel` | Panel style (Transparent by default), size, clock options, and applets including standalone status indicators and Notification Center. See [the panel and the dock](panel-and-dock.md). |
 | Dock | `dock` | Dock position, style, auto-hide, icon size, magnification, pinned apps, and applets (including opt-in Force Quit in running apps' menus). See [the panel and the dock](panel-and-dock.md). |
 | Control Center | `control-center` | Card layout options and Custom Tiles (buttons running a command, or toggles with on, off, and status commands where exit status 0 marks the tile active and the first output line shows under the title). Arrange tiles directly in the Control Center with Edit Controls. |
 | Notifications | `notifications` | Do Not Disturb (manual and scheduled), lock screen visibility, and per-app notification controls. |
@@ -60,7 +60,7 @@ system reports the wrong kind, `meridian settings set device device-type tablet`
 | Page | Argument | Summary |
 | --- | --- | --- |
 | Streaming | `streaming` | Enable incoming remote streaming, pair client devices, connect to paired computers, and toggle live overview previews. See [streaming](streaming.md). |
-| Date & Time | `date-time` | Automatic or manual clock, time zone, 12/24-hour time format, calendar week numbers, and world clocks shown in the calendar. |
+| Date & Time | `date-time` | Automatic or manual clock, time zone, and 12/24-hour time format. |
 | Screen Time | `screen-time` | Off by default. Tracks daily screen-on time and per-app foreground time over the Last 7 Days while a display is lit and unlocked, keeping four weeks and deleting all recorded data when turned off. |
 | Privacy & Security | `privacy` | Screen Lock (automatic lock, delay, and Lock When Switching Away), opt-in Clipboard History (off by default), Remembered Permissions (screen sharing, remote control, and shortcut-inhibition grants that can each be forgotten), keyrings, saved passwords, and SSH keys. See [keyring](keyring.md). |
 | Users | `users` | Account picture, name, password, and lock-screen PIN (changing either requires your password). Administrators also add or remove accounts and toggle administrator privileges. See [lock and login](lock-and-login.md). |
@@ -132,7 +132,7 @@ may do: show at all, as banners, with a sound, on the lock screen,
 vibrating), `panel` (the bar's style
 and size, the applets on it and where they come from, what each is set to,
 tray icons kept behind the chevron, the clock's format and what it tells,
-the battery's percentage, world clocks and week numbers in the calendar),
+and the battery's percentage),
 `performance` (the
 frame rate overlay, and the CPU and VRAM kept for the app in use), `power`
 (how long without input before the screen blanks, and before suspending
