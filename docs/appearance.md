@@ -11,9 +11,7 @@ two, and `meridian style` sets it and the rest of this page from a script, as
 [command-line.md](command-line.md#the-look) tells.
 
 **Always Dark**, under Desktop Surfaces, keeps the panel, the dock, and their
-menus dark in the light style when Glass is off. While Glass is on, Always Dark
-is disabled in Settings because shell glass follows the active light or dark
-style and adapts physical crystal surfaces to what lies behind them.
+menus dark in the light style, whether Glass is on or off.
 
 ## Accent color
 
@@ -140,8 +138,8 @@ Surfaces on the Appearance page:
   between shell and app glass so glass stays neutral by default. The tint stays
   slight even at full strength while preserving clarity-scaled transparency;
   text stays neutral and optical rims tint from the backdrop.
-- Always Dark is enabled when Glass is off and disabled while Glass is on,
-  keeping solid shell surfaces dark in the light style.
+- Always Dark keeps shell surfaces dark in the light style, whether Glass is on
+  or off.
 
 Under Style on the Appearance page, **Tint Surfaces with Accent** tints opaque
 surfaces (windows, sidebars, cards, and menus) slightly with the accent by

@@ -201,8 +201,7 @@ pub struct Closing {
 }
 
 impl Shell {
-    pub fn new(mut desktop: Desktop) -> Self {
-        desktop.look.glass = desktop.glass;
+    pub fn new(desktop: Desktop) -> Self {
         let mut workspaces = Workspaces::default();
         workspaces.tidy(desktop.workspaces, |_| false);
         let mut cursor = Cursor::default();

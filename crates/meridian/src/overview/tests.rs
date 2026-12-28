@@ -70,7 +70,7 @@ fn backdrop_and_highlight_follow_dark_and_light_theme() {
 
 #[test]
 fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
-    use crate::settings::Look;
+    use crate::settings::{Desktop, Look};
     let bits = |rgba: [f32; 4]| rgba.map(f32::to_bits);
 
     let light = Look {
@@ -78,18 +78,24 @@ fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
         shell_dark: false,
         ..Look::default()
     };
-    let light_shell_dark = Look {
-        dark: false,
-        shell_dark: true,
+    let light_shell_dark = Shell::new(Desktop {
         glass: false,
-        ..Look::default()
-    };
-    let light_shell_dark_glass = Look {
-        dark: false,
-        shell_dark: true,
+        look: Look {
+            dark: false,
+            shell_dark: true,
+            ..Look::default()
+        },
+        ..Desktop::default()
+    });
+    let light_shell_dark_glass = Shell::new(Desktop {
         glass: true,
-        ..Look::default()
-    };
+        look: Look {
+            dark: false,
+            shell_dark: true,
+            ..Look::default()
+        },
+        ..Desktop::default()
+    });
     let dark = Look {
         dark: true,
         shell_dark: false,
@@ -106,25 +112,38 @@ fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
     );
 
     assert_eq!(
-        bits(backdrop_color(light_shell_dark.shell_is_dark(), true)),
+        bits(backdrop_color(
+            light_shell_dark.desktop.look.shell_is_dark(),
+            true
+        )),
         bits(DIM_COLOR)
     );
     assert_eq!(
-        bits(backdrop_color(light_shell_dark.shell_is_dark(), false)),
+        bits(backdrop_color(
+            light_shell_dark.desktop.look.shell_is_dark(),
+            false
+        )),
         bits(crate::settings::BACKDROP)
     );
     assert_eq!(
-        bits(highlight_color(light_shell_dark.shell_is_dark())),
+        bits(highlight_color(
+            light_shell_dark.desktop.look.shell_is_dark()
+        )),
         bits(HIGHLIGHT_COLOR)
     );
 
     assert_eq!(
-        bits(backdrop_color(light_shell_dark_glass.shell_is_dark(), true)),
-        bits(LIGHT_DIM_COLOR)
+        bits(backdrop_color(
+            light_shell_dark_glass.desktop.look.shell_is_dark(),
+            true
+        )),
+        bits(DIM_COLOR)
     );
     assert_eq!(
-        bits(highlight_color(light_shell_dark_glass.shell_is_dark())),
-        bits(LIGHT_HIGHLIGHT_COLOR)
+        bits(highlight_color(
+            light_shell_dark_glass.desktop.look.shell_is_dark()
+        )),
+        bits(HIGHLIGHT_COLOR)
     );
 
     assert_eq!(

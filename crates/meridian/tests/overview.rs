@@ -1431,8 +1431,10 @@ fn glass_shows_the_wallpaper_blurred_and_dimmed_behind_the_card() {
     assert!(close_to(behind_shell_dark(false), DARK_BACKDROP));
     let shell_dark_frosted = behind_shell_dark(true);
     assert!(
-        close_to(shell_dark_frosted, expected_light),
-        "{shell_dark_frosted:02x?} must ignore shell_dark while glass is on (expected {expected_light:02x?})"
+        shell_dark_frosted
+            .iter()
+            .all(|&channel| (f64::from(channel) - dimmed).abs() <= 4.0),
+        "{shell_dark_frosted:02x?} is not the wallpaper dimmed to {dimmed}"
     );
 }
 

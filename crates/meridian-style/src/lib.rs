@@ -177,13 +177,12 @@ pub struct Choices {
 }
 
 impl Choices {
-    /// The choices the shell's parts are drawn in: dark while `shell_dark` is
-    /// set and glass is off; when glass is on, surfaces adapt to what is
-    /// behind them instead of forcing a dark scheme.
+    /// The choices the shell's parts are drawn in: these, dark while
+    /// `shell_dark` is set.
     #[must_use]
     pub fn for_shell(self) -> Self {
         Self {
-            scheme: if self.shell_dark && !self.glass {
+            scheme: if self.shell_dark {
                 Scheme::Dark
             } else {
                 self.scheme

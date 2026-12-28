@@ -108,7 +108,7 @@ other defaults in `/etc/meridian/GROUP.toml` and fix values for everyone in
 `/etc/meridian/locked/GROUP.toml`.
 
 The groups in files so far are `appearance` (the light or dark style and
-its schedule, the accent, the solid shell kept dark when glass is off, corner
+its schedule, the accent, the shell kept dark, corner
 size, simple corners, density, submenus, and colored window
 buttons), `control-center` (the tiles and their
 sizes, rows a page, custom tiles), `device` (the kind of device,
