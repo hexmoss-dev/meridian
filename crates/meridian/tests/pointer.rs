@@ -38,7 +38,7 @@ fn dragging_the_titlebar_moves_the_window() {
 }
 
 #[test]
-fn a_window_goes_past_the_top_as_past_the_other_edges() {
+fn a_window_stops_below_the_top_bar_on_titlebar_and_super_drag() {
     let session = Session::start();
     let _bar = session.open(Solid::new("bar", 0x202020).size(200, 32).layered(Layered {
         anchor: Anchor::Top | Anchor::Left | Anchor::Right,
@@ -50,9 +50,15 @@ fn a_window_goes_past_the_top_as_past_the_other_edges() {
     let (x, y, width, height) = frame(&window);
     session.drag((x + 100, y + 20), (x + 100, 12));
     session.settle();
-    assert_eq!(frame(&session.window(window.id)), (x, -8, width, height));
+    assert_eq!(frame(&session.window(window.id)), (x, 32, width, height));
     super_drag(&session, BTN_LEFT, (x + 150, 100), (x + 150, 40));
-    assert_eq!(frame(&session.window(window.id)), (x, -68, width, height));
+    assert_eq!(frame(&session.window(window.id)), (x, 32, width, height));
+    session.drag((x + 100, 52), (40, 12));
+    session.settle();
+    assert_eq!(frame(&session.window(window.id)), (-60, 32, width, height));
+    session.drag((100, 52), (session.size.0 / 2, 0));
+    session.settle();
+    assert!(session.window(window.id).maximized);
 }
 
 #[test]

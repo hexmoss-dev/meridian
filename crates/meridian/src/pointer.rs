@@ -5,7 +5,7 @@ mod grabs;
 
 pub(crate) use self::grabs::FINGER_BORDER;
 #[cfg(test)]
-use self::grabs::clamp_touch_drag;
+use self::grabs::clamp_drag;
 
 use std::{
     cell::Cell,

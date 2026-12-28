@@ -420,11 +420,12 @@ impl State {
         true
     }
 
-    fn clamp_touch_move(
+    fn clamp_move(
         &self,
         id: WindowId,
         to: Point<i32, Logical>,
         location: Point<f64, Logical>,
+        by_touch: bool,
     ) -> Point<i32, Logical> {
         let Some(frame) = self.shell.window(id).map(Window::target_frame) else {
             return to;
@@ -441,12 +442,13 @@ impl State {
         let Some(output) = output else {
             return to;
         };
-        clamp_touch_drag(
+        clamp_drag(
             to,
             frame.size.w,
             location,
             output_area(&output),
             crate::layers::usable_area(&output),
+            by_touch,
             |beyond| on(beyond).is_some(),
         )
     }
@@ -456,11 +458,7 @@ impl State {
             return;
         }
         let raw_to = grab.origin + (location - grab.start).to_i32_round();
-        let to = if grab.by_touch {
-            self.clamp_touch_move(grab.window, raw_to, location)
-        } else {
-            raw_to
-        };
+        let to = self.clamp_move(grab.window, raw_to, location, grab.by_touch);
         // A press that drags the window is no click, nor the first of two.
         if raw_to != grab.origin {
             self.last_titlebar_click = None;
@@ -608,21 +606,28 @@ impl State {
     }
 }
 
-pub(crate) fn clamp_touch_drag(
+pub(crate) fn clamp_drag(
     to: Point<i32, Logical>,
     width: i32,
     location: Point<f64, Logical>,
     area: Rectangle<i32, Logical>,
     usable: Rectangle<i32, Logical>,
+    by_touch: bool,
     open: impl Fn(Point<f64, Logical>) -> bool,
 ) -> Point<i32, Logical> {
     let bounds = area.to_f64();
     let (left, top) = (bounds.loc.x, bounds.loc.y);
     let (right, bottom) = (left + bounds.size.w, top + bounds.size.h);
     let probe_x = location.x.clamp(left, (right - 1.0).max(left));
+    let mut clamped = to;
+    if !open((probe_x, top - 1.0).into()) {
+        clamped.y = clamped.y.max(usable.loc.y);
+    }
+    if !by_touch {
+        return clamped;
+    }
     let probe_y = location.y.clamp(top, (bottom - 1.0).max(top));
     let strip = MIN_VISIBLE_STRIP.min(width.max(1)).min(area.size.w.max(1));
-    let mut clamped = to;
     if !open((left - 1.0, probe_y).into()) {
         clamped.x = clamped.x.max(area.loc.x + strip - width);
     }
@@ -633,9 +638,6 @@ pub(crate) fn clamp_touch_drag(
         clamped.y = clamped
             .y
             .min((usable.loc.y + usable.size.h - MIN_VISIBLE_STRIP).max(usable.loc.y));
-    }
-    if !open((probe_x, top - 1.0).into()) {
-        clamped.y = clamped.y.max(usable.loc.y);
     }
     clamped
 }
