@@ -48,6 +48,9 @@ impl Setting {
     /// describes, its names translated as the locale has them.
     pub fn read(keyfile: &KeyFile, group: &str) -> Option<Self> {
         let key = group.strip_prefix("Setting ")?.trim().to_owned();
+        if key.is_empty() {
+            return None;
+        }
         let string = |name: &str| keyfile.string(group, name);
         let integer = |name: &str| string(name).and_then(|value| value.trim().parse::<i32>().ok());
         let default = string("Default").unwrap_or_default();
@@ -61,6 +64,9 @@ impl Setting {
             }
             "choice" => {
                 let values = keyfile.strings(group, "Choices")?;
+                if values.is_empty() {
+                    return None;
+                }
                 let names = keyfile.locale_strings(group, "ChoiceNames");
                 Kind::Choice(
                     values

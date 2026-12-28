@@ -180,3 +180,20 @@ fn an_odd_setting_in_one_applet_leaves_the_others_found() {
         .collect();
     assert_eq!(found, ["someone/good", "someone/odd"]);
 }
+
+#[test]
+fn duplicate_setting_keys_are_deduplicated_in_manifest() {
+    let folder = folder_with(
+        "[Applet]\nId=someone/dup\nName=Dup\nExec=run\n\
+         [Setting units]\nType=text\nDefault=first\n\
+         [Setting units]\nType=text\nDefault=second\n\
+         [Setting units ]\nType=text\nDefault=third\n",
+    );
+    let manifest = Manifest::read(folder.path()).expect("manifest");
+    assert_eq!(manifest.settings.len(), 1);
+    assert_eq!(manifest.settings[0].key, "units");
+    assert_eq!(
+        manifest.settings[0].default,
+        crate::settings::AppletValue::Text("second".to_owned())
+    );
+}
