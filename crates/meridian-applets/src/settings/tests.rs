@@ -157,3 +157,25 @@ fn empty_setting_keys_and_empty_choices_are_rejected() {
     assert!(read("[Setting units]\nType=choice\n").is_none());
     assert!(read("[Setting units]\nType=choice\nChoices=\n").is_none());
 }
+
+#[test]
+fn remove_is_pure_on_threads_without_main_loop_and_reports_kept_secrets() {
+    let mut panel = Panel::default();
+    set(&mut panel, "someone/weather", "token", &secret_kept());
+    set(
+        &mut panel,
+        "someone/clock",
+        "city",
+        &AppletValue::Text("Kyiv".to_owned()),
+    );
+    let (had_secret, had_plain) = std::thread::spawn(move || {
+        let had_secret = remove(&mut panel, "someone/weather");
+        let had_plain = remove(&mut panel, "someone/clock");
+        assert!(panel.applet_settings.is_empty());
+        (had_secret, had_plain)
+    })
+    .join()
+    .expect("remove must not panic without meridian_loop::Loop");
+    assert!(had_secret);
+    assert!(!had_plain);
+}

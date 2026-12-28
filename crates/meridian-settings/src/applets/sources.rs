@@ -43,6 +43,7 @@ impl Offered {
 impl Applets {
     pub(super) fn look(&mut self) {
         self.looks += 1;
+        self.scanning = true;
         let panel = config::get::<groups::Panel>();
         let (sender, owner, look) = (self.sender.clone(), self.owner, self.looks);
         meridian_loop::spawn(async move {
@@ -126,8 +127,17 @@ impl Applets {
     }
 
     pub(super) fn disable_unplaced() {
-        let dock = config::get::<groups::Dock>();
-        config::change::<groups::Panel>(move |panel| program::disable_unplaced(panel, &dock));
+        let (mut panel, dock) = (
+            config::get::<groups::Panel>(),
+            config::get::<groups::Dock>(),
+        );
+        let disabled = program::disable_unplaced(&mut panel, &dock);
+        config::change::<groups::Panel>(move |panel| {
+            let _ = program::disable_unplaced(panel, &dock);
+        });
+        for id in disabled {
+            meridian_applets::folders::delete(&id);
+        }
     }
 
     fn found_as_enabled(&self, id: &str) -> Option<Found> {
@@ -157,19 +167,7 @@ impl Applets {
     }
 
     pub(super) fn revoke_now(id: &str) {
-        meridian_applets::folders::delete(id);
-        let docked = config::get::<groups::Dock>();
-        let mut dock = docked.clone();
-        meridian_applets::take_off_everywhere(&mut config::get::<groups::Panel>(), &mut dock, id);
-        let revoked = id.to_owned();
-        config::change::<groups::Panel>(move |panel| {
-            program::set_enabled(panel, &revoked, None);
-            let mut dock = docked.clone();
-            for instance in meridian_applets::take_off_everywhere(panel, &mut dock, &revoked) {
-                applet_settings::forget(panel, &instance);
-            }
-        });
-        config::change::<groups::Dock>(move |kept| kept.applets = dock.applets);
+        revoke_applets(&[id.to_owned()], None);
     }
 
     pub(super) fn picked(&self, ui: &Ui, kind: &str, source: Option<&str>) {
@@ -344,4 +342,101 @@ fn with_subfolders(folders: Vec<PathBuf>) -> Vec<PathBuf> {
             std::iter::once(folder).chain(inside)
         })
         .collect()
+}
+
+fn collect_revoked_targets(
+    panel: &mut groups::Panel,
+    ids: &[String],
+    source: Option<&str>,
+    extra_instances: &[String],
+    mut take_placed: impl FnMut(&mut groups::Panel, &str) -> Vec<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut all_ids = ids.to_vec();
+    if let Some(source) = source {
+        all_ids.extend(sources::take_away(panel, source));
+    }
+    all_ids.sort();
+    all_ids.dedup();
+    let mut instances = extra_instances.to_vec();
+    for id in &all_ids {
+        instances.extend(take_placed(panel, id));
+        instances.extend(
+            panel
+                .applet_settings
+                .keys()
+                .filter(|key| meridian_applets::kind(key) == id)
+                .cloned(),
+        );
+    }
+    instances.sort();
+    instances.dedup();
+    (all_ids, instances)
+}
+
+pub(super) fn collect_revoked_storage(
+    panel: &mut groups::Panel,
+    dock: &mut groups::Dock,
+    ids: &[String],
+    source: Option<&str>,
+) -> (Vec<String>, Vec<(String, bool)>) {
+    let (all_ids, instances) = collect_revoked_targets(panel, ids, source, &[], |panel, id| {
+        meridian_applets::take_off_everywhere(panel, dock, id)
+    });
+    let storage = instances
+        .into_iter()
+        .map(|instance| {
+            let kept_secrets = applet_settings::remove(panel, &instance);
+            (instance, kept_secrets)
+        })
+        .collect();
+    (all_ids, storage)
+}
+
+pub(super) fn apply_revoke_panel(
+    panel: &mut groups::Panel,
+    ids: &[String],
+    extra_instances: &[String],
+    source: Option<&str>,
+) {
+    let (_, instances) =
+        collect_revoked_targets(panel, ids, source, extra_instances, |panel, id| {
+            program::set_enabled(panel, id, None);
+            meridian_applets::take_off_panel(panel, id)
+        });
+    for instance in instances {
+        let _ = applet_settings::remove(panel, &instance);
+    }
+}
+
+pub(super) fn apply_revoke_dock(dock: &mut groups::Dock, ids: &[String]) {
+    for id in ids {
+        let _ = meridian_applets::take_off_dock(dock, id);
+    }
+}
+
+pub(crate) fn revoke_applets(ids: &[String], source: Option<&str>) {
+    let (mut panel, mut dock) = (
+        config::get::<groups::Panel>(),
+        config::get::<groups::Dock>(),
+    );
+    let (all_ids, storage) = collect_revoked_storage(&mut panel, &mut dock, ids, source);
+    let panel_ids = all_ids.clone();
+    let extra_instances: Vec<String> = storage
+        .iter()
+        .map(|(instance, _)| instance.clone())
+        .collect();
+    let source_owned = source.map(str::to_owned);
+    config::change::<groups::Panel>(move |panel| {
+        apply_revoke_panel(panel, &panel_ids, &extra_instances, source_owned.as_deref());
+    });
+    if !all_ids.is_empty() {
+        let dock_ids = all_ids.clone();
+        config::change::<groups::Dock>(move |dock| apply_revoke_dock(dock, &dock_ids));
+    }
+    for id in &all_ids {
+        meridian_applets::folders::delete(id);
+    }
+    for (instance, kept_secrets) in storage {
+        applet_settings::forget_storage(&instance, kept_secrets);
+    }
 }

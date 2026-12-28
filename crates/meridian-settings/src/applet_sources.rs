@@ -351,8 +351,7 @@ fn looked_again(sender: &Sender<Shown>) {
 }
 
 async fn remove_source(name: &str) {
-    let taken = name.to_owned();
-    config::change::<groups::Panel>(move |panel| sources::take_away(panel, &taken));
+    crate::applets::revoke_applets(&[], Some(name));
     sources::delete_fetched(name).await;
 }
 

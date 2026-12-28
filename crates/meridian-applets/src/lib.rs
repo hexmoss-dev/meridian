@@ -185,11 +185,11 @@ pub fn instances_anywhere(panel: &Panel, dock: &Dock) -> Vec<String> {
     instances
 }
 
-/// Takes every instance of `kind` off the panel of each display and out of
-/// the dock, and returns them.
-pub fn take_off_everywhere(panel: &mut Panel, dock: &mut Dock, kind_of: &str) -> Vec<String> {
+/// Takes every instance of `kind_of` off the panel of each display and
+/// returns them.
+pub fn take_off_panel(panel: &mut Panel, kind_of: &str) -> Vec<String> {
     let mut taken = Vec::new();
-    for placed in panel.layouts.values_mut().chain([&mut dock.applets]) {
+    for placed in panel.layouts.values_mut() {
         placed.retain(|(_, instance)| {
             let keep = kind(instance) != kind_of;
             if !keep {
@@ -198,6 +198,31 @@ pub fn take_off_everywhere(panel: &mut Panel, dock: &mut Dock, kind_of: &str) ->
             keep
         });
     }
+    taken.sort();
+    taken.dedup();
+    taken
+}
+
+/// Takes every instance of `kind_of` out of `dock` and returns them.
+pub fn take_off_dock(dock: &mut Dock, kind_of: &str) -> Vec<String> {
+    let mut taken = Vec::new();
+    dock.applets.retain(|(_, instance)| {
+        let keep = kind(instance) != kind_of;
+        if !keep {
+            taken.push(instance.clone());
+        }
+        keep
+    });
+    taken.sort();
+    taken.dedup();
+    taken
+}
+
+/// Takes every instance of `kind_of` off the panel of each display and out of
+/// the dock, and returns them.
+pub fn take_off_everywhere(panel: &mut Panel, dock: &mut Dock, kind_of: &str) -> Vec<String> {
+    let mut taken = take_off_panel(panel, kind_of);
+    taken.extend(take_off_dock(dock, kind_of));
     taken.sort();
     taken.dedup();
     taken

@@ -413,3 +413,161 @@ fn secret_copy_failure_emits_keyring_toast() {
         &[meridian_locale::tr!("the-keyring-did-not-do-it")]
     );
 }
+
+#[test]
+fn settings_for_unknown_applet_does_not_open_invisible_dialog_or_swallow_escape() {
+    let mut app = AppDriver::new(|sender| DockAppsHarness {
+        applets: Applets::new(Owner::Panel, &sender),
+        ui: Ui::default(),
+        chosen: 0,
+    });
+    app.send(Shown::Applets(
+        Owner::Panel,
+        Message::Settings("missing/applet".to_owned()),
+    ));
+    assert!(
+        app.with(|harness| harness.applets.open.is_none()),
+        "unknown applet instance must not set Applets.open when no dialog can render"
+    );
+
+    // During an active scan (e.g. CLI opening settings for a custom applet),
+    // finishing the scan drops Open::Settings if the applet is still absent.
+    let mut scanning_app = AppDriver::new(|sender| {
+        let mut applets = Applets::new(Owner::Panel, &sender);
+        applets.looks = 1;
+        applets.scanning = true;
+        DockAppsHarness {
+            applets,
+            ui: Ui::default(),
+            chosen: 0,
+        }
+    });
+    scanning_app.send(Shown::Applets(
+        Owner::Panel,
+        Message::Settings("missing/applet".to_owned()),
+    ));
+    assert!(scanning_app.with(|harness| harness.applets.open.is_some()));
+    assert!(!scanning_app.with(|harness| harness.applets.has_visible_dialog()));
+    scanning_app.send(Shown::Applets(
+        Owner::Panel,
+        Message::Found(1, Rc::from([]), Rc::from([])),
+    ));
+    assert!(scanning_app.with(|harness| harness.applets.open.is_none()));
+}
+
+fn seed_source_applet_store(store: &meridian_config::Store) {
+    use meridian_applets::{
+        EVERY_DISPLAY, Lane, Placement,
+        program::{self, set_enabled},
+        settings as applet_settings,
+        sources::{self, Kind as SourceKind},
+    };
+    use meridian_config::groups::{Dock, Panel};
+
+    store
+        .update::<Panel>(|panel| {
+            let source = sources::add(panel, SourceKind::Folder, "/tmp/third-party");
+            set_enabled(panel, "third/secret", Some((&source.name, "")));
+            set_enabled(panel, "local/keep", Some((program::LOCAL_SOURCE, "")));
+            meridian_applets::set_layout(
+                panel,
+                EVERY_DISPLAY,
+                &[
+                    Placement::new(Lane::End, "third/secret"),
+                    Placement::new(Lane::Start, "local/keep"),
+                ],
+            );
+            for instance in ["third/secret", "third/secret#2"] {
+                applet_settings::set(panel, instance, "api-key", &applet_settings::secret_kept());
+            }
+        })
+        .expect("seed panel");
+    store
+        .update::<Dock>(|dock| {
+            dock.applets = vec![
+                ("center".to_owned(), "third/secret#2".to_owned()),
+                ("end".to_owned(), "trash".to_owned()),
+            ];
+        })
+        .expect("seed dock");
+}
+
+#[test]
+fn settings_writer_removes_secret_applet_and_source_without_panicking_or_clobbering_dock() {
+    use std::cell::Cell;
+
+    use meridian_applets::{EVERY_DISPLAY, Lane, Placement};
+    use meridian_config::{
+        Store,
+        groups::{Dock, Panel},
+    };
+    use meridian_loop::{Loop, SettingsWriter};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::at(dir.path());
+    seed_source_applet_store(&store);
+
+    let mut running = Loop::new().expect("loop");
+    let done = Rc::new(Cell::new(0usize));
+    let counted = Rc::clone(&done);
+    let writer = SettingsWriter::start(move |_, last| {
+        if last {
+            counted.set(counted.get() + 1);
+        }
+    })
+    .expect("settings writer");
+
+    let (mut panel_snap, mut dock_snap): (Panel, Dock) = (store.get(), store.get());
+    let (ids, storage) = super::sources::collect_revoked_storage(
+        &mut panel_snap,
+        &mut dock_snap,
+        &[],
+        Some("third-party"),
+    );
+    assert_eq!(ids, vec!["third/secret"]);
+    assert_eq!(
+        storage,
+        vec![
+            ("third/secret".to_owned(), true),
+            ("third/secret#2".to_owned(), true),
+        ]
+    );
+
+    let (panel_before, dock_before): (Panel, Dock) = (store.get(), store.get());
+    let extra: Vec<String> = storage.iter().map(|(inst, _)| inst.clone()).collect();
+    let panel_ids = ids.clone();
+    let _ = writer.change(store.clone(), &panel_before, move |panel| {
+        super::sources::apply_revoke_panel(panel, &panel_ids, &extra, Some("third-party"));
+    });
+    let panel_after_revoke: Panel = writer.pending::<Panel>().expect("pending panel");
+    let _ = writer.change(store.clone(), &panel_after_revoke, |panel| {
+        panel.height = 40;
+    });
+    let _ = writer.change(store.clone(), &dock_before, |dock| {
+        dock.applets
+            .push(("start".to_owned(), "now-playing".to_owned()));
+    });
+    let dock_mid: Dock = writer.pending::<Dock>().expect("pending dock");
+    let _ = writer.change(store.clone(), &dock_mid, move |dock| {
+        super::sources::apply_revoke_dock(dock, &ids);
+    });
+
+    running.turn_until(|| {
+        writer.pending::<Panel>().is_none() && writer.pending::<Dock>().is_none() && done.get() >= 2
+    });
+
+    let saved_panel: Panel = store.get();
+    assert_eq!(saved_panel.height, 40);
+    assert!(!saved_panel.applet_sources.contains_key("third-party"));
+    assert!(!saved_panel.enabled_applets.contains_key("third/secret"));
+    assert!(saved_panel.enabled_applets.contains_key("local/keep"));
+    assert!(saved_panel.applet_settings.is_empty());
+    assert_eq!(
+        meridian_applets::layout(&saved_panel, EVERY_DISPLAY),
+        vec![Placement::new(Lane::Start, "local/keep")]
+    );
+    assert_eq!(
+        meridian_applets::dock_applets(&store.get::<Dock>()),
+        vec!["now-playing", "trash"]
+    );
+}
