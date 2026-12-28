@@ -17,7 +17,7 @@ uniform vec2 shape_size;
 uniform vec4 radii;
 // How far up from its bottom edge it fades out; 0 for a sharp edge.
 uniform float fade;
-// 0 for none, 1 for dark, 2 for light, 3 for adaptive, 4 for clear.
+// 0 none, 1 dark, 2 light, 3 adaptive, 4 clear, 5 adaptive dark.
 uniform float contrast;
 // How clear the glass is, from 0 for frosted to 1 for as clear as it gets.
 uniform float clarity;
@@ -57,33 +57,36 @@ uniform vec4 clip_radii;
 // glass::Params stays compact while HDR works even when white == 1.0.
 const vec3 REC709_LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
 const vec3 BT2020_LUMINANCE = vec3(0.2627, 0.6780, 0.0593);
-// Subtle interior saturation restoration after blurring; vivid chromatic rim
-// color comes from linear chroma-amplified Fresnel reflection in optical_rim.
-const float DARK_SATURATION = 1.06;
-const float DARK_CLEAR_SATURATION = 1.04;
-const float LIGHT_SATURATION = 1.06;
-const float LIGHT_CLEAR_SATURATION = 1.03;
-const float LIGHT_CHROMA_FROSTED = 1.06;
-const float LIGHT_CHROMA_CLEAR = 1.08;
 // Polarity-coupled optical ceilings and floors enforce >= 4.5:1 WCAG AA primary
 // ink contrast across the entire 0.0..=1.0 clarity range on both dense Menu/Card
 // panes and lighter Bar panes, even over opposite pure black/white extremes.
-const float DARK_CEIL_BAR_FROST = 0.34;
-const float DARK_CEIL_BAR_CLEAR = 0.46;
-const float DARK_CEIL_DENSE_FROST = 0.29;
-const float DARK_CEIL_DENSE_CLEAR = 0.395;
-const float DARK_GAIN = 1.04;
-const float DARK_CLEAR_GAIN = 1.14;
-const float DARK_FLOOR_FROST = 0.045;
-const float DARK_FLOOR_CLEAR = 0.008;
-const float LIGHT_FLOOR_BAR_FROST = 0.74;
-const float LIGHT_FLOOR_BAR_CLEAR = 0.59;
-const float LIGHT_FLOOR_DENSE_FROST = 0.80;
-const float LIGHT_FLOOR_DENSE_CLEAR = 0.67;
-const float LIGHT_BRIGHT_VEIL = 0.06;
-const float LIGHT_BRIGHT_CLEAR_VEIL = 0.005;
-const float LIGHT_FLOOR_SLOPE = 0.10;
-const float LIGHT_KNEE = 0.10;
+const float DARK_CEIL_BAR_FROST = 0.345;
+const float DARK_CEIL_BAR_CLEAR = 0.448;
+const float DARK_CEIL_DENSE_FROST = 0.305;
+const float DARK_CEIL_DENSE_CLEAR = 0.420;
+const float DARK_FLOOR_BAR_FROST = 0.060;
+const float DARK_FLOOR_BAR_CLEAR = 0.016;
+const float DARK_FLOOR_DENSE_FROST = 0.070;
+const float DARK_FLOOR_DENSE_CLEAR = 0.020;
+const float LIGHT_CEIL_BAR_FROST = 0.940;
+const float LIGHT_CEIL_BAR_CLEAR = 0.984;
+const float LIGHT_CEIL_DENSE_FROST = 0.930;
+const float LIGHT_CEIL_DENSE_CLEAR = 0.980;
+const float LIGHT_FLOOR_BAR_FROST = 0.655;
+const float LIGHT_FLOOR_BAR_CLEAR = 0.552;
+const float LIGHT_FLOOR_DENSE_FROST = 0.695;
+const float LIGHT_FLOOR_DENSE_CLEAR = 0.580;
+// Soft dark-scheme adaptive optical contrast: lifts pure black and dark app
+// grounds softly while keeping pure white bright enough for >= 4.5:1 adaptive
+// dark ink across 0.0..=1.0 clarity.
+const float ADAPTIVE_DARK_BAR_FLOOR_FROST = 0.060;
+const float ADAPTIVE_DARK_BAR_FLOOR_CLEAR = 0.015;
+const float ADAPTIVE_DARK_BAR_CEIL_FROST = 0.72;
+const float ADAPTIVE_DARK_BAR_CEIL_CLEAR = 0.90;
+const float ADAPTIVE_DARK_CARD_FLOOR_FROST = 0.070;
+const float ADAPTIVE_DARK_CARD_FLOOR_CLEAR = 0.020;
+const float ADAPTIVE_DARK_CARD_CEIL_FROST = 0.68;
+const float ADAPTIVE_DARK_CARD_CEIL_CLEAR = 0.87;
 // Physical crown glass refractive index for the convex squircle bevel
 // f(t) = (1 - (1 - t)^4)^(1/4) with slab-thickness ray displacement.
 const float INDEX = 1.5;
@@ -137,94 +140,99 @@ vec3 through_adaptive_glass(vec3 color, vec3 luma) {
     return pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
 }
 
-// Perceptual luminous pearl floor for light glass (dark ink): returns gamma-2.2
-// encoded SDR color so steady-state interior fragments avoid a linear round-trip.
-vec3 through_light_glass_enc(vec3 color, vec3 luma) {
-    vec3 enc = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
+vec3 apply_target_luma(vec3 enc, float el, float target_l, float chroma_gain) {
+    float least = min(min(enc.r, enc.g), enc.b);
+    float most = max(max(enc.r, enc.g), enc.b);
+    if (least < el)
+        chroma_gain = min(chroma_gain, target_l / (el - least));
+    if (most > el)
+        chroma_gain = min(chroma_gain, (1.0 - target_l) / (most - el));
+    return clamp(vec3(target_l) + chroma_gain * (enc - vec3(el)), 0.0, 1.0);
+}
+
+// Soft dark-scheme adaptive optical contrast: compresses luminance contrast
+// gently around a soft dark-slate pivot while preserving hue and chroma so
+// dark surfaces stay velvety and lifted while bright backdrops keep adaptive
+// dark ink legible.
+vec3 through_adaptive_dark_glass(vec3 color, vec3 luma) {
+    vec3 enc = through_adaptive_glass(color, luma);
     float el = dot(enc, luma);
     float c = clamp(clarity, 0.0, 1.0);
     float th = clamp(thickness, 0.0, 1.0);
+    float floor_l = mix(
+        mix(ADAPTIVE_DARK_BAR_FLOOR_FROST, ADAPTIVE_DARK_BAR_FLOOR_CLEAR, c),
+        mix(ADAPTIVE_DARK_CARD_FLOOR_FROST, ADAPTIVE_DARK_CARD_FLOOR_CLEAR, c),
+        th
+    );
+    float ceil_l = mix(
+        mix(ADAPTIVE_DARK_BAR_CEIL_FROST, ADAPTIVE_DARK_BAR_CEIL_CLEAR, c),
+        mix(ADAPTIVE_DARK_CARD_CEIL_FROST, ADAPTIVE_DARK_CARD_CEIL_CLEAR, c),
+        th
+    );
+    return apply_target_luma(enc, el, mix(floor_l, ceil_l, el), mix(0.94, 1.0, c));
+}
+
+// Perceptual soft contrast curve for light glass (fixed dark ink), mirroring
+// through_dark_glass_enc: keeps pure white bright without a milky veil while a
+// smooth shadow knee holds dark windows within WCAG AA across clarity.
+vec3 through_light_glass_enc(vec3 color, vec3 luma) {
+    vec3 enc = through_adaptive_glass(color, luma);
+    float el = dot(enc, luma);
+    float c = clamp(clarity, 0.0, 1.0);
+    float th = clamp(thickness, 0.0, 1.0);
+    float ceil_l = mix(
+        mix(LIGHT_CEIL_BAR_FROST, LIGHT_CEIL_BAR_CLEAR, c),
+        mix(LIGHT_CEIL_DENSE_FROST, LIGHT_CEIL_DENSE_CLEAR, c),
+        th
+    );
     float floor_l = mix(
         mix(LIGHT_FLOOR_BAR_FROST, LIGHT_FLOOR_BAR_CLEAR, c),
         mix(LIGHT_FLOOR_DENSE_FROST, LIGHT_FLOOR_DENSE_CLEAR, c),
         th
     );
-    float bright_veil = mix(LIGHT_BRIGHT_VEIL, LIGHT_BRIGHT_CLEAR_VEIL, c);
-    float floor_curve = floor_l + LIGHT_FLOOR_SLOPE * el;
-    float bright_curve = mix(el, 1.0, bright_veil);
-    float h = max(LIGHT_KNEE - abs(floor_curve - bright_curve), 0.0) / LIGHT_KNEE;
-    float target_l = min(max(floor_curve, bright_curve) + 0.25 * LIGHT_KNEE * h * h, 1.0);
-    float veil = el < 0.9999
-        ? clamp((target_l - el) / (1.0 - el), bright_veil, 1.0)
-        : bright_veil;
-    float lift = clamp(
-        (veil - bright_veil) / max(floor_l - bright_veil, 1e-4),
-        0.0,
-        1.0
-    );
-    vec3 pearl_tint = vec3(0.992, 0.996, 1.0) / dot(vec3(0.992, 0.996, 1.0), luma);
-    vec3 base = mix(vec3(target_l), min(vec3(target_l) * pearl_tint, 1.0), veil);
-    float bright_sat = mix(LIGHT_SATURATION, LIGHT_CLEAR_SATURATION, c) * (1.0 - bright_veil);
-    float dark_chroma = mix(LIGHT_CHROMA_FROSTED, LIGHT_CHROMA_CLEAR, c);
-    float chroma_gain = mix(bright_sat, dark_chroma, lift);
-    float least = min(min(enc.r, enc.g), enc.b);
-    if (least < el)
-        chroma_gain = min(chroma_gain, max(1.0, (el - 0.5 * least) / (el - least)));
-    vec3 raw = base + chroma_gain * (enc - el);
-    float excess = max(max(max(raw.r, raw.g), raw.b) - 1.0, 0.0);
-    float pull_cap = mix(0.08, 0.0, c);
-    return clamp(raw - vec3(min(0.30 * excess, pull_cap)), 0.0, 1.0);
+    float inv_el = 1.0 - el;
+    float span = max(ceil_l - floor_l, 1e-4);
+    float slope = mix(0.76, 0.70, th) + 0.28 * c;
+    float x = inv_el * slope;
+    float ratio = x / span;
+    float toned = ratio > 1e-6
+        ? x * pow(1.0 + pow(ratio, 2.6), -1.0 / 2.6)
+        : x;
+    float target_l = ceil_l - toned;
+    float chroma_gain = mix(0.96, 1.02, c);
+    return apply_target_luma(enc, el, target_l, chroma_gain);
 }
 
-// Smoky optical attenuation for dark glass (white ink) in linear SDR light.
-vec3 through_dark_glass(vec3 color, vec3 luma) {
-    color = max(color, 0.0);
+// Perceptual soft smoked contrast curve for dark glass (fixed light ink):
+// lifts pure black and dark app grounds softly above page surfaces while a
+// smooth highlight knee holds bright windows within WCAG AA across clarity.
+vec3 through_dark_glass_enc(vec3 color, vec3 luma) {
+    vec3 enc = through_adaptive_glass(color, luma);
+    float el = dot(enc, luma);
     float c = clamp(clarity, 0.0, 1.0);
     float th = clamp(thickness, 0.0, 1.0);
-    float grey = dot(color, luma);
-    float saturation = mix(DARK_SATURATION, DARK_CLEAR_SATURATION, c);
-    float least = min(min(color.r, color.g), color.b);
-    if (least < grey)
-        saturation = min(saturation, max(1.0, (grey - 0.5 * least) / (grey - least)));
-    color = max(grey + saturation * (color - grey), 0.0);
-    float luminance = max(dot(color, luma), 0.0);
-    float ceil_enc = mix(
+    float floor_l = mix(
+        mix(DARK_FLOOR_BAR_FROST, DARK_FLOOR_BAR_CLEAR, c),
+        mix(DARK_FLOOR_DENSE_FROST, DARK_FLOOR_DENSE_CLEAR, c),
+        th
+    );
+    float ceil_l = mix(
         mix(DARK_CEIL_BAR_FROST, DARK_CEIL_BAR_CLEAR, c),
         mix(DARK_CEIL_DENSE_FROST, DARK_CEIL_DENSE_CLEAR, c),
         th
     );
-    float ceil_lin = pow(ceil_enc, 2.2);
-    float gain = mix(DARK_GAIN, DARK_CLEAR_GAIN, c);
-    float floor_enc = mix(DARK_FLOOR_FROST, DARK_FLOOR_CLEAR, c);
-    float floor_lin = pow(floor_enc, 2.2);
-    float clamped_lum = min(luminance, 1.0);
-    // Cubic soft-clip keeps dark and vivid scenes luminous while capping pure
-    // white strictly under ceil_lin across the full clarity range.
-    float scaled = clamped_lum * gain;
-    float ratio = scaled / max(ceil_lin, 1e-4);
-    float toned = scaled * pow(1.0 + ratio * ratio * ratio, -1.0 / 3.0);
-    float target = floor_lin + toned * (1.0 - floor_lin / max(ceil_lin, 1e-4));
-    if (luminance > 1e-6) {
-        color *= target / luminance;
-        float compress = clamp(1.0 - target / max(clamped_lum, 1e-6), 0.0, 1.0);
-        float t_lum = max(dot(color, luma), 0.0);
-        float boost = 1.0 + 0.35 * compress * (1.0 - 0.35 * c);
-        float t_least = min(min(color.r, color.g), color.b);
-        float t_most = max(max(color.r, color.g), color.b);
-        if (t_least < t_lum)
-            boost = min(boost, max(1.0, (t_lum - 0.45 * t_least) / (t_lum - t_least)));
-        if (t_most > t_lum)
-            boost = min(boost, max(1.0, (1.0 - t_lum) / (t_most - t_lum)));
-        color = max(t_lum + boost * (color - t_lum), 0.0);
-        float rel_warm = (color.r - color.b) / max(t_lum, 1e-4);
-        float warm = smoothstep(0.0, 1.2, rel_warm) * smoothstep(0.75, 0.97, clamped_lum);
-        float cool_tame = mix(0.18, 0.0, c) * warm;
-        vec3 neutral = vec3(0.96, 0.98, 1.04) * t_lum;
-        color = mix(color, neutral, cool_tame);
-    } else {
-        color = vec3(0.96, 0.98, 1.04) * target;
-    }
-    return clamp(color, 0.0, 1.0);
+    float span = max(ceil_l - floor_l, 1e-4);
+    float slope = mix(0.76, 0.70, th) + 0.28 * c;
+    float x = el * slope;
+    float ratio = x / span;
+    float toned = ratio > 1e-6
+        ? x * pow(1.0 + pow(ratio, 2.6), -1.0 / 2.6)
+        : x;
+    float target_l = floor_l + toned;
+    float chroma_gain = mix(0.96, 1.02, c);
+    if (el > 1e-4 && target_l < el)
+        chroma_gain = min(chroma_gain, (target_l / el) * 1.12);
+    return apply_target_luma(enc, el, target_l, chroma_gain);
 }
 
 // Physical ray displacement along the convex squircle bevel with refractive
@@ -441,18 +449,19 @@ void main() {
     } else {
         color = at(sample_px);
         float out_a = normalize_alpha > 0.5 ? (color.a > 1e-4 ? 1.0 : 0.0) : color.a;
-        if (contrast > 2.5 && color.a > 0.0) {
-            vec3 sdr = through_adaptive_glass(color.rgb / (color.a * sdr_white), luma);
-            float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
-            color = vec4(sdr * white_enc * out_a, out_a) * alpha;
-        } else if (contrast > 1.5 && color.a > 0.0) {
-            vec3 sdr = through_light_glass_enc(color.rgb / (color.a * sdr_white), luma);
+        if (contrast > 0.5 && color.a > 0.0) {
+            vec3 raw_linear = color.rgb / (color.a * sdr_white);
+            vec3 sdr = contrast > 4.5
+                ? through_adaptive_dark_glass(raw_linear, luma)
+                : (contrast > 2.5
+                    ? through_adaptive_glass(raw_linear, luma)
+                    : (contrast > 1.5
+                        ? through_light_glass_enc(raw_linear, luma)
+                        : through_dark_glass_enc(raw_linear, luma)));
             float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
             color = vec4(sdr * white_enc * out_a, out_a) * alpha;
         } else {
-            if (contrast > 0.5 && color.a > 0.0) {
-                color = vec4(through_dark_glass(color.rgb / (color.a * sdr_white), luma) * sdr_white * out_a, out_a);
-            } else if (normalize_alpha > 0.5 && color.a > 1e-4) {
+            if (normalize_alpha > 0.5 && color.a > 1e-4) {
                 color = vec4(color.rgb / color.a, 1.0);
             }
             color = to_encoded(color) * alpha;
@@ -506,14 +515,14 @@ void main() {
             color = to_encoded(norm) * weight;
         }
     } else if (contrast > 0.5 && color.a > 0.0) {
-        bool is_adaptive = contrast > 2.5;
-        bool is_light = !is_adaptive && contrast > 1.5;
         vec3 raw_linear = color.rgb / (color.a * sdr_white);
-        vec3 sdr = is_adaptive
-            ? through_adaptive_glass(raw_linear, luma)
-            : (is_light
-                ? through_light_glass_enc(raw_linear, luma)
-                : pow(through_dark_glass(raw_linear, luma), vec3(1.0 / 2.2)));
+        vec3 sdr = contrast > 4.5
+            ? through_adaptive_dark_glass(raw_linear, luma)
+            : (contrast > 2.5
+                ? through_adaptive_glass(raw_linear, luma)
+                : (contrast > 1.5
+                    ? through_light_glass_enc(raw_linear, luma)
+                    : through_dark_glass_enc(raw_linear, luma)));
         if (draw_rim) {
             sdr = optical_rim(
                 sdr,

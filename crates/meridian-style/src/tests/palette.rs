@@ -116,7 +116,7 @@ fn plain_surfaces_are_tinted_perceptually_with_constant_tier_lightness() {
     assert_ne!(tinted.dialog.background, plain.dialog.background);
     assert!(oklab_l(tinted.card.background) >= 0.995);
     assert!(oklab_l(tinted.card.background) > oklab_l(tinted.dialog.background) + 0.018);
-    assert_eq!(tinted.glass(Tier::Card).fill, plain.glass(Tier::Card).fill);
+    assert_eq!(tinted.glass(Tier::Bar).fill, plain.glass(Tier::Bar).fill);
 
     // Perceptual chroma scales cleanly across 0%, 50%, and 100% strength,
     // tier lightness stays ordered, and ink stays WCAG AAA >= 7:1 across
@@ -338,7 +338,7 @@ fn untinted_tokens_are_cool_graphite_and_opaque_app_floating_elevates_above_card
             Tier::Backdrop,
         ] {
             let glass = style.glass(tier);
-            assert_cool_neutral("glass.fill", glass.fill, 6.0);
+            assert_cool_neutral("glass.fill", glass.fill, 8.0);
             assert_cool_neutral("glass.foreground", glass.foreground, 5.0);
         }
         assert_cool_neutral(

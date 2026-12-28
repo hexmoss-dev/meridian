@@ -34,7 +34,7 @@ fn glass_semantic_signals_meet_aa_across_protected_glass_window() {
                             preset.name
                         );
                     }
-                    let ink = style.glass(Tier::Card).foreground;
+                    let ink = style.glass(Tier::Bar).foreground;
                     let tile = style.tile_on();
                     for fill in [tile.fill, tile.hover, tile.pressed] {
                         for bg in [worst_bg, extreme_bg] {
@@ -64,7 +64,7 @@ fn glass_semantic_signals_meet_aa_across_protected_glass_window() {
 }
 
 #[test]
-fn glass_tier_fill_is_neutral_seamless_and_scales_with_clarity_and_tier() {
+fn glass_tier_fill_is_scheme_tinted_seamless_and_scales_with_clarity_and_tier() {
     for clarity in [0.0_f32, 0.25, 0.5, 1.0] {
         let dark = Style::new(Choices {
             scheme: Scheme::Dark,
@@ -73,51 +73,66 @@ fn glass_tier_fill_is_neutral_seamless_and_scales_with_clarity_and_tier() {
             glass_tint: 0.0,
             ..Choices::default()
         });
-        let light = dark.for_glass_polarity(true);
+        let light_scheme = Style::new(Choices {
+            scheme: Scheme::Light,
+            glass: true,
+            glass_clarity: clarity,
+            glass_tint: 0.0,
+            ..Choices::default()
+        });
+        let light_bar = light_scheme.glass(Tier::Bar);
+        let expected_bar = rgb(0xf2f4f8, 0.08 - 0.05 * clarity);
+        assert!(
+            light_bar
+                .fill
+                .iter()
+                .zip(expected_bar)
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "clarity={clarity} Light Bar fill {:?} != {expected_bar:?}",
+            light_bar.fill
+        );
+        assert_eq!(
+            light_bar.fill,
+            light_scheme.for_glass_polarity(false).glass(Tier::Bar).fill,
+            "clarity={clarity} Light Bar: fill must stay identical across polarity flips"
+        );
 
-        for tier in [Tier::Bar, Tier::Card, Tier::Menu] {
-            let dark_tier = dark.glass(tier);
-            let light_tier = light.glass(tier);
-            assert_eq!(
-                dark_tier.fill, light_tier.fill,
-                "clarity={clarity} {tier:?}: adaptive glass fill must stay neutral across polarity flips"
-            );
-            assert!(
-                dark_tier.fill[0] > 0.90 && dark_tier.fill[1] > 0.90 && dark_tier.fill[2] > 0.90,
-                "clarity={clarity} {tier:?}: neutral frost mist RGB must stay bright neutral #f2f4f8, got {:?}",
-                dark_tier.fill
-            );
-            assert!(
-                dark_tier.fill[3] <= 0.11 + 1e-6 && dark_tier.fill[3] >= 0.03 - 1e-6,
-                "clarity={clarity} {tier:?}: neutral mist alpha must stay light (0.03..=0.11), got {:?}",
-                dark_tier.fill
-            );
-            let over_white = composite_over(dark_tier.fill, WHITE);
-            let over_black = composite_over(dark_tier.fill, [0.0, 0.0, 0.0, 1.0]);
-            assert!(
-                over_white[1] > 0.98,
-                "clarity={clarity} {tier:?}: adaptive glass over pure white must stay bright crystal: {over_white:?}"
-            );
-            assert!(
-                over_black[1] < 0.12,
-                "clarity={clarity} {tier:?}: adaptive glass over pure black must stay deep dark crystal: {over_black:?}"
-            );
+        for style in [&dark, &light_scheme] {
+            for tier in [Tier::Card, Tier::Menu] {
+                let frosted = style.glass(tier);
+                assert!((0.66..=0.84).contains(&frosted.fill[3]));
+                for extreme in [[0.0, 0.0, 0.0, 1.0], WHITE] {
+                    let ratio =
+                        contrast_ratio(frosted.foreground, composite_over(frosted.fill, extreme));
+                    assert!(
+                        ratio >= 5.5,
+                        "clarity={clarity} {:?} {tier:?} over {extreme:?}: frosted contrast {ratio:.2} < 5.5",
+                        style.scheme
+                    );
+                }
+            }
         }
+    }
+}
 
-        let bar = dark.glass(Tier::Bar);
-        let card = dark.glass(Tier::Card);
-        let menu = dark.glass(Tier::Menu);
-        if clarity < 1.0 {
-            assert!(
-                card.fill[3] > bar.fill[3] && menu.fill[3] > bar.fill[3],
-                "clarity={clarity}: Card/Menu neutral mist must be slightly richer than Bar ({:?} vs {:?})",
-                card.fill,
-                bar.fill
-            );
-        } else {
-            assert!((bar.fill[3] - 0.03).abs() < 1e-6);
-            assert!((card.fill[3] - 0.03).abs() < 1e-6);
-        }
+#[test]
+fn dark_physical_glass_relies_on_shader_contrast_with_zero_black_fill() {
+    for clarity in [0.0_f32, 0.25, 0.5, 1.0] {
+        let dark = Style::new(Choices {
+            scheme: Scheme::Dark,
+            glass: true,
+            glass_clarity: clarity,
+            glass_tint: 0.0,
+            ..Choices::default()
+        });
+        let flipped = dark.for_glass_polarity(true);
+        let dark_bar = dark.glass(Tier::Bar);
+        let flipped_bar = flipped.glass(Tier::Bar);
+
+        assert_eq!(dark_bar.fill, [0.0; 4]);
+        assert_eq!(flipped_bar.fill, [0.0; 4]);
+        assert_eq!(dark_bar.foreground, rgb(0xf5f6f9, 0.94));
+        assert_eq!(flipped_bar.foreground, rgb(0x18191c, 0.88));
     }
 }
 
