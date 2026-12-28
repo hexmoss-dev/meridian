@@ -1,0 +1,244 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="meridian_app_menu_v1">
+  <copyright>
+    Copyright (c) 2026 sachesi
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <interface name="meridian_app_menu_manager_v1" version="1">
+    <description summary="application menu export for toplevel windows">
+      Allows any client, including sandboxed clients, to publish a declarative
+      menu bar snapshot for each of its xdg_toplevel windows and receive
+      menu availability and activation events from the compositor.
+    </description>
+
+    <enum name="error">
+      <entry name="menu_exists" value="0" summary="the toplevel already has a menu object"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Menu objects created from this manager remain valid until destroyed.
+      </description>
+    </request>
+
+    <request name="get_menu">
+      <description summary="create a menu handle for an xdg_toplevel">
+        Creates a menu object bound to the given xdg_toplevel. A toplevel may
+        have at most one menu object; requesting a second raises menu_exists.
+        The compositor sends an initial active event immediately after creation.
+      </description>
+      <arg name="id" type="new_id" interface="meridian_app_menu_v1"/>
+      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
+    </request>
+  </interface>
+
+  <interface name="meridian_app_menu_v1" version="1">
+    <description summary="published menu bar of one toplevel window">
+      Carries bounded binary menu snapshots from an application to the
+      compositor and delivers menu host availability, lazy refresh hints, and
+      item activations back to the application.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_snapshot" value="0" summary="snapshot exceeds bounds or fails validation"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the menu handle">
+        Clears any published snapshot for the associated toplevel.
+      </description>
+    </request>
+
+    <request name="snapshot_chunk">
+      <description summary="append bytes to the pending menu snapshot">
+        Appends wire bytes to the pending snapshot buffer for the next
+        set_snapshot commit. Total buffered size across snapshot_chunk and
+        set_snapshot may not exceed 256 KiB; exceeding the limit raises
+        invalid_snapshot.
+      </description>
+      <arg name="data" type="array"/>
+    </request>
+
+    <request name="set_snapshot">
+      <description summary="commit a bounded menu snapshot">
+        Appends any final bytes in data to previously sent snapshot_chunk bytes
+        and commits the encoded snapshot for revision. An empty combined payload
+        clears the exported menu bar. Payloads exceeding 256 KiB, 500 items, or
+        8 levels of submenu nesting, or failing validation, raise
+        invalid_snapshot.
+      </description>
+      <arg name="revision" type="uint"/>
+      <arg name="data" type="array"/>
+    </request>
+
+    <request name="open_menu">
+      <description summary="ask the active panel host to open a top-level menu">
+        Sent by a focused window when a view does not consume F10 or an
+        Alt+mnemonic keystroke. top_item_id names a top-level menu ID from the
+        current snapshot, or 0 for the leading menu. The compositor forwards
+        the request only when this window is focused and its primary output has
+        a registered menu host.
+      </description>
+      <arg name="top_item_id" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="active">
+      <description summary="whether a global menu host is active on this window's output">
+        Sent upon creation and whenever availability changes for the window's
+        primary output: 1 while a global menu host is registered on that output,
+        0 otherwise.
+      </description>
+      <arg name="active" type="uint"/>
+    </event>
+
+    <event name="about_to_show">
+      <description summary="a menu or submenu is about to open in the panel">
+        Sent before the host opens the top-level menu or submenu identified by
+        item_id, giving the client an opportunity to publish an updated snapshot.
+      </description>
+      <arg name="item_id" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="activate">
+      <description summary="an action item was activated in the panel">
+        Delivered only when an unsandboxed host activates item_id from the
+        window's current snapshot.
+      </description>
+      <arg name="item_id" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="opened">
+      <description summary="a panel menu session opened for this window"/>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="closed">
+      <description summary="a panel menu session closed for this window"/>
+      <arg name="serial" type="uint"/>
+    </event>
+  </interface>
+
+  <interface name="meridian_app_menu_host_v1" version="1">
+    <description summary="privileged panel host interface for global menus">
+      Restricted to unsandboxed shell clients. Registers outputs that display a
+      global menu host and binds per-window menu handles keyed by
+      zwlr_foreign_toplevel_handle_v1.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the host manager">
+        Existing output registrations and window menu handles remain active
+        until destroyed.
+      </description>
+    </request>
+
+    <request name="register_output">
+      <description summary="register a global menu host on an output">
+        Marks output as hosting a global menu panel. Windows whose primary
+        output matches receive active(1) while at least one registration object
+        lives for that output.
+      </description>
+      <arg name="id" type="new_id" interface="meridian_app_menu_output_v1"/>
+      <arg name="output" type="object" interface="wl_output"/>
+    </request>
+
+    <request name="get_window_menu">
+      <description summary="follow and drive one window's exported menu">
+        Creates a window menu handle for the window represented by toplevel.
+        If the window already has a committed snapshot, the compositor sends it
+        immediately.
+      </description>
+      <arg name="id" type="new_id" interface="meridian_app_menu_window_v1"/>
+      <arg name="toplevel" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+    </request>
+  </interface>
+
+  <interface name="meridian_app_menu_output_v1" version="1">
+    <description summary="a host's global menu registration for one output">
+      Destroying this object (or disconnecting the host client) unregisters the
+      output and causes affected windows to receive active(0) when no other
+      registration remains on that output.
+    </description>
+
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="meridian_app_menu_window_v1" version="1">
+    <description summary="host-side handle for one window's exported menu">
+      Receives validated menu snapshots and keyboard open_menu requests for one
+      window and forwards about_to_show, activate, opened, and closed requests
+      to that window's meridian_app_menu_v1 handle.
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="about_to_show">
+      <description summary="notify the window that a menu or submenu is opening"/>
+      <arg name="item_id" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="activate">
+      <description summary="activate an action item in the window's menu"/>
+      <arg name="item_id" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="opened">
+      <description summary="notify the window that a menu session opened"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="closed">
+      <description summary="notify the window that a menu session closed"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="snapshot_chunk">
+      <description summary="append bytes to the next incoming menu snapshot"/>
+      <arg name="data" type="array"/>
+    </event>
+
+    <event name="snapshot">
+      <description summary="deliver a validated menu snapshot for this window">
+        Appends data to any preceding snapshot_chunk events and commits the
+        snapshot for revision. An empty combined payload indicates that the
+        window exports no menu bar.
+      </description>
+      <arg name="revision" type="uint"/>
+      <arg name="data" type="array"/>
+    </event>
+
+    <event name="open_menu">
+      <description summary="request that the panel on output open a top-level menu">
+        Forwarded when the focused window delegates F10 or Alt+mnemonic.
+        top_item_id is a top-level menu ID from the latest snapshot, or 0 for
+        the leading menu. output names the window's primary output connector.
+      </description>
+      <arg name="top_item_id" type="uint"/>
+      <arg name="serial" type="uint"/>
+      <arg name="output" type="string"/>
+    </event>
+  </interface>
+</protocol>
