@@ -247,3 +247,82 @@ fn applet_notice_rate_limit_caps_bursts_and_recovers_after_window() {
         "notice after window expires must be allowed again"
     );
 }
+
+#[test]
+fn dropping_unread_secret_instance_unholds_shared_process() {
+    use std::{cell::Cell, collections::HashMap, time::Duration};
+
+    let mut running = meridian_loop::Loop::new().expect("a loop");
+    let folder = tempfile::tempdir().expect("tempdir");
+    let process = Process::new(
+        Manifest {
+            id: "test/shared".to_owned(),
+            name: "Shared".to_owned(),
+            description: String::new(),
+            icon: String::new(),
+            exec: PathBuf::from("/bin/cat"),
+            places: vec![Place::Panel],
+            shared: true,
+            protocol: 2,
+            folder: folder.path().to_path_buf(),
+            settings: Vec::new(),
+        },
+        "test/shared".to_owned(),
+    );
+    let make_instance = |instance: &str, secrets_read: bool| {
+        let program = Rc::new(super::Program {
+            process: Rc::clone(&process),
+            instance: instance.to_owned(),
+            place: "panel",
+            settings: RefCell::new(json!({})),
+            state: RefCell::default(),
+            card_shown: Cell::new(false),
+            visible: Cell::new(true),
+            changed: RefCell::default(),
+            opening: RefCell::default(),
+            secrets: RefCell::new(HashMap::new()),
+            secrets_read: Cell::new(secrets_read),
+            secrets_asked: Cell::new(0),
+            noticing: Cell::new(false),
+        });
+        process.instances.borrow_mut().push(Rc::downgrade(&program));
+        program
+    };
+
+    let ready = make_instance("test/shared", true);
+    let pending_a = make_instance("test/shared#2", false);
+    let pending_b = make_instance("test/shared#3", false);
+
+    process.spawn();
+    assert!(
+        process.held.get(),
+        "spawn must hold while an instance has unread secrets"
+    );
+    assert!(process.process.borrow().is_none());
+
+    // Dropping one of two unread instances must keep the process held.
+    drop(pending_a);
+    let _ = running.turn(Some(Duration::from_millis(10)));
+    assert!(
+        process.held.get() && process.process.borrow().is_none(),
+        "process must remain held while another instance still has unread secrets"
+    );
+
+    drop(pending_b);
+    for _ in 0..10 {
+        let _ = running.turn(Some(Duration::from_millis(10)));
+        if process.process.borrow().is_some() {
+            break;
+        }
+    }
+
+    let spawned = process.process.borrow().is_some();
+    let held = process.held.get();
+    process.process.take();
+    drop(ready);
+    assert!(!held, "held flag must clear once blocking instance drops");
+    assert!(
+        spawned,
+        "shared process must spawn for surviving ready instances after unread instance drops"
+    );
+}

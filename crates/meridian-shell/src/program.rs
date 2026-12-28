@@ -651,10 +651,26 @@ impl Drop for Program {
             .instances
             .borrow_mut()
             .retain(|program| program.strong_count() > 0);
+        let remaining = self.process.instances();
         // A program going on for its other instances stops showing it.
-        if self.process.manifest.shared && !self.process.instances.borrow().is_empty() {
+        if self.process.manifest.shared && !remaining.is_empty() {
             self.process
                 .send(&json!({"event": "removed", "instance": self.instance}));
+        }
+        if self.process.held.get()
+            && !remaining.is_empty()
+            && remaining.iter().all(|program| program.secrets_read.get())
+        {
+            self.process.held.set(false);
+            let process = Rc::downgrade(&self.process);
+            meridian_loop::idle(move || {
+                if let Some(process) = process.upgrade()
+                    && process.process.borrow().is_none()
+                    && !process.instances().is_empty()
+                {
+                    process.spawn();
+                }
+            });
         }
         let last = RUNNING_FROM.with_borrow_mut(|running| {
             let folder = &self.process.manifest.folder;

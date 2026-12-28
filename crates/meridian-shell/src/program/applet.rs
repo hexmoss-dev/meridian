@@ -11,9 +11,10 @@ use std::{
 };
 
 use meridian_toolkit::{
-    Align, Display, Font, Insets, IntoView, KeptPicture, MenuItem, Paint, Segment, Sender, Timer,
-    Trace, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, column, empty,
-    fitted, icon, label, menu, overlay, paint, path, picture, progress, row, slider, spinner,
+    Align, Axis, Display, Font, Insets, IntoView, KeptPicture, MenuItem, Paint, Segment, Sender,
+    Timer, Trace, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, WidgetLook, column, empty,
+    fitted, icon, label, menu, overlay, paint, path, picture, progress, row, scroll, slider,
+    spinner,
     style::{DIM, Tier},
     submenu,
     surface::WidgetMaterial,
@@ -28,6 +29,10 @@ use crate::graph;
 /// at least.
 const CARD_PADDING: f32 = 12.0;
 const CARD_LEAST: f32 = 260.0;
+pub(crate) const CARD_WIDEST: f32 = 360.0;
+pub(crate) const CARD_MAX_HEIGHT: f32 = 480.0;
+const ROW_VALUE_WIDEST: f32 = 140.0;
+pub(crate) const IMAGE_MAX_HEIGHT: f32 = 240.0;
 const CARD_SPACING: f32 = 8.0;
 const BUTTONS_SPACING: f32 = 8.0;
 const LIST_SPACING: f32 = 2.0;
@@ -358,202 +363,280 @@ impl<M: Clone + 'static> Applet<M> {
     fn card(&self) -> Option<View<M>> {
         let state = self.program.state();
         let card = state.card.as_ref()?;
-        let mut shown: Vec<View<_>> = Vec::new();
-        let title = card.get("title").and_then(Value::as_str);
-        let busy = card.get("busy").and_then(Value::as_bool) == Some(true);
-        let buttons = card
-            .get("title_buttons")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
-        if busy || !buttons.is_empty() {
-            let mut heading: Vec<View<_>> = vec![
-                label(title.unwrap_or_default())
-                    .font(Font::HEADING)
-                    .expand_width()
-                    .align(Align::Start, Align::Center)
-                    .into(),
-            ];
-            if busy {
-                heading.push(spinner().align(Align::Center, Align::Center));
+        Some(build_card(
+            card,
+            &|path| self.display.picture_size(path),
+            &|id| self.sliding.get(id).map(|slid| slid.value),
+            &self.wrap,
+        ))
+    }
+}
+
+pub(super) fn build_card<M: Clone + 'static>(
+    card: &Value,
+    picture_size: &dyn Fn(&Path) -> Option<(u32, u32)>,
+    sliding: &dyn Fn(&str) -> Option<f64>,
+    wrap: &Rc<dyn Fn(Event) -> M>,
+) -> View<M> {
+    let mut shown: Vec<View<_>> = Vec::new();
+    if let Some(header) = card_header(card, wrap) {
+        shown.push(header);
+    }
+    let mut body: Vec<View<_>> = Vec::new();
+    for (at, part) in parts(card).enumerate() {
+        if let Some(mut part_shown) = card_part(part, picture_size, sliding, wrap) {
+            if let Some(tip) = part.get("tooltip").and_then(Value::as_str) {
+                part_shown = part_shown.tooltip(tip);
             }
-            heading.extend(buttons.iter().map(|button| self.title_button(button)));
-            shown.push(row(heading).spacing(BUTTONS_SPACING).key("title").into());
-        } else if let Some(title) = title {
-            shown.push(
-                label(title)
-                    .font(Font::HEADING)
-                    .align(Align::Start, Align::Center)
-                    .key("title")
-                    .into(),
-            );
-        }
-        for (at, part) in parts(card).enumerate() {
-            if let Some(mut part_shown) = self.part(part) {
-                if let Some(tip) = part.get("tooltip").and_then(Value::as_str) {
-                    part_shown = part_shown.tooltip(tip);
-                }
-                if let Some(alt) = part.get("alt").and_then(Value::as_str) {
-                    part_shown = part_shown.accessible_name(alt);
-                }
-                shown.push(part_shown.key((at, text(part, "type"), text(part, "id"))));
+            if let Some(alt) = part.get("alt").and_then(Value::as_str) {
+                part_shown = part_shown.accessible_name(alt);
             }
+            body.push(part_shown.key((at, text(part, "type"), text(part, "id"))));
         }
-        Some(
-            column(shown)
-                .spacing(CARD_SPACING)
-                .min_size(CARD_LEAST, 0.0)
+    }
+    if !body.is_empty() {
+        shown.push(
+            scroll(Axis::Down, column(body).spacing(CARD_SPACING))
+                .max_content_size(CARD_MAX_HEIGHT)
+                .key("body")
                 .into(),
-        )
+        );
     }
+    column(shown)
+        .spacing(CARD_SPACING)
+        .min_size(CARD_LEAST, 0.0)
+        .max_width(CARD_WIDEST)
+        .into()
+}
 
-    fn part(&self, part: &Value) -> Option<View<M>> {
-        let id = text(part, "id").to_owned();
-        Some(match text(part, "type") {
-            "row" => self.row(part),
-            "slider" => self.slider(part)?,
-            "progress" => progress(
-                level(part).map_or(paint::ACCENT, Level::fill),
-                number(part, "value", 0.0) as f32,
-            ),
-            "graph" => graph_of(part),
-            "image" => self.image(Path::new(text(part, "path"))),
-            "buttons" => row(part
-                .get("buttons")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|described| {
-                    let pressed =
-                        self.pressed(described, Event::Pressed(text(described, "id").to_owned()));
-                    button(text(described, "label"), pressed)
-                }))
-            .spacing(BUTTONS_SPACING)
-            .homogeneous()
-            .into(),
-            "separator" => empty()
-                .min_size(0.0, 1.0)
-                .background(Paint::Foreground(LINE)),
-            "list" => column(
-                part.get("items")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|item| {
-                        let picked = self
-                            .pressed(item, Event::Picked(id.clone(), text(item, "id").to_owned()));
-                        overlay![
-                            words(text(item, "title"), Font::BODY, text(item, "subtitle"))
-                                .margin(ITEM_PADDING),
-                        ]
-                        .radius(ITEM_RADIUS)
-                        .flat_control()
-                        .on_press(picked)
-                    }),
-            )
-            .spacing(LIST_SPACING)
-            .into(),
-            kind if kind == "label" || part.get("text").is_some() => {
-                let mut shown = label(text(part, "text"))
-                    .wrap()
-                    .align(Align::Start, Align::Center);
-                if let Some(level) = level(part) {
-                    shown = shown.foreground(level.text());
-                }
-                match text(part, "style") {
-                    "title" => shown.font(Font::HEADING).into(),
-                    "dim" => shown.opacity(DIM).into(),
-                    _ => shown.into(),
-                }
-            }
-            _ => return None,
-        })
+fn card_header<M: Clone + 'static>(card: &Value, wrap: &Rc<dyn Fn(Event) -> M>) -> Option<View<M>> {
+    let title = card.get("title").and_then(Value::as_str);
+    let busy = card.get("busy").and_then(Value::as_bool) == Some(true);
+    let buttons = card
+        .get("title_buttons")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    if busy || !buttons.is_empty() {
+        let mut heading: Vec<View<_>> = vec![
+            label(title.unwrap_or_default())
+                .font(Font::HEADING)
+                .ellipsize()
+                .expand_width()
+                .align(Align::Start, Align::Center)
+                .into(),
+        ];
+        if busy {
+            heading.push(spinner().align(Align::Center, Align::Center));
+        }
+        heading.extend(buttons.iter().map(|button| title_button(button, wrap)));
+        return Some(row(heading).spacing(BUTTONS_SPACING).key("title").into());
     }
+    title.map(|title| {
+        label(title)
+            .font(Font::HEADING)
+            .ellipsize()
+            .align(Align::Start, Align::Center)
+            .key("title")
+            .into()
+    })
+}
 
-    fn row(&self, part: &Value) -> View<M> {
-        let id = text(part, "id");
-        let heading = part.get("heading").and_then(Value::as_bool) == Some(true);
-        let (icon_size, title_font) = if heading {
-            (HEADING_ROW_ICON, Font::HEADING)
-        } else {
-            (ROW_ICON, Font::BODY)
-        };
-        let mut shown = Vec::new();
-        match text(part, "icon") {
-            "" => {}
-            path if path.starts_with('/') => {
-                shown.push(
-                    picture(path)
-                        .min_size(icon_size, icon_size)
-                        .align(Align::Center, Align::Center),
-                );
-            }
-            name => shown.push(
-                icon(name, icon_size)
-                    .align(Align::Center, Align::Center)
-                    .into(),
-            ),
-        }
-        shown.push(words(text(part, "title"), title_font, text(part, "subtitle")).expand_width());
-        if let Some(value) = part.get("value").and_then(Value::as_str) {
-            let mut value = label(value)
-                .font(VALUE_FONT)
-                .align(Align::End, Align::Center);
-            if let Some(level) = level(part) {
-                value = value.foreground(level.text());
-            }
-            shown.push(value.into());
-        }
-        if let Some(active) = part.get("switch").and_then(Value::as_bool) {
-            shown.push(
-                switch(active).on_press((self.wrap)(Event::Switched(id.to_owned(), !active))),
+fn card_part<M: Clone + 'static>(
+    part: &Value,
+    picture_size: &dyn Fn(&Path) -> Option<(u32, u32)>,
+    sliding: &dyn Fn(&str) -> Option<f64>,
+    wrap: &Rc<dyn Fn(Event) -> M>,
+) -> Option<View<M>> {
+    let id = text(part, "id");
+    Some(match text(part, "type") {
+        "row" => card_row(part, wrap),
+        "slider" => card_slider(part, sliding, wrap)?,
+        "progress" => progress(
+            level(part).map_or(paint::ACCENT, Level::fill),
+            number(part, "value", 0.0) as f32,
+        ),
+        "graph" => graph_of(part),
+        "image" => card_image(Path::new(text(part, "path")), picture_size),
+        "buttons" => card_buttons(part, wrap),
+        "separator" => empty()
+            .min_size(0.0, 1.0)
+            .background(Paint::Foreground(LINE)),
+        "list" => card_list(part, id, wrap),
+        kind if kind == "label" || part.get("text").is_some() => card_label(part),
+        _ => return None,
+    })
+}
+
+fn card_buttons<M: Clone + 'static>(part: &Value, wrap: &Rc<dyn Fn(Event) -> M>) -> View<M> {
+    row(part
+        .get("buttons")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|described| {
+            let pressed = pressed_for(
+                wrap,
+                described,
+                Event::Pressed(text(described, "id").to_owned()),
             );
-        } else if let Some(words) = part.get("button").and_then(Value::as_str) {
-            shown.push(
-                button(words, self.pressed(part, Event::Pressed(id.to_owned())))
-                    .align(Align::End, Align::Center),
-            );
-        }
-        row(shown).spacing(ROW_SPACING).into()
-    }
-
-    fn slider(&self, part: &Value) -> Option<View<M>> {
-        let id = text(part, "id").to_owned();
-        let spec = SliderSpec::parse(part, self.sliding.get(&id).map(|slid| slid.value))?;
-        let wrap = Rc::clone(&self.wrap);
-        Some(slider(spec.share, move |share, held| {
-            wrap(Event::Slid(id.clone(), spec.value_at(share), held))
+            button(text(described, "label"), pressed)
         }))
-    }
+    .spacing(BUTTONS_SPACING)
+    .homogeneous()
+    .into()
+}
 
-    fn image(&self, path: &Path) -> View<M> {
-        let Some((width, height)) = self.display.picture_size(path) else {
-            return empty();
-        };
-        let shown = (width as f32).min(CARD_LEAST);
-        let tall = shown * height as f32 / (width as f32).max(1.0);
-        picture(path)
-            .min_size(shown, tall)
-            .align(Align::Center, Align::Center)
-    }
+fn card_list<M: Clone + 'static>(part: &Value, id: &str, wrap: &Rc<dyn Fn(Event) -> M>) -> View<M> {
+    column(
+        part.get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                let picked = pressed_for(
+                    wrap,
+                    item,
+                    Event::Picked(id.to_owned(), text(item, "id").to_owned()),
+                );
+                overlay![
+                    words(text(item, "title"), Font::BODY, text(item, "subtitle"))
+                        .margin(ITEM_PADDING),
+                ]
+                .radius(ITEM_RADIUS)
+                .flat_control()
+                .on_press(picked)
+            }),
+    )
+    .spacing(LIST_SPACING)
+    .into()
+}
 
-    fn title_button(&self, button: &Value) -> View<M> {
-        let shown = overlay![
-            icon(text(button, "icon"), TITLE_BUTTON_ICON).align(Align::Center, Align::Center)
-        ]
-        .min_size(TITLE_BUTTON, TITLE_BUTTON)
-        .radius(meridian_toolkit::style::control_radius(TITLE_BUTTON))
-        .flat_control()
-        .align(Align::Center, Align::Center)
-        .on_press(self.pressed(button, Event::Pressed(text(button, "id").to_owned())));
-        match button.get("tooltip").and_then(Value::as_str) {
-            Some(tip) => shown.tooltip(tip).into(),
-            None => shown.into(),
+fn card_label<M: 'static>(part: &Value) -> View<M> {
+    let mut shown = label(text(part, "text"))
+        .wrap()
+        .align(Align::Start, Align::Center);
+    if let Some(level) = level(part) {
+        shown = shown.foreground(level.text());
+    }
+    match text(part, "style") {
+        "title" => shown.font(Font::HEADING).into(),
+        "dim" => shown.opacity(DIM).into(),
+        _ => shown.into(),
+    }
+}
+
+fn card_row<M: Clone + 'static>(part: &Value, wrap: &Rc<dyn Fn(Event) -> M>) -> View<M> {
+    let id = text(part, "id");
+    let heading = part.get("heading").and_then(Value::as_bool) == Some(true);
+    let (icon_size, title_font) = if heading {
+        (HEADING_ROW_ICON, Font::HEADING)
+    } else {
+        (ROW_ICON, Font::BODY)
+    };
+    let mut shown = Vec::new();
+    match text(part, "icon") {
+        "" => {}
+        path if path.starts_with('/') => {
+            shown.push(
+                picture(path)
+                    .min_size(icon_size, icon_size)
+                    .align(Align::Center, Align::Center),
+            );
         }
+        name => shown.push(
+            icon(name, icon_size)
+                .align(Align::Center, Align::Center)
+                .into(),
+        ),
     }
+    shown.push(words(text(part, "title"), title_font, text(part, "subtitle")).expand_width());
+    if let Some(value) = part.get("value").and_then(Value::as_str) {
+        let mut value = label(value)
+            .font(VALUE_FONT)
+            .ellipsize()
+            .max_text_width(ROW_VALUE_WIDEST)
+            .align(Align::End, Align::Center);
+        if let Some(level) = level(part) {
+            value = value.foreground(level.text());
+        }
+        shown.push(value.into());
+    }
+    if let Some(active) = part.get("switch").and_then(Value::as_bool) {
+        shown.push(switch(active).on_press(wrap(Event::Switched(id.to_owned(), !active))));
+    } else if let Some(words) = part.get("button").and_then(Value::as_str) {
+        shown.push(
+            button(
+                words,
+                pressed_for(wrap, part, Event::Pressed(id.to_owned())),
+            )
+            .align(Align::End, Align::Center),
+        );
+    }
+    row(shown).spacing(ROW_SPACING).into()
+}
 
-    fn pressed(&self, described: &Value, told: Event) -> M {
-        (self.wrap)(Opened::of(described).map_or(told, Event::Open))
+fn card_slider<M: Clone + 'static>(
+    part: &Value,
+    sliding: &dyn Fn(&str) -> Option<f64>,
+    wrap: &Rc<dyn Fn(Event) -> M>,
+) -> Option<View<M>> {
+    let id = text(part, "id").to_owned();
+    let spec = SliderSpec::parse(part, sliding(&id))?;
+    let wrap = Rc::clone(wrap);
+    Some(slider(spec.share, move |share, held| {
+        wrap(Event::Slid(id.clone(), spec.value_at(share), held))
+    }))
+}
+
+pub(crate) fn fitted_image_size(width: u32, height: u32) -> (f32, f32) {
+    if width == 0 || height == 0 {
+        return (0.0, 0.0);
     }
+    let (w, h) = (width as f32, height as f32);
+    let scale = (CARD_LEAST / w).min(IMAGE_MAX_HEIGHT / h).min(1.0);
+    (w * scale, h * scale)
+}
+
+fn card_image<M: 'static>(
+    path: &Path,
+    picture_size: &dyn Fn(&Path) -> Option<(u32, u32)>,
+) -> View<M> {
+    let Some((width, height)) = picture_size(path) else {
+        return empty();
+    };
+    let (shown, tall) = fitted_image_size(width, height);
+    if shown <= 0.0 || tall <= 0.0 {
+        return empty();
+    }
+    picture(path)
+        .min_size(shown, tall)
+        .align(Align::Center, Align::Center)
+}
+
+fn title_button<M: Clone + 'static>(button: &Value, wrap: &Rc<dyn Fn(Event) -> M>) -> View<M> {
+    let shown =
+        overlay![icon(text(button, "icon"), TITLE_BUTTON_ICON).align(Align::Center, Align::Center)]
+            .min_size(TITLE_BUTTON, TITLE_BUTTON)
+            .radius(meridian_toolkit::style::control_radius(TITLE_BUTTON))
+            .flat_control()
+            .align(Align::Center, Align::Center)
+            .on_press(pressed_for(
+                wrap,
+                button,
+                Event::Pressed(text(button, "id").to_owned()),
+            ));
+    match button.get("tooltip").and_then(Value::as_str) {
+        Some(tip) => shown.tooltip(tip).into(),
+        None => shown.into(),
+    }
+}
+
+fn pressed_for<M: Clone + 'static>(
+    wrap: &Rc<dyn Fn(Event) -> M>,
+    described: &Value,
+    told: Event,
+) -> M {
+    wrap(Opened::of(described).map_or(told, Event::Open))
 }
 
 /// Popup menu for a program applet, capped and ellipsized to [`MENU_MAX_WIDTH`].
