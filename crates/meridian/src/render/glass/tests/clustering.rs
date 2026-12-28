@@ -1057,3 +1057,269 @@ fn overlapping_behind_window_card_separates_and_samples_lower_window_live() {
         "overlapping upper behind_window sidebar must sample lower green window live: {rgba:?}"
     );
 }
+
+fn frosted_shell_frame_found(
+    index: usize,
+    behind: usize,
+    rect: Rectangle<i32, Physical>,
+    frost: u32,
+    scale: f64,
+) -> Found {
+    Found {
+        index,
+        behind,
+        behind_end: None,
+        behind_window: true,
+        glass: Glass {
+            shapes: Vec::new(),
+            contrast: Contrast::None,
+            frost,
+            bends: false,
+        },
+        placed: vec![Placed {
+            rect: rect.to_f64(),
+            radii: [36.0; 4],
+            opacity: 1.0,
+            fade: 0.0,
+            scale,
+            at_edge: [true; 4],
+        }],
+        room: None,
+        within: None,
+        clip: None,
+        app: false,
+        content_stamp: None,
+        stretched: false,
+        resizing: false,
+        min_backdrop: None,
+    }
+}
+
+fn mounted_crystal_tile_found(
+    index: usize,
+    behind: usize,
+    rect: Rectangle<i32, Physical>,
+    contrast: Contrast,
+    frost: u32,
+    scale: f64,
+) -> Found {
+    Found {
+        index,
+        behind,
+        behind_end: None,
+        behind_window: true,
+        glass: Glass {
+            shapes: Vec::new(),
+            contrast,
+            frost,
+            bends: true,
+        },
+        placed: vec![Placed {
+            rect: rect.to_f64(),
+            radii: [20.0; 4],
+            opacity: 1.0,
+            fade: 0.0,
+            scale,
+            at_edge: [false; 4],
+        }],
+        room: None,
+        within: None,
+        clip: None,
+        app: false,
+        content_stamp: None,
+        stretched: false,
+        resizing: false,
+        min_backdrop: None,
+    }
+}
+
+#[test]
+fn behind_window_frosted_frame_and_crystal_tiles_coalesce_into_one_pyramid() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((2880, 1800).into());
+    let card_rect = Rectangle::new((1800, 100).into(), (760, 920).into());
+    let left_tile = Rectangle::new((1832, 160).into(), (340, 104).into());
+    let right_tile = Rectangle::new((2188, 160).into(), (340, 104).into());
+    let slider_rect = Rectangle::new((1832, 284).into(), (696, 104).into());
+    let scale = 2.0_f64;
+
+    let left_tile_id = Id::new();
+    let right_tile_id = Id::new();
+    let slider_id = Id::new();
+    let card_id = Id::new();
+    let floor_id = Id::new();
+
+    let mut elements = vec![
+        OutputElement::new(
+            left_tile_id,
+            Rectangle::new(left_tile.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        pill_drop_shadow(left_tile),
+        OutputElement::new(
+            right_tile_id,
+            Rectangle::new(right_tile.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        pill_drop_shadow(right_tile),
+        OutputElement::new(
+            slider_id,
+            Rectangle::new(slider_rect.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        OutputElement::new(Id::new(), card_rect, Draw::Solid([0.94, 0.95, 0.96, 0.77])),
+        OutputElement::new(
+            card_id,
+            Rectangle::new(card_rect.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        OutputElement::new(
+            floor_id,
+            Rectangle::new(card_rect.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        OutputElement::new(
+            Id::new(),
+            Rectangle::new((0, 0).into(), (2880, 900).into()),
+            Draw::Solid([0.12, 0.38, 0.78, 1.0]),
+        ),
+        OutputElement::new(
+            Id::new(),
+            Rectangle::new((0, 900).into(), (2880, 900).into()),
+            Draw::Solid([0.85, 0.45, 0.20, 1.0]),
+        ),
+    ];
+
+    let behind = 8;
+    let found = vec![
+        mounted_crystal_tile_found(0, behind, left_tile, Contrast::Light, 3, scale),
+        mounted_crystal_tile_found(2, behind, right_tile, Contrast::Dark, 3, scale),
+        mounted_crystal_tile_found(4, behind, slider_rect, Contrast::Clear, 3, scale),
+        frosted_shell_frame_found(6, behind, card_rect, 3, scale),
+    ];
+
+    let mut panes = Panes::default();
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, scale),
+        found,
+        ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut elements,
+    );
+
+    assert_eq!(
+        panes.surfaces.len(),
+        1,
+        "behind_window frosted frame (bends=false) and foreground crystal tiles (bends=true) must share 1 blur pyramid"
+    );
+    assert_eq!(
+        panes.slots.len(),
+        4,
+        "frame and all 3 tiles must emit live glass"
+    );
+
+    let left_tile_pos = elements
+        .iter()
+        .position(|el| el.id == left_tile_id)
+        .expect("left tile marker");
+    let card_pos = elements
+        .iter()
+        .position(|el| el.id == card_id)
+        .expect("card marker");
+    assert!(
+        elements[left_tile_pos + 1].reach > 0,
+        "foreground crystal tile must retain Snell bevel refraction reach"
+    );
+    assert_eq!(
+        elements[card_pos + 1].reach,
+        0,
+        "frosted outer frame must keep zero bevel refraction reach"
+    );
+}
+
+#[test]
+fn behind_window_frosted_frame_with_mismatched_frost_stays_separate() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((1600, 900).into());
+    let card_rect = Rectangle::new((900, 60).into(), (500, 600).into());
+    let tile_rect = Rectangle::new((920, 100).into(), (220, 72).into());
+
+    let mut elements = vec![
+        glass_marker(tile_rect),
+        OutputElement::new(Id::new(), card_rect, Draw::Solid([0.94, 0.95, 0.96, 0.77])),
+        glass_marker(card_rect),
+        OutputElement::new(
+            Id::new(),
+            Rectangle::new(card_rect.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        OutputElement::new(Id::new(), whole, Draw::Solid([0.2, 0.4, 0.8, 1.0])),
+    ];
+    let found = vec![
+        mounted_crystal_tile_found(0, 4, tile_rect, Contrast::Light, 2, 1.0),
+        frosted_shell_frame_found(2, 4, card_rect, 3, 1.0),
+    ];
+
+    let mut panes = Panes::default();
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 1.0),
+        found,
+        ([0.0; 4], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut elements,
+    );
+    assert_eq!(
+        panes.surfaces.len(),
+        2,
+        "mismatched frost values must not share one blur pyramid"
+    );
+}
+
+#[test]
+fn overlapping_behind_window_frosted_frames_stay_separate() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((1600, 900).into());
+    let upper_menu = Rectangle::new((960, 120).into(), (240, 260).into());
+    let lower_card = Rectangle::new((900, 60).into(), (500, 600).into());
+
+    let mut elements = vec![
+        glass_marker(upper_menu),
+        OutputElement::new(
+            Id::new(),
+            Rectangle::new(upper_menu.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        OutputElement::new(Id::new(), lower_card, Draw::Solid([0.94, 0.95, 0.96, 0.77])),
+        glass_marker(lower_card),
+        OutputElement::new(
+            Id::new(),
+            Rectangle::new(lower_card.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        ),
+        OutputElement::new(Id::new(), whole, Draw::Solid([0.1, 0.5, 0.3, 1.0])),
+    ];
+    let found = vec![
+        frosted_shell_frame_found(0, 2, upper_menu, 3, 1.0),
+        frosted_shell_frame_found(3, 5, lower_card, 3, 1.0),
+    ];
+
+    let mut panes = Panes::default();
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 1.0),
+        found,
+        ([0.0; 4], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut elements,
+    );
+    assert_eq!(
+        panes.surfaces.len(),
+        2,
+        "overlapping frosted frames on separate surfaces must not coalesce"
+    );
+}

@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use meridian_toolkit::{
     Context, Widget, WidgetLayout, empty,
-    style::{Choices, SWITCH_SETTLE, Scheme, Style, Tier},
+    style::{Choices, SWITCH_SETTLE, Scheme, Style},
     surface::{Component, Surface, WindowOptions, window},
     testing::Driver,
 };
@@ -11,13 +11,15 @@ use super::{ATTACHED_RADIUS, Edge, Shade, ShadeTracker, across, attached, text_o
 
 #[test]
 fn a_colour_chosen_has_the_text_most_seen_on_it() {
-    let white = text_on([0.0, 0.0, 0.0, 1.0]);
-    assert!(white.iter().all(|&channel| channel > 0.99), "{white:?}");
-    let black = text_on([1.0, 1.0, 0.8, 1.0]);
+    let light = text_on([0.0, 0.0, 0.0, 1.0]);
     assert!(
-        black[..3].iter().all(|&channel| channel < 0.01),
-        "{black:?}"
+        light[..3].iter().all(|&channel| channel > 0.94),
+        "{light:?}"
     );
+    assert!(light[3] >= 0.90, "{light:?}");
+    let dark = text_on([1.0, 1.0, 0.8, 1.0]);
+    assert!(dark[..3].iter().all(|&channel| channel < 0.14), "{dark:?}");
+    assert!(dark[3] >= 0.85, "{dark:?}");
 }
 
 #[test]
@@ -90,18 +92,44 @@ fn across_uses_unified_glass_fill_and_attached_respects_shadows() {
         }
     }
 
-    let glass_choices = Choices {
+    let dark_glass_choices = Choices {
         scheme: Scheme::Dark,
         glass: true,
         shadows: false,
         ..Choices::default()
     };
-    let glass_style = Style::new(glass_choices);
-    let driver = Driver::with_size(320.0, 160.0, move |_| EdgeProbe(glass_choices));
-    let bg = driver
+    let dark_driver = Driver::with_size(320.0, 160.0, move |_| EdgeProbe(dark_glass_choices));
+    assert_eq!(dark_driver.drawn_background_of_key("across-bar"), None);
+    assert_eq!(
+        dark_driver
+            .drawn_glass_of_key("across-bar")
+            .expect("dark across glass")
+            .frost,
+        2
+    );
+
+    let light_glass_choices = Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        shadows: false,
+        ..Choices::default()
+    };
+    let light_style = Style::new(light_glass_choices);
+    let light_driver = Driver::with_size(320.0, 160.0, move |_| EdgeProbe(light_glass_choices));
+    let light_bg = light_driver
         .drawn_background_of_key("across-bar")
-        .expect("across fill");
-    assert_eq!(bg.color, glass_style.glass(Tier::Bar).fill);
+        .expect("light across cool glass sheen");
+    assert_eq!(
+        light_bg.color,
+        light_style.glass(meridian_toolkit::style::Tier::Bar).fill
+    );
+    assert_eq!(
+        light_driver
+            .drawn_glass_of_key("across-bar")
+            .expect("light across glass")
+            .frost,
+        2
+    );
 
     let opaque_choices = Choices {
         scheme: Scheme::Dark,

@@ -23,7 +23,7 @@ use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 pub use meridian_renderer::glass::pane::{Contrast, Placed, Shape};
 
 pub use self::{
-    backdrop::{gauge, measure_panels, tint},
+    backdrop::{gauge, tint},
     panels::panels,
     panes::Panes,
 };
@@ -763,7 +763,7 @@ fn find_in_canvas(
                             shapes: Vec::new(),
                             contrast: pane.contrast,
                             frost: pane.frost,
-                            bends: true,
+                            bends: pane.placed.at_edge != [true; 4],
                         },
                         placed: vec![Placed {
                             opacity: pane.placed.opacity * elements[index].alpha,

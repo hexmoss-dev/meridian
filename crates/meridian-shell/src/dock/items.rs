@@ -469,7 +469,7 @@ pub(super) fn name_pill<M: 'static>(name: &str) -> View<M> {
     ]
     .min_size(0.0, NAME_HEIGHT)
     .radius(meridian_toolkit::style::control_radius(NAME_HEIGHT))
-    .part(Tier::Bar)
+    .part(Tier::Menu)
     .into()
 }
 

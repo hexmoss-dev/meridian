@@ -3,7 +3,9 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use meridian_locale::tr;
 use meridian_services::audio::{KEY_ACTION, KEY_PRESS};
 use meridian_toolkit::{
-    Context, Widget, WidgetLayout, WidgetLook, empty, label,
+    Context, Widget, WidgetLayout, WidgetLook,
+    canvas::Contrast,
+    empty, label,
     style::{Choices, Scheme, Style, Tier},
     surface::{Component, Output, Surface, WindowOptions, window},
     testing::Driver,
@@ -136,36 +138,28 @@ fn pill_layout_corner_card_and_menu_use_shell_glass_when_enabled() {
         FaceProbe::new(&sender, choices, None, Some(Menu::Power))
     });
 
-    let bar_glass = style.glass(Tier::Bar).fill;
     let card_glass = style.glass(Tier::Card).fill;
     let menu_glass = style.glass(Tier::Menu).fill;
 
+    // Untinted Dark Tier::Bar uses shader contrast with zero fill paint.
     for key in ["face-password-pill", "face-layout-pill"] {
-        let bg = driver
-            .drawn_background_of_key(key)
-            .unwrap_or_else(|| panic!("expected background for {key}"));
         assert!(
-            close_color(bg.color, bar_glass),
-            "{key} should paint Tier::Bar glass fill: got {:?}, expected {:?}",
-            bg.color,
-            bar_glass
+            driver.drawn_background_of_key(key).is_none(),
+            "{key} on untinted Dark glass relies on shader contrast with no solid fill"
         );
-        assert!(
-            bg.border.is_none(),
-            "{key} on shell glass must rely on shader rim, not a 1 px border"
-        );
+        let glass = driver
+            .drawn_glass_of_key(key)
+            .unwrap_or_else(|| panic!("expected glass node for {key}"));
+        assert_eq!(glass.contrast, Contrast::AdaptiveDark);
     }
-
-    let corner_bg = driver
-        .drawn_background_of_key(Part::Corner)
-        .expect("expected background for Part::Corner");
-    assert!(
-        close_color(corner_bg.color, bar_glass),
-        "corner capsule should paint Tier::Bar glass fill: got {:?}, expected {:?}",
-        corner_bg.color,
-        bar_glass
+    assert!(driver.drawn_background_of_key(Part::Corner).is_none());
+    assert_eq!(
+        driver
+            .drawn_glass_of_key(Part::Corner)
+            .expect("corner glass")
+            .contrast,
+        Contrast::AdaptiveDark
     );
-    assert!(corner_bg.border.is_none());
 
     let card_bg = driver
         .drawn_background_of_key("face-test-card")
@@ -174,7 +168,10 @@ fn pill_layout_corner_card_and_menu_use_shell_glass_when_enabled() {
         close_color(card_bg.color, card_glass),
         "look::card should paint Tier::Card glass fill"
     );
-    assert!(card_bg.border.is_none());
+    assert!(
+        card_bg.border.is_some(),
+        "frosted Tier::Card should keep a 1 px hairline border"
+    );
 
     let menu_bg = driver
         .drawn_background_of_key(Part::Menu)
@@ -185,7 +182,24 @@ fn pill_layout_corner_card_and_menu_use_shell_glass_when_enabled() {
         menu_bg.color,
         menu_glass
     );
-    assert!(menu_bg.border.is_none());
+    assert!(
+        menu_bg.border.is_some(),
+        "frosted Tier::Menu should keep a 1 px hairline border"
+    );
+
+    // Cards and menus on Lock/Greeter sample the intra-canvas wallpaper, not
+    // behind the surface window.
+    let card_pane = driver
+        .drawn_glass_of_key("face-test-card")
+        .expect("card glass");
+    assert_eq!(card_pane.contrast, Contrast::None);
+    assert_eq!(card_pane.at_edge, [true; 4]);
+    assert!(!card_pane.behind_window);
+
+    let menu_pane = driver.drawn_glass_of_key(Part::Menu).expect("menu glass");
+    assert_eq!(menu_pane.contrast, Contrast::None);
+    assert_eq!(menu_pane.at_edge, [true; 4]);
+    assert!(!menu_pane.behind_window);
 }
 
 #[test]
@@ -239,7 +253,6 @@ fn touch_pin_pad_renders_individual_glass_buttons_without_outer_card_border() {
         glass: true,
         ..Choices::default()
     };
-    let style = Style::new(choices);
     let driver = Driver::with_size(1280.0, 800.0, move |sender| {
         let mut probe = FaceProbe::new(&sender, choices, Some(4), None);
         probe.with_card = false;
@@ -251,32 +264,56 @@ fn touch_pin_pad_renders_individual_glass_buttons_without_outer_card_border() {
         "PIN pad container must not draw an outer glass card or border"
     );
 
-    let bar_glass = style.glass(Tier::Bar).fill;
+    // Dark untinted Tier::Bar glass relies on shader contrast with zero solid
+    // fill paint, while Light keeps its subtle cool glass sheen.
     for slot in 0_usize..11 {
-        let key_bg = driver
-            .drawn_background_of_key(("face-pin-key", slot))
-            .unwrap_or_else(|| panic!("expected PIN key {slot}"));
         assert!(
-            close_color(key_bg.color, bar_glass),
-            "PIN key {slot} should paint individual Tier::Bar glass fill: got {:?}, expected {:?}",
-            key_bg.color,
-            bar_glass
+            driver
+                .drawn_background_of_key(("face-pin-key", slot))
+                .is_none(),
+            "Dark PIN key {slot} relies on shader contrast with no solid fill"
         );
-        assert!(
-            key_bg.border.is_none(),
-            "PIN key {slot} on shell glass must rely on shader rim, not a 1 px border"
+        assert_eq!(
+            driver
+                .drawn_glass_of_key(("face-pin-key", slot))
+                .unwrap_or_else(|| panic!("expected dark PIN glass {slot}"))
+                .contrast,
+            Contrast::AdaptiveDark
         );
     }
 
-    let shell_glass_rects = driver
-        .drawn_backgrounds()
-        .into_iter()
-        .filter(|bg| close_color(bg.color, bar_glass) && bg.border.is_none())
-        .count();
-    assert_eq!(
-        shell_glass_rects, 13,
-        "face-pin-pill, corner capsule, and 11 individual PIN buttons should paint shell glass with no outer pad card"
+    let light_choices = Choices {
+        scheme: Scheme::Light,
+        glass: true,
+        ..Choices::default()
+    };
+    let light_bar = Style::new(light_choices).glass(Tier::Bar).fill;
+    let light_driver = Driver::with_size(1280.0, 800.0, move |sender| {
+        let mut probe = FaceProbe::new(&sender, light_choices, Some(4), None);
+        probe.with_card = false;
+        probe
+    });
+    assert!(
+        light_driver
+            .drawn_background_of_key("face-pin-pad")
+            .is_none(),
+        "PIN pad container must not draw an outer glass card or border in Light mode"
     );
+    assert!(light_driver.drawn_glass_of_key("face-pin-pad").is_none());
+    for slot in 0_usize..11 {
+        let key_bg = light_driver
+            .drawn_background_of_key(("face-pin-key", slot))
+            .unwrap_or_else(|| panic!("expected light PIN sheen {slot}"));
+        assert!(close_color(key_bg.color, light_bar));
+        assert!(key_bg.border.is_none());
+        let key_glass = light_driver
+            .drawn_glass_of_key(("face-pin-key", slot))
+            .unwrap_or_else(|| panic!("expected light PIN glass {slot}"));
+        assert_eq!(key_glass.frost, 2);
+        assert_eq!(key_glass.contrast, Contrast::Adaptive);
+    }
+    assert!(light_driver.drawn_glass_of_key("face-pin-pill").is_some());
+    assert!(light_driver.drawn_glass_of_key(Part::Corner).is_some());
 
     let opaque_choices = Choices {
         scheme: Scheme::Dark,
@@ -404,15 +441,20 @@ fn face_glass_tracks_light_scheme_tokens_without_hardcoded_white_fills() {
     for key in ["face-password-pill", "face-layout-pill"] {
         let bg = driver
             .drawn_background_of_key(key)
-            .unwrap_or_else(|| panic!("expected light glass background for {key}"));
+            .unwrap_or_else(|| panic!("expected light glass cool sheen for {key}"));
         assert!(close_color(bg.color, bar_glass));
         assert!(bg.border.is_none());
+        let glass = driver
+            .drawn_glass_of_key(key)
+            .unwrap_or_else(|| panic!("expected light glass for {key}"));
+        assert_eq!(glass.frost, 2);
+        assert_eq!(glass.contrast, Contrast::Adaptive);
     }
     let layouts_bg = driver
         .drawn_background_of_key(Part::Layouts)
         .expect("open layouts menu background");
     assert!(close_color(layouts_bg.color, menu_glass));
-    assert!(layouts_bg.border.is_none());
+    assert!(layouts_bg.border.is_some());
 }
 
 #[test]
@@ -494,12 +536,16 @@ fn face_root_foreground_adapts_to_glass_polarity_and_stays_white_when_opaque() {
     ));
     assert!(close_color(measure_fg(opaque_light), look::WHITE));
 
-    // When a dark-scheme lock surface flips to bright-backdrop glass polarity,
-    // both glass foreground and error text stay legible against white.
+    // Frosted Tier::Card stays anchored to the active scheme across polarity
+    // flips while adaptive Tier::Bar and glass error ink follow bright flips.
     let flipped = Style::new(dark_glass).for_glass_polarity(true);
     assert!(close_color(
         flipped.glass(Tier::Card).foreground,
-        Style::new(light_glass).glass(Tier::Card).foreground
+        Style::new(dark_glass).glass(Tier::Card).foreground
+    ));
+    assert!(close_color(
+        flipped.glass(Tier::Bar).foreground,
+        Style::new(light_glass).glass(Tier::Bar).foreground
     ));
     assert!(meridian_toolkit::style::contrast_ratio(flipped.error.color, look::WHITE) >= 4.5);
 }

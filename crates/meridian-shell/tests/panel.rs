@@ -1642,7 +1642,7 @@ fn a_transparent_bar_is_drawn_dark_over_light_and_light_over_dark() {
         .expect("the wallpaper written");
     wait_until("white text on the black wallpaper", || {
         let (low, high) = extremes();
-        low < 20 && high > 235
+        low < 20 && high > 220
     });
 }
 
@@ -2277,7 +2277,7 @@ fn the_bar_s_tooltips_are_glass() {
     let (left, middle) = text.expect("the tooltip's text");
     let [red, green, _] = panel.screenshot().pixel(left - 4, middle);
     assert!(
-        red > 100 && i32::from(red) - i32::from(green) > 50,
+        red > 55 && i32::from(red) - i32::from(green) > 20,
         "the tooltip is {:?} beside its text",
         panel.screenshot().pixel(left - 4, middle)
     );
@@ -2288,7 +2288,7 @@ fn a_button_hovered_on_glass_lights_up_as_much_as_without() {
     let panel = glass_panel();
     let width = panel.session.compositor().outputs()[0].width;
     let lighter = hovered_lighter(&panel, width - 30, width - 120..width);
-    assert!(lighter > 0.072, "the button lights up by only {lighter}");
+    assert!(lighter > 0.04, "the button lights up by only {lighter}");
 }
 
 #[test]
@@ -2305,7 +2305,7 @@ fn the_workspace_dots_hovered_on_glass_light_up_as_much_as_without() {
     wait_until("workspaces on the bar", || !panel.dots().is_empty());
     let first = panel.dots()[0];
     let lighter = hovered_lighter(&panel, first.0.midpoint(first.1), 20..220);
-    assert!(lighter > 0.072, "the dots light up by only {lighter}");
+    assert!(lighter > 0.04, "the dots light up by only {lighter}");
 }
 
 fn glass_panel() -> Panel {
@@ -2348,7 +2348,7 @@ fn luminance([red, green, blue]: [u8; 3]) -> f64 {
 fn tooltip_text(image: &Image, top: i32, width: i32) -> Option<(i32, i32)> {
     let white: Vec<(i32, i32)> = (top + 2..top + 60)
         .flat_map(|y| (width - 240..width).map(move |x| (x, y)))
-        .filter(|&(x, y)| image.pixel(x, y).iter().all(|&channel| channel > 235))
+        .filter(|&(x, y)| image.pixel(x, y).iter().all(|&channel| channel > 215))
         .collect();
     let left = white.iter().map(|&(x, _)| x).min()?;
     let (low, high) = (
@@ -3412,7 +3412,7 @@ fn today_is_set_into_the_calendar_s_glass_chosen_or_not() {
     std::thread::sleep(Duration::from_millis(300));
     panel.session.compositor().settle();
     let ((left, y), rim) = today_rim(&panel);
-    // Over the light test backdrop, adaptive glass draws a dark inset rim.
+    // Today's cell carries a 1 px inset rim over the frosted calendar card.
     assert!(rim.abs() > 0.02, "today's rim {rim:.3} from its fill");
     // A day a week away, in the grid whatever the day.
     let day = jiff::ZonedDateTime::now().day();

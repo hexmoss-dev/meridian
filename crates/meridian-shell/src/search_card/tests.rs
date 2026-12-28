@@ -58,8 +58,8 @@ fn measured(choices: Choices, height: f32, include_row: bool) -> (f32, Option<f3
         include_row,
     });
     let card = driver
-        .drawn_background_of_key("search-card")
-        .expect("search card paints background");
+        .drawn_glass_of_key("search-card")
+        .expect("search card emits glass");
     let row = driver
         .drawn_background_of_key("hit-row")
         .map(|rect| rect.radii[0]);
@@ -187,4 +187,40 @@ fn shift_tab_moves_backward_and_browse_tab_steps_tiles() {
             .collect()
     });
     assert_eq!(steps, vec![Keysym::Right, Keysym::Left, Keysym::Left]);
+}
+
+#[test]
+fn search_card_uses_frosted_tier_card_glass_with_scheme_locked_ink() {
+    use meridian_toolkit::canvas::Contrast;
+    use meridian_toolkit::style::{DARK_GLASS_INK, LIGHT_GLASS_INK, Scheme, Style, Tier};
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let choices = Choices {
+            scheme,
+            glass: true,
+            ..Choices::default()
+        };
+        let style = Style::new(choices);
+        let driver = Driver::with_size(1200.0, 900.0, |_| CardProbe {
+            choices,
+            height: FIELD,
+            include_row: false,
+        });
+        let glass = driver
+            .drawn_glass_of_key("search-card")
+            .expect("search card emits frosted glass");
+        assert_eq!(glass.contrast, Contrast::None);
+        assert_eq!(glass.frost, 3);
+        assert_eq!(glass.at_edge, [true; 4]);
+        let background = driver
+            .drawn_background_of_key("search-card")
+            .expect("search card paints frosted fill and rim");
+        assert_eq!(background.color, style.glass(Tier::Card).fill);
+        let expected_ink = if scheme == Scheme::Light {
+            LIGHT_GLASS_INK
+        } else {
+            DARK_GLASS_INK
+        };
+        assert_eq!(style.glass(Tier::Card).foreground, expected_ink);
+    }
 }

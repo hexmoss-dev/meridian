@@ -21,19 +21,16 @@ use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 use super::{
     cluster::Cluster,
-    panels::Panel,
     panes::{FitContext, Glazed, INTRA_WINDOW_JITTER_SLACK, Panes, blur_at_least},
 };
 use crate::{
     canvas::with_canvas,
     compositor::with_states,
     geometry::{Logical, Physical, Point, Rectangle, Transform},
-    glass::PanelPolarities,
     outputs::Output,
     render::{OutputElement, target::Target, wallpaper},
     renderer::programs::{glass, glass_inside, rounded_texture},
     scene::{Draw, Input, Sampled},
-    settings::{Animations, Look},
 };
 
 // Outward rounding tolerance (in physical pixels) when checking whether a
@@ -58,7 +55,7 @@ pub(super) fn gauge_behind_index(
             continue;
         };
         any_lowest = Some(any_lowest.map_or(index, |lowest: usize| lowest.max(index)));
-        if contrast == Contrast::Adaptive {
+        if contrast.is_adaptive() {
             adaptive_lowest =
                 Some(adaptive_lowest.map_or(index, |lowest: usize| lowest.max(index)));
         }
@@ -227,65 +224,6 @@ pub fn tint(
     }
     panes.tints.retain(|key, _| seen.contains(key));
     told
-}
-
-/// Measures what lies behind each compositor-drawn [`Contrast::Adaptive`] glass
-/// panel on `output`, updating `polarities` so panel ink and interactive
-/// overlays track their backdrop.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "samples compositor panel backdrops against scene elements and updates panel polarities"
-)]
-pub fn measure_panels(
-    renderer: &mut Renderer,
-    (output, target): (&Output, &Target),
-    drawn_panels: &[Panel],
-    clear: [f32; 4],
-    panes: &mut Panes,
-    elements: &[OutputElement],
-    (look, animations): (&Look, Animations),
-    polarities: &mut PanelPolarities,
-    now: Instant,
-) {
-    if renderer.device_lost() {
-        return;
-    }
-    let Some(size) = output.current_mode().map(|mode| mode.size) else {
-        return;
-    };
-    let whole = Rectangle::from_size(output.current_transform().transform_size(size));
-    let output_name = output.name();
-    let mut seen = Vec::new();
-    for panel in drawn_panels {
-        if panel.glass.contrast != Contrast::Adaptive {
-            continue;
-        }
-        let id = panel.id;
-        polarities.touch(&output_name, id, now);
-        let Some(index) = elements.iter().position(|element| element.id == id) else {
-            continue;
-        };
-        let Some(area) = elements[index]
-            .area()
-            .and_then(|rect| rect.intersection(whole))
-        else {
-            continue;
-        };
-        seen.push(id);
-        if let Some(gauge) = ensure_gauge(
-            &mut panes.panel_gauges,
-            renderer,
-            id,
-            area,
-            (Measure::Light, target, "measure behind a glass panel"),
-        ) && let Some([light, ..]) = gauge.measure(renderer, &elements[index + 1..], clear, now)
-        {
-            polarities.update(&output_name, id, light, look, animations, now);
-        }
-    }
-    polarities.tick(look, animations, now);
-    polarities.prune(&output_name, now);
-    panes.panel_gauges.retain(|key, _| seen.contains(key));
 }
 
 fn uniform_element_fill(
