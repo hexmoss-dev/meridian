@@ -127,21 +127,44 @@ pub fn activate(vt: u32) -> io::Result<()> {
 }
 
 /// Brings `vt` to the front once a compositor has taken it and it is
-/// `ready`, or once `gone` says it never will be taken. What was in front
-/// stays on the displays until then: switching to a terminal still in text
-/// mode would show the console in between.
+/// `ready`, or returns without switching when `gone` says the session ended.
+/// What was in front stays on the displays until then: switching to a
+/// terminal still in text mode would show the console in between.
 ///
 /// # Errors
 /// When the terminal cannot be switched to.
-pub fn hand_over(vt: u32, ready: Instant, mut gone: impl FnMut() -> bool) -> io::Result<()> {
-    let deadline = Instant::now() + TAKING;
-    while Instant::now() < deadline && !gone() {
-        if Instant::now() >= ready && taken(vt) {
+pub fn hand_over(vt: u32, ready: Instant, gone: impl FnMut() -> bool) -> io::Result<()> {
+    hand_over_with(
+        ready,
+        Instant::now() + TAKING,
+        gone,
+        || taken(vt),
+        || thread::sleep(Duration::from_millis(20)),
+        || activate(vt),
+    )
+}
+
+fn hand_over_with(
+    ready: Instant,
+    deadline: Instant,
+    mut gone: impl FnMut() -> bool,
+    mut is_taken: impl FnMut() -> bool,
+    mut pause: impl FnMut(),
+    switch_to: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    while Instant::now() < deadline {
+        if gone() {
+            return Ok(());
+        }
+        if Instant::now() >= ready && is_taken() {
             break;
         }
-        thread::sleep(Duration::from_millis(20));
+        pause();
     }
-    activate(vt)
+    if gone() {
+        return Ok(());
+    }
+    switch_to()
 }
 
 /// Shuts `stream` down once another terminal than `vt` is in front while
