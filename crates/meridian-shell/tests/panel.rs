@@ -333,11 +333,12 @@ impl Panel {
     }
 
     fn on_card(image: &Image, x: i32, y: i32) -> bool {
-        image
-            .pixel(x, y)
+        let pixel = image.pixel(x, y);
+        pixel
             .iter()
             .zip(CARD)
             .all(|(&shown, card)| shown.abs_diff(card) <= 8)
+            && pixel[2] >= pixel[0].saturating_add(5)
     }
 
     fn card_top(&self, x: i32) -> Option<i32> {
