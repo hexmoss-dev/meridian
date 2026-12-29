@@ -202,6 +202,9 @@ impl State {
         for output in &self.shell.outputs {
             crate::render::wallpaper::clear_frosted(output);
         }
+        for surface in &self.shell.canvases {
+            crate::canvas::clear_shaped_corners(surface);
+        }
         self.backend.clear_glass_backdrops();
         self.backend.let_go_of_all_kept();
     }

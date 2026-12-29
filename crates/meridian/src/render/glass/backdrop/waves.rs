@@ -19,9 +19,10 @@ use crate::{
     render::{
         OutputElement,
         glass::{
+            DeferredCanvas,
             bake::{PaneSlots, backdrop_fourcc, emit_cluster_members, glaze_cluster},
             clipped_extent,
-            cluster::{Cluster, effective_whole, shift_clusters},
+            cluster::{Cluster, effective_whole, shift_clusters, shift_clusters_splice},
             panes::{
                 AtlasGlazed, BackdropView, Panes, aligned_capture_area, blur_at_least,
                 wallpaper_view,
@@ -75,6 +76,53 @@ enum WaveOutcome {
     Atlas,
 }
 
+fn canvas_span(canvas: &DeferredCanvas, elements: &[OutputElement]) -> Option<(usize, usize)> {
+    let ceiling = elements.iter().position(|el| el.id == canvas.ceiling)?;
+    let end = elements[ceiling + 1..]
+        .iter()
+        .position(|el| el.id == canvas.content_floor || el.id == canvas.floor)
+        .map_or(elements.len(), |offset| ceiling + 1 + offset);
+    Some((ceiling, end))
+}
+
+fn has_cluster_in_span(clusters: &VecDeque<Cluster>, ceiling: usize, end: usize) -> bool {
+    clusters.iter().any(|cluster| {
+        cluster
+            .members
+            .iter()
+            .any(|member| member.found.index > ceiling && member.found.index < end)
+    })
+}
+
+fn flush_ready_corners(
+    renderer: &mut Renderer,
+    elements: &mut Vec<OutputElement>,
+    deferred: &mut Vec<DeferredCanvas>,
+    first: &mut VecDeque<Cluster>,
+    second: &mut VecDeque<Cluster>,
+) {
+    let mut index = 0;
+    while index < deferred.len() {
+        let Some((ceiling, end)) = canvas_span(&deferred[index], elements) else {
+            deferred.swap_remove(index);
+            continue;
+        };
+        if has_cluster_in_span(first, ceiling, end) || has_cluster_in_span(second, ceiling, end) {
+            index += 1;
+            continue;
+        }
+        let canvas = deferred.swap_remove(index);
+        if let Some(splice) = crate::canvas::shape_corners(&canvas.surface, renderer, elements) {
+            shift_clusters_splice(first, splice);
+            shift_clusters_splice(second, splice);
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the renderer, wave target context, clear color, visible source, panes, scene elements, clusters, and deferred corner canvases"
+)]
 pub(in crate::render::glass) fn glaze_waves(
     renderer: &mut Renderer,
     (target, output_whole, now, wallpaper): (
@@ -88,9 +136,18 @@ pub(in crate::render::glass) fn glaze_waves(
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
     clusters: Vec<Cluster>,
+    mut deferred_canvases: Vec<DeferredCanvas>,
 ) {
+    let mut empty = VecDeque::new();
     if clusters.len() < MIN_ATLAS_REGIONS && panes.atlas_surfaces.is_empty() {
         let mut queue = VecDeque::from(clusters);
+        flush_ready_corners(
+            renderer,
+            elements,
+            &mut deferred_canvases,
+            &mut queue,
+            &mut empty,
+        );
         while let Some(cluster) = queue.pop_front() {
             let spliced = glaze_cluster(
                 renderer,
@@ -104,6 +161,13 @@ pub(in crate::render::glass) fn glaze_waves(
             if !spliced.is_empty() {
                 shift_clusters(&mut queue, &spliced);
             }
+            flush_ready_corners(
+                renderer,
+                elements,
+                &mut deferred_canvases,
+                &mut queue,
+                &mut empty,
+            );
         }
         panes.refresh_atlas_usage(now);
         return;
@@ -117,8 +181,15 @@ pub(in crate::render::glass) fn glaze_waves(
         visible_source,
     };
     let mut remaining = VecDeque::from(clusters);
+    flush_ready_corners(
+        renderer,
+        elements,
+        &mut deferred_canvases,
+        &mut remaining,
+        &mut empty,
+    );
     while !remaining.is_empty() {
-        let (wave, deferred) = peel_ready_wave(remaining, elements);
+        let (wave, deferred) = peel_ready_wave(remaining, elements, &deferred_canvases);
         remaining = deferred;
         let mut protected = collect_deferred_atlases(panes, &remaining);
         let (mut outcomes, dirty) =
@@ -140,6 +211,13 @@ pub(in crate::render::glass) fn glaze_waves(
             wave,
             outcomes,
             &mut remaining,
+        );
+        flush_ready_corners(
+            renderer,
+            elements,
+            &mut deferred_canvases,
+            &mut remaining,
+            &mut empty,
         );
     }
     panes.refresh_atlas_usage(now);
@@ -173,15 +251,45 @@ fn cluster_reads_cluster(later: &Cluster, earlier: &Cluster, elements: &[OutputE
     })
 }
 
+fn cluster_reads_deferred_canvas(
+    later: &Cluster,
+    earlier: &Cluster,
+    spans: &[(usize, usize, Rectangle<i32, Physical>)],
+) -> bool {
+    let (Some(later_needed), Some(later_behind)) = (later.needed, cluster_behind_index(later))
+    else {
+        return false;
+    };
+    let later_end = later.members.first().and_then(|m| m.found.behind_end);
+    spans.iter().any(|&(ceiling, end, area)| {
+        later_behind <= ceiling
+            && later_end.is_none_or(|e| e > ceiling)
+            && later_needed.overlaps(area)
+            && earlier
+                .members
+                .iter()
+                .any(|m| m.found.index > ceiling && m.found.index < end)
+    })
+}
+
 fn peel_ready_wave(
     remaining: VecDeque<Cluster>,
     elements: &[OutputElement],
+    deferred_canvases: &[DeferredCanvas],
 ) -> (Vec<Cluster>, VecDeque<Cluster>) {
     let items: Vec<Cluster> = remaining.into_iter().collect();
+    let spans: Vec<_> = deferred_canvases
+        .iter()
+        .filter_map(|canvas| {
+            let (ceiling, end) = canvas_span(canvas, elements)?;
+            Some((ceiling, end, canvas.area))
+        })
+        .collect();
     let mut blocked = vec![false; items.len()];
     for later_idx in 1..items.len() {
         blocked[later_idx] = (0..later_idx).any(|earlier_idx| {
             cluster_reads_cluster(&items[later_idx], &items[earlier_idx], elements)
+                || cluster_reads_deferred_canvas(&items[later_idx], &items[earlier_idx], &spans)
         });
     }
     let mut wave = Vec::new();

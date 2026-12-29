@@ -98,7 +98,7 @@ pub(super) type Bounds = (i32, i32, i32, i32);
 #[derive(Default)]
 pub(super) struct Framing {
     pub(super) model: Model,
-    pub(super) made_for: Option<(Frame, (u32, u32))>,
+    pub(super) made_for: Option<(Frame, (u32, u32), u32)>,
 }
 
 struct SubmittedFrame {
@@ -442,23 +442,44 @@ impl OwnCanvas {
             shape,
             stretch: Scale::from(1.0),
             display: false,
+            defer_glass_corners: true,
         };
         let mut elements = {
             let resources = drawing.resources.borrow();
             canvas::elements(model, &resources, renderer, spot, painting)
         };
+        let defer_corners = model.has_pending_corners();
         let window = shape.map_or(Rectangle::from_size(size), |(rect, _)| rect.to_i32_round());
-        self.frost(&mut elements, &model.glass, renderer, window, spot.scale.x);
+        self.frost(
+            &mut elements,
+            &model.glass,
+            renderer,
+            window,
+            spot.scale.x,
+            defer_corners,
+        );
+        let glass_under = self.glass(&elements, &model.glass, spot.scale, defer_corners);
+        if !glass_under.is_empty() {
+            if let Some(floor_idx) = elements
+                .iter()
+                .position(|element| element.id == model.floor)
+            {
+                elements.splice(floor_idx..floor_idx, glass_under);
+            } else {
+                elements.extend(glass_under);
+            }
+        }
+        canvas::shape_corners(model, renderer, &mut elements);
         if let Some(rim) = frame.and_then(|frame| self.inner_rim(frame, shape, spot.scale)) {
             elements.insert(0, rim);
         }
-        elements.extend(self.glass(&elements, &model.glass, spot.scale));
         if let Some(frame) = frame {
             let painting = Painting {
                 shape: None,
+                defer_glass_corners: false,
                 ..painting
             };
-            elements.extend(self.shadow(frame, model.tree.size(), renderer, spot, painting));
+            elements.extend(self.shadow(frame, model.tree.size(), scale, renderer, spot, painting));
         }
         elements
     }
@@ -527,6 +548,7 @@ impl OwnCanvas {
             shape: None,
             stretch: Scale::from(1.0),
             display: false,
+            defer_glass_corners: false,
         };
         let elements = {
             let resources = drawing.resources.borrow();
@@ -597,22 +619,33 @@ fn frame_shape(
     (rect, Radii::all(f64::from(frame.radius) * scale.x))
 }
 
-pub(super) fn framed(frame: Frame, (width, height): (u32, u32)) -> Vec<Edit> {
+pub(super) fn framed(frame: Frame, (width, height): (u32, u32), scale: u32) -> Vec<Edit> {
     let id = |id: u32| NodeId(NonZeroU32::new(id).expect("a frame's ids start at 1"));
-    let room = frame.room as f32;
+    let scale_f = f64::from(scale.max(1)) / 120.0;
+    let px = (1.0 / scale_f) as f32;
+    let room_px = (f64::from(frame.room) * scale_f).round();
+    let phys = |side: u32| ((u64::from(side) * u64::from(scale.max(1)) + 60) / 120) as f64;
     let rect = Rect {
-        x: room,
-        y: room,
-        width: (width as f32 - 2.0 * room).max(0.0),
-        height: (height as f32 - 2.0 * room).max(0.0),
+        x: (room_px / scale_f) as f32,
+        y: (room_px / scale_f) as f32,
+        width: ((phys(width) - 2.0 * room_px) / scale_f).max(0.0) as f32,
+        height: ((phys(height) - 2.0 * room_px) / scale_f).max(0.0) as f32,
     };
+    let tucked = px.min(rect.width * 0.25).min(rect.height * 0.25);
+    let inner_rect = Rect {
+        x: rect.x + tucked,
+        y: rect.y + tucked,
+        width: (rect.width - 2.0 * tucked).max(0.0),
+        height: (rect.height - 2.0 * tucked).max(0.0),
+    };
+    let inner_radius = (frame.radius - tucked).max(0.0);
     let cast = |spread: f32, blur: f32, alpha: f32| {
         NodeData::Shadow(Shadow {
-            rect,
-            radii: [frame.radius; 4],
+            rect: inner_rect,
+            radii: [inner_radius; 4],
             offset: At::default(),
             blur,
-            spread,
+            spread: spread + tucked,
             color: [0.0, 0.0, 0.0, alpha],
             inset: false,
         })
@@ -623,22 +656,24 @@ pub(super) fn framed(frame: Frame, (width, height): (u32, u32)) -> Vec<Edit> {
         .layers
         .map(|layer| cast(layer.spread, 2.0 * layer.deviation, layer.alpha));
     let outer_radius = if frame.radius > 0.0 {
-        frame.radius + 1.0
+        frame.radius + px
     } else {
         0.0
     };
+    // The 1-physical-px outer hairline tucks 1 physical pixel under the window
+    // edge so rounded corners do not lose contrast across the anti-aliased seam.
     let outline = NodeData::Rectangle(Filled {
         rect: Rect {
-            x: room - 1.0,
-            y: room - 1.0,
-            width: rect.width + 2.0,
-            height: rect.height + 2.0,
+            x: rect.x - px,
+            y: rect.y - px,
+            width: rect.width + 2.0 * px,
+            height: rect.height + 2.0 * px,
         },
         radii: [outer_radius; 4],
         color: [0.0; 4],
         bottom: None,
         border: Some(Border {
-            width: 1.0,
+            width: px + tucked,
             color: [0.0, 0.0, 0.0, shadow.outline],
         }),
     });

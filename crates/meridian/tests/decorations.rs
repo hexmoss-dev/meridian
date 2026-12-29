@@ -885,3 +885,191 @@ fn inner_rim_does_not_leak_into_intra_window_glass_backdrop() {
     );
     drop(painted);
 }
+
+fn glass_canvas_edits(
+    root_rgba: [f32; 4],
+    glass_rect: (f32, f32),
+    fill_rgba: [f32; 4],
+    behind_window: bool,
+) -> Vec<meridian_canvas::Edit> {
+    use meridian_canvas::{Contrast, Edit, Glass, Group, NodeData, NodeId, Rect, Rectangle};
+    use std::num::NonZeroU32;
+
+    let id = |n: u32| NodeId(NonZeroU32::new(n).expect("non-zero node id"));
+    let rect = |w, h| Rect {
+        x: 0.0,
+        y: 0.0,
+        width: w,
+        height: h,
+    };
+    vec![
+        Edit::Size {
+            width: 200,
+            height: 180,
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: NodeData::Rectangle(Rectangle {
+                rect: rect(200.0, 180.0),
+                radii: [0.0; 4],
+                color: root_rgba,
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Node {
+            id: id(3),
+            node: NodeData::Glass(Glass {
+                rect: rect(glass_rect.0, glass_rect.1),
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: if behind_window { 4 } else { 3 },
+                fade: 0.0,
+                at_edge: [true; 4],
+                behind_window,
+            }),
+        },
+        Edit::Node {
+            id: id(4),
+            node: NodeData::Rectangle(Rectangle {
+                rect: rect(glass_rect.0, glass_rect.1),
+                radii: [0.0; 4],
+                color: fill_rgba,
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2), id(3), id(4)],
+        },
+        Edit::Root(Some(id(1))),
+    ]
+}
+
+fn max_corner_diff(a: &Image, ax: i32, ay: i32, b: &Image, bx: i32, by: i32, scale: i32) -> u8 {
+    let mut best = 0_u8;
+    for dy in (-4 * scale)..(36 * scale) {
+        for dx in (-4 * scale)..(36 * scale) {
+            let pa = a.pixel(ax * scale + dx, ay * scale + dy);
+            let pb = b.pixel(bx * scale + dx, by * scale + dy);
+            let diff = pa[0]
+                .abs_diff(pb[0])
+                .max(pa[1].abs_diff(pb[1]))
+                .max(pa[2].abs_diff(pb[2]));
+            best = best.max(diff);
+        }
+    }
+    best
+}
+
+fn check_glass_canvas_corners(scale: i32, dark: bool, neutral_border: bool) {
+    use support::canvas::Painted;
+
+    let session = Session::configured(|config| {
+        config.output_size = Some(meridian::geometry::Size::from((760 * scale, 320 * scale)));
+        config.desktop.glass = true;
+        config.desktop.behaviour.cascade_windows = false;
+        config.desktop.look.dark = dark;
+        config.desktop.look.wallpaper.primary = if dark {
+            [0.12, 0.13, 0.15, 1.0]
+        } else {
+            [0.92, 0.93, 0.96, 1.0]
+        };
+        config.desktop.look.border = neutral_border.then_some(WindowBorder {
+            width: 1,
+            colors: None,
+        });
+    });
+    if scale > 1 {
+        let ask = Ask {
+            scale: Some(f64::from(scale)),
+            ..Ask::default()
+        };
+        displays::configure(session.connect(), "HEADLESS-1", &ask, false);
+    }
+
+    let (solid_rgb, base_rgb): (u32, [f32; 3]) = if dark {
+        (0x20_2226, [32.0 / 255.0, 34.0 / 255.0, 38.0 / 255.0])
+    } else {
+        (0xeb_ecf4, [235.0 / 255.0, 236.0 / 255.0, 244.0 / 255.0])
+    };
+    let root_rgba = if dark {
+        [23.0 / 255.0, 24.0 / 255.0, 26.0 / 255.0, 1.0]
+    } else {
+        [246.0 / 255.0, 247.0 / 255.0, 250.0 / 255.0, 1.0]
+    };
+
+    let (_solid_client, solid_win) = session.open_window(
+        Solid::new("solid-ref", solid_rgb)
+            .decorations(Decorations::Client)
+            .size(200, 180),
+    );
+    session.move_window(solid_win.id, 40, 40);
+
+    let mut sidebar_win = Painted::window(session.connect(), "canvas-sidebar", 0);
+    sidebar_win.edit(&glass_canvas_edits(
+        root_rgba,
+        (120.0, 180.0),
+        [base_rgb[0], base_rgb[1], base_rgb[2], 0.84],
+        true,
+    ));
+    let sidebar_id = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "canvas-sidebar")
+        .expect("canvas-sidebar")
+        .id;
+    session.move_window(sidebar_id, 280, 40);
+
+    let mut header_win = Painted::window(session.connect(), "canvas-header", 0);
+    header_win.edit(&glass_canvas_edits(
+        [base_rgb[0], base_rgb[1], base_rgb[2], 1.0],
+        (200.0, 50.0),
+        [base_rgb[0], base_rgb[1], base_rgb[2], 0.64],
+        false,
+    ));
+    let header_id = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "canvas-header")
+        .expect("canvas-header")
+        .id;
+    session.move_window(header_id, 520, 40);
+
+    session.focus(solid_win.id);
+    session.settle();
+    let solid_shot = session.screenshot();
+
+    session.focus(sidebar_id);
+    session.settle();
+    let sidebar_shot = session.screenshot();
+
+    session.focus(header_id);
+    session.settle();
+    let header_shot = session.screenshot();
+
+    let sidebar_diff = max_corner_diff(&solid_shot, 40, 40, &sidebar_shot, 280, 40, scale);
+    let header_diff = max_corner_diff(&solid_shot, 40, 40, &header_shot, 520, 40, scale);
+    assert!(
+        sidebar_diff <= 3 && header_diff <= 3,
+        "scale={scale} dark={dark} border={neutral_border}: sidebar_diff={sidebar_diff} header_diff={header_diff}"
+    );
+    drop((sidebar_win, header_win));
+}
+
+#[test]
+fn glass_sidebar_canvas_corner_matches_single_surface_corner() {
+    for scale in [1, 2] {
+        for dark in [false, true] {
+            for neutral_border in [false, true] {
+                check_glass_canvas_corners(scale, dark, neutral_border);
+            }
+        }
+    }
+}

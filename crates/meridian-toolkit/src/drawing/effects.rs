@@ -34,6 +34,7 @@ impl OwnCanvas {
         renderer: &mut Renderer,
         window: Rectangle<i32, Physical>,
         scale: f64,
+        defer_corners: bool,
     ) {
         let clarity = self.drawing.look.borrow().clarity;
         let refraction = derived_refraction(clarity);
@@ -99,7 +100,7 @@ impl OwnCanvas {
                 rimmed: pane.contrast != meridian_renderer::glass::Contrast::None
                     || pane.frost == 0,
                 lens: pane.frost == 0,
-                clip: pane.clip,
+                clip: (!defer_corners).then_some(pane.clip).flatten(),
                 normalize_alpha: false,
                 behind: None,
             }
@@ -121,6 +122,7 @@ impl OwnCanvas {
         elements: &[meridian_renderer::OutputElement],
         panes: &[canvas::GlassPane],
         scale: Scale<f64>,
+        defer_corners: bool,
     ) -> Vec<meridian_renderer::OutputElement> {
         let drawing = &*self.drawing;
         let blurs = drawing
@@ -152,9 +154,17 @@ impl OwnCanvas {
         let mut under =
             |pane: &canvas::GlassPane, clip: Option<Rectangle<i32, Physical>>, color: [f32; 4]| {
                 let id = *bases.entry(pane.id).or_default();
-                let rect = pane.shape.rect.to_f64();
-                let [top_left, top_right, bottom_right, bottom_left] =
-                    pane.shape.radii.map(|radius| f64::from(radius.max(0)));
+                let (rect, [top_left, top_right, bottom_right, bottom_left]) = if defer_corners {
+                    (
+                        pane.placed.rect.to_logical(scale),
+                        pane.placed.radii.map(|radius| (radius / scale.x).max(0.0)),
+                    )
+                } else {
+                    (
+                        pane.shape.rect.to_f64(),
+                        pane.shape.radii.map(|radius| f64::from(radius.max(0))),
+                    )
+                };
                 let mut element = RoundedRect::new(
                     id,
                     rect,
@@ -215,18 +225,19 @@ impl OwnCanvas {
         &self,
         frame: Frame,
         size: (u32, u32),
+        scale: u32,
         renderer: &mut Renderer,
         spot: Spot,
         painting: Painting<'_>,
     ) -> Vec<meridian_renderer::OutputElement> {
         let framing = &mut *self.framing.borrow_mut();
-        if framing.made_for != Some((frame, size)) {
+        if framing.made_for != Some((frame, size, scale)) {
             let mut bytes = Vec::new();
-            for edit in framed(frame, size) {
+            for edit in framed(frame, size, scale) {
                 edit.write_within_limits(&mut bytes);
             }
             framing.model.apply(&bytes, painting.now, Pace::default());
-            framing.made_for = Some((frame, size));
+            framing.made_for = Some((frame, size, scale));
         }
         let resources = self.drawing.resources.borrow();
         canvas::elements(&mut framing.model, &resources, renderer, spot, painting)

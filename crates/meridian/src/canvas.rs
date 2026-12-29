@@ -499,6 +499,53 @@ pub fn floor_ids(surface: &WlSurface) -> Option<(crate::scene::Id, crate::scene:
     })
 }
 
+/// Marker ids and bounding box of a canvas that deferred rounded window corners
+/// past glass resolution for this frame.
+pub fn pending_corners_info(
+    surface: &WlSurface,
+) -> Option<(
+    crate::scene::Id,
+    crate::scene::Id,
+    crate::scene::Id,
+    Rectangle<i32, crate::geometry::Physical>,
+)> {
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| {
+            let area = canvas.model.pending_corners_area()?;
+            Some((
+                canvas.model.ceiling,
+                canvas.model.content_floor,
+                canvas.model.floor,
+                area,
+            ))
+        })
+        .flatten()
+    })
+}
+
+/// Finishes any deferred rounded window corners for `surface`'s canvas once
+/// its glass panes have been resolved into `elements`.
+pub fn shape_corners(
+    surface: &WlSurface,
+    renderer: &mut Renderer,
+    elements: &mut Vec<OutputElement>,
+) -> Option<crate::render::canvas::CornerSplice> {
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| {
+            crate::render::canvas::shape_corners(&mut canvas.model, renderer, elements)
+        })
+        .flatten()
+    })
+}
+
+/// Drops cached rounded window corner layers on `surface`'s canvas across all
+/// sights so retained glass backdrop textures are released immediately.
+pub fn clear_shaped_corners(surface: &WlSurface) {
+    with_states(surface, |states| {
+        with_canvas(states, |canvas| canvas.model.clear_shaped_corners());
+    });
+}
+
 /// Whether a surface's pending commit gives its canvas content, edits, or
 /// takes it away, the canvas destroyed; none when it does neither. A canvas
 /// counts as content from the first commit of edits on, as a buffer does,

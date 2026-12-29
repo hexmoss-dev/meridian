@@ -607,6 +607,7 @@ impl Gpu {
                 shape: None,
                 stretch: Scale::from(1.0),
                 display: false,
+                defer_glass_corners: false,
             },
         );
         if shell.desktop.glass {

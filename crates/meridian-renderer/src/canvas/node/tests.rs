@@ -53,6 +53,7 @@ fn drawn(shadow: &Shadow) -> Vec<u8> {
         shape: None,
         stretch: Scale::from(1.0),
         display: false,
+        defer_glass_corners: false,
     };
     let element = cast(scene::Id::new(), shadow, whole, spot, painting).expect("a shadow");
     let texture = gpu::texture(&mut gpu.renderer, "test", SIZE).expect("a texture");

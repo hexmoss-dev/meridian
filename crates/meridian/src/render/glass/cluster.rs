@@ -679,6 +679,41 @@ pub(super) fn shift_clusters(clusters: &mut VecDeque<Cluster>, spliced: &[(usize
     }
 }
 
+fn shift_member_splice(member: &mut Prepared, start: usize, old_end: usize, delta: isize) {
+    if member.found.index >= old_end {
+        member.found.index = member.found.index.saturating_add_signed(delta);
+    }
+    if member.found.behind >= old_end {
+        member.found.behind = member.found.behind.saturating_add_signed(delta);
+    } else if member.found.behind >= start {
+        member.found.behind = start;
+    }
+    let Some(end) = &mut member.found.behind_end else {
+        return;
+    };
+    if *end >= old_end {
+        *end = end.saturating_add_signed(delta);
+    } else if *end > start {
+        *end = start;
+    }
+}
+
+pub(super) fn shift_clusters_splice(
+    clusters: &mut VecDeque<Cluster>,
+    splice: crate::render::canvas::CornerSplice,
+) {
+    let old_end = splice.start + splice.old_len;
+    let delta = splice.delta();
+    if delta == 0 && splice.old_len == 0 {
+        return;
+    }
+    for cluster in clusters.iter_mut() {
+        for member in &mut cluster.members {
+            shift_member_splice(member, splice.start, old_end, delta);
+        }
+    }
+}
+
 fn spatial_behind(
     elements: &[OutputElement],
     glass_extents: &[(usize, Rectangle<i32, Physical>)],
