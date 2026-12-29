@@ -634,8 +634,10 @@ pub(super) fn shadow_room<M>(node: &Node<M>) -> Room {
         return Room::default();
     };
     let shadow = target.look.box_shadow.filter(|shadow| !shadow.inset);
+    // Reserve 2 logical px (1 logical px outer hairline + fractional-scale
+    // edge-rounding headroom) when shadows are off.
     let rim = if target.look.surface_rim.is_some() {
-        1.0
+        2.0
     } else {
         0.0
     };

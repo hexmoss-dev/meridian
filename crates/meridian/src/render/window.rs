@@ -231,6 +231,7 @@ impl Painter<'_> {
             );
             if !covered {
                 self.border(window, &framing);
+                self.outer_rim(window, &framing);
                 self.shadow(window, &framing);
             }
             if let Some(floor) = floor {
@@ -239,8 +240,30 @@ impl Painter<'_> {
         }
     }
 
+    fn chrome_frame(&self, window: &Window, framing: &Framing) -> Rectangle<f64, Logical> {
+        let in_place = !framing.unstretched && window_posing(self.place, framing).in_place();
+        if !in_place {
+            return framing.pose.frame;
+        }
+        let Some(asked) = window
+            .asked_content()
+            .and_then(|asked| framing.content.intersection(asked.to_f64()))
+        else {
+            return framing.pose.frame;
+        };
+        let asked_frame = Rectangle::new(
+            Point::from((asked.loc.x, asked.loc.y - framing.titlebar)),
+            Size::from((asked.size.w, asked.size.h + framing.titlebar)),
+        );
+        framing
+            .pose
+            .frame
+            .intersection(asked_frame)
+            .unwrap_or(framing.pose.frame)
+    }
+
     fn inner_rim(&mut self, window: &Window, framing: &Framing) {
-        if self.look.border.is_some() {
+        if self.look.border.is_none_or(WindowBorder::is_custom) {
             return;
         }
         let alpha = framing.pose.alpha * framing.pose.round as f32;
@@ -252,27 +275,60 @@ impl Painter<'_> {
         let inactive = meridian_style::WindowRim::of(false, self.look.dark);
         let top = inactive.top + (active.top - inactive.top) * in_use;
         let bottom = inactive.bottom + (active.bottom - inactive.bottom) * in_use;
-        let frame = framing.pose.frame;
+        let frame = self.chrome_frame(window, framing);
         let area = Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size);
         let radii = Radii::all(framing.radius());
-        self.shape(
+        self.shape_in(
             RoundedRect::new(window.ids.inner_rim, area, [top; 4], radii, alpha)
                 .shaded_to([bottom; 4])
                 .hollowed([1.0; 4]),
+            frame,
+        );
+    }
+
+    fn outer_rim(&mut self, window: &Window, framing: &Framing) {
+        if self.look.border.is_none_or(WindowBorder::is_custom) {
+            return;
+        }
+        let alpha = framing.pose.alpha * framing.pose.round as f32;
+        if alpha <= 0.0 {
+            return;
+        }
+        let in_use = window.in_use.value(self.now) as f32;
+        let active = meridian_style::WindowShadow::of(true, self.look.dark).outline;
+        let inactive = meridian_style::WindowShadow::of(false, self.look.dark).outline;
+        let strength = inactive + (active - inactive) * in_use;
+        if strength <= 0.0 {
+            return;
+        }
+        let frame = self.chrome_frame(window, framing);
+        let area = Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size);
+        let radii = Radii::all(framing.radius());
+        let factor = self.place.scale.x.min(self.place.scale.y).max(f64::EPSILON);
+        let tucked = (1.0 / factor)
+            .min(frame.size.w * 0.25)
+            .min(frame.size.h * 0.25);
+        self.shape_in(
+            RoundedRect::new(
+                window.ids.outer_rim,
+                area,
+                [0.0, 0.0, 0.0, strength],
+                radii,
+                alpha,
+            )
+            .outlined_hairline(1.0, tucked),
+            frame,
         );
     }
 
     fn border(&mut self, window: &Window, framing: &Framing) {
-        let Some(border) = self.look.border else {
+        let Some(border) = self.look.border.filter(|border| border.is_custom()) else {
             return;
         };
         let width = f64::from(border.width) * framing.decor;
-        let frame = framing.pose.frame;
-        let area = Rectangle::new(
-            frame.loc - self.place.origin.to_f64() - Point::from((width, width)),
-            frame.size + Size::from((2.0 * width, 2.0 * width)),
-        );
-        let radii = Radii::all(framing.radius() + width);
+        let frame = self.chrome_frame(window, framing);
+        let area = Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size);
+        let radii = Radii::all(framing.radius());
         // Its inside runs a pixel under the window's edge: met edge to edge,
         // what lies behind would show between their smoothed curves.
         let tucked = 1.0 / self.place.scale.x;
@@ -291,10 +347,11 @@ impl Painter<'_> {
             if share <= 0.0 {
                 continue;
             }
-            self.shape(
+            self.shape_in(
                 RoundedRect::new(id, area, gradient.start, radii, alpha * share)
                     .shaded_along(gradient.end, gradient.angle)
-                    .hollowed([width + tucked; 4]),
+                    .outlined(width, tucked),
+                frame,
             );
         }
     }
@@ -320,18 +377,22 @@ impl Painter<'_> {
         if !covered && window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none() {
             self.inner_rim(window, &framing);
         }
-        self.shape(RoundedRect::new(
-            window.ids.blackout,
-            Rectangle::new(pose.frame.loc - self.place.origin.to_f64(), pose.frame.size),
-            BLACK,
-            Radii::all(framing.radius()),
-            pose.alpha,
-        ));
+        self.shape_in(
+            RoundedRect::new(
+                window.ids.blackout,
+                Rectangle::new(pose.frame.loc - self.place.origin.to_f64(), pose.frame.size),
+                BLACK,
+                Radii::all(framing.radius()),
+                pose.alpha,
+            ),
+            pose.frame,
+        );
         if pose.alpha >= 1.0 && self.rounded.is_none() {
             self.covered_frames.push((pose.frame, framing.radius()));
         }
         if !covered && window.gets_shadow() && pose.round > 0.0 {
             self.border(window, &framing);
+            self.outer_rim(window, &framing);
             self.shadow(window, &framing);
         }
     }
@@ -339,6 +400,7 @@ impl Painter<'_> {
     fn shadow(&mut self, window: &Window, framing: &Framing) {
         let alpha = framing.pose.alpha * framing.pose.round as f32;
         let in_use = window.in_use.value(self.now) as f32;
+        let frame = self.chrome_frame(window, framing);
         let looks = [(true, in_use), (false, 1.0 - in_use)];
         for (active, share) in looks.into_iter().filter(|&(_, share)| share > 0.0) {
             let pieces = self.assets.shadows.elements(
@@ -346,10 +408,9 @@ impl Painter<'_> {
                 &window.ids.shadow[usize::from(active)],
                 Cast::Window {
                     active,
-                    dark: self.look.dark,
                     radius: framing.corners,
                 },
-                framing.pose.frame,
+                frame,
                 framing.decor,
                 (self.place.origin, self.place.scale),
                 alpha * share,
@@ -361,14 +422,17 @@ impl Painter<'_> {
     }
 
     fn dim(&mut self, window: &Window, framing: &Framing, dimmed: f32) {
-        let frame = framing.pose.frame;
-        self.shape(RoundedRect::new(
-            window.ids.dim,
-            Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size),
-            [0.0, 0.0, 0.0, DIM],
-            Radii::all(framing.radius()),
-            framing.pose.alpha * dimmed,
-        ));
+        let frame = self.chrome_frame(window, framing);
+        self.shape_in(
+            RoundedRect::new(
+                window.ids.dim,
+                Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size),
+                [0.0, 0.0, 0.0, DIM],
+                Radii::all(framing.radius()),
+                framing.pose.alpha * dimmed,
+            ),
+            frame,
+        );
     }
 
     fn surfaces(
@@ -552,6 +616,7 @@ impl Painter<'_> {
         let stretch = (area.size.w / bar.w, area.size.h / bar.h);
         let posed = !framing.unstretched && frame != window.frame().to_f64();
         let typesetter = self.typesetter;
+        let titlebar_start = self.elements.len();
         let (paint, title) = window.titlebar.draw_cached(self.look, &drawn, typesetter);
         if let Some(drawn_title) = title {
             // Stretched only when posed, so that a title as it is is placed
@@ -605,6 +670,13 @@ impl Painter<'_> {
             glyphs,
             framing.pose.alpha,
         ));
+        let chrome = self.chrome_frame(window, framing);
+        if chrome != frame {
+            let clip = edges(self.place.physical_rect(chrome));
+            for element in &mut self.elements[titlebar_start..] {
+                element.clip_to(clip);
+            }
+        }
     }
 
     fn titlebar_buttons(

@@ -47,11 +47,9 @@ impl Screen {
                 .enumerate()
                 .filter(|(index, element)| {
                     self.fits_overlay(device, element, whole)
-                        && !elements[..*index].iter().any(|above| {
-                            above
-                                .area()
-                                .is_some_and(|area| area.overlaps(element.geometry))
-                        })
+                        && !elements[..*index]
+                            .iter()
+                            .any(|above| element_overlaps_overlay(above, element.geometry))
                 })
                 .map(|(_, element)| (element.id, element.geometry))
                 .collect()
@@ -172,6 +170,16 @@ impl Screen {
             held,
         })
     }
+}
+
+fn element_overlaps_overlay(above: &OutputElement, target: Rectangle<i32, Physical>) -> bool {
+    let Some(area) = above.area() else {
+        return false;
+    };
+    if !area.overlaps(target) {
+        return false;
+    }
+    !above.hole.is_some_and(|hole| hole.contains_rect(target))
 }
 
 fn overlay_takes(plane: &Plane, format: Format, fixed_bt601: bool, held: &ClientBuffer) -> bool {

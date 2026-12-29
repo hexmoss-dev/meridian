@@ -3,22 +3,10 @@ use crate::{backend::gpu::Gpu, renderer::programs::MAX_REACH};
 
 const FOCUSED: Cast = Cast::Window {
     active: true,
-    dark: false,
     radius: CORNER_RADIUS,
 };
 const UNFOCUSED: Cast = Cast::Window {
     active: false,
-    dark: false,
-    radius: CORNER_RADIUS,
-};
-const FOCUSED_DARK: Cast = Cast::Window {
-    active: true,
-    dark: true,
-    radius: CORNER_RADIUS,
-};
-const UNFOCUSED_DARK: Cast = Cast::Window {
-    active: false,
-    dark: true,
     radius: CORNER_RADIUS,
 };
 const CARD: Cast = Cast::Card { radius: 28 };
@@ -78,16 +66,83 @@ fn a_focused_window_casts_the_deeper_shadow() {
 }
 
 #[test]
-fn dark_scheme_window_shadow_has_stronger_outer_outline_than_light() {
-    let outline_px =
-        |shadow: &(Baked, i32, Vec<u8>)| at(shadow, shadow.1 / 2, shadow.1 - shadow.0.margin);
-    let dark_active = outline_px(&baked(FOCUSED_DARK, 1));
-    let dark_inactive = outline_px(&baked(UNFOCUSED_DARK, 1));
-    let light_active = outline_px(&baked(FOCUSED, 1));
-    assert!(
-        dark_active > dark_inactive && dark_inactive > light_active,
-        "dark_active={dark_active} dark_inactive={dark_inactive} light_active={light_active}"
+fn narrow_frame_keeps_edge_slice_ids_stable() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let shadows = Shadows::default();
+    let ids: SliceIds = std::array::from_fn(|_| Id::new());
+    let wide = shadows.elements(
+        &mut gpu.renderer,
+        &ids,
+        FOCUSED,
+        Rectangle::new((40.0, 40.0).into(), (300.0, 220.0).into()),
+        1.0,
+        (Point::default(), Scale::from(1.0)),
+        1.0,
     );
+    let narrow = shadows.elements(
+        &mut gpu.renderer,
+        &ids,
+        FOCUSED,
+        Rectangle::new((40.0, 40.0).into(), (20.0, 220.0).into()),
+        1.0,
+        (Point::default(), Scale::from(1.0)),
+        1.0,
+    );
+    assert_eq!(wide.len(), 8);
+    assert_eq!(narrow.len(), 6);
+    assert!(!narrow.iter().any(|el| el.id == ids[4] || el.id == ids[5]));
+    assert!(narrow.iter().any(|el| el.id == ids[6]));
+    assert!(narrow.iter().any(|el| el.id == ids[7]));
+}
+
+#[test]
+fn window_shadow_edge_slices_meet_rounded_frame_edges_flush() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let shadows = Shadows::default();
+    let ids: SliceIds = std::array::from_fn(|_| Id::new());
+    for (scale, frame) in [
+        (
+            1.0,
+            Rectangle::new((100.2, 100.2).into(), (300.0, 220.0).into()),
+        ),
+        (
+            1.0,
+            Rectangle::new((100.6, 100.6).into(), (300.0, 220.0).into()),
+        ),
+        (
+            1.25,
+            Rectangle::new((101.0, 101.0).into(), (301.0, 221.0).into()),
+        ),
+        (
+            1.5,
+            Rectangle::new((101.0, 101.0).into(), (801.0, 501.0).into()),
+        ),
+    ] {
+        let output_scale = Scale::from(scale);
+        let snapped = super::super::edges(frame.to_physical(output_scale));
+        let elements = shadows.elements(
+            &mut gpu.renderer,
+            &ids,
+            FOCUSED,
+            frame,
+            1.0,
+            (Point::default(), output_scale),
+            1.0,
+        );
+        let by_id = |id: Id| {
+            elements
+                .iter()
+                .find(|el| el.id == id)
+                .expect("edge slice present")
+                .geometry
+        };
+        // Top, bottom, left, right straight-edge slices meet snapped frame edges
+        // flush without stretching into the frame.
+        assert_eq!(by_id(ids[4]).loc.y + by_id(ids[4]).size.h, snapped.loc.y);
+        assert_eq!(by_id(ids[5]).loc.y, snapped.loc.y + snapped.size.h);
+        assert_eq!(by_id(ids[6]).loc.x + by_id(ids[6]).size.w, snapped.loc.x);
+        assert_eq!(by_id(ids[7]).loc.x, snapped.loc.x + snapped.size.w);
+    }
 }
 
 #[test]
@@ -153,7 +208,7 @@ fn a_shadow_is_baked_at_the_next_whole_scale_up() {
 fn slices_cover_everything_around_the_frame_once() {
     let baked = Baked::measure(&ACTIVE);
     let (width, height) = (300, 200);
-    let slices = baked.slices(width, height);
+    let slices: Vec<Slice> = baked.slices(width, height).into_iter().flatten().collect();
     assert_eq!(slices.len(), 8);
     let margin = baked.margin;
     for y in -margin..height + margin {
@@ -177,7 +232,7 @@ fn slices_cover_everything_around_the_frame_once() {
 #[test]
 fn a_frame_narrower_than_two_corners_has_no_edges_across() {
     let baked = Baked::measure(&ACTIVE);
-    let slices = baked.slices(20, 200);
+    let slices: Vec<Slice> = baked.slices(20, 200).into_iter().flatten().collect();
     assert_eq!(slices.len(), 6);
 }
 
@@ -197,7 +252,6 @@ fn a_wide_continuous_corner_is_not_shrunk_by_the_baked_frame() {
                 alpha: 0.0,
             },
         ],
-        outline: 0.0,
         radius: 40,
         drop: 0.0,
         tucked: 0.0,

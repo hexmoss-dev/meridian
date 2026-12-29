@@ -465,7 +465,6 @@ pub fn picture(
         area: None,
     };
     let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
-    painter.defer_glass_corners = true;
     painter.window(window, pose, f32::from(u8::from(blocked)));
     let elements = painter.finished();
     let size: Size<i32, Physical> = (size.w, size.h).into();

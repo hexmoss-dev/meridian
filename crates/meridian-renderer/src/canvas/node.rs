@@ -15,21 +15,85 @@ use super::{
 };
 use crate::{
     OutputElement,
-    geometry::{Buffer, Physical, Point, Rectangle},
+    geometry::{Buffer, Logical, Physical, Point, Rectangle},
     glass::{Contrast, Placed},
     gpu::programs::{blocks, box_shadow},
     rounded::{RoundedRect, shaped, unit_space},
     scene::{Draw, Element, Id, Input, Sampled},
 };
 
-pub(super) fn pane(id: Id, glass: &Glass, placing: Placing, spot: Spot) -> Option<GlassPane> {
+fn placed_glass_bounds(
+    logical: Rectangle<f64, Logical>,
+    exact: Rectangle<f64, Physical>,
+    corners: crate::rounded::Radii,
+    spot: Spot,
+    snap_frosted: bool,
+) -> (Rectangle<f64, Physical>, [f64; 4]) {
+    if !snap_frosted {
+        let radii = corners.scaled(spot.scale.x);
+        return (
+            exact,
+            [
+                radii.top_left,
+                radii.top_right,
+                radii.bottom_right,
+                radii.bottom_left,
+            ],
+        );
+    }
+    // Align frosted glass panes to the same integer physical bounds as
+    // sibling fills and rims so fractional display scales never drift.
+    let factor = spot.scale.x.min(spot.scale.y);
+    let snapped = rectangle_logical(logical, spot);
+    let dst = snapped.to_physical_precise_round(spot.scale);
+    let logical_half = snapped.size.w.min(snapped.size.h) / 2.0;
+    let physical_half = f64::from(dst.size.w.min(dst.size.h)) / 2.0;
+    let scale_radius = |r: f64| {
+        if r > 0.0 && logical_half > 0.0 && r >= logical_half - 0.01 {
+            physical_half
+        } else {
+            r * factor
+        }
+    };
+    (
+        dst.to_f64(),
+        [
+            scale_radius(corners.top_left),
+            scale_radius(corners.top_right),
+            scale_radius(corners.bottom_right),
+            scale_radius(corners.bottom_left),
+        ],
+    )
+}
+
+const fn canvas_contrast(contrast: CanvasContrast) -> Contrast {
+    match contrast {
+        CanvasContrast::None => Contrast::None,
+        CanvasContrast::Dark => Contrast::Dark,
+        CanvasContrast::Light => Contrast::Light,
+        CanvasContrast::Adaptive => Contrast::Adaptive,
+        CanvasContrast::Clear => Contrast::Clear,
+        CanvasContrast::AdaptiveDark => Contrast::AdaptiveDark,
+    }
+}
+
+pub(super) fn pane(
+    id: Id,
+    glass: &Glass,
+    placing: Placing,
+    spot: Spot,
+    snap: bool,
+) -> Option<GlassPane> {
     let logical = placing.rect(glass.rect);
-    let rect = spot.exact(logical);
-    if rect.size.w <= 0.0 || rect.size.h <= 0.0 || glass.opacity <= 0.0 {
+    let exact = spot.exact(logical);
+    if exact.size.w <= 0.0 || exact.size.h <= 0.0 || glass.opacity <= 0.0 {
         return None;
     }
     let corners = placing.radii(glass.radii);
-    let radii = corners.scaled(spot.scale.x);
+    let (rect, radii) = placed_glass_bounds(logical, exact, corners, spot, glass.frost > 0 && snap);
+    if rect.size.w <= 0.0 || rect.size.h <= 0.0 {
+        return None;
+    }
     Some(GlassPane {
         id,
         shape: crate::glass::Shape {
@@ -45,25 +109,13 @@ pub(super) fn pane(id: Id, glass: &Glass, placing: Placing, spot: Spot) -> Optio
         },
         placed: Placed {
             rect,
-            radii: [
-                radii.top_left,
-                radii.top_right,
-                radii.bottom_right,
-                radii.bottom_left,
-            ],
+            radii,
             opacity: glass.opacity,
             fade: f64::from(glass.fade) * placing.scale.1 * spot.scale.y,
             scale: placing.scale.0.min(placing.scale.1) * spot.scale.x,
             at_edge: glass.at_edge,
         },
-        contrast: match glass.contrast {
-            CanvasContrast::None => Contrast::None,
-            CanvasContrast::Dark => Contrast::Dark,
-            CanvasContrast::Light => Contrast::Light,
-            CanvasContrast::Adaptive => Contrast::Adaptive,
-            CanvasContrast::Clear => Contrast::Clear,
-            CanvasContrast::AdaptiveDark => Contrast::AdaptiveDark,
-        },
+        contrast: canvas_contrast(glass.contrast),
         frost: u32::from(glass.frost),
         behind_window: glass.behind_window,
         clip: None,
@@ -210,29 +262,18 @@ pub(super) fn rim(
     let logical = rectangle_logical(area, spot);
     let color = premultiplied(rim.color, painting);
     let bottom = premultiplied(bottom, painting);
+    let width = placing.scale.0.min(placing.scale.1);
     if rim.outer {
         let factor = spot.scale.x.min(spot.scale.y).max(f64::EPSILON);
         let px = 1.0 / factor;
         let tucked = px.min(logical.size.w * 0.25).min(logical.size.h * 0.25);
-        let outset = Rectangle::new(
-            Point::from((logical.loc.x - px, logical.loc.y - px)),
-            (logical.size.w + 2.0 * px, logical.size.h + 2.0 * px).into(),
-        );
-        let grow = |r: f64| if r > 0.0 { r + px } else { 0.0 };
-        let outer_radii = crate::rounded::Radii {
-            top_left: grow(radii.top_left),
-            top_right: grow(radii.top_right),
-            bottom_right: grow(radii.bottom_right),
-            bottom_left: grow(radii.bottom_left),
-        };
         return Some(
-            RoundedRect::new(id, outset, color, outer_radii, 1.0)
+            RoundedRect::new(id, logical, color, radii, 1.0)
                 .shaded_to(bottom)
-                .hollowed([px + tucked; 4])
+                .outlined_hairline(width, tucked)
                 .element(spot.scale),
         );
     }
-    let width = placing.scale.0.min(placing.scale.1);
     Some(
         RoundedRect::new(id, logical, color, radii, 1.0)
             .shaded_to(bottom)

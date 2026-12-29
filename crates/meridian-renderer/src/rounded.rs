@@ -635,6 +635,16 @@ pub fn uniform_rounded_fill(draw: &Draw<Texture>) -> Option<([f32; 4], bool)> {
     Some((color, is_square))
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Hollow {
+    Inset([f64; 4]),
+    Outline {
+        width: f64,
+        tucked: f64,
+        adapt_diagonal: bool,
+    },
+}
+
 /// A rectangle of one color, with rounded corners.
 #[derive(Debug, Clone)]
 pub struct RoundedRect {
@@ -645,7 +655,7 @@ pub struct RoundedRect {
     angle: f64,
     radii: Radii,
     alpha: f32,
-    hollow: Option<[f64; 4]>,
+    hollow: Option<Hollow>,
 }
 
 impl RoundedRect {
@@ -701,16 +711,41 @@ impl RoundedRect {
     #[must_use]
     pub fn hollowed(self, inset: [f64; 4]) -> Self {
         Self {
-            hollow: Some(inset),
+            hollow: Some(Hollow::Inset(inset)),
             ..self
         }
     }
 
-    /// Where it is on an output at `scale`, the area being relative to the
-    /// output.
-    pub fn element(&self, scale: Scale<f64>) -> OutputElement {
-        let dst = self.area.to_physical_precise_round(scale);
-        let factor = scale.x.min(scale.y);
+    /// Draws an outer band `width` logical pixels past this shape's edge and
+    /// `tucked` logical pixels inside it, sharing the shape's own distance
+    /// field for constant normal thickness around rounded corners.
+    #[must_use]
+    pub fn outlined(self, width: f64, tucked: f64) -> Self {
+        Self {
+            hollow: Some(Hollow::Outline {
+                width,
+                tucked,
+                adapt_diagonal: false,
+            }),
+            ..self
+        }
+    }
+
+    /// As [`Self::outlined`], raising narrow diagonal strokes to the pixel's
+    /// normal projection so 1 px hairlines stay continuous at 45 degrees.
+    #[must_use]
+    pub fn outlined_hairline(self, width: f64, tucked: f64) -> Self {
+        Self {
+            hollow: Some(Hollow::Outline {
+                width,
+                tucked,
+                adapt_diagonal: true,
+            }),
+            ..self
+        }
+    }
+
+    fn scaled_radii(&self, dst: Rectangle<i32, Physical>, factor: f64) -> Radii {
         let logical_half = self.area.size.w.min(self.area.size.h) / 2.0;
         let physical_half = f64::from(dst.size.w.min(dst.size.h)) / 2.0;
         let scale_radius = |r: f64| {
@@ -720,36 +755,33 @@ impl RoundedRect {
                 r * factor
             }
         };
-        let radii = Radii {
+        Radii {
             top_left: scale_radius(self.radii.top_left),
             top_right: scale_radius(self.radii.top_right),
             bottom_right: scale_radius(self.radii.bottom_right),
             bottom_left: scale_radius(self.radii.bottom_left),
-        };
-        let uniform = self
-            .bottom
-            .is_none_or(|bottom| bottom.map(f32::to_bits) == self.color.map(f32::to_bits));
-        let opaque = self.hollow.is_none()
-            && self.alpha >= 1.0
-            && self.color[3] >= 1.0
-            && self.bottom.is_none_or(|bottom| bottom[3] >= 1.0);
-        if self.hollow.is_none() && radii.is_square() && uniform {
-            let mut element = Element::new(self.id, dst, Draw::Solid(self.color));
-            element.alpha = self.alpha;
-            if opaque {
-                element.opaque = vec![dst];
-            }
-            return element;
         }
-        let inset = self.hollow.unwrap_or_default().map(|by| by * factor);
-        // Moved in all round, it is as much less round; moved along, as
-        // round.
-        let inner = Radii {
-            top_left: (radii.top_left - inset[0].min(inset[1]).max(0.0)).max(0.0),
-            top_right: (radii.top_right - inset[2].min(inset[1]).max(0.0)).max(0.0),
-            bottom_right: (radii.bottom_right - inset[2].min(inset[3]).max(0.0)).max(0.0),
-            bottom_left: (radii.bottom_left - inset[0].min(inset[3]).max(0.0)).max(0.0),
+    }
+
+    fn outline_element(
+        &self,
+        card_dst: Rectangle<i32, Physical>,
+        card_radii: Radii,
+        factor: f64,
+        (width, tucked, adapt_diagonal): (f64, f64, bool),
+    ) -> OutputElement {
+        let width_px = (width * factor).max(0.0);
+        let tucked_px = (tucked * factor).max(0.0);
+        let outer_reach = if adapt_diagonal {
+            width_px.max(std::f64::consts::SQRT_2)
+        } else {
+            width_px
         };
+        let pad = (outer_reach + 0.5 * (std::f64::consts::SQRT_2 - 1.0)).ceil() as i32;
+        let dst = Rectangle::new(
+            (card_dst.loc.x - pad, card_dst.loc.y - pad).into(),
+            (card_dst.size.w + 2 * pad, card_dst.size.h + 2 * pad).into(),
+        );
         let params = rounded_rect::Params {
             color: self.color,
             bottom: self.bottom.unwrap_or(self.color),
@@ -758,11 +790,102 @@ impl RoundedRect {
                 [across as f32, down as f32]
             },
             shape_size: [dst.size.w as f32, dst.size.h as f32],
+            radii: card_radii.params(),
+            hollow: 2.0,
+            inset: [pad as f32; 4],
+            inner_radii: [
+                width_px as f32,
+                tucked_px as f32,
+                f32::from(u8::from(adapt_diagonal)),
+                0.0,
+            ],
+        };
+        let mut element = Element::new(
+            self.id,
+            dst,
+            Draw::effect(&rounded_rect::SHADER, &params, unit_space()),
+        );
+        element.alpha = self.alpha;
+        let round = card_radii.largest();
+        let hole_margin = (f64::from(pad) + tucked_px + round + 1.0).ceil() as i32;
+        let (hole_w, hole_h) = (dst.size.w - 2 * hole_margin, dst.size.h - 2 * hole_margin);
+        element.hole = (hole_w > 0 && hole_h > 0).then(|| {
+            Rectangle::new(
+                (dst.loc.x + hole_margin, dst.loc.y + hole_margin).into(),
+                (hole_w, hole_h).into(),
+            )
+        });
+        element
+    }
+
+    /// Where it is on an output at `scale`, the area being relative to the
+    /// output.
+    pub fn element(&self, scale: Scale<f64>) -> OutputElement {
+        let dst = self.area.to_physical_precise_round(scale);
+        self.element_in(dst, scale)
+    }
+
+    fn is_uniform_fill(&self) -> bool {
+        self.bottom
+            .is_none_or(|bottom| bottom.map(f32::to_bits) == self.color.map(f32::to_bits))
+    }
+
+    fn is_opaque_fill(&self) -> bool {
+        self.hollow.is_none()
+            && self.alpha >= 1.0
+            && self.color[3] >= 1.0
+            && self.bottom.is_none_or(|bottom| bottom[3] >= 1.0)
+    }
+
+    fn rounded_rect_params(
+        &self,
+        dst: Rectangle<i32, Physical>,
+        radii: Radii,
+        inset: [f64; 4],
+        inner: Radii,
+    ) -> rounded_rect::Params {
+        let (down, across) = self.angle.to_radians().sin_cos();
+        rounded_rect::Params {
+            color: self.color,
+            bottom: self.bottom.unwrap_or(self.color),
+            direction: [across as f32, down as f32],
+            shape_size: [dst.size.w as f32, dst.size.h as f32],
             radii: radii.params(),
             hollow: f32::from(u8::from(self.hollow.is_some())),
             inset: inset.map(|by| by as f32),
             inner_radii: inner.params(),
+        }
+    }
+
+    /// As [`Self::element`], placing the shape on the pre-snapped physical
+    /// rectangle `dst` while scaling radii and stroke insets by `scale`.
+    pub fn element_in(&self, dst: Rectangle<i32, Physical>, scale: Scale<f64>) -> OutputElement {
+        let factor = scale.x.min(scale.y);
+        let radii = self.scaled_radii(dst, factor);
+        if let Some(Hollow::Outline {
+            width,
+            tucked,
+            adapt_diagonal,
+        }) = self.hollow
+        {
+            return self.outline_element(dst, radii, factor, (width, tucked, adapt_diagonal));
+        }
+        let opaque = self.is_opaque_fill();
+        if self.hollow.is_none() && radii.is_square() && self.is_uniform_fill() {
+            let mut element = Element::new(self.id, dst, Draw::Solid(self.color));
+            element.alpha = self.alpha;
+            if opaque {
+                element.opaque = vec![dst];
+            }
+            return element;
+        }
+        let inset_logical = match self.hollow {
+            Some(Hollow::Inset(inset)) => inset,
+            _ => [0.0; 4],
         };
+        let inset = inset_logical.map(|by| by * factor);
+        let inner = inset_radii(radii, inset);
+        let params = self.rounded_rect_params(dst, radii, inset, inner);
         let mut element = Element::new(
             self.id,
             dst,
@@ -773,27 +896,38 @@ impl RoundedRect {
             element.opaque = uncut_region(dst.to_f64(), radii, [0.0; 4]);
         }
         if self.hollow.is_some() {
-            // Clear of the inner corners, and of the pixel either side of
-            // the inner edge that is blended.
-            let round = [
-                inner.top_left,
-                inner.top_right,
-                inner.bottom_right,
-                inner.bottom_left,
-            ]
-            .into_iter()
-            .fold(0.0, f64::max);
-            let [left, top, right, bottom] = inset.map(|by| (by + round + 1.0).ceil() as i32);
-            let (width, height) = (dst.size.w - left - right, dst.size.h - top - bottom);
-            element.hole = (width > 0 && height > 0).then(|| {
-                Rectangle::new(
-                    (dst.loc.x + left, dst.loc.y + top).into(),
-                    (width, height).into(),
-                )
-            });
+            element.hole = inset_hole(dst, inset, inner);
         }
         element
     }
+}
+
+// Moved in all round, it is as much less round; moved along, as round.
+fn inset_radii(radii: Radii, inset: [f64; 4]) -> Radii {
+    Radii {
+        top_left: (radii.top_left - inset[0].min(inset[1]).max(0.0)).max(0.0),
+        top_right: (radii.top_right - inset[2].min(inset[1]).max(0.0)).max(0.0),
+        bottom_right: (radii.bottom_right - inset[2].min(inset[3]).max(0.0)).max(0.0),
+        bottom_left: (radii.bottom_left - inset[0].min(inset[3]).max(0.0)).max(0.0),
+    }
+}
+
+// Clear of the inner corners, and of the pixel either side of the inner edge
+// that is blended.
+fn inset_hole(
+    dst: Rectangle<i32, Physical>,
+    inset: [f64; 4],
+    inner: Radii,
+) -> Option<Rectangle<i32, Physical>> {
+    let round = inner.largest();
+    let [left, top, right, bottom] = inset.map(|by| (by + round + 1.0).ceil() as i32);
+    let (width, height) = (dst.size.w - left - right, dst.size.h - top - bottom);
+    (width > 0 && height > 0).then(|| {
+        Rectangle::new(
+            (dst.loc.x + left, dst.loc.y + top).into(),
+            (width, height).into(),
+        )
+    })
 }
 
 /// Coordinates from 0 to 1 across what is drawn, for a shape drawn from

@@ -348,6 +348,12 @@ impl<'a> Painter<'a> {
         self.elements.push(rect.element(self.place.scale));
     }
 
+    fn shape_in(&mut self, mut rect: RoundedRect, frame: Rectangle<f64, Logical>) {
+        rect.recolor(|color| self.target.color(color));
+        let dst = edges(self.place.physical_rect(frame));
+        self.elements.push(rect.element_in(dst, self.place.scale));
+    }
+
     fn picture(&mut self, mut element: OutputElement) {
         if let Draw::Texture(sampled) = element.draw {
             element.draw = shaped(sampled, element.geometry, None, self.target.sdr);
