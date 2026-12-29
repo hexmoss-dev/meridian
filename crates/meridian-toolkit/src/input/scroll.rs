@@ -7,7 +7,7 @@ use meridian_motion::Spring;
 
 use super::{
     DECELERATION, Frame, Held, Press, RECENT, TURNING, along,
-    hit::{find, find_mut, id_of, node_of, scrollable_on, scrolled, scroller_matching},
+    hit::{find, find_mut, id_of, node_of, scrollable, scrollable_on, scrolled, scroller_matching},
     latest_span,
 };
 use crate::{
@@ -71,13 +71,20 @@ pub(super) fn wheel<M>(
     let id = if across || dx.abs() > dy.abs() {
         scrollable_on(root, at, Axis::Across)?
     } else {
-        scrollable_on(root, at, Axis::Down).or_else(|| scrollable_on(root, at, Axis::Across))?
+        let top = scrollable(root, at)?;
+        match scrolled(root, top).map(|s| s.axis) {
+            Some(Axis::Across) => {
+                scroller_matching(root, top, &|_, s| s.axis == Axis::Down && s.most > 0.0)
+                    .map_or(top, |(down, _)| down)
+            }
+            _ => top,
+        }
     };
     let shown = shown_of(root, id);
     let scrolled = scrolled(root, id)?;
     scrolled.bar.until = Some(now + BAR_REST);
     // A wheel turning only up and down scrolls what scrolls across, too.
-    let by = if scrolled.axis == Axis::Across && dx != 0.0 {
+    let by = if scrolled.axis == Axis::Across && dx.abs() >= dy.abs() {
         dx
     } else {
         dy

@@ -314,7 +314,7 @@ impl<M: Clone + 'static> TabBar<M> {
         // Room on either side takes carried drops too so no dead gap sits between tabs.
         let room = Insets::new(0.0, TABS_SPACING / 2.0, 0.0, TABS_SPACING / 2.0);
         let Some(moving) = &self.moving else {
-            let mut view = interactive_tab_pill(tab, Insets::all(CAPSULE_ROOM))
+            let mut view = pill(tab, Insets::all(CAPSULE_ROOM))
                 .margin(room)
                 .animate(Spring::SWIFT);
             view.key = Some(tab_key);
@@ -428,7 +428,7 @@ impl<M: Clone + 'static> TabBar<M> {
                 tab = tab.detaches(detach(at));
             }
         }
-        let capsule = interactive_tab_pill(tab, Insets::all(CAPSULE_ROOM)).margin(room);
+        let capsule = pill(tab, Insets::all(CAPSULE_ROOM)).margin(room);
         let over = Rc::clone(&moving.over);
         let mut view: View<M> = crate::overlay![capsule]
             .on_drop(move |drop| {
@@ -535,15 +535,7 @@ fn solid_tab_pill<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View
         look.fill = Some(style.sidebar.background.into());
         look.foreground = Some(style.sidebar.foreground.into());
         look.border = Some((1.0, style.sidebar.rim.into()));
-        if style.shadows_enabled {
-            look.box_shadow = Some(controls::cast(style.shadows.bar));
-        }
-    })
-}
-
-fn interactive_tab_pill<M>(content: impl IntoView<M>, room: impl Into<Insets>) -> View<M> {
-    pill(content, room).styled(|look, style| {
-        look.held_lens = crate::lens::HeldLens::tab_capsule(style);
+        look.box_shadow = None;
     })
 }
 

@@ -9,7 +9,7 @@ use meridian_canvas::{
     Shadow,
 };
 use meridian_motion::Spring;
-use meridian_style::{Style, Tier};
+use meridian_style::Style;
 
 use crate::{
     controls,
@@ -100,23 +100,6 @@ impl HeldLens {
             0.05,
             Some(chosen as u64),
         )
-    }
-
-    pub(crate) fn tab_capsule(style: &Style) -> Option<Self> {
-        if !style.app_glass() {
-            return None;
-        }
-        let bar_glass = style.app_glass_surface(Tier::Bar);
-        let lens_token = style.lens();
-        Some(Self {
-            glass: Glass::for_tier(style, Tier::Bar),
-            fill: bar_glass.fill,
-            shadow: controls::cast(lens_token.depth),
-            lift_scale: (1.03, 1.03),
-            max_stretch_x: 0.08,
-            max_squeeze_y: 0.03,
-            flight_key: None,
-        })
     }
 }
 
