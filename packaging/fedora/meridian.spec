@@ -10,7 +10,7 @@
 %global rustflags_debuginfo 1
 
 Name:           meridian
-Version:        0.10.0
+Version:        0.10.1
 Release:        1%{?dist}
 Summary:        Wayland desktop environment and compositor
 
@@ -701,6 +701,11 @@ done
 %{_datadir}/spiral/item-menu/meridian-wallpaper.desktop
 
 %changelog
+* Tue Dec 29 2026 sachesi <xsachesi@pm.me> - 0.10.1-1
+- Prepare session terminals in meridian-dm before pam_open_session and restore terminal ownership after pam_close_session so user logins succeed under enforcing SELinux policies
+- Skip switching to a session virtual terminal in meridian-dm when the started session exits before taking over
+- Accept OpenH264 2.6 and 2.7 in meridian-media, reject ABI-incompatible 2.3 through 2.5 libraries so software encoding falls back to libvpx VP9, and require openh264 0.9.10
+
 * Tue Dec 29 2026 sachesi <xsachesi@pm.me> - 0.10.0-1
 - Split glass materials into frosted containers and physical crystal controls with cool-graphite inks across the compositor, shell, and meridian-toolkit, honor Always Dark shell while glass is enabled, and draw a double-hairline rim on framed windows
 - Add the meridian-app-menu-v1 protocol, declarative global menu bar with window-action fallback in meridian-toolkit, and a global-menu panel applet in meridian-shell
