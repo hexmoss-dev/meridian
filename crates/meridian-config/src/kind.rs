@@ -5,6 +5,7 @@ use crate::{Error, Fault, Group, Key, Store, groups, table_of};
 /// The desktop's groups, by name.
 pub const GROUPS: &[Kind] = &[
     Kind::of::<groups::Appearance>(),
+    Kind::of::<groups::Connectivity>(),
     Kind::of::<groups::ControlCenter>(),
     Kind::of::<groups::DeviceSettings>(),
     Kind::of::<groups::Displays>(),

@@ -54,6 +54,61 @@ impl Group for Stream {
     const NAME: &'static str = "stream";
 }
 
+/// Encrypted peer discovery, file sharing, clipboard sync, and the
+/// Connectivity Shelf.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Keys)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Connectivity {
+    /// Starts the local network listener and peer discovery; off by default so
+    /// no port opens until turned on.
+    pub enabled: bool,
+    /// Display name announced to nearby and paired devices; empty uses the
+    /// system host name.
+    pub device_name: String,
+    /// Destination directory for received files and folders; empty uses the
+    /// Meridian subfolder inside the user's Downloads folder.
+    pub receive_dir: String,
+    /// Includes PNG images when syncing clipboard contents with paired devices.
+    pub clipboard_images: bool,
+    /// Maximum clipboard payload size synced in MiB, from 1 to 64.
+    #[key(range = Self::CLIPBOARD_MAX_MIBS)]
+    pub clipboard_max_mib: u32,
+    /// Reveals the Connectivity Shelf when the pointer rests on the top-center
+    /// screen edge.
+    pub shelf_hover_edge: bool,
+    /// Automatically reveals the Connectivity Shelf when files, folders, or
+    /// links arrive.
+    pub shelf_auto_show: bool,
+    /// Milliseconds the pointer must rest on the top-center edge before the
+    /// Connectivity Shelf reveals, from 0 to 2000.
+    #[key(range = Self::SHELF_DWELL_MS)]
+    pub shelf_dwell_ms: u32,
+}
+
+impl Connectivity {
+    pub const CLIPBOARD_MAX_MIBS: std::ops::RangeInclusive<u32> = 1..=64;
+    pub const SHELF_DWELL_MS: std::ops::RangeInclusive<u32> = 0..=2000;
+}
+
+impl Default for Connectivity {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            device_name: String::new(),
+            receive_dir: String::new(),
+            clipboard_images: true,
+            clipboard_max_mib: 16,
+            shelf_hover_edge: true,
+            shelf_auto_show: true,
+            shelf_dwell_ms: 250,
+        }
+    }
+}
+
+impl Group for Connectivity {
+    const NAME: &'static str = "connectivity";
+}
+
 /// The dock, and the order of the icons in Show Apps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Keys)]
 #[serde(default, rename_all = "kebab-case")]

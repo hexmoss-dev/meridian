@@ -3397,10 +3397,14 @@ dependencies = [
 name = "meridian-paired"
 version = "0.10.1"
 dependencies = [
+ "hex",
  "meridian-dirs",
  "meridian-files",
+ "serde",
+ "subtle",
  "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
