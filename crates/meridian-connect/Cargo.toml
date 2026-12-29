@@ -1,0 +1,57 @@
+[package]
+name = "meridian-connect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Encrypted peer discovery, file sharing, and clipboard sync for Meridian"
+repository.workspace = true
+publish = false
+
+[lib]
+name = "meridian_connect"
+path = "src/lib.rs"
+
+[[bin]]
+name = "meridian-connect"
+path = "src/main.rs"
+
+[dependencies]
+async-channel.workspace = true
+async-io.workspace = true
+futures-util = { workspace = true, features = ["io", "std"] }
+getrandom.workspace = true
+hex.workspace = true
+meridian-config.workspace = true
+meridian-control.workspace = true
+meridian-desktop.workspace = true
+meridian-dirs.workspace = true
+meridian-files.workspace = true
+meridian-log.workspace = true
+meridian-loop.workspace = true
+meridian-malloc.workspace = true
+meridian-paired.workspace = true
+meridian-tailscale.workspace = true
+meridian-watchdog.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "system"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+snow.workspace = true
+spake2.workspace = true
+subtle.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["staging"] }
+zbus.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
