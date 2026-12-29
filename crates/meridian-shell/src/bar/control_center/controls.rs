@@ -290,6 +290,14 @@ pub(super) const CONTROLS: &[Control] = &[
         made: None,
     },
     Control {
+        id: Cow::Borrowed(super::connectivity::CONTROL_ID),
+        title: Cow::Borrowed(tr_noop!("connectivity-shelf-title")),
+        icon: Cow::Borrowed("network-mesh-symbolic"),
+        sizes: TILE_SIZES,
+        settings_page: Some("connectivity"),
+        made: None,
+    },
+    Control {
         id: Cow::Borrowed("hdr"),
         title: Cow::Borrowed(tr_noop!("hdr")),
         icon: Cow::Borrowed("display-hdr-symbolic"),
@@ -440,6 +448,7 @@ impl Bars {
             "bluetooth" => available.bluetooth && self.center.bluetooth.shows(),
             MOBILE_DATA => self.center.network.mobile_shows(),
             "stream" => self.stream_shows(),
+            super::connectivity::CONTROL_ID => true,
             "display" => self.display_shows(),
             "sound" => self.center.volume().is_some(),
             AUTO_BRIGHTNESS => self.center.light_sensor() && self.control_on(id).is_some(),
@@ -546,6 +555,7 @@ impl Bars {
             "bluetooth" => self.bluetooth_view(size),
             MOBILE_DATA => self.mobile_view(size),
             "stream" => self.stream_view(size),
+            super::connectivity::CONTROL_ID => self.connectivity_view(size),
             "hdr" => self.hdr_view(control, size),
             "display" => self.display_view(),
             "sound" => self.sound_view(),
@@ -702,7 +712,7 @@ pub(super) fn plain_tile(
 ) -> View<Message> {
     let pressed = Message::Center(Event::Pressed(id.to_owned()));
     if size == Size::Small {
-        return small_tile(tiles, icon, on, false)
+        return small_tile(tiles, icon, on, false, 1.0)
             .tooltip(title.to_owned())
             .on_press(pressed)
             .haptic(Haptic::Control);
@@ -711,7 +721,7 @@ pub(super) fn plain_tile(
         tiles,
         overlay![
             row![
-                round_icon(tiles, icon, on, false).align(Align::Start, Align::Center),
+                round_icon(tiles, icon, on, false, 1.0).align(Align::Start, Align::Center),
                 titled(title, subtitle),
             ]
             .spacing(TILE_SPACING)
@@ -726,9 +736,16 @@ pub(super) fn plain_tile(
     .haptic(Haptic::Control)
 }
 
-fn small_tile(tiles: Tiles, icon: &str, on: bool, waiting: bool) -> View<Message> {
+fn small_tile(
+    tiles: Tiles,
+    icon: &str,
+    on: bool,
+    waiting: bool,
+    icon_opacity: f32,
+) -> View<Message> {
     let small = overlay![
         symbol(icon, tiles.small_symbol)
+            .opacity(icon_opacity)
             .pulses(waiting)
             .align(Align::Center, Align::Center)
     ]
@@ -739,9 +756,16 @@ fn small_tile(tiles: Tiles, icon: &str, on: bool, waiting: bool) -> View<Message
         .into()
 }
 
-fn round_icon(tiles: Tiles, icon: &str, on: bool, waiting: bool) -> View<Message> {
+fn round_icon(
+    tiles: Tiles,
+    icon: &str,
+    on: bool,
+    waiting: bool,
+    icon_opacity: f32,
+) -> View<Message> {
     let round = overlay![
         symbol(icon, tiles.symbol)
+            .opacity(icon_opacity)
             .pulses(waiting)
             .align(Align::Center, Align::Center)
     ]
@@ -779,14 +803,25 @@ pub(super) fn switch_tile(
     switched: Message,
     opened: Message,
 ) -> View<Message> {
+    switch_tile_with_opacity(tiles, shown, 1.0, size, switched, opened)
+}
+
+pub(super) fn switch_tile_with_opacity(
+    tiles: Tiles,
+    shown: &Switchable,
+    icon_opacity: f32,
+    size: Size,
+    switched: Message,
+    opened: Message,
+) -> View<Message> {
     if size == Size::Small {
-        return small_tile(tiles, shown.icon, shown.on, shown.waiting)
+        return small_tile(tiles, shown.icon, shown.on, shown.waiting, icon_opacity)
             .tooltip(shown.title.clone())
             .on_press(switched)
             .haptic(Haptic::Control);
     }
     let inset = tiles.icon_inset();
-    let round = round_icon(tiles, shown.icon, shown.on, shown.waiting)
+    let round = round_icon(tiles, shown.icon, shown.on, shown.waiting, icon_opacity)
         .press_scale()
         .tooltip(shown.title.clone())
         .on_press(switched)

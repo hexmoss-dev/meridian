@@ -1,7 +1,8 @@
 //! Active file transfers reported over the session bus at
 //! `org.hexmoss.meridian.Transfers`, shown by the dock's Transfers applet.
 
-mod view;
+mod parse;
+pub(crate) mod view;
 
 use std::{
     cell::{Cell, RefCell},
@@ -17,6 +18,9 @@ use meridian_loop::bus::{self, Properties, Refusal, Return};
 use meridian_toolkit::{Paint, column, paint};
 use zbus::{MatchRule, MessageStream, message::Message};
 
+use self::parse::parse_transfer;
+#[cfg(test)]
+use self::parse::truncate_utf8;
 #[cfg(test)]
 use self::view::{
     BADGE_MIN, CARD_MAX_WIDTH, CARD_MIN_WIDTH, ICON_RATIO, RING_INSET, RING_STROKE_RATIO,
@@ -47,6 +51,17 @@ const MAX_JOBS_PER_SENDER: usize = 32;
 const MAX_TOTAL_JOBS: usize = 128;
 /// Caps progress-only redraw notifications to 20 Hz during rapid bursts.
 const PROGRESS_COALESCE: Duration = Duration::from_millis(50);
+/// Application ID managed internally by the shell's Connectivity bridge so
+/// external D-Bus reports never duplicate or leak finished items.
+const INTERNAL_MANAGED_APP_ID: &str = "org.hexmoss.meridian.Connect";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InternalAction {
+    Cancel,
+    Open,
+}
+
+type InternalHandler = Rc<dyn Fn(&str, InternalAction)>;
 
 const INTROSPECTION: &str = r#"<node><interface name="org.hexmoss.meridian.Transfers">
   <method name="Report">
@@ -209,6 +224,28 @@ impl Registry {
         self.entries.len() != before
     }
 
+    fn replace_sender(&mut self, sender: &str, mut next: Vec<Transfer>) -> ChangeKind {
+        let others = self
+            .entries
+            .iter()
+            .filter(|kept| kept.key.sender != sender)
+            .count();
+        let limit = MAX_JOBS_PER_SENDER.min(MAX_TOTAL_JOBS.saturating_sub(others));
+        next.truncate(limit);
+        let prev: Vec<&Transfer> = self
+            .entries
+            .iter()
+            .filter(|kept| kept.key.sender == sender)
+            .collect();
+        let change = sender_change(&prev, &next);
+        if change == ChangeKind::None {
+            return ChangeKind::None;
+        }
+        self.entries.retain(|kept| kept.key.sender != sender);
+        self.entries.extend(next);
+        change
+    }
+
     fn summary(&self) -> Summary {
         let mut active = 0usize;
         let mut paused_active = 0usize;
@@ -294,124 +331,6 @@ fn path_on_mounts(target: &Path, mounts: &[PathBuf]) -> bool {
         .any(|mount| !mount.as_os_str().is_empty() && target.starts_with(mount))
 }
 
-fn parse_progress(info: &Properties) -> Result<Option<f32>, Refusal> {
-    if !info.contains_key("progress") {
-        return Ok(None);
-    }
-    let value = bus::get::<f64>(info, "progress").ok_or_else(|| {
-        (
-            bus::error::INVALID_ARGS,
-            "progress must be a double".to_owned(),
-        )
-    })?;
-    if !value.is_finite() {
-        return Err((
-            bus::error::INVALID_ARGS,
-            "progress must be finite".to_owned(),
-        ));
-    }
-    Ok((value >= 0.0).then_some((value.clamp(0.0, 1.0)) as f32))
-}
-
-fn parse_state(info: &Properties) -> Result<TransferState, Refusal> {
-    if !info.contains_key("state") {
-        return Ok(TransferState::Running);
-    }
-    let raw = bus::get::<String>(info, "state").ok_or_else(|| {
-        (
-            bus::error::INVALID_ARGS,
-            "state must be a string".to_owned(),
-        )
-    })?;
-    TransferState::from_wire(&raw)
-        .ok_or_else(|| (bus::error::INVALID_ARGS, format!("unknown state {raw}")))
-}
-
-fn decode_target_path(raw: &str) -> Option<PathBuf> {
-    if raw.is_empty() || raw.len() > MAX_TARGET_BYTES {
-        return None;
-    }
-    if let Some(path) = meridian_desktop::exec::path_of_uri(raw) {
-        return path.is_absolute().then_some(path);
-    }
-    (raw.starts_with('/') && !raw.as_bytes().contains(&0)).then(|| PathBuf::from(raw))
-}
-
-fn parse_targets(info: &Properties) -> Result<Vec<PathBuf>, Refusal> {
-    if !info.contains_key("targets") {
-        return Ok(Vec::new());
-    }
-    let raw_targets = bus::get::<Vec<String>>(info, "targets").ok_or_else(|| {
-        (
-            bus::error::INVALID_ARGS,
-            "targets must be an array of strings".to_owned(),
-        )
-    })?;
-    let mut targets = Vec::new();
-    for raw in raw_targets {
-        if targets.len() >= MAX_TARGETS_PER_JOB {
-            break;
-        }
-        if let Some(path) = decode_target_path(&raw)
-            && !targets.contains(&path)
-        {
-            targets.push(path);
-        }
-    }
-    Ok(targets)
-}
-
-fn parse_transfer(sender: &str, id: String, info: &Properties) -> Result<Transfer, Refusal> {
-    if sender.is_empty() || id.is_empty() || id.len() > MAX_ID_BYTES {
-        return Err((
-            bus::error::INVALID_ARGS,
-            format!("transfer id must be 1..={MAX_ID_BYTES} bytes"),
-        ));
-    }
-    let title = bus::get::<String>(info, "title")
-        .map(|text| truncate_utf8(&text, MAX_TEXT_BYTES))
-        .filter(|text| !text.trim().is_empty())
-        .ok_or_else(|| (bus::error::INVALID_ARGS, "title is required".to_owned()))?;
-    let detail = bus::get::<String>(info, "detail")
-        .map(|text| truncate_utf8(&text, MAX_TEXT_BYTES))
-        .unwrap_or_default();
-    let progress = parse_progress(info)?;
-    let state = parse_state(info)?;
-    let pausable = bus::get::<bool>(info, "pausable").unwrap_or(false);
-    let cancellable = bus::get::<bool>(info, "cancellable").unwrap_or(true);
-    let can_open = bus::get::<bool>(info, "can-open").unwrap_or(false);
-    let app_id = bus::get::<String>(info, "app-id")
-        .map(|text| truncate_utf8(&text, MAX_APP_ID_BYTES))
-        .filter(|text| !text.trim().is_empty());
-    let targets = parse_targets(info)?;
-    Ok(Transfer {
-        key: TransferKey {
-            sender: sender.to_owned(),
-            id,
-        },
-        title,
-        detail,
-        progress,
-        state,
-        pausable,
-        cancellable,
-        can_open,
-        app_id,
-        targets,
-    })
-}
-
-fn truncate_utf8(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.to_owned();
-    }
-    let mut end = limit;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
-}
-
 type Changed = Rc<dyn Fn()>;
 
 #[derive(Default)]
@@ -488,8 +407,9 @@ pub struct Transfers {
     registry: RefCell<Registry>,
     notifier: Rc<Notifier>,
     dock_placed: Rc<Cell<bool>>,
-    _dock_config: config::Following,
-    actions: Actions,
+    _dock_config: Option<config::Following>,
+    actions: Option<Actions>,
+    internal_handlers: RefCell<Vec<(String, InternalHandler)>>,
     watching: RefCell<Option<meridian_loop::Task>>,
 }
 
@@ -506,8 +426,9 @@ impl Transfers {
             registry: RefCell::default(),
             notifier: Rc::default(),
             dock_placed,
-            _dock_config: dock_config,
-            actions: application.clone(),
+            _dock_config: Some(dock_config),
+            actions: Some(application.clone()),
+            internal_handlers: RefCell::default(),
             watching: RefCell::default(),
         });
         let weak = Rc::downgrade(&transfers);
@@ -523,6 +444,49 @@ impl Transfers {
         let watching = meridian_loop::Task::start(watch_disconnects(weak, connection));
         transfers.watching.replace(Some(watching));
         transfers
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detached() -> Rc<Self> {
+        Rc::new(Self {
+            registry: RefCell::default(),
+            notifier: Rc::default(),
+            dock_placed: Rc::new(Cell::new(true)),
+            _dock_config: None,
+            actions: None,
+            internal_handlers: RefCell::default(),
+            watching: RefCell::default(),
+        })
+    }
+
+    pub(crate) fn register_internal_handler(
+        &self,
+        sender: &str,
+        handler: impl Fn(&str, InternalAction) + 'static,
+    ) {
+        let mut handlers = self.internal_handlers.borrow_mut();
+        handlers.retain(|(existing, _)| existing != sender);
+        handlers.push((sender.to_owned(), Rc::new(handler)));
+    }
+
+    pub(crate) fn replace_internal(&self, sender: &str, entries: Vec<Transfer>) {
+        let change = self.registry.borrow_mut().replace_sender(sender, entries);
+        self.notifier.notify(change, PROGRESS_COALESCE);
+    }
+
+    fn dispatch_internal(&self, key: &TransferKey, action: InternalAction) -> bool {
+        let handler = self
+            .internal_handlers
+            .borrow()
+            .iter()
+            .find(|(sender, _)| sender == &key.sender)
+            .map(|(_, handler)| Rc::clone(handler));
+        if let Some(handler) = handler {
+            handler(&key.id, action);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn follow(&self, changed: impl Fn() + 'static) -> u64 {
@@ -559,23 +523,30 @@ impl Transfers {
     }
 
     pub fn pause(&self, key: &TransferKey) {
-        if self.registry.borrow().can_pause(key) {
-            self.actions
-                .signal_to(Some(&key.sender), PATH, INTERFACE, "Pause", &(&key.id,));
+        if self.registry.borrow().can_pause(key)
+            && let Some(actions) = &self.actions
+        {
+            actions.signal_to(Some(&key.sender), PATH, INTERFACE, "Pause", &(&key.id,));
         }
     }
 
     pub fn resume(&self, key: &TransferKey) {
-        if self.registry.borrow().can_resume(key) {
-            self.actions
-                .signal_to(Some(&key.sender), PATH, INTERFACE, "Resume", &(&key.id,));
+        if self.registry.borrow().can_resume(key)
+            && let Some(actions) = &self.actions
+        {
+            actions.signal_to(Some(&key.sender), PATH, INTERFACE, "Resume", &(&key.id,));
         }
     }
 
     pub fn cancel(&self, key: &TransferKey) {
-        if self.registry.borrow().can_cancel(key) {
-            self.actions
-                .signal_to(Some(&key.sender), PATH, INTERFACE, "Cancel", &(&key.id,));
+        if !self.registry.borrow().can_cancel(key) {
+            return;
+        }
+        if self.dispatch_internal(key, InternalAction::Cancel) {
+            return;
+        }
+        if let Some(actions) = &self.actions {
+            actions.signal_to(Some(&key.sender), PATH, INTERFACE, "Cancel", &(&key.id,));
         }
     }
 
@@ -586,8 +557,14 @@ impl Transfers {
             .entries
             .iter()
             .any(|entry| &entry.key == key && entry.can_open);
-        if allowed {
-            self.actions.signal_to(
+        if !allowed {
+            return;
+        }
+        if self.dispatch_internal(key, InternalAction::Open) {
+            return;
+        }
+        if let Some(actions) = &self.actions {
+            actions.signal_to(
                 Some(&key.sender),
                 PATH,
                 INTERFACE,
@@ -657,6 +634,9 @@ fn dispatch(
     match header.member().map(zbus::names::MemberName::as_str) {
         Some("Report") => {
             let (id, info) = bus::args::<(String, Properties)>(call)?;
+            if bus::get::<String>(&info, "app-id").as_deref() == Some(INTERNAL_MANAGED_APP_ID) {
+                return Ok((Reply::Shown(is_shown()), ChangeKind::None));
+            }
             let change = registry.report(sender, id, &info)?;
             Ok((Reply::Shown(is_shown()), change))
         }
@@ -706,6 +686,24 @@ async fn watch_disconnects(weak: Weak<Transfers>, connection: zbus::Connection) 
             transfers.sender_left(&name);
         }
     }
+}
+
+fn sender_change(previous: &[&Transfer], next: &[Transfer]) -> ChangeKind {
+    if previous.len() != next.len() {
+        return ChangeKind::Immediate;
+    }
+    let mut kind = ChangeKind::None;
+    for (before, after) in previous.iter().zip(next) {
+        if before.key != after.key {
+            return ChangeKind::Immediate;
+        }
+        match visible_change(before, after) {
+            ChangeKind::Immediate => return ChangeKind::Immediate,
+            ChangeKind::Progress => kind = ChangeKind::Progress,
+            ChangeKind::None => {}
+        }
+    }
+    kind
 }
 
 #[cfg(test)]

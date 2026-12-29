@@ -10,6 +10,7 @@
 mod airplane;
 mod battery;
 mod bluetooth;
+pub(crate) mod connectivity;
 pub(crate) mod controls;
 mod custom;
 pub(crate) mod editing;
@@ -75,6 +76,7 @@ pub(super) enum Page {
     Mobile,
     Bluetooth,
     Stream,
+    Connectivity,
     Hdr,
 }
 
@@ -129,6 +131,7 @@ pub(super) enum Event {
     Network(network::NetworkEvent),
     Bluetooth(bluetooth::BluetoothEvent),
     Stream(stream::StreamEvent),
+    Connectivity(connectivity::ConnectivityEvent),
     HdrSwitch(String),
     HdrLost,
     Custom(custom::CustomEvent),
@@ -189,6 +192,7 @@ pub(super) struct Center {
     custom: custom::Custom,
     torch: Option<torch::Torch>,
     torch_task: Option<meridian_loop::Task>,
+    connectivity_place_checked: bool,
 }
 
 impl Center {
@@ -277,6 +281,7 @@ impl Center {
             custom: custom::Custom::new(sender),
             torch: None,
             torch_task: Some(torch::Torch::probe(sender)),
+            connectivity_place_checked: false,
         }
     }
 
@@ -601,6 +606,7 @@ impl Bars {
             Event::EdgeTurn => self.edge_turn(),
             Event::Bluetooth(heard) => self.bluetooth_heard(heard),
             Event::Stream(heard) => self.stream_heard(heard),
+            Event::Connectivity(heard) => self.connectivity_heard(heard),
             Event::HdrSwitch(name) => {
                 if let Some(hdr) = &self.center.hdr {
                     hdr.switch(&name);

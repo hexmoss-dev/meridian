@@ -190,6 +190,7 @@ impl Bars {
             Page::Mobile => self.mobile_page(style, Some(Message::Center(Event::Back))),
             Page::Bluetooth => self.bluetooth_page(style, Some(Message::Center(Event::Back))),
             Page::Stream => self.stream_page(style),
+            Page::Connectivity => self.connectivity_page(style),
             Page::Hdr => self.hdr_page(style),
             Page::Outputs => self.devices_page(style, false),
             Page::Inputs => self.devices_page(style, true),

@@ -1848,3 +1848,66 @@ connectivity-shelf-dwell-subtitle = Мілісекунд до відкриття
 connectivity-allow-streaming = Дозволити трансляцію цього комп'ютера
 connectivity-allow-streaming-subtitle = Усе одно запитує пароль облікового запису під час кожного підключення
 connectivity-forget-device = Забути пристрій
+connectivity-shelf-title = З'єднання
+connectivity-shelf-open = Відкрити полицю з'єднання
+connectivity-shelf-settings = Налаштування з'єднання…
+connectivity-shelf-accept = Прийняти
+connectivity-shelf-clear-finished = Очистити завершені
+connectivity-shelf-drop-hint = Перетягніть файли, теки або посилання сюди для надсилання
+connectivity-shelf-drop-to = Надіслати → { $device }
+connectivity-shelf-send-files = Надіслати файли…
+connectivity-shelf-send-files-title = Надіслати файли на { $device }
+connectivity-shelf-send = Надіслати
+connectivity-shelf-send-clipboard = Надіслати буфер обміну
+connectivity-shelf-send-to-device = Надіслати на пристрій
+connectivity-shelf-show-in-folder = Показати в теці
+connectivity-shelf-copy-path = Копіювати шлях
+connectivity-shelf-copy-link = Копіювати посилання
+connectivity-shelf-cancel-transfer = Скасувати передачу
+connectivity-shelf-remove = Прибрати з полиці
+connectivity-shelf-pairing-request = { $device } хоче створити пару
+connectivity-shelf-pairing-code = Введіть { $code } на { $device }, щоб завершити створення пари
+connectivity-shelf-peers-online =
+    { $count ->
+        [one] { $count } у мережі
+        [few] { $count } у мережі
+        [many] { $count } у мережі
+       *[other] { $count } у мережі
+    }
+connectivity-shelf-no-peers = Немає пристроїв у мережі
+connectivity-shelf-no-paired = Немає сполучених пристроїв
+connectivity-shelf-active = { $count } актив. · { $percent }%
+connectivity-shelf-awaiting = { $count } очікує
+connectivity-shelf-files-count =
+    { $count ->
+        [one] { $count } файл
+        [few] { $count } файли
+        [many] { $count } файлів
+       *[other] { $count } файлів
+    }
+connectivity-shelf-eta-finishing = завершується
+connectivity-shelf-eta-seconds = залишилося { $seconds } с
+connectivity-shelf-eta-minutes = залишилося { $minutes } хв { $seconds } с
+connectivity-shelf-offline = Не в мережі
+connectivity-shelf-verified = Ключ підтверджено
+connectivity-shelf-status-ask = Запит
+connectivity-shelf-status-link = Посилання
+connectivity-shelf-status-sent = Надіслано
+connectivity-shelf-status-denied = Відхилено
+connectivity-shelf-status-canceled = Скасовано
+connectivity-shelf-status-failed = Помилка
+connectivity-shelf-policy-files = Файли: { $policy }
+connectivity-shelf-policy-clipboard = Буфер: { $policy }
+connectivity-shelf-policy-streaming = Трансляція: { $policy }
+connectivity-shelf-policy-auto-accept = Автоприйом
+connectivity-shelf-policy-send = Надсилання
+connectivity-shelf-policy-receive = Отримання
+connectivity-shelf-policy-both = Обидва
+connectivity-shelf-detail-size = Розмір
+connectivity-shelf-detail-contents = Вміст
+connectivity-shelf-detail-target = Адреса
+connectivity-shelf-detail-rate = Швидкість
+connectivity-shelf-detail-peer = Пристрій
+connectivity-shelf-detail-path = Збережено
+connectivity-shelf-drag-hint = Перетягніть або натисніть ПКМ
+connectivity-shelf-paired-devices = Сполучені пристрої

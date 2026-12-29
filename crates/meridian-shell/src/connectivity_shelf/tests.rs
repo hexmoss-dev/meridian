@@ -1,0 +1,1332 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use meridian_loop::bus::{Properties, owned};
+
+use super::{
+    Message,
+    client::{
+        BUS_NAME, CONNECT_UNIT, ConnectClient, INTERFACE_NAME, OBJECT_PATH, ShelfCommand,
+        sync_service_unit_on,
+    },
+    menus::{MenuAction, device_context_menu},
+    model::{
+        ConnectNotice, ConnectSnapshot, PairedDeviceInfo, TransferDirection, TransferInfo,
+        TransferKind, TransferState, TransportKind, extract_drop_link, format_bytes, format_eta,
+        format_pairing_code, format_saved_path, format_speed, is_http_url,
+        merge_incoming_transfer_ids, parse_drop_uris, parse_paired_devices, parse_transfers,
+        summarize, transfer_meta_line,
+    },
+    state::{
+        AUTO_HIDE_GRACE, ShelfConfig, ShelfStateMachine, ShelfSuppression, ShelfTimer,
+        in_top_center_drag, in_top_center_edge,
+    },
+    tiles::{TileViewState, build_transfer_tile},
+    transfers_bridge::{
+        CancelDispatch, INTERNAL_SENDER, active_dock_transfers, install as install_dock_bridge,
+        route_cancel, sync_into_dock,
+    },
+};
+
+fn enabled_config() -> ShelfConfig {
+    ShelfConfig {
+        enabled: true,
+        hover_edge: true,
+        auto_show: true,
+        dwell_ms: 250,
+    }
+}
+
+fn device_dict(
+    id: &str,
+    name: &str,
+    online: bool,
+    transport: &str,
+    lan: &[&str],
+    tailscale: &[&str],
+) -> Properties {
+    let mut dict = Properties::new();
+    dict.insert("id".to_owned(), owned(id.to_owned()));
+    dict.insert("name".to_owned(), owned(name.to_owned()));
+    dict.insert("kind".to_owned(), owned("desktop".to_owned()));
+    dict.insert(
+        "lan_addresses".to_owned(),
+        owned(lan.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()),
+    );
+    dict.insert(
+        "tailscale_addresses".to_owned(),
+        owned(
+            tailscale
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>(),
+        ),
+    );
+    dict.insert("last_seen".to_owned(), owned(1_700_000_000_u64));
+    dict.insert("file_sharing".to_owned(), owned("ask".to_owned()));
+    dict.insert("clipboard".to_owned(), owned("both".to_owned()));
+    dict.insert("allow_streaming".to_owned(), owned(false));
+    dict.insert("online".to_owned(), owned(online));
+    dict.insert("transport".to_owned(), owned(transport.to_owned()));
+    dict
+}
+
+fn transfer_dict(
+    id: &str,
+    peer_id: &str,
+    peer_name: &str,
+    direction: &str,
+    kind: &str,
+    title: &str,
+    state: &str,
+) -> Properties {
+    let mut dict = Properties::new();
+    dict.insert("id".to_owned(), owned(id.to_owned()));
+    dict.insert("peer_id".to_owned(), owned(peer_id.to_owned()));
+    dict.insert("peer_name".to_owned(), owned(peer_name.to_owned()));
+    dict.insert("direction".to_owned(), owned(direction.to_owned()));
+    dict.insert("kind".to_owned(), owned(kind.to_owned()));
+    dict.insert("title".to_owned(), owned(title.to_owned()));
+    dict.insert("state".to_owned(), owned(state.to_owned()));
+    dict.insert("bytes_done".to_owned(), owned(50_u64 * 1024 * 1024));
+    dict.insert("bytes_total".to_owned(), owned(100_u64 * 1024 * 1024));
+    dict.insert("files_done".to_owned(), owned(12_u32));
+    dict.insert("files_total".to_owned(), owned(42_u32));
+    dict.insert("speed_bps".to_owned(), owned(44_u64 * 1024 * 1024));
+    dict.insert("eta_secs".to_owned(), owned(18_u64));
+    dict.insert(
+        "saved_paths".to_owned(),
+        owned(vec!["/tmp/meridian-received/design-assets".to_owned()]),
+    );
+    dict.insert("link_url".to_owned(), owned(String::new()));
+    dict.insert("link_text".to_owned(), owned(String::new()));
+    dict.insert("error".to_owned(), owned(String::new()));
+    dict.insert("created_at".to_owned(), owned(200_u64));
+    dict.insert("updated_at".to_owned(), owned(201_u64));
+    dict
+}
+
+#[test]
+fn disabled_shelf_stays_dormant_for_drag_hover_incoming_and_toggle() {
+    let mut machine = ShelfStateMachine::new(ShelfConfig::default());
+    assert!(!machine.is_open());
+
+    let drag = machine.sensor_drag_enter();
+    assert!(!drag.changed);
+    assert!(!machine.is_open());
+
+    let hover = machine.sensor_hover(true);
+    assert_eq!(hover.timers, Vec::new());
+    assert!(!machine.is_open());
+
+    let incoming = machine.incoming_activity();
+    assert!(!incoming.changed);
+    assert_eq!(machine.queued_incoming(), 0);
+
+    let toggle = machine.toggle();
+    assert!(!toggle.changed);
+    assert!(!machine.is_open());
+}
+
+#[test]
+fn drag_enter_reveals_immediately_even_when_hover_edge_is_disabled() {
+    let mut cfg = enabled_config();
+    cfg.hover_edge = false;
+    let mut machine = ShelfStateMachine::new(cfg);
+
+    let hover = machine.sensor_hover(true);
+    assert_eq!(hover.timers, Vec::new());
+    assert!(!machine.is_open());
+
+    let drag = machine.sensor_drag_enter();
+    assert!(drag.changed);
+    assert!(drag.opened);
+    assert!(machine.is_open());
+    assert!(
+        drag.timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+}
+
+#[test]
+fn hover_dwell_drag_and_incoming_auto_hide_without_plate_hold() {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    machine.sensor_hover(true);
+    let opened = machine.dwell_elapsed();
+    assert!(opened.opened);
+    assert!(
+        opened
+            .timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+    assert!(!machine.is_held_open());
+    let closed = machine.hide_grace_elapsed();
+    assert!(closed.changed && !machine.is_open());
+
+    let drag = machine.sensor_drag_enter();
+    assert!(
+        drag.timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+    let entered = machine.set_plate_hovered(true);
+    assert!(entered.timers.contains(&ShelfTimer::CancelHideGrace));
+    machine.hide_grace_elapsed();
+    assert!(machine.is_open());
+    let left = machine.set_plate_hovered(false);
+    assert!(
+        left.timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+    machine.hide_grace_elapsed();
+    assert!(!machine.is_open());
+
+    let incoming = machine.incoming_activity();
+    assert!(
+        incoming
+            .timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+    machine.hide_grace_elapsed();
+    assert!(!machine.is_open());
+
+    machine.set_has_pending_ask(true);
+    let ask_incoming = machine.incoming_activity();
+    assert!(ask_incoming.timers.contains(&ShelfTimer::CancelHideGrace));
+    machine.hide_grace_elapsed();
+    assert!(machine.is_open());
+}
+
+#[test]
+fn plain_hover_waits_for_dwell_and_cancels_on_early_leave() {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    let enter = machine.sensor_hover(true);
+    assert!(!machine.is_open());
+    assert_eq!(
+        enter.timers,
+        vec![ShelfTimer::Dwell(Duration::from_millis(250))]
+    );
+
+    let leave = machine.sensor_hover(false);
+    assert!(leave.timers.contains(&ShelfTimer::CancelDwell));
+    let late_fire = machine.dwell_elapsed();
+    assert!(!late_fire.changed);
+    assert!(!machine.is_open());
+
+    let reenter = machine.sensor_hover(true);
+    assert_eq!(
+        reenter.timers,
+        vec![ShelfTimer::Dwell(Duration::from_millis(250))]
+    );
+    let elapsed = machine.dwell_elapsed();
+    assert!(elapsed.changed);
+    assert!(machine.is_open());
+}
+
+#[test]
+fn zero_ms_dwell_reveals_immediately_on_hover() {
+    let mut cfg = enabled_config();
+    cfg.dwell_ms = 0;
+    let mut machine = ShelfStateMachine::new(cfg);
+    let enter = machine.sensor_hover(true);
+    assert!(enter.changed);
+    assert!(machine.is_open());
+}
+
+#[test]
+fn hover_dwell_is_suppressed_by_fullscreen_bar_menu_window_drag_and_lock() {
+    let cases = [
+        ShelfSuppression {
+            fullscreen: true,
+            ..ShelfSuppression::default()
+        },
+        ShelfSuppression {
+            bar_menu_open: true,
+            ..ShelfSuppression::default()
+        },
+        ShelfSuppression {
+            window_drag_active: true,
+            ..ShelfSuppression::default()
+        },
+        ShelfSuppression {
+            locked: true,
+            ..ShelfSuppression::default()
+        },
+    ];
+    for suppression in cases {
+        let mut machine = ShelfStateMachine::new(enabled_config());
+        machine.set_suppression(suppression);
+        let enter = machine.sensor_hover(true);
+        assert!(
+            enter.timers.is_empty() && !machine.is_open(),
+            "hover dwell must stay suppressed for {suppression:?}"
+        );
+    }
+}
+
+#[test]
+fn incoming_activity_auto_shows_or_queues_under_fullscreen_dnd_and_lock() {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    machine.set_suppression(ShelfSuppression {
+        fullscreen: true,
+        ..ShelfSuppression::default()
+    });
+    let queued = machine.incoming_activity();
+    assert!(queued.changed);
+    assert!(!machine.is_open());
+    assert_eq!(machine.queued_incoming(), 1);
+
+    // Switching to DND keeps the item queued until both suppressions clear.
+    machine.set_suppression(ShelfSuppression {
+        dnd: true,
+        ..ShelfSuppression::default()
+    });
+    assert!(!machine.is_open());
+    assert_eq!(machine.queued_incoming(), 1);
+
+    // Locking also keeps the queue intact without revealing.
+    machine.set_suppression(ShelfSuppression {
+        locked: true,
+        ..ShelfSuppression::default()
+    });
+    assert!(!machine.is_open());
+
+    // Once fullscreen, DND, and lock are all clear, the shelf reveals and drains queue.
+    let cleared = machine.set_suppression(ShelfSuppression::default());
+    assert!(cleared.changed);
+    assert!(machine.is_open());
+    assert_eq!(machine.queued_incoming(), 0);
+}
+
+#[test]
+fn auto_hide_grace_holds_while_hovered_dragging_menu_open_or_awaiting_ask() {
+    let mut machine = ShelfStateMachine::new(enabled_config());
+    machine.open();
+    assert!(machine.is_open());
+
+    machine.set_plate_hovered(true);
+    let left = machine.set_plate_hovered(false);
+    assert!(
+        left.timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+
+    // Context menu holds the shelf open even if grace elapses.
+    machine.set_context_menu_open(true);
+    machine.hide_grace_elapsed();
+    assert!(machine.is_open());
+    machine.set_context_menu_open(false);
+
+    // Dragging a tile out holds it open.
+    machine.set_dragging_out(true);
+    machine.hide_grace_elapsed();
+    assert!(machine.is_open());
+    machine.set_dragging_out(false);
+
+    // Pending Ask / pairing holds it open.
+    machine.set_has_pending_ask(true);
+    machine.hide_grace_elapsed();
+    assert!(machine.is_open());
+
+    // Resolving pending Ask schedules grace and lets elapsed close the shelf.
+    let resolved = machine.set_has_pending_ask(false);
+    assert!(
+        resolved
+            .timers
+            .contains(&ShelfTimer::HideGrace(AUTO_HIDE_GRACE))
+    );
+    let closed = machine.hide_grace_elapsed();
+    assert!(closed.changed);
+    assert!(!machine.is_open());
+}
+
+#[test]
+fn paired_device_parsing_sorts_online_first_and_selects_transport_tags() {
+    let parsed = parse_paired_devices(vec![
+        device_dict("d3", "phone", false, "", &["192.168.1.90"], &[]),
+        device_dict(
+            "d2",
+            "work-laptop",
+            true,
+            "tailscale",
+            &["192.168.1.77"],
+            &["100.84.19.12"],
+        ),
+        device_dict("d1", "alpha", true, "lan", &["192.168.1.42"], &[]),
+    ]);
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].name, "alpha");
+    assert_eq!(parsed[0].transport, TransportKind::Lan);
+    assert_eq!(parsed[0].transport.tag(), "LAN");
+    assert_eq!(parsed[0].primary_address(), Some("192.168.1.42"));
+
+    assert_eq!(parsed[1].name, "work-laptop");
+    assert_eq!(parsed[1].transport, TransportKind::Tailscale);
+    assert_eq!(parsed[1].transport.tag(), "TS");
+    assert_eq!(parsed[1].primary_address(), Some("100.84.19.12"));
+
+    assert_eq!(parsed[2].name, "phone");
+    assert_eq!(parsed[2].transport, TransportKind::Offline);
+    assert_eq!(parsed[2].transport.tag(), "off");
+}
+
+#[test]
+fn transfer_parsing_summary_and_incoming_detection_work() {
+    let mut link = transfer_dict(
+        "t-link",
+        "d2",
+        "work-laptop",
+        "incoming",
+        "link",
+        "Connectivity Spec",
+        "done",
+    );
+    link.insert(
+        "link_url".to_owned(),
+        owned("https://meridian.local/docs/connectivity".to_owned()),
+    );
+    link.insert("saved_paths".to_owned(), owned(Vec::<String>::new()));
+    link.insert("created_at".to_owned(), owned(300_u64));
+
+    let running = transfer_dict(
+        "t-run",
+        "d1",
+        "workstation",
+        "incoming",
+        "folder",
+        "design-assets",
+        "running",
+    );
+    let ask = transfer_dict(
+        "t-ask",
+        "d2",
+        "work-laptop",
+        "incoming",
+        "files",
+        "mockup.png",
+        "pending-approval",
+    );
+    let parsed = parse_transfers(vec![running, ask, link]);
+    assert_eq!(parsed[0].id, "t-link");
+    assert!(parsed[0].is_draggable());
+    assert_eq!(parsed[0].kind, TransferKind::Link);
+
+    let snapshot = ConnectSnapshot {
+        enabled: true,
+        available: true,
+        locked: false,
+        devices: vec![PairedDeviceInfo {
+            id: "d1".to_owned(),
+            name: "workstation".to_owned(),
+            kind: "desktop".to_owned(),
+            lan_addresses: vec!["192.168.1.42".to_owned()],
+            tailscale_addresses: Vec::new(),
+            last_seen: 0,
+            file_sharing: "auto-accept".to_owned(),
+            clipboard: "both".to_owned(),
+            allow_streaming: false,
+            online: true,
+            transport: TransportKind::Lan,
+        }],
+        transfers: parsed.clone(),
+        pairing_prompt: None,
+    };
+    let dismissed = HashSet::new();
+    let summary = summarize(&snapshot, &dismissed);
+    assert_eq!(summary.online_devices, 1);
+    assert_eq!(summary.active_count, 1);
+    assert_eq!(summary.ask_count, 1);
+    assert_eq!(summary.done_count, 1);
+    assert!((summary.progress - 0.5).abs() < 0.01);
+
+    // Initial seed never triggers incoming auto-show; a newly arriving incoming item does.
+    let mut seen = HashMap::new();
+    assert!(!merge_incoming_transfer_ids(&mut seen, &parsed[1..], false));
+    assert!(merge_incoming_transfer_ids(&mut seen, &parsed, true));
+    assert!(!merge_incoming_transfer_ids(&mut seen, &parsed, true));
+}
+
+#[test]
+fn transfer_formatting_covers_bytes_speed_eta_folder_counts_and_paths() {
+    assert_eq!(format_bytes(512), "512 B");
+    assert_eq!(format_bytes(1536), "1.5 KB");
+    assert_eq!(format_bytes(48 * 1024), "48 KB");
+    assert_eq!(format_bytes(12_897_484), "12.3 MB");
+    assert_eq!(format_bytes(2_147_483_648), "2.00 GB");
+
+    assert_eq!(format_speed(0), "0 KB/s");
+    assert_eq!(format_speed(640 * 1024), "640 KB/s");
+    assert_eq!(format_speed(5 * 1024 * 1024 + 200 * 1024), "5.2 MB/s");
+    assert_eq!(format_speed(44 * 1024 * 1024), "44 MB/s");
+
+    assert_ne!(format_eta(None), "");
+    assert!(format_eta(Some(18)).contains("18"));
+    assert!(format_eta(Some(125)).contains('2'));
+    assert!(format_eta(Some(125)).contains('5'));
+
+    assert_eq!(format_pairing_code("123456"), "123 456");
+    assert_eq!(format_pairing_code("1234"), "1234");
+
+    let home = meridian_dirs::home();
+    let saved = home.join("Downloads/Meridian/photo.png");
+    assert_eq!(format_saved_path(&saved), "~/Downloads/Meridian/photo.png");
+    assert_eq!(
+        format_saved_path(Path::new("/var/tmp/file.bin")),
+        "/var/tmp/file.bin"
+    );
+
+    let folder_done = TransferInfo {
+        id: "f1".to_owned(),
+        peer_id: "d1".to_owned(),
+        peer_name: "workstation".to_owned(),
+        direction: TransferDirection::Incoming,
+        kind: TransferKind::Folder,
+        title: "design-assets".to_owned(),
+        state: TransferState::Done,
+        bytes_done: 128 * 1024 * 1024,
+        bytes_total: 128 * 1024 * 1024,
+        files_done: 42,
+        files_total: 42,
+        speed_bps: 0,
+        eta_secs: None,
+        saved_paths: vec![PathBuf::from("/tmp/design-assets")],
+        link_url: None,
+        link_text: None,
+        error: None,
+        created_at: 1,
+        updated_at: 2,
+    };
+    let folder_meta = transfer_meta_line(&folder_done);
+    assert!(folder_meta.contains("42"));
+    assert!(folder_meta.contains("128 MB"));
+}
+
+#[test]
+fn drop_parsers_extract_file_paths_and_links() {
+    let uris = vec![
+        "file:///tmp/report.pdf".to_owned(),
+        "https://ignored.example/not-a-file".to_owned(),
+        "file:///home/user/My%20Photos".to_owned(),
+    ];
+    let paths = parse_drop_uris(&uris);
+    assert_eq!(
+        paths,
+        vec![
+            PathBuf::from("/tmp/report.pdf"),
+            PathBuf::from("/home/user/My Photos"),
+        ]
+    );
+    assert_eq!(
+        extract_drop_link("  https://meridian.local/spec  "),
+        Some(("https://meridian.local/spec".to_owned(), String::new()))
+    );
+    assert_eq!(
+        extract_drop_link("http://example.org/path"),
+        Some(("http://example.org/path".to_owned(), String::new()))
+    );
+    assert_eq!(
+        extract_drop_link("ftp://files.example.org/archive.zip"),
+        Some((
+            String::new(),
+            "ftp://files.example.org/archive.zip".to_owned()
+        ))
+    );
+    assert_eq!(
+        extract_drop_link("mailto:test@example.org"),
+        Some((String::new(), "mailto:test@example.org".to_owned()))
+    );
+    assert_eq!(
+        extract_drop_link("shared snippet"),
+        Some((String::new(), "shared snippet".to_owned()))
+    );
+    assert_eq!(extract_drop_link("   "), None);
+
+    assert!(is_http_url("https://example.org"));
+    assert!(is_http_url("http://192.168.1.2:8080/a"));
+    assert!(!is_http_url("file:///etc/passwd"));
+    assert!(!is_http_url("javascript:alert(1)"));
+    assert!(!is_http_url("ftp://example.org"));
+    assert!(!is_http_url("mailto:a@b.c"));
+    assert!(!is_http_url("https://example.org/\nfoo"));
+}
+
+#[test]
+fn dock_transfers_bridge_maps_active_items_only_and_clears_finished_or_disabled() {
+    let mut running = sample_transfer("t-run", "video.mkv", TransferState::Running, Vec::new());
+    running.bytes_done = 500_000;
+    running.bytes_total = 2_000_000;
+    let ask = sample_transfer(
+        "t-ask",
+        "photo.png",
+        TransferState::PendingApproval,
+        Vec::new(),
+    );
+    let done = sample_transfer(
+        "t-done",
+        "done.pdf",
+        TransferState::Done,
+        vec![PathBuf::from("/tmp/done.pdf")],
+    );
+    let declined = sample_transfer("t-dec", "no.txt", TransferState::Declined, Vec::new());
+    let canceled = sample_transfer("t-can", "stop.zip", TransferState::Canceled, Vec::new());
+    let failed = sample_transfer("t-fail", "err.bin", TransferState::Failed, Vec::new());
+
+    let mut snapshot = ConnectSnapshot {
+        enabled: true,
+        available: true,
+        transfers: vec![running, ask, done, declined, canceled, failed],
+        ..ConnectSnapshot::default()
+    };
+
+    let entries = active_dock_transfers(&snapshot);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].key.sender, INTERNAL_SENDER);
+    assert_eq!(entries[0].key.id, "t-run");
+    assert_eq!(entries[0].state, crate::transfers::TransferState::Running);
+    assert_eq!(entries[0].progress, Some(0.25));
+    assert!(entries[0].cancellable && entries[0].can_open && !entries[0].pausable);
+
+    assert_eq!(entries[1].key.id, "t-ask");
+    assert_eq!(entries[1].state, crate::transfers::TransferState::Waiting);
+    assert_eq!(entries[1].progress, None);
+    assert!(entries[1].cancellable && entries[1].can_open && !entries[1].pausable);
+
+    assert_eq!(
+        route_cancel(&snapshot, "t-ask"),
+        Some(CancelDispatch::Deny("t-ask".to_owned()))
+    );
+    assert_eq!(
+        route_cancel(&snapshot, "t-run"),
+        Some(CancelDispatch::Cancel("t-run".to_owned()))
+    );
+    assert_eq!(route_cancel(&snapshot, "t-done"), None);
+
+    // Leaving active state or disabling clears entries from Dock Transfers.
+    let dock = crate::transfers::Transfers::detached();
+    sync_into_dock(&dock, &snapshot);
+    assert_eq!(dock.entries().len(), 2);
+
+    snapshot.transfers[0].state = TransferState::Done;
+    snapshot.transfers[1].state = TransferState::Failed;
+    sync_into_dock(&dock, &snapshot);
+    assert_eq!(dock.entries(), Vec::new());
+
+    snapshot.transfers[0].state = TransferState::Running;
+    sync_into_dock(&dock, &snapshot);
+    assert_eq!(dock.entries().len(), 1);
+    snapshot.enabled = false;
+    sync_into_dock(&dock, &snapshot);
+    assert_eq!(dock.entries(), Vec::new());
+
+    snapshot.enabled = true;
+    snapshot.available = false;
+    sync_into_dock(&dock, &snapshot);
+    assert_eq!(dock.entries(), Vec::new());
+}
+
+#[test]
+fn dock_transfers_bridge_routes_open_to_shelf_and_cancel_by_state() {
+    let _running = meridian_loop::Loop::new().expect("loop");
+    let dock = crate::transfers::Transfers::detached();
+    let client = ConnectClient::detached(true);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let opened_count = std::rc::Rc::clone(&opened);
+    client.register_shelf_hook(move |cmd| {
+        if matches!(cmd, ShelfCommand::Open(None)) {
+            opened_count.set(opened_count.get() + 1);
+        }
+    });
+    let sub = install_dock_bridge(&dock, &client);
+
+    let ask = sample_transfer(
+        "t-ask",
+        "photo.png",
+        TransferState::PendingApproval,
+        Vec::new(),
+    );
+    let running = sample_transfer("t-run", "clip.mp4", TransferState::Running, Vec::new());
+    client.set_test_snapshot(ConnectSnapshot {
+        enabled: true,
+        available: true,
+        transfers: vec![ask, running],
+        ..ConnectSnapshot::default()
+    });
+    assert_eq!(dock.entries().len(), 2);
+
+    let key = crate::transfers::TransferKey {
+        sender: INTERNAL_SENDER.to_owned(),
+        id: "t-run".to_owned(),
+    };
+    dock.open(&key, "");
+    assert_eq!(opened.get(), 1);
+
+    // Clicking Cancel on an active internal entry dispatches without panicking.
+    dock.cancel(&key);
+    let ask_key = crate::transfers::TransferKey {
+        sender: INTERNAL_SENDER.to_owned(),
+        id: "t-ask".to_owned(),
+    };
+    dock.cancel(&ask_key);
+    client.unsubscribe(sub);
+}
+
+#[test]
+fn dock_transfers_bridge_falls_back_when_transfer_title_is_blank() {
+    let mut blank_with_peer =
+        sample_transfer("t-blank-peer", "   ", TransferState::Running, Vec::new());
+    blank_with_peer.peer_name = "pipa".to_owned();
+
+    let mut both_blank = sample_transfer(
+        "t-blank-all",
+        "",
+        TransferState::PendingApproval,
+        Vec::new(),
+    );
+    both_blank.peer_name = "  ".to_owned();
+
+    let snapshot = ConnectSnapshot {
+        enabled: true,
+        available: true,
+        transfers: vec![blank_with_peer, both_blank],
+        ..ConnectSnapshot::default()
+    };
+    let entries = active_dock_transfers(&snapshot);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].title, "pipa");
+    assert_eq!(
+        entries[1].title,
+        meridian_locale::tr!("connectivity-shelf-title")
+    );
+}
+
+struct TileHarness {
+    snapshot: ConnectSnapshot,
+    accepted: Vec<String>,
+    denied: Vec<String>,
+}
+
+impl meridian_toolkit::surface::Component for TileHarness {
+    type Message = Message;
+
+    fn update(&mut self, msg: Message) {
+        match msg {
+            Message::AcceptTransfer(id) => self.accepted.push(id),
+            Message::DenyTransfer(id) => self.denied.push(id),
+            _ => {}
+        }
+    }
+
+    fn view(
+        &self,
+        _cx: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<Message>> {
+        let tiles: Vec<_> = self
+            .snapshot
+            .transfers
+            .iter()
+            .map(|transfer| {
+                build_transfer_tile(
+                    transfer,
+                    &self.snapshot,
+                    TileViewState {
+                        has_finished: true,
+                        ..TileViewState::default()
+                    },
+                )
+            })
+            .collect();
+        vec![meridian_toolkit::surface::window(
+            "shelf-tiles",
+            meridian_toolkit::surface::WindowOptions::default(),
+            meridian_toolkit::row(tiles).spacing(8.0),
+        )]
+    }
+}
+
+fn sample_transfer(
+    id: &str,
+    title: &str,
+    state: TransferState,
+    saved_paths: Vec<PathBuf>,
+) -> TransferInfo {
+    TransferInfo {
+        id: id.to_owned(),
+        peer_id: "d1".to_owned(),
+        peer_name: "pipa".to_owned(),
+        direction: TransferDirection::Incoming,
+        kind: TransferKind::Files,
+        title: title.to_owned(),
+        state,
+        bytes_done: u64::from(state == TransferState::Done) * 2_000_000,
+        bytes_total: 2_000_000,
+        files_done: u32::from(state == TransferState::Done),
+        files_total: 1,
+        speed_bps: 0,
+        eta_secs: None,
+        saved_paths,
+        link_url: None,
+        link_text: None,
+        error: None,
+        created_at: 1,
+        updated_at: 1,
+    }
+}
+
+#[test]
+fn pending_ask_tile_renders_accept_and_deny_buttons_while_completed_tiles_do_not() {
+    let ask = sample_transfer(
+        "t-ask",
+        "mockup.png",
+        TransferState::PendingApproval,
+        Vec::new(),
+    );
+    let done = sample_transfer(
+        "t-done",
+        "slides.pdf",
+        TransferState::Done,
+        vec![PathBuf::from("/tmp/slides.pdf")],
+    );
+    let snapshot = ConnectSnapshot {
+        enabled: true,
+        available: true,
+        locked: false,
+        devices: Vec::new(),
+        transfers: vec![ask, done],
+        pairing_prompt: None,
+    };
+    let mut driver =
+        meridian_toolkit::testing::Driver::with_size(420.0, 140.0, move |_| TileHarness {
+            snapshot,
+            accepted: Vec::new(),
+            denied: Vec::new(),
+        });
+    assert!(
+        driver
+            .drawn_background_of_key(("accept", "t-ask".to_owned()))
+            .is_some()
+    );
+    assert!(
+        driver
+            .drawn_background_of_key(("deny", "t-ask".to_owned()))
+            .is_some()
+    );
+    assert!(
+        driver
+            .drawn_background_of_key(("accept", "t-done".to_owned()))
+            .is_none()
+    );
+    assert!(
+        driver
+            .drawn_background_of_key(("deny", "t-done".to_owned()))
+            .is_none()
+    );
+
+    driver.press_key(("accept", "t-ask".to_owned()));
+    assert_eq!(
+        driver.with(|s| s.accepted.clone()),
+        vec!["t-ask".to_owned()]
+    );
+    driver.press_key(("deny", "t-ask".to_owned()));
+    assert_eq!(driver.with(|s| s.denied.clone()), vec!["t-ask".to_owned()]);
+}
+
+#[test]
+fn connect_client_reads_devices_transfers_and_pairing_over_mock_dbus() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(dir.path());
+    let introspection = format!(
+        r#"<interface name="{INTERFACE_NAME}">
+            <property name="Locked" type="b" access="read"/>
+            <method name="ListPairedDevices"><arg type="aa{{sv}}" direction="out"/></method>
+            <method name="ListTransfers"><arg type="aa{{sv}}" direction="out"/></method>
+        </interface>"#
+    );
+    let devices_reply = vec![device_dict(
+        "d1",
+        "workstation",
+        true,
+        "lan",
+        &["192.168.1.42"],
+        &[],
+    )];
+    let transfers_reply = vec![transfer_dict(
+        "t1",
+        "d1",
+        "workstation",
+        "incoming",
+        "folder",
+        "design-assets",
+        "running",
+    )];
+    let _service = meridian_testing::Service::builder(BUS_NAME)
+        .object_with_properties(
+            OBJECT_PATH,
+            &introspection,
+            [("Locked", meridian_testing::value(false))],
+            move |call, _| match call.method.as_str() {
+                "ListPairedDevices" => Ok(meridian_testing::Reply::with((devices_reply.clone(),))),
+                "ListTransfers" => Ok(meridian_testing::Reply::with((transfers_reply.clone(),))),
+                other => Err((
+                    "org.freedesktop.DBus.Error.UnknownMethod".to_owned(),
+                    format!("unknown {other}"),
+                )),
+            },
+        )
+        .start(bus.address());
+
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let address = bus.address().to_owned();
+    let client = ConnectClient::detached(true);
+    let notices = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen_notices = std::rc::Rc::clone(&notices);
+    let _sub = client.subscribe(move |notice| seen_notices.borrow_mut().push(notice));
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let finished = std::rc::Rc::clone(&done);
+    let synced_client = std::rc::Rc::clone(&client);
+    meridian_loop::spawn(async move {
+        let connection = zbus::connection::Builder::address(address.as_str())
+            .build()
+            .await
+            .expect("bus connection");
+        synced_client.sync_from(&connection).await;
+        finished.set(true);
+    });
+    running.turn_until(|| done.get());
+
+    let snapshot = client.snapshot();
+    assert!(snapshot.available);
+    assert!(!snapshot.locked);
+    assert_eq!(snapshot.devices.len(), 1);
+    assert_eq!(snapshot.devices[0].name, "workstation");
+    assert_eq!(snapshot.transfers.len(), 1);
+    assert_eq!(snapshot.transfers[0].title, "design-assets");
+
+    client.apply_pairing_signal("s1".to_owned(), "requested", "pipa".to_owned());
+    assert!(notices.borrow().contains(&ConnectNotice::IncomingPairing));
+    client.apply_pairing_code("s1", "482913".to_owned(), 999);
+    assert_eq!(
+        client
+            .snapshot()
+            .pairing_prompt
+            .as_ref()
+            .and_then(|p| p.code.as_deref()),
+        Some("482913")
+    );
+    client.apply_pairing_signal("s1".to_owned(), "paired", "pipa".to_owned());
+    assert!(client.snapshot().pairing_prompt.is_none());
+}
+
+#[test]
+fn connectivity_shelf_fluent_keys_have_en_ru_uk_parity() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locale");
+    let en = parse_connectivity_keys(&root.join("en-US/meridian.ftl"));
+    let ru = parse_connectivity_keys(&root.join("ru/meridian.ftl"));
+    let uk = parse_connectivity_keys(&root.join("uk/meridian.ftl"));
+    assert!(
+        en.len() >= 45,
+        "expected Connectivity Shelf keys in en-US catalog, found {}",
+        en.len()
+    );
+    assert_eq!(
+        en, ru,
+        "ru catalog must match en-US connectivity-shelf keys and variables"
+    );
+    assert_eq!(
+        en, uk,
+        "uk catalog must match en-US connectivity-shelf keys and variables"
+    );
+}
+
+#[derive(Clone)]
+enum BarHarnessMsg {
+    ClockClicked,
+    ClockSecondary,
+    EdgePointer(Option<(f32, f32)>),
+    EdgeDragEnter,
+    EdgeDragLeave,
+    EdgeDrop,
+}
+
+struct BarEdgeHarness {
+    clock_clicks: usize,
+    clock_secondary: usize,
+    edge_events: Vec<bool>,
+    drag_enters: usize,
+}
+
+impl meridian_toolkit::surface::Component for BarEdgeHarness {
+    type Message = BarHarnessMsg;
+
+    fn update(&mut self, msg: BarHarnessMsg) {
+        match msg {
+            BarHarnessMsg::ClockClicked => self.clock_clicks += 1,
+            BarHarnessMsg::ClockSecondary => self.clock_secondary += 1,
+            BarHarnessMsg::EdgePointer(at) => {
+                self.edge_events
+                    .push(at.is_some_and(|(x, y)| in_top_center_edge(1000.0, 0.0, x, y)));
+            }
+            BarHarnessMsg::EdgeDragEnter => self.drag_enters += 1,
+            BarHarnessMsg::EdgeDragLeave | BarHarnessMsg::EdgeDrop => {}
+        }
+    }
+
+    fn view(
+        &self,
+        _cx: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<BarHarnessMsg>> {
+        use meridian_toolkit::{Align, WidgetInput, WidgetLayout, label, overlay};
+        let clock = overlay![label("12:00").align(Align::Center, Align::Center)]
+            .min_size(120.0, 32.0)
+            .align(Align::Center, Align::Center)
+            .on_press(BarHarnessMsg::ClockClicked)
+            .on_secondary_press(|_, _| BarHarnessMsg::ClockSecondary)
+            .touch_hit_slop(44.0);
+        let bar = overlay![clock].min_size(1000.0, 32.0);
+        let bar = crate::bar::connectivity::attach_edge_sensor(
+            bar.into(),
+            1000.0,
+            BarHarnessMsg::EdgePointer,
+            || BarHarnessMsg::EdgeDragEnter,
+            || BarHarnessMsg::EdgeDragLeave,
+            |_| BarHarnessMsg::EdgeDrop,
+        );
+        vec![meridian_toolkit::surface::window(
+            "bar-sensor",
+            meridian_toolkit::surface::WindowOptions::default(),
+            bar,
+        )]
+    }
+}
+
+#[test]
+fn panel_edge_sensor_preserves_clock_clicks_and_tracks_center_edge_hover() {
+    let mut driver =
+        meridian_toolkit::testing::Driver::with_size(1000.0, 32.0, |_| BarEdgeHarness {
+            clock_clicks: 0,
+            clock_secondary: 0,
+            edge_events: Vec::new(),
+            drag_enters: 0,
+        });
+    // Clicking and secondary-clicking at y = 1.0 over the centered Clock must reach the Clock.
+    driver.click_at(500.0, 1.0);
+    driver.secondary_click_at(500.0, 1.0);
+    assert_eq!(driver.with(|s| s.clock_clicks), 1);
+    assert_eq!(driver.with(|s| s.clock_secondary), 1);
+
+    // Moving across the top-center strip tracks edge enter and leave without eating clicks.
+    driver.pointer_move(500.0, 1.0);
+    driver.pointer_move(500.0, 12.0);
+    driver.pointer_move(40.0, 1.0);
+    driver.pointer_leave();
+    let seen = driver.with(|s| s.edge_events.clone());
+    assert!(seen.contains(&true));
+    assert_eq!(seen.last(), Some(&false));
+
+    assert!(in_top_center_edge(1000.0, 0.0, 500.0, 2.0));
+    assert!(!in_top_center_edge(1000.0, 0.0, 500.0, 5.0));
+    assert!(!in_top_center_edge(1000.0, 0.0, 100.0, 1.0));
+    let floating_offset = crate::bar::connectivity::edge_top_offset(crate::edge::Look::Floating);
+    let floating_bar_offset =
+        crate::bar::connectivity::edge_top_offset(crate::edge::Look::FloatingBar);
+    assert!((floating_offset - 4.0).abs() < f32::EPSILON);
+    assert!((floating_bar_offset - 4.0).abs() < f32::EPSILON);
+    assert!(
+        crate::bar::connectivity::edge_top_offset(crate::edge::Look::Transparent).abs()
+            < f32::EPSILON
+    );
+    assert!(in_top_center_edge(1000.0, floating_offset, 500.0, 5.0));
+    assert!(in_top_center_drag(1000.0, 500.0));
+    assert!(!in_top_center_drag(1000.0, 120.0));
+}
+
+struct DeviceMenuHarness {
+    device: PairedDeviceInfo,
+    actions: Vec<MenuAction>,
+}
+
+impl meridian_toolkit::surface::Component for DeviceMenuHarness {
+    type Message = Message;
+
+    fn update(&mut self, msg: Message) {
+        if let Message::MenuAction(action) = msg {
+            self.actions.push(action);
+        }
+    }
+
+    fn view(
+        &self,
+        _cx: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<Message>> {
+        vec![meridian_toolkit::surface::window(
+            "device-menu",
+            meridian_toolkit::surface::WindowOptions::default(),
+            device_context_menu(&self.device),
+        )]
+    }
+}
+
+fn sample_device(online: bool, clipboard: &str) -> PairedDeviceInfo {
+    PairedDeviceInfo {
+        id: "dev-1".to_owned(),
+        name: "pipa".to_owned(),
+        kind: "tablet".to_owned(),
+        lan_addresses: vec!["192.168.1.20".to_owned()],
+        tailscale_addresses: Vec::new(),
+        last_seen: 100,
+        file_sharing: "ask".to_owned(),
+        clipboard: clipboard.to_owned(),
+        allow_streaming: false,
+        online,
+        transport: if online {
+            TransportKind::Lan
+        } else {
+            TransportKind::Offline
+        },
+    }
+}
+
+#[test]
+fn device_context_menu_offers_send_files_and_gates_send_clipboard_by_policy() {
+    assert!(!sample_device(true, "off").can_send_clipboard());
+    assert!(!sample_device(true, "receive").can_send_clipboard());
+    assert!(sample_device(true, "send").can_send_clipboard());
+    assert!(sample_device(true, "both").can_send_clipboard());
+
+    let mut off_driver =
+        meridian_toolkit::testing::Driver::with_size(260.0, 200.0, |_| DeviceMenuHarness {
+            device: sample_device(true, "off"),
+            actions: Vec::new(),
+        });
+    let send_files = meridian_locale::tr!("connectivity-shelf-send-files");
+    let send_clip = meridian_locale::tr!("connectivity-shelf-send-clipboard");
+    off_driver.press(&send_files);
+    assert!(off_driver.shows(&send_clip));
+    off_driver.click_at(130.0, 56.0);
+    assert_eq!(
+        off_driver.with(|s| s.actions.clone()),
+        vec![MenuAction::SendFiles("dev-1".to_owned())]
+    );
+
+    let mut both_driver =
+        meridian_toolkit::testing::Driver::with_size(260.0, 200.0, |_| DeviceMenuHarness {
+            device: sample_device(true, "both"),
+            actions: Vec::new(),
+        });
+    both_driver.press(&send_clip);
+    assert_eq!(
+        both_driver.with(|s| s.actions.clone()),
+        vec![MenuAction::SendClipboard]
+    );
+}
+
+#[test]
+fn sync_service_unit_enables_starts_and_stops_disables_connect_unit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(dir.path());
+    let introspection = r#"<interface name="org.freedesktop.systemd1.Manager">
+        <method name="EnableUnitFiles">
+            <arg type="as" direction="in"/><arg type="b" direction="in"/><arg type="b" direction="in"/>
+        </method>
+        <method name="DisableUnitFiles">
+            <arg type="as" direction="in"/><arg type="b" direction="in"/>
+        </method>
+        <method name="StartUnit">
+            <arg type="s" direction="in"/><arg type="s" direction="in"/>
+        </method>
+        <method name="StopUnit">
+            <arg type="s" direction="in"/><arg type="s" direction="in"/>
+        </method>
+        <method name="Reload"/>
+    </interface>"#;
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded = std::sync::Arc::clone(&calls);
+    let _service = meridian_testing::Service::builder("org.freedesktop.systemd1")
+        .object("/org/freedesktop/systemd1", introspection, move |call| {
+            recorded
+                .lock()
+                .expect("lock")
+                .push(format!("{}:{}", call.method, CONNECT_UNIT));
+            Ok(meridian_testing::Reply::empty())
+        })
+        .start(bus.address());
+
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let address = bus.address().to_owned();
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let finished = std::rc::Rc::clone(&done);
+    meridian_loop::spawn(async move {
+        let connection = zbus::connection::Builder::address(address.as_str())
+            .build()
+            .await
+            .expect("bus connection");
+        sync_service_unit_on(&connection, true)
+            .await
+            .expect("enable+start");
+        sync_service_unit_on(&connection, false)
+            .await
+            .expect("stop+disable");
+        finished.set(true);
+    });
+    running.turn_until(|| done.get());
+
+    assert_eq!(
+        *calls.lock().expect("lock"),
+        vec![
+            format!("EnableUnitFiles:{CONNECT_UNIT}"),
+            format!("Reload:{CONNECT_UNIT}"),
+            format!("StartUnit:{CONNECT_UNIT}"),
+            format!("StopUnit:{CONNECT_UNIT}"),
+            format!("DisableUnitFiles:{CONNECT_UNIT}"),
+            format!("Reload:{CONNECT_UNIT}"),
+        ]
+    );
+}
+
+#[test]
+fn control_center_connectivity_tile_places_while_off_and_dims_disabled_icon() {
+    use crate::bar::control_center::connectivity::{
+        connectivity_icon_opacity, connectivity_tile_subtitle, should_auto_place_connectivity,
+    };
+    use crate::control_center::layout::{self, Size};
+
+    let default_layout = layout::read(meridian_config::groups::ControlCenter::default().layout);
+    assert!(should_auto_place_connectivity(
+        false,
+        false,
+        &default_layout
+    ));
+    assert!(!should_auto_place_connectivity(
+        true,
+        false,
+        &default_layout
+    ));
+    let mut with_tile = default_layout.clone();
+    with_tile.push(("connectivity".to_owned(), Size::Medium));
+    assert!(!should_auto_place_connectivity(false, true, &with_tile));
+
+    let custom = vec![("network".to_owned(), Size::Medium)];
+    assert!(!should_auto_place_connectivity(false, false, &custom));
+    assert!(should_auto_place_connectivity(false, true, &custom));
+
+    assert!((connectivity_icon_opacity(false) - 0.45).abs() < f32::EPSILON);
+    assert!((connectivity_icon_opacity(true) - 1.0).abs() < f32::EPSILON);
+
+    let dismissed = HashSet::new();
+    let off = ConnectSnapshot::default();
+    assert_eq!(
+        connectivity_tile_subtitle(&off, &dismissed),
+        meridian_locale::tr!("off")
+    );
+    let on_with_peer = ConnectSnapshot {
+        enabled: true,
+        available: true,
+        devices: vec![sample_device(true, "both")],
+        ..ConnectSnapshot::default()
+    };
+    assert_eq!(
+        connectivity_tile_subtitle(&on_with_peer, &dismissed),
+        "pipa"
+    );
+}
+
+struct TopStripHarness {
+    has_finished: bool,
+    closed: usize,
+    cleared: usize,
+}
+
+impl meridian_toolkit::surface::Component for TopStripHarness {
+    type Message = Message;
+
+    fn update(&mut self, msg: Message) {
+        match msg {
+            Message::Close => self.closed += 1,
+            Message::ClearFinished => self.cleared += 1,
+            _ => {}
+        }
+    }
+
+    fn view(
+        &self,
+        _cx: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<Message>> {
+        let pills = meridian_toolkit::label("pipa").into();
+        vec![meridian_toolkit::surface::window(
+            "top-strip",
+            meridian_toolkit::surface::WindowOptions::default(),
+            super::view::build_top_strip(pills, self.has_finished),
+        )]
+    }
+}
+
+#[test]
+fn shelf_top_strip_omits_title_and_shows_close_and_conditional_clear() {
+    let title = meridian_locale::tr!("connectivity-shelf-title");
+    let clear = meridian_locale::tr!("connectivity-shelf-clear-finished");
+    let close = meridian_locale::tr!("close");
+
+    let mut plain =
+        meridian_toolkit::testing::Driver::with_size(520.0, 64.0, |_| TopStripHarness {
+            has_finished: false,
+            closed: 0,
+            cleared: 0,
+        });
+    assert!(plain.shows("pipa"));
+    assert!(!plain.shows(&title));
+    assert!(!plain.shows(&clear));
+    plain.press(&close);
+    assert_eq!(plain.with(|s| s.closed), 1);
+
+    let mut with_finished =
+        meridian_toolkit::testing::Driver::with_size(520.0, 64.0, |_| TopStripHarness {
+            has_finished: true,
+            closed: 0,
+            cleared: 0,
+        });
+    assert!(!with_finished.shows(&title));
+    with_finished.press(&clear);
+    with_finished.press(&close);
+    assert_eq!(with_finished.with(|s| (s.cleared, s.closed)), (1, 1));
+}
+
+fn parse_connectivity_keys(path: &Path) -> BTreeMap<String, BTreeSet<String>> {
+    let text = fs::read_to_string(path).expect("locale file readable");
+    let mut keys: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            current = None;
+            if let Some((id, rest)) = line.split_once('=') {
+                let id = id.trim();
+                if id.starts_with("connectivity-shelf-") {
+                    let mut vars = BTreeSet::new();
+                    collect_vars(rest, &mut vars);
+                    keys.insert(id.to_owned(), vars);
+                    current = Some(id.to_owned());
+                }
+            }
+        } else if let Some(id) = &current
+            && let Some(vars) = keys.get_mut(id)
+        {
+            collect_vars(line, vars);
+        }
+    }
+    keys
+}
+
+fn collect_vars(segment: &str, vars: &mut BTreeSet<String>) {
+    let mut rest = segment;
+    while let Some((_, after)) = rest.split_once('$') {
+        let name: String = after
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .collect();
+        if !name.is_empty() {
+            vars.insert(name);
+        }
+        rest = after;
+    }
+}

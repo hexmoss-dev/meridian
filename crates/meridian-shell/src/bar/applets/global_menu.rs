@@ -526,6 +526,9 @@ impl Bars {
                 .wayland
                 .app_menu_closed(open.window_id, open.serial);
         }
+        self.shell
+            .open_card
+            .set_bar_menu_open(self.open.is_some() || self.global_menu.open.is_some());
     }
 
     pub(in crate::bar) fn open_global_menu(
@@ -563,6 +566,7 @@ impl Bars {
                 .wayland
                 .app_menu_about_to_show(window_id, top_id, serial);
         }
+        self.shell.open_card.set_bar_menu_open(true);
     }
 
     pub(in crate::bar) fn step_global_menu(&mut self, delta: isize) {

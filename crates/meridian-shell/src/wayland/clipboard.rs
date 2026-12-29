@@ -25,6 +25,7 @@ const TEXT_TYPES: [&str; 4] = [
     "UTF8_STRING",
     "STRING",
 ];
+const IMAGE_TYPE: &str = "image/png";
 const SECRET: &str = "x-kde-passwordManagerHint";
 const LONGEST: usize = 1 << 20;
 const CHUNK: usize = 64 * 1024;
@@ -51,32 +52,47 @@ impl Wayland {
     /// The text copied last, read once: none when it was read already, or
     /// what was copied is not text, or is a password.
     pub fn take_copied(&self) -> Option<impl Future<Output = Option<String>> + use<>> {
-        let offer = self.state.borrow_mut().copied.take()?;
-        let types = offer
-            .data::<Types>()
-            .map(|types| {
-                types
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone()
-            })
-            .unwrap_or_default();
-        let text_type = TEXT_TYPES
-            .into_iter()
-            .find(|text_type| types.iter().any(|offered| offered == text_type))
-            .filter(|_| !types.iter().any(|offered| offered == SECRET));
-        let pipe = text_type.and_then(|text_type| {
-            let (read, write) = std::io::pipe()
-                .inspect_err(|error| {
-                    tracing::warn!("cannot read the clipboard: {error}");
-                })
-                .ok()?;
-            offer.receive(text_type.to_owned(), write.as_fd());
-            Some(read)
-        });
-        offer.destroy();
+        let pipe = {
+            let mut state = self.state.borrow_mut();
+            if state.copied_taken {
+                return None;
+            }
+            let pipe = {
+                let offer = state.copied.as_ref()?;
+                receive_offer(offer, &TEXT_TYPES).map(|(_, pipe)| pipe)
+            };
+            state.copied_taken = true;
+            pipe
+        };
         self.flush();
         Some(read_text(pipe?.into()))
+    }
+
+    /// Reads the current clipboard selection without consuming it for history,
+    /// supporting UTF-8 text and optionally PNG images up to `max_bytes`.
+    pub fn read_clipboard(
+        &self,
+        include_images: bool,
+        max_bytes: usize,
+    ) -> Option<impl Future<Output = Option<(String, Vec<u8>)>> + use<>> {
+        let (mime, pipe) = {
+            let state = self.state.borrow();
+            let offer = state.copied.as_ref()?;
+            let preferred: &[&str] = if include_images {
+                &[
+                    IMAGE_TYPE,
+                    "text/plain;charset=utf-8",
+                    "text/plain",
+                    "UTF8_STRING",
+                    "STRING",
+                ]
+            } else {
+                &TEXT_TYPES
+            };
+            receive_offer(offer, preferred)?
+        };
+        self.flush();
+        Some(read_bytes(mime, pipe.into(), max_bytes))
     }
 
     /// Puts `text` on the clipboard.
@@ -114,21 +130,63 @@ impl Wayland {
     }
 }
 
-async fn read_text(read: OwnedFd) -> Option<String> {
+fn receive_offer(
+    offer: &ExtDataControlOfferV1,
+    preferred: &[&str],
+) -> Option<(String, std::io::PipeReader)> {
+    let types = offer
+        .data::<Types>()
+        .map(|types| {
+            types
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        })
+        .unwrap_or_default();
+    if types.iter().any(|offered| offered == SECRET) {
+        return None;
+    }
+    let chosen = preferred
+        .iter()
+        .copied()
+        .find(|candidate| types.iter().any(|offered| offered == candidate))?;
+    let (read, write) = std::io::pipe()
+        .inspect_err(|error| {
+            tracing::warn!("cannot read the clipboard: {error}");
+        })
+        .ok()?;
+    offer.receive(chosen.to_owned(), write.as_fd());
+    let normalized = if chosen == IMAGE_TYPE {
+        IMAGE_TYPE
+    } else {
+        "text/plain;charset=utf-8"
+    };
+    Some((normalized.to_owned(), read))
+}
+
+async fn read_bytes(mime: String, read: OwnedFd, max_bytes: usize) -> Option<(String, Vec<u8>)> {
     let mut stream = async_io::Async::new(File::from(read)).ok()?;
-    let mut text = Vec::new();
+    let mut payload = Vec::new();
     let mut chunk = vec![0; CHUNK];
     loop {
         let read = stream.read(&mut chunk).await.ok()?;
         if read == 0 {
             break;
         }
-        text.extend_from_slice(&chunk[..read]);
-        if text.len() > LONGEST {
+        payload.extend_from_slice(&chunk[..read]);
+        if payload.len() > max_bytes {
             return None;
         }
     }
-    String::from_utf8(text).ok()
+    if payload.is_empty() {
+        return None;
+    }
+    Some((mime, payload))
+}
+
+async fn read_text(read: OwnedFd) -> Option<String> {
+    let (_, bytes) = read_bytes("text/plain;charset=utf-8".to_owned(), read, LONGEST).await?;
+    String::from_utf8(bytes).ok()
 }
 
 impl Dispatch<ExtDataControlDeviceV1, ()> for State {
@@ -145,6 +203,7 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for State {
                 if let Some(unread) = std::mem::replace(&mut state.copied, id) {
                     unread.destroy();
                 }
+                state.copied_taken = false;
                 state.changes.copied = true;
             }
             ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {

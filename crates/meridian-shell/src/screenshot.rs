@@ -45,8 +45,6 @@ use crate::{
     wayland::{self, Wayland},
 };
 
-const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
-const FILE_MANAGER_PATH: &str = "/org/freedesktop/FileManager1";
 const SHOW_IN_FILES: &str = "show-in-files";
 const ACTION: &str = "screenshot";
 const SCREEN_ACTION: &str = "screenshot-screen";
@@ -501,7 +499,7 @@ impl Screenshots {
         };
         let uri = meridian_desktop::exec::uri_of_path(&path);
         if in_files {
-            show_in_files(uri);
+            apps::show_in_files(uri);
             return;
         }
         apps::open_uri(&uri);
@@ -518,27 +516,6 @@ impl Drop for Screenshots {
             self.application.remove(action);
         }
     }
-}
-
-fn show_in_files(uri: String) {
-    meridian_loop::spawn(async move {
-        let shown = async {
-            meridian_loop::bus::session()
-                .await?
-                .call_method(
-                    Some(FILE_MANAGER),
-                    FILE_MANAGER_PATH,
-                    Some(FILE_MANAGER),
-                    "ShowItems",
-                    &(vec![uri.as_str()], ""),
-                )
-                .await
-        }
-        .await;
-        if let Err(error) = shown {
-            tracing::warn!("{uri} was not shown in its folder: {error}");
-        }
-    });
 }
 
 #[derive(Debug, thiserror::Error)]

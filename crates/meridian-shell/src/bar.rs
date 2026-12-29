@@ -7,6 +7,7 @@
 mod actions;
 mod applets;
 mod clock;
+pub(crate) mod connectivity;
 pub(crate) mod control_center;
 pub(crate) mod dots;
 mod look;
@@ -15,6 +16,10 @@ mod placement;
 mod privacy;
 mod switcher;
 mod tray;
+
+pub(crate) fn thickness() -> i32 {
+    look::current_thickness()
+}
 
 use std::{
     collections::{HashMap, HashSet},
@@ -60,11 +65,12 @@ pub struct Bar {
 struct Listeners {
     wayland: ListenerId,
     apps: u64,
+    connectivity: u64,
     _enabled: Rc<Enabled>,
     _meridian: Option<meridian_control::Follower>,
     _recording: crate::screenshot::Following,
     _privacy: privacy::Following,
-    _following: [config::Following; 4],
+    _following: [config::Following; 5],
 }
 
 impl Bar {
@@ -94,6 +100,9 @@ impl Drop for Bar {
     fn drop(&mut self) {
         self.shell.wayland.disconnect(self.listeners.wayland);
         self.shell.apps.disconnect(self.listeners.apps);
+        self.shell
+            .connectivity
+            .unsubscribe(self.listeners.connectivity);
         for name in actions::ACTIONS.iter().chain([&actions::BRIGHTNESS_OSD]) {
             self.application.remove(name);
         }
@@ -154,14 +163,23 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
     let windows = config::follow::<groups::Windows>(move |_| told.send(Message::Room));
     let told = sender.clone();
     let toggles = config::follow::<groups::Toggles>(move |_| told.send(Message::Quiet));
+    let told = sender.clone();
+    let connectivity_cfg = config::follow::<groups::Connectivity>(move |_| {
+        told.send(Message::Connectivity(connectivity::BarEvent::Changed));
+    });
+    let told = sender.clone();
+    let connectivity = shell
+        .connectivity
+        .subscribe(move |_| told.send(Message::Connectivity(connectivity::BarEvent::Changed)));
     Listeners {
         wayland,
         apps,
+        connectivity,
         _enabled: enabled,
         _meridian: meridian,
         _recording: recording,
         _privacy: privacy,
-        _following: [panel, power, windows, toggles],
+        _following: [panel, power, windows, toggles, connectivity_cfg],
     }
 }
 
@@ -207,6 +225,7 @@ enum Message {
     Tray(tray::Event),
     Notifications,
     Notices(notices::NoticesEvent),
+    Connectivity(connectivity::BarEvent),
     Card(CardPlace),
     Center(control_center::Event),
     Action(String, bool),
@@ -279,6 +298,7 @@ struct Bars {
     center: Center,
     switcher: switcher::Switcher,
     wheels: dots::Wheels,
+    connectivity_edge_hovered: Option<String>,
 }
 
 fn merge_detected_availability(
@@ -352,7 +372,8 @@ impl Bars {
         sender.send(Message::Settings);
         sender.send(Message::Tick);
         let tray = Tray::new(&sender);
-        let center = Center::new(&sender, &shell.display);
+        let mut center = Center::new(&sender, &shell.display);
+        center.maybe_place_connectivity(&sender);
         let changed = sender.clone();
         shell
             .notifications
@@ -397,6 +418,7 @@ impl Bars {
             center,
             switcher: switcher::Switcher::default(),
             wheels: dots::Wheels::default(),
+            connectivity_edge_hovered: None,
         }
     }
 
@@ -443,6 +465,7 @@ impl Bars {
         self.card_placed = None;
         self.shell.open_card.set_center_open(None);
         self.shell.open_card.set(None);
+        self.shell.open_card.set_bar_menu_open(false);
         self.shell.notifications.hide_banners(false);
         self.center_closed();
         if self.looks.contains_key(&open.instance) {
@@ -466,6 +489,7 @@ impl Bars {
         }
         let output = spot.output.clone();
         self.open = Some(spot);
+        self.shell.open_card.set_bar_menu_open(true);
         if self.center_open() || self.notification_center_open() {
             self.shell.open_card.set_center_open(Some(output));
         }
@@ -612,6 +636,7 @@ impl Component for Bars {
         match message {
             Message::Switcher(event) => return self.switcher_heard(event),
             Message::Center(event) => return self.center_heard(event),
+            Message::Connectivity(event) => return self.connectivity_bar_heard(event),
             Message::Behind(output, light) => return self.behind(output, light),
             Message::ShadeSettle(output) => return self.shade_settle(&output),
             Message::Wheel(output, delta) => {
@@ -642,6 +667,9 @@ impl Component for Bars {
             | Message::Recorded
             | Message::Readings
             | Message::Notifications => {}
+            Message::Connectivity(event) => {
+                let _ = self.connectivity_bar_heard(event);
+            }
             Message::Settings => {
                 let panel = Self::panel();
                 for applet in self.programs.values() {

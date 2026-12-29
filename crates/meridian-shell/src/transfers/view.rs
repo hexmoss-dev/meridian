@@ -119,7 +119,7 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
     let stroke = (inner * RING_STROKE_RATIO).clamp(2.0, 5.0);
     let icon_size = (inner * ICON_RATIO).round();
     let track = path(
-        arc_segments(1.0),
+        arc_segments(1.0, RING_INSET),
         Trace::Line(stroke, Paint::Foreground(RING_TRACK_ALPHA)),
     )
     .min_size(inner, inner);
@@ -128,7 +128,7 @@ pub fn tile<M: 'static>(summary: &Summary, size: f32) -> View<M> {
         && fraction > 0.005
     {
         let arc = path(
-            arc_segments(fraction),
+            arc_segments(fraction, RING_INSET),
             Trace::Line(stroke, Paint::Foreground(1.0)),
         )
         .min_size(inner, inner);
@@ -291,12 +291,12 @@ fn transfer_meter<M: 'static>(entry: &Transfer) -> View<M> {
 }
 
 /// Normalized cubic-Bezier circular arc starting at 12 o'clock clockwise.
-fn arc_segments(fraction: f32) -> Vec<Segment> {
+pub(crate) fn arc_segments(fraction: f32, inset: f32) -> Vec<Segment> {
     let fraction = fraction.clamp(0.0, 1.0);
     if fraction <= 0.0 {
         return Vec::new();
     }
-    let radius = 0.5 - RING_INSET;
+    let radius = 0.5 - inset;
     let center = 0.5;
     let total = fraction * std::f32::consts::TAU;
     let pieces = ((total / FRAC_PI_2).ceil() as usize).clamp(1, 4);

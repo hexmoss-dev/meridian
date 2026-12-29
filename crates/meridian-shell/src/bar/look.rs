@@ -19,6 +19,7 @@ use crate::{
 };
 
 const FLOATING_PADDING: f32 = 4.0;
+pub(super) const FLOATING_BAR_TOP_OFFSET: f32 = FLOATING_PADDING;
 const SHADOW_ROOM: f32 = 10.0;
 const SCHEME_SIDES: f32 = 4.0;
 const ISLAND_SIDES: f32 = 3.0;
@@ -31,6 +32,10 @@ pub(super) fn thickness(look: Look, height: f32) -> f32 {
     } else {
         height
     }
+}
+
+pub(crate) fn current_thickness() -> i32 {
+    thickness(Bars::look(), Bars::height()).round() as i32
 }
 
 impl Bars {
@@ -79,6 +84,7 @@ impl Bars {
         let placed: &[Placement] = self.placed.get(&output.name).map_or(&[], Vec::as_slice);
         let lanes = Lane::ALL.map(|lane| self.lane(style, look, output, lane, placed));
         let bar = self.body(style, look, output, lanes);
+        let bar = self.with_connectivity_edge(output, look, bar);
         let root = if look.casts() {
             overlay![bar]
                 .margin(Insets {
