@@ -97,7 +97,9 @@ fn the_close_button_turns_red_under_the_pointer_and_pressed() {
 
 #[test]
 fn neutral_maximize_and_minimize_tint_circle_fill_on_hover_and_press() {
-    let session = Session::start();
+    let session = Session::configured(|config| {
+        config.desktop.look.colored_window_buttons = false;
+    });
     let (_client, window) = open(&session, Decorations::Server);
     let point = |action| {
         session.request(Request::Pointer(action));

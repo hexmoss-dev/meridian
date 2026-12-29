@@ -65,6 +65,7 @@ impl App for Kit {
         Choices {
             scheme: meridian_toolkit::style::Scheme::Light,
             glass: false,
+            colored_window_buttons: false,
             ..session
         }
     }

@@ -333,7 +333,7 @@ mod settings {
         assert_eq!(get::<bool>(&appearance["simple-corners"]), Some(false));
         assert_eq!(
             get::<bool>(&appearance["colored-window-buttons"]),
-            Some(false)
+            Some(true)
         );
         let glass = &namespaces["org.hexmoss.meridian.glass"];
         assert_eq!(get::<bool>(&glass["apps"]), Some(true));
@@ -431,7 +431,7 @@ mod settings {
                 && has_f64("apps-clarity", 0.6)
                 && has_f64("clarity", 0.75)
         });
-        portal.appearance(|appearance| appearance.colored_window_buttons = true);
+        portal.appearance(|appearance| appearance.colored_window_buttons = false);
         wait_until("colored-window-buttons signalled", || {
             heard.snapshot().iter().any(|(_, message)| {
                 message
@@ -440,7 +440,7 @@ mod settings {
                     .is_ok_and(|(namespace, key, val)| {
                         namespace == "org.hexmoss.meridian.appearance"
                             && key == "colored-window-buttons"
-                            && get::<bool>(&val) == Some(true)
+                            && get::<bool>(&val) == Some(false)
                     })
             })
         });

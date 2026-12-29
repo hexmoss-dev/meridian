@@ -366,11 +366,11 @@ fn untinted_tokens_are_cool_graphite_and_opaque_app_floating_elevates_above_card
 
 #[test]
 fn colored_window_buttons_tokens_keep_legible_contrast_and_darkening_rims() {
-    assert!(!Choices::default().colored_window_buttons);
-    assert!(!Style::new(Choices::default()).colored_window_buttons);
+    assert!(Choices::default().colored_window_buttons);
+    assert!(Style::new(Choices::default()).colored_window_buttons);
     assert!(
-        Style::new(Choices {
-            colored_window_buttons: true,
+        !Style::new(Choices {
+            colored_window_buttons: false,
             ..Choices::default()
         })
         .colored_window_buttons

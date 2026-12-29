@@ -1532,7 +1532,7 @@ fn colored_window_buttons_render_active_hover_and_press_at_same_size() {
         ("window-close-symbolic", CLOSE),
     ];
 
-    assert!(!Choices::default().colored_window_buttons);
+    assert!(Choices::default().colored_window_buttons);
     for scheme in [Scheme::Light, Scheme::Dark] {
         let colored_glass = Style::new(Choices {
             scheme,

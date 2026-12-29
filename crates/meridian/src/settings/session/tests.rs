@@ -79,13 +79,13 @@ fn shell_dark_keeps_shell_dark_without_changing_app_style() {
 fn colored_window_buttons_follows_the_appearance_file() {
     use meridian_config::groups::Appearance;
     let default = read_configured(|_| {});
-    assert!(!default.look.colored_window_buttons);
-    let opted_in = read_configured(|config| {
+    assert!(default.look.colored_window_buttons);
+    let disabled = read_configured(|config| {
         config
-            .update(|appearance: &mut Appearance| appearance.colored_window_buttons = true)
+            .update(|appearance: &mut Appearance| appearance.colored_window_buttons = false)
             .expect("appearance written");
     });
-    assert!(opted_in.look.colored_window_buttons);
+    assert!(!disabled.look.colored_window_buttons);
 }
 
 #[test]

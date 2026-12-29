@@ -227,7 +227,7 @@ impl Default for Choices {
             shadows: false,
             density: Density::Default,
             inline_submenus: false,
-            colored_window_buttons: false,
+            colored_window_buttons: true,
         }
     }
 }

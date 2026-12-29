@@ -439,7 +439,7 @@ impl Default for Appearance {
             simple_corners: false,
             density: Density::Default,
             submenus: Submenus::Cascading,
-            colored_window_buttons: false,
+            colored_window_buttons: true,
         }
     }
 }
