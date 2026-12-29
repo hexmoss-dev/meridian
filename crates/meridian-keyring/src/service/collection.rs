@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
 };
 
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::{OwnedObjectPath, Variant};
 
 use super::{
     APP_ATTRIBUTE, Answer, COLLECTION, Call, ChangeError, DEFAULT_ALIAS, Daemon, FAILED,
@@ -172,15 +172,15 @@ impl Daemon {
     /// and each alias's.
     pub fn collection_changed(&self, id: &str) {
         let paths = self.collection_paths(id);
-        let changed: HashMap<&str, Value<'static>> = self
+        let changed: HashMap<&str, Variant<'static>> = self
             .with_keyring(id, |keyring| {
                 HashMap::from([
-                    ("Locked", Value::from(keyring.is_locked())),
-                    ("Label", Value::from(keyring.label().to_owned())),
-                    ("Modified", Value::from(keyring.modified())),
+                    ("Locked", Variant::from(keyring.is_locked())),
+                    ("Label", Variant::from(keyring.label().to_owned())),
+                    ("Modified", Variant::from(keyring.modified())),
                     (
                         "Items",
-                        Value::from(object_paths(
+                        Variant::from(object_paths(
                             keyring
                                 .item_ids()
                                 .into_iter()
@@ -202,7 +202,7 @@ impl Daemon {
     }
 
     pub fn collections_changed(&self) {
-        let changed = HashMap::from([("Collections", Value::from(self.collections()))]);
+        let changed = HashMap::from([("Collections", Variant::from(self.collections()))]);
         self.outbox.properties_changed(ROOT, SERVICE, &changed);
     }
 
@@ -464,7 +464,7 @@ impl Daemon {
             }
             "CreateItem" => {
                 let (properties, secret, replace) =
-                    call.args::<(HashMap<String, zbus::zvariant::OwnedValue>, Secret, bool)>()?;
+                    call.args::<(HashMap<String, zbus::OwnedVariant>, Secret, bool)>()?;
                 self.create_item(call.sender, app_id, &id, &properties, &secret, replace)
             }
             method => Err(Refusal::new(UNKNOWN_METHOD, format!("no method {method}"))),

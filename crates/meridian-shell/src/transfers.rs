@@ -681,11 +681,11 @@ async fn watch_disconnects(weak: Weak<Transfers>, connection: zbus::Connection) 
     let Ok(rule) = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender("org.freedesktop.DBus")
-        .and_then(|rule| rule.path("/org/freedesktop/DBus"))
-        .and_then(|rule| rule.interface("org.freedesktop.DBus"))
-        .and_then(|rule| rule.member("NameOwnerChanged"))
-        .and_then(|rule| rule.arg(2, ""))
-        .map(zbus::match_rule::Builder::build)
+        .path("/org/freedesktop/DBus")
+        .interface("org.freedesktop.DBus")
+        .member("NameOwnerChanged")
+        .arg(2, "")
+        .build()
     else {
         return;
     };

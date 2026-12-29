@@ -161,16 +161,16 @@ async fn session_bus() -> Option<zbus::Connection> {
 
 async fn call<R>(bus: &zbus::Connection, method: &str) -> zbus::Result<Option<R>>
 where
-    R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+    R: for<'d> zbus::wire::DynamicDeserialize<'d>,
 {
     zbus::proxy::Builder::<zbus::Proxy<'_>>::new(bus)
-        .destination(SHELL)?
-        .path(PATH)?
-        .interface(INTERFACE)?
+        .destination(SHELL)
+        .path(PATH)
+        .interface(INTERFACE)
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await?
-        .call_with_flags(method, zbus::proxy::MethodFlags::NoAutoStart.into(), &())
+        .call_with_flags(method, zbus::proxy::MethodFlags::NO_AUTO_START, &())
         .await
 }
 

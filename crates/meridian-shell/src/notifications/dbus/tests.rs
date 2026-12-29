@@ -4,11 +4,8 @@ use super::*;
 
 fn method_call(sender: &str) -> Message {
     Message::method_call(PATH, "GetCapabilities")
-        .expect("method call builder")
         .interface(INTERFACE)
-        .expect("interface")
         .sender(sender)
-        .expect("sender")
         .build(&())
         .expect("message")
 }

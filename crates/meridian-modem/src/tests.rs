@@ -1,11 +1,11 @@
 use super::*;
 
 use meridian_loop::bus::owned;
-use zbus::zvariant::{ObjectPath, OwnedValue};
+use zbus::{ObjectPath, OwnedVariant};
 
 fn object(
     path: &str,
-    interfaces: &[(&str, &[(&str, OwnedValue)])],
+    interfaces: &[(&str, &[(&str, OwnedVariant)])],
 ) -> (OwnedObjectPath, HashMap<String, Properties>) {
     (
         OwnedObjectPath::try_from(path.to_owned()).expect("an object path"),
@@ -24,7 +24,7 @@ fn object(
     )
 }
 
-fn path(path: &str) -> OwnedValue {
+fn path(path: &str) -> OwnedVariant {
     owned(ObjectPath::try_from(path.to_owned()).expect("an object path"))
 }
 
@@ -427,21 +427,16 @@ async fn start_fake_mm(
     use std::sync::Arc;
 
     zbus::connection::Builder::address(address)
-        .expect("server builder")
         .serve_at(PATH, FakeObjectManager(Arc::clone(state)))
-        .expect("serve manager")
         .serve_at(
             "/org/freedesktop/ModemManager1/Modem/0",
             FakeModem(Arc::clone(state)),
         )
-        .expect("serve modem")
         .serve_at(
             "/org/freedesktop/ModemManager1/SIM/0",
             FakeSim(Arc::clone(state)),
         )
-        .expect("serve sim")
         .name(SERVICE)
-        .expect("service name")
         .build()
         .await
         .expect("server connect")
@@ -465,7 +460,6 @@ fn sim_cache_refreshes_on_pin_unlock_and_sim_property_signal() {
     async_io::block_on(async {
         let server = start_fake_mm(&bus.address, &state).await;
         let client = zbus::connection::Builder::address(bus.address.as_str())
-            .expect("client builder")
             .build()
             .await
             .expect("client connect");
@@ -541,7 +535,6 @@ fn rapid_signals_do_not_cancel_in_flight_read_and_bearer_signals_are_ignored() {
     async_io::block_on(async {
         let server = start_fake_mm(&bus.address, &state).await;
         let client = zbus::connection::Builder::address(bus.address.as_str())
-            .expect("client builder")
             .build()
             .await
             .expect("client connect");
@@ -593,7 +586,7 @@ fn rapid_signals_do_not_cancel_in_flight_read_and_bearer_signals_are_ignored() {
         assert_eq!(state.lock().expect("lock state").get_objects_calls, 2);
 
         let calls_before_bearer = state.lock().expect("lock state").get_objects_calls;
-        let empty_changed: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+        let empty_changed: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
         let empty_invalidated: Vec<&str> = Vec::new();
         server
             .emit_signal(

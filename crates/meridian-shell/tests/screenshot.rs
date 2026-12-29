@@ -51,7 +51,7 @@ type NotifyArgs = (
     String,
     String,
     Vec<String>,
-    HashMap<String, zbus::zvariant::OwnedValue>,
+    HashMap<String, zbus::OwnedVariant>,
     i32,
 );
 

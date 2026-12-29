@@ -37,7 +37,7 @@ use meridian_toolkit::{
     icon, image, overlay, picture, themed_icon,
 };
 
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 const SANDBOX_MARK: &str = "package-x-generic-symbolic";
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -686,11 +686,11 @@ pub async fn put_in_scope(id: String, pid: u32) {
         meridian_desktop::system::unit_escape(&id)
     );
     let properties = vec![
-        ("PIDs", Value::from(vec![pid])),
-        ("Slice", Value::from("app.slice")),
-        ("CollectMode", Value::from("inactive-or-failed")),
+        ("PIDs", Variant::from(vec![pid])),
+        ("Slice", Variant::from("app.slice")),
+        ("CollectMode", Variant::from("inactive-or-failed")),
     ];
-    let aux: Vec<(&str, Vec<(&str, Value<'_>)>)> = Vec::new();
+    let aux: Vec<(&str, Vec<(&str, Variant<'_>)>)> = Vec::new();
     let started = async {
         meridian_loop::bus::session()
             .await?

@@ -9,11 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use zbus::{
-    Connection,
-    fdo::DBusProxy,
-    zvariant::{OwnedObjectPath, OwnedValue},
-};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, fdo::DBusProxy};
 
 use crate::{Needs, Page, page};
 
@@ -312,7 +308,7 @@ async fn nm_has_wireless(bus: &Connection) -> bool {
     else {
         return false;
     };
-    let Ok(devices) = reply.body().deserialize::<OwnedValue>() else {
+    let Ok(devices) = reply.body().deserialize::<OwnedVariant>() else {
         return false;
     };
     let Ok(paths) = Vec::<OwnedObjectPath>::try_from(devices) else {
@@ -331,7 +327,7 @@ async fn nm_has_wireless(bus: &Connection) -> bool {
         else {
             continue;
         };
-        let Ok(kind) = reply.body().deserialize::<OwnedValue>() else {
+        let Ok(kind) = reply.body().deserialize::<OwnedVariant>() else {
             continue;
         };
         if u32::try_from(kind).ok() == Some(NM_DEVICE_TYPE_WIFI) {

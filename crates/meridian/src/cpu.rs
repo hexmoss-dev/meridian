@@ -16,13 +16,14 @@ use std::{
     time::Duration,
 };
 
+use futures_util::StreamExt;
 use meridian_dmem::{CLAMP_BEFORE, FOCUSED_UCLAMP_MIN, Places, xattr};
 use rustix::fs::XattrFlags;
 use slices::{SlicePolicy, SliceWatcher, restore_left_apps};
 use tracing::{info, warn};
 use zbus::{
-    blocking::{Connection, fdo::PropertiesProxy, proxy},
-    zvariant::{OwnedValue, Value},
+    Connection, OwnedVariant, Variant,
+    fdo::{PropertiesChangedStream, PropertiesProxy},
 };
 
 use crate::session;
@@ -355,21 +356,24 @@ pub fn watch_power_saver(mut on_change: impl FnMut(bool) -> bool + Send + 'stati
     }
 }
 
-fn profile_changes(bus: &Connection) -> Option<zbus::blocking::fdo::PropertiesChangedIterator> {
-    PropertiesProxy::builder(bus)
-        .destination(PROFILES)
-        .and_then(|builder| builder.path(PROFILES_PATH))
-        .and_then(proxy::Builder::build)
-        .and_then(|proxy| proxy.receive_properties_changed())
-        .inspect_err(|error| warn!("the power profile is not followed: {error}"))
-        .ok()
+fn profile_changes(bus: &Connection) -> Option<PropertiesChangedStream> {
+    zbus::block_on(async {
+        let proxy = PropertiesProxy::builder(bus)
+            .destination(PROFILES)
+            .path(PROFILES_PATH)
+            .build()
+            .await?;
+        proxy.receive_properties_changed().await
+    })
+    .inspect_err(|error| warn!("the power profile is not followed: {error}"))
+    .ok()
 }
 
 fn forward_profile_changes(
-    changes: zbus::blocking::fdo::PropertiesChangedIterator,
+    mut changes: PropertiesChangedStream,
     mut on_change: impl FnMut(bool) -> bool,
 ) {
-    for change in changes {
+    while let Some(change) = zbus::block_on(changes.next()) {
         let saving = change
             .args()
             .ok()
@@ -389,14 +393,14 @@ fn forward_profile_changes(
 }
 
 fn power_saver(bus: &Connection) -> bool {
-    bus.call_method(
+    zbus::block_on(bus.call_method(
         Some(PROFILES),
         PROFILES_PATH,
         Some("org.freedesktop.DBus.Properties"),
         "Get",
         &(PROFILES, "ActiveProfile"),
-    )
-    .and_then(|reply| reply.body().deserialize::<OwnedValue>())
+    ))
+    .and_then(|reply| reply.body().deserialize::<OwnedVariant>())
     .ok()
     .and_then(|profile| String::try_from(profile).ok())
     .is_some_and(|profile| profile == "power-saver")
@@ -521,18 +525,18 @@ pub(super) fn weight_of(cgroup: &Path) -> u64 {
 }
 
 pub(super) fn set(bus: &Connection, unit: &str, weight: u64) {
-    set_property(bus, unit, "CPUWeight", Value::from(weight));
+    set_property(bus, unit, "CPUWeight", Variant::from(weight));
 }
 
-pub(super) fn set_property(bus: &Connection, unit: &str, property: &str, value: Value<'_>) {
+pub(super) fn set_property(bus: &Connection, unit: &str, property: &str, value: Variant<'_>) {
     let properties = vec![(property, value)];
-    let applied = bus.call_method(
+    let applied = zbus::block_on(bus.call_method(
         Some("org.freedesktop.systemd1"),
         "/org/freedesktop/systemd1",
         Some("org.freedesktop.systemd1.Manager"),
         "SetUnitProperties",
         &(unit, true, properties),
-    );
+    ));
     match applied {
         Ok(_) => {}
         Err(zbus::Error::MethodError(error, _, _))

@@ -9,7 +9,7 @@ use std::{future::Future, pin::pin, time::Duration};
 
 use futures_util::future::{Either, select};
 use tracing::{debug, warn};
-use zbus::{Connection, Proxy, proxy::MethodFlags, zvariant::OwnedValue};
+use zbus::{Connection, OwnedVariant, Proxy, proxy::MethodFlags};
 
 use super::{Asked, PROPERTIES, SENSORS, sensor_proxy};
 use crate::state::State;
@@ -29,9 +29,9 @@ pub(super) async fn read(bus: &Connection) -> zbus::Result<Option<bool>> {
     // then is a reading of now.
     let claimed = in_time(call(&sensors, "ClaimProximity")).await;
     let near = match claimed {
-        Ok(()) => in_time(properties.call_with_flags::<_, _, OwnedValue>(
+        Ok(()) => in_time(properties.call_with_flags::<_, _, OwnedVariant>(
             "Get",
-            MethodFlags::NoAutoStart.into(),
+            MethodFlags::NO_AUTO_START,
             &(SENSORS, "ProximityNear"),
         ))
         .await
@@ -62,7 +62,7 @@ async fn in_time<T>(asked: impl Future<Output = zbus::Result<T>>) -> zbus::Resul
 
 async fn call(sensors: &Proxy<'_>, method: &str) -> zbus::Result<()> {
     sensors
-        .call_with_flags::<_, _, ()>(method, MethodFlags::NoAutoStart.into(), &())
+        .call_with_flags::<_, _, ()>(method, MethodFlags::NO_AUTO_START, &())
         .await
         .map(drop)
 }

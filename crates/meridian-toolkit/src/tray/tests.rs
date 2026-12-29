@@ -48,7 +48,7 @@ fn dbusmenu_encodes_items_checks_submenus_separators_and_escapes_underscores() {
     assert_eq!(root_id, 0);
     assert_eq!(children.len(), 5);
 
-    let decode = |v: &OwnedValue| -> (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>) {
+    let decode = |v: &OwnedVariant| -> (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>) {
         v.try_clone().unwrap().try_into().unwrap()
     };
     let (show_id, show_props, _) = decode(&children[0]);
@@ -100,16 +100,14 @@ fn dbusmenu_encodes_items_checks_submenus_separators_and_escapes_underscores() {
 
 #[test]
 fn sni_and_dbusmenu_calls_forward_activation_tokens_and_events() {
-    fn make_call<T: serde::Serialize + zbus::zvariant::DynamicType>(
+    fn make_call<T: serde::Serialize + zbus::DynamicType>(
         path: &str,
         iface: &str,
         member: &str,
         body: &T,
     ) -> zbus::Message {
         zbus::Message::method_call(path, member)
-            .unwrap()
             .interface(iface)
-            .unwrap()
             .build(body)
             .unwrap()
     }
@@ -172,7 +170,7 @@ fn sni_and_dbusmenu_calls_forward_activation_tokens_and_events() {
         MENU_PATH,
         MENU_IFACE,
         "Event",
-        &(quit_id, "clicked", Value::from(0_i32), 0_u32),
+        &(quit_id, "clicked", Variant::from(0_i32), 0_u32),
     );
     dispatch_call(&click, &mut state).unwrap();
     assert_eq!(
@@ -243,25 +241,19 @@ fn disabled_or_hidden_items_do_not_fire_and_ids_stay_stable_across_updates() {
 fn root_introspection_and_property_interface_validation() {
     let mut state = test_state();
     let introspect = zbus::Message::method_call("/", "Introspect")
-        .unwrap()
         .interface(bus::INTROSPECTABLE)
-        .unwrap()
         .build(&())
         .unwrap();
     assert!(dispatch_call(&introspect, &mut state).is_ok());
 
     let ping = zbus::Message::method_call("/", "Ping")
-        .unwrap()
         .interface(bus::PEER)
-        .unwrap()
         .build(&())
         .unwrap();
     assert!(dispatch_call(&ping, &mut state).is_ok());
 
     let wrong_iface = zbus::Message::method_call(ITEM_PATH, "Get")
-        .unwrap()
         .interface(bus::PROPERTIES)
-        .unwrap()
         .build(&("org.example.Wrong", "Title"))
         .unwrap();
     assert_eq!(
@@ -272,9 +264,7 @@ fn root_introspection_and_property_interface_validation() {
     );
 
     let wrong_all = zbus::Message::method_call(MENU_PATH, "GetAll")
-        .unwrap()
         .interface(bus::PROPERTIES)
-        .unwrap()
         .build(&("org.example.Wrong",))
         .unwrap();
     assert_eq!(

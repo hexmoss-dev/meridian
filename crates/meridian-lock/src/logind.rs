@@ -9,10 +9,7 @@ use std::{cell::RefCell, os::fd::OwnedFd, pin::pin, rc::Rc};
 use futures_util::{Stream, StreamExt};
 use meridian_loop::bus::{self, Properties};
 use meridian_services::login1::{self, MANAGER, PATH as MANAGER_PATH, SERVICE, SESSION};
-use zbus::{
-    Connection, Message,
-    zvariant::{self, OwnedValue},
-};
+use zbus::{Connection, Message, OwnedVariant};
 
 pub struct Handlers {
     pub lock: Box<dyn Fn()>,
@@ -120,7 +117,7 @@ impl Logind {
         let (bus, logind) = (self.bus.clone(), Rc::downgrade(self));
         meridian_loop::spawn(async move {
             let why = tr!("lock-the-screen-before-the-system");
-            let taken = call::<zvariant::OwnedFd>(
+            let taken = call::<zbus::OwnedFd>(
                 &bus,
                 MANAGER_PATH,
                 MANAGER,
@@ -190,13 +187,13 @@ impl Logind {
             .is_some_and(|what| blocks_suspend(&what))
     }
 
-    async fn property<T: TryFrom<OwnedValue>>(
+    async fn property<T: TryFrom<OwnedVariant>>(
         &self,
         path: &str,
         interface: &str,
         name: &str,
     ) -> Option<T> {
-        let value: OwnedValue = call(&self.bus, path, bus::PROPERTIES, "Get", &(interface, name))
+        let value: OwnedVariant = call(&self.bus, path, bus::PROPERTIES, "Get", &(interface, name))
             .await
             .ok()?;
         T::try_from(value).ok()
@@ -272,12 +269,12 @@ async fn listen(
     }
 }
 
-async fn call<R: serde::de::DeserializeOwned + zvariant::Type>(
+async fn call<R: serde::de::DeserializeOwned + zbus::Type>(
     bus: &Connection,
     path: &str,
     interface: &str,
     method: &str,
-    body: &(impl serde::Serialize + zvariant::DynamicType),
+    body: &(impl serde::Serialize + zbus::DynamicType),
 ) -> zbus::Result<R> {
     bus.call_method(Some(SERVICE), path, Some(interface), method, body)
         .await?

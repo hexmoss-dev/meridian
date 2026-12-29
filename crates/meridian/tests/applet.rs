@@ -158,8 +158,8 @@ fn an_instance_placed_is_started_again_through_the_shell() {
     assert_eq!(restart("someone/x#2"), (true, String::new(), String::new()));
     let activated: Vec<(
         String,
-        Vec<zbus::zvariant::OwnedValue>,
-        std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+        Vec<zbus::OwnedVariant>,
+        std::collections::HashMap<String, zbus::OwnedVariant>,
     )> = shell
         .calls_to("Activate")
         .iter()

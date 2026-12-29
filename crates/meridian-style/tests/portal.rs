@@ -4,7 +4,7 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use meridian_style::{Scheme, Session};
 use meridian_testing::{Bus, Reply, Service, value};
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const SETTINGS: &str = "org.freedesktop.portal.Settings";
@@ -24,19 +24,15 @@ fn the_look_is_read_and_followed_through_the_portal() {
     let bus = Bus::start(directory.path());
     let portal = Service::builder("org.freedesktop.portal.Desktop")
         .object(PORTAL_PATH, SETTINGS_XML, |_| {
-            let appearance: HashMap<&str, OwnedValue> = HashMap::from([
+            let appearance: HashMap<&str, OwnedVariant> = HashMap::from([
                 ("color-scheme", value(1u32)),
                 ("accent-color", value((0.0, 0.5, 1.0))),
             ]);
             Ok(Reply::with((HashMap::from([(APPEARANCE, appearance)]),)))
         })
         .start(bus.address());
-    let connection = zbus::block_on(async {
-        zbus::connection::Builder::address(bus.address())?
-            .build()
-            .await
-    })
-    .expect("connected to the bus");
+    let connection = zbus::block_on(zbus::connection::Builder::address(bus.address()).build())
+        .expect("connected to the bus");
     let mut running = meridian_loop::Loop::new().expect("a loop");
 
     let session = Session::portal(&connection, &connection);
@@ -125,19 +121,15 @@ fn portal_session_does_not_block_while_portal_is_slow() {
     let _portal = Service::builder("org.freedesktop.portal.Desktop")
         .object(PORTAL_PATH, SETTINGS_XML, |_| {
             std::thread::sleep(Duration::from_millis(600));
-            let appearance: HashMap<&str, OwnedValue> = HashMap::from([
+            let appearance: HashMap<&str, OwnedVariant> = HashMap::from([
                 ("color-scheme", value(1u32)),
                 ("accent-color", value((0.0, 0.5, 1.0))),
             ]);
             Ok(Reply::with((HashMap::from([(APPEARANCE, appearance)]),)))
         })
         .start(bus.address());
-    let connection = zbus::block_on(async {
-        zbus::connection::Builder::address(bus.address())?
-            .build()
-            .await
-    })
-    .expect("connected to the bus");
+    let connection = zbus::block_on(zbus::connection::Builder::address(bus.address()).build())
+        .expect("connected to the bus");
     let mut running = meridian_loop::Loop::new().expect("a loop");
 
     let started = Instant::now();

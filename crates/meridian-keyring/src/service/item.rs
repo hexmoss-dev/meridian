@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
 };
 
-use zbus::zvariant::{self, OwnedObjectPath, OwnedValue, Value};
+use zbus::{Dict, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{
     APP_ATTRIBUTE, Answer, COLLECTION, Call, ChangeError, Daemon, FAILED, INVALID_ARGS, IS_LOCKED,
@@ -55,7 +55,7 @@ impl Daemon {
             }
             "GetAll" => {
                 let (interface,) = call.args::<(String,)>()?;
-                let all: HashMap<&str, OwnedValue> = names(&interface)?
+                let all: HashMap<&str, OwnedVariant> = names(&interface)?
                     .iter()
                     .map(|&name| {
                         (
@@ -67,7 +67,7 @@ impl Daemon {
                 Ok(Return::with((all,)))
             }
             "Set" => {
-                let (interface, name, value) = call.args::<(String, String, OwnedValue)>()?;
+                let (interface, name, value) = call.args::<(String, String, OwnedVariant)>()?;
                 names(&interface)?;
                 if app_id.is_some() && interface == COLLECTION {
                     return Err(access_denied());
@@ -85,7 +85,7 @@ impl Daemon {
         interface: &str,
         name: &str,
         app_id: Option<&str>,
-    ) -> OwnedValue {
+    ) -> OwnedVariant {
         self.property(path, interface, name, app_id)
             .unwrap_or_else(|| empty_property(interface, name))
     }
@@ -167,7 +167,7 @@ impl Daemon {
         sender: &str,
         app_id: Option<&str>,
         id: &str,
-        properties: &HashMap<String, OwnedValue>,
+        properties: &HashMap<String, OwnedVariant>,
         secret: &Secret,
         replace: bool,
     ) -> Answer {
@@ -317,7 +317,7 @@ impl Daemon {
         interface: &str,
         property: &str,
         app_id: Option<&str>,
-    ) -> Option<OwnedValue> {
+    ) -> Option<OwnedVariant> {
         if interface == SERVICE {
             return (property == "Collections").then(|| owned(self.collections()));
         }
@@ -347,7 +347,7 @@ impl Daemon {
                 let item = keyring.item(number);
                 match property {
                     "Locked" => Some(owned(keyring.is_locked())),
-                    "Attributes" => Some(owned(zvariant::Dict::from(
+                    "Attributes" => Some(owned(Dict::from(
                         item.map(|item| item.attributes.clone()).unwrap_or_default(),
                     ))),
                     "Label" => Some(owned(item.map_or("", |item| item.label.as_str()))),
@@ -369,7 +369,7 @@ impl Daemon {
         path: &str,
         interface: &str,
         property: &str,
-        value: &OwnedValue,
+        value: &OwnedVariant,
         app_id: Option<&str>,
     ) -> Result<(), Refusal> {
         let invalid = || Refusal::new(INVALID_ARGS, format!("{property} cannot be set so"));
@@ -435,12 +435,12 @@ fn property_names(interface: &str) -> &'static [&'static str] {
     }
 }
 
-fn attributes_of(value: &OwnedValue) -> Option<Attributes> {
-    let value = Value::from(value.try_clone().ok()?);
-    Attributes::try_from(zvariant::Dict::try_from(value).ok()?).ok()
+fn attributes_of(value: &OwnedVariant) -> Option<Attributes> {
+    let value = Variant::from(value.try_clone().ok()?);
+    Attributes::try_from(Dict::try_from(value).ok()?).ok()
 }
 
-pub(super) fn text_property(properties: &HashMap<String, OwnedValue>, name: &str) -> String {
+pub(super) fn text_property(properties: &HashMap<String, OwnedVariant>, name: &str) -> String {
     properties
         .get(name)
         .and_then(|value| <&str>::try_from(value).ok())
@@ -467,12 +467,12 @@ fn keyring_refusal(error: &KeyringError) -> Refusal {
     }
 }
 
-fn empty_property(interface: &str, property: &str) -> OwnedValue {
+fn empty_property(interface: &str, property: &str) -> OwnedVariant {
     match (interface, property) {
         (_, "Collections" | "Items") => owned(Vec::<OwnedObjectPath>::new()),
         (_, "Locked") => owned(true),
         (_, "Created" | "Modified") => owned(0u64),
-        (_, "Attributes") => owned(zvariant::Dict::from(Attributes::new())),
+        (_, "Attributes") => owned(Dict::from(Attributes::new())),
         _ => owned(""),
     }
 }

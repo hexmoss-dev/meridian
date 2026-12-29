@@ -245,15 +245,14 @@ fn settings_is_told_which_keys_are_loaded() {
     let _user = User::answering(&home, &[]);
     let connection = home.bus.connect();
     let listed = || -> Vec<(String, String, bool)> {
-        let reply = connection
-            .call_method(
-                Some(NAME),
-                meridian_keyring::ssh::KEYRING_PATH,
-                Some(meridian_keyring::ssh::KEYRING),
-                "SshKeys",
-                &(),
-            )
-            .unwrap();
+        let reply = zbus::block_on(connection.call_method(
+            Some(NAME),
+            meridian_keyring::ssh::KEYRING_PATH,
+            Some(meridian_keyring::ssh::KEYRING),
+            "SshKeys",
+            &(),
+        ))
+        .unwrap();
         reply.body().deserialize().unwrap()
     };
     let names: Vec<(String, bool)> = listed()
@@ -289,15 +288,14 @@ fn a_key_locked_from_settings_is_asked_for_again() {
         Some(false)
     );
     let connection = home.bus.connect();
-    connection
-        .call_method(
-            Some(NAME),
-            meridian_keyring::ssh::KEYRING_PATH,
-            Some(meridian_keyring::ssh::KEYRING),
-            "LockSshKey",
-            &(key(&home, "locked").to_str().unwrap(),),
-        )
-        .unwrap();
+    zbus::block_on(connection.call_method(
+        Some(NAME),
+        meridian_keyring::ssh::KEYRING_PATH,
+        Some(meridian_keyring::ssh::KEYRING),
+        "LockSshKey",
+        &(key(&home, "locked").to_str().unwrap(),),
+    ))
+    .unwrap();
     assert_eq!(loaded(&home), 0);
     assert!(sign(&home, "locked"));
     assert_eq!(user.asked().len(), 2);
@@ -317,7 +315,7 @@ fn spawn_sign(home: &Home, name: &str) -> std::process::Child {
         .expect("ssh-keygen spawns")
 }
 
-fn ping_daemon(connection: &zbus::blocking::Connection) -> std::time::Duration {
+fn ping_daemon(connection: &zbus::Connection) -> std::time::Duration {
     let started = std::time::Instant::now();
     call(connection, ROOT, "org.freedesktop.DBus.Peer", "Ping", &()).expect("daemon answers Ping");
     started.elapsed()
@@ -326,7 +324,7 @@ fn ping_daemon(connection: &zbus::blocking::Connection) -> std::time::Duration {
 fn assert_unblocked_during_confirmation<T: Send + 'static>(
     home: &Home,
     user: &User,
-    ping_bus: &zbus::blocking::Connection,
+    ping_bus: &zbus::Connection,
     release: &std::sync::mpsc::Sender<()>,
     label: &str,
     in_flight: impl FnOnce() -> T + Send + 'static,

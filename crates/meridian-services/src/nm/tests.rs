@@ -256,7 +256,6 @@ fn read_access_points_handles_many_aps_and_sanitizes_ssids() {
 
     let (_, aps) = run_future(async {
         let connection = zbus::connection::Builder::address(bus.address())
-            .expect("address")
             .build()
             .await
             .expect("connected");
@@ -314,7 +313,6 @@ fn read_devices_ignores_root_active_connection_path() {
 
     let devices = run_future(async {
         let connection = zbus::connection::Builder::address(bus.address())
-            .expect("address")
             .build()
             .await
             .expect("connected");

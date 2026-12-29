@@ -12,9 +12,8 @@ use futures_util::{Stream, StreamExt, stream};
 use meridian_loop::bus::{self as dbus, Properties};
 use tracing::{debug, warn};
 use zbus::{
-    Connection, Proxy,
+    Connection, OwnedVariant, Proxy,
     proxy::{Builder, CacheProperties, MethodFlags},
-    zvariant::OwnedValue,
 };
 
 use crate::{session, state::State};
@@ -119,13 +118,7 @@ pub fn watch(
                 return;
             };
             let session = session::bus(session.as_deref());
-            let following = follow(
-                system.into_inner(),
-                session.map(zbus::blocking::Connection::into_inner),
-                sender,
-                asked,
-                initial_tx,
-            );
+            let following = follow(system, session, sender, asked, initial_tx);
             if let Err(error) = async_io::block_on(following) {
                 warn!("the sensors are not followed: {error}");
             }
@@ -328,42 +321,31 @@ impl Follower {
             return;
         };
         // Not waited for: the sensors go on being followed meanwhile.
-        let spawner = session.clone();
-        spawner
-            .executor()
-            .spawn(
-                async move {
-                    let set = session
-                        .call_method(
-                            Some(DAEMON),
-                            BRIGHTNESS_PATH,
-                            Some(BRIGHTNESS),
-                            "SetAutomaticBrightness",
-                            &(level, times_set_by_hand),
-                        )
-                        .await;
-                    if let Err(error) = set {
-                        debug!("the brightness was not set to {level}: {error}");
-                    }
-                },
-                "brightness",
-            )
-            .detach();
+        meridian_loop::bus::spawn(async move {
+            let set = session
+                .call_method(
+                    Some(DAEMON),
+                    BRIGHTNESS_PATH,
+                    Some(BRIGHTNESS),
+                    "SetAutomaticBrightness",
+                    &(level, times_set_by_hand),
+                )
+                .await;
+            if let Err(error) = set {
+                debug!("the brightness was not set to {level}: {error}");
+            }
+        })
+        .detach();
     }
 
     fn spawn_proximity_read(&self) {
         let bus = self.system.clone();
         let sender = self.sender.clone();
-        self.system
-            .executor()
-            .spawn(
-                async move {
-                    let near = proximity::read(&bus).await.ok().flatten();
-                    let _ = sender.send(SensorUpdate::Proximity(near));
-                },
-                "proximity",
-            )
-            .detach();
+        meridian_loop::bus::spawn(async move {
+            let near = proximity::read(&bus).await.ok().flatten();
+            let _ = sender.send(SensorUpdate::Proximity(near));
+        })
+        .detach();
     }
 }
 
@@ -474,9 +456,9 @@ pub(super) async fn sensor_proxy(
     interface: &'static str,
 ) -> zbus::Result<Proxy<'static>> {
     Builder::new(bus)
-        .destination(SENSORS)?
-        .path(SENSORS_PATH)?
-        .interface(interface)?
+        .destination(SENSORS)
+        .path(SENSORS_PATH)
+        .interface(interface)
         .cache_properties(CacheProperties::No)
         .build()
         .await
@@ -488,20 +470,17 @@ async fn property(
     path: &str,
     interface: &str,
     name: &str,
-) -> Option<OwnedValue> {
+) -> Option<OwnedVariant> {
     let proxy: Proxy<'_> = Builder::new(bus)
         .destination(service)
-        .ok()?
         .path(path)
-        .ok()?
         .interface(PROPERTIES)
-        .ok()?
         .cache_properties(CacheProperties::No)
         .build()
         .await
         .ok()?;
     proxy
-        .call_with_flags("Get", MethodFlags::NoAutoStart.into(), &(interface, name))
+        .call_with_flags("Get", MethodFlags::NO_AUTO_START, &(interface, name))
         .await
         .ok()?
 }

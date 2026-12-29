@@ -58,10 +58,7 @@ use meridian_config::{Device, Store, Writer, groups::DeviceSettings};
 use toml::{Table, Value as Toml};
 #[cfg(any(test, feature = "testing"))]
 use zbus::Connection;
-use zbus::{
-    Message,
-    zvariant::{OwnedValue, Value},
-};
+use zbus::{Message, OwnedVariant, Variant};
 
 pub use meridian_config::{Choices, Described, Group, Key, Keys, Limit, Shape};
 
@@ -442,8 +439,9 @@ async fn changed(told: Weak<Told>, mut changes: impl Stream<Item = Message> + Un
         let Some(told) = told.upgrade() else {
             return;
         };
-        let Ok((namespace, key, value)) =
-            change.body().deserialize::<(String, String, OwnedValue)>()
+        let Ok((namespace, key, value)) = change
+            .body()
+            .deserialize::<(String, String, OwnedVariant)>()
         else {
             continue;
         };
@@ -462,31 +460,31 @@ async fn changed(told: Weak<Told>, mut changes: impl Stream<Item = Message> + Un
     }
 }
 
-fn table(keys: &HashMap<String, OwnedValue>) -> Table {
+fn table(keys: &HashMap<String, OwnedVariant>) -> Table {
     keys.iter()
         .filter_map(|(key, value)| Some((key.clone(), toml_of(value)?)))
         .collect()
 }
 
-fn toml_of(value: &Value<'_>) -> Option<Toml> {
+fn toml_of(value: &Variant<'_>) -> Option<Toml> {
     Some(match value {
-        Value::Bool(switch) => Toml::Boolean(*switch),
-        Value::U8(whole) => Toml::Integer(i64::from(*whole)),
-        Value::I16(whole) => Toml::Integer(i64::from(*whole)),
-        Value::U16(whole) => Toml::Integer(i64::from(*whole)),
-        Value::I32(whole) => Toml::Integer(i64::from(*whole)),
-        Value::U32(whole) => Toml::Integer(i64::from(*whole)),
-        Value::I64(whole) => Toml::Integer(*whole),
-        Value::U64(whole) => Toml::Integer(i64::try_from(*whole).ok()?),
-        Value::F64(number) => Toml::Float(*number),
-        Value::Str(text) => Toml::String(text.to_string()),
-        Value::Value(inner) => toml_of(inner)?,
-        Value::Array(items) => Toml::Array(items.iter().filter_map(toml_of).collect()),
-        Value::Dict(entries) => Toml::Table(
+        Variant::Bool(switch) => Toml::Boolean(*switch),
+        Variant::U8(whole) => Toml::Integer(i64::from(*whole)),
+        Variant::I16(whole) => Toml::Integer(i64::from(*whole)),
+        Variant::U16(whole) => Toml::Integer(i64::from(*whole)),
+        Variant::I32(whole) => Toml::Integer(i64::from(*whole)),
+        Variant::U32(whole) => Toml::Integer(i64::from(*whole)),
+        Variant::I64(whole) => Toml::Integer(*whole),
+        Variant::U64(whole) => Toml::Integer(i64::try_from(*whole).ok()?),
+        Variant::F64(number) => Toml::Float(*number),
+        Variant::Str(text) => Toml::String(text.to_string()),
+        Variant::Variant(inner) => toml_of(inner)?,
+        Variant::Array(items) => Toml::Array(items.iter().filter_map(toml_of).collect()),
+        Variant::Dict(entries) => Toml::Table(
             entries
                 .iter()
                 .filter_map(|(key, value)| match key {
-                    Value::Str(key) => Some((key.to_string(), toml_of(value)?)),
+                    Variant::Str(key) => Some((key.to_string(), toml_of(value)?)),
                     _ => None,
                 })
                 .collect(),

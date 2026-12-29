@@ -13,7 +13,7 @@ use meridian_desktop::{
     launch::{Error, Launch, Launched, launch, launch_action},
 };
 use rustix::event::{PollFd, PollFlags, poll};
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 const RECORD: &str = "#!/bin/sh\n\
     out=\"$(dirname \"$0\")/out-$$\"\n\
@@ -182,14 +182,14 @@ fn private_bus() -> (Bus, String) {
 enum Call {
     Activate([String; 2]),
     Open(Vec<String>, [String; 2]),
-    ActivateAction(String, Vec<OwnedValue>, [String; 2]),
+    ActivateAction(String, Vec<OwnedVariant>, [String; 2]),
 }
 
 type Calls = Arc<Mutex<Vec<Call>>>;
 
 struct Activated(Calls);
 
-fn tokens(mut data: HashMap<String, OwnedValue>) -> [String; 2] {
+fn tokens(mut data: HashMap<String, OwnedVariant>) -> [String; 2] {
     ["activation-token", "desktop-startup-id"].map(|key| {
         data.remove(key)
             .and_then(|value| String::try_from(value).ok())
@@ -199,14 +199,14 @@ fn tokens(mut data: HashMap<String, OwnedValue>) -> [String; 2] {
 
 #[zbus::interface(name = "org.freedesktop.Application")]
 impl Activated {
-    fn activate(&self, platform_data: HashMap<String, OwnedValue>) {
+    fn activate(&self, platform_data: HashMap<String, OwnedVariant>) {
         self.0
             .lock()
             .expect("the calls")
             .push(Call::Activate(tokens(platform_data)));
     }
 
-    fn open(&self, uris: Vec<String>, platform_data: HashMap<String, OwnedValue>) {
+    fn open(&self, uris: Vec<String>, platform_data: HashMap<String, OwnedVariant>) {
         self.0
             .lock()
             .expect("the calls")
@@ -216,8 +216,8 @@ impl Activated {
     fn activate_action(
         &self,
         name: String,
-        parameter: Vec<OwnedValue>,
-        platform_data: HashMap<String, OwnedValue>,
+        parameter: Vec<OwnedVariant>,
+        platform_data: HashMap<String, OwnedVariant>,
     ) {
         self.0.lock().expect("the calls").push(Call::ActivateAction(
             name,
@@ -233,20 +233,13 @@ fn an_activatable_app_is_asked_over_the_bus() {
     let calls = Calls::default();
     let app_side = zbus::block_on(
         zbus::connection::Builder::address(address.as_str())
-            .unwrap()
             .name("org.example.Bus-App")
-            .unwrap()
             .serve_at("/org/example/Bus_App", Activated(calls.clone()))
-            .unwrap()
             .build(),
     )
     .unwrap();
-    let launcher = zbus::block_on(
-        zbus::connection::Builder::address(address.as_str())
-            .unwrap()
-            .build(),
-    )
-    .unwrap();
+    let launcher =
+        zbus::block_on(zbus::connection::Builder::address(address.as_str()).build()).unwrap();
 
     let apps = Apps::new();
     let app = apps.entry(

@@ -79,7 +79,6 @@ fn serve_lock_instance(
         meridian_loop::spawn(async move {
             let (requests_tx, requests_rx) = async_channel::bounded(MAX_WAITING_LOCK_CALLERS);
             let _bus = zbus::connection::Builder::address(address.as_str())
-                .expect("bus address")
                 .serve_at(
                     super::PATH,
                     Lock {
@@ -87,9 +86,7 @@ fn serve_lock_instance(
                         is_sandboxed,
                     },
                 )
-                .expect("serve_at")
                 .name(super::NAME)
-                .expect("name")
                 .build()
                 .await
                 .expect("bus connection");
@@ -127,15 +124,14 @@ fn sandboxed_caller_is_denied_lock_and_daemon() {
     let client = denied_bus.connect();
     wait_until("Lock on bus", || denied_bus.has_owner(&client, super::NAME));
     for method in ["Lock", "Daemon"] {
-        let error = client
-            .call_method(
-                Some(super::NAME),
-                super::PATH,
-                Some(super::NAME),
-                method,
-                &(),
-            )
-            .expect_err("sandboxed caller must be denied");
+        let error = zbus::block_on(client.call_method(
+            Some(super::NAME),
+            super::PATH,
+            Some(super::NAME),
+            method,
+            &(),
+        ))
+        .expect_err("sandboxed caller must be denied");
         assert!(
             error.to_string().contains("AccessDenied"),
             "{method}: expected AccessDenied, got {error}"
@@ -154,15 +150,14 @@ fn sandboxed_caller_is_denied_lock_and_daemon() {
     wait_until("Lock on bus", || {
         allowed_bus.has_owner(&client, super::NAME)
     });
-    client
-        .call_method(
-            Some(super::NAME),
-            super::PATH,
-            Some(super::NAME),
-            "Lock",
-            &(),
-        )
-        .expect("unsandboxed Lock succeeds");
+    zbus::block_on(client.call_method(
+        Some(super::NAME),
+        super::PATH,
+        Some(super::NAME),
+        "Lock",
+        &(),
+    ))
+    .expect("unsandboxed Lock succeeds");
     assert_eq!(accepted.load(Ordering::Acquire), 1);
     drop(stop_tx);
     handle.join().expect("server thread exits");

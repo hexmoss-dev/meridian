@@ -10,7 +10,7 @@ use meridian_services::upower::{
     DEVICE, PATH as UPOWER_PATH, PROFILES, PROFILES_PATH, SERVICE as UPOWER,
 };
 use meridian_toolkit::Sender;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use super::{
     BATTERY, Charge, Health, Message,

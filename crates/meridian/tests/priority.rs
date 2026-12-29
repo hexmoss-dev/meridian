@@ -20,7 +20,7 @@ use meridian::{
 use meridian_dmem::Places;
 use meridian_testing::{Reply, Service, value};
 use support::{Session, Solid, bus::Bus, locker::Locker, wait_until};
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 struct Tree {
     directory: tempfile::TempDir,
@@ -163,8 +163,8 @@ fn fake_systemd(bus: &Bus) -> FakeSystemd {
     let service = Service::builder("org.freedesktop.systemd1")
         .object("/org/freedesktop/systemd1", SYSTEMD, move |call| {
             if call.method == "StartTransientUnit" {
-                type Aux = Vec<(String, Vec<(String, OwnedValue)>)>;
-                let (unit, _, properties, _): (String, String, Vec<(String, OwnedValue)>, Aux) =
+                type Aux = Vec<(String, Vec<(String, OwnedVariant)>)>;
+                let (unit, _, properties, _): (String, String, Vec<(String, OwnedVariant)>, Aux) =
                     call.args();
                 let slice = properties
                     .iter()
@@ -174,7 +174,7 @@ fn fake_systemd(bus: &Bus) -> FakeSystemd {
                 let _ = told.send(format!("{unit} Slice={slice}"));
                 return Ok(Reply::empty());
             }
-            let (unit, runtime, properties): (String, bool, Vec<(String, OwnedValue)>) =
+            let (unit, runtime, properties): (String, bool, Vec<(String, OwnedVariant)>) =
                 call.args();
             for (name, value) in properties {
                 let weight: u64 = value.try_into().expect("u64 weight");

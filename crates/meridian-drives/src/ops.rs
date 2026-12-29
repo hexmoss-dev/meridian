@@ -9,7 +9,7 @@ use rustix::{
     fs::{Mode, OFlags},
     io::Errno,
 };
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::{
     ALREADY_MOUNTED_ERROR, CANCELLED_ERROR, DEVICE_BUSY_ERROR, DRIVE_IFACE, DriveError,
@@ -56,9 +56,9 @@ async fn mount_on(system: &zbus::Connection, volume: &Volume) -> Result<PathBuf,
             if let Some(existing) = read_existing_mount_point(system, &volume.object_path).await {
                 return Ok(existing);
             }
-            Err(map_zbus_error(error))
+            Err(map_zbus_error(&error))
         }
-        Err(error) => Err(map_zbus_error(error)),
+        Err(error) => Err(map_zbus_error(&error)),
     }
 }
 
@@ -123,7 +123,7 @@ async fn unlock_on(
     if !volume.is_locked() {
         return Ok(UnlockOutcome::AlreadyUnlocked(volume.object_path.clone()));
     }
-    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    let options: HashMap<&str, Variant<'_>> = HashMap::new();
     match system
         .call_method(
             Some(UDISKS_SERVICE),
@@ -147,7 +147,7 @@ async fn unlock_on(
             {
                 return Ok(UnlockOutcome::AlreadyUnlocked(cleartext));
             }
-            Err(map_unlock_error(error))
+            Err(map_unlock_error(&error))
         }
     }
 }
@@ -197,12 +197,12 @@ async fn mount_cleartext_on(
                 if let Some(existing) = read_existing_mount_point(system, cleartext).await {
                     return Ok(existing);
                 }
-                return Err(map_zbus_error(error));
+                return Err(map_zbus_error(&error));
             }
             Err(error) if is_pending_filesystem_error(&error) && attempt < retries => {
                 wait_delay(delay).await;
             }
-            Err(error) => return Err(map_zbus_error(error)),
+            Err(error) => return Err(map_zbus_error(&error)),
         }
     }
     Err(DriveError::Call(
@@ -214,7 +214,7 @@ async fn call_mount(
     system: &zbus::Connection,
     object_path: &OwnedObjectPath,
 ) -> Result<PathBuf, zbus::Error> {
-    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    let options: HashMap<&str, Variant<'_>> = HashMap::new();
     let reply = system
         .call_method(
             Some(UDISKS_SERVICE),
@@ -242,7 +242,7 @@ async fn read_cleartext_device(
         )
         .await
         .ok()?;
-    let (value,): (OwnedValue,) = reply.body().deserialize().ok()?;
+    let (value,): (OwnedVariant,) = reply.body().deserialize().ok()?;
     let path = OwnedObjectPath::try_from(value).ok()?;
     (path.as_str() != "/").then_some(path)
 }
@@ -261,7 +261,7 @@ async fn read_existing_mount_point(
         )
         .await
         .ok()?;
-    let (value,): (OwnedValue,) = reply.body().deserialize().ok()?;
+    let (value,): (OwnedVariant,) = reply.body().deserialize().ok()?;
     let raw = Vec::<Vec<u8>>::try_from(value).ok()?;
     let points: Vec<PathBuf> = raw
         .into_iter()
@@ -481,8 +481,8 @@ async fn unmount_if_mounted(
         }
     }
     on_phase(OpPhase::Unmounting);
-    let options: HashMap<&str, Value<'_>> = if force {
-        HashMap::from([("force", Value::from(true))])
+    let options: HashMap<&str, Variant<'_>> = if force {
+        HashMap::from([("force", Variant::from(true))])
     } else {
         HashMap::new()
     };
@@ -501,7 +501,7 @@ async fn unmount_if_mounted(
     if is_not_mounted_error(&raw_error) {
         return Ok(());
     }
-    let error = map_zbus_error(raw_error);
+    let error = map_zbus_error(&raw_error);
     if matches!(error, DriveError::Busy(_)) {
         let pids = meridian_loop::off_thread(move || holders_of(&roots))
             .await
@@ -581,7 +581,7 @@ async fn call_void(
     path: &OwnedObjectPath,
     interface: &str,
     method: &str,
-    options: &HashMap<&str, Value<'_>>,
+    options: &HashMap<&str, Variant<'_>>,
 ) -> Result<(), DriveError> {
     system
         .call_method(
@@ -593,27 +593,27 @@ async fn call_void(
         )
         .await
         .map(|_| ())
-        .map_err(map_zbus_error)
+        .map_err(|error| map_zbus_error(&error))
 }
 
-fn map_zbus_error(error: zbus::Error) -> DriveError {
-    match error {
-        zbus::Error::MethodError(name, message, _) => match name.as_str() {
-            DEVICE_BUSY_ERROR => DriveError::Busy(Vec::new()),
-            CANCELLED_ERROR | NOT_AUTHORIZED_DISMISSED_ERROR => DriveError::Canceled,
-            NOT_AUTHORIZED_ERROR | NOT_AUTHORIZED_CAN_OBTAIN_ERROR => {
-                DriveError::NotAuthorized(message.unwrap_or_else(|| name.to_string()))
-            }
-            _ => DriveError::Call(message.unwrap_or_else(|| name.to_string())),
-        },
-        other => DriveError::Call(other.to_string()),
+fn map_zbus_error(error: &zbus::Error) -> DriveError {
+    let Some(name) = bus::error_name(error) else {
+        return DriveError::Call(error.to_string());
+    };
+    let detail = || bus::error_message(error).map_or_else(|| name.to_string(), str::to_owned);
+    match name.as_str() {
+        DEVICE_BUSY_ERROR => DriveError::Busy(Vec::new()),
+        CANCELLED_ERROR | NOT_AUTHORIZED_DISMISSED_ERROR => DriveError::Canceled,
+        NOT_AUTHORIZED_ERROR | NOT_AUTHORIZED_CAN_OBTAIN_ERROR => {
+            DriveError::NotAuthorized(detail())
+        }
+        _ => DriveError::Call(detail()),
     }
 }
 
-fn map_unlock_error(error: zbus::Error) -> DriveError {
-    if let zbus::Error::MethodError(ref name, Some(ref message), _) = error
-        && name.as_str() == FAILED_ERROR
-        && is_wrong_passphrase_message(message)
+fn map_unlock_error(error: &zbus::Error) -> DriveError {
+    if bus::error_name(error).is_some_and(|name| name.as_str() == FAILED_ERROR)
+        && bus::error_message(error).is_some_and(is_wrong_passphrase_message)
     {
         return DriveError::WrongPassphrase;
     }
@@ -629,26 +629,17 @@ fn is_wrong_passphrase_message(message: &str) -> bool {
 }
 
 fn is_already_unlocked_error(error: &zbus::Error) -> bool {
-    matches!(
-        error,
-        zbus::Error::MethodError(name, Some(message), _)
-            if name.as_str() == FAILED_ERROR
-                && message.to_ascii_lowercase().contains("already unlocked")
-    )
+    bus::error_name(error).is_some_and(|name| name.as_str() == FAILED_ERROR)
+        && bus::error_message(error)
+            .is_some_and(|message| message.to_ascii_lowercase().contains("already unlocked"))
 }
 
 fn is_already_mounted_error(error: &zbus::Error) -> bool {
-    matches!(
-        error,
-        zbus::Error::MethodError(name, ..) if name.as_str() == ALREADY_MOUNTED_ERROR
-    )
+    bus::error_name(error).is_some_and(|name| name.as_str() == ALREADY_MOUNTED_ERROR)
 }
 
 fn is_not_mounted_error(error: &zbus::Error) -> bool {
-    matches!(
-        error,
-        zbus::Error::MethodError(name, ..) if name.as_str() == NOT_MOUNTED_ERROR
-    )
+    bus::error_name(error).is_some_and(|name| name.as_str() == NOT_MOUNTED_ERROR)
 }
 
 async fn wait_delay(delay: Duration) {
@@ -705,14 +696,12 @@ async fn wait_delay(delay: Duration) {
 }
 
 fn is_pending_filesystem_error(error: &zbus::Error) -> bool {
-    matches!(
-        error,
-        zbus::Error::MethodError(name, ..)
-            if matches!(
-                name.as_str(),
-                DBUS_UNKNOWN_INTERFACE | DBUS_UNKNOWN_METHOD | DBUS_UNKNOWN_OBJECT
-            )
-    )
+    bus::error_name(error).is_some_and(|name| {
+        matches!(
+            name.as_str(),
+            DBUS_UNKNOWN_INTERFACE | DBUS_UNKNOWN_METHOD | DBUS_UNKNOWN_OBJECT
+        )
+    })
 }
 
 /// Processes holding an open file descriptor, working directory, root, or

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use super::*;
 
@@ -238,7 +238,7 @@ fn asked_of_the_shell(press: impl FnOnce(&Settings)) -> (String, Vec<String>) {
         .start(settings.session.session_bus().address());
     press(&settings);
     wait_until("the shell asked", || !shell.calls_to("Activate").is_empty());
-    let (action, said, _): (String, Vec<OwnedValue>, HashMap<String, OwnedValue>) =
+    let (action, said, _): (String, Vec<OwnedVariant>, HashMap<String, OwnedVariant>) =
         shell.calls_to("Activate")[0].args();
     (
         action,

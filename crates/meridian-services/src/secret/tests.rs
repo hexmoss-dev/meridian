@@ -39,7 +39,6 @@ fn run<T>(running: &mut Loop, future: impl Future<Output = T>, mut step: impl Fn
 #[test]
 fn prompt_from_reply_extracts_non_root_trailing_path() {
     let with_prompt = Message::method_call("/org/freedesktop/secrets", "Unlock")
-        .expect("call")
         .build(&(vec![object_path("/a")], object_path(PROMPT_PATH)))
         .expect("body");
     assert_eq!(
@@ -48,7 +47,6 @@ fn prompt_from_reply_extracts_non_root_trailing_path() {
     );
 
     let no_prompt = Message::method_call("/org/freedesktop/secrets", "Unlock")
-        .expect("call")
         .build(&(vec![object_path("/a")], object_path("/")))
         .expect("body");
     assert_eq!(prompt_from_reply(&no_prompt), None);
@@ -68,7 +66,6 @@ fn prompted_returns_unanswered_when_service_owner_is_lost() {
         &mut running,
         async {
             zbus::connection::Builder::address(bus.address())
-                .expect("address")
                 .build()
                 .await
                 .expect("connected")
@@ -114,11 +111,11 @@ fn unlock_rejects_empty_unlocked_reply_and_empty_prompt_result() {
             &service_xml,
             move |_| match mode_for_handler.load(std::sync::atomic::Ordering::Relaxed) {
                 0 => Ok(Reply::with((
-                    Vec::<zbus::zvariant::OwnedObjectPath>::new(),
+                    Vec::<zbus::OwnedObjectPath>::new(),
                     object_path("/"),
                 ))),
                 1 | 3 => Ok(Reply::with((
-                    Vec::<zbus::zvariant::OwnedObjectPath>::new(),
+                    Vec::<zbus::OwnedObjectPath>::new(),
                     object_path(PROMPT_PATH),
                 ))),
                 _ => Ok(Reply::with((
@@ -135,7 +132,6 @@ fn unlock_rejects_empty_unlocked_reply_and_empty_prompt_result() {
         &mut running,
         async {
             zbus::connection::Builder::address(bus.address())
-                .expect("address")
                 .build()
                 .await
                 .expect("connected")
@@ -161,8 +157,7 @@ fn unlock_rejects_empty_unlocked_reply_and_empty_prompt_result() {
         || {
             if !emitted && !keyring.calls_to("Prompt").is_empty() {
                 emitted = true;
-                let empty =
-                    meridian_loop::bus::owned(Vec::<zbus::zvariant::OwnedObjectPath>::new());
+                let empty = meridian_loop::bus::owned(Vec::<zbus::OwnedObjectPath>::new());
                 keyring.emit(PROMPT_PATH, PROMPT, "Completed", &(false, empty));
             }
         },

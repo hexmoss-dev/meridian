@@ -741,10 +741,10 @@ fn a_program_removed_has_its_folders_deleted() {
 fn a_secret_setting_is_kept_in_the_keyring() {
     use std::collections::HashMap;
 
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+    use zbus::{OwnedObjectPath, OwnedVariant};
 
     type CreatedItem = (
-        HashMap<String, OwnedValue>,
+        HashMap<String, OwnedVariant>,
         (OwnedObjectPath, Vec<u8>, Vec<u8>, String),
         bool,
     );
@@ -845,7 +845,7 @@ fn a_secret_setting_is_kept_in_the_keyring() {
 fn a_program_removed_has_its_secrets_deleted() {
     use std::collections::HashMap;
 
-    use zbus::zvariant::OwnedObjectPath;
+    use zbus::OwnedObjectPath;
 
     const SERVICE_XML: &str = r#"<node><interface name="org.freedesktop.Secret.Service">
   <method name="ReadAlias">

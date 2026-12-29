@@ -15,7 +15,7 @@ use meridian_toolkit::{
     entry, entry_row, icon, label, list_row, password_entry, section, sections, spinner,
     switch_row,
 };
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use meridian_loop::bus::object_path;
 use meridian_services::nm::{

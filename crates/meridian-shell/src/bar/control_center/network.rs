@@ -36,10 +36,7 @@ use meridian_services::nm::{
 use meridian_tailscale::Tailnet;
 use meridian_toolkit::{Sender, Task, Timer};
 use serde::Serialize;
-use zbus::{
-    Connection,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue},
-};
+use zbus::{Connection, DynamicType, OwnedObjectPath, OwnedVariant};
 
 #[cfg(test)]
 use self::bus::should_forward_strength;
@@ -461,7 +458,7 @@ impl Bars {
                         device,
                         WIRELESS,
                         "RequestScan",
-                        (HashMap::<String, OwnedValue>::new(),),
+                        (HashMap::<String, OwnedVariant>::new(),),
                     );
                 }
                 self.read_network();

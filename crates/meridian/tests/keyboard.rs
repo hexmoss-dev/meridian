@@ -740,7 +740,7 @@ fn holding_the_power_button(
             }
             Ok(if call.method == "Inhibit" {
                 let fd = OwnedFd::from(UnixStream::pair().expect("a socket pair").0);
-                Reply::with((zbus::zvariant::OwnedFd::from(fd),))
+                Reply::with((zbus::OwnedFd::from(fd),))
             } else {
                 Reply::empty()
             })
@@ -835,8 +835,8 @@ fn a_handheld_s_power_button_held_opens_the_power_menu() {
             .filter_map(|call| {
                 call.try_args::<(
                     String,
-                    Vec<zbus::zvariant::OwnedValue>,
-                    HashMap<String, zbus::zvariant::OwnedValue>,
+                    Vec<zbus::OwnedVariant>,
+                    HashMap<String, zbus::OwnedVariant>,
                 )>()
                 .ok()
                 .map(|(action, _, _)| action)
@@ -943,8 +943,8 @@ fn the_sleep_key_in_a_session_activates_suspend_key_action() {
             .filter_map(|call| {
                 call.try_args::<(
                     String,
-                    Vec<zbus::zvariant::OwnedValue>,
-                    HashMap<String, zbus::zvariant::OwnedValue>,
+                    Vec<zbus::OwnedVariant>,
+                    HashMap<String, zbus::OwnedVariant>,
                 )>()
                 .ok()
                 .map(|(action, _, _)| action)

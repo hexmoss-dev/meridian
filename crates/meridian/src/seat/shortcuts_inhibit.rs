@@ -24,7 +24,7 @@ use wayland_server::{
     Client, DataInit, DisplayHandle, New, Resource, backend::ClientId,
     protocol::wl_surface::WlSurface,
 };
-use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::{ObjectPath, OwnedVariant, Variant};
 
 use crate::{
     dispatch::{Binds, Requests},
@@ -367,13 +367,13 @@ fn close_portal_request(bus_address: Option<&str>, request_path: &str) {
     let Ok(path) = ObjectPath::try_from(request_path) else {
         return;
     };
-    if let Err(error) = bus.call_method(
+    if let Err(error) = zbus::block_on(bus.call_method(
         Some(PORTAL_BACKEND),
         path,
         Some(REQUEST_INTERFACE),
         "Close",
         &(),
-    ) {
+    )) {
         warn!("cannot close orphaned shortcut inhibition prompt {request_path}: {error}");
     }
 }
@@ -393,17 +393,17 @@ fn resolve_sandbox_grant(bus_address: Option<&str>, app_id: &str, request_path: 
     allowed
 }
 
-fn lookup_permission(bus: &zbus::blocking::Connection, app_id: &str) -> Option<bool> {
-    let reply = bus
-        .call_method(
-            Some(PERMISSION_STORE),
-            PERMISSION_STORE_PATH,
-            Some(PERMISSION_STORE),
-            "Lookup",
-            &(PERMISSION_TABLE, PERMISSION_ID),
-        )
-        .ok()?;
-    let (apps, _): (HashMap<String, Vec<String>>, OwnedValue) = reply.body().deserialize().ok()?;
+fn lookup_permission(bus: &zbus::Connection, app_id: &str) -> Option<bool> {
+    let reply = zbus::block_on(bus.call_method(
+        Some(PERMISSION_STORE),
+        PERMISSION_STORE_PATH,
+        Some(PERMISSION_STORE),
+        "Lookup",
+        &(PERMISSION_TABLE, PERMISSION_ID),
+    ))
+    .ok()?;
+    let (apps, _): (HashMap<String, Vec<String>>, OwnedVariant) =
+        reply.body().deserialize().ok()?;
     let perms = apps.get(app_id)?;
     if perms.iter().any(|p| p == "yes") {
         Some(true)
@@ -414,20 +414,20 @@ fn lookup_permission(bus: &zbus::blocking::Connection, app_id: &str) -> Option<b
     }
 }
 
-fn store_permission(bus: &zbus::blocking::Connection, app_id: &str, allowed: bool) {
+fn store_permission(bus: &zbus::Connection, app_id: &str, allowed: bool) {
     let value = if allowed { "yes" } else { "no" };
-    if let Err(error) = bus.call_method(
+    if let Err(error) = zbus::block_on(bus.call_method(
         Some(PERMISSION_STORE),
         PERMISSION_STORE_PATH,
         Some(PERMISSION_STORE),
         "SetPermission",
         &(PERMISSION_TABLE, true, PERMISSION_ID, app_id, vec![value]),
-    ) {
+    )) {
         warn!("cannot remember shortcut inhibition permission for {app_id}: {error}");
     }
 }
 
-fn prompt_user(bus: &zbus::blocking::Connection, app_id: &str, request_path: &str) -> Option<bool> {
+fn prompt_user(bus: &zbus::Connection, app_id: &str, request_path: &str) -> Option<bool> {
     let handle = ObjectPath::try_from(request_path).ok()?;
     let app_name = meridian_desktop::apps::find(app_id)
         .map_or_else(|| app_id.to_owned(), |entry| entry.name());
@@ -436,21 +436,20 @@ fn prompt_user(bus: &zbus::blocking::Connection, app_id: &str, request_path: &st
     let body = tr!("shortcuts-inhibit-explanation");
     let allow = tr!("allow");
     let deny = tr!("deny");
-    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-    options.insert("grant_label", Value::from(allow.as_str()));
-    options.insert("deny_label", Value::from(deny.as_str()));
-    options.insert("modal", Value::from(true));
-    let reply = bus
-        .call_method(
-            Some(PORTAL_BACKEND),
-            PORTAL_PATH,
-            Some(ACCESS_INTERFACE),
-            "AccessDialog",
-            &(&handle, app_id, "", &title, &subtitle, &body, options),
-        )
-        .inspect_err(|error| warn!("shortcut inhibition prompt failed for {app_id}: {error}"))
-        .ok()?;
-    let (response, _): (u32, HashMap<String, OwnedValue>) = reply.body().deserialize().ok()?;
+    let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+    options.insert("grant_label", Variant::from(allow.as_str()));
+    options.insert("deny_label", Variant::from(deny.as_str()));
+    options.insert("modal", Variant::from(true));
+    let reply = zbus::block_on(bus.call_method(
+        Some(PORTAL_BACKEND),
+        PORTAL_PATH,
+        Some(ACCESS_INTERFACE),
+        "AccessDialog",
+        &(&handle, app_id, "", &title, &subtitle, &body, options),
+    ))
+    .inspect_err(|error| warn!("shortcut inhibition prompt failed for {app_id}: {error}"))
+    .ok()?;
+    let (response, _): (u32, HashMap<String, OwnedVariant>) = reply.body().deserialize().ok()?;
     match response {
         0 => Some(true),
         1 => Some(false),

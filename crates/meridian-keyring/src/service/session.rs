@@ -10,11 +10,10 @@ use meridian_loop::{
     bus::{self, SignalEvent},
 };
 use zbus::{
-    Connection,
+    Connection, Variant,
     fdo::DBusProxy,
     message::{self, Message, Type},
     proxy::CacheProperties,
-    zvariant::Value,
 };
 
 use super::{
@@ -183,13 +182,11 @@ impl Daemon {
         if header
             .primary()
             .flags()
-            .contains(message::Flags::NoReplyExpected)
+            .contains(message::Flags::NO_REPLY_EXPECTED)
         {
             return;
         }
-        if let Ok(reply) = Message::error(header, refusal.name)
-            .and_then(|builder| builder.build(&(&refusal.message,)))
-        {
+        if let Ok(reply) = Message::error(header, refusal.name).build(&(&refusal.message,)) {
             self.outbox.send(reply);
         }
     }
@@ -198,7 +195,7 @@ impl Daemon {
         self: &Rc<Self>,
         sender: &str,
         algorithm: &str,
-        input: &Value<'_>,
+        input: &Variant<'_>,
         message: &Message,
     ) -> Answer {
         let total = self.sessions.borrow().len() + self.opening_sessions.borrow().len();

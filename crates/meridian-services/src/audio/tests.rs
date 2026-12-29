@@ -50,13 +50,11 @@ fn slider_holds_tracks_independent_sliders_across_hold_and_release() {
 #[test]
 fn levels_from_signal_matches_audio_path_and_member() {
     let levels = Message::signal(PATH, INTERFACE, "Levels")
-        .expect("signal")
         .build(&(0.5_f64, 0.25_f64))
         .expect("body");
     assert_eq!(levels_from_signal(&levels), Some((0.5, 0.25)));
 
     let other = Message::signal("/other", INTERFACE, "Levels")
-        .expect("signal")
         .build(&(0.5_f64, 0.25_f64))
         .expect("body");
     assert_eq!(levels_from_signal(&other), None);
@@ -147,8 +145,8 @@ fn play_key_message_sets_no_reply_and_no_auto_start_flags() {
         let message = build_play_key_message(name, volume).expect("method call builds");
         let header = message.header();
         let flags = header.primary().flags();
-        assert!(flags.contains(Flags::NoReplyExpected));
-        assert!(flags.contains(Flags::NoAutoStart));
+        assert!(flags.contains(Flags::NO_REPLY_EXPECTED));
+        assert!(flags.contains(Flags::NO_AUTO_START));
         assert_eq!(
             header.member().map(zbus::names::MemberName::as_str),
             Some("PlayKey")
@@ -195,7 +193,6 @@ fn call_queue_clears_cached_connection_on_transport_error() {
     let address = bus.address().to_owned();
     let mut connect = std::pin::pin!(async {
         zbus::connection::Builder::address(address.as_str())
-            .expect("address")
             .build()
             .await
             .expect("connected")

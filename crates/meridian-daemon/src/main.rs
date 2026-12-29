@@ -67,7 +67,7 @@ async fn serve() -> zbus::Result<()> {
     let bus = DBusProxy::new(&session).await?;
     let mut lost = bus.receive_name_lost_with_args(&[(0, NAME)]).await?;
     let reply = session
-        .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await;
     match reply {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}

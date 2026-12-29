@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use meridian_loop::bus;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use zbus::zvariant::{ObjectPath, Type};
+use zbus::{ObjectPath, Type};
 
 pub const BUS_NAME: &str = "org.hexmoss.Spiral.Vfs1";
 pub const OBJECT_PATH: &str = "/org/hexmoss/Spiral/Vfs1";
@@ -60,26 +60,20 @@ fn is_busy_error_name(name: &str) -> bool {
 }
 
 impl MtpError {
-    fn from_zbus(error: zbus::Error) -> Self {
-        match error {
-            zbus::Error::MethodError(name, detail, _) => {
-                let message = detail.unwrap_or_else(|| name.to_string());
-                if is_busy_error_name(name.as_str())
-                    || message.to_ascii_lowercase().contains("busy")
-                {
-                    Self::Busy(message)
-                } else {
-                    Self::Call(message)
-                }
+    fn from_zbus(error: &zbus::Error) -> Self {
+        if let Some(name) = meridian_loop::bus::error_name(error) {
+            let message = meridian_loop::bus::error_message(error)
+                .map_or_else(|| name.to_string(), str::to_owned);
+            if is_busy_error_name(name.as_str()) || message.to_ascii_lowercase().contains("busy") {
+                return Self::Busy(message);
             }
-            other => {
-                let message = other.to_string();
-                if message.to_ascii_lowercase().contains("busy") {
-                    Self::Busy(message)
-                } else {
-                    Self::Call(message)
-                }
-            }
+            return Self::Call(message);
+        }
+        let message = error.to_string();
+        if message.to_ascii_lowercase().contains("busy") {
+            Self::Busy(message)
+        } else {
+            Self::Call(message)
         }
     }
 }
@@ -410,7 +404,9 @@ async fn fetch_state(
 
 /// Mounts an MTP URI via `Vfs1.Manager.Mount` using `"/"` as the non-interactive prompt path.
 pub async fn mount(uri: &str) -> Result<MountInfo, MtpError> {
-    let connection = bus::session().await.map_err(MtpError::from_zbus)?;
+    let connection = bus::session()
+        .await
+        .map_err(|error| MtpError::from_zbus(&error))?;
     let options: BTreeMap<String, String> = BTreeMap::new();
     let prompt_path = ObjectPath::from_static_str_unchecked("/");
     connection
@@ -422,15 +418,17 @@ pub async fn mount(uri: &str) -> Result<MountInfo, MtpError> {
             &(uri, options, prompt_path),
         )
         .await
-        .map_err(MtpError::from_zbus)?
+        .map_err(|error| MtpError::from_zbus(&error))?
         .body()
         .deserialize()
-        .map_err(MtpError::from_zbus)
+        .map_err(|error| MtpError::from_zbus(&error))
 }
 
 /// Unmounts an active MTP mount via `Vfs1.Manager.Unmount`.
 pub async fn unmount(mount_id: &str, force: bool) -> Result<(), MtpError> {
-    let connection = bus::session().await.map_err(MtpError::from_zbus)?;
+    let connection = bus::session()
+        .await
+        .map_err(|error| MtpError::from_zbus(&error))?;
     connection
         .call_method(
             Some(BUS_NAME),
@@ -440,7 +438,7 @@ pub async fn unmount(mount_id: &str, force: bool) -> Result<(), MtpError> {
             &(mount_id, force),
         )
         .await
-        .map_err(MtpError::from_zbus)?;
+        .map_err(|error| MtpError::from_zbus(&error))?;
     Ok(())
 }
 

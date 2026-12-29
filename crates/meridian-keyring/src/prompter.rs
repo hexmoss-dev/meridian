@@ -17,10 +17,9 @@ use futures_util::{
 };
 use meridian_loop::bus::Outbox;
 use zbus::{
-    Connection, Message, Proxy,
+    Connection, DynamicType, Message, OwnedObjectPath, OwnedVariant, Proxy, Variant,
     message::Flags,
     proxy::{CacheProperties, MethodFlags},
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value},
 };
 
 use crate::{
@@ -91,7 +90,7 @@ pub struct Text {
 }
 
 impl Text {
-    fn properties(&self) -> HashMap<&'static str, Value<'_>> {
+    fn properties(&self) -> HashMap<&'static str, Variant<'_>> {
         let mut properties = HashMap::new();
         for (name, value) in [
             ("title", &self.title),
@@ -103,10 +102,10 @@ impl Text {
             ("choice-label", &self.choice_label),
             (OTHER_LABEL, &self.other_label),
         ] {
-            properties.insert(name, Value::from(value.as_str()));
+            properties.insert(name, Variant::from(value.as_str()));
         }
-        properties.insert("choice-chosen", Value::from(self.choice_chosen));
-        properties.insert("password-new", Value::from(self.new_password));
+        properties.insert("choice-chosen", Variant::from(self.choice_chosen));
+        properties.insert("password-new", Variant::from(self.new_password));
         properties
     }
 }
@@ -123,7 +122,7 @@ pub enum Reply {
 enum Event {
     Ready {
         reply: String,
-        properties: HashMap<String, OwnedValue>,
+        properties: HashMap<String, OwnedVariant>,
         exchange: String,
     },
     Done,
@@ -179,7 +178,7 @@ impl Prompter {
             .build()
             .await?;
         let owner = dbus
-            .get_name_owner(NAME.try_into().map_err(zbus::Error::from)?)
+            .get_name_owner(NAME.try_into()?)
             .await
             .map_err(|_| PrompterError::Missing)?;
         if cancelled.is_some_and(Cell::get) {
@@ -360,11 +359,11 @@ impl Stopper {
             return;
         };
         let message = Message::method_call(PATH, "StopPrompting")
-            .and_then(|builder| builder.destination(self.prompter.as_str()))
-            .and_then(|builder| builder.interface(INTERFACE))
-            .and_then(|builder| builder.with_flags(Flags::NoAutoStart))
-            .and_then(|builder| builder.with_flags(Flags::NoReplyExpected))
-            .and_then(|builder| builder.build(&(path,)));
+            .destination(self.prompter.as_str())
+            .interface(INTERFACE)
+            .with_flags(Flags::NO_AUTO_START)
+            .with_flags(Flags::NO_REPLY_EXPECTED)
+            .build(&(path,));
         match message {
             Ok(message) => self.outbox.send(message),
             Err(error) => tracing::warn!("cannot ask the prompter to stop: {error}"),
@@ -398,7 +397,7 @@ fn register_callback(daemon: &Rc<Daemon>, path: &str, prompter: &str) -> Callbac
         let event = match call.member {
             "PromptReady" => {
                 let (reply, properties, exchange) =
-                    call.args::<(String, HashMap<String, OwnedValue>, String)>()?;
+                    call.args::<(String, HashMap<String, OwnedVariant>, String)>()?;
                 Event::Ready {
                     reply,
                     properties,
@@ -439,14 +438,14 @@ where
     B: serde::Serialize + DynamicType,
 {
     let proxy: Proxy<'_> = zbus::proxy::Builder::new(bus)
-        .destination(prompter)?
-        .path(PATH)?
-        .interface(INTERFACE)?
+        .destination(prompter)
+        .path(PATH)
+        .interface(INTERFACE)
         .cache_properties(CacheProperties::No)
         .build()
         .await?;
     proxy
-        .call_with_flags::<_, _, ()>(method, MethodFlags::NoAutoStart.into(), arguments)
+        .call_with_flags::<_, _, ()>(method, MethodFlags::NO_AUTO_START, arguments)
         .await
         .map(drop)
 }

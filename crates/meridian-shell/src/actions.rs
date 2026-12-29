@@ -12,12 +12,11 @@ use std::{
 use futures_util::{Stream, StreamExt};
 use meridian_loop::bus::{self, Outbox, Refusal, Return};
 use zbus::{
-    Connection, MessageStream,
+    Connection, MessageStream, OwnedVariant, Signature,
     fdo::{DBusProxy, RequestNameFlags, RequestNameReply},
     message::{Message, Type},
     names::MemberName,
     proxy::CacheProperties,
-    zvariant::{OwnedValue, Signature},
 };
 
 pub const NAME: &str = "org.hexmoss.meridian.Shell";
@@ -48,7 +47,7 @@ pub enum TakeError {
     Taken,
 }
 
-type Activate = Rc<dyn Fn(Option<OwnedValue>)>;
+type Activate = Rc<dyn Fn(Option<OwnedVariant>)>;
 type Answering = Rc<dyn Fn(&Actions, Message)>;
 
 struct Action {
@@ -185,7 +184,7 @@ impl Actions {
         let owned = lookup
             .request_name(
                 NAME.try_into().expect("the shell's name"),
-                RequestNameFlags::DoNotQueue.into(),
+                RequestNameFlags::DO_NOT_QUEUE,
             )
             .await
             .map_err(zbus::Error::from)?;
@@ -213,7 +212,7 @@ impl Actions {
         &self,
         name: &str,
         parameter: Option<&'static str>,
-        activate: impl Fn(Option<OwnedValue>) + 'static,
+        activate: impl Fn(Option<OwnedVariant>) + 'static,
     ) {
         self.0.actions.borrow_mut().insert(
             name.to_owned(),
@@ -237,7 +236,7 @@ impl Actions {
     }
 
     /// Runs the action `name`, as a call over the bus would.
-    pub fn activate(&self, name: &str, parameter: Option<OwnedValue>) {
+    pub fn activate(&self, name: &str, parameter: Option<OwnedVariant>) {
         let activate = {
             let actions = self.0.actions.borrow();
             let Some(action) = actions.get(name).filter(|action| action.enabled) else {
@@ -279,7 +278,7 @@ impl Actions {
         member: &str,
         body: &B,
     ) where
-        B: serde::Serialize + zbus::zvariant::DynamicType,
+        B: serde::Serialize + zbus::DynamicType,
     {
         self.0
             .outbox
@@ -361,7 +360,7 @@ impl Actions {
 
     fn activate_call(&self, call: &Message) -> Result<Return, Refusal> {
         let (name, mut values, _) =
-            bus::args::<(String, Vec<OwnedValue>, HashMap<String, OwnedValue>)>(call)?;
+            bus::args::<(String, Vec<OwnedVariant>, HashMap<String, OwnedVariant>)>(call)?;
         let parameter = {
             let actions = self.0.actions.borrow();
             let action = actions
@@ -399,7 +398,7 @@ impl Actions {
         Ok(Return::with(((
             enabled,
             signature,
-            Vec::<OwnedValue>::new(),
+            Vec::<OwnedVariant>::new(),
         ),)))
     }
 }

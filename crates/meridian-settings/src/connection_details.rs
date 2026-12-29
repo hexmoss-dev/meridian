@@ -14,7 +14,7 @@ use meridian_toolkit::{
     Align, Image, Insets, View, Widget, WidgetInput, WidgetLayout, WidgetLook, column, combo_row,
     dialog, image, label, list_row, section, sections, switch_row,
 };
-use zbus::{Connection, zvariant::OwnedValue};
+use zbus::{Connection, OwnedVariant};
 
 use meridian_services::nm::{
     ACCESS_POINT, ACTIVE, AP_PRIVACY, AP_SEC_KEY_MGMT_802_1X, AP_SEC_KEY_MGMT_PSK,
@@ -254,7 +254,7 @@ impl Details {
         }
     }
 
-    fn value<T: TryFrom<OwnedValue>>(&self, setting: &str, key: &str) -> Option<T> {
+    fn value<T: TryFrom<OwnedVariant>>(&self, setting: &str, key: &str) -> Option<T> {
         get(self.settings.as_ref()?.get(setting)?, key)
     }
 
@@ -583,7 +583,7 @@ impl Details {
     }
 }
 
-fn put(settings: &mut Settings, setting: &str, key: &str, value: OwnedValue) {
+fn put(settings: &mut Settings, setting: &str, key: &str, value: OwnedVariant) {
     settings
         .entry(setting.to_owned())
         .or_default()

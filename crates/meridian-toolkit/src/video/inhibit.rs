@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::{OwnedObjectPath, Variant};
 
 use super::worker::SharedState;
 
@@ -109,7 +109,6 @@ impl SleepInhibitor {
         spawn_bus_task(
             bus,
             false,
-            "meridian-video-inhibit",
             "sleep inhibition unavailable",
             stop_flag,
             move |bus| run_inhibit_loop(bus, shared, app_name, rx, stop_for_loop),
@@ -134,7 +133,6 @@ impl Drop for SleepInhibitor {
 pub(super) fn spawn_bus_task<Fut>(
     bus_override: Option<zbus::Connection>,
     dedicated_session: bool,
-    task_name: &'static str,
     unavailable: &'static str,
     stop: Arc<AtomicBool>,
     run: impl FnOnce(zbus::Connection) -> Fut + Send + 'static,
@@ -142,8 +140,7 @@ pub(super) fn spawn_bus_task<Fut>(
     Fut: Future<Output = ()> + Send + 'static,
 {
     if let Some(bus) = bus_override {
-        let run_bus = bus.clone();
-        bus.executor().spawn(run(run_bus), task_name).detach();
+        meridian_loop::bus::spawn(run(bus)).detach();
         return;
     }
     let start = Arc::new(Mutex::new(Some(run)));
@@ -151,14 +148,13 @@ pub(super) fn spawn_bus_task<Fut>(
         let start = Arc::clone(&start);
         let stop = Arc::clone(&stop);
         async move {
-            connect_and_spawn_on_bus(dedicated_session, task_name, unavailable, stop, start).await;
+            connect_and_spawn_on_bus(dedicated_session, unavailable, stop, start).await;
         }
     };
     if !meridian_loop::try_spawn(connect) {
         meridian_loop::spawn_off_thread(move || {
             zbus::block_on(connect_and_spawn_on_bus(
                 dedicated_session,
-                task_name,
                 unavailable,
                 stop,
                 start,
@@ -169,7 +165,6 @@ pub(super) fn spawn_bus_task<Fut>(
 
 async fn connect_and_spawn_on_bus<F, Fut>(
     dedicated_session: bool,
-    task_name: &'static str,
     unavailable: &'static str,
     stop: Arc<AtomicBool>,
     start: Arc<Mutex<Option<F>>>,
@@ -196,8 +191,7 @@ async fn connect_and_spawn_on_bus<F, Fut>(
         return;
     }
     if let Some(run) = start.lock().unwrap_or_else(PoisonError::into_inner).take() {
-        let run_bus = bus.clone();
-        bus.executor().spawn(run(run_bus), task_name).detach();
+        meridian_loop::bus::spawn(run(bus)).detach();
     }
 }
 
@@ -272,9 +266,9 @@ async fn acquire_portal(bus: &zbus::Connection) -> zbus::Result<OwnedObjectPath>
         "meridian_video_{}",
         NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
     );
-    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-    options.insert("reason", Value::from(INHIBIT_REASON));
-    options.insert("handle_token", Value::from(token));
+    let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+    options.insert("reason", Variant::from(INHIBIT_REASON));
+    options.insert("handle_token", Variant::from(token));
     let reply = bus
         .call_method(
             Some(PORTAL_SERVICE),

@@ -162,7 +162,7 @@ impl FakePendingFs {
     )]
     fn mount(
         &self,
-        options: HashMap<String, zbus::zvariant::OwnedValue>,
+        options: HashMap<String, zbus::OwnedVariant>,
     ) -> Result<String, zbus::fdo::Error> {
         let _ = options;
         let attempt = self
@@ -186,9 +186,7 @@ fn unlock_and_mount_retries_pending_filesystem_and_handles_already_mounted() {
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (_server, client) = zbus::block_on(async {
         let server = zbus::connection::Builder::address(bus.address.as_str())
-            .unwrap()
             .name(UDISKS_SERVICE)
-            .unwrap()
             .serve_at(
                 "/org/freedesktop/UDisks2/block_devices/dm_0",
                 FakePendingFs {
@@ -198,7 +196,6 @@ fn unlock_and_mount_retries_pending_filesystem_and_handles_already_mounted() {
                     mount_path: "/run/media/alice/Vault".to_owned(),
                 },
             )
-            .unwrap()
             .serve_at(
                 "/org/freedesktop/UDisks2/block_devices/sdb1",
                 FakeEncrypted {
@@ -210,12 +207,10 @@ fn unlock_and_mount_retries_pending_filesystem_and_handles_already_mounted() {
                     },
                 },
             )
-            .unwrap()
             .build()
             .await
             .unwrap();
         let client = zbus::connection::Builder::address(bus.address.as_str())
-            .unwrap()
             .build()
             .await
             .unwrap();

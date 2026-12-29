@@ -11,8 +11,8 @@ use meridian_keyring::{
 };
 use meridian_loop::Loop;
 use zbus::{
-    blocking::{self, fdo::DBusProxy},
-    fdo::{RequestNameFlags, RequestNameReply},
+    Connection,
+    fdo::{DBusProxy, RequestNameFlags, RequestNameReply},
 };
 
 fn main() -> ExitCode {
@@ -43,14 +43,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let bus = match blocking::Connection::session() {
+    let bus = match zbus::block_on(Connection::session()) {
         Ok(bus) => bus,
         Err(error) => {
             tracing::error!("no session bus: {error}");
             return ExitCode::FAILURE;
         }
     };
-    let daemon = Daemon::start(bus.inner().clone(), store);
+    let daemon = Daemon::start(bus.clone(), store);
     let mut passed = meridian_desktop::system::activated_unix_listeners();
     let mut passed = |name: &str| {
         let at = passed.iter().position(|(passed, _)| passed == name)?;
@@ -87,13 +87,12 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn own_name(bus: &blocking::Connection) {
-    let reply = DBusProxy::new(bus).and_then(|proxy| {
+fn own_name(bus: &Connection) {
+    let reply = zbus::block_on(async {
+        let proxy = DBusProxy::new(bus).await?;
         proxy
-            .request_name(
-                service::NAME.try_into()?,
-                RequestNameFlags::DoNotQueue.into(),
-            )
+            .request_name(service::NAME.try_into()?, RequestNameFlags::DO_NOT_QUEUE)
+            .await
             .map_err(zbus::Error::from)
     });
     match reply {
@@ -103,21 +102,21 @@ fn own_name(bus: &blocking::Connection) {
     }
 }
 
-fn say_who_has(bus: &blocking::Connection, name: &str) {
-    let owner = DBusProxy::new(bus)
-        .ok()
-        .and_then(|proxy| {
-            proxy
-                .get_connection_unix_process_id(name.try_into().ok()?)
-                .ok()
-        })
-        .map(|pid| {
-            let program = std::fs::read_to_string(format!("/proc/{pid}/comm")).map_or_else(
-                |_| "an unknown program".to_owned(),
-                |comm| comm.trim().to_owned(),
-            );
-            format!("{program} (pid {pid})")
-        });
+fn say_who_has(bus: &Connection, name: &str) {
+    let owner = zbus::block_on(async {
+        let proxy = DBusProxy::new(bus).await.ok()?;
+        proxy
+            .get_connection_unix_process_id(name.try_into().ok()?)
+            .await
+            .ok()
+    })
+    .map(|pid| {
+        let program = std::fs::read_to_string(format!("/proc/{pid}/comm")).map_or_else(
+            |_| "an unknown program".to_owned(),
+            |comm| comm.trim().to_owned(),
+        );
+        format!("{program} (pid {pid})")
+    });
     if let Some(owner) = owner {
         tracing::error!("{owner} holds {name}; apps keep their secrets there, not here");
     } else {

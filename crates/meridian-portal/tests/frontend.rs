@@ -7,11 +7,7 @@ use std::{collections::HashMap, path::Path};
 use meridian_testing::{Client, Reply, Service, value, wait_until};
 use serde::Serialize;
 use support::{OBJECT, Portal, Props, SignalLog, get};
-use zbus::{
-    Message,
-    blocking::Connection,
-    zvariant::{DynamicType, OwnedValue},
-};
+use zbus::{Connection, DynamicType, Message, OwnedVariant};
 
 const FRONTEND: &str = "/usr/libexec/xdg-desktop-portal";
 const PERMISSION_STORE: &str = "/usr/libexec/xdg-permission-store";
@@ -109,15 +105,14 @@ fn call<B: Serialize + DynamicType>(
     method: &str,
     parameters: &B,
 ) -> Message {
-    connection
-        .call_method(
-            Some(DESKTOP),
-            OBJECT,
-            Some(format!("org.freedesktop.portal.{interface}").as_str()),
-            method,
-            parameters,
-        )
-        .unwrap_or_else(|error| panic!("{interface}.{method} fails: {error}"))
+    zbus::block_on(connection.call_method(
+        Some(DESKTOP),
+        OBJECT,
+        Some(format!("org.freedesktop.portal.{interface}").as_str()),
+        method,
+        parameters,
+    ))
+    .unwrap_or_else(|error| panic!("{interface}.{method} fails: {error}"))
 }
 
 #[test]
@@ -136,7 +131,7 @@ fn settings_come_from_this_backend() {
         );
         reply
             .body()
-            .deserialize::<OwnedValue>()
+            .deserialize::<OwnedVariant>()
             .ok()
             .and_then(|v| get::<u32>(&v))
             == Some(1)
@@ -194,13 +189,13 @@ fn choose_file(frontend: &Frontend) -> zbus::Result<(u32, Props)> {
         Some(&request),
     );
     let options = HashMap::from([("handle_token", value("chooser"))]);
-    connection.call_method(
+    zbus::block_on(connection.call_method(
         Some(DESKTOP),
         OBJECT,
         Some("org.freedesktop.portal.FileChooser"),
         "OpenFile",
         &("", "Open", options),
-    )?;
+    ))?;
     Ok(signals.wait("the frontend's response", |_, message| {
         message.body().deserialize::<(u32, Props)>().ok()
     }))
@@ -232,7 +227,7 @@ fn a_file_chooser_asked_for_goes_to_spiral_when_it_is_installed() {
         );
         reply
             .body()
-            .deserialize::<OwnedValue>()
+            .deserialize::<OwnedVariant>()
             .ok()
             .and_then(|v| get::<u32>(&v))
             == Some(1)
@@ -280,18 +275,17 @@ fn a_stand_in_without_a_portal_file_is_not_reached() {
 }
 
 fn frontend_version(connection: &Connection, interface: &str) -> u32 {
-    let reply = connection
-        .call_method(
-            Some(DESKTOP),
-            OBJECT,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(format!("org.freedesktop.portal.{interface}"), "version"),
-        )
-        .unwrap_or_else(|error| panic!("{interface}.version fails: {error}"));
+    let reply = zbus::block_on(connection.call_method(
+        Some(DESKTOP),
+        OBJECT,
+        Some("org.freedesktop.DBus.Properties"),
+        "Get",
+        &(format!("org.freedesktop.portal.{interface}"), "version"),
+    ))
+    .unwrap_or_else(|error| panic!("{interface}.version fails: {error}"));
     let value = reply
         .body()
-        .deserialize::<OwnedValue>()
+        .deserialize::<OwnedVariant>()
         .expect("version property value");
     get::<u32>(&value).expect("u32 version")
 }

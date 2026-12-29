@@ -20,10 +20,7 @@ use meridian_toolkit::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use zbus::{
-    Connection,
-    zvariant::{self, DynamicType},
-};
+use zbus::{Connection, DynamicType, Variant};
 
 use self::{
     item::{Caller, DBUSMENU, Described, Icon, Item, Owner, describe, key, menu_items},
@@ -377,8 +374,10 @@ impl Bars {
                     )));
                 }
                 // Gone before the tray heard it go.
-                Err(zbus::Error::MethodError(name, _, _))
-                    if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" =>
+                Err(error)
+                    if bus::error_name(&error).is_some_and(|name| {
+                        name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+                    }) =>
                 {
                     told.send(Message::Tray(Event::Gone(key)));
                 }
@@ -577,7 +576,7 @@ impl Bars {
             let token = self.shell.display.activation_token(None);
             meridian_loop::spawn(async move {
                 send_token(&connection, &service, &item_path, token).await;
-                let clicked = (id, "clicked", zvariant::Value::from(0i32), 0u32);
+                let clicked = (id, "clicked", Variant::from(0i32), 0u32);
                 let _ = connection
                     .call_method(
                         Some(service.as_str()),

@@ -253,7 +253,6 @@ fn streaming_connect_and_forget_failures_emit_toasts() {
     let failed_flag = Rc::clone(&failed);
     meridian_loop::spawn(async move {
         let connection = zbus::connection::Builder::address(address.as_str())
-            .expect("address")
             .build()
             .await
             .expect("connected");

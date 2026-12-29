@@ -28,10 +28,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use zbus::{
-    Connection,
-    zvariant::{OwnedValue, Value},
-};
+use zbus::{Connection, OwnedVariant, Variant};
 
 use crate::{error::ArcError, sender::Sender, subscription::Subscription};
 
@@ -581,37 +578,40 @@ fn portal_button(
     label: &str,
     action: &str,
     target: Option<&str>,
-) -> HashMap<&'static str, Value<'static>> {
+) -> HashMap<&'static str, Variant<'static>> {
     let mut entry = HashMap::new();
-    entry.insert("label", Value::from(label.to_owned()));
-    entry.insert("action", Value::from(action.to_owned()));
+    entry.insert("label", Variant::from(label.to_owned()));
+    entry.insert("action", Variant::from(action.to_owned()));
     if let Some(target) = target {
-        entry.insert("target", Value::from(target.to_owned()));
+        entry.insert("target", Variant::from(target.to_owned()));
     }
     entry
 }
 
-fn portal_payload(notification: &Notification) -> HashMap<&'static str, Value<'static>> {
-    let mut map: HashMap<&'static str, Value<'static>> = HashMap::new();
-    map.insert("title", Value::from(notification.title.clone()));
+fn portal_payload(notification: &Notification) -> HashMap<&'static str, Variant<'static>> {
+    let mut map: HashMap<&'static str, Variant<'static>> = HashMap::new();
+    map.insert("title", Variant::from(notification.title.clone()));
     if !notification.body.is_empty() {
-        map.insert("body", Value::from(notification.body.clone()));
+        map.insert("body", Variant::from(notification.body.clone()));
     }
     if let Some(icon) = &notification.icon {
-        let themed = Value::from(vec![icon.clone()]);
-        map.insert("icon", Value::from(("themed", themed)));
+        let themed = Variant::from(vec![icon.clone()]);
+        map.insert("icon", Variant::from(("themed", themed)));
     }
-    map.insert("priority", Value::from(notification.priority.portal_name()));
+    map.insert(
+        "priority",
+        Variant::from(notification.priority.portal_name()),
+    );
     if let Some(category) = &notification.category {
-        map.insert("category", Value::from(category.clone()));
+        map.insert("category", Variant::from(category.clone()));
     }
     if let Some(action) = &notification.default_action {
-        map.insert("default-action", Value::from(action.clone()));
+        map.insert("default-action", Variant::from(action.clone()));
     }
     if let Some(target) = &notification.default_target {
-        map.insert("default-action-target", Value::from(target.clone()));
+        map.insert("default-action-target", Variant::from(target.clone()));
     }
-    let mut buttons: Vec<HashMap<&'static str, Value<'static>>> = Vec::new();
+    let mut buttons: Vec<HashMap<&'static str, Variant<'static>>> = Vec::new();
     if let Some(reply) = &notification.inline_reply {
         buttons.push(portal_button(
             &reply.label,
@@ -626,7 +626,7 @@ fn portal_payload(notification: &Notification) -> HashMap<&'static str, Value<'s
             .map(|btn| portal_button(&btn.label, &btn.action, btn.target.as_deref())),
     );
     if !buttons.is_empty() {
-        map.insert("buttons", Value::from(buttons));
+        map.insert("buttons", Variant::from(buttons));
     }
     map
 }
@@ -670,21 +670,21 @@ fn fdo_actions(notification: &Notification) -> (Vec<String>, ButtonActionMap) {
     (actions, button_map)
 }
 
-fn fdo_hints(app_id: &str, notification: &Notification) -> HashMap<&'static str, Value<'static>> {
+fn fdo_hints(app_id: &str, notification: &Notification) -> HashMap<&'static str, Variant<'static>> {
     let mut hints = HashMap::new();
-    hints.insert("urgency", Value::U8(notification.priority.fdo_urgency()));
+    hints.insert("urgency", Variant::U8(notification.priority.fdo_urgency()));
     if !app_id.is_empty() {
-        hints.insert("desktop-entry", Value::from(app_id.to_owned()));
+        hints.insert("desktop-entry", Variant::from(app_id.to_owned()));
     }
     if let Some(category) = &notification.category {
-        hints.insert("category", Value::from(category.clone()));
+        hints.insert("category", Variant::from(category.clone()));
     }
     if let Some(action) = notification
         .default_action
         .as_deref()
         .filter(|action| !action.is_empty())
     {
-        hints.insert(DEFAULT_ACTION_HINT, Value::from(action.to_owned()));
+        hints.insert(DEFAULT_ACTION_HINT, Variant::from(action.to_owned()));
     }
     if let Some(placeholder) = notification
         .inline_reply
@@ -692,7 +692,7 @@ fn fdo_hints(app_id: &str, notification: &Notification) -> HashMap<&'static str,
         .and_then(|reply| reply.placeholder.as_ref())
         .filter(|placeholder| !placeholder.is_empty())
     {
-        hints.insert(REPLY_PLACEHOLDER_HINT, Value::from(placeholder.clone()));
+        hints.insert(REPLY_PLACEHOLDER_HINT, Variant::from(placeholder.clone()));
     }
     hints
 }
@@ -735,7 +735,7 @@ async fn listen_portal_actions(bus: &Connection, sender: Sender<NotificationActi
     };
     while let Some(signal) = stream.next().await {
         if let Some((id, action, params)) =
-            meridian_loop::bus::body::<(String, String, Vec<OwnedValue>)>(&signal)
+            meridian_loop::bus::body::<(String, String, Vec<OwnedVariant>)>(&signal)
         {
             let target = params
                 .into_iter()

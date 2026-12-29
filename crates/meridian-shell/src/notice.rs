@@ -14,7 +14,7 @@ use meridian_toolkit::{
     WidgetMotion, column, entry, icon, label, overlay, paint, picture, row, style::Tier,
     surface::WidgetMaterial,
 };
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use crate::{
     Shell, apps,
@@ -112,14 +112,14 @@ async fn activate_dbus_action(
     action: &str,
     token: Option<&str>,
 ) -> bool {
-    let mut data: HashMap<&str, Value<'_>> = HashMap::new();
+    let mut data: HashMap<&str, Variant<'_>> = HashMap::new();
     if let Some(token) = token {
-        data.insert("activation-token", Value::from(token));
-        data.insert("desktop-startup-id", Value::from(token));
+        data.insert("activation-token", Variant::from(token));
+        data.insert("desktop-startup-id", Variant::from(token));
     }
     let name = app.app_id();
     let path = meridian_desktop::launch::object_path(name);
-    let body = (action, Vec::<Value<'_>>::new(), data);
+    let body = (action, Vec::<Variant<'_>>::new(), data);
     bus.call_method(
         Some(name),
         path.as_str(),

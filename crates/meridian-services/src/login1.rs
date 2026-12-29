@@ -2,10 +2,7 @@
 
 use futures_util::{Stream, StreamExt};
 use meridian_loop::bus::{self, Properties};
-use zbus::{
-    Connection, Message,
-    zvariant::{OwnedObjectPath, OwnedValue},
-};
+use zbus::{Connection, Message, OwnedObjectPath, OwnedVariant};
 
 pub const SERVICE: &str = "org.freedesktop.login1";
 pub const PATH: &str = "/org/freedesktop/login1";
@@ -30,7 +27,7 @@ pub async fn session_path(bus: &Connection) -> zbus::Result<OwnedObjectPath> {
 /// Returns a D-Bus error when the session path or `Id` property cannot be read.
 pub async fn session_id(bus: &Connection) -> zbus::Result<String> {
     let path = session_path(bus).await?;
-    let value: OwnedValue = bus
+    let value: OwnedVariant = bus
         .call_method(
             Some(SERVICE),
             path.as_str(),
@@ -44,7 +41,7 @@ pub async fn session_id(bus: &Connection) -> zbus::Result<String> {
     parse_session_id(value)
 }
 
-fn parse_session_id(value: OwnedValue) -> zbus::Result<String> {
+fn parse_session_id(value: OwnedVariant) -> zbus::Result<String> {
     let id = String::try_from(value)
         .map_err(|_| zbus::Error::Failure("login1 session Id is not a string".to_owned()))?;
     if id.is_empty() {

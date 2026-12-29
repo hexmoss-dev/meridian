@@ -6,8 +6,7 @@ use futures_util::StreamExt;
 use meridian_loop::bus::{self, object_path};
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
-    Connection, Message,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Structure, Type, Value},
+    Connection, DynamicType, Message, OwnedObjectPath, OwnedVariant, Structure, Type, Variant,
 };
 
 pub const SERVICE: &str = "org.freedesktop.secrets";
@@ -58,12 +57,12 @@ pub async fn call<R: DeserializeOwned + Type>(
 /// # Errors
 /// Returns the D-Bus error if the Secret Service refuses or is unavailable.
 pub async fn open_session(bus: &Connection) -> zbus::Result<String> {
-    let (_, session): (OwnedValue, OwnedObjectPath) = call(
+    let (_, session): (OwnedVariant, OwnedObjectPath) = call(
         bus,
         SERVICE_PATH,
         SERVICE_IFACE,
         "OpenSession",
-        &("plain", Value::from("")),
+        &("plain", Variant::from("")),
     )
     .await?;
     Ok(session.as_str().to_owned())
@@ -90,7 +89,7 @@ pub fn prompt_from_reply(reply: &Message) -> Option<String> {
     body.deserialize::<Structure<'_>>()
         .ok()
         .and_then(|answer| match answer.fields().last() {
-            Some(Value::ObjectPath(prompt)) => Some(prompt.to_string()),
+            Some(Variant::ObjectPath(prompt)) => Some(prompt.to_string()),
             _ => None,
         })
         .filter(|prompt| prompt != "/")
@@ -102,7 +101,7 @@ pub fn prompt_from_reply(reply: &Message) -> Option<String> {
 /// # Errors
 /// Returns [`SecretError::Dismissed`] if canceled, [`SecretError::Unanswered`]
 /// if the service disappears before completing, or [`SecretError::Bus`] on D-Bus errors.
-pub async fn prompted(bus: &Connection, path: &str) -> Result<OwnedValue, SecretError> {
+pub async fn prompted(bus: &Connection, path: &str) -> Result<OwnedVariant, SecretError> {
     prompted_tracked(bus, path, None).await
 }
 
@@ -120,7 +119,7 @@ pub async fn prompted_tracked(
     bus: &Connection,
     path: &str,
     active_prompt: Option<&RefCell<Option<String>>>,
-) -> Result<OwnedValue, SecretError> {
+) -> Result<OwnedVariant, SecretError> {
     if let Some(tracked) = active_prompt {
         *tracked.borrow_mut() = Some(path.to_owned());
     }
@@ -131,7 +130,7 @@ pub async fn prompted_tracked(
     outcome
 }
 
-async fn run_prompt(bus: &Connection, path: &str) -> Result<OwnedValue, SecretError> {
+async fn run_prompt(bus: &Connection, path: &str) -> Result<OwnedVariant, SecretError> {
     let mut owners = Box::pin(bus::owners(bus, SERVICE).await?);
     let Some(initial_owner) = owners.next().await.flatten() else {
         return Err(SecretError::Unanswered);
@@ -164,12 +163,12 @@ async fn run_prompt(bus: &Connection, path: &str) -> Result<OwnedValue, SecretEr
 fn record_prompt_event(
     event: PromptEvent,
     initial_owner: &str,
-    finished: &mut Option<(bool, OwnedValue)>,
+    finished: &mut Option<(bool, OwnedVariant)>,
     owner_lost: &mut bool,
 ) {
     match event {
         PromptEvent::Completed(signal) if finished.is_none() => {
-            *finished = bus::body::<(bool, OwnedValue)>(&signal);
+            *finished = bus::body::<(bool, OwnedVariant)>(&signal);
         }
         PromptEvent::Owner(next) if next.as_deref() != Some(initial_owner) => {
             *owner_lost = true;
@@ -197,7 +196,7 @@ pub async fn default_collection(
     }
     let label = HashMap::from([(
         "org.freedesktop.Secret.Collection.Label",
-        Value::from(meridian_locale::tr!("login")),
+        Variant::from(meridian_locale::tr!("login")),
     )]);
     let (made, prompt): (OwnedObjectPath, OwnedObjectPath) = call(
         bus,
@@ -303,8 +302,8 @@ pub async fn create_item(
 ) -> Result<(), SecretError> {
     let attrs: HashMap<&str, &str> = attributes.iter().copied().collect();
     let properties = HashMap::from([
-        (format!("{ITEM}.Label"), Value::from(label)),
-        (format!("{ITEM}.Attributes"), Value::from(attrs)),
+        (format!("{ITEM}.Label"), Variant::from(label)),
+        (format!("{ITEM}.Attributes"), Variant::from(attrs)),
     ]);
     let encoded = (object_path(session), &[] as &[u8], secret, content_type);
     let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = call(
@@ -345,7 +344,7 @@ pub async fn item_attributes(
     bus: &Connection,
     item: &str,
 ) -> zbus::Result<HashMap<String, String>> {
-    let read: OwnedValue = call(bus, item, bus::PROPERTIES, "Get", &(ITEM, "Attributes")).await?;
+    let read: OwnedVariant = call(bus, item, bus::PROPERTIES, "Get", &(ITEM, "Attributes")).await?;
     Ok(HashMap::try_from(read).unwrap_or_default())
 }
 

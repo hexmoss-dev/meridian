@@ -12,7 +12,7 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use meridian_config::groups::{LidClose, PowerButton};
-use zbus::{blocking::Connection, zvariant};
+use zbus::Connection;
 
 const HELD_FOR_MENU: Duration = Duration::from_secs(1);
 
@@ -78,21 +78,20 @@ impl PowerKey {
 }
 
 fn inhibit(bus: &Connection) -> zbus::Result<OwnedFd> {
-    let held: zvariant::OwnedFd = bus
-        .call_method(
-            Some(LOGIND),
-            LOGIND_PATH,
-            Some(LOGIND_MANAGER),
-            "Inhibit",
-            &(
-                "handle-power-key:handle-suspend-key:handle-lid-switch",
-                "Meridian",
-                "Power, sleep, and lid events follow Meridian's settings",
-                "block",
-            ),
-        )?
-        .body()
-        .deserialize()?;
+    let held: zbus::OwnedFd = zbus::block_on(bus.call_method(
+        Some(LOGIND),
+        LOGIND_PATH,
+        Some(LOGIND_MANAGER),
+        "Inhibit",
+        &(
+            "handle-power-key:handle-suspend-key:handle-lid-switch",
+            "Meridian",
+            "Power, sleep, and lid events follow Meridian's settings",
+            "block",
+        ),
+    ))?
+    .body()
+    .deserialize()?;
     Ok(held.into())
 }
 
@@ -101,13 +100,13 @@ fn ask(bus: &Connection, button: PowerButton) -> bool {
         PowerButton::Suspend => "Suspend",
         PowerButton::PowerOff => "PowerOff",
     };
-    bus.call_method(
+    zbus::block_on(bus.call_method(
         Some(LOGIND),
         LOGIND_PATH,
         Some(LOGIND_MANAGER),
         method,
         &(true,),
-    )
+    ))
     .inspect_err(|error| {
         tracing::warn!("{method} failed, so the displays only go dark: {error}");
     })

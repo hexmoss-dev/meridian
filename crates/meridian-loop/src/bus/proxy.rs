@@ -10,10 +10,9 @@ use std::{
 use futures_util::{Stream, StreamExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
-    Connection,
+    Connection, DynamicType, ObjectPath, OwnedObjectPath, OwnedVariant, Type, Variant,
     message::Message,
     proxy::{CacheProperties, MethodFlags},
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type, Value},
 };
 
 use super::{
@@ -36,14 +35,14 @@ pub async fn ask_authorized<R: DeserializeOwned + Type>(
     body: &(impl Serialize + DynamicType),
 ) -> zbus::Result<R> {
     let proxy: zbus::Proxy<'_> = zbus::proxy::Builder::new(bus)
-        .destination(service)?
-        .path(path)?
-        .interface(interface)?
+        .destination(service)
+        .path(path)
+        .interface(interface)
         .cache_properties(CacheProperties::No)
         .build()
         .await?;
     proxy
-        .call_with_flags::<_, _, R>(method, MethodFlags::AllowInteractiveAuth.into(), body)
+        .call_with_flags::<_, _, R>(method, MethodFlags::ALLOW_INTERACTIVE_AUTH, body)
         .await?
         .ok_or_else(|| zbus::Error::Failure(format!("{method} gave no answer")))
 }
@@ -71,28 +70,23 @@ pub fn call(
         .clone();
     let bus = connection.clone();
     let names = [service, path, interface, method].map(str::to_owned);
-    connection
-        .executor()
-        .spawn(
-            async move {
-                let [service, path, interface, method] = &names;
-                let called = bus
-                    .call_method(
-                        Some(service.as_str()),
-                        path.as_str(),
-                        Some(interface.as_str()),
-                        method.as_str(),
-                        &body,
-                    )
-                    .await;
-                if let Err(error) = called {
-                    tracing::warn!("{interface} {method} failed: {error}");
-                }
-                drop(in_flight);
-            },
-            "call",
-        )
-        .detach();
+    super::connection::spawn(async move {
+        let [service, path, interface, method] = &names;
+        let called = bus
+            .call_method(
+                Some(service.as_str()),
+                path.as_str(),
+                Some(interface.as_str()),
+                method.as_str(),
+                &body,
+            )
+            .await;
+        if let Err(error) = called {
+            tracing::warn!("{interface} {method} failed: {error}");
+        }
+        drop(in_flight);
+    })
+    .detach();
 }
 
 /// Waits for calls started with [`call`] or [`set_property`] to be answered,
@@ -127,7 +121,7 @@ pub fn set_property(
     connection: &Connection,
     (service, path, interface): (&str, &str, &str),
     name: &str,
-    value: OwnedValue,
+    value: OwnedVariant,
 ) {
     call(
         connection,
@@ -215,12 +209,12 @@ impl Watched {
 
     /// Reads the cached property `name` as `T`.
     #[must_use]
-    pub fn get<T: TryFrom<OwnedValue>>(&self, name: &str) -> Option<T> {
+    pub fn get<T: TryFrom<OwnedVariant>>(&self, name: &str) -> Option<T> {
         get(&self.0.properties.borrow(), name)
     }
 
     /// Takes `value` as the property `name`, read apart from the others.
-    pub fn told(&self, name: &str, value: OwnedValue) {
+    pub fn told(&self, name: &str, value: OwnedVariant) {
         self.0
             .properties
             .borrow_mut()
@@ -255,9 +249,9 @@ impl Watched {
     ///
     /// # Errors
     /// When the property cannot be read.
-    pub async fn read(&self, name: &str) -> zbus::Result<OwnedValue> {
+    pub async fn read(&self, name: &str) -> zbus::Result<OwnedVariant> {
         let shared = &self.0;
-        let (value,): (OwnedValue,) = shared
+        let (value,): (OwnedVariant,) = shared
             .connection
             .call_method(
                 Some(shared.service.as_str()),
@@ -284,7 +278,7 @@ impl Watched {
     }
 
     /// Sets property `name` to `value`, logging only when it fails.
-    pub fn set_property(&self, name: &str, value: OwnedValue) {
+    pub fn set_property(&self, name: &str, value: OwnedVariant) {
         let shared = &self.0;
         set_property(
             &shared.connection,
@@ -296,7 +290,7 @@ impl Watched {
 }
 
 /// An object's properties by name, as `GetAll` gives them.
-pub type Properties = HashMap<String, OwnedValue>;
+pub type Properties = HashMap<String, OwnedVariant>;
 
 /// Desktop portal settings grouped by namespace, as `ReadAll` returns them.
 pub type PortalSettings = HashMap<String, Properties>;
@@ -373,19 +367,19 @@ pub async fn session_portal_settings(
 /// # Panics
 /// Never: only a file descriptor cannot be owned, and properties built
 /// here hold none.
-pub fn owned<'a>(value: impl Into<Value<'a>>) -> OwnedValue {
-    OwnedValue::try_from(value.into()).expect("a value without a file descriptor is owned")
+pub fn owned<'a>(value: impl Into<Variant<'a>>) -> OwnedVariant {
+    OwnedVariant::try_from(value.into()).expect("a value without a file descriptor is owned")
 }
 
 /// The property `key` of `properties` as `T`, if it is one.
-pub fn get<T: TryFrom<OwnedValue>>(properties: &Properties, key: &str) -> Option<T> {
+pub fn get<T: TryFrom<OwnedVariant>>(properties: &Properties, key: &str) -> Option<T> {
     properties.get(key)?.try_clone().ok()?.try_into().ok()
 }
 
 /// `path` as a D-Bus object path, or `"/"` when `path` is not a valid object path.
 pub fn object_path(path: &str) -> OwnedObjectPath {
     OwnedObjectPath::try_from(path.to_owned())
-        .unwrap_or_else(|_| zbus::zvariant::ObjectPath::from_static_str_unchecked("/").into())
+        .unwrap_or_else(|_| ObjectPath::from_static_str_unchecked("/").into())
 }
 
 /// The object path `key` of `properties`, the root for none.

@@ -173,7 +173,6 @@ fn apply_edits_update_failure_emits_toast_and_re_reads_saved_settings() {
     let mut app = AppDriver::new(move |sender| {
         meridian_loop::spawn(async move {
             let connection = zbus::connection::Builder::address(address.as_str())
-                .expect("address")
                 .build()
                 .await
                 .expect("connected");

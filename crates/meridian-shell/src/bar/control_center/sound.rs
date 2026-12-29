@@ -19,7 +19,7 @@ use meridian_toolkit::{
     level_slider, overlay, style::Style, surface::WidgetMaterial, symbol,
 };
 use serde::Serialize;
-use zbus::zvariant::DynamicType;
+use zbus::DynamicType;
 
 use super::{
     Event, Page,

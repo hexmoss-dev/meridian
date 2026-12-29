@@ -5,20 +5,20 @@ use std::{
     thread,
 };
 
+use futures_util::StreamExt;
 use meridian_loop::bus::{INTROSPECTABLE, PEER, PROPERTIES, error};
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
-    blocking::{Connection, MessageIterator, connection},
+    Connection, DynamicType, MessageStream, OwnedVariant, Type, Variant, connection,
     message::{self, Message},
-    zvariant::{DynamicType, OwnedValue, Type, Value},
 };
 
-/// Converts `value` into an [`OwnedValue`] for properties and variant arguments.
-pub fn value<'a>(value: impl Into<Value<'a>>) -> OwnedValue {
+/// Converts `value` into an [`OwnedVariant`] for properties and variant arguments.
+pub fn value<'a>(value: impl Into<Variant<'a>>) -> OwnedVariant {
     meridian_loop::bus::owned(value)
 }
 
-fn clone_value(value: &OwnedValue) -> OwnedValue {
+fn clone_value(value: &OwnedVariant) -> OwnedVariant {
     value.try_clone().expect("property value has no fd")
 }
 
@@ -58,7 +58,7 @@ impl Call {
 }
 
 /// What a [`Service`] answers a call with; file descriptors may be included
-/// directly in the serialized body via [`zbus::zvariant::OwnedFd`].
+/// directly in the serialized body via [`zbus::OwnedFd`].
 pub struct Reply(Box<dyn FnOnce(message::Builder<'_>) -> zbus::Result<Message> + Send>);
 
 impl Reply {
@@ -87,7 +87,7 @@ struct Object {
     path: String,
     introspection: String,
     handler: Handler,
-    values: Vec<(String, OwnedValue)>,
+    values: Vec<(String, OwnedVariant)>,
 }
 
 struct Registered {
@@ -105,11 +105,11 @@ pub struct Properties {
     connection: Connection,
     path: String,
     interface: String,
-    values: Arc<Mutex<Vec<(String, OwnedValue)>>>,
+    values: Arc<Mutex<Vec<(String, OwnedVariant)>>>,
 }
 
 impl Properties {
-    pub fn get(&self, name: &str) -> Option<OwnedValue> {
+    pub fn get(&self, name: &str) -> Option<OwnedVariant> {
         self.values
             .lock()
             .expect("the properties")
@@ -118,12 +118,12 @@ impl Properties {
             .map(|(_, value)| clone_value(value))
     }
 
-    pub fn get_as<T: TryFrom<OwnedValue>>(&self, name: &str) -> Option<T> {
+    pub fn get_as<T: TryFrom<OwnedVariant>>(&self, name: &str) -> Option<T> {
         self.get(name)?.try_into().ok()
     }
 
     /// Sets one, telling only those who read it again.
-    pub fn set_quietly(&self, name: &str, value: OwnedValue) {
+    pub fn set_quietly(&self, name: &str, value: OwnedVariant) {
         let mut values = self.values.lock().expect("the properties");
         match values.iter_mut().find(|(kept, _)| kept == name) {
             Some((_, kept)) => *kept = value,
@@ -133,17 +133,17 @@ impl Properties {
 
     /// Sets one, telling whoever follows it: no one once the bus is gone,
     /// as it goes before the services at the end of a test.
-    pub fn set(&self, name: &str, value: OwnedValue) {
+    pub fn set(&self, name: &str, value: OwnedVariant) {
         let sent_value = clone_value(&value);
         self.set_quietly(name, value);
-        let changed: HashMap<&str, &Value<'_>> = HashMap::from([(name, &*sent_value)]);
-        let sent = self.connection.emit_signal(
+        let changed: HashMap<&str, &Variant<'_>> = HashMap::from([(name, &*sent_value)]);
+        let sent = zbus::block_on(self.connection.emit_signal(
             None::<&str>,
             self.path.as_str(),
             PROPERTIES,
             "PropertiesChanged",
             &(self.interface.as_str(), changed, Vec::<&str>::new()),
-        );
+        ));
         if let Err(error) = sent
             && !self.connection.is_closed()
             && !matches!(error, zbus::Error::InputOutput(_))
@@ -152,7 +152,7 @@ impl Properties {
         }
     }
 
-    fn all(&self) -> HashMap<String, OwnedValue> {
+    fn all(&self) -> HashMap<String, OwnedVariant> {
         self.values
             .lock()
             .expect("the properties")
@@ -225,15 +225,17 @@ impl Service {
         signal: &str,
         body: &B,
     ) {
-        self.connection
-            .emit_signal(None::<&str>, path, interface, signal, body)
-            .expect("the signal sent");
+        zbus::block_on(
+            self.connection
+                .emit_signal(None::<&str>, path, interface, signal, body),
+        )
+        .expect("the signal sent");
     }
 }
 
 impl Drop for Service {
     fn drop(&mut self) {
-        let _ = self.connection.clone().close();
+        let _ = zbus::block_on(self.connection.clone().close());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -267,7 +269,7 @@ impl ServiceBuilder {
         mut self,
         path: &str,
         introspection: &str,
-        values: impl IntoIterator<Item = (&'a str, OwnedValue)>,
+        values: impl IntoIterator<Item = (&'a str, OwnedVariant)>,
         handler: impl Fn(&Call, &Properties) -> Answer + Send + 'static,
     ) -> Self {
         self.objects.push(Object {
@@ -289,7 +291,7 @@ impl ServiceBuilder {
         self,
         path: &str,
         introspection: &str,
-        values: impl IntoIterator<Item = (&'a str, OwnedValue)>,
+        values: impl IntoIterator<Item = (&'a str, OwnedVariant)>,
     ) -> Self {
         self.object_with_properties(path, introspection, values, |call, _| {
             Err((
@@ -301,20 +303,17 @@ impl ServiceBuilder {
 
     /// Puts it on the bus at `address`, returning once it owns its name.
     pub fn start(self, address: &str) -> Service {
-        let connection = connection::Builder::address(address)
-            .expect("the service's bus address is valid")
-            .build()
+        let connection = zbus::block_on(connection::Builder::address(address).build())
             .expect("the service connects");
-        let messages = MessageIterator::from(&connection);
-        connection
-            .call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "RequestName",
-                &(self.name.as_str(), 4u32),
-            )
-            .expect("the service takes its name");
+        let messages = MessageStream::from(&connection);
+        zbus::block_on(connection.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "RequestName",
+            &(self.name.as_str(), 4u32),
+        ))
+        .expect("the service takes its name");
 
         let mut registered = Vec::with_capacity(self.objects.len());
         let mut properties = Vec::with_capacity(self.objects.len());
@@ -350,12 +349,12 @@ impl ServiceBuilder {
 }
 
 fn serve_loop(
-    messages: MessageIterator,
+    mut messages: MessageStream,
     connection: &Connection,
     objects: &[Registered],
     heard: &Mutex<Vec<Call>>,
 ) {
-    for message in messages {
+    while let Some(message) = zbus::block_on(messages.next()) {
         let Ok(message) = message else {
             return;
         };
@@ -372,18 +371,16 @@ fn send_reply(connection: &Connection, call: &Message, answer: Answer) {
     if header
         .primary()
         .flags()
-        .contains(message::Flags::NoReplyExpected)
+        .contains(message::Flags::NO_REPLY_EXPECTED)
     {
         return;
     }
     let reply = match answer {
-        Ok(reply) => Message::method_return(&header).and_then(|builder| (reply.0)(builder)),
-        Err((name, why)) => {
-            Message::error(&header, name.as_str()).and_then(|builder| builder.build(&(why,)))
-        }
+        Ok(reply) => (reply.0)(Message::method_return(&header)),
+        Err((name, why)) => Message::error(&header, name.as_str()).build(&(why,)),
     };
     if let Ok(reply) = reply {
-        let _ = connection.send(&reply);
+        let _ = zbus::block_on(connection.send(&reply));
     }
 }
 
@@ -464,17 +461,18 @@ fn dispatch_properties(
             Ok(Reply::with(object.properties.all()))
         }
         "Set" => {
-            let (iface, prop, val): (String, String, OwnedValue) = message
-                .body()
-                .deserialize()
-                .map_err(|err| invalid_args(&err))?;
+            let (iface, prop, val): (String, String, OwnedVariant) =
+                message
+                    .body()
+                    .deserialize()
+                    .map_err(|err| invalid_args(&err))?;
             let object = find_interface(objects, path, &iface)?;
             let recorded_val = clone_value(&val);
             if object.properties.get(&prop).as_ref() != Some(&val) {
                 object.properties.set(&prop, val);
             }
             let synthetic = Message::method_call(path, "Set")
-                .and_then(|builder| builder.build(&(prop.as_str(), &recorded_val)))
+                .build(&(prop.as_str(), &recorded_val))
                 .expect("synthetic Set call");
             heard
                 .lock()

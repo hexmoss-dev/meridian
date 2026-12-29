@@ -2,7 +2,7 @@
 //! as the wallpaper, after the user has seen it when the app asks for that.
 
 use meridian_locale::tr;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use crate::{
     options,

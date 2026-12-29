@@ -26,10 +26,7 @@ fn create_keyring_and_rewrap_respect_unlock_slot_cap() {
     let store_dir = dir.path().join("keyrings");
     std::fs::create_dir(&bus_dir).expect("bus dir");
     let bus = Bus::start(&bus_dir);
-    let daemon: Rc<Daemon> = Daemon::start(
-        bus.connect().inner().clone(),
-        Store::open(&store_dir).expect("store"),
-    );
+    let daemon: Rc<Daemon> = Daemon::start(bus.connect(), Store::open(&store_dir).expect("store"));
 
     daemon.unlocking.set(super::MAX_CONCURRENT_UNLOCKS);
     let create = zbus::block_on(daemon.create_keyring(

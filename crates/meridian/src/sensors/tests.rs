@@ -43,11 +43,11 @@ fn sensed_properties_dispatch_only_to_claimed_sensors() {
     let mut changed = Properties::new();
     changed.insert(
         "LightLevel".to_owned(),
-        OwnedValue::try_from(zbus::zvariant::Value::from(120.0_f64)).expect("lux value"),
+        OwnedVariant::try_from(zbus::Variant::from(120.0_f64)).expect("lux value"),
     );
     changed.insert(
         "AccelerometerOrientation".to_owned(),
-        OwnedValue::try_from(zbus::zvariant::Value::from("left-up")).expect("orientation"),
+        OwnedVariant::try_from(zbus::Variant::from("left-up")).expect("orientation"),
     );
 
     assert_eq!(claims.update_light(&changed), None);

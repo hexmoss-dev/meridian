@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{OwnedVariant, Variant};
 
 use super::*;
 
-fn ov<T>(val: T) -> OwnedValue
+fn ov<T>(val: T) -> OwnedVariant
 where
-    Value<'static>: From<T>,
+    Variant<'static>: From<T>,
 {
-    Value::from(val).try_into().expect("owned value")
+    Variant::from(val).try_into().expect("owned value")
 }
 
 #[test]
@@ -18,7 +18,7 @@ fn take_in_drops_unknown_keys_and_bounds_metadata_values() {
     for i in 0..1_000 {
         incoming.insert(format!("x-bogus-{i}"), ov("A".repeat(256)));
     }
-    let mut meta: HashMap<String, OwnedValue> = HashMap::new();
+    let mut meta: HashMap<String, OwnedVariant> = HashMap::new();
     meta.insert("xesam:title".to_owned(), ov("T".repeat(16 * 1024)));
     meta.insert(
         "mpris:artUrl".to_owned(),

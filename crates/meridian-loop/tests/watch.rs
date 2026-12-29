@@ -179,7 +179,7 @@ fn start_service(folder: &Path, address: &str, script: &str) -> (Killed, mpsc::R
 }
 
 fn connect(address: &str) -> zbus::Connection {
-    zbus::block_on(async { zbus::connection::Builder::address(address)?.build().await }).unwrap()
+    zbus::block_on(zbus::connection::Builder::address(address).build()).unwrap()
 }
 
 fn watch(connection: &zbus::Connection) -> Rc<RefCell<Vec<Option<u32>>>> {

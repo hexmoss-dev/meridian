@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use super::*;
 

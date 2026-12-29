@@ -176,7 +176,7 @@ x11rb = "0.14"
 xcursor = "0.3"
 xkbcommon = "0.9"
 yeslogic-fontconfig-sys = "6"
-zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = "6.9"
 zeroize = "1.8"
 
 [workspace.lints.rust]

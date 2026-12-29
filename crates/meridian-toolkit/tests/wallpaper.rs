@@ -2,7 +2,7 @@ use std::{collections::HashMap, process::Stdio};
 
 use meridian_testing::{Reply, Service, Session, wait_until};
 use meridian_toolkit::wallpaper;
-use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue};
+use zbus::{OwnedFd, OwnedObjectPath, OwnedVariant};
 
 const AS_SETTER: &str = "MERIDIAN_TOOLKIT_WALLPAPER";
 
@@ -32,7 +32,7 @@ fn setter() {
 }
 
 fn request(call: &meridian_testing::Call) -> (String, String) {
-    let (_, _, options): (String, OwnedFd, HashMap<String, OwnedValue>) = call.args();
+    let (_, _, options): (String, OwnedFd, HashMap<String, OwnedVariant>) = call.args();
     let token = String::try_from(
         options
             .get("handle_token")
@@ -49,7 +49,7 @@ fn request(call: &meridian_testing::Call) -> (String, String) {
     (sender, path)
 }
 
-fn set(response: u32) -> (String, HashMap<String, OwnedValue>) {
+fn set(response: u32) -> (String, HashMap<String, OwnedVariant>) {
     let session = Session::start();
     let portal = Service::builder(PORTAL)
         .object(PORTAL_PATH, WALLPAPER_XML, |call| {
@@ -78,19 +78,17 @@ fn set(response: u32) -> (String, HashMap<String, OwnedValue>) {
         !portal.calls_to("SetWallpaperFile").is_empty()
     });
     let call = portal.calls_to("SetWallpaperFile").remove(0);
-    let (_, _, options): (String, OwnedFd, HashMap<String, OwnedValue>) = call.args();
+    let (_, _, options): (String, OwnedFd, HashMap<String, OwnedVariant>) = call.args();
     let (sender, path) = request(&call);
-    let empty_results: HashMap<&str, OwnedValue> = HashMap::new();
-    portal
-        .connection()
-        .emit_signal(
-            Some(sender.as_str()),
-            path.as_str(),
-            "org.freedesktop.portal.Request",
-            "Response",
-            &(response, empty_results),
-        )
-        .expect("the answer sent");
+    let empty_results: HashMap<&str, OwnedVariant> = HashMap::new();
+    zbus::block_on(portal.connection().emit_signal(
+        Some(sender.as_str()),
+        path.as_str(),
+        "org.freedesktop.portal.Request",
+        "Response",
+        &(response, empty_results),
+    ))
+    .expect("the answer sent");
     let output = setter.wait_with_output().expect("the setter's output");
     assert!(output.status.success());
     (

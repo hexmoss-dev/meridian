@@ -5,7 +5,7 @@ use std::{
 
 use meridian_config::groups::{AccessPoint, MobileNetwork};
 use meridian_testing::{ICCID, MODEM_PATH, ModemManager, NETWORKS, PIN};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use super::*;
 
@@ -53,7 +53,7 @@ const SAVED_XML: &str = r#"<node><interface name="org.freedesktop.NetworkManager
   <method name="Delete"/>
 </interface></node>"#;
 
-type Saved = HashMap<String, HashMap<String, OwnedValue>>;
+type Saved = HashMap<String, HashMap<String, OwnedVariant>>;
 
 fn path(path: &str) -> OwnedObjectPath {
     OwnedObjectPath::try_from(path.to_owned()).expect("a path")
@@ -186,7 +186,7 @@ impl Page {
             .access_points
     }
 
-    fn setting(&self, at: &str, group: &str, key: &str) -> Option<OwnedValue> {
+    fn setting(&self, at: &str, group: &str, key: &str) -> Option<OwnedVariant> {
         let kept = self.kept.lock().expect("kept");
         let (_, settings) = kept.iter().find(|(path, _)| path == at)?;
         settings.get(group)?.get(key)?.try_clone().ok()

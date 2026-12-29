@@ -8,17 +8,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::StreamExt as _;
 use meridian_config::groups::{Placement, Shading, Wallpaper};
 use meridian_testing::{
     Client, Image, PATIENCE, Role, Session, SessionBuilder, View, WindowId, WindowInfo, wait_until,
 };
 use serde_json::Value;
-use zbus::{
-    MatchRule,
-    blocking::{Connection, MessageIterator},
-    message,
-    zvariant::{OwnedValue, Value as ZValue},
-};
+use zbus::{Connection, MatchRule, MessageStream, OwnedVariant, Variant as ZValue, message};
 
 pub const MERIDIAN_BIN: &str = env!("CARGO_BIN_EXE_meridian");
 pub const SHELL_BUS_NAME: &str = "org.hexmoss.meridian.Shell";
@@ -219,7 +215,7 @@ pub fn system_data_dirs(session: &Session) -> String {
 }
 
 pub struct PortalObserver {
-    events: Arc<Mutex<Vec<(String, String, OwnedValue)>>>,
+    events: Arc<Mutex<Vec<(String, String, OwnedVariant)>>>,
 }
 
 impl PortalObserver {
@@ -227,20 +223,20 @@ impl PortalObserver {
         let rule = MatchRule::builder()
             .msg_type(message::Type::Signal)
             .interface(PORTAL_SETTINGS_IFACE)
-            .expect("valid portal Settings interface")
             .member("SettingChanged")
-            .expect("valid SettingChanged member")
             .path(PORTAL_OBJECT_PATH)
-            .expect("valid portal object path")
-            .build();
-        let iter = MessageIterator::for_match_rule(rule, connection, None)
+            .build()
+            .expect("valid portal SettingChanged match rule");
+        let mut stream = zbus::block_on(MessageStream::for_match_rule(rule, connection, None))
             .expect("SettingChanged match rule registered");
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
         thread::spawn(move || {
-            for message in iter.flatten() {
-                if let Ok((namespace, key, value)) =
-                    message.body().deserialize::<(String, String, OwnedValue)>()
+            while let Some(message) = zbus::block_on(stream.next()) {
+                let Ok(message) = message else { continue };
+                if let Ok((namespace, key, value)) = message
+                    .body()
+                    .deserialize::<(String, String, OwnedVariant)>()
                 {
                     sink.lock()
                         .expect("portal observer lock")
@@ -256,7 +252,12 @@ impl PortalObserver {
     }
 
     #[track_caller]
-    pub fn wait_setting(&self, namespace: &str, key: &str, matches: impl Fn(&OwnedValue) -> bool) {
+    pub fn wait_setting(
+        &self,
+        namespace: &str,
+        key: &str,
+        matches: impl Fn(&OwnedVariant) -> bool,
+    ) {
         wait_until(&format!("portal SettingChanged {namespace}.{key}"), || {
             self.events
                 .lock()
@@ -267,10 +268,10 @@ impl PortalObserver {
     }
 }
 
-pub fn owned_as<T>(value: &OwnedValue) -> Option<T>
+pub fn owned_as<T>(value: &OwnedVariant) -> Option<T>
 where
     T: TryFrom<ZValue<'static>>,
-    T::Error: Into<zbus::zvariant::Error>,
+    T::Error: Into<zbus::wire::Error>,
 {
     ZValue::from(value.try_clone().ok()?).downcast::<T>().ok()
 }
@@ -278,37 +279,35 @@ where
 pub fn claim_portal_desktop(connection: &Connection) {
     const DO_NOT_QUEUE: u32 = 4;
     const PRIMARY_OWNER: u32 = 1;
-    let reply: u32 = connection
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "RequestName",
-            &("org.freedesktop.portal.Desktop", DO_NOT_QUEUE),
-        )
-        .expect("RequestName for org.freedesktop.portal.Desktop succeeds")
-        .body()
-        .deserialize()
-        .expect("RequestName reply code");
+    let reply: u32 = zbus::block_on(connection.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "RequestName",
+        &("org.freedesktop.portal.Desktop", DO_NOT_QUEUE),
+    ))
+    .expect("RequestName for org.freedesktop.portal.Desktop succeeds")
+    .body()
+    .deserialize()
+    .expect("RequestName reply code");
     assert_eq!(
         reply, PRIMARY_OWNER,
         "E2E harness must own org.freedesktop.portal.Desktop"
     );
 }
 
-pub fn portal_read(connection: &Connection, namespace: &str, key: &str) -> Option<OwnedValue> {
-    connection
-        .call_method(
-            Some(PORTAL_BUS_NAME),
-            PORTAL_OBJECT_PATH,
-            Some(PORTAL_SETTINGS_IFACE),
-            "Read",
-            &(namespace, key),
-        )
-        .ok()?
-        .body()
-        .deserialize()
-        .ok()
+pub fn portal_read(connection: &Connection, namespace: &str, key: &str) -> Option<OwnedVariant> {
+    zbus::block_on(connection.call_method(
+        Some(PORTAL_BUS_NAME),
+        PORTAL_OBJECT_PATH,
+        Some(PORTAL_SETTINGS_IFACE),
+        "Read",
+        &(namespace, key),
+    ))
+    .ok()?
+    .body()
+    .deserialize()
+    .ok()
 }
 
 /// Full multi-process session holding real workspace child binaries.

@@ -21,7 +21,7 @@ use meridian_config::{
     groups::{self, AppShortcut},
 };
 use meridian_toolkit::accelerator;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath};
+use zbus::{ObjectPath, OwnedObjectPath};
 
 use self::triggers::{Asked, SESSION_RESERVED, accelerators_match, asked_of};
 use crate::{

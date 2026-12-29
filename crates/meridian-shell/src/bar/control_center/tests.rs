@@ -133,7 +133,6 @@ fn probe_light_sensor_releases_light_when_ambient_sensor_is_absent() {
     let finished = std::rc::Rc::clone(&done);
     meridian_loop::spawn(async move {
         let connection = zbus::connection::Builder::address(address.as_str())
-            .expect("bus address")
             .build()
             .await
             .expect("bus connection");

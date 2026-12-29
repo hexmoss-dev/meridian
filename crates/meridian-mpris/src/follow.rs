@@ -2,10 +2,7 @@ use std::{collections::HashMap, rc::Weak, time::Instant};
 
 use futures_util::StreamExt;
 use meridian_loop::bus::{self, Properties};
-use zbus::{
-    Connection,
-    zvariant::{ObjectPath, OwnedValue, Value},
-};
+use zbus::{Connection, ObjectPath, OwnedVariant, Variant};
 
 use super::{
     DBUS_CALL_TIMEOUT, MAX_TEXT_BYTES, PATH, PLAYER, PREFIX, Players, art_url_allowed, cut,
@@ -257,17 +254,17 @@ fn is_player_key(key: &str) -> bool {
     )
 }
 
-fn sanitize_string(value: OwnedValue) -> Option<OwnedValue> {
+fn sanitize_string(value: OwnedVariant) -> Option<OwnedVariant> {
     let text = String::try_from(value).ok()?;
-    Value::from(cut(text)).try_into().ok()
+    Variant::from(cut(text)).try_into().ok()
 }
 
-fn sanitize_bool(value: OwnedValue) -> Option<OwnedValue> {
+fn sanitize_bool(value: OwnedVariant) -> Option<OwnedVariant> {
     let flag = bool::try_from(value).ok()?;
-    Value::from(flag).try_into().ok()
+    Variant::from(flag).try_into().ok()
 }
 
-fn sanitize_artists(value: OwnedValue) -> Option<OwnedValue> {
+fn sanitize_artists(value: OwnedVariant) -> Option<OwnedVariant> {
     let raw = Vec::<String>::try_from(value).ok()?;
     let mut kept = Vec::new();
     let mut remaining = MAX_TEXT_BYTES;
@@ -283,7 +280,7 @@ fn sanitize_artists(value: OwnedValue) -> Option<OwnedValue> {
         kept.push(trimmed[..end].to_owned());
         remaining = remaining.saturating_sub(end);
     }
-    Value::from(kept).try_into().ok()
+    Variant::from(kept).try_into().ok()
 }
 
 fn sanitize_metadata(raw: Properties) -> Properties {
@@ -295,7 +292,7 @@ fn sanitize_metadata(raw: Properties) -> Properties {
             "mpris:artUrl" => String::try_from(value)
                 .ok()
                 .filter(|url| art_url_allowed(url))
-                .and_then(|url| Value::from(url).try_into().ok()),
+                .and_then(|url| Variant::from(url).try_into().ok()),
             "mpris:length" => {
                 let len = i64::try_from(&value)
                     .ok()
@@ -306,7 +303,7 @@ fn sanitize_metadata(raw: Properties) -> Properties {
                     })
                     .or_else(|| u32::try_from(&value).ok().map(i64::from))
                     .or_else(|| i32::try_from(&value).ok().map(i64::from));
-                len.and_then(|v| Value::from(v).try_into().ok())
+                len.and_then(|v| Variant::from(v).try_into().ok())
             }
             "mpris:trackid" => sanitize_track_id(value),
             _ => None,
@@ -318,18 +315,18 @@ fn sanitize_metadata(raw: Properties) -> Properties {
     clean
 }
 
-fn sanitize_track_id(value: OwnedValue) -> Option<OwnedValue> {
+fn sanitize_track_id(value: OwnedVariant) -> Option<OwnedVariant> {
     match &*value {
-        Value::ObjectPath(path) if path.len() <= MAX_TEXT_BYTES => Some(value),
-        Value::Str(text) if text.len() <= MAX_TEXT_BYTES => {
+        Variant::ObjectPath(path) if path.len() <= MAX_TEXT_BYTES => Some(value),
+        Variant::Str(text) if text.len() <= MAX_TEXT_BYTES => {
             let path = ObjectPath::try_from(text.as_str()).ok()?;
-            Value::from(path.to_owned()).try_into().ok()
+            Variant::from(path.to_owned()).try_into().ok()
         }
         _ => None,
     }
 }
 
-fn sanitize_application_entry(key: &str, value: OwnedValue) -> Option<OwnedValue> {
+fn sanitize_application_entry(key: &str, value: OwnedVariant) -> Option<OwnedVariant> {
     match key {
         "Identity" | "DesktopEntry" => sanitize_string(value),
         "CanRaise" => sanitize_bool(value),
@@ -337,7 +334,7 @@ fn sanitize_application_entry(key: &str, value: OwnedValue) -> Option<OwnedValue
     }
 }
 
-fn sanitize_player_entry(key: &str, value: OwnedValue) -> Option<OwnedValue> {
+fn sanitize_player_entry(key: &str, value: OwnedVariant) -> Option<OwnedVariant> {
     match key {
         "PlaybackStatus" | "LoopStatus" => sanitize_string(value),
         "CanControl" | "CanPlay" | "CanPause" | "CanGoNext" | "CanGoPrevious" | "CanSeek"
@@ -345,10 +342,10 @@ fn sanitize_player_entry(key: &str, value: OwnedValue) -> Option<OwnedValue> {
         "Rate" => f64::try_from(value)
             .ok()
             .filter(|rate| rate.is_finite())
-            .and_then(|rate| Value::from(rate).try_into().ok()),
+            .and_then(|rate| Variant::from(rate).try_into().ok()),
         "Metadata" => Properties::try_from(value)
             .ok()
-            .and_then(|raw| Value::from(sanitize_metadata(raw)).try_into().ok()),
+            .and_then(|raw| Variant::from(sanitize_metadata(raw)).try_into().ok()),
         _ => None,
     }
 }
@@ -358,7 +355,7 @@ fn take_in_with(
     changed: Properties,
     invalidated: &[String],
     is_known: impl Fn(&str) -> bool,
-    sanitize: impl Fn(&str, OwnedValue) -> Option<OwnedValue>,
+    sanitize: impl Fn(&str, OwnedVariant) -> Option<OwnedVariant>,
 ) -> bool {
     let mut mutated = false;
     for gone in invalidated {

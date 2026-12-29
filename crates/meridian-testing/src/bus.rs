@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use zbus::blocking::Connection;
+use zbus::Connection;
 
 use crate::Killed;
 
@@ -66,24 +66,21 @@ impl Bus {
 
     /// A connection of the test's own.
     pub fn connect(&self) -> Connection {
-        zbus::blocking::connection::Builder::address(self.address.as_str())
-            .expect("the bus's address is valid")
-            .build()
+        zbus::block_on(zbus::connection::Builder::address(self.address.as_str()).build())
             .expect("a connection to the test's bus")
     }
 
     /// Whether someone has `name` on this bus.
     pub fn has_owner(&self, connection: &Connection, name: &str) -> bool {
-        connection
-            .call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "NameHasOwner",
-                &(name,),
-            )
-            .ok()
-            .and_then(|reply| reply.body().deserialize::<bool>().ok())
-            .unwrap_or(false)
+        zbus::block_on(connection.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "NameHasOwner",
+            &(name,),
+        ))
+        .ok()
+        .and_then(|reply| reply.body().deserialize::<bool>().ok())
+        .unwrap_or(false)
     }
 }

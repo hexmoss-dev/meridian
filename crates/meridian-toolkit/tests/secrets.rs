@@ -9,9 +9,8 @@ use std::{
 use meridian_testing::Bus;
 use meridian_toolkit::secrets::{SecretError, SecretStore};
 use zbus::{
-    Connection, interface,
+    Connection, Fd, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, interface,
     object_server::SignalEmitter,
-    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
 
 type Encoded = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
@@ -33,10 +32,10 @@ struct FakeSecretService {
 #[interface(name = "org.freedesktop.Secret.Service")]
 impl FakeSecretService {
     #[expect(clippy::unused_self, reason = "zbus::interface requires &self")]
-    fn open_session(&self, algorithm: &str, input: Value<'_>) -> (OwnedValue, OwnedObjectPath) {
+    fn open_session(&self, algorithm: &str, input: Variant<'_>) -> (OwnedVariant, OwnedObjectPath) {
         let _ = (algorithm, input);
         (
-            OwnedValue::try_from(Value::from("")).expect("empty variant"),
+            OwnedVariant::try_from(Variant::from("")).expect("empty variant"),
             path("/org/freedesktop/secrets/session/s1"),
         )
     }
@@ -118,7 +117,7 @@ impl FakeCollection {
     )]
     fn create_item(
         &self,
-        properties: HashMap<String, OwnedValue>,
+        properties: HashMap<String, OwnedVariant>,
         secret: Encoded,
         replace: bool,
     ) -> (OwnedObjectPath, OwnedObjectPath) {
@@ -171,8 +170,8 @@ impl FakeSecretPortal {
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &Connection,
-        fd: zbus::zvariant::Fd<'_>,
-        options: HashMap<String, OwnedValue>,
+        fd: Fd<'_>,
+        options: HashMap<String, OwnedVariant>,
     ) -> OwnedObjectPath {
         let token = options
             .get("handle_token")
@@ -198,7 +197,7 @@ impl FakeSecretPortal {
             ObjectPath::try_from(request_path.as_str()).expect("valid request path"),
         )
         .expect("signal emitter");
-        let results: HashMap<&str, Value<'_>> = HashMap::new();
+        let results: HashMap<&str, Variant<'_>> = HashMap::new();
         emitter
             .emit(
                 "org.freedesktop.portal.Request",
@@ -222,25 +221,20 @@ fn secret_store_round_trips_store_lookup_delete_and_master_secret_over_secret_se
     crate::looping::on_loop(|| {
         crate::looping::block_on(async move {
             let server = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .name("org.freedesktop.secrets")
-                .unwrap()
                 .serve_at(
                     "/org/freedesktop/secrets",
                     FakeSecretService {
                         state: Arc::clone(&state),
                     },
                 )
-                .unwrap()
                 .serve_at("/org/freedesktop/secrets/session/s1", FakeSession)
-                .unwrap()
                 .serve_at(
                     "/org/freedesktop/secrets/collection/default",
                     FakeCollection {
                         state: Arc::clone(&state),
                     },
                 )
-                .unwrap()
                 .serve_at(
                     "/org/freedesktop/secrets/collection/default/1",
                     FakeItem {
@@ -248,7 +242,6 @@ fn secret_store_round_trips_store_lookup_delete_and_master_secret_over_secret_se
                         state: Arc::clone(&state_for_items),
                     },
                 )
-                .unwrap()
                 .serve_at(
                     "/org/freedesktop/secrets/collection/default/dup1",
                     FakeItem {
@@ -256,7 +249,6 @@ fn secret_store_round_trips_store_lookup_delete_and_master_secret_over_secret_se
                         state: Arc::clone(&state_for_items),
                     },
                 )
-                .unwrap()
                 .serve_at(
                     "/org/freedesktop/secrets/collection/default/dup2",
                     FakeItem {
@@ -264,13 +256,11 @@ fn secret_store_round_trips_store_lookup_delete_and_master_secret_over_secret_se
                         state: Arc::clone(&state_for_items),
                     },
                 )
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
 
             let client = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
@@ -329,9 +319,7 @@ fn secret_store_retrieves_secret_and_handles_cancellation_via_portal() {
     crate::looping::on_loop(|| {
         crate::looping::block_on(async move {
             let server = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .name("org.freedesktop.portal.Desktop")
-                .unwrap()
                 .serve_at(
                     "/org/freedesktop/portal/desktop",
                     FakeSecretPortal {
@@ -339,13 +327,11 @@ fn secret_store_retrieves_secret_and_handles_cancellation_via_portal() {
                         response: 0,
                     },
                 )
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
 
             let client = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
@@ -356,9 +342,7 @@ fn secret_store_retrieves_secret_and_handles_cancellation_via_portal() {
 
             // Canceled response maps cleanly to SecretError::Canceled.
             let cancel_server = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .name("org.freedesktop.portal.Desktop")
-                .unwrap()
                 .serve_at(
                     "/org/freedesktop/portal/desktop",
                     FakeSecretPortal {
@@ -366,7 +350,6 @@ fn secret_store_retrieves_secret_and_handles_cancellation_via_portal() {
                         response: 1,
                     },
                 )
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
@@ -377,9 +360,7 @@ fn secret_store_retrieves_secret_and_handles_cancellation_via_portal() {
             // A 64 KiB payload written before emitting Response does not deadlock the pipe.
             let large = vec![0x5A_u8; 64 * 1024];
             let large_server = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .name("org.freedesktop.portal.Desktop")
-                .unwrap()
                 .serve_at(
                     "/org/freedesktop/portal/desktop",
                     FakeSecretPortal {
@@ -387,7 +368,6 @@ fn secret_store_retrieves_secret_and_handles_cancellation_via_portal() {
                         response: 0,
                     },
                 )
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
@@ -411,8 +391,8 @@ impl SilentSecretPortal {
     fn retrieve_secret(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
-        fd: zbus::zvariant::Fd<'_>,
-        options: HashMap<String, OwnedValue>,
+        fd: Fd<'_>,
+        options: HashMap<String, OwnedVariant>,
     ) -> OwnedObjectPath {
         let _ = fd;
         let token = options
@@ -434,10 +414,10 @@ struct PromptingSecretService;
 #[interface(name = "org.freedesktop.Secret.Service")]
 impl PromptingSecretService {
     #[expect(clippy::unused_self, reason = "zbus::interface requires &self")]
-    fn open_session(&self, algorithm: &str, input: Value<'_>) -> (OwnedValue, OwnedObjectPath) {
+    fn open_session(&self, algorithm: &str, input: Variant<'_>) -> (OwnedVariant, OwnedObjectPath) {
         let _ = (algorithm, input);
         (
-            OwnedValue::try_from(Value::from("")).expect("empty variant"),
+            OwnedVariant::try_from(Variant::from("")).expect("empty variant"),
             path("/org/freedesktop/secrets/session/s1"),
         )
     }
@@ -497,11 +477,8 @@ fn portal_request_returns_error_when_portal_disconnects_before_response() {
     crate::looping::on_loop(|| {
         crate::looping::block_on(async move {
             let server = zbus::connection::Builder::address(address.as_str())
-                .expect("server builder")
                 .name("org.freedesktop.portal.Desktop")
-                .expect("portal name")
                 .serve_at("/org/freedesktop/portal/desktop", SilentSecretPortal)
-                .expect("serve portal")
                 .build()
                 .await
                 .expect("portal server");
@@ -512,7 +489,6 @@ fn portal_request_returns_error_when_portal_disconnects_before_response() {
                 .to_owned();
 
             let client = zbus::connection::Builder::address(address.as_str())
-                .expect("client builder")
                 .build()
                 .await
                 .expect("client connection");
@@ -550,15 +526,10 @@ fn secret_prompt_returns_error_when_secret_service_disconnects_before_completed(
     crate::looping::on_loop(|| {
         crate::looping::block_on(async move {
             let server = zbus::connection::Builder::address(address.as_str())
-                .expect("server builder")
                 .name("org.freedesktop.secrets")
-                .expect("secrets name")
                 .serve_at("/org/freedesktop/secrets", PromptingSecretService)
-                .expect("serve secrets")
                 .serve_at("/org/freedesktop/secrets/session/s1", FakeSession)
-                .expect("serve session")
                 .serve_at("/org/freedesktop/secrets/prompt/p1", SilentPrompt)
-                .expect("serve prompt")
                 .build()
                 .await
                 .expect("secrets server");
@@ -569,7 +540,6 @@ fn secret_prompt_returns_error_when_secret_service_disconnects_before_completed(
                 .to_owned();
 
             let client = zbus::connection::Builder::address(address.as_str())
-                .expect("client builder")
                 .build()
                 .await
                 .expect("client connection");

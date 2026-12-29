@@ -22,7 +22,7 @@ use meridian_loop::{
     bus::{self as loop_bus, Calls, Outbox},
 };
 use pipewire::{context::ContextRc, loop_::LoopRc, loop_::Timeout};
-use zbus::{Connection, zvariant::Value};
+use zbus::{Connection, Variant};
 
 #[cfg(test)]
 use self::pacer::{ROUTE_SAVE_DELAY, VOLUME_PACE, VolumeAction, VolumeTarget};
@@ -470,7 +470,7 @@ impl Shared {
         if changed {
             let values = HashMap::from([(
                 "SuppressAvrcpPlay",
-                Value::from(effects.suppress_avrcp_play),
+                Variant::from(effects.suppress_avrcp_play),
             )]);
             self.outbox.properties_changed(PATH, INTERFACE, &values);
         }
@@ -495,9 +495,9 @@ impl Shared {
         path: &str,
         interface: &str,
         names: &[&'static str],
-        values: impl Fn(&'static str) -> (Value<'static>, Value<'static>),
+        values: impl Fn(&'static str) -> (Variant<'static>, Variant<'static>),
     ) {
-        let changed: HashMap<&str, Value<'static>> = names
+        let changed: HashMap<&str, Variant<'static>> = names
             .iter()
             .filter_map(|&name| {
                 let (before, now) = values(name);

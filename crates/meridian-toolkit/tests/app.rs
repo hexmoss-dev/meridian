@@ -7259,7 +7259,7 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
     use std::collections::HashMap;
 
     use meridian_testing::{Reply, value};
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
 
     const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
     const SETTINGS_XML: &str = r#"<node><interface name="org.freedesktop.portal.Settings">
@@ -7273,7 +7273,7 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
     let session = Session::start();
     let portal = meridian_testing::Service::builder("org.freedesktop.portal.Desktop")
         .object(PORTAL_PATH, SETTINGS_XML, |_| {
-            let panel: HashMap<&str, OwnedValue> = HashMap::from([
+            let panel: HashMap<&str, OwnedVariant> = HashMap::from([
                 ("clock-seconds", value(true)),
                 ("world-clocks", value(vec![value("Europe/Kyiv")])),
                 ("height", value(4000u32)),
@@ -7286,11 +7286,9 @@ fn the_desktop_s_settings_are_read_and_followed_through_the_portal() {
         .start(session.session_bus().address());
     let compositor = session.compositor();
     crate::looping::on_loop(|| {
-        let bus = zbus::block_on(async {
-            zbus::connection::Builder::address(session.session_bus().address())?
-                .build()
-                .await
-        })
+        let bus = zbus::block_on(
+            zbus::connection::Builder::address(session.session_bus().address()).build(),
+        )
         .unwrap();
         let settings = Settings::portal(&bus, &bus);
         run_until("portal settings loaded", || {
@@ -7340,7 +7338,7 @@ fn changes_the_portal_says_before_answering_a_read_do_not_stall_it() {
     };
 
     use meridian_testing::{Reply, value};
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
 
     const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
     const SETTINGS: &str = "org.freedesktop.portal.Settings";
@@ -7353,7 +7351,7 @@ fn changes_the_portal_says_before_answering_a_read_do_not_stall_it() {
       </signal>
     </interface></node>"#;
     let session = Session::start();
-    let saying = Arc::new(OnceLock::<zbus::blocking::Connection>::new());
+    let saying = Arc::new(OnceLock::<zbus::Connection>::new());
     let said = Arc::clone(&saying);
     let portal = meridian_testing::Service::builder("org.freedesktop.portal.Desktop")
         .object(PORTAL_PATH, SETTINGS_XML, move |_| {
@@ -7365,17 +7363,17 @@ fn changes_the_portal_says_before_answering_a_read_do_not_stall_it() {
                     "clock-seconds",
                     value(said % 2 == 1),
                 );
-                connection
-                    .emit_signal(
-                        None::<&str>,
-                        PORTAL_PATH,
-                        SETTINGS,
-                        "SettingChanged",
-                        &change,
-                    )
-                    .expect("the change is said");
+                zbus::block_on(connection.emit_signal(
+                    None::<&str>,
+                    PORTAL_PATH,
+                    SETTINGS,
+                    "SettingChanged",
+                    &change,
+                ))
+                .expect("the change is said");
             }
-            let panel: HashMap<&str, OwnedValue> = HashMap::from([("clock-seconds", value(true))]);
+            let panel: HashMap<&str, OwnedVariant> =
+                HashMap::from([("clock-seconds", value(true))]);
             Ok(Reply::with((HashMap::from([(
                 "org.hexmoss.meridian.panel",
                 panel,
@@ -7389,12 +7387,8 @@ fn changes_the_portal_says_before_answering_a_read_do_not_stall_it() {
     let (told, heard) = mpsc::channel();
     std::thread::spawn(move || {
         crate::looping::on_loop(|| {
-            let bus = zbus::block_on(async {
-                zbus::connection::Builder::address(address.as_str())?
-                    .build()
-                    .await
-            })
-            .unwrap();
+            let bus = zbus::block_on(zbus::connection::Builder::address(address.as_str()).build())
+                .unwrap();
             let settings = Settings::portal(&bus, &bus);
             run_until("portal read finished", || {
                 settings
@@ -7423,7 +7417,7 @@ fn portal_settings_do_not_block_ui_thread_while_portal_is_slow() {
     use std::collections::HashMap;
 
     use meridian_testing::{Reply, value};
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
 
     const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
     const SETTINGS_XML: &str = r#"<node><interface name="org.freedesktop.portal.Settings">
@@ -7440,7 +7434,8 @@ fn portal_settings_do_not_block_ui_thread_while_portal_is_slow() {
     let _portal = meridian_testing::Service::builder("org.freedesktop.portal.Desktop")
         .object(PORTAL_PATH, SETTINGS_XML, |_| {
             std::thread::sleep(Duration::from_millis(600));
-            let panel: HashMap<&str, OwnedValue> = HashMap::from([("clock-seconds", value(true))]);
+            let panel: HashMap<&str, OwnedVariant> =
+                HashMap::from([("clock-seconds", value(true))]);
             Ok(Reply::with((HashMap::from([(
                 "org.hexmoss.meridian.panel",
                 panel,
@@ -7448,12 +7443,8 @@ fn portal_settings_do_not_block_ui_thread_while_portal_is_slow() {
         })
         .start(bus.address());
     crate::looping::on_loop(|| {
-        let connection = zbus::block_on(async {
-            zbus::connection::Builder::address(bus.address())?
-                .build()
-                .await
-        })
-        .expect("bus connection");
+        let connection = zbus::block_on(zbus::connection::Builder::address(bus.address()).build())
+            .expect("bus connection");
         let started = Instant::now();
         let settings = Settings::portal(&connection, &connection);
         assert!(

@@ -15,10 +15,7 @@ use serde::Serialize;
 use support::{
     BACKEND, OBJECT, Portal, Props, SignalLog, emulator::Emulator, get, object_path, response,
 };
-use zbus::{
-    Message,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue},
-};
+use zbus::{DynamicType, Message, OwnedObjectPath, OwnedVariant};
 
 const KEYBOARD: u32 = 1;
 const POINTER: u32 = 2;
@@ -38,7 +35,7 @@ struct Asking {
     sources: Option<u32>,
     clipboard: bool,
     persist: bool,
-    restore: Option<OwnedValue>,
+    restore: Option<OwnedVariant>,
 }
 
 struct Remote {
@@ -166,7 +163,7 @@ impl Remote {
         (sharing, results)
     }
 
-    fn remembered(&self, asking: Asking) -> OwnedValue {
+    fn remembered(&self, asking: Asking) -> OwnedVariant {
         let sharing = self.ask(Asking {
             persist: true,
             ..asking
@@ -209,34 +206,29 @@ impl Remote {
     }
 
     fn controlled(&self) -> bool {
-        let flag: OwnedValue = self
-            .portal
-            .connection
-            .call_method(
-                Some(BACKEND),
-                SHARING,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &("org.hexmoss.meridian.Sharing", "Controlled"),
-            )
-            .expect("the property read")
-            .body()
-            .deserialize()
-            .expect("a variant");
+        let flag: OwnedVariant = zbus::block_on(self.portal.connection.call_method(
+            Some(BACKEND),
+            SHARING,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &("org.hexmoss.meridian.Sharing", "Controlled"),
+        ))
+        .expect("the property read")
+        .body()
+        .deserialize()
+        .expect("a variant");
         bool::try_from(flag).expect("a flag")
     }
 
     fn stop(&self) {
-        self.portal
-            .connection
-            .call_method(
-                Some(BACKEND),
-                SHARING,
-                Some("org.hexmoss.meridian.Sharing"),
-                "Stop",
-                &(),
-            )
-            .expect("the sessions stopped");
+        zbus::block_on(self.portal.connection.call_method(
+            Some(BACKEND),
+            SHARING,
+            Some("org.hexmoss.meridian.Sharing"),
+            "Stop",
+            &(),
+        ))
+        .expect("the sessions stopped");
     }
 
     fn close(&self, sharing: &Sharing) {
@@ -914,12 +906,13 @@ mod clipboard {
                 )
                 .recv_timeout(PATIENCE)
                 .expect("SetSelection answer");
-            assert!(
-                matches!(
-                    reply,
-                    Err(zbus::Error::MethodError(ref name, _, _))
-                        if name.as_str() == "org.freedesktop.DBus.Error.InvalidArgs"
-                ),
+            assert_eq!(
+                reply
+                    .as_ref()
+                    .err()
+                    .and_then(meridian_loop::bus::error_name)
+                    .as_deref(),
+                Some("org.freedesktop.DBus.Error.InvalidArgs"),
                 "invalid MIME type {bad:?} must be rejected with InvalidArgs, got {reply:?}"
             );
         }

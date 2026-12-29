@@ -14,13 +14,10 @@ use meridian_config::groups::{
 use meridian_testing::{PATIENCE, Session, SessionBuilder, Window, value, wait_until};
 use serde::Serialize;
 use support::{
-    BACKEND, OBJECT, Png, Portal, Props, SignalLog, close_to, dialog, error_name, get, object_path,
-    response,
+    BACKEND, OBJECT, Png, Portal, Props, SignalLog, close_to, dialog, get, object_path, response,
 };
 use zbus::{
-    Message,
-    blocking::Connection as BusConnection,
-    zvariant::{DynamicType, OwnedFd, OwnedObjectPath, OwnedValue},
+    Connection as BusConnection, DynamicType, Message, OwnedFd, OwnedObjectPath, OwnedVariant,
 };
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -277,11 +274,11 @@ mod settings {
         // The match rule reaches the bus before the change does.
         portal.version("Settings");
         portal.dark();
-        let heard_as = |namespace: &str, key: &str, expected: &OwnedValue| {
+        let heard_as = |namespace: &str, key: &str, expected: &OwnedVariant| {
             heard.snapshot().iter().any(|(_, message)| {
                 message
                     .body()
-                    .deserialize::<(String, String, OwnedValue)>()
+                    .deserialize::<(String, String, OwnedVariant)>()
                     .is_ok_and(|(n, k, v)| n == namespace && k == key && &v == expected)
             })
         };
@@ -389,7 +386,7 @@ mod settings {
             heard.snapshot().iter().any(|(_, message)| {
                 message
                     .body()
-                    .deserialize::<(String, String, OwnedValue)>()
+                    .deserialize::<(String, String, OwnedVariant)>()
                     .is_ok_and(|(namespace, key, val)| {
                         namespace == "org.hexmoss.meridian.motion"
                             && key == "speed"
@@ -411,7 +408,7 @@ mod settings {
                 snapshot.iter().any(|(_, message)| {
                     message
                         .body()
-                        .deserialize::<(String, String, OwnedValue)>()
+                        .deserialize::<(String, String, OwnedVariant)>()
                         .is_ok_and(|(namespace, key, val)| {
                             namespace == "org.hexmoss.meridian.glass"
                                 && key == wanted_key
@@ -423,7 +420,7 @@ mod settings {
                 snapshot.iter().any(|(_, message)| {
                     message
                         .body()
-                        .deserialize::<(String, String, OwnedValue)>()
+                        .deserialize::<(String, String, OwnedVariant)>()
                         .is_ok_and(|(namespace, key, val)| {
                             namespace == "org.hexmoss.meridian.glass"
                                 && key == wanted_key
@@ -441,7 +438,7 @@ mod settings {
             heard.snapshot().iter().any(|(_, message)| {
                 message
                     .body()
-                    .deserialize::<(String, String, OwnedValue)>()
+                    .deserialize::<(String, String, OwnedVariant)>()
                     .is_ok_and(|(namespace, key, val)| {
                         namespace == "org.hexmoss.meridian.appearance"
                             && key == "colored-window-buttons"
@@ -1201,7 +1198,7 @@ mod inhibit {
             .object("/org/freedesktop/login1", LOGIND_XML, |_call| {
                 let (reader, writer) = rustix::pipe::pipe().unwrap();
                 std::mem::forget(reader);
-                Ok(Reply::with((zbus::zvariant::OwnedFd::from(writer),)))
+                Ok(Reply::with((OwnedFd::from(writer),)))
             })
             .start(session.system_bus().address());
         let portal = Portal::start_in(session);
@@ -1221,12 +1218,13 @@ mod inhibit {
             )
             .recv_timeout(PATIENCE)
             .unwrap();
-        assert!(
-            matches!(
-                reply,
-                Err(zbus::Error::MethodError(ref name, _, _))
-                    if name.as_str() == "org.freedesktop.DBus.Error.InvalidArgs"
-            ),
+        assert_eq!(
+            reply
+                .as_ref()
+                .err()
+                .and_then(meridian_loop::bus::error_name)
+                .as_deref(),
+            Some("org.freedesktop.DBus.Error.InvalidArgs"),
             "flags == 0 must fail with InvalidArgs, got {reply:?}"
         );
 
@@ -1335,7 +1333,13 @@ mod authorization {
         method: &str,
         parameters: &B,
     ) -> zbus::Result<Message> {
-        connection.call_method(Some(BACKEND), path, Some(interface), method, parameters)
+        zbus::block_on(connection.call_method(
+            Some(BACKEND),
+            path,
+            Some(interface),
+            method,
+            parameters,
+        ))
     }
 
     fn assert_denied(result: zbus::Result<Message>, label: &str) {
@@ -1343,7 +1347,7 @@ mod authorization {
             panic!("{label} must be refused");
         };
         assert_eq!(
-            error_name(&error),
+            meridian_loop::bus::error_name(&error).as_deref(),
             Some("org.freedesktop.DBus.Error.AccessDenied"),
             "{label} must fail with AccessDenied, got {error}"
         );

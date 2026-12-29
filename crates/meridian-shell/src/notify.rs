@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use futures_util::{Stream, StreamExt};
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 pub const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 pub const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
@@ -19,7 +19,7 @@ pub struct Notice<'a> {
     pub body: &'a str,
     /// Each action's key followed by its label.
     pub actions: &'a [&'a str],
-    pub hints: HashMap<&'a str, Value<'a>>,
+    pub hints: HashMap<&'a str, Variant<'a>>,
 }
 
 /// Posts `notice`, its body shown as written, giving the id it is shown

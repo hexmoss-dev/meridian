@@ -20,7 +20,7 @@ use std::{
 use meridian_config::{Group, Store, groups};
 use meridian_loop::bus::error;
 use toml::Value as Toml;
-use zbus::zvariant::{self, OwnedValue};
+use zbus::{OwnedVariant, Variant};
 
 use crate::portal::{self, Bus, OBJECT_PATH, Refusal, Registration, Return, owned};
 
@@ -80,7 +80,7 @@ pub struct Settings {
     _keys: Rc<Keys>,
 }
 
-type Served = (String, String, OwnedValue);
+type Served = (String, String, OwnedVariant);
 
 struct Keys {
     store: Store,
@@ -185,7 +185,7 @@ fn toolkits_keys(store: &Store) -> Vec<Served> {
     let motion = store.get::<groups::Motion>();
     // The light style is told as preferred: with no preference told, an app
     // that leans dark, or that judges by the GTK theme, stays dark.
-    let toolkits: Vec<(&str, &str, OwnedValue)> = vec![
+    let toolkits: Vec<(&str, &str, OwnedVariant)> = vec![
         (
             INTERFACE_SCHEMA,
             "color-scheme",
@@ -274,8 +274,8 @@ fn group<G: Group>(store: &Store, only: Option<&[&str]>) -> impl Iterator<Item =
         .map(move |(key, value)| (namespace.clone(), key, variant(value)))
 }
 
-fn variant(value: Toml) -> OwnedValue {
-    fn of(value: Toml) -> zvariant::Value<'static> {
+fn variant(value: Toml) -> OwnedVariant {
+    fn of(value: Toml) -> Variant<'static> {
         match value {
             Toml::String(text) => text.into(),
             Toml::Integer(whole) => whole.into(),
@@ -283,16 +283,16 @@ fn variant(value: Toml) -> OwnedValue {
             Toml::Boolean(switch) => switch.into(),
             Toml::Datetime(date) => date.to_string().into(),
             Toml::Array(items) => {
-                let items: Vec<zvariant::Value<'static>> = items
+                let items: Vec<Variant<'static>> = items
                     .into_iter()
-                    .map(|item| zvariant::Value::Value(Box::new(of(item))))
+                    .map(|item| Variant::Variant(Box::new(of(item))))
                     .collect();
-                zvariant::Value::Array(items.into())
+                Variant::Array(items.into())
             }
             Toml::Table(table) => {
-                let table: HashMap<String, zvariant::Value<'static>> = table
+                let table: HashMap<String, Variant<'static>> = table
                     .into_iter()
-                    .map(|(key, value)| (key, zvariant::Value::Value(Box::new(of(value)))))
+                    .map(|(key, value)| (key, Variant::Variant(Box::new(of(value)))))
                     .collect();
                 table.into()
             }
@@ -320,7 +320,7 @@ impl Keys {
         self.store.clone().on(meridian_device::current())
     }
 
-    fn served(&self, namespace: &str, key: &str) -> Option<OwnedValue> {
+    fn served(&self, namespace: &str, key: &str) -> Option<OwnedVariant> {
         self.served
             .borrow()
             .iter()
@@ -356,11 +356,11 @@ impl Keys {
         });
     }
 
-    fn read_all(&self, patterns: &[String]) -> HashMap<String, HashMap<String, OwnedValue>> {
+    fn read_all(&self, patterns: &[String]) -> HashMap<String, HashMap<String, OwnedVariant>> {
         let wanted = |name: &str| {
             patterns.is_empty() || patterns.iter().any(|pattern| matches(pattern, name))
         };
-        let mut namespaces: HashMap<String, HashMap<String, OwnedValue>> = HashMap::new();
+        let mut namespaces: HashMap<String, HashMap<String, OwnedVariant>> = HashMap::new();
         for (namespace, key, value) in self.served.borrow().iter() {
             if wanted(namespace) {
                 namespaces
@@ -383,7 +383,7 @@ fn validate_patterns(patterns: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn emit(bus: &Bus, namespace: &str, key: &str, value: OwnedValue) {
+fn emit(bus: &Bus, namespace: &str, key: &str, value: OwnedVariant) {
     bus.emit(
         OBJECT_PATH,
         NAME,

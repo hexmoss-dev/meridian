@@ -6,7 +6,7 @@ use std::{
 
 use meridian_testing::{PATIENCE, Reply, Service, Session, value};
 use meridian_toolkit::settings::Settings;
-use zbus::{MatchRule, MessageStream, message::Type, zvariant::OwnedValue};
+use zbus::{MatchRule, MessageStream, OwnedVariant, message::Type};
 
 const AS_READER: &str = "MERIDIAN_TOOLKIT_SETTINGS_READER";
 
@@ -32,8 +32,8 @@ fn reader() {
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .interface(NOISE)
-        .expect("an interface name")
-        .build();
+        .build()
+        .expect("an interface name");
     let _unread = zbus::block_on(MessageStream::for_match_rule(rule, &shared, None))
         .expect("the noise followed");
     let settings = Settings::desktop();
@@ -52,18 +52,24 @@ fn reader() {
 #[test]
 fn the_desktop_s_settings_are_read_whatever_waits_unread_on_the_shared_connection() {
     let session = Session::start();
-    let saying = Arc::new(OnceLock::<zbus::blocking::Connection>::new());
+    let saying = Arc::new(OnceLock::<zbus::Connection>::new());
     let said = Arc::clone(&saying);
     let portal = Service::builder(PORTAL)
         .object(PORTAL_PATH, SETTINGS_XML, move |_| {
             let connection = said.get().expect("the portal's connection");
             // More than a stream left unread holds.
             for _ in 0..100 {
-                connection
-                    .emit_signal(None::<&str>, "/org/example", NOISE, "Said", &())
-                    .expect("the noise is said");
+                zbus::block_on(connection.emit_signal(
+                    None::<&str>,
+                    "/org/example",
+                    NOISE,
+                    "Said",
+                    &(),
+                ))
+                .expect("the noise is said");
             }
-            let panel: HashMap<&str, OwnedValue> = HashMap::from([("clock-seconds", value(true))]);
+            let panel: HashMap<&str, OwnedVariant> =
+                HashMap::from([("clock-seconds", value(true))]);
             Ok(Reply::with((HashMap::from([(
                 "org.hexmoss.meridian.panel",
                 panel,

@@ -14,8 +14,9 @@ use std::{
     time::Duration,
 };
 
+use futures_util::StreamExt as _;
 use meridian_testing::{Call, Client, PATIENCE, Reply, Service, Session, value, wait_until};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::support::{Asker, PROMPTER};
 
@@ -149,7 +150,7 @@ impl Setup {
             .expect("the withdrawal taken");
     }
 
-    fn ask<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    fn ask<B: serde::Serialize + zbus::DynamicType>(
         &self,
         method: &str,
         parameters: &B,
@@ -157,53 +158,52 @@ impl Setup {
         self.ask_from(self.polkitd().connection(), method, parameters)
     }
 
-    fn ask_from<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    fn ask_from<B: serde::Serialize + zbus::DynamicType>(
         &self,
-        connection: &zbus::blocking::Connection,
+        connection: &zbus::Connection,
         method: &str,
         parameters: &B,
     ) -> mpsc::Receiver<zbus::Result<()>> {
         let registration = self.registration().expect("the agent registered");
         let agent = registration.sender.clone().expect("the agent's name");
         let (_, _, path): (
-            (String, std::collections::HashMap<String, OwnedValue>),
+            (String, std::collections::HashMap<String, OwnedVariant>),
             String,
             String,
         ) = registration.args();
         let message = zbus::Message::method_call(path.as_str(), method)
-            .expect("valid method call")
             .destination(agent.as_str())
-            .expect("valid destination")
             .interface(AGENT)
-            .expect("valid interface")
             .build(parameters)
             .expect("serializable call");
         let serial = message.primary_header().serial_num();
-        let replies = zbus::blocking::MessageIterator::from(connection);
-        let sent = connection.send(&message);
+        let mut replies = zbus::MessageStream::from(connection);
+        let sent = zbus::block_on(connection.send(&message));
         let (answer, answered) = mpsc::channel();
         thread::spawn(move || {
             if let Err(error) = sent {
                 let _ = answer.send(Err(error));
                 return;
             }
-            for incoming in replies {
-                let reply = match incoming {
-                    Ok(reply) if reply.header().reply_serial() == Some(serial) => reply,
-                    Ok(_) => continue,
-                    Err(error) => {
-                        let _ = answer.send(Err(error));
-                        return;
-                    }
-                };
-                let outcome = match reply.message_type() {
-                    zbus::message::Type::MethodReturn => Ok(()),
-                    zbus::message::Type::Error => Err(zbus::Error::from(reply)),
-                    _ => continue,
-                };
-                let _ = answer.send(outcome);
-                return;
-            }
+            zbus::block_on(async {
+                while let Some(incoming) = replies.next().await {
+                    let reply = match incoming {
+                        Ok(reply) if reply.header().reply_serial() == Some(serial) => reply,
+                        Ok(_) => continue,
+                        Err(error) => {
+                            let _ = answer.send(Err(error));
+                            return;
+                        }
+                    };
+                    let outcome = match reply.message_type() {
+                        zbus::message::Type::MethodReturn => Ok(()),
+                        zbus::message::Type::Error => Err(zbus::Error::from(reply)),
+                        _ => continue,
+                    };
+                    let _ = answer.send(outcome);
+                    return;
+                }
+            });
         });
         answered
     }
@@ -236,11 +236,8 @@ fn refused_with(answer: &mpsc::Receiver<zbus::Result<()>>, name: &str) {
         .recv_timeout(PATIENCE)
         .expect("an answer")
         .expect_err("a refusal");
-    let remote = match &error {
-        zbus::Error::MethodError(error_name, _, _) => Some(error_name.as_str()),
-        _ => None,
-    };
-    assert_eq!(remote, Some(name), "{error}");
+    let remote = meridian_loop::bus::error_name(&error);
+    assert_eq!(remote.as_deref(), Some(name), "{error}");
 }
 
 #[test]
@@ -248,7 +245,7 @@ fn it_registers_for_its_login_session() {
     let setup = Setup::start();
     let registration = setup.registration().unwrap();
     let ((kind, details), _, _): (
-        (String, std::collections::HashMap<String, OwnedValue>),
+        (String, std::collections::HashMap<String, OwnedVariant>),
         String,
         String,
     ) = registration.args();

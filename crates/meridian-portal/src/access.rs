@@ -2,7 +2,7 @@
 //! microphone" question, asked on behalf of whichever portal needs an
 //! answer.
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use crate::{
     options,

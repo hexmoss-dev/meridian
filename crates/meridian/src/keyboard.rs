@@ -482,7 +482,7 @@ impl State {
     pub(crate) fn repeat_action(
         &mut self,
         name: &'static str,
-        parameter: Option<zbus::zvariant::OwnedValue>,
+        parameter: Option<zbus::OwnedVariant>,
     ) {
         if let Some(old) = self.shell_actions.repeat.take() {
             self.loop_handle.remove(old);

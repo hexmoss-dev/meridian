@@ -11,7 +11,7 @@
 
 use std::{io, path::Path, sync::Arc};
 
-use zbus::zvariant::{Fd, Value};
+use zbus::{Fd, Variant};
 
 use crate::portal::{self, Answer, Options, PortalError};
 
@@ -30,8 +30,8 @@ pub async fn set(path: impl AsRef<Path>) -> Result<bool, PortalError> {
         .map_err(|_| PortalError::Io(Arc::new(io::Error::other("wallpaper file reader panicked"))))?
         .map_err(|error| PortalError::Io(Arc::new(error)))?;
     let options = Options::from([
-        ("show-preview", Value::from(false)),
-        ("set-on", Value::from("background")),
+        ("show-preview", Variant::from(false)),
+        ("set-on", Variant::from("background")),
     ]);
     let (answer, _) = portal::request(WALLPAPER, "SetWallpaperFile", options, |parent, options| {
         (parent, Fd::from(&file), options)

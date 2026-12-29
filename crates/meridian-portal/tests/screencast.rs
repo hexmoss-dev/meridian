@@ -14,7 +14,7 @@ use support::{
     consumer::{Consumer, CursorImage, Gpu, Wants},
     get, object_path, response,
 };
-use zbus::{Message, zvariant::OwnedValue};
+use zbus::{Message, OwnedVariant};
 
 const RED: u32 = 0xff0000;
 const GREEN: u32 = 0x00aa00;
@@ -71,7 +71,7 @@ impl Cast {
         self.portal.session.compositor().settle();
     }
 
-    fn ask(&self, options: &[(&str, OwnedValue)]) -> Sharing<'_> {
+    fn ask(&self, options: &[(&str, OwnedVariant)]) -> Sharing<'_> {
         let path = self.next("session");
         let created = self.portal.call(
             "ScreenCast",
@@ -119,7 +119,7 @@ impl Cast {
         }
     }
 
-    fn share(&self, options: &[(&str, OwnedValue)]) -> (Sharing<'_>, Vec<Shared>) {
+    fn share(&self, options: &[(&str, OwnedVariant)]) -> (Sharing<'_>, Vec<Shared>) {
         let sharing = self.ask(options);
         self.pick(&["Tab", "space"]);
         let streams = sharing.started();
@@ -436,13 +436,13 @@ mod windows {
 mod remembered {
     use super::*;
 
-    fn token(results: &Props) -> OwnedValue {
+    fn token(results: &Props) -> OwnedVariant {
         results["restore_data"]
             .try_clone()
             .expect("restore_data clones")
     }
 
-    fn ask_again(cast: &Cast, token: &OwnedValue) -> (u32, Props) {
+    fn ask_again(cast: &Cast, token: &OwnedVariant) -> (u32, Props) {
         let sharing = cast.ask(&[
             ("types", value(2u32)),
             ("persist_mode", value(2u32)),
@@ -848,7 +848,7 @@ fn creating_more_than_max_sessions_fails_closed_until_one_closes() {
     let (_, overflow) = create(64);
     let err = overflow.expect_err("65th concurrent session must be rejected");
     assert_eq!(
-        support::error_name(&err),
+        meridian_loop::bus::error_name(&err).as_deref(),
         Some("org.freedesktop.DBus.Error.LimitsExceeded"),
         "expected LimitsExceeded on full session table, got {err}"
     );
@@ -904,7 +904,7 @@ fn select_sources_with_invalid_cursor_mode_closes_session() {
         .expect("SelectSources answered")
         .expect_err("invalid cursor_mode must be refused");
     assert_eq!(
-        support::error_name(&err),
+        meridian_loop::bus::error_name(&err).as_deref(),
         Some("org.freedesktop.DBus.Error.InvalidArgs"),
         "expected InvalidArgs, got {err}"
     );

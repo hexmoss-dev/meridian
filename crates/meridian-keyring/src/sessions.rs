@@ -2,7 +2,7 @@
 //! in the clear or AES-encrypted under a key agreed by Diffie-Hellman.
 
 use serde::{Deserialize, Serialize};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Type, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Type, Variant};
 use zeroize::Zeroize;
 
 use crate::{
@@ -57,13 +57,13 @@ pub enum SessionError {
 
 /// `value` owned; the keyring's values hold no file descriptors, the only
 /// values that cannot be.
-pub fn owned<'a>(value: impl Into<Value<'a>>) -> OwnedValue {
-    OwnedValue::try_from(value.into()).expect("a value with no file descriptor is owned")
+pub fn owned<'a>(value: impl Into<Variant<'a>>) -> OwnedVariant {
+    OwnedVariant::try_from(value.into()).expect("a value with no file descriptor is owned")
 }
 
 impl Session {
     /// Opens a plain (unencrypted) session.
-    pub fn open_plain(sender: String, path: String) -> (Self, OwnedValue) {
+    pub fn open_plain(sender: String, path: String) -> (Self, OwnedVariant) {
         (
             Self {
                 sender,
@@ -75,7 +75,7 @@ impl Session {
     }
 
     /// Extracts the client public key bytes from a `DH_AES` `OpenSession` input.
-    pub fn dh_peer_bytes(input: &Value<'_>) -> Result<Vec<u8>, SessionError> {
+    pub fn dh_peer_bytes(input: &Variant<'_>) -> Result<Vec<u8>, SessionError> {
         input
             .try_clone()
             .ok()
@@ -88,7 +88,7 @@ impl Session {
         sender: String,
         path: String,
         peer: &[u8],
-    ) -> Result<(Self, OwnedValue), SessionError> {
+    ) -> Result<(Self, OwnedVariant), SessionError> {
         let pair = Modp1024::generate(MODP_1024);
         let shared = pair.shared(peer)?;
         let key = dh::aes_key(&shared)?;
@@ -108,8 +108,8 @@ impl Session {
         sender: String,
         path: String,
         algorithm: &str,
-        input: &Value<'_>,
-    ) -> Result<(Self, OwnedValue), SessionError> {
+        input: &Variant<'_>,
+    ) -> Result<(Self, OwnedVariant), SessionError> {
         match algorithm {
             PLAIN => Ok(Self::open_plain(sender, path)),
             DH_AES => {

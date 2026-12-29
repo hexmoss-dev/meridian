@@ -11,7 +11,7 @@ use std::{
 
 use futures_util::StreamExt;
 use meridian_loop::bus::{self, Outbox, Return};
-use zbus::{Connection, Message, MessageStream, zvariant::OwnedObjectPath};
+use zbus::{Connection, Message, MessageStream, OwnedObjectPath};
 
 use crate::{
     Shell,
@@ -192,12 +192,7 @@ impl Pairing {
             )
             .await
             .ok()
-            .and_then(|reply| {
-                reply
-                    .body()
-                    .deserialize::<(zbus::zvariant::OwnedValue,)>()
-                    .ok()
-            })
+            .and_then(|reply| reply.body().deserialize::<(zbus::OwnedVariant,)>().ok())
             .and_then(|(alias,)| String::try_from(alias).ok())
             .unwrap_or_else(fallback)
     }
@@ -277,7 +272,7 @@ impl Pairing {
 }
 
 async fn serve(pairing: std::rc::Weak<Pairing>) -> zbus::Result<()> {
-    let connection = zbus::connection::Builder::system()?.build().await?;
+    let connection = zbus::connection::Builder::system().build().await?;
     // Read from now on, so that no call made once the agent is registered
     // is missed.
     let mut calls = MessageStream::from(&connection);

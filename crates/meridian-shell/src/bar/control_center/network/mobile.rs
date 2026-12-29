@@ -125,7 +125,7 @@ fn status(modem: &Modem, on: bool) -> String {
 async fn apply_data_on(
     connection: &Connection,
     gsm_path: &str,
-    updated: impl Serialize + DynamicType + zbus::zvariant::Type,
+    updated: impl Serialize + DynamicType + zbus::Type,
     action: Option<(String, bool, bool)>,
 ) -> zbus::Result<()> {
     call_checked(connection, gsm_path, CONNECTION, "Update", (updated,)).await?;

@@ -32,7 +32,7 @@ use meridian_loop::{
     Source,
     bus::{Answer, Calls, Outbox},
 };
-use zbus::{Connection, fdo, zvariant::Value};
+use zbus::{Connection, Variant, fdo};
 
 use self::{
     backlight::{Backlight, devices, number, sysfs, watch},
@@ -628,7 +628,7 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .set_by_hand = set;
-        let changed = HashMap::from([("SetByHand", Value::from(set))]);
+        let changed = HashMap::from([("SetByHand", Variant::from(set))]);
         self.outbox.properties_changed(PATH, INTERFACE, &changed);
     }
 
@@ -644,12 +644,12 @@ impl Shared {
     fn announce(&self) {
         let displays = self.publish();
         let changed = HashMap::from([
-            ("Available", Value::from(!displays.is_empty())),
+            ("Available", Variant::from(!displays.is_empty())),
             (
                 "Brightness",
-                Value::from(displays.first().map_or(0.0, |(_, level, _)| *level)),
+                Variant::from(displays.first().map_or(0.0, |(_, level, _)| *level)),
             ),
-            ("Displays", Value::from(displays)),
+            ("Displays", Variant::from(displays)),
         ]);
         self.outbox.properties_changed(PATH, INTERFACE, &changed);
     }

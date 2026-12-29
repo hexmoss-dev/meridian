@@ -19,7 +19,7 @@ use meridian_testing::{
     Client, Fake, Image, KeyAction, OutputInfo, PLAYER_PATH, Rect, Reply, Service, Session,
     SessionBuilder, Song, TouchAction, Window, WindowId, WindowInfo, value, wait_until,
 };
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
 const ALPHA: &str = "org.example.Alpha";
@@ -568,8 +568,8 @@ const SYSTEMD_XML: &str = r#"<node>
 type TransientUnit = (
     String,
     String,
-    Vec<(String, OwnedValue)>,
-    Vec<(String, Vec<(String, OwnedValue)>)>,
+    Vec<(String, OwnedVariant)>,
+    Vec<(String, Vec<(String, OwnedVariant)>)>,
 );
 
 #[test]
@@ -2394,7 +2394,7 @@ const DRIVE_XML: &str = r#"<node><interface name="org.freedesktop.UDisks2.Drive"
 const STICK_DRIVE: &str = "/org/freedesktop/UDisks2/drives/Stick";
 const STICK_BLOCK: &str = "/org/freedesktop/UDisks2/block_devices/sdb1";
 
-type Interfaces = HashMap<String, HashMap<String, OwnedValue>>;
+type Interfaces = HashMap<String, HashMap<String, OwnedVariant>>;
 
 fn clone_interfaces(interfaces: &Interfaces) -> Interfaces {
     interfaces
@@ -2445,7 +2445,7 @@ impl Stick {
     }
 
     fn interfaces_with_mounts(mounts: Vec<Vec<u8>>) -> [(&'static str, Interfaces); 2] {
-        let properties = |pairs: Vec<(&str, OwnedValue)>| {
+        let properties = |pairs: Vec<(&str, OwnedVariant)>| {
             pairs
                 .into_iter()
                 .map(|(name, prop)| (name.to_owned(), prop))
@@ -2530,7 +2530,7 @@ impl Stick {
 }
 
 fn by_force(call: &meridian_testing::Call) -> bool {
-    let options: HashMap<String, OwnedValue> = call.args();
+    let options: HashMap<String, OwnedVariant> = call.args();
     meridian_loop::bus::get::<bool>(&options, "force").unwrap_or(false)
 }
 
@@ -4408,26 +4408,25 @@ fn transfers_applet_hides_when_idle_shows_on_report_and_cleans_up_on_disconnect(
     }));
     let before = dock.plate_ends();
 
-    let report =
-        |conn: &zbus::blocking::Connection, id: &str, title: &str, progress: f64| -> bool {
-            let info: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::from([
-                ("title", zbus::zvariant::Value::from(title)),
-                ("detail", zbus::zvariant::Value::from("10 MB of 100 MB")),
-                ("progress", zbus::zvariant::Value::from(progress)),
-                ("can-open", zbus::zvariant::Value::from(true)),
-            ]);
-            conn.call_method(
-                Some("org.hexmoss.meridian.Shell"),
-                "/org/hexmoss/meridian/Transfers",
-                Some("org.hexmoss.meridian.Transfers"),
-                "Report",
-                &(id, info),
-            )
-            .expect("Report call")
-            .body()
-            .deserialize()
-            .expect("shown bool")
-        };
+    let report = |conn: &zbus::Connection, id: &str, title: &str, progress: f64| -> bool {
+        let info: HashMap<&str, zbus::Variant<'_>> = HashMap::from([
+            ("title", zbus::Variant::from(title)),
+            ("detail", zbus::Variant::from("10 MB of 100 MB")),
+            ("progress", zbus::Variant::from(progress)),
+            ("can-open", zbus::Variant::from(true)),
+        ]);
+        zbus::block_on(conn.call_method(
+            Some("org.hexmoss.meridian.Shell"),
+            "/org/hexmoss/meridian/Transfers",
+            Some("org.hexmoss.meridian.Transfers"),
+            "Report",
+            &(id, info),
+        ))
+        .expect("Report call")
+        .body()
+        .deserialize()
+        .expect("shown bool")
+    };
 
     let client_a = dock.session.session_bus().connect();
     let client_b = dock.session.session_bus().connect();
@@ -4439,15 +4438,14 @@ fn transfers_applet_hides_when_idle_shows_on_report_and_cleans_up_on_disconnect(
     });
 
     // Caller isolation: client_b cannot remove client_a's transfer with the same id.
-    client_b
-        .call_method(
-            Some("org.hexmoss.meridian.Shell"),
-            "/org/hexmoss/meridian/Transfers",
-            Some("org.hexmoss.meridian.Transfers"),
-            "Remove",
-            &("1",),
-        )
-        .expect("Remove from other client");
+    zbus::block_on(client_b.call_method(
+        Some("org.hexmoss.meridian.Shell"),
+        "/org/hexmoss/meridian/Transfers",
+        Some("org.hexmoss.meridian.Transfers"),
+        "Remove",
+        &("1",),
+    ))
+    .expect("Remove from other client");
     dock.settle();
     let (left, right) = dock.plate_ends();
     assert!(
@@ -4471,24 +4469,22 @@ fn transfers_applet_hides_when_idle_shows_on_report_and_cleans_up_on_disconnect(
     });
 }
 
-fn listen_transfer_signals(
-    client: &zbus::blocking::Connection,
-) -> Arc<Mutex<Vec<(String, String)>>> {
+fn listen_transfer_signals(client: &zbus::Connection) -> Arc<Mutex<Vec<(String, String)>>> {
+    use futures_util::StreamExt as _;
+
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender("org.hexmoss.meridian.Shell")
-        .expect("sender")
         .interface("org.hexmoss.meridian.Transfers")
-        .expect("interface")
         .path("/org/hexmoss/meridian/Transfers")
-        .expect("path")
-        .build();
-    let signals = zbus::blocking::MessageIterator::for_match_rule(rule, client, None)
+        .build()
+        .expect("transfer signal match rule");
+    let mut signals = zbus::block_on(zbus::MessageStream::for_match_rule(rule, client, None))
         .expect("transfer signals");
     let heard: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let hearing = Arc::clone(&heard);
     thread::spawn(move || {
-        for message in signals {
+        while let Some(message) = zbus::block_on(signals.next()) {
             let Ok(signal) = message else { break };
             let Some(member) = signal.header().member().map(ToString::to_string) else {
                 continue;
@@ -4501,31 +4497,27 @@ fn listen_transfer_signals(
     heard
 }
 
-fn report_pausable_transfer(client: &zbus::blocking::Connection, id: &str, state: &str) {
-    let info: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::from([
-        (
-            "title",
-            zbus::zvariant::Value::from("Copying archive.tar.zst"),
-        ),
-        ("detail", zbus::zvariant::Value::from("45 MB of 100 MB")),
-        ("progress", zbus::zvariant::Value::from(0.45)),
-        ("state", zbus::zvariant::Value::from(state)),
-        ("pausable", zbus::zvariant::Value::from(true)),
-        ("cancellable", zbus::zvariant::Value::from(true)),
-        ("can-open", zbus::zvariant::Value::from(false)),
+fn report_pausable_transfer(client: &zbus::Connection, id: &str, state: &str) {
+    let info: HashMap<&str, zbus::Variant<'_>> = HashMap::from([
+        ("title", zbus::Variant::from("Copying archive.tar.zst")),
+        ("detail", zbus::Variant::from("45 MB of 100 MB")),
+        ("progress", zbus::Variant::from(0.45)),
+        ("state", zbus::Variant::from(state)),
+        ("pausable", zbus::Variant::from(true)),
+        ("cancellable", zbus::Variant::from(true)),
+        ("can-open", zbus::Variant::from(false)),
     ]);
-    let shown: bool = client
-        .call_method(
-            Some("org.hexmoss.meridian.Shell"),
-            "/org/hexmoss/meridian/Transfers",
-            Some("org.hexmoss.meridian.Transfers"),
-            "Report",
-            &(id, info),
-        )
-        .expect("Report call")
-        .body()
-        .deserialize()
-        .expect("shown bool");
+    let shown: bool = zbus::block_on(client.call_method(
+        Some("org.hexmoss.meridian.Shell"),
+        "/org/hexmoss/meridian/Transfers",
+        Some("org.hexmoss.meridian.Transfers"),
+        "Report",
+        &(id, info),
+    ))
+    .expect("Report call")
+    .body()
+    .deserialize()
+    .expect("shown bool");
     assert!(shown);
 }
 

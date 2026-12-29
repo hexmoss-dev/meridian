@@ -4,7 +4,7 @@ use meridian_loop::bus::{Objects, object_path, owned};
 
 use super::{ADAPTER, BATTERY, DEVICE, snapshot_from_objects};
 
-fn props<const N: usize>(entries: [(&str, zbus::zvariant::OwnedValue); N]) -> super::Properties {
+fn props<const N: usize>(entries: [(&str, zbus::OwnedVariant); N]) -> super::Properties {
     entries
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v))
@@ -168,7 +168,6 @@ fn pair_and_connect_continues_when_pair_returns_already_exists() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut future = std::pin::pin!(async {
         let connection = zbus::connection::Builder::address(bus.address())
-            .expect("address")
             .build()
             .await
             .expect("connected");
@@ -210,7 +209,6 @@ fn checked_helpers_return_errors_when_service_is_missing() {
     let address = bus.address().to_owned();
     let mut future = pin!(async move {
         let connection = zbus::connection::Builder::address(address.as_str())
-            .expect("address")
             .build()
             .await
             .expect("connected");

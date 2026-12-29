@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 
-use zbus::zvariant::OwnedFd;
+use zbus::OwnedFd;
 
 use super::*;
 use crate::{Bus, wait_until};
@@ -47,72 +47,82 @@ fn multi_interface_introspect_properties_and_signals() {
     let client = bus.connect();
     assert!(bus.has_owner(&client, NAME));
 
-    let root_xml: String = client
-        .call_method(Some(NAME), "/", Some(INTROSPECTABLE), "Introspect", &())
-        .expect("introspect root")
-        .body()
-        .deserialize()
-        .expect("root xml");
+    let root_xml: String = zbus::block_on(client.call_method(
+        Some(NAME),
+        "/",
+        Some(INTROSPECTABLE),
+        "Introspect",
+        &(),
+    ))
+    .expect("introspect root")
+    .body()
+    .deserialize()
+    .expect("root xml");
     assert!(root_xml.contains("<node name=\"org\"/>"), "{root_xml}");
 
-    let obj_xml: String = client
-        .call_method(Some(NAME), PATH, Some(INTROSPECTABLE), "Introspect", &())
-        .expect("introspect object")
-        .body()
-        .deserialize()
-        .expect("object xml");
+    let obj_xml: String = zbus::block_on(client.call_method(
+        Some(NAME),
+        PATH,
+        Some(INTROSPECTABLE),
+        "Introspect",
+        &(),
+    ))
+    .expect("introspect object")
+    .body()
+    .deserialize()
+    .expect("object xml");
     assert!(obj_xml.contains("org.hexmoss.meridian.Test"), "{obj_xml}");
     assert!(obj_xml.contains("org.hexmoss.meridian.Extra"), "{obj_xml}");
 
-    let all: HashMap<String, OwnedValue> = client
-        .call_method(Some(NAME), PATH, Some(PROPERTIES), "GetAll", &(NAME,))
-        .expect("GetAll")
-        .body()
-        .deserialize()
-        .expect("props");
+    let all: HashMap<String, OwnedVariant> =
+        zbus::block_on(client.call_method(Some(NAME), PATH, Some(PROPERTIES), "GetAll", &(NAME,)))
+            .expect("GetAll")
+            .body()
+            .deserialize()
+            .expect("props");
     assert_eq!(all.get("Shown"), Some(&value(false)));
 
-    let count: OwnedValue = client
-        .call_method(
-            Some(NAME),
-            PATH,
-            Some(PROPERTIES),
-            "Get",
-            &("org.hexmoss.meridian.Extra", "Count"),
-        )
-        .expect("Get Count")
-        .body()
-        .deserialize()
-        .expect("count value");
+    let count: OwnedVariant = zbus::block_on(client.call_method(
+        Some(NAME),
+        PATH,
+        Some(PROPERTIES),
+        "Get",
+        &("org.hexmoss.meridian.Extra", "Count"),
+    ))
+    .expect("Get Count")
+    .body()
+    .deserialize()
+    .expect("count value");
     assert_eq!(u32::try_from(count), Ok(7));
 
     let rule = zbus::MatchRule::builder()
         .msg_type(message::Type::Signal)
         .interface(PROPERTIES)
-        .expect("iface")
         .member("PropertiesChanged")
-        .expect("member")
-        .build();
-    let mut signals = MessageIterator::for_match_rule(rule, &client, None).expect("rule");
+        .build()
+        .expect("rule");
+    let mut signals =
+        zbus::block_on(MessageStream::for_match_rule(rule, &client, None)).expect("rule");
 
-    client
-        .call_method(
-            Some(NAME),
-            PATH,
-            Some(PROPERTIES),
-            "Set",
-            &(NAME, "Shown", Value::from(true)),
-        )
-        .expect("Set Shown");
+    zbus::block_on(client.call_method(
+        Some(NAME),
+        PATH,
+        Some(PROPERTIES),
+        "Set",
+        &(NAME, "Shown", Variant::from(true)),
+    ))
+    .expect("Set Shown");
     assert_eq!(service.properties(PATH).get_as::<bool>("Shown"), Some(true));
     let set_calls = service.calls_to("Set");
     assert_eq!(set_calls.len(), 1);
-    let (name, set_val): (String, OwnedValue) = set_calls[0].args();
+    let (name, set_val): (String, OwnedVariant) = set_calls[0].args();
     assert_eq!(name, "Shown");
     assert_eq!(bool::try_from(set_val), Ok(true));
 
-    let signal = signals.next().expect("signal").expect("valid signal");
-    let (iface, changed, invalidated): (String, HashMap<String, OwnedValue>, Vec<String>) =
+    let signal = zbus::block_on(signals.next())
+        .expect("signal")
+        .expect("valid signal");
+    let (iface, changed, invalidated): (String, HashMap<String, OwnedVariant>, Vec<String>) =
         signal.body().deserialize().expect("PropertiesChanged body");
     assert_eq!(iface, NAME);
     assert_eq!(changed.get("Shown"), Some(&value(true)));
@@ -144,20 +154,18 @@ fn methods_reply_with_values_fds_and_errors() {
         .start(bus.address());
     let client = bus.connect();
 
-    client
-        .call_method(Some(NAME), PATH, Some(PEER), "Ping", &())
+    zbus::block_on(client.call_method(Some(NAME), PATH, Some(PEER), "Ping", &()))
         .expect("Peer.Ping");
 
-    let echoed: String = client
-        .call_method(Some(NAME), PATH, Some(NAME), "Echo", &("hi",))
-        .expect("Echo")
-        .body()
-        .deserialize()
-        .expect("echoed");
+    let echoed: String =
+        zbus::block_on(client.call_method(Some(NAME), PATH, Some(NAME), "Echo", &("hi",)))
+            .expect("Echo")
+            .body()
+            .deserialize()
+            .expect("echoed");
     assert_eq!(echoed, "heard:hi");
 
-    let fd: OwnedFd = client
-        .call_method(Some(NAME), PATH, Some(NAME), "Pipe", &())
+    let fd: OwnedFd = zbus::block_on(client.call_method(Some(NAME), PATH, Some(NAME), "Pipe", &()))
         .expect("Pipe")
         .body()
         .deserialize()
@@ -168,8 +176,7 @@ fn methods_reply_with_values_fds_and_errors() {
         .expect("read pipe");
     assert_eq!(received, "fd-ok");
 
-    let err = client
-        .call_method(Some(NAME), PATH, Some(NAME), "Fail", &())
+    let err = zbus::block_on(client.call_method(Some(NAME), PATH, Some(NAME), "Fail", &()))
         .expect_err("Fail errors");
     assert!(
         err.to_string()
@@ -177,8 +184,7 @@ fn methods_reply_with_values_fds_and_errors() {
         "{err}"
     );
 
-    let unknown = client
-        .call_method(Some(NAME), PATH, Some(NAME), "Missing", &())
+    let unknown = zbus::block_on(client.call_method(Some(NAME), PATH, Some(NAME), "Missing", &()))
         .expect_err("Missing errors");
     assert!(
         unknown.to_string().contains(error::UNKNOWN_METHOD),
@@ -203,35 +209,35 @@ fn setting_unchanged_property_skips_properties_changed() {
     let rule = zbus::MatchRule::builder()
         .msg_type(message::Type::Signal)
         .interface(PROPERTIES)
-        .expect("iface")
         .member("PropertiesChanged")
-        .expect("member")
-        .build();
-    let mut signals = MessageIterator::for_match_rule(rule, &client, None).expect("rule");
+        .build()
+        .expect("rule");
+    let mut signals =
+        zbus::block_on(MessageStream::for_match_rule(rule, &client, None)).expect("rule");
 
     for val in [true, true, false] {
-        client
-            .call_method(
-                Some(NAME),
-                PATH,
-                Some(PROPERTIES),
-                "Set",
-                &(NAME, "Shown", Value::from(val)),
-            )
-            .expect("Set Shown");
+        zbus::block_on(client.call_method(
+            Some(NAME),
+            PATH,
+            Some(PROPERTIES),
+            "Set",
+            &(NAME, "Shown", Variant::from(val)),
+        ))
+        .expect("Set Shown");
     }
     assert_eq!(service.calls_to("Set").len(), 3);
 
-    let first = signals.next().expect("first signal").expect("valid signal");
-    let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) =
+    let first = zbus::block_on(signals.next())
+        .expect("first signal")
+        .expect("valid signal");
+    let (_, changed, _): (String, HashMap<String, OwnedVariant>, Vec<String>) =
         first.body().deserialize().expect("first body");
     assert_eq!(changed.get("Shown"), Some(&value(true)));
 
-    let second = signals
-        .next()
+    let second = zbus::block_on(signals.next())
         .expect("second signal")
         .expect("valid signal");
-    let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) =
+    let (_, changed, _): (String, HashMap<String, OwnedVariant>, Vec<String>) =
         second.body().deserialize().expect("second body");
     assert_eq!(changed.get("Shown"), Some(&value(false)));
 }

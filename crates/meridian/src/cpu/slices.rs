@@ -17,7 +17,7 @@ use rustix::{
     io::Errno,
 };
 use tracing::warn;
-use zbus::{blocking::Connection, zvariant::Value};
+use zbus::{Connection, Variant};
 
 use super::{
     BEFORE, Event, controls_cpu_below, give_back, keeps_before, lift, lower, restore_weight, set,
@@ -79,7 +79,7 @@ impl SlicePolicy {
                 if wanted > 0 && current < wanted {
                     let _ =
                         xattr::save_once(&self.session, MEMORY_LOW_BEFORE, &current.to_string());
-                    set_property(bus, "session.slice", "MemoryLow", Value::from(wanted));
+                    set_property(bus, "session.slice", "MemoryLow", Variant::from(wanted));
                     self.session_memory_low = true;
                 }
             }
@@ -266,7 +266,7 @@ fn memory_low_of(cgroup: &Path) -> Option<u64> {
 
 fn restore_memory_low(bus: &Connection, cgroup: &Path, unit: &str) {
     let previous = xattr::read_u64(cgroup, MEMORY_LOW_BEFORE).unwrap_or(0);
-    set_property(bus, unit, "MemoryLow", Value::from(previous));
+    set_property(bus, unit, "MemoryLow", Variant::from(previous));
     xattr::remove(cgroup, MEMORY_LOW_BEFORE);
 }
 

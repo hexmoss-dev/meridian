@@ -16,14 +16,12 @@ use std::{
     thread,
 };
 
+use futures_util::StreamExt;
 use meridian_config::{Store, groups::Displays};
 use meridian_testing::{Bus, Reply, Service, value, wait_until};
 use serde::Serialize;
 use tempfile::TempDir;
-use zbus::{
-    blocking::{Connection, Proxy},
-    zvariant::{DynamicType, OwnedValue},
-};
+use zbus::{Connection, DynamicType, OwnedVariant, Proxy};
 
 const DAEMON: &str = env!("CARGO_BIN_EXE_meridian-daemon");
 const NAME: &str = "org.hexmoss.meridian.Daemon";
@@ -125,23 +123,21 @@ impl Daemon {
             .expect("the display settings written");
     }
 
-    fn property<T: TryFrom<OwnedValue>>(&self, name: &str) -> T
+    fn property<T: TryFrom<OwnedVariant>>(&self, name: &str) -> T
     where
         T::Error: std::fmt::Debug,
     {
-        let value: OwnedValue = self
-            .connection
-            .call_method(
-                Some(NAME),
-                PATH,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(INTERFACE, name),
-            )
-            .expect("the property read")
-            .body()
-            .deserialize()
-            .expect("a value");
+        let value: OwnedVariant = zbus::block_on(self.connection.call_method(
+            Some(NAME),
+            PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(INTERFACE, name),
+        ))
+        .expect("the property read")
+        .body()
+        .deserialize()
+        .expect("a value");
         value.try_into().expect("expected property type")
     }
 
@@ -164,9 +160,14 @@ impl Daemon {
     }
 
     fn call<B: Serialize + DynamicType>(&self, method: &str, body: &B) {
-        self.connection
-            .call_method(Some(NAME), PATH, Some(INTERFACE), method, body)
-            .expect("the brightness set");
+        zbus::block_on(self.connection.call_method(
+            Some(NAME),
+            PATH,
+            Some(INTERFACE),
+            method,
+            body,
+        ))
+        .expect("the brightness set");
     }
 
     fn set_main(&self, level: f64) {
@@ -174,18 +175,17 @@ impl Daemon {
     }
 
     fn step(&self, step: f64) -> f64 {
-        self.connection
-            .call_method(
-                Some(NAME),
-                PATH,
-                Some(INTERFACE),
-                "StepBrightness",
-                &(step,),
-            )
-            .expect("the brightness stepped")
-            .body()
-            .deserialize::<f64>()
-            .expect("a level")
+        zbus::block_on(self.connection.call_method(
+            Some(NAME),
+            PATH,
+            Some(INTERFACE),
+            "StepBrightness",
+            &(step,),
+        ))
+        .expect("the brightness stepped")
+        .body()
+        .deserialize::<f64>()
+        .expect("a level")
     }
 
     fn set_by_light(&self, level: f64, times_set_by_hand: u32) {
@@ -198,18 +198,22 @@ impl Daemon {
 
     fn told_during(&self, until: f64, act: impl FnOnce()) -> Vec<f64> {
         let listener = self.bus.connect();
-        let proxy = Proxy::new(&listener, NAME, PATH, "org.freedesktop.DBus.Properties")
-            .expect("properties proxy");
-        let signals = proxy
-            .receive_signal("PropertiesChanged")
-            .expect("signal subscribed");
+        let proxy = zbus::block_on(Proxy::new(
+            &listener,
+            NAME,
+            PATH,
+            "org.freedesktop.DBus.Properties",
+        ))
+        .expect("properties proxy");
+        let mut signals =
+            zbus::block_on(proxy.receive_signal("PropertiesChanged")).expect("signal subscribed");
         let told = Arc::new(Mutex::new(Vec::new()));
         let heard = Arc::clone(&told);
         let reader = thread::spawn(move || {
-            for signal in signals {
+            while let Some(signal) = zbus::block_on(signals.next()) {
                 let Ok((interface, changed, _)): zbus::Result<(
                     String,
-                    HashMap<String, OwnedValue>,
+                    HashMap<String, OwnedVariant>,
                     Vec<String>,
                 )> = signal.body().deserialize() else {
                     continue;
@@ -227,7 +231,7 @@ impl Daemon {
         wait_until("the level told", || {
             told.lock().expect("told lock").last() == Some(&until)
         });
-        let _ = listener.close();
+        let _ = zbus::block_on(listener.close());
         let _ = reader.join();
         told.lock().expect("told lock").clone()
     }
@@ -237,13 +241,13 @@ impl Daemon {
     }
 
     fn set_display(&self, display: &str, level: f64) -> zbus::Result<zbus::Message> {
-        self.connection.call_method(
+        zbus::block_on(self.connection.call_method(
             Some(NAME),
             PATH,
             Some(INTERFACE),
             "SetDisplayBrightness",
             &(display, level),
-        )
+        ))
     }
 }
 
@@ -364,23 +368,23 @@ fn a_level_or_step_that_is_no_number_is_refused() {
     };
     check(
         "SetBrightness",
-        daemon.connection.call_method(
+        zbus::block_on(daemon.connection.call_method(
             Some(NAME),
             PATH,
             Some(INTERFACE),
             "SetBrightness",
             &(f64::NAN,),
-        ),
+        )),
     );
     check(
         "SetAutomaticBrightness",
-        daemon.connection.call_method(
+        zbus::block_on(daemon.connection.call_method(
             Some(NAME),
             PATH,
             Some(INTERFACE),
             "SetAutomaticBrightness",
             &(f64::NAN, 0u32),
-        ),
+        )),
     );
     check(
         "SetDisplayBrightness",
@@ -388,23 +392,23 @@ fn a_level_or_step_that_is_no_number_is_refused() {
     );
     check(
         "StepBrightness",
-        daemon.connection.call_method(
+        zbus::block_on(daemon.connection.call_method(
             Some(NAME),
             PATH,
             Some(INTERFACE),
             "StepBrightness",
             &(f64::NAN,),
-        ),
+        )),
     );
     check(
         "StepDisplayBrightness",
-        daemon.connection.call_method(
+        zbus::block_on(daemon.connection.call_method(
             Some(NAME),
             PATH,
             Some(INTERFACE),
             "StepDisplayBrightness",
             &("eDP-1", f64::NEG_INFINITY),
-        ),
+        )),
     );
     assert!(logind.calls_to("SetBrightness").is_empty());
     assert!(close(daemon.property("Brightness"), 0.4));
@@ -413,16 +417,14 @@ fn a_level_or_step_that_is_no_number_is_refused() {
 #[test]
 fn a_step_of_a_display_that_is_not_there_fails() {
     let daemon = Daemon::start();
-    let error = daemon
-        .connection
-        .call_method(
-            Some(NAME),
-            PATH,
-            Some(INTERFACE),
-            "StepDisplayBrightness",
-            &("DP-9", 0.1),
-        )
-        .unwrap_err();
+    let error = zbus::block_on(daemon.connection.call_method(
+        Some(NAME),
+        PATH,
+        Some(INTERFACE),
+        "StepDisplayBrightness",
+        &("DP-9", 0.1),
+    ))
+    .unwrap_err();
     assert!(error.to_string().contains("no display DP-9"), "{error}");
 }
 
@@ -431,18 +433,17 @@ fn a_display_left_alone_is_not_offered() {
     let daemon = Daemon::start();
     // What a client keeps of the properties, which only announcements
     // change.
-    let kept: Proxy<'_> = zbus::blocking::proxy::Builder::new(&daemon.connection)
-        .destination(NAME)
-        .expect("daemon name")
-        .path(PATH)
-        .expect("brightness path")
-        .interface(INTERFACE)
-        .expect("brightness interface")
-        .cache_properties(zbus::proxy::CacheProperties::Yes)
-        .build()
-        .expect("a proxy");
+    let kept: Proxy<'_> = zbus::block_on(
+        zbus::proxy::Builder::new(&daemon.connection)
+            .destination(NAME)
+            .path(PATH)
+            .interface(INTERFACE)
+            .cache_properties(zbus::proxy::CacheProperties::Yes)
+            .build(),
+    )
+    .expect("a proxy");
     let initial: Vec<(String, f64, bool)> =
-        kept.get_property("Displays").expect("initial displays");
+        zbus::block_on(kept.get_property("Displays")).expect("initial displays");
     assert_eq!(initial.len(), 1);
     let displays = || {
         kept.cached_property::<Vec<(String, f64, bool)>>("Displays")

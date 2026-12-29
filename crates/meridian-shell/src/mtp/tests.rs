@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use zbus::zvariant::{LE, serialized::Context, to_bytes};
+use zbus::wire::{LE, serialized::Context, to_bytes};
 
 use super::*;
 
@@ -36,7 +36,7 @@ fn wire_dtos_roundtrip_in_dbus_format_with_expected_signatures() {
     assert_eq!(MountInfo::SIGNATURE.to_string(), "(ssssssbbbb)");
     assert_eq!(DiscoveredEntry::SIGNATURE.to_string(), "(sssssbs)");
 
-    let context = Context::new_dbus(LE, 0);
+    let context = Context::new(LE, 0);
     let mount = sample_mount("abcd1234", "mtp://usb-001-002/", true);
     let encoded = to_bytes(context, &mount).expect("encode MountInfo");
     let (decoded, _): (MountInfo, usize) = encoded.deserialize().expect("decode MountInfo");
@@ -146,12 +146,11 @@ fn merge_devices_prefers_discovered_display_name_for_mounted_device() {
 #[test]
 fn mtp_error_matches_explicit_device_busy_names_before_message_fallback() {
     let dummy_msg = zbus::Message::method_call("/org/hexmoss/Spiral/Vfs1", "Unmount")
-        .expect("method call builder")
         .build(&())
         .expect("build dummy message");
 
     let method_err = |name: &str, detail: Option<&str>| {
-        MtpError::from_zbus(zbus::Error::MethodError(
+        MtpError::from_zbus(&zbus::Error::MethodError(
             zbus::names::OwnedErrorName::try_from(name).expect("valid error name"),
             detail.map(str::to_owned),
             dummy_msg.clone(),

@@ -3,10 +3,7 @@ use std::path::{Path, PathBuf};
 use meridian_loop::bus::{Properties, get};
 use meridian_toolkit::Task;
 use serde_json::{Value, json};
-use zbus::{
-    Connection,
-    zvariant::{self, OwnedObjectPath, OwnedValue},
-};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::{apps::Face, notifications::cut};
 
@@ -289,27 +286,27 @@ pub(super) async fn menu_items(connection: &Connection, service: &str, path: &st
         );
         return Vec::new();
     }
-    body.deserialize::<(u32, (i32, Properties, Vec<OwnedValue>))>()
+    body.deserialize::<(u32, (i32, Properties, Vec<OwnedVariant>))>()
         .map(|(_, (_, _, children))| described_items(&children))
         .unwrap_or_default()
 }
 
-fn menu_item(child: &OwnedValue) -> Option<(i32, Properties, Vec<OwnedValue>)> {
+fn menu_item(child: &OwnedVariant) -> Option<(i32, Properties, Vec<OwnedVariant>)> {
     let child = child.try_clone().ok()?;
-    let child = match zvariant::Value::from(child) {
-        zvariant::Value::Value(inner) => OwnedValue::try_from(*inner).ok()?,
-        value => OwnedValue::try_from(value).ok()?,
+    let child = match Variant::from(child) {
+        Variant::Variant(inner) => OwnedVariant::try_from(*inner).ok()?,
+        value => OwnedVariant::try_from(value).ok()?,
     };
     child.try_into().ok()
 }
 
-pub(super) fn described_items(children: &[OwnedValue]) -> Vec<Value> {
+pub(super) fn described_items(children: &[OwnedVariant]) -> Vec<Value> {
     let mut remaining = MAX_MENU_ITEMS;
     described_items_within(children, &mut remaining, 0)
 }
 
 fn described_items_within(
-    children: &[OwnedValue],
+    children: &[OwnedVariant],
     remaining: &mut usize,
     depth: usize,
 ) -> Vec<Value> {

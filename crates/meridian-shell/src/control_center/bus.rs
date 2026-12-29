@@ -2,7 +2,7 @@
 //! without waiting on them.
 
 pub use meridian_loop::bus::{Properties, Watched};
-use zbus::{Connection, zvariant::OwnedValue};
+use zbus::{Connection, OwnedVariant};
 
 /// The bus a service is on.
 #[derive(Clone, Copy)]
@@ -46,7 +46,7 @@ pub fn owned(watched: Option<&Watched>) -> bool {
     watched.is_some_and(Watched::owned)
 }
 
-pub fn cached<T: TryFrom<OwnedValue>>(watched: Option<&Watched>, name: &str) -> Option<T> {
+pub fn cached<T: TryFrom<OwnedVariant>>(watched: Option<&Watched>, name: &str) -> Option<T> {
     watched?.get(name)
 }
 

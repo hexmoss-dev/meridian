@@ -79,13 +79,13 @@ fn run(shown: StreamDisplay, told: async_channel::Receiver<f32>) -> io::Result<(
 }
 
 async fn show(shown: StreamDisplay, told: async_channel::Receiver<f32>) -> zbus::Result<()> {
-    let bus = zbus::connection::Builder::session()?
-        .serve_at(PATH, shown)?
+    let bus = zbus::connection::Builder::session()
+        .serve_at(PATH, shown)
         .build()
         .await?;
     // Owned once the object is there, for whoever sees the name to read it.
     let reply = bus
-        .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await?;
     if reply != RequestNameReply::PrimaryOwner {
         tracing::warn!("{NAME} is taken: the PC cannot set the client's brightness");

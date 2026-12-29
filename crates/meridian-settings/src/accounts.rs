@@ -6,10 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Serialize, de::DeserializeOwned};
-use zbus::{
-    Connection,
-    zvariant::{DynamicType, OwnedObjectPath, Type},
-};
+use zbus::{Connection, DynamicType, OwnedObjectPath, Type};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -126,14 +123,13 @@ async fn ask<R: DeserializeOwned + Type>(
 ) -> Result<R, AccountError> {
     meridian_loop::bus::ask_authorized(connection, (SERVICE, path, interface), method, body)
         .await
-        .map_err(refused)
+        .map_err(|error| refused(&error))
 }
 
-fn refused(error: zbus::Error) -> AccountError {
-    AccountError::Refused(match error {
-        zbus::Error::MethodError(_, Some(words), _) => words,
-        error => error.to_string(),
-    })
+fn refused(error: &zbus::Error) -> AccountError {
+    AccountError::Refused(
+        meridian_loop::bus::error_message(error).map_or_else(|| error.to_string(), str::to_owned),
+    )
 }
 
 pub async fn rename(connection: &Connection, path: &str, name: &str) -> Result<(), AccountError> {

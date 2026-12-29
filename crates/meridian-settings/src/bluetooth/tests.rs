@@ -153,24 +153,17 @@ fn dismissed_bluez_errors_are_recognized() {
     let canceled = zbus::Error::MethodError(
         zbus::names::OwnedErrorName::try_from("org.bluez.Error.Canceled").unwrap(),
         None,
-        zbus::Message::method_call("/", "Pair")
-            .unwrap()
-            .build(&())
-            .unwrap(),
+        zbus::Message::method_call("/", "Pair").build(&()).unwrap(),
     );
     let rejected = zbus::Error::MethodError(
         zbus::names::OwnedErrorName::try_from("org.bluez.Error.Rejected").unwrap(),
         None,
-        zbus::Message::method_call("/", "Pair")
-            .unwrap()
-            .build(&())
-            .unwrap(),
+        zbus::Message::method_call("/", "Pair").build(&()).unwrap(),
     );
     let failed = zbus::Error::MethodError(
         zbus::names::OwnedErrorName::try_from("org.bluez.Error.Failed").unwrap(),
         None,
         zbus::Message::method_call("/", "Connect")
-            .unwrap()
             .build(&())
             .unwrap(),
     );

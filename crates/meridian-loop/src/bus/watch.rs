@@ -2,17 +2,16 @@ use std::collections::HashMap;
 
 use futures_util::{Stream, StreamExt, future::Either};
 use zbus::{
-    Connection, MatchRule, MessageStream,
+    Connection, MatchRule, MessageStream, OwnedObjectPath,
     message::{self, Message},
     names::BusName,
-    zvariant::OwnedObjectPath,
 };
 
 use super::{
     OBJECT_MANAGER, PROPERTIES, body,
     connection::{
         Cut, Drained, DrainedStream, MAX_QUEUED_SIGNALS, PresenceEvent, drain_messages, draining,
-        presence_sequenced,
+        presence_sequenced, raw_name_owner_reply,
     },
     proxy::{Properties, get_all, properties_in},
 };
@@ -44,10 +43,10 @@ pub async fn signals_with_overflow(
 ) -> zbus::Result<impl Stream<Item = SignalEvent> + use<>> {
     let mut rule = MatchRule::builder()
         .msg_type(message::Type::Signal)
-        .path(path)?
-        .interface(interface)?;
+        .path(path)
+        .interface(interface);
     if let Some(member) = member {
-        rule = rule.member(member)?;
+        rule = rule.member(member);
     }
     Ok(followed_drained(bus, sender, rule)
         .await?
@@ -69,10 +68,10 @@ pub async fn signals(
 ) -> zbus::Result<impl Stream<Item = Message> + use<>> {
     let mut rule = MatchRule::builder()
         .msg_type(message::Type::Signal)
-        .path(path)?
-        .interface(interface)?;
+        .path(path)
+        .interface(interface);
     if let Some(member) = member {
-        rule = rule.member(member)?;
+        rule = rule.member(member);
     }
     followed(bus, sender, rule).await
 }
@@ -107,13 +106,11 @@ async fn followed_drained(
         Some(BusName::WellKnown(name)) => name,
         unique => {
             let rule = match unique {
-                Some(sender) => rule.sender(sender)?,
+                Some(sender) => rule.sender(sender),
                 None => rule,
             };
-            let said = MessageStream::for_match_rule(rule.build(), bus, None).await?;
+            let said = MessageStream::for_match_rule(rule.build()?, bus, None).await?;
             return Ok(drain_messages(
-                bus,
-                "bus-signals",
                 Vec::new(),
                 said.filter_map(|message| std::future::ready(message.ok())),
             ));
@@ -121,16 +118,16 @@ async fn followed_drained(
     };
     let changes = MatchRule::builder()
         .msg_type(message::Type::Signal)
-        .sender("org.freedesktop.DBus")?
-        .path("/org/freedesktop/DBus")?
-        .interface("org.freedesktop.DBus")?
-        .member("NameOwnerChanged")?
-        .arg(0, name.as_str())?
-        .build();
+        .sender("org.freedesktop.DBus")
+        .path("/org/freedesktop/DBus")
+        .interface("org.freedesktop.DBus")
+        .member("NameOwnerChanged")
+        .arg(0, name.as_str())
+        .build()?;
     let mut changes = MessageStream::for_match_rule(changes, bus, None).await?;
     let mut kept = Vec::new();
     let said = draining(
-        MessageStream::for_match_rule(rule.sender(name.clone())?.build(), bus, None),
+        MessageStream::for_match_rule(rule.sender(name.clone()).build()?, bus, None),
         &mut changes,
         |change| kept.extend(change.ok().map(BusEvent::Owner)),
     )
@@ -139,27 +136,12 @@ async fn followed_drained(
         ordered_stream::OrderedStreamExt::map(said, |said| said.map(BusEvent::Said)),
         ordered_stream::OrderedStreamExt::map(changes, |change| change.map(BusEvent::Owner)),
     ));
-    let asked = (name.as_str(),);
-    let call = bus.call_method(
-        Some("org.freedesktop.DBus"),
-        "/org/freedesktop/DBus",
-        Some("org.freedesktop.DBus"),
-        "GetNameOwner",
-        &asked,
-    );
+    let call = raw_name_owner_reply(bus, name.as_str());
     let mut hearing = ordered_stream::OrderedStreamExt::into_stream(heard.as_mut());
-    let answer = draining(call, &mut hearing, |heard| {
+    let (reply, owner) = draining(call, &mut hearing, |heard| {
         kept.extend(heard.ok());
     })
-    .await;
-    let (reply, owner) = match answer {
-        Ok(reply) => {
-            let owner = body::<String>(&reply);
-            (reply, owner)
-        }
-        Err(zbus::Error::MethodError(_, _, reply)) => (reply, None),
-        Err(error) => return Err(error),
-    };
+    .await?;
     let answered = reply.recv_position();
     // Taken too, at once: what came before the answer but was still queued.
     loop {
@@ -198,7 +180,7 @@ async fn followed_drained(
             std::future::ready(Some(said))
         })
         .filter_map(std::future::ready);
-    Ok(drain_messages(bus, "bus-signals", earlier, later))
+    Ok(drain_messages(earlier, later))
 }
 
 enum BusEvent {
@@ -360,9 +342,9 @@ async fn watch_properties_mode(
     let cut = Cut::default();
     let rule = MatchRule::builder()
         .msg_type(message::Type::Signal)
-        .path(path)?
-        .interface(PROPERTIES)?
-        .member("PropertiesChanged")?;
+        .path(path)
+        .interface(PROPERTIES)
+        .member("PropertiesChanged");
     let changed = followed_drained(bus, Some(service), rule).await?;
     let mut there = Box::pin(presence_sequenced(bus, service).await?);
     let (init_seq, running) = there.next().await.unwrap_or((None, false));

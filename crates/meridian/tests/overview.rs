@@ -2292,8 +2292,8 @@ impl Searching {
             .map(|call| {
                 let (action, parameters, _): (
                     String,
-                    Vec<zbus::zvariant::OwnedValue>,
-                    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+                    Vec<zbus::OwnedVariant>,
+                    std::collections::HashMap<String, zbus::OwnedVariant>,
                 ) = call.args();
                 let text = parameters
                     .first()
@@ -2406,8 +2406,8 @@ fn super_x_in_the_overview_exits_and_opens_search_while_pickers_wait() {
         .filter_map(|call| {
             call.try_args::<(
                 String,
-                Vec<zbus::zvariant::OwnedValue>,
-                std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+                Vec<zbus::OwnedVariant>,
+                std::collections::HashMap<String, zbus::OwnedVariant>,
             )>()
             .ok()
             .map(|(action, _, _)| action)

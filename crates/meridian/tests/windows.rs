@@ -1058,8 +1058,8 @@ fn shell_actions(shell: &meridian_testing::Service) -> Vec<String> {
         .filter_map(|call| {
             call.try_args::<(
                 String,
-                Vec<zbus::zvariant::OwnedValue>,
-                std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+                Vec<zbus::OwnedVariant>,
+                std::collections::HashMap<String, zbus::OwnedVariant>,
             )>()
             .ok()
             .map(|(action, _, _)| action)
@@ -1317,7 +1317,7 @@ fn resizable_window_keeps_maximize_capability_tiling_and_resize() {
 
 fn window_menu_payloads(
     shell: &meridian_testing::Service,
-) -> Vec<std::collections::HashMap<String, zbus::zvariant::OwnedValue>> {
+) -> Vec<std::collections::HashMap<String, zbus::OwnedVariant>> {
     shell
         .calls_to("Activate")
         .iter()
@@ -1325,15 +1325,15 @@ fn window_menu_payloads(
             let (action, params, _) = call
                 .try_args::<(
                     String,
-                    Vec<zbus::zvariant::OwnedValue>,
-                    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+                    Vec<zbus::OwnedVariant>,
+                    std::collections::HashMap<String, zbus::OwnedVariant>,
                 )>()
                 .ok()?;
             if action != "window-menu" {
                 return None;
             }
             let first = params.into_iter().next()?;
-            std::collections::HashMap::<String, zbus::zvariant::OwnedValue>::try_from(first).ok()
+            std::collections::HashMap::<String, zbus::OwnedVariant>::try_from(first).ok()
         })
         .collect()
 }

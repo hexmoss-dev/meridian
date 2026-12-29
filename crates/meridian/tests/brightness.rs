@@ -17,7 +17,7 @@ use std::{
 };
 
 use meridian_testing::{Reply, Service, value};
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 const DAEMON_XML: &str = r#"<node><interface name="org.hexmoss.meridian.Brightness">
   <method name="SetDisplayBrightness">
@@ -149,7 +149,7 @@ fn brightness_goes_to_the_display_under_the_pointer_and_shows() {
     assert!((step - 0.05).abs() < 1e-9, "stepped by {step}");
     let shown = shell.calls_to("Activate");
     assert_eq!(shown.len(), 1);
-    let (action, parameters, _): (String, Vec<OwnedValue>, HashMap<String, OwnedValue>) =
+    let (action, parameters, _): (String, Vec<OwnedVariant>, HashMap<String, OwnedVariant>) =
         shown[0].args();
     assert_eq!(action, "brightness-osd");
     assert_eq!(parameters[0].downcast_ref::<f64>().ok(), Some(0.5 + step));

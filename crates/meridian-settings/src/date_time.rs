@@ -676,7 +676,7 @@ fn local_time(chosen: &Chosen) -> Option<jiff::Timestamp> {
 fn call(
     sender: &Sender<Shown>,
     method: &'static str,
-    body: impl serde::Serialize + zbus::zvariant::DynamicType + 'static,
+    body: impl serde::Serialize + zbus::DynamicType + 'static,
     failed: String,
 ) {
     let sender = sender.clone();

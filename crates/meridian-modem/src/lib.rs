@@ -20,9 +20,8 @@ use futures_util::{Stream, StreamExt, future::Either};
 use meridian_loop::bus::{Properties, get};
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
-    Connection, Proxy,
+    Connection, DynamicType, OwnedObjectPath, Proxy, Type,
     proxy::{CacheProperties, MethodFlags},
-    zvariant::{DynamicType, OwnedObjectPath, Type},
 };
 
 pub use self::{
@@ -310,13 +309,13 @@ async fn ask_within<R: DeserializeOwned + Type>(
     within: Duration,
 ) -> zbus::Result<R> {
     let proxy: Proxy<'_> = zbus::proxy::Builder::new(connection)
-        .destination(SERVICE)?
-        .path(path)?
-        .interface(interface)?
+        .destination(SERVICE)
+        .path(path)
+        .interface(interface)
         .cache_properties(CacheProperties::No)
         .build()
         .await?;
-    let calling = proxy.call_with_flags::<_, _, R>(method, MethodFlags::NoAutoStart.into(), body);
+    let calling = proxy.call_with_flags::<_, _, R>(method, MethodFlags::NO_AUTO_START, body);
     let (calling, waiting) = (pin!(calling), pin!(async_io::Timer::after(within)));
     match futures_util::future::select(calling, waiting).await {
         Either::Left((reply, _)) => {

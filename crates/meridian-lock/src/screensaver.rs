@@ -467,7 +467,7 @@ async fn serve_and_watch(bus: Connection, shared: Arc<Shared>) {
         }
     }
     if let Err(error) = bus
-        .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await
     {
         tracing::warn!("cannot claim {NAME} on the session bus: {error}");

@@ -36,7 +36,7 @@ use std::{
 use meridian_loop::bus;
 use meridian_loop::bus::Outbox;
 #[cfg(test)]
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use self::dbus::{ITEM_IFACE, ITEM_PATH, MENU_IFACE, MENU_PATH, serve};
 #[cfg(test)]

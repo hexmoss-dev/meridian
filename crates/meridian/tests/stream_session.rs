@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::StreamExt as _;
 use meridian::{
     WindowId,
     control::{Image, LayoutSwitch, PenAction, PointerAction, Request, Response, Shot},
@@ -26,11 +27,9 @@ use support::{
     solid::{self, Holding, PointerImage},
 };
 use zbus::{
-    Message,
-    blocking::{MessageIterator, connection},
+    Message, MessageStream, ObjectPath, connection,
     message::{self, Flags},
     names::InterfaceName,
-    zvariant::ObjectPath,
 };
 
 const WINDOW: u32 = 0x33_66_99;
@@ -204,17 +203,25 @@ fn a_key_at_the_pc_brings_the_lock_on_the_monitors_alone() {
 }
 
 fn logind(address: &str) -> mpsc::Receiver<Message> {
-    let bus = connection::Builder::address(address)
-        .and_then(|builder| builder.name("org.freedesktop.login1"))
-        .and_then(connection::Builder::build)
-        .expect("logind's name on the system bus");
+    let bus = zbus::block_on(
+        connection::Builder::address(address)
+            .name("org.freedesktop.login1")
+            .build(),
+    )
+    .expect("logind's name on the system bus");
     let (heard, hearing) = mpsc::channel();
     std::thread::spawn(move || {
-        for message in MessageIterator::from(&bus).flatten() {
-            if message.message_type() == message::Type::MethodCall && heard.send(message).is_err() {
-                break;
+        zbus::block_on(async {
+            let mut stream = MessageStream::from(&bus);
+            while let Some(message) = stream.next().await {
+                let Ok(message) = message else { continue };
+                if message.message_type() == message::Type::MethodCall
+                    && heard.send(message).is_err()
+                {
+                    break;
+                }
             }
-        }
+        });
     });
     hearing
 }
@@ -255,7 +262,7 @@ fn a_key_at_the_pc_asks_logind_for_the_lock_without_waiting() {
         Some("org.freedesktop.login1.Session")
     );
     assert!(
-        header.primary().flags().contains(Flags::NoReplyExpected),
+        header.primary().flags().contains(Flags::NO_REPLY_EXPECTED),
         "the lock asked for waits for an answer"
     );
 }

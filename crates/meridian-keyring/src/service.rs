@@ -17,9 +17,8 @@ use futures_util::StreamExt;
 use meridian_loop::{Task, bus::Outbox};
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
-    Connection, MessageStream,
+    Connection, DynamicType, MessageStream, OwnedObjectPath, OwnedVariant,
     message::{self, Message},
-    zvariant::{self, DynamicType, OwnedObjectPath, OwnedValue},
 };
 
 pub use self::collection::{collection_path, item_path, object_path, object_paths};
@@ -238,7 +237,7 @@ pub struct Call<'a> {
 
 impl Call<'_> {
     /// The call's arguments, as `T`.
-    pub fn args<T: DeserializeOwned + zvariant::Type>(&self) -> Result<T, Refusal> {
+    pub fn args<T: DeserializeOwned + zbus::Type>(&self) -> Result<T, Refusal> {
         self.message.body().deserialize::<T>().map_err(|_| {
             Refusal::new(
                 INVALID_ARGS,
@@ -531,14 +530,14 @@ impl Daemon {
         let app_id = call.caller.sandbox_app()?;
         match call.member {
             "OpenSession" => {
-                let (algorithm, input) = call.args::<(String, OwnedValue)>()?;
+                let (algorithm, input) = call.args::<(String, OwnedVariant)>()?;
                 self.open_session(sender, &algorithm, &input, call.message)
             }
             "CreateCollection" => {
                 if app_id.is_some() {
                     return Err(access_denied());
                 }
-                let (properties, alias) = call.args::<(HashMap<String, OwnedValue>, String)>()?;
+                let (properties, alias) = call.args::<(HashMap<String, OwnedVariant>, String)>()?;
                 let label = text_property(&properties, &format!("{COLLECTION}.Label"));
                 self.create_collection(sender, label, alias)
             }
@@ -679,15 +678,14 @@ pub fn reply_to(outbox: &Outbox, message: &Message, answer: Answer) {
     if header
         .primary()
         .flags()
-        .contains(message::Flags::NoReplyExpected)
+        .contains(message::Flags::NO_REPLY_EXPECTED)
     {
         return;
     }
     let reply = match answer {
-        Ok(Return(ReturnKind::Ready(build))) => Message::method_return(&header).and_then(build),
+        Ok(Return(ReturnKind::Ready(build))) => build(Message::method_return(&header)),
         Ok(Return(ReturnKind::Deferred)) => return,
-        Err(refusal) => Message::error(&header, refusal.name)
-            .and_then(|builder| builder.build(&(refusal.message,))),
+        Err(refusal) => Message::error(&header, refusal.name).build(&(refusal.message,)),
     };
     match reply {
         Ok(reply) => outbox.send(reply),

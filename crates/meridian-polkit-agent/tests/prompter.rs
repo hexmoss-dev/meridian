@@ -10,7 +10,7 @@ use std::{
 };
 
 use meridian_testing::{Client, Session, value, wait_until};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::support::{Asker, PROMPTER};
 
@@ -61,7 +61,7 @@ impl Setup {
     }
 }
 
-fn message(text: &str) -> (&'static str, OwnedValue) {
+fn message(text: &str) -> (&'static str, OwnedVariant) {
     ("message", value(text))
 }
 
@@ -195,11 +195,7 @@ fn a_client_that_leaves_takes_its_card_along() {
     asker.wait_ready();
     asker.perform("password", &[message("Unlock")]);
     setup.wait_card();
-    asker
-        .service
-        .connection()
-        .clone()
-        .close()
+    zbus::block_on(asker.service.connection().clone().close())
         .expect("the client's connection closed");
     wait_until("the card gone", || setup.cards() == 0);
 }
@@ -283,23 +279,17 @@ fn an_unknown_method_returns_unknown_method_without_stopping_prompt() {
     asker.begin();
     asker.wait_ready();
     let callback = OwnedObjectPath::try_from(crate::support::CALLBACK_PATH).expect("callback path");
-    let error = asker
-        .service
-        .connection()
-        .call_method(
-            Some(PROMPTER),
-            "/org/gnome/keyring/Prompter",
-            Some("org.gnome.keyring.internal.Prompter"),
-            "UnknownAction",
-            &(callback,),
-        )
-        .expect_err("unknown method must be refused");
-    let remote = match &error {
-        zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
-        _ => None,
-    };
+    let error = zbus::block_on(asker.service.connection().call_method(
+        Some(PROMPTER),
+        "/org/gnome/keyring/Prompter",
+        Some("org.gnome.keyring.internal.Prompter"),
+        "UnknownAction",
+        &(callback,),
+    ))
+    .expect_err("unknown method must be refused");
+    let remote = meridian_loop::bus::error_name(&error);
     assert_eq!(
-        remote,
+        remote.as_deref(),
         Some("org.freedesktop.DBus.Error.UnknownMethod"),
         "{error}"
     );
@@ -309,21 +299,16 @@ fn an_unknown_method_returns_unknown_method_without_stopping_prompt() {
     asker.stop();
 }
 
-fn call_prompter(
-    connection: &zbus::blocking::Connection,
-    method: &str,
-    path: &str,
-) -> zbus::Result<()> {
+fn call_prompter(connection: &zbus::Connection, method: &str, path: &str) -> zbus::Result<()> {
     let callback = OwnedObjectPath::try_from(path).expect("callback path");
-    connection
-        .call_method(
-            Some(PROMPTER),
-            "/org/gnome/keyring/Prompter",
-            Some("org.gnome.keyring.internal.Prompter"),
-            method,
-            &(callback,),
-        )
-        .map(|_| ())
+    zbus::block_on(connection.call_method(
+        Some(PROMPTER),
+        "/org/gnome/keyring/Prompter",
+        Some("org.gnome.keyring.internal.Prompter"),
+        method,
+        &(callback,),
+    ))
+    .map(|_| ())
 }
 
 #[test]
@@ -403,12 +388,9 @@ fn one_caller_cannot_exceed_per_sender_waiting_limit() {
     }
     let overflow = call_prompter(conn, "BeginPrompting", "/org/example/prompt/5")
         .expect_err("fifth waiting prompt from same sender must be refused");
-    let remote = match &overflow {
-        zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
-        _ => None,
-    };
+    let remote = meridian_loop::bus::error_name(&overflow);
     assert_eq!(
-        remote,
+        remote.as_deref(),
         Some("org.freedesktop.DBus.Error.Failed"),
         "{overflow}"
     );

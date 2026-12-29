@@ -28,8 +28,8 @@ fn superfloppy_usb_stick_and_unmounted_partition_are_discovered() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(drive.clone())),
-                    ("Device", Value::from(nul_bytes(b"/dev/sdb"))),
+                    ("Drive", Variant::from(drive.clone())),
+                    ("Device", Variant::from(nul_bytes(b"/dev/sdb"))),
                     ("IdLabel", "".into()),
                 ]),
             ),
@@ -87,7 +87,7 @@ fn usb_ssd_with_hint_system_allowed_unless_mounted_on_system_path() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(ssd.clone())),
+                    ("Drive", Variant::from(ssd.clone())),
                     ("HintSystem", true.into()),
                     ("IdLabel", "Projects".into()),
                 ]),
@@ -106,7 +106,7 @@ fn usb_ssd_with_hint_system_allowed_unless_mounted_on_system_path() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(ssd)),
+                    ("Drive", Variant::from(ssd)),
                     ("HintSystem", true.into()),
                     ("IdLabel", "Boot".into()),
                 ]),
@@ -125,7 +125,7 @@ fn usb_ssd_with_hint_system_allowed_unless_mounted_on_system_path() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(internal)),
+                    ("Drive", Variant::from(internal)),
                     ("HintSystem", true.into()),
                     ("IdLabel", "Root".into()),
                 ]),
@@ -173,7 +173,10 @@ fn sdio_and_optical_drives_resolve_expected_icons() {
         vec![
             (
                 BLOCK_IFACE,
-                props(&[("Drive", Value::from(sd)), ("IdLabel", "Camera SD".into())]),
+                props(&[
+                    ("Drive", Variant::from(sd)),
+                    ("IdLabel", "Camera SD".into()),
+                ]),
             ),
             (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
         ],
@@ -184,7 +187,7 @@ fn sdio_and_optical_drives_resolve_expected_icons() {
         vec![
             (
                 BLOCK_IFACE,
-                props(&[("Drive", Value::from(dvd)), ("IdLabel", "Disc".into())]),
+                props(&[("Drive", Variant::from(dvd)), ("IdLabel", "Disc".into())]),
             ),
             (
                 FILESYSTEM_IFACE,
@@ -226,13 +229,13 @@ fn luks_locked_and_unlocked_volumes_inherit_drive_without_duplicates() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(drive.clone())),
+                    ("Drive", Variant::from(drive.clone())),
                     ("IdLabel", "Secret Locked".into()),
                 ]),
             ),
             (
                 ENCRYPTED_IFACE,
-                props(&[("CleartextDevice", Value::from(path_val("/")))]),
+                props(&[("CleartextDevice", Variant::from(path_val("/")))]),
             ),
         ],
     );
@@ -243,10 +246,13 @@ fn luks_locked_and_unlocked_volumes_inherit_drive_without_duplicates() {
         &mut objects,
         sdb2.as_str(),
         vec![
-            (BLOCK_IFACE, props(&[("Drive", Value::from(drive.clone()))])),
+            (
+                BLOCK_IFACE,
+                props(&[("Drive", Variant::from(drive.clone()))]),
+            ),
             (
                 ENCRYPTED_IFACE,
-                props(&[("CleartextDevice", Value::from(dm0.clone()))]),
+                props(&[("CleartextDevice", Variant::from(dm0.clone()))]),
             ),
         ],
     );
@@ -257,8 +263,8 @@ fn luks_locked_and_unlocked_volumes_inherit_drive_without_duplicates() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(path_val("/"))),
-                    ("CryptoBackingDevice", Value::from(sdb2.clone())),
+                    ("Drive", Variant::from(path_val("/"))),
+                    ("CryptoBackingDevice", Variant::from(sdb2.clone())),
                     ("IdLabel", "Vault Open".into()),
                 ]),
             ),
@@ -303,11 +309,11 @@ fn luks_unlocked_volume_inherits_backing_hint_ignore() {
         vec![
             (
                 BLOCK_IFACE,
-                props(&[("Drive", Value::from(drive)), ("HintIgnore", true.into())]),
+                props(&[("Drive", Variant::from(drive)), ("HintIgnore", true.into())]),
             ),
             (
                 ENCRYPTED_IFACE,
-                props(&[("CleartextDevice", Value::from(dm1.clone()))]),
+                props(&[("CleartextDevice", Variant::from(dm1.clone()))]),
             ),
         ],
     );
@@ -318,8 +324,8 @@ fn luks_unlocked_volume_inherits_backing_hint_ignore() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(path_val("/"))),
-                    ("CryptoBackingDevice", Value::from(sdb3)),
+                    ("Drive", Variant::from(path_val("/"))),
+                    ("CryptoBackingDevice", Variant::from(sdb3)),
                     ("IdLabel", "Hidden Vault".into()),
                 ]),
             ),
@@ -349,7 +355,10 @@ fn multi_mount_btrfs_selects_user_facing_non_utf8_mount_point() {
         vec![
             (
                 BLOCK_IFACE,
-                props(&[("Drive", Value::from(drive)), ("IdLabel", "Backup".into())]),
+                props(&[
+                    ("Drive", Variant::from(drive)),
+                    ("IdLabel", "Backup".into()),
+                ]),
             ),
             (
                 FILESYSTEM_IFACE,
@@ -382,23 +391,23 @@ fn hint_ignore_and_gvfs_hide_exclude_volumes() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(drive.clone())),
+                    ("Drive", Variant::from(drive.clone())),
                     ("HintIgnore", true.into()),
                 ]),
             ),
             (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
         ],
     );
-    let mut fstab_details = HashMap::<String, OwnedValue>::new();
+    let mut fstab_details = HashMap::<String, OwnedVariant>::new();
     fstab_details.insert(
         "opts".to_owned(),
-        OwnedValue::try_from(Value::from(nul_bytes(b"defaults,noauto,x-gvfs-hide"))).unwrap(),
+        OwnedVariant::try_from(Variant::from(nul_bytes(b"defaults,noauto,x-gvfs-hide"))).unwrap(),
     );
     let config_entry = vec![("fstab".to_owned(), fstab_details)];
-    let mut block_props = props(&[("Drive", Value::from(drive))]);
+    let mut block_props = props(&[("Drive", Variant::from(drive))]);
     block_props.insert(
         "Configuration".to_owned(),
-        OwnedValue::try_from(Value::from(config_entry)).unwrap(),
+        OwnedVariant::try_from(Variant::from(config_entry)).unwrap(),
     );
     insert_obj(
         &mut objects,
@@ -427,7 +436,10 @@ fn has_active_siblings_detects_mounted_and_unlocked_partitions_on_same_drive() {
         &mut objects,
         p1.as_str(),
         vec![
-            (BLOCK_IFACE, props(&[("Drive", Value::from(drive.clone()))])),
+            (
+                BLOCK_IFACE,
+                props(&[("Drive", Variant::from(drive.clone()))]),
+            ),
             (
                 FILESYSTEM_IFACE,
                 props(&[("MountPoints", mount_list(&[b"/run/media/alice/Part1"]))]),
@@ -438,7 +450,10 @@ fn has_active_siblings_detects_mounted_and_unlocked_partitions_on_same_drive() {
         &mut objects,
         p2.as_str(),
         vec![
-            (BLOCK_IFACE, props(&[("Drive", Value::from(drive.clone()))])),
+            (
+                BLOCK_IFACE,
+                props(&[("Drive", Variant::from(drive.clone()))]),
+            ),
             (
                 FILESYSTEM_IFACE,
                 props(&[("MountPoints", mount_list(&[b"/run/media/alice/Part2"]))]),
@@ -453,7 +468,10 @@ fn has_active_siblings_detects_mounted_and_unlocked_partitions_on_same_drive() {
         &mut objects,
         p2.as_str(),
         vec![
-            (BLOCK_IFACE, props(&[("Drive", Value::from(drive.clone()))])),
+            (
+                BLOCK_IFACE,
+                props(&[("Drive", Variant::from(drive.clone()))]),
+            ),
             (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
         ],
     );
@@ -500,8 +518,8 @@ fn volume_name_strips_control_and_bidi_characters_and_caps_length() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(drive.clone())),
-                    ("Device", Value::from(nul_bytes(b"/dev/sde1"))),
+                    ("Drive", Variant::from(drive.clone())),
+                    ("Device", Variant::from(nul_bytes(b"/dev/sde1"))),
                     ("IdLabel", "Backup\n\x1b[31m\u{202e}fdp.exe\0".into()),
                 ]),
             ),
@@ -515,9 +533,9 @@ fn volume_name_strips_control_and_bidi_characters_and_caps_length() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(drive.clone())),
-                    ("Device", Value::from(nul_bytes(b"/dev/sde2"))),
-                    ("IdLabel", Value::from("A".repeat(300))),
+                    ("Drive", Variant::from(drive.clone())),
+                    ("Device", Variant::from(nul_bytes(b"/dev/sde2"))),
+                    ("IdLabel", Variant::from("A".repeat(300))),
                 ]),
             ),
             (FILESYSTEM_IFACE, props(&[("MountPoints", mount_list(&[]))])),
@@ -530,8 +548,8 @@ fn volume_name_strips_control_and_bidi_characters_and_caps_length() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(drive)),
-                    ("Device", Value::from(nul_bytes(b"/dev/sde3"))),
+                    ("Drive", Variant::from(drive)),
+                    ("Device", Variant::from(nul_bytes(b"/dev/sde3"))),
                     ("IdLabel", "\n\u{202e}\x00".into()),
                 ]),
             ),

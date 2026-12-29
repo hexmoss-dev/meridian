@@ -18,7 +18,7 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_offer_v1::ExtDataControlOfferV1,
     ext_data_control_source_v1::{self, ExtDataControlSourceV1},
 };
-use zbus::zvariant::{self, OwnedObjectPath, Value};
+use zbus::{OwnedObjectPath, Variant};
 
 use crate::{
     options,
@@ -156,7 +156,7 @@ fn answer(sessions: &Sessions, call: &Call) -> Result<Return, Refusal> {
 
 /// An answer of `fd`, which goes along beside the message.
 pub fn fd_answer(fd: OwnedFd) -> Return {
-    Return::with((zvariant::OwnedFd::from(fd),))
+    Return::with((zbus::OwnedFd::from(fd),))
 }
 
 fn no_clipboard(path: &str) -> Refusal {
@@ -437,8 +437,8 @@ impl Inner {
         // what the selection is: replacing it cancels it before the new
         // selection comes.
         let options = HashMap::from([
-            ("mime_types", Value::from(types)),
-            ("session_is_owner", Value::from(self.source.is_some())),
+            ("mime_types", Variant::from(types)),
+            ("session_is_owner", Variant::from(self.source.is_some())),
         ]);
         self.bus.emit(
             OBJECT_PATH,

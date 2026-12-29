@@ -7,7 +7,11 @@ use std::{
     rc::Rc,
 };
 
-use zbus::zvariant::{self, Endian, serialized::Context};
+use zbus::wire::{
+    Endian,
+    serialized::{Context, Data},
+    to_bytes,
+};
 
 use super::{MAX_KEPT, Notification, Notifications};
 
@@ -35,8 +39,8 @@ fn kept_path() -> PathBuf {
 }
 
 pub(super) fn encode_kept(kept: &[Kept]) -> Vec<u8> {
-    let context = Context::new_dbus(Endian::Little, 0);
-    zvariant::to_bytes(context, &kept)
+    let context = Context::new(Endian::Little, 0);
+    to_bytes(context, &kept)
         .map(|bytes| bytes.to_vec())
         .unwrap_or_default()
 }
@@ -45,8 +49,8 @@ pub(super) fn decode_kept(bytes: &[u8]) -> Option<Vec<Kept>> {
     if bytes.len() as u64 > MAX_STORE_BYTES {
         return None;
     }
-    let context = Context::new_dbus(Endian::Little, 0);
-    let data = zvariant::serialized::Data::new(bytes, context);
+    let context = Context::new(Endian::Little, 0);
+    let data = Data::new(bytes, context);
     let (mut kept, _) = data.deserialize::<Vec<Kept>>().ok()?;
     if kept.len() > MAX_KEPT {
         let excess = kept.len() - MAX_KEPT;

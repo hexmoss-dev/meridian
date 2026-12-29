@@ -2,7 +2,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use meridian_loop::Loop;
 use meridian_testing::Bus;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use super::*;
 use crate::{sessions::Session, store::Store};
@@ -24,7 +24,7 @@ impl Harness {
         let store_dir = dir.path().join("keyrings");
         std::fs::create_dir(&bus_dir).expect("bus dir");
         let bus = Bus::start(&bus_dir);
-        let connection = bus.connect().inner().clone();
+        let connection = bus.connect();
         let store = Store::open(&store_dir).expect("store");
         let daemon = Daemon::start(connection, store);
         let sender = ":1.42";
@@ -33,7 +33,7 @@ impl Harness {
             sender.to_owned(),
             session_path.clone(),
             crate::sessions::PLAIN,
-            &Value::from(""),
+            &Variant::from(""),
         )
         .expect("plain session");
         daemon.sessions.borrow_mut().push(session);
@@ -97,7 +97,7 @@ fn create_item_rejects_oversized_draft_before_sealing_or_lookup() {
     let harness = Harness::new();
     let secret = harness.plain_secret(b"hunter2", "text/plain");
 
-    let mut oversized_label: HashMap<String, OwnedValue> = HashMap::new();
+    let mut oversized_label: HashMap<String, OwnedVariant> = HashMap::new();
     oversized_label.insert(
         format!("{ITEM}.Label"),
         owned("x".repeat(crate::format::MAX_STRING + 1)),
@@ -121,10 +121,10 @@ fn create_item_rejects_oversized_draft_before_sealing_or_lookup() {
     for index in 0..=crate::format::MAX_ATTRIBUTES {
         too_many_attributes.insert(format!("k{index}"), "v".to_owned());
     }
-    let mut oversized_attrs: HashMap<String, OwnedValue> = HashMap::new();
+    let mut oversized_attrs: HashMap<String, OwnedVariant> = HashMap::new();
     oversized_attrs.insert(
         format!("{ITEM}.Attributes"),
-        owned(zvariant::Dict::from(too_many_attributes)),
+        owned(zbus::Dict::from(too_many_attributes)),
     );
     let Err(refusal) = harness.daemon.create_item(
         harness.sender,
@@ -271,7 +271,6 @@ fn get_secrets_deduplicates_paths_and_caps_total_bytes() {
 fn global_session_and_prompt_caps_reject_excess_callers() {
     let harness = Harness::new();
     let message = zbus::Message::method_call(super::super::ROOT, "OpenSession")
-        .expect("method call builder")
         .build(&())
         .expect("dummy message");
     // Harness::new already pushed 1 session; push 255 more across 5 callers.
@@ -280,16 +279,22 @@ fn global_session_and_prompt_caps_reject_excess_callers() {
         assert!(
             harness
                 .daemon
-                .open_session(&sender, crate::sessions::PLAIN, &Value::from(""), &message)
+                .open_session(
+                    &sender,
+                    crate::sessions::PLAIN,
+                    &Variant::from(""),
+                    &message
+                )
                 .is_ok(),
             "session {index} should fit within global cap"
         );
     }
-    let Err(refusal) =
-        harness
-            .daemon
-            .open_session(":1.999", crate::sessions::PLAIN, &Value::from(""), &message)
-    else {
+    let Err(refusal) = harness.daemon.open_session(
+        ":1.999",
+        crate::sessions::PLAIN,
+        &Variant::from(""),
+        &message,
+    ) else {
         panic!("257th open session across callers must be rejected");
     };
     assert_eq!(refusal.name, super::super::LIMITS_EXCEEDED);

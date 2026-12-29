@@ -20,7 +20,7 @@ use std::{
 
 use meridian_testing::{Reply, Service, value};
 use tempfile::TempDir;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::support::bus::{Bus, Killed};
 
@@ -384,8 +384,8 @@ fn fake_systemd(address: &str, environment: &[&str]) -> FakeSystemd {
             [("Environment", value(initial))],
             move |call, properties| {
                 let unit_and_mode = if call.method == "StartTransientUnit" {
-                    type Aux = Vec<(String, Vec<(String, OwnedValue)>)>;
-                    let (unit, mode, _, _): (String, String, Vec<(String, OwnedValue)>, Aux) =
+                    type Aux = Vec<(String, Vec<(String, OwnedVariant)>)>;
+                    let (unit, mode, _, _): (String, String, Vec<(String, OwnedVariant)>, Aux) =
                         call.args();
                     Some((unit, mode))
                 } else if matches!(call.method.as_str(), "StartUnit" | "StopUnit") {

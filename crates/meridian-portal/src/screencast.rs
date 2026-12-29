@@ -4,7 +4,7 @@
 use meridian_locale::tr;
 use std::{cell::RefCell, collections::HashMap, future::Future, rc::Rc, time::Duration};
 
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::{
     clipboard::SharedClipboard,
@@ -225,16 +225,16 @@ fn recording(who: &str, types: u32) -> String {
 }
 
 /// The data inside `restore_data`, if this portal wrote it as a `T`.
-pub fn restore_data<T: TryFrom<OwnedValue>>(options: &Properties) -> Option<T> {
+pub fn restore_data<T: TryFrom<OwnedVariant>>(options: &Properties) -> Option<T> {
     let (vendor, version, data) =
-        options::option::<(String, u32, OwnedValue)>(options, "restore_data")?;
+        options::option::<(String, u32, OwnedVariant)>(options, "restore_data")?;
     // Anything else was written by some other portal, or an older one.
     if vendor != RESTORE_VENDOR || version != RESTORE_VERSION {
         return None;
     }
     // The data is a variant within the token.
     let data = match &*data {
-        Value::Value(inner) => inner.try_to_owned().ok()?,
+        zbus::Variant::Variant(inner) => inner.try_to_owned().ok()?,
         _ => data,
     };
     T::try_from(data).ok()
@@ -435,7 +435,7 @@ impl Recorder {
         let mut results = portal::Results::new();
         results.insert("streams".to_owned(), streams(&shared, session.remote));
         let entries = restore_entries(&shared);
-        let mut data = Value::from(entries.clone());
+        let mut data = Variant::from(entries.clone());
         let mut started = Started::new(shared);
         if session.remote {
             let targets: Vec<_> = started
@@ -456,7 +456,7 @@ impl Recorder {
             let clipboard = started.clipboard.is_some();
             results.insert("devices".to_owned(), portal::owned(devices));
             results.insert("clipboard_enabled".to_owned(), portal::owned(clipboard));
-            data = Value::from((devices, clipboard, entries));
+            data = Variant::from((devices, clipboard, entries));
         }
         if persist != PERSIST_NONE {
             // Said even when it is none, since saying nothing keeps what
@@ -743,26 +743,27 @@ fn valid_stream_node(node: Option<u32>) -> bool {
     node.is_some_and(|node| node != pipewire::constants::ID_ANY)
 }
 
-fn streams(shared: &[Shared], remote: bool) -> OwnedValue {
-    let streams: Vec<(u32, HashMap<&str, Value<'_>>)> = shared
+fn streams(shared: &[Shared], remote: bool) -> OwnedVariant {
+    let streams: Vec<(u32, HashMap<&str, Variant<'_>>)> = shared
         .iter()
         .map(|shared| {
-            let mut properties = HashMap::from([("source_type", Value::from(shared.target.kind))]);
+            let mut properties =
+                HashMap::from([("source_type", Variant::from(shared.target.kind))]);
             if let Some((x, y, width, height)) = shared.target.area {
-                properties.insert("position", Value::from((x, y)));
-                properties.insert("size", Value::from((width, height)));
+                properties.insert("position", Variant::from((x, y)));
+                properties.insert("size", Variant::from((width, height)));
             } else {
                 let size = shared
                     .target
                     .logical_size
                     .unwrap_or_else(|| shared.stream.size());
-                properties.insert("size", Value::from(size));
+                properties.insert("size", Variant::from(size));
             }
             if let Some(serial) = shared.stream.serial() {
-                properties.insert("pipewire-serial", Value::from(serial));
+                properties.insert("pipewire-serial", Variant::from(serial));
             }
             if remote {
-                properties.insert("mapping_id", Value::from(shared.mapping_id.as_str()));
+                properties.insert("mapping_id", Variant::from(shared.mapping_id.as_str()));
             }
             (shared.stream.node().unwrap_or(u32::MAX), properties)
         })
@@ -786,7 +787,7 @@ pub fn restore_entries(shared: &[Shared]) -> Vec<RestoreEntry> {
 }
 
 /// `data` as restore data of this portal's.
-pub fn restore(data: Value<'_>) -> OwnedValue {
+pub fn restore(data: Variant<'_>) -> OwnedVariant {
     portal::owned((RESTORE_VENDOR, RESTORE_VERSION, data))
 }
 

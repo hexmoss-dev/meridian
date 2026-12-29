@@ -8,10 +8,7 @@ use std::{cell::RefCell, io::Write, os::fd::OwnedFd, rc::Rc};
 
 use futures_util::lock::Mutex;
 use meridian_services::secret::{self, SecretError};
-use zbus::{
-    Connection,
-    zvariant::{self, OwnedObjectPath},
-};
+use zbus::{Connection, OwnedObjectPath};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -77,7 +74,7 @@ impl Secret {
 }
 
 async fn retrieve(call: Call, turn: Rc<Mutex<()>>, _guard: ConcurrencyGuard) {
-    let answer = match call.args::<(OwnedObjectPath, String, zvariant::OwnedFd, Properties)>() {
+    let answer = match call.args::<(OwnedObjectPath, String, zbus::OwnedFd, Properties)>() {
         Ok((handle, app_id, fd, _)) => {
             answer(call.bus(), handle.as_str(), &app_id, fd.into(), &turn).await
         }

@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::{Reply, Service, Session, value};
 
@@ -103,7 +103,7 @@ fn on_bus(
     session: &Session,
     name: &str,
     (status, position): (&str, i64),
-    metadata: HashMap<&str, OwnedValue>,
+    metadata: HashMap<&str, OwnedVariant>,
     (can, can_seek): (bool, bool),
 ) -> Service {
     Service::builder(&format!("org.mpris.MediaPlayer2.{}", name.to_lowercase()))

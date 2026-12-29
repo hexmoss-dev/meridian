@@ -14,7 +14,7 @@ use std::{
 use futures_channel::oneshot;
 use futures_util::{StreamExt, lock::Mutex};
 use meridian_toolkit::accelerator;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath};
+use zbus::{ObjectPath, OwnedObjectPath};
 
 use crate::{
     clipboard, options,
@@ -294,9 +294,7 @@ impl InputCapture {
     }
 }
 
-fn succeeded(
-    results: impl IntoIterator<Item = (&'static str, zbus::zvariant::OwnedValue)>,
-) -> Return {
+fn succeeded(results: impl IntoIterator<Item = (&'static str, zbus::OwnedVariant)>) -> Return {
     let results = results
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
@@ -522,7 +520,7 @@ impl Captures {
         let Ok(session) = self.session(path) else {
             return;
         };
-        let emit = |signal: &str, options: &[(&str, zbus::zvariant::OwnedValue)]| {
+        let emit = |signal: &str, options: &[(&str, zbus::OwnedVariant)]| {
             let options: Properties = options
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), value.clone()))

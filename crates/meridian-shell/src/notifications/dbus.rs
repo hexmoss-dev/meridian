@@ -473,7 +473,7 @@ async fn watch_departures(
 }
 
 async fn serve(notifications: Weak<Notifications>) -> zbus::Result<()> {
-    let connection = zbus::connection::Builder::session()?.build().await?;
+    let connection = zbus::connection::Builder::session().build().await?;
     // Read from now on, so that no call made once the name is taken is
     // missed.
     let mut calls = MessageStream::from(&connection);
@@ -489,7 +489,7 @@ async fn serve(notifications: Weak<Notifications>) -> zbus::Result<()> {
     // Asked of the bus itself: the connection's own asking expects an
     // object server, and the calls here are read without one.
     let names = DBusProxy::new(&connection).await?;
-    let lookup_connection = zbus::connection::Builder::session()?.build().await?;
+    let lookup_connection = zbus::connection::Builder::session().build().await?;
     let lookup = DBusProxy::builder(&lookup_connection)
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()

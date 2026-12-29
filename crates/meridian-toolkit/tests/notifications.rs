@@ -11,7 +11,7 @@ use meridian_toolkit::{
     testing::Driver,
 };
 use serde::Serialize;
-use zbus::zvariant::{DynamicType, OwnedValue};
+use zbus::{DynamicType, OwnedVariant};
 
 const FDO_XML: &str = r#"<node><interface name="org.freedesktop.Notifications">
   <method name="Notify">
@@ -63,7 +63,7 @@ type NotifyArgs = (
     String,
     String,
     Vec<String>,
-    HashMap<String, OwnedValue>,
+    HashMap<String, OwnedVariant>,
     i32,
 );
 
@@ -104,7 +104,6 @@ fn fdo_notifier_sends_replaces_and_withdraws_by_string_id() {
     crate::looping::on_loop(|| {
         crate::looping::block_on(async move {
             let conn = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
@@ -140,7 +139,7 @@ fn portal_notifier_sends_withdraws_and_fails_when_service_missing() {
             PORTAL_XML,
             move |call| match call.method.as_str() {
                 "AddNotification" => {
-                    let (id, props): (String, HashMap<String, OwnedValue>) = call.args();
+                    let (id, props): (String, HashMap<String, OwnedVariant>) = call.args();
                     let title = String::try_from(
                         props
                             .get("title")
@@ -169,7 +168,6 @@ fn portal_notifier_sends_withdraws_and_fails_when_service_missing() {
     crate::looping::on_loop(|| {
         crate::looping::block_on(async move {
             let conn = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
@@ -196,7 +194,6 @@ fn portal_notifier_sends_withdraws_and_fails_when_service_missing() {
     let err = crate::looping::on_loop(|| {
         crate::looping::block_on(async move {
             let conn = zbus::connection::Builder::address(empty_addr.as_str())
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
@@ -242,7 +239,6 @@ fn fdo_withdraw_preserves_tracking_when_close_fails() {
     crate::looping::on_loop(|| {
         crate::looping::block_on(async move {
             let conn = zbus::connection::Builder::address(address.as_str())
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
@@ -370,7 +366,6 @@ fn fdo_subscription_delivers_activation_token_action_and_inline_reply() {
     let address = bus.address().to_owned();
     let conn = zbus::block_on(async move {
         zbus::connection::Builder::address(address.as_str())
-            .unwrap()
             .build()
             .await
             .unwrap()

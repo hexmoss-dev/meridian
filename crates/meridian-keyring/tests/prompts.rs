@@ -7,9 +7,10 @@
     reason = "helpers fail the test by panicking, as the tests do"
 )]
 
+use futures_util::StreamExt as _;
 use meridian_keyring::control;
 use meridian_testing::wait_until;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy};
 
 use crate::support::*;
 
@@ -223,19 +224,18 @@ fn a_prompt_completes_dismissed_when_the_prompter_disconnects() {
     .unwrap();
     let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = reply.body().deserialize().unwrap();
     let prompt_path = prompt.as_str().to_owned();
-    let proxy = zbus::blocking::Proxy::new(
+    let proxy = zbus::block_on(Proxy::new(
         &connection,
         NAME,
         prompt_path.as_str(),
         "org.freedesktop.Secret.Prompt",
-    )
+    ))
     .unwrap();
-    let mut completed = proxy.receive_signal("Completed").unwrap();
+    let mut completed = zbus::block_on(proxy.receive_signal("Completed")).unwrap();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        if let Some(signal) = completed.next() {
-            let (dismissed, _): (bool, zbus::zvariant::OwnedValue) =
-                signal.body().deserialize().unwrap();
+        if let Some(signal) = zbus::block_on(completed.next()) {
+            let (dismissed, _): (bool, OwnedVariant) = signal.body().deserialize().unwrap();
             let _ = done_tx.send(dismissed);
         }
     });
@@ -255,7 +255,7 @@ fn a_prompt_completes_dismissed_when_the_prompter_disconnects() {
     assert!(dismissed);
 }
 
-fn collection_paths(connection: &zbus::blocking::Connection) -> Vec<String> {
+fn collection_paths(connection: &Connection) -> Vec<String> {
     let paths: Vec<OwnedObjectPath> = property(connection, ROOT, SERVICE, "Collections")
         .try_into()
         .unwrap();
@@ -266,10 +266,10 @@ fn collection_paths(connection: &zbus::blocking::Connection) -> Vec<String> {
 }
 
 fn start_create_collection(
-    connection: &zbus::blocking::Connection,
+    connection: &Connection,
     label: &str,
     alias: &str,
-) -> std::sync::mpsc::Receiver<(bool, zbus::zvariant::OwnedValue)> {
+) -> std::sync::mpsc::Receiver<(bool, OwnedVariant)> {
     let props = std::collections::HashMap::from([(
         format!("{COLLECTION}.Label"),
         meridian_testing::value(label),
@@ -284,18 +284,18 @@ fn start_create_collection(
     .unwrap();
     let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = reply.body().deserialize().unwrap();
     let prompt_path = prompt.as_str().to_owned();
-    let proxy = zbus::blocking::Proxy::new(
+    let proxy = zbus::block_on(Proxy::new(
         connection,
         NAME,
         prompt_path.as_str(),
         "org.freedesktop.Secret.Prompt",
-    )
+    ))
     .unwrap();
-    let mut completed = proxy.receive_signal("Completed").unwrap();
+    let mut completed = zbus::block_on(proxy.receive_signal("Completed")).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        if let Some(signal) = completed.next() {
-            let body: (bool, zbus::zvariant::OwnedValue) = signal.body().deserialize().unwrap();
+        if let Some(signal) = zbus::block_on(completed.next()) {
+            let body: (bool, OwnedVariant) = signal.body().deserialize().unwrap();
             let _ = tx.send(body);
         }
     });

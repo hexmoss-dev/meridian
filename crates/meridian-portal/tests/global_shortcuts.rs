@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::mpsc};
 use meridian_config::groups;
 use meridian_testing::{Session, value, wait_until};
 use support::{BACKEND, OBJECT, Portal, Props, SignalLog, get, object_path, response};
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 const INTERFACE: &str = "GlobalShortcuts";
 const APP: &str = "org.example.Talk";
@@ -939,12 +939,13 @@ fn excess_pending_bind_shortcuts_are_rejected_with_limits_exceeded() {
     let reply = overflow
         .recv_timeout(meridian_testing::PATIENCE)
         .expect("overflow BindShortcuts answered");
-    assert!(
-        matches!(
-            reply,
-            Err(zbus::Error::MethodError(ref name, _, _))
-                if name.as_str() == "org.freedesktop.DBus.Error.LimitsExceeded"
-        ),
+    assert_eq!(
+        reply
+            .as_ref()
+            .err()
+            .and_then(meridian_loop::bus::error_name)
+            .as_deref(),
+        Some("org.freedesktop.DBus.Error.LimitsExceeded"),
         "9th concurrent BindShortcuts must fail with LimitsExceeded, got {reply:?}"
     );
     drop(pending);

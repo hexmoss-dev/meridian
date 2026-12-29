@@ -20,7 +20,7 @@ use std::{
     rc::Rc,
 };
 
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 pub use meridian_desktop::Target as OpenTarget;
 
@@ -43,21 +43,21 @@ const SERVICE: &str = "--service";
 
 type OnArguments<M> = Box<dyn Fn(&[String], Option<&Path>) -> Vec<M>>;
 type OnOpen<M> = Box<dyn Fn(&[OpenTarget]) -> Vec<M>>;
-type OnAction<M> = Box<dyn Fn(Option<OwnedValue>) -> Option<M>>;
-type TargetValidator = fn(Option<&OwnedValue>) -> bool;
+type OnAction<M> = Box<dyn Fn(Option<OwnedVariant>) -> Option<M>>;
+type TargetValidator = fn(Option<&OwnedVariant>) -> bool;
 
 mod sealed {
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
 
     pub trait ActionTargetSealed: Sized {
-        fn from_dbus_value(value: OwnedValue) -> Option<Self>;
+        fn from_dbus_value(value: OwnedVariant) -> Option<Self>;
     }
 
     macro_rules! impl_action_target {
         ($($ty:ty),+ $(,)?) => {
             $(
                 impl ActionTargetSealed for $ty {
-                    fn from_dbus_value(value: OwnedValue) -> Option<Self> {
+                    fn from_dbus_value(value: OwnedVariant) -> Option<Self> {
                         Self::try_from(value).ok()
                     }
                 }
@@ -74,11 +74,11 @@ pub trait ActionTarget: sealed::ActionTargetSealed {}
 
 impl<T: sealed::ActionTargetSealed> ActionTarget for T {}
 
-fn accept_any_target(_: Option<&OwnedValue>) -> bool {
+fn accept_any_target(_: Option<&OwnedVariant>) -> bool {
     true
 }
 
-fn validate_action_target<T: ActionTarget>(target: Option<&OwnedValue>) -> bool {
+fn validate_action_target<T: ActionTarget>(target: Option<&OwnedVariant>) -> bool {
     target
         .and_then(|value| value.try_clone().ok())
         .and_then(T::from_dbus_value)

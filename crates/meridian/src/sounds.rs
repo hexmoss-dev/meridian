@@ -14,22 +14,21 @@ pub(crate) fn play(
     let address = session::bus_address(environment, BusType::Session);
     thread::spawn(move || {
         // A connection of its own, whose calls wait no longer than that.
-        let builder = match &address {
-            Some(address) => zbus::blocking::connection::Builder::address(address.as_str()),
-            None => zbus::blocking::connection::Builder::session(),
-        };
-        let played = builder
-            .map(|builder| builder.method_timeout(PATIENCE))
-            .and_then(zbus::blocking::connection::Builder::build)
-            .and_then(|bus| {
-                bus.call_method(
-                    Some("org.hexmoss.meridian.Daemon"),
-                    "/org/hexmoss/meridian/Audio",
-                    Some("org.hexmoss.meridian.Audio"),
-                    "Play",
-                    &(name,),
-                )
-            });
+        let played = zbus::block_on(async {
+            let builder = match &address {
+                Some(address) => zbus::connection::Builder::address(address.as_str()),
+                None => zbus::connection::Builder::session(),
+            };
+            let bus = builder.method_timeout(PATIENCE).build().await?;
+            bus.call_method(
+                Some("org.hexmoss.meridian.Daemon"),
+                "/org/hexmoss/meridian/Audio",
+                Some("org.hexmoss.meridian.Audio"),
+                "Play",
+                &(name,),
+            )
+            .await
+        });
         if let Err(error) = played {
             tracing::debug!("{name} not played: {error}");
         }

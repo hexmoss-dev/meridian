@@ -9,10 +9,7 @@ use std::{
 
 use meridian_loop::bus::PROPERTIES;
 use serde::{Serialize, de::DeserializeOwned};
-use zbus::{
-    blocking::{Connection, connection},
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type, Value},
-};
+use zbus::{Connection, DynamicType, OwnedObjectPath, OwnedVariant, Type, Variant, connection};
 
 use crate::{Bus, PATIENCE, wait_until};
 
@@ -88,7 +85,7 @@ impl Access {
             address = call::<String>(&session, BUS, BUS_PATH, BUS, "GetAddress", &());
             address.is_some()
         });
-        let enabled = ("org.a11y.Status", "IsEnabled", Value::from(true));
+        let enabled = ("org.a11y.Status", "IsEnabled", Variant::from(true));
         call::<()>(&session, BUS, BUS_PATH, PROPERTIES, "Set", &enabled)
             .expect("the accessibility bus turned on");
         let bus = connect_with_timeout(&address.expect("waited for"));
@@ -224,7 +221,7 @@ impl Access {
     }
 
     fn name(&self, bus_name: &str, path: &str) -> Option<String> {
-        let name: OwnedValue = call(
+        let name: OwnedVariant = call(
             &self.bus,
             bus_name,
             path,
@@ -236,15 +233,17 @@ impl Access {
     }
 
     fn registry_children(&self) -> Vec<(String, String)> {
-        let children: Vec<(String, OwnedObjectPath)> = self
-            .bus
-            .call_method(Some(REGISTRY), ROOT, Some(ACCESSIBLE), "GetChildren", &())
-            .unwrap_or_else(|error| {
-                panic!("{REGISTRY} at {ROOT} did not answer GetChildren: {error}")
-            })
-            .body()
-            .deserialize()
-            .expect("valid GetChildren reply from accessibility registry");
+        let children: Vec<(String, OwnedObjectPath)> = zbus::block_on(self.bus.call_method(
+            Some(REGISTRY),
+            ROOT,
+            Some(ACCESSIBLE),
+            "GetChildren",
+            &(),
+        ))
+        .unwrap_or_else(|error| panic!("{REGISTRY} at {ROOT} did not answer GetChildren: {error}"))
+        .body()
+        .deserialize()
+        .expect("valid GetChildren reply from accessibility registry");
         children
             .into_iter()
             .map(|(name, path)| (name, path.as_str().to_owned()))
@@ -262,11 +261,12 @@ impl Access {
 }
 
 fn connect_with_timeout(address: &str) -> Connection {
-    connection::Builder::address(address)
-        .expect("a valid accessibility bus address")
-        .method_timeout(CALL_PATIENCE)
-        .build()
-        .expect("a connection to the accessibility bus")
+    zbus::block_on(
+        connection::Builder::address(address)
+            .method_timeout(CALL_PATIENCE)
+            .build(),
+    )
+    .expect("a connection to the accessibility bus")
 }
 
 fn call<R: DeserializeOwned + Type>(
@@ -277,7 +277,7 @@ fn call<R: DeserializeOwned + Type>(
     method: &str,
     body: &(impl Serialize + DynamicType),
 ) -> Option<R> {
-    bus.call_method(Some(name), path, Some(interface), method, body)
+    zbus::block_on(bus.call_method(Some(name), path, Some(interface), method, body))
         .ok()?
         .body()
         .deserialize()

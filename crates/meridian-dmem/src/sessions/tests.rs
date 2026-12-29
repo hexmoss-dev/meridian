@@ -185,7 +185,7 @@ impl FakeSystemd {
         &self,
         name: &str,
         runtime: bool,
-        properties: Vec<(String, OwnedValue)>,
+        properties: Vec<(String, OwnedVariant)>,
     ) -> Result<(), FakeSystemdError> {
         assert!(runtime);
         let mut guard = self.0.lock().unwrap();
@@ -283,16 +283,11 @@ impl FakeScope {
 
 fn setup_bus(state: &Arc<Mutex<FakeState>>) -> (TestBus, Connection, Connection) {
     let bus = TestBus::start();
-    let mut builder = zbus::blocking::connection::Builder::address(bus.address.as_str())
-        .unwrap()
+    let mut builder = zbus::connection::Builder::address(bus.address.as_str())
         .name(LOGIN1)
-        .unwrap()
         .name(SYSTEMD)
-        .unwrap()
         .serve_at(LOGIN1_PATH, FakeLogin1(Arc::clone(state)))
-        .unwrap()
         .serve_at(SYSTEMD_PATH, FakeSystemd(Arc::clone(state)))
-        .unwrap()
         .serve_at(
             "/org/freedesktop/systemd1/unit/user_slice",
             FakeSlice {
@@ -300,7 +295,6 @@ fn setup_bus(state: &Arc<Mutex<FakeState>>) -> (TestBus, Connection, Connection)
                 state: Arc::clone(state),
             },
         )
-        .unwrap()
         .serve_at(
             "/org/freedesktop/systemd1/unit/user_1000_slice",
             FakeSlice {
@@ -308,15 +302,13 @@ fn setup_bus(state: &Arc<Mutex<FakeState>>) -> (TestBus, Connection, Connection)
                 state: Arc::clone(state),
             },
         )
-        .unwrap()
         .serve_at(
             "/org/freedesktop/systemd1/unit/user_1000_service",
             FakeService {
                 unit: "user@1000.service".to_owned(),
                 state: Arc::clone(state),
             },
-        )
-        .unwrap();
+        );
     for idx in 1..=6 {
         builder = builder
             .serve_at(
@@ -326,21 +318,17 @@ fn setup_bus(state: &Arc<Mutex<FakeState>>) -> (TestBus, Connection, Connection)
                     state: Arc::clone(state),
                 },
             )
-            .unwrap()
             .serve_at(
                 format!("/org/freedesktop/systemd1/unit/session_{idx}_scope"),
                 FakeScope {
                     unit: format!("session-{idx}.scope"),
                     state: Arc::clone(state),
                 },
-            )
-            .unwrap();
+            );
     }
-    let server = builder.build().unwrap();
-    let client = zbus::blocking::connection::Builder::address(bus.address.as_str())
-        .unwrap()
-        .build()
-        .unwrap();
+    let server = zbus::block_on(builder.build()).unwrap();
+    let client =
+        zbus::block_on(zbus::connection::Builder::address(bus.address.as_str()).build()).unwrap();
     (bus, server, client)
 }
 

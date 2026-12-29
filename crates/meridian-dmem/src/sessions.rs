@@ -16,10 +16,7 @@ use meridian_dmem::{
 };
 use rustix::fs::{AtFlags, Mode, OFlags};
 use tracing::{debug, warn};
-use zbus::{
-    blocking::Connection,
-    zvariant::{OwnedObjectPath, OwnedValue, Value},
-};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
@@ -131,7 +128,7 @@ pub struct SessionProtector {
 
 impl SessionProtector {
     pub fn connect() -> Option<Self> {
-        let bus = Connection::system()
+        let bus = zbus::block_on(Connection::system())
             .inspect_err(|error| warn!("no system bus for session protection: {error}"))
             .ok()?;
         let total_ram = total_ram_bytes();
@@ -275,12 +272,12 @@ impl SessionProtector {
             .then_some(current_low);
         let saved_oom = (current_oom == "none").then_some(current_oom);
 
-        let mut props: Vec<(&str, Value<'_>)> = Vec::new();
+        let mut props: Vec<(&str, Variant<'_>)> = Vec::new();
         if saved_low.is_some() {
-            props.push(("MemoryLow", Value::from(self.holder_memory_low)));
+            props.push(("MemoryLow", Variant::from(self.holder_memory_low)));
         }
         if saved_oom.is_some() {
-            props.push(("ManagedOOMPreference", Value::from("avoid")));
+            props.push(("ManagedOOMPreference", Variant::from("avoid")));
         }
         if !props.is_empty() && set_properties(&self.bus, scope, props) != WriteOutcome::Applied {
             return;
@@ -305,12 +302,12 @@ impl SessionProtector {
             let Some(saved) = self.scopes.remove(&scope) else {
                 continue;
             };
-            let mut props: Vec<(&str, Value<'_>)> = Vec::new();
+            let mut props: Vec<(&str, Variant<'_>)> = Vec::new();
             if let Some(low) = saved.memory_low {
-                props.push(("MemoryLow", Value::from(low)));
+                props.push(("MemoryLow", Variant::from(low)));
             }
             if let Some(pref) = saved.oom_preference {
-                props.push(("ManagedOOMPreference", Value::from(pref)));
+                props.push(("ManagedOOMPreference", Variant::from(pref)));
             }
             if !props.is_empty() {
                 let _ = set_properties(&self.bus, &scope, props);
@@ -468,13 +465,13 @@ fn remove_saved_low(state_dir: &Path, unit: &str) {
 type SessionEntry = (String, u32, String, String, OwnedObjectPath);
 
 fn active_meridian_sessions(bus: &Connection, places: &Places) -> Result<Vec<(u32, String)>, bool> {
-    let reply = match bus.call_method(
+    let reply = match zbus::block_on(bus.call_method(
         Some(LOGIN1),
         LOGIN1_PATH,
         Some(LOGIN1_MANAGER),
         "ListSessions",
         &(),
-    ) {
+    )) {
         Ok(reply) => reply,
         Err(error) => {
             let disconnected = matches!(error, zbus::Error::InputOutput(_));
@@ -514,73 +511,71 @@ fn active_meridian_sessions(bus: &Connection, places: &Places) -> Result<Vec<(u3
 }
 
 fn session_string(bus: &Connection, path: &OwnedObjectPath, property: &str) -> Option<String> {
-    let value: OwnedValue = bus
-        .call_method(
-            Some(LOGIN1),
-            path.as_str(),
-            Some(PROPERTIES),
-            "Get",
-            &(LOGIN1_SESSION, property),
-        )
-        .ok()?
-        .body()
-        .deserialize()
-        .ok()?;
+    let value: OwnedVariant = zbus::block_on(bus.call_method(
+        Some(LOGIN1),
+        path.as_str(),
+        Some(PROPERTIES),
+        "Get",
+        &(LOGIN1_SESSION, property),
+    ))
+    .ok()?
+    .body()
+    .deserialize()
+    .ok()?;
     String::try_from(value).ok()
 }
 
 fn unit_object_path(bus: &Connection, unit: &str) -> Option<OwnedObjectPath> {
-    bus.call_method(
+    zbus::block_on(bus.call_method(
         Some(SYSTEMD),
         SYSTEMD_PATH,
         Some(SYSTEMD_MANAGER),
         "GetUnit",
         &(unit,),
-    )
+    ))
     .ok()?
     .body()
     .deserialize()
     .ok()
 }
 
-fn unit_property<T: TryFrom<OwnedValue>>(
+fn unit_property<T: TryFrom<OwnedVariant>>(
     bus: &Connection,
     unit: &str,
     interface: &str,
     property: &str,
 ) -> Option<T> {
     let path = unit_object_path(bus, unit)?;
-    let value: OwnedValue = bus
-        .call_method(
-            Some(SYSTEMD),
-            path.as_str(),
-            Some(PROPERTIES),
-            "Get",
-            &(interface, property),
-        )
-        .ok()?
-        .body()
-        .deserialize()
-        .ok()?;
+    let value: OwnedVariant = zbus::block_on(bus.call_method(
+        Some(SYSTEMD),
+        path.as_str(),
+        Some(PROPERTIES),
+        "Get",
+        &(interface, property),
+    ))
+    .ok()?
+    .body()
+    .deserialize()
+    .ok()?;
     T::try_from(value).ok()
 }
 
 fn set_memory_low(bus: &Connection, unit: &str, bytes: u64) -> WriteOutcome {
-    set_properties(bus, unit, vec![("MemoryLow", Value::from(bytes))])
+    set_properties(bus, unit, vec![("MemoryLow", Variant::from(bytes))])
 }
 
 fn set_properties(
     bus: &Connection,
     unit: &str,
-    properties: Vec<(&str, Value<'_>)>,
+    properties: Vec<(&str, Variant<'_>)>,
 ) -> WriteOutcome {
-    match bus.call_method(
+    match zbus::block_on(bus.call_method(
         Some(SYSTEMD),
         SYSTEMD_PATH,
         Some(SYSTEMD_MANAGER),
         "SetUnitProperties",
         &(unit, true, properties),
-    ) {
+    )) {
         Ok(_) => WriteOutcome::Applied,
         Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == NO_SUCH_UNIT => {
             debug!("{unit} ended before runtime properties were applied");

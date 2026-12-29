@@ -13,8 +13,8 @@ fn an_app_s_settings_go_by_its_entry_or_its_name() {
     assert_eq!(settings_name("", "Some Tool"), "some-tool");
 }
 
-fn hint_value<T: Into<zbus::zvariant::Value<'static>>>(value: T) -> zbus::zvariant::OwnedValue {
-    zbus::zvariant::OwnedValue::try_from(value.into()).expect("a hint value")
+fn hint_value<T: Into<zbus::Variant<'static>>>(value: T) -> zbus::OwnedVariant {
+    zbus::OwnedVariant::try_from(value.into()).expect("a hint value")
 }
 
 #[test]

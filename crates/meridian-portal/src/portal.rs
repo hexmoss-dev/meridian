@@ -13,11 +13,8 @@ use meridian_loop::bus::{self, Outbox, error};
 pub use meridian_loop::bus::{Properties, Refusal, Return};
 use serde::Serialize;
 use zbus::{
-    Connection, Message, MessageStream,
-    fdo::DBusProxy,
-    names::BusName,
-    proxy::CacheProperties,
-    zvariant::{DynamicType, OwnedValue, Value},
+    Connection, DynamicType, Message, MessageStream, OwnedVariant, Variant, fdo::DBusProxy,
+    names::BusName, proxy::CacheProperties,
 };
 
 use crate::{
@@ -64,7 +61,7 @@ pub enum Response {
 }
 
 /// What a call that asked the user gives back beside its response.
-pub type Results = HashMap<String, OwnedValue>;
+pub type Results = HashMap<String, OwnedVariant>;
 
 /// The answer of a call that returns `(ua{sv})`.
 pub fn response(response: Response, results: Results) -> Return {
@@ -72,7 +69,7 @@ pub fn response(response: Response, results: Results) -> Return {
 }
 
 /// `value` as kept in [`Results`].
-pub fn owned<'a>(value: impl Into<Value<'a>>) -> OwnedValue {
+pub fn owned<'a>(value: impl Into<Variant<'a>>) -> OwnedVariant {
     bus::owned(value)
 }
 
@@ -165,19 +162,17 @@ impl Call {
     /// about for those that take one.
     pub fn first_path(&self) -> String {
         let body = self.message.body();
-        let Ok(arguments) = body.deserialize::<zbus::zvariant::Structure<'_>>() else {
+        let Ok(arguments) = body.deserialize::<zbus::Structure<'_>>() else {
             return String::new();
         };
         match arguments.fields().first() {
-            Some(Value::ObjectPath(path)) => path.to_string(),
+            Some(Variant::ObjectPath(path)) => path.to_string(),
             _ => String::new(),
         }
     }
 
     /// Its arguments as `T`, as `method` takes them.
-    pub fn args<T: serde::de::DeserializeOwned + zbus::zvariant::Type>(
-        &self,
-    ) -> Result<T, Refusal> {
+    pub fn args<T: serde::de::DeserializeOwned + zbus::Type>(&self) -> Result<T, Refusal> {
         bus::args(&self.message)
     }
 
@@ -198,7 +193,7 @@ impl Call {
 }
 
 type Handler = Rc<dyn Fn(Call)>;
-type Property = Rc<dyn Fn(&str) -> Option<OwnedValue>>;
+type Property = Rc<dyn Fn(&str) -> Option<OwnedVariant>>;
 type OwnerWatcher = Rc<dyn Fn(Option<&str>)>;
 
 #[derive(Default)]
@@ -257,7 +252,7 @@ impl Bus {
     /// A session bus connection of its own, and the task answering its
     /// calls, which runs until the bus is dropped.
     pub async fn connect() -> zbus::Result<(Self, impl std::future::Future<Output = ()>)> {
-        let connection = zbus::connection::Builder::session()?.build().await?;
+        let connection = zbus::connection::Builder::session().build().await?;
         let dbus = DBusProxy::builder(&connection)
             .cache_properties(CacheProperties::No)
             .build()
@@ -302,7 +297,7 @@ impl Bus {
         &self,
         path: &str,
         (name, introspection): (&'static str, &'static str),
-        property: impl Fn(&str) -> Option<OwnedValue> + 'static,
+        property: impl Fn(&str) -> Option<OwnedVariant> + 'static,
         handler: impl Fn(Call) + 'static,
     ) -> Result<Registration, Refusal> {
         let mut objects = self.0.objects.borrow_mut();
@@ -785,12 +780,12 @@ fn property_names(introspection: &str, name: &str) -> Vec<String> {
 }
 
 /// No properties, for an interface without any.
-pub fn no_properties(_: &str) -> Option<OwnedValue> {
+pub fn no_properties(_: &str) -> Option<OwnedVariant> {
     None
 }
 
 /// The one property `version`, at `version`.
-pub fn version(version: u32) -> impl Fn(&str) -> Option<OwnedValue> {
+pub fn version(version: u32) -> impl Fn(&str) -> Option<OwnedVariant> {
     move |name| (name == "version").then(|| owned(version))
 }
 

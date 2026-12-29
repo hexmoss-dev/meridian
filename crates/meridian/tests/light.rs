@@ -135,17 +135,15 @@ fn levels_asked(daemon: &Service) -> Vec<f64> {
 }
 
 fn slide(session: &Session, level: f64) {
-    session
-        .session_bus()
-        .connect()
-        .call_method(
-            Some(DAEMON),
-            BRIGHTNESS_PATH,
-            Some("org.hexmoss.meridian.Brightness"),
-            "SetBrightness",
-            &(level,),
-        )
-        .expect("the brightness set");
+    let connection = session.session_bus().connect();
+    zbus::block_on(connection.call_method(
+        Some(DAEMON),
+        BRIGHTNESS_PATH,
+        Some("org.hexmoss.meridian.Brightness"),
+        "SetBrightness",
+        &(level,),
+    ))
+    .expect("the brightness set");
 }
 
 fn keep_wait() {

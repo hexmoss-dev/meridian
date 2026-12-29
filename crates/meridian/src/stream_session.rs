@@ -760,11 +760,11 @@ fn ask_for_lock(address: Option<String>) {
             };
             // `auto` is the caller's own session, which needs no grant to lock.
             let asked = Message::method_call("/org/freedesktop/login1/session/auto", "Lock")
-                .and_then(|call| call.destination("org.freedesktop.login1"))
-                .and_then(|call| call.interface("org.freedesktop.login1.Session"))
-                .and_then(|call| call.with_flags(Flags::NoReplyExpected))
-                .and_then(|call| call.build(&()))
-                .and_then(|call| bus.send(&call));
+                .destination("org.freedesktop.login1")
+                .interface("org.freedesktop.login1.Session")
+                .with_flags(Flags::NO_REPLY_EXPECTED)
+                .build(&())
+                .and_then(|call| zbus::block_on(bus.send(&call)));
             if let Err(error) = asked {
                 tracing::warn!("cannot ask for the lock: {error}");
             }

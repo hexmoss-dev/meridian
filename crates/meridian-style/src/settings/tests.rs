@@ -5,14 +5,14 @@ use crate::Scheme;
 fn the_portal_s_scheme_accent_and_rendering_are_chosen() {
     use std::{collections::HashMap, rc::Rc};
 
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use super::{Portal, Rendering, Session, Source};
 
-    let values = |values: Vec<(&str, Value<'static>)>| -> HashMap<String, OwnedValue> {
+    let values = |values: Vec<(&str, Variant<'static>)>| -> HashMap<String, OwnedVariant> {
         values
             .into_iter()
-            .map(|(key, value)| (key.to_owned(), OwnedValue::try_from(value).unwrap()))
+            .map(|(key, value)| (key.to_owned(), OwnedVariant::try_from(value).unwrap()))
             .collect()
     };
     let appearance = values(vec![
@@ -71,16 +71,16 @@ fn clock_format_reads_panel_portal_interface_fallback_and_local_store() {
         Store,
         groups::{HourFormat, Panel},
     };
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use super::{Cached, Portal, Session, Source};
 
     let make_portal = |pairs: Vec<(&str, &str)>| {
-        let mut reply: HashMap<String, HashMap<String, OwnedValue>> = HashMap::new();
+        let mut reply: HashMap<String, HashMap<String, OwnedVariant>> = HashMap::new();
         for (namespace, format) in pairs {
             reply.entry(namespace.to_owned()).or_default().insert(
                 "clock-format".to_owned(),
-                OwnedValue::try_from(Value::from(format)).unwrap(),
+                OwnedVariant::try_from(Variant::from(format)).unwrap(),
             );
         }
         Session(Source::Portal(Rc::new(Portal::of(reply))))
@@ -445,17 +445,17 @@ fn portal_fallback_caches_while_following_and_invalidates_on_change() {
 fn the_portal_reads_glass_settings() {
     use std::collections::HashMap;
 
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use super::Portal;
 
-    let values = |entries: Vec<(&str, Value<'static>)>| -> HashMap<String, OwnedValue> {
+    let values = |entries: Vec<(&str, Variant<'static>)>| -> HashMap<String, OwnedVariant> {
         entries
             .into_iter()
             .map(|(key, value)| {
                 (
                     key.to_owned(),
-                    OwnedValue::try_from(value).expect("zvariant"),
+                    OwnedVariant::try_from(value).expect("zvariant"),
                 )
             })
             .collect()
@@ -533,7 +533,7 @@ fn non_meridian_portal_uses_standalone_defaults_ignoring_appearance_toml() {
         Store,
         groups::{Appearance, Corners},
     };
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use super::{APPEARANCE, Portal};
 
@@ -546,14 +546,14 @@ fn non_meridian_portal_uses_standalone_defaults_ignoring_appearance_toml() {
         })
         .expect("write appearance");
 
-    let freedesktop: HashMap<String, OwnedValue> = HashMap::from([
+    let freedesktop: HashMap<String, OwnedVariant> = HashMap::from([
         (
             "color-scheme".to_owned(),
-            OwnedValue::try_from(Value::from(1u32)).expect("zvariant"),
+            OwnedVariant::try_from(Variant::from(1u32)).expect("zvariant"),
         ),
         (
             "accent-color".to_owned(),
-            OwnedValue::try_from(Value::from((0.0_f64, 0.5_f64, 1.0_f64))).expect("zvariant"),
+            OwnedVariant::try_from(Variant::from((0.0_f64, 0.5_f64, 1.0_f64))).expect("zvariant"),
         ),
     ]);
     let portal = Portal::of(HashMap::from([(APPEARANCE.to_owned(), freedesktop)]));
@@ -615,7 +615,7 @@ fn meridian_session_uses_appearance_defaults() {
     use std::collections::HashMap;
 
     use meridian_config::Store;
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use super::{MERIDIAN_APPEARANCE, Portal, cached_choices};
 
@@ -626,9 +626,9 @@ fn meridian_session_uses_appearance_defaults() {
     assert!((direct.corner_scale - 1.5).abs() < f32::EPSILON);
     assert!(!direct.simple_corners);
 
-    let meridian: HashMap<String, OwnedValue> = HashMap::from([(
+    let meridian: HashMap<String, OwnedVariant> = HashMap::from([(
         "corners".to_owned(),
-        OwnedValue::try_from(Value::from("large")).expect("zvariant"),
+        OwnedVariant::try_from(Variant::from("large")).expect("zvariant"),
     )]);
     let chosen = Portal::of(HashMap::from([(MERIDIAN_APPEARANCE.to_owned(), meridian)]))
         .choices_with(&store);
@@ -636,9 +636,9 @@ fn meridian_session_uses_appearance_defaults() {
     assert!(!chosen.simple_corners);
     assert!(!chosen.colored_window_buttons);
 
-    let colored_buttons: HashMap<String, OwnedValue> = HashMap::from([(
+    let colored_buttons: HashMap<String, OwnedVariant> = HashMap::from([(
         "colored-window-buttons".to_owned(),
-        OwnedValue::try_from(Value::from(true)).expect("zvariant"),
+        OwnedVariant::try_from(Variant::from(true)).expect("zvariant"),
     )]);
     let chosen_colored = Portal::of(HashMap::from([(
         MERIDIAN_APPEARANCE.to_owned(),
@@ -694,7 +694,7 @@ fn portal_ignores_non_finite_tint_strength_and_text_scale() {
     use std::collections::HashMap;
 
     use meridian_config::Store;
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use super::{
         Cell, INTERFACE, MERIDIAN_GLASS, MERIDIAN_SURFACES, Portal, Rc, RefCell, Session, Source,
@@ -705,26 +705,26 @@ fn portal_ignores_non_finite_tint_strength_and_text_scale() {
     let surfaces = HashMap::from([
         (
             "tint".to_owned(),
-            OwnedValue::try_from(Value::from(true)).expect("zvariant"),
+            OwnedVariant::try_from(Variant::from(true)).expect("zvariant"),
         ),
         (
             "tint-strength".to_owned(),
-            OwnedValue::try_from(Value::from(f64::NAN)).expect("zvariant"),
+            OwnedVariant::try_from(Variant::from(f64::NAN)).expect("zvariant"),
         ),
     ]);
     let glass = HashMap::from([
         (
             "tint".to_owned(),
-            OwnedValue::try_from(Value::from(true)).expect("zvariant"),
+            OwnedVariant::try_from(Variant::from(true)).expect("zvariant"),
         ),
         (
             "tint-strength".to_owned(),
-            OwnedValue::try_from(Value::from(f64::NAN)).expect("zvariant"),
+            OwnedVariant::try_from(Variant::from(f64::NAN)).expect("zvariant"),
         ),
     ]);
     let iface = HashMap::from([(
         "text-scaling-factor".to_owned(),
-        OwnedValue::try_from(Value::from(f64::NAN)).expect("zvariant"),
+        OwnedVariant::try_from(Variant::from(f64::NAN)).expect("zvariant"),
     )]);
     let portal = Portal::of(HashMap::from([
         (MERIDIAN_SURFACES.to_owned(), surfaces),

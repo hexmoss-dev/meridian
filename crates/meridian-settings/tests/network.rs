@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use super::*;
 
@@ -105,11 +105,11 @@ fn path(path: &str) -> OwnedObjectPath {
     OwnedObjectPath::try_from(path.to_owned()).expect("a path")
 }
 
-fn paths(list: &[&str]) -> OwnedValue {
+fn paths(list: &[&str]) -> OwnedVariant {
     value(list.iter().map(|each| path(each)).collect::<Vec<_>>())
 }
 
-fn access_point(name: &str, strength: u8, secured: bool) -> [(&'static str, OwnedValue); 5] {
+fn access_point(name: &str, strength: u8, secured: bool) -> [(&'static str, OwnedVariant); 5] {
     [
         ("Ssid", value(name.as_bytes().to_vec())),
         ("Strength", value(strength)),
@@ -208,7 +208,7 @@ fn network_manager(session: &Session) -> Service {
 }
 
 fn wired(builder: ServiceBuilder) -> ServiceBuilder {
-    let address = |address: &str| HashMap::from([("address", Value::from(address.to_owned()))]);
+    let address = |address: &str| HashMap::from([("address", Variant::from(address.to_owned()))]);
     builder
         .properties(WIRED, ETHERNET_XML, [("Speed", value(1000u32))])
         .properties(
@@ -224,7 +224,7 @@ fn wired(builder: ServiceBuilder) -> ServiceBuilder {
             if call.method != "GetSettings" {
                 return Ok(Reply::empty());
             }
-            let settings: HashMap<&str, HashMap<&str, OwnedValue>> = HashMap::from([(
+            let settings: HashMap<&str, HashMap<&str, OwnedVariant>> = HashMap::from([(
                 "connection",
                 HashMap::from([
                     ("id", value("Wired connection 1")),
@@ -237,7 +237,7 @@ fn wired(builder: ServiceBuilder) -> ServiceBuilder {
 
 fn home(builder: ServiceBuilder) -> ServiceBuilder {
     builder.object(SAVED_HOME, CONNECTION_XML, |call| {
-        let settings: HashMap<&str, HashMap<&str, OwnedValue>> = match call.method.as_str() {
+        let settings: HashMap<&str, HashMap<&str, OwnedVariant>> = match call.method.as_str() {
             "GetSettings" => HashMap::from([
                 (
                     "connection",
@@ -275,7 +275,7 @@ fn work(builder: ServiceBuilder) -> ServiceBuilder {
         if call.method != "GetSettings" {
             return Ok(Reply::empty());
         }
-        let settings: HashMap<&str, HashMap<&str, OwnedValue>> = HashMap::from([(
+        let settings: HashMap<&str, HashMap<&str, OwnedVariant>> = HashMap::from([(
             "connection",
             HashMap::from([("id", value("Work")), ("type", value("wireguard"))]),
         )]);
@@ -283,7 +283,7 @@ fn work(builder: ServiceBuilder) -> ServiceBuilder {
     })
 }
 
-type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
+type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedVariant>>>;
 
 fn clone_objects(objects: &ManagedObjects) -> ManagedObjects {
     objects
@@ -312,13 +312,13 @@ fn bluez(session: &Session) -> Service {
             ("Discoverable", value(false)),
         ]
     };
-    let managed = |interface: &str, properties: Vec<(&str, OwnedValue)>| {
+    let managed = |interface: &str, properties: Vec<(&str, OwnedVariant)>| {
         HashMap::from([(
             interface.to_owned(),
             properties
                 .into_iter()
                 .map(|(name, prop)| (name.to_owned(), prop))
-                .collect::<HashMap<String, OwnedValue>>(),
+                .collect::<HashMap<String, OwnedVariant>>(),
         )])
     };
     let objects: ManagedObjects = HashMap::from([
@@ -477,20 +477,26 @@ fn wait_call(service: &Service, path: &str, method: &str) -> Call {
 }
 
 #[track_caller]
-fn wait_set(service: &Service, path: &str, name: &str, expected: &OwnedValue) {
+fn wait_set(service: &Service, path: &str, name: &str, expected: &OwnedVariant) {
     wait_until(&format!("{name} set to {expected:?}"), || {
         service.calls_to("Set").iter().any(|call| {
             call.path == path
                 && call
-                    .try_args::<(String, OwnedValue)>()
+                    .try_args::<(String, OwnedVariant)>()
                     .is_ok_and(|(prop, val)| prop == name && &val == expected)
         })
     });
 }
 
-fn joined(page: &Page) -> (HashMap<String, HashMap<String, OwnedValue>>, String, String) {
+fn joined(
+    page: &Page,
+) -> (
+    HashMap<String, HashMap<String, OwnedVariant>>,
+    String,
+    String,
+) {
     let (settings, device, point): (
-        HashMap<String, HashMap<String, OwnedValue>>,
+        HashMap<String, HashMap<String, OwnedVariant>>,
         OwnedObjectPath,
         OwnedObjectPath,
     ) = wait_call(&page.network, NM, "AddAndActivateConnection").args();
@@ -518,7 +524,7 @@ fn a_cable_s_connection_kept_from_joining_by_itself() {
     page.settings.session.compositor().settle();
     page.settings
         .click_on(Role::ToggleButton, "Connect Automatically");
-    let settings: HashMap<String, HashMap<String, OwnedValue>> =
+    let settings: HashMap<String, HashMap<String, OwnedVariant>> =
         wait_call(&page.network, SAVED_WIRED, "Update").args();
     assert_eq!(settings["connection"]["autoconnect"], value(false));
 }
@@ -592,7 +598,7 @@ fn wifi_switched_off() {
     let page = open(super::Page::Wifi);
     page.settings.click_on(Role::ToggleButton, "Wi-Fi");
     assert_eq!(
-        wait_call(&page.network, NM, "Set").args::<(String, OwnedValue)>(),
+        wait_call(&page.network, NM, "Set").args::<(String, OwnedVariant)>(),
         ("WirelessEnabled".to_owned(), value(false))
     );
 }
@@ -656,7 +662,7 @@ fn a_known_network_made_metered() {
     let page = open(super::Page::Wifi);
     open_home_details(&page);
     page.settings.click_on(Role::ToggleButton, "Metered");
-    let settings: HashMap<String, HashMap<String, OwnedValue>> =
+    let settings: HashMap<String, HashMap<String, OwnedVariant>> =
         wait_call(&page.network, SAVED_HOME, "Update").args();
     assert_eq!(settings["connection"]["metered"], value(1i32));
     // The rest is written back as it was saved.
@@ -725,7 +731,7 @@ fn paired_headphones_trusted() {
     page.settings
         .click_on(Role::ToggleButton, "Connect Automatically");
     assert_eq!(
-        wait_call(&page.bluetooth, HEADPHONES, "Set").args::<(String, OwnedValue)>(),
+        wait_call(&page.bluetooth, HEADPHONES, "Set").args::<(String, OwnedVariant)>(),
         ("Trusted".to_owned(), value(true))
     );
 }
@@ -775,7 +781,7 @@ fn visible_again_once_bluez_hides_it() {
             .iter()
             .filter(|call| {
                 call.path == ADAPTER
-                    && call.try_args::<(String, OwnedValue)>().ok()
+                    && call.try_args::<(String, OwnedVariant)>().ok()
                         == Some(("Discoverable".to_owned(), value(true)))
             })
             .count()

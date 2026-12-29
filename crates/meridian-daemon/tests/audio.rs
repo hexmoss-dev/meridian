@@ -19,12 +19,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::StreamExt;
 use serde::Serialize;
 use tempfile::TempDir;
 use zbus::{
-    blocking::{Connection, Proxy, connection},
-    object_server::SignalEmitter,
-    zvariant::{DynamicType, OwnedValue},
+    Connection, DynamicType, OwnedVariant, Proxy, connection, object_server::SignalEmitter,
 };
 
 const NAME: &str = "org.hexmoss.meridian.Daemon";
@@ -93,10 +92,8 @@ impl Session {
             fs::create_dir_all(root.join(name)).unwrap();
         }
         let (bus, address) = bus(root, "bus");
-        let connection = connection::Builder::address(address.as_str())
-            .unwrap()
-            .build()
-            .unwrap();
+        let connection =
+            zbus::block_on(connection::Builder::address(address.as_str()).build()).unwrap();
         Self {
             processes: vec![bus],
             bus: connection,
@@ -193,15 +190,14 @@ impl Session {
             .expect("the daemon runs");
         self.processes.push(Killed(child));
         wait_until("the daemon's name", || {
-            self.bus
-                .call_method(
-                    Some("org.freedesktop.DBus"),
-                    "/org/freedesktop/DBus",
-                    Some("org.freedesktop.DBus"),
-                    "NameHasOwner",
-                    &(NAME,),
-                )
-                .is_ok_and(|reply| reply.body().deserialize::<bool>() == Ok(true))
+            zbus::block_on(self.bus.call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "NameHasOwner",
+                &(NAME,),
+            ))
+            .is_ok_and(|reply| reply.body().deserialize::<bool>() == Ok(true))
         });
     }
 
@@ -213,37 +209,35 @@ impl Session {
         session
     }
 
-    fn get<T: TryFrom<OwnedValue>>(&self, property: &str) -> T
+    fn get<T: TryFrom<OwnedVariant>>(&self, property: &str) -> T
     where
         T::Error: std::fmt::Debug,
     {
         self.get_of(PATH, INTERFACE, property)
     }
 
-    fn privacy<T: TryFrom<OwnedValue>>(&self, property: &str) -> T
+    fn privacy<T: TryFrom<OwnedVariant>>(&self, property: &str) -> T
     where
         T::Error: std::fmt::Debug,
     {
         self.get_of(PRIVACY_PATH, PRIVACY, property)
     }
 
-    fn get_of<T: TryFrom<OwnedValue>>(&self, path: &str, interface: &str, property: &str) -> T
+    fn get_of<T: TryFrom<OwnedVariant>>(&self, path: &str, interface: &str, property: &str) -> T
     where
         T::Error: std::fmt::Debug,
     {
-        let value: OwnedValue = self
-            .bus
-            .call_method(
-                Some(NAME),
-                path,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(interface, property),
-            )
-            .unwrap()
-            .body()
-            .deserialize()
-            .unwrap();
+        let value: OwnedVariant = zbus::block_on(self.bus.call_method(
+            Some(NAME),
+            path,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(interface, property),
+        ))
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
         value.try_into().unwrap()
     }
 
@@ -256,8 +250,10 @@ impl Session {
         method: &str,
         arguments: &B,
     ) -> zbus::Result<zbus::Message> {
-        self.bus
-            .call_method(Some(NAME), PATH, Some(INTERFACE), method, arguments)
+        zbus::block_on(
+            self.bus
+                .call_method(Some(NAME), PATH, Some(INTERFACE), method, arguments),
+        )
     }
 
     fn call<B: Serialize + DynamicType>(&self, method: &str, arguments: &B) {
@@ -1233,16 +1229,13 @@ struct LevelWatcher {
 
 impl LevelWatcher {
     fn start(address: &str) -> Self {
-        let connection = connection::Builder::address(address)
-            .unwrap()
-            .build()
-            .unwrap();
-        let proxy = Proxy::new(&connection, NAME, PATH, INTERFACE).unwrap();
-        let signals = proxy.receive_signal("Levels").unwrap();
+        let connection = zbus::block_on(connection::Builder::address(address).build()).unwrap();
+        let proxy = zbus::block_on(Proxy::new(&connection, NAME, PATH, INTERFACE)).unwrap();
+        let mut signals = zbus::block_on(proxy.receive_signal("Levels")).unwrap();
         let heard = Arc::new(Mutex::new((0.0_f64, 0.0_f64)));
         let told = Arc::clone(&heard);
         let thread = thread::spawn(move || {
-            for signal in signals {
+            while let Some(signal) = zbus::block_on(signals.next()) {
                 if let Ok((output, input)) = signal.body().deserialize::<(f64, f64)>() {
                     let mut peaks = told.lock().unwrap();
                     peaks.0 = f64::max(peaks.0, output);
@@ -1264,7 +1257,7 @@ impl LevelWatcher {
 
 impl Drop for LevelWatcher {
     fn drop(&mut self) {
-        let _ = self.connection.clone().close();
+        let _ = zbus::block_on(self.connection.clone().close());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -1292,15 +1285,12 @@ fn the_levels_are_told_while_watched_without_counting_as_recording() {
 #[test]
 fn the_levels_stop_once_whoever_watched_them_goes() {
     let session = Session::with_sound();
-    let watcher = connection::Builder::address(session.address.as_str())
-        .unwrap()
-        .build()
-        .unwrap();
-    watcher
-        .call_method(Some(NAME), PATH, Some(INTERFACE), "WatchLevels", &())
+    let watcher =
+        zbus::block_on(connection::Builder::address(session.address.as_str()).build()).unwrap();
+    zbus::block_on(watcher.call_method(Some(NAME), PATH, Some(INTERFACE), "WatchLevels", &()))
         .unwrap();
     wait_until("the meters", || session.meters() == 2);
-    watcher.close().unwrap();
+    zbus::block_on(watcher.close()).unwrap();
     wait_until("the meters gone", || session.meters() == 0);
 }
 
@@ -1668,30 +1658,28 @@ fn start_mpris_player(
     let status = Arc::new(Mutex::new(initial_status));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let probed = Arc::new(AtomicBool::new(false));
-    let connection = connection::Builder::address(address)
-        .unwrap()
-        .name(name)
-        .unwrap()
-        .serve_at(
-            MPRIS_PATH,
-            MockMprisApp {
-                identity: name.to_owned(),
-                desktop_entry: String::new(),
-            },
-        )
-        .unwrap()
-        .serve_at(
-            MPRIS_PATH,
-            MockMprisPlayer {
-                status,
-                calls: Arc::clone(&calls),
-                probed: Arc::clone(&probed),
-                can_control: true,
-            },
-        )
-        .unwrap()
-        .build()
-        .unwrap();
+    let connection = zbus::block_on(
+        connection::Builder::address(address)
+            .name(name)
+            .serve_at(
+                MPRIS_PATH,
+                MockMprisApp {
+                    identity: name.to_owned(),
+                    desktop_entry: String::new(),
+                },
+            )
+            .serve_at(
+                MPRIS_PATH,
+                MockMprisPlayer {
+                    status,
+                    calls: Arc::clone(&calls),
+                    probed: Arc::clone(&probed),
+                    can_control: true,
+                },
+            )
+            .build(),
+    )
+    .unwrap();
     RunningMprisPlayer {
         calls,
         probed,

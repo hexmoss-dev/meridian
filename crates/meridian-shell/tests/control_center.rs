@@ -20,7 +20,7 @@ use meridian_testing::{
     PLAYER_PATH, PUK, Properties, Reply, Service, ServiceBuilder, Session, SessionBuilder, Song,
     Tailscaled, TouchAction, Window, close_to, value, wait_until,
 };
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
 
@@ -204,7 +204,7 @@ fn path(path: &str) -> OwnedObjectPath {
     OwnedObjectPath::try_from(path).expect("an object path")
 }
 
-fn paths(list: &[&str]) -> OwnedValue {
+fn paths(list: &[&str]) -> OwnedVariant {
     value(list.iter().map(|each| path(each)).collect::<Vec<_>>())
 }
 
@@ -291,7 +291,7 @@ fn daemon(session: &Session, hold_volume: Arc<AtomicBool>) -> Service {
         .start(session.session_bus().address())
 }
 
-fn access_point(ssid: &str, strength: u8, secured: bool) -> [(&'static str, OwnedValue); 5] {
+fn access_point(ssid: &str, strength: u8, secured: bool) -> [(&'static str, OwnedVariant); 5] {
     [
         ("Ssid", value(ssid.as_bytes().to_vec())),
         ("Strength", value(strength)),
@@ -399,13 +399,13 @@ fn network_manager(session: &Session, vpn: bool) -> Service {
     mobile(tunnel(office(builder))).start(session.system_bus().address())
 }
 
-fn settings_value(settings: HashMap<String, HashMap<String, OwnedValue>>) -> OwnedValue {
-    let converted: HashMap<String, HashMap<String, Value<'static>>> = settings
+fn settings_value(settings: HashMap<String, HashMap<String, OwnedVariant>>) -> OwnedVariant {
+    let converted: HashMap<String, HashMap<String, Variant<'static>>> = settings
         .into_iter()
         .map(|(group, entries)| {
             let entries = entries
                 .into_iter()
-                .map(|(key, prop)| (key, Value::from(prop)))
+                .map(|(key, prop)| (key, Variant::from(prop)))
                 .collect();
             (group, entries)
         })
@@ -453,11 +453,11 @@ fn mobile(builder: ServiceBuilder) -> ServiceBuilder {
             [("Settings", settings_value(settings))],
             |call, properties| {
                 if call.method == "Update" {
-                    let updated: HashMap<String, HashMap<String, OwnedValue>> = call.args();
+                    let updated: HashMap<String, HashMap<String, OwnedVariant>> = call.args();
                     properties.set("Settings", settings_value(updated));
                     return Ok(Reply::empty());
                 }
-                let settings: HashMap<String, HashMap<String, OwnedValue>> =
+                let settings: HashMap<String, HashMap<String, OwnedVariant>> =
                     properties.get_as("Settings").expect("its settings");
                 Ok(Reply::with((settings,)))
             },
@@ -531,7 +531,7 @@ fn tunnel(builder: ServiceBuilder) -> ServiceBuilder {
         )
 }
 
-type BluezObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
+type BluezObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedVariant>>>;
 
 fn clone_bluez_objects(objects: &BluezObjects) -> BluezObjects {
     objects
@@ -562,13 +562,13 @@ fn bluez(session: &Session) -> Service {
             ("Icon", value("audio-headphones")),
         ]
     };
-    let managed = |interface: &str, properties: Vec<(&str, OwnedValue)>| {
+    let managed = |interface: &str, properties: Vec<(&str, OwnedVariant)>| {
         HashMap::from([(
             interface.to_owned(),
             properties
                 .into_iter()
                 .map(|(name, prop)| (name.to_owned(), prop))
-                .collect::<HashMap<String, OwnedValue>>(),
+                .collect::<HashMap<String, OwnedVariant>>(),
         )])
     };
     let battery = || [("Percentage", value(80u8))];
@@ -611,7 +611,7 @@ fn player(session: &Session, cover: &std::path::Path) -> Service {
 struct Notifier {
     id: u32,
     heard: Arc<Mutex<Vec<String>>>,
-    connection: zbus::blocking::Connection,
+    connection: zbus::Connection,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -663,6 +663,8 @@ impl Notifier {
         critical: bool,
         ringing: bool,
     ) -> Self {
+        use futures_util::StreamExt as _;
+
         const NAME: &str = "org.freedesktop.Notifications";
         const PATH: &str = "/org/freedesktop/Notifications";
         let heard = Arc::new(Mutex::new(Vec::new()));
@@ -670,43 +672,41 @@ impl Notifier {
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .sender(NAME)
-            .expect("sender")
             .interface(NAME)
-            .expect("interface")
             .path(PATH)
-            .expect("path")
-            .build();
-        let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)
-            .expect("notification signals");
+            .build()
+            .expect("notification signal match rule");
+        let mut signals =
+            zbus::block_on(zbus::MessageStream::for_match_rule(rule, &connection, None))
+                .expect("notification signals");
         let mut hints = HashMap::from([("urgency", value(u8::from(critical) + 1))]);
         if ringing {
             hints.insert("category", value("call.incoming"));
             hints.insert("suppress-sound", value(true));
         }
-        let id: u32 = connection
-            .call_method(
-                Some(NAME),
-                PATH,
-                Some(NAME),
-                "Notify",
-                &(
-                    app,
-                    0u32,
-                    "mail-unread-symbolic",
-                    "Hello",
-                    body,
-                    actions,
-                    hints,
-                    -1i32,
-                ),
-            )
-            .expect("the notification sent")
-            .body()
-            .deserialize()
-            .expect("its id");
+        let id: u32 = zbus::block_on(connection.call_method(
+            Some(NAME),
+            PATH,
+            Some(NAME),
+            "Notify",
+            &(
+                app,
+                0u32,
+                "mail-unread-symbolic",
+                "Hello",
+                body,
+                actions,
+                hints,
+                -1i32,
+            ),
+        ))
+        .expect("the notification sent")
+        .body()
+        .deserialize()
+        .expect("its id");
         let hearing = Arc::clone(&heard);
         let thread = thread::spawn(move || {
-            for message in signals {
+            while let Some(message) = zbus::block_on(signals.next()) {
                 let Ok(signal) = message else { break };
                 if let Some(line) = heard_line(&signal, id) {
                     hearing.lock().expect("what it heard").push(line);
@@ -765,7 +765,7 @@ fn heard_line(signal: &zbus::Message, id: u32) -> Option<String> {
 
 impl Drop for Notifier {
     fn drop(&mut self) {
-        let _ = self.connection.clone().close();
+        let _ = zbus::block_on(self.connection.clone().close());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -774,29 +774,30 @@ impl Drop for Notifier {
 
 struct Overhearer {
     heard: Arc<Mutex<Vec<String>>>,
-    connection: zbus::blocking::Connection,
+    connection: zbus::Connection,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Overhearer {
     fn start(session: &Session, id: u32) -> Self {
+        use futures_util::StreamExt as _;
+
         const NAME: &str = "org.freedesktop.Notifications";
         let heard = Arc::new(Mutex::new(Vec::new()));
         let connection = session.session_bus().connect();
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .sender(NAME)
-            .expect("sender")
             .interface(NAME)
-            .expect("interface")
             .path("/org/freedesktop/Notifications")
-            .expect("path")
-            .build();
-        let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)
-            .expect("notification signals");
+            .build()
+            .expect("notification signal match rule");
+        let mut signals =
+            zbus::block_on(zbus::MessageStream::for_match_rule(rule, &connection, None))
+                .expect("notification signals");
         let hearing = Arc::clone(&heard);
         let thread = thread::spawn(move || {
-            for message in signals {
+            while let Some(message) = zbus::block_on(signals.next()) {
                 let Ok(signal) = message else { break };
                 if let Some(line) = heard_line(&signal, id) {
                     hearing.lock().expect("what it heard").push(line);
@@ -817,7 +818,7 @@ impl Overhearer {
 
 impl Drop for Overhearer {
     fn drop(&mut self) {
-        let _ = self.connection.clone().close();
+        let _ = zbus::block_on(self.connection.clone().close());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -863,28 +864,27 @@ fn boxed(session: &Session, script: &str) -> String {
 
 fn notify_replacing(session: &Session, replaces: u32) -> u32 {
     let connection = session.session_bus().connect();
-    let hints: HashMap<&str, OwnedValue> = HashMap::new();
-    connection
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &(
-                "Tester",
-                replaces,
-                "",
-                "Again",
-                "",
-                Vec::<String>::new(),
-                hints,
-                -1i32,
-            ),
-        )
-        .expect("the notification sent")
-        .body()
-        .deserialize()
-        .expect("its id")
+    let hints: HashMap<&str, OwnedVariant> = HashMap::new();
+    zbus::block_on(connection.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(
+            "Tester",
+            replaces,
+            "",
+            "Again",
+            "",
+            Vec::<String>::new(),
+            hints,
+            -1i32,
+        ),
+    ))
+    .expect("the notification sent")
+    .body()
+    .deserialize()
+    .expect("its id")
 }
 
 // Places on the display the default session's size: the button that opens
@@ -1147,7 +1147,9 @@ impl Center {
                         value(
                             ["power-saver", "balanced", "performance"]
                                 .iter()
-                                .map(|profile| HashMap::from([("Profile", Value::from(*profile))]))
+                                .map(|profile| {
+                                    HashMap::from([("Profile", Variant::from(*profile))])
+                                })
                                 .collect::<Vec<_>>(),
                         ),
                     ),
@@ -1265,7 +1267,7 @@ impl Center {
         self.session.config().get::<groups::Appearance>().style == groups::Style::Dark
     }
 
-    fn audio<T: TryFrom<OwnedValue>>(&self, name: &str) -> Option<T> {
+    fn audio<T: TryFrom<OwnedVariant>>(&self, name: &str) -> Option<T> {
         self.daemon.properties(AUDIO_PATH).get_as(name)
     }
 
@@ -1306,10 +1308,10 @@ fn wait_called(service: &Service, method: &str) -> Call {
 }
 
 #[track_caller]
-fn wait_set(service: &Service, name: &str, expected: &OwnedValue) {
+fn wait_set(service: &Service, name: &str, expected: &OwnedVariant) {
     wait_until(&format!("{name} to be set to {expected:?}"), || {
         service.calls_to("Set").iter().any(|call| {
-            call.try_args::<(String, OwnedValue)>()
+            call.try_args::<(String, OwnedVariant)>()
                 .is_ok_and(|(set, to)| set == name && &to == expected)
         })
     });
@@ -1527,8 +1529,8 @@ const VPN_B_ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/21"
 const VPN_C_ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/22";
 
 struct FakeNmManager {
-    wired: zbus::zvariant::OwnedObjectPath,
-    active: zbus::zvariant::OwnedObjectPath,
+    wired: zbus::OwnedObjectPath,
+    active: zbus::OwnedObjectPath,
     activated_tx: async_channel::Sender<String>,
     deactivated_tx: async_channel::Sender<String>,
     release_rx: async_channel::Receiver<()>,
@@ -1538,12 +1540,12 @@ struct FakeNmManager {
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
 impl FakeNmManager {
     #[zbus(property)]
-    fn devices(&self) -> Vec<zbus::zvariant::OwnedObjectPath> {
+    fn devices(&self) -> Vec<zbus::OwnedObjectPath> {
         vec![self.wired.clone()]
     }
 
     #[zbus(property)]
-    fn active_connections(&self) -> Vec<zbus::zvariant::OwnedObjectPath> {
+    fn active_connections(&self) -> Vec<zbus::OwnedObjectPath> {
         let _ = self.read_tx.try_send(());
         vec![self.active.clone()]
     }
@@ -1574,10 +1576,10 @@ impl FakeNmManager {
 
     async fn activate_connection(
         &self,
-        connection: zbus::zvariant::OwnedObjectPath,
-        device: zbus::zvariant::OwnedObjectPath,
-        specific: zbus::zvariant::OwnedObjectPath,
-    ) -> zbus::zvariant::OwnedObjectPath {
+        connection: zbus::OwnedObjectPath,
+        device: zbus::OwnedObjectPath,
+        specific: zbus::OwnedObjectPath,
+    ) -> zbus::OwnedObjectPath {
         let _ = (device, specific);
         let path = connection.to_string();
         let _ = self.activated_tx.send(path.clone()).await;
@@ -1589,21 +1591,21 @@ impl FakeNmManager {
             VPN_B => VPN_B_ACTIVE,
             _ => VPN_C_ACTIVE,
         };
-        zbus::zvariant::OwnedObjectPath::try_from(active).expect("active path")
+        zbus::OwnedObjectPath::try_from(active).expect("active path")
     }
 
-    async fn deactivate_connection(&self, active: zbus::zvariant::OwnedObjectPath) {
+    async fn deactivate_connection(&self, active: zbus::OwnedObjectPath) {
         let _ = self.deactivated_tx.send(active.to_string()).await;
     }
 }
 
 struct FakeNmSettings {
-    paths: Vec<zbus::zvariant::OwnedObjectPath>,
+    paths: Vec<zbus::OwnedObjectPath>,
 }
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings")]
 impl FakeNmSettings {
-    fn list_connections(&self) -> Vec<zbus::zvariant::OwnedObjectPath> {
+    fn list_connections(&self) -> Vec<zbus::OwnedObjectPath> {
         self.paths.clone()
     }
 }
@@ -1614,26 +1616,24 @@ struct FakeVpnProfile {
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
 impl FakeVpnProfile {
-    fn get_settings(&self) -> HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>> {
+    fn get_settings(&self) -> HashMap<String, HashMap<String, zbus::OwnedVariant>> {
         let mut connection = HashMap::new();
         connection.insert(
             "id".to_owned(),
-            zbus::zvariant::Value::from(self.name.clone())
+            zbus::Variant::from(self.name.clone())
                 .try_into()
                 .expect("id value"),
         );
         connection.insert(
             "type".to_owned(),
-            zbus::zvariant::Value::from("vpn")
-                .try_into()
-                .expect("type value"),
+            zbus::Variant::from("vpn").try_into().expect("type value"),
         );
         HashMap::from([("connection".to_owned(), connection)])
     }
 }
 
 struct FakeWiredDevice {
-    active: zbus::zvariant::OwnedObjectPath,
+    active: zbus::OwnedObjectPath,
 }
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Device")]
@@ -1654,7 +1654,7 @@ impl FakeWiredDevice {
     }
 
     #[zbus(property)]
-    fn active_connection(&self) -> zbus::zvariant::OwnedObjectPath {
+    fn active_connection(&self) -> zbus::OwnedObjectPath {
         self.active.clone()
     }
 
@@ -1693,10 +1693,9 @@ fn start_fake_nm(address: &str) -> FakeNm {
     let (deactivated_tx, deactivated_rx) = async_channel::unbounded();
     let (release_tx, release_rx) = async_channel::unbounded();
     let (read_tx, read_rx) = async_channel::unbounded();
-    let obj = |p: &str| zbus::zvariant::OwnedObjectPath::try_from(p).expect("object path");
+    let obj = |p: &str| zbus::OwnedObjectPath::try_from(p).expect("object path");
     let connection = zbus::block_on(async {
         zbus::connection::Builder::address(address)
-            .expect("system bus address")
             .serve_at(
                 NM,
                 FakeNmManager {
@@ -1708,51 +1707,43 @@ fn start_fake_nm(address: &str) -> FakeNm {
                     read_tx,
                 },
             )
-            .expect("serve manager")
             .serve_at(
                 format!("{NM}/Settings"),
                 FakeNmSettings {
                     paths: vec![obj(VPN_A), obj(VPN_B), obj(VPN_C)],
                 },
             )
-            .expect("serve settings")
             .serve_at(
                 VPN_A,
                 FakeVpnProfile {
                     name: "Alpha".to_owned(),
                 },
             )
-            .expect("serve alpha")
             .serve_at(
                 VPN_B,
                 FakeVpnProfile {
                     name: "Beta".to_owned(),
                 },
             )
-            .expect("serve beta")
             .serve_at(
                 VPN_C,
                 FakeVpnProfile {
                     name: "Gamma".to_owned(),
                 },
             )
-            .expect("serve gamma")
             .serve_at(
                 WIRED,
                 FakeWiredDevice {
                     active: obj(ACTIVE),
                 },
             )
-            .expect("serve wired")
             .serve_at(
                 ACTIVE,
                 FakeActiveWired {
                     id: "Wired".to_owned(),
                 },
             )
-            .expect("serve active")
             .name("org.freedesktop.NetworkManager")
-            .expect("nm name")
             .build()
             .await
             .expect("nm connection")
@@ -1989,7 +1980,7 @@ fn a_sim_not_seen_before_gets_a_connection_to_its_operator_s_access_point() {
     let center = Center::start();
     operators(&center);
     let _modems = ModemManager::start_with_sim(&center.session, "8900000000000000002", "00101");
-    let settings: HashMap<String, HashMap<String, OwnedValue>> =
+    let settings: HashMap<String, HashMap<String, OwnedVariant>> =
         wait_called(center.network(), "AddConnection").args();
     assert_eq!(settings["connection"]["type"], value("gsm"));
     assert_eq!(settings["gsm"]["apn"], value("internet.test"));
@@ -2026,7 +2017,7 @@ fn a_sim_with_a_connection_saved_for_it_gets_no_other() {
 
 const DESKTOP: (i32, i32) = (20, 300);
 
-fn sent<T: serde::de::DeserializeOwned + zbus::zvariant::Type>(
+fn sent<T: serde::de::DeserializeOwned + zbus::Type>(
     modems: &ModemManager,
     method: &str,
 ) -> Vec<T> {
@@ -2163,9 +2154,9 @@ impl Center {
         self.session.config().get()
     }
 
-    fn last_set(service: &Service, name: &str) -> Option<OwnedValue> {
+    fn last_set(service: &Service, name: &str) -> Option<OwnedVariant> {
         (service.calls_to("Set").iter().rev()).find_map(|call| {
-            let (set, to) = call.try_args::<(String, OwnedValue)>().ok()?;
+            let (set, to) = call.try_args::<(String, OwnedVariant)>().ok()?;
             (set == name).then_some(to)
         })
     }
@@ -2238,8 +2229,8 @@ fn a_session_started_in_airplane_mode_has_bluetooth_and_the_modems_off() {
     assert_eq!(Center::last_set(center.network(), "WirelessEnabled"), None);
 }
 
-fn mobile_setting_value(center: &Center, group: &str, key: &str) -> Option<OwnedValue> {
-    let settings: HashMap<String, HashMap<String, OwnedValue>> = center
+fn mobile_setting_value(center: &Center, group: &str, key: &str) -> Option<OwnedVariant> {
+    let settings: HashMap<String, HashMap<String, OwnedVariant>> = center
         .network()
         .properties(MOBILE_SAVED)
         .get_as("Settings")?;
@@ -2301,7 +2292,7 @@ fn the_modem_is_no_link_on_the_network_s_page_once_it_has_a_tile() {
     // above it.
     center.click(choice_under(3, 4));
     let (_, _, point): (
-        HashMap<String, HashMap<String, OwnedValue>>,
+        HashMap<String, HashMap<String, OwnedVariant>>,
         OwnedObjectPath,
         OwnedObjectPath,
     ) = wait_called(center.network(), "AddAndActivateConnection").args();
@@ -2970,7 +2961,7 @@ fn an_open_network_is_joined_from_the_list() {
     center.click(choice_under(3, 4));
     let join = wait_called(center.network(), "AddAndActivateConnection");
     let (settings, _, point): (
-        HashMap<String, HashMap<String, OwnedValue>>,
+        HashMap<String, HashMap<String, OwnedVariant>>,
         OwnedObjectPath,
         OwnedObjectPath,
     ) = join.args();
@@ -2996,7 +2987,7 @@ fn a_secured_network_asks_for_its_password() {
     compositor.tap("Return");
     let join = wait_called(center.network(), "AddAndActivateConnection");
     let (settings, _, point): (
-        HashMap<String, HashMap<String, OwnedValue>>,
+        HashMap<String, HashMap<String, OwnedVariant>>,
         OwnedObjectPath,
         OwnedObjectPath,
     ) = join.args();
@@ -3032,7 +3023,7 @@ fn a_wpa3_sae_network_is_joined_with_sae_key_mgmt() {
     compositor.tap("Return");
     let join = wait_called(center.network(), "AddAndActivateConnection");
     let (settings, _, point): (
-        HashMap<String, HashMap<String, OwnedValue>>,
+        HashMap<String, HashMap<String, OwnedVariant>>,
         OwnedObjectPath,
         OwnedObjectPath,
     ) = join.args();
@@ -3044,33 +3035,26 @@ fn a_wpa3_sae_network_is_joined_with_sae_key_mgmt() {
 
 fn ask_agent<B>(
     center: &Center,
-    connection: &zbus::blocking::Connection,
+    connection: &zbus::Connection,
     method: &str,
     body: B,
 ) -> thread::JoinHandle<zbus::Result<zbus::Message>>
 where
-    B: serde::Serialize + zbus::zvariant::DynamicType + Send + 'static,
+    B: serde::Serialize + zbus::DynamicType + Send + 'static,
 {
     let default = wait_called(center.bluez(), "RequestDefaultAgent");
     let agent: OwnedObjectPath = default.args();
     let shell = default.sender.expect("the shell's name");
     let (connection, method) = (connection.clone(), method.to_owned());
     thread::spawn(move || {
-        connection.call_method(
+        zbus::block_on(connection.call_method(
             Some(shell.as_str()),
             agent.as_str(),
             Some("org.bluez.Agent1"),
             method.as_str(),
             &body,
-        )
+        ))
     })
-}
-
-fn remote_error(error: &zbus::Error) -> Option<&str> {
-    match error {
-        zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
-        _ => None,
-    }
 }
 
 fn wait_asked(center: &Center, before: [u8; 3]) {
@@ -3129,7 +3113,10 @@ fn a_passkey_to_compare_left_refuses_the_pairing() {
     wait_asked(&center, before);
     center.key("Escape");
     let refused = asked.join().expect("agent thread").expect_err("refused");
-    assert_eq!(remote_error(&refused), Some("org.bluez.Error.Rejected"));
+    assert_eq!(
+        meridian_loop::bus::error_name(&refused).as_deref(),
+        Some("org.bluez.Error.Rejected")
+    );
 }
 
 #[test]
@@ -3146,7 +3133,7 @@ fn only_bluez_asks_the_pairing_agent() {
     .expect("agent thread")
     .expect_err("refused");
     assert_eq!(
-        remote_error(&refused),
+        meridian_loop::bus::error_name(&refused).as_deref(),
         Some("org.freedesktop.DBus.Error.AccessDenied")
     );
 }
@@ -3157,14 +3144,14 @@ struct SlowAgentManager {
 
 #[zbus::interface(name = "org.bluez.AgentManager1")]
 impl SlowAgentManager {
-    fn register_agent(&self, agent: zbus::zvariant::OwnedObjectPath, capability: &str) {
+    fn register_agent(&self, agent: zbus::OwnedObjectPath, capability: &str) {
         let _ = (self.registered.is_closed(), agent, capability);
     }
 
     async fn request_default_agent(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
-        agent: zbus::zvariant::OwnedObjectPath,
+        agent: zbus::OwnedObjectPath,
     ) {
         let sender = header.sender().expect("agent sender").as_str().to_owned();
         let _ = self.registered.send((sender, agent.to_string())).await;
@@ -3186,7 +3173,7 @@ impl SlowDevice {
     }
 }
 
-fn call_agent_with_timeout<B: serde::Serialize + zbus::zvariant::DynamicType + Send + 'static>(
+fn call_agent_with_timeout<B: serde::Serialize + zbus::DynamicType + Send + 'static>(
     bluez: zbus::Connection,
     shell: String,
     agent: String,
@@ -3206,11 +3193,10 @@ fn call_agent_with_timeout<B: serde::Serialize + zbus::zvariant::DynamicType + S
             match futures_util::future::select(std::pin::pin!(call), std::pin::pin!(timeout)).await
             {
                 futures_util::future::Either::Left((Ok(reply), _)) => Ok(reply),
-                futures_util::future::Either::Left((
-                    Err(zbus::Error::MethodError(name, ..)),
-                    _,
-                )) => Err(name.as_str().to_owned()),
-                futures_util::future::Either::Left((Err(error), _)) => Err(error.to_string()),
+                futures_util::future::Either::Left((Err(error), _)) => {
+                    Err(meridian_loop::bus::error_name(&error)
+                        .map_or_else(|| error.to_string(), |name| name.as_str().to_owned()))
+                }
                 futures_util::future::Either::Right(_) => Err("timeout".to_owned()),
             }
         })
@@ -3241,9 +3227,7 @@ struct SlowBluez {
 }
 
 impl SlowBluez {
-    fn cancel_while_resolving_alias<
-        B: serde::Serialize + zbus::zvariant::DynamicType + Send + 'static,
-    >(
+    fn cancel_while_resolving_alias<B: serde::Serialize + zbus::DynamicType + Send + 'static>(
         &self,
         center: &Center,
         method: &'static str,
@@ -3290,9 +3274,7 @@ fn canceling_pairing_while_resolving_device_name_shows_no_stale_prompt() {
     let (release_tx, release_rx) = async_channel::unbounded();
     let connection = zbus::block_on(async {
         zbus::connection::Builder::address(center.session.system_bus().address())
-            .expect("system bus address")
             .serve_at("/org/bluez", SlowAgentManager { registered: reg_tx })
-            .expect("serve agent manager")
             .serve_at(
                 HEADPHONES,
                 SlowDevice {
@@ -3300,15 +3282,13 @@ fn canceling_pairing_while_resolving_device_name_shows_no_stale_prompt() {
                     release: release_rx,
                 },
             )
-            .expect("serve device")
             .name("org.bluez")
-            .expect("org.bluez name")
             .build()
             .await
             .expect("bluez connection")
     });
     let (shell, agent) = recv_within(&reg_rx, "Bluetooth agent registration");
-    let device = zbus::zvariant::OwnedObjectPath::try_from(HEADPHONES).expect("device path");
+    let device = zbus::OwnedObjectPath::try_from(HEADPHONES).expect("device path");
     let bluez = SlowBluez {
         connection,
         shell,
@@ -4376,22 +4356,19 @@ fn displays_at_the_same_brightness_share_a_slider() {
 fn a_brightness_set_elsewhere_shows_on_the_osd() {
     let center = Center::start();
     assert!(!center.shows(OSD, MENU_COLOR));
-    center
-        .session
-        .session_bus()
-        .connect()
-        .call_method(
-            Some("org.hexmoss.meridian.Shell"),
-            "/org/hexmoss/meridian/Shell",
-            Some("org.gtk.Actions"),
-            "Activate",
-            &(
-                "brightness-osd",
-                vec![value(0.3_f64)],
-                HashMap::<String, OwnedValue>::new(),
-            ),
-        )
-        .expect("the action run");
+    let connection = center.session.session_bus().connect();
+    zbus::block_on(connection.call_method(
+        Some("org.hexmoss.meridian.Shell"),
+        "/org/hexmoss/meridian/Shell",
+        Some("org.gtk.Actions"),
+        "Activate",
+        &(
+            "brightness-osd",
+            vec![value(0.3_f64)],
+            HashMap::<String, OwnedVariant>::new(),
+        ),
+    ))
+    .expect("the action run");
     wait_until("the level to show", || center.shows(OSD, MENU_COLOR));
 }
 
@@ -4443,26 +4420,25 @@ fn the_oldest_goes_once_a_hundred_newer_are_listed() {
     let center = Center::start();
     let oldest = Notifier::send(&center.session, false);
     let connection = center.session.session_bus().connect();
-    let hints: HashMap<&str, OwnedValue> = HashMap::new();
+    let hints: HashMap<&str, OwnedVariant> = HashMap::new();
     for count in 0..100 {
-        connection
-            .call_method(
-                Some("org.freedesktop.Notifications"),
-                "/org/freedesktop/Notifications",
-                Some("org.freedesktop.Notifications"),
-                "Notify",
-                &(
-                    "Chat",
-                    0u32,
-                    "",
-                    format!("Message {count}"),
-                    "",
-                    Vec::<String>::new(),
-                    &hints,
-                    -1i32,
-                ),
-            )
-            .expect("a notification sent");
+        zbus::block_on(connection.call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "Notify",
+            &(
+                "Chat",
+                0u32,
+                "",
+                format!("Message {count}"),
+                "",
+                Vec::<String>::new(),
+                &hints,
+                -1i32,
+            ),
+        ))
+        .expect("a notification sent");
     }
     oldest.wait_heard("Closed 1");
 }
@@ -4713,18 +4689,15 @@ fn a_ringing_call_buzzes_on_until_it_is_answered() {
     wait_felt(&center, &mut felt, |felt| felt.len() > 3);
     assert!(felt.iter().all(|feel| feel == "urgent"), "{felt:?}");
     // Answered, the calling app takes its notification away.
-    center
-        .session
-        .session_bus()
-        .connect()
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "CloseNotification",
-            &(notifier.id,),
-        )
-        .expect("the notification closed");
+    let connection = center.session.session_bus().connect();
+    zbus::block_on(connection.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "CloseNotification",
+        &(notifier.id,),
+    ))
+    .expect("the notification closed");
     notifier.wait_heard("Closed 3");
     let _ = center.session.compositor().felt();
     thread::sleep(Duration::from_millis(3500));
@@ -5437,18 +5410,17 @@ fn the_lock_screen_is_told_how_many_wait_from_the_apps_it_may_show() {
     });
     let connection = center.session.session_bus().connect();
     let waiting = || -> Vec<(String, u32)> {
-        let apps: Vec<(String, String, u32)> = connection
-            .call_method(
-                Some("org.freedesktop.Notifications"),
-                "/org/freedesktop/Notifications",
-                Some("org.hexmoss.meridian.Notifications"),
-                "LockScreen",
-                &(),
-            )
-            .expect("the lock screen told")
-            .body()
-            .deserialize()
-            .expect("apps and counts");
+        let apps: Vec<(String, String, u32)> = zbus::block_on(connection.call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.hexmoss.meridian.Notifications"),
+            "LockScreen",
+            &(),
+        ))
+        .expect("the lock screen told")
+        .body()
+        .deserialize()
+        .expect("apps and counts");
         apps.into_iter()
             .map(|(app, _, count)| (app, count))
             .collect()
@@ -5466,25 +5438,25 @@ fn the_lock_screen_is_told_how_many_wait_from_the_apps_it_may_show() {
 
 #[test]
 fn the_lock_screen_is_signaled_when_notifications_change() {
+    use futures_util::StreamExt as _;
+
     let center = Center::start();
     let connection = center.session.session_bus().connect();
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender("org.freedesktop.Notifications")
-        .expect("sender")
         .interface("org.hexmoss.meridian.Notifications")
-        .expect("interface")
         .path("/org/freedesktop/Notifications")
-        .expect("path")
         .member("Changed")
-        .expect("member")
-        .build();
-    let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)
+        .build()
+        .expect("lock screen match rule");
+    let mut signals = zbus::block_on(zbus::MessageStream::for_match_rule(rule, &connection, None))
         .expect("lock screen signals");
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = Arc::clone(&count);
     let _watcher = thread::spawn(move || {
-        for message in signals.flatten() {
+        while let Some(message) = zbus::block_on(signals.next()) {
+            let Ok(message) = message else { break };
             if message
                 .header()
                 .member()
@@ -5799,12 +5771,12 @@ impl Center {
     }
 
     fn next_song_cover_at(&self, url: Option<&str>) {
-        let mut metadata: HashMap<&str, Value<'_>> = HashMap::from([
-            ("xesam:title", Value::from("Another Song")),
-            ("xesam:artist", Value::from(vec!["Someone Else"])),
+        let mut metadata: HashMap<&str, Variant<'_>> = HashMap::from([
+            ("xesam:title", Variant::from("Another Song")),
+            ("xesam:artist", Variant::from(vec!["Someone Else"])),
         ]);
         if let Some(url) = url {
-            metadata.insert("mpris:artUrl", Value::from(url));
+            metadata.insert("mpris:artUrl", Variant::from(url));
         }
         self.player_properties().set("Metadata", value(metadata));
     }
@@ -6684,19 +6656,19 @@ fn settings_connects_to_a_pc_through_the_shell() {
     let center = Center::start();
     let (started, _) = pair_with_desk(&center.session);
     let bus = center.session.session_bus();
-    bus.connect()
-        .call_method(
-            Some("org.hexmoss.meridian.Shell"),
-            "/org/hexmoss/meridian/Shell",
-            Some("org.gtk.Actions"),
-            "Activate",
-            &(
-                "stream-connect",
-                vec![value("ab12")],
-                HashMap::<String, OwnedValue>::new(),
-            ),
-        )
-        .expect("the shell takes the action");
+    let connection = bus.connect();
+    zbus::block_on(connection.call_method(
+        Some("org.hexmoss.meridian.Shell"),
+        "/org/hexmoss/meridian/Shell",
+        Some("org.gtk.Actions"),
+        "Activate",
+        &(
+            "stream-connect",
+            vec![value("ab12")],
+            HashMap::<String, OwnedVariant>::new(),
+        ),
+    ))
+    .expect("the shell takes the action");
     wait_until("the stream started", || {
         read(&started).ends_with("desk.lan\n")
     });
@@ -6795,50 +6767,48 @@ bus.close_sync(None)
     assert!(posted.success());
     let connection = center.session.session_bus().connect();
     wait_until("the notification listed", || {
-        connection
-            .call_method(
-                Some("org.freedesktop.Notifications"),
-                "/org/freedesktop/Notifications",
-                Some("org.hexmoss.meridian.Notifications"),
-                "LockScreen",
-                &(),
-            )
-            .ok()
-            .and_then(|reply| {
-                reply
-                    .body()
-                    .deserialize::<Vec<(String, String, u32)>>()
-                    .ok()
-            })
-            .is_some_and(|apps| {
-                apps.iter()
-                    .any(|(app, _, count)| app == "Gone" && *count == 1)
-            })
+        zbus::block_on(connection.call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.hexmoss.meridian.Notifications"),
+            "LockScreen",
+            &(),
+        ))
+        .ok()
+        .and_then(|reply| {
+            reply
+                .body()
+                .deserialize::<Vec<(String, String, u32)>>()
+                .ok()
+        })
+        .is_some_and(|apps| {
+            apps.iter()
+                .any(|(app, _, count)| app == "Gone" && *count == 1)
+        })
     });
 }
 
 fn notify_with_hints(session: &Session, hints: &[(&str, &str)]) {
     let connection = session.session_bus().connect();
-    let hints: HashMap<&str, OwnedValue> =
+    let hints: HashMap<&str, OwnedVariant> =
         hints.iter().map(|&(key, val)| (key, value(val))).collect();
-    connection
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &(
-                "Tester",
-                0u32,
-                "",
-                "Alert",
-                "",
-                Vec::<String>::new(),
-                hints,
-                -1i32,
-            ),
-        )
-        .expect("the notification sent");
+    zbus::block_on(connection.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(
+            "Tester",
+            0u32,
+            "",
+            "Alert",
+            "",
+            Vec::<String>::new(),
+            hints,
+            -1i32,
+        ),
+    ))
+    .expect("the notification sent");
 }
 
 fn daemon_sound_args(daemon: &Service, method: &str) -> Vec<String> {
@@ -6906,31 +6876,30 @@ fn notify_call(session: &Session, replaces: u32, ringing: bool) -> u32 {
     if ringing {
         hints.insert("category", value("call.incoming"));
     }
-    connection
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &(
-                "Phone",
-                replaces,
-                "",
-                if ringing {
-                    "Incoming call"
-                } else {
-                    "Missed call"
-                },
-                "",
-                Vec::<String>::new(),
-                hints,
-                -1i32,
-            ),
-        )
-        .expect("the call notification sent")
-        .body()
-        .deserialize()
-        .expect("its id")
+    zbus::block_on(connection.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(
+            "Phone",
+            replaces,
+            "",
+            if ringing {
+                "Incoming call"
+            } else {
+                "Missed call"
+            },
+            "",
+            Vec::<String>::new(),
+            hints,
+            -1i32,
+        ),
+    ))
+    .expect("the call notification sent")
+    .body()
+    .deserialize()
+    .expect("its id")
 }
 
 #[test]
@@ -6987,41 +6956,38 @@ fn notify_with_image(session: &Session) -> u32 {
         ("image-data", value(image)),
         ("suppress-sound", value(true)),
     ]);
-    connection
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &(
-                "Photos",
-                0u32,
-                "",
-                "Album",
-                "Ready",
-                Vec::<String>::new(),
-                hints,
-                -1i32,
-            ),
-        )
-        .expect("notification with image sent")
-        .body()
-        .deserialize()
-        .expect("its id")
+    zbus::block_on(connection.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(
+            "Photos",
+            0u32,
+            "",
+            "Album",
+            "Ready",
+            Vec::<String>::new(),
+            hints,
+            -1i32,
+        ),
+    ))
+    .expect("notification with image sent")
+    .body()
+    .deserialize()
+    .expect("its id")
 }
 
 fn close_notification(session: &Session, id: u32) {
-    session
-        .session_bus()
-        .connect()
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "CloseNotification",
-            &(id,),
-        )
-        .expect("notification closed");
+    let connection = session.session_bus().connect();
+    zbus::block_on(connection.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "CloseNotification",
+        &(id,),
+    ))
+    .expect("notification closed");
 }
 
 #[test]

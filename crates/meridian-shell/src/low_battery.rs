@@ -13,7 +13,7 @@ use std::{
 
 use meridian_config::groups;
 
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use crate::{config, control_center::bus, notify};
 
@@ -190,9 +190,9 @@ impl LowBattery {
                 1u8,
             )
         };
-        let hints: HashMap<&str, Value<'_>> = HashMap::from([
-            ("urgency", Value::from(urgency)),
-            ("sound-name", Value::from(sound)),
+        let hints: HashMap<&str, Variant<'_>> = HashMap::from([
+            ("urgency", Variant::from(urgency)),
+            ("sound-name", Variant::from(sound)),
         ]);
         let replaces = self.warning.shown.get();
         self.post_warning(

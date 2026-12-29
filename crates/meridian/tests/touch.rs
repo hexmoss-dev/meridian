@@ -2,7 +2,7 @@ use crate::support;
 use std::{collections::HashMap, time::Duration};
 
 use meridian_testing::{Reply, value};
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use meridian::{
     Config,
@@ -642,7 +642,7 @@ impl WithShell {
             .calls_to("Activate")
             .iter()
             .map(|call| {
-                let (action, _, _): (String, Vec<OwnedValue>, HashMap<String, OwnedValue>) =
+                let (action, _, _): (String, Vec<OwnedVariant>, HashMap<String, OwnedVariant>) =
                     call.args();
                 action
             })
@@ -657,8 +657,8 @@ impl WithShell {
             .find_map(|call| {
                 let (action, parameters, _): (
                     String,
-                    Vec<OwnedValue>,
-                    HashMap<String, OwnedValue>,
+                    Vec<OwnedVariant>,
+                    HashMap<String, OwnedVariant>,
                 ) = call.try_args().ok()?;
                 (action == told).then(|| parameters.first()?.downcast_ref::<f64>().ok())?
             })

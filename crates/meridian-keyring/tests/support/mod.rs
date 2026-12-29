@@ -22,10 +22,7 @@ use std::{
 
 use meridian_keyring::{control, exchange::Exchange};
 use meridian_testing::{Bus, Client, Reply, Service, value, wait_until};
-use zbus::{
-    blocking::Connection,
-    zvariant::{OwnedObjectPath, OwnedValue, Value},
-};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
 pub const NAME: &str = "org.freedesktop.secrets";
 pub const ROOT: &str = "/org/freedesktop/secrets";
@@ -168,17 +165,17 @@ impl Home {
     }
 }
 
-pub fn call<B: serde::Serialize + zbus::zvariant::DynamicType>(
+pub fn call<B: serde::Serialize + zbus::DynamicType>(
     connection: &Connection,
     path: &str,
     interface: &str,
     method: &str,
     arguments: &B,
 ) -> zbus::Result<zbus::Message> {
-    connection.call_method(Some(NAME), path, Some(interface), method, arguments)
+    zbus::block_on(connection.call_method(Some(NAME), path, Some(interface), method, arguments))
 }
 
-pub fn property(connection: &Connection, path: &str, interface: &str, name: &str) -> OwnedValue {
+pub fn property(connection: &Connection, path: &str, interface: &str, name: &str) -> OwnedVariant {
     call(
         connection,
         path,
@@ -193,10 +190,7 @@ pub fn property(connection: &Connection, path: &str, interface: &str, name: &str
 }
 
 pub fn error_name(error: &zbus::Error) -> Option<String> {
-    match error {
-        zbus::Error::MethodError(name, _, _) => Some(name.as_str().to_owned()),
-        _ => None,
-    }
+    meridian_loop::bus::error_name(error).map(|name| name.as_str().to_owned())
 }
 
 pub fn object(path: &str) -> OwnedObjectPath {
@@ -210,10 +204,10 @@ pub fn plain_session(connection: &Connection) -> String {
         ROOT,
         SERVICE,
         "OpenSession",
-        &("plain", Value::from("")),
+        &("plain", Variant::from("")),
     )
     .unwrap();
-    let (_, path): (OwnedValue, OwnedObjectPath) = reply.body().deserialize().unwrap();
+    let (_, path): (OwnedVariant, OwnedObjectPath) = reply.body().deserialize().unwrap();
     path.as_str().to_owned()
 }
 
@@ -284,7 +278,7 @@ pub const PROMPTER: &str = r#"<node><interface name="org.gnome.keyring.internal.
 </interface></node>"#;
 pub const CALLBACK: &str = "org.gnome.keyring.internal.Prompter.Callback";
 
-pub type Prompted = HashMap<String, OwnedValue>;
+pub type Prompted = HashMap<String, OwnedVariant>;
 
 /// The user, as a prompter answering from a script: a reply and the
 /// password typed, for each prompt in turn, "no" once it runs out. "keep"
@@ -379,29 +373,29 @@ impl User {
                     let connection = calling.get().unwrap();
                     match &reply {
                         Some((reply, text)) => {
-                            let mut properties = HashMap::<&str, OwnedValue>::new();
+                            let mut properties = HashMap::<&str, OwnedVariant>::new();
                             let reply = if reply == "keep" {
                                 properties.insert("choice-chosen", value(true));
                                 "yes"
                             } else {
                                 reply.as_str()
                             };
-                            let _ = connection.call_method(
+                            let _ = zbus::block_on(connection.call_method(
                                 Some(sender.as_str()),
                                 path.as_str(),
                                 Some(CALLBACK),
                                 "PromptReady",
                                 &(reply, properties, text.as_str()),
-                            );
+                            ));
                         }
                         None => {
-                            let _ = connection.call_method(
+                            let _ = zbus::block_on(connection.call_method(
                                 Some(sender.as_str()),
                                 path.as_str(),
                                 Some(CALLBACK),
                                 "PromptDone",
                                 &(),
-                            );
+                            ));
                         }
                     }
                 });

@@ -13,7 +13,7 @@ use std::{
 };
 
 use meridian_toolkit::{Display, Pixels};
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use crate::{
     options,

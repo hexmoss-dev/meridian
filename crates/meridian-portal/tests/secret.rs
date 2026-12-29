@@ -16,10 +16,7 @@ use std::{
 
 use meridian_testing::{Answer, Reply, Service, value};
 use support::{BACKEND, OBJECT, Portal, Props, get, object_path as path};
-use zbus::{
-    blocking::Connection,
-    zvariant::{OwnedFd, OwnedObjectPath},
-};
+use zbus::{Connection, OwnedFd, OwnedObjectPath};
 
 type SecretBlob = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 type CreateItemArgs = (Props, SecretBlob, bool);
@@ -135,7 +132,7 @@ fn retrieve(portal: &Portal, app_id: &str) -> (u32, Vec<u8>) {
 
 fn retrieve_on(connection: &Connection, token: &str, app_id: &str) -> (u32, Vec<u8>) {
     let (read, write) = rustix::pipe::pipe().unwrap();
-    let reply = connection.call_method(
+    let reply = zbus::block_on(connection.call_method(
         Some(BACKEND),
         OBJECT,
         Some("org.freedesktop.impl.portal.Secret"),
@@ -148,7 +145,7 @@ fn retrieve_on(connection: &Connection, token: &str, app_id: &str) -> (u32, Vec<
             OwnedFd::from(write),
             Props::new(),
         ),
-    );
+    ));
     let (response, _): (u32, Props) = reply.unwrap().body().deserialize().unwrap();
     let mut secret = Vec::new();
     std::fs::File::from(read).read_to_end(&mut secret).unwrap();

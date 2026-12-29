@@ -11,7 +11,7 @@ use std::{
 
 use futures_util::{StreamExt as _, stream};
 use meridian_loop::bus;
-use zbus::zvariant::{self, ObjectPath, OwnedObjectPath, OwnedValue};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant};
 
 use crate::{
     options,
@@ -158,7 +158,7 @@ impl State {
             String,
             String,
             u32,
-            HashMap<String, OwnedValue>,
+            HashMap<String, OwnedVariant>,
         );
         let (handle, app_id, _window, flags, opts) = match call.args::<Args>() {
             Ok(args) => args,
@@ -490,7 +490,7 @@ async fn inhibit_logind_sleep(who: &str, reason: &str) -> Option<OwnedFd> {
         .await
         .inspect_err(|error| tracing::warn!("logind refused sleep inhibition: {error}"))
         .ok()?;
-    let fd: zvariant::OwnedFd = reply
+    let fd: zbus::OwnedFd = reply
         .body()
         .deserialize()
         .inspect_err(|error| tracing::warn!("unexpected logind Inhibit reply: {error}"))

@@ -12,10 +12,7 @@ use std::{
 use futures_util::{Stream, StreamExt, lock::Mutex as AsyncMutex};
 use meridian_loop::bus;
 use serde::{Serialize, de::DeserializeOwned};
-use zbus::{
-    Connection, Message,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type},
-};
+use zbus::{Connection, DynamicType, Message, OwnedObjectPath, OwnedVariant, Type};
 
 const SERVICE: &str = "net.reactivated.Fprint";
 const MANAGER_PATH: &str = "/net/reactivated/Fprint/Manager";
@@ -287,7 +284,7 @@ async fn verify(bus: &Connection, device: &str) -> zbus::Result<()> {
 }
 
 async fn scan_type(bus: &Connection, device: &str) -> Scan {
-    let asked: zbus::Result<OwnedValue> =
+    let asked: zbus::Result<OwnedVariant> =
         call(bus, device, bus::PROPERTIES, "Get", &(DEVICE, "scan-type")).await;
     match asked.ok().and_then(|kind| String::try_from(kind).ok()) {
         Some(kind) if kind == "swipe" => Scan::Swipe,

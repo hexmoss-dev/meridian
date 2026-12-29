@@ -360,14 +360,14 @@ fn remove_internal_volume_with_siblings_returns_unmounted_without_eject() {
                 crate::BLOCK_IFACE.to_owned(),
                 HashMap::from([(
                     "Drive".to_owned(),
-                    OwnedValue::try_from(Value::from(drive)).unwrap(),
+                    OwnedVariant::try_from(Variant::from(drive)).unwrap(),
                 )]),
             ),
             (
                 FILESYSTEM_IFACE.to_owned(),
                 HashMap::from([(
                     "MountPoints".to_owned(),
-                    OwnedValue::try_from(Value::from(vec![b"/\0".to_vec()])).unwrap(),
+                    OwnedVariant::try_from(Variant::from(vec![b"/\0".to_vec()])).unwrap(),
                 )]),
             ),
         ]),
@@ -384,9 +384,7 @@ fn remove_and_lock_succeed_when_unmount_returns_not_mounted() {
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (_server, client) = zbus::block_on(async {
         let server = zbus::connection::Builder::address(bus.address.as_str())
-            .unwrap()
             .name(UDISKS_SERVICE)
-            .unwrap()
             .serve_at(
                 "/org/freedesktop/UDisks2/block_devices/dm_0",
                 FakeFs {
@@ -396,7 +394,6 @@ fn remove_and_lock_succeed_when_unmount_returns_not_mounted() {
                     mount_behavior: FakeMountBehavior::Succeed("/run/media/alice/Vault".to_owned()),
                 },
             )
-            .unwrap()
             .serve_at(
                 "/org/freedesktop/UDisks2/block_devices/sdb1",
                 FakeEncrypted {
@@ -408,19 +405,16 @@ fn remove_and_lock_succeed_when_unmount_returns_not_mounted() {
                     },
                 },
             )
-            .unwrap()
             .serve_at(
                 "/org/freedesktop/UDisks2/drives/usb",
                 FakeDrive {
                     log: std::sync::Arc::clone(&log),
                 },
             )
-            .unwrap()
             .build()
             .await
             .unwrap();
         let client = zbus::connection::Builder::address(bus.address.as_str())
-            .unwrap()
             .build()
             .await
             .unwrap();
