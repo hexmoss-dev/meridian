@@ -10,7 +10,7 @@ use crate::{
 use super::{
     ANIMATE, CHILDREN, DESTROY, GLASS, GLASS_AT_EDGE_BITS, GLASS_BEHIND_WINDOW_BIT,
     GLASS_KNOWN_FLAGS, GLASS_PANE, GROUP, ICON, IMAGE, Malformed, PATH, RECTANGLE, RIM, ROOT,
-    SHADOW, SIZE, SPINNER, SYNTHESIZED_TEXT, TEXT, bounds,
+    SHADOW, SIZE, SPINNER, SYNTHESIZED_TEXT, TEXT, TINTED_IMAGE, bounds,
 };
 
 /// The edits in a commit's bytes, one at a time, ending at the first that
@@ -243,7 +243,11 @@ impl Reader<'_, '_> {
             },
             IMAGE => Edit::Node {
                 id: self.id()?,
-                node: NodeData::Image(self.image()?),
+                node: NodeData::Image(self.image(false)?),
+            },
+            TINTED_IMAGE => Edit::Node {
+                id: self.id()?,
+                node: NodeData::Image(self.image(true)?),
             },
             PATH => Edit::Node {
                 id: self.id()?,
@@ -295,7 +299,7 @@ impl Reader<'_, '_> {
         })
     }
 
-    fn image(&mut self) -> Read<Image> {
+    fn image(&mut self, tinted: bool) -> Read<Image> {
         Ok(Image {
             rect: self.rect()?,
             image: ImageId(self.u32()?),
@@ -307,6 +311,7 @@ impl Reader<'_, '_> {
             radii: self.radii()?,
             blocks: self.blocks()?,
             transform: Transform::from_wire(self.u8()?).ok_or("no transform has this byte")?,
+            tint: if tinted { Some(self.color()?) } else { None },
         })
     }
 

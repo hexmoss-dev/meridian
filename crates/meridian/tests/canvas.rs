@@ -325,6 +325,7 @@ fn an_image_is_stretched_over_its_rectangle() {
                 radii: [0.0; 4],
                 blocks: 0,
                 transform: meridian_canvas::Transform::Normal,
+                tint: None,
             }),
         },
         Edit::Root(Some(id(1))),
@@ -352,6 +353,7 @@ fn an_image_in_blocks_shows_each_the_mean_of_its_pixels_from_the_source_s_corner
             radii: [0.0; 4],
             blocks: 2,
             transform: meridian_canvas::Transform::Normal,
+            tint: None,
         }),
     };
     painted.edit(&[
@@ -418,6 +420,7 @@ fn an_output_pictured_is_an_image_drawn_as_any() {
                 radii: [0.0; 4],
                 blocks: 0,
                 transform: meridian_canvas::Transform::Normal,
+                tint: None,
             }),
         },
         Edit::Root(Some(id(1))),
@@ -487,6 +490,7 @@ fn an_image_larger_than_the_gpu_draws_fails_and_the_client_goes_on() {
                 radii: [0.0; 4],
                 blocks: 0,
                 transform: meridian_canvas::Transform::Normal,
+                tint: None,
             }),
         },
         Edit::Node {
@@ -498,6 +502,7 @@ fn an_image_larger_than_the_gpu_draws_fails_and_the_client_goes_on() {
                 radii: [0.0; 4],
                 blocks: 0,
                 transform: meridian_canvas::Transform::Normal,
+                tint: None,
             }),
         },
         Edit::Node {
@@ -2440,6 +2445,7 @@ fn a_canvas_image_slot_swaps_sources_with_partial_damage() {
                 radii: [0.0; 4],
                 blocks: 0,
                 transform: meridian_canvas::Transform::Normal,
+                tint: None,
             }),
         },
         Edit::Root(Some(id(1))),

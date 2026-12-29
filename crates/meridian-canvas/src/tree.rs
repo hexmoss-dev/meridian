@@ -360,6 +360,7 @@ impl NodeData {
             (NodeData::Shadow(shadow), Channel::Color) => shadow.color,
             (NodeData::Text(text), Channel::Color) => text.color,
             (NodeData::Icon(icon), Channel::Color) => icon.palette[0],
+            (NodeData::Image(image), Channel::Color) => image.tint?,
             (NodeData::Spinner(spinner), Channel::Color) => spinner.color,
             (NodeData::Path(path), Channel::Color) => match &path.paint {
                 crate::Paint::Fill { color, .. } => *color,
@@ -419,6 +420,11 @@ impl NodeData {
             (NodeData::Shadow(shadow), Channel::Color) => shadow.color = values,
             (NodeData::Text(text), Channel::Color) => text.color = values,
             (NodeData::Icon(icon), Channel::Color) => icon.palette[0] = values,
+            (NodeData::Image(image), Channel::Color) => {
+                if let Some(tint) = &mut image.tint {
+                    *tint = values;
+                }
+            }
             (NodeData::Spinner(spinner), Channel::Color) => spinner.color = values,
             (NodeData::Path(path), Channel::Color) => match &mut path.paint {
                 crate::Paint::Fill { color, .. } => *color = values,

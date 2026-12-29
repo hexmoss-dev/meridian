@@ -12,6 +12,7 @@ struct PictureFrame {
     rect: Rect,
     blocks: u8,
     transform: Transform,
+    tinted: bool,
 }
 
 fn fitted_source(size: (u32, u32), place: Place) -> (Rect, Rect) {
@@ -45,6 +46,7 @@ fn framed_picture(
         rect,
         blocks: 0,
         transform: Transform::Normal,
+        tinted: false,
     })
 }
 
@@ -53,6 +55,7 @@ fn held_picture(
     part: Option<(f32, f32, f32, f32)>,
     blocks: u8,
     fit_whole: bool,
+    tinted: bool,
     place: Place,
     whole: Rect,
 ) -> Option<PictureFrame> {
@@ -66,6 +69,7 @@ fn held_picture(
                 rect,
                 blocks,
                 transform: Transform::Normal,
+                tinted,
             }
         });
     }
@@ -83,6 +87,7 @@ fn held_picture(
         rect: whole,
         blocks,
         transform: Transform::Normal,
+        tinted,
     })
 }
 
@@ -112,6 +117,7 @@ impl Drawing<'_> {
                     radii: look.drawn_radii(frame.rect.width, frame.rect.height),
                     blocks: frame.blocks,
                     transform: frame.transform,
+                    tint: frame.tinted.then_some(self.foreground),
                 })
             })
             .into_iter()
@@ -159,6 +165,7 @@ impl Drawing<'_> {
                             rect,
                             blocks: 0,
                             transform,
+                            tinted: false,
                         }
                     })
             }
@@ -167,7 +174,8 @@ impl Drawing<'_> {
                 part,
                 blocks,
                 fitted: fit_whole,
-            } => held_picture(image, *part, *blocks, *fit_whole, place, whole),
+                tinted,
+            } => held_picture(image, *part, *blocks, *fit_whole, *tinted, place, whole),
         }
     }
 }

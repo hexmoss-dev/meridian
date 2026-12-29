@@ -239,6 +239,7 @@ fn a_card_shows_an_image_it_holds_as_the_image_changes() {
         radii: [0.0; 4],
         blocks: 0,
         transform: meridian_canvas::Transform::Normal,
+        tint: None,
     });
     let filled =
         |renderer: &mut Renderer, resources: &mut Resources, [blue, green, red]: [u8; 3]| {
@@ -293,6 +294,100 @@ fn a_card_shows_an_image_it_holds_as_the_image_changes() {
     assert!(
         after == shown(&mut gpu, drawn),
         "it shows the image as it is"
+    );
+}
+
+#[test]
+fn a_tinted_image_recolors_its_alpha_mask_to_the_requested_ink() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let now = Instant::now();
+    // 16x16 mask: left half opaque, right half transparent (BGRA premultiplied).
+    let mut pixels = Vec::with_capacity(16 * 16 * 4);
+    for _y in 0..16 {
+        for x in 0..16 {
+            if x < 8 {
+                pixels.extend_from_slice(&[0, 0, 0, 255]);
+            } else {
+                pixels.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    let texture = gpu
+        .renderer
+        .import_memory(
+            &pixels,
+            drm_fourcc::DrmFourcc::Argb8888 as u32,
+            (16, 16),
+            64,
+            false,
+        )
+        .expect("mask texture");
+    let mut resources = Resources::default();
+    resources.set_image(
+        1,
+        model::Image {
+            texture,
+            held: None,
+            content: None,
+        },
+    );
+    let draw_with = |gpu: &mut Gpu, tint: [f32; 4]| {
+        let mut model = card(
+            0.0,
+            vec![(
+                60,
+                NodeData::Image(Image {
+                    rect: Rect {
+                        x: 40.0,
+                        y: 100.0,
+                        width: 64.0,
+                        height: 64.0,
+                    },
+                    image: meridian_canvas::ImageId(1),
+                    source: Some(Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 16.0,
+                        height: 16.0,
+                    }),
+                    radii: [0.0; 4],
+                    blocks: 0,
+                    transform: meridian_canvas::Transform::Normal,
+                    tint: Some(tint),
+                }),
+            )],
+        );
+        let drawn = elements(
+            &mut model,
+            &resources,
+            &mut gpu.renderer,
+            at_one(),
+            painting_at(now, &drawing),
+        );
+        shown(gpu, drawn)
+    };
+    let dark = draw_with(&mut gpu, [0.1, 0.2, 0.8, 1.0]);
+    let light = draw_with(&mut gpu, [0.9, 0.85, 0.2, 1.0]);
+    let at = |buf: &[u8], x: usize, y: usize| {
+        let i = (y * DISPLAY.0 as usize + x) * 4;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    };
+    let dark_left = at(&dark, 56, 132);
+    let light_left = at(&light, 56, 132);
+    let dark_right = at(&dark, 88, 132);
+    assert!(
+        dark_left[2] > 180 && dark_left[0] < 40,
+        "left half draws in dark blue tint: {dark_left:?}"
+    );
+    assert!(
+        light_left[0] > 200 && light_left[1] > 190 && light_left[2] < 70,
+        "left half switches to light yellow tint: {light_left:?}"
+    );
+    assert_eq!(
+        dark_right,
+        at(&light, 88, 132),
+        "transparent mask half preserves backdrop unchanged"
     );
 }
 

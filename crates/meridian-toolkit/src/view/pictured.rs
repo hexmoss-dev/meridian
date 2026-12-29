@@ -150,6 +150,7 @@ pub(crate) enum Pictured {
         part: Option<(f32, f32, f32, f32)>,
         blocks: u8,
         fitted: bool,
+        tinted: bool,
     },
     Live {
         sink: FrameSink,
@@ -225,14 +226,16 @@ impl PartialEq for Pictured {
                     part: pa,
                     blocks: ba,
                     fitted: fa,
+                    tinted: ta,
                 },
                 Self::Held {
                     image: b,
                     part: pb,
                     blocks: bb,
                     fitted: fb,
+                    tinted: tb,
                 },
-            ) => a == b && pa == pb && ba == bb && fa == fb,
+            ) => a == b && pa == pb && ba == bb && fa == fb && ta == tb,
             (
                 Self::Live {
                     sink: a,
