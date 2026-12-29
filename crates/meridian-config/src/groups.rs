@@ -13,9 +13,9 @@ pub use appearance::{
     Themes, Wallpaper, WallpaperAccent, WindowBorders,
 };
 pub use desktop::{
-    AppletSource, AppletSourceKind, AppletValue, BatteryPercentagePlace, ControlCenter, CustomTile,
-    Dock, DockEdge, DockVisibility, EdgeStyle, EnabledApplet, HourFormat, Panel, Search, Stream,
-    WindowLabel, Workspaces,
+    AppletSource, AppletSourceKind, AppletValue, BatteryPercentagePlace, Connectivity,
+    ControlCenter, CustomTile, Dock, DockEdge, DockVisibility, EdgeStyle, EnabledApplet,
+    HourFormat, Panel, Search, Stream, WindowLabel, Workspaces,
 };
 pub use hardware::{
     AccessPoint, DeviceSettings, DeviceType, DisplayIdentity, Displays, HdrPeak, KeptDisplay,

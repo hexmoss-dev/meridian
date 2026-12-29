@@ -1,4 +1,4 @@
-use super::{EdgeStyle, LidClose, Panel, Power};
+use super::{Connectivity, EdgeStyle, LidClose, Panel, Power};
 use crate::{Device, read_table};
 
 #[test]
@@ -61,4 +61,39 @@ fn invalid_lid_close_falls_back_to_suspend_with_fault() {
     assert_eq!(read.faults.len(), 1);
     assert_eq!(read.faults[0].key.as_deref(), Some("lid-close"));
     assert_eq!(read.value.lid_close, LidClose::Suspend);
+}
+
+#[test]
+fn connectivity_defaults_and_bounds_match_spec() {
+    let defaults = Connectivity::default();
+    assert!(!defaults.enabled);
+    assert_eq!(defaults.device_name, "");
+    assert_eq!(defaults.receive_dir, "");
+    assert!(defaults.clipboard_images);
+    assert_eq!(defaults.clipboard_max_mib, 16);
+    assert!(defaults.shelf_hover_edge);
+    assert!(defaults.shelf_auto_show);
+    assert_eq!(defaults.shelf_dwell_ms, 250);
+
+    let table: toml::Table = toml::from_str(
+        "enabled = true\ndevice-name = \"Studio\"\nreceive-dir = \"/tmp/recv\"\nclipboard-images = false\nclipboard-max-mib = 32\nshelf-hover-edge = false\nshelf-auto-show = false\nshelf-dwell-ms = 400\n",
+    )
+    .expect("valid connectivity table");
+    let read = read_table::<Connectivity>(table, "test", Device::Desktop);
+    assert!(read.faults.is_empty(), "{:?}", read.faults);
+    assert!(read.value.enabled);
+    assert_eq!(read.value.device_name, "Studio");
+    assert_eq!(read.value.receive_dir, "/tmp/recv");
+    assert!(!read.value.clipboard_images);
+    assert_eq!(read.value.clipboard_max_mib, 32);
+    assert!(!read.value.shelf_hover_edge);
+    assert!(!read.value.shelf_auto_show);
+    assert_eq!(read.value.shelf_dwell_ms, 400);
+
+    let bad: toml::Table =
+        toml::from_str("clipboard-max-mib = 0\nshelf-dwell-ms = 5000\n").expect("valid toml");
+    let rejected = read_table::<Connectivity>(bad, "test", Device::Desktop);
+    assert_eq!(rejected.faults.len(), 2);
+    assert_eq!(rejected.value.clipboard_max_mib, 16);
+    assert_eq!(rejected.value.shelf_dwell_ms, 250);
 }

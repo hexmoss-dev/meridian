@@ -3,6 +3,8 @@
 //! the name the machine gave, where it was reached, and what was chosen for
 //! it, a line each.
 
+mod device;
+
 use std::{
     fs,
     io::{self, Write},
@@ -10,9 +12,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use device::{
+    ClipboardPolicy, DEVICE_ID_HEX_LEN, DeviceKind, FileSharePolicy, MAX_ADDRESS_BYTES,
+    MAX_ADDRESSES_PER_KIND, MAX_PAIRED_DEVICES, PairedDevice, PairedStore, device_id_for_key,
+    is_tailscale_address, parse_device_id,
+};
+
 const NAME_LENGTH: usize = 64;
-// Paired machine metadata holds six short lines; 16 KiB caps reads on tampered files.
-const MAX_PAIRED_BYTES: u64 = 16 * 1024;
+// Paired machine metadata holds short fields; 16 KiB caps reads on tampered files.
+pub(crate) const MAX_PAIRED_BYTES: u64 = 16 * 1024;
 
 /// Which list a machine paired with goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +32,7 @@ pub enum List {
 }
 
 impl List {
-    fn directory(self) -> &'static str {
+    pub(crate) fn directory(self) -> &'static str {
         match self {
             Self::Pcs => "pcs",
             Self::Devices => "devices",
@@ -43,13 +51,19 @@ pub enum Size {
     Half,
 }
 
-/// Why a size or quality flag could not be parsed.
+/// Why a size, quality, or capability flag could not be parsed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
     #[error("{0} is none of auto, native, 3/4 and half")]
     Size(String),
     #[error("{0} is none of auto, sharper and faster")]
     Quality(String),
+    #[error("{0} is none of desktop, laptop, tablet and phone")]
+    DeviceKind(String),
+    #[error("{0} is none of ask, auto-accept and off")]
+    FileSharePolicy(String),
+    #[error("{0} is none of off, send, receive and both")]
+    ClipboardPolicy(String),
 }
 
 impl Size {
@@ -255,7 +269,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn clean_address(address: &str) -> String {
+pub(crate) fn clean_address(address: &str) -> String {
     address
         .chars()
         .filter(|character| !character.is_control())
