@@ -718,7 +718,9 @@ impl Row {
     }
 
     fn behind(&mut self, light: f32) -> bool {
-        let (changed, wake) = self.shade.update_at(light, Instant::now());
+        let (changed, wake) =
+            self.shade
+                .update_at(crate::edge::shell_scheme(), light, Instant::now());
         match wake {
             Some(wait) => {
                 if self.shade_timer.is_none() {
@@ -732,7 +734,9 @@ impl Row {
 
     fn shade_settle(&mut self) -> bool {
         self.shade_timer = None;
-        let (changed, wake) = self.shade.tick_at(Instant::now());
+        let (changed, wake) = self
+            .shade
+            .tick_at(crate::edge::shell_scheme(), Instant::now());
         if let Some(wait) = wake {
             self.shade_timer = Some(self.sender.after(wait, Message::ShadeSettle));
         }

@@ -3,6 +3,7 @@ mod waves;
 pub(super) use self::waves::glaze_waves;
 
 use std::{
+    borrow::Cow,
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     rc::Rc,
@@ -112,6 +113,7 @@ pub fn gauge(
         return Vec::new();
     };
     let whole = Rectangle::from_size(output.current_transform().transform_size(size));
+    let fading_wallpaper = wallpaper::fading_before_id(output);
     let now = Instant::now();
     let mut seen = Vec::new();
     let mut told = Vec::new();
@@ -152,11 +154,29 @@ pub fn gauge(
         ) else {
             continue;
         };
-        if let Some([light, ..]) = gauge.measure(renderer, &elements[behind..], clear, now) {
+        // Skip the fading-out previous wallpaper so gauges measure the target
+        // wallpaper immediately on frame 0 of a wallpaper crossfade.
+        let below: Cow<'_, [OutputElement]> = match fading_wallpaper {
+            Some(before_id)
+                if elements[behind..]
+                    .iter()
+                    .any(|element| element.id == before_id) =>
+            {
+                Cow::Owned(
+                    elements[behind..]
+                        .iter()
+                        .filter(|element| element.id != before_id)
+                        .cloned()
+                        .collect(),
+                )
+            }
+            _ => Cow::Borrowed(&elements[behind..]),
+        };
+        if let Some([light, ..]) = gauge.measure(renderer, &below, clear, now) {
             told.push((surface.clone(), light));
         }
     }
-    panes.gauges.retain(|key, _| seen.contains(key));
+    panes.retain_gauges(&seen);
     told
 }
 
@@ -222,7 +242,7 @@ pub fn tint(
             told.push((surface.clone(), Some(color)));
         }
     }
-    panes.tints.retain(|key, _| seen.contains(key));
+    panes.retain_tints(&seen);
     told
 }
 

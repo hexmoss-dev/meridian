@@ -1,6 +1,7 @@
 mod atlas;
 
 use std::{
+    os::fd::OwnedFd,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -11,6 +12,7 @@ use meridian_renderer::glass::{
     SLACK, atlas::BlurAtlas, backdrop::Backdrop, blur_unit, gauge::Gauge,
 };
 use meridian_vulkan::{Renderer, Texture, VulkanError};
+use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 pub(super) use self::atlas::{AtlasGlazed, ScratchAtlas};
 use super::bake::PaneSlots;
@@ -63,18 +65,86 @@ pub struct Panes {
     /// What is behind each canvas measured, by the canvas' floor.
     pub(super) gauges: HashMap<Id, Gauge>,
     pub(super) tints: HashMap<Id, Gauge>,
+    pub(super) watched_gauges: HashMap<Id, u64>,
+    watched_tints: HashMap<Id, u64>,
     pub(super) index_by_id: HashMap<Id, usize>,
     pub(super) tracks_scratch: bool,
 }
 
 impl Panes {
-    /// When a gauge wants a frame, to read or to take up its reading.
+    /// When a gauge wants a frame, to read or to take up an unwatched reading.
     pub fn gauge_due(&self) -> Option<Instant> {
-        self.gauges
-            .values()
-            .chain(self.tints.values())
-            .filter_map(Gauge::due)
-            .min()
+        let earliest = |gauges: &HashMap<Id, Gauge>, watched: &HashMap<Id, u64>| {
+            gauges
+                .iter()
+                .filter_map(|(id, gauge)| {
+                    if let Some(seq) = gauge.reading_seq()
+                        && watched.get(id) == Some(&seq)
+                    {
+                        gauge.next_measure_due()
+                    } else {
+                        gauge.due()
+                    }
+                })
+                .min()
+        };
+        [
+            earliest(&self.gauges, &self.watched_gauges),
+            earliest(&self.tints, &self.watched_tints),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Clones sync files for any newly started in-flight gauge or tint readbacks
+    /// so the event loop can wake as soon as the GPU finishes copying.
+    pub fn take_gauge_fences(&mut self) -> Vec<OwnedFd> {
+        let mut fences = Vec::new();
+        collect_gauge_fences(&self.gauges, &mut self.watched_gauges, &mut fences);
+        collect_gauge_fences(&self.tints, &mut self.watched_tints, &mut fences);
+        fences
+    }
+
+    /// Harvests completed GPU readbacks for live canvases without rendering a
+    /// new output frame.
+    pub fn harvest_ready_gauges(&mut self, canvases: &[WlSurface]) -> super::ReadyGauges {
+        let any_gauge = self.gauges.values().any(|g| g.reading_seq().is_some());
+        let any_tint = self.tints.values().any(|g| g.reading_seq().is_some());
+        if !any_gauge && !any_tint {
+            return super::ReadyGauges::default();
+        }
+        let mut ready = super::ReadyGauges::default();
+        for surface in canvases.iter().filter(|surface| surface.is_alive()) {
+            let Some((floor, _)) = crate::canvas::floor_ids(surface) else {
+                continue;
+            };
+            if any_gauge
+                && let Some(gauge) = self.gauges.get_mut(&floor)
+                && let Some([light, ..]) = gauge.poll_ready()
+            {
+                ready.behind.push((surface.clone(), light));
+            }
+            if any_tint
+                && let Some(gauge) = self.tints.get_mut(&floor)
+                && let Some(color) = gauge.poll_ready()
+            {
+                ready.tints.push((surface.clone(), color));
+            }
+        }
+        prune_watched(&self.gauges, &mut self.watched_gauges);
+        prune_watched(&self.tints, &mut self.watched_tints);
+        ready
+    }
+
+    pub(super) fn retain_gauges(&mut self, seen: &[Id]) {
+        self.gauges.retain(|key, _| seen.contains(key));
+        prune_watched(&self.gauges, &mut self.watched_gauges);
+    }
+
+    pub(super) fn retain_tints(&mut self, seen: &[Id]) {
+        self.tints.retain(|key, _| seen.contains(key));
+        prune_watched(&self.tints, &mut self.watched_tints);
     }
 
     pub(super) fn own_spare_until(&self) -> Option<Instant> {
@@ -154,6 +224,8 @@ impl Panes {
         self.clear_backdrops();
         self.gauges.clear();
         self.tints.clear();
+        self.watched_gauges.clear();
+        self.watched_tints.clear();
     }
 
     pub(super) fn clear_own_backdrops(&mut self) {
@@ -506,6 +578,36 @@ impl Panes {
         backdrop.move_to(area);
         Some(backdrop)
     }
+}
+
+fn collect_gauge_fences(
+    gauges: &HashMap<Id, Gauge>,
+    watched: &mut HashMap<Id, u64>,
+    out: &mut Vec<OwnedFd>,
+) {
+    prune_watched(gauges, watched);
+    for (id, gauge) in gauges {
+        let Some(seq) = gauge.reading_seq() else {
+            continue;
+        };
+        if watched.get(id) == Some(&seq) {
+            continue;
+        }
+        let Some(sync_file) = gauge.sync_file() else {
+            continue;
+        };
+        match sync_file.try_clone_to_owned() {
+            Ok(fd) => {
+                watched.insert(*id, seq);
+                out.push(fd);
+            }
+            Err(error) => tracing::warn!("could not clone gauge readback fence: {error}"),
+        }
+    }
+}
+
+fn prune_watched(gauges: &HashMap<Id, Gauge>, watched: &mut HashMap<Id, u64>) {
+    watched.retain(|id, seq| gauges.get(id).and_then(Gauge::reading_seq) == Some(*seq));
 }
 
 fn srgb_to_light([r, g, b, a]: [f32; 4]) -> [f32; 4] {

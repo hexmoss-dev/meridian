@@ -195,6 +195,26 @@ impl Tty {
             )
     }
 
+    /// Earliest gauge wakeup across active non-queued displays so skipped or
+    /// multi-output screens never drop a pending gauge measurement while
+    /// avoiding zero-delay busy spins on in-flight flips.
+    pub fn gauge_due(&self) -> Option<Instant> {
+        if !self.session.is_active() {
+            return None;
+        }
+        self.screens
+            .iter()
+            .filter(|screen| !screen.dark && !screen.queued)
+            .filter_map(|screen| screen.panes.gauge_due())
+            .chain(
+                self.virtuals
+                    .iter()
+                    .filter(|display| !display.dark && !display.is_queued())
+                    .filter_map(|display| display.screen.panes.gauge_due()),
+            )
+            .min()
+    }
+
     pub fn outputs(&self) -> impl Iterator<Item = &Output> {
         self.screens
             .iter()

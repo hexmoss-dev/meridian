@@ -2341,6 +2341,51 @@ fn a_gauge_tells_how_light_what_is_behind_it_is() {
 }
 
 #[test]
+fn gauge_reads_target_wallpaper_immediately_during_wallpaper_fade() {
+    use meridian::settings::{Animations, Shading};
+
+    let session = Session::configured(|config| {
+        config.desktop.animations = Animations {
+            enabled: true,
+            speed: 0.1,
+            ..Animations::default()
+        };
+        config.desktop.look.wallpaper.picture.clear();
+        config.desktop.look.wallpaper.shading = Shading::Solid;
+        config.desktop.look.wallpaper.primary = [0.0, 0.0, 0.0, 1.0];
+    });
+    let mut canvas = canvas_of(&session, Vec::new(), &[]);
+    canvas.gauge((0.0, 0.0, 200.0, 100.0));
+    wait_until(
+        || canvas.told().behind.last().copied().is_some_and(|l| l < 10),
+        "black wallpaper told",
+    );
+
+    // Switch to a white wallpaper with a slow wallpaper fade active. The gauge
+    // must sample the target wallpaper right away while the fading-out black
+    // wallpaper still dominates on screen.
+    session.change_settings(|desktop| {
+        desktop.look.wallpaper.primary = [1.0, 1.0, 1.0, 1.0];
+    });
+    wait_until(
+        || {
+            canvas
+                .told()
+                .behind
+                .last()
+                .copied()
+                .is_some_and(|l| l > 240)
+        },
+        "white target wallpaper told during fade",
+    );
+    let mid_fade = session.screenshot().pixel(100, 50);
+    assert!(
+        mid_fade[0] < 200,
+        "gauge waited for wallpaper fade to finish instead of sampling target immediately: screen pixel={mid_fade:?}"
+    );
+}
+
+#[test]
 fn a_canvas_window_eases_its_continuous_corners_past_their_circular_radius() {
     let session = Session::configured(|config| {
         config.desktop.look.corner_scale = 2.0;

@@ -15,6 +15,7 @@ use std::{
 };
 
 use anyhow::bail;
+use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::{
     color::Primaries,
@@ -165,6 +166,57 @@ impl Backend {
             )
             .chain(self.gpu().kept_until(now))
             .min()
+    }
+
+    /// Earliest deadline when any active output's luminance or tint gauge
+    /// wants a frame (for `EVERY`-throttled dirty backdrops or unwatched
+    /// readbacks).
+    pub fn gauge_due(&self) -> Option<Instant> {
+        match self {
+            Self::Headless(headless) => headless
+                .panes()
+                .filter_map(crate::render::glass::Panes::gauge_due)
+                .min(),
+            Self::Nested(nested) => nested
+                .panes()
+                .filter_map(crate::render::glass::Panes::gauge_due)
+                .min(),
+            Self::Tty(tty) => tty.gauge_due(),
+        }
+    }
+
+    /// Sync files for newly submitted gauge readbacks across all outputs.
+    pub fn take_gauge_fences(&mut self) -> Vec<OwnedFd> {
+        let panes: Vec<&mut crate::render::glass::Panes> = match self {
+            Self::Headless(headless) => headless.panes_mut().collect(),
+            Self::Nested(nested) => nested.panes_mut().collect(),
+            Self::Tty(tty) => tty.panes_mut().collect(),
+        };
+        let mut fences = Vec::new();
+        for panes in panes {
+            fences.extend(panes.take_gauge_fences());
+        }
+        fences
+    }
+
+    /// Harvests completed gauge and tint GPU readbacks across all outputs
+    /// without rendering a new frame.
+    pub fn harvest_ready_gauges(
+        &mut self,
+        canvases: &[WlSurface],
+    ) -> crate::render::glass::ReadyGauges {
+        let panes: Vec<&mut crate::render::glass::Panes> = match self {
+            Self::Headless(headless) => headless.panes_mut().collect(),
+            Self::Nested(nested) => nested.panes_mut().collect(),
+            Self::Tty(tty) => tty.panes_mut().collect(),
+        };
+        let mut ready = crate::render::glass::ReadyGauges::default();
+        for panes in panes {
+            let output = panes.harvest_ready_gauges(canvases);
+            ready.behind.extend(output.behind);
+            ready.tints.extend(output.tints);
+        }
+        ready
     }
 
     /// Lets go of what was kept for reuse its while, drawn or not.

@@ -79,7 +79,11 @@ impl<M: 'static> Shown<M> {
         };
         let wanted = self.told_behind.as_ref().and_then(|_| surface.size());
         if wanted != self.gauged {
-            surface.gauge_rect(wanted.map(|(w, h)| (0.0, 0.0, f64::from(w), f64::from(h))));
+            // Preserve the compositor gauge when adaptive glass already owns it
+            // (for example, switching a plateless bar to a glass style).
+            if wanted.is_some() || self.glass_gauged.is_none() {
+                surface.gauge_rect(wanted.map(|(w, h)| (0.0, 0.0, f64::from(w), f64::from(h))));
+            }
             self.gauged = wanted;
             self.behind = None;
         }

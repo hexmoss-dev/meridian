@@ -555,6 +555,13 @@ pub fn warm_frosted(
     Ok(true)
 }
 
+/// Element ID of the previous wallpaper currently fading out over `output`,
+/// if a wallpaper crossfade is active.
+pub fn fading_before_id(output: &Output) -> Option<Id> {
+    let drawn = output.user_data().get::<ThreadBound<RefCell<Drawn>>>()?;
+    drawn.borrow().before.as_ref().map(|(id, _)| *id)
+}
+
 /// Metadata for `output`'s currently painted wallpaper on `renderer`'s device.
 pub fn painted_info(renderer: &Renderer, output: &Output) -> Option<PaintedInfo> {
     let drawn = output.user_data().get::<ThreadBound<RefCell<Drawn>>>()?;

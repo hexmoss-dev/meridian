@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::Context;
-use calloop::{EventLoop, LoopHandle, channel};
+use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic};
 use wayland_protocols::xdg::toplevel_drag::v1::server::xdg_toplevel_drag_v1::XdgToplevelDragV1;
 use wayland_server::{
     Client, DisplayHandle,
@@ -420,7 +420,7 @@ impl State {
             self.backend.kept_until(),
             self.shell.canvas_pictures_until(),
             self.timed_wake,
-            self.shell.gauge_due,
+            self.backend.gauge_due(),
             self.gpu_recovery.retry_at(),
             self.warm_due(),
         ];
@@ -445,11 +445,11 @@ impl State {
             )
             .context("running the event loop")?;
         self.waking.look();
+        self.watch_gauge_fences();
         if self
-            .shell
-            .gauge_due
-            .take_if(|due| *due <= Instant::now())
-            .is_some()
+            .backend
+            .gauge_due()
+            .is_some_and(|due| due <= Instant::now())
         {
             self.queue_frame();
         }
@@ -499,12 +499,48 @@ impl State {
             && self.backend.takes_frame(self.shell.performance.draws(now))
         {
             self.frame();
+            self.watch_gauge_fences();
         }
         if !self.stopped.get() {
             self.step_idle_warming(Instant::now());
         }
         self.flush();
         Ok(())
+    }
+
+    /// Delivers completed gauge and tint GPU readbacks to clients immediately
+    /// without waiting for the next output refresh.
+    pub(crate) fn harvest_ready_gauges(&mut self) {
+        let ready = self.backend.harvest_ready_gauges(&self.shell.canvases);
+        let delivered = !ready.behind.is_empty() || !ready.tints.is_empty();
+        for (surface, light) in ready.behind {
+            crate::canvas::tell_behind(&surface, light);
+        }
+        for (surface, color) in ready.tints {
+            crate::canvas::tell_tint(&surface, Some(color));
+        }
+        if delivered {
+            self.flush();
+        }
+    }
+
+    /// Harvests any immediately ready gauge readbacks and registers `calloop`
+    /// watches on newly submitted readback sync files so completions wake the
+    /// event loop at once.
+    pub(crate) fn watch_gauge_fences(&mut self) {
+        self.harvest_ready_gauges();
+        for fence in self.backend.take_gauge_fences() {
+            let inserted = self.loop_handle.insert_source(
+                Generic::new(fence, Interest::READ, Mode::OneShot),
+                |_, _, state| {
+                    state.harvest_ready_gauges();
+                    Ok(PostAction::Remove)
+                },
+            );
+            if let Err(error) = inserted {
+                tracing::warn!("could not watch gauge readback fence: {error}");
+            }
+        }
     }
 
     /// Hands clients what they were sent, after each turn of the event loop.

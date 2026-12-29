@@ -333,6 +333,9 @@ impl<C: Component + 'static> Runtime<C> {
             if win.state_changed {
                 shown.settle_resize_due(&mut state.typesetter, &mut messages);
             }
+            if shown.leaving.is_none() && !shown.hidden {
+                messages.extend(shown.measured_told().into_iter().flatten());
+            }
         }
         leave(&mut state.shown, &mut messages);
         if let Some(taken) = taking {
@@ -688,7 +691,6 @@ impl<C: Component + 'static> Runtime<C> {
         told.extend(shown.covered_told());
         if draws {
             shown.handle_pushed.set(false);
-            told.extend(shown.measured_told().into_iter().flatten());
             if shown.access_pushed.replace(false) {
                 shown.access_stale = true;
             }
@@ -755,6 +757,9 @@ impl<C: Component + 'static> Runtime<C> {
             let (surface_again, surface_flush) =
                 self.tell_shown_after_draw(shown, &mut state.typesetter, draws, told);
             super::glass::sync_shown_glass_gauge(shown, &base_for_shown);
+            if shown.leaving.is_none() && !shown.hidden {
+                told.extend(shown.measured_told().into_iter().flatten());
+            }
             again |= surface_again;
             needs_flush |= surface_flush;
         }

@@ -1474,3 +1474,86 @@ fn top_bar_and_dock_skip_reblur_during_maximized_window_scroll() {
         "Dock must not re-blur when maximized window scrolls"
     );
 }
+
+#[test]
+fn panes_gauge_due_and_fence_watching_track_in_flight_and_dirty_gauges() {
+    let mut renderer = renderer::open_test_software();
+    let area = Rectangle::from_size((64, 32).into());
+    let key = Id::new();
+    let mut panes = Panes::default();
+    let gauge = Gauge::new(&mut renderer, area, Measure::Light).expect("gauge");
+    panes.gauges.insert(key, gauge);
+
+    let t0 = Instant::now();
+    let white = [OutputElement::new(
+        Id::new(),
+        area,
+        Draw::Solid([1.0, 1.0, 1.0, 1.0]),
+    )];
+    let _ = panes
+        .gauges
+        .get_mut(&key)
+        .expect("gauge")
+        .measure(&mut renderer, &white, [0.0; 4], t0);
+    assert_eq!(
+        panes.gauge_due(),
+        Some(t0),
+        "unwatched in-flight gauge readback must report immediate due time"
+    );
+
+    let fences = panes.take_gauge_fences();
+    let seq = panes.gauges[&key]
+        .reading_seq()
+        .expect("gauge must have in-flight reading seq");
+    if fences.is_empty() {
+        // Software Vulkan completes synchronously and exports no sync_file fd;
+        // mark the active sequence watched so watched-due logic always runs.
+        panes.watched_gauges.insert(key, seq);
+    } else {
+        assert!(
+            panes.take_gauge_fences().is_empty(),
+            "already-watched readback must not return duplicate sync files"
+        );
+    }
+    assert_eq!(
+        panes.gauge_due(),
+        None,
+        "watched clean gauge readback must not re-arm immediate due time"
+    );
+    let black = [OutputElement::new(
+        Id::new(),
+        area,
+        Draw::Solid([0.0, 0.0, 0.0, 1.0]),
+    )];
+    let t1 = t0 + Duration::from_millis(10);
+    let _ = panes
+        .gauges
+        .get_mut(&key)
+        .expect("gauge")
+        .measure(&mut renderer, &black, [0.0; 4], t1);
+    let expected_next = t0 + Duration::from_millis(33);
+    assert_eq!(
+        panes.gauge_due(),
+        Some(expected_next),
+        "dirty watched gauge must schedule next measure at read_at + EVERY"
+    );
+    panes.retain_gauges(&[]);
+    assert!(
+        panes.watched_gauges.is_empty(),
+        "retaining empty gauge set must prune watched entries"
+    );
+
+    // Aggregate across multiple Panes (multi-output): a due gauge on a second
+    // screen must not be masked by an idle first screen.
+    let idle = Panes::default();
+    let mut second = Panes::default();
+    let second_key = Id::new();
+    let mut second_gauge = Gauge::new(&mut renderer, area, Measure::Light).expect("gauge");
+    let _ = second_gauge.measure(&mut renderer, &white, [0.0; 4], t0);
+    second.gauges.insert(second_key, second_gauge);
+    let combined = [idle.gauge_due(), second.gauge_due()]
+        .into_iter()
+        .flatten()
+        .min();
+    assert_eq!(combined, Some(t0));
+}

@@ -508,6 +508,7 @@ fn glass_polarity_hysteresis_holds_midband_and_flips_at_thresholds() {
 fn backdrop_polarity_enforces_hysteresis_and_settle_cooldown() {
     use std::time::{Duration, Instant};
 
+    assert_eq!(SWITCH_SETTLE, Duration::from_millis(150));
     let dark_glass = Style::new(Choices {
         scheme: Scheme::Dark,
         glass: true,
@@ -534,7 +535,7 @@ fn backdrop_polarity_enforces_hysteresis_and_settle_cooldown() {
     assert_eq!(polarity.measured(), Some(false));
 
     // Crossing 166 after a same-polarity seed flips smoothly (snap: false).
-    let t1 = t0 + Duration::from_millis(50);
+    let t1 = t0 + Duration::from_millis(20);
     assert_eq!(
         polarity.update_at(&dark_glass, 166, t1),
         PolarityChange::Changed { snap: false }
@@ -543,35 +544,38 @@ fn backdrop_polarity_enforces_hysteresis_and_settle_cooldown() {
 
     // Mid-band readings hold dark ink without flicker.
     assert_eq!(
-        polarity.update_at(&dark_glass, 139, t1 + Duration::from_millis(100)),
+        polarity.update_at(&dark_glass, 139, t1 + Duration::from_millis(30)),
         PolarityChange::Unchanged
     );
     assert_eq!(
-        polarity.update_at(&dark_glass, 165, t1 + Duration::from_millis(200)),
+        polarity.update_at(&dark_glass, 165, t1 + Duration::from_millis(50)),
         PolarityChange::Unchanged
     );
 
     // Brief excursion past 138 within SWITCH_SETTLE defers via next_wake and
-    // cancels cleanly if the backdrop returns before 500 ms.
+    // cancels cleanly if the backdrop returns before SWITCH_SETTLE elapses.
     assert_eq!(
-        polarity.update_at(&dark_glass, 138, t1 + Duration::from_millis(200)),
+        polarity.update_at(&dark_glass, 138, t1 + Duration::from_millis(60)),
         PolarityChange::Unchanged
     );
     assert!(polarity.dark_ink(&dark_glass));
     assert_eq!(polarity.next_wake(), Some(t1 + SWITCH_SETTLE));
     assert_eq!(
-        polarity.update_at(&dark_glass, 200, t1 + Duration::from_millis(300)),
+        polarity.update_at(&dark_glass, 200, t1 + Duration::from_millis(90)),
         PolarityChange::Unchanged
     );
     assert_eq!(polarity.next_wake(), None);
 
     // Sustained excursion past 138 commits smoothly once SWITCH_SETTLE elapses.
     assert_eq!(
-        polarity.update_at(&dark_glass, 138, t1 + Duration::from_millis(350)),
+        polarity.update_at(&dark_glass, 138, t1 + Duration::from_millis(100)),
         PolarityChange::Unchanged
     );
     assert_eq!(
-        polarity.tick_at(&dark_glass, t1 + Duration::from_millis(499)),
+        polarity.tick_at(
+            &dark_glass,
+            t1 + SWITCH_SETTLE.saturating_sub(Duration::from_millis(1)),
+        ),
         PolarityChange::Unchanged
     );
     assert_eq!(
@@ -580,6 +584,40 @@ fn backdrop_polarity_enforces_hysteresis_and_settle_cooldown() {
     );
     assert!(!polarity.dark_ink(&dark_glass));
     assert_eq!(polarity.next_wake(), None);
+}
+
+#[test]
+fn initial_opposite_reading_does_not_arm_settle_cooldown() {
+    use std::time::{Duration, Instant};
+
+    let dark_glass = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        ..Choices::default()
+    });
+    let t0 = Instant::now();
+    let mut polarity = BackdropPolarity::new();
+    assert_eq!(
+        polarity.update_at(&dark_glass, 240, t0),
+        PolarityChange::Changed { snap: true }
+    );
+    assert!(polarity.dark_ink(&dark_glass));
+
+    // A live reversal right after the initial reading commits immediately.
+    let t1 = t0 + Duration::from_millis(20);
+    assert_eq!(
+        polarity.update_at(&dark_glass, 10, t1),
+        PolarityChange::Changed { snap: false }
+    );
+    assert!(!polarity.dark_ink(&dark_glass));
+    assert_eq!(polarity.next_wake(), None);
+
+    // A second live reversal within SWITCH_SETTLE is deferred.
+    assert_eq!(
+        polarity.update_at(&dark_glass, 240, t1 + Duration::from_millis(20)),
+        PolarityChange::Unchanged
+    );
+    assert_eq!(polarity.next_wake(), Some(t1 + SWITCH_SETTLE));
 }
 
 #[test]
