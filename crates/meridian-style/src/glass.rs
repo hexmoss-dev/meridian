@@ -455,6 +455,7 @@ impl Style {
         match tier {
             Tier::Dialog | Tier::Backdrop => glass,
             Tier::Bar => {
+                glass.frost = 3;
                 glass.fill = crystal_glass_fill(
                     self.scheme,
                     self.glass_apps_clarity,

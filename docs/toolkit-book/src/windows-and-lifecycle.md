@@ -20,9 +20,15 @@ cargo run -p meridian-toolkit-book --bin guide-windows
 - Narrow-window drawers slide modally over the page flush to the window edge
   over a scrim (`Tier::Card` theme-toned frosted glass when App Glass is on).
 - Top toolbar controls and static page titles sit on lifted `Tier::Bar`
-  physical crystal glass capsules that float over the page at its top (and over
-  un-scrolled `Page::under_toolbar()` content) and sit over a full-width docked
-  frosted header band with a 1 px bottom hairline once the page scrolls.
+  physical crystal glass capsules (`frost` 3 diffused blur matching the docked
+  header band) that float over the page at its top (and over un-scrolled
+  `Page::under_toolbar()` content) and coalesce into a full-width docked
+  frosted header band with a 1 px bottom hairline once the page scrolls. On
+  standard app pages (`page_background.is_none()`), floating crystal chrome
+  anchors to the active light or dark style (`Contrast::Light` or
+  `Contrast::Dark`) with zero backdrop probing; on custom-background pages
+  (`Page::background(Some(color))`), it anchors to `color`'s luminance
+  (`Contrast::Dark` on dark stages, `Contrast::Light` on light stages).
 - Bottom controls (`Page::bottom_bar`, `Page::action_pill`, and relocated view
   switchers or toolbar capsules) float without a docked bottom panel while
   scrolled content flows full-bleed behind them.
@@ -31,8 +37,10 @@ cargo run -p meridian-toolkit-book --bin guide-windows
   panel while sidebar items scroll underneath with a soft top fade.
 - Menus, dropdown popovers, tooltips, toasts, and banners use theme-toned
   frosted glass (`Tier::Menu`) anchored to the active light or dark style with
-  a 1 px hairline rim; floating video controls use adaptive physical crystal
-  glass.
+  a 1 px hairline rim. Dark-scrim `Lightbox` overlays (`scrim_opacity >= 0.5`)
+  and `video_player` controls everywhere lock to dark physical crystal
+  (`Contrast::Dark` with light ink at `frost` 3) in both styles while keeping
+  nested menus locked to the active style.
 - Window buttons default to Minimize, Maximize, and Close on the right as
   neutral circles (backed by `Tier::Bar` crystal glass when floating over a
   page). Ordinary inline buttons, `SearchEntry`, `Dropdown` triggers, and

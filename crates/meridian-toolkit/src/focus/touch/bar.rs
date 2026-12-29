@@ -65,10 +65,12 @@ pub(crate) fn build_touch_bar_view<M: 'static>(actions: &[TextAction]) -> View<M
             .on_glass()
             .press_scale()
     });
-    floating_surface(
+    let mut view = floating_surface(
         crate::row(buttons).spacing(CAPSULE_ROOM),
         Insets::all(CAPSULE_ROOM),
-    )
+    );
+    view.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
+    view
 }
 
 fn place_bar_rect(anchor: Rect, (width, height): (f32, f32), viewport: Rect) -> Rect {

@@ -268,3 +268,150 @@ fn optional_popovers_hide_when_single_or_empty_and_appear_when_populated() {
     assert!(keyed_node(&rich_root, crate::view::Key::of("quality")).is_some());
     assert!(keyed_node(&rich_root, crate::view::Key::of("buffering")).is_some());
 }
+
+fn assert_inline_video_controls_dark_anchored(
+    state: &VideoState,
+    noop: &Rc<dyn Fn(VideoEvent)>,
+    scheme: meridian_style::Scheme,
+    base: &Style,
+    flipped: &Style,
+) {
+    use crate::{About, Body, Page, app_window::AppWindow, surface::WindowOptions, view::Key};
+    use meridian_canvas::Contrast;
+    use meridian_style::{DARK_GLASS_INK, LIGHT_GLASS_INK, Scheme, Tier};
+
+    let expected_scheme = if scheme == Scheme::Dark {
+        Contrast::Dark
+    } else {
+        Contrast::Light
+    };
+    let noop_win: Rc<dyn Fn(crate::app_window::AppWindowMessage)> = Rc::new(|_| {});
+    let win = AppWindow::on_run(None, About::default(), &noop_win);
+    let page_content = crate::overlay![
+        center_play_button(state, noop),
+        controls_view(state, |_| ())
+            .align(Align::Center, Align::End)
+            .margin(Insets::all(16.0))
+            .key("video-controls"),
+    ]
+    .expand();
+    let surface = win.managed_window(
+        Key::of("main"),
+        WindowOptions::default(),
+        Body::page(Page::new(page_content).title("Timeline")),
+        noop_win,
+        Rc::new(|| {}),
+        1.0,
+    );
+    let root = crate::draw::drawn_in_style(surface.into_root(), flipped, 800.0, 600.0);
+
+    let title_pill = keyed_node(&root, Key::of("title")).expect("title pill");
+    assert_eq!(
+        title_pill.look.glass.expect("title glass").contrast,
+        expected_scheme
+    );
+    assert_eq!(
+        title_pill.look.foreground,
+        Some(base.app_glass_surface(Tier::Bar).foreground.into())
+    );
+    for name in ["video-controls", "video-center-play"] {
+        let node = keyed_node(&root, Key::of(name)).expect(name);
+        let glass = node.look.glass.expect("video glass");
+        assert_eq!(glass.frost, 3);
+        assert_eq!(glass.contrast, Contrast::Dark);
+        assert_eq!(node.look.foreground, Some(DARK_GLASS_INK.into()));
+    }
+    assert_eq!(crate::app::active_glass_bounds(&root, (800, 600)), None);
+
+    let speed_btn = keyed_node(&root, Key::of("speed")).expect("speed button");
+    let build_speed_menu = &speed_btn
+        .handlers
+        .get()
+        .and_then(|h| h.lazy_popover.as_ref())
+        .expect("speed lazy popover")
+        .build;
+    let menu_root = crate::draw::drawn(build_speed_menu(None), 300.0, 300.0);
+    let expected_menu_ink = if scheme == Scheme::Light {
+        LIGHT_GLASS_INK
+    } else {
+        DARK_GLASS_INK
+    };
+    assert_eq!(
+        menu_root.look.glass.expect("speed menu glass").contrast,
+        Contrast::None
+    );
+    assert_eq!(menu_root.look.foreground, Some(expected_menu_ink.into()));
+}
+
+fn assert_lightbox_video_controls_dark(
+    state: &VideoState,
+    noop: &Rc<dyn Fn(VideoEvent)>,
+    scheme: meridian_style::Scheme,
+    flipped: &Style,
+) {
+    use meridian_canvas::Contrast;
+    use meridian_style::{DARK_GLASS_INK, LIGHT_GLASS_INK, Scheme};
+
+    let lb: View<()> = lightbox(
+        crate::overlay![center_play_button(state, noop)].expand(),
+        (),
+    )
+    .bottom(
+        controls_view(state, |_| ())
+            .align(Align::Center, Align::End)
+            .margin(Insets::all(16.0))
+            .key("lb-video-controls"),
+    )
+    .into();
+    let lb_root = crate::draw::drawn_in_style(lb, flipped, 800.0, 600.0);
+    for name in ["lb-video-controls", "video-center-play"] {
+        let node = keyed_node(&lb_root, crate::view::Key::of(name)).expect(name);
+        let glass = node.look.glass.expect("lightbox video glass");
+        assert_eq!(glass.frost, 3);
+        assert_eq!(glass.contrast, Contrast::Dark);
+        assert_eq!(node.look.foreground, Some(DARK_GLASS_INK.into()));
+    }
+    assert_eq!(crate::app::active_glass_bounds(&lb_root, (800, 600)), None);
+
+    let speed_btn = keyed_node(&lb_root, crate::view::Key::of("speed")).expect("speed button");
+    let build_speed_menu = &speed_btn
+        .handlers
+        .get()
+        .and_then(|h| h.lazy_popover.as_ref())
+        .expect("speed lazy popover")
+        .build;
+    let menu_root = crate::draw::drawn(build_speed_menu(None), 300.0, 300.0);
+    let expected_menu_ink = if scheme == Scheme::Light {
+        LIGHT_GLASS_INK
+    } else {
+        DARK_GLASS_INK
+    };
+    assert_eq!(
+        menu_root.look.glass.expect("speed menu glass").contrast,
+        Contrast::None
+    );
+    assert_eq!(menu_root.look.foreground, Some(expected_menu_ink.into()));
+}
+
+#[test]
+fn video_controls_lock_to_dark_crystal_everywhere_while_menus_follow_scheme() {
+    use meridian_style::Scheme;
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let state = base_state(true);
+    let noop: Rc<dyn Fn(VideoEvent)> = Rc::new(|_| ());
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let base = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Choices::default()
+        });
+        let flipped = base.for_glass_polarity(!base.glass_dark_ink());
+        assert_inline_video_controls_dark_anchored(&state, &noop, scheme, &base, &flipped);
+        assert_lightbox_video_controls_dark(&state, &noop, scheme, &flipped);
+    }
+}

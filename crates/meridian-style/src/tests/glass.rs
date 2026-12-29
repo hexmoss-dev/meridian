@@ -37,7 +37,7 @@ fn glass_is_tinted_with_the_accent_as_far_as_chosen() {
         ..Choices::default()
     })
     .app_glass_surface(Tier::Bar);
-    assert_eq!(app_bar.frost, 2);
+    assert_eq!(app_bar.frost, 3);
 }
 
 #[test]

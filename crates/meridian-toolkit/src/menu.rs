@@ -167,7 +167,7 @@ pub fn menu_card<M: 'static>(content: impl IntoView<M>) -> View<M> {
             card_corners(look, style);
         },
     );
-    card.look_mut().scheme_glass_polarity = true;
+    card.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
     card
 }
 

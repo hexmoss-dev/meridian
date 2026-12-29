@@ -591,49 +591,90 @@ fn dominant_glass_cluster(
         .map(|(rect, _)| rect)
 }
 
+fn is_locked_glass_scope(scope: Option<crate::view::GlassScope>) -> bool {
+    matches!(
+        scope,
+        Some(
+            crate::view::GlassScope::Scheme
+                | crate::view::GlassScope::Light
+                | crate::view::GlassScope::Dark
+        )
+    )
+}
+
+fn adaptive_glass_rect<M>(
+    node: &Node<M>,
+    frame: Frame,
+    (limit_w, limit_h): (f64, f64),
+) -> Option<(f64, f64, f64, f64)> {
+    let glass = node.look.glass?;
+    if glass.behind_window
+        || glass.frost == 0
+        || !glass.contrast.is_adaptive()
+        || node.look.touched_only
+    {
+        return None;
+    }
+    let width = f64::from(node.place.width * frame.scale);
+    let height = f64::from(node.place.height * frame.scale);
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let x0 = f64::from(frame.x).clamp(0.0, limit_w);
+    let y0 = f64::from(frame.y).clamp(0.0, limit_h);
+    let x1 = (f64::from(frame.x) + width).clamp(0.0, limit_w);
+    let y1 = (f64::from(frame.y) + height).clamp(0.0, limit_h);
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+fn is_occluding_modal<M>(shown: &crate::tree::Shown<M>, child: &Node<M>) -> bool {
+    shown.shows(child)
+        && child.holds.modal
+        && child.leaving.is_none()
+        && child.look.opacity > 0.0
+        && !child.handlers.insensitive()
+}
+
+fn overlay_visible_start<M>(node: &Node<M>) -> usize {
+    if !matches!(node.shown, crate::tree::Shown::Overlay) {
+        return 0;
+    }
+    node.children
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, child)| is_occluding_modal(&node.shown, child).then_some(idx))
+        .unwrap_or(0)
+}
+
 fn collect_glass_bounds<M>(
     node: &Node<M>,
     parent: Frame,
-    (limit_w, limit_h): (f64, f64),
+    limit: (f64, f64),
     panes: &mut Vec<(f64, f64, f64, f64)>,
 ) {
-    if node.look.opacity <= 0.0 || panes.len() >= MAX_GAUGE_PANES {
+    if node.look.opacity <= 0.0
+        || is_locked_glass_scope(node.look.glass_scope)
+        || panes.len() >= MAX_GAUGE_PANES
+    {
         return;
     }
     let frame = parent.of(node);
-    let width = f64::from(node.place.width * frame.scale);
-    let height = f64::from(node.place.height * frame.scale);
-    if width > 0.0
-        && height > 0.0
-        && let Some(glass) = node.look.glass
-        && !glass.behind_window
-        && glass.frost > 0
-        && glass.contrast.is_adaptive()
-        && !node.look.touched_only
-    {
-        let x0 = f64::from(frame.x).clamp(0.0, limit_w);
-        let y0 = f64::from(frame.y).clamp(0.0, limit_h);
-        let x1 = (f64::from(frame.x) + width).clamp(0.0, limit_w);
-        let y1 = (f64::from(frame.y) + height).clamp(0.0, limit_h);
-        if x1 > x0 && y1 > y0 {
-            panes.push((x0, y0, x1, y1));
-        }
+    if let Some(rect) = adaptive_glass_rect(node, frame, limit) {
+        panes.push(rect);
     }
+    let start = overlay_visible_start(node);
     for (idx, child) in node
         .children
         .iter()
         .enumerate()
+        .skip(start)
         .filter(|(_, child)| node.shown.shows(child))
     {
         if panes.len() >= MAX_GAUGE_PANES {
             return;
         }
-        collect_glass_bounds(
-            child,
-            frame.within_child(node, idx),
-            (limit_w, limit_h),
-            panes,
-        );
+        collect_glass_bounds(child, frame.within_child(node, idx), limit, panes);
     }
 }
 

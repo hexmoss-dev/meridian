@@ -90,17 +90,22 @@ accent tinting:
 - Physical refractive crystal glass bends light along free edges with
   crown-glass bevel refraction and a backdrop-tinted optical rim. Shell bars,
   docks, transparent-bar hover pills, the OSD, screenshot bars and selection
-  badge, lock and login bar pills, and floating app chrome (toolbar capsules,
-  tabs, window buttons, search bars, video controls, and dialog action
-  buttons) use translucent cool-graphite ink (`#f5f6f9` on dark glass,
-  `#18191c` on light glass) with adaptive optical contrast (`Contrast::Adaptive`
-  and a subtle cool sheen in the light style, `Contrast::AdaptiveDark` with no
-  untinted fill in the dark style), backdrop luminance probing, and soft
-  foreground legibility shadows that crossfade over about 350 ms with a 500 ms
-  settle cooldown when what lies behind crosses between bright and dark.
-  Compositor overlays (Alt+Tab, snap layouts, the performance overlay, the
-  rotate button, Overview pills, and remote stream chips) follow the active
-  light or dark style with symmetric optical contrast curves.
+  badge, and lock and login bar pills use translucent cool-graphite ink
+  (`#f5f6f9` on dark glass, `#18191c` on light glass) with adaptive optical
+  contrast (`Contrast::Adaptive` and a subtle cool sheen in the light style,
+  `Contrast::AdaptiveDark` with no untinted fill in the dark style), backdrop
+  luminance probing, and soft foreground legibility shadows that crossfade over
+  about 350 ms with a 500 ms settle cooldown when what lies behind crosses
+  between bright and dark. Compositor overlays (Alt+Tab, snap layouts, the
+  performance overlay, the rotate button, Overview pills, and remote stream
+  chips) and all floating chrome in toolkit apps (toolbar capsules, tabs,
+  window buttons, search bars, sidebar search pills, and opt-in floating or
+  dialog action buttons, with deeper diffused `frost` 3 blur inside apps) use
+  symmetric optical contrast curves with zero backdrop probing: standard app
+  pages follow the active light or dark style, custom-background pages follow
+  the background color's luminance, and dark-scrim lightboxes plus floating
+  video controls lock to dark crystal with light ink in both styles while
+  keeping nested menus matched to the active style.
 - Theme-toned frosted glass uses a calm blur anchored to the active light or
   dark style with flat edges, fixed theme ink, and a 1 px hairline rim. It
   covers the Control Center, Notification Center, panel applet cards, the app launcher, Search,

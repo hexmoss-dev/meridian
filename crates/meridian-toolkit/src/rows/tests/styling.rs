@@ -431,9 +431,9 @@ fn inline_search_dropdown_and_spin_button_stay_flat_while_search_bar_uses_crysta
         let bar_glass =
             first_glass(&bar_node).expect("floating search_bar must emit crystal glass");
         let expected_contrast = if matches!(scheme, Scheme::Dark) {
-            meridian_canvas::Contrast::AdaptiveDark
+            meridian_canvas::Contrast::Dark
         } else {
-            meridian_canvas::Contrast::Adaptive
+            meridian_canvas::Contrast::Light
         };
         assert_eq!(bar_glass.frost, bar.frost);
         assert_eq!(bar_glass.contrast, expected_contrast);

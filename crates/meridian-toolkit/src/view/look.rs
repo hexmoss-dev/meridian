@@ -168,9 +168,14 @@ impl Glass {
 
     /// Glass for `tier` using the session's shared `style` tokens:
     /// `Tier::Bar` uses adaptive physical crystal (`Contrast::AdaptiveDark`
-    /// in Dark mode, `Contrast::Adaptive` in Light mode); `Tier::Card` and
-    /// `Tier::Menu` use theme-toned frosted glass (`Contrast::None`, zero
-    /// bevel refraction).
+    /// in Dark mode, `Contrast::Adaptive` in Light mode, `frost = 2`) on shell
+    /// surfaces, scheme-anchored physical crystal (`Contrast::Dark` in Dark
+    /// mode, `Contrast::Light` in Light mode, `frost = 3`) on standard app
+    /// pages, background-luminance-anchored crystal on custom-background app
+    /// pages, and dark-anchored physical crystal (`Contrast::Dark`,
+    /// `frost = 3`) inside dark-scrim lightboxes and video controls;
+    /// `Tier::Card` and `Tier::Menu` use theme-toned frosted glass
+    /// (`Contrast::None`, zero bevel refraction).
     #[must_use]
     pub fn for_tier(style: &Style, tier: Tier) -> Self {
         let glass = crate::view::widget::material::surface_glass(style, tier);
@@ -178,7 +183,22 @@ impl Glass {
             Tier::Card | Tier::Menu => {
                 Self::frosted(glass.frost, Contrast::None).at_edge([true; 4])
             }
-            Tier::Bar => Self::frosted(glass.frost, Self::adaptive_contrast(style)),
+            Tier::Bar => {
+                let contrast = match crate::view::making::active_glass_scope() {
+                    Some(GlassScope::Dark) => Contrast::Dark,
+                    Some(GlassScope::Light) => Contrast::Light,
+                    Some(GlassScope::Scheme) => Self::scheme_contrast(style),
+                    Some(GlassScope::Adaptive) => Self::adaptive_contrast(style),
+                    None => {
+                        if style.glass {
+                            Self::adaptive_contrast(style)
+                        } else {
+                            Self::scheme_contrast(style)
+                        }
+                    }
+                };
+                Self::frosted(glass.frost, contrast)
+            }
             Tier::Dialog | Tier::Backdrop => Self::frosted(
                 glass.frost,
                 if glass.dark_content {
@@ -187,6 +207,14 @@ impl Glass {
                     Contrast::Dark
                 },
             ),
+        }
+    }
+
+    const fn scheme_contrast(style: &Style) -> Contrast {
+        if matches!(style.scheme, Scheme::Dark) {
+            Contrast::Dark
+        } else {
+            Contrast::Light
         }
     }
 
@@ -199,13 +227,17 @@ impl Glass {
     }
 
     /// Adaptive physical crystal bar glass (`Contrast::AdaptiveDark` in Dark
-    /// mode, `Contrast::Adaptive` in Light mode), matching [`Self::for_tier`]
-    /// at [`Tier::Bar`].
+    /// mode, `Contrast::Adaptive` in Light mode) for shell bar surfaces.
     #[must_use]
     pub fn for_adaptive_bar(style: &Style) -> Self {
+        let contrast = match crate::view::making::active_glass_scope() {
+            Some(GlassScope::Dark) => Contrast::Dark,
+            Some(GlassScope::Light) => Contrast::Light,
+            _ => Self::adaptive_contrast(style),
+        };
         Self::frosted(
             crate::view::widget::material::surface_glass(style, Tier::Bar).frost,
-            Self::adaptive_contrast(style),
+            contrast,
         )
     }
 
@@ -282,6 +314,14 @@ pub struct BoxShadow {
     pub inset: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GlassScope {
+    Scheme,
+    Light,
+    Dark,
+    Adaptive,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Look {
     pub(crate) foreground: Option<Paint>,
@@ -303,7 +343,7 @@ pub(crate) struct Look {
     pub(crate) drop_border: Option<(f32, Paint)>,
     pub(crate) opacity: f32,
     pub(crate) glass: Option<Glass>,
-    pub(crate) scheme_glass_polarity: bool,
+    pub(crate) glass_scope: Option<GlassScope>,
     pub(crate) box_shadow: Option<BoxShadow>,
     pub(crate) drop_shadows: Vec<DropShadow>,
     pub(crate) clip: bool,
@@ -375,7 +415,7 @@ impl Look {
         drop_border: None,
         opacity: 1.0,
         glass: None,
-        scheme_glass_polarity: false,
+        glass_scope: None,
         box_shadow: None,
         drop_shadows: Vec::new(),
         clip: false,

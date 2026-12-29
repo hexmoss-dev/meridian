@@ -5044,3 +5044,221 @@ fn keyed_scrolled_page_preserves_scroll_and_focused_entry_across_live_title_edit
         "unkeyed Page::scrolled keeps separate scroll state per title"
     );
 }
+
+fn collect_adaptive_glass<M>(
+    node: &crate::tree::Node<M>,
+    out: &mut Vec<meridian_canvas::Contrast>,
+) {
+    if let Some(glass) = node.look.glass
+        && glass.contrast.is_adaptive()
+    {
+        out.push(glass.contrast);
+    }
+    for child in &node.children {
+        if node.shown.shows(child) {
+            collect_adaptive_glass(child, out);
+        }
+    }
+}
+
+fn assert_standard_page_scheme_anchored(
+    scheme: meridian_style::Scheme,
+    base: &meridian_style::Style,
+    flipped: &meridian_style::Style,
+    scrolled: bool,
+) {
+    use meridian_canvas::Contrast;
+    use meridian_style::{Scheme, Tier};
+
+    let expected_contrast = if scheme == Scheme::Dark {
+        Contrast::Dark
+    } else {
+        Contrast::Light
+    };
+    let expected_ink = base.app_glass_surface(Tier::Bar).foreground;
+    let win = AppWindow::on_run(None, About::default(), &noop_run());
+    let body = Body::sidebar(
+        crate::column![crate::list_row("Home")],
+        Page::scrolled(empty().min_size(0.0, 1200.0))
+            .title("Documents")
+            .scrolled_past_top(scrolled)
+            .action(crate::button("New").key("new-action"))
+            .bottom_bar(crate::navigation::pill(
+                crate::label("Status"),
+                crate::view::Insets::x(10.0),
+            )),
+    )
+    .sidebar_search(crate::search_entry("", "Search", |_| ()));
+    let surface = win.managed_window(
+        Key::of("main"),
+        WindowOptions::default(),
+        body,
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let root = crate::draw::drawn_in_style(surface.into_root(), flipped, 900.0, 640.0);
+
+    let mut adaptive = Vec::new();
+    collect_adaptive_glass(&root, &mut adaptive);
+    assert!(
+        adaptive.is_empty(),
+        "{scheme:?} scrolled={scrolled}: standard AppWindow must emit zero adaptive glass panes, got {adaptive:?}"
+    );
+    assert_eq!(
+        crate::app::active_glass_bounds(&root, (900, 640)),
+        None,
+        "{scheme:?} scrolled={scrolled}: standard AppWindow must not arm a backdrop gauge"
+    );
+
+    for key_name in [
+        "title",
+        "actions",
+        "sidebar-search",
+        "window-close-symbolic",
+    ] {
+        let (node, _, _) = find_key(&root, Key::of(key_name))
+            .unwrap_or_else(|| panic!("{scheme:?} missing {key_name}"));
+        let glass = node
+            .look
+            .glass
+            .unwrap_or_else(|| panic!("{scheme:?} {key_name} must keep crystal glass"));
+        assert_eq!(
+            glass.frost, 3,
+            "{scheme:?} scrolled={scrolled} {key_name} must use app Tier::Bar frost=3"
+        );
+        assert_eq!(
+            glass.contrast, expected_contrast,
+            "{scheme:?} scrolled={scrolled} {key_name} must be scheme-anchored"
+        );
+        if key_name != "window-close-symbolic" {
+            assert_eq!(
+                node.look.foreground,
+                Some(expected_ink.into()),
+                "{scheme:?} scrolled={scrolled} {key_name} must keep scheme glass ink"
+            );
+        }
+    }
+}
+
+fn assert_custom_background_page_anchored(
+    scheme: meridian_style::Scheme,
+    flipped: &meridian_style::Style,
+    bg: meridian_style::Color,
+    expected_contrast: meridian_canvas::Contrast,
+    expected_ink: meridian_style::Color,
+) {
+    let media_win = AppWindow::on_run(None, About::default(), &noop_run());
+    let media_body = Body::page(
+        Page::new(empty::<()>().expand())
+            .background(bg)
+            .under_toolbar()
+            .title("Photo")
+            .action(crate::button("Zoom").key("zoom"))
+            .over([
+                crate::navigation::floating_circle(crate::label("100%"), 44.0)
+                    .align(Align::End, Align::End)
+                    .key("zoom-hud"),
+            ]),
+    );
+    let media_surface = media_win.managed_window(
+        Key::of("main"),
+        WindowOptions::default(),
+        media_body,
+        noop_run(),
+        Rc::new(|| {}),
+        1.0,
+    );
+    let media_root = crate::draw::drawn_in_style(media_surface.into_root(), flipped, 900.0, 640.0);
+    for key_name in ["title", "actions", "zoom-hud", "window-close-symbolic"] {
+        let (node, _, _) = find_key(&media_root, Key::of(key_name))
+            .unwrap_or_else(|| panic!("{scheme:?} media stage missing {key_name}"));
+        let glass = node
+            .look
+            .glass
+            .unwrap_or_else(|| panic!("{scheme:?} media stage {key_name} glass"));
+        assert_eq!(glass.frost, 3, "{scheme:?} media stage {key_name} frost");
+        assert_eq!(
+            glass.contrast, expected_contrast,
+            "{scheme:?} media stage {key_name} must anchor to custom background luminance"
+        );
+        if key_name != "window-close-symbolic" {
+            assert_eq!(
+                node.look.foreground,
+                Some(expected_ink.into()),
+                "{scheme:?} media stage {key_name} must match background luminance ink"
+            );
+        }
+    }
+    assert_eq!(
+        crate::app::active_glass_bounds(&media_root, (900, 640)),
+        None,
+        "{scheme:?} custom-background page must not arm a backdrop gauge"
+    );
+}
+
+#[test]
+fn app_page_chrome_anchors_to_scheme_or_custom_background_luminance() {
+    use meridian_canvas::Contrast;
+    use meridian_style::{Choices, DARK_GLASS_INK, LIGHT_GLASS_INK, Scheme, Style, Tier};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let base = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            colored_window_buttons: false,
+            ..Default::default()
+        });
+        let flipped = base.for_glass_polarity(!base.glass_dark_ink());
+        let expected_scheme_contrast = if scheme == Scheme::Dark {
+            Contrast::Dark
+        } else {
+            Contrast::Light
+        };
+        let expected_scheme_ink = base.app_glass_surface(Tier::Bar).foreground;
+
+        for scrolled in [false, true] {
+            assert_standard_page_scheme_anchored(scheme, &base, &flipped, scrolled);
+        }
+
+        let touch_bar = crate::focus::build_touch_bar_view::<()>(&[
+            crate::focus::TextAction::Copy,
+            crate::focus::TextAction::Paste,
+        ])
+        .styled_in(&flipped);
+        let touch_glass = touch_bar.look.glass.expect("touch bar glass");
+        assert_eq!(touch_glass.frost, 3);
+        assert_eq!(touch_glass.contrast, expected_scheme_contrast);
+        assert_eq!(touch_bar.look.foreground, Some(expected_scheme_ink.into()));
+
+        // Dark custom background locks to Contrast::Dark + DARK_GLASS_INK in both schemes.
+        assert_custom_background_page_anchored(
+            scheme,
+            &flipped,
+            [0.0, 0.0, 0.0, 1.0],
+            Contrast::Dark,
+            DARK_GLASS_INK,
+        );
+        // Light custom background locks to Contrast::Light + LIGHT_GLASS_INK in both schemes.
+        assert_custom_background_page_anchored(
+            scheme,
+            &flipped,
+            [1.0, 1.0, 1.0, 1.0],
+            Contrast::Light,
+            LIGHT_GLASS_INK,
+        );
+        // Transparent custom background falls back to scheme-anchored polarity.
+        assert_custom_background_page_anchored(
+            scheme,
+            &flipped,
+            [0.0, 0.0, 0.0, 0.0],
+            expected_scheme_contrast,
+            expected_scheme_ink,
+        );
+    }
+}

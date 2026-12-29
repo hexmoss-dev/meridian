@@ -206,7 +206,7 @@ fn floating_circle_and_icon_button_share_bar_glass_shadow_and_circular_radii() {
     let bar = glass_shadow.app_glass_surface(Tier::Bar);
     let glass = circle.look.glass.expect("floating_circle glass");
     assert_eq!(glass.frost, bar.frost);
-    assert_eq!(glass.contrast, Contrast::Adaptive);
+    assert_eq!(glass.contrast, Contrast::Light);
     assert_eq!(circle.look.fill, Some(bar.fill.into()));
     assert!(circle.look.border.is_none());
     assert!(circle.look.box_shadow.is_some());

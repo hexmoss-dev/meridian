@@ -40,30 +40,70 @@ const SCALED_VALID_SLACK: i32 = 2;
 // Maximum uniform translucent layers composited over an opaque cover in the
 // strict uniform-solid backdrop fast path.
 const MAX_SOLID_LAYERS: usize = 8;
+// Minimum effective alpha of an element spanning the gauge area to count as an
+// intervening scrim or backdrop separating front glass panes from buried ones
+// (clears faint crystal glass fills while catching modal scrims and opaque cards).
+const BACKDROP_COVER_MIN_ALPHA: f32 = 0.25;
+
+fn element_covers_gauge_backdrop(element: &OutputElement, area: Rectangle<i32, Physical>) -> bool {
+    let Some(elem_area) = element.area() else {
+        return false;
+    };
+    if !elem_area.contains_rect(area) || element.hole.is_some_and(|hole| hole.overlaps(area)) {
+        return false;
+    }
+    if element.alpha > BACKDROP_COVER_MIN_ALPHA
+        && element
+            .opaque
+            .iter()
+            .any(|opaque| opaque.contains_rect(area))
+    {
+        return true;
+    }
+    uniform_element_fill(element, elem_area, area)
+        .is_some_and(|fill| fill[3] > BACKDROP_COVER_MIN_ALPHA)
+}
 
 pub(super) fn gauge_behind_index(
     elements: &[OutputElement],
     floor: usize,
-    glass_panes: impl Iterator<Item = (crate::scene::Id, Contrast)>,
+    area: Rectangle<i32, Physical>,
+    glass_panes: impl Iterator<Item = (crate::scene::Id, Contrast, Rectangle<i32, Physical>)>,
 ) -> usize {
-    let mut adaptive_lowest = None;
-    let mut any_lowest = None;
-    for (id, contrast) in glass_panes {
+    let mut adaptive = Vec::new();
+    let mut any = Vec::new();
+    for (id, contrast, rect) in glass_panes {
+        if !rect.overlaps(area) {
+            continue;
+        }
         let Some(index) = elements[..floor]
             .iter()
             .position(|element| element.id == id)
         else {
             continue;
         };
-        any_lowest = Some(any_lowest.map_or(index, |lowest: usize| lowest.max(index)));
+        any.push(index);
         if contrast.is_adaptive() {
-            adaptive_lowest =
-                Some(adaptive_lowest.map_or(index, |lowest: usize| lowest.max(index)));
+            adaptive.push(index);
         }
     }
-    adaptive_lowest
-        .or(any_lowest)
-        .map_or(floor + 1, |lowest_glass| lowest_glass + 1)
+    let mut indices = if adaptive.is_empty() { any } else { adaptive };
+    if indices.is_empty() {
+        return floor + 1;
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    let mut cut = indices[0];
+    for &next in &indices[1..] {
+        if elements[cut + 1..next]
+            .iter()
+            .any(|element| element_covers_gauge_backdrop(element, area))
+        {
+            break;
+        }
+        cut = next;
+    }
+    cut + 1
 }
 
 fn ensure_gauge<'a>(
@@ -121,27 +161,26 @@ pub fn gauge(
         let found = with_states(surface, |states| {
             with_canvas(states, |canvas| {
                 let placed = canvas.model.gauge.as_ref()?.placed?;
+                let area = placed.to_i32_up().intersection(whole)?;
                 let floor = elements
                     .iter()
                     .position(|element| element.id == canvas.model.floor)?;
                 let behind = gauge_behind_index(
                     elements,
                     floor,
+                    area,
                     canvas
                         .model
                         .glass
                         .iter()
                         .filter(|pane| !pane.behind_window)
-                        .map(|pane| (pane.id, pane.contrast)),
+                        .map(|pane| (pane.id, pane.contrast, pane.placed.rect.to_i32_up())),
                 );
-                Some((canvas.model.floor, behind, placed))
+                Some((canvas.model.floor, behind, area))
             })
             .flatten()
         });
-        let Some((key, behind, placed)) = found else {
-            continue;
-        };
-        let Some(area) = placed.to_i32_up().intersection(whole) else {
+        let Some((key, behind, area)) = found else {
             continue;
         };
         seen.push(key);

@@ -357,7 +357,7 @@ pub fn popover_card<M>(list: impl IntoView<M>) -> View<M> {
         crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
         crate::menu::card_corners(look, style);
     });
-    card.look_mut().scheme_glass_polarity = true;
+    card.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
     card
 }
 
@@ -517,7 +517,7 @@ fn search_combo_menu<M: 'static>(
         crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
         crate::menu::card_corners(look, style);
     });
-    card.look_mut().scheme_glass_polarity = true;
+    card.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
     card
 }
 

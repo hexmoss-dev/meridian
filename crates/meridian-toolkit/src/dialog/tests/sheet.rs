@@ -373,3 +373,122 @@ fn toast_color_chooser_banner_and_bottom_answers_follow_density() {
         });
     }
 }
+
+fn sample_lightbox_view() -> View<()> {
+    use crate::{
+        Align, Insets, MenuItem, Side, Widget, WidgetLayout, WidgetLook, button, icon_button,
+        label, menu, navigation, paint,
+    };
+
+    let loading_card = crate::overlay![label("Loading...")]
+        .min_size(200.0, 80.0)
+        .background(paint::WINDOW)
+        .foreground(paint::ON_WINDOW)
+        .align(Align::Center, Align::Center)
+        .key("loading-card");
+    let stage_pill = navigation::pill(label("1 / 4"), Insets::x(12.0))
+        .align(Align::Start, Align::End)
+        .key("stage-pill");
+    let menu_trigger = icon_button("view-more-horizontal-symbolic", "More")
+        .on_toolbar()
+        .popover_on_press(
+            Side::Bottom,
+            menu([vec![MenuItem::new("Download", ())]]),
+            None,
+        )
+        .key("menu-trigger");
+    let top = crate::row![
+        navigation::pill(label("photo.jpg"), Insets::x(12.0)).key("top-pill"),
+        navigation::capsule([menu_trigger]),
+    ]
+    .spacing(8.0);
+    let bottom = crate::row![
+        navigation::capsule([icon_button("media-playback-start-symbolic", "Play").on_toolbar()])
+            .key("bottom-capsule"),
+        button("Details").floating().key("floating-btn"),
+    ]
+    .spacing(8.0);
+    super::super::lightbox(crate::overlay![loading_card, stage_pill], ())
+        .top(top)
+        .bottom(bottom)
+        .into()
+}
+
+#[test]
+fn dark_scrim_lightbox_locks_pills_to_dark_crystal_without_mutating_cards_or_menus() {
+    use crate::{Insets, Widget, label, navigation};
+    use meridian_canvas::Contrast;
+    use meridian_style::{DARK_GLASS_INK, LIGHT_GLASS_INK, Tier};
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let base = Style::new(Choices {
+            scheme,
+            app: true,
+            glass: true,
+            glass_apps: true,
+            shadows: true,
+            ..Choices::default()
+        });
+        let bright_flipped = base.for_glass_polarity(true);
+        let root =
+            crate::draw::drawn_in_style(sample_lightbox_view(), &bright_flipped, 800.0, 600.0);
+
+        for name in ["top-pill", "bottom-capsule", "stage-pill", "floating-btn"] {
+            let node = keyed(&root, crate::view::Key::of(name))
+                .unwrap_or_else(|| panic!("{scheme:?} missing {name}"));
+            let glass = node
+                .look
+                .glass
+                .unwrap_or_else(|| panic!("{scheme:?} {name} must keep crystal glass"));
+            assert_eq!(glass.frost, 3, "{scheme:?} {name}");
+            assert_eq!(glass.contrast, Contrast::Dark, "{scheme:?} {name}");
+            assert_eq!(
+                node.look.foreground,
+                Some(DARK_GLASS_INK.into()),
+                "{scheme:?} {name}"
+            );
+        }
+
+        let card = keyed(&root, crate::view::Key::of("loading-card")).expect("loading-card");
+        assert!(card.look.glass.is_none());
+        assert_eq!(card.look.fill, Some(base.dialog.background.into()));
+        assert_eq!(card.look.foreground, Some(base.dialog.foreground.into()));
+
+        let trigger = keyed(&root, crate::view::Key::of("menu-trigger")).expect("menu-trigger");
+        let menu_root = &trigger
+            .closed_popover
+            .as_ref()
+            .expect("lightbox menu popover")
+            .root;
+        let expected_menu_ink = if scheme == Scheme::Light {
+            LIGHT_GLASS_INK
+        } else {
+            DARK_GLASS_INK
+        };
+        assert_eq!(
+            menu_root.look.glass.expect("menu glass").contrast,
+            Contrast::None
+        );
+        assert_eq!(menu_root.look.foreground, Some(expected_menu_ink.into()));
+        assert_eq!(
+            menu_root.look.fill,
+            Some(base.app_glass_surface(Tier::Menu).fill.into())
+        );
+        assert_eq!(crate::app::active_glass_bounds(&root, (800, 600)), None);
+
+        if scheme == Scheme::Light {
+            let light_lb: View<()> = super::super::lightbox(crate::empty(), ())
+                .scrim_opacity(0.2)
+                .top(navigation::pill(label("Light"), Insets::x(12.0)).key("light-top-pill"))
+                .into();
+            let light_root = crate::draw::drawn_in_style(light_lb, &base, 800.0, 600.0);
+            let pill =
+                keyed(&light_root, crate::view::Key::of("light-top-pill")).expect("light-top-pill");
+            assert_eq!(
+                pill.look.glass.expect("pill glass").contrast,
+                Contrast::Light
+            );
+            assert_eq!(pill.look.foreground, Some(LIGHT_GLASS_INK.into()));
+        }
+    }
+}

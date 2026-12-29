@@ -140,17 +140,23 @@ fn active_glass_bounds_gauges_only_adaptive_floating_panes() {
         .min_size(140.0, 36.0)
         .glass(Glass::for_tier(&app_style, Tier::Card))
         .align(Align::Center, Align::Start);
-    let floating_pill = empty()
+    let scheme_bar_pill = empty()
         .min_size(180.0, 44.0)
         .glass(Glass::for_tier(&app_style, Tier::Bar))
+        .align(Align::Center, Align::End);
+    let floating_pill = empty()
+        .min_size(180.0, 44.0)
+        .glass(Glass::for_adaptive_bar(&app_style))
         .align(Align::Center, Align::Center);
 
-    // Non-adaptive panes alone (sidebar, frosted header/card, toned, clear lens) produce no gauge rect.
-    let non_adaptive: View<()> = overlay![sidebar, header, toned, lens, frosted_card].into();
+    // Non-adaptive panes alone (sidebar, frosted header/card, toned, clear lens,
+    // scheme-anchored app Tier::Bar pill) produce no gauge rect.
+    let non_adaptive: View<()> =
+        overlay![sidebar, header, toned, lens, frosted_card, scheme_bar_pill].into();
     let root = layout(non_adaptive, &app_style, (1000, 800));
     assert_eq!(active_glass_bounds(&root, (1000, 800)), None);
 
-    // Adding an adaptive Tier::Bar floating pill gauges strictly that pill's rect.
+    // Adding an adaptive bar floating pill gauges strictly that pill's rect.
     let mixed: View<()> = overlay![
         empty()
             .min_size(240.0, 800.0)
@@ -1507,4 +1513,132 @@ fn on_behind_polls_in_phase_one_while_awaiting_frame_callback() {
     drop(app);
     drop(display);
     server.join().expect("server thread");
+}
+
+#[test]
+fn active_glass_bounds_skips_overlay_siblings_behind_active_modal() {
+    use crate::{Insets, WidgetInput, lightbox, navigation};
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let app_light = Style::new(Choices {
+        scheme: Scheme::Light,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+
+    // Active modal dark-scrim Lightbox over an adaptive pane suppresses gauging.
+    let buried_page = empty()
+        .min_size(300.0, 44.0)
+        .adaptive_bar()
+        .align(Align::Center, Align::Start);
+    let modal_lb: View<()> = lightbox(empty().expand(), ())
+        .bottom(navigation::pill(crate::label("Controls"), Insets::x(12.0)))
+        .into();
+    let root = layout(
+        overlay![buried_page, modal_lb].into(),
+        &app_light,
+        (800, 600),
+    );
+    assert_eq!(active_glass_bounds(&root, (800, 600)), None);
+
+    // Hidden modal (opacity 0.0) does not occlude earlier adaptive Overlay siblings.
+    let buried_page = empty()
+        .min_size(300.0, 44.0)
+        .adaptive_bar()
+        .align(Align::Center, Align::Start);
+    let hidden_modal = empty().expand().modal().opacity(0.0);
+    let root = layout(
+        overlay![buried_page, hidden_modal].into(),
+        &app_light,
+        (800, 600),
+    );
+    assert_eq!(
+        active_glass_bounds(&root, (800, 600)),
+        Some((250.0, 0.0, 300.0, 44.0))
+    );
+
+    // Active modal with its own adaptive pane gauges strictly the modal pane.
+    let buried_wide = empty()
+        .min_size(500.0, 44.0)
+        .adaptive_bar()
+        .align(Align::Center, Align::Start);
+    let front_modal = overlay![
+        empty()
+            .min_size(160.0, 40.0)
+            .adaptive_bar()
+            .align(Align::Center, Align::End)
+    ]
+    .expand()
+    .modal();
+    let root = layout(
+        overlay![buried_wide, front_modal].into(),
+        &app_light,
+        (800, 600),
+    );
+    assert_eq!(
+        active_glass_bounds(&root, (800, 600)),
+        Some((320.0, 560.0, 160.0, 40.0))
+    );
+}
+
+#[test]
+fn active_glass_bounds_excludes_standard_app_windows_and_locked_scopes() {
+    use std::rc::Rc;
+
+    use crate::{
+        About, Body, Page,
+        app_window::{AppWindow, AppWindowMessage},
+        surface::WindowOptions,
+        view::Key,
+    };
+
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let app_light = Style::new(Choices {
+        scheme: Scheme::Light,
+        app: true,
+        glass: true,
+        glass_apps: true,
+        ..Choices::default()
+    });
+
+    let noop: Rc<dyn Fn(AppWindowMessage)> = Rc::new(|_| {});
+    let win = AppWindow::on_run(None, About::default(), &noop);
+    let surface = win.managed_window(
+        Key::of("main"),
+        WindowOptions::default(),
+        Body::sidebar(
+            crate::column![crate::list_row("All")],
+            Page::scrolled(empty().min_size(0.0, 1000.0))
+                .title("Notes")
+                .action(crate::button("Add")),
+        ),
+        noop,
+        Rc::new(|| {}),
+        1.0,
+    );
+    let root = layout(surface.into_root(), &app_light, (900, 640));
+    assert_eq!(active_glass_bounds(&root, (900, 640)), None);
+
+    for scope in [
+        crate::view::GlassScope::Scheme,
+        crate::view::GlassScope::Light,
+        crate::view::GlassScope::Dark,
+    ] {
+        let mut locked: View<()> = overlay![
+            empty()
+                .min_size(200.0, 40.0)
+                .adaptive_bar()
+                .align(Align::Center, Align::Center)
+        ]
+        .into();
+        locked.look_mut().glass_scope = Some(scope);
+        let root = layout(locked, &app_light, (800, 600));
+        assert_eq!(
+            active_glass_bounds(&root, (800, 600)),
+            None,
+            "polarity-locked {scope:?} subtree must never arm a backdrop gauge"
+        );
+    }
 }

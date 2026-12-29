@@ -36,6 +36,8 @@ pub(crate) use self::context::WindowFacts;
 pub(crate) use self::describe::{chosen_for_size, limits_with_request};
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use self::drawn::anchor_of;
+#[cfg(test)]
+pub(crate) use self::glass::active_glass_bounds;
 pub(crate) use self::surface::AppMenuSurface;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use self::surface::LaidSurface;
