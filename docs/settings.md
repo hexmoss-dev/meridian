@@ -18,7 +18,7 @@ at the top of the sidebar finds pages and settings too.
 | Power | `power` | Power mode, battery percentage in the panel, screen blanking (dimming to a quarter brightness for the last sixth of that time until any input), Automatic Sleep (15 minutes on battery by default, never while plugged in, paused while media plays), and power button action (Sleep by default, or Power Off). When sleep is refused, displays go dark and lock if Automatic Screen Lock is on. On a tablet, the power button toggles the screen and Double Tap to Wake replaces that row. |
 | Keyboard | `keyboard` | Input source layouts in switching order, key repeat, and on-screen keyboard controls (landscape and portrait layout modes, key-press sound and volume, number row, glide typing, suggestions, autocorrect, and saved words). |
 | Keyboard Shortcuts | `shortcuts` | Built-in, custom, and app-requested shortcuts. See [shortcuts](shortcuts.md). |
-| Mouse & Touchpad | `mouse` | Pointer hiding while typing or idle; mouse primary button, speed, acceleration, and natural scrolling; touchpad disable while typing, speed, tap to click, natural scrolling, scrolling, and secondary click. |
+| Mouse & Touchpad | `mouse` | Pointer hiding while typing or idle; mouse primary button, speed, acceleration (flat by default), and natural scrolling; touchpad disable while typing, speed, tap to click, natural scrolling, scrolling, and secondary click. |
 
 ## Look
 

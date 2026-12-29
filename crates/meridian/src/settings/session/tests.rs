@@ -256,9 +256,14 @@ fn animations_follow_the_motion_file() {
 
 #[test]
 fn mice_touchpads_and_the_pointer_hiding_follow_the_mouse_file() {
-    use meridian_config::groups::{Mouse, ScrollMethod};
+    use meridian_config::groups::{AccelProfile, Mouse, ScrollMethod};
     let unset = read();
     assert_eq!(unset.input.mouse, Mouse::default());
+    assert_eq!(unset.input.mouse.accel_profile, AccelProfile::Flat);
+    assert_eq!(
+        unset.input.mouse.touchpad_accel_profile,
+        AccelProfile::Default
+    );
     assert!(!unset.behaviour.pointer_hides_while_typing);
     assert_eq!(unset.behaviour.pointer_hides_when_still, None);
     let set = read_configured(|config| {

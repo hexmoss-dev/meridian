@@ -508,6 +508,12 @@ fn a_whole_number_set_by_name_is_taken_for_a_fraction() {
         .set(&store, "speed", toml::Value::Integer(1))
         .expect("set");
     assert!((store.read::<crate::groups::Mouse>().value.speed - 1.0).abs() < f64::EPSILON);
+    let defaults = crate::groups::Mouse::default();
+    assert_eq!(defaults.accel_profile, crate::groups::AccelProfile::Flat);
+    assert_eq!(
+        defaults.touchpad_accel_profile,
+        crate::groups::AccelProfile::Default
+    );
     assert_eq!(
         fs::read_to_string(store.file("mouse")).expect("the file"),
         "speed = 1.0\n"

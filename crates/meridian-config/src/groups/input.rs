@@ -44,7 +44,7 @@ impl Default for Mouse {
             pointer_hides_when_still: 0,
             left_handed: false,
             speed: 0.0,
-            accel_profile: AccelProfile::Default,
+            accel_profile: AccelProfile::Flat,
             natural_scroll: false,
             touchpad_send_events: SendEvents::Enabled,
             touchpad_disable_while_typing: true,
