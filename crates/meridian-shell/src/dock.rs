@@ -35,7 +35,7 @@ use wayland_client::protocol::wl_surface::WlSurface;
 
 #[cfg(test)]
 use self::interaction::{
-    bounce_leaps_for, bounce_remaining_for, dock_wheel_blocked, windows_to_activate, zoom_remaining,
+    bounce_leaps_for, bounce_remaining_for, dock_wheel_blocked, windows_to_activate,
 };
 use self::{
     hiding::Visibility,
@@ -296,10 +296,10 @@ struct Row {
     pointer: Option<f32>,
     zoom: bool,
     zooming: Option<Timer>,
-    zoom_moved: Option<Instant>,
     under: Option<String>,
     hovered: Option<String>,
     menu: Option<String>,
+    menu_seq: u64,
     grid_open: bool,
     visibility: Visibility,
     revealed: bool,
@@ -371,10 +371,10 @@ impl Row {
             pointer: None,
             zoom: false,
             zooming: None,
-            zoom_moved: None,
             under: None,
             hovered: None,
             menu: None,
+            menu_seq: 0,
             grid_open: false,
             visibility: Visibility::Always,
             revealed: true,
@@ -695,17 +695,16 @@ impl Row {
         let height = self.height(&laid);
         let bottom = height - self.row_below() - layout::PLATE_PADDING;
         let resting = bottom - laid.rest_height - layout::PLATE_PADDING;
-        // How far in from its edge the plate reaches: the apps' card keeps
-        // clear of it on any edge, the compositor only along the bottom.
+        // How far in from its edge the plate reaches: both the apps' card and
+        // the compositor keep clear of it on any edge.
         let edge = self.edge();
         let along_bottom = edge == Edge::Bottom;
         let depth = (height - resting).round().max(0.0) as i32;
         if self.told_clear.replace((edge, depth)) != Some((edge, depth)) {
             self.search.keep_clear_of_dock(edge, depth as f32);
         }
-        let reach = if along_bottom { depth } else { 0 };
-        if self.surface.is_some() && self.told_reach.replace(reach) != Some(reach) {
-            meridian_control::tell(&format!("dock-reach {reach}"));
+        if self.surface.is_some() && self.told_reach.replace(depth) != Some(depth) {
+            meridian_control::tell(&format!("dock-reach {depth}"));
         }
         let shown = (height - resting - self.sunk).round() as i32;
         let plate = self

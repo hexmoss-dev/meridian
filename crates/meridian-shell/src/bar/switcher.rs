@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use meridian_toolkit::{
     Align, DragData, Insets, MenuItem, Paint, Side, Spring, View, Widget, WidgetAccess,
-    WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, menu, overlay, paint, row,
+    WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, menu, overlay, paint, row, style::Style,
     surface::WidgetMaterial,
 };
 
@@ -76,6 +76,7 @@ struct Resident {
 impl Bars {
     pub(super) fn switcher_view(
         &self,
+        style: &Style,
         on_glass: bool,
         accent: Paint,
         spot: &Spot,
@@ -131,7 +132,7 @@ impl Bars {
                         dots::stream_dot(workspace, Paint::Foreground(HOLDING), accent)
                     } else if opened {
                         let least = if workspace.active { 0.0 } else { shown_width };
-                        self.capsule(on_glass, spot, workspace, residents, least)
+                        self.capsule(style, on_glass, spot, workspace, residents, least)
                     } else {
                         let pointed = self
                             .switcher
@@ -183,6 +184,7 @@ impl Bars {
 
     fn capsule(
         &self,
+        style: &Style,
         on_glass: bool,
         spot: &Spot,
         workspace: &Workspace,
@@ -192,7 +194,7 @@ impl Bars {
         let output = &spot.output;
         let content = row(residents
             .iter()
-            .map(|resident| self.resident_icon(spot, workspace, resident)))
+            .map(|resident| self.resident_icon(style, spot, workspace, resident)))
         .spacing(ICON_SPACING)
         .align(Align::Center, Align::Center);
         let width = capsule_width(residents.len()).max(least);
@@ -222,6 +224,7 @@ impl Bars {
 
     fn resident_icon(
         &self,
+        style: &Style,
         spot: &Spot,
         workspace: &Workspace,
         resident: &Resident,
@@ -257,7 +260,13 @@ impl Bars {
         if self.open.as_ref() != Some(spot) || self.switcher.menu.as_ref() != Some(&resident.key) {
             return icon.into();
         }
-        icon.popover(Side::Bottom, menu(app_menu(resident)))
+        let card = crate::motion::apply_card_pose(
+            menu(app_menu(resident)),
+            style.motion_style,
+            crate::motion::SurfaceAnchor::Top,
+            Spring::SWIFT,
+        );
+        icon.popover(Side::Bottom, card)
             .popover_offset(0.0, MENU_GAP)
             .on_popover_dismissed(Message::MenuClosed)
             .into()

@@ -356,7 +356,7 @@ impl Bars {
             )
             .tooltip(tr!("volume"))
             .on_wheel(|_, dy| Message::Center(Event::Wheel(Slider::Volume, dy)));
-        Some(self.opening(spot, button, || {
+        Some(self.opening(style, spot, button, || {
             self.volume_card(style, &spot.output, level, silent)
         }))
     }

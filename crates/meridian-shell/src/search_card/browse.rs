@@ -8,12 +8,12 @@
 use meridian_desktop::DesktopEntry;
 use meridian_locale::tr;
 use meridian_toolkit::{
-    Align, Axis, Font, Insets, Keysym, MenuItem, Side, View, Widget, WidgetAccess, WidgetInput,
-    WidgetLayout, WidgetLook, column, label, lazy_grid, menu, overlay, row, scroll,
-    surface::WidgetMaterial,
+    Align, Axis, Font, Insets, Keysym, MenuItem, Side, Spring, View, Widget, WidgetAccess,
+    WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, column, label, lazy_grid, menu, overlay,
+    row, scroll, style::Style, surface::WidgetMaterial,
 };
 
-use super::{Card, Message, sections::Section};
+use super::{Card, Message, sections::Section, view};
 use crate::apps;
 
 pub(super) const TILE_WIDTH: f32 = 92.0;
@@ -40,8 +40,61 @@ const CHIPS_PADDING: Insets = Insets {
     left: SIDES,
 };
 const MENU_GAP: f32 = 4.0;
+const CHIPS_HEIGHT: f32 = CHIP + CHIPS_PADDING.top + CHIPS_PADDING.bottom + 1.0;
+const MENU_CLEARANCE: f32 = 220.0;
+// Caps staggered arrival rows so tall launcher grids settle promptly.
+const MAX_ARRIVAL_ROWS: usize = 4;
 
 pub(super) type Chosen = usize;
+
+#[derive(Default)]
+pub(super) struct GridArrival {
+    seq: u64,
+    active: Option<u64>,
+    scroll: f32,
+}
+
+impl GridArrival {
+    pub(super) fn arm(&mut self) {
+        self.seq = self.seq.wrapping_add(1);
+        self.active = Some(self.seq);
+        self.scroll = 0.0;
+    }
+
+    pub(super) fn active(&self) -> Option<u64> {
+        self.active
+    }
+
+    pub(super) fn scroll(&self) -> f32 {
+        self.scroll
+    }
+
+    pub(super) fn on_drawn(&mut self) {
+        self.active = None;
+    }
+
+    pub(super) fn on_scrolled(&mut self, offset: f32) {
+        self.scroll = offset;
+        if offset > 0.5 {
+            self.active = None;
+        }
+    }
+
+    pub(super) fn on_settled(&mut self, seq: u64) {
+        if self.active == Some(seq) {
+            self.active = None;
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.active = None;
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.active = None;
+        self.scroll = 0.0;
+    }
+}
 
 impl Card {
     pub(super) fn shown_apps(&self) -> Vec<&DesktopEntry> {
@@ -56,6 +109,7 @@ impl Card {
         self.chip = if self.chip == chip { None } else { chip };
         self.tile = None;
         self.tile_menu = None;
+        self.arm_grid_arrival();
     }
 
     pub(super) fn step(&mut self, key: Keysym) {
@@ -63,6 +117,7 @@ impl Card {
         if let Some(index) = stepped(count, self.columns(), self.tile, key) {
             self.tile = Some(index);
             self.sight += 1;
+            self.grid_arrival.disarm();
         }
     }
 
@@ -114,27 +169,43 @@ impl Card {
         .into()
     }
 
-    pub(super) fn grid_view(&self, columns: usize, width: f32) -> View<Message> {
+    pub(super) fn grid_view(&self, frame: &view::Frame, style: &Style) -> View<Message> {
         let apps: std::rc::Rc<[DesktopEntry]> = self
             .shown_apps()
             .into_iter()
             .cloned()
             .collect::<Vec<_>>()
             .into();
+        let columns = frame.columns;
+        let width = frame.tile;
         let chosen = self.tile;
         let menu = self.tile_menu.clone();
         let pinned = crate::apps::pinned();
         let built = std::rc::Rc::clone(&apps);
-        let mut grid = lazy_grid(columns, apps.len(), (width, TILE_HEIGHT), move |at| {
+        let motion_style = style.motion_style;
+        let arrival = self.grid_arrival.active();
+        let count = apps.len();
+        let animate_limit = visible_grid_tile_limit(frame.height, columns);
+        let grid_top = frame.top + view::FIELD + CHIPS_HEIGHT + TOP;
+        let scroll_offset = self.grid_arrival.scroll();
+        let output_height = self.display().map(|output| output.height as f32);
+        let mut grid = lazy_grid(columns, count, (width, TILE_HEIGHT), move |at| {
             let app = &built[at];
             let open = menu.as_deref() == Some(app.id());
             let pinned = pinned.iter().any(|pinned| pinned == app.id());
-            tile(
-                app,
-                chosen == Some(at),
-                width,
-                open.then(|| tile_menu(app, pinned)),
-            )
+            let entrance = arrival.filter(|_| at < animate_limit).map(|seq| {
+                (
+                    crate::motion::launcher_tile_pose(motion_style, at, count, columns),
+                    seq,
+                    at == 0,
+                )
+            });
+            let menu = open.then(|| {
+                let downward =
+                    tile_menu_downward(grid_top, at / columns.max(1), scroll_offset, output_height);
+                tile_menu(app, pinned, motion_style, downward)
+            });
+            tile(app, chosen == Some(at), width, menu, entrance)
         });
         if let Some(index) = chosen {
             grid = grid.scroll_into_view(index, index, self.sight);
@@ -153,14 +224,41 @@ impl Card {
                     bottom: BOTTOM,
                 }),
         )
+        .on_scrolled(Message::GridScrolled)
         .max_content_size(f32::INFINITY)
         .key(("grid", self.chip))
         .into()
     }
 }
 
+pub(super) fn visible_grid_tile_limit(frame_height: f32, columns: usize) -> usize {
+    let available = (frame_height - view::FIELD - CHIPS_HEIGHT - TOP).max(TILE_HEIGHT);
+    let rows = (available / TILE_HEIGHT)
+        .ceil()
+        .clamp(1.0, MAX_ARRIVAL_ROWS as f32) as usize;
+    columns.saturating_mul(rows)
+}
+
+pub(super) fn tile_menu_downward(
+    grid_top: f32,
+    row: usize,
+    scroll_offset: f32,
+    output_height: Option<f32>,
+) -> bool {
+    let Some(output_height) = output_height else {
+        return true;
+    };
+    let tile_bottom = grid_top + (row + 1) as f32 * TILE_HEIGHT - scroll_offset;
+    tile_bottom + MENU_CLEARANCE <= output_height
+}
+
 /// The menu of `app`'s tile, `pinned` to the dock or not.
-fn tile_menu(app: &DesktopEntry, pinned: bool) -> View<Message> {
+fn tile_menu(
+    app: &DesktopEntry,
+    pinned: bool,
+    motion_style: meridian_motion::MotionStyle,
+    downward: bool,
+) -> (Side, View<Message>) {
     let id = app.id().to_owned();
     let mut last = Vec::new();
     if apps::page_shown_by(app).is_some() {
@@ -177,16 +275,24 @@ fn tile_menu(app: &DesktopEntry, pinned: bool) -> View<Message> {
         last,
         move |choice| Message::TileChose(chosen.clone(), choice),
     );
-    menu(sections).on_key(|keystroke| {
+    let card = menu(sections).on_key(|keystroke| {
         (keystroke.pressed && keystroke.keysym == Keysym::Escape).then_some(Message::TileMenuClosed)
-    })
+    });
+    let (side, anchor) = if downward {
+        (Side::Bottom, crate::motion::SurfaceAnchor::Top)
+    } else {
+        (Side::Top, crate::motion::SurfaceAnchor::Bottom)
+    };
+    let card = crate::motion::apply_card_pose(card, motion_style, anchor, Spring::SWIFT);
+    (side, card)
 }
 
 fn tile(
     app: &DesktopEntry,
     chosen: bool,
     width: f32,
-    menu: Option<View<Message>>,
+    menu: Option<(Side, View<Message>)>,
+    entrance: Option<(crate::motion::CardPose, u64, bool)>,
 ) -> View<Message> {
     let icon = apps::marked(app, apps::app_icon(app, TILE_ICON), SANDBOX_MARK_SIZE);
     let name = label(app.name())
@@ -211,15 +317,27 @@ fn tile(
         .on_secondary_press(move |_, _| Message::TileMenu(pressed.clone()))
         .on_touch_long_press(Message::TileMenu(held))
         .draggable(id, move |_| apps::app_icon(&preview, TILE_ICON));
-    if let Some(menu) = menu {
+    if let Some((side, menu)) = menu {
+        let gap_y = if side == Side::Bottom {
+            MENU_GAP
+        } else {
+            -MENU_GAP
+        };
         button = button
-            .popover(Side::Bottom, menu)
-            .popover_offset(0.0, MENU_GAP)
+            .popover(side, menu)
+            .popover_offset(0.0, gap_y)
             .on_popover_dismissed(Message::TileMenuClosed);
     }
-    overlay![button.align(Align::Center, Align::Center)]
+    let mut wrapper: View<Message> = overlay![button.align(Align::Center, Align::Center)]
         .min_size(width, TILE_HEIGHT)
-        .into()
+        .into();
+    if let Some((pose, arrival, track_settle)) = entrance {
+        wrapper = crate::motion::apply_arrival_pose(wrapper, pose, Spring::SMOOTH, arrival);
+        if track_settle {
+            wrapper = wrapper.on_settled(Message::GridSettled(arrival));
+        }
+    }
+    wrapper
 }
 
 fn stepped(count: usize, columns: usize, at: Option<usize>, key: Keysym) -> Option<usize> {

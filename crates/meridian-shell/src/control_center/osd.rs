@@ -15,7 +15,7 @@ use meridian_locale::tr;
 use meridian_mpris::Playing;
 use meridian_toolkit::{
     Align, Context, Display, Font, Image, Insets, Sender, Spring, Timer, View, WidgetLayout,
-    WidgetLook, column, empty, icon, image, label, level, overlay, paint, row,
+    WidgetLook, WidgetMotion, column, empty, icon, image, label, level, overlay, paint, row,
     style::{Choices, Tier},
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
@@ -33,11 +33,16 @@ const SONG_SHOWN_MSEC: u32 = 3000;
 /// it, the cover following.
 const COVER_WAIT: Duration = Duration::from_millis(300);
 const DOCK_ROOM: i32 = 32;
+/// Extra bottom surface room beyond the resting 24 px shadow margin so
+/// upward entrance travel and shadow bloom stay unclipped while the layer
+/// margin subtracts the same amount to keep the resting height fixed.
+const BASE_BOTTOM_MARGIN: i32 = 24;
+const EXTRA_BOTTOM_MARGIN: i32 = 28;
 const MARGIN: Insets = Insets {
-    top: 12.0,
-    right: 12.0,
-    bottom: 24.0,
-    left: 12.0,
+    top: 28.0,
+    right: 28.0,
+    bottom: (BASE_BOTTOM_MARGIN + EXTRA_BOTTOM_MARGIN) as f32,
+    left: 28.0,
 };
 const PADDING: Insets = Insets {
     top: 12.0,
@@ -383,10 +388,11 @@ impl Component for Pill {
         }
     }
 
-    fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         let Some(shows) = &self.shows else {
             return Vec::new();
         };
+        let pose = crate::motion::osd_pose(cx.style().motion_style);
         let (content, height) = match shows {
             &Shows::Setting(ref name, Some((value, top, sets))) => {
                 let named = match sets {
@@ -410,11 +416,16 @@ impl Component for Pill {
                 COVER + PADDING.top + PADDING.bottom,
             ),
         };
-        let pill = overlay![content.min_size(LEAST, height)]
-            .radius(meridian_toolkit::style::control_radius(height))
-            .clip()
-            .part(Tier::Bar)
-            .margin(MARGIN);
+        let pill = crate::motion::apply_fade_pose(
+            overlay![content.min_size(LEAST, height)]
+                .radius(meridian_toolkit::style::control_radius(height))
+                .clip()
+                .part(Tier::Bar)
+                .animate(Spring::QUICK)
+                .margin(MARGIN),
+            pose,
+            Spring::QUICK,
+        );
         vec![
             layer(
                 "osd",
@@ -422,11 +433,11 @@ impl Component for Pill {
                     .layer(Layer::Overlay)
                     .anchor(Anchor::Bottom)
                     .exclusive_zone(-1)
-                    .margins([0, 0, self.bottom, 0])
+                    .margins([0, 0, osd_bottom_margin(self.bottom), 0])
                     .keyboard(KeyboardInteractivity::None)
                     .namespace("osd")
                     .passive(!matches!(shows, Shows::Setting(_, Some(_)))),
-                pill,
+                overlay![pill],
             )
             .fading(Spring::QUICK),
         ]
@@ -468,6 +479,10 @@ fn song(title: &str, artist: &str, cover: &Cover) -> View<Message> {
     ]
     .spacing(SPACING)
     .into()
+}
+
+fn osd_bottom_margin(dock_clearance: i32) -> i32 {
+    dock_clearance.saturating_sub(EXTRA_BOTTOM_MARGIN).max(0)
 }
 
 fn osd_dwell(msec: u32) -> Duration {

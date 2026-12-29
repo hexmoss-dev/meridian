@@ -453,18 +453,19 @@ impl Component for Shots {
         }
     }
 
-    fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         let recording = self
             .screenshots
             .upgrade()
             .is_some_and(|screenshots| screenshots.recording_active())
             || self.starting_record;
+        let motion_style = cx.style().motion_style;
         let mut surfaces: Vec<Surface<Message>> = self
             .tool
             .as_ref()
             .map(|tool| {
                 tool.set_recording(recording);
-                tool.surfaces()
+                tool.surfaces(motion_style)
             })
             .unwrap_or_default();
         surfaces.extend(self.copies());

@@ -165,3 +165,159 @@ fn banner_card_emits_touch_down_and_drag_phases_for_dwell_control() {
     );
     assert!(!driver.with(|s| s.dismissed));
 }
+
+#[test]
+fn banner_room_clears_vertical_motion_and_bank_tilt() {
+    use meridian_motion::MotionStyle;
+
+    let lift = crate::motion::banner_enter_pose(MotionStyle::StackLift, WIDTH);
+    let lift_reach = lift.offset.1.abs() + lift.lift * 1.4;
+    assert!(
+        ROOM.top >= lift_reach + 10.0,
+        "top room ({}) must clear StackLift upward travel ({lift_reach}) plus shadow",
+        ROOM.top
+    );
+
+    let fan = crate::motion::banner_enter_pose(MotionStyle::MagneticFan, WIDTH);
+    let tilt_drop = (WIDTH * 0.5) * fan.turn.abs().to_radians().sin();
+    assert!(
+        ROOM.bottom >= fan.offset.1 + tilt_drop + 16.0,
+        "bottom room ({}) must clear MagneticFan travel + bank ({}) plus shadow",
+        ROOM.bottom,
+        fan.offset.1 + tilt_drop
+    );
+
+    for style in [
+        MotionStyle::DepthPeel,
+        MotionStyle::MagneticFan,
+        MotionStyle::StackLift,
+    ] {
+        let ((left_exit_x, _), _) = crate::motion::banner_exit_pose(style, -1.0, WIDTH, true);
+        assert!(
+            ROOM.left >= left_exit_x.abs() + 24.0,
+            "ROOM.left ({}) must clear {style:?} left exit ({left_exit_x}) plus shadow",
+            ROOM.left
+        );
+    }
+
+    assert!(
+        crate::motion::banner_stack_scale(MotionStyle::DepthPeel, 2, true) < 1.0,
+        "dismissed DepthPeel slot 2 preserves reduced stack scale"
+    );
+}
+
+#[derive(Clone)]
+enum StackProbeMsg {
+    DismissTop,
+    SecondPlaced(meridian_toolkit::Placed),
+    Banner,
+}
+
+struct BannerStackProbe {
+    cards: Vec<Card>,
+    second_y: Option<f32>,
+}
+
+impl Component for BannerStackProbe {
+    type Message = StackProbeMsg;
+
+    fn update(&mut self, message: StackProbeMsg) {
+        match message {
+            StackProbeMsg::DismissTop => {
+                if let Some(first) = self.cards.first_mut() {
+                    first.going = Some((1.0, 0.0, 0));
+                }
+            }
+            StackProbeMsg::SecondPlaced(placed) => self.second_y = Some(placed.y),
+            StackProbeMsg::Banner => {}
+        }
+    }
+
+    fn view(&self, _cx: &Context) -> Vec<Surface<StackProbeMsg>> {
+        use meridian_motion::MotionStyle;
+        use meridian_toolkit::surface::{WindowOptions, window};
+
+        let heard: Rc<dyn Fn(notice::Event) -> Message> = Rc::new(Message::Row);
+        let mut stack_index = 0usize;
+        let mut above = 0.0;
+        let items: Vec<_> = self
+            .cards
+            .iter()
+            .map(|card| {
+                let (slot, gap) = if let Some((_, _, leaving_slot)) = card.going {
+                    (leaving_slot, 0.0)
+                } else {
+                    let current = stack_index;
+                    let current_gap = above;
+                    stack_index += 1;
+                    above = SPACING;
+                    (current, current_gap)
+                };
+                let view =
+                    render_banner_item(card, None, slot, gap, MotionStyle::DepthPeel, true, &heard)
+                        .map(|_| StackProbeMsg::Banner);
+                if card.notice.id == 2 {
+                    view.on_placed(StackProbeMsg::SecondPlaced)
+                } else {
+                    view
+                }
+            })
+            .collect();
+        vec![window(
+            "banner-stack",
+            WindowOptions::default(),
+            column(items).spacing(0.0).margin(ROOM),
+        )]
+    }
+}
+
+fn sample_banner_card(id: u32) -> Card {
+    Card {
+        notice: Notice {
+            id,
+            app: "Mail".to_owned(),
+            icon: String::new(),
+            image: None,
+            summary: format!("Banner {id}"),
+            body: "Body line".to_owned(),
+            body_links: Vec::new(),
+            links: Vec::new(),
+            code: None,
+            actions: Vec::new(),
+            reply: None,
+            time: 0,
+            stays: Stay::Usual,
+        },
+        stays: None,
+        staying: None,
+        dwell: Dwell::default(),
+        going: None,
+        skip_arrival: true,
+        copied: false,
+        answer: None,
+    }
+}
+
+#[test]
+fn dismissing_top_banner_collapses_height_immediately_for_lower_banners() {
+    use meridian_toolkit::testing::Driver;
+
+    let mut driver = Driver::with_size(600.0, 400.0, |_| BannerStackProbe {
+        cards: vec![sample_banner_card(1), sample_banner_card(2)],
+        second_y: None,
+    });
+    let before_y = driver
+        .with(|probe| probe.second_y)
+        .expect("second banner laid out");
+    assert!(before_y > ROOM.top + 40.0);
+
+    driver.send(StackProbeMsg::DismissTop);
+    let after_y = driver
+        .with(|probe| probe.second_y)
+        .expect("second banner re-laid out");
+    assert!(
+        (after_y - ROOM.top).abs() < 1.0,
+        "second banner must collapse straight to ROOM.top ({}) while first departs, got {after_y}",
+        ROOM.top
+    );
+}

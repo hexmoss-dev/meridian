@@ -260,3 +260,72 @@ fn settings_search_hides_streaming_matches_when_stream_package_is_absent() {
         .collect();
     assert!(present_streaming.contains(&"connectivity"));
 }
+
+#[test]
+fn launcher_and_search_card_containers_render_under_all_motion_presets() {
+    use meridian_motion::MotionStyle;
+
+    struct StyledCardProbe {
+        motion_style: MotionStyle,
+        browsing: bool,
+    }
+
+    impl Component for StyledCardProbe {
+        type Message = Message;
+
+        fn choices(&self, session: Choices) -> Choices {
+            Choices {
+                motion_style: self.motion_style,
+                ..session.for_shell()
+            }
+        }
+
+        fn update(&mut self, _: Message) {}
+
+        fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
+            let style = cx.style();
+            let height = if self.browsing {
+                (WIDTH * 0.75).round()
+            } else {
+                FIELD
+            };
+            let pose = if self.browsing {
+                crate::motion::launcher_card_pose(style.motion_style)
+            } else {
+                crate::motion::card_pose(style.motion_style, crate::motion::SurfaceAnchor::Top)
+            };
+            let spring = crate::motion::search_card_spring(self.browsing);
+            let card = crate::motion::apply_fade_pose(
+                card_frame(WIDTH, empty().min_size(WIDTH, height), style)
+                    .align(Align::Center, Align::Start),
+                pose,
+                spring,
+            );
+            vec![
+                window(
+                    "search-motion-probe",
+                    WindowOptions::default(),
+                    overlay![card],
+                )
+                .fading(spring),
+            ]
+        }
+    }
+
+    for motion_style in [
+        MotionStyle::DepthPeel,
+        MotionStyle::MagneticFan,
+        MotionStyle::StackLift,
+    ] {
+        for browsing in [false, true] {
+            let driver = Driver::with_size(1200.0, 900.0, |_| StyledCardProbe {
+                motion_style,
+                browsing,
+            });
+            assert!(
+                driver.drawn_glass_of_key("search-card").is_some(),
+                "card container must paint glass under {motion_style:?} (browsing={browsing})"
+            );
+        }
+    }
+}

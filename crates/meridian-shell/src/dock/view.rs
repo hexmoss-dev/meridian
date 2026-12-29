@@ -31,20 +31,18 @@ pub(crate) fn plate_radius(icon_height: f32) -> f32 {
     (((icon_height + 2.0 * PLATE_PADDING) * 0.30).clamp(12.0, 28.0) * 2.0).round() * 0.5
 }
 const POPOVER_GAP: f32 = 8.0;
-/// Short critically damped spring used while actively gliding the pointer over
-/// magnified icons so slow and fast cursor motion stays fluid at 60-120 Hz
-/// without snapping when enter-zoom settles.
-const MAGNIFY_TRACK: Spring = Spring::new(0.06);
+/// Short critically damped spring used for dock hover magnification (enter,
+/// continuous sweep, and exit) so cursor tracking stays fluid at 60-120 Hz
+/// without preset bounce or spring-handoff plate detachment.
+pub(super) const MAGNIFY_TRACK: Spring = Spring::new(0.06);
 const PRESSED: Filter = Filter {
     blur: 0.0,
     brightness: 0.7,
     saturation: 1.0,
 };
 
-fn moving_spring(zooming: bool, tracking_magnify: bool) -> Spring {
-    if zooming {
-        Spring::QUICK
-    } else if tracking_magnify {
+pub(super) fn moving_spring(zooming: bool, tracking_magnify: bool) -> Spring {
+    if zooming || tracking_magnify {
         MAGNIFY_TRACK
     } else {
         Spring::SWIFT
@@ -186,7 +184,10 @@ impl Row {
             if look == Look::Floating && item.kind == Kind::Line {
                 continue;
             }
-            layers.push(self.item_view(item, slot, (top, bottom, on), moving));
+            layers.push(self.item_view(item, slot, (top, bottom, on), moving, style.motion_style));
+        }
+        if let Some(pill_anchor) = self.name_pill_anchor(pieces, bottom, on, style.motion_style) {
+            layers.push(pill_anchor);
         }
         let (dx, dy) = on.shift((0.0, self.sunk));
         let content: View<Message> = overlay(layers).expand().offset(dx, dy).into();
@@ -341,6 +342,7 @@ impl Row {
         slot: &Slot,
         (top, bottom, on): (f32, f32, OnSurface),
         moving: Spring,
+        motion_style: meridian_motion::MotionStyle,
     ) -> View<Message> {
         // Taken up by a drag, its place is left empty.
         let carried = self
@@ -376,14 +378,9 @@ impl Row {
             item.content((image, factor), on.edge)
         };
         let (shown_width, shown_height) = on.turned((width, height));
-        let mut face = overlay![content].min_size(shown_width, shown_height);
+        let face = overlay![content].min_size(shown_width, shown_height);
         let (side, (gap_x, gap_y)) = on.popover_side();
-        if self.hovered.as_ref() == Some(&item.key) && !item.name.is_empty() && !self.dragging() {
-            face = face
-                .popover(side, items::name_pill(&item.name))
-                .popover_offset(gap_x, gap_y)
-                .passive_popover();
-        }
+        let anchor = crate::motion::SurfaceAnchor::from_side(side);
         let mut inner: View<Message> = overlay![face]
             .scale(scale)
             .opacity(opacity)
@@ -423,7 +420,8 @@ impl Row {
             inner = inner.enter_scaled(1.0, landing.count);
         }
         inner = self.carrying(item, scale, inner.animate(moving));
-        if let Some(menu) = self.menu_of(item) {
+        if let Some(menu) = self.menu_of(item, motion_style) {
+            let menu = crate::motion::apply_card_pose(menu, motion_style, anchor, Spring::SWIFT);
             inner = inner
                 .popover(side, menu)
                 .popover_offset(gap_x, gap_y)
@@ -440,6 +438,63 @@ impl Row {
         self.arriving(item, on, outer)
             .animate(moving)
             .key(&item.key)
+    }
+
+    fn name_pill_anchor(
+        &self,
+        pieces: &[layout::Piece],
+        bottom: f32,
+        on: OnSurface,
+        motion_style: meridian_motion::MotionStyle,
+    ) -> Option<View<Message>> {
+        if self.dragging() || self.menu.is_some() {
+            return None;
+        }
+        let hovered_key = self.hovered.as_deref()?;
+        let (index, item) = self
+            .row
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.key == hovered_key)?;
+        if item.name.is_empty() || matches!(item.kind, Kind::Space | Kind::Line) {
+            return None;
+        }
+        let resting = layout::lay_out(
+            pieces,
+            &layout::Sizing {
+                pointer: None,
+                ..self.sizing()
+            },
+            self.span(),
+        );
+        let rest_slot = resting.slots.get(index)?;
+        let (width, height) = item.size(self.image_size(), self.factor());
+        let peak_scale = if self.magnifies() {
+            self.grown
+        } else {
+            rest_slot.scale
+        };
+        let rest_w = (width * rest_slot.scale).round();
+        let anchor_h = (height * peak_scale).round();
+        let (side, (gap_x, gap_y)) = on.popover_side();
+        let anchor = crate::motion::SurfaceAnchor::from_side(side);
+        let pill = crate::motion::apply_pill_pose(
+            items::name_pill(&item.name),
+            motion_style,
+            anchor,
+            Spring::QUICK,
+        );
+        Some(
+            on.place(
+                empty(),
+                (rest_slot.x.round(), (bottom - anchor_h).round()),
+                (rest_w, anchor_h),
+            )
+            .popover(side, pill)
+            .popover_offset(gap_x, gap_y)
+            .passive_popover()
+            .key(("dock-name-pill", &item.key)),
+        )
     }
 
     fn line_view(

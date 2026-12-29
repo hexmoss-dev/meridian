@@ -4,7 +4,7 @@
 //! The card is there at once, and fades out as one with what is on it.
 
 use meridian_toolkit::{
-    Align, Insets, Keysym, Spring, View, WidgetInput, WidgetLayout, WidgetLook, overlay,
+    Align, Display, Insets, Keysym, Spring, View, WidgetInput, WidgetLayout, WidgetLook, overlay,
     style::Tier,
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
@@ -28,21 +28,33 @@ const ROW_GAP: f32 = 2.0;
 pub struct At {
     pub output: Option<String>,
     pub point: Option<(i32, i32)>,
+    pub output_height: Option<i32>,
 }
 
-/// Where the pointer is, as meridian says.
-pub async fn pointer() -> At {
+/// Where the pointer is, as meridian says, along with the output height for
+/// anchor-edge motion parity when a picker flips above the pointer.
+pub async fn pointer(display: &Display) -> At {
+    let display = display.clone();
     session::pointer_place().await.map_or_else(
         |_| At::default(),
-        |(output, point)| At {
-            output: Some(output),
-            point,
+        |(output, point)| {
+            let output_height = display
+                .outputs()
+                .into_iter()
+                .find(|shown| shown.name == output)
+                .map(|shown| shown.height);
+            At {
+                output: Some(output),
+                point,
+                output_height,
+            }
         },
     )
 }
 
 /// Closes a picker card when open, or fetches the pointer location and opens it.
 pub fn toggle<C: Component + 'static>(
+    display: &Display,
     app: &Running<C>,
     is_open: impl FnOnce(&C) -> bool,
     close: C::Message,
@@ -55,8 +67,9 @@ pub fn toggle<C: Component + 'static>(
         return;
     }
     let sender = app.sender();
+    let display = display.clone();
     meridian_loop::spawn(async move {
-        sender.send(open(pointer().await));
+        sender.send(open(pointer(&display).await));
     });
 }
 
@@ -90,6 +103,20 @@ pub fn row<M>(content: View<M>, chosen: bool) -> View<M> {
     .into()
 }
 
+pub(crate) fn picker_anchor(
+    point: Option<(i32, i32)>,
+    output_height: Option<i32>,
+) -> crate::motion::SurfaceAnchor {
+    let Some((_, y)) = point else {
+        return crate::motion::SurfaceAnchor::Center;
+    };
+    if output_height.is_some_and(|height| y * 2 > height) {
+        crate::motion::SurfaceAnchor::Bottom
+    } else {
+        crate::motion::SurfaceAnchor::Top
+    }
+}
+
 /// The layer named `namespace` over all of the display `at` names, `card`
 /// on it with a corner at its point, or in its middle; a press beside the
 /// card or Escape tells `close`. A new `key` is a new layer.
@@ -97,6 +124,7 @@ pub fn surface<M: Clone + 'static>(
     namespace: &str,
     key: u64,
     at: &At,
+    motion_style: meridian_motion::MotionStyle,
     card: View<M>,
     close: M,
 ) -> Surface<M> {
@@ -104,6 +132,8 @@ pub fn surface<M: Clone + 'static>(
         Some((x, y)) => card.anchor(x as f32, y as f32, EDGE),
         None => card.align(Align::Center, Align::Center),
     };
+    let anchor = picker_anchor(at.point, at.output_height);
+    let card = crate::motion::apply_card_pose(card, motion_style, anchor, Spring::SWIFT);
     let escape = close.clone();
     let under = overlay![card].on_press(close).on_key(move |keystroke| {
         (keystroke.pressed && keystroke.keysym == Keysym::Escape).then(|| escape.clone())
@@ -115,5 +145,5 @@ pub fn surface<M: Clone + 'static>(
         .keyboard(KeyboardInteractivity::Exclusive)
         .namespace(namespace);
     options.output.clone_from(&at.output);
-    layer(key, options, under).fading_out(Spring::SWIFT)
+    layer(key, options, under).fading(Spring::SWIFT)
 }

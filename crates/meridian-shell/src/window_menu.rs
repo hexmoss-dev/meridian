@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use meridian_loop::bus::{self, Properties};
 use meridian_toolkit::{
-    Context, Keysym, MenuItem, WidgetInput, menu, menu_at, overlay,
+    Context, Keysym, MenuItem, Spring, WidgetInput, menu, menu_at, overlay,
     style::Choices,
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface, layer,
@@ -117,14 +117,25 @@ impl Component for Shown {
         }
     }
 
-    fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         let Some((asked, downward)) = &self.open else {
             return Vec::new();
         };
+        let anchor = if *downward {
+            crate::motion::SurfaceAnchor::Top
+        } else {
+            crate::motion::SurfaceAnchor::Bottom
+        };
+        let card = crate::motion::apply_card_pose(
+            menu(sections(asked)),
+            cx.style().motion_style,
+            anchor,
+            Spring::SWIFT,
+        );
         let point = menu_at(
             (asked.x as f32, asked.y as f32),
             *downward,
-            menu(sections(asked)),
+            card,
             Message::Close,
         );
         let under = overlay![point]

@@ -6,6 +6,7 @@
 
 use std::{rc::Rc, time::Duration};
 
+use meridian_config::groups;
 use meridian_toolkit::{
     Context, DragPhase, Insets, Sender, Spring, Timer, Widget, WidgetInput, WidgetLayout,
     WidgetLook, WidgetMotion, column,
@@ -15,7 +16,7 @@ use meridian_toolkit::{
 };
 
 use crate::{
-    Shell, apps,
+    Shell, apps, config,
     notice::{self, Shown},
     notifications::{Banner, Notice, Notifications, Stay},
 };
@@ -25,16 +26,17 @@ const MOST: usize = 3;
 const WIDTH: f32 = 360.0;
 const SPACING: f32 = 8.0;
 const ROOM: Insets = Insets {
-    top: 16.0,
-    right: 24.0,
-    bottom: 16.0,
-    left: 24.0,
+    top: 36.0,
+    right: 28.0,
+    bottom: 36.0,
+    left: 168.0,
 };
 const EDGE: f32 = 32.0;
 const SLIDE: Spring = Spring::SWIFT;
 
 pub struct Banners {
     _app: Running<Showing>,
+    _motion: config::Following,
 }
 
 impl Banners {
@@ -44,13 +46,21 @@ impl Banners {
             shell: Rc::clone(shell),
             shown: Vec::new(),
             hidden: false,
+            surface_drawn: false,
             dragged: None,
         });
         let sender = app.sender();
         shell
             .notifications
             .follow_banners(move |banner| sender.send(Message::Banner(banner)));
-        Self { _app: app }
+        let sender = app.sender();
+        let motion = config::follow::<groups::Motion>(move |_| {
+            sender.send(Message::MotionChanged);
+        });
+        Self {
+            _app: app,
+            _motion: motion,
+        }
     }
 }
 
@@ -62,6 +72,8 @@ pub enum Message {
     Stayed(u32),
     /// One slid out.
     Gone(u32),
+    Shown,
+    MotionChanged,
     Pointed(u32, bool),
     Touched(u32),
 }
@@ -85,6 +97,7 @@ struct Showing {
     shell: Rc<Shell>,
     shown: Vec<Card>,
     hidden: bool,
+    surface_drawn: bool,
     dragged: Option<(u32, f32)>,
 }
 
@@ -93,7 +106,8 @@ struct Card {
     stays: Option<Duration>,
     staying: Option<Timer>,
     dwell: Dwell,
-    going: Option<(f32, f32)>,
+    going: Option<(f32, f32, usize)>,
+    skip_arrival: bool,
     copied: bool,
     answer: Option<String>,
 }
@@ -128,6 +142,7 @@ impl Showing {
                     staying,
                     dwell: Dwell::default(),
                     going: None,
+                    skip_arrival: false,
                     copied: false,
                     answer: None,
                 },
@@ -153,15 +168,21 @@ impl Showing {
         if self.dragged.is_some_and(|(dragged, _)| dragged == id) {
             self.dragged = None;
         }
-        if self.hidden {
+        if self.hidden || !self.surface_drawn {
             self.shown.retain(|shown| shown.notice.id != id);
             return;
         }
+        let slot = self
+            .shown
+            .iter()
+            .filter(|shown| shown.going.is_none())
+            .position(|shown| shown.notice.id == id)
+            .unwrap_or(0);
         if let Some(shown) = self.find(id) {
             shown.dwell.going = true;
             shown.dwell.dragging = false;
             shown.staying = None;
-            shown.going = Some((toward, vx));
+            shown.going = Some((toward, vx, slot));
         }
     }
 
@@ -291,7 +312,11 @@ impl Component for Showing {
                 }
                 self.hidden = hidden;
                 if hidden {
+                    self.surface_drawn = false;
                     self.shown.retain(|shown| shown.going.is_none());
+                    for shown in &mut self.shown {
+                        shown.skip_arrival = true;
+                    }
                 }
             }
             Message::Row(heard) => self.row_heard(heard),
@@ -302,8 +327,16 @@ impl Component for Showing {
             Message::Gone(id) => {
                 let before = self.shown.len();
                 self.shown.retain(|shown| shown.notice.id != id);
+                if self.shown.is_empty() {
+                    self.surface_drawn = false;
+                }
                 return self.shown.len() != before;
             }
+            Message::Shown => {
+                self.surface_drawn = true;
+                return false;
+            }
+            Message::MotionChanged => {}
             Message::Pointed(id, on) => {
                 self.pointed(id, on);
                 return false;
@@ -316,38 +349,30 @@ impl Component for Showing {
         true
     }
 
-    fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         if self.hidden || self.shown.is_empty() {
             return Vec::new();
         }
+        let motion_style = cx.style().motion_style;
+        let spatial = crate::motion::spatial_enabled();
         let heard: Rc<dyn Fn(notice::Event) -> Message> = Rc::new(Message::Row);
+        let mut stack_index = 0usize;
+        let mut above = 0.0;
         let banners = self.shown.iter().map(|shown| {
-            let id = shown.notice.id;
+            let (slot, gap) = if let Some((_, _, leaving_slot)) = shown.going {
+                (leaving_slot, 0.0)
+            } else {
+                let current = stack_index;
+                let current_gap = above;
+                stack_index += 1;
+                above = SPACING;
+                (current, current_gap)
+            };
             let dragged = self
                 .dragged
-                .filter(|(dragged, _)| *dragged == id)
+                .filter(|(dragged, _)| *dragged == shown.notice.id)
                 .map(|(_, dx)| dx);
-            let drawn = Shown {
-                copied: shown.copied,
-                dragged,
-                going: shown.going.map(|(toward, _)| toward),
-                going_velocity: shown.going.map(|(_, vx)| vx),
-                banner: true,
-                answer: shown.answer.as_deref(),
-                ..Shown::default()
-            };
-            let mut view = banner_card_view(&shown.notice, drawn, &heard);
-            if let Some(spring) = banner_spring(dragged) {
-                view = view.animate(spring);
-            }
-            if let Some((toward, _)) = shown.going {
-                view = view
-                    .offset(toward * (WIDTH + EDGE), 0.0)
-                    .on_settled(Message::Gone(id));
-            } else {
-                view = view.enter_from(WIDTH + EDGE, 0.0, id);
-            }
-            view
+            render_banner_item(shown, dragged, slot, gap, motion_style, spatial, &heard)
         });
         // The keyboard only while one can be answered, for its field.
         let keyboard = if self.shown.iter().any(|shown| shown.notice.reply.is_some()) {
@@ -355,19 +380,76 @@ impl Component for Showing {
         } else {
             KeyboardInteractivity::None
         };
-        vec![layer(
-            "banners",
-            LayerOptions::new()
-                .layer(Layer::Top)
-                .anchor(Anchor::Top | Anchor::Right)
-                .keyboard(keyboard)
-                .namespace("notifications")
-                // The room round the banners, for their shadows, is the
-                // windows' under it.
-                .passive(true),
-            column(banners).spacing(SPACING).margin(ROOM),
-        )]
+        vec![
+            layer(
+                "banners",
+                LayerOptions::new()
+                    .layer(Layer::Top)
+                    .anchor(Anchor::Top | Anchor::Right)
+                    .keyboard(keyboard)
+                    .namespace("notifications")
+                    // The room round the banners, for their shadows, is the
+                    // windows' under it.
+                    .passive(true),
+                column(banners).spacing(0.0).margin(ROOM),
+            )
+            .on_shown(Message::Shown)
+            .fading(Spring::QUICK),
+        ]
     }
+}
+
+fn render_banner_item(
+    shown: &Card,
+    dragged: Option<f32>,
+    stack_index: usize,
+    above: f32,
+    motion_style: meridian_motion::MotionStyle,
+    spatial: bool,
+    heard: &Rc<dyn Fn(notice::Event) -> Message>,
+) -> meridian_toolkit::View<Message> {
+    let id = shown.notice.id;
+    let drawn = Shown {
+        copied: shown.copied,
+        dragged,
+        going: shown.going.map(|(toward, _, _)| toward),
+        going_velocity: shown.going.map(|(_, vx, _)| vx),
+        banner: true,
+        answer: shown.answer.as_deref(),
+        ..Shown::default()
+    };
+    let mut view = banner_card_view(&shown.notice, drawn, heard).margin(Insets {
+        top: above,
+        ..Insets::default()
+    });
+    let stack_scale = crate::motion::banner_stack_scale(motion_style, stack_index, spatial);
+    if (stack_scale - 1.0).abs() > 1e-4 {
+        view = view.scale(stack_scale);
+    }
+    if let Some((toward, _, _)) = shown.going {
+        if let Some(spring) = banner_spring(dragged) {
+            view = view.animate(spring);
+        }
+        let ((exit_x, exit_y), exit_turn) =
+            crate::motion::banner_exit_pose(motion_style, toward, WIDTH, spatial);
+        view = view
+            .offset(exit_x, exit_y)
+            .visible_height(0.0)
+            .on_settled(Message::Gone(id));
+        if exit_turn.abs() > 1e-4 {
+            view = view.turn(exit_turn);
+        }
+        return view;
+    }
+    if let Some(spring) = banner_spring(dragged) {
+        if shown.skip_arrival {
+            view = view.animate(spring);
+        } else {
+            let pose = crate::motion::banner_enter_pose(motion_style, WIDTH);
+            view = crate::motion::apply_arrival_pose(view, pose, spring, id);
+        }
+    }
+    view
 }
 
 fn banner_card_view(

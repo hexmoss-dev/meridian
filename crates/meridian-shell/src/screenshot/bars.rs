@@ -13,7 +13,9 @@ use meridian_toolkit::{
 use super::tool::{Message, Mode, Tool};
 use crate::screenshot::Keep;
 
-pub(super) const BAR_SHADOW: i32 = 12;
+pub(super) const BAR_PAD_TOP: i32 = 14;
+pub(super) const BAR_PAD_SIDE: i32 = 18;
+pub(super) const BAR_PAD_BOTTOM: i32 = 20;
 const BUTTON: f32 = 32.0;
 const PADDING: f32 = 6.0;
 const HEIGHT: f32 = BUTTON + 2.0 * PADDING;
@@ -23,7 +25,8 @@ const LABEL_SIDES: f32 = 14.0;
 const SYMBOL: f32 = 16.0;
 const SEPARATOR_SIDES: f32 = 4.0;
 const SWATCH: f32 = 16.0;
-pub(super) const TOOL_BAR_HEIGHT: i32 = (BUTTON + 2.0 * PADDING) as i32 + BAR_SHADOW;
+pub(super) const TOOL_BAR_HEIGHT: i32 =
+    (BUTTON + 2.0 * PADDING) as i32 + BAR_PAD_TOP + BAR_PAD_BOTTOM;
 /// How big the paint bar is, without its shadow's room: its brushes,
 /// colors, sizes, undo and redo, copy and save, and the lines between
 /// them.
@@ -41,16 +44,15 @@ pub(super) const PAINT_BAR_SIZE: (i32, i32) = {
 };
 
 fn bar(buttons: Vec<View<Message>>, spacing: f32) -> View<Message> {
-    let shadow = BAR_SHADOW as f32;
     overlay![row(buttons).spacing(spacing).margin(Insets::all(PADDING))]
         .radius(meridian_toolkit::style::control_radius(HEIGHT))
         .part(Tier::Bar)
         .align(Align::Center, Align::Start)
         .margin(Insets {
-            top: 0.0,
-            right: shadow,
-            bottom: shadow,
-            left: shadow,
+            top: BAR_PAD_TOP as f32,
+            right: BAR_PAD_SIDE as f32,
+            bottom: BAR_PAD_BOTTOM as f32,
+            left: BAR_PAD_SIDE as f32,
         })
         .into()
 }

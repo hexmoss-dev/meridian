@@ -45,6 +45,7 @@ struct Picked {
 }
 
 pub struct ColorPicker {
+    display: meridian_toolkit::Display,
     app: Running<Card>,
     picking: Cell<bool>,
 }
@@ -52,6 +53,7 @@ pub struct ColorPicker {
 impl ColorPicker {
     pub fn new(shell: &Rc<Shell>, application: &crate::actions::Actions) -> Rc<Self> {
         let picker = Rc::new(Self {
+            display: shell.display.clone(),
             app: Running::new(&shell.display, |sender| Card {
                 shell: Rc::clone(shell),
                 sender,
@@ -75,9 +77,10 @@ impl ColorPicker {
         }
         self.app.sender().send(Message::Close);
         let weak = Rc::downgrade(self);
+        let display = self.display.clone();
         meridian_loop::spawn(async move {
             let answer = meridian_control::ask(&["color"]).await;
-            let at = picker::pointer().await;
+            let at = picker::pointer(&display).await;
             let Some(picker) = weak.upgrade() else {
                 return;
             };
@@ -165,7 +168,7 @@ impl Component for Card {
         }
     }
 
-    fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         let Some(open) = &self.open else {
             return Vec::new();
         };
@@ -212,6 +215,7 @@ impl Component for Card {
             "color-picker",
             self.opened,
             &open.at,
+            cx.style().motion_style,
             card,
             Message::Close,
         )]

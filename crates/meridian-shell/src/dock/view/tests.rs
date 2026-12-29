@@ -5,11 +5,11 @@ use crate::dock::layout::{Piece, Sizing, Span, lay_out};
 
 #[test]
 fn moving_spring_tracks_magnification_smoothly_without_snapping() {
-    let entering = moving_spring(true, true);
     let tracking = moving_spring(false, true);
-    assert_eq!(entering, Spring::QUICK);
+    assert_eq!(moving_spring(true, true), MAGNIFY_TRACK);
     assert_eq!(tracking, MAGNIFY_TRACK);
-    assert!(tracking.response < entering.response);
+    assert_eq!(moving_spring(true, false), MAGNIFY_TRACK);
+    assert!(tracking.response < Spring::QUICK.response);
     assert_eq!(moving_spring(false, false), Spring::SWIFT);
 }
 
@@ -309,7 +309,7 @@ fn island_plates_stay_locked_to_icons_across_enter_sweep_and_leave() {
     };
     let t0 = Instant::now();
     let settle = meridian_motion::Animated::at(1.0)
-        .toward(0.0, Spring::QUICK, t0)
+        .toward(0.0, MAGNIFY_TRACK, t0)
         .ends()
         .saturating_duration_since(t0);
     let dt = Duration::from_micros(8333);
@@ -323,7 +323,7 @@ fn island_plates_stay_locked_to_icons_across_enter_sweep_and_leave() {
     sequence.extend((0..35).map(|step| Some(580.0 + step as f32 * 3.0)));
 
     let mut tracker = ChannelTracker::new();
-    let (mut zoom, mut zoom_until, mut zoom_moved, mut prev_ptr) = (false, None, None, None);
+    let (mut zoom, mut zoom_until) = (false, None);
     let (mut max_edge_err, mut max_gap_err, mut max_sweep_accel) = (0.0_f64, 0.0_f64, 0.0_f64);
     let (mut prev_edges, mut prev_velocity) = ((0.0_f64, 0.0_f64), (0.0_f64, 0.0_f64));
 
@@ -332,17 +332,12 @@ fn island_plates_stay_locked_to_icons_across_enter_sweep_and_leave() {
         if let Some(until) = zoom_until
             && now >= until
         {
-            zoom_until =
-                super::super::zoom_remaining(zoom_moved.take(), now, settle).map(|left| now + left);
+            zoom_until = None;
         }
         if ptr.is_some() != zoom {
             zoom = ptr.is_some();
-            zoom_moved = None;
             zoom_until = Some(now + settle);
-        } else if zoom && zoom_until.is_some() && ptr != prev_ptr {
-            zoom_moved = Some(now);
         }
-        prev_ptr = ptr;
 
         let spring = moving_spring(zoom_until.is_some(), zoom);
         let laid = lay_out(

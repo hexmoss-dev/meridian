@@ -5,7 +5,7 @@ use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Axis, Font, Insets, Keysym, MenuItem, Paint, Spring, View, Widget, WidgetInput,
     WidgetLayout, WidgetLook, WidgetMotion, column, empty, entry, icon, label, lazy_grid, menu,
-    menu_at, overlay, row, scroll,
+    menu_at, overlay, row, scroll, stack,
     style::{CONTINUOUS, Style, Tier},
     surface::WidgetMaterial,
 };
@@ -47,12 +47,12 @@ const NONE_OPACITY: f32 = 0.6;
 
 pub(super) struct Frame {
     width: f32,
-    top: f32,
-    height: f32,
+    pub(super) top: f32,
+    pub(super) height: f32,
     left: f32,
     right: f32,
     pub(super) columns: usize,
-    tile: f32,
+    pub(super) tile: f32,
 }
 
 impl Card {
@@ -63,7 +63,12 @@ impl Card {
     fn parts(&self, width: f32, grows_to: Option<f32>, style: &Style) -> Vec<View<Message>> {
         let mut parts = vec![self.field()];
         if self.listed {
-            let results = self.results(width, grows_to, style);
+            let results = self
+                .results(width, grows_to, style)
+                .clip()
+                .collapse_transition()
+                .animate(Spring::SWIFT)
+                .key("search-results");
             // Emptied, or before the card is drawn, the rows fold away
             // into the field, as the card closes over them.
             let results = if self.drawn && self.finding() {
@@ -90,20 +95,23 @@ impl Card {
     }
 
     fn browse_card(&self, frame: &Frame, style: &Style) -> View<Message> {
-        let line = || {
-            empty()
-                .min_size(0.0, 1.0)
-                .background(Paint::Foreground(LINE))
-        };
-        let mut parts = vec![self.field()];
-        if self.finding() {
-            parts.push(self.results(frame.width, Some(f32::INFINITY), style));
+        let line = empty()
+            .min_size(0.0, 1.0)
+            .background(Paint::Foreground(LINE));
+        let browse_body: View<Message> = column![self.chips(), line, self.grid_view(frame, style),]
+            .key("browse")
+            .into();
+        let results_body: View<Message> = if self.finding() || self.listed {
+            self.results(frame.width, Some(f32::INFINITY), style)
         } else {
-            parts.push(self.chips());
-            parts.push(line());
-            parts.push(self.grid_view(frame.columns, frame.tile));
+            empty()
         }
-        column(parts)
+        .key("results");
+        let active = if self.finding() { "results" } else { "browse" };
+        let body = stack(active, [browse_body, results_body])
+            .crossfade(Spring::QUICK)
+            .expand();
+        column![self.field(), body]
             .min_size(frame.width, frame.height)
             .max_width(frame.width)
             .max_height(frame.height)
@@ -146,7 +154,14 @@ impl Card {
 
     pub(super) fn placed_card(&self, style: &Style) -> View<Message> {
         let frame = self.frame();
-        self.card(&frame, style)
+        let spring = crate::motion::search_card_spring(self.browsing);
+        let pose = if self.browsing {
+            crate::motion::launcher_card_pose(style.motion_style)
+        } else {
+            crate::motion::card_pose(style.motion_style, crate::motion::SurfaceAnchor::Top)
+        };
+        let card = self
+            .card(&frame, style)
             .absorbs_presses()
             .align(Align::Center, Align::Start)
             .margin(Insets {
@@ -154,7 +169,8 @@ impl Card {
                 left: frame.left,
                 right: frame.right,
                 ..Insets::default()
-            })
+            });
+        crate::motion::apply_fade_pose(card, pose, spring)
     }
 
     fn results(&self, width: f32, grows_to: Option<f32>, style: &Style) -> View<Message> {
@@ -186,7 +202,7 @@ impl Card {
         }
     }
 
-    pub(super) fn menu(&self) -> Option<View<Message>> {
+    pub(super) fn menu(&self, style: &Style) -> Option<View<Message>> {
         let (at, x, y) = self.menu?;
         let app = self.hits.get(at).and_then(Hit::app)?;
         let pinned = Some(apps::pinned().iter().any(|id| id == app.id()));
@@ -197,7 +213,21 @@ impl Card {
             Vec::new(),
             move |choice| Message::AppChose(at, choice),
         );
-        Some(menu_at((x, y), true, menu(sections), Message::MenuClosed))
+        let downward = self
+            .display()
+            .is_none_or(|output| y * 2.0 <= output.height as f32);
+        let anchor = if downward {
+            crate::motion::SurfaceAnchor::Top
+        } else {
+            crate::motion::SurfaceAnchor::Bottom
+        };
+        let card = crate::motion::apply_card_pose(
+            menu(sections),
+            style.motion_style,
+            anchor,
+            Spring::SWIFT,
+        );
+        Some(menu_at((x, y), downward, card, Message::MenuClosed))
     }
 }
 

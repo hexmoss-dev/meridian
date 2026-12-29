@@ -4,6 +4,7 @@ use meridian_locale::tr;
 use meridian_toolkit::{
     Align, Insets, MenuItem, Side, Spring, View, WidgetAccess, WidgetInput, WidgetLayout,
     WidgetLook, empty, icon, label, menu, overlay, paint, row,
+    style::Style,
     surface::{Anchor, KeyboardInteractivity, Layer, LayerOptions, Output, Surface, layer},
 };
 
@@ -35,9 +36,15 @@ const PRIVACY_PADDING: Insets = Insets {
     bottom: 2.0,
     left: 8.0,
 };
-/// How far the chip over a fullscreen window is from the display's top
-/// right corner.
-const CHIP_MARGIN: i32 = 8;
+/// Transparent layer padding around the fullscreen privacy chip so top-anchored
+/// entrance and exit motion (`MagneticFan` bank and `StackLift` detach impulse)
+/// clears `y = 0` without clipping the shrink-to-fit surface.
+pub(in crate::bar) const CHIP_ROOM: Insets = Insets {
+    top: 16.0,
+    right: 12.0,
+    bottom: 14.0,
+    left: 14.0,
+};
 const URGENT_DOT: f32 = 4.0;
 const URGENT_DOT_GAP: f32 = 2.0;
 const GAUGE: f32 = 3.0;
@@ -45,6 +52,7 @@ const GAUGE: f32 = 3.0;
 impl Bars {
     pub(super) fn monitor_view(
         &self,
+        style: &Style,
         surface: BarSurface,
         spot: &Spot,
         instance: &str,
@@ -57,12 +65,17 @@ impl Bars {
             program::applet_card(system_monitor::card(&history))
         };
         Some(
-            self.opening(spot, button, card)
+            self.opening(style, spot, button, card)
                 .tooltip(tr!("system-monitor")),
         )
     }
 
-    pub(super) fn window_view(&self, surface: BarSurface, spot: &Spot) -> Option<View<Message>> {
+    pub(super) fn window_view(
+        &self,
+        style: &Style,
+        surface: BarSurface,
+        spot: &Spot,
+    ) -> Option<View<Message>> {
         let window = self.focused()?;
         let (app, name) = self.app_of(&window);
         let panel = Self::panel();
@@ -95,7 +108,7 @@ impl Bars {
             row(content).spacing(WINDOW_SPACING).into(),
             SIDES,
         );
-        Some(self.opening(spot, button, || {
+        Some(self.opening(style, spot, button, || {
             let (app, name) = self
                 .window_menu
                 .as_ref()
@@ -137,7 +150,12 @@ impl Bars {
         (app, name)
     }
 
-    pub(super) fn layout_view(&self, surface: BarSurface, spot: &Spot) -> Option<View<Message>> {
+    pub(super) fn layout_view(
+        &self,
+        style: &Style,
+        surface: BarSurface,
+        spot: &Spot,
+    ) -> Option<View<Message>> {
         let layouts = &self.layouts;
         if layouts.names.len() < 2 {
             return None;
@@ -157,10 +175,18 @@ impl Bars {
             .centered()
             .min_size(LAYOUT_WIDTH, 0.0);
         let button = self.button(surface, spot, content.into(), LAYOUT_SIDES);
-        Some(self.opening(spot, button, || menu([items])).tooltip(name))
+        Some(
+            self.opening(style, spot, button, || menu([items]))
+                .tooltip(name),
+        )
     }
 
-    pub(super) fn privacy_view(&self, spot: &Spot, placed: &[Placement]) -> Option<View<Message>> {
+    pub(super) fn privacy_view(
+        &self,
+        style: &Style,
+        spot: &Spot,
+        placed: &[Placement],
+    ) -> Option<View<Message>> {
         let streamed = is_streamed(&spot.output);
         let mut pill = self.privacy_pill(streamed, self.stop_recording(placed))?;
         if streamed || self.privacy.stoppable() {
@@ -178,7 +204,7 @@ impl Bars {
                 ));
             }
             pill = pill.on_press(Message::Pressed(spot.output.clone(), spot.instance.clone()));
-            pill = self.opening(spot, pill, || menu([items]));
+            pill = self.opening(style, spot, pill, || menu([items]));
         }
         Some(
             pill.margin(PRIVACY_MARGIN)
@@ -256,21 +282,37 @@ impl Bars {
         })
     }
 
-    pub(in crate::bar) fn privacy_chip(&self, output: &Output) -> Option<Surface<Message>> {
+    pub(in crate::bar) fn privacy_chip(
+        &self,
+        style: &Style,
+        output: &Output,
+    ) -> Option<Surface<Message>> {
         let recording = self
             .recording
             .then(|| privacy_icon("media-record-symbolic", tr!("recording-the-screen")));
-        let pill = self.privacy_pill(is_streamed(&output.name), recording)?;
+        let pill = crate::motion::apply_pill_pose(
+            self.privacy_pill(is_streamed(&output.name), recording)?
+                .margin(CHIP_ROOM),
+            style.motion_style,
+            crate::motion::SurfaceAnchor::Top,
+            Spring::QUICK,
+        );
         let options = LayerOptions::new()
             .layer(Layer::Overlay)
             .anchor(Anchor::Top | Anchor::Right)
             .exclusive_zone(-1)
-            .margins([CHIP_MARGIN, CHIP_MARGIN, 0, 0])
             .keyboard(KeyboardInteractivity::None)
             .output(&output.name)
             .namespace("privacy-chip")
             .passive(true);
-        Some(layer(format!("privacy-chip:{}", output.name), options, pill).fading(Spring::QUICK))
+        Some(
+            layer(
+                format!("privacy-chip:{}", output.name),
+                options,
+                overlay![pill],
+            )
+            .fading(Spring::QUICK),
+        )
     }
 
     pub(super) fn record_view(&self, surface: BarSurface, spot: &Spot) -> View<Message> {
@@ -304,7 +346,12 @@ impl Bars {
         .tooltip(tooltip)
     }
 
-    pub(super) fn program_view(&self, surface: BarSurface, spot: &Spot) -> Option<View<Message>> {
+    pub(super) fn program_view(
+        &self,
+        style: &Style,
+        surface: BarSurface,
+        spot: &Spot,
+    ) -> Option<View<Message>> {
         let applet = self.programs.get(&spot.instance)?;
         let program = applet.program();
         let named = apps::Face::named(program.icon());
@@ -373,6 +420,12 @@ impl Bars {
         if self.open.as_ref() == Some(spot)
             && let Some(popup) = applet.popup()
         {
+            let popup = crate::motion::apply_card_pose(
+                popup,
+                style.motion_style,
+                crate::motion::SurfaceAnchor::Top,
+                Spring::SWIFT,
+            );
             button = button
                 .popover(Side::Bottom, popup)
                 .popover_offset(0.0, self.menu_gap(spot))

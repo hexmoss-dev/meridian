@@ -37,6 +37,58 @@ fn clear_schedule_skips_stagger_on_reduced_motion_and_clears_immediately_when_of
                 + motion::settles_for(&full, GLIDE),
         }
     );
+    assert_eq!(
+        clear_schedule(&full, 50),
+        clear_schedule(&full, STAGGER_ROWS),
+        "clear_all stagger must stay bounded to visible rows"
+    );
+}
+
+#[test]
+fn initial_stagger_captures_only_initially_visible_top_rows() {
+    use crate::notifications::{Notice, Stay};
+
+    let make = |id: u32, app: &str| Notice {
+        id,
+        app: app.to_owned(),
+        icon: String::new(),
+        image: None,
+        summary: format!("Notice {id}"),
+        body: String::new(),
+        body_links: Vec::new(),
+        links: Vec::new(),
+        code: None,
+        actions: Vec::new(),
+        reply: None,
+        time: 0,
+        stays: Stay::Usual,
+    };
+    let groups: Vec<(String, Rc<[Notice]>)> = (0..8u32)
+        .map(|i| {
+            let app = format!("App{i}");
+            let rows = if i == 0 {
+                vec![make(100, &app), make(101, &app)]
+            } else {
+                vec![make(100 + i * 10, &app)]
+            };
+            (app, Rc::from(rows))
+        })
+        .collect();
+
+    let mut notices = Notices::default();
+    notices.capture_initial_stagger(&groups);
+    assert_eq!(notices.initial_stagger.len(), STAGGER_ROWS);
+    assert_eq!(notices.initial_stagger.get(&100), Some(&0));
+    assert_eq!(
+        notices.initial_stagger.get(&101),
+        None,
+        "collapsed older group row must not receive open stagger when expanded later"
+    );
+    assert_eq!(
+        notices.initial_stagger.get(&160),
+        None,
+        "row beyond initial visible count must not replay stagger when earlier rows dismiss"
+    );
 }
 
 #[test]
@@ -92,8 +144,14 @@ fn notification_center_shows_empty_placeholder_or_notices_without_calendar() {
 
         fn update(&mut self, _: Message) {}
 
-        fn view(&self, _: &Context) -> Vec<Surface<Message>> {
-            let content = render_notification_center(&self.0, &Notices::default(), 356.0);
+        fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
+            let content = render_notification_center(
+                &self.0,
+                &Notices::default(),
+                356.0,
+                cx.style().motion_style,
+                1,
+            );
             vec![window("notification-center", WindowOptions::new(), content)]
         }
     }

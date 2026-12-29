@@ -162,17 +162,11 @@ impl Row {
         if std::mem::replace(&mut self.zoom, magnified) == magnified {
             return;
         }
-        self.zoom_moved = None;
-        let settle = motion::settles(meridian_toolkit::Spring::QUICK);
+        let settle = motion::settles(super::view::MAGNIFY_TRACK);
         self.zooming = (!settle.is_zero()).then(|| self.sender.after(settle, Message::Zoomed));
     }
 
     pub(super) fn zoomed(&mut self) -> bool {
-        let settle = motion::settles(meridian_toolkit::Spring::QUICK);
-        if let Some(left) = zoom_remaining(self.zoom_moved.take(), Instant::now(), settle) {
-            self.zooming = Some(self.sender.after(left, Message::Zoomed));
-            return false;
-        }
         self.zooming.take().is_some()
     }
 
@@ -215,9 +209,6 @@ impl Row {
                 };
                 self.pointer = Some(x);
                 if effective {
-                    if self.zoom && self.zooming.is_some() {
-                        self.zoom_moved = Some(Instant::now());
-                    }
                     self.zoom_to(true);
                     return (true, entered);
                 }
@@ -383,17 +374,6 @@ pub(super) fn windows_to_activate(windows: &[crate::wayland::Window]) -> Vec<u32
         })
         .map(|window| window.id)
         .collect()
-}
-
-pub(super) fn zoom_remaining(
-    moved: Option<Instant>,
-    now: Instant,
-    settle: Duration,
-) -> Option<Duration> {
-    let moved = moved?;
-    settle
-        .checked_sub(now.saturating_duration_since(moved))
-        .filter(|left| !left.is_zero())
 }
 
 pub(super) fn bounce_leaps_for(

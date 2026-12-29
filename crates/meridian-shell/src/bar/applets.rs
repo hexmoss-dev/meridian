@@ -17,6 +17,8 @@ use meridian_toolkit::{
     symbol,
 };
 
+#[cfg(test)]
+pub(in crate::bar) use self::views::CHIP_ROOM;
 use self::views::PRIVACY_MARGIN;
 use super::{Bars, Message, Spot, dots, privacy::is_streamed};
 use crate::{edge::Look, now_playing, program, search_card};
@@ -318,11 +320,14 @@ impl Bars {
                 )
                 .map(|applet| applet.key(&placement.instance))
             });
+        let card = crate::motion::apply_card_pose(
+            menu_card(row(listed).spacing(LEFT_OUT_SPACING)),
+            style.motion_style,
+            crate::motion::SurfaceAnchor::Top,
+            Spring::SWIFT,
+        );
         button
-            .popover(
-                Side::Bottom,
-                menu_card(row(listed).spacing(LEFT_OUT_SPACING)),
-            )
+            .popover(Side::Bottom, card)
             .popover_offset(0.0, MENU_GAP)
             .on_popover_dismissed(Message::MenuClosed)
     }
@@ -371,7 +376,7 @@ impl Bars {
             "clipboard" => button(symbol("edit-paste-symbolic").into(), PROGRAM_SIDES)
                 .opens_on_click()
                 .tooltip(tr!("clipboard")),
-            "workspaces" => self.switcher_view(surface.on_glass(), dot_accent, spot)?,
+            "workspaces" => self.switcher_view(style, surface.on_glass(), dot_accent, spot)?,
             "workspace-dots" => {
                 if !self.shell.wayland.has_workspaces() {
                     return None;
@@ -390,11 +395,11 @@ impl Bars {
                     .on_scroll_end(Message::WheelEnd(wheel_end))
                     .on_hover(move |inside| Message::WheelHover(hover_out.clone(), inside))
             }
-            "global-menu" => self.global_menu_view(surface, spot)?,
-            "window" => self.window_view(surface, spot)?,
-            "clock" => self.notification_center_view(surface, spot),
-            "privacy" => self.privacy_view(spot, placed)?,
-            "keyboard-layout" => self.layout_view(surface, spot)?,
+            "global-menu" => self.global_menu_view(style, surface, spot)?,
+            "window" => self.window_view(style, surface, spot)?,
+            "clock" => self.notification_center_view(style, surface, spot),
+            "privacy" => self.privacy_view(style, spot, placed)?,
+            "keyboard-layout" => self.layout_view(style, surface, spot)?,
             "on-screen-keyboard" => {
                 let (available, shown) = self.keyboard;
                 if !available {
@@ -423,7 +428,7 @@ impl Bars {
                 toggle(symbol(name).into(), quiet).tooltip(tr!("do-not-disturb"))
             }
             "record" => self.record_view(surface, spot),
-            "system-monitor" => self.monitor_view(surface, spot, &placement.instance)?,
+            "system-monitor" => self.monitor_view(style, surface, spot, &placement.instance)?,
             "now-playing" => {
                 let look = *self.looks.get(&placement.instance)?;
                 let playback = &self.playback;
@@ -432,15 +437,15 @@ impl Bars {
                 }
                 let pill = playback.pill(look, now_playing::Size::Bar, PILL_HEIGHT);
                 let card = || program::applet_card(playback.card());
-                self.opening(spot, button(pill, NOW_PLAYING_SIDES), card)
+                self.opening(style, spot, button(pill, NOW_PLAYING_SIDES), card)
             }
-            "tray" => self.tray_view(surface, spot)?,
+            "tray" => self.tray_view(style, surface, spot)?,
             "network" => self.network_applet_view(style, surface, spot)?,
             "bluetooth" => self.bluetooth_applet_view(style, surface, spot)?,
             "volume" => self.volume_applet_view(style, surface, spot)?,
             "battery" => self.battery_applet_view(style, surface, spot)?,
             "control-center" => self.center_view(style, surface, spot, placed),
-            _ => self.program_view(surface, spot)?,
+            _ => self.program_view(style, surface, spot)?,
         };
         Some(shown)
     }
@@ -468,6 +473,7 @@ impl Bars {
 
     pub(in crate::bar) fn opening(
         &self,
+        style: &Style,
         spot: &Spot,
         button: View<Message>,
         card: impl FnOnce() -> View<Message>,
@@ -476,8 +482,14 @@ impl Bars {
         if self.open.as_ref() != Some(spot) {
             return button;
         }
+        let card = crate::motion::apply_card_pose(
+            card(),
+            style.motion_style,
+            crate::motion::SurfaceAnchor::Top,
+            Spring::SWIFT,
+        );
         button
-            .popover(Side::Bottom, card())
+            .popover(Side::Bottom, card)
             .popover_offset(0.0, self.menu_gap(spot))
             .on_popover_dismissed(Message::MenuClosed)
     }

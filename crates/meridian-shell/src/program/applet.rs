@@ -672,7 +672,7 @@ pub fn described_menu<M: Clone + 'static>(
         items = inner;
         path.push(at);
     }
-    let mut sections = described_sections(items, &path, picked);
+    let mut sections = described_sections(items, &path, 0, picked);
     if let Some(width) = max_width {
         sections = fitted(width, sections);
     }
@@ -689,9 +689,13 @@ pub fn described_menu<M: Clone + 'static>(
     }
 }
 
-fn described_sections<M>(
+// Bounds inline submenu recursion on untrusted external applet JSON menus.
+const MAX_SUBMENU_DEPTH: usize = 8;
+
+fn described_sections<M: Clone + 'static>(
     items: &[Value],
     path: &[usize],
+    depth: usize,
     picked: &dyn Fn(Picked) -> M,
 ) -> Vec<Vec<MenuItem<M>>> {
     let mut sections = vec![Vec::new()];
@@ -701,10 +705,14 @@ fn described_sections<M>(
             continue;
         }
         let label = text(item, "label");
-        let entry = if item.get("submenu").is_some_and(Value::is_array) {
+        let entry = if let Some(sub) = item
+            .get("submenu")
+            .and_then(Value::as_array)
+            .filter(|_| depth < MAX_SUBMENU_DEPTH)
+        {
             let mut inner = path.to_vec();
             inner.push(at);
-            MenuItem::new(label, picked(Picked::Submenu(inner))).opens_submenu()
+            MenuItem::inline_submenu(label, described_sections(sub, &inner, depth + 1, picked))
         } else if let Some(opened) = Opened::of(item) {
             MenuItem::new(label, picked(Picked::Open(opened)))
         } else {

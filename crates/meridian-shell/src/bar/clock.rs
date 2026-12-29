@@ -4,7 +4,8 @@ use meridian_config::groups;
 use meridian_locale::tr;
 use meridian_time::{Clock, Written, ZonedDateTime};
 use meridian_toolkit::{
-    Align, Keysym, Side, View, WidgetAccess, WidgetInput, WidgetLayout, label, row, symbol,
+    Align, Keysym, Side, View, WidgetAccess, WidgetInput, WidgetLayout, label, row, style::Style,
+    symbol,
 };
 
 use super::{
@@ -49,6 +50,7 @@ impl Bars {
 
     pub(super) fn notification_center_view(
         &self,
+        style: &Style,
         surface: BarSurface,
         spot: &Spot,
     ) -> View<Message> {
@@ -76,17 +78,21 @@ impl Bars {
             return button;
         }
         button
-            .popover(Side::Bottom, self.notification_center_frame(&spot.output))
+            .popover(
+                Side::Bottom,
+                self.notification_center_frame(style, &spot.output),
+            )
             .popover_offset(0.0, MENU_GAP)
             .on_popover_placed(|placed| Message::Card(CardPlace::Surface(placed)))
             .on_popover_dismissed(Message::MenuClosed)
     }
 
-    fn notification_center_frame(&self, output: &str) -> View<Message> {
+    fn notification_center_frame(&self, style: &Style, output: &str) -> View<Message> {
         self.card_frame(
+            style,
             output,
             "clock",
-            self.notification_center_content(),
+            self.notification_center_content(style.motion_style),
             None,
             notification_center_escape,
         )

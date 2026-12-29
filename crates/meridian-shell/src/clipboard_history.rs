@@ -246,6 +246,7 @@ impl ClipboardHistory {
 
     fn toggle(self: &Rc<Self>) {
         picker::toggle(
+            &self.shell.display,
             &self.app,
             |card| card.open.is_some(),
             Message::Close,
@@ -422,7 +423,7 @@ impl Component for Card {
         }
     }
 
-    fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         let Some(open) = &self.open else {
             return Vec::new();
         };
@@ -455,6 +456,7 @@ impl Component for Card {
             "clipboard-history",
             self.opened,
             &open.at,
+            cx.style().motion_style,
             card,
             Message::Close,
         )]

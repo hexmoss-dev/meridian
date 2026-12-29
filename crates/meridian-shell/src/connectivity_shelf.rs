@@ -215,7 +215,6 @@ struct ShelfApp {
     hovered_device: Option<String>,
     hovered_tile: Option<String>,
     open_menu: Option<MenuTarget>,
-    open_generation: u64,
     session_locked: bool,
     window_drag_active: bool,
     window_frames: HashMap<u32, Option<Rect>>,
@@ -243,7 +242,6 @@ impl ShelfApp {
             hovered_device: None,
             hovered_tile: None,
             open_menu: None,
-            open_generation: 0,
             session_locked: false,
             window_drag_active: false,
             window_frames: HashMap::new(),
@@ -274,13 +272,11 @@ impl ShelfApp {
             self.hovered_device = None;
             self.hovered_tile = None;
             self.open_menu = None;
-        } else if transition.opened {
-            self.open_generation = self.open_generation.wrapping_add(1);
         }
         self.shell
             .connectivity
             .set_shelf_open(self.machine.is_open());
-        transition.changed
+        transition.changed || transition.opened
     }
 
     fn current_suppression(&self) -> ShelfSuppression {
@@ -741,7 +737,7 @@ impl Component for ShelfApp {
         self.handle_command_message(message)
     }
 
-    fn view(&self, _cx: &Context) -> Vec<Surface<Message>> {
-        self.build_surfaces()
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
+        self.build_surfaces(cx.style().motion_style)
     }
 }

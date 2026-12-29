@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use meridian_toolkit::{
     Align, Context, Font, Insets, Keysym, Sender, Spring, View, Weight, Widget, WidgetAccess,
-    WidgetInput, WidgetLayout, WidgetLook, WidgetMotion, column, label, overlay, paint, row,
+    WidgetInput, WidgetLayout, WidgetLook, column, label, overlay, paint, row,
     style::Choices,
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Running, Surface,
@@ -36,7 +36,6 @@ const TILE_GAP: f32 = 10.0;
 const SYMBOL: f32 = 26.0;
 const NAME_GAP: f32 = 8.0;
 const NAME_FONT: Font = Font::BODY.weight(Weight::SEMI_BOLD);
-const OPEN_SCALE: f32 = 0.94;
 
 /// Opens the menu while kept.
 pub struct PowerMenu {
@@ -171,10 +170,21 @@ fn popup_card_with<M: Clone + 'static>(
         .radius(CARD_RADIUS)
         .frosted_frame()
         .absorbs_presses()
-        .fade_scaled(Spring::SWIFT, OPEN_SCALE)
         .margin(Insets::all(CARD_MARGIN))
         .align(Align::Center, Align::Center)
         .into()
+}
+
+fn popup_card_for_style<M: Clone + 'static>(
+    style: meridian_motion::MotionStyle,
+    on_choose: impl Fn(Choice) -> M,
+) -> View<M> {
+    crate::motion::apply_card_pose(
+        popup_card(on_choose),
+        style,
+        crate::motion::SurfaceAnchor::Center,
+        Spring::SWIFT,
+    )
 }
 
 fn popup_backdrop<M: Clone + 'static>(card: View<M>, close: M) -> View<M> {
@@ -213,11 +223,14 @@ impl Component for Menu {
         }
     }
 
-    fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         if !self.open {
             return Vec::new();
         }
-        let backdrop = popup_backdrop(popup_card(Message::Chosen), Message::Close);
+        let backdrop = popup_backdrop(
+            popup_card_for_style(cx.style().motion_style, Message::Chosen),
+            Message::Close,
+        );
         vec![
             layer(
                 ("power-menu", self.opened),
@@ -229,7 +242,7 @@ impl Component for Menu {
                     .namespace(ACTION),
                 backdrop,
             )
-            .fading_out(Spring::SWIFT),
+            .fading(Spring::SWIFT),
         ]
     }
 }

@@ -11,8 +11,8 @@ use meridian_protocols::app_menu::snapshot::{
     MenuItemKind, MenuItemSnapshot, MenuSnapshot, ToggleState, TopMenuSnapshot,
 };
 use meridian_toolkit::{
-    Align, Font, Keysym, MenuItem, Side, View, Widget, WidgetAccess, WidgetInput, WidgetLayout,
-    icon, label, menu, row,
+    Align, Font, Keysym, MenuItem, Side, Spring, View, Widget, WidgetAccess, WidgetInput,
+    WidgetLayout, icon, label, menu, row, style::Style,
 };
 
 use super::{BarSurface, FONT, ICON, ICON_SIDES, SIDES, bar_button};
@@ -52,6 +52,7 @@ pub(in crate::bar) struct OpenGlobalMenu {
     pub(in crate::bar) window_id: u32,
     pub(in crate::bar) target: GlobalMenuTarget,
     pub(in crate::bar) serial: u32,
+    pub(in crate::bar) stepped: bool,
 }
 
 #[derive(Debug, Default)]
@@ -103,6 +104,7 @@ impl GlobalMenuState {
             window_id,
             target,
             serial,
+            stepped: !started_session,
         });
         Some((serial, started_session))
     }
@@ -278,6 +280,7 @@ fn build_menu_item(window_id: u32, item: &MenuItemSnapshot) -> MenuItem<Message>
 impl Bars {
     pub(super) fn global_menu_view(
         &self,
+        style: &Style,
         surface: BarSurface,
         spot: &Spot,
     ) -> Option<View<Message>> {
@@ -291,14 +294,15 @@ impl Bars {
             .window_menu(window.id)
             .filter(|snap| !snap.menus.is_empty());
         if let Some(snapshot) = snapshot {
-            Some(self.exported_global_menu_view(surface, spot, window.id, &snapshot))
+            Some(self.exported_global_menu_view(style, surface, spot, window.id, &snapshot))
         } else {
-            Some(self.fallback_global_menu_view(surface, spot, &window))
+            Some(self.fallback_global_menu_view(style, surface, spot, &window))
         }
     }
 
     fn fallback_global_menu_view(
         &self,
+        style: &Style,
         surface: BarSurface,
         spot: &Spot,
         window: &crate::wayland::Window,
@@ -311,7 +315,7 @@ impl Bars {
             .align(Align::Start, Align::Center)
             .into();
         let button = self.button(surface, spot, content, SIDES);
-        self.opening(spot, button, || {
+        self.opening(style, spot, button, || {
             let (app, name) = self
                 .window_menu
                 .as_ref()
@@ -322,6 +326,7 @@ impl Bars {
 
     fn exported_global_menu_view(
         &self,
+        style: &Style,
         surface: BarSurface,
         spot: &Spot,
         window_id: u32,
@@ -338,6 +343,7 @@ impl Bars {
 
         for (index, top) in snapshot.menus.iter().enumerate() {
             children.push(self.global_menu_top_button(
+                style,
                 surface,
                 spot,
                 window_id,
@@ -349,9 +355,9 @@ impl Bars {
         }
 
         if trailing_count > 0 {
-            children.push(
-                self.global_menu_overflow_button(surface, spot, window_id, snapshot, overflowed),
-            );
+            children.push(self.global_menu_overflow_button(
+                style, surface, spot, window_id, snapshot, overflowed,
+            ));
             slot_ids.push(None);
         }
 
@@ -373,8 +379,13 @@ impl Bars {
             .into()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "top-level global menu button passes style, bar surface, spot, window, snapshot, and overflow index"
+    )]
     fn global_menu_top_button(
         &self,
+        style: &Style,
         surface: BarSurface,
         spot: &Spot,
         window_id: u32,
@@ -410,6 +421,11 @@ impl Bars {
             .opens_menu()
             .key(("gm-top", top.id));
         if open {
+            let stepped = self
+                .global_menu
+                .open
+                .as_ref()
+                .is_some_and(|active| active.stepped);
             let card = menu(snapshot_sections(window_id, &top.items)).on_key(|keystroke| {
                 if !keystroke.pressed {
                     return None;
@@ -420,6 +436,20 @@ impl Bars {
                     _ => None,
                 }
             });
+            let card = if stepped {
+                crate::motion::apply_fade_pose(
+                    card,
+                    crate::motion::sibling_menu_pose(style.motion_style),
+                    Spring::QUICK,
+                )
+            } else {
+                crate::motion::apply_card_pose(
+                    card,
+                    style.motion_style,
+                    crate::motion::SurfaceAnchor::Top,
+                    Spring::SWIFT,
+                )
+            };
             btn = btn
                 .popover(Side::Bottom, card)
                 .popover_offset(0.0, self.menu_gap(spot))
@@ -436,6 +466,7 @@ impl Bars {
 
     fn global_menu_overflow_button(
         &self,
+        style: &Style,
         surface: BarSurface,
         spot: &Spot,
         window_id: u32,
@@ -477,8 +508,14 @@ impl Bars {
                 })
                 .collect();
             if !overflow_items.is_empty() {
+                let card = crate::motion::apply_card_pose(
+                    menu([overflow_items]),
+                    style.motion_style,
+                    crate::motion::SurfaceAnchor::Top,
+                    Spring::SWIFT,
+                );
                 overflow_btn = overflow_btn
-                    .popover(Side::Bottom, menu([overflow_items]))
+                    .popover(Side::Bottom, card)
                     .popover_offset(0.0, self.menu_gap(spot))
                     .on_popover_dismissed(Message::MenuClosed);
             }

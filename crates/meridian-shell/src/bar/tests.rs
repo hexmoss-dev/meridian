@@ -17,6 +17,29 @@ fn clock_uses_wall_clock_minutes_when_seconds_are_hidden() {
 }
 
 #[test]
+fn privacy_chip_room_clears_magnetic_fan_and_stack_lift_top_travel() {
+    use meridian_motion::MotionStyle;
+
+    let room = super::applets::CHIP_ROOM;
+    let fan = crate::motion::pill_pose(MotionStyle::MagneticFan, crate::motion::SurfaceAnchor::Top);
+    let tilt_overhang = 50.0 * fan.turn.abs().to_radians().sin();
+    assert!(
+        room.top >= fan.offset.1.abs() + tilt_overhang + 2.0,
+        "CHIP_ROOM.top ({}) must clear MagneticFan top travel + bank ({})",
+        room.top,
+        fan.offset.1.abs() + tilt_overhang
+    );
+
+    let lift = crate::motion::pill_pose(MotionStyle::StackLift, crate::motion::SurfaceAnchor::Top);
+    let lift_reach = lift.offset.1.abs() + lift.lift * 1.4;
+    assert!(
+        room.top >= lift_reach + 2.0,
+        "CHIP_ROOM.top ({}) must clear StackLift top travel + detach impulse ({lift_reach})",
+        room.top
+    );
+}
+
+#[test]
 fn detected_availability_merge_keeps_live_confirmed_flags() {
     let live = meridian_pages::Availability {
         streaming: true,

@@ -309,7 +309,7 @@ impl Bars {
                 ICON_SIDES,
             )
             .tooltip(tr!("bluetooth"));
-        Some(self.opening(spot, button, || {
+        Some(self.opening(style, spot, button, || {
             self.status_card(
                 &spot.output,
                 STATUS_CARD_WIDTH,

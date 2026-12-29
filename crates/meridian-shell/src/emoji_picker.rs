@@ -64,12 +64,14 @@ struct Title {
 }
 
 pub struct EmojiPicker {
+    display: meridian_toolkit::Display,
     app: Running<Card>,
 }
 
 impl EmojiPicker {
     pub fn new(shell: &Rc<Shell>, application: &crate::actions::Actions) -> Rc<Self> {
         let picker = Rc::new(Self {
+            display: shell.display.clone(),
             app: Running::new(&shell.display, |sender| Card {
                 shell: Rc::clone(shell),
                 sender,
@@ -99,6 +101,7 @@ impl EmojiPicker {
 
     fn toggle(&self) {
         picker::toggle(
+            &self.display,
             &self.app,
             |card| card.open.is_some(),
             Message::Close,
@@ -494,7 +497,7 @@ impl Component for Card {
         }
     }
 
-    fn view(&self, _: &Context) -> Vec<Surface<Message>> {
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
         let Some(open) = &self.open else {
             return Vec::new();
         };
@@ -532,8 +535,15 @@ impl Component for Card {
         }
         let card = picker::card(WIDTH, column(content).into());
         vec![
-            picker::surface("emoji-picker", self.opened, &open.at, card, Message::Close)
-                .on_gone(Message::Gone),
+            picker::surface(
+                "emoji-picker",
+                self.opened,
+                &open.at,
+                cx.style().motion_style,
+                card,
+                Message::Close,
+            )
+            .on_gone(Message::Gone),
         ]
     }
 }

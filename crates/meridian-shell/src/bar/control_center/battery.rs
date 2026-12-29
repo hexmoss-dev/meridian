@@ -70,7 +70,9 @@ impl Bars {
                 sides,
             )
             .tooltip(tr!("battery"));
-        Some(self.opening(spot, button, || self.battery_card(style, &spot.output)))
+        Some(self.opening(style, spot, button, || {
+            self.battery_card(style, &spot.output)
+        }))
     }
 
     fn battery_card(&self, style: &Style, output: &str) -> View<Message> {
