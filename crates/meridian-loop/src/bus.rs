@@ -11,16 +11,17 @@ mod watch;
 use std::collections::HashMap;
 
 use serde::{Serialize, de::DeserializeOwned};
-#[cfg(test)]
-use zbus::zvariant::{OwnedValue, Value};
 use zbus::{
+    DynamicType, Type,
     message::{self, Message},
-    zvariant::{DynamicType, Type},
 };
+#[cfg(test)]
+use zbus::{OwnedVariant, Variant};
 
 pub use self::{
     connection::{
-        Answer, Calls, Cut, Outbox, draining, owners, presence, session, system, when_gone,
+        Answer, BackgroundTask, Calls, Cut, Outbox, draining, owners, presence, session, spawn,
+        system, when_gone,
     },
     proxy::{
         PortalSettings, Properties, Watched, ask_authorized, call, flush, get, get_all,
@@ -190,6 +191,28 @@ pub fn markup_escaped(text: &str) -> String {
 /// What `message` carries, as `T`.
 pub fn body<T: DeserializeOwned + Type>(message: &Message) -> Option<T> {
     message.body().deserialize().ok()
+}
+
+/// The D-Bus error name of a remote error reply, covering both
+/// [`zbus::Error::MethodError`] and [`zbus::Error::FDO`].
+#[must_use]
+pub fn error_name(error: &zbus::Error) -> Option<zbus::names::ErrorName<'_>> {
+    match error {
+        zbus::Error::MethodError(name, ..) => Some(name.as_ref()),
+        zbus::Error::FDO(fdo) => Some(zbus::DBusError::name(fdo.as_ref())),
+        _ => None,
+    }
+}
+
+/// The detail message of a remote D-Bus error reply, covering both
+/// [`zbus::Error::MethodError`] and [`zbus::Error::FDO`].
+#[must_use]
+pub fn error_message(error: &zbus::Error) -> Option<&str> {
+    match error {
+        zbus::Error::MethodError(_, message, _) => message.as_deref(),
+        zbus::Error::FDO(fdo) => zbus::DBusError::description(fdo.as_ref()),
+        _ => None,
+    }
 }
 
 /// The machine's D-Bus id, as the Peer interface every object answers

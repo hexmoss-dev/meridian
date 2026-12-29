@@ -8,7 +8,7 @@
 mod button;
 
 use tracing::{debug, info, warn};
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 pub use self::button::{ICON, ICON_NAME, RotateButton, SIZE};
 use super::Asked;
@@ -48,7 +48,7 @@ impl Orientation {
     }
 }
 
-pub(super) fn orientation_of(told: &OwnedValue) -> Option<Orientation> {
+pub(super) fn orientation_of(told: &OwnedVariant) -> Option<Orientation> {
     let told: &str = told.downcast_ref().ok()?;
     Orientation::parse(told)
 }

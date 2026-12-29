@@ -13,7 +13,7 @@ use std::{
 
 use futures_util::{Stream, StreamExt, stream};
 use meridian_loop::bus::{self, Outbox, Return};
-use zbus::{Connection, Message, MessageStream, zvariant::OwnedValue};
+use zbus::{Connection, Message, MessageStream, OwnedVariant};
 
 use crate::{
     authentication::{Authentication, Pending, Refusal},
@@ -49,8 +49,8 @@ const MAX_QUEUED_AUTH: usize = 32;
 // unbounded NSS account lookups.
 const MAX_IDENTITIES: usize = 64;
 
-type Identities = Vec<(String, HashMap<String, OwnedValue>)>;
-type Subject = (&'static str, HashMap<&'static str, OwnedValue>);
+type Identities = Vec<(String, HashMap<String, OwnedVariant>)>;
+type Subject = (&'static str, HashMap<&'static str, OwnedVariant>);
 
 /// Why the agent is not taking polkit's requests.
 #[derive(Debug, thiserror::Error)]
@@ -98,7 +98,6 @@ impl Agent {
     /// asked on `asking`'s overlay.
     pub async fn register(screen: Rc<Screen>, asking: Asking) -> Result<Self, RegisterError> {
         let system = zbus::connection::Builder::system()
-            .map_err(RegisterError::NoBus)?
             .build()
             .await
             .map_err(RegisterError::NoBus)?;
@@ -175,10 +174,10 @@ impl Drop for Agent {
         shared.registering.take();
         shared.answering.take();
         let unregister = Message::method_call(AUTHORITY_PATH, "UnregisterAuthenticationAgent")
-            .and_then(|builder| builder.destination(POLKIT))
-            .and_then(|builder| builder.interface(AUTHORITY))
-            .and_then(|builder| builder.with_flags(zbus::message::Flags::NoReplyExpected))
-            .and_then(|builder| builder.build(&(subject(&shared.session), PATH)));
+            .destination(POLKIT)
+            .interface(AUTHORITY)
+            .with_flags(zbus::message::Flags::NO_REPLY_EXPECTED)
+            .build(&(subject(&shared.session), PATH));
         match unregister {
             Ok(unregister) => shared.outbox.send(unregister),
             Err(error) => tracing::warn!("cannot unregister from polkitd: {error}"),

@@ -13,11 +13,8 @@ use futures_util::{
     future::{Either, select},
 };
 use zbus::{
-    MatchRule, MessageStream,
-    export::serde::Serialize,
-    fdo::DBusProxy,
-    message::Type,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value},
+    DynamicType, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Variant,
+    export::serde::Serialize, fdo::DBusProxy, message::Type,
 };
 
 use crate::{error::ArcError, export::Exported};
@@ -54,7 +51,7 @@ pub(crate) async fn register_host_app_on(
     if app_id.is_empty() {
         return false;
     }
-    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    let options: HashMap<&str, Variant<'_>> = HashMap::new();
     match bus
         .call_method(
             Some(destination),
@@ -101,9 +98,9 @@ struct PortalCallError {
     source: zbus::Error,
 }
 
-pub(crate) type Options = HashMap<&'static str, Value<'static>>;
+pub(crate) type Options = HashMap<&'static str, Variant<'static>>;
 
-pub(crate) type Results = HashMap<String, OwnedValue>;
+pub(crate) type Results = HashMap<String, OwnedVariant>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
@@ -185,15 +182,15 @@ pub(crate) async fn request_on<B: Serialize + DynamicType>(
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(portal.as_str())
-        .and_then(|rule| rule.interface(REQUEST))
-        .and_then(|rule| rule.member("Response"))
-        .map_err(|error| PortalError::Bus(ArcError::new(error)))?
-        .build();
+        .interface(REQUEST)
+        .member("Response")
+        .build()
+        .map_err(|error| PortalError::Bus(ArcError::new(error)))?;
     // Listened for before asking, as the answer can come at once.
     let mut answers = MessageStream::for_match_rule(rule, bus, None)
         .await
         .map_err(|error| PortalError::Bus(ArcError::new(error)))?;
-    options.insert("handle_token", Value::from(token));
+    options.insert("handle_token", Variant::from(token));
     // Kept until the portal answers, as its handle is valid only so long.
     let parent = include_parent
         .then(|| PARENT.with_borrow(|export| export.as_ref().and_then(|export| export())))

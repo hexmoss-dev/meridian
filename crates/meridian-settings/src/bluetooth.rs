@@ -11,10 +11,7 @@ use meridian_toolkit::{
     card_list, dialog, icon, list_row, section, sections, switch, switch_row,
 };
 use serde::Serialize;
-use zbus::{
-    Connection,
-    zvariant::{DynamicType, OwnedValue},
-};
+use zbus::{Connection, DynamicType, OwnedVariant};
 
 use meridian_loop::bus::object_path;
 use meridian_services::bluez::{self, ADAPTER, DEVICE, Device, SERVICE, Snapshot};
@@ -375,7 +372,7 @@ impl Bluetooth {
         }
     }
 
-    fn set(&self, path: &str, interface: &str, name: &str, value: OwnedValue) {
+    fn set(&self, path: &str, interface: &str, name: &str, value: OwnedVariant) {
         if let Some(connection) = &self.connection {
             meridian_loop::bus::set_property(connection, (SERVICE, path, interface), name, value);
         }

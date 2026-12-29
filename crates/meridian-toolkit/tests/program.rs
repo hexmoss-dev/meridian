@@ -128,17 +128,17 @@ fn a_program_is_told_the_actions_asked_of_it() {
     wait_until("its window", || !session.compositor().windows().is_empty());
     let bus = session.session_bus().connect();
     let ask = |action: &str| {
-        bus.call_method(
+        zbus::block_on(bus.call_method(
             Some(ID),
             "/org/hexmoss/meridian/ToolkitTest",
             Some("org.freedesktop.Application"),
             "ActivateAction",
             &(
                 action,
-                Vec::<zbus::zvariant::Value<'_>>::new(),
-                std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
+                Vec::<zbus::Variant<'_>>::new(),
+                std::collections::HashMap::<&str, zbus::Variant<'_>>::new(),
             ),
-        )
+        ))
     };
     assert!(ask("missing").is_err(), "an action it does not have");
     ask("close").expect("the action asked for");
@@ -300,7 +300,7 @@ fn dbus_open_forwards_file_and_magnet_uris_to_on_open() {
     });
 
     let bus = session.session_bus().connect();
-    bus.call_method(
+    zbus::block_on(bus.call_method(
         Some(OPENER_ID),
         OPENER_PATH,
         Some("org.freedesktop.Application"),
@@ -310,9 +310,9 @@ fn dbus_open_forwards_file_and_magnet_uris_to_on_open() {
                 "file:///tmp/my%20file.torrent",
                 "magnet:?xt=urn:btih:01234567",
             ],
-            std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
+            std::collections::HashMap::<&str, zbus::Variant<'_>>::new(),
         ),
-    )
+    ))
     .expect("D-Bus Open call");
     assert!(first.wait().success(), "{:?}", first.heard());
 
@@ -435,56 +435,56 @@ fn background_app() {
     assert_eq!(ran, std::process::ExitCode::SUCCESS);
 }
 
-fn bg_action(bus: &zbus::blocking::Connection, action: &str) {
-    bus.call_method(
+fn bg_action(bus: &zbus::Connection, action: &str) {
+    zbus::block_on(bus.call_method(
         Some(BG_ID),
         BG_PATH,
         Some("org.freedesktop.Application"),
         "ActivateAction",
         &(
             action,
-            Vec::<zbus::zvariant::Value<'_>>::new(),
-            std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
+            Vec::<zbus::Variant<'_>>::new(),
+            std::collections::HashMap::<&str, zbus::Variant<'_>>::new(),
         ),
-    )
+    ))
     .expect("ActivateAction");
 }
 
-fn bg_open(bus: &zbus::blocking::Connection, uris: Vec<&str>, token: Option<&str>) {
-    let mut data = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new();
+fn bg_open(bus: &zbus::Connection, uris: Vec<&str>, token: Option<&str>) {
+    let mut data = std::collections::HashMap::<&str, zbus::Variant<'_>>::new();
     if let Some(tok) = token {
-        data.insert("activation-token", zbus::zvariant::Value::from(tok));
+        data.insert("activation-token", zbus::Variant::from(tok));
     }
-    bus.call_method(
+    zbus::block_on(bus.call_method(
         Some(BG_ID),
         BG_PATH,
         Some("org.freedesktop.Application"),
         "Open",
         &(uris, data),
-    )
+    ))
     .expect("D-Bus Open");
 }
 
 fn bg_command_line(
-    bus: &zbus::blocking::Connection,
+    bus: &zbus::Connection,
     args: Vec<&str>,
     cwd: Option<&str>,
     token: Option<&str>,
 ) {
-    let mut options = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new();
+    let mut options = std::collections::HashMap::<&str, zbus::Variant<'_>>::new();
     if let Some(dir) = cwd {
-        options.insert("cwd", zbus::zvariant::Value::from(dir));
+        options.insert("cwd", zbus::Variant::from(dir));
     }
     if let Some(tok) = token {
-        options.insert("activation-token", zbus::zvariant::Value::from(tok));
+        options.insert("activation-token", zbus::Variant::from(tok));
     }
-    bus.call_method(
+    zbus::block_on(bus.call_method(
         Some(BG_ID),
         BG_PATH,
         Some("org.hexmoss.meridian.Program"),
         "CommandLine",
         &(args, options),
-    )
+    ))
     .expect("Program::CommandLine");
 }
 
@@ -659,39 +659,37 @@ except GLib.Error as err:
     assert_eq!(session.compositor().windows().len(), 1);
 
     let bus = session.session_bus().connect();
-    let empty_options: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
+    let empty_options: std::collections::HashMap<&str, zbus::Variant<'_>> =
         std::collections::HashMap::new();
     let too_many_args: Vec<&str> = vec!["arg"; 1025];
-    let arg_error = bus
-        .call_method(
-            Some(ID),
-            "/org/hexmoss/meridian/ToolkitTest",
-            Some("org.hexmoss.meridian.Program"),
-            "CommandLine",
-            &(too_many_args, &empty_options),
-        )
-        .expect_err("oversized CommandLine argument list must fail");
+    let arg_error = zbus::block_on(bus.call_method(
+        Some(ID),
+        "/org/hexmoss/meridian/ToolkitTest",
+        Some("org.hexmoss.meridian.Program"),
+        "CommandLine",
+        &(too_many_args, &empty_options),
+    ))
+    .expect_err("oversized CommandLine argument list must fail");
     assert!(arg_error.to_string().contains("InvalidArgs"), "{arg_error}");
 
     let too_many_uris: Vec<&str> = vec!["file:///tmp/a"; 1025];
-    let uri_error = bus
-        .call_method(
-            Some(ID),
-            "/org/hexmoss/meridian/ToolkitTest",
-            Some("org.freedesktop.Application"),
-            "Open",
-            &(too_many_uris, &empty_options),
-        )
-        .expect_err("oversized Open URI list must fail");
+    let uri_error = zbus::block_on(bus.call_method(
+        Some(ID),
+        "/org/hexmoss/meridian/ToolkitTest",
+        Some("org.freedesktop.Application"),
+        "Open",
+        &(too_many_uris, &empty_options),
+    ))
+    .expect_err("oversized Open URI list must fail");
     assert!(uri_error.to_string().contains("InvalidArgs"), "{uri_error}");
 
-    bus.call_method(
+    zbus::block_on(bus.call_method(
         Some(ID),
         "/org/hexmoss/meridian/ToolkitTest",
         Some("org.hexmoss.meridian.Program"),
         "CommandLine",
         &(vec!["close"], &empty_options),
-    )
+    ))
     .expect("unsandboxed CommandLine succeeds");
     assert!(first.wait().success(), "{:?}", first.heard());
 }

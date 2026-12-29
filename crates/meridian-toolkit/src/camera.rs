@@ -14,7 +14,7 @@
 use std::{collections::HashMap, io, os::fd::OwnedFd, time::Duration};
 
 use meridian_media::live::{EncodedFrame, LiveCodecError, LiveVideoEncoder};
-use zbus::zvariant::{OwnedFd as ZbusOwnedFd, Value};
+use zbus::{OwnedFd as ZbusOwnedFd, Variant};
 
 pub use meridian_pipewire::{
     CameraColorMatrix, CameraConfig, CameraDevice, CameraFrame, CameraFrameData,
@@ -78,7 +78,7 @@ pub async fn request_portal_fd() -> Result<OwnedFd, CameraError> {
     let bus = meridian_loop::bus::session()
         .await
         .map_err(|error| CameraError::Bus(ArcError::new(error)))?;
-    let empty: HashMap<&str, Value<'_>> = HashMap::new();
+    let empty: HashMap<&str, Variant<'_>> = HashMap::new();
     let reply = bus
         .call_method(
             Some(PORTAL),

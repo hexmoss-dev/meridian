@@ -66,13 +66,25 @@ pub async fn serve(requests: async_channel::Sender<Request>) -> zbus::Result<Ser
         .await?;
     // Not queued, it owns the name or is told another does.
     match bus
-        .request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await
     {
         Ok(_) => Ok(Served::Owner(bus)),
         Err(zbus::Error::NameTaken) => Ok(Served::Running(bus)),
         Err(error) => Err(error),
     }
+}
+
+/// Unregisters the lock interface, waits for every in-flight reply to be
+/// sent, and flushes the connection before the process exits.
+pub async fn finish(bus: &zbus::Connection) {
+    let iface = bus.object_server().interface::<_, Lock>(PATH).await.ok();
+    let _ = bus.object_server().remove::<Lock, _>(PATH).await;
+    let _ = bus.release_name(NAME).await;
+    if let Some(iface) = iface {
+        let _ = iface.get_mut().await;
+    }
+    let _ = bus.flush().await;
 }
 
 /// Asks the meridian-lock running for `asked`, until it is done.
@@ -84,9 +96,10 @@ pub async fn ask(bus: &zbus::Connection, asked: Asked) -> Answer {
     bus.call_method(Some(NAME), PATH, Some(NAME), method, &())
         .await
         .map(drop)
-        .map_err(|error| match error {
-            zbus::Error::MethodError(_, Some(message), _) => InstanceError::Failed(message),
-            error => InstanceError::Failed(error.to_string()),
+        .map_err(|error| {
+            let message = meridian_loop::bus::error_message(&error)
+                .map_or_else(|| error.to_string(), str::to_owned);
+            InstanceError::Failed(message)
         })
 }
 

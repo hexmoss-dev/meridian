@@ -177,13 +177,13 @@ async fn drive_watch<S>(
 
 /// Whether `error` indicates the user dismissed a polkit authentication prompt.
 pub fn is_dismissed(error: &zbus::Error) -> bool {
-    let zbus::Error::MethodError(name, message, _) = error else {
+    let Some(name) = meridian_loop::bus::error_name(error) else {
         return false;
     };
     if name.as_str().ends_with("NotAuthorizedDismissed") {
         return true;
     }
-    message.as_deref().is_some_and(|text| {
+    meridian_loop::bus::error_message(error).is_some_and(|text| {
         let lower = text.to_ascii_lowercase();
         lower.contains("dismissed") || lower.contains("canceled") || lower.contains("cancelled")
     })

@@ -16,9 +16,8 @@ use meridian_desktop::{DesktopEntry, StartupWindowMode, launch::Launch, terminal
 use serde::Serialize;
 use tracing::{debug, warn};
 use zbus::{
-    blocking::Connection,
+    Connection, DynamicType, OwnedVariant, Variant,
     proxy::{CacheProperties, MethodFlags},
-    zvariant::{DynamicType, OwnedValue, Value},
 };
 
 use crate::{
@@ -213,7 +212,7 @@ impl DesktopSession {
 #[derive(Debug)]
 pub struct ShellActions {
     address: Option<String>,
-    sender: Option<mpsc::Sender<(&'static str, Option<OwnedValue>)>>,
+    sender: Option<mpsc::Sender<(&'static str, Option<OwnedVariant>)>>,
     /// Tells an action again and again while its key is held.
     pub repeat: Option<RegistrationToken>,
     /// Active between exiting Overview for Search and the Search layer taking focus.
@@ -237,7 +236,7 @@ impl ShellActions {
     }
 
     /// Tells the shell an action, with its parameter when it takes one.
-    pub fn activate_with(&mut self, action: &'static str, mut parameter: Option<OwnedValue>) {
+    pub fn activate_with(&mut self, action: &'static str, mut parameter: Option<OwnedVariant>) {
         if let Some(sender) = &self.sender {
             match sender.send((action, parameter)) {
                 Ok(()) => return,
@@ -252,7 +251,7 @@ impl ShellActions {
         let started = std::thread::Builder::new()
             .name("shell actions".to_owned())
             .spawn(move || {
-                let mut proxy: Option<zbus::blocking::Proxy<'static>> = None;
+                let mut proxy: Option<zbus::Proxy<'static>> = None;
                 for (action, parameter) in receiver {
                     if proxy.is_none() {
                         proxy = bus(address.as_deref()).and_then(|bus| shell(&bus));
@@ -274,31 +273,31 @@ impl ShellActions {
     }
 }
 
-fn shell(bus: &Connection) -> Option<zbus::blocking::Proxy<'static>> {
-    zbus::blocking::proxy::Builder::new(bus)
-        .destination(SHELL.name)
-        .and_then(|builder| builder.path(SHELL.path))
-        .and_then(|builder| builder.interface(SHELL.interface))
-        .map(|builder| builder.cache_properties(CacheProperties::No))
-        .and_then(zbus::blocking::proxy::Builder::build)
-        .inspect_err(|error| warn!("cannot tell the shell its actions: {error}"))
-        .ok()
+fn shell(bus: &Connection) -> Option<zbus::Proxy<'static>> {
+    zbus::block_on(
+        zbus::proxy::Builder::new(bus)
+            .destination(SHELL.name)
+            .path(SHELL.path)
+            .interface(SHELL.interface)
+            .cache_properties(CacheProperties::No)
+            .build(),
+    )
+    .inspect_err(|error| warn!("cannot tell the shell its actions: {error}"))
+    .ok()
 }
 
-fn activate(
-    shell: &zbus::blocking::Proxy<'_>,
-    action: &str,
-    parameter: Option<OwnedValue>,
-) -> bool {
+fn activate(shell: &zbus::Proxy<'_>, action: &str, parameter: Option<OwnedVariant>) -> bool {
     let arguments = (
         action,
         parameter.into_iter().collect::<Vec<_>>(),
-        HashMap::<String, OwnedValue>::new(),
+        HashMap::<String, OwnedVariant>::new(),
     );
     // A shell that is not running has nothing to be told.
-    if let Err(error) =
-        shell.call_with_flags::<_, _, ()>("Activate", MethodFlags::NoAutoStart.into(), &arguments)
-    {
+    if let Err(error) = zbus::block_on(shell.call_with_flags::<_, _, ()>(
+        "Activate",
+        MethodFlags::NO_AUTO_START,
+        &arguments,
+    )) {
         debug!("the shell did not take {action}: {error}");
         return !matches!(error, zbus::Error::InputOutput(_));
     }
@@ -408,8 +407,8 @@ fn shared(kind: BusType) -> Option<Connection> {
         return Some(connection.clone());
     }
     let connected = match kind {
-        BusType::Session => Connection::session(),
-        BusType::System => Connection::system(),
+        BusType::Session => zbus::block_on(Connection::session()),
+        BusType::System => zbus::block_on(Connection::system()),
     };
     match connected {
         Ok(connection) => Some(kept.insert(connection).clone()),
@@ -421,14 +420,15 @@ fn shared(kind: BusType) -> Option<Connection> {
 }
 
 fn bus_at(address: &str) -> Option<Connection> {
-    zbus::blocking::connection::Builder::address(address)
-        .and_then(zbus::blocking::connection::Builder::build)
+    zbus::block_on(zbus::connection::Builder::address(address).build())
         .inspect_err(|error| warn!("no bus at {address}: {error}"))
         .ok()
 }
 
 fn call(bus: &Connection, to: Destination, method: &str, body: &(impl Serialize + DynamicType)) {
-    if let Err(error) = bus.call_method(Some(to.name), to.path, Some(to.interface), method, body) {
+    if let Err(error) =
+        zbus::block_on(bus.call_method(Some(to.name), to.path, Some(to.interface), method, body))
+    {
         warn!("{}.{method} failed: {error}", to.interface);
     }
 }
@@ -469,17 +469,16 @@ fn tell(bus: &Connection, exported: &[(String, String)]) {
 }
 
 fn systemd_variable(bus: &Connection, name: &str) -> Option<String> {
-    let environment: OwnedValue = bus
-        .call_method(
-            Some(SYSTEMD.name),
-            SYSTEMD.path,
-            Some(PROPERTIES),
-            "Get",
-            &(SYSTEMD.interface, "Environment"),
-        )
-        .and_then(|reply| reply.body().deserialize())
-        .inspect_err(|error| debug!("systemd's environment unread: {error}"))
-        .ok()?;
+    let environment: OwnedVariant = zbus::block_on(bus.call_method(
+        Some(SYSTEMD.name),
+        SYSTEMD.path,
+        Some(PROPERTIES),
+        "Get",
+        &(SYSTEMD.interface, "Environment"),
+    ))
+    .and_then(|reply| reply.body().deserialize())
+    .inspect_err(|error| debug!("systemd's environment unread: {error}"))
+    .ok()?;
     let assignments = Vec::<String>::try_from(environment).ok()?;
     let prefix = format!("{name}=");
     assignments
@@ -505,7 +504,7 @@ fn autostart(exported: &[(String, String)]) {
             .iter()
             .map(|(name, value)| (name.clone(), Some(value.clone())))
             .collect(),
-        bus: bus.as_ref().map(Connection::inner),
+        bus: bus.as_ref(),
         ..Launch::default()
     };
     let directories = meridian_desktop::defaults::config_folders()
@@ -547,24 +546,28 @@ pub(crate) fn put_in_scope(bus: &Connection, id: &str, pid: u32) -> String {
     name
 }
 
+fn is_process_gone(error: &zbus::Error) -> bool {
+    meridian_loop::bus::error_name(error).is_some_and(|name| name.as_str() == PROCESS_GONE)
+}
+
 pub(crate) fn put_in_slice_scope(bus: &Connection, slice: &str, name: &str, pid: u32) {
     let properties = vec![
-        ("PIDs", Value::from(vec![pid])),
-        ("Slice", Value::from(slice)),
-        ("CollectMode", Value::from("inactive-or-failed")),
+        ("PIDs", Variant::from(vec![pid])),
+        ("Slice", Variant::from(slice)),
+        ("CollectMode", Variant::from("inactive-or-failed")),
     ];
-    let aux: Vec<(String, Vec<(String, Value<'_>)>)> = Vec::new();
-    let started = bus.call_method(
+    let aux: Vec<(String, Vec<(String, Variant<'_>)>)> = Vec::new();
+    let started = zbus::block_on(bus.call_method(
         Some(SYSTEMD.name),
         SYSTEMD.path,
         Some(SYSTEMD.interface),
         "StartTransientUnit",
         &(name, "fail", properties, aux),
-    );
+    ));
     match started {
         Ok(_) => {}
         // A program that ran and ended at once is gone before its pid can be moved.
-        Err(zbus::Error::MethodError(error, _, _)) if error.as_str() == PROCESS_GONE => {
+        Err(error) if is_process_gone(&error) => {
             debug!("{name} ended before it could be put in a scope");
         }
         Err(error) => warn!("{}.StartTransientUnit failed: {error}", SYSTEMD.interface),

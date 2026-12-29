@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use meridian_locale::tr;
 use meridian_toolkit::{Sender, View, Widget, WidgetInput, list_row, sections, switch_row};
 use serde::Deserialize;
-use zbus::{proxy::MethodFlags, zvariant::OwnedValue};
+use zbus::proxy::MethodFlags;
 
 use meridian_config::groups;
 use meridian_files::user;
@@ -453,26 +453,21 @@ fn apply_desktop_icons(sender: &Sender<Shown>, on: bool) {
         let path = meridian_desktop::launch::object_path(DESKTOP_ICONS_APP_ID);
         let Ok(proxy) = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&bus)
             .destination(DESKTOP_ICONS_APP_ID)
-            .and_then(|builder| builder.path(path))
-            .and_then(|builder| builder.interface("org.freedesktop.Application"))
-            .map(|builder| builder.cache_properties(zbus::proxy::CacheProperties::No))
+            .path(path)
+            .interface("org.freedesktop.Application")
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
         else {
-            return;
-        };
-        let Ok(proxy) = proxy.build().await else {
             return;
         };
         let arguments = (
             "quit",
-            Vec::<OwnedValue>::new(),
-            HashMap::<String, OwnedValue>::new(),
+            Vec::<zbus::OwnedVariant>::new(),
+            HashMap::<String, zbus::OwnedVariant>::new(),
         );
         let _ = proxy
-            .call_with_flags::<_, _, ()>(
-                "ActivateAction",
-                MethodFlags::NoAutoStart.into(),
-                &arguments,
-            )
+            .call_with_flags::<_, _, ()>("ActivateAction", MethodFlags::NO_AUTO_START, &arguments)
             .await;
     });
 }

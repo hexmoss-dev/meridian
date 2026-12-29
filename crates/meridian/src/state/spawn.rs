@@ -444,14 +444,14 @@ fn activate_dbus_terminal(environment: &[(OsString, OsString)], app_id: &str) {
         return;
     };
     let path = meridian_desktop::launch::object_path(app_id);
-    let data = HashMap::<&str, zbus::zvariant::Value<'_>>::new();
-    if let Err(error) = bus.call_method(
+    let data = HashMap::<&str, zbus::Variant<'_>>::new();
+    if let Err(error) = zbus::block_on(bus.call_method(
         Some(app_id),
         path.as_str(),
         Some("org.freedesktop.Application"),
         "Activate",
         &(data,),
-    ) {
+    )) {
         tracing::warn!("cannot activate {app_id}: {error}");
     }
 }

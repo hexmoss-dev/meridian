@@ -117,45 +117,39 @@ fn entries(session: &Session) -> Vec<String> {
     let keyboard = session.session_bus().connect();
     // Allowed to be taken over, and taking it over: one asking before may
     // not have let go yet.
-    keyboard
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "RequestName",
-            &("org.hexmoss.meridian.Keyboard", 3_u32),
-        )
-        .expect("the keyboard's name");
+    zbus::block_on(keyboard.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "RequestName",
+        &("org.hexmoss.meridian.Keyboard", 3_u32),
+    ))
+    .expect("the keyboard's name");
     read_entries(&keyboard).expect("the entries")
 }
 
-fn read_entries(connection: &zbus::blocking::Connection) -> Result<Vec<String>, zbus::Error> {
-    let reply = connection.call_method(
+fn read_entries(connection: &zbus::Connection) -> Result<Vec<String>, zbus::Error> {
+    let reply = zbus::block_on(connection.call_method(
         Some("org.hexmoss.meridian.Shell"),
         "/org/hexmoss/meridian/Shell/ClipboardHistory",
         Some("org.hexmoss.meridian.ClipboardHistory"),
         "Entries",
         &(),
-    )?;
+    ))?;
     reply.body().deserialize()
 }
 
 fn action_enabled(session: &Session, action: &str) -> bool {
     let connection = session.session_bus().connect();
-    let reply = connection
-        .call_method(
-            Some("org.hexmoss.meridian.Shell"),
-            "/org/hexmoss/meridian/Shell",
-            Some("org.gtk.Actions"),
-            "Describe",
-            &(action,),
-        )
-        .expect("Describe on org.gtk.Actions");
-    let (enabled, _, _): (
-        bool,
-        zbus::zvariant::Signature,
-        Vec<zbus::zvariant::OwnedValue>,
-    ) = reply
+    let reply = zbus::block_on(connection.call_method(
+        Some("org.hexmoss.meridian.Shell"),
+        "/org/hexmoss/meridian/Shell",
+        Some("org.gtk.Actions"),
+        "Describe",
+        &(action,),
+    ))
+    .expect("Describe on org.gtk.Actions");
+    let (enabled, _, _): (bool, zbus::Signature, Vec<zbus::OwnedVariant>) = reply
         .body()
         .deserialize()
         .expect("org.gtk.Actions Describe reply");
@@ -176,12 +170,9 @@ fn only_the_on_screen_keyboard_is_told_what_was_copied() {
     history.copy("secret");
     let stranger = history.session.session_bus().connect();
     let refused = read_entries(&stranger).expect_err("a stranger was told");
-    assert!(
-        matches!(
-            &refused,
-            zbus::Error::MethodError(name, _, _)
-                if name.as_str() == "org.freedesktop.DBus.Error.AccessDenied"
-        ),
+    assert_eq!(
+        meridian_loop::bus::error_name(&refused).as_deref(),
+        Some("org.freedesktop.DBus.Error.AccessDenied"),
         "{refused}"
     );
     assert_eq!(entries(&history.session), ["secret"]);
@@ -197,39 +188,31 @@ fn a_non_keyboard_process_claiming_the_bus_name_is_refused() {
         bus.has_owner(&connection, "org.hexmoss.meridian.Shell")
     });
     let squatter = bus.connect();
-    squatter
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "RequestName",
-            &("org.hexmoss.meridian.Keyboard", 3_u32),
-        )
-        .expect("squatter claimed keyboard name");
+    zbus::block_on(squatter.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "RequestName",
+        &("org.hexmoss.meridian.Keyboard", 3_u32),
+    ))
+    .expect("squatter claimed keyboard name");
     let refused_entries = read_entries(&squatter).expect_err("squatter read clipboard history");
-    assert!(
-        matches!(
-            &refused_entries,
-            zbus::Error::MethodError(name, _, _)
-                if name.as_str() == "org.freedesktop.DBus.Error.AccessDenied"
-        ),
+    assert_eq!(
+        meridian_loop::bus::error_name(&refused_entries).as_deref(),
+        Some("org.freedesktop.DBus.Error.AccessDenied"),
         "{refused_entries}"
     );
-    let refused_clear = squatter
-        .call_method(
-            Some("org.hexmoss.meridian.Shell"),
-            "/org/hexmoss/meridian/Shell/ClipboardHistory",
-            Some("org.hexmoss.meridian.ClipboardHistory"),
-            "Clear",
-            &(),
-        )
-        .expect_err("squatter cleared clipboard history");
-    assert!(
-        matches!(
-            &refused_clear,
-            zbus::Error::MethodError(name, _, _)
-                if name.as_str() == "org.freedesktop.DBus.Error.AccessDenied"
-        ),
+    let refused_clear = zbus::block_on(squatter.call_method(
+        Some("org.hexmoss.meridian.Shell"),
+        "/org/hexmoss/meridian/Shell/ClipboardHistory",
+        Some("org.hexmoss.meridian.ClipboardHistory"),
+        "Clear",
+        &(),
+    ))
+    .expect_err("squatter cleared clipboard history");
+    assert_eq!(
+        meridian_loop::bus::error_name(&refused_clear).as_deref(),
+        Some("org.freedesktop.DBus.Error.AccessDenied"),
         "{refused_clear}"
     );
 }

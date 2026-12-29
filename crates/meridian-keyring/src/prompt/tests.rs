@@ -21,14 +21,14 @@ struct SilentPrompter {
 
 #[interface(name = "org.gnome.keyring.internal.Prompter")]
 impl SilentPrompter {
-    fn begin_prompting(&self, callback: zbus::zvariant::OwnedObjectPath) {
+    fn begin_prompting(&self, callback: zbus::OwnedObjectPath) {
         self.begun
             .lock()
             .unwrap()
             .push(callback.into_inner().to_string());
     }
 
-    fn stop_prompting(&self, callback: zbus::zvariant::OwnedObjectPath) {
+    fn stop_prompting(&self, callback: zbus::OwnedObjectPath) {
         self.stopped
             .lock()
             .unwrap()
@@ -46,7 +46,6 @@ fn start_over_restores_login_keyring_and_password_when_save_fails() {
     let mut main_loop = meridian_loop::Loop::new().expect("main loop");
     meridian_loop::spawn(async move {
         let connection = zbus::connection::Builder::address(address.as_str())
-            .expect("bus address")
             .build()
             .await
             .expect("connect");
@@ -111,9 +110,7 @@ fn dismiss_cancels_prompt_while_begin_prompting_waits_for_ready() {
     let stopped_check = Arc::clone(&stopped);
     meridian_loop::spawn(async move {
         let _prompter_conn: Connection = zbus::connection::Builder::address(address.as_str())
-            .expect("bus address")
             .name(PROMPTER_NAME)
-            .expect("prompter name")
             .serve_at(
                 "/org/gnome/keyring/Prompter",
                 SilentPrompter {
@@ -121,12 +118,10 @@ fn dismiss_cancels_prompt_while_begin_prompting_waits_for_ready() {
                     stopped: Arc::clone(&stopped_check),
                 },
             )
-            .expect("serve prompter")
             .build()
             .await
             .expect("connect prompter");
         let connection = zbus::connection::Builder::address(address.as_str())
-            .expect("bus address")
             .build()
             .await
             .expect("connect daemon");

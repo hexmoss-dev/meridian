@@ -21,7 +21,7 @@ pub fn call_logind(method: &'static str) {
 /// Keeps logind from doing `what` itself, `why`, until the file it hands
 /// back is closed.
 pub async fn inhibit(what: &str, why: &str) -> zbus::Result<OwnedFd> {
-    let (held,): (zbus::zvariant::OwnedFd,) = meridian_loop::bus::system()
+    let (held,): (zbus::OwnedFd,) = meridian_loop::bus::system()
         .await?
         .call_method(
             Some(LOGIND),
@@ -68,7 +68,7 @@ pub fn lock() {
 async fn lock_session() -> zbus::Result<()> {
     let bus = meridian_loop::bus::system().await?;
     // "auto" is the caller's own session.
-    let (session,): (zbus::zvariant::OwnedObjectPath,) = bus
+    let (session,): (zbus::OwnedObjectPath,) = bus
         .call_method(
             Some(LOGIND),
             LOGIND_PATH,

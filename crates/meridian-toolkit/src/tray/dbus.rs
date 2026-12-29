@@ -2,10 +2,7 @@ use std::{collections::HashMap, rc::Weak, time::Duration};
 
 use futures_util::StreamExt;
 use meridian_loop::bus::{self, Outbox, Return};
-use zbus::{
-    MessageStream,
-    zvariant::{OwnedObjectPath, OwnedValue, Value},
-};
+use zbus::{MessageStream, OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{Inner, State, TrayEvent, TrayPixmap, TraySpec};
 
@@ -124,7 +121,7 @@ const ITEM_PROPERTY_NAMES: &[&str] = &[
 ];
 
 pub(super) async fn serve(weak: Weak<Inner>) -> zbus::Result<()> {
-    let connection = zbus::connection::Builder::session()?
+    let connection = zbus::connection::Builder::session()
         .method_timeout(CALL_TIMEOUT)
         .build()
         .await?;
@@ -201,21 +198,23 @@ pub(super) fn dispatch_call(
     }
 }
 
-pub(super) fn item_property(spec: &TraySpec, name: &str) -> Option<OwnedValue> {
+pub(super) fn item_property(spec: &TraySpec, name: &str) -> Option<OwnedVariant> {
     let val = match name {
-        "Category" => Value::from(spec.category.as_str()).try_into().ok()?,
-        "Id" => Value::from(spec.id.as_str()).try_into().ok()?,
-        "Title" => Value::from(spec.title.as_str()).try_into().ok()?,
-        "Status" => Value::from(spec.status.as_str()).try_into().ok()?,
-        "WindowId" => Value::from(0_u32).try_into().ok()?,
-        "IconName" => Value::from(spec.icon_name.as_str()).try_into().ok()?,
-        "IconThemePath" => Value::from(spec.icon_theme_path.as_str()).try_into().ok()?,
+        "Category" => Variant::from(spec.category.as_str()).try_into().ok()?,
+        "Id" => Variant::from(spec.id.as_str()).try_into().ok()?,
+        "Title" => Variant::from(spec.title.as_str()).try_into().ok()?,
+        "Status" => Variant::from(spec.status.as_str()).try_into().ok()?,
+        "WindowId" => Variant::from(0_u32).try_into().ok()?,
+        "IconName" => Variant::from(spec.icon_name.as_str()).try_into().ok()?,
+        "IconThemePath" => Variant::from(spec.icon_theme_path.as_str())
+            .try_into()
+            .ok()?,
         "IconPixmap" => {
             let pixmaps: Vec<(i32, i32, Vec<u8>)> =
                 spec.icon_pixmap.iter().map(TrayPixmap::as_wire).collect();
-            Value::from(pixmaps).try_into().ok()?
+            Variant::from(pixmaps).try_into().ok()?
         }
-        "AttentionIconName" => Value::from(spec.attention_icon_name.as_str())
+        "AttentionIconName" => Variant::from(spec.attention_icon_name.as_str())
             .try_into()
             .ok()?,
         "AttentionIconPixmap" => {
@@ -224,15 +223,15 @@ pub(super) fn item_property(spec: &TraySpec, name: &str) -> Option<OwnedValue> {
                 .iter()
                 .map(TrayPixmap::as_wire)
                 .collect();
-            Value::from(pixmaps).try_into().ok()?
+            Variant::from(pixmaps).try_into().ok()?
         }
-        "ToolTip" => Value::from(spec.tooltip.as_wire()).try_into().ok()?,
+        "ToolTip" => Variant::from(spec.tooltip.as_wire()).try_into().ok()?,
         "Menu" => {
             let path = if spec.menu.is_empty() { "/" } else { MENU_PATH };
             let obj = OwnedObjectPath::try_from(path).ok()?;
-            Value::from(obj).try_into().ok()?
+            Variant::from(obj).try_into().ok()?
         }
-        "ItemIsMenu" => Value::from(spec.item_is_menu).try_into().ok()?,
+        "ItemIsMenu" => Variant::from(spec.item_is_menu).try_into().ok()?,
         _ => return None,
     };
     Some(val)
@@ -264,7 +263,7 @@ fn item_answer(call: &zbus::Message, state: &mut State) -> Result<Return, bus::R
                         format!("no interface {iface}"),
                     ));
                 }
-                let mut map: HashMap<String, OwnedValue> = HashMap::new();
+                let mut map: HashMap<String, OwnedVariant> = HashMap::new();
                 for &name in ITEM_PROPERTY_NAMES {
                     if let Some(val) = item_property(&state.spec, name) {
                         map.insert(name.to_owned(), val);
@@ -312,18 +311,18 @@ fn item_answer(call: &zbus::Message, state: &mut State) -> Result<Return, bus::R
     }
 }
 
-fn menu_property(spec: &TraySpec, name: &str) -> Option<OwnedValue> {
+fn menu_property(spec: &TraySpec, name: &str) -> Option<OwnedVariant> {
     let val = match name {
-        "Version" => Value::from(3_u32).try_into().ok()?,
-        "Status" => Value::from("normal").try_into().ok()?,
-        "TextDirection" => Value::from("ltr").try_into().ok()?,
+        "Version" => Variant::from(3_u32).try_into().ok()?,
+        "Status" => Variant::from("normal").try_into().ok()?,
+        "TextDirection" => Variant::from("ltr").try_into().ok()?,
         "IconThemePath" => {
             let paths: Vec<String> = if spec.icon_theme_path.is_empty() {
                 Vec::new()
             } else {
                 vec![spec.icon_theme_path.clone()]
             };
-            Value::from(paths).try_into().ok()?
+            Variant::from(paths).try_into().ok()?
         }
         _ => return None,
     };
@@ -356,7 +355,7 @@ fn menu_answer(call: &zbus::Message, state: &mut State) -> Result<Return, bus::R
                         format!("no interface {iface}"),
                     ));
                 }
-                let mut map: HashMap<String, OwnedValue> = HashMap::new();
+                let mut map: HashMap<String, OwnedVariant> = HashMap::new();
                 for name in ["Version", "Status", "TextDirection", "IconThemePath"] {
                     if let Some(val) = menu_property(&state.spec, name) {
                         map.insert(name.to_owned(), val);
@@ -401,7 +400,7 @@ fn menu_answer(call: &zbus::Message, state: &mut State) -> Result<Return, bus::R
         }
         "Event" => {
             let (id, event_id, _data, _timestamp) =
-                bus::args::<(i32, String, OwnedValue, u32)>(call)?;
+                bus::args::<(i32, String, OwnedVariant, u32)>(call)?;
             if event_id == "clicked"
                 && let Some(action) = state.menu.actions.get(&id).cloned()
             {

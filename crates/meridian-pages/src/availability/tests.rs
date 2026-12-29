@@ -70,7 +70,7 @@ fn bluetooth_requires_installed_service_and_adapter_without_flickering_when_stop
 #[test]
 fn bluez_managed_objects_detects_adapter_interface() {
     use std::collections::HashMap;
-    use zbus::zvariant::OwnedObjectPath;
+    use zbus::OwnedObjectPath;
 
     let mut objects = meridian_loop::bus::Objects::new();
     assert!(!objects_have_bluez_adapter(&objects));

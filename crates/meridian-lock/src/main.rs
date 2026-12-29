@@ -81,7 +81,7 @@ fn main() -> ExitCode {
         gone.set(true);
         meridian_loop::quit();
     });
-    let locker = Locker::new(&display, bus);
+    let locker = Locker::new(&display, bus.clone());
     meridian_watchdog::ready();
     match asked {
         Asked::Lock => locker.lock_for(None),
@@ -109,6 +109,9 @@ fn main() -> ExitCode {
     drop(answering);
     let failed = locker.exit_status() != 0;
     drop(locker);
+    if let Some(bus) = bus {
+        zbus::block_on(instance::finish(&bus));
+    }
     if failed || lost.get() {
         ExitCode::FAILURE
     } else {

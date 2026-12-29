@@ -67,21 +67,16 @@ fn run_with_fake_accounts<R>(
     }));
     let (server, client) = zbus::block_on(async {
         let server = zbus::connection::Builder::address(bus.address())
-            .expect("server address")
             .serve_at(PATH, FakeAccounts(Arc::clone(&state)))
-            .expect("serve accounts")
             .serve_at(
                 "/org/freedesktop/Accounts/User1005",
                 FakeUser(Arc::clone(&state)),
             )
-            .expect("serve user")
             .name(SERVICE)
-            .expect("service name")
             .build()
             .await
             .expect("server connection");
         let client = zbus::connection::Builder::address(bus.address())
-            .expect("client address")
             .build()
             .await
             .expect("client connection");

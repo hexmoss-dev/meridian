@@ -18,7 +18,7 @@
 
 use std::path::PathBuf;
 
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use crate::portal::{self, Answer, Options, PortalError};
 
@@ -145,14 +145,14 @@ impl Saving {
 /// When the portal cannot be reached or asked, or goes away.
 pub async fn open(asked: Asked) -> Result<Vec<PathBuf>, PortalError> {
     let mut options = Options::from([
-        ("directory", Value::from(asked.folder)),
-        ("multiple", Value::from(asked.multiple)),
+        ("directory", Variant::from(asked.folder)),
+        ("multiple", Variant::from(asked.multiple)),
     ]);
     if let Some(folder) = &asked.current_folder {
         insert_folder(&mut options, folder);
     }
     if let Some(label) = asked.accept_label {
-        options.insert("accept_label", Value::from(label));
+        options.insert("accept_label", Variant::from(label));
     }
     filtered(&mut options, &asked.filters);
     ask("OpenFile", &asked.title, options).await
@@ -163,12 +163,12 @@ pub async fn open(asked: Asked) -> Result<Vec<PathBuf>, PortalError> {
 /// # Errors
 /// When the portal cannot be reached or asked, or goes away.
 pub async fn save(saving: Saving) -> Result<Option<PathBuf>, PortalError> {
-    let mut options = Options::from([("current_name", Value::from(saving.name))]);
+    let mut options = Options::from([("current_name", Variant::from(saving.name))]);
     if let Some(folder) = &saving.folder {
         insert_folder(&mut options, folder);
     }
     if let Some(label) = saving.accept_label {
-        options.insert("accept_label", Value::from(label));
+        options.insert("accept_label", Variant::from(label));
     }
     filtered(&mut options, &saving.filters);
     Ok(ask("SaveFile", &saving.title, options)
@@ -181,7 +181,7 @@ fn insert_folder(options: &mut Options, folder: &std::path::Path) {
     // A path as bytes ending in a nul, as the portal takes it.
     let mut bytes = folder.as_os_str().as_encoded_bytes().to_vec();
     bytes.push(0);
-    options.insert("current_folder", Value::from(bytes));
+    options.insert("current_folder", Variant::from(bytes));
 }
 
 fn filtered(options: &mut Options, filters: &[(String, Vec<String>)]) {
@@ -200,11 +200,11 @@ fn filtered(options: &mut Options, filters: &[(String, Vec<String>)]) {
             )
         })
         .collect();
-    options.insert("filters", Value::from(filters));
+    options.insert("filters", Variant::from(filters));
 }
 
 async fn ask(method: &str, title: &str, mut options: Options) -> Result<Vec<PathBuf>, PortalError> {
-    options.insert("modal", Value::from(true));
+    options.insert("modal", Variant::from(true));
     let (answer, results) = portal::request(FILE_CHOOSER, method, options, |parent, options| {
         (parent, title.to_owned(), options)
     })

@@ -6,7 +6,7 @@ use std::{
 };
 
 use meridian_loop::bus::{self, Objects, Properties};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::{
     BLOCK_IFACE, DRIVE_IFACE, ENCRYPTED_IFACE, FILESYSTEM_IFACE, PARTITION_IFACE, Volume,
@@ -344,12 +344,12 @@ fn is_hidden_block(block: &Properties) -> bool {
 
 fn any_fstab_entry(
     block: &Properties,
-    predicate: impl Fn(&HashMap<String, OwnedValue>) -> bool,
+    predicate: impl Fn(&HashMap<String, OwnedVariant>) -> bool,
 ) -> bool {
     let Some(raw) = block.get("Configuration") else {
         return false;
     };
-    let Ok(entries) = Vec::<(String, HashMap<String, OwnedValue>)>::try_from(raw.clone()) else {
+    let Ok(entries) = Vec::<(String, HashMap<String, OwnedVariant>)>::try_from(raw.clone()) else {
         return false;
     };
     entries

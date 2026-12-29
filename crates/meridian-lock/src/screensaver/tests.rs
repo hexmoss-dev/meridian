@@ -52,9 +52,7 @@ fn overflow_reconciliation_prunes_only_disconnected_senders() {
 
 fn test_message(member: &str, sender: &str) -> zbus::Message {
     zbus::Message::method_call(super::PRIMARY_PATH, member)
-        .expect("method call builder")
         .sender(sender)
-        .expect("sender")
         .build(&())
         .expect("message")
 }

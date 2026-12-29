@@ -327,7 +327,6 @@ fn scan_once_clears_expired_given_up_entry_so_misses_accumulate() {
     let mut main_loop = meridian_loop::Loop::new().expect("main loop");
     meridian_loop::spawn(async move {
         let connection = zbus::connection::Builder::address(address.as_str())
-            .expect("bus address")
             .build()
             .await
             .expect("connect to test bus");

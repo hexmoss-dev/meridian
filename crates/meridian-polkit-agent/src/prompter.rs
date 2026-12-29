@@ -17,12 +17,11 @@ use meridian_keyring::exchange::Exchange;
 use meridian_loop::bus::{self, Outbox, Return, SignalEvent};
 use serde::Serialize;
 use zbus::{
-    Message, MessageStream,
+    DynamicType, Message, MessageStream, OwnedObjectPath,
     fdo::{DBusProxy, RequestNameFlags, RequestNameReply},
     message::Flags,
     names::BusName,
     proxy::CacheProperties,
-    zvariant::{DynamicType, OwnedObjectPath},
 };
 
 use crate::{
@@ -169,7 +168,7 @@ struct Shared {
 impl Prompter {
     /// Takes the prompter's name, to ask on `asking`'s overlay.
     pub async fn start(screen: Rc<Screen>, asking: Asking) -> Result<Self, StartError> {
-        let connection = zbus::connection::Builder::session()?.build().await?;
+        let connection = zbus::connection::Builder::session().build().await?;
         // Read from now on, so that no call made once the name is taken is
         // missed.
         let calls = MessageStream::from(&connection);
@@ -209,7 +208,7 @@ impl Prompter {
             .dbus
             .request_name(
                 NAME.try_into().expect("the prompter's name"),
-                RequestNameFlags::DoNotQueue.into(),
+                RequestNameFlags::DO_NOT_QUEUE,
             )
             .await
             .map_err(zbus::Error::from)?;
@@ -519,10 +518,10 @@ impl Shared {
         body: &(impl Serialize + DynamicType),
     ) -> Option<NonZeroU32> {
         let message = Message::method_call(callback.path.as_str(), method)
-            .and_then(|builder| builder.destination(callback.name.as_str()))
-            .and_then(|builder| builder.interface(CALLBACK))
-            .and_then(|builder| builder.with_flags(Flags::NoAutoStart))
-            .and_then(|builder| builder.build(body));
+            .destination(callback.name.as_str())
+            .interface(CALLBACK)
+            .with_flags(Flags::NO_AUTO_START)
+            .build(body);
         match message {
             Ok(message) => {
                 let serial = message.primary_header().serial_num();

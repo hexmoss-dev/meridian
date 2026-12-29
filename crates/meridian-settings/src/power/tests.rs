@@ -154,7 +154,6 @@ fn fake_power_bus_with_history(
     let bus = meridian_testing::Bus::start(dir.path());
     let (server, client) = zbus::block_on(async {
         let server = zbus::connection::Builder::address(bus.address())
-            .expect("server address")
             .serve_at(
                 PROFILES_PATH,
                 FakeProfiles {
@@ -162,7 +161,6 @@ fn fake_power_bus_with_history(
                     reject: true,
                 },
             )
-            .expect("serve profiles")
             .serve_at(
                 device_path,
                 FakeBattery {
@@ -172,16 +170,12 @@ fn fake_power_bus_with_history(
                     history_calls: std::sync::Arc::clone(&calls),
                 },
             )
-            .expect("serve battery")
             .name(PROFILES)
-            .expect("profiles bus name")
             .name(UPOWER)
-            .expect("upower bus name")
             .build()
             .await
             .expect("server connection");
         let client = zbus::connection::Builder::address(bus.address())
-            .expect("client address")
             .build()
             .await
             .expect("client connection");
@@ -856,11 +850,11 @@ const PARTIAL_CELL_XML: &str = r#"<node><interface name="org.freedesktop.UPower.
 
 fn start_partial_profiles(address: &str) -> meridian_testing::Service {
     use std::collections::HashMap;
-    use zbus::zvariant::Value;
+    use zbus::Variant;
 
     let profiles = ["power-saver", "balanced", "performance"]
         .iter()
-        .map(|profile| HashMap::from([("Profile", Value::from(*profile))]))
+        .map(|profile| HashMap::from([("Profile", Variant::from(*profile))]))
         .collect::<Vec<_>>();
     meridian_testing::Service::builder(PROFILES)
         .properties(
@@ -877,7 +871,7 @@ fn start_partial_profiles(address: &str) -> meridian_testing::Service {
 fn start_partial_upower(address: &str) -> meridian_testing::Service {
     use meridian_services::upower::PATH as UPOWER_PATH;
     use meridian_testing::{Reply, Service, value};
-    use zbus::zvariant::OwnedObjectPath;
+    use zbus::OwnedObjectPath;
 
     let cell = "/org/freedesktop/UPower/devices/battery_BAT0";
     Service::builder(UPOWER)
@@ -920,13 +914,8 @@ fn start_partial_upower(address: &str) -> meridian_testing::Service {
 }
 
 fn preload_partial_power(address: &str) -> (zbus::Connection, Snapshot) {
-    let client = zbus::block_on(async {
-        zbus::connection::Builder::address(address)
-            .expect("client address")
-            .build()
-            .await
-            .expect("client connection")
-    });
+    let client = zbus::block_on(zbus::connection::Builder::address(address).build())
+        .expect("client connection");
     let (snapshot, _streams) =
         zbus::block_on(bus::read_initial_snapshot(&client, true, Some(false)))
             .expect("partial preload snapshot");

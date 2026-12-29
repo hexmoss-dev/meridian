@@ -6,7 +6,7 @@ use std::{collections::HashMap, future::Future};
 use futures_util::{StreamExt, future::join, stream};
 use meridian_locale::tr;
 use meridian_loop::bus::{self, Properties, get, object_path, owned, path_of, paths_of};
-use zbus::{Connection, zvariant::OwnedObjectPath};
+use zbus::{Connection, OwnedObjectPath};
 
 pub const SERVICE: &str = "org.freedesktop.NetworkManager";
 pub const PATH: &str = "/org/freedesktop/NetworkManager";

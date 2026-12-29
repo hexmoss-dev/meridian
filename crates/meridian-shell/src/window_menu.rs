@@ -14,7 +14,7 @@ use meridian_toolkit::{
     },
 };
 
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use crate::Shell;
 
@@ -35,7 +35,7 @@ struct Asked {
 }
 
 impl Asked {
-    fn from_value(value: OwnedValue) -> Option<Self> {
+    fn from_value(value: OwnedVariant) -> Option<Self> {
         let told = Properties::try_from(value).ok()?;
         Some(Self {
             window: bus::get(&told, "window")?,

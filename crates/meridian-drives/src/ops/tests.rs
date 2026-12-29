@@ -117,7 +117,7 @@ impl FakeFs {
     )]
     fn mount(
         &self,
-        options: HashMap<String, zbus::zvariant::OwnedValue>,
+        options: HashMap<String, zbus::OwnedVariant>,
     ) -> Result<String, FakeUdisksError> {
         let _ = options;
         self.log.lock().unwrap().push("Mount".to_owned());
@@ -137,10 +137,7 @@ impl FakeFs {
         clippy::needless_pass_by_value,
         reason = "zbus interface macro deserializes D-Bus method arguments by value"
     )]
-    fn unmount(
-        &self,
-        options: HashMap<String, zbus::zvariant::OwnedValue>,
-    ) -> Result<(), FakeUdisksError> {
+    fn unmount(&self, options: HashMap<String, zbus::OwnedVariant>) -> Result<(), FakeUdisksError> {
         let forced = options
             .get("force")
             .and_then(|value| bool::try_from(value).ok())
@@ -184,7 +181,7 @@ impl FakeEncrypted {
     fn unlock(
         &self,
         passphrase: String,
-        options: HashMap<String, zbus::zvariant::OwnedValue>,
+        options: HashMap<String, zbus::OwnedVariant>,
     ) -> Result<OwnedObjectPath, FakeUdisksError> {
         let _ = options;
         self.log.lock().unwrap().push("Unlock".to_owned());
@@ -225,10 +222,7 @@ impl FakeEncrypted {
         clippy::needless_pass_by_value,
         reason = "zbus interface macro deserializes D-Bus method arguments by value"
     )]
-    fn lock(
-        &self,
-        options: HashMap<String, zbus::zvariant::OwnedValue>,
-    ) -> Result<(), FakeUdisksError> {
+    fn lock(&self, options: HashMap<String, zbus::OwnedVariant>) -> Result<(), FakeUdisksError> {
         let _ = options;
         self.log.lock().unwrap().push("Lock".to_owned());
         if self.fail {
@@ -248,7 +242,7 @@ impl FakeDrive {
         clippy::needless_pass_by_value,
         reason = "zbus interface macro deserializes D-Bus method arguments by value"
     )]
-    fn eject(&self, options: HashMap<String, zbus::zvariant::OwnedValue>) {
+    fn eject(&self, options: HashMap<String, zbus::OwnedVariant>) {
         let _ = options;
         self.log.lock().unwrap().push("Eject".to_owned());
     }
@@ -257,7 +251,7 @@ impl FakeDrive {
         clippy::needless_pass_by_value,
         reason = "zbus interface macro deserializes D-Bus method arguments by value"
     )]
-    fn power_off(&self, options: HashMap<String, zbus::zvariant::OwnedValue>) {
+    fn power_off(&self, options: HashMap<String, zbus::OwnedVariant>) {
         let _ = options;
         self.log.lock().unwrap().push("PowerOff".to_owned());
     }
@@ -298,9 +292,7 @@ fn fake_udisks_bus_with(
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (server, client) = zbus::block_on(async {
         let server = zbus::connection::Builder::address(bus.address.as_str())
-            .unwrap()
             .name(UDISKS_SERVICE)
-            .unwrap()
             .serve_at(
                 "/org/freedesktop/UDisks2/block_devices/dm_0",
                 FakeFs {
@@ -310,7 +302,6 @@ fn fake_udisks_bus_with(
                     mount_behavior,
                 },
             )
-            .unwrap()
             .serve_at(
                 "/org/freedesktop/UDisks2/block_devices/sdb1",
                 FakeEncrypted {
@@ -319,19 +310,16 @@ fn fake_udisks_bus_with(
                     unlock_behavior,
                 },
             )
-            .unwrap()
             .serve_at(
                 "/org/freedesktop/UDisks2/drives/usb",
                 FakeDrive {
                     log: std::sync::Arc::clone(&log),
                 },
             )
-            .unwrap()
             .build()
             .await
             .unwrap();
         let client = zbus::connection::Builder::address(bus.address.as_str())
-            .unwrap()
             .build()
             .await
             .unwrap();

@@ -318,3 +318,22 @@ fn desktop_session_rename_reuses_single_worker_and_recovers() {
         "DesktopSession::rename must serialize updates on a live worker channel"
     );
 }
+
+#[test]
+fn process_gone_recognizes_fdo_unix_process_id_unknown_reply() {
+    let call = zbus::Message::method_call(SYSTEMD.path, "StartTransientUnit")
+        .build(&())
+        .expect("method call");
+    let gone_reply = zbus::Message::error(&call.header(), PROCESS_GONE)
+        .build(&("process exited",))
+        .expect("error reply");
+    let gone = zbus::Error::from(gone_reply);
+    assert!(is_process_gone(&gone), "expected process gone for {gone:?}");
+
+    let denied_reply =
+        zbus::Message::error(&call.header(), "org.freedesktop.DBus.Error.AccessDenied")
+            .build(&("denied",))
+            .expect("error reply");
+    assert!(!is_process_gone(&zbus::Error::from(denied_reply)));
+    assert!(!is_process_gone(&zbus::Error::InvalidReply));
+}

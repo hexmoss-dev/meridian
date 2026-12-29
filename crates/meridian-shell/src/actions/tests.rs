@@ -4,12 +4,9 @@ use super::{
 };
 
 fn action_call(sender: Option<&str>) -> zbus::Message {
-    let mut builder = zbus::Message::method_call(PATH, "Activate")
-        .expect("method call builder")
-        .interface("org.gtk.Actions")
-        .expect("interface");
+    let mut builder = zbus::Message::method_call(PATH, "Activate").interface("org.gtk.Actions");
     if let Some(sender) = sender {
-        builder = builder.sender(sender).expect("sender");
+        builder = builder.sender(sender);
     }
     builder.build(&()).expect("message")
 }

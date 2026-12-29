@@ -1,4 +1,4 @@
-use zbus::{fdo, zvariant::Value};
+use zbus::{Variant, fdo};
 
 use super::*;
 
@@ -52,7 +52,7 @@ fn about_macro_and_program_made_fill_defaults_and_preserve_overrides() {
 #[test]
 fn command_line_options_marshal_token_and_cwd() {
     let raw = command_line_options(Some("tok-123"), Some("/tmp/work"));
-    let owned: HashMap<String, OwnedValue> = raw
+    let owned: HashMap<String, OwnedVariant> = raw
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.try_to_owned().expect("owned value")))
         .collect();
@@ -60,7 +60,7 @@ fn command_line_options_marshal_token_and_cwd() {
     assert_eq!(cwd_in(&owned).as_deref(), Some(Path::new("/tmp/work")));
 
     let empty = command_line_options(None, Some(""));
-    let owned_empty: HashMap<String, OwnedValue> = empty
+    let owned_empty: HashMap<String, OwnedVariant> = empty
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.try_to_owned().expect("owned value")))
         .collect();
@@ -69,7 +69,7 @@ fn command_line_options_marshal_token_and_cwd() {
 
     let fallback = HashMap::from([(
         "desktop-startup-id".to_owned(),
-        Value::from("startup-456")
+        Variant::from("startup-456")
             .try_to_owned()
             .expect("owned value"),
     )]);
@@ -342,7 +342,7 @@ fn call_bounds_reject_oversized_counts_and_strings() {
 
     let oversized_token = HashMap::from([(
         "activation-token".to_owned(),
-        Value::from("t".repeat(MAX_CALL_STRING_BYTES + 1))
+        Variant::from("t".repeat(MAX_CALL_STRING_BYTES + 1))
             .try_to_owned()
             .expect("owned value"),
     )]);
@@ -353,7 +353,7 @@ fn call_bounds_reject_oversized_counts_and_strings() {
 
     let oversized_cwd = HashMap::from([(
         "cwd".to_owned(),
-        Value::from("p".repeat(MAX_CALL_STRING_BYTES + 1))
+        Variant::from("p".repeat(MAX_CALL_STRING_BYTES + 1))
             .try_to_owned()
             .expect("owned value"),
     )]);

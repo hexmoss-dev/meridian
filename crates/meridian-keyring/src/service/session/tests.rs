@@ -2,9 +2,7 @@ use super::*;
 
 fn sample_call(sender: &str) -> Message {
     Message::method_call(ROOT, "ReadAlias")
-        .expect("builder")
         .sender(sender)
-        .expect("sender")
         .build(&("default",))
         .expect("message")
 }

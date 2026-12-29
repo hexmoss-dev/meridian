@@ -24,10 +24,7 @@ use meridian_toolkit::{
     section, sections, switch,
 };
 use serde::Serialize;
-use zbus::{
-    Connection,
-    zvariant::{DynamicType, OwnedValue},
-};
+use zbus::{Connection, DynamicType, OwnedVariant};
 
 use crate::{
     applets::flat_button,
@@ -179,7 +176,7 @@ impl Nm {
         });
     }
 
-    pub fn set(&self, path: &str, interface: &str, name: &str, value: OwnedValue) {
+    pub fn set(&self, path: &str, interface: &str, name: &str, value: OwnedVariant) {
         if let Some(connection) = self.connection.borrow().as_ref() {
             meridian_loop::bus::set_property(connection, (SERVICE, path, interface), name, value);
         }

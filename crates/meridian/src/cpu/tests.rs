@@ -24,9 +24,7 @@ fn target(cgroup: &str) -> Target {
 fn weigh_for_preserves_shared_ancestors_when_switching_between_cgroups() {
     let dir = tempfile::tempdir().expect("tempdir");
     let bus = meridian_testing::Bus::start(dir.path());
-    let conn = zbus::blocking::connection::Builder::address(bus.address())
-        .expect("bus address")
-        .build()
+    let conn = zbus::block_on(zbus::connection::Builder::address(bus.address()).build())
         .expect("bus connection");
 
     let apps = dir.path().join("app.slice");

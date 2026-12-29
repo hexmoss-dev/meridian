@@ -1,7 +1,7 @@
 use super::*;
 
-fn nothing() -> Value<'static> {
-    Value::from("")
+fn nothing() -> Variant<'static> {
+    Variant::from("")
 }
 
 #[test]
@@ -17,7 +17,7 @@ fn plain_secrets_round_trip() {
 #[test]
 fn dh_sessions_agree_with_the_client() {
     let client = Modp1024::generate(MODP_1024);
-    let input = Value::from(client.public());
+    let input = Variant::from(client.public());
     let (session, output) = Session::open(":1.1".into(), "/s/1".into(), DH_AES, &input).unwrap();
     let server = Vec::<u8>::try_from(output).unwrap();
     let key = dh::aes_key(&client.shared(&server).unwrap()).unwrap();
@@ -33,7 +33,7 @@ fn unknown_algorithms_and_bad_keys_are_refused() {
         Session::open(":1.1".into(), "/s/1".into(), "rot13", &nothing()),
         Err(SessionError::Algorithm(_))
     ));
-    let zero = Value::from(vec![0u8]);
+    let zero = Variant::from(vec![0u8]);
     assert!(matches!(
         Session::open(":1.1".into(), "/s/1".into(), DH_AES, &zero),
         Err(SessionError::Peer(_))

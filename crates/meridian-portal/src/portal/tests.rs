@@ -33,7 +33,6 @@ fn concurrency_limit_caps_active_and_releases_on_drop() {
 
 fn dummy_message() -> zbus::Message {
     zbus::Message::method_call("/org/freedesktop/portal/desktop", "Ping")
-        .expect("message builder")
         .build(&())
         .expect("message")
 }

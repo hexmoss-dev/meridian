@@ -13,7 +13,7 @@ use meridian_config::{
     },
 };
 
-use zbus::{Connection, Message, zvariant::OwnedValue};
+use zbus::{Connection, Message, OwnedVariant};
 
 use crate::{Choices, Density, Scheme};
 
@@ -403,7 +403,7 @@ impl Session {
         }
     }
 
-    fn value(&self, schema: &str, key: &str) -> Option<OwnedValue> {
+    fn value(&self, schema: &str, key: &str) -> Option<OwnedVariant> {
         match &self.0 {
             Source::Settings { .. } => None,
             Source::Portal(portal) => portal.value(schema, key),
@@ -448,7 +448,7 @@ struct Portal {
     fallback: Store,
     following: RefCell<Vec<meridian_loop::Source>>,
     cached: RefCell<Cached>,
-    values: RefCell<HashMap<(String, String), OwnedValue>>,
+    values: RefCell<HashMap<(String, String), OwnedVariant>>,
     told: RefCell<Vec<Box<dyn Fn()>>>,
     changes: RefCell<Option<meridian_loop::Task>>,
 }
@@ -539,7 +539,7 @@ impl Portal {
         ));
     }
 
-    fn value(&self, namespace: &str, key: &str) -> Option<OwnedValue> {
+    fn value(&self, namespace: &str, key: &str) -> Option<OwnedVariant> {
         self.values
             .borrow()
             .get(&(namespace.to_owned(), key.to_owned()))?
@@ -756,7 +756,7 @@ fn desktop_settings() -> Store {
 
 fn flatten_namespaces(
     read: meridian_loop::bus::PortalSettings,
-) -> HashMap<(String, String), OwnedValue> {
+) -> HashMap<(String, String), OwnedVariant> {
     read.into_iter()
         .flat_map(|(namespace, values)| {
             values
@@ -814,8 +814,9 @@ async fn follow(portal: Weak<Portal>, mut changes: impl Stream<Item = Message> +
         let Some(portal) = portal.upgrade() else {
             return;
         };
-        let Ok((namespace, key, value)) =
-            change.body().deserialize::<(String, String, OwnedValue)>()
+        let Ok((namespace, key, value)) = change
+            .body()
+            .deserialize::<(String, String, OwnedVariant)>()
         else {
             continue;
         };

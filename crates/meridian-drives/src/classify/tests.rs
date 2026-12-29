@@ -1,14 +1,14 @@
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use super::*;
 
-fn props(pairs: &[(&str, Value<'_>)]) -> Properties {
+fn props(pairs: &[(&str, Variant<'_>)]) -> Properties {
     pairs
         .iter()
         .map(|(key, value)| {
             (
                 (*key).to_owned(),
-                OwnedValue::try_from(value.clone()).unwrap(),
+                OwnedVariant::try_from(value.clone()).unwrap(),
             )
         })
         .collect()
@@ -30,8 +30,8 @@ fn nul_bytes(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-fn mount_list(points: &[&[u8]]) -> Value<'static> {
-    Value::from(
+fn mount_list(points: &[&[u8]]) -> Variant<'static> {
+    Variant::from(
         points
             .iter()
             .map(|point| nul_bytes(point))

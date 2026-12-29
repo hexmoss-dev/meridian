@@ -12,7 +12,7 @@ use std::{
 use meridian_applets::secrets;
 use meridian_loop::Loop;
 use meridian_testing::{Bus, Reply, Service, value};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 const SERVICE_PATH: &str = "/org/freedesktop/secrets";
 const COLLECTION: &str = "/org/freedesktop/secrets/collection/login";
@@ -195,7 +195,7 @@ fn secrets_are_read_through_the_unlock_prompt_and_stored() {
     )
     .expect("the secret stored");
     let (properties, secret, replace) = keyring.calls_to("CreateItem")[0].args::<(
-        HashMap<String, OwnedValue>,
+        HashMap<String, OwnedVariant>,
         (OwnedObjectPath, Vec<u8>, Vec<u8>, String),
         bool,
     )>();

@@ -1334,7 +1334,7 @@ fn timed_input_comes_with_its_time_to_the_nanosecond() {
 #[test]
 fn sandboxed_shortcuts_inhibit_prompts_once_and_remembers_in_permission_store() {
     use meridian_testing::{Bus, Reply, Service, value};
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
 
     const STORE_XML: &str = r#"<node><interface name="org.freedesktop.impl.portal.PermissionStore">
       <method name="Lookup">
@@ -1387,7 +1387,7 @@ fn sandboxed_shortcuts_inhibit_prompts_once_and_remembers_in_permission_store() 
     let portal = Service::builder("org.freedesktop.impl.portal.desktop.meridian")
         .object("/org/freedesktop/portal/desktop", ACCESS_XML, |call| {
             if call.method == "AccessDialog" {
-                let empty: std::collections::HashMap<String, OwnedValue> =
+                let empty: std::collections::HashMap<String, OwnedVariant> =
                     std::collections::HashMap::new();
                 Ok(Reply::with((0u32, empty)))
             } else {
@@ -1492,13 +1492,13 @@ fn sandboxed_shortcuts_inhibit_denied_in_permission_store_stays_inactive() {
 struct CancellablePortal {
     dialog_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     request_closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    connection: zbus::blocking::Connection,
+    connection: zbus::Connection,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for CancellablePortal {
     fn drop(&mut self) {
-        let _ = self.connection.clone().close();
+        let _ = zbus::block_on(self.connection.clone().close());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -1506,6 +1506,7 @@ impl Drop for CancellablePortal {
 }
 
 fn start_cancellable_access_portal(bus_address: &str) -> CancellablePortal {
+    use futures_util::StreamExt as _;
     use std::{
         collections::HashMap,
         sync::{
@@ -1515,10 +1516,7 @@ fn start_cancellable_access_portal(bus_address: &str) -> CancellablePortal {
         },
     };
     use zbus::{
-        Message,
-        blocking::{MessageIterator, connection},
-        message::Type as MessageType,
-        zvariant::OwnedValue,
+        Message, MessageStream, ObjectPath, OwnedVariant, connection, message::Type as MessageType,
     };
 
     let dialog_started = Arc::new(AtomicBool::new(false));
@@ -1528,47 +1526,48 @@ fn start_cancellable_access_portal(bus_address: &str) -> CancellablePortal {
     let bus_addr = bus_address.to_owned();
     let (ready_tx, ready_rx) = mpsc::channel();
     let thread = std::thread::spawn(move || {
-        let conn = connection::Builder::address(bus_addr.as_str())
-            .expect("valid bus address")
-            .name("org.freedesktop.impl.portal.desktop.meridian")
-            .expect("valid portal name")
-            .build()
-            .expect("connected to test session bus");
-        let _ = ready_tx.send(conn.clone());
-        let mut pending: Option<Message> = None;
-        for message in MessageIterator::from(&conn) {
-            let Ok(message) = message else {
-                break;
-            };
-            let header = message.header();
-            if header.message_type() != MessageType::MethodCall {
-                continue;
-            }
-            let path = header.path().map(zbus::zvariant::ObjectPath::as_str);
-            let member = header.member().map(zbus::names::MemberName::as_str);
-            if path == Some("/org/freedesktop/portal/desktop") && member == Some("AccessDialog") {
-                pending = Some(message);
-                started_flag.store(true, Ordering::Release);
-            } else if path
-                == Some("/org/freedesktop/portal/desktop/request/meridian/shortcuts_inhibit_1")
-                && member == Some("Close")
-            {
-                closed_flag.store(true, Ordering::Release);
-                if let Some(dialog) = pending.take() {
-                    let empty: HashMap<String, OwnedValue> = HashMap::new();
-                    let reply = Message::method_return(&dialog.header())
-                        .expect("dialog reply builder")
-                        .build(&(2u32, empty))
-                        .expect("dialog reply");
-                    let _ = conn.send(&reply);
+        zbus::block_on(async {
+            let conn = connection::Builder::address(bus_addr.as_str())
+                .name("org.freedesktop.impl.portal.desktop.meridian")
+                .build()
+                .await
+                .expect("connected to test session bus");
+            let mut stream = MessageStream::from(&conn);
+            let _ = ready_tx.send(conn.clone());
+            let mut pending: Option<Message> = None;
+            while let Some(message) = stream.next().await {
+                let Ok(message) = message else {
+                    break;
+                };
+                let header = message.header();
+                if header.message_type() != MessageType::MethodCall {
+                    continue;
                 }
-                let reply = Message::method_return(&header)
-                    .expect("close reply builder")
-                    .build(&())
-                    .expect("close reply");
-                let _ = conn.send(&reply);
+                let path = header.path().map(ObjectPath::as_str);
+                let member = header.member().map(zbus::names::MemberName::as_str);
+                if path == Some("/org/freedesktop/portal/desktop") && member == Some("AccessDialog")
+                {
+                    pending = Some(message);
+                    started_flag.store(true, Ordering::Release);
+                } else if path
+                    == Some("/org/freedesktop/portal/desktop/request/meridian/shortcuts_inhibit_1")
+                    && member == Some("Close")
+                {
+                    closed_flag.store(true, Ordering::Release);
+                    if let Some(dialog) = pending.take() {
+                        let empty: HashMap<String, OwnedVariant> = HashMap::new();
+                        let reply = Message::method_return(&dialog.header())
+                            .build(&(2u32, empty))
+                            .expect("dialog reply");
+                        let _ = conn.send(&reply).await;
+                    }
+                    let reply = Message::method_return(&header)
+                        .build(&())
+                        .expect("close reply");
+                    let _ = conn.send(&reply).await;
+                }
             }
-        }
+        });
     });
     let connection = ready_rx.recv().expect("mock portal ready");
     CancellablePortal {

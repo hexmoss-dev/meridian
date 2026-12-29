@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use futures_util::StreamExt;
 use meridian_loop::bus::{self, Outbox, Return};
 use meridian_toolkit::Sender;
-use zbus::{Connection, MessageStream, zvariant};
+use zbus::{Connection, MessageStream, ObjectPath, Variant};
 
 use super::{
     Event,
@@ -72,7 +72,7 @@ pub(super) async fn serve(
     registered: &Rc<RefCell<Vec<(String, String)>>>,
     served: &Rc<RefCell<Option<Served>>>,
 ) -> zbus::Result<()> {
-    let connection = zbus::connection::Builder::session()?
+    let connection = zbus::connection::Builder::session()
         .method_timeout(TIMEOUT)
         .build()
         .await?;
@@ -90,15 +90,11 @@ pub(super) async fn serve(
         outbox: outbox.clone(),
         dbus: dbus.clone(),
     }));
-    #[expect(
-        clippy::default_trait_access,
-        reason = "zbus does not export the type of no flags"
-    )]
     let reply = dbus
         .request_name(
             zbus::names::WellKnownName::try_from(WATCHER)?,
             // Queued while another tray has it, as it may leave.
-            Default::default(),
+            zbus::fdo::RequestNameFlags::empty(),
         )
         .await?;
     if reply == zbus::fdo::RequestNameReply::InQueue {
@@ -151,10 +147,10 @@ fn watcher_property(
     let property = |name: &str| match name {
         "RegisteredStatusNotifierItems" => {
             let keys: Vec<String> = registered.iter().map(|(key, _)| key.clone()).collect();
-            Some(zvariant::Value::from(keys))
+            Some(Variant::from(keys))
         }
-        "IsStatusNotifierHostRegistered" => Some(zvariant::Value::from(true)),
-        "ProtocolVersion" => Some(zvariant::Value::from(0i32)),
+        "IsStatusNotifierHostRegistered" => Some(Variant::from(true)),
+        "ProtocolVersion" => Some(Variant::from(0i32)),
         _ => None,
     };
     match member {
@@ -215,7 +211,7 @@ pub(super) fn parse_item(caller: &str, item: &str) -> Result<(String, String), b
         ));
     }
     if item.starts_with('/') {
-        zvariant::ObjectPath::try_from(item).map_err(|_| {
+        ObjectPath::try_from(item).map_err(|_| {
             (
                 bus::error::INVALID_ARGS,
                 "invalid status notifier object path".to_owned(),

@@ -26,10 +26,7 @@ use meridian_toolkit::{
 };
 
 use serde::Serialize;
-use zbus::{
-    Connection,
-    zvariant::{DynamicType, OwnedObjectPath},
-};
+use zbus::{Connection, DynamicType, OwnedObjectPath};
 
 use crate::{
     app_catalog::{self, AppCatalog},
@@ -330,10 +327,8 @@ impl Passwords {
                 Ok(reply) => reply,
                 Err(error) => {
                     tracing::warn!("{interface}.{method} at {path}: {error}");
-                    let words = match error {
-                        zbus::Error::MethodError(_, Some(words), _) => words,
-                        error => error.to_string(),
-                    };
+                    let words = meridian_loop::bus::error_message(&error)
+                        .map_or_else(|| error.to_string(), str::to_owned);
                     passwords
                         .sender
                         .send((passwords.wrap)(Message::Failed(words)));

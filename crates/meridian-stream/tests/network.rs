@@ -23,7 +23,7 @@ use meridian::control::{PlugMode, Request};
 use meridian_testing::{
     Compositor, Fake, Input, KeyAction, Reply, Service, Session, TouchAction, Window, value,
 };
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 #[path = "../../meridian/tests/support/screencopy.rs"]
 #[expect(dead_code, reason = "only part of the helper is of use here")]
@@ -1216,26 +1216,25 @@ fn wait_for_stream_display(pc: &Machine, wanted: f64) -> String {
     let started = Instant::now();
     let mut said = None;
     while started.elapsed() < Duration::from_secs(10) {
-        said = bus
-            .call_method(
-                Some(STREAM_DISPLAY),
-                STREAM_DISPLAY_PATH,
-                Some("org.freedesktop.DBus.Properties"),
-                "GetAll",
-                &(STREAM_DISPLAY,),
-            )
-            .ok()
-            .and_then(|reply| {
-                reply
-                    .body()
-                    .deserialize::<HashMap<String, OwnedValue>>()
-                    .ok()
-            })
-            .and_then(|all| {
-                let display = String::try_from(all.get("Display")?.try_clone().ok()?).ok()?;
-                let level = f64::try_from(all.get("Brightness")?.try_clone().ok()?).ok()?;
-                Some((display, level))
-            });
+        said = zbus::block_on(bus.call_method(
+            Some(STREAM_DISPLAY),
+            STREAM_DISPLAY_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &(STREAM_DISPLAY,),
+        ))
+        .ok()
+        .and_then(|reply| {
+            reply
+                .body()
+                .deserialize::<HashMap<String, OwnedVariant>>()
+                .ok()
+        })
+        .and_then(|all| {
+            let display = String::try_from(all.get("Display")?.try_clone().ok()?).ok()?;
+            let level = f64::try_from(all.get("Brightness")?.try_clone().ok()?).ok()?;
+            Some((display, level))
+        });
         if let Some((display, level)) = &said
             && (level - wanted).abs() < 0.01
         {
@@ -1261,13 +1260,13 @@ fn the_pcs_brightness_controls_light_the_clients_screen() {
     assert_eq!(wait_for_stream_display(&pc, 0.5), "HEADLESS-1");
 
     let bus = pc.session.session_bus().connect();
-    bus.call_method(
+    zbus::block_on(bus.call_method(
         Some(STREAM_DISPLAY),
         STREAM_DISPLAY_PATH,
         Some(STREAM_DISPLAY),
         "SetBrightness",
         &(0.8_f64,),
-    )
+    ))
     .expect("SetBrightness");
     wait_for_set(&daemon, "SetBrightness", 0.8);
 

@@ -5,10 +5,11 @@
 use crate::support;
 use std::{collections::HashMap, os::unix::net::UnixStream};
 
+use meridian_loop::bus::error_name;
 use meridian_testing::{PATIENCE, value};
 use reis::ei::{self, handshake::ContextType};
-use support::{BACKEND, OBJECT, Portal, Props, SignalLog, error_name, get, object_path, response};
-use zbus::zvariant::OwnedObjectPath;
+use support::{BACKEND, OBJECT, Portal, Props, SignalLog, get, object_path, response};
+use zbus::OwnedObjectPath;
 
 const INTERFACE: &str = "InputCapture";
 const APP: &str = "org.example.Share";
@@ -228,7 +229,7 @@ fn an_app_refused_has_no_session() {
         .expect("an answer")
         .expect_err("no session");
     assert_eq!(
-        error_name(&error),
+        error_name(&error).as_deref(),
         Some("org.freedesktop.DBus.Error.AccessDenied"),
         "{error}"
     );
@@ -280,7 +281,7 @@ fn concurrent_create_session_for_same_path_is_refused() {
         .expect("duplicate CreateSession must fail immediately without opening a second dialog")
         .expect_err("duplicate CreateSession must be refused");
     assert_eq!(
-        error_name(&second_error),
+        error_name(&second_error).as_deref(),
         Some("org.freedesktop.DBus.Error.InvalidArgs"),
         "{second_error}"
     );

@@ -9,7 +9,7 @@ use meridian_toolkit::{
     testing::AppDriver,
     video::{MprisIdentity, VideoEvent, VideoMetadata, VideoPlayer, VideoState, video_player},
 };
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 mod fixtures {
     use std::time::Duration;
@@ -646,49 +646,43 @@ fn wait_driver_until<C: App + 'static>(
 }
 
 fn connect_async(bus: &Bus) -> zbus::Connection {
-    zbus::block_on(
-        zbus::connection::Builder::address(bus.address())
-            .expect("valid bus address")
-            .build(),
-    )
-    .expect("async bus connection")
+    zbus::block_on(zbus::connection::Builder::address(bus.address()).build())
+        .expect("async bus connection")
 }
 
-fn get_dbus_prop<T: TryFrom<OwnedValue>>(
-    client: &zbus::blocking::Connection,
+fn get_dbus_prop<T: TryFrom<OwnedVariant>>(
+    client: &zbus::Connection,
     bus_name: &str,
     iface: &str,
     prop: &str,
 ) -> T {
-    let reply = client
-        .call_method(
-            Some(bus_name),
-            "/org/mpris/MediaPlayer2",
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(iface, prop),
-        )
-        .expect("D-Bus Get property");
-    let val: OwnedValue = reply.body().deserialize().expect("OwnedValue");
+    let reply = zbus::block_on(client.call_method(
+        Some(bus_name),
+        "/org/mpris/MediaPlayer2",
+        Some("org.freedesktop.DBus.Properties"),
+        "Get",
+        &(iface, prop),
+    ))
+    .expect("D-Bus Get property");
+    let val: OwnedVariant = reply.body().deserialize().expect("OwnedVariant");
     T::try_from(val).ok().expect("expected D-Bus property type")
 }
 
 fn set_dbus_prop<'a>(
-    client: &zbus::blocking::Connection,
+    client: &zbus::Connection,
     bus_name: &str,
     iface: &str,
     prop: &str,
-    value: impl Into<Value<'a>>,
+    value: impl Into<Variant<'a>>,
 ) {
-    client
-        .call_method(
-            Some(bus_name),
-            "/org/mpris/MediaPlayer2",
-            Some("org.freedesktop.DBus.Properties"),
-            "Set",
-            &(iface, prop, value.into()),
-        )
-        .expect("D-Bus Set property");
+    zbus::block_on(client.call_method(
+        Some(bus_name),
+        "/org/mpris/MediaPlayer2",
+        Some("org.freedesktop.DBus.Properties"),
+        "Set",
+        &(iface, prop, value.into()),
+    ))
+    .expect("D-Bus Set property");
 }
 
 fn temp_h264_mp4(count: usize, audio_langs: &[[u8; 3]]) -> tempfile::NamedTempFile {
@@ -799,7 +793,7 @@ fn sleep_inhibition_uses_portal_and_falls_back_to_screensaver() {
             "/org/freedesktop/portal/desktop",
             PORTAL_INHIBIT_XML,
             move |call| {
-                let (_window, flags, _opts): (String, u32, HashMap<String, OwnedValue>) =
+                let (_window, flags, _opts): (String, u32, HashMap<String, OwnedVariant>) =
                     call.args();
                 assert_eq!(flags, 12);
                 Ok(Reply::with(
@@ -872,21 +866,20 @@ fn sleep_inhibition_uses_portal_and_falls_back_to_screensaver() {
     });
 }
 
-fn call_mpris<B: serde::Serialize + zbus::zvariant::DynamicType>(
-    client: &zbus::blocking::Connection,
+fn call_mpris<B: serde::Serialize + zbus::DynamicType>(
+    client: &zbus::Connection,
     bus_name: &str,
     method: &str,
     body: &B,
 ) {
-    client
-        .call_method(
-            Some(bus_name),
-            "/org/mpris/MediaPlayer2",
-            Some("org.mpris.MediaPlayer2.Player"),
-            method,
-            body,
-        )
-        .expect("MPRIS call");
+    zbus::block_on(client.call_method(
+        Some(bus_name),
+        "/org/mpris/MediaPlayer2",
+        Some("org.mpris.MediaPlayer2.Player"),
+        method,
+        body,
+    ))
+    .expect("MPRIS call");
 }
 
 #[test]
@@ -934,7 +927,7 @@ fn mpris_controls_video_player_over_dbus() {
             "Paused"
         );
 
-        let meta: HashMap<String, OwnedValue> =
+        let meta: HashMap<String, OwnedVariant> =
             get_dbus_prop(&client, &bus_name, player_iface, "Metadata");
         assert_eq!(
             String::try_from(
@@ -1091,14 +1084,7 @@ fn inhibit_watcher_runs_on_bus_executor() {
         )
         .start(bus.address());
 
-    let conn = zbus::block_on(
-        zbus::connection::Builder::address(bus.address())
-            .expect("bus address")
-            .internal_executor(false)
-            .build(),
-    )
-    .expect("connect test bus");
-
+    let conn = connect_async(&bus);
     let app = AppDriver::new(|sender| {
         let player = VideoPlayer::open(&path, sender.frame_sink()).expect("open mp4");
         player.attach_inhibit_bus(conn.clone());
@@ -1106,21 +1092,8 @@ fn inhibit_watcher_runs_on_bus_executor() {
         PlayerApp::new(Some(player))
     });
 
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(
-        screensaver.calls_to("Inhibit").is_empty(),
-        "inhibit loop ran outside the bus executor"
-    );
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    zbus::block_on(async {
-        while screensaver.calls_to("Inhibit").is_empty() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for Inhibit call on bus executor"
-            );
-            conn.executor().tick().await;
-        }
+    wait_until("Inhibit call on shared bus worker", || {
+        !screensaver.calls_to("Inhibit").is_empty()
     });
     drop(app);
 }
@@ -1138,13 +1111,7 @@ fn mpris_loop_runs_on_bus_executor() {
     let dir = tempfile::tempdir().expect("mpris bus dir");
     let bus = Bus::start(dir.path());
     let client = bus.connect();
-    let conn = zbus::block_on(
-        zbus::connection::Builder::address(bus.address())
-            .expect("bus address")
-            .internal_executor(false)
-            .build(),
-    )
-    .expect("connect test bus");
+    let conn = connect_async(&bus);
 
     let app = AppDriver::new(|sender| {
         let player = VideoPlayer::open(&path, sender.frame_sink()).expect("open mp4");
@@ -1158,21 +1125,8 @@ fn mpris_loop_runs_on_bus_executor() {
         )
     });
 
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(
-        !bus.has_owner(&client, &bus_name),
-        "MPRIS loop ran outside the bus executor"
-    );
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    zbus::block_on(async {
-        while !bus.has_owner(&client, &bus_name) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for MPRIS name on bus executor"
-            );
-            conn.executor().tick().await;
-        }
+    wait_until("MPRIS name on shared bus worker", || {
+        bus.has_owner(&client, &bus_name)
     });
 
     let raised = Arc::new(AtomicBool::new(false));
@@ -1183,48 +1137,21 @@ fn mpris_loop_runs_on_bus_executor() {
             .expect("player")
             .set_mpris_raise(move || flag.store(true, Ordering::Release));
     });
-    let caller_client = bus.connect();
-    let caller_name = bus_name.clone();
-    let caller = std::thread::spawn(move || {
-        let can_raise: bool = get_dbus_prop(
-            &caller_client,
-            &caller_name,
-            "org.mpris.MediaPlayer2",
-            "CanRaise",
-        );
-        assert!(can_raise, "CanRaise must be true after set_mpris_raise");
-        caller_client
-            .call_method(
-                Some(caller_name.as_str()),
-                "/org/mpris/MediaPlayer2",
-                Some("org.mpris.MediaPlayer2"),
-                "Raise",
-                &(),
-            )
-            .expect("Raise call");
-    });
-    let raise_deadline = std::time::Instant::now() + Duration::from_secs(5);
-    zbus::block_on(async {
-        while !raised.load(Ordering::Acquire) {
-            assert!(
-                std::time::Instant::now() < raise_deadline,
-                "timed out waiting for MPRIS Raise on bus executor"
-            );
-            conn.executor().tick().await;
-        }
-    });
-    caller.join().expect("caller thread joined");
+    let can_raise: bool = get_dbus_prop(&client, &bus_name, "org.mpris.MediaPlayer2", "CanRaise");
+    assert!(can_raise, "CanRaise must be true after set_mpris_raise");
+    zbus::block_on(client.call_method(
+        Some(bus_name.as_str()),
+        "/org/mpris/MediaPlayer2",
+        Some("org.mpris.MediaPlayer2"),
+        "Raise",
+        &(),
+    ))
+    .expect("Raise call");
+    wait_until("MPRIS Raise callback", || raised.load(Ordering::Acquire));
 
     drop(app);
-    let release_deadline = std::time::Instant::now() + Duration::from_secs(5);
-    zbus::block_on(async {
-        while bus.has_owner(&client, &bus_name) {
-            assert!(
-                std::time::Instant::now() < release_deadline,
-                "timed out waiting for MPRIS release on bus executor"
-            );
-            conn.executor().tick().await;
-        }
+    wait_until("MPRIS release on drop", || {
+        !bus.has_owner(&client, &bus_name)
     });
 }
 

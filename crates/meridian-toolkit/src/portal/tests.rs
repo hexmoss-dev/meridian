@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use zbus::{Connection, connection::Builder, zvariant::OwnedValue};
+use zbus::{Connection, OwnedVariant, connection::Builder};
 
 use super::{PORTAL_PATH, register_host_app_on};
 
@@ -44,7 +44,6 @@ impl PrivateBus {
 
     async fn connect(&self) -> Connection {
         Builder::address(self.address.as_str())
-            .expect("valid private bus address")
             .build()
             .await
             .expect("connects to private bus")
@@ -72,7 +71,7 @@ impl MockRegistry {
     fn register(
         &self,
         app_id: String,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> zbus::fdo::Result<()> {
         let _ = options;
         if self.fail {

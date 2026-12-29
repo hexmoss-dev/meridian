@@ -215,7 +215,7 @@ pub(super) fn panel() -> Option<Panel> {
 async fn systemd(
     bus: &zbus::Connection,
     method: &str,
-    body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
+    body: &(impl serde::Serialize + zbus::DynamicType),
 ) -> zbus::Result<zbus::Message> {
     bus.call_method(
         Some(SYSTEMD),
@@ -238,8 +238,8 @@ pub(super) async fn allowed() -> Option<bool> {
         let (file_state,) = file_state_reply.body().deserialize::<(String,)>()?;
         let (path,) = load_unit_reply
             .body()
-            .deserialize::<(zbus::zvariant::OwnedObjectPath,)>()?;
-        let active: zbus::zvariant::OwnedValue = bus
+            .deserialize::<(zbus::OwnedObjectPath,)>()?;
+        let active: zbus::OwnedVariant = bus
             .call_method(
                 Some(SYSTEMD),
                 path,
@@ -251,7 +251,7 @@ pub(super) async fn allowed() -> Option<bool> {
             .body()
             .deserialize()?;
         let active = active
-            .downcast_ref::<zbus::zvariant::Str<'_>>()
+            .downcast_ref::<zbus::Str<'_>>()
             .is_ok_and(|state| state == "active" || state == "activating");
         Ok::<bool, zbus::Error>(file_state == "enabled" && active)
     };
@@ -388,8 +388,8 @@ pub(super) fn connect(sender: &Sender<Shown>, key: &str) {
 pub(super) async fn connect_on(connection: &zbus::Connection, key: &str) -> zbus::Result<()> {
     let activated = (
         "stream-connect",
-        vec![zbus::zvariant::Value::from(key)],
-        HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
+        vec![zbus::Variant::from(key)],
+        HashMap::<&str, zbus::Variant<'_>>::new(),
     );
     connection
         .call_method(

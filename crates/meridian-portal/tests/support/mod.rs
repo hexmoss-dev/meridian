@@ -15,21 +15,20 @@ use std::{
     thread,
 };
 
+use futures_util::StreamExt as _;
 use meridian_testing::{Client, PATIENCE, Session, wait_until};
 use serde::Serialize;
 use zbus::{
-    MatchRule, Message,
-    blocking::{Connection, MessageIterator},
-    message,
-    zvariant::{DynamicType, OwnedFd, OwnedObjectPath, OwnedValue, Value},
+    Connection, DynamicType, MatchRule, Message, MessageStream, OwnedFd, OwnedObjectPath,
+    OwnedVariant, Variant, message,
 };
 
 pub const BACKEND: &str = "org.freedesktop.impl.portal.desktop.meridian";
 pub const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 pub const OBJECT: &str = "/org/freedesktop/portal/desktop";
 
-pub type Namespaces = HashMap<String, HashMap<String, OwnedValue>>;
-pub type Props = HashMap<String, OwnedValue>;
+pub type Namespaces = HashMap<String, HashMap<String, OwnedVariant>>;
+pub type Props = HashMap<String, OwnedVariant>;
 
 pub struct Portal {
     portal: Client,
@@ -118,13 +117,13 @@ impl Portal {
         let method = method.to_owned();
         let (answer, answered) = mpsc::channel();
         thread::spawn(move || {
-            let _ = answer.send(connection.call_method(
+            let _ = answer.send(zbus::block_on(connection.call_method(
                 Some(BACKEND),
                 path.as_str(),
                 Some(interface.as_str()),
                 method.as_str(),
                 &parameters,
-            ));
+            )));
         });
         answered
     }
@@ -134,7 +133,7 @@ impl Portal {
     pub fn reconnect_desktop(&mut self) {
         let fresh = self.session.session_bus().connect();
         let old = std::mem::replace(&mut self.connection, fresh);
-        old.close().expect("frontend connection closes");
+        zbus::block_on(old.close()).expect("frontend connection closes");
         wait_until("the previous frontend name clears", || {
             !self
                 .session
@@ -156,18 +155,17 @@ impl Portal {
         let interface = format!("org.freedesktop.impl.portal.{interface}");
         let (answer, answered) = mpsc::channel();
         thread::spawn(move || {
-            let reply = connection
-                .call_method(
-                    Some(BACKEND),
-                    OBJECT,
-                    Some(interface.as_str()),
-                    method.as_str(),
-                    &parameters,
-                )
-                .and_then(|reply| {
-                    let fd: OwnedFd = reply.body().deserialize()?;
-                    Ok(std::os::fd::OwnedFd::from(fd))
-                });
+            let reply = zbus::block_on(connection.call_method(
+                Some(BACKEND),
+                OBJECT,
+                Some(interface.as_str()),
+                method.as_str(),
+                &parameters,
+            ))
+            .and_then(|reply| {
+                let fd: OwnedFd = reply.body().deserialize()?;
+                Ok(std::os::fd::OwnedFd::from(fd))
+            });
             let _ = answer.send(reply);
         });
         answered.recv_timeout(PATIENCE).expect("an answer")
@@ -192,7 +190,7 @@ impl Portal {
             .expect("namespaces of keys")
     }
 
-    pub fn read_one(&self, namespace: &str, key: &str) -> zbus::Result<OwnedValue> {
+    pub fn read_one(&self, namespace: &str, key: &str) -> zbus::Result<OwnedVariant> {
         self.read("Read", (namespace.to_owned(), key.to_owned()))
             .and_then(|reply| reply.body().deserialize())
     }
@@ -216,22 +214,20 @@ impl Portal {
     }
 
     pub fn version(&self, interface: &str) -> u32 {
-        let value: OwnedValue = self
-            .connection
-            .call_method(
-                Some(BACKEND),
-                OBJECT,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(
-                    format!("org.freedesktop.impl.portal.{interface}"),
-                    "version",
-                ),
-            )
-            .expect("the version read")
-            .body()
-            .deserialize()
-            .expect("a variant");
+        let value: OwnedVariant = zbus::block_on(self.connection.call_method(
+            Some(BACKEND),
+            OBJECT,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(
+                format!("org.freedesktop.impl.portal.{interface}"),
+                "version",
+            ),
+        ))
+        .expect("the version read")
+        .body()
+        .deserialize()
+        .expect("a variant");
         u32::try_from(value).expect("a number")
     }
 
@@ -275,19 +271,12 @@ pub fn response(answer: &mpsc::Receiver<zbus::Result<Message>>) -> (u32, Props) 
         .expect("a response and results")
 }
 
-pub fn get<T>(value: &OwnedValue) -> Option<T>
+pub fn get<T>(value: &OwnedVariant) -> Option<T>
 where
-    T: TryFrom<Value<'static>>,
-    T::Error: Into<zbus::zvariant::Error>,
+    T: TryFrom<Variant<'static>>,
+    T::Error: Into<zbus::wire::Error>,
 {
-    Value::from(value.try_clone().ok()?).downcast::<T>().ok()
-}
-
-pub fn error_name(error: &zbus::Error) -> Option<&str> {
-    match error {
-        zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
-        _ => None,
-    }
+    Variant::from(value.try_clone().ok()?).downcast::<T>().ok()
 }
 
 pub fn object_path(path: &str) -> OwnedObjectPath {
@@ -330,23 +319,24 @@ impl SignalLog {
     ) -> Self {
         let mut builder = MatchRule::builder()
             .msg_type(message::Type::Signal)
-            .interface(interface)
-            .expect("valid signal interface");
+            .interface(interface);
         if let Some(sender) = sender {
-            builder = builder.sender(sender).expect("valid signal sender");
+            builder = builder.sender(sender);
         }
         if let Some(member) = member {
-            builder = builder.member(member).expect("valid signal member");
+            builder = builder.member(member);
         }
         if let Some(path) = path {
-            builder = builder.path(path).expect("valid signal path");
+            builder = builder.path(path);
         }
-        let iter = MessageIterator::for_match_rule(builder.build(), connection, None)
+        let rule = builder.build().expect("valid signal match rule");
+        let mut stream = zbus::block_on(MessageStream::for_match_rule(rule, connection, None))
             .expect("signal match rule registered");
         let signals = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&signals);
         thread::spawn(move || {
-            for message in iter.flatten() {
+            while let Some(message) = zbus::block_on(stream.next()) {
+                let Ok(message) = message else { continue };
                 if let Some(name) = message.header().member() {
                     sink.lock()
                         .expect("signal log lock")
@@ -420,17 +410,16 @@ pub fn close_to(color: [u8; 3], expected: u32) -> bool {
 fn claim_desktop(connection: &Connection) {
     const DO_NOT_QUEUE: u32 = 4;
     const PRIMARY_OWNER: u32 = 1;
-    let reply: u32 = connection
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "RequestName",
-            &(DESKTOP, DO_NOT_QUEUE),
-        )
-        .expect("RequestName for org.freedesktop.portal.Desktop succeeds")
-        .body()
-        .deserialize()
-        .expect("RequestName reply code");
+    let reply: u32 = zbus::block_on(connection.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "RequestName",
+        &(DESKTOP, DO_NOT_QUEUE),
+    ))
+    .expect("RequestName for org.freedesktop.portal.Desktop succeeds")
+    .body()
+    .deserialize()
+    .expect("RequestName reply code");
     assert_eq!(reply, PRIMARY_OWNER, "test harness must own {DESKTOP}");
 }

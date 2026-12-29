@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use meridian_keyring::{exchange::Exchange, sys::Locked};
 use meridian_testing::{Reply, Service, wait_until};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 pub const PROMPTER: &str = "org.gnome.keyring.SystemPrompter";
 const PATH: &str = "/org/gnome/keyring/Prompter";
@@ -32,7 +32,7 @@ pub const CALLBACK_PATH: &str = "/org/example/prompt";
 /// and the password, decrypted.
 pub struct Answer {
     pub reply: String,
-    pub properties: HashMap<String, OwnedValue>,
+    pub properties: HashMap<String, OwnedVariant>,
     pub password: Option<Locked>,
     pub text: String,
 }
@@ -74,15 +74,19 @@ impl Asker {
         }
     }
 
-    fn call<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    fn call<B: serde::Serialize + zbus::DynamicType>(
         &self,
         method: &str,
         arguments: &B,
     ) -> zbus::Result<()> {
-        self.service
-            .connection()
-            .call_method(Some(PROMPTER), PATH, Some(INTERFACE), method, arguments)
-            .map(|_| ())
+        zbus::block_on(self.service.connection().call_method(
+            Some(PROMPTER),
+            PATH,
+            Some(INTERFACE),
+            method,
+            arguments,
+        ))
+        .map(|_| ())
     }
 
     fn path() -> OwnedObjectPath {
@@ -104,8 +108,8 @@ impl Asker {
         assert_eq!(answer.reply, "");
     }
 
-    pub fn perform(&self, kind: &str, properties: &[(&str, OwnedValue)]) {
-        let dict: HashMap<&str, &OwnedValue> = properties
+    pub fn perform(&self, kind: &str, properties: &[(&str, OwnedVariant)]) {
+        let dict: HashMap<&str, &OwnedVariant> = properties
             .iter()
             .map(|(name, value)| (*name, value))
             .collect();
@@ -120,7 +124,8 @@ impl Asker {
         wait_until("the prompter's answer", || self.readies() > index);
         self.answers += 1;
         let call = self.service.calls_to("PromptReady").remove(index);
-        let (reply, properties, text): (String, HashMap<String, OwnedValue>, String) = call.args();
+        let (reply, properties, text): (String, HashMap<String, OwnedVariant>, String) =
+            call.args();
         let password = self.exchange.receive(&text).unwrap();
         Answer {
             reply,

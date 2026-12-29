@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{OwnedVariant, Variant};
 
 use super::{
     Caller, Described, Icon, Item, LARGEST_PIXMAP, MAX_ITEMS, MAX_ITEMS_PER_SENDER, MAX_MENU_DEPTH,
@@ -79,11 +79,11 @@ fn a_picture_too_large_to_hand_over_is_passed_over() {
 #[test]
 fn a_menu_shows_no_more_than_its_most_items() {
     let item = |id: i32| {
-        let label = HashMap::from([("label".to_owned(), Value::from("Item"))]);
-        let child = Value::from((id, label, Vec::<Value>::new()));
-        OwnedValue::try_from(Value::Value(Box::new(child))).expect("an item")
+        let label = HashMap::from([("label".to_owned(), Variant::from("Item"))]);
+        let child = Variant::from((id, label, Vec::<Variant>::new()));
+        OwnedVariant::try_from(Variant::Variant(Box::new(child))).expect("an item")
     };
-    let children: Vec<OwnedValue> = (0..).take(MAX_MENU_ITEMS + 100).map(item).collect();
+    let children: Vec<OwnedVariant> = (0..).take(MAX_MENU_ITEMS + 100).map(item).collect();
     assert_eq!(described_items(&children).len(), MAX_MENU_ITEMS);
 }
 
@@ -114,25 +114,25 @@ fn menu_depth(items: &[serde_json::Value]) -> usize {
 
 #[test]
 fn a_menu_bounds_total_items_across_submenus_and_nesting_depth() {
-    let leaf = |id: i32| -> Value<'static> {
-        let label = HashMap::from([("label".to_owned(), Value::from("Item"))]);
-        let child = Value::from((id, label, Vec::<Value<'static>>::new()));
-        Value::Value(Box::new(child))
+    let leaf = |id: i32| -> Variant<'static> {
+        let label = HashMap::from([("label".to_owned(), Variant::from("Item"))]);
+        let child = Variant::from((id, label, Vec::<Variant<'static>>::new()));
+        Variant::Variant(Box::new(child))
     };
-    let branch = |id: i32, children: Vec<Value<'static>>| -> Value<'static> {
+    let branch = |id: i32, children: Vec<Variant<'static>>| -> Variant<'static> {
         let props = HashMap::from([
-            ("label".to_owned(), Value::from("Sub")),
-            ("children-display".to_owned(), Value::from("submenu")),
+            ("label".to_owned(), Variant::from("Sub")),
+            ("children-display".to_owned(), Variant::from("submenu")),
         ]);
-        let child = Value::from((id, props, children));
-        Value::Value(Box::new(child))
+        let child = Variant::from((id, props, children));
+        Variant::Variant(Box::new(child))
     };
 
     // 10 submenus with 60 leaves each = 610 items total -> capped at MAX_MENU_ITEMS.
-    let spread: Vec<OwnedValue> = (0..10)
+    let spread: Vec<OwnedVariant> = (0..10)
         .map(|group| {
-            let leaves: Vec<Value> = (0..60).map(|i| leaf(group * 100 + i + 1)).collect();
-            OwnedValue::try_from(branch(group * 100, leaves)).expect("a submenu")
+            let leaves: Vec<Variant> = (0..60).map(|i| leaf(group * 100 + i + 1)).collect();
+            OwnedVariant::try_from(branch(group * 100, leaves)).expect("a submenu")
         })
         .collect();
     assert_eq!(count_items(&described_items(&spread)), MAX_MENU_ITEMS);
@@ -142,7 +142,7 @@ fn a_menu_bounds_total_items_across_submenus_and_nesting_depth() {
     for level in 0..(MAX_MENU_DEPTH + 4) {
         nested = branch(i32::try_from(level).unwrap(), vec![nested]);
     }
-    let deep = [OwnedValue::try_from(nested).expect("a nested menu")];
+    let deep = [OwnedVariant::try_from(nested).expect("a nested menu")];
     assert_eq!(menu_depth(&described_items(&deep)), MAX_MENU_DEPTH);
 }
 
@@ -157,7 +157,7 @@ fn a_tooltip_or_a_label_too_long_to_lay_out_is_cut() {
     let long = "é".repeat(512 * 1024);
     let tooltip = HashMap::from([(
         "ToolTip".to_owned(),
-        OwnedValue::try_from(Value::from((
+        OwnedVariant::try_from(Variant::from((
             String::new(),
             Vec::<(i32, i32, Vec<u8>)>::new(),
             long.clone(),
@@ -173,13 +173,13 @@ fn a_tooltip_or_a_label_too_long_to_lay_out_is_cut() {
     );
     let title = HashMap::from([(
         "Title".to_owned(),
-        OwnedValue::try_from(Value::from(long.clone())).expect("a title"),
+        OwnedVariant::try_from(Variant::from(long.clone())).expect("a title"),
     )]);
     assert!(tooltip_of(&title).len() <= MAX_TEXT_BYTES);
 
-    let label = HashMap::from([("label".to_owned(), Value::from(long))]);
-    let child = Value::from((1, label, Vec::<Value>::new()));
-    let children = [OwnedValue::try_from(Value::Value(Box::new(child))).expect("an item")];
+    let label = HashMap::from([("label".to_owned(), Variant::from(long))]);
+    let child = Variant::from((1, label, Vec::<Variant>::new()));
+    let children = [OwnedVariant::try_from(Variant::Variant(Box::new(child))).expect("an item")];
     let items = described_items(&children);
     let shown = items[0]["label"].as_str().expect("a label");
     assert!(shown.len() <= MAX_TEXT_BYTES, "{}", shown.len());

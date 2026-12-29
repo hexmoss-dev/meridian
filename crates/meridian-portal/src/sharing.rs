@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use crate::{
     portal::{self, Bus, Refusal, Registration, Return},
@@ -54,7 +54,7 @@ impl Sharing {
 
 /// Tells the panel whether an app controls input now.
 pub fn announce(bus: &Bus, controlled: bool) {
-    let changed = HashMap::from([("Controlled", Value::from(controlled))]);
+    let changed = HashMap::from([("Controlled", Variant::from(controlled))]);
     bus.emit(
         PATH,
         meridian_loop::bus::PROPERTIES,

@@ -30,7 +30,7 @@ use meridian_testing::{
     SessionBuilder, Window, close_to, value, wait_until,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 const LOCK: &str = env!("CARGO_BIN_EXE_meridian-lock");
 const PASSWORD: &str = "secret";
@@ -636,7 +636,7 @@ impl Daemon {
                     }
                     let (reader, writer) = rustix::pipe::pipe().unwrap();
                     handed.lock().unwrap().push(reader);
-                    Ok(Reply::with((zbus::zvariant::OwnedFd::from(writer),)))
+                    Ok(Reply::with((zbus::OwnedFd::from(writer),)))
                 },
             )
             .object_with_properties(
@@ -816,10 +816,14 @@ fn only_logind_unlocks() {
     daemon.emit_to_session("Lock");
     daemon.awake_screen(Screen::Locked);
     // Sent to the daemon alone, so that no rule of the bus keeps it away.
-    pretender
-        .connection()
-        .emit_signal(Some(locker.as_str()), SESSION_PATH, SESSION, "Unlock", &())
-        .expect("the signal sent");
+    zbus::block_on(pretender.connection().emit_signal(
+        Some(locker.as_str()),
+        SESSION_PATH,
+        SESSION,
+        "Unlock",
+        &(),
+    ))
+    .expect("the signal sent");
     thread::sleep(Duration::from_secs(1));
     assert_eq!(daemon.screen(), Screen::Locked);
     daemon.emit_to_session("Unlock");
@@ -1987,18 +1991,17 @@ fn screensaver_inhibit_holds_off_idle_until_uninhibit_or_caller_exit() {
     });
 
     let caller = bus.connect();
-    let cookie: u32 = caller
-        .call_method(
-            Some("org.freedesktop.ScreenSaver"),
-            "/org/freedesktop/ScreenSaver",
-            Some("org.freedesktop.ScreenSaver"),
-            "Inhibit",
-            &("player", "playing"),
-        )
-        .unwrap()
-        .body()
-        .deserialize()
-        .unwrap();
+    let cookie: u32 = zbus::block_on(caller.call_method(
+        Some("org.freedesktop.ScreenSaver"),
+        "/org/freedesktop/ScreenSaver",
+        Some("org.freedesktop.ScreenSaver"),
+        "Inhibit",
+        &("player", "playing"),
+    ))
+    .unwrap()
+    .body()
+    .deserialize()
+    .unwrap();
     assert_ne!(cookie, 0);
 
     thread::sleep(Duration::from_millis(1_500));
@@ -2006,50 +2009,47 @@ fn screensaver_inhibit_holds_off_idle_until_uninhibit_or_caller_exit() {
 
     // Another bus connection cannot release someone else's cookie.
     assert!(
-        observer
-            .call_method(
-                Some("org.freedesktop.ScreenSaver"),
-                "/org/freedesktop/ScreenSaver",
-                Some("org.freedesktop.ScreenSaver"),
-                "UnInhibit",
-                &(cookie,),
-            )
-            .is_err()
-    );
-
-    // Take a second inhibition via the short /ScreenSaver path on a connection
-    // that will leave the bus without calling UnInhibit.
-    let transient = bus.connect();
-    let cookie2: u32 = transient
-        .call_method(
-            Some("org.freedesktop.ScreenSaver"),
-            "/ScreenSaver",
-            Some("org.freedesktop.ScreenSaver"),
-            "Inhibit",
-            &("video", "playback"),
-        )
-        .unwrap()
-        .body()
-        .deserialize()
-        .unwrap();
-    assert_ne!(cookie2, 0);
-
-    caller
-        .call_method(
+        zbus::block_on(observer.call_method(
             Some("org.freedesktop.ScreenSaver"),
             "/org/freedesktop/ScreenSaver",
             Some("org.freedesktop.ScreenSaver"),
             "UnInhibit",
             &(cookie,),
-        )
-        .unwrap();
+        ))
+        .is_err()
+    );
+
+    // Take a second inhibition via the short /ScreenSaver path on a connection
+    // that will leave the bus without calling UnInhibit.
+    let transient = bus.connect();
+    let cookie2: u32 = zbus::block_on(transient.call_method(
+        Some("org.freedesktop.ScreenSaver"),
+        "/ScreenSaver",
+        Some("org.freedesktop.ScreenSaver"),
+        "Inhibit",
+        &("video", "playback"),
+    ))
+    .unwrap()
+    .body()
+    .deserialize()
+    .unwrap();
+    assert_ne!(cookie2, 0);
+
+    zbus::block_on(caller.call_method(
+        Some("org.freedesktop.ScreenSaver"),
+        "/org/freedesktop/ScreenSaver",
+        Some("org.freedesktop.ScreenSaver"),
+        "UnInhibit",
+        &(cookie,),
+    ))
+    .unwrap();
 
     // Still inhibited by `transient`.
     thread::sleep(Duration::from_millis(1_500));
     assert_eq!(daemon.locking.screen(), Screen::Desktop);
 
     // Dropping the caller's connection releases its inhibition automatically.
-    transient.close().unwrap();
+    zbus::block_on(transient.close()).unwrap();
     daemon.locking.wait_screen(Screen::Off);
 }
 
@@ -2067,57 +2067,64 @@ fn serve_gated_fprintd(
     rel_tx: &std::sync::mpsc::Sender<()>,
     starts: &std::sync::atomic::AtomicUsize,
 ) {
-    let connection = zbus::blocking::connection::Builder::address(address)
-        .expect("valid bus address")
-        .build()
-        .expect("gated fprintd connects");
-    let messages = zbus::blocking::MessageIterator::from(&connection);
-    connection
-        .request_name(FPRINT)
-        .expect("gated fprintd takes name");
-    let _ = ready_tx.send(());
-    let mut pending_scan_type: Option<zbus::Message> = None;
-    for message in messages {
-        let Ok(message) = message else {
-            break;
-        };
-        if message.message_type() != zbus::message::Type::MethodCall {
-            continue;
-        }
-        let member = message
-            .header()
-            .member()
-            .map(|name| name.as_str().to_owned())
-            .unwrap_or_default();
-        match member.as_str() {
-            "GetDefaultDevice" => {
-                let path = zbus::zvariant::ObjectPath::from_static_str_unchecked(READER_PATH);
-                let _ = connection.reply(&message.header(), &(path,));
+    use futures_util::StreamExt as _;
+
+    zbus::block_on(async {
+        let connection = zbus::connection::Builder::address(address)
+            .build()
+            .await
+            .expect("gated fprintd connects");
+        let mut messages = zbus::MessageStream::from(&connection);
+        connection
+            .request_name(FPRINT)
+            .await
+            .expect("gated fprintd takes name");
+        let _ = ready_tx.send(());
+        let mut pending_scan_type: Option<zbus::Message> = None;
+        while let Some(message) = messages.next().await {
+            let Ok(message) = message else {
+                break;
+            };
+            if message.message_type() != zbus::message::Type::MethodCall {
+                continue;
             }
-            "ListEnrolledFingers" => {
-                let _ = connection.reply(&message.header(), &(vec!["right-index-finger"],));
-            }
-            "Get" => {
-                pending_scan_type = Some(message);
-                let _ = scan_tx.send(());
-            }
-            "Release" => {
-                let _ = connection.reply(&message.header(), &());
-                if let Some(pending) = pending_scan_type.take() {
-                    let value = zbus::zvariant::Value::from("press");
-                    let _ = connection.reply(&pending.header(), &(value,));
+            let member = message
+                .header()
+                .member()
+                .map(|name| name.as_str().to_owned())
+                .unwrap_or_default();
+            match member.as_str() {
+                "GetDefaultDevice" => {
+                    let path = zbus::ObjectPath::from_static_str_unchecked(READER_PATH);
+                    let _ = connection.reply(&message.header(), &(path,)).await;
                 }
-                let _ = rel_tx.send(());
-            }
-            "VerifyStart" => {
-                starts.fetch_add(1, Ordering::SeqCst);
-                let _ = connection.reply(&message.header(), &());
-            }
-            _ => {
-                let _ = connection.reply(&message.header(), &());
+                "ListEnrolledFingers" => {
+                    let _ = connection
+                        .reply(&message.header(), &(vec!["right-index-finger"],))
+                        .await;
+                }
+                "Get" => {
+                    pending_scan_type = Some(message);
+                    let _ = scan_tx.send(());
+                }
+                "Release" => {
+                    let _ = connection.reply(&message.header(), &()).await;
+                    if let Some(pending) = pending_scan_type.take() {
+                        let value = zbus::Variant::from("press");
+                        let _ = connection.reply(&pending.header(), &(value,)).await;
+                    }
+                    let _ = rel_tx.send(());
+                }
+                "VerifyStart" => {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    let _ = connection.reply(&message.header(), &()).await;
+                }
+                _ => {
+                    let _ = connection.reply(&message.header(), &()).await;
+                }
             }
         }
-    }
+    });
 }
 
 fn spawn_gated_fprintd(address: &str) -> GatedFprintd {
@@ -2386,15 +2393,14 @@ fn screensaver_simulate_user_activity_wakes_dark_displays() {
     });
     wait_until("displays dark", || !daemon.powered().contains(&true));
 
-    connection
-        .call_method(
-            Some("org.freedesktop.ScreenSaver"),
-            "/org/freedesktop/ScreenSaver",
-            Some("org.freedesktop.ScreenSaver"),
-            "SimulateUserActivity",
-            &(),
-        )
-        .expect("SimulateUserActivity succeeded");
+    zbus::block_on(connection.call_method(
+        Some("org.freedesktop.ScreenSaver"),
+        "/org/freedesktop/ScreenSaver",
+        Some("org.freedesktop.ScreenSaver"),
+        "SimulateUserActivity",
+        &(),
+    ))
+    .expect("SimulateUserActivity succeeded");
     wait_until("displays woken by SimulateUserActivity", || {
         !daemon.powered().contains(&false)
     });
@@ -2406,73 +2412,82 @@ fn serve_serialized_fprintd(
     starts: &AtomicUsize,
     overlaps: &AtomicUsize,
 ) {
-    let connection = zbus::blocking::connection::Builder::address(address)
-        .expect("valid bus address")
-        .build()
-        .expect("serialized fprintd connects");
-    let messages = zbus::blocking::MessageIterator::from(&connection);
-    connection
-        .request_name(FPRINT)
-        .expect("serialized fprintd takes name");
-    let _ = ready_tx.send(());
-    let mut claimed = false;
-    for message in messages {
-        let Ok(message) = message else {
-            break;
-        };
-        if message.message_type() != zbus::message::Type::MethodCall {
-            continue;
-        }
-        let member = message
-            .header()
-            .member()
-            .map(|name| name.as_str().to_owned())
-            .unwrap_or_default();
-        match member.as_str() {
-            "GetDefaultDevice" => {
-                let path = zbus::zvariant::ObjectPath::from_static_str_unchecked(READER_PATH);
-                let _ = connection.reply(&message.header(), &(path,));
+    use futures_util::StreamExt as _;
+
+    zbus::block_on(async {
+        let connection = zbus::connection::Builder::address(address)
+            .build()
+            .await
+            .expect("serialized fprintd connects");
+        let mut messages = zbus::MessageStream::from(&connection);
+        connection
+            .request_name(FPRINT)
+            .await
+            .expect("serialized fprintd takes name");
+        let _ = ready_tx.send(());
+        let mut claimed = false;
+        while let Some(message) = messages.next().await {
+            let Ok(message) = message else {
+                break;
+            };
+            if message.message_type() != zbus::message::Type::MethodCall {
+                continue;
             }
-            "ListEnrolledFingers" => {
-                let _ = connection.reply(&message.header(), &(vec!["right-index-finger"],));
-            }
-            "Get" => {
-                let value = zbus::zvariant::Value::from("press");
-                let _ = connection.reply(&message.header(), &(value,));
-            }
-            "Claim" => {
-                if claimed {
-                    overlaps.fetch_add(1, Ordering::SeqCst);
-                    let _ = connection.reply_error(
-                        &message.header(),
-                        "net.reactivated.Fprint.Error.AlreadyInUse",
-                        &"device still claimed",
-                    );
-                } else {
-                    claimed = true;
-                    let _ = connection.reply(&message.header(), &());
+            let member = message
+                .header()
+                .member()
+                .map(|name| name.as_str().to_owned())
+                .unwrap_or_default();
+            match member.as_str() {
+                "GetDefaultDevice" => {
+                    let path = zbus::ObjectPath::from_static_str_unchecked(READER_PATH);
+                    let _ = connection.reply(&message.header(), &(path,)).await;
+                }
+                "ListEnrolledFingers" => {
+                    let _ = connection
+                        .reply(&message.header(), &(vec!["right-index-finger"],))
+                        .await;
+                }
+                "Get" => {
+                    let value = zbus::Variant::from("press");
+                    let _ = connection.reply(&message.header(), &(value,)).await;
+                }
+                "Claim" => {
+                    if claimed {
+                        overlaps.fetch_add(1, Ordering::SeqCst);
+                        let _ = connection
+                            .reply_error(
+                                &message.header(),
+                                "net.reactivated.Fprint.Error.AlreadyInUse",
+                                &"device still claimed",
+                            )
+                            .await;
+                    } else {
+                        claimed = true;
+                        let _ = connection.reply(&message.header(), &()).await;
+                    }
+                }
+                "VerifyStart" => {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    let _ = connection.reply(&message.header(), &()).await;
+                }
+                "VerifyStop" => {
+                    let conn = connection.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(120));
+                        let _ = zbus::block_on(conn.reply(&message.header(), &()));
+                    });
+                }
+                "Release" => {
+                    claimed = false;
+                    let _ = connection.reply(&message.header(), &()).await;
+                }
+                _ => {
+                    let _ = connection.reply(&message.header(), &()).await;
                 }
             }
-            "VerifyStart" => {
-                starts.fetch_add(1, Ordering::SeqCst);
-                let _ = connection.reply(&message.header(), &());
-            }
-            "VerifyStop" => {
-                let conn = connection.clone();
-                thread::spawn(move || {
-                    thread::sleep(Duration::from_millis(120));
-                    let _ = conn.reply(&message.header(), &());
-                });
-            }
-            "Release" => {
-                claimed = false;
-                let _ = connection.reply(&message.header(), &());
-            }
-            _ => {
-                let _ = connection.reply(&message.header(), &());
-            }
         }
-    }
+    });
 }
 
 #[test]

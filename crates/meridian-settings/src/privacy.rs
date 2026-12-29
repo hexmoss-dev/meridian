@@ -667,10 +667,7 @@ impl Store {
 
     async fn answers(&self, table: &str, id: &str) -> Vec<(String, bool)> {
         let Some((apps, _)) = self
-            .call::<(HashMap<String, Vec<String>>, zbus::zvariant::OwnedValue)>(
-                "Lookup",
-                &(table, id),
-            )
+            .call::<(HashMap<String, Vec<String>>, zbus::OwnedVariant)>("Lookup", &(table, id))
             .await
         else {
             return Vec::new();
@@ -688,10 +685,10 @@ impl Store {
             .collect()
     }
 
-    async fn call<T: serde::de::DeserializeOwned + zbus::zvariant::Type>(
+    async fn call<T: serde::de::DeserializeOwned + zbus::Type>(
         &self,
         method: &str,
-        body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
+        body: &(impl serde::Serialize + zbus::DynamicType),
     ) -> Option<T> {
         self.connection
             .call_method(Some(STORE), STORE_PATH, Some(STORE), method, body)

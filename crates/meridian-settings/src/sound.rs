@@ -198,7 +198,7 @@ pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
 }
 
 impl Sound {
-    pub(super) fn cached<T: TryFrom<zbus::zvariant::OwnedValue>>(&self, name: &str) -> Option<T> {
+    pub(super) fn cached<T: TryFrom<zbus::OwnedVariant>>(&self, name: &str) -> Option<T> {
         get(&self.audio, name)
     }
 

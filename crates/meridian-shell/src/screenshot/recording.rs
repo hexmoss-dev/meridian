@@ -235,7 +235,7 @@ impl Screenshots {
     pub(super) fn record(
         self: &Rc<Self>,
         source: Source,
-        thumbnail: Option<zbus::zvariant::Value<'static>>,
+        thumbnail: Option<zbus::Variant<'static>>,
     ) {
         if self.recording_active() || self.starting_recording.replace(true) {
             return;
@@ -281,7 +281,7 @@ impl Screenshots {
         self: &Rc<Self>,
         ended: std::io::Result<std::process::ExitStatus>,
         stderr: &str,
-        output: (PathBuf, String, Option<zbus::zvariant::Value<'static>>),
+        output: (PathBuf, String, Option<zbus::Variant<'static>>),
     ) {
         let (part, name, thumbnail) = output;
         match ended {
@@ -315,7 +315,7 @@ impl Screenshots {
         self: &Rc<Self>,
         part: PathBuf,
         name: String,
-        thumbnail: Option<zbus::zvariant::Value<'static>>,
+        thumbnail: Option<zbus::Variant<'static>>,
     ) {
         let shown = part.display().to_string();
         let named = meridian_loop::off_thread(move || name_new(&part, &name))
@@ -353,7 +353,7 @@ async fn run_recording(
     folder: PathBuf,
     arguments: Vec<String>,
     name: String,
-    thumbnail: Option<zbus::zvariant::Value<'static>>,
+    thumbnail: Option<zbus::Variant<'static>>,
 ) {
     let part = match super::part_in(&folder, "screencast").await {
         Ok(part) => part,

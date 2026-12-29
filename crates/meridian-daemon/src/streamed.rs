@@ -11,9 +11,7 @@ use std::{
 };
 
 use futures_util::{StreamExt, stream};
-use zbus::{
-    Connection, fdo::DBusProxy, names::BusName, proxy::CacheProperties, zvariant::OwnedValue,
-};
+use zbus::{Connection, OwnedVariant, fdo::DBusProxy, names::BusName, proxy::CacheProperties};
 
 use meridian_loop::Task;
 
@@ -41,7 +39,7 @@ pub struct Streamed {
 }
 
 enum Event {
-    Told(HashMap<String, OwnedValue>),
+    Told(HashMap<String, OwnedVariant>),
     There(bool),
 }
 
@@ -96,7 +94,7 @@ impl Streamed {
         self.reader.replace(Some(task));
     }
 
-    fn told(&self, changed: &HashMap<String, OwnedValue>) {
+    fn told(&self, changed: &HashMap<String, OwnedVariant>) {
         let moved = {
             let mut shown = self.shown.borrow_mut();
             let Some((name, level)) = shown.as_mut() else {
@@ -160,11 +158,11 @@ async fn drain_writes(connection: Connection, queue: Rc<RefCell<WriteQueue>>) {
     }
 }
 
-fn display(properties: &HashMap<String, OwnedValue>) -> Option<String> {
+fn display(properties: &HashMap<String, OwnedVariant>) -> Option<String> {
     String::try_from(properties.get("Display")?.try_clone().ok()?).ok()
 }
 
-fn brightness(properties: &HashMap<String, OwnedValue>) -> Option<f64> {
+fn brightness(properties: &HashMap<String, OwnedVariant>) -> Option<f64> {
     let value = f64::try_from(properties.get("Brightness")?).ok()?;
     value.is_finite().then(|| value.clamp(0.0, 1.0))
 }
@@ -185,7 +183,7 @@ async fn hear(connection: &Connection, streamed: &Weak<Streamed>) -> zbus::Resul
     .filter_map(|message| async move {
         let (interface, changed, _) = message
             .body()
-            .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+            .deserialize::<(String, HashMap<String, OwnedVariant>, Vec<String>)>()
             .ok()?;
         (interface == INTERFACE).then_some(Event::Told(changed))
     });
@@ -226,7 +224,7 @@ async fn read(connection: Connection, streamed: Weak<Streamed>) {
     )
     .await;
     let all = match reply {
-        Some(Ok(reply)) => match reply.body().deserialize::<HashMap<String, OwnedValue>>() {
+        Some(Ok(reply)) => match reply.body().deserialize::<HashMap<String, OwnedVariant>>() {
             Ok(all) => all,
             Err(error) => {
                 tracing::warn!("the streamed display cannot be read: {error}");

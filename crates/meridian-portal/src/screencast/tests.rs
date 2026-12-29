@@ -5,14 +5,14 @@ use super::{
     restore_data, restore_targets, screen_title, valid_stream_node, validate_stream_count,
 };
 use crate::portal::{Properties, Response};
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 #[test]
 fn restore_data_is_read_as_it_was_written() {
     let entries: Vec<RestoreEntry> = vec![(2, "7".into(), "org.example.App".into(), "Red".into())];
     let options = Properties::from([(
         "restore_data".to_owned(),
-        restore(Value::from(entries.clone())),
+        restore(Variant::from(entries.clone())),
     )]);
     assert_eq!(
         restore_data::<Vec<RestoreEntry>>(&options),
@@ -20,7 +20,7 @@ fn restore_data_is_read_as_it_was_written() {
     );
     let options = Properties::from([(
         "restore_data".to_owned(),
-        restore(Value::from((3u32, true, entries.clone()))),
+        restore(Variant::from((3u32, true, entries.clone()))),
     )]);
     assert_eq!(
         restore_data::<(u32, bool, Vec<RestoreEntry>)>(&options),

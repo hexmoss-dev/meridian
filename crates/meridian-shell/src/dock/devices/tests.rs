@@ -4,7 +4,7 @@ mod volumes;
 
 use std::path::PathBuf;
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use super::*;
 

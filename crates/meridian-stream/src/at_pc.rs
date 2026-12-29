@@ -13,7 +13,7 @@ use std::{
 
 use futures_util::{StreamExt, future::Either};
 use meridian_loop::Loop;
-use zbus::{Connection, zvariant::Value};
+use zbus::{Connection, Variant};
 
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
@@ -55,7 +55,7 @@ fn allowed_by_someone(device: &str) -> Result<bool, Box<dyn std::error::Error>> 
 }
 
 async fn notify_and_wait(device: &str) -> zbus::Result<bool> {
-    let bus = zbus::connection::Builder::session()?
+    let bus = zbus::connection::Builder::session()
         .method_timeout(BUS_TIMEOUT)
         .build()
         .await?;
@@ -67,7 +67,7 @@ async fn notify_and_wait(device: &str) -> zbus::Result<bool> {
         None,
     )
     .await?;
-    let hints = HashMap::from([("urgency", Value::U8(2))]);
+    let hints = HashMap::from([("urgency", Variant::U8(2))]);
     let body = tr!(
         "device-gave-the-password-and-is",
         device = meridian_loop::bus::markup_escaped(device).as_str()
@@ -136,18 +136,22 @@ async fn close(bus: &Connection, id: u32) {
 /// Keeps the machine from sleeping until what this returns is closed: with its
 /// monitors dark and nobody at them, it would otherwise take itself for idle.
 pub fn keep_awake() -> zbus::Result<OwnedFd> {
-    let bus = zbus::blocking::connection::Builder::system()?
-        .method_timeout(BUS_TIMEOUT)
-        .build()?;
-    let (fd,): (zbus::zvariant::OwnedFd,) = bus
-        .call_method(
-            Some("org.freedesktop.login1"),
-            "/org/freedesktop/login1",
-            Some("org.freedesktop.login1.Manager"),
-            "Inhibit",
-            &("sleep", "Meridian", "Streaming this session", "block"),
-        )?
-        .body()
-        .deserialize()?;
-    Ok(fd.into())
+    zbus::block_on(async {
+        let bus = zbus::connection::Builder::system()
+            .method_timeout(BUS_TIMEOUT)
+            .build()
+            .await?;
+        let (fd,): (zbus::OwnedFd,) = bus
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.login1.Manager"),
+                "Inhibit",
+                &("sleep", "Meridian", "Streaming this session", "block"),
+            )
+            .await?
+            .body()
+            .deserialize()?;
+        Ok(fd.into())
+    })
 }

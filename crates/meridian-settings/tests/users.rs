@@ -1,5 +1,5 @@
 use meridian_dm::pin::{self, Pins};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 use super::*;
 
@@ -116,7 +116,12 @@ printf '%s' "$new" > "$0.changed"
 printf '\npasswd: password updated\n'
 "#;
 
-fn user(login: &str, name: &str, administrator: bool, uid: u64) -> Vec<(&'static str, OwnedValue)> {
+fn user(
+    login: &str,
+    name: &str,
+    administrator: bool,
+    uid: u64,
+) -> Vec<(&'static str, OwnedVariant)> {
     vec![
         ("UserName", value(login)),
         ("RealName", value(name)),

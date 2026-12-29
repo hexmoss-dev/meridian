@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use super::*;
 
@@ -30,21 +30,21 @@ fn labels(sections: &[Vec<MenuItem<Message>>]) -> Vec<String> {
 #[test]
 fn what_meridian_tells_is_read() {
     let asked = asked(2, false);
-    let told = Value::from(HashMap::from([
-        ("window", Value::from(asked.window)),
-        ("output", Value::from(asked.output.as_str())),
-        ("x", Value::from(asked.x)),
-        ("y", Value::from(asked.y)),
-        ("above", Value::from(asked.above)),
-        ("sticky", Value::from(asked.sticky)),
-        ("maximized", Value::from(asked.maximized)),
-        ("can-maximize", Value::from(asked.can_maximize)),
-        ("workspace", Value::from(asked.workspace)),
-        ("workspaces", Value::from(asked.workspaces)),
+    let told = Variant::from(HashMap::from([
+        ("window", Variant::from(asked.window)),
+        ("output", Variant::from(asked.output.as_str())),
+        ("x", Variant::from(asked.x)),
+        ("y", Variant::from(asked.y)),
+        ("above", Variant::from(asked.above)),
+        ("sticky", Variant::from(asked.sticky)),
+        ("maximized", Variant::from(asked.maximized)),
+        ("can-maximize", Variant::from(asked.can_maximize)),
+        ("workspace", Variant::from(asked.workspace)),
+        ("workspaces", Variant::from(asked.workspaces)),
     ]));
     let told = told.try_to_owned().expect("no file descriptors");
     assert_eq!(Asked::from_value(told), Some(asked));
-    let none = Value::from(HashMap::<&str, Value>::new());
+    let none = Variant::from(HashMap::<&str, Variant>::new());
     assert_eq!(
         Asked::from_value(none.try_to_owned().expect("no file descriptors")),
         None
@@ -78,22 +78,22 @@ fn moves_are_offered_only_where_there_is_a_workspace_to_go_to() {
     );
 }
 
-fn payload(maximized: bool, can_maximize: Option<bool>) -> OwnedValue {
+fn payload(maximized: bool, can_maximize: Option<bool>) -> OwnedVariant {
     let mut map = HashMap::from([
-        ("window", Value::from(7_u32)),
-        ("output", Value::from("HEADLESS-1")),
-        ("x", Value::from(10.0_f64)),
-        ("y", Value::from(20.0_f64)),
-        ("above", Value::from(false)),
-        ("sticky", Value::from(false)),
-        ("maximized", Value::from(maximized)),
-        ("workspace", Value::from(1_u32)),
-        ("workspaces", Value::from(2_u32)),
+        ("window", Variant::from(7_u32)),
+        ("output", Variant::from("HEADLESS-1")),
+        ("x", Variant::from(10.0_f64)),
+        ("y", Variant::from(20.0_f64)),
+        ("above", Variant::from(false)),
+        ("sticky", Variant::from(false)),
+        ("maximized", Variant::from(maximized)),
+        ("workspace", Variant::from(1_u32)),
+        ("workspaces", Variant::from(2_u32)),
     ]);
     if let Some(allowed) = can_maximize {
-        map.insert("can-maximize", Value::from(allowed));
+        map.insert("can-maximize", Variant::from(allowed));
     }
-    Value::from(map)
+    Variant::from(map)
         .try_to_owned()
         .expect("no file descriptors")
 }

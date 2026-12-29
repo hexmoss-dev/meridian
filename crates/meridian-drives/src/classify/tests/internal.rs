@@ -1,20 +1,20 @@
 use super::*;
 
-fn fstab_config(dir: Option<&[u8]>, opts: Option<&[u8]>) -> OwnedValue {
-    let mut details = HashMap::<String, OwnedValue>::new();
+fn fstab_config(dir: Option<&[u8]>, opts: Option<&[u8]>) -> OwnedVariant {
+    let mut details = HashMap::<String, OwnedVariant>::new();
     if let Some(dir) = dir {
         details.insert(
             "dir".to_owned(),
-            OwnedValue::try_from(Value::from(nul_bytes(dir))).unwrap(),
+            OwnedVariant::try_from(Variant::from(nul_bytes(dir))).unwrap(),
         );
     }
     if let Some(opts) = opts {
         details.insert(
             "opts".to_owned(),
-            OwnedValue::try_from(Value::from(nul_bytes(opts))).unwrap(),
+            OwnedVariant::try_from(Variant::from(nul_bytes(opts))).unwrap(),
         );
     }
-    OwnedValue::try_from(Value::from(vec![("fstab".to_owned(), details)])).unwrap()
+    OwnedVariant::try_from(Variant::from(vec![("fstab".to_owned(), details)])).unwrap()
 }
 
 fn insert_internal_fs(
@@ -29,7 +29,7 @@ fn insert_internal_fs(
         (
             BLOCK_IFACE,
             props(&[
-                ("Drive", Value::from(drive.clone())),
+                ("Drive", Variant::from(drive.clone())),
                 ("HintSystem", true.into()),
                 ("IdLabel", label.into()),
             ]),
@@ -83,7 +83,7 @@ fn internal_volumes_include_unmounted_hint_system_and_skip_external_and_firmware
         Some("C12A7328-F81F-11D2-BA4B-00A0C93EC93B"),
     );
     let mut boot_props = props(&[
-        ("Drive", Value::from(nvme)),
+        ("Drive", Variant::from(nvme)),
         ("HintSystem", true.into()),
         ("IdLabel", "Boot".into()),
     ]);
@@ -182,14 +182,14 @@ fn internal_volumes_handle_luks_and_lvm() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(nvme.clone())),
+                    ("Drive", Variant::from(nvme.clone())),
                     ("HintSystem", true.into()),
                     ("IdLabel", "Internal Vault".into()),
                 ]),
             ),
             (
                 ENCRYPTED_IFACE,
-                props(&[("CleartextDevice", Value::from(root_ref.clone()))]),
+                props(&[("CleartextDevice", Variant::from(root_ref.clone()))]),
             ),
         ],
     );
@@ -202,13 +202,13 @@ fn internal_volumes_handle_luks_and_lvm() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(nvme.clone())),
+                    ("Drive", Variant::from(nvme.clone())),
                     ("HintSystem", true.into()),
                 ]),
             ),
             (
                 ENCRYPTED_IFACE,
-                props(&[("CleartextDevice", Value::from(enc_inner.clone()))]),
+                props(&[("CleartextDevice", Variant::from(enc_inner.clone()))]),
             ),
         ],
     );
@@ -219,8 +219,8 @@ fn internal_volumes_handle_luks_and_lvm() {
             (
                 BLOCK_IFACE,
                 props(&[
-                    ("Drive", Value::from(root_ref.clone())),
-                    ("CryptoBackingDevice", Value::from(enc_outer.clone())),
+                    ("Drive", Variant::from(root_ref.clone())),
+                    ("CryptoBackingDevice", Variant::from(enc_outer.clone())),
                     ("IdLabel", "Open Archive".into()),
                 ]),
             ),
@@ -258,7 +258,7 @@ fn internal_volumes_honor_gvfs_show_and_hide() {
         vec![(DRIVE_IFACE, props(&[("ConnectionBus", "pci".into())]))],
     );
     let mut shown_boot = props(&[
-        ("Drive", Value::from(nvme.clone())),
+        ("Drive", Variant::from(nvme.clone())),
         ("HintSystem", true.into()),
         ("IdLabel", "Shown Boot".into()),
     ]);
@@ -275,7 +275,7 @@ fn internal_volumes_honor_gvfs_show_and_hide() {
         ],
     );
     let mut hidden_data = props(&[
-        ("Drive", Value::from(nvme)),
+        ("Drive", Variant::from(nvme)),
         ("HintSystem", true.into()),
         ("IdLabel", "Hidden Data".into()),
     ]);

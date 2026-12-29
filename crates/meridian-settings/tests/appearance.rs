@@ -307,14 +307,14 @@ const CHOOSER_XML: &str = r#"<node><interface name="org.freedesktop.portal.FileC
 fn with_chooser() -> (Settings, Service) {
     use std::collections::HashMap;
 
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+    use zbus::{OwnedObjectPath, OwnedVariant};
 
     let mut portal = None;
     let settings = Settings::prepared(builder(), |session| {
         portal = Some(
             Service::builder(PORTAL)
                 .object(PORTAL_PATH, CHOOSER_XML, |call| {
-                    let (_, _, options): (String, String, HashMap<String, OwnedValue>) =
+                    let (_, _, options): (String, String, HashMap<String, OwnedVariant>) =
                         call.args();
                     let token: String =
                         meridian_loop::bus::get(&options, "handle_token").expect("handle_token");
@@ -338,13 +338,13 @@ fn with_chooser() -> (Settings, Service) {
 fn choose(portal: &Service, paths: &[&std::path::Path]) {
     use std::collections::HashMap;
 
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
 
     wait_until("the chooser asked", || {
         !portal.calls_to("OpenFile").is_empty()
     });
     let call = portal.calls_to("OpenFile").remove(0);
-    let (parent, title, options): (String, String, HashMap<String, OwnedValue>) = call.args();
+    let (parent, title, options): (String, String, HashMap<String, OwnedVariant>) = call.args();
     assert!(
         parent
             .strip_prefix("wayland:")
@@ -366,16 +366,14 @@ fn choose(portal: &Service, paths: &[&std::path::Path]) {
         .collect();
     let results = HashMap::from([("uris", value(uris))]);
     // To the caller alone, as the portal answers.
-    portal
-        .connection()
-        .emit_signal(
-            Some(sender.as_str()),
-            request.as_str(),
-            "org.freedesktop.portal.Request",
-            "Response",
-            &(0u32, results),
-        )
-        .expect("portal response emitted");
+    zbus::block_on(portal.connection().emit_signal(
+        Some(sender.as_str()),
+        request.as_str(),
+        "org.freedesktop.portal.Request",
+        "Response",
+        &(0u32, results),
+    ))
+    .expect("portal response emitted");
 }
 
 #[test]

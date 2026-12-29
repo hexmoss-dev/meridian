@@ -195,16 +195,20 @@ fn login_wallpaper() -> Wallpaper {
 
 fn system_keyboard_layout() -> Option<KeyboardLayout> {
     let read = || -> zbus::Result<_> {
-        let properties: meridian_loop::bus::Properties = zbus::blocking::Connection::system()?
-            .call_method(
-                Some("org.freedesktop.locale1"),
-                "/org/freedesktop/locale1",
-                Some(meridian_loop::bus::PROPERTIES),
-                "GetAll",
-                &("org.freedesktop.locale1",),
-            )?
-            .body()
-            .deserialize()?;
+        let properties: meridian_loop::bus::Properties = zbus::block_on(async {
+            zbus::Connection::system()
+                .await?
+                .call_method(
+                    Some("org.freedesktop.locale1"),
+                    "/org/freedesktop/locale1",
+                    Some(meridian_loop::bus::PROPERTIES),
+                    "GetAll",
+                    &("org.freedesktop.locale1",),
+                )
+                .await
+        })?
+        .body()
+        .deserialize()?;
         let property =
             |name| meridian_loop::bus::get::<String>(&properties, name).unwrap_or_default();
         Ok(KeyboardLayout::from_system(

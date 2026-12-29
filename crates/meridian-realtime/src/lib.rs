@@ -468,8 +468,12 @@ fn ask(threads: &[i32], priority: u32, bus: Option<Arc<str>>, generation: u64) {
             if GENERATION.load(Ordering::Acquire) != generation || should_skip_ask(generation) {
                 return;
             }
-            let mut answer = system_bus(bus.as_deref())
-                .map_or(Answer::Absent, |bus| ask_rtkit(&bus, &raw_tids, priority));
+            let mut answer = zbus::block_on(async {
+                let Some(bus) = system_bus(bus.as_deref()).await else {
+                    return Answer::Absent;
+                };
+                ask_rtkit(&bus, &raw_tids, priority).await
+            });
             if should_try_direct(answer, capabilities::has_sys_nice()) {
                 answer = ask_direct(&raw_tids, priority);
             }
@@ -512,9 +516,8 @@ fn ask_direct(threads: &[i32], priority: u32) -> Answer {
     Answer::Granted
 }
 
-fn ask_rtkit(bus: &zbus::blocking::Connection, threads: &[i32], wanted_priority: u32) -> Answer {
-    let rtkit = match zbus::blocking::Proxy::new(bus, RTKIT, "/org/freedesktop/RealtimeKit1", RTKIT)
-    {
+async fn ask_rtkit(bus: &zbus::Connection, threads: &[i32], wanted_priority: u32) -> Answer {
+    let rtkit = match zbus::Proxy::new(bus, RTKIT, "/org/freedesktop/RealtimeKit1", RTKIT).await {
         Ok(rtkit) => rtkit,
         Err(error) => {
             warn!("the loop is not realtime: {error}");
@@ -522,9 +525,9 @@ fn ask_rtkit(bus: &zbus::blocking::Connection, threads: &[i32], wanted_priority:
         }
     };
     let (hard, nice, priority) = limits(
-        rtkit.get_property("RTTimeUSecMax").ok(),
-        rtkit.get_property("MinNiceLevel").ok(),
-        rtkit.get_property("MaxRealtimePriority").ok(),
+        rtkit.get_property("RTTimeUSecMax").await.ok(),
+        rtkit.get_property("MinNiceLevel").await.ok(),
+        rtkit.get_property("MaxRealtimePriority").await.ok(),
         wanted_priority,
     );
     if hard < HARD_LIMIT.load(Ordering::Relaxed)
@@ -536,7 +539,8 @@ fn ask_rtkit(bus: &zbus::blocking::Connection, threads: &[i32], wanted_priority:
     let Some((&looping, others)) = threads.split_first() else {
         return Answer::Absent;
     };
-    if let Err((answer, error)) = promote_rtkit_thread(&rtkit, looping, nice, priority, true) {
+    if let Err((answer, error)) = promote_rtkit_thread(&rtkit, looping, nice, priority, true).await
+    {
         warn!("the loop is not realtime: {error}");
         return answer;
     }
@@ -545,7 +549,7 @@ fn ask_rtkit(bus: &zbus::blocking::Connection, threads: &[i32], wanted_priority:
         if thread_state(tid) == ThreadState::Gone {
             continue;
         }
-        match promote_rtkit_thread(&rtkit, tid, nice, priority, false) {
+        match promote_rtkit_thread(&rtkit, tid, nice, priority, false).await {
             Ok(()) => promoted += 1,
             Err(_) if thread_state(tid) == ThreadState::Gone => {}
             Err((answer, error)) => {
@@ -558,32 +562,37 @@ fn ask_rtkit(bus: &zbus::blocking::Connection, threads: &[i32], wanted_priority:
     Answer::Granted
 }
 
-fn promote_rtkit_thread(
-    rtkit: &zbus::blocking::Proxy<'_>,
+async fn promote_rtkit_thread(
+    rtkit: &zbus::Proxy<'_>,
     tid: i32,
     nice: i32,
     priority: u32,
     is_loop: bool,
 ) -> Result<(), (Answer, zbus::Error)> {
     let raw = u64::from(tid.unsigned_abs());
-    if let Err(error) = rtkit.call::<_, _, ()>("MakeThreadHighPriority", &(raw, nice)) {
+    if let Err(error) = rtkit
+        .call::<_, _, ()>("MakeThreadHighPriority", &(raw, nice))
+        .await
+    {
         if is_loop {
             warn!("the loop runs at normal priority out of realtime: {error}");
         } else {
             debug!("thread {tid} runs at normal priority out of realtime: {error}");
         }
     }
-    if let Err(error) = rtkit.call::<_, _, ()>("MakeThreadRealtime", &(raw, priority)) {
+    if let Err(error) = rtkit
+        .call::<_, _, ()>("MakeThreadRealtime", &(raw, priority))
+        .await
+    {
         return Err((refusal(&error), error));
     }
     Ok(())
 }
 
-fn system_bus(address: Option<&str>) -> Option<zbus::blocking::Connection> {
+async fn system_bus(address: Option<&str>) -> Option<zbus::Connection> {
     let connected = match address {
-        Some(address) => zbus::blocking::connection::Builder::address(address)
-            .and_then(zbus::blocking::connection::Builder::build),
-        None => zbus::blocking::Connection::system(),
+        Some(address) => zbus::connection::Builder::address(address).build().await,
+        None => zbus::Connection::system().await,
     };
     connected
         .inspect_err(|error| warn!("the loop is not realtime: no system bus: {error}"))
@@ -591,12 +600,17 @@ fn system_bus(address: Option<&str>) -> Option<zbus::blocking::Connection> {
 }
 
 fn refusal(error: &zbus::Error) -> Answer {
-    let absent = matches!(
-        error,
-        zbus::Error::MethodError(name, ..)
-            if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+    let absent = match error {
+        zbus::Error::FDO(fdo) => matches!(
+            fdo.as_ref(),
+            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+        ),
+        zbus::Error::MethodError(name, ..) => {
+            name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
                 || name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner"
-    );
+        }
+        _ => false,
+    };
     if absent {
         Answer::Absent
     } else {

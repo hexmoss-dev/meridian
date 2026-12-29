@@ -2,7 +2,7 @@ use std::{collections::HashMap, path::Path, process::Stdio};
 
 use meridian_testing::{Reply, Service, Session, value, wait_until};
 use meridian_toolkit::files::{self, Saving};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 const AS_SAVER: &str = "MERIDIAN_TOOLKIT_SAVER";
 
@@ -35,7 +35,7 @@ fn saver() {
 }
 
 fn request(call: &meridian_testing::Call) -> (String, String) {
-    let (_, _, options): (String, String, HashMap<String, OwnedValue>) = call.args();
+    let (_, _, options): (String, String, HashMap<String, OwnedVariant>) = call.args();
     let token = String::try_from(
         options
             .get("handle_token")
@@ -63,29 +63,28 @@ fn portal(session: &Session) -> Service {
         .start(session.session_bus().address())
 }
 
-fn saved(response: u32, uris: &[&str]) -> (String, HashMap<String, OwnedValue>) {
+fn saved(response: u32, uris: &[&str]) -> (String, HashMap<String, OwnedVariant>) {
     saved_after(response, uris, None)
 }
 
 fn answer(from: &Service, (sender, path): &(String, String), response: u32, uris: &[&str]) {
     let uris: Vec<String> = uris.iter().map(|uri| (*uri).to_owned()).collect();
-    let results: HashMap<&str, OwnedValue> = HashMap::from([("uris", value(uris))]);
-    from.connection()
-        .emit_signal(
-            Some(sender.as_str()),
-            path.as_str(),
-            "org.freedesktop.portal.Request",
-            "Response",
-            &(response, results),
-        )
-        .expect("the answer sent");
+    let results: HashMap<&str, OwnedVariant> = HashMap::from([("uris", value(uris))]);
+    zbus::block_on(from.connection().emit_signal(
+        Some(sender.as_str()),
+        path.as_str(),
+        "org.freedesktop.portal.Request",
+        "Response",
+        &(response, results),
+    ))
+    .expect("the answer sent");
 }
 
 fn saved_after(
     response: u32,
     uris: &[&str],
     pretender: Option<&str>,
-) -> (String, HashMap<String, OwnedValue>) {
+) -> (String, HashMap<String, OwnedVariant>) {
     let session = Session::start();
     let portal = portal(&session);
     let saver = session
@@ -105,7 +104,7 @@ fn saved_after(
         !portal.calls_to("SaveFile").is_empty()
     });
     let call = portal.calls_to("SaveFile").remove(0);
-    let (_, title, options): (String, String, HashMap<String, OwnedValue>) = call.args();
+    let (_, title, options): (String, String, HashMap<String, OwnedVariant>) = call.args();
     assert_eq!(title, "Save Log");
     let request = request(&call);
     if let Some(name) = pretender {

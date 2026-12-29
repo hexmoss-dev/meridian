@@ -17,10 +17,7 @@ use std::{
 use futures_util::StreamExt;
 use meridian_desktop::DesktopEntry;
 use meridian_loop::bus::{self, Properties};
-use zbus::{
-    Connection, MatchRule, MessageStream,
-    zvariant::{ObjectPath, OwnedValue, Value},
-};
+use zbus::{Connection, MatchRule, MessageStream, ObjectPath, OwnedVariant, Variant};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -514,7 +511,7 @@ impl Players {
             &(PLAYER, "Position"),
         );
         let reply = meridian_loop::within(DBUS_CALL_TIMEOUT, call).await?.ok()?;
-        let (position,): (OwnedValue,) = reply.body().deserialize().ok()?;
+        let (position,): (OwnedVariant,) = reply.body().deserialize().ok()?;
         i64::try_from(position).ok().map(|pos| pos.max(0))
     }
 
@@ -566,7 +563,7 @@ impl Players {
         self.ask(
             bus::PROPERTIES,
             "Set",
-            (PLAYER, "Shuffle", Value::from(shuffle)),
+            (PLAYER, "Shuffle", Variant::from(shuffle)),
         );
     }
 
@@ -582,7 +579,7 @@ impl Players {
         self.ask(
             bus::PROPERTIES,
             "Set",
-            (PLAYER, "LoopStatus", Value::from(repeat.to_owned())),
+            (PLAYER, "LoopStatus", Variant::from(repeat.to_owned())),
         );
     }
 
@@ -652,7 +649,7 @@ impl Players {
 
     fn ask<B>(&self, interface: &'static str, method: &str, body: B)
     where
-        B: serde::Serialize + zbus::zvariant::DynamicType + 'static,
+        B: serde::Serialize + zbus::DynamicType + 'static,
     {
         let name = {
             let players = self.players.borrow();
@@ -665,7 +662,7 @@ impl Players {
 
     fn ask_on<B>(&self, name: &str, interface: &'static str, method: &str, body: B)
     where
-        B: serde::Serialize + zbus::zvariant::DynamicType + 'static,
+        B: serde::Serialize + zbus::DynamicType + 'static,
     {
         let Some(bus) = self.bus.get().cloned() else {
             return;
@@ -740,11 +737,11 @@ impl Players {
         let rule = MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .sender(DBUS)
-            .and_then(|rule| rule.path("/org/freedesktop/DBus"))
-            .and_then(|rule| rule.interface(DBUS))
-            .and_then(|rule| rule.member("NameOwnerChanged"))
-            .and_then(|rule| rule.arg0ns(PREFIX))
-            .map(zbus::match_rule::Builder::build);
+            .path("/org/freedesktop/DBus")
+            .interface(DBUS)
+            .member("NameOwnerChanged")
+            .arg0ns(PREFIX)
+            .build();
         let owners = match rule {
             Ok(rule) => MessageStream::for_match_rule(rule, &bus, None).await,
             Err(error) => Err(error),

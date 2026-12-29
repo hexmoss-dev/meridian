@@ -17,7 +17,7 @@ use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
     process::{Pid, PidfdFlags, pidfd_open},
 };
-use zbus::zvariant::Value;
+use zbus::{DynamicType, Variant};
 
 use crate::{Action, DesktopEntry, Target, defaults::Associations, mime::Database, terminal};
 
@@ -117,7 +117,7 @@ pub async fn launch_action(
         && let Some(bus) = launch.bus
     {
         let data = platform_data(launch.token.as_deref());
-        let body = (action.id.as_str(), Vec::<Value<'_>>::new(), data);
+        let body = (action.id.as_str(), Vec::<Variant<'_>>::new(), data);
         return call(bus, app, "ActivateAction", &body)
             .await
             .map(|()| Vec::new());
@@ -131,12 +131,12 @@ pub async fn launch_action(
         .collect()
 }
 
-fn platform_data(token: Option<&str>) -> HashMap<&'static str, Value<'_>> {
+fn platform_data(token: Option<&str>) -> HashMap<&'static str, Variant<'_>> {
     token
         .map(|token| {
             HashMap::from([
-                ("activation-token", Value::from(token)),
-                ("desktop-startup-id", Value::from(token)),
+                ("activation-token", Variant::from(token)),
+                ("desktop-startup-id", Variant::from(token)),
             ])
         })
         .unwrap_or_default()
@@ -149,7 +149,7 @@ async fn call<B>(
     body: &B,
 ) -> Result<(), Error>
 where
-    B: serde::Serialize + zbus::zvariant::DynamicType,
+    B: serde::Serialize + DynamicType,
 {
     let name = app.app_id();
     bus.call_method(

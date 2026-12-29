@@ -3,21 +3,24 @@ use std::{
     collections::{HashMap, VecDeque},
     pin::{Pin, pin},
     rc::{Rc, Weak},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     task::{Context, Poll, Waker},
 };
 
-use futures_util::{Stream, StreamExt};
+use futures_util::{
+    FutureExt, Stream, StreamExt,
+    future::{AbortHandle, Either, abortable},
+    stream::FuturesUnordered,
+};
 use zbus::{
-    Connection,
+    Connection, DynamicType, MessageStream, Variant,
     fdo::{self, DBusProxy},
     message::{self, Message},
     proxy::CacheProperties,
-    zvariant::{DynamicType, Value},
 };
 
 use super::{Refusal, Return, body};
-use crate::{Task, spawn};
+use crate::Task;
 
 type Job<S> = Box<dyn FnOnce(&Rc<S>) + Send>;
 
@@ -29,7 +32,7 @@ impl<S: 'static> Calls<S> {
     /// lives.
     pub fn serve(shared: Weak<S>) -> Self {
         let (sender, jobs) = async_channel::unbounded::<Job<S>>();
-        spawn(async move {
+        crate::spawn(async move {
             while let Ok(job) = jobs.recv().await {
                 let Some(shared) = shared.upgrade() else {
                     return;
@@ -94,7 +97,7 @@ impl Outbox {
     /// Sends on the loop of this thread.
     pub fn new(connection: &Connection) -> Self {
         let (outbox, sending) = Self::sending(connection);
-        spawn(sending);
+        crate::spawn(sending);
         outbox
     }
 
@@ -143,14 +146,11 @@ impl Outbox {
     ) where
         B: serde::Serialize + DynamicType,
     {
-        let message = Message::signal(path, interface, member).and_then(|builder| {
-            match destination {
-                Some(destination) => builder.destination(destination)?,
-                None => builder,
-            }
-            .build(body)
-        });
-        match message {
+        let mut builder = Message::signal(path, interface, member);
+        if let Some(destination) = destination {
+            builder = builder.destination(destination);
+        }
+        match builder.build(body) {
             Ok(message) => self.send(message),
             Err(error) => tracing::warn!("could not make {interface}.{member}: {error}"),
         }
@@ -161,7 +161,7 @@ impl Outbox {
         &self,
         path: &str,
         interface: &str,
-        changed: &HashMap<&str, Value<'_>>,
+        changed: &HashMap<&str, Variant<'_>>,
     ) {
         if changed.is_empty() {
             return;
@@ -181,15 +181,13 @@ impl Outbox {
         if header
             .primary()
             .flags()
-            .contains(message::Flags::NoReplyExpected)
+            .contains(message::Flags::NO_REPLY_EXPECTED)
         {
             return;
         }
         let reply = match answer {
-            Ok(reply) => Message::method_return(&header).and_then(|builder| (reply.0)(builder)),
-            Err((name, why)) => {
-                Message::error(&header, name).and_then(|builder| builder.build(&(why,)))
-            }
+            Ok(reply) => (reply.0)(Message::method_return(&header)),
+            Err((name, why)) => Message::error(&header, name).build(&(why,)),
         };
         match reply {
             Ok(reply) => self.send(reply),
@@ -224,6 +222,75 @@ async fn until_gone(connection: &Connection, name: &str) -> zbus::Result<()> {
     Ok(())
 }
 
+type BackgroundJob = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// A task running on the shared background D-Bus worker thread, canceled on
+/// drop unless detached.
+#[must_use = "dropped, the task is canceled"]
+pub struct BackgroundTask(Option<AbortHandle>);
+
+impl BackgroundTask {
+    /// Lets the task run to completion after this handle is dropped.
+    pub fn detach(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for BackgroundTask {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+fn background_sender() -> &'static async_channel::Sender<BackgroundJob> {
+    static SENDER: OnceLock<async_channel::Sender<BackgroundJob>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (tx, rx) = async_channel::unbounded::<BackgroundJob>();
+        std::thread::Builder::new()
+            .name("meridian-bus".to_owned())
+            .spawn(move || {
+                async_io::block_on(drive_background_tasks(rx));
+            })
+            .expect("spawn meridian-bus thread");
+        tx
+    })
+}
+
+async fn drive_background_tasks(rx: async_channel::Receiver<BackgroundJob>) {
+    let mut tasks = FuturesUnordered::<BackgroundJob>::new();
+    loop {
+        if tasks.is_empty() {
+            let Ok(job) = rx.recv().await else {
+                break;
+            };
+            tasks.push(job);
+            continue;
+        }
+        match futures_util::future::select(pin!(rx.recv()), tasks.next()).await {
+            Either::Left((Ok(job), _)) => tasks.push(job),
+            Either::Left((Err(_), _)) => break,
+            Either::Right(_) => {}
+        }
+    }
+}
+
+/// Runs `future` on the shared background D-Bus worker thread so signal drains
+/// and fire-and-forget bus tasks make progress even outside a [`crate::Loop`].
+pub fn spawn(future: impl Future<Output = ()> + Send + 'static) -> BackgroundTask {
+    let (future, handle) = abortable(future);
+    let _ = background_sender().send_blocking(Box::pin(async move {
+        if let Err(payload) = std::panic::AssertUnwindSafe(future).catch_unwind().await {
+            tracing::error!(
+                "bus background task panicked: {}",
+                crate::panic_message(payload.as_ref())
+            );
+        }
+    }));
+    BackgroundTask(Some(handle))
+}
+
 /// Messages held per continuously drained D-Bus stream before older unread
 /// items are dropped and an overflow sequence is reported.
 pub(super) const MAX_QUEUED_SIGNALS: usize = 256;
@@ -243,7 +310,7 @@ struct QueueState<T> {
 
 pub(super) struct DrainedStream<T> {
     shared: Arc<Mutex<QueueState<T>>>,
-    _task: zbus::Task<()>,
+    _task: BackgroundTask,
 }
 
 impl<T> Stream for DrainedStream<T> {
@@ -275,12 +342,7 @@ fn push_bounded(state: &mut QueueState<Message>, message: Message) {
     state.items.push_back(message);
 }
 
-pub(super) fn drain_messages<S>(
-    bus: &Connection,
-    name: &'static str,
-    initial: Vec<Message>,
-    stream: S,
-) -> DrainedStream<Message>
+pub(super) fn drain_messages<S>(initial: Vec<Message>, stream: S) -> DrainedStream<Message>
 where
     S: Stream<Item = Message> + Send + 'static,
 {
@@ -295,24 +357,21 @@ where
     }
     let shared = Arc::new(Mutex::new(state));
     let sink = Arc::clone(&shared);
-    let task = bus.executor().spawn(
-        async move {
-            let mut stream = pin!(stream);
-            while let Some(message) = stream.next().await {
-                let mut state = sink.lock().unwrap_or_else(PoisonError::into_inner);
-                push_bounded(&mut state, message);
-                if let Some(waker) = state.waker.take() {
-                    waker.wake();
-                }
-            }
+    let task = spawn(async move {
+        let mut stream = pin!(stream);
+        while let Some(message) = stream.next().await {
             let mut state = sink.lock().unwrap_or_else(PoisonError::into_inner);
-            state.closed = true;
+            push_bounded(&mut state, message);
             if let Some(waker) = state.waker.take() {
                 waker.wake();
             }
-        },
-        name,
-    );
+        }
+        let mut state = sink.lock().unwrap_or_else(PoisonError::into_inner);
+        state.closed = true;
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    });
     DrainedStream {
         shared,
         _task: task,
@@ -330,7 +389,7 @@ struct OwnerState {
 
 struct OwnerStream {
     shared: Arc<Mutex<OwnerState>>,
-    _task: zbus::Task<()>,
+    _task: BackgroundTask,
 }
 
 impl Stream for OwnerStream {
@@ -355,7 +414,7 @@ impl Stream for OwnerStream {
     }
 }
 
-fn drain_owners<S>(bus: &Connection, name: &'static str, stream: S) -> OwnerStream
+fn drain_owners<S>(stream: S) -> OwnerStream
 where
     S: Stream<Item = OwnerChange> + Send + 'static,
 {
@@ -366,27 +425,24 @@ where
         waker: None,
     }));
     let sink = Arc::clone(&shared);
-    let task = bus.executor().spawn(
-        async move {
-            let mut stream = pin!(stream);
-            while let Some((seq, owner)) = stream.next().await {
-                let mut state = sink.lock().unwrap_or_else(PoisonError::into_inner);
-                if owner.is_none() {
-                    state.lost = Some(seq);
-                }
-                state.latest = Some((seq, owner));
-                if let Some(waker) = state.waker.take() {
-                    waker.wake();
-                }
-            }
+    let task = spawn(async move {
+        let mut stream = pin!(stream);
+        while let Some((seq, owner)) = stream.next().await {
             let mut state = sink.lock().unwrap_or_else(PoisonError::into_inner);
-            state.closed = true;
+            if owner.is_none() {
+                state.lost = Some(seq);
+            }
+            state.latest = Some((seq, owner));
             if let Some(waker) = state.waker.take() {
                 waker.wake();
             }
-        },
-        name,
-    );
+        }
+        let mut state = sink.lock().unwrap_or_else(PoisonError::into_inner);
+        state.closed = true;
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    });
     OwnerStream {
         shared,
         _task: task,
@@ -514,6 +570,42 @@ pub async fn owners(
     Ok(owners_sequenced(bus, name).await?.map(|(_, owner)| owner))
 }
 
+/// Sends `GetNameOwner` for `name` and returns the raw reply message (whether
+/// `MethodReturn` or `Error`) alongside the unique owner name if any, keeping
+/// `recv_position()` even when `zbus` would parse `NameHasNoOwner` into `Error::FDO`.
+pub(super) async fn raw_name_owner_reply(
+    bus: &Connection,
+    name: &str,
+) -> zbus::Result<(Message, Option<String>)> {
+    let mut builder = Message::method_call("/org/freedesktop/DBus", "GetNameOwner")
+        .destination("org.freedesktop.DBus")
+        .interface("org.freedesktop.DBus");
+    if let Some(sender) = bus.unique_name() {
+        builder = builder.sender(sender);
+    }
+    let call = builder.build(&(name,))?;
+    let serial = call.primary_header().serial_num();
+    let mut replies = MessageStream::from(bus);
+    bus.send(&call).await?;
+    while let Some(incoming) = replies.next().await {
+        let message = incoming?;
+        if matches!(
+            message.message_type(),
+            message::Type::MethodReturn | message::Type::Error
+        ) && message.header().reply_serial() == Some(serial)
+        {
+            let owner = (message.message_type() == message::Type::MethodReturn)
+                .then(|| body::<String>(&message))
+                .flatten();
+            return Ok((message, owner));
+        }
+    }
+    Err(zbus::Error::InputOutput(Arc::new(std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "D-Bus connection closed waiting for GetNameOwner",
+    ))))
+}
+
 async fn owners_sequenced(
     bus: &Connection,
     name: &str,
@@ -534,23 +626,15 @@ async fn owners_sequenced(
                 .map(|args| (seq, args.new_owner().as_ref().map(ToString::to_string)));
             std::future::ready(next)
         });
-    let changes = drain_owners(bus, "bus-owners", raw);
-    let asked = (name,);
-    let answer = bus
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "GetNameOwner",
-            &asked,
-        )
-        .await;
-    cut.answered(&answer);
-    let init_seq = match &answer {
-        Ok(reply) | Err(zbus::Error::MethodError(_, _, reply)) => Some(reply.recv_position()),
-        Err(_) => None,
+    let changes = drain_owners(raw);
+    let (init_seq, now) = match raw_name_owner_reply(bus, name).await {
+        Ok((reply, owner)) => {
+            let seq = reply.recv_position();
+            cut.advance(seq);
+            (Some(seq), owner)
+        }
+        Err(_) => (None, None),
     };
-    let now = answer.ok().and_then(|reply| body::<String>(&reply));
     let changes = changes.filter_map(move |(seq, owner)| {
         let keep = cut.passes_sequence(seq);
         std::future::ready(keep.then_some((Some(seq), owner)))

@@ -23,7 +23,7 @@ use meridian_toolkit::{
     Context, Display, WidgetInput, WidgetLayout, WidgetLook, empty,
     surface::{Anchor, Component, Layer, LayerOptions, Running, Surface, layer},
 };
-use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedFd, OwnedObjectPath, OwnedVariant, Variant};
 
 const SHELL: &str = env!("CARGO_BIN_EXE_meridian-shell");
 const ALPHA: &str = "org.example.Alpha";
@@ -199,18 +199,16 @@ impl Panel {
         self.activate_with(action, Vec::new());
     }
 
-    fn activate_with(&self, action: &str, parameters: Vec<OwnedValue>) {
-        self.session
-            .session_bus()
-            .connect()
-            .call_method(
-                Some("org.hexmoss.meridian.Shell"),
-                "/org/hexmoss/meridian/Shell",
-                Some("org.gtk.Actions"),
-                "Activate",
-                &(action, parameters, HashMap::<String, OwnedValue>::new()),
-            )
-            .expect("the action run");
+    fn activate_with(&self, action: &str, parameters: Vec<OwnedVariant>) {
+        let connection = self.session.session_bus().connect();
+        zbus::block_on(connection.call_method(
+            Some("org.hexmoss.meridian.Shell"),
+            "/org/hexmoss/meridian/Shell",
+            Some("org.gtk.Actions"),
+            "Activate",
+            &(action, parameters, HashMap::<String, OwnedVariant>::new()),
+        ))
+        .expect("the action run");
     }
 
     fn open(&self, app_id: &str, count: usize) -> (Vec<Window>, Vec<WindowId>) {
@@ -393,7 +391,7 @@ fn tray_app(panel: &Panel, labels: &[&str]) -> Service {
     tray_app_calling_it(panel, TRAY_APP, TRAY_ID, labels)
 }
 
-type MenuEntry = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+type MenuEntry = (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>);
 
 fn tray_app_calling_it(panel: &Panel, name: &str, id: &str, labels: &[&str]) -> Service {
     let entries: Vec<_> = (1..)
@@ -416,11 +414,11 @@ fn menu_entry(id: i32, label: Option<&str>, children: Vec<MenuEntry>) -> MenuEnt
     let children = children
         .into_iter()
         .map(|(child_id, child_props, child_items)| {
-            let props: HashMap<String, Value<'static>> = child_props
+            let props: HashMap<String, Variant<'static>> = child_props
                 .into_iter()
-                .map(|(key, prop)| (key, Value::from(prop)))
+                .map(|(key, prop)| (key, Variant::from(prop)))
                 .collect();
-            let items: Vec<Value<'static>> = child_items.into_iter().map(Value::from).collect();
+            let items: Vec<Variant<'static>> = child_items.into_iter().map(Variant::from).collect();
             value((child_id, props, items))
         })
         .collect();
@@ -471,15 +469,14 @@ fn tray_app_with_menu(panel: &Panel, name: &str, id: &str, entries: Vec<MenuEntr
     wait_until("the tray on the bus", || {
         bus.has_owner(&connection, WATCHER)
     });
-    connection
-        .call_method(
-            Some(WATCHER),
-            "/StatusNotifierWatcher",
-            Some(WATCHER),
-            "RegisterStatusNotifierItem",
-            &(name,),
-        )
-        .expect("the icon registered");
+    zbus::block_on(connection.call_method(
+        Some(WATCHER),
+        "/StatusNotifierWatcher",
+        Some(WATCHER),
+        "RegisterStatusNotifierItem",
+        &(name,),
+    ))
+    .expect("the icon registered");
     app
 }
 
@@ -2426,7 +2423,7 @@ fn tray_icons_show_in_the_bar_with_their_menus_on_a_card() {
     compositor.click(panel.card_middle(lines[0]), lines[0]);
     wait_until("the app to hear Open chosen", || {
         app.calls_to("Event").iter().any(|call| {
-            call.try_args::<(i32, String, OwnedValue, u32)>()
+            call.try_args::<(i32, String, OwnedVariant, u32)>()
                 .is_ok_and(|(id, event, _, _)| id == 1 && event == "clicked")
         })
     });
@@ -2726,7 +2723,7 @@ fn a_tray_menu_opens_its_submenus() {
     compositor.click(panel.card_middle(lines[1]), lines[1]);
     wait_until("the app to hear Deeper chosen", || {
         app.calls_to("Event").iter().any(|call| {
-            call.try_args::<(i32, String, OwnedValue, u32)>()
+            call.try_args::<(i32, String, OwnedVariant, u32)>()
                 .is_ok_and(|(id, event, _, _)| id == 3 && event == "clicked")
         })
     });
@@ -2760,15 +2757,14 @@ fn tray_icons_come_back_with_the_shell_started_again() {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
-    app.connection()
-        .call_method(
-            Some(WATCHER),
-            "/StatusNotifierWatcher",
-            Some(WATCHER),
-            "RegisterStatusNotifierItem",
-            &(TRAY_APP,),
-        )
-        .expect("the icon registered again");
+    zbus::block_on(app.connection().call_method(
+        Some(WATCHER),
+        "/StatusNotifierWatcher",
+        Some(WATCHER),
+        "RegisterStatusNotifierItem",
+        &(TRAY_APP,),
+    ))
+    .expect("the icon registered again");
     wait_until("the icon back in the bar", || {
         panel.red_icon(bar.clone()).is_some()
     });
@@ -2784,16 +2780,15 @@ fn a_tray_icon_goes_with_its_app() {
     });
     let connection = panel.session.session_bus().connect();
     let listed = || {
-        let reply = connection
-            .call_method(
-                Some(WATCHER),
-                "/StatusNotifierWatcher",
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(WATCHER, "RegisteredStatusNotifierItems"),
-            )
-            .expect("the watcher's icons");
-        let items: OwnedValue = reply.body().deserialize().expect("property");
+        let reply = zbus::block_on(connection.call_method(
+            Some(WATCHER),
+            "/StatusNotifierWatcher",
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(WATCHER, "RegisteredStatusNotifierItems"),
+        ))
+        .expect("the watcher's icons");
+        let items: OwnedVariant = reply.body().deserialize().expect("property");
         Vec::<String>::try_from(items).expect("a list of icons")
     };
     assert_eq!(listed().len(), 1, "{:?}", listed());
@@ -5226,7 +5221,7 @@ fn between_tracks(player: &meridian_testing::Service) {
         "org.mpris.MediaPlayer2.Player",
     );
     properties.set("PlaybackStatus", value("Stopped"));
-    properties.set("Metadata", value(HashMap::<String, Value<'_>>::new()));
+    properties.set("Metadata", value(HashMap::<String, Variant<'_>>::new()));
 }
 
 #[test]
@@ -5626,15 +5621,14 @@ fn sandboxed_tray_items_cannot_load_host_icon_paths_or_theme_folders() {
             |_, _| Ok(Reply::empty()),
         )
         .start(bus.address());
-    connection
-        .call_method(
-            Some(WATCHER),
-            "/StatusNotifierWatcher",
-            Some(WATCHER),
-            "RegisterStatusNotifierItem",
-            &("org.example.HostTray",),
-        )
-        .expect("host tray item registered");
+    zbus::block_on(connection.call_method(
+        Some(WATCHER),
+        "/StatusNotifierWatcher",
+        Some(WATCHER),
+        "RegisterStatusNotifierItem",
+        &("org.example.HostTray",),
+    ))
+    .expect("host tray item registered");
     wait_until("unsandboxed host icon path shown", || {
         panel.red_icon(bar.clone()).is_some()
     });

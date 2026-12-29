@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use super::super::*;
 use super::sample_volume;

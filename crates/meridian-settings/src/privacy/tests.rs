@@ -68,7 +68,6 @@ fn forget_emits_toast_when_permission_store_call_fails() {
     let mut app = AppDriver::new(move |sender| {
         meridian_loop::spawn(async move {
             let connection = zbus::connection::Builder::address(address.as_str())
-                .expect("address")
                 .build()
                 .await
                 .expect("connected");
@@ -349,7 +348,7 @@ fn start_partial_store(address: &str) -> meridian_testing::Service {
 
 fn start_partial_secrets(address: &str) -> meridian_testing::Service {
     use meridian_testing::{Service, value};
-    use zbus::zvariant::OwnedObjectPath;
+    use zbus::OwnedObjectPath;
 
     let login = "/org/freedesktop/secrets/collection/login";
     Service::builder(SECRETS_SERVICE)
@@ -372,13 +371,8 @@ fn start_partial_secrets(address: &str) -> meridian_testing::Service {
 fn preload_partial_privacy(address: &str) -> (AppDriver<PrivacyHarness>, Initial) {
     use std::cell::RefCell;
 
-    let client = zbus::block_on(async {
-        zbus::connection::Builder::address(address)
-            .expect("client address")
-            .build()
-            .await
-            .expect("client connection")
-    });
+    let client = zbus::block_on(zbus::connection::Builder::address(address).build())
+        .expect("client connection");
     let preloaded: Rc<RefCell<Option<Initial>>> = Rc::default();
     let slot = Rc::clone(&preloaded);
     let mut app = AppDriver::new(move |sender| {

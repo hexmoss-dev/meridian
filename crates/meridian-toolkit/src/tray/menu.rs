@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{OwnedVariant, Variant};
 
 /// Maximum menu items encoded into a single `GetLayout` response (matches the
 /// shell's tray menu bound).
@@ -13,7 +13,7 @@ const MAX_MENU_DEPTH: usize = 8;
 /// menu keys cannot grow the ID table without bound.
 const MAX_KNOWN_IDS: usize = MAX_MENU_ITEMS * 4;
 
-pub(super) type WireMenuNode = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+pub(super) type WireMenuNode = (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>);
 
 /// Check or radio state on a [`TrayMenuItem`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +136,7 @@ impl TrayMenuItem {
 
 pub(super) struct CompiledNode {
     id: i32,
-    props: HashMap<String, OwnedValue>,
+    props: HashMap<String, OwnedVariant>,
     children: Vec<CompiledNode>,
 }
 
@@ -188,7 +188,7 @@ impl CompiledMenu {
         let children = compile_items(items, ids, &mut actions, &mut remaining, 0, true);
         ids.prune(&actions);
         let mut root_props = HashMap::new();
-        if let Ok(val) = OwnedValue::try_from(Value::from("submenu")) {
+        if let Ok(val) = OwnedVariant::try_from(Variant::from("submenu")) {
             root_props.insert("children-display".to_owned(), val);
         }
         Self {
@@ -225,7 +225,7 @@ impl CompiledMenu {
         &self,
         ids: &[i32],
         filter: &[String],
-    ) -> Vec<(i32, HashMap<String, OwnedValue>)> {
+    ) -> Vec<(i32, HashMap<String, OwnedVariant>)> {
         let mut out = Vec::new();
         for &id in ids.iter().take(MAX_MENU_ITEMS) {
             if let Some(node) = self.find(id) {
@@ -235,7 +235,7 @@ impl CompiledMenu {
         out
     }
 
-    pub(super) fn property(&self, id: i32, name: &str) -> Option<OwnedValue> {
+    pub(super) fn property(&self, id: i32, name: &str) -> Option<OwnedVariant> {
         self.find(id)?.props.get(name)?.try_clone().ok()
     }
 }
@@ -315,11 +315,11 @@ fn compile_items(
 }
 
 fn insert_prop<'a>(
-    props: &mut HashMap<String, OwnedValue>,
+    props: &mut HashMap<String, OwnedVariant>,
     key: &str,
-    value: impl Into<Value<'a>>,
+    value: impl Into<Variant<'a>>,
 ) {
-    if let Ok(owned) = OwnedValue::try_from(value.into()) {
+    if let Ok(owned) = OwnedVariant::try_from(value.into()) {
         props.insert(key.to_owned(), owned);
     }
 }
@@ -329,9 +329,9 @@ fn escape_mnemonic(label: &str) -> String {
 }
 
 fn filter_props(
-    props: &HashMap<String, OwnedValue>,
+    props: &HashMap<String, OwnedVariant>,
     filter: &[String],
-) -> HashMap<String, OwnedValue> {
+) -> HashMap<String, OwnedVariant> {
     props
         .iter()
         .filter(|(k, _)| filter.is_empty() || filter.iter().any(|wanted| wanted == *k))
@@ -348,7 +348,7 @@ fn encode_node(node: &CompiledNode, depth_left: usize, filter: &[String]) -> Wir
             .iter()
             .filter_map(|child| {
                 let encoded = encode_node(child, depth_left - 1, filter);
-                OwnedValue::try_from(Value::from(encoded)).ok()
+                OwnedVariant::try_from(Variant::from(encoded)).ok()
             })
             .collect()
     };

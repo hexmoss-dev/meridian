@@ -28,11 +28,8 @@ fn spawn_stream_display(
         let mut running = meridian_loop::Loop::new().expect("loop");
         meridian_loop::spawn(async move {
             let _bus = zbus::connection::Builder::address(address.as_str())
-                .expect("bus address")
                 .serve_at(PATH, shown)
-                .expect("serve_at")
                 .name(NAME)
-                .expect("well-known name")
                 .build()
                 .await
                 .expect("bus connection");
@@ -57,9 +54,14 @@ fn stream_display_rejects_non_finite_and_sandboxed_callers() {
     wait_until("StreamDisplay on bus", || {
         denied_bus.has_owner(&client, NAME)
     });
-    let error = client
-        .call_method(Some(NAME), PATH, Some(NAME), "SetBrightness", &(0.8_f64,))
-        .expect_err("sandboxed caller must be denied");
+    let error = zbus::block_on(client.call_method(
+        Some(NAME),
+        PATH,
+        Some(NAME),
+        "SetBrightness",
+        &(0.8_f64,),
+    ))
+    .expect_err("sandboxed caller must be denied");
     assert!(
         error.to_string().contains("AccessDenied"),
         "expected AccessDenied, got {error}"
@@ -80,9 +82,14 @@ fn stream_display_rejects_non_finite_and_sandboxed_callers() {
     });
 
     for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let error = client
-            .call_method(Some(NAME), PATH, Some(NAME), "SetBrightness", &(invalid,))
-            .expect_err("non-finite brightness must fail");
+        let error = zbus::block_on(client.call_method(
+            Some(NAME),
+            PATH,
+            Some(NAME),
+            "SetBrightness",
+            &(invalid,),
+        ))
+        .expect_err("non-finite brightness must fail");
         assert!(
             error.to_string().contains("InvalidArgs"),
             "expected InvalidArgs for {invalid}, got {error}"
@@ -90,8 +97,7 @@ fn stream_display_rejects_non_finite_and_sandboxed_callers() {
     }
     assert!(set_rx.try_recv().is_err());
 
-    client
-        .call_method(Some(NAME), PATH, Some(NAME), "SetBrightness", &(0.75_f64,))
+    zbus::block_on(client.call_method(Some(NAME), PATH, Some(NAME), "SetBrightness", &(0.75_f64,)))
         .expect("unsandboxed SetBrightness succeeds");
     let sent = set_rx
         .recv_timeout(Duration::from_secs(2))

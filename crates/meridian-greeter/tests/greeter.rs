@@ -19,7 +19,7 @@ use meridian_dm::protocol::{self, Reply, Request, Session as Desktop, User};
 use meridian_testing::{
     Client, Fake, Keys, Reply as BusReply, Service, Session, Switch, value, wait_until,
 };
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 const GREETER: &str = env!("CARGO_BIN_EXE_meridian-greeter");
 const PASSWORD: &str = "secret";

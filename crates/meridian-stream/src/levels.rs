@@ -14,10 +14,7 @@ use std::{
 
 use futures_util::{Stream, StreamExt};
 use meridian_loop::{Loop, Task};
-use zbus::{
-    Connection,
-    zvariant::{OwnedValue, Value},
-};
+use zbus::{Connection, OwnedVariant, Variant};
 
 use crate::{
     connect::ToPc,
@@ -142,7 +139,7 @@ struct Screen {
     was: Option<f64>,
 }
 
-type Properties = HashMap<String, OwnedValue>;
+type Properties = HashMap<String, OwnedVariant>;
 
 #[derive(Clone, Copy)]
 enum Set {
@@ -176,7 +173,7 @@ async fn call<B>(
     body: &B,
 ) -> zbus::Result<()>
 where
-    B: serde::Serialize + zbus::zvariant::DynamicType,
+    B: serde::Serialize + zbus::DynamicType,
 {
     bus.call_method(Some(DAEMON), path, Some(interface), method, body)
         .await
@@ -232,13 +229,13 @@ fn flag(properties: &Properties, name: &str) -> Option<bool> {
 
 fn text(properties: &Properties, name: &str) -> Option<String> {
     match &**properties.get(name)? {
-        Value::Str(text) => Some(text.to_string()),
+        Variant::Str(text) => Some(text.to_string()),
         _ => None,
     }
 }
 
 async fn follow(told: ToPc, asked: async_channel::Receiver<Asked>) -> zbus::Result<()> {
-    let bus = zbus::connection::Builder::session()?
+    let bus = zbus::connection::Builder::session()
         .method_timeout(BUS_TIMEOUT)
         .build()
         .await?;

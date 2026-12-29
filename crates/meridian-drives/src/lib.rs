@@ -6,7 +6,7 @@ mod ops;
 
 use std::path::{Path, PathBuf};
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 pub use self::{
     classify::{

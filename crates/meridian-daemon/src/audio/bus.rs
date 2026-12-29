@@ -4,7 +4,7 @@ use std::{
 };
 
 use meridian_loop::bus::Calls;
-use zbus::{Connection, fdo, message::Header, object_server::SignalEmitter, zvariant::Value};
+use zbus::{Connection, Variant, fdo, message::Header, object_server::SignalEmitter};
 
 use super::{AudioState, Set, Shared};
 use crate::{
@@ -58,7 +58,7 @@ impl Served {
 
     fn get<T>(&self, name: &str) -> fdo::Result<T>
     where
-        T: TryFrom<Value<'static>>,
+        T: TryFrom<Variant<'static>>,
         T::Error: Display,
     {
         let value = value_of(
@@ -424,7 +424,7 @@ impl PrivacyServed {
 
     fn get<T>(&self, name: &str) -> fdo::Result<T>
     where
-        T: TryFrom<Value<'static>>,
+        T: TryFrom<Variant<'static>>,
         T::Error: Display,
     {
         let watched = self.told.lock().unwrap_or_else(PoisonError::into_inner);
@@ -451,7 +451,7 @@ impl PrivacyServed {
     }
 }
 
-pub(super) fn value_of(state: &AudioState, name: &str) -> Value<'static> {
+pub(super) fn value_of(state: &AudioState, name: &str) -> Variant<'static> {
     let sound = &state.sound;
     let named = |devices: &[crate::mixer::Output]| {
         devices
@@ -486,7 +486,7 @@ pub(super) fn value_of(state: &AudioState, name: &str) -> Value<'static> {
     }
 }
 
-fn streams_value(streams: &[Stream]) -> Value<'static> {
+fn streams_value(streams: &[Stream]) -> Variant<'static> {
     streams
         .iter()
         .map(|stream| -> StreamValue {
@@ -504,7 +504,7 @@ fn streams_value(streams: &[Stream]) -> Value<'static> {
         .into()
 }
 
-pub(super) fn privacy_value_of(watched: &Watched, name: &str) -> Value<'static> {
+pub(super) fn privacy_value_of(watched: &Watched, name: &str) -> Variant<'static> {
     match name {
         "Recording" => watched.recording.clone().into(),
         "Filming" => watched.filming.into(),

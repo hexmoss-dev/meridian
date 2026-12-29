@@ -8,7 +8,7 @@ use std::{
 use meridian_loop::Loop;
 use meridian_mpris::{PlaybackStatus, Players};
 use meridian_testing::{Bus, Reply, Service, value};
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
@@ -229,28 +229,14 @@ fn start_hung_peer(
     let name = bus_name.to_owned();
     let handle = std::thread::spawn(move || {
         zbus::block_on(async move {
-            let conn = zbus::connection::Builder::address(address.as_str())
-                .expect("valid bus address")
-                .internal_executor(false)
-                .build()
+            let stream = zbus::connection::Builder::address(address.as_str())
+                .name(name.as_str())
+                .build_message_stream()
                 .await
                 .expect("hung connection built");
-            let executor = conn.executor();
-            let req = conn.request_name(name.as_str());
-            let tick = async {
-                loop {
-                    executor.tick().await;
-                }
-            };
-            match futures_util::future::select(std::pin::pin!(req), std::pin::pin!(tick)).await {
-                futures_util::future::Either::Left((result, _)) => {
-                    result.expect("hung name requested");
-                }
-                futures_util::future::Either::Right(_) => unreachable!(),
-            }
             let _ = ready_tx.send(());
             let _ = stop_rx.recv();
-            drop(conn);
+            drop(stream);
         });
     });
     ready_rx.recv().expect("hung peer registered");
@@ -849,8 +835,7 @@ fn single_owner_name_flood_and_noop_signals(running: &mut Loop, bus: &Bus, playe
     // One connection claiming 64 MPRIS names must not exhaust MAX_PLAYERS for other peers.
     let spammer = bus.connect();
     for i in 0..64 {
-        spammer
-            .request_name(format!("org.mpris.MediaPlayer2.spam{i}"))
+        zbus::block_on(spammer.request_name(format!("org.mpris.MediaPlayer2.spam{i}")))
             .expect("spam name requested");
     }
     idle(running);

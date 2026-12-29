@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::{OwnedObjectPath, Variant};
 
 use super::*;
 
@@ -75,7 +75,7 @@ fn with_services(services: &mut Vec<Service>) -> Settings {
             let bus = session.system_bus().address();
             let profiles = ["power-saver", "balanced", "performance"]
                 .iter()
-                .map(|profile| HashMap::from([("Profile", Value::from(*profile))]))
+                .map(|profile| HashMap::from([("Profile", Variant::from(*profile))]))
                 .collect::<Vec<_>>();
             services.push(
                 Service::builder(PROFILES)

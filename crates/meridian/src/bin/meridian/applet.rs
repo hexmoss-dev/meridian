@@ -154,33 +154,35 @@ fn restart(instance: &str) -> Result<ExitCode, Failure> {
     }
     let arguments = (
         RESTART_ACTION,
-        vec![zbus::zvariant::Value::from(instance)],
-        std::collections::HashMap::<String, zbus::zvariant::Value<'_>>::new(),
+        vec![zbus::Variant::from(instance)],
+        std::collections::HashMap::<String, zbus::Variant<'_>>::new(),
     );
-    let shell = zbus::blocking::Connection::session().and_then(|bus| {
-        zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'_>>::new(&bus)
-            .destination("org.hexmoss.meridian.Shell")?
-            .path("/org/hexmoss/meridian/Shell")?
-            .interface("org.gtk.Actions")?
+    zbus::block_on(async {
+        let bus = zbus::Connection::session().await?;
+        let shell = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&bus)
+            .destination("org.hexmoss.meridian.Shell")
+            .path("/org/hexmoss/meridian/Shell")
+            .interface("org.gtk.Actions")
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
-    });
-    shell
-        .and_then(|shell| {
-            shell.call_with_flags::<_, _, ()>(
+            .await?;
+        shell
+            .call_with_flags::<_, _, ()>(
                 "Activate",
-                zbus::proxy::MethodFlags::NoAutoStart.into(),
+                zbus::proxy::MethodFlags::NO_AUTO_START,
                 &arguments,
             )
-        })
-        .map_err(|error| match error {
-            zbus::Error::MethodError(name, _, _)
-                if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" =>
-            {
-                Failure::NoShell
-            }
-            error => Failure::Bus(error),
-        })?;
+            .await
+    })
+    .map_err(|error| {
+        if meridian_loop::bus::error_name(&error)
+            .is_some_and(|name| name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown")
+        {
+            Failure::NoShell
+        } else {
+            Failure::Bus(error)
+        }
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 

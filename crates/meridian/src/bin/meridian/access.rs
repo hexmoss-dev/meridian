@@ -11,10 +11,7 @@ use std::{
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use zbus::{
-    blocking::{Connection, connection},
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type},
-};
+use zbus::{Connection, DynamicType, OwnedObjectPath, OwnedVariant, Type, connection};
 
 use crate::{Client, msg};
 
@@ -209,24 +206,20 @@ fn call<R: DeserializeOwned + Type>(
     method: &str,
     body: &(impl Serialize + DynamicType),
 ) -> zbus::Result<R> {
-    bus.call_method(Some(name), path, Some(interface), method, body)?
+    zbus::block_on(bus.call_method(Some(name), path, Some(interface), method, body))?
         .body()
         .deserialize()
 }
 
-fn connect(builder: zbus::Result<connection::Builder<'_>>) -> zbus::Result<Connection> {
-    builder?.method_timeout(CALL_PATIENCE).build()
+fn connect(builder: connection::Builder<'_>) -> zbus::Result<Connection> {
+    zbus::block_on(builder.method_timeout(CALL_PATIENCE).build())
 }
 
 fn accessibility_bus() -> Result<Connection, BusError> {
     let session = connect(connection::Builder::session()).map_err(BusError::NoSession)?;
     let address: String =
         call(&session, BUS, BUS_PATH, BUS, "GetAddress", &()).map_err(BusError::NoAccessibility)?;
-    let enabled = (
-        "org.a11y.Status",
-        "IsEnabled",
-        zbus::zvariant::Value::from(true),
-    );
+    let enabled = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
     call::<()>(&session, BUS, BUS_PATH, PROPERTIES, "Set", &enabled).map_err(BusError::StaysOff)?;
     connect(connection::Builder::address(address.as_str())).map_err(BusError::NoAccessibility)
 }
@@ -241,7 +234,8 @@ fn children(bus: &Connection, name: &str, path: &str) -> Vec<(String, String)> {
 }
 
 fn title(bus: &Connection, name: &str, path: &str) -> Option<String> {
-    let title: OwnedValue = call(bus, name, path, PROPERTIES, "Get", &(ACCESSIBLE, "Name")).ok()?;
+    let title: OwnedVariant =
+        call(bus, name, path, PROPERTIES, "Get", &(ACCESSIBLE, "Name")).ok()?;
     String::try_from(title).ok()
 }
 

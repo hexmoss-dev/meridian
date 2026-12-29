@@ -7,7 +7,7 @@ use std::{
 };
 
 use meridian_loop::bus::PROPERTIES;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::{Call, Reply, Service, Session, value};
 
@@ -52,7 +52,7 @@ const OBJECT_MANAGER_XML: &str = r#"<node><interface name="org.freedesktop.DBus.
   <method name="GetManagedObjects"><arg type="a{oa{sa{sv}}}" direction="out"/></method>
 </interface></node>"#;
 
-type Interfaces = HashMap<String, HashMap<String, OwnedValue>>;
+type Interfaces = HashMap<String, HashMap<String, OwnedVariant>>;
 
 pub struct ModemManager {
     service: Service,
@@ -96,11 +96,11 @@ impl ModemManager {
         reason = "the modem's objects, one after another"
     )]
     fn started(session: &Session, iccid: &str, code: &str, locked: bool) -> Self {
-        let interface = |properties: Vec<(&str, OwnedValue)>| {
+        let interface = |properties: Vec<(&str, OwnedVariant)>| {
             properties
                 .into_iter()
                 .map(|(name, prop)| (name.to_owned(), prop))
-                .collect::<HashMap<String, OwnedValue>>()
+                .collect::<HashMap<String, OwnedVariant>>()
         };
         let modem = Arc::new(Mutex::new(HashMap::from([
             (
@@ -137,7 +137,7 @@ impl ModemManager {
         let managed = Arc::clone(&modem);
         let keep = |modem: &Arc<Mutex<Interfaces>>| {
             let modem = Arc::clone(modem);
-            move |interface: &str, name: &str, prop: OwnedValue| {
+            move |interface: &str, name: &str, prop: OwnedVariant| {
                 modem
                     .lock()
                     .expect("the modem")
@@ -257,16 +257,16 @@ impl ModemManager {
     }
 
     /// Sets a property of the modem, telling whoever follows it.
-    pub fn set(&self, name: &str, prop: OwnedValue) {
+    pub fn set(&self, name: &str, prop: OwnedVariant) {
         self.set_of(MODEM, name, prop);
     }
 
     /// Sets a property of the modem's network, telling whoever follows it.
-    pub fn set_network(&self, name: &str, prop: OwnedValue) {
+    pub fn set_network(&self, name: &str, prop: OwnedVariant) {
         self.set_of(MODEM_3GPP, name, prop);
     }
 
-    fn set_of(&self, interface: &str, name: &str, prop: OwnedValue) {
+    fn set_of(&self, interface: &str, name: &str, prop: OwnedVariant) {
         let sent = prop.try_clone().expect("property has no fd");
         self.modem
             .lock()
@@ -274,7 +274,7 @@ impl ModemManager {
             .entry(interface.to_owned())
             .or_default()
             .insert(name.to_owned(), prop);
-        let changed: HashMap<&str, &Value<'_>> = HashMap::from([(name, &*sent)]);
+        let changed: HashMap<&str, &Variant<'_>> = HashMap::from([(name, &*sent)]);
         self.service.emit(
             MODEM_PATH,
             PROPERTIES,
@@ -297,7 +297,7 @@ fn clone_interfaces(interfaces: &Interfaces) -> Interfaces {
         .collect()
 }
 
-fn networks() -> Vec<HashMap<String, OwnedValue>> {
+fn networks() -> Vec<HashMap<String, OwnedVariant>> {
     NETWORKS
         .iter()
         .zip([(2u32, 1u32 << 14), (1, 1 << 5), (3, 1 << 14)])

@@ -1,12 +1,11 @@
 use std::{collections::HashMap, path::PathBuf, process::ExitCode};
 
 use zbus::{
-    Connection,
+    Connection, OwnedVariant, Variant,
     fdo::{self, DBusProxy, RequestNameFlags},
     message::Header,
     names::{BusName, UniqueName},
     proxy::CacheProperties,
-    zvariant::{OwnedValue, Value},
 };
 
 use super::{TargetValidator, report_fatal};
@@ -31,7 +30,7 @@ pub(super) enum Asked {
     CommandLine(Vec<String>, Option<PathBuf>, Option<String>),
     Activate(Option<String>),
     Open(Vec<String>, Option<String>),
-    Action(String, Option<OwnedValue>, Option<String>),
+    Action(String, Option<OwnedVariant>, Option<String>),
 }
 
 pub(super) fn allows_command_line(
@@ -61,7 +60,9 @@ pub(super) fn validate_call_strings(items: &[String], label: &str) -> fdo::Resul
     Ok(())
 }
 
-pub(super) fn checked_token_in(data: &HashMap<String, OwnedValue>) -> fdo::Result<Option<String>> {
+pub(super) fn checked_token_in(
+    data: &HashMap<String, OwnedVariant>,
+) -> fdo::Result<Option<String>> {
     let token = token_in(data);
     if token
         .as_ref()
@@ -74,7 +75,7 @@ pub(super) fn checked_token_in(data: &HashMap<String, OwnedValue>) -> fdo::Resul
     Ok(token)
 }
 
-pub(super) fn checked_cwd_in(data: &HashMap<String, OwnedValue>) -> fdo::Result<Option<PathBuf>> {
+pub(super) fn checked_cwd_in(data: &HashMap<String, OwnedVariant>) -> fdo::Result<Option<PathBuf>> {
     let cwd = cwd_in(data);
     if cwd
         .as_ref()
@@ -136,7 +137,7 @@ pub(super) async fn serve(
         .await?;
     // Not queued, it owns the name or is told another does.
     match bus
-        .request_name_with_flags(id, RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(id, RequestNameFlags::DO_NOT_QUEUE)
         .await
     {
         Ok(_) => Ok(Served::Owner(bus)),
@@ -148,15 +149,15 @@ pub(super) async fn serve(
 pub(super) fn command_line_options<'a>(
     token: Option<&'a str>,
     cwd: Option<&'a str>,
-) -> HashMap<&'static str, Value<'a>> {
+) -> HashMap<&'static str, Variant<'a>> {
     let mut options = HashMap::new();
     if let Some(token) = token {
-        options.insert(TOKEN, Value::from(token));
+        options.insert(TOKEN, Variant::from(token));
     }
     if let Some(cwd) = cwd
         && !cwd.is_empty()
     {
-        options.insert(CWD, Value::from(cwd));
+        options.insert(CWD, Variant::from(cwd));
     }
     options
 }
@@ -188,13 +189,13 @@ pub(super) fn hand_over(
     }
 }
 
-pub(super) fn token_in(data: &HashMap<String, OwnedValue>) -> Option<String> {
+pub(super) fn token_in(data: &HashMap<String, OwnedVariant>) -> Option<String> {
     [TOKEN, "desktop-startup-id"]
         .iter()
         .find_map(|key| String::try_from(data.get(*key)?.try_clone().ok()?).ok())
 }
 
-pub(super) fn cwd_in(data: &HashMap<String, OwnedValue>) -> Option<PathBuf> {
+pub(super) fn cwd_in(data: &HashMap<String, OwnedVariant>) -> Option<PathBuf> {
     let path = String::try_from(data.get(CWD)?.try_clone().ok()?).ok()?;
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
@@ -210,7 +211,7 @@ impl Application {
         clippy::needless_pass_by_value,
         reason = "zbus deserializes interface arguments by value"
     )]
-    fn activate(&self, platform_data: HashMap<String, OwnedValue>) -> fdo::Result<()> {
+    fn activate(&self, platform_data: HashMap<String, OwnedVariant>) -> fdo::Result<()> {
         enqueue(
             &self.asking,
             Asked::Activate(checked_token_in(&platform_data)?),
@@ -224,7 +225,7 @@ impl Application {
     fn open(
         &self,
         uris: Vec<String>,
-        platform_data: HashMap<String, OwnedValue>,
+        platform_data: HashMap<String, OwnedVariant>,
     ) -> fdo::Result<()> {
         validate_call_strings(&uris, "uris")?;
         let token = checked_token_in(&platform_data)?;
@@ -238,8 +239,8 @@ impl Application {
     fn activate_action(
         &self,
         action_name: String,
-        parameter: Vec<OwnedValue>,
-        platform_data: HashMap<String, OwnedValue>,
+        parameter: Vec<OwnedVariant>,
+        platform_data: HashMap<String, OwnedVariant>,
     ) -> fdo::Result<()> {
         if parameter.len() > MAX_CALL_ITEMS {
             return Err(fdo::Error::InvalidArgs(format!(
@@ -320,7 +321,7 @@ impl CommandLine {
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
         arguments: Vec<String>,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> fdo::Result<()> {
         self.verify_caller(connection, &header).await?;
         validate_call_strings(&arguments, "arguments")?;

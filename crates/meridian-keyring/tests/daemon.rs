@@ -6,10 +6,7 @@ use std::{collections::HashMap, os::unix::fs::PermissionsExt};
 
 use meridian_keyring::control;
 use meridian_testing::{Client, value, wait_until};
-use zbus::{
-    blocking::Connection,
-    zvariant::{OwnedObjectPath, OwnedValue},
-};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant};
 
 use crate::support::*;
 
@@ -204,7 +201,7 @@ fn a_clients_sessions_close_when_it_leaves() {
     };
     let name = session.rsplit('/').next().unwrap().to_owned();
     assert!(children().contains(&name));
-    connection.close().unwrap();
+    zbus::block_on(connection.close()).unwrap();
     wait_until("the session closed", || !children().contains(&name));
 }
 
@@ -419,15 +416,14 @@ fn a_second_daemon_leaves_the_first_alone() {
 fn a_name_held_elsewhere_is_reported_and_the_rest_goes_on() {
     let home = Home::empty();
     let squatter = home.bus.connect();
-    squatter
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "RequestName",
-            &(NAME, 4u32),
-        )
-        .unwrap();
+    zbus::block_on(squatter.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "RequestName",
+        &(NAME, 4u32),
+    ))
+    .unwrap();
     let daemon = home.spawn_daemon();
     daemon.wait_for(&format!("holds {NAME}"));
     wait_until("the control socket", || home.control_socket().exists());
@@ -633,7 +629,7 @@ fn set_dbus_property(
     path: &str,
     interface: &str,
     name: &str,
-    prop: OwnedValue,
+    prop: OwnedVariant,
 ) -> zbus::Result<zbus::Message> {
     call(
         connection,

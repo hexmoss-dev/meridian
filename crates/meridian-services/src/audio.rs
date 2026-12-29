@@ -355,11 +355,11 @@ pub fn call(method: &'static str, body: impl Serialize + DynamicType + 'static) 
 }
 
 fn build_play_key_message(name: &str, volume: f64) -> zbus::Result<Message> {
-    Message::method_call(PATH, "PlayKey")?
-        .destination(DAEMON)?
-        .interface(INTERFACE)?
-        .with_flags(Flags::NoAutoStart)?
-        .with_flags(Flags::NoReplyExpected)?
+    Message::method_call(PATH, "PlayKey")
+        .destination(DAEMON)
+        .interface(INTERFACE)
+        .with_flags(Flags::NO_AUTO_START)
+        .with_flags(Flags::NO_REPLY_EXPECTED)
         .build(&(name, volume))
 }
 

@@ -133,7 +133,7 @@ async fn serve(
     let reply = names
         .request_name(
             portal::BUS_NAME.try_into().expect("the portal's name"),
-            RequestNameFlags::DoNotQueue.into(),
+            RequestNameFlags::DO_NOT_QUEUE,
         )
         .await?;
     if reply != RequestNameReply::PrimaryOwner {

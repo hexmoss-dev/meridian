@@ -22,17 +22,17 @@ fn portal_payload_includes_all_configured_fields() {
         .default_action_with_target("open-chat", "room-42")
         .button_with_target("Reply", "reply", "room-42");
     let payload = portal_payload(&notice);
-    assert_eq!(payload.get("title"), Some(&Value::from("Ada")));
-    assert_eq!(payload.get("body"), Some(&Value::from("Hello <world>")));
-    assert_eq!(payload.get("priority"), Some(&Value::from("high")));
-    assert_eq!(payload.get("category"), Some(&Value::from("im.received")));
+    assert_eq!(payload.get("title"), Some(&Variant::from("Ada")));
+    assert_eq!(payload.get("body"), Some(&Variant::from("Hello <world>")));
+    assert_eq!(payload.get("priority"), Some(&Variant::from("high")));
+    assert_eq!(payload.get("category"), Some(&Variant::from("im.received")));
     assert_eq!(
         payload.get("default-action"),
-        Some(&Value::from("open-chat"))
+        Some(&Variant::from("open-chat"))
     );
     assert_eq!(
         payload.get("default-action-target"),
-        Some(&Value::from("room-42"))
+        Some(&Variant::from("room-42"))
     );
     assert!(payload.contains_key("icon"));
     assert!(payload.contains_key("buttons"));
@@ -57,13 +57,16 @@ fn fdo_actions_and_hints_encode_default_and_buttons() {
         Some(&("decline".to_owned(), Some("call-1".to_owned())))
     );
     let hints = fdo_hints("org.example.Chat", &notice);
-    assert_eq!(hints.get("urgency"), Some(&Value::U8(2)));
+    assert_eq!(hints.get("urgency"), Some(&Variant::U8(2)));
     assert_eq!(
         hints.get("desktop-entry"),
-        Some(&Value::from("org.example.Chat"))
+        Some(&Variant::from("org.example.Chat"))
     );
-    assert_eq!(hints.get("category"), Some(&Value::from("call.incoming")));
-    assert_eq!(hints.get(DEFAULT_ACTION_HINT), Some(&Value::from("focus")));
+    assert_eq!(hints.get("category"), Some(&Variant::from("call.incoming")));
+    assert_eq!(
+        hints.get(DEFAULT_ACTION_HINT),
+        Some(&Variant::from("focus"))
+    );
 
     let no_default = Notification::new("msg-2b", "Plain");
     assert!(!fdo_hints("org.example.Chat", &no_default).contains_key(DEFAULT_ACTION_HINT));
@@ -90,7 +93,7 @@ fn fdo_actions_and_hints_encode_inline_reply_and_placeholder() {
     let hints = fdo_hints("org.example.Chat", &notice);
     assert_eq!(
         hints.get(REPLY_PLACEHOLDER_HINT),
-        Some(&Value::from("Write a reply"))
+        Some(&Variant::from("Write a reply"))
     );
 
     let empty_placeholder = Notification::new("msg-4", "Ada")
@@ -209,7 +212,7 @@ fn portal_payload_falls_back_to_button_for_inline_reply() {
         .button("Mute", "mute");
     let payload = portal_payload(&notice);
     let buttons = payload.get("buttons").expect("portal buttons");
-    let list: Vec<HashMap<String, zbus::zvariant::OwnedValue>> =
+    let list: Vec<HashMap<String, zbus::OwnedVariant>> =
         buttons.clone().try_into().expect("buttons array");
     assert_eq!(list.len(), 2);
     assert_eq!(

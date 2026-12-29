@@ -591,7 +591,6 @@ fn logind_refusal_reports_greeter_and_lock_errors_while_skipping_polkit_cancel()
         .expect("error name"),
         Some("Authentication dialog was dismissed by the user".into()),
         zbus::Message::method_call("/", "Test")
-            .expect("builder")
             .build(&())
             .expect("message"),
     );

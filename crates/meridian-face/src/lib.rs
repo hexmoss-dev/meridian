@@ -444,13 +444,13 @@ fn time_and_date() -> (String, String) {
 }
 
 fn is_polkit_dismissed(error: &zbus::Error) -> bool {
-    let zbus::Error::MethodError(name, detail, _) = error else {
+    let Some(name) = meridian_loop::bus::error_name(error) else {
         return false;
     };
     if name.as_str().ends_with("NotAuthorizedDismissed") {
         return true;
     }
-    detail.as_deref().is_some_and(|text| {
+    meridian_loop::bus::error_message(error).is_some_and(|text| {
         let lower = text.to_ascii_lowercase();
         lower.contains("dismissed") || lower.contains("canceled") || lower.contains("cancelled")
     })

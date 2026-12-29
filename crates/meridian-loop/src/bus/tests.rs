@@ -1,4 +1,4 @@
-use zbus::zvariant::{ObjectPath, Str};
+use zbus::{ObjectPath, Str};
 
 use super::*;
 
@@ -10,31 +10,31 @@ fn text_for_a_body_shows_as_written() {
     );
 }
 
-fn told(values: Vec<(&str, Value<'static>)>) -> Properties {
+fn told(values: Vec<(&str, Variant<'static>)>) -> Properties {
     values
         .into_iter()
-        .map(|(key, value)| (key.to_owned(), OwnedValue::try_from(value).unwrap()))
+        .map(|(key, value)| (key.to_owned(), OwnedVariant::try_from(value).unwrap()))
         .collect()
 }
 
 #[test]
 fn properties_are_read_as_the_types_they_are() {
     let properties = told(vec![
-        ("State", Value::from(100_u32)),
-        ("Strength", Value::from(70_u8)),
-        ("Name", Value::from(Str::from("wired"))),
-        ("Ssid", Value::from(b"home".to_vec())),
+        ("State", Variant::from(100_u32)),
+        ("Strength", Variant::from(70_u8)),
+        ("Name", Variant::from(Str::from("wired"))),
+        ("Ssid", Variant::from(b"home".to_vec())),
         (
             "Devices",
-            Value::from(vec![ObjectPath::from_static_str_unchecked("/d/1")]),
+            Variant::from(vec![ObjectPath::from_static_str_unchecked("/d/1")]),
         ),
         (
             "Active",
-            Value::from(ObjectPath::from_static_str_unchecked("/a/2")),
+            Variant::from(ObjectPath::from_static_str_unchecked("/a/2")),
         ),
-        ("Pairs", Value::from(vec![(4_u32, 8_u32)])),
-        ("Signal", Value::from((64_u32, true))),
-        ("Retries", Value::from(HashMap::from([(2_u32, 3_u32)]))),
+        ("Pairs", Variant::from(vec![(4_u32, 8_u32)])),
+        ("Signal", Variant::from((64_u32, true))),
+        ("Retries", Variant::from(HashMap::from([(2_u32, 3_u32)]))),
     ]);
     assert_eq!(get::<u32>(&properties, "State"), Some(100));
     assert_eq!(get::<u8>(&properties, "Strength"), Some(70));
@@ -68,10 +68,9 @@ fn object_path_keeps_valid_paths_and_falls_back_to_root() {
 }
 
 fn properties_signal(interface: &str, level: u32) -> Message {
-    let delta = told(vec![("Level", Value::from(level))]);
+    let delta = told(vec![("Level", Variant::from(level))]);
     let invalidated: Vec<String> = Vec::new();
     Message::signal("/org/example/Test", PROPERTIES, "PropertiesChanged")
-        .unwrap()
         .build(&(interface, delta, invalidated))
         .unwrap()
 }
@@ -80,7 +79,7 @@ fn properties_signal(interface: &str, level: u32) -> Message {
 fn signal_buffered_before_service_exit_does_not_repopulate_state() {
     let cut = Cut::default();
     let mut present = true;
-    let mut now = told(vec![("Level", Value::from(1_u32))]);
+    let mut now = told(vec![("Level", Variant::from(1_u32))]);
     let stale = properties_signal("org.example.Test", 99);
 
     let step = step_presence(
@@ -160,7 +159,7 @@ fn overflow_buffered_before_service_exit_does_not_trigger_reread() {
 fn activatable_presence_retains_state_across_idle_exit_and_rereads_on_return() {
     let cut = Cut::default();
     let mut present = true;
-    let mut now = told(vec![("Level", Value::from(42_u32))]);
+    let mut now = told(vec![("Level", Variant::from(42_u32))]);
     let stale = properties_signal("org.example.Test", 99);
 
     let on_exit = step_presence_retained(&mut present, &cut, (Some(stale.recv_position()), false));
@@ -247,4 +246,32 @@ fn shared_bus_connect_serializes_concurrent_callers_and_recovers_on_error() {
         "concurrent callers must serialize through SharedSlot"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn error_helpers_read_both_fdo_and_method_errors() {
+    let fdo = zbus::Error::FDO(Box::new(zbus::fdo::Error::UnknownInterface(
+        "not yet registered".to_owned(),
+    )));
+    assert_eq!(
+        error_name(&fdo).as_deref(),
+        Some("org.freedesktop.DBus.Error.UnknownInterface")
+    );
+    assert_eq!(error_message(&fdo), Some("not yet registered"));
+
+    let call = Message::method_call("/org/example/Test", "Ping")
+        .build(&())
+        .unwrap();
+    let reply = Message::error(&call.header(), "org.example.Error.Custom")
+        .build(&("custom detail",))
+        .unwrap();
+    let custom = zbus::Error::from(reply);
+    assert_eq!(
+        error_name(&custom).as_deref(),
+        Some("org.example.Error.Custom")
+    );
+    assert_eq!(error_message(&custom), Some("custom detail"));
+
+    assert_eq!(error_name(&zbus::Error::InvalidReply), None);
+    assert_eq!(error_message(&zbus::Error::InvalidReply), None);
 }

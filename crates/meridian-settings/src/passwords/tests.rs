@@ -61,13 +61,8 @@ fn prompted_action_waits_for_completed_before_refreshing() {
     let mut driver = Driver::new(move |_| Sink(sink_log));
     let sender = driver.sender();
 
-    let connection = zbus::block_on(async {
-        zbus::connection::Builder::address(bus.address())
-            .expect("bus address")
-            .build()
-            .await
-            .expect("bus connection")
-    });
+    let connection = zbus::block_on(zbus::connection::Builder::address(bus.address()).build())
+        .expect("bus connection");
     let passwords = Rc::new(Passwords {
         connection,
         sender,
@@ -138,13 +133,8 @@ fn prompted_action_returns_when_secrets_service_vanishes() {
     let mut driver = Driver::new(move |_| Sink(sink_log));
     let sender = driver.sender();
 
-    let connection = zbus::block_on(async {
-        zbus::connection::Builder::address(bus.address())
-            .expect("bus address")
-            .build()
-            .await
-            .expect("bus connection")
-    });
+    let connection = zbus::block_on(zbus::connection::Builder::address(bus.address()).build())
+        .expect("bus connection");
     let passwords = Rc::new(Passwords {
         connection,
         sender,

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use meridian_loop::bus::{Properties, get, owned};
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use crate::{AccessPoint, Sim};
 
@@ -127,7 +127,7 @@ impl Gsm {
     /// Its settings with one changed, or taken out for none, as `Update`
     /// takes them. Its secrets are not among them, and `NetworkManager`
     /// keeps those it has.
-    pub fn with(&self, group: &str, key: &str, value: Option<OwnedValue>) -> Settings {
+    pub fn with(&self, group: &str, key: &str, value: Option<OwnedVariant>) -> Settings {
         let mut settings = self.settings.clone();
         let changed = settings.entry(group.to_owned()).or_default();
         match value {
@@ -138,7 +138,7 @@ impl Gsm {
     }
 }
 
-fn uuid() -> OwnedValue {
+fn uuid() -> OwnedVariant {
     owned(uuid::Uuid::new_v4().to_string())
 }
 

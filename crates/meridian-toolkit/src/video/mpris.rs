@@ -16,11 +16,7 @@ use std::{
 };
 
 use meridian_media::clock::PLAYBACK_RATES;
-use zbus::{
-    fdo,
-    object_server::SignalEmitter,
-    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
-};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant, fdo, object_server::SignalEmitter};
 
 use super::{
     inhibit::{SleepInhibitor, spawn_bus_task},
@@ -188,7 +184,7 @@ impl MprisState {
         clamped_us
     }
 
-    fn build_metadata(&self) -> HashMap<String, OwnedValue> {
+    fn build_metadata(&self) -> HashMap<String, OwnedVariant> {
         let (meta, _) = self
             .context
             .metadata
@@ -443,7 +439,7 @@ impl PlayerIface {
     }
 
     #[zbus(property)]
-    fn metadata(&self) -> HashMap<String, OwnedValue> {
+    fn metadata(&self) -> HashMap<String, OwnedVariant> {
         self.state.build_metadata()
     }
 
@@ -558,7 +554,6 @@ impl MprisHandle {
         spawn_bus_task(
             bus_override,
             true,
-            "meridian-video-mpris",
             "MPRIS unavailable",
             stop_flag,
             move |bus| run_mpris_loop(bus, name, state, rx, stop_for_loop),
@@ -672,7 +667,7 @@ async fn emit_property_changes(bus: &zbus::Connection, prev: MprisSnapshot, next
     }
 }
 
-fn owned_value<'a>(value: impl Into<Value<'a>>) -> OwnedValue {
+fn owned_value<'a>(value: impl Into<Variant<'a>>) -> OwnedVariant {
     meridian_loop::bus::owned(value)
 }
 

@@ -38,10 +38,9 @@ use rustix::{
     pipe::PipeFlags,
 };
 use zbus::{
-    Connection,
+    Connection, DynamicType, ObjectPath, OwnedObjectPath, OwnedVariant, Type, Variant,
     export::serde::{Serialize, de::DeserializeOwned},
     fdo::DBusProxy,
-    zvariant::{self, DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Type, Value},
 };
 use zeroize::Zeroizing;
 
@@ -341,7 +340,7 @@ async fn retrieve_via_portal(bus: &Connection) -> Result<SecretBytes, SecretErro
         "RetrieveSecret",
         Options::new(),
         false,
-        move |_parent, options| (zvariant::OwnedFd::from(write_fd), options),
+        move |_parent, options| (zbus::OwnedFd::from(write_fd), options),
     )
     .await;
     let (answer, _) = match outcome {
@@ -481,15 +480,10 @@ impl Drop for SessionGuard {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
             let bus = self.bus.clone();
-            self.bus
-                .executor()
-                .spawn(
-                    async move {
-                        let _ = call::<()>(&bus, &path, SESSION_IFACE, "Close", &()).await;
-                    },
-                    "close-secret-session",
-                )
-                .detach();
+            meridian_loop::bus::spawn(async move {
+                let _ = call::<()>(&bus, &path, SESSION_IFACE, "Close", &()).await;
+            })
+            .detach();
         }
     }
 }
@@ -499,12 +493,12 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<R, SecretError>>,
 {
-    let (_, session): (OwnedValue, OwnedObjectPath) = call(
+    let (_, session): (OwnedVariant, OwnedObjectPath) = call(
         bus,
         SECRETS_PATH,
         SERVICE_IFACE,
         "OpenSession",
-        &("plain", Value::from("")),
+        &("plain", Variant::from("")),
     )
     .await?;
     let session_path = session.as_str().to_owned();
@@ -536,8 +530,11 @@ async fn store_in_session(
     let collection = unlocked_default_collection(bus).await?;
     let attributes = item_attributes(app_id, key);
     let properties = HashMap::from([
-        (format!("{ITEM_IFACE}.Label"), Value::from(label)),
-        (format!("{ITEM_IFACE}.Attributes"), Value::from(attributes)),
+        (format!("{ITEM_IFACE}.Label"), Variant::from(label)),
+        (
+            format!("{ITEM_IFACE}.Attributes"),
+            Variant::from(attributes),
+        ),
     ]);
     let encoded = (
         object_path(session)?,
@@ -609,7 +606,7 @@ async fn unlocked_default_collection(bus: &Connection) -> Result<String, SecretE
     let alias: OwnedObjectPath =
         call(bus, SECRETS_PATH, SERVICE_IFACE, "ReadAlias", &("default",)).await?;
     let collection = if alias.as_str() == "/" {
-        let props = HashMap::from([(format!("{COLLECTION_IFACE}.Label"), Value::from("Login"))]);
+        let props = HashMap::from([(format!("{COLLECTION_IFACE}.Label"), Variant::from("Login"))]);
         let (created, prompt): (OwnedObjectPath, OwnedObjectPath) = call(
             bus,
             SECRETS_PATH,
@@ -650,7 +647,7 @@ async fn unlocked_default_collection(bus: &Connection) -> Result<String, SecretE
     Ok(collection)
 }
 
-async fn run_prompt(bus: &Connection, path: &str) -> Result<OwnedValue, SecretError> {
+async fn run_prompt(bus: &Connection, path: &str) -> Result<OwnedVariant, SecretError> {
     let owner = DBusProxy::new(bus)
         .await
         .map_err(|error| SecretError::Bus(ArcError::new(error)))?
@@ -669,7 +666,9 @@ async fn run_prompt(bus: &Connection, path: &str) -> Result<OwnedValue, SecretEr
     let mut completed = std::pin::pin!(completed);
     let gone = std::pin::pin!(gone_rx.recv());
     let outcome = match select(completed.next(), gone).await {
-        Either::Left((Some(signal), _)) => meridian_loop::bus::body::<(bool, OwnedValue)>(&signal),
+        Either::Left((Some(signal), _)) => {
+            meridian_loop::bus::body::<(bool, OwnedVariant)>(&signal)
+        }
         Either::Left((None, _)) | Either::Right(_) => None,
     };
     match outcome {

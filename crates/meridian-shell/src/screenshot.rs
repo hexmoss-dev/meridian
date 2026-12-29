@@ -33,7 +33,7 @@ use meridian_toolkit::{
     surface::{Output, Running},
 };
 use serde::{Deserialize, Serialize};
-use zbus::zvariant;
+use zbus::Variant;
 
 pub use self::recording::Following;
 use self::{
@@ -415,7 +415,7 @@ impl Screenshots {
     async fn tell_shot(self: &Rc<Self>, path: PathBuf, copied: bool) {
         let picture = meridian_desktop::exec::uri_of_path(&path);
         let summary = tr!("screenshot-taken");
-        let hints = vec![("image-path", zvariant::Value::from(picture))];
+        let hints = vec![("image-path", Variant::from(picture))];
         self.notify(path, "camera-photo-symbolic", &summary, copied, hints)
             .await;
     }
@@ -426,12 +426,12 @@ impl Screenshots {
         icon: &str,
         summary: &str,
         copied: bool,
-        hints: Vec<(&str, zvariant::Value<'_>)>,
+        hints: Vec<(&str, Variant<'_>)>,
     ) {
         self.hear().await;
         // The shutter was heard as a shot was taken, and a recording is
         // stopped by hand.
-        let mut hints: HashMap<&str, zvariant::Value<'_>> = hints.into_iter().collect();
+        let mut hints: HashMap<&str, Variant<'_>> = hints.into_iter().collect();
         hints.insert("suppress-sound", true.into());
         let folder = path
             .parent()
@@ -565,8 +565,8 @@ enum ShotError {
     Unrecorded(String),
 }
 
-fn thumbnail(pixels: &Pixels) -> Option<zvariant::Value<'static>> {
-    Some(zvariant::Value::from((
+fn thumbnail(pixels: &Pixels) -> Option<Variant<'static>> {
+    Some(Variant::from((
         i32::try_from(pixels.width).ok()?,
         i32::try_from(pixels.height).ok()?,
         i32::try_from(pixels.width * 4).ok()?,

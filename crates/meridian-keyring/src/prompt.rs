@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
 };
 
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use crate::{
     keyring::{self, Keyring, KeyringError},
@@ -70,7 +70,7 @@ impl Prompt {
         });
     }
 
-    async fn run(&self, daemon: &Rc<Daemon>) -> Option<OwnedValue> {
+    async fn run(&self, daemon: &Rc<Daemon>) -> Option<OwnedVariant> {
         let mut prompter = match Prompter::begin_cancellable(
             daemon,
             daemon.fresh_number(),
@@ -108,7 +108,7 @@ impl Prompt {
     }
 
     /// Answers the client: `result` when done, dismissed without one.
-    pub fn complete(&self, daemon: &Daemon, result: Option<OwnedValue>) {
+    pub fn complete(&self, daemon: &Daemon, result: Option<OwnedVariant>) {
         if self.done.replace(true) {
             return;
         }
@@ -141,7 +141,7 @@ async fn unlock(
     prompter: &mut Prompter,
     ids: &[String],
     objects: &[String],
-) -> Option<OwnedValue> {
+) -> Option<OwnedVariant> {
     for id in ids {
         let mut warning = String::new();
         while daemon.with_keyring(id, keyring::Keyring::is_locked)? {
@@ -337,7 +337,7 @@ async fn create(
     prompter: &mut Prompter,
     label: &str,
     alias: &str,
-) -> Option<OwnedValue> {
+) -> Option<OwnedVariant> {
     let login = alias == DEFAULT_ALIAS && !daemon.has_or_creating_keyring(LOGIN_ID);
     let label = match (login, label.is_empty()) {
         (true, _) => LOGIN_LABEL.to_owned(),
@@ -390,7 +390,7 @@ async fn change_password(
     daemon: &Rc<Daemon>,
     prompter: &mut Prompter,
     id: &str,
-) -> Option<OwnedValue> {
+) -> Option<OwnedVariant> {
     let label = label_of(daemon, id);
     let message = tr!("change-the-password-of-label", label = &label);
     let mut warning = String::new();

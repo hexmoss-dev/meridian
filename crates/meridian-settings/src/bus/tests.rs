@@ -22,13 +22,8 @@ fn initial_follow_reads_immediately_and_debounces_followup_bursts() {
     let service = Service::builder(TEST_SERVICE)
         .object(TEST_PATH, TEST_XML, |_| Ok(Reply::empty()))
         .start(bus.address());
-    let connection = zbus::block_on(async {
-        zbus::connection::Builder::address(bus.address())
-            .expect("bus address")
-            .build()
-            .await
-            .expect("bus connection")
-    });
+    let connection = zbus::block_on(zbus::connection::Builder::address(bus.address()).build())
+        .expect("bus connection");
 
     let settle = Duration::from_millis(250);
     let reads: Rc<RefCell<Vec<(Instant, bool)>>> = Rc::default();

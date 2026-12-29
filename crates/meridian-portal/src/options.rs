@@ -3,9 +3,9 @@
 //! not care.
 
 use meridian_loop::bus::Properties;
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
-pub fn option<T: TryFrom<OwnedValue>>(options: &Properties, key: &str) -> Option<T> {
+pub fn option<T: TryFrom<OwnedVariant>>(options: &Properties, key: &str) -> Option<T> {
     meridian_loop::bus::get(options, key)
 }
 

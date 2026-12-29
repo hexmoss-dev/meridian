@@ -3,7 +3,7 @@
 use futures_util::StreamExt;
 use meridian_config::Group as _;
 use meridian_loop::bus::Cut;
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 const WM_PREFERENCES: &str = "org.gnome.desktop.wm.preferences";
 const BUTTON_LAYOUT: &str = "button-layout";
@@ -141,7 +141,7 @@ impl ButtonLayout {
                 let read = cut
                     .at(read_one, &mut changes)
                     .await
-                    .and_then(|read| read.body().deserialize::<OwnedValue>());
+                    .and_then(|read| read.body().deserialize::<OwnedVariant>());
                 if let Ok(layout) = read
                     && let Ok(layout) = String::try_from(layout)
                 {
@@ -152,7 +152,9 @@ impl ButtonLayout {
                 while let Some(change) = changes.next().await {
                     if cut.passes(&change)
                         && let Ok((namespace, key, value)) =
-                            change.body().deserialize::<(String, String, OwnedValue)>()
+                            change
+                                .body()
+                                .deserialize::<(String, String, OwnedVariant)>()
                         && namespace == WM_PREFERENCES
                         && key == BUTTON_LAYOUT
                         && let Ok(layout) = String::try_from(value)

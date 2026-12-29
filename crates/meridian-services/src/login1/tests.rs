@@ -22,7 +22,6 @@ fn properties_signal(interface: &str, props: Properties) -> Message {
         bus::PROPERTIES,
         "PropertiesChanged",
     )
-    .expect("valid signal")
     .build(&(interface, props, invalidated))
     .expect("valid body")
 }

@@ -16,9 +16,8 @@ use std::collections::HashMap;
 
 use serde_json::json;
 use zbus::{
-    blocking::Connection,
+    Connection, DynamicType, OwnedVariant, Variant,
     proxy::{CacheProperties, MethodFlags},
-    zvariant::{OwnedValue, Value},
 };
 
 const DAEMON: &str = "org.hexmoss.meridian.Daemon";
@@ -91,36 +90,33 @@ fn parse(display: Option<&str>, words: &[String]) -> Result<Option<(Target, Chan
 }
 
 fn session_bus() -> Result<Connection, Failure> {
-    Connection::session().map_err(|error| Failure::Failed(format!("no session bus: {error}")))
+    zbus::block_on(Connection::session())
+        .map_err(|error| Failure::Failed(format!("no session bus: {error}")))
 }
 
-fn said(error: zbus::Error) -> String {
-    match error {
-        zbus::Error::MethodError(_, Some(message), _) => message,
-        error => error.to_string(),
-    }
+fn said(error: &zbus::Error) -> String {
+    meridian_loop::bus::error_message(error).map_or_else(|| error.to_string(), str::to_owned)
 }
 
 fn call(
     bus: &Connection,
     method: &str,
-    body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
+    body: &(impl serde::Serialize + DynamicType),
 ) -> Result<zbus::Message, Failure> {
-    bus.call_method(Some(DAEMON), PATH, Some(INTERFACE), method, body)
-        .map_err(|error| Failure::Failed(said(error)))
+    zbus::block_on(bus.call_method(Some(DAEMON), PATH, Some(INTERFACE), method, body))
+        .map_err(|error| Failure::Failed(said(&error)))
 }
 
 fn displays(bus: &Connection) -> Result<Vec<(String, f64, bool)>, Failure> {
-    let displays: OwnedValue = bus
-        .call_method(
-            Some(DAEMON),
-            PATH,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(INTERFACE, "Displays"),
-        )
-        .and_then(|reply| reply.body().deserialize())
-        .map_err(|error| Failure::Failed(format!("no brightness to set: {error}")))?;
+    let displays: OwnedVariant = zbus::block_on(bus.call_method(
+        Some(DAEMON),
+        PATH,
+        Some("org.freedesktop.DBus.Properties"),
+        "Get",
+        &(INTERFACE, "Displays"),
+    ))
+    .and_then(|reply| reply.body().deserialize())
+    .map_err(|error| Failure::Failed(format!("no brightness to set: {error}")))?;
     Vec::try_from(displays)
         .map_err(|_| Failure::Failed("the displays are not as expected".to_owned()))
 }
@@ -128,22 +124,23 @@ fn displays(bus: &Connection) -> Result<Vec<(String, f64, bool)>, Failure> {
 fn show(bus: &Connection, level: f64) {
     let arguments = (
         "brightness-osd",
-        vec![Value::from(level)],
-        HashMap::<String, Value<'_>>::new(),
+        vec![Variant::from(level)],
+        HashMap::<String, Variant<'_>>::new(),
     );
-    let shell = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'_>>::new(bus)
-        .destination("org.hexmoss.meridian.Shell")
-        .and_then(|builder| builder.path("/org/hexmoss/meridian/Shell"))
-        .and_then(|builder| builder.interface("org.gtk.Actions"))
-        .map(|builder| builder.cache_properties(CacheProperties::No))
-        .and_then(zbus::blocking::proxy::Builder::build);
-    if let Ok(shell) = shell {
-        let _ = shell.call_with_flags::<_, _, ()>(
-            "Activate",
-            MethodFlags::NoAutoStart.into(),
-            &arguments,
-        );
-    }
+    zbus::block_on(async {
+        let shell = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(bus)
+            .destination("org.hexmoss.meridian.Shell")
+            .path("/org/hexmoss/meridian/Shell")
+            .interface("org.gtk.Actions")
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await;
+        if let Ok(shell) = shell {
+            let _ = shell
+                .call_with_flags::<_, _, ()>("Activate", MethodFlags::NO_AUTO_START, &arguments)
+                .await;
+        }
+    });
 }
 
 /// Runs `words`, after `brightness`, on the displays `display` names, and

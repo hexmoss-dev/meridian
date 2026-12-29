@@ -432,8 +432,8 @@ fn under_the_lock_only_the_media_keys_and_the_power_button_reach_the_shell() {
             .filter_map(|call| {
                 call.try_args::<(
                     String,
-                    Vec<zbus::zvariant::OwnedValue>,
-                    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+                    Vec<zbus::OwnedVariant>,
+                    std::collections::HashMap<String, zbus::OwnedVariant>,
                 )>()
                 .ok()
                 .map(|(action, _, _)| action)

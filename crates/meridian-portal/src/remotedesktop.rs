@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use crate::{
     clipboard, options,

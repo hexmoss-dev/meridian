@@ -62,7 +62,6 @@ fn overlapping_sets_serialize_coalesce_and_land_latest_value() {
     let connection = {
         let mut connect = pin!(async {
             zbus::connection::Builder::address(address.as_str())
-                .expect("address")
                 .build()
                 .await
                 .expect("connect")

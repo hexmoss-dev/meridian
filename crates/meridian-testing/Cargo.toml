@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+futures-util = { workspace = true, features = ["std"] }
 meridian.workspace = true
 meridian-config.workspace = true
 meridian-desktop.workspace = true

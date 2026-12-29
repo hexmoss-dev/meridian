@@ -3,7 +3,7 @@ use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc, time::Duratio
 use meridian_drives::{DriveError, LockOutcome, RemoveOutcome, Volume};
 use meridian_locale::tr;
 use meridian_toolkit::Sender;
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use super::{
     actions::{spawn_volume_lock, spawn_volume_remove},
@@ -246,7 +246,7 @@ impl SlowFlushGuard {
                     summary: &summary,
                     body: &body,
                     actions: &[],
-                    hints: HashMap::from([("transient", Value::from(true))]),
+                    hints: HashMap::from([("transient", Variant::from(true))]),
                 };
                 match notify::post(notice).await {
                     Ok(id) if post_done.get() => close_notice(id),
