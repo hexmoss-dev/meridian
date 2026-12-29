@@ -91,7 +91,9 @@ pub trait WidgetMaterial: Widget {
     #[must_use]
     fn part(self, tier: Tier) -> Self {
         self.with_view(move |mut view| {
-            view.look_mut().scheme_glass_polarity = matches!(tier, Tier::Card | Tier::Menu);
+            if matches!(tier, Tier::Card | Tier::Menu) {
+                view.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
+            }
             view.styled(move |look, style| {
                 let plain = if tier == Tier::Menu {
                     style.floating
@@ -338,7 +340,7 @@ pub trait WidgetMaterial: Widget {
     #[must_use]
     fn frosted_frame(self) -> Self {
         self.with_view(move |mut view| {
-            view.look_mut().scheme_glass_polarity = true;
+            view.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
             view.styled(move |look, style| {
                 controls::part(look, style, Tier::Card, style.overlay);
                 if style.glass

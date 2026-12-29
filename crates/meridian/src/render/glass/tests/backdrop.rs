@@ -1264,7 +1264,7 @@ fn gauge_behind_index_includes_intra_canvas_backdrops_and_falls_back_to_floor() 
     let floor = 6;
     // Plateless canvas with no glass panes measures strictly behind the floor.
     assert_eq!(
-        gauge_behind_index(&elements, floor, std::iter::empty()),
+        gauge_behind_index(&elements, floor, area, std::iter::empty()),
         floor + 1
     );
     // Without Adaptive panes, starts right below the lowest non-behind_window glass pane.
@@ -1272,7 +1272,12 @@ fn gauge_behind_index_includes_intra_canvas_backdrops_and_falls_back_to_floor() 
         gauge_behind_index(
             &elements,
             floor,
-            [(glass_top, Contrast::Dark), (glass_bottom, Contrast::None)].into_iter(),
+            area,
+            [
+                (glass_top, Contrast::Dark, area),
+                (glass_bottom, Contrast::None, area),
+            ]
+            .into_iter(),
         ),
         4
     );
@@ -1282,9 +1287,10 @@ fn gauge_behind_index_includes_intra_canvas_backdrops_and_falls_back_to_floor() 
         gauge_behind_index(
             &elements,
             floor,
+            area,
             [
-                (glass_top, Contrast::Adaptive),
-                (glass_bottom, Contrast::None),
+                (glass_top, Contrast::Adaptive, area),
+                (glass_bottom, Contrast::None, area),
             ]
             .into_iter(),
         ),
@@ -1295,9 +1301,89 @@ fn gauge_behind_index_includes_intra_canvas_backdrops_and_falls_back_to_floor() 
         gauge_behind_index(
             &elements,
             floor,
-            [(Id::new(), Contrast::Adaptive)].into_iter()
+            area,
+            [(Id::new(), Contrast::Adaptive, area)].into_iter(),
         ),
         floor + 1
+    );
+}
+
+#[test]
+fn gauge_behind_index_respects_overlap_intervening_scrims_and_multi_island_bars() {
+    let window = Rectangle::from_size((1280, 800).into());
+    let marker = |id, rect: Rectangle<i32, Physical>| {
+        OutputElement::new(
+            id,
+            Rectangle::new(rect.loc, (0, 0).into()),
+            Draw::Solid([0.0; 4]),
+        )
+    };
+
+    let top_toolbar = Rectangle::new((100, 12).into(), (400, 44).into());
+    let top_meta = Rectangle::new((200, 12).into(), (300, 44).into());
+    let bottom_pill = Rectangle::new((420, 720).into(), (440, 48).into());
+    let (meta_glass, bottom_glass, buried_glass) = (Id::new(), Id::new(), Id::new());
+    let lb_elements = vec![
+        OutputElement::new(Id::new(), top_meta, Draw::Solid([1.0; 4])),
+        marker(meta_glass, top_meta),
+        OutputElement::new(Id::new(), bottom_pill, Draw::Solid([1.0; 4])),
+        marker(bottom_glass, bottom_pill),
+        OutputElement::new(Id::new(), window, Draw::Solid([0.0, 0.0, 0.0, 0.82])),
+        OutputElement::new(Id::new(), top_toolbar, Draw::Solid([0.1; 4])),
+        marker(buried_glass, top_toolbar),
+        OutputElement::new(Id::new(), window, Draw::Solid([0.96, 0.96, 0.97, 1.0])),
+        OutputElement::new(Id::new(), window, Draw::Solid([0.0; 4])),
+    ];
+    let lb_panes = [
+        (meta_glass, Contrast::Adaptive, top_meta),
+        (bottom_glass, Contrast::Adaptive, bottom_pill),
+        (buried_glass, Contrast::Adaptive, top_toolbar),
+    ];
+    assert_eq!(
+        gauge_behind_index(&lb_elements, 8, bottom_pill, lb_panes.into_iter()),
+        4
+    );
+    assert_eq!(
+        gauge_behind_index(&lb_elements, 8, top_meta, lb_panes.into_iter()),
+        2
+    );
+
+    let mut opaque_cover = OutputElement::new(Id::new(), window, Draw::Solid([0.0; 4]));
+    opaque_cover.opaque = vec![window];
+    let mut opaque_elements = lb_elements;
+    opaque_elements[4] = opaque_cover;
+    assert_eq!(
+        gauge_behind_index(&opaque_elements, 8, top_meta, lb_panes.into_iter()),
+        2
+    );
+
+    let strip = Rectangle::new((16, 8).into(), (1248, 36).into());
+    let start_rect = Rectangle::new((16, 8).into(), (220, 36).into());
+    let center_rect = Rectangle::new((520, 8).into(), (240, 36).into());
+    let end_rect = Rectangle::new((1044, 8).into(), (220, 36).into());
+    let (end_glass, center_glass, start_glass) = (Id::new(), Id::new(), Id::new());
+    let bar_elements = vec![
+        OutputElement::new(Id::new(), end_rect, Draw::Solid([0.95, 0.96, 0.98, 0.07])),
+        marker(end_glass, end_rect),
+        OutputElement::new(
+            Id::new(),
+            center_rect,
+            Draw::Solid([0.95, 0.96, 0.98, 0.07]),
+        ),
+        marker(center_glass, center_rect),
+        OutputElement::new(Id::new(), start_rect, Draw::Solid([0.95, 0.96, 0.98, 0.07])),
+        marker(start_glass, start_rect),
+        OutputElement::new(Id::new(), strip, Draw::Solid([0.0; 4])),
+        OutputElement::new(Id::new(), window, Draw::Solid([0.1, 0.2, 0.3, 1.0])),
+    ];
+    let bar_panes = [
+        (end_glass, Contrast::Adaptive, end_rect),
+        (center_glass, Contrast::Adaptive, center_rect),
+        (start_glass, Contrast::Adaptive, start_rect),
+    ];
+    assert_eq!(
+        gauge_behind_index(&bar_elements, 6, strip, bar_panes.into_iter()),
+        6
     );
 }
 

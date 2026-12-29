@@ -112,7 +112,7 @@ fn sheet<M>(radius: f32, width: f32, content: View<M>) -> View<M> {
             }
         })
         .slide_fade_transition(Spring::SWIFT, 0.0, 24.0);
-    along_bottom.look_mut().scheme_glass_polarity = true;
+    along_bottom.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
     let mut sheet = View::from(
         crate::overlay![content]
             .min_size(width, 0.0)
@@ -130,7 +130,7 @@ fn sheet<M>(radius: f32, width: f32, content: View<M>) -> View<M> {
     .input_region()
     .align(Align::Center, Align::Center)
     .below_width(width + 2.0 * DIALOG_ROOM, along_bottom);
-    sheet.look_mut().scheme_glass_polarity = true;
+    sheet.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
     sheet
 }
 
@@ -285,6 +285,9 @@ impl<M: Clone> From<Lightbox<M>> for View<M> {
         }
         let mut wrapped = lightbox.shell;
         wrapped.kind = Kind::Overlay(layers);
+        if lightbox.scrim_opacity >= 0.5 {
+            wrapped.look_mut().glass_scope = Some(crate::view::GlassScope::Dark);
+        }
         wrapped.look_mut().fade = Some(crate::view::FadeTransition {
             spring: Spring::SWIFT,
             scale: None,

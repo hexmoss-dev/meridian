@@ -292,7 +292,7 @@ fn build_popover<M: 'static>(picker: &FontPickerRow<M>, default_label: &str) -> 
         crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
         crate::menu::card_corners(look, style);
     });
-    popover.look_mut().scheme_glass_polarity = true;
+    popover.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
     popover
 }
 

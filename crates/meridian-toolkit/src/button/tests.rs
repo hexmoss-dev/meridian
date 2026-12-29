@@ -269,9 +269,9 @@ fn app_glass_lifts_plain_suggested_destructive_and_active_buttons_across_schemes
             .look;
         let plain_glass = plain.glass.expect("floating plain button app glass");
         let expected_contrast = if matches!(scheme, Scheme::Dark) {
-            Contrast::AdaptiveDark
+            Contrast::Dark
         } else {
-            Contrast::Adaptive
+            Contrast::Light
         };
         assert_eq!(plain_glass.frost, bar.frost);
         assert_eq!(plain_glass.contrast, expected_contrast);

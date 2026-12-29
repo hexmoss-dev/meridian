@@ -147,12 +147,19 @@ pub(super) fn controls_view_held<M: Clone + 'static>(
     let bar = first_fitting([wide, narrow]);
     let metrics = crate::density::density_metrics();
     let bar_height = metrics.small_button.max(metrics.slider_height) + 12.0;
-    View::from(crate::overlay![bar])
+    let mut view = View::from(crate::overlay![bar])
         .styled(|look, style| {
-            crate::view::widget::material::adaptive_bar_part(look, style, style.floating);
+            crate::view::widget::material::app_part(
+                look,
+                style,
+                meridian_style::Tier::Bar,
+                style.floating,
+            );
         })
         .radius(meridian_style::control_radius(bar_height))
-        .input_region()
+        .input_region();
+    view.look_mut().glass_scope = Some(crate::view::GlassScope::Dark);
+    view
 }
 
 #[track_caller]
@@ -167,7 +174,7 @@ pub(super) fn center_play_button<M: Clone + 'static>(
     } else {
         ("media-playback-start-symbolic", tr!("play"))
     };
-    View::from(
+    let mut view = View::from(
         crate::overlay![icon(icon_name, CENTER_PLAY_ICON).align(Align::Center, Align::Center)]
             .min_size(CENTER_PLAY_SIZE, CENTER_PLAY_SIZE)
             .max_width(CENTER_PLAY_SIZE)
@@ -175,7 +182,12 @@ pub(super) fn center_play_button<M: Clone + 'static>(
             .align(Align::Center, Align::Center),
     )
     .styled(|look, style| {
-        crate::view::widget::material::adaptive_bar_part(look, style, style.floating);
+        crate::view::widget::material::app_part(
+            look,
+            style,
+            meridian_style::Tier::Bar,
+            style.floating,
+        );
     })
     .radius(CENTER_PLAY_SIZE / 2.0)
     .role(Role::Button)
@@ -183,7 +195,9 @@ pub(super) fn center_play_button<M: Clone + 'static>(
     .on_press(map(VideoEvent::TogglePlay))
     .fade_transition(Spring::QUICK)
     .input_region()
-    .key("video-center-play")
+    .key("video-center-play");
+    view.look_mut().glass_scope = Some(crate::view::GlassScope::Dark);
+    view
 }
 
 #[track_caller]

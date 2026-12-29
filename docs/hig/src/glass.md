@@ -18,21 +18,33 @@ gamma-encoded diagonal optical rim. It is divided into three roles:
   applies a soft dark-scheme contrast curve that lifts dark backdrops gently
   while keeping bright backdrops readable under dark ink. It covers
   non-transparent panels, dock plates, transparent-bar hover pills, the OSD,
-  screenshot bars and the selection dimension badge, lock and login bar pills
-  (entry pill, layout switcher, corner capsule), and floating app chrome (top
-  and bottom toolbar capsules, static title pills, floating document tabs,
-  neutral floating window buttons, collapsible search bars, sidebar search
-  pills, selection action pills, touch text-selection action bars, floating
-  video controls, and opt-in floating or dialog action buttons via
-  `Button::floating()`, including luminous accent-tinted and red-tinted
-  suggested and destructive buttons). Transparent plateless panels keep
-  backdrop shade tracking without a glass plate.
-- Scheme-anchored compositor physical crystal (`Contrast::Dark` in dark mode,
-  `Contrast::Light` in light mode) locks foreground ink to the active light or
-  dark style with zero backdrop polarity probing and zero foreground ink
-  shadows using symmetric perceptual soft-knee transfers. It covers compositor
-  overlays (Alt+Tab, snap layouts, the performance overlay, the rotate button,
-  Overview title pills, close buttons, and remote stream chips).
+  screenshot bars and the selection dimension badge, and lock and login bar
+  pills (entry pill, layout switcher, corner capsule) at `frost` 2.
+  Transparent plateless panels keep backdrop shade tracking without a glass
+  plate. Toolkit application windows never use adaptive polarity probing.
+- Scheme-anchored physical crystal (`Contrast::Dark` in dark mode,
+  `Contrast::Light` in light mode) locks foreground ink with zero backdrop
+  polarity probing and zero foreground ink shadows using symmetric perceptual
+  soft-knee transfers. It covers compositor overlays (Alt+Tab, snap layouts,
+  the performance overlay, the rotate button, Overview title pills, close
+  buttons, and remote stream chips) and all floating physical crystal chrome
+  in toolkit apps (`app_glass_surface(Tier::Bar)` at `frost` 3 for diffused
+  blur matching docked scrolled headers so scrolled toolbars coalesce into one
+  blur pyramid):
+  - Standard app pages (`page_background.is_none()`, unscrolled or scrolled):
+    top and bottom toolbar capsules, static title pills, floating document
+    tabs, neutral floating window buttons, collapsible search bars, sidebar
+    search pills, selection action pills, touch text-selection action pill
+    bars, and opt-in `Button::floating()` controls anchor to the active light
+    or dark style (with luminous accent-tinted and red-tinted `Contrast::Dark`
+    tones for suggested and destructive buttons).
+  - Custom-background pages (`Page::background(Some(color))`): anchor to
+    `color`'s luminance (`Contrast::Dark` with `#f5f6f9` ink on dark stages,
+    `Contrast::Light` with `#18191c` ink on light stages).
+  - Dark-scrim `Lightbox` overlays (`scrim_opacity >= 0.5`) and `video_player`
+    controls everywhere: lock to dark-anchored physical crystal
+    (`Contrast::Dark` with `#f5f6f9` ink at `frost` 3) in both light and dark
+    styles while keeping nested `menu_card` popovers locked to the active style.
 - Clear optical glass and lenses (`Contrast::Clear`) transmit what lies behind
   without dark or light contrast compression or polarity probing. Interactive
   drag lenses (`frost` 0, zero blur at rest) lift knob sliders whenever master
@@ -104,8 +116,11 @@ about doubling the blur's reach) and how strongly it is tinted:
 
 {{#include values.txt:glass-tiers}}
 
-`Tier::Bar` drives adaptive physical crystal bars and pills (`frost` 2, subtle
-`#f2f4f8` cool sheen in light mode and zero untinted solid fill in dark mode).
+`Tier::Bar` drives physical crystal bars and pills (subtle `#f2f4f8` cool
+sheen in light mode and zero untinted solid fill in dark mode): adaptive at
+`frost` 2 on shell surfaces, and fixed-polarity at `frost` 3 inside toolkit
+apps (scheme-anchored on standard pages, luminance-anchored on custom-background
+pages, and dark-anchored inside dark-scrim lightboxes and on video controls).
 `Tier::Card` and `Tier::Menu` drive theme-toned frosted containers (`frost` 3,
 sidebar-toned fill, flat edges, 1 px hairline rim), covering the Control
 Center, panel applet cards, App Launcher, Search, pickers, notification
@@ -130,14 +145,18 @@ rim, and theme-toned frosted containers (`Tier::Card` and `Tier::Menu`) use a
 ## Ink polarity, clarity and tint
 
 Theme-toned frosted containers (`Tier::Card`, `Tier::Menu`, docked sidebars,
-and scrolled headers) and compositor overlays lock to the active light or dark
-style's translucent cool-graphite glass ink (`#f5f6f9` at 94% on dark glass,
-`#18191c` at 88% on light glass) with zero backdrop probing and zero ink
-shadows. Adaptive physical crystal surfaces (panels, docks, transparent-bar
-hover pills, the OSD, screenshot bars, lock and login bar pills, and floating
-app chrome) and plateless transparent panels ask the compositor to gauge real
-backdrop luminance in perceptual space (at up to 10 Hz while changing, with
-zero idle GPU work once settled, and normalized to SDR white on HDR displays). Readings pass through shared hysteresis (138/255 for light ink,
+and scrolled headers), compositor overlays, and all floating crystal chrome in
+toolkit apps lock their translucent cool-graphite glass ink (`#f5f6f9` at 94%
+on dark glass, `#18191c` at 88% on light glass) with zero backdrop probing and
+zero ink shadows: standard app pages follow the active light or dark style,
+custom-background pages follow the background color's luminance, and dark-scrim
+lightboxes plus `video_player` controls lock to dark crystal with light
+`#f5f6f9` ink in both styles. Adaptive physical crystal surfaces (panels,
+docks, transparent-bar hover pills, the OSD, screenshot bars, and lock and
+login bar pills) and plateless transparent panels ask the compositor to gauge
+real backdrop luminance in perceptual space (at up to 10 Hz while changing,
+with zero idle GPU work once settled, and normalized to SDR white on HDR
+displays). Readings pass through shared hysteresis (138/255 for light ink,
 166/255 for dark ink), with threshold crossings emitted immediately. A
 surface's first reading before reveal snaps immediately so opening never
 flashes; live transitions enforce a 500 ms settle cooldown between consecutive

@@ -42,6 +42,24 @@ pub(super) struct Chrome<'a, M> {
     pub(super) show_window_menu: bool,
 }
 
+pub(super) fn page_glass_scope(
+    background: Option<meridian_style::Color>,
+) -> crate::view::GlassScope {
+    let Some(color) = background else {
+        return crate::view::GlassScope::Scheme;
+    };
+    if color[3].clamp(0.0, 1.0) < 0.5 {
+        return crate::view::GlassScope::Scheme;
+    }
+    let light_ink = meridian_style::contrast_ratio(meridian_style::LIGHT_GLASS_INK, color);
+    let dark_ink = meridian_style::contrast_ratio(meridian_style::DARK_GLASS_INK, color);
+    if light_ink > dark_ink {
+        crate::view::GlassScope::Light
+    } else {
+        crate::view::GlassScope::Dark
+    }
+}
+
 pub(super) fn crossfade_keyed_page<M>(
     view: View<M>,
     page_key: Option<crate::view::Key>,
@@ -105,10 +123,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             mode.is_active(),
         );
         let bottom_relocation_key = (toolbar.bottom_relocation_key, bottom_overlay.is_some());
+        let scope = page_glass_scope(page.background);
         let background = page
             .background
             .map_or(paint::WINDOW, crate::view::Paint::Color);
-        let shown = if !page.scrolled && !page.under_toolbar && page.toolbar_hidden.is_none() {
+        let mut shown = if !page.scrolled && !page.under_toolbar && page.toolbar_hidden.is_none() {
             let bar = toolbar.bar.expect("static visible toolbar");
             Self::static_page_body(
                 page,
@@ -127,6 +146,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 bottom_relocation_key,
             )
         };
+        shown.look_mut().glass_scope = Some(scope);
         match back.filter(|_| mode.binds_back_shortcuts()) {
             Some(back) => shown
                 .shortcut("Escape", back.clone())
@@ -291,7 +311,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             .styled(move |look, style| style_panel(look, style, floating))
             .input_region()
             .align(Align::Fill, Align::Fill);
-        panel.look_mut().scheme_glass_polarity = true;
+        panel.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
         panel
     }
 
@@ -428,11 +448,12 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                     .into()
             }
         };
-        let first = if has_detail {
+        let mut first = if has_detail {
             first.enabled(false).hidden_from_access()
         } else {
             first
         };
+        first.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
         let mut pages = vec![first];
         if let Some(detail) = detail {
             pages.push(detail);

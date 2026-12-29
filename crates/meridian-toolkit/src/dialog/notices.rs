@@ -60,7 +60,7 @@ pub(crate) fn toast_sink_at<M>(
         left: TOAST_SIDES,
     })
     .slide_fade_transition(Spring::SWIFT, 0.0, 16.0);
-    bar.look_mut().scheme_glass_polarity = true;
+    bar.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
     Toast {
         bar,
         text: text.into(),
@@ -251,7 +251,7 @@ impl<M> From<Banner<M>> for View<M> {
             dismiss,
         } = banner;
         if bar.look.fill.is_none() {
-            bar.look_mut().scheme_glass_polarity = true;
+            bar.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
             bar = bar.styled(move |look, style| {
                 if crate::view::widget::material::app_glass_active(style) {
                     let glass = crate::view::widget::material::surface_glass(style, Tier::Menu);

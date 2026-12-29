@@ -908,12 +908,22 @@ fn collect_page_overlays<M>(
     panel: &mut Option<Panel<M>>,
     over: &mut Vec<View<M>>,
 ) {
+    let take_page_over = |page: &mut Page<M>| -> Vec<View<M>> {
+        let mut taken = std::mem::take(&mut page.over);
+        let scope = chrome::page_glass_scope(page.background);
+        for view in &mut taken {
+            if view.look.glass_scope.is_none() {
+                view.look_mut().glass_scope = Some(scope);
+            }
+        }
+        taken
+    };
     if let Some(page) = page {
-        over.splice(0..0, std::mem::take(&mut page.over));
+        over.splice(0..0, take_page_over(page));
     }
     if let Some(Panel::Pages { pages, .. }) = panel
         && let Some(top) = pages.last_mut()
     {
-        over.splice(0..0, std::mem::take(&mut top.over));
+        over.splice(0..0, take_page_over(top));
     }
 }
