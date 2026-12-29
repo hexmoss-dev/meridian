@@ -4,9 +4,9 @@ The Settings app, `meridian-settings`, has a sidebar of pages in five sections.
 `meridian-settings PAGE` opens one directly, by the name given after each page
 below, as in `meridian-settings window-rules`. Pages with level-2 subpages also
 accept `PAGE/SUBPAGE` paths (such as `meridian-settings appearance/glass` or
-`meridian-settings privacy/keyrings`) as well as the `passwords` alias. The
-always-visible search pill at the top of the sidebar finds pages, subpages, and
-settings too.
+`meridian-settings connectivity/file-sharing`) as well as the `streaming` and
+`passwords` aliases. The always-visible search pill at the top of the sidebar
+finds pages, subpages, and settings too.
 
 ## Devices
 
@@ -62,7 +62,7 @@ system reports the wrong kind, `meridian settings set device device-type tablet`
 
 | Page | Argument | Summary |
 | --- | --- | --- |
-| Streaming | `streaming` | Enable incoming remote streaming, pair client devices, connect to paired computers, and toggle live overview previews. See [streaming](streaming.md). |
+| Connectivity | `connectivity` | Master toggle, device name and addresses, discovery status, and Paired Devices (each opening a per-device capabilities subpage) on the landing page, with subpages for File Sharing (`connectivity/file-sharing`), Clipboard (`connectivity/clipboard`), Shelf (`connectivity/shelf`), and Streaming (`connectivity/streaming`, also opened by `meridian-settings streaming` and hidden when `meridian-stream` is not installed). See [streaming](streaming.md). |
 | Date & Time | `date-time` | Automatic or manual clock, time zone, and 12/24-hour time format. |
 | Screen Time | `screen-time` | Off by default. Tracks daily screen-on time and per-app foreground time over the Last 7 Days while a display is lit and unlocked, keeping four weeks and deleting all recorded data when turned off. |
 | Privacy & Security | `privacy` | Clipboard History toggle and live summaries on the landing page, with subpages for Screen Lock (`privacy/screen-lock`), Remembered Permissions (`privacy/remembered-sharing`), Keyrings & Passwords (`privacy/keyrings`, also opened by `meridian-settings passwords`), and SSH Keys (`privacy/ssh-keys`). See [keyring](keyring.md). |
@@ -113,7 +113,10 @@ other defaults in `/etc/meridian/GROUP.toml` and fix values for everyone in
 The groups in files so far are `appearance` (the light or dark style and
 its schedule, the accent, the shell kept dark, corner
 size, simple corners, density, submenus, and colored window
-buttons), `control-center` (the tiles and their
+buttons), `connectivity` (whether the local peer listener and discovery are
+enabled, custom device name, received-files destination folder, clipboard image
+sync and size cap, and Connectivity Shelf auto-show, top-edge hover, and hover
+delay), `control-center` (the tiles and their
 sizes, rows a page, custom tiles), `device` (the kind of device,
 double tap to wake, the bottom edge's gestures, Num Lock at start),
 `displays` (the setup kept for

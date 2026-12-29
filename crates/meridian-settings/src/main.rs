@@ -13,6 +13,7 @@ mod bluetooth;
 mod bus;
 mod config;
 mod connection_details;
+mod connectivity;
 mod control_center;
 mod cursors;
 mod dark_choice;

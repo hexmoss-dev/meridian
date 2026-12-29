@@ -1783,3 +1783,68 @@ folders-count =
         [many] { $count } папок
        *[other] { $count } папок
     }
+connectivity = Подключение
+enable-connectivity = Включить подключение
+connectivity-description = Обменивайтесь файлами, буфером обмена и экраном с сопряжёнными устройствами
+connectivity-addresses = Адреса
+connectivity-discovery = Обнаружение
+connectivity-discoverable = Доступно для обнаружения в локальной сети
+connectivity-refresh-discovery = Обновить список ближайших устройств
+connectivity-paired-devices = Сопряжённые устройства
+connectivity-no-paired-devices = Сопряжённых устройств пока нет
+connectivity-device-offline = Не в сети
+connectivity-pair = Сопрячь
+connectivity-pair-by-address = Сопрячь по адресу
+connectivity-pair-by-address-2 = Сопрячь по адресу…
+connectivity-port = Порт
+connectivity-request-code = Запросить код
+connectivity-starting-pairing = Подготовка сопряжения…
+connectivity-enter-code-on-device = Введите этот код на другом устройстве для сопряжения.
+connectivity-enter-code-on-peer = Введите этот код на { $device } для сопряжения.
+connectivity-enter-code-from-peer = Введите 6-значный код, показанный на { $device }.
+connectivity-pair-address-prompt = Введите адрес устройства и показанный там 6-значный код или запросите код.
+connectivity-waiting-peer-code = Ожидание подтверждения от { $device }. Введите 6-значный код, когда он появится.
+connectivity-incoming-pair-request = { $device } запрашивает сопряжение с этим компьютером. Примите, чтобы показать 6-значный код проверки.
+connectivity-accept = Принять
+connectivity-pairing-failed = Не удалось выполнить сопряжение. Проверьте код и повторите попытку.
+connectivity-service-not-running = Служба подключения не запущена.
+connectivity-could-not-change-service = Не удалось изменить состояние службы подключения.
+connectivity-could-not-update-device = Не удалось обновить параметры сопряжённого устройства.
+connectivity-could-not-forget-device = Не удалось забыть сопряжённое устройство.
+connectivity-device-paired = Сопряжено с { $device }
+connectivity-file-sharing = Обмен файлами
+connectivity-file-sharing-description = Отправляйте и принимайте файлы, папки и ссылки между сопряжёнными устройствами
+connectivity-destination-folder = Папка назначения
+connectivity-reset-destination = Вернуть папку по умолчанию
+connectivity-accept-ask = Спрашивать
+connectivity-accept-auto = Принимать автоматически
+connectivity-clipboard-sync = Синхронизация буфера обмена
+connectivity-clipboard-locked = Приостановлено, пока экран заблокирован
+connectivity-clipboard-per-device = Настраивается для каждого устройства
+connectivity-clipboard-devices-count =
+    { $count ->
+        [one] Включено для { $count } устройства
+        [few] Включено для { $count } устройств
+        [many] Включено для { $count } устройств
+       *[other] Включено для { $count } устройств
+    }
+connectivity-clipboard-last-synced = Последняя синхронизация: { $device }
+connectivity-clipboard-text-only = Только текст
+connectivity-clipboard-text-only-subtitle = Не передавать изображения при синхронизации буфера обмена
+connectivity-clipboard-max-size = Максимальный размер
+connectivity-clipboard-direction = Направление синхронизации
+connectivity-direction-send = Отправка
+connectivity-direction-receive = Приём
+connectivity-direction-both = Оба направления
+connectivity-size-mib = { $size } МиБ
+connectivity-shelf = Полка
+connectivity-shelf-description = Быстро перетаскивайте, просматривайте и забирайте переданные файлы, папки и ссылки
+connectivity-shelf-auto-show = Показывать при получении
+connectivity-shelf-auto-show-subtitle = Показывать входящие передачи, если экран не занят и не заблокирован
+connectivity-shelf-top-hover = Наведение на верхний край
+connectivity-shelf-top-hover-subtitle = Открывать полку при удержании указателя у верхнего центра экрана
+connectivity-shelf-dwell = Задержка наведения
+connectivity-shelf-dwell-subtitle = Миллисекунд до открытия полки при наведении на верхний край
+connectivity-allow-streaming = Разрешить трансляцию этого компьютера
+connectivity-allow-streaming-subtitle = По-прежнему запрашивает пароль учётной записи при каждом подключении
+connectivity-forget-device = Забыть устройство

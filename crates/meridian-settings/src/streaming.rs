@@ -38,7 +38,7 @@ const RATE_MENU: &str = "streaming:rate";
 const QUALITY_MENU: &str = "streaming:quality";
 const ADDRESS_FIELD: &str = "streaming:address";
 const CODE_FIELD: &str = "streaming:code";
-const QUALITIES: [Quality; 3] = [Quality::Automatic, Quality::Sharper, Quality::Faster];
+pub(crate) const QUALITIES: [Quality; 3] = [Quality::Automatic, Quality::Sharper, Quality::Faster];
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -115,7 +115,7 @@ enum ServiceState {
     Unavailable,
 }
 
-struct Streaming {
+pub(crate) struct Streaming {
     sender: Sender<Shown>,
     allowed: ServiceState,
     devices: Vec<Machine>,
@@ -127,9 +127,46 @@ struct Streaming {
     refresh_on_show: bool,
 }
 
-pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
-    if let Some(initial) = preload.streaming() {
-        return Box::new(Streaming {
+impl Streaming {
+    pub(crate) fn new(sender: &Sender<Shown>, preload: &Preload) -> Self {
+        if let Some(initial) = preload.streaming() {
+            return Self::from_initial(sender, &initial, true);
+        }
+        if !preload.streaming_pending() {
+            return Self::start(sender);
+        }
+        Self::checking(sender)
+    }
+
+    pub(crate) fn start(sender: &Sender<Shown>) -> Self {
+        let told = sender.clone();
+        meridian_loop::spawn(async move {
+            let initial = read_initial().await;
+            told.send(Shown::Streaming(Message::Ready(Rc::new(initial))));
+        });
+        Self::checking(sender)
+    }
+
+    fn checking(sender: &Sender<Shown>) -> Self {
+        Self {
+            sender: sender.clone(),
+            allowed: ServiceState::Checking,
+            devices: Vec::new(),
+            pairing: None,
+            pcs: Vec::new(),
+            panel: None,
+            pc_pairing: None,
+            details: None,
+            refresh_on_show: false,
+        }
+    }
+
+    pub(crate) fn from_initial(
+        sender: &Sender<Shown>,
+        initial: &Initial,
+        refresh_on_show: bool,
+    ) -> Self {
+        Self {
             sender: sender.clone(),
             allowed: service_state(initial.allowed),
             devices: initial.devices.clone(),
@@ -138,27 +175,53 @@ pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
             panel: initial.panel,
             pc_pairing: None,
             details: None,
-            refresh_on_show: true,
-        });
+            refresh_on_show,
+        }
     }
-    if !preload.streaming_pending() {
-        let told = sender.clone();
-        meridian_loop::spawn(async move {
-            let initial = read_initial().await;
-            told.send(Shown::Streaming(Message::Ready(Rc::new(initial))));
-        });
+
+    pub(crate) fn allowed_status(&self) -> Option<bool> {
+        match self.allowed {
+            ServiceState::Available(on) => Some(on),
+            ServiceState::Checking | ServiceState::Unavailable => None,
+        }
     }
-    Box::new(Streaming {
-        sender: sender.clone(),
-        allowed: ServiceState::Checking,
-        devices: Vec::new(),
-        pairing: None,
-        pcs: Vec::new(),
-        panel: None,
-        pc_pairing: None,
-        details: None,
-        refresh_on_show: false,
-    })
+
+    pub(crate) fn panel(&self) -> Option<Panel> {
+        self.panel
+    }
+}
+
+pub(crate) fn read_panel() -> Option<Panel> {
+    service::panel()
+}
+
+pub(crate) async fn read_host_addresses() -> (String, Vec<String>, Option<String>) {
+    let (here, tailnet) = futures_util::future::join(
+        meridian_loop::off_thread(Here::now),
+        meridian_tailscale::read(),
+    )
+    .await;
+    let (name, local) = match here {
+        Ok(here) => (
+            here.name,
+            here.local.into_iter().map(|ip| ip.to_string()).collect(),
+        ),
+        Err(_) => (meridian_desktop::system::host_name(), Vec::new()),
+    };
+    let tailscale = tailnet
+        .filter(meridian_tailscale::Tailnet::running)
+        .and_then(|tailnet| {
+            tailnet
+                .addresses
+                .into_iter()
+                .find(|address| !address.contains(':'))
+        });
+    (name, local, tailscale)
+}
+
+#[cfg(test)]
+pub fn page(sender: &Sender<Shown>, preload: &Preload) -> Box<dyn Page> {
+    Box::new(Streaming::new(sender, preload))
 }
 
 fn service_state(allowed: Option<bool>) -> ServiceState {
@@ -168,7 +231,7 @@ fn service_state(allowed: Option<bool>) -> ServiceState {
     }
 }
 
-fn rates(panel: u32) -> Vec<u32> {
+pub(crate) fn rates(panel: u32) -> Vec<u32> {
     let mut rates = vec![panel, panel / 2];
     rates.extend(USUAL_RATES.into_iter().filter(|&rate| rate <= panel));
     rates.sort_unstable_by(|left, right| right.cmp(left));
@@ -177,7 +240,7 @@ fn rates(panel: u32) -> Vec<u32> {
     rates
 }
 
-fn size_name(size: Size, panel: Option<&Panel>) -> String {
+pub(crate) fn size_name(size: Size, panel: Option<&Panel>) -> String {
     let name = match size {
         Size::Automatic => return tr!("automatic"),
         Size::Native => tr!("native"),
@@ -196,7 +259,7 @@ fn size_name(size: Size, panel: Option<&Panel>) -> String {
     )
 }
 
-fn rate_names(offered: &[u32]) -> Vec<String> {
+pub(crate) fn rate_names(offered: &[u32]) -> Vec<String> {
     std::iter::once(tr!("automatic"))
         .chain(
             offered
@@ -206,7 +269,7 @@ fn rate_names(offered: &[u32]) -> Vec<String> {
         .collect()
 }
 
-fn quality_name(quality: Quality) -> String {
+pub(crate) fn quality_name(quality: Quality) -> String {
     match quality {
         Quality::Automatic => tr!("automatic"),
         Quality::Sharper => tr!("sharper"),
@@ -214,7 +277,7 @@ fn quality_name(quality: Quality) -> String {
     }
 }
 
-fn spaced(code: &str) -> String {
+pub(crate) fn spaced(code: &str) -> String {
     let half = code.chars().count() / 2;
     let split = code
         .char_indices()

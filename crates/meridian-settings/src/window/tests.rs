@@ -485,11 +485,22 @@ fn uninstalled_optional_pages_hide_from_sidebar_and_search_and_show_empty_state_
         test_settings(sender, super::Availability::none())
     });
 
+    // Optional pages are omitted from the sidebar when uninstalled, while
+    // Connectivity stays visible and hides only its Streaming subpage.
+    assert!(app.shows("Connectivity"));
     assert!(!app.shows("Streaming"));
     assert!(!app.shows("Bluetooth"));
     assert!(!app.shows("Wi-Fi"));
     assert!(app.shows("Displays"));
 
+    // Connectivity landing hides only Streaming while keeping File Sharing, Clipboard, and Shelf.
+    app.send(super::Message::Pick("connectivity".to_owned()));
+    assert!(app.shows("File Sharing"));
+    assert!(app.shows("Clipboard"));
+    assert!(app.shows("Shelf"));
+    assert!(!app.shows("Streaming"));
+
+    // Settings search also excludes uninstalled pages and optional subpages.
     app.send(super::Message::StartSearch);
     app.send(super::Message::Search("streaming".to_owned()));
     assert!(app.shows("No Results"));
@@ -499,18 +510,37 @@ fn uninstalled_optional_pages_hide_from_sidebar_and_search_and_show_empty_state_
     assert!(app.shows("No Results"));
     app.send(super::Message::Search(String::new()));
 
+    // Legacy `streaming` deep-link opens Connectivity -> Streaming with the
+    // localized unavailable empty state and zero interactive controls.
     app.send(super::Message::Show("streaming".to_owned()));
+    assert_eq!(
+        app.with(|settings| (
+            settings.active_page_name(),
+            settings.subpage.active().map(str::to_owned),
+        )),
+        (Some("connectivity"), Some("streaming".to_owned()))
+    );
     assert!(app.shows("Streaming Is Not Installed"));
     assert!(!app.shows("Allow Connections"));
     assert!(!app.shows("Ask Here Each Time"));
     assert!(!app.shows("Live Previews"));
+
+    // Back button returns to the Connectivity landing page.
+    app.press_key("back");
+    assert_eq!(
+        app.with(|settings| settings.subpage.active().map(str::to_owned)),
+        None
+    );
+    assert!(app.shows("File Sharing"));
 
     app.send(super::Message::Show("bluetooth".to_owned()));
     assert!(app.shows("Bluetooth Is Not Available"));
     app.send(super::Message::Show("wifi".to_owned()));
     assert!(app.shows("Wi-Fi Is Not Available"));
 
+    // Becoming available restores Bluetooth, Wi-Fi, and the Streaming subpage.
     app.send(super::Message::Availability(super::Availability::all()));
+    app.send(super::Message::Pick("connectivity".to_owned()));
     assert!(app.shows("Streaming"));
     assert!(app.shows("Bluetooth"));
     assert!(app.shows("Wi-Fi"));
@@ -534,7 +564,7 @@ fn initial_sidebar_matches_local_availability_without_post_open_shift() {
         let settings = super::Settings::new(sender, None);
         capture_availability.set(Some(settings.availability));
         capture_listed.set((
-            lists_by_name(&settings, "streaming"),
+            lists_by_name(&settings, "connectivity"),
             lists_by_name(&settings, "bluetooth"),
             lists_by_name(&settings, "wifi"),
         ));
@@ -547,11 +577,11 @@ fn initial_sidebar_matches_local_availability_without_post_open_shift() {
     );
     assert_eq!(
         initial_listed.get(),
-        (local.streaming, local.bluetooth, local.wifi),
+        (true, local.bluetooth, local.wifi),
         "first-frame sidebar entries must match local availability before async probes settle"
     );
     let settled_texts = app.texts();
-    assert_eq!(app.shows("Streaming"), local.streaming);
+    assert!(app.shows("Connectivity"));
     assert_eq!(app.shows("Bluetooth"), local.bluetooth);
     assert_eq!(app.shows("Wi-Fi"), local.wifi);
 
@@ -595,7 +625,7 @@ fn local_probe_populates_first_frame_sidebar_and_skips_redundant_redraw() {
     assert!(pos("Wi-Fi") < pos("Network"));
     assert!(pos("Network") < pos("Bluetooth"));
     assert!(pos("Bluetooth") < pos("Sound"));
-    assert!(pos("Streaming") < pos("Date & Time"));
+    assert!(pos("Connectivity") < pos("Date & Time"));
 
     // Deep-linking opens directly instead of flashing an unavailable empty state.
     app.send(super::Message::Show("wifi".to_owned()));
@@ -628,7 +658,7 @@ fn partial_local_probe_hides_missing_pages_and_skips_matching_redraw() {
     let app = meridian_toolkit::testing::AppDriver::with_size(1200.0, 900.0, |sender| {
         super::Settings::with_local_probe(sender, None, &wired_probe)
     });
-    assert!(app.shows("Streaming"));
+    assert!(app.shows("Connectivity"));
     assert!(app.shows("Bluetooth"));
     assert!(!app.shows("Wi-Fi"));
 
@@ -1020,15 +1050,15 @@ fn search_and_legacy_cli_aliases_deep_link_into_target_subpages() {
     );
     assert!(app.shows("App Glass"));
 
-    // Search matches a subpage directly (e.g. "power buttons" under Power).
+    // Search matches a subpage directly (e.g. "streaming" under Connectivity).
     app.press_key("clear");
-    app.type_into_key(super::SEARCH_FIELD, "power buttons");
-    app.press_key(("power", "subpage", "buttons-lid"));
+    app.type_into_key(super::SEARCH_FIELD, "streaming");
+    app.press_key(("connectivity", "subpage", "streaming"));
     assert_eq!(
         app.with(|s| (s.active_page_name(), s.subpage.active().map(str::to_owned))),
-        (Some("power"), Some("buttons-lid".to_owned()))
+        (Some("connectivity"), Some("streaming".to_owned()))
     );
-    assert!(app.shows("Power Button"));
+    assert!(app.shows("Allow Connections"));
 
     // Legacy CLI alias `passwords` opens Privacy & Security -> Keyrings & Passwords.
     app.send(super::Message::Show("passwords".to_owned()));
@@ -1037,4 +1067,12 @@ fn search_and_legacy_cli_aliases_deep_link_into_target_subpages() {
         (Some("privacy"), Some("keyrings".to_owned()))
     );
     assert!(app.shows("Keyrings & Passwords"));
+
+    // Legacy CLI alias `streaming` opens Connectivity -> Streaming.
+    app.send(super::Message::Show("streaming".to_owned()));
+    assert_eq!(
+        app.with(|s| (s.active_page_name(), s.subpage.active().map(str::to_owned))),
+        (Some("connectivity"), Some("streaming".to_owned()))
+    );
+    assert!(app.shows("Connect to This Computer"));
 }

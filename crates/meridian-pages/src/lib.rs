@@ -73,6 +73,20 @@ const fn subpage(id: &'static str, title: &'static str, keywords: &'static str) 
     }
 }
 
+const fn optional_subpage(
+    id: &'static str,
+    title: &'static str,
+    keywords: &'static str,
+    needs: Needs,
+) -> Subpage {
+    Subpage {
+        id,
+        title,
+        keywords,
+        needs,
+    }
+}
+
 fn keywords_match(keywords: &str, text: &str) -> bool {
     if text.contains(' ') {
         keywords.contains(text)
@@ -152,7 +166,6 @@ impl Page {
     pub fn needs(&self) -> Needs {
         match self.name {
             "mobile-network" => Needs::Modem,
-            "streaming" => Needs::Streaming,
             "bluetooth" => Needs::Bluetooth,
             "wifi" => Needs::Wifi,
             _ => Needs::Nothing,
@@ -196,14 +209,24 @@ impl Row {
     }
 }
 
-const LEGACY_ALIASES: &[(&str, Target)] = &[(
-    "passwords",
-    Target {
-        page: "privacy",
-        subpage: Some("keyrings"),
-        row: None,
-    },
-)];
+const LEGACY_ALIASES: &[(&str, Target)] = &[
+    (
+        "streaming",
+        Target {
+            page: "connectivity",
+            subpage: Some("streaming"),
+            row: None,
+        },
+    ),
+    (
+        "passwords",
+        Target {
+            page: "privacy",
+            subpage: Some("keyrings"),
+            row: None,
+        },
+    ),
+];
 
 /// The page named `name`.
 pub fn page(name: &str) -> Option<&'static Page> {
@@ -651,15 +674,73 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
-        name: "streaming",
-        title: tr_noop!("streaming"),
+        name: "connectivity",
+        title: tr_noop!("connectivity"),
         icon: "network-transmit-symbolic",
-        keywords: "remote pc connect pair stream",
-        subpages: &[],
+        keywords: "devices pair nearby file sharing folder transfer clipboard sync shelf tailscale lan",
+        subpages: &[
+            subpage(
+                "file-sharing",
+                tr_noop!("connectivity-file-sharing"),
+                "file folder sharing transfer downloads destination",
+            ),
+            subpage(
+                "clipboard",
+                tr_noop!("clipboard"),
+                "clipboard sync copy paste text image",
+            ),
+            subpage(
+                "shelf",
+                tr_noop!("connectivity-shelf"),
+                "shelf drag drop hover indicator",
+            ),
+            optional_subpage(
+                "streaming",
+                tr_noop!("streaming"),
+                "remote pc connect pair stream",
+                Needs::Streaming,
+            ),
+        ],
         rows: &[
-            row(tr_noop!("connect-to-this-pc"), "allowing"),
-            row(tr_noop!("ask-here-each-time"), "confirm-connections"),
-            row(tr_noop!("connect-to-another-pc"), "from-a-pc"),
+            row(tr_noop!("enable-connectivity"), "connectivity-enabled"),
+            row(tr_noop!("connectivity-paired-devices"), "paired-devices"),
+            subrow(
+                tr_noop!("connectivity-destination-folder"),
+                "file-sharing",
+                "file-sharing-destination",
+            ),
+            subrow(
+                tr_noop!("connectivity-clipboard-sync"),
+                "clipboard",
+                "clipboard-sync",
+            ),
+            subrow(
+                tr_noop!("connectivity-clipboard-text-only"),
+                "clipboard",
+                "clipboard-text-only",
+            ),
+            subrow(
+                tr_noop!("connectivity-shelf-auto-show"),
+                "shelf",
+                "shelf-on-receive",
+            ),
+            subrow(
+                tr_noop!("connectivity-shelf-top-hover"),
+                "shelf",
+                "shelf-on-hover",
+            ),
+            subrow(
+                tr_noop!("connectivity-shelf-dwell"),
+                "shelf",
+                "shelf-dwell-ms",
+            ),
+            subrow(tr_noop!("connect-to-this-pc"), "streaming", "allowing"),
+            subrow(
+                tr_noop!("ask-here-each-time"),
+                "streaming",
+                "confirm-connections",
+            ),
+            subrow(tr_noop!("connect-to-another-pc"), "streaming", "from-a-pc"),
         ],
     },
     Page {

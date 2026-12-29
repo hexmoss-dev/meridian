@@ -285,7 +285,7 @@ impl Preload {
                 self.streaming_pending = false;
                 self.streaming = Some(Rc::clone(initial));
                 forwarded.push((
-                    "streaming",
+                    "connectivity",
                     Shown::Streaming(streaming::Message::Ready(Rc::clone(initial))),
                 ));
             }
@@ -734,6 +734,7 @@ impl Settings {
     pub(super) fn apply_availability(&mut self, availability: Availability) {
         let was_available = self.shown_available();
         self.availability = availability;
+        self.ui.availability = availability;
         self.preload.on_availability(&self.sender, availability);
         if self.shown_available() && !was_available {
             self.show(self.shown);

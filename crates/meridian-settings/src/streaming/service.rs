@@ -76,9 +76,9 @@ pub(super) struct Running(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Panel {
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) millihertz: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) millihertz: u32,
 }
 
 /// Atomic initial Streaming snapshot read off-thread and over the session bus.

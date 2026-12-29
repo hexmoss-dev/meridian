@@ -41,9 +41,9 @@ pub use self::{
 };
 use crate::{
     about, appearance, applet_sources, applets, autostart, behaviour, bluetooth, config,
-    connection_details, control_center, date_time, default_apps, displays, edge_style, fonts,
-    keyboard, mobile_network, network, notifications, power, privacy, screen_time, shortcuts,
-    sound, streaming, themes, users, wifi, window_rules,
+    connection_details, connectivity, control_center, date_time, default_apps, displays,
+    edge_style, fonts, keyboard, mobile_network, network, notifications, power, privacy,
+    screen_time, shortcuts, sound, streaming, themes, users, wifi, window_rules,
 };
 
 /// A page of settings, made the first time it is shown.
@@ -213,6 +213,7 @@ pub enum Message {
     Privacy(privacy::Message),
     Users(users::Message),
     Autostart(autostart::Message),
+    Connectivity(connectivity::Message),
     Streaming(streaming::Message),
     About(about::Message),
 }
@@ -245,7 +246,7 @@ impl Message {
             Self::Privacy(_) => Some("privacy"),
             Self::Users(_) => Some("users"),
             Self::Autostart(_) => Some("autostart"),
-            Self::Streaming(_) => Some("streaming"),
+            Self::Connectivity(_) | Self::Streaming(_) => Some("connectivity"),
             Self::About(_) => Some("about"),
             _ => None,
         }
@@ -304,6 +305,7 @@ impl Settings {
             subpage: SubpageStack::default(),
             ui: Ui {
                 display,
+                availability,
                 ..Ui::default()
             },
             asked: None,
