@@ -202,6 +202,7 @@ pub struct State {
     pub tablets: Tablets,
     pub selections: crate::selection::Selections,
     pub activation: crate::activation::Tokens,
+    pub(crate) startup_cursor: crate::cursor::StartupLaunches,
     pub(crate) autostart: crate::autostart::Autostart,
     pub exports: crate::foreign::Exports,
     /// Every display the backend drives, in the layout or not.

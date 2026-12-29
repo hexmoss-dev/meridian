@@ -204,6 +204,7 @@ impl Shell {
         workspaces.tidy(desktop.workspaces, |_| false);
         let mut cursor = Cursor::default();
         cursor.set_theme(&desktop.look.cursor_theme, desktop.look.cursor_size);
+        cursor.set_reduced_motion(desktop.animations.reduced || !desktop.animations.enabled);
         let has_refresh_cap_rules = desktop
             .window_rules
             .iter()

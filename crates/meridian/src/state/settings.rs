@@ -177,7 +177,13 @@ impl State {
             self.release_disabled_glass();
         }
         if previous.animations != self.shell.desktop.animations {
-            self.set_canvas_pace(std::time::Instant::now());
+            let now = std::time::Instant::now();
+            self.shell.cursor.set_reduced_motion(
+                self.shell.desktop.animations.reduced || !self.shell.desktop.animations.enabled,
+            );
+            self.set_canvas_pace(now);
+            self.sync_startup_cursor(now);
+            self.queue_frame();
         }
         let look = &self.shell.desktop.look;
         self.shell.typesetter.follow_monospace(&look.monospace_font);

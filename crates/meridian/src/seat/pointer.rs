@@ -1,7 +1,7 @@
 //! The pointer: the surface it is over and where, the buttons held, and
 //! any active grab overriding the surfaces beneath it.
 
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Instant};
 
 use wayland_server::{
     Client, DataInit, DisplayHandle, Resource,
@@ -471,6 +471,7 @@ impl State {
                     }
                     self.point_at(under, self.seat.pointer.location, time);
                 }
+                self.sync_startup_cursor(Instant::now());
             }
         }
     }
@@ -500,6 +501,7 @@ impl State {
         if clear {
             self.point_at(None, self.seat.pointer.location, time);
         }
+        self.sync_startup_cursor(Instant::now());
     }
 
     pub(crate) fn unset_pointer_grab(&mut self, time: InputTime) {
@@ -507,6 +509,7 @@ impl State {
             self.end_grab(grab, time);
         }
         self.point_at(self.pointer_under(), self.seat.pointer.location, time);
+        self.sync_startup_cursor(Instant::now());
     }
 
     pub(crate) fn cancel_pointer_window_grab(&mut self, id: WindowId) {
@@ -536,6 +539,7 @@ impl State {
                 self.seat.pointer.location,
                 InputTime::now(),
             );
+            self.sync_startup_cursor(Instant::now());
         }
     }
 
@@ -552,6 +556,7 @@ impl State {
         } else if self.seat.pointer.current_focus().is_some() {
             self.point_at(None, self.seat.pointer.location, time);
         }
+        self.sync_startup_cursor(Instant::now());
         self.queue_frame();
     }
 

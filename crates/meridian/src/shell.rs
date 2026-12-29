@@ -474,6 +474,7 @@ impl State {
             self.map_in_background(id, mode);
             return;
         }
+        self.complete_startup_launch_on_map(id, Instant::now());
         self.shell.focus_order.insert(0, id);
         self.notify(WindowChange::Open, id);
         self.focus_mapped(id, opening, stream);
