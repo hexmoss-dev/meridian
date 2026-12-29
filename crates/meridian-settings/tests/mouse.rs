@@ -22,8 +22,13 @@ fn the_primary_button() {
 #[test]
 fn acceleration_and_natural_scrolling() {
     let settings = settings();
+    assert_eq!(mouse(&settings).accel_profile, AccelProfile::Flat);
     settings.click_on(Role::ToggleButton, "Mouse Acceleration");
-    wait_until("the mouse's acceleration flat", || {
+    wait_until("the mouse's acceleration on", || {
+        mouse(&settings).accel_profile == AccelProfile::Default
+    });
+    settings.click_on(Role::ToggleButton, "Mouse Acceleration");
+    wait_until("the mouse's acceleration flat again", || {
         mouse(&settings).accel_profile == AccelProfile::Flat
     });
     settings.click_within(
