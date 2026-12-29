@@ -1,16 +1,20 @@
 use std::path::{Path, PathBuf};
 
 use meridian_loop::bus::{Properties, get};
-use meridian_toolkit::Task;
+use meridian_toolkit::{Image, Task, View, WidgetLayout, fitted_image, overlay, tinted_image};
 use serde_json::{Value, json};
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
+use super::monochrome;
 use crate::{apps::Face, notifications::cut};
 
 pub(super) const DBUSMENU: &str = "com.canonical.dbusmenu";
 /// How large icons are looked for: large enough for a display at twice the
 /// scale.
 const LOOKED_UP: u32 = 32;
+/// Target side when decoding file-based tray icons for monochrome inspection;
+/// 64 px covers 16 logical px up to 4x output scale.
+const ADAPT_DECODE_SIDE: u32 = 64;
 pub(super) const LARGEST_PIXMAP: i32 = 512;
 pub(super) const MAX_MENU_ITEMS: usize = 500;
 /// How many levels of submenus an app's menu may nest before deeper items
@@ -42,6 +46,39 @@ pub(super) enum Icon {
     Named(String),
     File(PathBuf),
     Pixels(u32, u32, Vec<u8>),
+    Monochrome {
+        width: u32,
+        height: u32,
+        mask: Vec<u8>,
+        overlay: Option<Vec<u8>>,
+    },
+}
+
+#[derive(Clone)]
+pub(super) enum TrayFace {
+    Plain(Face),
+    Monochrome { mask: Image, overlay: Option<Image> },
+}
+
+impl TrayFace {
+    pub(super) fn view<M: 'static>(&self, size: f32) -> View<M> {
+        match self {
+            Self::Plain(face) => face.view(size),
+            Self::Monochrome {
+                mask,
+                overlay: None,
+            } => tinted_image(mask).min_size(size, size),
+            Self::Monochrome {
+                mask,
+                overlay: Some(badge),
+            } => overlay![
+                tinted_image(mask).min_size(size, size),
+                fitted_image(badge).min_size(size, size),
+            ]
+            .min_size(size, size)
+            .into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +106,7 @@ pub(super) struct Item {
     pub(super) reread: bool,
     pub(super) app: Owner,
     pub(super) described: Described,
-    pub(super) face: Option<Face>,
+    pub(super) face: Option<TrayFace>,
     pub(super) _following: Task,
 }
 
@@ -124,7 +161,7 @@ impl Item {
         read_generation: u64,
         caller: Caller,
         described: Described,
-        face: Option<Face>,
+        face: Option<TrayFace>,
     ) -> bool {
         if !self.accepts_read(owner_generation, read_generation) {
             return false;
@@ -165,11 +202,7 @@ pub(super) async fn describe(
         .filter(|pixmaps| attention && !pixmaps.is_empty())
         .unwrap_or_else(|| pixmaps("IconPixmap"));
     let folder = text("IconThemePath");
-    let icon = meridian_loop::off_thread(move || {
-        icon_of(&name, &folder, &theme, &pixmaps, allow_host_paths)
-    })
-    .await
-    .unwrap_or_default();
+    let icon = resolve_icon(name, folder, theme, pixmaps, allow_host_paths).await;
     let tooltip = tooltip_of(properties);
     Described {
         id: text("Id"),
@@ -229,7 +262,99 @@ pub(super) fn icon_of(
     })
 }
 
-pub(super) fn pixels_of(pixmaps: &[Pixmap], size: u32) -> Option<Icon> {
+enum InitialIcon {
+    Ready(Icon),
+    InspectTheme { name: String, file: PathBuf },
+    InspectFile(PathBuf),
+}
+
+pub(super) fn has_symbolic_stem(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    stem.ends_with("-symbolic") || stem.ends_with("-symbolic.symbolic")
+}
+
+async fn adapt_file(path: &Path, force_symbolic: bool) -> Option<Icon> {
+    let picture =
+        meridian_picture::load_drawn(path, Some(ADAPT_DECODE_SIDE), Some(ADAPT_DECODE_SIDE))
+            .await
+            .ok()?;
+    let (width, height, pixels) = (picture.width, picture.height, picture.pixels);
+    meridian_loop::off_thread(move || {
+        match monochrome::classify(width, height, &pixels, force_symbolic) {
+            monochrome::Classified::Color => None,
+            monochrome::Classified::Monochrome { mask, overlay } => Some(Icon::Monochrome {
+                width,
+                height,
+                mask,
+                overlay,
+            }),
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub(super) fn adapt_pixmap(pixmaps: &[Pixmap], size: u32, force_symbolic: bool) -> Option<Icon> {
+    let (width, height, argb) = pick_pixmap(pixmaps, size)?;
+    let rgba = monochrome::argb_to_rgba(width, height, argb)?;
+    match monochrome::classify(width, height, &rgba, force_symbolic) {
+        monochrome::Classified::Color => None,
+        monochrome::Classified::Monochrome { mask, overlay } => Some(Icon::Monochrome {
+            width,
+            height,
+            mask,
+            overlay,
+        }),
+    }
+}
+
+async fn resolve_icon(
+    name: String,
+    folder: String,
+    theme: String,
+    pixmaps: Vec<Pixmap>,
+    allow_host_paths: bool,
+) -> Icon {
+    let initial = meridian_loop::off_thread(move || {
+        let icon = icon_of(&name, &folder, &theme, &pixmaps, allow_host_paths);
+        match icon {
+            Icon::Named(icon_name) if !icon_name.ends_with("-symbolic") => {
+                if let Some(file) =
+                    meridian_icons::IconTheme::cached(&theme).find(&icon_name, LOOKED_UP, 1)
+                {
+                    InitialIcon::InspectTheme {
+                        name: icon_name,
+                        file,
+                    }
+                } else {
+                    InitialIcon::Ready(Icon::Named(icon_name))
+                }
+            }
+            Icon::File(path) => InitialIcon::InspectFile(path),
+            Icon::Pixels(..) => {
+                let adapted = adapt_pixmap(&pixmaps, LOOKED_UP, name.ends_with("-symbolic"));
+                InitialIcon::Ready(adapted.unwrap_or(icon))
+            }
+            other => InitialIcon::Ready(other),
+        }
+    })
+    .await
+    .unwrap_or(InitialIcon::Ready(Icon::None));
+    match initial {
+        InitialIcon::Ready(icon) => icon,
+        InitialIcon::InspectTheme { name, file } => {
+            adapt_file(&file, false).await.unwrap_or(Icon::Named(name))
+        }
+        InitialIcon::InspectFile(path) => adapt_file(&path, has_symbolic_stem(&path))
+            .await
+            .unwrap_or(Icon::File(path)),
+    }
+}
+
+fn pick_pixmap(pixmaps: &[Pixmap], size: u32) -> Option<(u32, u32, &[u8])> {
     let size = i32::try_from(size).ok()?;
     let (width, height, pixels) = pixmaps
         .iter()
@@ -246,7 +371,12 @@ pub(super) fn pixels_of(pixmaps: &[Pixmap], size: u32) -> Option<Icon> {
                 (size - *width) * 4
             }
         })?;
-    let count = usize::try_from(width * height).ok()?;
+    Some((width.unsigned_abs(), height.unsigned_abs(), pixels))
+}
+
+pub(super) fn pixels_of(pixmaps: &[Pixmap], size: u32) -> Option<Icon> {
+    let (width, height, pixels) = pick_pixmap(pixmaps, size)?;
+    let count = usize::try_from(width.checked_mul(height)?).ok()?;
     let premultiplied = pixels
         .as_chunks::<4>()
         .0
@@ -260,11 +390,7 @@ pub(super) fn pixels_of(pixmaps: &[Pixmap], size: u32) -> Option<Icon> {
             [times(blue), times(green), times(red), alpha]
         })
         .collect();
-    Some(Icon::Pixels(
-        width.unsigned_abs(),
-        height.unsigned_abs(),
-        premultiplied,
-    ))
+    Some(Icon::Pixels(width, height, premultiplied))
 }
 
 pub(super) async fn menu_items(connection: &Connection, service: &str, path: &str) -> Vec<Value> {

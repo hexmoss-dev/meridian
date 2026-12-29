@@ -6,7 +6,7 @@ mod groups;
 use std::cell::RefCell;
 
 use foldhash::{HashSet, HashSetExt};
-use meridian_canvas::{Group, Icon, NodeData, NodeId, Paint, Path, Text, limits};
+use meridian_canvas::{Group, Icon, Image, NodeData, NodeId, Paint, Path, Text, limits};
 use meridian_vulkan::Renderer;
 
 use self::groups::{faded_extent, faded_sides, glass_run_key};
@@ -197,7 +197,7 @@ impl Building<'_, '_> {
                 }
             }
             NodeData::Image(image) => {
-                drawn.extend(picture(self.resources, ids[0], image, placing, spot));
+                drawn.extend(self.image(ids[0], image, placing));
             }
             NodeData::Shadow(shadow) => {
                 drawn.extend(cast(ids[0], shadow, placing, spot, painting));
@@ -266,6 +266,42 @@ impl Building<'_, '_> {
         drawn.push(marker(pane.id, pane.placed.rect.loc.to_i32_round()));
         self.glass_ids.insert(pane.id);
         self.glass.push(pane);
+    }
+
+    fn image(&self, id: Id, image: &Image, placing: Placing) -> Option<OutputElement> {
+        let Some(tint) = image.tint else {
+            return picture(self.resources, id, image, placing, self.spot);
+        };
+        let held = self.resources.image(image.image).cloned()?;
+        let area = placing.rect(image.rect);
+        let geometry = self.spot.physical(area);
+        if geometry.is_empty() {
+            return None;
+        }
+        let (width, height) = held.texture.size();
+        let full_src = Rectangle::from_size((f64::from(width), f64::from(height)).into());
+        let src = image.source.map_or(full_src, |source| {
+            Rectangle::new(
+                (f64::from(source.x), f64::from(source.y)).into(),
+                (f64::from(source.width), f64::from(source.height)).into(),
+            )
+        });
+        let sampled = Sampled {
+            image: held.texture,
+            src,
+            transform: crate::geometry::Transform::of_wire(u32::from(image.transform.wire())),
+            content: held.content,
+        };
+        let painting = self.painting;
+        let color = premultiplied(tint, painting);
+        let full_texture = src == full_src && image.transform == meridian_canvas::Transform::Normal;
+        let scale = (placing.scale.0 * self.spot.scale.x).min(placing.scale.1 * self.spot.scale.y);
+        let shadow = (full_texture && self.glass_coverage.over_glass(geometry))
+            .then(|| InkShadow::for_ink(tint, scale, painting.target))
+            .flatten();
+        let mut element = ink_shadow::symbolic_icon(id, geometry, sampled, color, shadow);
+        element.held = held.held;
+        Some(element)
     }
 
     fn icon(&self, id: Id, icon: &Icon, placing: Placing) -> Option<OutputElement> {

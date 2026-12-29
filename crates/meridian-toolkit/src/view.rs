@@ -20,7 +20,7 @@ pub use build::{
     fitted_image, fitted_picture, fitted_picture_bytes, frame_sink, frame_sink_contain,
     frame_sink_exact, frame_sink_with, grid, icon, image, image_part, label, lazy_grid, lazy_list,
     marquee, memo, overlay, password_entry, path, picture, picture_bytes, pixel_path, responsive,
-    row, scroll, spinner, stack, themed_icon, thumbnail, with_style, wrap_box,
+    row, scroll, spinner, stack, themed_icon, thumbnail, tinted_image, with_style, wrap_box,
 };
 pub(crate) use events::Carry;
 pub use events::{

@@ -16,7 +16,7 @@ pub use self::decode::Decoder;
 /// rendering on newer compositors. Add new visual features as new opcodes and
 /// bump this constant so newer toolkits fall back to client-side drawing on
 /// older compositors instead of sending unrecognized edits.
-pub const WIRE_PROTOCOL_VERSION: u32 = 18;
+pub const WIRE_PROTOCOL_VERSION: u32 = 19;
 
 const SIZE: u8 = 1;
 const ROOT: u8 = 2;
@@ -35,6 +35,7 @@ const SPINNER: u8 = 24;
 const SYNTHESIZED_TEXT: u8 = 25;
 const GLASS_PANE: u8 = 26;
 const RIM: u8 = 27;
+const TINTED_IMAGE: u8 = 28;
 
 const GLASS_AT_EDGE_BITS: [u8; 4] = [1 << 0, 1 << 1, 1 << 2, 1 << 3];
 const GLASS_BEHIND_WINDOW_BIT: u8 = 1 << 4;

@@ -601,6 +601,7 @@ pub fn image<M>(image: &Image) -> View<M> {
         part: None,
         blocks: 0,
         fitted: false,
+        tinted: false,
     }))
 }
 
@@ -613,6 +614,21 @@ pub fn fitted_image<M>(image: &Image) -> View<M> {
         part: None,
         blocks: 0,
         fitted: true,
+        tinted: false,
+    }))
+}
+
+/// `image` drawn whole as a monochrome alpha mask tinted in the current
+/// foreground ink, keeping its proportions and centered inside the room it
+/// is given.
+#[track_caller]
+pub fn tinted_image<M>(image: &Image) -> View<M> {
+    view(Kind::Picture(Pictured::Held {
+        image: image.clone(),
+        part: None,
+        blocks: 0,
+        fitted: true,
+        tinted: true,
     }))
 }
 
@@ -653,6 +669,7 @@ pub fn image_part<M>(image: &Image, part: (f32, f32, f32, f32), blocks: u8) -> V
         part: Some(part),
         blocks: blocks.min(meridian_canvas::limits::BLOCKS),
         fitted: false,
+        tinted: false,
     }))
 }
 

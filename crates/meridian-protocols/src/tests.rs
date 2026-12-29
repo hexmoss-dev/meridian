@@ -72,3 +72,33 @@ fn child_interface_versions_match_or_exceed_factory_versions() {
         "expected at least 5 canvas child edges, saw {canvas_children}"
     );
 }
+
+#[cfg(feature = "client")]
+#[test]
+fn canvas_manager_proxy_version_matches_protocol_xml() {
+    use wayland_client::Proxy;
+
+    let xml = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("protocols/meridian-canvas-v1.xml"),
+    )
+    .expect("read canvas protocol XML");
+    let tag = xml
+        .split('<')
+        .find_map(|chunk| {
+            let tag = chunk.split('>').next()?.trim();
+            (tag.starts_with("interface ")
+                && attr(tag, "name") == Some("meridian_canvas_manager_v1"))
+            .then_some(tag)
+        })
+        .expect("meridian_canvas_manager_v1 interface tag");
+    let xml_version: u32 = attr(tag, "version")
+        .expect("version attribute")
+        .parse()
+        .expect("numeric version");
+    assert_eq!(
+        crate::canvas::client::meridian_canvas_manager_v1::MeridianCanvasManagerV1::interface()
+            .version,
+        xml_version,
+        "compiled proxy version must match protocols/meridian-canvas-v1.xml"
+    );
+}

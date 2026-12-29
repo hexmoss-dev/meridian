@@ -6,7 +6,7 @@ use crate::{
 use super::{
     ANIMATE, CHILDREN, DESTROY, GLASS, GLASS_AT_EDGE_BITS, GLASS_BEHIND_WINDOW_BIT, GLASS_PANE,
     GROUP, ICON, IMAGE, PATH, RECTANGLE, RIM, ROOT, SHADOW, SIZE, SPINNER, SYNTHESIZED_TEXT, TEXT,
-    bounds, byte_of,
+    TINTED_IMAGE, bounds, byte_of,
 };
 
 impl Edit {
@@ -449,7 +449,11 @@ impl Writer<'_> {
                 }
             }
             NodeData::Image(image) => {
-                self.u8(IMAGE);
+                self.u8(if image.tint.is_some() {
+                    TINTED_IMAGE
+                } else {
+                    IMAGE
+                });
                 self.id(id);
                 self.rect(image.rect);
                 self.u32(image.image.0);
@@ -464,6 +468,9 @@ impl Writer<'_> {
                     image.blocks
                 });
                 self.u8(image.transform.wire());
+                if let Some(tint) = image.tint {
+                    self.color(tint);
+                }
             }
             NodeData::Spinner(spinner) => {
                 self.u8(SPINNER);

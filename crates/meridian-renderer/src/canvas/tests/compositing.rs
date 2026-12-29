@@ -2755,6 +2755,7 @@ fn radii_morph_edits() -> Vec<meridian_canvas::Edit> {
                 radii: [0.0; 4],
                 blocks: 0,
                 transform: meridian_canvas::Transform::Normal,
+                tint: None,
             }),
         },
         Edit::Children {

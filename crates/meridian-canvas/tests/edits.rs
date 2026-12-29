@@ -196,6 +196,16 @@ fn every_kind() -> Vec<Edit> {
             radii: [6.0; 4],
             blocks: 5,
             transform: Transform::Flipped90,
+            tint: None,
+        }),
+        NodeData::Image(Image {
+            rect: RECT,
+            image: ImageId(4),
+            source: None,
+            radii: [0.0; 4],
+            blocks: 0,
+            transform: Transform::Normal,
+            tint: Some([0.1, 0.2, 0.3, 0.9]),
         }),
         NodeData::Path(Path {
             elements: vec![
@@ -518,6 +528,7 @@ fn past_their_limits() -> Vec<Edit> {
             radii: [-1.0; 4],
             blocks: limits::BLOCKS + 9,
             transform: Transform::_270,
+            tint: None,
         }),
         NodeData::Path(Path {
             elements: vec![PathElement::Line(Point { x: nan, y: 1.0e9 })],
@@ -699,6 +710,7 @@ fn blocks_wider_than_the_limit_are_malformed() {
                 radii: [0.0; 4],
                 blocks,
                 transform: Transform::Normal,
+                tint: None,
             }),
         }])
     };
@@ -729,6 +741,7 @@ fn image_transforms_round_trip_and_invalid_wire_byte_is_rejected() {
                 radii: [0.0; 4],
                 blocks: 0,
                 transform,
+                tint: None,
             }),
         };
         let encoded = bytes(std::slice::from_ref(&edit));
@@ -743,6 +756,7 @@ fn image_transforms_round_trip_and_invalid_wire_byte_is_rejected() {
             radii: [0.0; 4],
             blocks: 0,
             transform: Transform::Normal,
+            tint: None,
         }),
     }]);
     *bad.last_mut().expect("transform byte") = 8;
@@ -1539,7 +1553,7 @@ fn glass_pane_rejects_unknown_flags_and_clamps_out_of_bounds_frost() {
 #[test]
 fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
     const {
-        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 18);
+        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 19);
     }
     let mut tags: Vec<u8> = every_kind()
         .iter()
@@ -1550,7 +1564,7 @@ fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
     assert_eq!(
         tags,
         [
-            1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27
+            1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28
         ]
     );
 }
@@ -1653,6 +1667,7 @@ fn radii_target_cases() -> [(NodeId, NodeData, bool); 7] {
                 radii: [10.0; 4],
                 blocks: 0,
                 transform: Transform::Normal,
+                tint: None,
             }),
             true,
         ),

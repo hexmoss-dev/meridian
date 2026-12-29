@@ -7,6 +7,7 @@
 //! icon another id each time they run.
 
 mod item;
+mod monochrome;
 mod watcher;
 
 use meridian_locale::tr;
@@ -23,7 +24,7 @@ use serde_json::{Value, json};
 use zbus::{Connection, DynamicType, Variant};
 
 use self::{
-    item::{Caller, DBUSMENU, Described, Icon, Item, Owner, describe, key, menu_items},
+    item::{Caller, DBUSMENU, Described, Icon, Item, Owner, TrayFace, describe, key, menu_items},
     watcher::{
         ITEM, MAX_ITEMS, MAX_ITEMS_PER_SENDER, Served, WATCHER, WATCHER_PATH, caller_of,
         follow_item, parse_item, send_token, serve, tell_tray_add, tell_tray_remove,
@@ -32,8 +33,8 @@ use self::{
 #[cfg(test)]
 use self::{
     item::{
-        LARGEST_PIXMAP, MAX_MENU_DEPTH, MAX_MENU_ITEMS, MAX_TEXT_BYTES, described_items, icon_of,
-        pixels_of, tooltip_of, without_mnemonics,
+        LARGEST_PIXMAP, MAX_MENU_DEPTH, MAX_MENU_ITEMS, MAX_TEXT_BYTES, adapt_pixmap,
+        described_items, has_symbolic_stem, icon_of, pixels_of, tooltip_of, without_mnemonics,
     },
     watcher::{item_owner_matches, refusal, reserve_registration},
 };
@@ -416,13 +417,30 @@ impl Bars {
         if accepted {
             let face = match &described.icon {
                 Icon::None => None,
-                Icon::Named(name) => Some(Face::Named(name.clone())),
-                Icon::File(file) => Some(Face::Picture(file.clone())),
+                Icon::Named(name) => Some(TrayFace::Plain(Face::Named(name.clone()))),
+                Icon::File(file) => Some(TrayFace::Plain(Face::Picture(file.clone()))),
                 Icon::Pixels(width, height, pixels) => self
                     .shell
                     .display
                     .image_from_pixels(*width, *height, width * 4, pixels)
-                    .map(Face::Image),
+                    .map(|image| TrayFace::Plain(Face::Image(image))),
+                Icon::Monochrome {
+                    width,
+                    height,
+                    mask,
+                    overlay,
+                } => self
+                    .shell
+                    .display
+                    .image_from_pixels(*width, *height, width * 4, mask)
+                    .map(|mask| {
+                        let overlay = overlay.as_deref().and_then(|pixels| {
+                            self.shell
+                                .display
+                                .image_from_pixels(*width, *height, width * 4, pixels)
+                        });
+                        TrayFace::Monochrome { mask, overlay }
+                    }),
             };
             let caller_changed =
                 !matches!(&item.app, Owner::Asked(existing) if *existing == caller);

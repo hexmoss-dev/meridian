@@ -4,8 +4,9 @@ use zbus::{OwnedVariant, Variant};
 
 use super::{
     Caller, Described, Icon, Item, LARGEST_PIXMAP, MAX_ITEMS, MAX_ITEMS_PER_SENDER, MAX_MENU_DEPTH,
-    MAX_MENU_ITEMS, MAX_TEXT_BYTES, Owner, Tray, described_items, icon_of, item_owner_matches,
-    pixels_of, refusal, reserve_registration, tooltip_of, without_mnemonics,
+    MAX_MENU_ITEMS, MAX_TEXT_BYTES, Owner, Tray, adapt_pixmap, described_items, has_symbolic_stem,
+    icon_of, item_owner_matches, pixels_of, refusal, reserve_registration, tooltip_of,
+    without_mnemonics,
 };
 
 #[test]
@@ -480,4 +481,69 @@ fn item_read_coalesces_concurrent_requests_and_drops_stale_generation() {
     ));
     assert!(!item.finish_read(second_read));
     assert_eq!(item.described.id, "v2");
+}
+
+#[test]
+fn adapt_pixmap_classifies_monochrome_badged_and_color_tray_pixmaps() {
+    let mut mono = vec![0u8; 16 * 16 * 4];
+    for y in 2..14 {
+        for x in 2..14 {
+            let at = (y * 16 + x) * 4;
+            mono[at..at + 4].copy_from_slice(&[255, 222, 222, 222]);
+        }
+    }
+    assert!(matches!(
+        adapt_pixmap(&[(16, 16, mono)], 32, false),
+        Some(Icon::Monochrome {
+            width: 16,
+            height: 16,
+            overlay: None,
+            ..
+        })
+    ));
+
+    let mut color = vec![0u8; 16 * 16 * 4];
+    for y in 2..14 {
+        for x in 2..14 {
+            let at = (y * 16 + x) * 4;
+            color[at..at + 4].copy_from_slice(&[255, 40, 140, 230]);
+        }
+    }
+    assert!(adapt_pixmap(&[(16, 16, color)], 32, false).is_none());
+
+    let mut badged = vec![0u8; 24 * 24 * 4];
+    for y in 2..20 {
+        for x in 2..20 {
+            let at = (y * 24 + x) * 4;
+            badged[at..at + 4].copy_from_slice(&[255, 240, 240, 240]);
+        }
+    }
+    for y in 15..22 {
+        for x in 15..22 {
+            let at = (y * 24 + x) * 4;
+            badged[at..at + 4].copy_from_slice(&[255, 46, 194, 126]);
+        }
+    }
+    assert!(matches!(
+        adapt_pixmap(&[(24, 24, badged)], 32, false),
+        Some(Icon::Monochrome {
+            width: 24,
+            height: 24,
+            overlay: Some(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn has_symbolic_stem_detects_standard_and_encoded_symbolic_filenames() {
+    use std::path::Path;
+
+    assert!(has_symbolic_stem(Path::new("/tmp/app-tray-symbolic.svg")));
+    assert!(has_symbolic_stem(Path::new("/tmp/app-tray-symbolic.png")));
+    assert!(has_symbolic_stem(Path::new(
+        "/tmp/app-tray-symbolic.symbolic.png"
+    )));
+    assert!(!has_symbolic_stem(Path::new("/tmp/app_tray_mono.png")));
+    assert!(!has_symbolic_stem(Path::new("/tmp/app.svg")));
 }

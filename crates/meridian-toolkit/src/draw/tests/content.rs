@@ -1031,3 +1031,86 @@ fn file_picture_aspect_fit_syncs_dimensions_scales_and_tracks_updates() {
         "sync_picture_aspect must skip hidden Stack children"
     );
 }
+
+#[test]
+fn tinted_image_tracks_foreground_ink_and_leaves_fitted_image_untinted() {
+    use std::rc::{Rc, Weak};
+    use wayland_client::{Connection, Proxy};
+
+    let (client, _server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    let connection = Connection::from_socket(client).expect("wayland connection");
+    let held = crate::Image(Rc::new(crate::image::Held {
+        id: ImageId(42),
+        size: (24, 24),
+        object: crate::image::Handed::Compositor(
+            crate::protocol::meridian_canvas_image_v1::MeridianCanvasImageV1::inert(
+                connection.backend().downgrade(),
+            ),
+        ),
+        display: Weak::new(),
+    }));
+
+    let draw_with_ink = |view: View<()>, ink: Color| -> Option<Color> {
+        let mut node = Node::new(view.styled_in(&Style::new(Choices::default())));
+        let mut typesetter = Typesetter::default();
+        let mut ids = Ids::default();
+        node.allocate_root(
+            Place {
+                x: 0.0,
+                y: 0.0,
+                width: 24.0,
+                height: 24.0,
+            },
+            &mut typesetter,
+        );
+        let mut edits = Vec::new();
+        Drawing {
+            typesetter: &mut typesetter,
+            fonts: &mut super::Unnamed,
+            pictures: &mut super::Framed,
+            ids: &mut ids,
+            edits: &mut edits,
+            signals: super::SIGNALS,
+            foreground: ink,
+            focus_ring: ([0.0, 0.0, 1.0, 0.5], 2.0),
+            selection: [0.0, 0.0, 1.0, 0.3],
+            link: [0.0, 0.0, 1.0, 1.0],
+            default_link: [0.0, 0.0, 1.0, 1.0],
+            transition: None,
+            recolor: None,
+            parent_fade: None,
+            held: false,
+            hover_revealed: false,
+            afresh: false,
+            leaving: Leaving::Allowed,
+            mode: DrawMode::default(),
+            scale: 1.0,
+            now: Instant::now(),
+            blinks_until: None,
+            surface: None,
+        }
+        .root(&mut node, None);
+        edits
+            .into_iter()
+            .find_map(|edit| match edit {
+                Edit::Node {
+                    node: NodeData::Image(image),
+                    ..
+                } => Some(image.tint),
+                _ => None,
+            })
+            .expect("image node emitted")
+    };
+
+    let dark_ink = [0.1, 0.1, 0.1, 1.0];
+    let light_ink = [0.95, 0.95, 0.95, 1.0];
+    assert_eq!(draw_with_ink(crate::fitted_image(&held), dark_ink), None);
+    assert_eq!(
+        draw_with_ink(crate::tinted_image(&held), dark_ink),
+        Some(dark_ink)
+    );
+    assert_eq!(
+        draw_with_ink(crate::tinted_image(&held), light_ink),
+        Some(light_ink)
+    );
+}

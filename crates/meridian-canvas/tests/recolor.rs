@@ -1,8 +1,9 @@
 use std::num::NonZeroU32;
 
 use meridian_canvas::{
-    Animation, Border, Cap, Channel, Curve, Decoder, Edit, Effect, FillRule, Icon, Invalid, Join,
-    NodeData, NodeId, Paint, Path, PathElement, Point, Rect, Rectangle, Stroke, Tree,
+    Animation, Border, Cap, Channel, Curve, Decoder, Edit, Effect, FillRule, Icon, Image, ImageId,
+    Invalid, Join, NodeData, NodeId, Paint, Path, PathElement, Point, Rect, Rectangle, Stroke,
+    Transform, Tree,
 };
 
 fn id(n: u32) -> NodeId {
@@ -267,4 +268,96 @@ fn icon_palette_and_path_color_channels_animate() {
             Some(next)
         );
     }
+}
+
+#[test]
+fn tinted_image_roundtrips_opcode_28_and_animates_color_channel() {
+    let untinted = Edit::Node {
+        id: id(1),
+        node: NodeData::Image(Image {
+            rect: RECT,
+            image: ImageId(2),
+            source: None,
+            radii: [0.0; 4],
+            blocks: 0,
+            transform: Transform::Normal,
+            tint: None,
+        }),
+    };
+    let untinted_wire = encode(std::slice::from_ref(&untinted));
+    assert_eq!(untinted_wire[0], 22, "untinted images keep opcode 22");
+    assert_eq!(decode(&untinted_wire).expect("decode untinted"), [untinted.clone()]);
+
+    let tinted = Edit::Node {
+        id: id(2),
+        node: NodeData::Image(Image {
+            rect: RECT,
+            image: ImageId(2),
+            source: None,
+            radii: [0.0; 4],
+            blocks: 0,
+            transform: Transform::Normal,
+            tint: Some([0.1, 0.2, 0.3, 0.9]),
+        }),
+    };
+    let tinted_wire = encode(std::slice::from_ref(&tinted));
+    assert_eq!(tinted_wire[0], 28, "tinted images use opcode 28");
+    assert_eq!(decode(&tinted_wire).expect("decode tinted"), [tinted.clone()]);
+
+    let bad_tint = Edit::Node {
+        id: id(2),
+        node: NodeData::Image(Image {
+            rect: RECT,
+            image: ImageId(2),
+            source: None,
+            radii: [0.0; 4],
+            blocks: 0,
+            transform: Transform::Normal,
+            tint: Some([1.5, 0.0, 0.0, 1.0]),
+        }),
+    };
+    assert_eq!(
+        decode(&encode(std::slice::from_ref(&bad_tint)))
+            .expect_err("out-of-range tint rejected")
+            .what,
+        "a share is not from 0 to 1"
+    );
+
+    let mut tree = Tree::default();
+    let mut effects = Vec::new();
+    tree.apply(untinted, &mut effects).expect("insert untinted");
+    tree.apply(tinted, &mut effects).expect("insert tinted");
+
+    assert_eq!(
+        tree.apply(
+            Edit::Animate(Animation {
+                node: id(1),
+                channel: Channel::Color,
+                target: [1.0; 4],
+                velocity: None,
+                curve: Curve::Spring { response: 0.3 },
+                cookie: 0,
+            }),
+            &mut effects,
+        ),
+        Err(Invalid::Channel(1))
+    );
+
+    let dark_ink = [0.09, 0.1, 0.11, 0.88];
+    tree.apply(
+        Edit::Animate(Animation {
+            node: id(2),
+            channel: Channel::Color,
+            target: dark_ink,
+            velocity: None,
+            curve: Curve::Spring { response: 0.3 },
+            cookie: 0,
+        }),
+        &mut effects,
+    )
+    .expect("animate tinted image color");
+    assert_eq!(
+        tree.get(id(2)).unwrap().data.channel(Channel::Color),
+        Some(dark_ink)
+    );
 }

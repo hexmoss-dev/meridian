@@ -217,8 +217,8 @@ pub mod prelude {
         row_height, scrim, scroll, search_bar, search_combo_row, search_entry, section, sections,
         settings_dialog, sidebar, sidebar_item, sidebar_title, slider, spin_button, spin_row,
         spinner, stack, submenu, suffix, swatch, switch, switch_row, symbol, system_font_families,
-        tab_bar, tab_bar_items, table, text_area, themed_icon, thumbnail, toast, toggle_group,
-        view_switcher, views, volume_slider, with_style, wrap_box,
+        tab_bar, tab_bar_items, table, text_area, themed_icon, thumbnail, tinted_image, toast,
+        toggle_group, view_switcher, views, volume_slider, with_style, wrap_box,
     };
 }
 mod program;
@@ -356,7 +356,7 @@ pub use view::{
     fitted_picture, fitted_picture_bytes, frame_sink, frame_sink_contain, frame_sink_exact,
     frame_sink_with, grid, icon, image, image_part, label, lazy_grid, lazy_list, marquee, memo,
     overlay, password_entry, path, picture, picture_bytes, pixel_path, responsive, row, scroll,
-    spinner, stack, themed_icon, thumbnail, with_style, wrap_box,
+    spinner, stack, themed_icon, thumbnail, tinted_image, with_style, wrap_box,
 };
 pub use widgets::{
     Carousel, Column, Columns, Entry, Grid, Icon, Label, LazyGrid, LazyList, Overlay, Path, Row,
