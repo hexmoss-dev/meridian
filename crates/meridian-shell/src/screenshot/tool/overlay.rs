@@ -1,5 +1,6 @@
 use meridian_toolkit::{
-    Align, Image, Insets, Side, View, Widget, WidgetInput, WidgetLayout, WidgetLook,
+    Align, Image, Insets, Side, Spring, View, Widget, WidgetInput, WidgetLayout, WidgetLook,
+    WidgetMotion,
     annotate::{Beneath, placed},
     canvas::Color,
     empty, image, image_part, label, overlay,
@@ -8,7 +9,7 @@ use meridian_toolkit::{
 };
 
 use super::{
-    super::bars::{self, BAR_SHADOW},
+    super::bars::{self, BAR_PAD_BOTTOM, BAR_PAD_SIDE, BAR_PAD_TOP},
     Area, Message, Mode, Tool,
     input::{Drag, Writing, handle_points},
     narrow,
@@ -23,28 +24,39 @@ const HANDLE_RADIUS: f32 = 5.0;
 const WHITE: Color = [1.0; 4];
 
 impl Tool {
-    pub(super) fn surfaces(&self) -> Vec<Surface<Message>> {
+    pub(super) fn surfaces(
+        &self,
+        motion_style: meridian_motion::MotionStyle,
+    ) -> Vec<Surface<Message>> {
         let mut surfaces: Vec<Surface<Message>> = (0..self.displays.len())
             .map(|index| self.display_surface(index))
             .collect();
         let main = &self.displays[self.main].output;
-        surfaces.push(layer(
-            "screenshot-bar",
-            LayerOptions::new()
-                .layer(Layer::Overlay)
-                .anchor(Anchor::Top)
-                .margins([BAR_GAP, 0, 0, 0])
-                .output(&main.name)
-                .namespace("screenshot-bar"),
+        let tool_bar = crate::motion::apply_pill_pose(
             bars::tool_bar(self),
-        ));
-        if let Some(paint) = self.paint_bar() {
+            motion_style,
+            crate::motion::SurfaceAnchor::Top,
+            Spring::QUICK,
+        );
+        surfaces.push(
+            layer(
+                "screenshot-bar",
+                LayerOptions::new()
+                    .layer(Layer::Overlay)
+                    .anchor(Anchor::Top)
+                    .output(&main.name)
+                    .namespace("screenshot-bar"),
+                overlay![tool_bar],
+            )
+            .fading(Spring::QUICK),
+        );
+        if let Some(paint) = self.paint_bar(motion_style) {
             surfaces.push(paint);
         }
         surfaces
     }
 
-    fn paint_bar(&self) -> Option<Surface<Message>> {
+    fn paint_bar(&self, motion_style: meridian_motion::MotionStyle) -> Option<Surface<Message>> {
         let chosen = self.chosen.as_ref().filter(|_| !self.video)?;
         if matches!(
             self.drag,
@@ -58,19 +70,31 @@ impl Tool {
             .as_ref()
             .map_or(chosen.area, |alone| alone.place);
         let (width, height) = bars::PAINT_BAR_SIZE;
-        let size = (width + 2 * BAR_SHADOW, height + BAR_SHADOW);
+        let size = (
+            width + 2 * BAR_PAD_SIDE,
+            height + BAR_PAD_TOP + BAR_PAD_BOTTOM,
+        );
         let (left, top) = paint_bar_place(around, size, display.size().0, display.room);
-        Some(layer(
-            "screenshot-paint",
-            LayerOptions::new()
-                .layer(Layer::Overlay)
-                .anchor(Anchor::Top | Anchor::Left)
-                .exclusive_zone(-1)
-                .margins([top, 0, 0, left])
-                .output(&display.output.name)
-                .namespace("screenshot-paint"),
+        let paint_bar = crate::motion::apply_pill_pose(
             bars::paint_bar(self),
-        ))
+            motion_style,
+            crate::motion::SurfaceAnchor::Bottom,
+            Spring::QUICK,
+        );
+        Some(
+            layer(
+                "screenshot-paint",
+                LayerOptions::new()
+                    .layer(Layer::Overlay)
+                    .anchor(Anchor::Top | Anchor::Left)
+                    .exclusive_zone(-1)
+                    .margins([top, 0, 0, left])
+                    .output(&display.output.name)
+                    .namespace("screenshot-paint"),
+                overlay![paint_bar],
+            )
+            .fading(Spring::QUICK),
+        )
     }
 
     fn display_surface(&self, index: usize) -> Surface<Message> {
@@ -90,6 +114,7 @@ impl Tool {
                 .namespace("screenshot"),
             self.display_view(index),
         )
+        .fading(Spring::QUICK)
     }
 
     fn display_view(&self, index: usize) -> View<Message> {
@@ -226,6 +251,7 @@ pub(super) fn size_label(area: &Area, scale: f64) -> View<Message> {
         .min_size(0.0, HEIGHT)
         .radius(meridian_toolkit::style::control_radius(HEIGHT))
         .part(Tier::Bar)
+        .fade_transition(Spring::QUICK)
         .key("size-label")
         .align(Align::Start, Align::Start),
         left,

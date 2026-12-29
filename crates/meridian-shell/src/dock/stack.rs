@@ -17,8 +17,8 @@ use meridian_config::groups;
 use meridian_desktop::exec::{path_of_uri, uri_of_path};
 use meridian_files::user;
 use meridian_toolkit::{
-    Align, Axis, Font, Insets, Timer, View, Widget, WidgetInput, WidgetLayout, WidgetLook, column,
-    grid, label, overlay, scroll, style::DIM, surface::WidgetMaterial,
+    Align, Axis, Font, Insets, Spring, Timer, View, Widget, WidgetInput, WidgetLayout, WidgetLook,
+    column, grid, label, overlay, scroll, style::DIM, surface::WidgetMaterial,
 };
 
 use super::{Message, Row, STACK_KEY, items::Item, menus::Choice};
@@ -286,7 +286,11 @@ impl Row {
         self.replace_menu(key.to_owned(), true, |_, _| {});
     }
 
-    pub(super) fn folder_grid(&self, item: &Item) -> Option<View<Message>> {
+    pub(super) fn folder_grid(
+        &self,
+        item: &Item,
+        motion_style: meridian_motion::MotionStyle,
+    ) -> Option<View<Message>> {
         let folder = self.folders.get(&item.key)?;
         let title = label(item.name.clone())
             .font(Font::HEADING)
@@ -304,13 +308,30 @@ impl Row {
                 })
                 .into()
         } else {
-            let columns = newest.len().min(GRID_COLUMNS);
+            let count = newest.len();
+            let columns = count.min(GRID_COLUMNS);
+            let arrival = self.menu_seq;
             let cells = newest.iter().enumerate().map(|(at, entry)| {
-                Self::file_cell(&item.key, entry).cell(at % columns, at / columns, 1, 1)
+                let pose = crate::motion::folder_cell_pose(motion_style, at, count, columns);
+                crate::motion::apply_arrival_pose(
+                    Self::file_cell(&item.key, entry),
+                    pose,
+                    Spring::SWIFT,
+                    arrival,
+                )
+                .cell(at % columns, at / columns, 1, 1)
             });
-            scroll(Axis::Down, grid(cells).homogeneous())
-                .max_content_size(GRID_HEIGHT)
-                .into()
+            scroll(
+                Axis::Down,
+                grid(cells).homogeneous().margin(Insets {
+                    top: 8.0,
+                    right: 4.0,
+                    bottom: 4.0,
+                    left: 4.0,
+                }),
+            )
+            .max_content_size(GRID_HEIGHT)
+            .into()
         };
         let open = overlay![
             label(tr!("open-folder"))

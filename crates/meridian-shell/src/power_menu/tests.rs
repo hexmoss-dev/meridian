@@ -164,3 +164,64 @@ fn power_popup_tile_accommodates_ukrainian_restart_with_horizontal_margin() {
         "localized power popup must stay balanced and compact, got {card:?}"
     );
 }
+
+#[test]
+fn power_popup_renders_and_dispatches_across_all_motion_presets() {
+    use meridian_motion::MotionStyle;
+
+    struct StyledProbe {
+        motion_style: MotionStyle,
+        chosen: Option<Choice>,
+        card: Option<Placed>,
+    }
+
+    impl Component for StyledProbe {
+        type Message = ProbeMsg;
+
+        fn choices(&self, session: Choices) -> Choices {
+            Choices {
+                motion_style: self.motion_style,
+                ..session.for_shell()
+            }
+        }
+
+        fn update(&mut self, message: ProbeMsg) {
+            match message {
+                ProbeMsg::Chosen(choice) => self.chosen = Some(choice),
+                ProbeMsg::CardPlaced(placed) => self.card = Some(placed),
+                ProbeMsg::Close | ProbeMsg::LabelPlaced(_) => {}
+            }
+        }
+
+        fn view(&self, cx: &Context) -> Vec<Surface<ProbeMsg>> {
+            let card = popup_card_for_style(cx.style().motion_style, ProbeMsg::Chosen)
+                .on_placed(ProbeMsg::CardPlaced);
+            vec![
+                window(
+                    "power-style-probe",
+                    WindowOptions::default(),
+                    popup_backdrop(card, ProbeMsg::Close),
+                )
+                .fading(Spring::SWIFT),
+            ]
+        }
+    }
+
+    for motion_style in [
+        MotionStyle::DepthPeel,
+        MotionStyle::MagneticFan,
+        MotionStyle::StackLift,
+    ] {
+        let mut driver = Driver::with_size(1280.0, 800.0, |_| StyledProbe {
+            motion_style,
+            chosen: None,
+            card: None,
+        });
+        assert!(
+            driver.with(|probe| probe.card).is_some(),
+            "card laid out under {motion_style:?}"
+        );
+        driver.press("Sleep");
+        assert_eq!(driver.with(|probe| probe.chosen), Some(Choice::Suspend));
+    }
+}

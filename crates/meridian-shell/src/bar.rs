@@ -280,6 +280,7 @@ struct Bars {
     recording: bool,
     privacy: Privacy,
     open: Option<Spot>,
+    open_seq: u64,
     global_menu: GlobalMenuState,
     window_menu: Option<crate::wayland::Window>,
     left_out: HashMap<(String, Lane, usize), Vec<String>>,
@@ -400,6 +401,7 @@ impl Bars {
             recording: shell.screenshots.recording(),
             privacy: Privacy::default(),
             open: None,
+            open_seq: 0,
             global_menu: GlobalMenuState::default(),
             window_menu: None,
             left_out: HashMap::new(),
@@ -468,6 +470,7 @@ impl Bars {
         self.shell.open_card.set_bar_menu_open(false);
         self.shell.notifications.hide_banners(false);
         self.center_closed();
+        self.notices_closed();
         if self.looks.contains_key(&open.instance) {
             self.playback.closed();
         }
@@ -488,10 +491,14 @@ impl Bars {
             self.window_menu = self.focused();
         }
         let output = spot.output.clone();
+        self.open_seq = self.open_seq.wrapping_add(1);
         self.open = Some(spot);
         self.shell.open_card.set_bar_menu_open(true);
         if self.center_open() || self.notification_center_open() {
             self.shell.open_card.set_center_open(Some(output));
+        }
+        if self.notification_center_open() {
+            self.notices_opened();
         }
         if self.center_open() {
             self.check_made();
@@ -766,7 +773,7 @@ impl Component for Bars {
             .outputs
             .iter()
             .filter(|output| self.covered.contains(&output.name))
-            .filter_map(|output| self.privacy_chip(output));
+            .filter_map(|output| self.privacy_chip(style, output));
         self.outputs
             .iter()
             .map(|output| self.strip(style, output))

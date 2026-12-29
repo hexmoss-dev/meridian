@@ -130,8 +130,8 @@ impl Bars {
         let mut layers = vec![view.animate(MOVE)];
         if center.editing.on {
             layers.push(edit_tile_overlay(control));
+            layers.extend(Self::badges(control));
         }
-        layers.extend(self.badges(control));
         let moving = center
             .editing
             .moving
@@ -155,13 +155,11 @@ impl Bars {
         }
     }
 
-    fn badges(&self, control: &Control) -> Vec<View<Message>> {
-        let center = &self.center;
+    fn badges(control: &Control) -> Vec<View<Message>> {
         let id = control.id.as_ref();
-        let mut badges = Vec::new();
-        badges.push(badge(id, center.editing.on).key("badge"));
+        let mut badges = vec![badge(id).key("badge")];
         if control.sizes.len() > 1 {
-            badges.push(size_badge(id, center.editing.on).key("size badge"));
+            badges.push(size_badge(id).key("size badge"));
         }
         badges
     }
@@ -171,7 +169,7 @@ impl Bars {
         let shown = self.shown_in(&moving.layout);
         let &(control, size) = shown.iter().find(|(control, _)| control.id == moving.id)?;
         let mut layers = vec![self.control_view(control, size)];
-        layers.extend(self.badges(control));
+        layers.extend(Self::badges(control));
         let carried = overlay(layers)
             .min_size(moving.from.width, moving.from.height)
             .max_width(moving.from.width)
@@ -578,41 +576,34 @@ impl super::Center {
     }
 }
 
-fn badge(id: &str, shown: bool) -> View<Message> {
+fn badge(id: &str) -> View<Message> {
     badged(
         "list-remove-symbolic",
         tr!("remove"),
         Event::TakeOff(id.to_owned()),
-        shown,
     )
     .align(Align::Start, Align::Start)
 }
 
-fn size_badge(id: &str, shown: bool) -> View<Message> {
+fn size_badge(id: &str) -> View<Message> {
     badged(
         "view-fullscreen-symbolic",
         tr!("change-size"),
         Event::Step(id.to_owned()),
-        shown,
     )
     .align(Align::End, Align::End)
 }
 
-fn badged(name: &str, tooltip: String, pressed: Event, shown: bool) -> View<Message> {
-    let badge = overlay![symbol(name, SYMBOL).align(Align::Center, Align::Center)]
+fn badged(name: &str, tooltip: String, pressed: Event) -> View<Message> {
+    overlay![symbol(name, SYMBOL).align(Align::Center, Align::Center)]
         .min_size(BADGE, BADGE)
         .radius(meridian_toolkit::style::control_radius(BADGE))
         .background(paint::GLASS_CONTROL_HOVER)
         .inset()
         .tooltip(tooltip)
         .on_press(Message::Center(pressed))
-        .enabled(shown);
-    let badge = if shown {
-        badge
-    } else {
-        badge.opacity(0.0).scale(BADGE_AWAY)
-    };
-    badge.animate(BADGE_FADE).into()
+        .fade_scaled(BADGE_FADE, BADGE_AWAY)
+        .into()
 }
 
 fn edit_tile_overlay(control: &Control) -> View<Message> {

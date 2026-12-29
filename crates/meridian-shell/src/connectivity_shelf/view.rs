@@ -41,15 +41,18 @@ const EMPTY_DROP_HEIGHT: f32 = 84.0;
 const TAILSCALE_TEXT: [f32; 4] = [0.369, 0.612, 1.0, 1.0];
 
 impl ShelfApp {
-    pub(super) fn build_surfaces(&self) -> Vec<Surface<Message>> {
+    pub(super) fn build_surfaces(
+        &self,
+        motion_style: meridian_motion::MotionStyle,
+    ) -> Vec<Surface<Message>> {
         if self.machine.is_open() {
-            vec![self.plate_surface()]
+            vec![self.plate_surface(motion_style)]
         } else {
             Vec::new()
         }
     }
 
-    fn plate_surface(&self) -> Surface<Message> {
+    fn plate_surface(&self, motion_style: meridian_motion::MotionStyle) -> Surface<Message> {
         let top_margin = crate::bar::thickness() + SHELF_GAP_BELOW_BAR;
         let width = self.plate_width();
         let mut options = LayerOptions::new()
@@ -71,18 +74,22 @@ impl ShelfApp {
         sections.push(divider());
         sections.push(self.items_grid(&summary));
 
-        let card = overlay![column(sections).spacing(8.0).margin(SHELF_PADDING)]
-            .min_size(width, 0.0)
-            .max_width(width)
-            .radius(SHELF_RADIUS)
-            .part(Tier::Card)
-            .on_hover(Message::PlateHover)
-            .on_key(plate_escape)
-            .input_region()
-            .enter_from(0.0, -14.0, self.open_generation)
-            .animate(Spring::SWIFT);
+        let card = crate::motion::apply_card_pose(
+            overlay![column(sections).spacing(8.0).margin(SHELF_PADDING)]
+                .min_size(width, 0.0)
+                .max_width(width)
+                .radius(SHELF_RADIUS)
+                .part(Tier::Card)
+                .on_hover(Message::PlateHover)
+                .on_key(plate_escape)
+                .input_region()
+                .animate(Spring::SWIFT),
+            motion_style,
+            crate::motion::SurfaceAnchor::Top,
+            Spring::SWIFT,
+        );
         let framed = overlay![card].margin(SHADOW_ROOM);
-        layer("connectivity-shelf", options, framed).fading(Spring::QUICK)
+        layer("connectivity-shelf", options, framed).fading(Spring::SWIFT)
     }
 
     fn plate_width(&self) -> f32 {

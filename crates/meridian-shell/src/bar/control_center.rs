@@ -23,7 +23,7 @@ mod stream;
 mod torch;
 mod view;
 
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
 use meridian_config::groups;
 use meridian_services::audio::{self, CallQueue, HeldSlider, KeySoundPace, SliderPace};
@@ -62,8 +62,7 @@ pub(crate) const CARD_RADIUS: f32 = 18.5;
 #[cfg(test)]
 pub(crate) const TILE_RADIUS: f32 =
     CARD_RADIUS - CARD_PADDING.left / meridian_toolkit::style::CONTINUOUS;
-const TURN: Spring = Spring::QUICK;
-const CARD_FADE: Spring = Spring::SWIFT;
+const CARD_FADE: Spring = Spring::QUICK;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Page {
@@ -97,7 +96,6 @@ pub(super) enum Event {
     Changed,
     Open(Page),
     Back,
-    Faded,
     Screenshot,
     Shoot(String),
     Run(&'static str),
@@ -168,8 +166,6 @@ impl Services {
 pub(super) struct Center {
     services: Services,
     page: Page,
-    leaving: Option<Page>,
-    faded: Option<Timer>,
     shooting: Option<meridian_loop::Task>,
     _connecting: Vec<meridian_loop::Task>,
     _following: [config::Following; 8],
@@ -252,8 +248,6 @@ impl Center {
         Self {
             services: Services::default(),
             page: Page::Card,
-            leaving: None,
-            faded: None,
             shooting: None,
             _connecting: connecting,
             _following: following,
@@ -287,8 +281,6 @@ impl Center {
 
     fn reset(&mut self) {
         self.page = Page::Card;
-        self.leaving = None;
-        self.faded = None;
         self.held = None;
         self.held_settle = None;
         self.slider_pace.clear_all();
@@ -562,7 +554,6 @@ impl Bars {
             }
             Event::Open(page) => self.turn_to(page),
             Event::Back => self.turn_to(Page::Card),
-            Event::Faded => self.page_faded(),
             Event::Screenshot => return self.start_screenshot(),
             Event::Shoot(output) => {
                 self.center.shooting = None;
@@ -660,27 +651,13 @@ impl Bars {
     }
 
     fn turn_to(&mut self, page: Page) {
-        let center = &mut self.center;
-        let turn = apply_page_turn(
-            &mut center.page,
-            &mut center.leaving,
-            page,
-            motion::lingers(TURN),
-        );
-        match turn {
-            PageTurn::Unchanged => return,
-            PageTurn::Immediate => center.faded = None,
-            PageTurn::Fade(wait) => {
-                center.faded = Some(self.sender.after(wait, Message::Center(Event::Faded)));
-            }
+        if page == self.center.page {
+            return;
         }
-        center.network.set_watching_strengths(page == Page::Network);
-    }
-
-    fn page_faded(&mut self) {
-        if self.center.leaving.take().is_some() {
-            self.center.faded = None;
-        }
+        self.center.page = page;
+        self.center
+            .network
+            .set_watching_strengths(page == Page::Network);
     }
 
     pub(super) fn open_center(&mut self, output: Option<&str>) {
@@ -708,32 +685,6 @@ pub(super) fn card_place_rect(
         width: card.width as i32,
         height: card.height as i32,
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum PageTurn {
-    Unchanged,
-    Immediate,
-    Fade(Duration),
-}
-
-fn apply_page_turn(
-    current: &mut Page,
-    leaving: &mut Option<Page>,
-    target: Page,
-    linger: Duration,
-) -> PageTurn {
-    if target == *current {
-        return PageTurn::Unchanged;
-    }
-    let previous = leaving.unwrap_or(*current);
-    *current = target;
-    if linger.is_zero() || previous == target {
-        *leaving = None;
-        return PageTurn::Immediate;
-    }
-    *leaving = Some(previous);
-    PageTurn::Fade(linger)
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

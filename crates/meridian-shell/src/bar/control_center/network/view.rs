@@ -165,7 +165,7 @@ impl Bars {
                 sides,
             )
             .tooltip(tr!("network"));
-        Some(self.opening(spot, button, || {
+        Some(self.opening(style, spot, button, || {
             let content = match standalone_network_popover(has_non_mobile, has_mobile) {
                 NetworkPopover::MobileOnly => self.mobile_page(style, None),
                 NetworkPopover::Network => self.network_page(style, None),

@@ -60,9 +60,9 @@ impl Row {
         self.dismiss_menu_without_zoom();
         open(self, &key);
         self.hovered = None;
+        self.menu_seq = self.menu_seq.wrapping_add(1);
         self.menu = Some(key);
         self.grid_open = grid_open;
-        self.zoom_to(false);
     }
 
     pub(super) fn dismiss_menu_without_zoom(&mut self) {
@@ -132,7 +132,11 @@ impl Row {
         }
     }
 
-    pub(super) fn menu_of(&self, item: &Item) -> Option<View<Message>> {
+    pub(super) fn menu_of(
+        &self,
+        item: &Item,
+        motion_style: meridian_motion::MotionStyle,
+    ) -> Option<View<Message>> {
         if self.menu.as_ref() != Some(&item.key) {
             return None;
         }
@@ -147,7 +151,9 @@ impl Row {
                 return self.program_popup(item).map(|popup| popup.on_key(escaped));
             }
             Kind::Stack if self.grid_open => {
-                return self.folder_grid(item).map(|grid| grid.on_key(escaped));
+                return self
+                    .folder_grid(item, motion_style)
+                    .map(|grid| grid.on_key(escaped));
             }
             _ => {}
         }

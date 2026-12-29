@@ -3,23 +3,21 @@ use meridian_config::groups::Motion;
 use super::*;
 
 #[test]
-fn zoom_handoff_defers_while_pointer_moves_and_clears_after_settle() {
-    let t0 = Instant::now();
-    let settle = Duration::from_millis(290);
-    assert_eq!(zoom_remaining(None, t0 + settle, settle), None);
-    assert_eq!(
-        zoom_remaining(Some(t0 + Duration::from_millis(200)), t0 + settle, settle),
-        Some(Duration::from_millis(200))
-    );
-    assert_eq!(
-        zoom_remaining(
-            Some(t0 + Duration::from_millis(200)),
-            t0 + Duration::from_millis(490),
-            settle,
-        ),
-        None
-    );
-    assert_eq!(zoom_remaining(Some(t0), t0, Duration::ZERO), None);
+fn dock_magnification_uses_critically_damped_magnify_track_across_presets() {
+    use meridian_motion::MotionStyle;
+    use meridian_toolkit::Spring;
+
+    assert_eq!(view::moving_spring(true, true), view::MAGNIFY_TRACK);
+    assert_eq!(view::moving_spring(false, true), view::MAGNIFY_TRACK);
+    assert_eq!(view::moving_spring(true, false), view::MAGNIFY_TRACK);
+    assert_eq!(view::moving_spring(false, false), Spring::SWIFT);
+    for style in MotionStyle::ALL {
+        assert_eq!(
+            view::MAGNIFY_TRACK.for_style(style).damping,
+            1.0,
+            "dock hover magnification must stay critically damped under {style:?}"
+        );
+    }
 }
 
 #[test]

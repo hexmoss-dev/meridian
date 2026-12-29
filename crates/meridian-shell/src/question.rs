@@ -406,14 +406,24 @@ impl Component for Cards {
         }
     }
 
-    fn view(&self, _: &Context) -> Vec<Surface<Message>> {
-        self.shown.iter().map(Card::view).collect()
+    fn view(&self, cx: &Context) -> Vec<Surface<Message>> {
+        let motion_style = cx.style().motion_style;
+        self.shown
+            .iter()
+            .map(|card| card.view(motion_style))
+            .collect()
     }
 }
 
 /// `content` on a card in the middle of the screen, which is dimmed around
 /// it: a press on the card does `kept`, and one beside it `left`.
-fn dimmed_card<M: Clone + 'static>(content: View<M>, refusals: u32, kept: M, left: M) -> View<M> {
+fn dimmed_card<M: Clone + 'static>(
+    content: View<M>,
+    refusals: u32,
+    motion_style: meridian_motion::MotionStyle,
+    kept: M,
+    left: M,
+) -> View<M> {
     let widest = WIDTH + 2.0 * PADDING;
     let card = overlay![content.margin(Insets::all(PADDING))]
         .radius(RADIUS)
@@ -423,6 +433,12 @@ fn dimmed_card<M: Clone + 'static>(content: View<M>, refusals: u32, kept: M, lef
         .clamp(widest, widest)
         .align(Align::Fill, Align::Center)
         .margin(Insets::all(ROOM_AROUND));
+    let card = crate::motion::apply_card_pose(
+        card,
+        motion_style,
+        crate::motion::SurfaceAnchor::Center,
+        Spring::SWIFT,
+    );
     overlay![card]
         .background([0.0, 0.0, 0.0, DIMMED])
         .on_press(left)
@@ -482,10 +498,10 @@ impl Card {
         true
     }
 
-    fn view(&self) -> Surface<Message> {
+    fn view(&self, motion_style: meridian_motion::MotionStyle) -> Surface<Message> {
         let dimmed = match &self.kind {
-            CardKind::Prompt(question) => self.view_prompt(question),
-            CardKind::Choices(question) => self.view_choices(question),
+            CardKind::Prompt(question) => self.view_prompt(question, motion_style),
+            CardKind::Choices(question) => self.view_choices(question, motion_style),
         };
         let mut options = LayerOptions::new()
             .layer(Layer::Overlay)
@@ -494,10 +510,14 @@ impl Card {
             .keyboard(KeyboardInteractivity::Exclusive)
             .namespace("question");
         options.output.clone_from(&self.output);
-        layer(self.asked.0.id, options, dimmed).fading_out(Spring::SWIFT)
+        layer(self.asked.0.id, options, dimmed).fading(Spring::SWIFT)
     }
 
-    fn view_prompt(&self, question: &Question) -> View<Message> {
+    fn view_prompt(
+        &self,
+        question: &Question,
+        motion_style: meridian_motion::MotionStyle,
+    ) -> View<Message> {
         let asked = &self.asked;
         let (cancel_text, cancel_key) = mnemonic(&tr!("cancel-2"));
         let (answer_text, answer_key) = mnemonic(&question.answer);
@@ -518,28 +538,34 @@ impl Card {
         } else {
             Message::Leave(asked.clone())
         };
-        dimmed_card(content, self.refusals, Message::Kept, outside).on_key(move |keystroke| {
-            if !keystroke.pressed || busy {
-                return None;
-            }
-            if keystroke.keysym == Keysym::Escape {
-                return Some(Message::Leave(leave.clone()));
-            }
-            if !keystroke.modifiers.alt {
-                return None;
-            }
-            let typed = keystroke.text.to_lowercase().chars().next();
-            if typed.is_some() && typed == answer_key {
-                Some(Message::Answer(answer.clone()))
-            } else if typed.is_some() && typed == cancel_key {
-                Some(Message::Leave(leave.clone()))
-            } else {
-                None
-            }
-        })
+        dimmed_card(content, self.refusals, motion_style, Message::Kept, outside).on_key(
+            move |keystroke| {
+                if !keystroke.pressed || busy {
+                    return None;
+                }
+                if keystroke.keysym == Keysym::Escape {
+                    return Some(Message::Leave(leave.clone()));
+                }
+                if !keystroke.modifiers.alt {
+                    return None;
+                }
+                let typed = keystroke.text.to_lowercase().chars().next();
+                if typed.is_some() && typed == answer_key {
+                    Some(Message::Answer(answer.clone()))
+                } else if typed.is_some() && typed == cancel_key {
+                    Some(Message::Leave(leave.clone()))
+                } else {
+                    None
+                }
+            },
+        )
     }
 
-    fn view_choices(&self, question: &ChoiceQuestion) -> View<Message> {
+    fn view_choices(
+        &self,
+        question: &ChoiceQuestion,
+        motion_style: meridian_motion::MotionStyle,
+    ) -> View<Message> {
         let asked = &self.asked;
         let (cancel_text, cancel_key) = mnemonic(&question.cancel);
         let parsed: Vec<(String, Option<char>, &Choice)> = question
@@ -561,6 +587,7 @@ impl Card {
         dimmed_card(
             column(content).into(),
             self.refusals,
+            motion_style,
             Message::Kept,
             Message::Leave(asked.clone()),
         )

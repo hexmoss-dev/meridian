@@ -15,8 +15,8 @@ use std::{cell::RefCell, rc::Rc};
 use meridian_config::groups;
 use meridian_loop::bus::{self, Properties};
 use meridian_toolkit::{
-    Align, MENU_PADDING, Sender, Side, View, Widget, WidgetAccess, WidgetInput, WidgetLayout, icon,
-    menu_card, row,
+    Align, MENU_PADDING, Sender, Side, Spring, View, Widget, WidgetAccess, WidgetInput,
+    WidgetLayout, icon, menu_card, row, style::Style,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -591,7 +591,12 @@ impl Bars {
         self.menu_closed();
     }
 
-    pub(super) fn tray_view(&self, surface: BarSurface, spot: &Spot) -> Option<View<Message>> {
+    pub(super) fn tray_view(
+        &self,
+        style: &Style,
+        surface: BarSurface,
+        spot: &Spot,
+    ) -> Option<View<Message>> {
         let tray = &self.tray;
         let (behind, shown): (Vec<&Item>, Vec<&Item>) = tray
             .items
@@ -620,9 +625,15 @@ impl Bars {
             if showing {
                 let icons = behind
                     .iter()
-                    .map(|item| self.icon_button(BarSurface::OnGlass, spot, item, true));
+                    .map(|item| self.icon_button(style, BarSurface::OnGlass, spot, item, true));
+                let card = crate::motion::apply_card_pose(
+                    menu_card(row(icons).spacing(BEHIND_SPACING)),
+                    style.motion_style,
+                    crate::motion::SurfaceAnchor::Top,
+                    Spring::SWIFT,
+                );
                 chevron = chevron
-                    .popover(Side::Bottom, menu_card(row(icons).spacing(BEHIND_SPACING)))
+                    .popover(Side::Bottom, card)
                     .popover_offset(0.0, self.menu_gap(spot))
                     .on_popover_dismissed(Message::MenuClosed);
             }
@@ -631,13 +642,14 @@ impl Bars {
         buttons.extend(
             shown
                 .iter()
-                .map(|item| self.icon_button(surface, spot, item, false)),
+                .map(|item| self.icon_button(style, surface, spot, item, false)),
         );
         Some(row(buttons).into())
     }
 
     fn icon_button(
         &self,
+        style: &Style,
         surface: BarSurface,
         spot: &Spot,
         item: &Item,
@@ -680,9 +692,14 @@ impl Bars {
         let Some(menu) = menu else {
             return button;
         };
-        let card = described_menu(&menu.items, &menu.shown, Some(MENU_WIDTH), &|picked| {
-            Message::Tray(Event::Menu(picked))
-        });
+        let card = crate::motion::apply_card_pose(
+            described_menu(&menu.items, &menu.shown, Some(MENU_WIDTH), &|picked| {
+                Message::Tray(Event::Menu(picked))
+            }),
+            style.motion_style,
+            crate::motion::SurfaceAnchor::Top,
+            Spring::SWIFT,
+        );
         let below = if behind || self.is_left_out(spot) {
             MENU_PADDING + MENU_GAP
         } else {

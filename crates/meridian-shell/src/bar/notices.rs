@@ -55,6 +55,7 @@ pub(super) struct Notices {
     expanded: HashSet<String>,
     dragged: Option<(u32, f32)>,
     going: HashMap<u32, (Going, Option<Timer>)>,
+    initial_stagger: HashMap<u32, usize>,
     copied: Option<u32>,
     clearing: Vec<Timer>,
     clearing_ids: Vec<u32>,
@@ -63,6 +64,18 @@ pub(super) struct Notices {
 impl Notices {
     fn clear_expanded(&mut self) {
         self.expanded.clear();
+    }
+
+    fn capture_initial_stagger(&mut self, groups: &[(String, Rc<[crate::notifications::Notice]>)]) {
+        self.initial_stagger.clear();
+        for (index, notice) in groups
+            .iter()
+            .filter_map(|(_, group)| group.first())
+            .take(STAGGER_ROWS)
+            .enumerate()
+        {
+            self.initial_stagger.insert(notice.id, index);
+        }
     }
 
     fn prune_expanded<U, G: AsRef<[U]>>(&mut self, groups: &[(String, G)]) {
@@ -79,12 +92,29 @@ fn heard(heard: NoticesEvent) -> Message {
 }
 
 impl Bars {
+    pub(super) fn notices_opened(&mut self) {
+        let groups = self.shell.notifications.notices();
+        self.notices.capture_initial_stagger(&groups);
+    }
+
+    pub(super) fn notices_closed(&mut self) {
+        self.notices.initial_stagger.clear();
+        if !self.notices.clearing_ids.is_empty() {
+            let ids = std::mem::take(&mut self.notices.clearing_ids);
+            self.notices.going.clear();
+            self.notices.clearing.clear();
+            self.notices.clear_expanded();
+            self.shell.notifications.clear_ids(&ids);
+        }
+    }
+
     pub(super) fn notices_heard(&mut self, event: NoticesEvent) {
         let notifications = Rc::clone(&self.shell.notifications);
         match event {
             NoticesEvent::Row(row) => self.row_heard(row),
             NoticesEvent::Gone(id) => {
                 self.notices.going.remove(&id);
+                self.notices.initial_stagger.remove(&id);
                 notifications.dismiss(id);
                 let remaining = notifications.notices();
                 self.notices.prune_expanded(&remaining);
@@ -204,8 +234,9 @@ impl Bars {
                 group[..shown].iter().map(|notice| notice.id)
             })
             .collect();
+        let staggered = &shown[..shown.len().min(STAGGER_ROWS)];
         let settings = crate::config::get();
-        match clear_schedule(&settings, shown.len()) {
+        match clear_schedule(&settings, staggered.len()) {
             ClearSchedule::Immediate => {
                 self.notices.going.clear();
                 self.notices.clearing.clear();
@@ -214,7 +245,7 @@ impl Bars {
                 self.shell.notifications.clear_ids(&all_ids);
             }
             ClearSchedule::Together(finish) => {
-                for &id in &shown {
+                for &id in staggered {
                     self.notices.going.insert(
                         id,
                         (
@@ -232,7 +263,7 @@ impl Bars {
             }
             ClearSchedule::Staggered { apart, finish } => {
                 let mut clearing: Vec<Timer> = (0u32..)
-                    .zip(&shown)
+                    .zip(staggered)
                     .map(|(at, &id)| {
                         self.sender
                             .after(apart * at, heard(NoticesEvent::Aside(id)))
@@ -245,21 +276,34 @@ impl Bars {
         }
     }
 
-    pub(super) fn notification_center_content(&self) -> View<Message> {
+    pub(super) fn notification_center_content(
+        &self,
+        motion_style: meridian_motion::MotionStyle,
+    ) -> View<Message> {
         let groups = self.shell.notifications.notices();
-        render_notification_center(&groups, &self.notices, self.card_inside())
+        render_notification_center(
+            &groups,
+            &self.notices,
+            self.card_inside(),
+            motion_style,
+            self.open_seq,
+        )
     }
 }
+
+const STAGGER_ROWS: usize = 6;
 
 fn render_notification_center(
     groups: &[(String, Rc<[crate::notifications::Notice]>)],
     notices: &Notices,
     width: f32,
+    motion_style: meridian_motion::MotionStyle,
+    open_seq: u64,
 ) -> View<Message> {
     if groups.is_empty() {
         return empty_notices_view(width);
     }
-    let rows = notice_rows(groups, notices, width);
+    let rows = notice_rows(groups, notices, width, motion_style, open_seq);
     let heading = row![
         label(tr!("notifications"))
             .font(Font::HEADING)
@@ -291,6 +335,8 @@ fn notice_rows(
     groups: &[(String, Rc<[crate::notifications::Notice]>)],
     notices: &Notices,
     width: f32,
+    motion_style: meridian_motion::MotionStyle,
+    open_seq: u64,
 ) -> Vec<View<Message>> {
     let clearing = !notices.clearing.is_empty();
     let row_heard: Rc<dyn Fn(notice::Event) -> Message> =
@@ -303,22 +349,18 @@ fn notice_rows(
         let shown = if expanded { group.len() } else { 1 };
         for notice in &group[..shown] {
             let going = notices.going.get(&notice.id).map(|(going, _)| *going);
-            let dragged = notices
-                .dragged
-                .filter(|(dragged, _)| *dragged == notice.id)
-                .map(|(_, dx)| dx);
-            let shown = Shown {
-                copied: notices.copied == Some(notice.id),
-                dragged,
-                going: going.map(|going| going.toward),
-                going_velocity: going.map(|going| going.velocity),
-                sideways: true,
-                ..Shown::default()
-            };
-            let mut row = notice::view(notice, shown, width, &row_heard);
-            if let Some(spring) = row_spring(dragged) {
-                row = row.animate(spring);
-            }
+            let stagger = going
+                .is_none()
+                .then(|| notices.initial_stagger.get(&notice.id).copied())
+                .flatten();
+            let row = notice_row(
+                notice,
+                notices,
+                width,
+                going,
+                stagger.map(|index| (motion_style, index, open_seq)),
+                &row_heard,
+            );
             rows.push(element(row, notice.id, above, going.is_some()));
             if going.is_none() {
                 above = ROW_SPACING;
@@ -339,6 +381,40 @@ fn notice_rows(
         }
     }
     rows
+}
+
+fn notice_row(
+    notice: &crate::notifications::Notice,
+    notices: &Notices,
+    width: f32,
+    going: Option<Going>,
+    stagger: Option<(meridian_motion::MotionStyle, usize, u64)>,
+    row_heard: &Rc<dyn Fn(notice::Event) -> Message>,
+) -> View<Message> {
+    let dragged = notices
+        .dragged
+        .filter(|(dragged, _)| *dragged == notice.id)
+        .map(|(_, dx)| dx);
+    let shown = Shown {
+        copied: notices.copied == Some(notice.id),
+        dragged,
+        going: going.map(|going| going.toward),
+        going_velocity: going.map(|going| going.velocity),
+        sideways: true,
+        ..Shown::default()
+    };
+    let mut row = notice::view(notice, shown, width, row_heard);
+    let Some(spring) = row_spring(dragged) else {
+        return row;
+    };
+    row = row.animate(spring);
+    if let Some((motion_style, index, open_seq)) = stagger {
+        let enter_y = motion::notice_row_enter_y(motion_style, index);
+        row = row
+            .enter_from(0.0, enter_y, open_seq)
+            .enter_opacity(0.0, open_seq);
+    }
+    row
 }
 
 fn empty_notices_view(width: f32) -> View<Message> {
@@ -394,8 +470,9 @@ fn clear_schedule(settings: &meridian_config::groups::Motion, shown_count: usize
     if !motion::spatial_enabled_for(settings) {
         return ClearSchedule::Together(settle);
     }
+    let visible = shown_count.min(STAGGER_ROWS);
     let apart = Duration::from_millis(motion::at_speed_for(settings, CLEARING_MSEC).into());
-    let last = apart * u32::try_from(shown_count.saturating_sub(1)).unwrap_or(u32::MAX);
+    let last = apart * u32::try_from(visible.saturating_sub(1)).unwrap_or(u32::MAX);
     ClearSchedule::Staggered {
         apart,
         finish: last + settle,

@@ -10,7 +10,7 @@ use meridian_toolkit::{
 
 use super::{
     CARD_ACROSS, CARD_BOTTOM_MARGIN, CARD_EDGE_MARGIN, CARD_PADDING, CARD_RADIUS, Center, Event,
-    Page, TURN,
+    Page,
     parts::{TOP_BUTTON, TOP_SYMBOL, choice, page, top_button},
     percent,
 };
@@ -85,6 +85,7 @@ impl Bars {
     /// outside the card closes it.
     fn center_frame(&self, style: &Style, output: &str) -> View<Message> {
         self.card_frame(
+            style,
             output,
             "control-center",
             self.pages_view(style),
@@ -95,6 +96,7 @@ impl Bars {
 
     pub(in crate::bar) fn card_frame(
         &self,
+        style: &Style,
         output: &str,
         kind: &'static str,
         content: View<Message>,
@@ -122,6 +124,7 @@ impl Bars {
         card_frame_box(
             width,
             (bottom - under).max(0.0),
+            style.motion_style,
             inside.into(),
             on_press_within,
             on_escape,
@@ -167,16 +170,11 @@ impl Bars {
     }
 
     fn pages_view(&self, style: &Style) -> View<Message> {
-        let center = &self.center;
-        let keyed = |page: Page| self.page_view(style, page).key(page).animate(TURN);
-        let shown = match center.leaving {
-            Some(leaving) => vec![
-                keyed(center.page).opacity(0.0),
-                keyed(leaving).visible_height(0.0).opacity(0.0),
-            ],
-            None => vec![keyed(center.page)],
-        };
-        overlay(shown).into()
+        let page = self.center.page;
+        let pose = crate::motion::subpage_pose(style.motion_style, page != Page::Card);
+        let view =
+            crate::motion::apply_fade_pose(self.page_view(style, page).key(page), pose, GLIDE);
+        overlay![view].into()
     }
 
     fn page_view(&self, style: &Style, shown: Page) -> View<Message> {
@@ -303,6 +301,7 @@ pub(super) fn status_card_width(output_width: Option<f32>, max_width: f32) -> f3
 pub(super) fn card_frame_box(
     width: f32,
     room_height: f32,
+    motion_style: meridian_motion::MotionStyle,
     inside: View<Message>,
     on_press_within: Option<fn(f32, f32) -> Message>,
     on_escape: fn(&meridian_toolkit::Keystroke) -> Option<Message>,
@@ -317,9 +316,13 @@ pub(super) fn card_frame_box(
     if let Some(pressed) = on_press_within {
         card = card.on_press_within(pressed);
     }
-    let card = card
-        .on_placed(|placed| Message::Card(CardPlace::Body(placed)))
-        .align(Align::Fill, Align::Start);
+    let card = crate::motion::apply_card_pose(
+        card.on_placed(|placed| Message::Card(CardPlace::Body(placed)))
+            .align(Align::Fill, Align::Start),
+        motion_style,
+        crate::motion::SurfaceAnchor::Top,
+        GLIDE,
+    );
     overlay![card]
         .min_size(0.0, room_height)
         .max_height(room_height)

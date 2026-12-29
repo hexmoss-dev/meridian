@@ -19,7 +19,7 @@ use std::{cell::RefCell, rc::Rc};
 use meridian_config::groups;
 use meridian_desktop::DesktopEntry;
 use meridian_toolkit::{
-    Context, Keysym, Sender, Spring, View, WidgetInput, overlay,
+    Context, Keysym, Sender, View, WidgetInput, overlay,
     style::Choices,
     surface::{
         Anchor, Component, KeyboardInteractivity, Layer, LayerOptions, Output, Running, Surface,
@@ -27,7 +27,11 @@ use meridian_toolkit::{
     },
 };
 
-use self::{browse::Chosen, results::Hit, sections::Section};
+use self::{
+    browse::{Chosen, GridArrival},
+    results::Hit,
+    sections::Section,
+};
 use crate::{
     Shell,
     apps::{self, AppChoice},
@@ -83,6 +87,7 @@ impl SearchCard {
             chip: None,
             tile: None,
             tile_menu: None,
+            grid_arrival: GridArrival::default(),
             dock: None,
             over_dock: false,
             shown_listener: told,
@@ -215,6 +220,8 @@ enum Message {
     AppChose(usize, AppChoice),
     MenuClosed,
     Drawn(u64),
+    GridScrolled(f32),
+    GridSettled(u64),
     Stale,
     Outputs(Vec<Output>),
     DockReaches(Edge, f32),
@@ -255,6 +262,7 @@ struct Card {
     chip: Option<Section>,
     tile: Option<Chosen>,
     tile_menu: Option<String>,
+    grid_arrival: GridArrival,
     dock: Option<(Edge, f32)>,
     over_dock: bool,
     shown_listener: Rc<RefCell<Option<ShownListener>>>,
@@ -381,13 +389,19 @@ impl Card {
             self.drawn = false;
             self.listed = false;
             self.menu = None;
+            self.arm_grid_arrival();
         }
+    }
+
+    pub(super) fn arm_grid_arrival(&mut self) {
+        self.grid_arrival.arm();
     }
 
     fn vanish(&mut self) {
         self.shown = false;
         self.menu = None;
         self.tile_menu = None;
+        self.grid_arrival.clear();
         self.browsing = false;
     }
 
@@ -418,6 +432,7 @@ impl Card {
         self.find();
         if !self.text.trim().is_empty() {
             self.listed = true;
+            self.grid_arrival.disarm();
         }
     }
 
@@ -482,7 +497,14 @@ impl Component for Card {
             }
             Message::AppChose(index, choice) => self.app_chose(index, &choice),
             Message::MenuClosed => self.menu = None,
-            Message::Drawn(opened) => self.drawn |= opened == self.opened,
+            Message::Drawn(opened) => {
+                if opened == self.opened {
+                    self.drawn = true;
+                    self.grid_arrival.on_drawn();
+                }
+            }
+            Message::GridScrolled(offset) => self.grid_arrival.on_scrolled(offset),
+            Message::GridSettled(seq) => self.grid_arrival.on_settled(seq),
             Message::Stale => {
                 if self.shown {
                     self.list_apps();
@@ -529,8 +551,9 @@ impl Component for Card {
         if !self.shown {
             return Vec::new();
         }
-        let mut layers = vec![self.placed_card(cx.style())];
-        layers.extend(self.menu());
+        let style = cx.style();
+        let mut layers = vec![self.placed_card(style)];
+        layers.extend(self.menu(style));
         let root = root_overlay(layers);
         let mut options = LayerOptions::new()
             .layer(Layer::Overlay)
@@ -539,10 +562,10 @@ impl Component for Card {
             .keyboard(KeyboardInteractivity::Exclusive)
             .namespace(if self.browsing { APPS } else { ACTION });
         options.output.clone_from(&self.output);
-        let surface = layer(ACTION, options, root).on_shown(Message::Drawn(self.opened));
-        // Opened again as it fades out, a card is there at once in place of
-        // the going one.
-        vec![surface.fading_out(Spring::SWIFT)]
+        let spring = crate::motion::search_card_spring(self.browsing);
+        let surface =
+            layer((ACTION, self.opened), options, root).on_shown(Message::Drawn(self.opened));
+        vec![surface.fading(spring)]
     }
 }
 
