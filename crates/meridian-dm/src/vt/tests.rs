@@ -58,3 +58,43 @@ fn a_session_it_started_coming_to_the_front_does_not_end_it() {
     other.set_nonblocking(false).unwrap();
     assert!(ended(&other));
 }
+
+#[test]
+fn hand_over_skips_switching_when_session_ended_early() {
+    let switched = AtomicBool::new(false);
+    hand_over_with(
+        Instant::now() + Duration::from_secs(1),
+        Instant::now() + Duration::from_secs(5),
+        || true,
+        || false,
+        || {},
+        || {
+            switched.store(true, Ordering::Release);
+            Ok(())
+        },
+    )
+    .expect("hand_over returns Ok");
+    assert!(
+        !switched.load(Ordering::Acquire),
+        "must not switch to the session VT after the session already exited"
+    );
+}
+
+#[test]
+fn hand_over_switches_once_ready_and_taken() {
+    let switched = AtomicBool::new(false);
+    let now = Instant::now();
+    hand_over_with(
+        now,
+        now + Duration::from_secs(5),
+        || false,
+        || true,
+        || {},
+        || {
+            switched.store(true, Ordering::Release);
+            Ok(())
+        },
+    )
+    .expect("hand_over returns Ok");
+    assert!(switched.load(Ordering::Acquire));
+}
