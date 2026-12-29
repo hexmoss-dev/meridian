@@ -445,3 +445,64 @@ fn set_blur_updates_pyramid_and_gaussian_in_place_without_reallocating_behind() 
     assert!(!half_gauss.can_serve_blur((0, 3.0)));
     assert!(!half_gauss.can_serve_blur((3, 1.0)));
 }
+
+#[test]
+fn backdrop_update_reuses_valid_pixels_across_within_shifts_and_invalidates_on_change() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let area = Rectangle::new((0, 0).into(), (256, 256).into());
+    let mut backdrop = Backdrop::new(&mut gpu.renderer, area, (3, 1.0)).expect("backdrop");
+    let bg_id = Id::new();
+    let stripe_id = Id::new();
+    let static_below = vec![
+        Element::new(
+            stripe_id,
+            Rectangle::new((40, 40).into(), (180, 120).into()),
+            Draw::Solid([0.8, 0.2, 0.3, 1.0]),
+        ),
+        Element::new(bg_id, area, Draw::Solid([0.1, 0.2, 0.5, 1.0])),
+    ];
+    assert!(
+        backdrop
+            .update(&mut gpu.renderer, &static_below, area, [0.0; 4])
+            .expect("initial full populate")
+    );
+    let rev_after_init = backdrop.history.count();
+
+    for within in [
+        Rectangle::new((16, 16).into(), (224, 224).into()),
+        Rectangle::new((24, 20).into(), (200, 190).into()),
+        Rectangle::new((32, 28).into(), (180, 160).into()),
+        Rectangle::new((16, 16).into(), (224, 224).into()),
+        area,
+    ] {
+        assert!(
+            backdrop.is_unchanged(&static_below, within, [0.0; 4]),
+            "is_unchanged must hold for sub-rect {within:?} inside full valid backdrop"
+        );
+        assert!(
+            !backdrop
+                .update(&mut gpu.renderer, &static_below, within, [0.0; 4])
+                .expect("sub-rect reuse"),
+            "shrinking or shifting within inside already-valid backdrop must not re-blur ({within:?})"
+        );
+        assert_eq!(backdrop.history.count(), rev_after_init);
+    }
+
+    // Mutating below inside within must immediately redraw and re-blur.
+    let changed_below = vec![
+        Element::new(
+            stripe_id,
+            Rectangle::new((40, 40).into(), (180, 120).into()),
+            Draw::Solid([0.1, 0.9, 0.2, 1.0]),
+        ),
+        Element::new(bg_id, area, Draw::Solid([0.1, 0.2, 0.5, 1.0])),
+    ];
+    let sub = Rectangle::new((24, 20).into(), (200, 190).into());
+    assert!(!backdrop.is_unchanged(&changed_below, sub, [0.0; 4]));
+    assert!(
+        backdrop
+            .update(&mut gpu.renderer, &changed_below, sub, [0.0; 4])
+            .expect("changed content updates")
+    );
+    assert!(backdrop.history.count() > rev_after_init);
+}

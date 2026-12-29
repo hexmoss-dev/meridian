@@ -53,6 +53,7 @@ fn resize_glass(glass: &mut [GlassPane], resize: Resize, stretch: Scale<f64>) {
         pane.placed.radii = pane.placed.radii.map(|radius| radius * least);
         pane.placed.fade *= stretch.y;
         pane.placed.scale *= least;
+        pane.room = pane.room.map(|room| resize.physical(room));
     }
 }
 
@@ -60,6 +61,13 @@ fn scale_mark(mark: &OutputElement, resize: Resize, alpha: f32) -> OutputElement
     let mut scaled = mark.clone();
     scaled.geometry = resize.physical(scaled.geometry);
     scaled.clip = scaled.clip.map(|clip| resize.physical(clip));
+    if let Some(rotation) = &mut scaled.rotation {
+        rotation.pivot = Point::from((
+            rotation.pivot.x * resize.times.0 + resize.by.0,
+            rotation.pivot.y * resize.times.1 + resize.by.1,
+        ));
+        rotation.clip = rotation.clip.map(|clip| resize.physical(clip));
+    }
     scaled.alpha *= alpha;
     if alpha < 1.0 {
         scaled.opaque.clear();

@@ -113,6 +113,7 @@ mod wire;
 
 use std::num::NonZeroU32;
 
+pub use meridian_motion::MotionStyle;
 pub use motion::Motion;
 pub use tree::{Effect, Invalid, Node, Tree};
 pub use wire::{Decoder, Malformed, WIRE_PROTOCOL_VERSION};

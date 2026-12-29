@@ -2,19 +2,19 @@
 //! recorded in one go when it is finished, every barrier ahead of the
 //! drawing.
 
-#![expect(unsafe_code, reason = "Vulkan is called through raw function pointers")]
+mod record;
 
 use std::{any::Any, os::fd::OwnedFd};
 
 use ash::vk;
 
+#[cfg(test)]
+use self::record::{BoundState, DescriptorDiff};
+use self::record::{is_full_covered, pass_area, record};
 use crate::{
     Ended, Params, Pass, Shader, VulkanError,
-    pipeline::{Fragment, PARAMS, SECOND, Standard, TEXTURE},
-    renderer::{
-        Fenced, Recording, Region, Renderer, Texture, Use, after, before, push_standard_bytes,
-        standard_push_bytes,
-    },
+    pipeline::{Fragment, Standard},
+    renderer::{Fenced, Recording, Region, Renderer, Texture, Use, after, before},
 };
 
 /// Upper bound on retained frame staging bytes to cap transient spikes across passes.
@@ -36,6 +36,7 @@ struct Draw {
     count: u32,
     params: Option<(usize, usize)>,
     blend: bool,
+    scissor: Option<Region>,
 }
 
 #[derive(Default)]
@@ -92,6 +93,7 @@ pub struct Frame<'r> {
     target: Texture,
     size: (u32, u32),
     area: Option<(Region, bool)>,
+    scissor: Option<Region>,
     scratch: FrameScratch,
 }
 
@@ -127,6 +129,7 @@ impl Renderer {
             target: target.clone(),
             size,
             area: None,
+            scissor: None,
             scratch,
         })
     }
@@ -139,6 +142,12 @@ impl Frame<'_> {
 
     pub fn renderer(&mut self) -> &mut Renderer {
         self.renderer
+    }
+
+    /// Clips subsequent draws in this frame to `scissor` intersected with the
+    /// pass area; `None` restores the full pass scissor.
+    pub fn set_scissor(&mut self, scissor: Option<Region>) {
+        self.scissor = scissor.map(|area| area.within(self.size));
     }
 
     fn instances(&mut self, rects: &[[f32; 4]]) -> (u32, u32) {
@@ -226,6 +235,7 @@ impl Frame<'_> {
             count,
             params: None,
             blend,
+            scissor: self.scissor,
         });
     }
 
@@ -258,6 +268,7 @@ impl Frame<'_> {
             count,
             params: None,
             blend,
+            scissor: self.scissor,
         });
         Ok(())
     }
@@ -288,6 +299,7 @@ impl Frame<'_> {
             count,
             params: Some(params),
             blend,
+            scissor: self.scissor,
         });
         Ok(())
     }
@@ -486,6 +498,7 @@ impl Frame<'_> {
             count,
             params,
             blend,
+            scissor: self.scissor,
         });
         Ok(())
     }
@@ -541,6 +554,7 @@ impl Frame<'_> {
             target,
             size,
             area,
+            scissor: _,
             scratch,
         } = &mut self;
         let pictured = std::mem::take(&mut scratch.pictured);
@@ -714,286 +728,6 @@ fn pass_kind(draws: &[Draw]) -> &'static str {
         }
         Some(_) => "scene",
         None => "clear",
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DescriptorDiff {
-    tex0: bool,
-    params: bool,
-    tex2: bool,
-}
-
-#[derive(Default)]
-struct BoundState {
-    desc_layout: vk::PipelineLayout,
-    tex0: Option<(vk::ImageView, vk::Sampler)>,
-    params: Option<(vk::Buffer, u64, u64)>,
-    tex2: Option<(vk::ImageView, vk::Sampler)>,
-    pc_layout: vk::PipelineLayout,
-    pc_bytes: Option<[u8; size_of::<Standard>()]>,
-}
-
-impl BoundState {
-    fn diff_descriptors(
-        &mut self,
-        layout: vk::PipelineLayout,
-        tex0: Option<(vk::ImageView, vk::Sampler)>,
-        params: Option<(vk::Buffer, u64, u64)>,
-        tex2: Option<(vk::ImageView, vk::Sampler)>,
-    ) -> DescriptorDiff {
-        if self.desc_layout != layout {
-            self.desc_layout = layout;
-            self.tex0 = None;
-            self.params = None;
-            self.tex2 = None;
-        }
-        let push_tex0 = tex0.is_some() && self.tex0 != tex0;
-        if push_tex0 {
-            self.tex0 = tex0;
-        }
-        let push_params = params.is_some() && self.params != params;
-        if push_params {
-            self.params = params;
-        }
-        let push_tex2 = tex2.is_some() && self.tex2 != tex2;
-        if push_tex2 {
-            self.tex2 = tex2;
-        }
-        DescriptorDiff {
-            tex0: push_tex0,
-            params: push_params,
-            tex2: push_tex2,
-        }
-    }
-
-    fn should_push_constants(
-        &mut self,
-        layout: vk::PipelineLayout,
-        bytes: [u8; size_of::<Standard>()],
-    ) -> bool {
-        if self.pc_layout == layout && self.pc_bytes == Some(bytes) {
-            return false;
-        }
-        self.pc_layout = layout;
-        self.pc_bytes = Some(bytes);
-        true
-    }
-}
-
-/// Pushes what `draw` samples and reads, under the layout it is drawn with.
-///
-/// # Safety
-/// `buffer` is recording, and the arena holds the draw's uniforms at `base`.
-unsafe fn push_sets(
-    renderer: &Renderer,
-    buffer: vk::CommandBuffer,
-    draw: &Draw,
-    sampled: &[Texture],
-    (arena, base): (vk::Buffer, u64),
-    layout: vk::PipelineLayout,
-    bound: &mut BoundState,
-) {
-    let tex0 = draw
-        .texture
-        .map(|at| (sampled[at].sampled_view(), draw.sampler));
-    let params = draw
-        .params
-        .map(|(offset, range)| (arena, base + offset as u64, range as u64));
-    let tex2 = draw
-        .second
-        .map(|at| (sampled[at].sampled_view(), renderer.linear_sampler()));
-    let diff = bound.diff_descriptors(layout, tex0, params, tex2);
-    let images = diff.tex0.then(|| {
-        let (image_view, filter) = tex0.expect("tex0 set when diff.tex0 is true");
-        [vk::DescriptorImageInfo::default()
-            .sampler(filter)
-            .image_view(image_view)
-            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
-    });
-    let seconds = diff.tex2.then(|| {
-        let (image_view, filter) = tex2.expect("tex2 set when diff.tex2 is true");
-        [vk::DescriptorImageInfo::default()
-            .sampler(filter)
-            .image_view(image_view)
-            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
-    });
-    let buffers = diff.params.then(|| {
-        let (buffer, offset, range) = params.expect("params set when diff.params is true");
-        [vk::DescriptorBufferInfo::default()
-            .buffer(buffer)
-            .offset(offset)
-            .range(range)]
-    });
-    let mut writes = [vk::WriteDescriptorSet::default(); 3];
-    let mut count = 0;
-    if let Some(images) = &images {
-        writes[count] = vk::WriteDescriptorSet::default()
-            .dst_binding(TEXTURE)
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .image_info(images);
-        count += 1;
-    }
-    if let Some(buffers) = &buffers {
-        writes[count] = vk::WriteDescriptorSet::default()
-            .dst_binding(PARAMS)
-            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-            .buffer_info(buffers);
-        count += 1;
-    }
-    if let Some(seconds) = &seconds {
-        writes[count] = vk::WriteDescriptorSet::default()
-            .dst_binding(SECOND)
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .image_info(seconds);
-        count += 1;
-    }
-    if count > 0 {
-        // SAFETY: as the caller promises; the writes live through the call.
-        unsafe {
-            renderer.push.cmd_push_descriptor_set(
-                buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                layout,
-                0,
-                &writes[..count],
-            );
-        }
-    }
-}
-
-struct PassArea {
-    load: vk::AttachmentLoadOp,
-    render_area: vk::Rect2D,
-    scissor: vk::Rect2D,
-}
-
-fn is_full_covered(target_size: (u32, u32), within: Option<(Region, bool)>) -> bool {
-    let (target_width, target_height) = target_size;
-    within.is_some_and(|(area, covered)| {
-        covered
-            && area.x == 0
-            && area.y == 0
-            && area.width == target_width
-            && area.height == target_height
-    })
-}
-
-fn pass_area(
-    target_size: (u32, u32),
-    size: (u32, u32),
-    within: Option<(Region, bool)>,
-    target_undefined: bool,
-) -> PassArea {
-    let (width, height) = size;
-    let (target_width, target_height) = target_size;
-    let scissor = within.map_or_else(
-        || vk::Rect2D::default().extent(vk::Extent2D { width, height }),
-        |(within, _)| {
-            vk::Rect2D::default()
-                .offset(vk::Offset2D {
-                    x: within.x.cast_signed(),
-                    y: within.y.cast_signed(),
-                })
-                .extent(vk::Extent2D {
-                    width: within.width,
-                    height: within.height,
-                })
-        },
-    );
-    let full_covered = is_full_covered(target_size, within);
-    // Loading an UNDEFINED target reads uninitialized memory or compression
-    // metadata; clear the full image once on first partial use while keeping
-    // the caller's scissor bounds.
-    let (load, render_area) = if target_undefined && !full_covered {
-        (
-            vk::AttachmentLoadOp::CLEAR,
-            vk::Rect2D::default().extent(vk::Extent2D {
-                width: target_width,
-                height: target_height,
-            }),
-        )
-    } else if within.is_some_and(|(_, covered)| covered) {
-        (vk::AttachmentLoadOp::DONT_CARE, scissor)
-    } else {
-        (vk::AttachmentLoadOp::LOAD, scissor)
-    };
-    PassArea {
-        load,
-        render_area,
-        scissor,
-    }
-}
-
-fn record(
-    renderer: &Renderer,
-    buffer: vk::CommandBuffer,
-    (target, size, pass): (&Texture, (u32, u32), PassArea),
-    draws: &[Draw],
-    pipelines: &[(vk::Pipeline, vk::PipelineLayout)],
-    sampled: &[Texture],
-    (arena, base): (vk::Buffer, usize),
-) {
-    let raw = &renderer.device().device;
-    let (width, height) = size;
-    let attachments = [vk::RenderingAttachmentInfo::default()
-        .image_view(target.drawn_view())
-        .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        .load_op(pass.load)
-        .store_op(vk::AttachmentStoreOp::STORE)
-        .clear_value(vk::ClearValue {
-            color: vk::ClearColorValue { float32: [0.0; 4] },
-        })];
-    let rendering = vk::RenderingInfo::default()
-        .render_area(pass.render_area)
-        .layer_count(1)
-        .color_attachments(&attachments);
-    let format = target.format().vk;
-    let mut bound = vk::Pipeline::null();
-    let mut bound_state = BoundState::default();
-    // SAFETY: the buffer is recording; the target is in the attachment
-    // layout and every sampled texture in the sampled one, by the
-    // barriers above; each draw's instances and uniforms are in the
-    // arena, which the run keeps.
-    unsafe {
-        raw.cmd_begin_rendering(buffer, &rendering);
-        raw.cmd_set_viewport(
-            buffer,
-            0,
-            &[vk::Viewport {
-                x: 0.0,
-                y: 0.0,
-                width: width as f32,
-                height: height as f32,
-                min_depth: 0.0,
-                max_depth: 1.0,
-            }],
-        );
-        raw.cmd_set_scissor(buffer, 0, &[pass.scissor]);
-        if arena != vk::Buffer::null() {
-            raw.cmd_bind_vertex_buffers(buffer, 0, &[arena], &[base as u64]);
-        }
-        for (draw, &(pipeline, layout)) in draws.iter().zip(pipelines) {
-            if pipeline != bound {
-                raw.cmd_bind_pipeline(buffer, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                bound = pipeline;
-            }
-            push_sets(
-                renderer,
-                buffer,
-                draw,
-                sampled,
-                (arena, base as u64),
-                layout,
-                &mut bound_state,
-            );
-            let standard_bytes = standard_push_bytes(renderer, &draw.standard, format);
-            if bound_state.should_push_constants(layout, standard_bytes) {
-                push_standard_bytes(renderer, buffer, layout, &standard_bytes);
-            }
-            raw.cmd_draw(buffer, 4, draw.count, 0, draw.first);
-        }
-        raw.cmd_end_rendering(buffer);
     }
 }
 

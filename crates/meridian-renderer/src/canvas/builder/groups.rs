@@ -38,8 +38,20 @@ impl Building<'_, '_> {
         }
         let mut seen = rest.clone();
         if rest.opacity <= 0.0 {
-            (seen.scale.x, seen.scale.y) = (from_x, from_y);
-            if let Some([x, y, ..]) = self.canvas.started_from(id, Channel::Translation) {
+            let [rest_x, rest_y, ..] = self
+                .canvas
+                .rest_from(id, Channel::Scale)
+                .unwrap_or([from_x, from_y, 0.0, 0.0]);
+            (seen.scale.x, seen.scale.y) = if rest_x > 0.0 && rest_y > 0.0 {
+                (rest_x, rest_y)
+            } else {
+                (from_x, from_y)
+            };
+            if let Some([x, y, ..]) = self
+                .canvas
+                .rest_from(id, Channel::Translation)
+                .or_else(|| self.canvas.started_from(id, Channel::Translation))
+            {
                 (seen.translation.x, seen.translation.y) = (x, y);
             }
         }
@@ -49,6 +61,84 @@ impl Building<'_, '_> {
         let seen = placing.within(&seen);
         let resize = Resize::between(seen, placing.within(group), self.spot)?;
         Some((seen, resize))
+    }
+
+    pub(super) fn apply_group_glass_room(
+        &mut self,
+        id: NodeId,
+        group: &Group,
+        placing: Placing,
+        resize_info: Option<(Placing, Resize)>,
+        pictured_resize: bool,
+        panes_before: usize,
+    ) {
+        if self.glass.len() <= panes_before {
+            return;
+        }
+        if pictured_resize && let Some((_, resize)) = resize_info {
+            for pane in &mut self.glass[panes_before..] {
+                let resting = pane.placed.extent().to_i32_up();
+                resize.pane(pane);
+                merge_glass_room(pane, resting);
+            }
+            return;
+        }
+        if let Some((seen, _)) = resize_info
+            && let Some(to_rest) = Resize::between(placing.within(group), seen, self.spot)
+        {
+            for pane in &mut self.glass[panes_before..] {
+                let mut rest_pane = *pane;
+                to_rest.pane(&mut rest_pane);
+                merge_glass_room(pane, rest_pane.placed.extent().to_i32_up());
+            }
+            return;
+        }
+        self.mark_translating_glass_room(id, group, placing, panes_before);
+    }
+
+    fn mark_translating_glass_room(
+        &mut self,
+        id: NodeId,
+        group: &Group,
+        placing: Placing,
+        panes_before: usize,
+    ) {
+        if !self
+            .canvas
+            .channel_moving(id, Channel::Translation, self.painting.now)
+        {
+            return;
+        }
+        let Ok(node) = self.canvas.tree.get(id) else {
+            return;
+        };
+        let NodeData::Group(rest) = &node.data else {
+            return;
+        };
+        let (rest_x, rest_y) = if rest.opacity <= 0.0 {
+            let Some([x, y, ..]) = self
+                .canvas
+                .rest_from(id, Channel::Translation)
+                .or_else(|| self.canvas.started_from(id, Channel::Translation))
+            else {
+                return;
+            };
+            (x, y)
+        } else {
+            (rest.translation.x, rest.translation.y)
+        };
+        let dx = (f64::from(rest_x - group.translation.x) * placing.scale.0 * self.spot.scale.x)
+            .round() as i32;
+        let dy = (f64::from(rest_y - group.translation.y) * placing.scale.1 * self.spot.scale.y)
+            .round() as i32;
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let shift = Point::from((dx, dy));
+        for pane in &mut self.glass[panes_before..] {
+            let current = pane.placed.extent().to_i32_up();
+            merge_glass_room(pane, Rectangle::new(current.loc + shift, current.size));
+        }
     }
 
     pub(super) fn placed(
@@ -436,6 +526,15 @@ impl Building<'_, '_> {
             ..within
         }
     }
+}
+
+fn merge_glass_room(pane: &mut crate::canvas::GlassPane, resting: Rectangle<i32, Physical>) {
+    let current = pane.placed.extent().to_i32_up();
+    pane.room = Some(
+        pane.room
+            .map_or(resting, |room| room.merge(resting))
+            .merge(current),
+    );
 }
 
 fn is_plain_translation_group(group: &Group) -> bool {

@@ -347,6 +347,9 @@ impl Glyphs {
         rasterizer: &mut Rasterizer,
     ) -> Result<(), VulkanError> {
         let atlas = &mut *self.0.borrow_mut();
+        if atlas.pending.is_empty() && atlas.painted.is_empty() && atlas.struck.is_empty() {
+            return Ok(());
+        }
         let mut pending = std::mem::take(&mut atlas.pending);
         pending.sort_by_key(|glyph| glyph.page);
         let mut failed = None;

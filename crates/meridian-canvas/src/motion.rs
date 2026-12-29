@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use meridian_motion::{Animated, Leap, Shake, Sine, Spring, Sweep, Wave};
+use meridian_motion::{Animated, Leap, MotionStyle, Shake, Sine, Spring, Sweep, Wave};
 
 use crate::{Animation, Curve};
 
@@ -22,12 +22,19 @@ const FORESEEN: Duration = Duration::from_millis(8);
 /// time to draw it at, as far as a frame's lead looks back.
 const LATELY: Duration = Duration::from_secs(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClampMode {
+    None,
+    All,
+    SizeOnly,
+}
+
 /// An animation of each value of a channel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Motion {
     parts: [Part; 4],
     count: usize,
-    clamp_non_negative: bool,
+    clamp: ClampMode,
     cookie: u32,
     curve: Curve,
     target: [f32; 4],
@@ -324,71 +331,39 @@ impl Motion {
         now: Instant,
         pace: f64,
     ) -> Self {
+        Self::new_with_style(
+            animation,
+            value,
+            velocity,
+            now,
+            pace,
+            MotionStyle::DepthPeel,
+        )
+    }
+
+    /// As [`Self::new`], mapping spring curves to the active desktop `style`
+    /// while keeping non-spatial channels (opacity, colors, radii) critically
+    /// damped so they never overshoot.
+    pub fn new_with_style(
+        animation: &Animation,
+        value: [f32; 4],
+        velocity: [f32; 4],
+        now: Instant,
+        pace: f64,
+        style: MotionStyle,
+    ) -> Self {
         let velocity = animation.velocity.unwrap_or(velocity);
-        let part = |index: usize| {
-            let from = f64::from(value[index]);
-            let to = f64::from(animation.target[index]);
-            match animation.curve {
-                Curve::Spring { response } => Part::Spring(Animated::let_go(
-                    from,
-                    f64::from(velocity[index]),
-                    to,
-                    Spring::new(f64::from(response)).at_speed(pace),
-                    now,
-                )),
-                Curve::Decay { rate } => Part::Decay(Decay::new(
-                    from,
-                    to,
-                    animation.velocity.map(|v| f64::from(v[index])),
-                    f64::from(rate),
-                    matches!(
-                        animation.channel,
-                        crate::Channel::Translation
-                            | crate::Channel::Bounds
-                            | crate::Channel::Radii
-                    ),
-                    now,
-                    pace,
-                )),
-                Curve::Shake { swing } => {
-                    Part::Shake(Shake::new(from, to, f64::from(swing[index]), now, pace))
-                }
-                Curve::Leap {
-                    height,
-                    period,
-                    leaps,
-                } => Part::Leap(Leap::new(
-                    from,
-                    to,
-                    f64::from(height[index]),
-                    f64::from(period),
-                    (leaps > 0).then_some(leaps),
-                    now,
-                    pace,
-                )),
-                Curve::Sweep { span, travel, wait } => Part::Sweep(Sweep::new(
-                    from,
-                    to,
-                    f64::from(span[index]),
-                    (f64::from(travel), f64::from(wait)),
-                    now,
-                    pace,
-                )),
-                Curve::Wave { swing, sines } => Part::Wave(Wave::new(
-                    from,
-                    to,
-                    f64::from(swing[index]),
-                    sines.map(|sine| Sine {
-                        frequency: f64::from(sine.frequency),
-                        amplitude: f64::from(sine.amplitude),
-                        phase: f64::from(sine.phase),
-                    }),
-                    now,
-                    pace,
-                )),
-                Curve::Follow { .. } => Part::Followed,
-            }
-        };
+        let parts = std::array::from_fn(|index| {
+            part_for_channel(
+                animation,
+                index,
+                f64::from(value[index]),
+                f64::from(velocity[index]),
+                now,
+                pace,
+                style,
+            )
+        });
         let hand = match animation.curve {
             Curve::Follow { ago } => {
                 let back = Duration::try_from_secs_f32(ago).unwrap_or(Duration::ZERO);
@@ -399,10 +374,15 @@ impl Motion {
             }
             _ => None,
         };
+        let clamp = match animation.channel {
+            crate::Channel::Radii | crate::Channel::Scale => ClampMode::All,
+            crate::Channel::Bounds => ClampMode::SizeOnly,
+            _ => ClampMode::None,
+        };
         Self {
-            parts: [part(0), part(1), part(2), part(3)],
+            parts,
             count: animation.channel.count(),
-            clamp_non_negative: animation.channel == crate::Channel::Radii,
+            clamp,
             cookie: animation.cookie,
             curve: animation.curve,
             target: animation.target,
@@ -474,10 +454,10 @@ impl Motion {
                 Part::Followed => 0.0,
             })
         };
-        if self.clamp_non_negative {
-            values.map(|value| value.max(0.0))
-        } else {
-            values
+        match self.clamp {
+            ClampMode::None => values,
+            ClampMode::All => values.map(|value| value.max(0.0)),
+            ClampMode::SizeOnly => [values[0], values[1], values[2].max(0.0), values[3].max(0.0)],
         }
     }
 
@@ -546,3 +526,121 @@ impl Motion {
 
 #[cfg(test)]
 mod tests;
+
+fn spring_part(
+    animation: &Animation,
+    index: usize,
+    (from, velocity, to): (f64, f64, f64),
+    (response, now, pace, style): (f32, Instant, f64, MotionStyle),
+) -> Part {
+    let spatial = matches!(
+        animation.channel,
+        crate::Channel::Translation
+            | crate::Channel::Scale
+            | crate::Channel::Turn
+            | crate::Channel::Bounds
+    );
+    let spring = Spring::new(f64::from(response)).for_style(style);
+    let collapse_bound = animation.channel == crate::Channel::Bounds && index >= 2 && to <= 0.0;
+    let spring = if spatial && !collapse_bound {
+        spring
+    } else {
+        spring.critically_damped()
+    };
+    Part::Spring(Animated::let_go(
+        from,
+        velocity,
+        to,
+        spring.at_speed(pace),
+        now,
+    ))
+}
+
+fn wave_part(
+    from: f64,
+    to: f64,
+    swing: f32,
+    sines: [crate::Sine; 3],
+    (now, pace): (Instant, f64),
+) -> Part {
+    Part::Wave(Wave::new(
+        from,
+        to,
+        f64::from(swing),
+        sines.map(|sine| Sine {
+            frequency: f64::from(sine.frequency),
+            amplitude: f64::from(sine.amplitude),
+            phase: f64::from(sine.phase),
+        }),
+        now,
+        pace,
+    ))
+}
+
+fn part_for_channel(
+    animation: &Animation,
+    index: usize,
+    from: f64,
+    velocity: f64,
+    now: Instant,
+    pace: f64,
+    style: MotionStyle,
+) -> Part {
+    let to = f64::from(animation.target[index]);
+    match animation.curve {
+        Curve::Spring { response } => spring_part(
+            animation,
+            index,
+            (from, velocity, to),
+            (response, now, pace, style),
+        ),
+        Curve::Decay { rate } => {
+            let linear = matches!(
+                animation.channel,
+                crate::Channel::Translation | crate::Channel::Bounds | crate::Channel::Radii
+            );
+            let vel = animation.velocity.map(|v| f64::from(v[index]));
+            Part::Decay(Decay::new(
+                from,
+                to,
+                vel,
+                f64::from(rate),
+                linear,
+                now,
+                pace,
+            ))
+        }
+        Curve::Shake { swing } => {
+            Part::Shake(Shake::new(from, to, f64::from(swing[index]), now, pace))
+        }
+        Curve::Leap {
+            height,
+            period,
+            leaps,
+        } => {
+            let count = (leaps > 0).then_some(leaps);
+            Part::Leap(Leap::new(
+                from,
+                to,
+                f64::from(height[index]),
+                f64::from(period),
+                count,
+                now,
+                pace,
+            ))
+        }
+        Curve::Sweep { span, travel, wait } => {
+            let timing = (f64::from(travel), f64::from(wait));
+            Part::Sweep(Sweep::new(
+                from,
+                to,
+                f64::from(span[index]),
+                timing,
+                now,
+                pace,
+            ))
+        }
+        Curve::Wave { swing, sines } => wave_part(from, to, swing[index], sines, (now, pace)),
+        Curve::Follow { .. } => Part::Followed,
+    }
+}

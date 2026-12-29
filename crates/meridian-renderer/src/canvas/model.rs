@@ -22,7 +22,7 @@ use super::{
 use crate::{
     OutputElement,
     face::Face,
-    geometry::{Buffer, Logical, Physical, Rectangle, Scale, Size},
+    geometry::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size},
     scene::{self, Id},
     target::Target,
     text::Hinting,
@@ -46,6 +46,8 @@ pub struct Pace {
     /// Asked for less motion: what moves or goes on and on gets there at
     /// once.
     pub reduced: bool,
+    /// Active desktop-wide spring preset.
+    pub style: meridian_canvas::MotionStyle,
 }
 
 impl Default for Pace {
@@ -53,6 +55,7 @@ impl Default for Pace {
         Self {
             speed: 1.0,
             reduced: false,
+            style: meridian_canvas::MotionStyle::DepthPeel,
         }
     }
 }
@@ -286,6 +289,10 @@ pub struct Drawn {
 pub struct Model {
     pub tree: Tree<Drawn>,
     motions: HashMap<(NodeId, Channel), Motion>,
+    /// Pre-edit resting value of active `Scale` and `Translation` motions so
+    /// interrupted `Fade::In -> Fade::Out` rasterizes at the resting scale
+    /// instead of a transient mid-flight fraction.
+    rest_from: HashMap<(NodeId, Channel), [f32; 4]>,
     moving_channels: HashMap<NodeId, u16>,
     /// The pictures it was last drawn through, for `sight`.
     pub pictures: Pictures,
@@ -315,6 +322,8 @@ pub struct Model {
     pub content_stamp: Option<u64>,
     /// Whether the canvas was stretched on its last draw (e.g. Overview spread).
     pub stretched: bool,
+    /// Uniform surface opacity applied on the last draw (`Spot::alpha`).
+    pub surface_alpha: f32,
     /// The pace animations and spinners play at.
     pub pace: Pace,
     pub(super) reach_scratch: ReachScratch,
@@ -325,6 +334,7 @@ impl Default for Model {
         Self {
             tree: Tree::default(),
             motions: HashMap::new(),
+            rest_from: HashMap::new(),
             moving_channels: HashMap::new(),
             pictures: Pictures::default(),
             sight: None,
@@ -341,6 +351,7 @@ impl Default for Model {
             spinning: false,
             content_stamp: None,
             stretched: false,
+            surface_alpha: 1.0,
             pace: Pace::default(),
             reach_scratch: ReachScratch::default(),
         }
@@ -379,15 +390,15 @@ pub(super) struct ElementsKey {
     pub icons: u64,
     pub glyphs: u64,
     pub hinting: Hinting,
-    pub origin: (u64, u64),
+    pub origin_fract: (u64, u64),
     pub scale: (u64, u64),
     pub alpha: u32,
-    pub bounds: Rectangle<i32, Physical>,
-    pub surface: Rectangle<i32, Physical>,
+    pub bounds_rel: Rectangle<i32, Physical>,
+    pub surface_size: Size<i32, Physical>,
     pub target: Target,
     pub display: bool,
     pub defer_glass_corners: bool,
-    pub shape: Option<([u64; 4], [u64; 4])>,
+    pub shape_rel: Option<([i32; 4], [u64; 2], [u64; 4])>,
     pub simple_corners: bool,
     pub floor: Id,
     pub ceiling: Id,
@@ -398,6 +409,8 @@ pub(super) struct ElementsKey {
 #[derive(Debug)]
 pub(super) struct CachedElements {
     pub key: ElementsKey,
+    pub origin: Point<f64, Physical>,
+    pub surface_loc: Point<i32, Physical>,
     pub elements: Vec<OutputElement>,
     pub glass: Vec<GlassPane>,
     pub pending_corners: Option<PendingCorners>,
@@ -585,6 +598,11 @@ impl Model {
         self.motions.get(&(id, channel)).map(Motion::started_from)
     }
 
+    /// Pre-edit resting value of an active `Scale` or `Translation` motion.
+    pub(super) fn rest_from(&self, id: NodeId, channel: Channel) -> Option<[f32; 4]> {
+        self.rest_from.get(&(id, channel)).copied()
+    }
+
     /// Whether any node is on its way somewhere, or a moving spinner shows.
     pub fn animating(&self) -> bool {
         !self.motions.is_empty() || (self.spinning && super::spinner::moves(self.pace))
@@ -599,6 +617,8 @@ impl Model {
     /// Ends the animations that have come to rest by `now`, calling
     /// `settled` with the cookie of each the client asked to hear of.
     pub fn settle(&mut self, now: Instant, mut settled: impl FnMut(u32)) {
+        let moving_channels = &mut self.moving_channels;
+        let rest_from = &mut self.rest_from;
         self.motions.retain(|&(node, channel), motion| {
             if !motion.done(now) {
                 return true;
@@ -606,7 +626,8 @@ impl Model {
             if motion.cookie() != 0 {
                 settled(motion.cookie());
             }
-            clear_channel(&mut self.moving_channels, node, channel);
+            clear_channel(moving_channels, node, channel);
+            rest_from.remove(&(node, channel));
             false
         });
     }
@@ -688,8 +709,18 @@ impl Model {
                         (running.value(now), running.velocity(now))
                     });
                 let speed = speed(&animation, pace);
-                self.motions
-                    .insert(key, Motion::new(&animation, value, velocity, now, speed));
+                let style = if pace.reduced {
+                    meridian_canvas::MotionStyle::DepthPeel
+                } else {
+                    pace.style
+                };
+                self.motions.insert(
+                    key,
+                    Motion::new_with_style(&animation, value, velocity, now, speed, style),
+                );
+                if matches!(animation.channel, Channel::Scale | Channel::Translation) {
+                    self.rest_from.insert(key, from);
+                }
                 *self.moving_channels.entry(animation.node).or_insert(0) |=
                     channel_bit(animation.channel);
                 true
@@ -698,11 +729,13 @@ impl Model {
                 if self.motions.remove(&(node, channel)).is_some() {
                     clear_channel(&mut self.moving_channels, node, channel);
                 }
+                self.rest_from.remove(&(node, channel));
                 false
             }
             Effect::Destroyed(node) => {
                 if self.moving_channels.remove(&node).is_some() {
                     self.motions.retain(|(of, _), _| *of != node);
+                    self.rest_from.retain(|(of, _), _| *of != node);
                 }
                 self.spinners.remove(&node);
                 self.pictures.remove_node(node);

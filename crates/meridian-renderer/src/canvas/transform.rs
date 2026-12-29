@@ -10,7 +10,7 @@ use crate::{
     geometry::{Logical, Physical, Point, Rectangle},
     gpu::programs::turned,
     rounded::Radii,
-    scene::{self, Draw, Element, Input, Sampled},
+    scene::{self, Draw, Element, Input, Rotation, Sampled},
 };
 
 /// Keeps accumulated nested group offsets well inside `i32` pixel space even at
@@ -171,6 +171,10 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    pub(super) fn rotation(self) -> Rotation {
+        Rotation::new(self.degrees.to_radians() as f32, Point::from(self.pivot))
+    }
+
     pub(super) fn of(self, element: OutputElement) -> OutputElement {
         let Draw::Texture(sampled) = &element.draw else {
             return element;

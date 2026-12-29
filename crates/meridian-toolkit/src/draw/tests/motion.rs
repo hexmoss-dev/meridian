@@ -535,6 +535,7 @@ fn reduced_motion_snaps_spatial_arrivals_while_preserving_enter_opacity() {
         let pace = meridian_renderer::canvas::model::Pace {
             speed: 1.0,
             reduced: true,
+            style: Default::default(),
         };
         let (started, refused) = model.apply(&wire, Instant::now(), pace);
         assert!(started);
@@ -608,6 +609,7 @@ fn disabled_animations_snap_all_arrivals_including_enter_opacity() {
         let pace = meridian_renderer::canvas::model::Pace {
             speed: f64::INFINITY,
             reduced: false,
+            style: Default::default(),
         };
         let (started, refused) = model.apply(&wire, Instant::now(), pace);
         assert!(!started);

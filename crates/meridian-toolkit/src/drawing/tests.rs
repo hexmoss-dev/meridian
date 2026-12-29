@@ -464,6 +464,7 @@ fn corner_motion_morphs_after_initial_look_and_snaps_when_animations_off() {
         pace: Pace {
             speed: if animations { 1.0 } else { f64::INFINITY },
             reduced: false,
+            style: Default::default(),
         },
         ..Look::default()
     };

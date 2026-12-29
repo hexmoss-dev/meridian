@@ -120,6 +120,7 @@ pub(super) fn pane(
         behind_window: glass.behind_window,
         clip: None,
         skip_below: 0,
+        room: None,
     })
 }
 

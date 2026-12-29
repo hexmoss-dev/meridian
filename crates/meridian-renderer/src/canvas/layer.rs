@@ -402,7 +402,7 @@ impl Drawn {
         }
         let mut frame = renderer.frame(&self.texture, self.texture.size())?;
         scene::draw(&mut frame, &drawn, size, Transform::Normal, [0.0; 4])?;
-        frame.finish()?;
+        frame.record()?;
         self.kept = true;
         self.history.changed(
             drawn
@@ -477,11 +477,15 @@ fn whole_backing_size(
     previous: Option<Size<i32, Physical>>,
     bounds: Size<i32, Physical>,
 ) -> Size<i32, Physical> {
-    let grow = |side: i32, prev: Option<i32>, limit: i32| {
+    let Some(prev) = previous else {
+        return needed;
+    };
+    let grow = |side: i32, was: i32, limit: i32| {
         let rounded = side.saturating_add(WHOLE_STEP - 1) / WHOLE_STEP * WHOLE_STEP;
-        let target = match prev {
-            Some(was) if side > was => was.saturating_mul(2).max(rounded),
-            _ => rounded,
+        let target = if side > was {
+            was.saturating_mul(2).max(rounded)
+        } else {
+            rounded
         };
         if limit >= side {
             target.min(limit)
@@ -490,8 +494,8 @@ fn whole_backing_size(
         }
     };
     Size::from((
-        grow(needed.w, previous.map(|size| size.w), bounds.w),
-        grow(needed.h, previous.map(|size| size.h), bounds.h),
+        grow(needed.w, prev.w, bounds.w),
+        grow(needed.h, prev.h, bounds.h),
     ))
 }
 
@@ -632,7 +636,7 @@ impl Layer {
                 .into_iter()
                 .map(|element| element.moved(offset))
                 .collect();
-            scene::draw_into(
+            scene::record_into(
                 renderer,
                 &flat.texture,
                 moved,

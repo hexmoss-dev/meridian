@@ -569,6 +569,7 @@ fn zero_scale_ancestor_disables_resize_without_nan() {
         layers: &mut layers,
         shapes: &mut shapes,
         glass: Vec::new(),
+        glass_ids: foldhash::HashSet::default(),
         renderer: &mut gpu.renderer,
         spot: at_one(),
         painting: painting_at(later, &drawing),
@@ -3690,5 +3691,387 @@ fn stretched_and_faded_canvas_split_glass_underlay_and_update_skip_below() {
     assert!(
         behind < drawn.len() && drawn[behind].id != faded_model.floor,
         "faded skip_below must land on the faded background run"
+    );
+}
+
+#[test]
+fn turned_group_rotates_glass_marker_with_group_pivot_and_angle() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = empty_model(320, 240, now);
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Group(Group {
+                    translation: At { x: 40.0, y: 30.0 },
+                    pivot: At { x: 100.0, y: 60.0 },
+                    turn: 2.0,
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(3),
+                node: NodeData::Glass(meridian_canvas::Glass {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 200.0,
+                        height: 120.0,
+                    },
+                    radii: [12.0; 4],
+                    opacity: 1.0,
+                    fade: 0.0,
+                    contrast: meridian_canvas::Contrast::Dark,
+                    frost: 3,
+                    behind_window: true,
+                    at_edge: [false; 4],
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(4),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 200.0,
+                        height: 120.0,
+                    },
+                    radii: [12.0; 4],
+                    color: [1.0, 1.0, 1.0, 0.2],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(2),
+                children: vec![node_id(3), node_id(4)],
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2)],
+            },
+        ],
+        now,
+    );
+    let spot = Spot {
+        origin: Point::from((20.0, 10.0)),
+        scale: Scale::from(2.0),
+        alpha: 1.0,
+    };
+    let drawn = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting_at(now, &drawing),
+    );
+    assert_eq!(model.glass.len(), 1);
+    let glass_id = model.glass[0].id;
+    let marker = drawn
+        .iter()
+        .find(|el| el.id == glass_id)
+        .expect("glass marker emitted");
+    let rot = marker
+        .rotation
+        .expect("glass marker inside turned group must carry group rotation");
+    assert!(
+        (rot.radians - 2.0_f32.to_radians()).abs() < 1e-5,
+        "unexpected glass rotation angle: {}",
+        rot.radians
+    );
+    // Physical pivot = spot.origin + (translation + pivot) * spot.scale
+    //                = (20 + 140 * 2, 10 + 90 * 2) = (300, 190).
+    assert!((rot.pivot.x - 300.0).abs() < 1e-4 && (rot.pivot.y - 190.0).abs() < 1e-4);
+}
+
+fn animate_edit(
+    node: u32,
+    channel: Channel,
+    target: [f32; 4],
+    response: f32,
+) -> meridian_canvas::Edit {
+    meridian_canvas::Edit::Animate(meridian_canvas::Animation {
+        node: node_id(node),
+        channel,
+        target,
+        velocity: None,
+        curve: meridian_canvas::Curve::Spring { response },
+        cookie: 0,
+    })
+}
+
+#[test]
+fn interrupted_fade_in_to_fade_out_keeps_resting_one_scale_picture() {
+    use std::time::Duration;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let mut resources = Resources::default();
+    let (text_id, text_node) = written(&mut resources);
+    let start = Instant::now();
+    let mut model = empty_model(400, 300, start);
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Group(Group {
+                    scale: At { x: 0.92, y: 0.92 },
+                    opacity: 0.0,
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(text_id),
+                node: text_node,
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(2),
+                children: vec![node_id(text_id)],
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2)],
+            },
+            animate_edit(2, Channel::Scale, [1.0, 1.0, 0.0, 0.0], 0.3),
+            animate_edit(2, Channel::Opacity, [1.0, 0.0, 0.0, 0.0], 0.3),
+        ],
+        start,
+    );
+    let mid = start + Duration::from_millis(60);
+    let _ = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(mid, &drawing),
+    );
+    apply_edits(
+        &mut model,
+        &[
+            animate_edit(2, Channel::Scale, [0.92, 0.92, 0.0, 0.0], 0.2),
+            animate_edit(2, Channel::Opacity, [0.0, 0.0, 0.0, 0.0], 0.2),
+        ],
+        mid,
+    );
+    let out_t = mid + Duration::from_millis(20);
+    let content = &model.tree.get(node_id(2)).expect("group").data;
+    let NodeData::Group(shown_group) = model.shown(node_id(2), content, out_t).into_owned() else {
+        panic!("expected group");
+    };
+    let (mut layers, mut shapes) = (Layers::default(), Shapes::default());
+    let bounds = Rectangle::from_size(Size::from((400, 300)));
+    let building = Building {
+        canvas: &model,
+        resources: &resources,
+        layers: &mut layers,
+        shapes: &mut shapes,
+        glass: Vec::new(),
+        glass_ids: foldhash::HashSet::default(),
+        renderer: &mut gpu.renderer,
+        spot: at_one(),
+        painting: painting_at(out_t, &drawing),
+        bounds,
+        surface: bounds,
+        spinning: false,
+        cuts: Vec::new(),
+        clips: Vec::new(),
+        stuck: Vec::new(),
+        reach: Reach::new(&model, out_t),
+        in_tiles: false,
+        glass_coverage: crate::ink_shadow::GlassCoverage::default(),
+        group_opacity: 1.0,
+        own_underlay: 0,
+        in_flight: false,
+    };
+    let (seen, _) = building
+        .resize(
+            node_id(2),
+            &shown_group,
+            Placing {
+                offset: (0.0, 0.0),
+                scale: (1.0, 1.0),
+            },
+        )
+        .expect("resize active during interrupted fade-out");
+    assert!(
+        (seen.scale.0 - 1.0).abs() < 1e-5 && (seen.scale.1 - 1.0).abs() < 1e-5,
+        "interrupted Fade::In -> Fade::Out must rasterize at resting 1.0x scale, got {:?}",
+        seen.scale
+    );
+}
+
+#[test]
+fn content_stamp_ignores_spot_alpha_while_cached_elements_tracks_alpha() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let mut model = empty_model(240, 160, now);
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Rectangle(Filled {
+                    rect: Rect {
+                        x: 10.0,
+                        y: 10.0,
+                        width: 200.0,
+                        height: 120.0,
+                    },
+                    radii: [0.0; 4],
+                    color: [0.2, 0.4, 0.8, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2)],
+            },
+        ],
+        now,
+    );
+
+    let full = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        Spot {
+            alpha: 1.0,
+            ..at_one()
+        },
+        painting_at(now, &drawing),
+    );
+    let stamp_full = model.content_stamp.expect("stamp at alpha=1");
+    assert_eq!(model.surface_alpha, 1.0);
+    assert!((full[0].alpha - 1.0).abs() < 1e-5);
+
+    let faded = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        Spot {
+            alpha: 0.62,
+            ..at_one()
+        },
+        painting_at(now, &drawing),
+    );
+    assert_eq!(
+        model.content_stamp,
+        Some(stamp_full),
+        "content_stamp must stay invariant across surface alpha fades"
+    );
+    assert!((model.surface_alpha - 0.62).abs() < 1e-5);
+    assert!(
+        (faded[0].alpha - 0.62).abs() < 1e-4,
+        "CachedElements must still reflect updated spot.alpha, got {}",
+        faded[0].alpha
+    );
+}
+
+#[test]
+fn animating_glass_card_records_room_and_skips_offscreen_layer_for_single_shadow_run() {
+    use std::time::Duration;
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let mut resources = Resources::default();
+    let (text_id, text_node) = written(&mut resources);
+    let now = Instant::now();
+    let card = Rect {
+        x: 40.0,
+        y: 40.0,
+        width: 300.0,
+        height: 200.0,
+    };
+    let mut model = empty_model(420, 320, now);
+    apply_edits(
+        &mut model,
+        &[
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Group(Group {
+                    scale: At { x: 0.90, y: 0.90 },
+                    opacity: 0.0,
+                    pivot: At { x: 190.0, y: 140.0 },
+                    ..Group::default()
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(3),
+                node: NodeData::Shadow(meridian_canvas::Shadow {
+                    rect: card,
+                    radii: [20.0; 4],
+                    offset: At { x: 0.0, y: 8.0 },
+                    blur: 24.0,
+                    spread: 0.0,
+                    color: [0.0, 0.0, 0.0, 0.35],
+                    inset: false,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(4),
+                node: NodeData::Glass(meridian_canvas::Glass {
+                    rect: card,
+                    radii: [20.0; 4],
+                    opacity: 1.0,
+                    contrast: meridian_canvas::Contrast::Dark,
+                    frost: 3,
+                    fade: 0.0,
+                    at_edge: [false; 4],
+                    behind_window: true,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(text_id),
+                node: text_node,
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(2),
+                children: vec![node_id(3), node_id(4), node_id(text_id)],
+            },
+            meridian_canvas::Edit::Children {
+                group: node_id(1),
+                children: vec![node_id(2)],
+            },
+            animate_edit(2, Channel::Scale, [1.0, 1.0, 0.0, 0.0], 0.25),
+            animate_edit(2, Channel::Opacity, [1.0, 0.0, 0.0, 0.0], 0.25),
+        ],
+        now,
+    );
+
+    let drawn = elements(
+        &mut model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(now + Duration::from_millis(30), &drawing),
+    );
+    assert_eq!(model.glass.len(), 1);
+    let pane = &model.glass[0];
+    let room = pane.room.expect("animating glass pane must record room");
+    let resting = Rectangle::new((40, 40).into(), (300, 200).into());
+    assert!(
+        room.contains_rect(resting),
+        "pane.room {room:?} must cover full resting card {resting:?}"
+    );
+    assert!(
+        room.contains_rect(pane.placed.extent().to_i32_up()),
+        "pane.room {room:?} must cover current animated extent {:?}",
+        pane.placed.extent()
+    );
+    assert!(
+        drawn.iter().any(|el| matches!(
+            &el.draw,
+            crate::scene::Draw::Effect { shader, .. }
+                if shader.name == crate::gpu::programs::box_shadow::SHADER.name
+        )),
+        "single box_shadow run below glass must bypass offscreen Layer and emit box_shadow shader directly"
     );
 }
