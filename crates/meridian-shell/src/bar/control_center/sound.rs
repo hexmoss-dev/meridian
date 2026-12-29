@@ -316,40 +316,15 @@ impl Bars {
         bus::cached(self.center.services.audio.as_ref(), "Streams").unwrap_or_default()
     }
 
-    fn app_face(&self, app_id: &str, icon_name: &str, size: f32) -> View<Message> {
-        let entry = self.shell.apps.for_app_id(app_id);
-        match entry.as_ref().and_then(crate::apps::Face::of_app) {
-            Some(app_face) => app_face.view(size),
-            None if !icon_name.is_empty() => icon(icon_name, size).into(),
-            None => icon("audio-x-generic-symbolic", size).into(),
-        }
-    }
-
     pub(super) fn app_levels(&self, compact: bool) -> Vec<View<Message>> {
-        let playing = self.playing();
-        if playing.is_empty() {
-            return Vec::new();
-        }
-        let top = Self::top_volume();
-        let icon_size = if compact { COMPACT_APP_ICON } else { APP_ICON };
-        let rows = playing
-            .into_iter()
-            .map(|(id, name, icon_name, app_id, volume, ..)| {
-                let face = self.app_face(&app_id, &icon_name, icon_size);
-                let slider = Slider::App(id);
-                let value = self.slid(&slider, volume);
-                let ceiling = top.max(volume).max(value);
-                if compact {
-                    Self::compact_app_level(slider, face, name, (value, ceiling))
-                } else {
-                    let face = overlay![face.align(Align::Center, Align::Center)];
-                    Self::level(slider, (face.into(), name), None, (value, ceiling))
-                }
-                .key(("app", id))
-            });
-        std::iter::once(section_heading(&tr!("apps"), None, compact))
-            .chain(rows)
-            .collect()
+        let installed = crate::apps::installed();
+        app_level_rows(
+            self.playing(),
+            &installed,
+            compact,
+            Self::top_volume(),
+            |slider, value| self.slid(slider, value),
+        )
     }
 
     pub(super) fn devices_page(&self, style: &Style, inputs: bool) -> View<Message> {
@@ -932,6 +907,51 @@ pub(super) fn volume_card_content(
         );
     }
     column(parts).spacing(COMPACT_PAGE_SPACING).into()
+}
+
+fn app_face_of(
+    entry: Option<&meridian_desktop::DesktopEntry>,
+    icon_name: &str,
+    size: f32,
+) -> View<Message> {
+    match entry.and_then(crate::apps::Face::of_app) {
+        Some(app_face) => app_face.view(size),
+        None if !icon_name.is_empty() => icon(icon_name, size).into(),
+        None => icon("audio-x-generic-symbolic", size).into(),
+    }
+}
+
+pub(super) fn app_level_rows(
+    playing: Vec<Playing>,
+    installed: &[meridian_desktop::DesktopEntry],
+    compact: bool,
+    top: f64,
+    slid: impl Fn(&Slider, f64) -> f64,
+) -> Vec<View<Message>> {
+    if playing.is_empty() {
+        return Vec::new();
+    }
+    let icon_size = if compact { COMPACT_APP_ICON } else { APP_ICON };
+    let rows = playing
+        .into_iter()
+        .map(|(id, name, icon_name, app_id, volume, ..)| {
+            let entry = meridian_desktop::apps::match_stream(installed, &app_id, &name);
+            let display_name = meridian_desktop::apps::stream_label(entry, &name);
+            let face = app_face_of(entry, &icon_name, icon_size);
+            let slider = Slider::App(id);
+            let value = slid(&slider, volume);
+            let ceiling = top.max(volume).max(value);
+            if compact {
+                Bars::compact_app_level(slider, face, display_name, (value, ceiling))
+            } else {
+                let face = overlay![face.align(Align::Center, Align::Center)];
+                Bars::level(slider, (face.into(), display_name), None, (value, ceiling))
+            }
+            .key(("app", id))
+        });
+    std::iter::once(section_heading(&tr!("apps"), None, compact))
+        .chain(rows)
+        .collect()
 }
 
 pub(super) fn slider_tile(tiles: Tiles, levels: Vec<View<Message>>) -> View<Message> {
