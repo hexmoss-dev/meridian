@@ -7642,13 +7642,10 @@ fn standalone_volume_popover_uses_knob_sliders_for_output_input_and_apps() {
         center.volume() > after_click + 0.02
     });
 
-    // Recording reveals the input knob slider directly beneath the output row.
-    center
-        .daemon
-        .properties(PRIVACY_PATH)
-        .set("Recording", value(vec!["Recorder"]));
+    // The input knob slider shows directly beneath the output row whenever an
+    // input device is present, even with nothing recording.
     let input_y = output_y + 32 + 4;
-    wait_until("standalone input knob appears while recording", || {
+    wait_until("standalone input knob shows without recording", || {
         let shot = center.screenshot();
         (knob_x - 8..=knob_x + 8).any(|x| close_to(shot.pixel(x, input_y), KNOB_COLOR, 8))
     });
@@ -7670,7 +7667,7 @@ fn standalone_volume_popover_uses_knob_sliders_for_output_input_and_apps() {
 
     // Clicking and scrolling the app stream knob slider adjusts stream volume.
     let click_x = left + 15 + (right - left - 30) / 4;
-    let app_y = [204, 220, 236, 252, 268, 284]
+    let app_y = [316, 332, 348, 364, 380]
         .into_iter()
         .find_map(|dy| {
             center.click((click_x, top + dy));

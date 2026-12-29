@@ -435,3 +435,234 @@ fn standalone_knob_sliders_forward_drag_release_keyboard_mute_and_overdrive() {
         assert!(host.input_muted);
     });
 }
+
+fn watch_volume_card_services(
+    has_input: bool,
+    inputs: Vec<(&'static str, &'static str)>,
+    recording: Vec<&'static str>,
+) -> (
+    tempfile::TempDir,
+    meridian_testing::Bus,
+    meridian_testing::Service,
+    crate::bar::control_center::Services,
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bus = meridian_testing::Bus::start(dir.path());
+    let audio_xml = r#"<interface name="org.hexmoss.meridian.Audio">
+        <property name="Outputs" type="a(ss)" access="read"/>
+        <property name="DefaultOutput" type="s" access="read"/>
+        <property name="HasInput" type="b" access="read"/>
+        <property name="InputMuted" type="b" access="read"/>
+        <property name="InputVolume" type="d" access="read"/>
+        <property name="Inputs" type="a(ss)" access="read"/>
+        <property name="DefaultInput" type="s" access="read"/>
+    </interface>"#;
+    let privacy_xml = r#"<interface name="org.hexmoss.meridian.Privacy">
+        <property name="Recording" type="as" access="read"/>
+    </interface>"#;
+    let service = meridian_testing::Service::builder("org.hexmoss.meridian.Daemon")
+        .object_with_properties(
+            "/org/hexmoss/meridian/Audio",
+            audio_xml,
+            [
+                (
+                    "Outputs",
+                    meridian_testing::value(vec![
+                        ("speakers", "Speakers"),
+                        ("headphones", "Headphones"),
+                    ]),
+                ),
+                ("DefaultOutput", meridian_testing::value("speakers")),
+                ("HasInput", meridian_testing::value(has_input)),
+                ("InputMuted", meridian_testing::value(false)),
+                ("InputVolume", meridian_testing::value(0.4_f64)),
+                ("Inputs", meridian_testing::value(inputs)),
+                ("DefaultInput", meridian_testing::value("mic")),
+            ],
+            |_, _| Ok(meridian_testing::Reply::empty()),
+        )
+        .object_with_properties(
+            "/org/hexmoss/meridian/Privacy",
+            privacy_xml,
+            [("Recording", meridian_testing::value(recording))],
+            |_, _| Ok(meridian_testing::Reply::empty()),
+        )
+        .start(bus.address());
+
+    let mut running = meridian_loop::Loop::new().expect("loop");
+    let address = bus.address().to_owned();
+    let watched = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = std::rc::Rc::clone(&watched);
+    meridian_loop::spawn(async move {
+        let connection = zbus::connection::Builder::address(address.as_str())
+            .build()
+            .await
+            .expect("bus connection");
+        let audio = meridian_loop::bus::watch(
+            &connection,
+            (
+                "org.hexmoss.meridian.Daemon",
+                "/org/hexmoss/meridian/Audio",
+                "org.hexmoss.meridian.Audio",
+            ),
+            false,
+            |_| {},
+        )
+        .await
+        .expect("watch audio");
+        let privacy = meridian_loop::bus::watch(
+            &connection,
+            (
+                "org.hexmoss.meridian.Daemon",
+                "/org/hexmoss/meridian/Privacy",
+                "org.hexmoss.meridian.Privacy",
+            ),
+            false,
+            |_| {},
+        )
+        .await
+        .expect("watch privacy");
+        *out.borrow_mut() = Some((audio, privacy));
+    });
+    running.turn_until(|| {
+        watched.borrow().as_ref().is_some_and(|(audio, privacy)| {
+            audio.owned()
+                && audio.get::<bool>("HasInput").is_some()
+                && privacy.owned()
+                && privacy.get::<Vec<String>>("Recording").is_some()
+        })
+    });
+    let (audio, privacy) = watched.borrow_mut().take().expect("watched services");
+    let services = crate::bar::control_center::Services {
+        audio: Some(audio),
+        privacy: Some(privacy),
+        ..crate::bar::control_center::Services::default()
+    };
+    (dir, bus, service, services)
+}
+
+struct VolumeCardHost {
+    services: crate::bar::control_center::Services,
+    events: Vec<crate::bar::control_center::Event>,
+}
+
+impl meridian_toolkit::surface::Component for VolumeCardHost {
+    type Message = crate::bar::Message;
+
+    fn update(&mut self, message: crate::bar::Message) {
+        if let crate::bar::Message::Center(event) = message {
+            self.events.push(event);
+        }
+    }
+
+    fn view(
+        &self,
+        cx: &meridian_toolkit::Context,
+    ) -> Vec<meridian_toolkit::surface::Surface<crate::bar::Message>> {
+        use meridian_toolkit::{
+            Align, WidgetLayout, menu_card,
+            surface::{WindowOptions, window},
+        };
+
+        use crate::bar::control_center::view::STATUS_CARD_WIDTH;
+
+        let content = super::volume_card_content(
+            &self.services,
+            cx.style(),
+            (0.6, false, 1.0),
+            |_, value| value,
+            Vec::new(),
+        );
+        let card = menu_card(
+            content
+                .min_size(STATUS_CARD_WIDTH, 0.0)
+                .max_width(STATUS_CARD_WIDTH),
+        )
+        .align(Align::Start, Align::Start);
+        vec![window("volume-card", WindowOptions::new(), card)]
+    }
+}
+
+#[test]
+fn volume_applet_card_shows_microphone_without_recording_and_hides_when_unavailable() {
+    use meridian_toolkit::testing::Driver;
+
+    use crate::bar::control_center::Event;
+
+    let metrics = meridian_toolkit::density_metrics();
+    let knob_count = |driver: &Driver<VolumeCardHost>| {
+        driver
+            .drawn_backgrounds()
+            .into_iter()
+            .filter(|rect| {
+                (rect.rect.width - metrics.slider_knob).abs() < 0.5
+                    && (rect.rect.height - metrics.slider_knob).abs() < 0.5
+            })
+            .count()
+    };
+
+    let (_dir, _bus, _service, services) = watch_volume_card_services(
+        true,
+        vec![("mic", "Built-in Mic"), ("headset", "USB Headset")],
+        Vec::new(),
+    );
+    let mut with_input = Driver::with_size(320.0, 480.0, |_| VolumeCardHost {
+        services,
+        events: Vec::new(),
+    });
+    assert_eq!(
+        knob_count(&with_input),
+        2,
+        "volume applet must draw both output and microphone knob sliders when HasInput is true even without recording"
+    );
+    assert!(
+        with_input.shows("Sound Input"),
+        "volume applet must show Sound Input heading when inputs exist"
+    );
+    assert!(with_input.shows("Built-in Mic"));
+    assert!(with_input.shows("USB Headset"));
+
+    // Output knob row sits at y = 53; microphone knob row sits directly below at y = 89.
+    with_input.click_at(160.0, 89.0);
+    with_input.press_nth("Mute", 1);
+    with_input.press("USB Headset");
+    with_input.with(|host| {
+        assert!(
+            host.events
+                .iter()
+                .any(|e| matches!(e, Event::Slide(Slider::Input, _, _))),
+            "clicking microphone knob slider must emit Slider::Input"
+        );
+        assert!(
+            host.events.iter().any(|e| matches!(e, Event::InputMute)),
+            "microphone mute button must emit Event::InputMute"
+        );
+        assert!(
+            host.events
+                .iter()
+                .any(|e| matches!(e, Event::Input(id) if id == "headset")),
+            "input device picker must emit Event::Input"
+        );
+    });
+
+    let (_dir2, _bus2, _service2, no_input_services) =
+        watch_volume_card_services(false, Vec::new(), Vec::new());
+    let mut without_input = Driver::with_size(320.0, 480.0, |_| VolumeCardHost {
+        services: no_input_services,
+        events: Vec::new(),
+    });
+    assert_eq!(
+        knob_count(&without_input),
+        1,
+        "microphone slider must hide when HasInput is false"
+    );
+    assert!(
+        !without_input.shows("Sound Input"),
+        "Sound Input section must hide when HasInput is false"
+    );
+    without_input.press("Mute");
+    without_input.with(|host| {
+        assert!(host.events.iter().any(|e| matches!(e, Event::Mute)));
+        assert!(!host.events.iter().any(|e| matches!(e, Event::InputMute)));
+    });
+}
