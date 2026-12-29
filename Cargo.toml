@@ -176,7 +176,7 @@ x11rb = "0.14"
 xcursor = "0.3"
 xkbcommon = "0.9"
 yeslogic-fontconfig-sys = "6"
-zbus = "6.9"
+zbus = "6.11"
 zeroize = "1.8"
 
 [workspace.lints.rust]
