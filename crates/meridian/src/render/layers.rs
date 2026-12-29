@@ -1,16 +1,14 @@
 use super::{
-    BLACK, Painter, Posing, conversions, popup_bounds,
-    rounded::{Radii, RoundedRect, rounded_surface},
+    BLACK, Painter, Posing, popup_bounds,
+    rounded::{Radii, RoundedRect},
     window::{Framing, window_posing},
 };
 use crate::{
-    geometry::{Logical, Point, Scale},
+    geometry::{Logical, Point},
     layers::{BELOW, Layer, LayerSurface, layer_geometry, map_of, stacked, top_menu_open},
     on_screen_keyboard,
     outputs::Output,
-    overview::CardShown,
     scene,
-    shell::output_area,
     state::Shell,
     workspaces::SCRATCHPAD,
     xdg::popups_of,
@@ -191,52 +189,6 @@ impl Painter<'_> {
                 self.posed_surface_tree(popup.wl_surface(), at, framing.pose.alpha, posing);
                 self.promoted_popups.push(popup.wl_surface().clone());
             }
-        }
-    }
-
-    pub(super) fn card_layers(
-        &mut self,
-        output: &Output,
-        shell: &Shell,
-        card: &CardShown,
-        cover: f32,
-    ) {
-        let map = map_of(output);
-        let area = output_area(output);
-        let stretch = Scale::from((
-            card.frame.size.w / f64::from(area.size.w.max(1)),
-            card.frame.size.h / f64::from(area.size.h.max(1)),
-        ));
-        let posing = Posing {
-            origin: Point::default(),
-            stretch,
-            moved: self.place.physical(card.frame.loc).to_i32_round().to_f64(),
-        };
-        let shape = self.place.physical_rect(card.frame);
-        let radii = Radii::all(card.radius).scaled(self.place.scale.x);
-        let in_place = posing.in_place();
-        for &layer in &BELOW {
-            each_stacked(stacked(&map, layer), |surface| {
-                let alpha =
-                    shell.layer_shown(surface.namespace(), output, self.now) * card.alpha * cover;
-                let Some(geometry) = layer_geometry(surface).filter(|_| alpha > 0.0) else {
-                    return;
-                };
-                let origin = geometry
-                    .loc
-                    .to_physical_precise_round(self.place.scale)
-                    .to_f64();
-                let elements = self.tree(surface.wl_surface(), origin, alpha, posing);
-                let surface_conversions = conversions(surface.wl_surface(), self.target);
-                let simple_corners = self.look.simple_corners;
-                self.elements.extend(elements.into_iter().map(|element| {
-                    let conversion = surface_conversions
-                        .iter()
-                        .find(|(id, _)| *id == element.id)
-                        .map(|&(_, found)| found);
-                    rounded_surface(element, shape, radii, in_place, simple_corners, conversion)
-                }));
-            });
         }
     }
 

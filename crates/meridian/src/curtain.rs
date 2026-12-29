@@ -103,7 +103,7 @@ impl State {
             .is_some_and(|locked| locked.covers(&self.shell.outputs, now));
         let waited = now.saturating_duration_since(curtain.drawn) >= PATIENCE;
         if wallpaper && desktop || locked || waited {
-            let spring = self.shell.desktop.animations.spring(Spring::SLOW);
+            let spring = self.shell.desktop.animations.spring_calm(Spring::SLOW);
             self.shell.curtain = Some(Curtain::moving(now, 1.0, 0.0, spring));
             if self.sounds {
                 drop(crate::sounds::play(&self.environment, "desktop-login"));
@@ -116,7 +116,7 @@ impl State {
         if !animations.enabled || self.shell.curtain.as_ref().is_some_and(Curtain::holding) {
             return;
         }
-        let spring = animations.spring(Spring::SMOOTH);
+        let spring = animations.spring_calm(Spring::SMOOTH);
         self.shell.curtain = Some(Curtain::moving(Instant::now(), 1.0, 0.0, spring));
     }
 
@@ -128,7 +128,7 @@ impl State {
             return;
         }
         let now = Instant::now();
-        let curtain = Curtain::moving(now, 0.0, 1.0, animations.spring(Spring::SMOOTH));
+        let curtain = Curtain::moving(now, 0.0, 1.0, animations.spring_calm(Spring::SMOOTH));
         // A frame or so past its end, for the black to be shown.
         let deadline = curtain.black.ends() + Duration::from_millis(100);
         self.shell.curtain = Some(curtain);

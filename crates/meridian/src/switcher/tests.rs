@@ -53,7 +53,10 @@ fn delayed_switcher_does_not_animate_during_show_after_delay() {
         output,
         opened,
         fade: Animated::at(0.0).toward(1.0, Spring::QUICK, opened + SHOW_AFTER),
+        style: MotionStyle::DepthPeel,
+        reduced: false,
         highlight: AnimatedRect::at(Rectangle::default()),
+        highlight_index: Animated::at(0.0),
         pressed: false,
         panel: Rectangle::default(),
         thumbnails: Vec::new(),
@@ -153,5 +156,46 @@ fn switcher_closes_on_output_disable_and_overview_open() {
         "opening overview must close an active switcher"
     );
     assert!(state.overview_active());
+    drop(client);
+}
+
+#[test]
+fn switcher_highlight_index_carries_velocity_when_stepping() {
+    use crate::outputs::tests::{MappedHarness, TestWindowSpec, headless_state_with};
+
+    let (mut event_loop, mut state) = headless_state_with(1, (800, 600), false);
+    state.shell.desktop.animations.enabled = true;
+    state.shell.desktop.animations.style = MotionStyle::MagneticFan;
+    let (client, _ids) = MappedHarness::spawn(
+        &mut state,
+        &mut event_loop,
+        vec![
+            TestWindowSpec {
+                app_id: "org.example.A",
+                ..TestWindowSpec::default()
+            },
+            TestWindowSpec {
+                app_id: "org.example.B",
+                ..TestWindowSpec::default()
+            },
+            TestWindowSpec {
+                app_id: "org.example.C",
+                ..TestWindowSpec::default()
+            },
+        ],
+    );
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    state.switch_windows(false, false, alt);
+    state.switch_windows(false, false, alt);
+    let switcher = state.shell.switcher.as_ref().expect("switcher open");
+    assert_eq!(switcher.selected, 2);
+    let mid = Instant::now() + Duration::from_millis(30);
+    assert!(
+        switcher.highlight_index.velocity(mid) > 1.0,
+        "stepping switcher should give highlight_index positive velocity for card banking"
+    );
     drop(client);
 }

@@ -8,7 +8,6 @@ use meridian_vulkan::Texture;
 use crate::{
     animation::{Kind, Motion},
     geometry::{Logical, Point, Rectangle},
-    layers::usable_area,
     outputs::Output,
     render::stream::{CHIP_ROOM, close_button as stream_close_button},
     scene::Id,
@@ -20,9 +19,10 @@ use crate::{
 };
 
 use super::{
-    CardShown, Overview, Place,
+    Overview, Place,
     drag::CARRY_WAIT,
-    layout::{self, CARD_RADIUS, card, inside, lay_out, placed_pose, strip},
+    effect::Channel,
+    layout::{self, CARD_RADIUS, placed_pose, spread_centered, stage, stream_frame, strip},
     row::View,
 };
 
@@ -59,36 +59,32 @@ impl WorkspaceThumbnail {
 }
 
 impl Overview {
-    /// The cards of `output`'s row as they are drawn at `now`: the one in the
-    /// middle grows out of the output as the overview opens, or only fades
-    /// in, and the ones at its sides slide in.
-    pub fn cards(&self, output: &Output, now: Instant) -> Vec<CardShown> {
-        let mut cards = self.resting_cards(output, now);
-        for card in &mut cards {
-            let (frame, left) = self.lowered(card.workspace, card.frame, now);
-            card.frame = frame;
-            card.alpha *= left;
-        }
-        cards
+    /// Shifted stream stage rectangle for `workspace` at `now`.
+    pub(super) fn stream_rect(
+        &self,
+        workspace: WorkspaceId,
+        now: Instant,
+    ) -> Option<Rectangle<f64, Logical>> {
+        self.views
+            .iter()
+            .find_map(|view| view.stream_rect(workspace, now))
     }
 
-    pub(super) fn resting_cards(&self, output: &Output, now: Instant) -> Vec<CardShown> {
+    /// Shifted stream stage rectangle on `output` for `workspace` at `now`.
+    pub(super) fn stream_rect_on(
+        &self,
+        output: &Output,
+        workspace: WorkspaceId,
+        now: Instant,
+    ) -> Option<Rectangle<f64, Logical>> {
         self.views
             .iter()
             .find(|view| view.output == *output)
-            .map(|view| view.cards(self.progress(now), self.reduced, now))
-            .unwrap_or_default()
+            .and_then(|view| view.stream_rect(workspace, now))
     }
 
-    pub(super) fn resting_card(&self, workspace: WorkspaceId, now: Instant) -> Option<CardShown> {
-        self.views
-            .iter()
-            .flat_map(|view| view.cards(self.progress(now), self.reduced, now))
-            .find(|card| card.workspace == workspace)
-    }
-
-    /// How round the cards are at `now`: square on the desktop, and as round
-    /// as they get once open, or at once with reduced motion.
+    /// How round stream windows are at `now`: square on the desktop, and as
+    /// round as they get once open, or at once with reduced motion.
     pub fn card_radius(&self, now: Instant) -> f64 {
         if self.reduced {
             CARD_RADIUS
@@ -97,39 +93,13 @@ impl Overview {
         }
     }
 
-    /// How round a picture in the strip is: as round as the card it stands
-    /// for, at its size.
-    pub fn picture_radius(&self, thumbnail: &WorkspaceThumbnail) -> f64 {
-        self.views
-            .iter()
-            .find(|view| view.output == thumbnail.output)
-            .map_or(0.0, |view| {
-                CARD_RADIUS * thumbnail.frame.size.w / view.frame.size.w.max(1.0)
-            })
+    /// Corner radius of a workspace thumbnail in the top strip.
+    pub fn picture_radius(thumbnail: &WorkspaceThumbnail) -> f64 {
+        (thumbnail.frame.size.h * 0.14).round().clamp(4.0, 12.0)
     }
 
-    pub(super) fn peek_at(&self, point: Point<f64, Logical>, now: Instant) -> Option<WorkspaceId> {
-        let progress = self.progress(now);
-        self.views.iter().find_map(|view| {
-            let area = output_area(&view.output).to_f64();
-            if !area.contains(point) {
-                return None;
-            }
-            view.cards(progress, self.reduced, now)
-                .into_iter()
-                .find(|card| card.workspace != view.active && card.frame.contains(point))
-                .map(|card| card.workspace)
-        })
-    }
-
-    pub(super) fn card_shows(&self, workspace: WorkspaceId, now: Instant) -> bool {
-        let progress = self.progress(now);
-        self.views.iter().any(|view| {
-            let area = output_area(&view.output).to_f64();
-            view.cards(progress, self.reduced, now)
-                .iter()
-                .any(|card| card.workspace == workspace && card.frame.overlaps(area))
-        })
+    pub(super) fn workspace_shown(&self, workspace: WorkspaceId, now: Instant) -> bool {
+        self.views.iter().any(|view| view.shows(workspace, now))
     }
 
     /// Drops cached GPU thumbnails so they are redrawn on a recreated device.
@@ -279,7 +249,7 @@ impl State {
                 continue;
             }
             let frames = strip(
-                usable_area(output),
+                self.shell.overview_clear_area(output),
                 output_area(output).size,
                 ids.len(),
                 row.ordinary(),
@@ -307,40 +277,32 @@ impl State {
                 });
             }
         }
+        let settled = overview.progress(Instant::now());
+        let now = Instant::now();
+        overview
+            .strip_channels
+            .resize(overview.strip.len(), Channel::at(settled, now));
     }
 
-    fn card_of(&self, output: &Output, strip: bool) -> Rectangle<f64, Logical> {
-        let size = output_area(output).size;
-        card(
-            usable_area(output),
-            size,
+    pub(super) fn stage_of(&self, output: &Output, strip: bool) -> Rectangle<f64, Logical> {
+        stage(
+            self.shell.overview_clear_area(output),
             strip,
             self.card_bottom_room(output),
         )
     }
 
-    /// How far the cards keep above the foot of `output`, past what layer
-    /// surfaces exclude: a margin, and more where the dock's plate reaches
-    /// higher, so that it stays outside the cards and a stream's chip under
-    /// its card.
+    // Room kept below bottom-row overview cards inside the dock-clear area so
+    // hover lift, hovered title pills, and remote stream chips clear the dock
+    // and bottom screen edge.
     fn card_bottom_room(&self, output: &Output) -> f64 {
-        let margin = f64::from(layout::MARGIN);
-        let there = crate::layers::map_of(output)
-            .layers()
-            .any(|layer| layer.namespace() == "dock");
-        if self.shell.dock_reach <= 0 || !there || self.shell.overview_hides("dock") {
-            return margin;
-        }
-        let streamed = (self.shell.workspaces.row(&output.name()))
+        let base = f64::from(layout::MARGIN).max(layout::BOTTOM_CLEARANCE);
+        let streamed = self
+            .shell
+            .workspaces
+            .row(&output.name())
             .is_some_and(|row| row.ordinary() < row.ids().len());
-        let gap = if streamed {
-            layout::CARD_GAP.max(CHIP_ROOM)
-        } else {
-            layout::CARD_GAP
-        };
-        let (area, usable) = (output_area(output), usable_area(output));
-        let excluded = (area.loc.y + area.size.h) - (usable.loc.y + usable.size.h);
-        margin.max(f64::from(self.shell.dock_reach - excluded) + gap)
+        if streamed { base.max(CHIP_ROOM) } else { base }
     }
 
     pub(crate) fn dock_reach_request(&mut self, reach: i32) -> crate::control::Response {
@@ -357,12 +319,14 @@ impl State {
         &self,
         workspace: WorkspaceId,
         windows: Vec<(WindowId, Rectangle<i32, Logical>)>,
-        frame: Rectangle<f64, Logical>,
+        stage_rect: Rectangle<f64, Logical>,
+        stream_rect: Rectangle<f64, Logical>,
+        hero: Option<WindowId>,
     ) -> (Vec<Spread>, Vec<Spread>) {
         if self.shell.streams.of_workspace(workspace).is_none() {
-            return self.spread_over(windows, inside(frame));
+            return self.spread_over(windows, stage_rect.to_i32_round(), hero);
         }
-        let card = frame.to_i32_round();
+        let card = stream_rect.to_i32_round();
         let placed = windows.into_iter().map(|(id, _)| (id, card, 0)).collect();
         (placed, Vec::new())
     }
@@ -371,6 +335,7 @@ impl State {
         &self,
         windows: Vec<(WindowId, Rectangle<i32, Logical>)>,
         area: Rectangle<i32, Logical>,
+        hero: Option<WindowId>,
     ) -> (Vec<Spread>, Vec<Spread>) {
         let (dialogs, mut base): (Vec<_>, Vec<_>) = windows
             .into_iter()
@@ -399,7 +364,7 @@ impl State {
                 base.push(entry);
             }
         }
-        let placed = lay_out(&base, area);
+        let placed = spread_centered(&base, hero, area);
         let mut over_parents: Vec<Spread> = Vec::with_capacity(attached.len());
         let mut remaining = attached;
         while !remaining.is_empty() {
@@ -456,37 +421,12 @@ impl State {
     pub(super) fn lay_out_overview(&mut self) {
         let now = Instant::now();
         let speed = self.spread_speed();
-        let mut laid = Vec::new();
-        let mut views = Vec::new();
-        for output in &self.shell.outputs {
-            let Some(row) = self.shell.workspaces.row(&output.name()) else {
-                continue;
-            };
-            let area = output_area(output);
-            let frame = self.card_of(output, row.ids().len() > 1);
-            let view = views.len();
-            for &workspace in row.ids() {
-                let shown = workspace == row.active();
-                let windows = self.windows_in_card(workspace, shown, area);
-                let first = laid.len();
-                let (placed, over_parents) = self.lay_out_card(workspace, windows, frame);
-                let group = first..first + placed.len();
-                laid.extend(
-                    placed
-                        .into_iter()
-                        .chain(over_parents)
-                        .map(|(id, frame, row)| (id, frame, group.clone(), row, workspace, view)),
-                );
-            }
-            let ids = row.ids().to_vec();
-            views.push(View::new(
-                output.clone(),
-                ids,
-                row.ordinary(),
-                row.active(),
-                frame,
-            ));
-        }
+        let hero = match self.shell.overview.as_ref() {
+            Some(overview) => overview.hero,
+            None => return,
+        };
+        let (mut laid, mut views) = self.collect_output_places(hero);
+        self.inherit_modal_timing(&mut laid);
         let Some(mut overview) = self.shell.overview.take() else {
             return;
         };
@@ -494,52 +434,180 @@ impl State {
         overview.views = views;
         self.lay_out_strip(&mut overview);
         let old = std::mem::take(&mut overview.places);
-        for (id, frame, group, row, workspace, view) in laid {
-            let Some(window) = self.shell.windows.iter().find(|window| window.id == id) else {
-                continue;
-            };
-            let rest = window.pose(now);
-            let to = placed_pose(frame.to_f64());
-            let shown = overview.views[view].active == workspace;
-            // Windows there when it opens go from where they are as it
-            // opens, not by a motion of their own; one let go is where it
-            // was let go, in the card it goes to.
-            let from = overview
-                .flight_pose(id, now, rest)
-                .map(|mut pose| {
-                    pose.frame.loc.x -= overview.views[view].shift(
-                        workspace,
-                        overview.progress(now),
-                        overview.reduced,
-                        now,
-                    );
-                    pose
-                })
-                .or_else(|| {
-                    old.iter()
-                        .find(|place| place.id == id)
-                        .map(|place| place.motion.pose(now, rest))
-                })
-                .unwrap_or(if overview.laid && shown { rest } else { to });
-            // A window in the hand stays where the hand has it.
-            let to = if overview.dragged() == Some(id) {
-                from
+        build_overview_places(&mut overview, &self.shell.windows, laid, &old, now, speed);
+        overview.laid = true;
+        self.shell.overview = Some(overview);
+    }
+
+    fn collect_workspace_places(
+        &self,
+        (workspace, shown, view): (WorkspaceId, bool, usize),
+        (area, stage_rect, stream_rect): (
+            Rectangle<i32, Logical>,
+            Rectangle<f64, Logical>,
+            Rectangle<f64, Logical>,
+        ),
+        hero: Option<WindowId>,
+        laid: &mut Vec<LaidEntry>,
+    ) {
+        let windows = self.windows_in_card(workspace, shown, area);
+        let z_order: Vec<WindowId> = windows.iter().map(|&(id, _)| id).collect();
+        let ws_hero = hero
+            .filter(|id| z_order.contains(id))
+            .or_else(|| z_order.last().copied());
+        let first = laid.len();
+        let (placed, over_parents) =
+            self.lay_out_card(workspace, windows, stage_rect, stream_rect, ws_hero);
+        let group = first..first + placed.len();
+        let z_max = z_order.len().saturating_sub(1);
+        for (id, frame, row) in placed.into_iter().chain(over_parents) {
+            let z_idx = z_order
+                .iter()
+                .position(|&win_id| win_id == id)
+                .unwrap_or(z_max);
+            let z_norm = if z_max == 0 {
+                1.0
             } else {
-                to
+                z_idx as f64 / z_max as f64
             };
-            overview.places.push(Place {
+            laid.push(LaidEntry {
                 id,
                 frame,
-                laid_from: window.frame().size,
-                group,
+                group: group.clone(),
                 row,
                 workspace,
                 view,
-                motion: Motion::new(Kind::Spread, from, Some(to), now, speed),
+                z_norm,
+                is_hero: ws_hero == Some(id),
+                timing_center: center(frame),
             });
         }
-        overview.laid = true;
-        self.shell.overview = Some(overview);
+    }
+
+    fn collect_output_places(&self, hero: Option<WindowId>) -> (Vec<LaidEntry>, Vec<View>) {
+        let mut laid = Vec::new();
+        let mut views = Vec::new();
+        for output in &self.shell.outputs {
+            let Some(row) = self.shell.workspaces.row(&output.name()) else {
+                continue;
+            };
+            let area = output_area(output);
+            let stage_rect = self.stage_of(output, row.ids().len() > 1);
+            let stream_rect = stream_frame(stage_rect, area.size);
+            let view = views.len();
+            for &workspace in row.ids() {
+                self.collect_workspace_places(
+                    (workspace, workspace == row.active(), view),
+                    (area, stage_rect, stream_rect),
+                    hero,
+                    &mut laid,
+                );
+            }
+            views.push(View::new(
+                output.clone(),
+                row.ids().to_vec(),
+                row.ordinary(),
+                row.active(),
+                stage_rect,
+                stream_rect,
+            ));
+        }
+        (laid, views)
+    }
+
+    fn inherit_modal_timing(&self, laid: &mut [LaidEntry]) {
+        // Attached modal dialogs inherit their root parent's timing and hero status
+        // so dialogs ride locked over their parent throughout staggered or arc transitions.
+        let snapshot: Vec<(WindowId, f64, bool, Point<f64, Logical>)> = laid
+            .iter()
+            .map(|entry| (entry.id, entry.z_norm, entry.is_hero, entry.timing_center))
+            .collect();
+        for entry in laid {
+            let mut ancestor = self.attached_to(entry.id);
+            let mut root = None;
+            for _ in 0..snapshot.len() {
+                let Some(parent) = ancestor else {
+                    break;
+                };
+                if snapshot.iter().any(|&(id, ..)| id == parent) {
+                    root = Some(parent);
+                }
+                ancestor = self.attached_to(parent);
+            }
+            if let Some(root_id) = root
+                && let Some(&(_, z_norm, is_hero, timing_center)) =
+                    snapshot.iter().find(|&&(id, ..)| id == root_id)
+            {
+                entry.z_norm = z_norm;
+                entry.is_hero = is_hero;
+                entry.timing_center = timing_center;
+            }
+        }
+    }
+}
+
+struct LaidEntry {
+    id: WindowId,
+    frame: Rectangle<i32, Logical>,
+    group: std::ops::Range<usize>,
+    row: usize,
+    workspace: WorkspaceId,
+    view: usize,
+    z_norm: f64,
+    is_hero: bool,
+    timing_center: Point<f64, Logical>,
+}
+
+fn build_overview_places(
+    overview: &mut Overview,
+    windows: &[Window],
+    laid: Vec<LaidEntry>,
+    old: &[Place],
+    now: Instant,
+    speed: f64,
+) {
+    let settled = overview.progress(now);
+    let effect = overview.effect;
+    for entry in laid {
+        let Some(window) = windows.iter().find(|window| window.id == entry.id) else {
+            continue;
+        };
+        let rest = window.pose(now);
+        let to = placed_pose(entry.frame.to_f64());
+        let shown = overview.views[entry.view].active == entry.workspace;
+        let prior = old.iter().find(|place| place.id == entry.id);
+        let from = overview
+            .flight_pose(entry.id, now, rest)
+            .map(|mut pose| {
+                pose.frame.loc.x -= overview.views[entry.view].shift(entry.workspace, now);
+                pose
+            })
+            .or_else(|| prior.map(|place| place.motion.pose(now, rest)))
+            .unwrap_or(if overview.laid && shown { rest } else { to });
+        let to = if overview.dragged() == Some(entry.id) {
+            from
+        } else {
+            to
+        };
+        let (enter, lift) = prior.map_or_else(
+            || (Channel::at(settled, now), Channel::at(0.0, now)),
+            |place| (place.enter, place.lift),
+        );
+        overview.places.push(Place {
+            id: entry.id,
+            frame: entry.frame,
+            laid_from: window.frame().size,
+            group: entry.group,
+            row: entry.row,
+            workspace: entry.workspace,
+            view: entry.view,
+            motion: Motion::new_styled(Kind::Spread, from, Some(to), effect, now, speed),
+            z_norm: entry.z_norm,
+            is_hero: entry.is_hero,
+            timing_center: entry.timing_center,
+            enter,
+            lift,
+        });
     }
 }
 

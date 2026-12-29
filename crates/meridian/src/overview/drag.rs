@@ -215,8 +215,8 @@ impl Overview {
     }
 
     pub(super) fn card_reach(&self, workspace: WorkspaceId, now: Instant) -> f64 {
-        self.resting_card(workspace, now)
-            .map_or(1.0, |card| card.frame.size.h)
+        self.stream_rect(workspace, now)
+            .map_or(1.0, |rect| rect.size.h)
     }
 
     /// The stream whose card is away, its place asking whether to end it,
@@ -228,11 +228,8 @@ impl Overview {
     ) -> Option<(WorkspaceId, Rectangle<f64, Logical>, f32)> {
         let thrown = self.thrown.as_ref()?;
         let shown = thrown.asked.value(now).clamp(0.0, 1.0);
-        let card = self
-            .resting_cards(output, now)
-            .into_iter()
-            .find(|card| card.workspace == thrown.workspace)?;
-        (shown > 0.0).then_some((thrown.workspace, card.frame, shown as f32))
+        let card = self.stream_rect_on(output, thrown.workspace, now)?;
+        (shown > 0.0).then_some((thrown.workspace, card, shown as f32))
     }
 
     pub(super) fn answer_at(
@@ -245,15 +242,15 @@ impl Overview {
             .thrown
             .as_ref()
             .filter(|thrown| thrown.asked.target() > 0.0)?;
-        let card = self.resting_card(thrown.workspace, now)?;
-        if !card.frame.contains(point) {
+        let card = self.stream_rect(thrown.workspace, now)?;
+        if !card.contains(point) {
             return None;
         }
         let places = streams
             .of_workspace(thrown.workspace)?
             .question
             .as_ref()?
-            .places(card.frame);
+            .places(card);
         let answer = if places.keep.contains(point) {
             Some(Answer::Keep)
         } else if places.end.contains(point) {
@@ -350,9 +347,8 @@ impl Overview {
         let Some(index) = self.index_of(Some(id)) else {
             return;
         };
-        let progress = self.progress(now);
         let place = &self.places[index];
-        let across = self.views[place.view].shift(place.workspace, progress, self.reduced, now);
+        let across = self.views[place.view].shift(place.workspace, now);
         if across.abs() > f64::EPSILON {
             self.places[index].motion.shift((across, 0.0).into());
         }
@@ -365,15 +361,13 @@ impl Overview {
             .and_then(|press| press.window)
     }
 
-    /// The workspace a window dragged would be dropped on: one in the
-    /// strip, or one whose card peeks in at the side.
-    pub fn drop_target(&self, pointer: Point<f64, Logical>, now: Instant) -> Option<WorkspaceId> {
+    /// The workspace in the strip a dragged window would be dropped on.
+    pub fn drop_target(&self, pointer: Point<f64, Logical>, _now: Instant) -> Option<WorkspaceId> {
         if self.pressed.is_some_and(|press| press.card.is_some()) {
             return None;
         }
         self.dragged()?;
         self.workspace_at(pointer)
-            .or_else(|| self.peek_at(pointer, now))
             .filter(|&workspace| !self.is_stream(workspace))
     }
 
@@ -421,7 +415,7 @@ impl State {
                 .find(|window| window.id == id)
                 .map(|window| window.workspace)
         });
-        let in_view = origin.is_some_and(|workspace| overview.card_shows(workspace, now));
+        let in_view = origin.is_some_and(|workspace| overview.workspace_shown(workspace, now));
         self.drop_on_workspace(id, from, origin, carried, in_view, false);
     }
 
@@ -498,7 +492,7 @@ impl State {
                 stream.ask_to_disconnect();
             }
             let own = stream.workspace;
-            let in_view = own.is_some_and(|workspace| overview.card_shows(workspace, now));
+            let in_view = own.is_some_and(|workspace| overview.workspace_shown(workspace, now));
             self.drop_on_workspace(id, None, own, carried, in_view, false);
             return true;
         }
@@ -649,12 +643,11 @@ impl State {
         let now = Instant::now();
         let speed = self.spread_speed();
         let reduced = self.shell.desktop.animations.reduced;
-        let Some(place) = self
-            .shell
-            .overview
-            .as_mut()
-            .and_then(|overview| overview.places.iter_mut().find(|place| place.id == id))
-        else {
+        let Some(overview) = self.shell.overview.as_mut() else {
+            return;
+        };
+        let effect = overview.effect;
+        let Some(place) = overview.places.iter_mut().find(|place| place.id == id) else {
             return;
         };
         let to = placed_pose(place.frame.to_f64());
@@ -663,7 +656,8 @@ impl State {
             frame: Rectangle::new(middle, (1.0, 1.0).into()),
             ..to
         };
-        place.motion = Motion::new(Kind::Spread, from, Some(to), now, speed).calmed(reduced);
+        place.motion =
+            Motion::new_styled(Kind::Spread, from, Some(to), effect, now, speed).calmed(reduced);
     }
 
     fn fly_into_picture(&mut self, id: WindowId, workspace: WorkspaceId, from: Pose) {
@@ -687,10 +681,12 @@ impl State {
         let to = pictures
             .find_map(|thumbnail| thumbnail.picture_of(frame))
             .map_or_else(|| from.iconified(first.frame.to_i32_round()), placed_pose);
+        let effect = overview.effect;
         overview.flights.retain(|flight| flight.id != id);
         overview.flights.push(Flight {
             id,
-            motion: Motion::new(Kind::Spread, from, Some(to), now, speed).calmed(reduced),
+            motion: Motion::new_styled(Kind::Spread, from, Some(to), effect, now, speed)
+                .calmed(reduced),
             carried: false,
         });
     }
@@ -723,7 +719,6 @@ impl State {
         let Some(overview) = self.shell.overview.as_mut() else {
             return;
         };
-        let (progress, reduced) = (overview.progress(now), overview.reduced);
         let Some(riding) = overview.riding.as_mut() else {
             return;
         };
@@ -735,15 +730,12 @@ impl State {
             overview.riding = None;
             return;
         };
-        let along = -(view.offset_at(now) - riding.offset) * view.pitch(now);
+        let along = -(view.offset_at(now) - riding.offset) * view.pitch();
         let area = output_area(&riding.output).to_f64();
         let x =
             (pointer.x + along - riding.moved).clamp(area.loc.x, area.loc.x + area.size.w - 1.0);
-        let on_card = view
-            .cards(progress, reduced, now)
-            .iter()
-            .any(|card| card.workspace == riding.workspace && card.frame.contains((x, pointer.y)));
-        if !on_card {
+        let on_stage = view.shows(riding.workspace, now) && area.contains((x, pointer.y));
+        if !on_stage {
             overview.riding = None;
             return;
         }

@@ -151,6 +151,7 @@ fn hdr_target_allocates_fp16_backdrop_and_recreates_on_target_switch() {
                 content_stamp: None,
                 stretched: false,
                 resizing: false,
+                surface_alpha: 1.0,
                 min_backdrop: None,
             }],
             vec![
@@ -263,6 +264,7 @@ fn inward_bend_and_attached_edges_keep_backdrop_tight_without_initial_slack() {
                 content_stamp: None,
                 stretched: false,
                 resizing: false,
+                surface_alpha: 1.0,
                 min_backdrop: None,
             }],
             ([0.0, 0.0, 0.0, 1.0], optics),
@@ -840,6 +842,7 @@ fn title_pill_min_backdrop_reuses_single_backdrop_across_hover_switches() {
             content_stamp: None,
             stretched: false,
             resizing: false,
+            surface_alpha: 1.0,
         }];
         glaze_all(
             &mut renderer,
@@ -1472,6 +1475,7 @@ fn shell_bar_found(index: usize, rect: Rectangle<i32, Physical>, radius: f64) ->
         content_stamp: None,
         stretched: false,
         resizing: false,
+        surface_alpha: 1.0,
         min_backdrop: None,
     }
 }
@@ -1646,4 +1650,133 @@ fn panes_gauge_due_and_fence_watching_track_in_flight_and_dirty_gauges() {
         .flatten()
         .min();
     assert_eq!(combined, Some(t0));
+}
+
+#[test]
+fn uniform_solid_below_ignores_rotated_solid_elements() {
+    use crate::scene::Rotation;
+
+    let rect = Rectangle::new((100, 100).into(), (200, 200).into());
+    let needed = Rectangle::new((120, 120).into(), (80, 80).into());
+    let mut solid = OutputElement::new(Id::new(), rect, Draw::Solid([0.2, 0.3, 0.4, 1.0]));
+    assert!(
+        uniform_solid_below(std::slice::from_ref(&solid), needed, [0.0; 4]).is_some(),
+        "axis-aligned opaque solid covering needed should resolve uniformly"
+    );
+
+    solid.set_rotation(Rotation::new(
+        2.5_f32.to_radians(),
+        Point::from((200.0, 200.0)),
+    ));
+    assert_eq!(
+        uniform_solid_below(&[solid], needed, [0.0; 4]),
+        None,
+        "rotated solid must not be treated as filling its axis-aligned bounding box"
+    );
+}
+
+#[test]
+fn fading_intra_window_surface_alpha_reuses_cached_backdrop_without_reblur() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((1200, 800).into());
+    let win_rect = Rectangle::new((100, 100).into(), (600, 420).into());
+    let pill_rect = Rectangle::new((160, 140).into(), (240, 72).into());
+    let (pill_id, stripe_id, bg_id) = (Id::new(), Id::new(), Id::new());
+    let mut panes = Panes::default();
+
+    let run_alpha = |renderer: &mut Renderer, panes: &mut Panes, alpha: f32| {
+        let mut stripe = OutputElement::new(
+            stripe_id,
+            Rectangle::new((180, 140).into(), (48, 72).into()),
+            Draw::Solid([0.9, 0.3, 0.1, 1.0]),
+        );
+        stripe.alpha = alpha;
+        let mut bg = OutputElement::new(bg_id, win_rect, Draw::Solid([0.15, 0.25, 0.55, 1.0]));
+        bg.alpha = alpha;
+        let mut elements = vec![
+            OutputElement::new(
+                pill_id,
+                Rectangle::new(pill_rect.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            stripe,
+            bg,
+        ];
+        let mut found = intra_window_found(0, 3, pill_rect, win_rect, 1.0);
+        found.content_stamp = Some(0xFACE_0001);
+        found.surface_alpha = alpha;
+        found.placed[0].opacity = alpha;
+        glaze_all(
+            renderer,
+            (&Target::SDR, whole, 1.0),
+            vec![found],
+            ([0.0; 4], GlassOptics::default()),
+            (None, None),
+            panes,
+            &mut elements,
+        );
+    };
+
+    run_alpha(&mut renderer, &mut panes, 1.0);
+    let rev_full = panes.surfaces[&pill_id].backdrop.history.count();
+    for alpha in [0.85, 0.62, 0.40] {
+        run_alpha(&mut renderer, &mut panes, alpha);
+        assert_eq!(
+            panes.surfaces[&pill_id].backdrop.history.count(),
+            rev_full,
+            "intra-window fade to alpha={alpha} must reuse cached backdrop with zero re-blurs"
+        );
+    }
+}
+
+#[test]
+fn rotated_glass_behind_upper_rotated_opaque_window_is_culled() {
+    use crate::scene::Rotation;
+
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((1200, 800).into());
+    let upper_rect = Rectangle::new((100, 100).into(), (600, 500).into());
+    let lower_win = Rectangle::new((180, 180).into(), (420, 320).into());
+    let lower_pill = Rectangle::new((260, 240).into(), (180, 64).into());
+    let (upper_id, pill_id, stripe_id, floor_id) = (Id::new(), Id::new(), Id::new(), Id::new());
+
+    let rot = Rotation::new(2.5_f32.to_radians(), Point::from((400.0, 350.0)));
+    let mut upper = OutputElement::new(upper_id, upper_rect, Draw::Solid([0.1, 0.1, 0.1, 1.0]));
+    upper.opaque = vec![upper_rect];
+    upper.set_rotation(rot);
+    assert!(
+        !upper.opaque.is_empty(),
+        "upper rotated opaque window must carry inscribed opaque box"
+    );
+
+    let mut marker = OutputElement::new(
+        pill_id,
+        Rectangle::new(lower_pill.loc, (0, 0).into()),
+        Draw::Solid([0.0; 4]),
+    );
+    marker.set_rotation(rot);
+    let mut stripe = OutputElement::new(
+        stripe_id,
+        Rectangle::new((280, 240).into(), (40, 64).into()),
+        Draw::Solid([0.9, 0.2, 0.2, 1.0]),
+    );
+    stripe.set_rotation(rot);
+    let mut floor = OutputElement::new(floor_id, lower_win, Draw::Solid([0.2, 0.3, 0.6, 1.0]));
+    floor.set_rotation(rot);
+
+    let mut elements = vec![upper, marker, stripe, floor];
+    let mut panes = Panes::default();
+    glaze_all(
+        &mut renderer,
+        (&Target::SDR, whole, 1.0),
+        vec![intra_window_found(1, 4, lower_pill, lower_win, 1.0)],
+        ([0.0; 4], GlassOptics::default()),
+        (None, None),
+        &mut panes,
+        &mut elements,
+    );
+    assert!(
+        panes.surfaces.is_empty() && panes.atlases.is_empty(),
+        "rotated glass completely covered by upper rotated window's inscribed opaque box must be culled"
+    );
 }

@@ -282,6 +282,7 @@ fn emit_cluster_member(
 ) -> usize {
     let index = member.found.index;
     let clip = elements[index].clip;
+    let rotation = elements[index].rotation;
     let slots = all_slots.entry(member.key).or_default();
     let count = member.found.placed.len();
     slots.ids.resize_with(count.max(slots.ids.len()), Id::new);
@@ -297,8 +298,10 @@ fn emit_cluster_member(
         clip: member.found.clip,
         normalize_alpha: member.found.behind_end.is_some() || oversized,
     };
+    let rotated = rotation.is_some();
     let can_cull_behind = single_member
         && !oversized
+        && !rotated
         && count == 1
         && member.found.behind == index + 1 + member.found.skip_below
         && member.found.behind_end.is_none()
@@ -331,9 +334,14 @@ fn emit_cluster_member(
     );
     let pane_els: Vec<OutputElement> = built
         .into_iter()
-        .map(|element| match clip {
-            Some(clip) => element.clipped(clip),
-            None => element,
+        .map(|mut element| {
+            if let Some(clip) = clip {
+                element = element.clipped(clip);
+            }
+            if let Some(rotation) = rotation {
+                element.set_rotation(rotation);
+            }
+            element
         })
         .collect();
     let added = pane_els.len();
@@ -447,7 +455,7 @@ fn pane_elements(
         .flat_map(|(shape, ((id, inside_id), behind_id))| {
             let sharp_behind = (can_cull_behind && shape.opacity > 0.0 && shape.opacity < 1.0)
                 .then(|| (*behind_id, view.behind.0.clone(), view.behind.1.clone()));
-            build_pane(
+            let pane = build_pane(
                 view,
                 (*id, *inside_id),
                 *shape,
@@ -457,8 +465,8 @@ fn pane_elements(
                 target.white(),
                 sharp_behind,
                 tint,
-            )
-            .elements_for(target)
+            );
+            pane.elements_for(target)
         })
         .collect()
 }
@@ -515,7 +523,7 @@ fn baked_pane_elements(
                 view,
                 slots,
                 slot_idx,
-                key,
+                &key,
                 shape,
                 glass,
                 (optics, refraction, rimmed),
@@ -546,7 +554,7 @@ fn bake_pane_slot(
     view: &BackdropView<'_>,
     slots: &mut PaneSlots,
     slot_idx: usize,
-    key: BakeKey,
+    key: &BakeKey,
     shape: &Placed,
     glass: &Glass,
     (optics, refraction, rimmed): (Optics, f32, bool),
@@ -603,7 +611,7 @@ fn bake_pane_slot(
         (area.size.w, area.size.h).into(),
     )]);
     slots.baked[slot_idx] = Some(BakedPane {
-        key,
+        key: *key,
         texture,
         history,
         opaque,

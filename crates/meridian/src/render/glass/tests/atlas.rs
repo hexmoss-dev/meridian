@@ -424,6 +424,7 @@ fn dependent_upper_glass_runs_in_later_wave_after_lower_atlas_batch_splices() {
         content_stamp: None,
         stretched: false,
         resizing: false,
+        surface_alpha: 1.0,
         min_backdrop: None,
     });
     let mut panes = Panes::default();
@@ -610,5 +611,89 @@ fn oversized_blur_atlas_repacks_smaller_when_three_or_more_windows_survive() {
     assert!(
         panes.spare_until().is_none(),
         "tightly repacked atlas must not schedule further retirement"
+    );
+}
+
+#[test]
+fn rotated_intra_window_glass_batches_in_blur_atlas_and_splits_rim_inside() {
+    use crate::{
+        renderer::programs::{glass as glass_prog, glass_inside},
+        scene::Rotation,
+    };
+
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((1200, 800).into());
+    let specs = contrasting_windows(3, 4);
+    let mut panes = Panes::default();
+
+    let run_tilted = |renderer: &mut Renderer, panes: &mut Panes, angle_deg: f32| {
+        let (mut found, mut elements) = build_multi_window_scene(&specs, 2.0);
+        for (item, spec) in found.iter_mut().zip(&specs) {
+            item.content_stamp = Some(0xABCD_1234);
+            let center = Point::from((
+                f64::from(spec.win_rect.loc.x) + f64::from(spec.win_rect.size.w) * 0.5,
+                f64::from(spec.win_rect.loc.y) + f64::from(spec.win_rect.size.h) * 0.5,
+            ));
+            let rot = Rotation::new(angle_deg.to_radians(), center);
+            for el in &mut elements[item.index..item.behind_end.expect("intra")] {
+                el.set_rotation(rot);
+            }
+        }
+        glaze_all(
+            renderer,
+            (&Target::SDR, whole, 2.0),
+            found,
+            ([0.0, 0.0, 0.0, 1.0], GlassOptics::default()),
+            (None, None),
+            panes,
+            &mut elements,
+        );
+        elements
+    };
+
+    let els1 = run_tilted(&mut renderer, &mut panes, 2.5);
+    assert_eq!(
+        panes.atlases.len(),
+        1,
+        "3 rotated intra-window panes must batch into 1 shared BlurAtlas"
+    );
+    assert_eq!(panes.atlas_surfaces.len(), 3);
+    let rim_count = els1
+        .iter()
+        .filter(|el| {
+            el.rotation.is_some()
+                && el.hole.is_some()
+                && matches!(
+                    &el.draw,
+                    Draw::Effect { shader, .. } if shader.name == glass_prog::SHADER.name
+                )
+        })
+        .count();
+    let inside_count = els1
+        .iter()
+        .filter(|el| {
+            el.rotation.is_some()
+                && !el.opaque.is_empty()
+                && matches!(
+                    &el.draw,
+                    Draw::Effect { shader, .. } if shader.name == glass_inside::SHADER.name
+                )
+        })
+        .count();
+    assert_eq!(
+        rim_count, 3,
+        "each rotated glass pane must emit a hollowed glass rim"
+    );
+    assert_eq!(
+        inside_count, 3,
+        "each rotated glass pane must emit an interior glass_inside with inscribed opaque"
+    );
+
+    let gen1 = panes.atlases[0].atlas.generation();
+    let _ = run_tilted(&mut renderer, &mut panes, 1.8);
+    assert_eq!(
+        panes.atlases[0].atlas.generation(),
+        gen1,
+        "tilting to a new angle with identical content_stamp must reuse atlas slots without re-blur"
     );
 }

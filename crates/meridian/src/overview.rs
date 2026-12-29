@@ -4,9 +4,12 @@
 //! they are for their clients and keep drawing; only where they are drawn
 //! changes.
 
+mod channels;
 mod drag;
+mod effect;
 mod input;
 mod layout;
+mod palette;
 mod row;
 mod search;
 mod strip;
@@ -15,98 +18,42 @@ mod title;
 use std::time::Instant;
 
 use crate::{
-    animation::{Animated, Kind, Motion, Pose, Spring},
-    geometry::{Logical, Rectangle, Size},
+    animation::{Animated, Kind, Motion, Pose, Spring, smoothstep},
+    geometry::{Logical, Point, Rectangle, Size},
     gestures::Hold,
     outputs::Output,
     scene::Id,
     seat::events::InputTime,
+    settings::MotionStyle,
     shell::output_area,
     state::{Shell, State},
     window::{Window, WindowId},
     workspaces::WorkspaceId,
 };
 
-#[cfg(test)]
-use crate::geometry::Point;
-
 use self::drag::{Flight, Press, Riding, Thrown, toward_close};
+use self::effect::{Channel, Direction, WindowPoseContext, compose_window_pose, veil_timing};
 pub use self::input::{CLOSE_COLOR, CLOSE_RIM, CLOSE_RIM_COLOR, close_button_area};
 use self::layout::{lift, placed_pose};
-pub use self::row::CardShown;
+pub use self::palette::*;
 use self::row::View;
 pub use self::strip::WorkspaceThumbnail;
 pub(crate) use self::title::{DARK_INK, WHITE_INK, set_title, title_pill_rect};
 pub use self::title::{TITLE_MAX_WIDTH, TITLE_PAD_X, TITLE_PAD_Y, TITLE_PILL, Title};
 
-/// How far the highlight reaches out around the selected window.
-pub const HIGHLIGHT: f64 = 5.0;
-/// Width of the crisp specular catchlight rim around the glass highlight halo.
-pub const HIGHLIGHT_RIM: f64 = 1.5;
-/// Premultiplied: white, faint.
-pub const HIGHLIGHT_COLOR: [f32; 4] = [0.3, 0.3, 0.3, 0.3];
-/// Premultiplied: subtle dark halo for light mode.
-pub const LIGHT_HIGHLIGHT_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.22];
-const DARK_GLASS_HIGHLIGHT: [f32; 4] = [0.22, 0.23, 0.26, 0.28];
-const LIGHT_GLASS_HIGHLIGHT: [f32; 4] = [0.10, 0.12, 0.16, 0.14];
-const DARK_GLASS_HIGHLIGHT_RIM: [f32; 4] = [0.76, 0.78, 0.82, 0.82];
-const LIGHT_GLASS_HIGHLIGHT_RIM: [f32; 4] = [0.10, 0.12, 0.16, 0.42];
-/// Premultiplied black over the wallpaper blurred behind the cards.
-pub const DIM_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.4];
-/// Premultiplied cool light frost over the blurred wallpaper in light mode.
-pub const LIGHT_DIM_COLOR: [f32; 4] = [0.33, 0.335, 0.345, 0.36];
-/// Opaque soft neutral backdrop behind the cards when glass is off in light mode.
-pub const LIGHT_BACKDROP: [f32; 4] = [0.933, 0.933, 0.933, 1.0];
-
-pub const fn backdrop_color(dark: bool, frosted: bool) -> [f32; 4] {
-    match (dark, frosted) {
-        (true, true) => DIM_COLOR,
-        (false, true) => LIGHT_DIM_COLOR,
-        (true, false) => crate::settings::BACKDROP,
-        (false, false) => LIGHT_BACKDROP,
-    }
-}
-
-pub const fn highlight_color(dark: bool) -> [f32; 4] {
-    if dark {
-        HIGHLIGHT_COLOR
-    } else {
-        LIGHT_HIGHLIGHT_COLOR
-    }
-}
-
-pub const fn glass_highlight_fill(dark: bool) -> [f32; 4] {
-    if dark {
-        DARK_GLASS_HIGHLIGHT
-    } else {
-        LIGHT_GLASS_HIGHLIGHT
-    }
-}
-
-pub const fn glass_highlight_rim(dark: bool) -> [f32; 4] {
-    if dark {
-        DARK_GLASS_HIGHLIGHT_RIM
-    } else {
-        LIGHT_GLASS_HIGHLIGHT_RIM
-    }
-}
-/// How far the ring reaches out around the workspace shown, and the one a
-/// window would be dropped on.
-pub const WORKSPACE_RING: f64 = 3.0;
-/// Across the dot on a workspace with a window wanting attention, and how
-/// far in from the corner of its picture.
-pub const ATTENTION_MARK: f64 = 10.0;
-pub const ATTENTION_INSET: f64 = 6.0;
-
 #[derive(Debug)]
 pub struct Overview {
     /// True while open; false while animating closed as windows return.
     pub active: bool,
+    effect: MotionStyle,
+    direction: Direction,
+    hero: Option<WindowId>,
     places: Vec<Place>,
     selected: Option<WindowId>,
     pressed: Option<Press>,
-    /// How far the dim, the highlight, the title and the strip are shown.
+    /// How far the overview is open overall, carrying reopen/gesture velocity.
     pub shown: Animated,
+    veil: Channel,
     pub title: Option<Title>,
     title_window: Option<WindowId>,
     pub title_pill: Id,
@@ -128,6 +75,7 @@ pub struct Overview {
     /// Every workspace on every output, along the top of those that have
     /// more than one.
     pub strip: Vec<WorkspaceThumbnail>,
+    strip_channels: Vec<Channel>,
     flights: Vec<Flight>,
     landing: Option<WindowId>,
     /// The window the pointer was last over: one is selected as the
@@ -152,6 +100,11 @@ struct Place {
     workspace: WorkspaceId,
     view: usize,
     motion: Motion,
+    z_norm: f64,
+    is_hero: bool,
+    timing_center: Point<f64, Logical>,
+    enter: Channel,
+    lift: Channel,
 }
 
 impl Overview {
@@ -194,21 +147,40 @@ impl Overview {
     }
 
     fn place_pose(&self, place: &Place, now: Instant, here: Pose, carried: bool) -> Pose {
-        let progress = self.progress(now);
         let view = &self.views[place.view];
         let across = if carried {
             0.0
         } else {
-            view.shift(place.workspace, progress, self.reduced, now)
+            view.shift(place.workspace, now)
         };
         let placed = place.motion.pose(now, here);
-        let mut pose = if self.reduced {
-            Pose {
-                alpha: placed.alpha * progress as f32,
-                ..placed
+        let (p_win, lift_val) = self.place_channels(place, now);
+        let mut pose = if self.is_stream(place.workspace) {
+            let p_unit = p_win.clamp(0.0, 1.0);
+            if self.reduced {
+                Pose {
+                    alpha: placed.alpha * p_unit as f32,
+                    rotation: 0.0,
+                    ..placed
+                }
+            } else {
+                here.toward(placed, p_unit, p_unit)
             }
         } else {
-            here.toward(placed, progress, progress)
+            compose_window_pose(
+                WindowPoseContext {
+                    effect: self.effect,
+                    direction: self.direction,
+                    z_norm: place.z_norm,
+                    is_focused: place.is_hero,
+                    stage: view.frame,
+                    reduced: self.reduced,
+                },
+                here,
+                placed,
+                p_win,
+                lift_val,
+            )
         };
         pose.frame.loc.x += across;
         pose
@@ -222,8 +194,25 @@ impl Overview {
             .clamp(0.0, 1.0)
     }
 
+    /// Smooth chrome opacity (title pill, highlight, close button) that stays
+    /// non-zero from frame 1 while easing cleanly into full strength.
+    pub fn chrome_alpha(&self, now: Instant) -> f32 {
+        let p = self.progress(now);
+        if p <= 0.0 {
+            return 0.0;
+        }
+        smoothstep(0.0, 0.85, p).max(p * 0.2) as f32
+    }
+
     pub fn open_still(&self, now: Instant) -> bool {
-        self.active && self.held.is_none() && self.shown.done(now)
+        self.active
+            && self.held.is_none()
+            && self.shown.done(now)
+            && self.veil.done(now)
+            && self
+                .places
+                .iter()
+                .all(|place| place.enter.done(now) && place.lift.done(now))
     }
 
     /// Resting frame of `id` in the spread (with selection lift when selected).
@@ -284,10 +273,14 @@ impl Overview {
 
     pub fn animating(&self, now: Instant) -> bool {
         !self.shown.done(now)
+            || !self.veil.done(now)
             || self.held.is_some()
             || self.waiting.is_some()
             || self.views.iter().any(|view| view.moving(now))
-            || self.places.iter().any(|place| !place.motion.done(now))
+            || self.places.iter().any(|place| {
+                !place.motion.done(now) || !place.enter.done(now) || !place.lift.done(now)
+            })
+            || self.strip_channels.iter().any(|channel| !channel.done(now))
             || self.flights.iter().any(|flight| !flight.motion.done(now))
             || !self.rim.done(now)
             || self.closing.is_some()
@@ -358,45 +351,40 @@ impl State {
         let (at, velocity) = before.as_ref().map_or((0.0, 0.0), |overview| {
             (overview.progress(now), overview.shown.velocity(now))
         });
+        let effect = self.shell.desktop.animations.effective_style();
         let speed = self.overview_speed();
+        let reduced = self.shell.desktop.animations.reduced;
         let shown = overview_reopen_shown(at, velocity, held, Spring::SMOOTH.at_speed(speed), now);
-        self.shell.overview = Some(Overview {
-            active: true,
-            places: Vec::new(),
-            selected: None,
-            pressed: None,
-            shown,
-            title: None,
-            title_window: None,
-            title_pill: Id::new(),
-            title_shadow: Default::default(),
-            dim: Id::new(),
-            highlight: Id::new(),
-            highlight_rim: Id::new(),
-            closer: None,
-            close_hovered: false,
-            stream_closer: None,
-            close_button: Id::new(),
-            close_icon: Id::new(),
-            close_shadow: Default::default(),
-            rim: Animated::at(0.0),
-            close_rim: Id::new(),
-            closing: None,
-            thrown: None,
-            views: Vec::new(),
-            strip: Vec::new(),
-            flights: Vec::new(),
-            landing: None,
-            under_pointer: None,
-            hold: None,
-            held: held.then_some(at),
-            waiting: None,
-            riding: None,
-            reduced: self.shell.desktop.animations.reduced,
-            laid: false,
-            shell_notified: !held,
+        let (veil_from, veil_vel) = before.as_ref().map_or((at, velocity), |overview| {
+            (overview.veil.value(now), overview.veil.velocity(now))
         });
+        let veil_time = if reduced {
+            effect::reduced_timing()
+        } else {
+            veil_timing(effect)
+        };
+        let veil = if held {
+            Channel::at(veil_from, now)
+        } else {
+            Channel::landing(veil_from, veil_vel, 1.0, veil_time, speed, now)
+        };
+        let hero = self.focused();
+        let (prior_places, prior_strip) = before
+            .as_ref()
+            .map(|overview| overview.snapshot_reopen_channels(now))
+            .unwrap_or_default();
+        self.shell.overview = Some(Overview::new_open(
+            effect,
+            hero,
+            shown,
+            veil,
+            held.then_some(at),
+            reduced,
+        ));
         self.lay_out_overview();
+        if let Some(overview) = self.shell.overview.as_mut() {
+            overview.launch_enter_channels(&prior_places, &prior_strip, (at, velocity), speed, now);
+        }
         self.select(self.focused());
         self.repoint(InputTime::now());
         self.shortcuts_follow_focus(self.keyboard_focus().as_ref());
@@ -426,15 +414,23 @@ impl State {
         else {
             return;
         };
-        if let Some(held) = overview.held.take() {
+        let scrubbed = overview.held.take();
+        if let Some(held) = scrubbed {
             overview.shown = Animated::at(held);
         }
+        let exit_hero = self.overview_exit_hero(chosen);
+        let exit_hero_ids = self.overview_hero_group(exit_hero);
+        let Some(overview) = self.shell.overview.as_mut() else {
+            return;
+        };
         overview.active = false;
+        overview.hero = exit_hero;
         overview.title_window = overview.selected;
         overview.selected = None;
         overview.pressed = None;
         overview.stream_closer = None;
         overview.flights.clear();
+        overview.landing = None;
         overview.waiting = None;
         overview.riding = None;
         overview.closing = None;
@@ -445,6 +441,13 @@ impl State {
             Some((at, velocity)) => Animated::landing(at, velocity, 0.0, spring, now),
             None => overview.shown.toward(0.0, spring, now),
         };
+        overview.launch_exit_channels(
+            &exit_hero_ids,
+            scrubbed,
+            release.map(|(_, velocity)| velocity),
+            speed,
+            now,
+        );
         let notified = std::mem::replace(&mut overview.shell_notified, false);
         if let Some(chosen) = chosen {
             self.focus(Some(chosen));
@@ -512,14 +515,71 @@ impl State {
     }
 
     pub(crate) fn overview_hold(&mut self, progress: f64) {
+        let now = Instant::now();
+        let starting_exit = self
+            .shell
+            .overview
+            .as_ref()
+            .filter(|overview| overview.active)
+            .is_some_and(|overview| {
+                let clamped = progress.clamp(0.0, 1.0);
+                overview.held.is_none() && clamped < overview.progress(now) - 1e-4
+            });
+        let exit_hero_ids = starting_exit.then(|| {
+            let hero = self.overview_exit_hero(None);
+            (hero, self.overview_hero_group(hero))
+        });
         if let Some(overview) = self
             .shell
             .overview
             .as_mut()
             .filter(|overview| overview.active)
         {
+            if let Some((hero, hero_ids)) = exit_hero_ids {
+                overview.direction = Direction::Exit;
+                overview.hero = hero;
+                for place in &mut overview.places {
+                    place.is_hero = hero_ids.contains(&place.id);
+                }
+            }
             overview.held = Some(progress.clamp(0.0, 1.0));
         }
+    }
+
+    fn overview_exit_hero(&self, chosen: Option<WindowId>) -> Option<WindowId> {
+        chosen.or_else(|| self.focused()).or_else(|| {
+            self.shell
+                .windows
+                .iter()
+                .rev()
+                .find(|window| self.shell.shows(window) && !window.above)
+                .map(|window| window.id)
+        })
+    }
+
+    fn overview_hero_group(&self, hero: Option<WindowId>) -> Vec<WindowId> {
+        let Some(mut root) = hero else {
+            return Vec::new();
+        };
+        for _ in 0..self.shell.windows.len() {
+            let Some(parent) = self.attached_to(root) else {
+                break;
+            };
+            root = parent;
+        }
+        std::iter::once(root)
+            .chain(self.shell.windows.iter().filter_map(|window| {
+                let mut parent = self.attached_to(window.id);
+                for _ in 0..self.shell.windows.len() {
+                    let current = parent?;
+                    if current == root {
+                        return Some(window.id);
+                    }
+                    parent = self.attached_to(current);
+                }
+                None
+            }))
+            .collect()
     }
 
     pub(crate) fn overview_let_go(&mut self, open: bool, velocity: f64) {
@@ -533,19 +593,21 @@ impl State {
         else {
             return;
         };
-        let at = overview
-            .held
-            .take()
-            .unwrap_or_else(|| overview.shown.value(now));
+        let scrubbed = overview.held.take();
+        let at = scrubbed.unwrap_or_else(|| overview.shown.value(now));
         let spring = Spring::SMOOTH.at_speed(speed);
         if open {
             overview.shown = Animated::landing(at, velocity, 1.0, spring, now);
+            overview.launch_release_open_channels(scrubbed, velocity, speed, now);
             let notify = !std::mem::replace(&mut overview.shell_notified, true);
             if notify {
                 self.shell_actions
                     .activate_with("overview", Some(meridian_loop::bus::owned(true)));
             }
         } else {
+            if let Some(u) = scrubbed {
+                overview.held = Some(u);
+            }
             self.close_overview_with(None, Some((at, velocity)));
         }
     }
@@ -646,6 +708,7 @@ impl State {
                 .all(|((output, row), view)| {
                     view.output == **output
                         && view.area == output_area(output)
+                        && view.frame == self.stage_of(output, row.ids().len() > 1)
                         && view.ids == row.ids()
                         && view.ordinary == row.ordinary()
                         && view.active == row.active()
@@ -764,6 +827,7 @@ impl State {
             else {
                 continue;
             };
+            let effect = overview.effect;
             let place = &mut overview.places[index];
             let from = place.motion.pose(now, window.pose(now));
             let frame = if lifted {
@@ -771,7 +835,14 @@ impl State {
             } else {
                 place.frame.to_f64()
             };
-            place.motion = Motion::new(Kind::Spread, from, Some(placed_pose(frame)), now, speed);
+            place.motion = Motion::new_styled(
+                Kind::Spread,
+                from,
+                Some(placed_pose(frame)),
+                effect,
+                now,
+                speed,
+            );
         }
         overview.title_window = id;
         overview.title = id
@@ -807,6 +878,45 @@ impl State {
 }
 
 impl Shell {
+    /// Output area clear of exclusive zones and any visible dock plate
+    /// (bottom, left, or right) while the overview keeps the dock shown.
+    pub fn overview_clear_area(&self, output: &Output) -> Rectangle<i32, Logical> {
+        use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::Anchor;
+
+        let area = output_area(output);
+        let usable = crate::layers::usable_area(output);
+        if self.overview_hides(crate::layers::DOCK) {
+            return usable;
+        }
+        let map = crate::layers::map_of(output);
+        let dock = map
+            .layers()
+            .find(|layer| layer.namespace() == crate::layers::DOCK)
+            .and_then(|layer| {
+                let asked = layer.asked();
+                let edge = match (
+                    asked.anchor.contains(Anchor::Left),
+                    asked.anchor.contains(Anchor::Right),
+                ) {
+                    (true, false) => layout::DockEdge::Left,
+                    (false, true) => layout::DockEdge::Right,
+                    _ => layout::DockEdge::Bottom,
+                };
+                let depth = if self.dock_reach > 0 {
+                    self.dock_reach
+                } else if let Some(geometry) = crate::layers::layer_geometry(layer) {
+                    match edge {
+                        layout::DockEdge::Left | layout::DockEdge::Right => geometry.size.w,
+                        layout::DockEdge::Bottom => geometry.size.h,
+                    }
+                } else {
+                    asked.exclusive_zone.max(0)
+                };
+                (depth > 0).then_some((edge, depth))
+            });
+        layout::dock_clear_area(area, usable, dock)
+    }
+
     /// Whether the overview hides a layer surface of `namespace` while it
     /// is open: the desktop's icons always, and the shell's top bar or dock
     /// when the settings have it so.

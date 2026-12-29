@@ -420,8 +420,8 @@ impl Snapping {
         now: Instant,
         animations: Animations,
     ) -> Self {
-        let travel_spring = animations.travel(Spring::QUICK);
-        let fade_spring = animations.spring(Spring::QUICK);
+        let travel_spring = animations.travel(Spring::QUICK).critically_damped();
+        let fade_spring = animations.spring_calm(Spring::QUICK);
         let target = grown_area(&output, snap, gaps);
         let start = if animations.reduced {
             target

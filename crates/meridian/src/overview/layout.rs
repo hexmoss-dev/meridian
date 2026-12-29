@@ -11,6 +11,9 @@ use super::HIGHLIGHT;
 
 pub(super) const MARGIN: i32 = 48;
 pub(super) const GAP: f64 = 32.0;
+/// Room kept beneath bottom-row overview cards for hover lift, highlight halo,
+/// and the selected window's title pill above the dock or bottom screen edge.
+pub(super) const BOTTOM_CLEARANCE: f64 = 64.0;
 const ROW_GAP: f64 = 56.0;
 /// The most of itself a window is shown at, so that even one alone is seen
 /// to be in the overview.
@@ -29,13 +32,55 @@ pub(super) const STREAM_GAP: i32 = 16;
 pub(super) const STRIP_BELOW: i32 = 32;
 
 const PEEK: f64 = 0.06;
-pub(super) const CARD_GAP: f64 = 32.0;
 pub(super) const CARD_RADIUS: f64 = 24.0;
-const CARD_PADDING: i32 = 24;
+const FAN_GAP: f64 = 30.0;
+const FAN_ROW_GAP: f64 = 46.0;
 
-pub(super) fn card(
+/// Edge of an output where a visible dock plate sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DockEdge {
+    Bottom,
+    Left,
+    Right,
+}
+
+/// Output area clear of exclusive zones and any visible dock plate on
+/// `Bottom`, `Left`, or `Right`, without double-counting an already excluded
+/// dock zone.
+pub(super) fn dock_clear_area(
+    area: Rectangle<i32, Logical>,
     usable: Rectangle<i32, Logical>,
-    size: Size<i32, Logical>,
+    dock: Option<(DockEdge, i32)>,
+) -> Rectangle<i32, Logical> {
+    let mut clear = usable;
+    let Some((edge, depth)) = dock.filter(|&(_, depth)| depth > 0) else {
+        return clear;
+    };
+    match edge {
+        DockEdge::Bottom => {
+            let dock_top = area.loc.y + area.size.h - depth;
+            let bottom = (clear.loc.y + clear.size.h).min(dock_top);
+            clear.size.h = (bottom - clear.loc.y).max(1);
+        }
+        DockEdge::Left => {
+            let dock_right = area.loc.x + depth;
+            let right = clear.loc.x + clear.size.w;
+            clear.loc.x = clear.loc.x.max(dock_right);
+            clear.size.w = (right - clear.loc.x).max(1);
+        }
+        DockEdge::Right => {
+            let dock_left = area.loc.x + area.size.w - depth;
+            let right = (clear.loc.x + clear.size.w).min(dock_left);
+            clear.size.w = (right - clear.loc.x).max(1);
+        }
+    }
+    clear
+}
+
+/// Spacious anchored stage area where overview windows spread out: below the
+/// workspace strip (when shown) and above the dock or bottom margin.
+pub(super) fn stage(
+    usable: Rectangle<i32, Logical>,
     strip: bool,
     bottom: f64,
 ) -> Rectangle<f64, Logical> {
@@ -45,32 +90,34 @@ pub(super) fn card(
     } else {
         f64::from(MARGIN)
     };
-    let (width, height) = (f64::from(size.w.max(1)), f64::from(size.h.max(1)));
-    let room = (
-        (usable.size.w - 2.0 * (width * PEEK + CARD_GAP)).max(1.0),
-        (usable.size.h - top - bottom).max(1.0),
-    );
-    let scale = (room.0 / width).min(room.1 / height);
-    let (w, h) = ((width * scale).round(), (height * scale).round());
+    let margin = f64::from(MARGIN);
+    let width = (usable.size.w - 2.0 * margin).max(1.0);
+    let height = (usable.size.h - top - bottom).max(1.0);
     Rectangle::new(
-        (
-            (usable.loc.x + (usable.size.w - w) / 2.0).round(),
-            (usable.loc.y + top + (room.1 - h) / 2.0).round(),
-        )
-            .into(),
-        (w, h).into(),
+        (usable.loc.x + margin, usable.loc.y + top).into(),
+        (width, height).into(),
     )
 }
 
-pub(super) fn inside(card: Rectangle<f64, Logical>) -> Rectangle<i32, Logical> {
-    let card = card.to_i32_round();
+/// Centered aspect-fitted rectangle inside `stage` for a remote stream
+/// workspace card and its disconnect prompt.
+pub(super) fn stream_frame(
+    stage: Rectangle<f64, Logical>,
+    size: Size<i32, Logical>,
+) -> Rectangle<f64, Logical> {
+    let (width, height) = (f64::from(size.w.max(1)), f64::from(size.h.max(1)));
+    let room_w = (stage.size.w - 2.0 * width * PEEK)
+        .max(stage.size.w * 0.7)
+        .max(1.0);
+    let scale = (room_w / width).min(stage.size.h / height).min(MAX_SCALE);
+    let (w, h) = ((width * scale).round(), (height * scale).round());
     Rectangle::new(
-        card.loc + Point::from((CARD_PADDING, CARD_PADDING)),
         (
-            (card.size.w - 2 * CARD_PADDING).max(1),
-            (card.size.h - 2 * CARD_PADDING).max(1),
+            (stage.loc.x + (stage.size.w - w) * 0.5).round(),
+            (stage.loc.y + (stage.size.h - h) * 0.5).round(),
         )
             .into(),
+        (w.max(1.0), h.max(1.0)).into(),
     )
 }
 
@@ -127,6 +174,7 @@ pub(super) fn placed_pose(frame: Rectangle<f64, Logical>) -> Pose {
         frame,
         alpha: 1.0,
         round: 1.0,
+        rotation: 0.0,
     }
 }
 
@@ -285,6 +333,154 @@ pub(super) fn lay_out(
             left += w + GAP;
         }
         top += tallest + ROW_GAP;
+    }
+    placed
+}
+
+/// Center-focused overview layout shared across all overview motion styles:
+/// places the active window at center-front and balances surrounding windows
+/// around it within `area`, never scaling any window above [`MAX_SCALE`].
+pub(super) fn spread_centered(
+    windows: &[(WindowId, Rectangle<i32, Logical>)],
+    focused: Option<WindowId>,
+    area: Rectangle<i32, Logical>,
+) -> Vec<(WindowId, Rectangle<i32, Logical>, usize)> {
+    if windows.len() <= 1 {
+        return lay_out(windows, area);
+    }
+    let area_f = area.to_f64();
+    let focused_entry = focused
+        .and_then(|id| windows.iter().copied().find(|&(win_id, _)| win_id == id))
+        .or_else(|| windows.last().copied());
+    let Some(focused_entry) = focused_entry else {
+        return Vec::new();
+    };
+    let mut others: Vec<_> = windows
+        .iter()
+        .copied()
+        .filter(|&(id, _)| id != focused_entry.0)
+        .collect();
+    order_along(&mut others, |middle| middle.x);
+
+    if windows.len() <= 3 {
+        let ordered = if others.len() == 2 {
+            vec![others[0], focused_entry, others[1]]
+        } else {
+            vec![focused_entry, others[0]]
+        };
+        return place_centered_rows(&[ordered], focused_entry.0, area_f, true);
+    }
+    let left = others[0];
+    let right = *others.last().unwrap_or(&left);
+    let front_row = vec![left, focused_entry, right];
+    let back_rows = split_back_rows(&others[1..others.len() - 1]);
+    let mut rows = back_rows;
+    rows.push(front_row);
+    place_centered_rows(&rows, focused_entry.0, area_f, false)
+}
+
+fn split_back_rows(others: &[(WindowId, Rectangle<i32, Logical>)]) -> Vec<Row> {
+    if others.len() <= 4 {
+        return vec![others.to_vec()];
+    }
+    let row_count = others.len().div_ceil(4);
+    let base = others.len() / row_count;
+    let extra = others.len() % row_count;
+    let mut rows = Vec::with_capacity(row_count);
+    let mut offset = 0;
+    for row_idx in 0..row_count {
+        let take = base + usize::from(row_idx < extra);
+        rows.push(others[offset..offset + take].to_vec());
+        offset += take;
+    }
+    rows
+}
+
+fn centered_row_heights(rows: usize, avail_h: f64, single_row: bool) -> Vec<f64> {
+    if single_row {
+        return vec![avail_h * 0.78];
+    }
+    if rows == 2 {
+        return vec![avail_h * 0.44, avail_h * 0.56];
+    }
+    let front_weight = 1.15;
+    let total_weight = (rows - 1) as f64 + front_weight;
+    (0..rows)
+        .map(|idx| {
+            let weight = if idx + 1 == rows { front_weight } else { 1.0 };
+            avail_h * (weight / total_weight)
+        })
+        .collect()
+}
+
+fn place_centered_row(
+    row: &Row,
+    (row_idx, focused, single_row): (usize, WindowId, bool),
+    (area, top, max_h): (Rectangle<f64, Logical>, f64, f64),
+    placed: &mut Vec<(WindowId, Rectangle<i32, Logical>, usize)>,
+) {
+    let scales: Vec<f64> = row
+        .iter()
+        .map(|&(id, frame)| {
+            let boost = if id == focused { 1.08 } else { 0.94 };
+            ((max_h * boost) / f64::from(frame.size.h.max(1))).min(MAX_SCALE)
+        })
+        .collect();
+    let gaps = FAN_GAP * row.len().saturating_sub(1) as f64;
+    let sum_w: f64 = row
+        .iter()
+        .zip(&scales)
+        .map(|(&(_, frame), &s)| f64::from(frame.size.w.max(1)) * s)
+        .sum();
+    let shrink = if sum_w + gaps > area.size.w {
+        ((area.size.w - gaps).max(1.0) / sum_w.max(1.0)).min(1.0)
+    } else {
+        1.0
+    };
+    let mut left = area.loc.x + (area.size.w - (sum_w * shrink + gaps)) * 0.5;
+    for (&(id, frame), &base_scale) in row.iter().zip(&scales) {
+        let s = (base_scale * shrink).min(MAX_SCALE);
+        let w = (f64::from(frame.size.w.max(1)) * s).min(area.size.w);
+        let h = (f64::from(frame.size.h.max(1)) * s).min(max_h);
+        let y_bias = if !single_row {
+            0.0
+        } else if id == focused {
+            10.0
+        } else {
+            -10.0
+        };
+        let y = (top + (max_h - h) * 0.5 + y_bias)
+            .clamp(area.loc.y, (area.loc.y + area.size.h - h).max(area.loc.y));
+        let at = Rectangle::new(
+            (left.round() as i32, y.round() as i32).into(),
+            (w.round().max(1.0) as i32, h.round().max(1.0) as i32).into(),
+        );
+        placed.push((id, at, row_idx));
+        left += w + FAN_GAP;
+    }
+}
+
+fn place_centered_rows(
+    rows: &[Row],
+    focused: WindowId,
+    area: Rectangle<f64, Logical>,
+    single_row: bool,
+) -> Vec<(WindowId, Rectangle<i32, Logical>, usize)> {
+    let row_gap = if rows.len() > 1 { FAN_ROW_GAP } else { 0.0 };
+    let avail_h = (area.size.h - row_gap * (rows.len().saturating_sub(1)) as f64).max(1.0);
+    let row_heights = centered_row_heights(rows.len(), avail_h, single_row);
+    let total_h: f64 =
+        row_heights.iter().sum::<f64>() + row_gap * rows.len().saturating_sub(1) as f64;
+    let mut top = area.loc.y + (area.size.h - total_h) * 0.5;
+    let mut placed = Vec::new();
+    for (row_idx, (row, &max_h)) in rows.iter().zip(&row_heights).enumerate() {
+        place_centered_row(
+            row,
+            (row_idx, focused, single_row),
+            (area, top, max_h),
+            &mut placed,
+        );
+        top += max_h + row_gap;
     }
     placed
 }

@@ -198,3 +198,55 @@ fn hollow_inner_rim_does_not_block_interior_overlay_promotion() {
     );
     assert!(element_overlaps_overlay(&solid, interior_video));
 }
+
+#[test]
+fn rotated_opaque_element_is_rejected_for_overlay_and_direct_scanout() {
+    use crate::{
+        backend::gpu::Gpu,
+        geometry::{Point, Transform},
+        renderer,
+        scene::{Element, Held, Rotation},
+    };
+
+    let linear_xr24 = Format {
+        fourcc: XR24,
+        modifier: MOD_LINEAR,
+    };
+    let (_display, _client, held) = test_client_buffer(linear_xr24, Encoding::default());
+    let mut gpu = Gpu::any().expect("GPU");
+    let texture = renderer::texture(&mut gpu.renderer, "rotated-overlay", (64, 64)).expect("tex");
+    let whole = Rectangle::from_size(Size::from((64, 64)));
+    let mut element = Element::new(
+        Id::new(),
+        whole,
+        Draw::Texture(Sampled {
+            image: texture,
+            src: Rectangle::from_size((64.0, 64.0).into()),
+            transform: Transform::Normal,
+            content: None,
+        }),
+    );
+    element.held = Some(Held::new(held));
+
+    assert!(
+        overlay_element_eligible(&element, whole, Transform::Normal).is_some(),
+        "upright opaque XR24 client buffer must be eligible for overlay plane"
+    );
+    assert!(
+        super::super::direct::direct_element_eligible(&element, whole, Transform::Normal).is_some(),
+        "upright opaque XR24 client buffer must be eligible for direct scanout"
+    );
+
+    element.set_rotation(Rotation::new(
+        2.0_f32.to_radians(),
+        Point::from((32.0, 32.0)),
+    ));
+    assert!(
+        overlay_element_eligible(&element, whole, Transform::Normal).is_none(),
+        "rotated opaque element must never promote to an upright KMS overlay plane"
+    );
+    assert!(
+        super::super::direct::direct_element_eligible(&element, whole, Transform::Normal).is_none(),
+        "rotated opaque element must never promote to direct scanout"
+    );
+}

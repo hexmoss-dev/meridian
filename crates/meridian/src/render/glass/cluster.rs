@@ -46,6 +46,7 @@ struct ClusterKey {
     scope: ClusterScope,
     frost: u32,
     app: bool,
+    has_room: bool,
 }
 
 pub(super) struct Prepared {
@@ -72,8 +73,10 @@ pub(super) struct Cluster {
     pub(super) min_backdrop: Option<Size<i32, Physical>>,
     pub(super) app: bool,
     pub(super) content_stamp: Option<u64>,
+    pub(super) surface_alpha: f32,
     pub(super) stretched: bool,
     pub(super) resizing: bool,
+    pub(super) has_room: bool,
 }
 
 impl Cluster {
@@ -180,7 +183,6 @@ pub(super) fn prepare_found(
     let cluster_clip = if intra_window { None } else { clip };
     let cluster_key = (!found.behind_window
         && found.behind == found.index + 1 + found.skip_below
-        && found.room.is_none()
         && needed.is_some()
         && !extents.is_empty())
     .then_some(ClusterKey {
@@ -192,6 +194,7 @@ pub(super) fn prepare_found(
         },
         frost: found.glass.frost,
         app: found.app,
+        has_room: found.room.is_some(),
     });
     let raw_behind = found.behind;
     Prepared {
@@ -592,8 +595,18 @@ fn build_cluster(mut members: Vec<Prepared>, panes: &Panes) -> Cluster {
             .iter()
             .all(|member| member.found.content_stamp == first_stamp)
     });
+    let first_alpha = members[0].found.surface_alpha;
+    let surface_alpha = if members
+        .iter()
+        .all(|member| member.found.surface_alpha.to_bits() == first_alpha.to_bits())
+    {
+        first_alpha
+    } else {
+        1.0
+    };
     let stretched = members.iter().any(|member| member.found.stretched);
     let resizing = members.iter().any(|member| member.found.resizing);
+    let has_room = members.iter().any(|member| member.found.room.is_some());
     let min_backdrop = members
         .iter()
         .filter_map(|member| member.found.min_backdrop)
@@ -609,8 +622,10 @@ fn build_cluster(mut members: Vec<Prepared>, panes: &Panes) -> Cluster {
         min_backdrop,
         app,
         content_stamp,
+        surface_alpha,
         stretched,
         resizing,
+        has_room,
     }
 }
 
@@ -746,7 +761,7 @@ pub(super) fn resolve_behind_window_spatial(prepared: &mut [Prepared], elements:
         })
         .collect();
     for item in prepared.iter_mut() {
-        if !item.found.behind_window || item.found.room.is_some() || item.extents.is_empty() {
+        if !item.found.behind_window || item.extents.is_empty() {
             continue;
         }
         let Some(needed) = item.needed else {
@@ -758,6 +773,7 @@ pub(super) fn resolve_behind_window_spatial(prepared: &mut [Prepared], elements:
             scope: ClusterScope::BehindWindow,
             frost: item.found.glass.frost,
             app: item.found.app,
+            has_room: item.found.room.is_some(),
         });
     }
 }

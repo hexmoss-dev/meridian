@@ -126,6 +126,9 @@ fn rapid_toggle_cancels_pending_reshape_and_midflight_preserves_velocity() {
     );
     let id = ids[0];
     state.move_to(id, Point::from((120, 100)));
+    if let Some(window) = state.shell.window_mut(id) {
+        window.motion = None;
+    }
 
     state.set_maximized(id, true);
     assert!(

@@ -11,8 +11,8 @@ use meridian_vulkan::Renderer;
 
 use super::{
     ClusterArea, SCALED_VALID_SLACK, WallpaperBackdrop, WallpaperCtx, cluster_update_within,
-    log_glass_err, map_rect, prepare_cluster_backdrop, shift_intra_window_backdrop,
-    try_wallpaper_backdrop, under_glass_stamp, uniform_solid_below,
+    log_glass_err, map_rect, prepare_cluster_backdrop, prepare_intra_below,
+    shift_intra_window_backdrop, try_wallpaper_backdrop, under_glass_stamp, uniform_solid_below,
 };
 use crate::{
     geometry::{Physical, Point, Rectangle},
@@ -597,13 +597,14 @@ fn classify_one_cluster(
         tracked_within: intra_window.then_some(cluster.within).flatten(),
     };
     let update_clear = if intra_window { [0.0; 4] } else { ctx.clear };
+    let captured_below = prepare_intra_below(below, intra_window, cluster.surface_alpha);
     if let Some(outcome) = try_reuse_or_solid(
         renderer,
         ctx,
         panes,
         cluster,
         area,
-        (below, fourcc, intra_window, update_clear),
+        (&captured_below, fourcc, intra_window, update_clear),
         protected,
     ) {
         return outcome;
@@ -716,13 +717,22 @@ fn run_atlas_bucket(
                 return false;
             }
         };
-    let regions: Vec<AtlasRegion<'_>> = indices
+    let prepared_below: Vec<std::borrow::Cow<'_, [OutputElement]>> = indices
         .iter()
         .map(|&idx| {
             let item = &dirty[idx];
-            let below = item
+            let cluster = &wave[item.wave_idx];
+            let raw = item
                 .behind_end
                 .map_or(&elements[item.behind..], |end| &elements[item.behind..end]);
+            prepare_intra_below(raw, item.intra_window, cluster.surface_alpha)
+        })
+        .collect();
+    let regions: Vec<AtlasRegion<'_>> = indices
+        .iter()
+        .zip(&prepared_below)
+        .map(|(&idx, below)| {
+            let item = &dirty[idx];
             AtlasRegion {
                 area: item.capture_area,
                 below,
@@ -748,7 +758,7 @@ fn run_atlas_bucket(
     panes.note_atlas_packed(atlas_id, indices.len(), layout.texture_size);
     record_atlas_slots(
         panes,
-        elements,
+        &prepared_below,
         (wave, dirty, indices),
         packed,
         (atlas_id, generation, blur, ctx.now),
@@ -759,18 +769,15 @@ fn run_atlas_bucket(
 
 fn record_atlas_slots(
     panes: &mut Panes,
-    elements: &[OutputElement],
+    prepared_below: &[std::borrow::Cow<'_, [OutputElement]>],
     (wave, dirty, indices): (&[Cluster], &[DirtyItem], &[usize]),
     packed: Vec<PackedSlot>,
     (atlas_id, generation, blur, now): (Id, u64, (u32, f32), Instant),
     outcomes: &mut [WaveOutcome],
 ) {
-    for (&idx, slot) in indices.iter().zip(packed) {
+    for ((&idx, below), slot) in indices.iter().zip(prepared_below).zip(packed) {
         let item = &dirty[idx];
         let cluster = &wave[item.wave_idx];
-        let below = item
-            .behind_end
-            .map_or(&elements[item.behind..], |end| &elements[item.behind..end]);
         if let Some(old) = panes.surfaces.remove(&cluster.anchor) {
             panes.keep(old.backdrop, now);
         }

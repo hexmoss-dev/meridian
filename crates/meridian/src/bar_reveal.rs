@@ -129,7 +129,12 @@ impl State {
     }
 
     pub(crate) fn let_go_of_bar(&mut self, cancelled: bool) {
-        let spring = self.shell.desktop.animations.travel(Spring::SWIFT);
+        let spring = self
+            .shell
+            .desktop
+            .animations
+            .travel(Spring::SWIFT)
+            .critically_damped();
         let Some(reveal) = &mut self.shell.bar_reveal else {
             return;
         };
@@ -165,7 +170,12 @@ impl State {
         if output.as_ref().is_some_and(top_menu_open) {
             return;
         }
-        let spring = self.shell.desktop.animations.travel(Spring::SWIFT);
+        let spring = self
+            .shell
+            .desktop
+            .animations
+            .travel(Spring::SWIFT)
+            .critically_damped();
         if let Some(reveal) = &mut self.shell.bar_reveal {
             reveal.raise(spring, Instant::now());
         }

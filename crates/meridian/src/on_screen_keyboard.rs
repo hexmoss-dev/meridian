@@ -508,7 +508,7 @@ impl State {
                 self.flush();
             }
         } else {
-            let spring = self.shell.desktop.animations.spring(Spring::SWIFT);
+            let spring = self.shell.desktop.animations.spring_calm(Spring::SWIFT);
             let keyboard = &mut self.shell.on_screen_keyboard;
             keyboard.awaiting_probe = None;
             keyboard.shown = keyboard.shown.toward(0.0, spring, Instant::now());

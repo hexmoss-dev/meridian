@@ -22,6 +22,7 @@ use std::time::Duration;
 pub use crate::render::text::Hinting;
 use meridian_config::groups::{LidClose, PowerButton};
 pub use meridian_config::groups::{MinimizeEffect, Placement, Shading};
+pub use meridian_motion::MotionStyle;
 use meridian_renderer::glass::pane::Optics;
 use meridian_text::Font;
 
@@ -462,6 +463,7 @@ pub struct Animations {
     /// How many times faster than usual they play.
     pub speed: f64,
     pub minimize: MinimizeEffect,
+    pub style: MotionStyle,
     /// Asked for less motion: windows stay where they are, and only fade.
     pub reduced: bool,
 }
@@ -477,18 +479,40 @@ impl Animations {
         }
     }
 
+    /// Active motion style, forced to critically damped `DepthPeel` under
+    /// reduced motion.
+    pub fn effective_style(&self) -> MotionStyle {
+        if self.reduced {
+            MotionStyle::DepthPeel
+        } else {
+            self.style
+        }
+    }
+
     /// How the animations clients start on their canvases play.
     pub fn canvas_pace(&self) -> Pace {
         Pace {
             speed: self.pace(),
             reduced: self.reduced,
-            style: Default::default(),
+            style: self.style,
         }
     }
 
-    /// `spring` as it plays, at [`Self::pace`].
+    /// `spring` as it plays under the active motion style and [`Self::pace`].
     pub fn spring(&self, spring: Spring) -> Spring {
-        spring.at_speed(self.pace())
+        spring
+            .for_style(self.effective_style())
+            .at_speed(self.pace())
+    }
+
+    /// As [`Self::spring`], kept critically damped (`damping == 1.0`) for
+    /// opacity-only fades, color ramps, and 1:1 resizes that must not
+    /// overshoot.
+    pub fn spring_calm(&self, spring: Spring) -> Spring {
+        spring
+            .for_style(self.effective_style())
+            .critically_damped()
+            .at_speed(self.pace())
     }
 
     /// As [`Self::spring`], for what moves: there at once too when less
@@ -505,6 +529,7 @@ impl Default for Animations {
             enabled: true,
             speed: 1.0,
             minimize: MinimizeEffect::Scale,
+            style: MotionStyle::DepthPeel,
             reduced: false,
         }
     }

@@ -197,7 +197,7 @@ impl State {
             .then(|| self.titlebar_button_under(self.shell.pointer))
             .flatten();
         let pressed = self.pressed_button;
-        let quick = self.shell.desktop.animations.spring(Spring::QUICK);
+        let quick = self.shell.desktop.animations.spring_calm(Spring::QUICK);
         for window in &mut self.shell.windows {
             let buttons = [
                 WindowButton::Close,

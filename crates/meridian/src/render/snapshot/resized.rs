@@ -77,6 +77,7 @@ impl Resized {
             ),
             alpha: 1.0,
             round: 0.0,
+            rotation: 0.0,
         };
         let place = Place {
             origin: content_origin,

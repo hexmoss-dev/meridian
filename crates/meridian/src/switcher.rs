@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use meridian_vulkan::Texture;
 
 use crate::{
-    animation::{Animated, AnimatedRect, Spring},
+    animation::{Animated, AnimatedRect, MotionStyle, Spring},
     geometry::{Logical, Point, Rectangle, Size},
     glass::{CardGlass, Glass},
     layers::usable_area,
@@ -46,8 +46,13 @@ pub struct Switcher {
     pub output: Output,
     opened: Instant,
     fade: Animated,
+    pub style: MotionStyle,
+    pub reduced: bool,
     /// The highlight, on its way to the picture selected.
     pub highlight: AnimatedRect,
+    /// Continuous index of the highlight along the thumbnail row, used for
+    /// velocity-coupled card banking and elevation.
+    pub highlight_index: Animated,
     pressed: bool,
     /// In the layout.
     pub panel: Rectangle<f64, Logical>,
@@ -79,17 +84,30 @@ impl Switcher {
         now.duration_since(self.opened) >= SHOW_AFTER
     }
 
-    /// How much of it shows, from 0 to 1.
-    pub fn alpha(&self, now: Instant) -> f32 {
+    /// Unclamped reveal progress for spring choreography (0 before delay, 1 at rest).
+    pub fn progress(&self, now: Instant) -> f64 {
         if self.shown(now) {
-            self.fade.value(now).clamp(0.0, 1.0) as f32
+            self.fade.value(now)
         } else {
             0.0
         }
     }
 
+    /// Whether the switcher is currently fading out.
+    pub fn closing(&self) -> bool {
+        self.fade.target() <= 0.0
+    }
+
+    /// How much of it shows, from 0 to 1.
+    pub fn alpha(&self, now: Instant) -> f32 {
+        self.progress(now).clamp(0.0, 1.0) as f32
+    }
+
     pub fn animating(&self, now: Instant) -> bool {
-        self.shown(now) && (!self.fade.done(now) || !self.highlight.done(now))
+        self.shown(now)
+            && (!self.fade.done(now)
+                || !self.highlight.done(now)
+                || !self.highlight_index.done(now))
     }
 
     /// When this switcher will start fading in, while still in its initial delay.
@@ -170,12 +188,12 @@ impl State {
         self.close_overview(None);
         let (panel, thumbnails) = self.lay_out_switcher(&output, &windows);
         let opened = Instant::now();
-        let quick = self.shell.desktop.animations.spring(Spring::QUICK);
+        let animations = self.shell.desktop.animations;
+        let quick = animations.spring(Spring::QUICK);
         let selected_slot = thumbnails
             .get(selected)
             .map(|thumbnail| thumbnail.slot)
             .unwrap_or_default();
-        self.shell.switcher_leaving = None;
         self.shell.switcher = Some(Switcher {
             windows,
             selected,
@@ -183,7 +201,10 @@ impl State {
             output,
             opened,
             fade: Animated::at(0.0).toward(1.0, quick, opened + SHOW_AFTER),
+            style: animations.effective_style(),
+            reduced: animations.reduced,
             highlight: AnimatedRect::at(selected_slot),
+            highlight_index: Animated::at(selected as f64),
             pressed: false,
             panel,
             thumbnails,
@@ -267,8 +288,13 @@ impl State {
         let quick = self.shell.desktop.animations.travel(Spring::QUICK);
         if let Some(switcher) = self.shell.switcher.as_mut() {
             switcher.title = title;
+            let now = Instant::now();
+            switcher.highlight_index =
+                switcher
+                    .highlight_index
+                    .toward(switcher.selected as f64, quick, now);
             if let Some(slot) = switcher.selected_slot() {
-                switcher.highlight = switcher.highlight.toward(slot, quick, Instant::now());
+                switcher.highlight = switcher.highlight.toward(slot, quick, now);
             }
         }
     }
@@ -281,7 +307,7 @@ impl State {
             self.focus(Some(id));
         }
         let now = Instant::now();
-        let quick = self.shell.desktop.animations.spring(Spring::QUICK);
+        let quick = self.shell.desktop.animations.spring_calm(Spring::QUICK);
         if switcher.alpha(now) > 0.0 {
             switcher.fade = switcher.fade.toward(0.0, quick, now);
             self.shell.switcher_leaving = Some(switcher);

@@ -887,3 +887,568 @@ fn gapped_tiled_window_clips_chrome_to_asked_content_before_commit() {
     drop((state, event_loop));
     client.join().expect("client");
 }
+
+fn spawn_background_layer_client(client_end: UnixStream) -> thread::JoinHandle<()> {
+    use wayland_client::delegate_noop;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::{Layer as ClientLayer, ZwlrLayerShellV1},
+        zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+    };
+
+    #[derive(Default)]
+    struct BgClient {
+        configured: bool,
+    }
+    impl Dispatch<WlRegistry, GlobalListContents> for BgClient {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: wayland_client::protocol::wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+    delegate_noop!(BgClient: ignore WlCompositor);
+    delegate_noop!(BgClient: ignore WlSurface);
+    delegate_noop!(BgClient: ignore WlShm);
+    delegate_noop!(BgClient: ignore WlShmPool);
+    delegate_noop!(BgClient: ignore WlBuffer);
+    delegate_noop!(BgClient: ignore ZwlrLayerShellV1);
+    impl Dispatch<ZwlrLayerSurfaceV1, ()> for BgClient {
+        fn event(
+            client: &mut Self,
+            layer: &ZwlrLayerSurfaceV1,
+            event: zwlr_layer_surface_v1::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+                layer.ack_configure(serial);
+                client.configured = true;
+            }
+        }
+    }
+
+    thread::spawn(move || {
+        let conn = Connection::from_socket(client_end).expect("connection");
+        let (globals, mut queue) = registry_queue_init::<BgClient>(&conn).expect("registry");
+        let qh = queue.handle();
+        let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).expect("compositor");
+        let shm: WlShm = globals.bind(&qh, 1..=2, ()).expect("shm");
+        let shell: ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).expect("layer_shell");
+
+        let surface = compositor.create_surface(&qh, ());
+        let ls = shell.get_layer_surface(
+            &surface,
+            None,
+            ClientLayer::Background,
+            "wallpaper-client".to_owned(),
+            &qh,
+            (),
+        );
+        ls.set_size(200, 200);
+        surface.commit();
+        conn.flush().expect("flush init");
+
+        let mut data = BgClient::default();
+        while !data.configured {
+            queue.blocking_dispatch(&mut data).expect("configure");
+        }
+        let mut file = tempfile::NamedTempFile::new().expect("shm file");
+        file.write_all(&vec![0x88; 200 * 200 * 4])
+            .expect("fill shm");
+        let pool = shm.create_pool(file.as_file().as_fd(), 200 * 200 * 4, &qh, ());
+        let buffer = pool.create_buffer(0, 200, 200, 200 * 4, wl_shm::Format::Xrgb8888, &qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 200, 200);
+        surface.commit();
+        conn.flush().expect("flush buffer");
+        while queue.blocking_dispatch(&mut data).is_ok() {}
+    })
+}
+
+#[test]
+fn background_layer_renders_behind_overview_backdrop() {
+    let (mut event_loop, mut state, output) = headless_state();
+    let (server_end, client_end) = UnixStream::pair().expect("socket pair");
+    state.add_client(server_end);
+    let bg_client = spawn_background_layer_client(client_end);
+
+    turn_until(&mut state, &mut event_loop, |_state| {
+        let map = crate::layers::map_of(&output);
+        crate::layers::stacked(&map, crate::layers::Layer::Background)
+            .iter()
+            .any(|s| scene::is_mapped(s.wl_surface()))
+    });
+    let bg_id = {
+        let map = crate::layers::map_of(&output);
+        let bg = crate::layers::stacked(&map, crate::layers::Layer::Background)
+            .first()
+            .expect("background layer surface");
+        scene::surface_id(bg.wl_surface())
+    };
+
+    state.open_overview();
+    let dim_id = state.shell.overview.as_ref().expect("overview").dim;
+    let elements = paint_elements(&mut state, &output, Instant::now() + Duration::from_secs(2));
+    let dim_pos = elements
+        .iter()
+        .position(|el| el.id == dim_id)
+        .expect("overview backdrop dim");
+    let bg_pos = elements
+        .iter()
+        .position(|el| el.id == bg_id)
+        .expect("background layer element");
+    assert!(
+        dim_pos < bg_pos,
+        "overview backdrop dim ({dim_pos}) must paint in front of Layer::Background ({bg_pos})"
+    );
+
+    drop((state, event_loop));
+    bg_client.join().expect("bg client");
+}
+
+fn surface_paint_pos(elements: &[OutputElement], window: &crate::window::Window) -> Option<usize> {
+    let surface_id = scene::surface_id(window.wl_surface());
+    elements.iter().position(|el| el.id == surface_id)
+}
+
+fn move_overview_focus_ring_to(state: &mut State, target: WindowId) {
+    for key in [
+        crate::seat::keyboard::Keysym::Left,
+        crate::seat::keyboard::Keysym::Right,
+    ] {
+        for _ in 0..4 {
+            if state
+                .shell
+                .overview
+                .as_ref()
+                .and_then(crate::overview::Overview::selected)
+                == Some(target)
+            {
+                return;
+            }
+            state.overview_key(key, None);
+        }
+    }
+}
+
+fn assert_painted_in_front(
+    state: &mut State,
+    output: &Output,
+    now: Instant,
+    front: WindowId,
+    behind: &[WindowId],
+    label: &str,
+) {
+    let elements = paint_elements(state, output, now);
+    let front_pos = surface_paint_pos(&elements, state.shell.window(front).expect("front"))
+        .expect("front painted");
+    for &other in behind {
+        let other_pos = surface_paint_pos(&elements, state.shell.window(other).expect("other"))
+            .expect("other painted");
+        assert!(
+            front_pos < other_pos,
+            "{label}: {front:?} ({front_pos}) must paint in front of {other:?} ({other_pos})"
+        );
+    }
+}
+
+#[test]
+fn overview_exit_keeps_destination_active_window_in_front_of_focus_ring_window_across_presets() {
+    use crate::animation::MotionStyle;
+
+    for style in MotionStyle::ALL {
+        let (mut event_loop, mut state, output) = headless_state();
+        state.shell.desktop.animations.enabled = true;
+        state.shell.desktop.animations.speed = 1.0;
+        state.shell.desktop.animations.style = style;
+
+        let (a_id, a_client) = spawn_window(&mut state, &mut event_loop, (480, 340), "Window A");
+        let (b_id, b_client) = spawn_window(&mut state, &mut event_loop, (480, 340), "Window B");
+        let (c_id, c_client) = spawn_window(&mut state, &mut event_loop, (480, 340), "Window C");
+        for (id, x, y) in [(a_id, 120, 120), (b_id, 200, 160), (c_id, 280, 200)] {
+            if let Some(window) = state.shell.window_mut(id) {
+                window.location = (x, y).into();
+                window.motion = None;
+            }
+        }
+        state.focus(Some(c_id));
+
+        // 1) Cancel and scrub exit while Window A holds the focus ring: active C stays in front.
+        state.open_overview();
+        move_overview_focus_ring_to(&mut state, a_id);
+        assert_eq!(
+            state
+                .shell
+                .overview
+                .as_ref()
+                .and_then(crate::overview::Overview::selected),
+            Some(a_id)
+        );
+        assert_eq!(state.focused(), Some(c_id));
+
+        if let Some(overview) = state.shell.overview.as_mut() {
+            overview.shown = crate::animation::Animated::at(1.0);
+        }
+        state.overview_hold(0.5);
+        assert_painted_in_front(
+            &mut state,
+            &output,
+            Instant::now(),
+            c_id,
+            &[a_id],
+            &format!("{style:?} scrub exit"),
+        );
+
+        state.close_overview(None);
+        let exit_start = Instant::now();
+        for ms in [0, 40, 120, 260] {
+            assert_painted_in_front(
+                &mut state,
+                &output,
+                exit_start + Duration::from_millis(ms),
+                c_id,
+                &[a_id],
+                &format!("{style:?} cancel exit +{ms}ms"),
+            );
+        }
+        let settled = exit_start + Duration::from_secs(3);
+        state.shell.finish_animations(settled);
+        assert!(state.shell.overview.is_none());
+        assert_painted_in_front(
+            &mut state,
+            &output,
+            settled,
+            c_id,
+            &[a_id],
+            &format!("{style:?} post-exit"),
+        );
+
+        // 2) Choosing Window B keeps destination B strictly in front of A and C.
+        state.open_overview();
+        move_overview_focus_ring_to(&mut state, a_id);
+        state.close_overview(Some(b_id));
+        let choose_start = Instant::now();
+        for ms in [0, 40, 120, 260] {
+            assert_painted_in_front(
+                &mut state,
+                &output,
+                choose_start + Duration::from_millis(ms),
+                b_id,
+                &[a_id, c_id],
+                &format!("{style:?} choose B +{ms}ms"),
+            );
+        }
+
+        // 3) Always-on-top window stays strictly in front during enter and exit.
+        state
+            .shell
+            .finish_animations(choose_start + Duration::from_secs(3));
+        if let Some(window) = state.shell.window_mut(c_id) {
+            window.above = true;
+        }
+        state.focus(Some(a_id));
+        state.open_overview();
+        state.close_overview(Some(b_id));
+        assert_painted_in_front(
+            &mut state,
+            &output,
+            Instant::now() + Duration::from_millis(60),
+            c_id,
+            &[b_id],
+            &format!("{style:?} always-on-top"),
+        );
+
+        drop((state, event_loop));
+        a_client.join().expect("a client");
+        b_client.join().expect("b client");
+        c_client.join().expect("c client");
+    }
+}
+
+#[test]
+fn switcher_reuses_single_card_shadow_texture_and_background_minimize_stays_behind_focused() {
+    use crate::{animation::MotionStyle, settings::Modifiers};
+
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.animations.enabled = true;
+    state.shell.desktop.animations.speed = 1.0;
+    state.shell.desktop.animations.style = MotionStyle::StackLift;
+
+    let (bg_id, bg_client) = spawn_window(&mut state, &mut event_loop, (480, 340), "Background");
+    let (fg_id, fg_client) = spawn_window(&mut state, &mut event_loop, (480, 340), "Foreground");
+    for (id, x, y) in [(bg_id, 120, 120), (fg_id, 180, 160)] {
+        if let Some(window) = state.shell.window_mut(id) {
+            window.location = (x, y).into();
+            window.motion = None;
+        }
+    }
+    state.focus(Some(fg_id));
+
+    // 1) Switcher opening and closing across fractional scales must reuse one
+    // cached GPU shadow texture (resting PANEL_RADIUS) with zero re-bakes.
+    state.switch_windows(
+        false,
+        false,
+        Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    );
+    let opened = Instant::now();
+    let shadow_id = state.shell.switcher.as_ref().expect("switcher").card.shadow[0];
+    let first_els = paint_elements(&mut state, &output, opened + Duration::from_millis(145));
+    let first_tex = first_els
+        .iter()
+        .find(|el| el.id == shadow_id)
+        .and_then(|el| match &el.draw {
+            Draw::Texture(sampled) => Some(sampled.image.clone()),
+            _ => None,
+        })
+        .expect("switcher card shadow emitted");
+
+    for ms in [175, 220, 300, 600] {
+        let els = paint_elements(&mut state, &output, opened + Duration::from_millis(ms));
+        let tex = els
+            .iter()
+            .find(|el| el.id == shadow_id)
+            .and_then(|el| match &el.draw {
+                Draw::Texture(sampled) => Some(&sampled.image),
+                _ => None,
+            })
+            .expect("switcher card shadow emitted");
+        assert!(
+            tex.same(&first_tex),
+            "switcher shadow re-baked a different texture at +{ms}ms"
+        );
+    }
+    state.close_switcher(false);
+
+    // 2) Minimizing a background window must keep it behind the foreground
+    // window on frame 1 (never popping in front of the focused window).
+    state.set_minimized(bg_id, true);
+    let bg_min_els = paint_elements(
+        &mut state,
+        &output,
+        Instant::now() + Duration::from_millis(20),
+    );
+    let bg_pos = surface_paint_pos(&bg_min_els, state.shell.window(bg_id).expect("bg"))
+        .expect("bg painted while minimizing");
+    let fg_pos =
+        surface_paint_pos(&bg_min_els, state.shell.window(fg_id).expect("fg")).expect("fg painted");
+    assert!(
+        fg_pos < bg_pos,
+        "minimizing background window ({bg_pos}) popped in front of focused window ({fg_pos})"
+    );
+
+    drop((state, event_loop));
+    bg_client.join().expect("bg client");
+    fg_client.join().expect("fg client");
+}
+
+#[test]
+fn depth_peel_workspace_switch_recedes_outgoing_behind_incoming() {
+    use crate::animation::MotionStyle;
+
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.animations.enabled = true;
+    state.shell.desktop.animations.speed = 1.0;
+    state.shell.desktop.animations.style = MotionStyle::DepthPeel;
+
+    let (w1, c1) = spawn_window(&mut state, &mut event_loop, (480, 340), "WS1");
+    state.shell.workspaces.grow_to(&output.name(), 2);
+    state.switch_workspace(1);
+    let (w2, c2) = spawn_window(&mut state, &mut event_loop, (480, 340), "WS2");
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+    state.switch_workspace(0);
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+
+    state.switch_workspace(1);
+    let mid = Instant::now() + Duration::from_millis(80);
+    let els = paint_elements(&mut state, &output, mid);
+    let pos_w1 = surface_paint_pos(&els, state.shell.window(w1).expect("w1")).expect("w1");
+    let pos_w2 = surface_paint_pos(&els, state.shell.window(w2).expect("w2")).expect("w2");
+    assert!(
+        pos_w2 < pos_w1,
+        "DepthPeel incoming WS1 ({pos_w2}) must paint in front of receding outgoing WS0 ({pos_w1})"
+    );
+    let w1_el = &els[pos_w1];
+    let w2_el = &els[pos_w2];
+    assert!(
+        w1_el.rotation.is_none() && w2_el.rotation.is_none(),
+        "DepthPeel must not rotate windows"
+    );
+    assert!(
+        w1_el.alpha < 0.90 && (w2_el.alpha - 1.0).abs() < 1e-4,
+        "DepthPeel outgoing must dim ({}) while incoming stays full alpha ({})",
+        w1_el.alpha,
+        w2_el.alpha
+    );
+    assert!(
+        w1_el.geometry.size.w < w2_el.geometry.size.w,
+        "DepthPeel outgoing ({:?}) must scale down behind incoming ({:?})",
+        w1_el.geometry.size,
+        w2_el.geometry.size
+    );
+
+    drop((state, event_loop));
+    c1.join().expect("c1");
+    c2.join().expect("c2");
+}
+
+#[test]
+fn magnetic_fan_workspace_switch_banks_consistently_and_speed_invariantly() {
+    use crate::animation::MotionStyle;
+
+    let peak_bank = |speed: f64| -> (f64, f64) {
+        let (mut event_loop, mut state, output) = headless_state();
+        state.shell.desktop.animations.enabled = true;
+        state.shell.desktop.animations.speed = speed;
+        state.shell.desktop.animations.style = MotionStyle::MagneticFan;
+        let (w1, c1) = spawn_window(&mut state, &mut event_loop, (480, 340), "MF1");
+        state.shell.workspaces.grow_to(&output.name(), 2);
+        state.switch_workspace(1);
+        let (w2, c2) = spawn_window(&mut state, &mut event_loop, (480, 340), "MF2");
+        state
+            .shell
+            .finish_animations(Instant::now() + Duration::from_secs(3));
+        state.switch_workspace(0);
+        state
+            .shell
+            .finish_animations(Instant::now() + Duration::from_secs(3));
+
+        let start = Instant::now();
+        state.switch_workspace(1);
+        let row = state.shell.workspaces.row(&output.name()).expect("row");
+        let (mut max_out, mut max_in) = (0.0_f64, 0.0_f64);
+        let (mut sign_out, mut sign_in) = (0.0_f64, 0.0_f64);
+        for step in 1..=60 {
+            let t = start + Duration::from_millis(step * 8);
+            let pos = row.position(t).unwrap_or(1.0);
+            assert!(
+                pos <= 1.0 + 1e-4,
+                "MagneticFan slide must stay critically damped with zero edge overshoot (pos={pos})"
+            );
+            for (win_id, is_out) in [(w1, true), (w2, false)] {
+                let win = state.shell.window(win_id).expect("win");
+                let Some(travel) = state.shell.workspaces.window_travel(win, &output, t) else {
+                    continue;
+                };
+                let mut pose = Pose {
+                    frame: Rectangle::new((100.0, 100.0).into(), (600.0, 400.0).into()),
+                    alpha: 1.0,
+                    round: 1.0,
+                    rotation: 0.0,
+                };
+                crate::render::window::apply_workspace_travel(
+                    &mut pose,
+                    travel,
+                    MotionStyle::MagneticFan,
+                    0.5,
+                );
+                let deg = pose.rotation.to_degrees();
+                if is_out && deg.abs() > max_out {
+                    (max_out, sign_out) = (deg.abs(), deg.signum());
+                } else if !is_out && deg.abs() > max_in {
+                    (max_in, sign_in) = (deg.abs(), deg.signum());
+                }
+            }
+        }
+        assert_eq!(
+            sign_out, sign_in,
+            "MagneticFan outgoing ({sign_out}) and incoming ({sign_in}) must bank in the same direction"
+        );
+        drop((state, event_loop));
+        c1.join().expect("c1");
+        c2.join().expect("c2");
+        (max_out, max_in)
+    };
+
+    let (out_1x, in_1x) = peak_bank(1.0);
+    let (out_fast, in_fast) = peak_bank(1.72);
+    assert!(
+        (1.8..=2.85).contains(&out_1x) && (1.8..=2.85).contains(&in_1x),
+        "MagneticFan bank must stay unmistakable (~2.6 deg) and clamped <= 2.8 deg: out={out_1x:.2}, in={in_1x:.2}"
+    );
+    assert!(
+        (out_1x - out_fast).abs() <= 0.15 && (in_1x - in_fast).abs() <= 0.15,
+        "MagneticFan bank must remain speed-invariant across 1.0x ({out_1x:.2}/{in_1x:.2}) and 1.72x ({out_fast:.2}/{in_fast:.2})"
+    );
+}
+
+#[test]
+fn stack_lift_workspace_switch_insets_and_lifts_without_clipping() {
+    use crate::animation::MotionStyle;
+
+    let (mut event_loop, mut state, output) = headless_state();
+    state.shell.desktop.animations.enabled = true;
+    state.shell.desktop.animations.speed = 1.0;
+    state.shell.desktop.animations.style = MotionStyle::StackLift;
+    let (w1, c1) = spawn_window(&mut state, &mut event_loop, (480, 340), "SL1");
+    state.shell.workspaces.grow_to(&output.name(), 2);
+    state.switch_workspace(1);
+    let (w2, c2) = spawn_window(&mut state, &mut event_loop, (480, 340), "SL2");
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+    state.switch_workspace(0);
+    state
+        .shell
+        .finish_animations(Instant::now() + Duration::from_secs(3));
+
+    let start = Instant::now();
+    state.switch_workspace(1);
+    let base_frame = Rectangle::new((0.0, 0.0).into(), (1280.0, 720.0).into());
+    let base_center_y = base_frame.loc.y + base_frame.size.h * 0.5;
+    let mut min_scale = 1.0_f64;
+    let mut min_center_dy = 0.0_f64;
+    for step in 1..=60 {
+        let t = start + Duration::from_millis(step * 8);
+        for win_id in [w1, w2] {
+            let win = state.shell.window(win_id).expect("win");
+            let Some(travel) = state.shell.workspaces.window_travel(win, &output, t) else {
+                continue;
+            };
+            let mut pose = Pose {
+                frame: base_frame,
+                alpha: 1.0,
+                round: 1.0,
+                rotation: 0.0,
+            };
+            crate::render::window::apply_workspace_travel(
+                &mut pose,
+                travel,
+                MotionStyle::StackLift,
+                0.5,
+            );
+            assert_eq!(pose.rotation, 0.0, "StackLift must not rotate windows");
+            assert!(
+                pose.frame.loc.y >= 0.0,
+                "StackLift maximized window top edge must stay inside workspace clip (got {})",
+                pose.frame.loc.y
+            );
+            min_scale = min_scale.min(pose.frame.size.w / base_frame.size.w);
+            let center_dy = (pose.frame.loc.y + pose.frame.size.h * 0.5) - base_center_y;
+            min_center_dy = min_center_dy.min(center_dy);
+        }
+    }
+    assert!(
+        min_scale <= 0.96,
+        "StackLift must visibly inset windows mid-flight (<= 0.96x), got {min_scale:.4}"
+    );
+    assert!(
+        min_center_dy <= -8.0,
+        "StackLift must lift window center visibly upward mid-flight, got {min_center_dy:.2}"
+    );
+    drop((state, event_loop));
+    c1.join().expect("c1");
+    c2.join().expect("c2");
+}

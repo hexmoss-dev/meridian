@@ -203,7 +203,7 @@ impl State {
             cover: Id::new(),
             asked: now,
             shown: at_once.then(|| Animated::at(1.0)),
-            spring: animations.spring(Spring::SMOOTH),
+            spring: animations.spring_calm(Spring::SMOOTH),
         });
         if monitors_only {
             self.light_monitors();

@@ -105,6 +105,9 @@ pub struct Window {
     pub location: Point<i32, Logical>,
     pub mapped: bool,
     pub minimized: bool,
+    /// True while a foreground-minimized window animates out so it flies above
+    /// the newly revealed window without promoting background minimizations.
+    pub minimize_front: bool,
     /// Omitted from foreign toplevel lists and the dock while a matching tray
     /// icon represents this autostart window.
     pub tray_hidden: bool,
@@ -293,6 +296,7 @@ impl Window {
             location: Point::default(),
             mapped: false,
             minimized: false,
+            minimize_front: false,
             tray_hidden: false,
             aside: false,
             swallowed: false,

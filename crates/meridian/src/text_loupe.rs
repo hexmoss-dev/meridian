@@ -202,7 +202,7 @@ impl State {
     }
 
     pub(crate) fn hide_text_loupe(&mut self) {
-        let spring = self.shell.desktop.animations.spring(Spring::SWIFT);
+        let spring = self.shell.desktop.animations.spring_calm(Spring::SWIFT);
         let loupe = &mut self.shell.text_loupe;
         loupe.owner = None;
         if loupe.shown.target() > 0.0 {

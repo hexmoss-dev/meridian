@@ -236,14 +236,14 @@ impl Fade {
     /// A fade starting at `now`; none when animations are off.
     pub fn new(now: Instant, animations: Animations) -> Option<Self> {
         animations.enabled.then(|| Self {
-            left: Animated::at(1.0).toward(0.0, animations.spring(Spring::SLOW), now),
+            left: Animated::at(1.0).toward(0.0, animations.spring_calm(Spring::SLOW), now),
         })
     }
 
     /// How much of the wallpaper as it was shows at `now`; none once it is
     /// gone.
     pub fn alpha(&self, now: Instant) -> Option<f32> {
-        (!self.left.done(now)).then(|| self.left.value(now) as f32)
+        (!self.left.done(now)).then(|| self.left.value(now).clamp(0.0, 1.0) as f32)
     }
 }
 

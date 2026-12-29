@@ -232,13 +232,18 @@ fn corners_follow_the_appearance_file() {
 
 #[test]
 fn animations_follow_the_motion_file() {
-    use meridian_config::groups::{MinimizeEffect, Motion};
+    use meridian_config::groups::{MinimizeEffect, Motion, MotionStyle as ConfigMotionStyle};
     assert!(!read().animations.reduced);
+    assert_eq!(
+        read().animations.style,
+        crate::settings::MotionStyle::DepthPeel
+    );
     let set = read_configured(|config| {
         (config.update(|motion: &mut Motion| {
             motion.animations = false;
             motion.speed = 4.0;
             motion.minimize_effect = MinimizeEffect::MagicLamp;
+            motion.style = ConfigMotionStyle::MagneticFan;
             motion.reduced_motion = true;
         }))
         .expect("the motion settings written");
@@ -249,6 +254,7 @@ fn animations_follow_the_motion_file() {
             enabled: false,
             speed: 4.0,
             minimize: MinimizeEffect::MagicLamp,
+            style: crate::settings::MotionStyle::MagneticFan,
             reduced: true,
         }
     );
@@ -400,4 +406,43 @@ fn clipboard_history_shortcut_is_bound_only_when_opted_in() {
             .expect("privacy settings written");
     });
     assert!(has_clipboard(&enabled.input.shortcuts));
+}
+
+#[test]
+fn spring_calm_keeps_non_spatial_ramps_critically_damped_under_magnetic_fan() {
+    use std::time::{Duration, Instant};
+
+    use crate::{
+        animation::{Animated, Spring},
+        settings::{Animations, MotionStyle},
+    };
+
+    let fan = Animations {
+        enabled: true,
+        speed: 1.0,
+        reduced: false,
+        style: MotionStyle::MagneticFan,
+        ..Animations::default()
+    };
+    let spatial = fan.spring(Spring::SMOOTH);
+    let calm = fan.spring_calm(Spring::SMOOTH);
+    assert!(spatial.damping < 0.9, "spatial magnetic-fan is underdamped");
+    assert!((calm.damping - 1.0).abs() < 1e-6);
+
+    let start = Instant::now();
+    let fade_down = Animated::at(1.0).toward(0.0, calm, start);
+    let fade_up = Animated::at(0.0).toward(1.0, calm, start);
+    for msec in (10..=1000).step_by(10) {
+        let t = start + Duration::from_millis(msec);
+        let down = fade_down.value(t);
+        let up = fade_up.value(t);
+        assert!(
+            (0.0..=1.0).contains(&down),
+            "fade_down overshot at {msec}ms: {down}"
+        );
+        assert!(
+            (0.0..=1.0).contains(&up),
+            "fade_up overshot at {msec}ms: {up}"
+        );
+    }
 }

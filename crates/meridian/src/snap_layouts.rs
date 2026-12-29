@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    animation::{Animated, Spring},
+    animation::{Animated, MotionStyle, Spring},
     geometry::{Logical, Point, Rectangle},
     outputs::Output,
     render::CardIds,
@@ -51,8 +51,11 @@ pub struct SnapLayouts {
     button: Rectangle<f64, Logical>,
     since: Instant,
     fade: Animated,
+    pub style: MotionStyle,
+    pub reduced: bool,
     /// In the layout.
     pub panel: Rectangle<f64, Logical>,
+    pub layout_count: usize,
     pub parts: Vec<Part>,
     pub hovered: Option<usize>,
     pub card: CardIds,
@@ -62,9 +65,12 @@ pub struct SnapLayouts {
 #[derive(Debug)]
 pub struct Part {
     pub tile: Tile,
+    /// Index of the layout group (`0..layout_count`) this tile belongs to.
+    pub group: usize,
     /// In the layout.
     pub area: Rectangle<f64, Logical>,
     pub id: Id,
+    pub hover_lift: Animated,
 }
 
 impl SnapLayouts {
@@ -76,8 +82,15 @@ impl SnapLayouts {
         since: Instant,
         spring: Spring,
     ) -> Self {
-        Self::new_filtered(window, output, button, since, spring, |_| true)
-            .expect("default snap layouts are non-empty")
+        Self::new_filtered(
+            window,
+            output,
+            button,
+            since,
+            (spring, MotionStyle::DepthPeel, false),
+            |_| true,
+        )
+        .expect("default snap layouts are non-empty")
     }
 
     fn new_filtered(
@@ -85,7 +98,7 @@ impl SnapLayouts {
         output: Output,
         button: Rectangle<f64, Logical>,
         since: Instant,
-        spring: Spring,
+        (spring, style, reduced): (Spring, MotionStyle, bool),
         allow: impl Fn(Tile) -> bool,
     ) -> Option<Self> {
         let layouts: Vec<&[Tile]> = LAYOUTS
@@ -103,7 +116,10 @@ impl SnapLayouts {
             button,
             since,
             fade: Animated::at(0.0).toward(1.0, spring, since + SHOW_AFTER),
+            style,
+            reduced,
             panel,
+            layout_count: layouts.len(),
             parts: parts_for(panel, &layouts, allow),
             hovered: None,
             card: CardIds::new(),
@@ -114,17 +130,28 @@ impl SnapLayouts {
         now.duration_since(self.since) >= SHOW_AFTER
     }
 
-    /// How much of them shows, from 0 to 1.
-    pub fn alpha(&self, now: Instant) -> f32 {
+    /// Unclamped reveal progress for spring choreography (0 before delay, 1 at rest).
+    pub fn progress(&self, now: Instant) -> f64 {
         if self.shown(now) {
-            self.fade.value(now).clamp(0.0, 1.0) as f32
+            self.fade.value(now)
         } else {
             0.0
         }
     }
 
+    /// Whether this panel is currently fading out.
+    pub fn closing(&self) -> bool {
+        self.fade.target() <= 0.0
+    }
+
+    /// How much of them shows, from 0 to 1.
+    pub fn alpha(&self, now: Instant) -> f32 {
+        self.progress(now).clamp(0.0, 1.0) as f32
+    }
+
     pub fn animating(&self, now: Instant) -> bool {
-        self.shown(now) && !self.fade.done(now)
+        self.shown(now)
+            && (!self.fade.done(now) || self.parts.iter().any(|part| !part.hover_lift.done(now)))
     }
 
     /// When this panel will start fading in, while still in its initial delay.
@@ -186,7 +213,7 @@ fn parts_for(
 ) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut x = panel.loc.x + PADDING;
-    for &layout in layouts {
+    for (group, &layout) in layouts.iter().enumerate() {
         let picture = Rectangle::new((0, 0).into(), (LAYOUT_WIDTH, LAYOUT_HEIGHT).into());
         for &tile in layout {
             if !allow(tile) {
@@ -195,6 +222,7 @@ fn parts_for(
             let area = tile.area(picture, TileGaps::default()).to_f64();
             parts.push(Part {
                 tile,
+                group,
                 area: Rectangle::new(
                     (
                         x + area.loc.x + PART_GAP / 2.0,
@@ -204,6 +232,7 @@ fn parts_for(
                     (area.size.w - PART_GAP, area.size.h - PART_GAP).into(),
                 ),
                 id: Id::new(),
+                hover_lift: Animated::at(0.0),
             });
         }
         x += f64::from(LAYOUT_WIDTH) + SPACING;
@@ -214,9 +243,22 @@ fn parts_for(
 impl State {
     pub(crate) fn snap_layouts_hover(&mut self, point: Point<f64, Logical>) {
         let now = Instant::now();
+        let quick = self
+            .shell
+            .desktop
+            .animations
+            .travel(Spring::QUICK)
+            .critically_damped();
         if let Some(layouts) = &mut self.shell.snap_layouts {
             if layouts.holds(point, now) {
-                layouts.hovered = layouts.part_at(point).filter(|_| layouts.shown(now));
+                let next = layouts.part_at(point).filter(|_| layouts.shown(now));
+                if layouts.hovered != next {
+                    layouts.hovered = next;
+                    for (index, part) in layouts.parts.iter_mut().enumerate() {
+                        let target = if next == Some(index) { 1.0 } else { 0.0 };
+                        part.hover_lift = part.hover_lift.toward(target, quick, now);
+                    }
+                }
                 return;
             }
             self.let_snap_layouts_go();
@@ -247,15 +289,18 @@ impl State {
         let Some(output) = self.home_output(window) else {
             return;
         };
-        let quick = self.shell.desktop.animations.spring(Spring::QUICK);
-        let Some(layouts) =
-            SnapLayouts::new_filtered(id, output.clone(), button, now, quick, |tile| {
-                self.can_tile_window(window, &output, tile)
-            })
-        else {
+        let animations = self.shell.desktop.animations;
+        let quick = animations.spring(Spring::QUICK);
+        let Some(layouts) = SnapLayouts::new_filtered(
+            id,
+            output.clone(),
+            button,
+            now,
+            (quick, animations.effective_style(), animations.reduced),
+            |tile| self.can_tile_window(window, &output, tile),
+        ) else {
             return;
         };
-        self.shell.snap_layouts_leaving = None;
         self.shell.snap_layouts = Some(layouts);
         self.frame_at(now + SHOW_AFTER);
     }
@@ -265,7 +310,7 @@ impl State {
             return;
         };
         let now = Instant::now();
-        let quick = self.shell.desktop.animations.spring(Spring::QUICK);
+        let quick = self.shell.desktop.animations.spring_calm(Spring::QUICK);
         if layouts.alpha(now) > 0.0 {
             layouts.fade = layouts.fade.toward(0.0, quick, now);
             self.shell.snap_layouts_leaving = Some(layouts);

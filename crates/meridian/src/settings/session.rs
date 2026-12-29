@@ -478,10 +478,16 @@ fn window_border(borders: &meridian_config::groups::WindowBorders) -> Option<Win
 }
 
 fn read_motion(animations: &mut super::Animations, motion: &meridian_config::groups::Motion) {
+    use meridian_config::groups::MotionStyle as ConfigMotionStyle;
     *animations = super::Animations {
         enabled: motion.animations,
         speed: motion.speed,
         minimize: motion.minimize_effect,
+        style: match motion.style {
+            ConfigMotionStyle::DepthPeel => super::MotionStyle::DepthPeel,
+            ConfigMotionStyle::MagneticFan => super::MotionStyle::MagneticFan,
+            ConfigMotionStyle::StackLift => super::MotionStyle::StackLift,
+        },
         reduced: motion.reduced_motion,
     };
 }

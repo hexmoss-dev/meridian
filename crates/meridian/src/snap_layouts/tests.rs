@@ -23,6 +23,8 @@ fn every_part_of_every_layout_is_on_the_panel_and_apart() {
         parts.len(),
         LAYOUTS.iter().map(|layout| layout.len()).sum::<usize>()
     );
+    assert_eq!(parts.first().map(|part| part.group), Some(0));
+    assert_eq!(parts.last().map(|part| part.group), Some(LAYOUTS.len() - 1));
     for (index, part) in parts.iter().enumerate() {
         assert!(panel.contains_rect(part.area), "{:?}", part.tile);
         for other in &parts[index + 1..] {

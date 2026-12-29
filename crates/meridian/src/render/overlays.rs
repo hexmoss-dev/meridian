@@ -1,3 +1,5 @@
+use std::f64::consts::PI;
+
 use wayland_server::{Resource, protocol::wl_surface::WlSurface};
 
 use super::{
@@ -7,6 +9,7 @@ use super::{
     wallpaper, whole,
 };
 use crate::{
+    animation::MotionStyle,
     cursor::{self, Cursor},
     curtain::Curtain,
     geometry::{Logical, Point, Rectangle, Size},
@@ -16,7 +19,7 @@ use crate::{
     lock::Locked,
     outputs::Output,
     overview, performance,
-    scene::{Draw, Element, Id},
+    scene::{Draw, Element, Id, Rotation},
     sensors::rotation,
     shell::output_area,
     snap_layouts::{self, SnapLayouts},
@@ -95,83 +98,168 @@ impl Painter<'_> {
         ));
     }
 
-    fn switcher_thumbnails(&mut self, switcher: &Switcher, alpha: f32) {
-        let origin = self.place.origin.to_f64();
-        for thumbnail in &switcher.thumbnails {
-            let Some(texture) = &thumbnail.texture else {
-                continue;
-            };
-            if self
-                .blackout
-                .is_some_and(|out| out.contains(&thumbnail.window))
-            {
-                self.shape(RoundedRect::new(
-                    thumbnail.element,
-                    Rectangle::new(thumbnail.frame.loc - origin, thumbnail.frame.size),
-                    BLACK,
-                    Radii::default(),
-                    alpha,
-                ));
-                continue;
-            }
-            self.texture(thumbnail.element, thumbnail.frame, texture, alpha);
+    fn switcher_thumbnails(
+        &mut self,
+        switcher: &Switcher,
+        alpha: f32,
+        pivot: Point<f64, Logical>,
+        scale: f64,
+        offset_y: f64,
+        panel_rotating: bool,
+    ) {
+        let hl_pos = switcher.highlight_index.value(self.now);
+        let hl_vel = switcher.highlight_index.velocity(self.now);
+        for (index, thumbnail) in switcher.thumbnails.iter().enumerate() {
+            let sel_dist = (1.0 - (hl_pos - index as f64).abs()).clamp(0.0, 1.0);
+            self.switcher_thumbnail(
+                switcher,
+                thumbnail,
+                (pivot, scale, offset_y, alpha),
+                (sel_dist, hl_vel, panel_rotating),
+            );
         }
+    }
+
+    fn switcher_thumbnail(
+        &mut self,
+        switcher: &Switcher,
+        thumbnail: &switcher::Thumbnail,
+        (pivot, scale, offset_y, alpha): (Point<f64, Logical>, f64, f64, f32),
+        (sel_dist, hl_vel, panel_rotating): (f64, f64, bool),
+    ) {
+        let Some(texture) = &thumbnail.texture else {
+            return;
+        };
+        let mut frame = transform_rect(thumbnail.frame, pivot, scale, offset_y);
+        if !switcher.reduced && switcher.style == MotionStyle::StackLift {
+            frame.loc.y -= 5.0 * sel_dist * f64::from(alpha);
+        }
+        let thumb_start = self.elements.len();
+        if self
+            .blackout
+            .is_some_and(|out| out.contains(&thumbnail.window))
+        {
+            let origin = self.place.origin.to_f64();
+            self.shape(RoundedRect::new(
+                thumbnail.element,
+                Rectangle::new(frame.loc - origin, frame.size),
+                BLACK,
+                Radii::default(),
+                alpha,
+            ));
+        } else {
+            self.texture(thumbnail.element, frame, texture, alpha);
+        }
+        let card_rot =
+            if !switcher.reduced && !panel_rotating && switcher.style == MotionStyle::MagneticFan {
+                ((hl_vel * 0.45).clamp(-2.0, 2.0) * sel_dist).to_radians()
+            } else {
+                0.0
+            };
+        if card_rot.abs() > 1e-4 {
+            let center = frame.loc + frame.size.downscale(2.0).to_point();
+            let rot = Rotation::new(card_rot as f32, self.place.physical(center));
+            for element in &mut self.elements[thumb_start..] {
+                element.set_rotation(rot);
+            }
+        }
+    }
+
+    fn switcher_highlight(
+        &mut self,
+        switcher: &Switcher,
+        pivot: Point<f64, Logical>,
+        scale: f64,
+        offset_y: f64,
+        alpha: f32,
+        glass: bool,
+    ) {
+        if switcher.selected_slot().is_none() {
+            return;
+        }
+        let origin = self.place.origin.to_f64();
+        let card = CardGlass::for_look(self.look);
+        let mut slot = transform_rect(switcher.highlight.value(self.now), pivot, scale, offset_y);
+        if !switcher.reduced && switcher.style == MotionStyle::StackLift {
+            slot.loc.y -= 5.0 * f64::from(alpha);
+        }
+        let reach = Point::from((switcher::HIGHLIGHT * scale, switcher::HIGHLIGHT * scale));
+        let area = Rectangle::new(
+            slot.loc - origin - reach,
+            slot.size + reach.to_size().upscale(2.0),
+        );
+        let radii = Radii::all(self.rounded(switcher::HIGHLIGHT_RADIUS) * scale);
+        if glass {
+            self.shape(
+                RoundedRect::new(
+                    switcher.highlight_rim_id,
+                    area,
+                    card.inset_rim,
+                    radii,
+                    alpha,
+                )
+                .hollowed([1.0; 4]),
+            );
+        }
+        self.shape(RoundedRect::new(
+            switcher.highlight_id,
+            area,
+            card.selected,
+            radii,
+            alpha,
+        ));
     }
 
     pub(super) fn switcher(&mut self, output: &Output, switcher: Option<&Switcher>, glass: bool) {
         let Some(switcher) = switcher.filter(|switcher| &switcher.output == output) else {
             return;
         };
-        let alpha = switcher.alpha(self.now);
+        let progress = switcher.progress(self.now);
+        let alpha = progress.clamp(0.0, 1.0) as f32;
         if alpha <= 0.0 {
             return;
         }
-        let origin = self.place.origin.to_f64();
-        let card = CardGlass::for_look(self.look);
+        let (scale, offset_y, rotation) = switcher_motion(
+            switcher.style,
+            switcher.reduced,
+            progress,
+            switcher.closing(),
+        );
+        let pivot = switcher.panel.loc + switcher.panel.size.downscale(2.0).to_point();
+        let panel = transform_rect(switcher.panel, pivot, scale, offset_y);
+        let panel_rotating = rotation.abs() > 1e-4;
+        let start = self.elements.len();
         if let Some(title) = &switcher.title {
             let text = title.size.to_f64()
                 - Size::from((2.0 * overview::TITLE_PAD_X, 2.0 * overview::TITLE_PAD_Y));
-            let at = switcher::title_at(switcher.panel, text);
-            let ink = if glass { card.ink } else { title.ink };
-            self.text(&title.text, at, (1.0, 1.0), ink, alpha);
+            let at = switcher::title_at(panel, text);
+            let ink = if glass {
+                CardGlass::for_look(self.look).ink
+            } else {
+                title.ink
+            };
+            self.text(&title.text, at, (scale, scale), ink, alpha);
         }
-        self.switcher_thumbnails(switcher, alpha);
-        if switcher.selected_slot().is_some() {
-            let slot = switcher.highlight.value(self.now);
-            let reach = Point::from((switcher::HIGHLIGHT, switcher::HIGHLIGHT));
-            let area = Rectangle::new(
-                slot.loc - origin - reach,
-                slot.size + reach.to_size().upscale(2.0),
-            );
-            let radii = Radii::all(self.rounded(switcher::HIGHLIGHT_RADIUS));
-            let tint = card.selected;
-            if glass {
-                self.shape(
-                    RoundedRect::new(
-                        switcher.highlight_rim_id,
-                        area,
-                        card.inset_rim,
-                        radii,
-                        alpha,
-                    )
-                    .hollowed([1.0; 4]),
-                );
-            }
-            self.shape(RoundedRect::new(
-                switcher.highlight_id,
-                area,
-                tint,
-                radii,
-                alpha,
-            ));
-        }
-        self.card(
+        self.switcher_thumbnails(switcher, alpha, pivot, scale, offset_y, panel_rotating);
+        self.switcher_highlight(switcher, pivot, scale, offset_y, alpha, glass);
+        self.card_scaled(
             &switcher.card,
-            switcher.panel,
+            panel,
             switcher::PANEL_RADIUS,
+            scale,
             alpha,
             glass,
         );
+        if panel_rotating {
+            let rot = Rotation::new(
+                rotation as f32,
+                self.place
+                    .physical(panel.loc + panel.size.downscale(2.0).to_point()),
+            );
+            for element in &mut self.elements[start..] {
+                element.set_rotation(rot);
+            }
+        }
     }
 
     pub(super) fn card(
@@ -182,9 +270,21 @@ impl Painter<'_> {
         alpha: f32,
         glass: bool,
     ) {
-        let shadow_radius = self.look.rounded(radius) as i32;
-        let radius = self.rounded(radius);
-        self.card_shadow(&ids.shadow, frame, shadow_radius, alpha);
+        self.card_scaled(ids, frame, radius, 1.0, alpha, glass);
+    }
+
+    fn card_scaled(
+        &mut self,
+        ids: &CardIds,
+        frame: Rectangle<f64, Logical>,
+        resting_radius: f64,
+        scale: f64,
+        alpha: f32,
+        glass: bool,
+    ) {
+        let shadow_radius = self.look.rounded(resting_radius) as i32;
+        let radius = self.rounded(resting_radius) * scale;
+        self.card_shadow_scaled(&ids.shadow, frame, shadow_radius, scale, alpha);
         let area = Rectangle::new(frame.loc - self.place.origin.to_f64(), frame.size);
         let radii = Radii::all(radius);
         if glass {
@@ -202,12 +302,23 @@ impl Painter<'_> {
         radius: i32,
         alpha: f32,
     ) {
+        self.card_shadow_scaled(ids, frame, radius, 1.0, alpha);
+    }
+
+    fn card_shadow_scaled(
+        &mut self,
+        ids: &SliceIds,
+        frame: Rectangle<f64, Logical>,
+        radius: i32,
+        scale: f64,
+        alpha: f32,
+    ) {
         let pieces = self.assets.shadows.elements(
             self.renderer,
             ids,
             Cast::Card { radius },
             frame,
-            1.0,
+            scale,
             (self.place.origin, self.place.scale),
             alpha,
         );
@@ -237,30 +348,46 @@ impl Painter<'_> {
         let Some(layouts) = layouts.filter(|layouts| &layouts.output == output) else {
             return;
         };
-        let alpha = layouts.alpha(self.now);
+        let progress = layouts.progress(self.now);
+        let alpha = progress.clamp(0.0, 1.0) as f32;
         if alpha <= 0.0 {
             return;
         }
+        let (scale, offset_y) =
+            snap_layouts_motion(layouts.style, layouts.reduced, progress, layouts.closing());
+        let pivot = layouts.panel.loc + layouts.panel.size.downscale(2.0).to_point();
+        let panel = transform_rect(layouts.panel, pivot, scale, offset_y);
         let origin = self.place.origin.to_f64();
+        let center_group = layouts.layout_count.saturating_sub(1) as f64 * 0.5;
         let [r, g, b, _] = meridian_accent::rgba(self.look.accent);
         for (index, part) in layouts.parts.iter().enumerate() {
-            let color = if layouts.hovered == Some(index) {
+            let hovered = layouts.hovered == Some(index);
+            let color = if hovered {
                 [r, g, b, 1.0]
             } else {
                 snap_layouts::PART_COLOR
             };
+            let mut area = transform_rect(part.area, pivot, scale, offset_y);
+            if !layouts.reduced && layouts.style == MotionStyle::MagneticFan {
+                area.loc.x += (1.0 - progress) * (part.group as f64 - center_group) * -10.0;
+            }
+            if !layouts.reduced && layouts.style == MotionStyle::StackLift {
+                let hover_lift = part.hover_lift.value(self.now).max(0.0);
+                area.loc.y -= 2.5 * hover_lift * f64::from(alpha);
+            }
             self.shape(RoundedRect::new(
                 part.id,
-                Rectangle::new(part.area.loc - origin, part.area.size),
+                Rectangle::new(area.loc - origin, area.size),
                 color,
-                Radii::all(self.rounded(snap_layouts::PART_RADIUS)),
+                Radii::all(self.rounded(snap_layouts::PART_RADIUS) * scale),
                 alpha,
             ));
         }
-        self.card(
+        self.card_scaled(
             &layouts.card,
-            layouts.panel,
+            panel,
             snap_layouts::PANEL_RADIUS,
+            scale,
             alpha,
             glass,
         );
@@ -459,5 +586,66 @@ impl Painter<'_> {
             .to_physical_precise_round(place.scale)
             .to_f64();
         self.surface_tree(surface, origin, 1.0);
+    }
+}
+
+fn transform_rect(
+    rect: Rectangle<f64, Logical>,
+    pivot: Point<f64, Logical>,
+    scale: f64,
+    offset_y: f64,
+) -> Rectangle<f64, Logical> {
+    Rectangle::new(
+        Point::from((
+            pivot.x + (rect.loc.x - pivot.x) * scale,
+            pivot.y + (rect.loc.y - pivot.y) * scale + offset_y,
+        )),
+        Size::from((
+            (rect.size.w * scale).max(1.0),
+            (rect.size.h * scale).max(1.0),
+        )),
+    )
+}
+
+fn switcher_motion(
+    style: MotionStyle,
+    reduced: bool,
+    progress: f64,
+    closing: bool,
+) -> (f64, f64, f64) {
+    if reduced {
+        return (1.0, 0.0, 0.0);
+    }
+    let bell = (PI * progress.clamp(0.0, 1.0)).sin();
+    match style {
+        MotionStyle::DepthPeel => (0.94 + 0.06 * progress, 0.0, 0.0),
+        MotionStyle::MagneticFan => {
+            let tilt_dir = if closing { -1.0 } else { 1.0 };
+            (
+                0.92 + 0.08 * progress,
+                (1.0 - progress) * 14.0,
+                (1.2 * bell * tilt_dir).to_radians(),
+            )
+        }
+        MotionStyle::StackLift if closing => (0.96 + 0.04 * progress, (1.0 - progress) * 8.0, 0.0),
+        MotionStyle::StackLift => (0.95 + 0.05 * progress + 0.025 * bell, -12.0 * bell, 0.0),
+    }
+}
+
+fn snap_layouts_motion(
+    style: MotionStyle,
+    reduced: bool,
+    progress: f64,
+    closing: bool,
+) -> (f64, f64) {
+    if reduced {
+        return (1.0, 0.0);
+    }
+    let bell = (PI * progress.clamp(0.0, 1.0)).sin();
+    match style {
+        MotionStyle::DepthPeel => (0.95 + 0.05 * progress, 0.0),
+        MotionStyle::MagneticFan => (0.90 + 0.10 * progress, (1.0 - progress) * -10.0),
+        MotionStyle::StackLift if closing => (0.96 + 0.04 * progress, (1.0 - progress) * -8.0),
+        MotionStyle::StackLift => (1.0, (1.0 - progress) * -14.0 - 5.0 * bell),
     }
 }

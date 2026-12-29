@@ -1765,6 +1765,7 @@ fn unminimizing_behind_window_sidebar_fades_smoothly_from_solid_to_frosted() {
             speed: 0.25,
             minimize: MinimizeEffect::Scale,
             reduced: false,
+            ..Animations::default()
         };
     });
     let (_bg_client, bg) = session.open_window(
@@ -2071,6 +2072,7 @@ fn magic_lamp_glazed_snapshot_keeps_blurred_behind_window_sidebar_without_opaque
             speed: 0.2,
             minimize: MinimizeEffect::MagicLamp,
             reduced: false,
+            ..Animations::default()
         };
     });
     let (_red_c, red_w) = session.open_window(

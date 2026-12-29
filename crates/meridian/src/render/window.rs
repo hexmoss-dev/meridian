@@ -5,7 +5,7 @@ use super::{
     titlebar,
 };
 use crate::{
-    animation::Pose,
+    animation::{MotionStyle, Pose, scale_rect_around_center},
     geometry::{Logical, Physical, Point, Rectangle, Scale, Size},
     outputs::Output,
     scene,
@@ -13,6 +13,7 @@ use crate::{
     shell::output_area,
     titlebar::SYMBOL,
     window::{CORNER_RADIUS, Window},
+    workspaces::{ScratchpadPose, WorkspaceTravel, apply_scratchpad_pose},
     xdg::popups_of,
 };
 
@@ -23,7 +24,6 @@ pub(super) struct Framing {
     content: Rectangle<f64, Logical>,
     pub(super) real_content: Rectangle<i32, Logical>,
     surface_offset: Point<i32, Logical>,
-    corners: i32,
     live_corners: f64,
     pub(super) unstretched: bool,
 }
@@ -76,7 +76,6 @@ impl Framing {
             ),
             real_content: Rectangle::new(window.content_origin(), geometry.size),
             surface_offset: Point::default() - geometry.loc,
-            corners,
             live_corners,
             unstretched,
         }
@@ -88,35 +87,55 @@ impl Framing {
 }
 
 impl Painter<'_> {
+    pub(super) fn rotate_elements(&mut self, range: std::ops::Range<usize>, pose: Pose) {
+        if pose.rotation.abs() <= 1e-4 {
+            return;
+        }
+        let center = pose.frame.loc + pose.frame.size.downscale(2.0).to_point();
+        let rotation = scene::Rotation::new(pose.rotation as f32, self.place.physical(center));
+        for element in &mut self.elements[range] {
+            element.compose_rotation(rotation);
+        }
+    }
+
     pub(super) fn window_on_workspace(
         &mut self,
         window: &mut Window,
         dimmed: f32,
         output: &Output,
-        offset: f64,
-        opacity: f32,
+        travel: WorkspaceTravel,
+        scratchpad: Option<ScratchpadPose>,
+        (opacity, style, depth): (f32, MotionStyle, f64),
     ) {
         let mut pose = window.pose(self.now);
-        pose.frame.loc.x += offset;
+        pose.frame.loc.x += travel.offset;
         pose.alpha *= opacity;
+        if let Some(scratchpad) = scratchpad {
+            apply_scratchpad_pose(&mut pose, scratchpad);
+        }
+        apply_workspace_travel(&mut pose, travel, style, depth);
         let start = self.elements.len();
         let covers_before = self.covered_frames.len();
         self.window(window, pose, dimmed);
-        if offset == 0.0 {
+        if travel.offset == 0.0 && travel.travel_factor <= 1e-4 && travel.lift <= 1e-4 {
             return;
         }
         let area = output_area(output).to_f64();
-        let slid = Rectangle::new(area.loc + Point::from((offset, 0.0)), area.size);
+        let clip_rect = if style == MotionStyle::DepthPeel && !travel.incoming {
+            area
+        } else {
+            Rectangle::new(area.loc + Point::from((travel.offset, 0.0)), area.size)
+        };
         let mut idx = covers_before;
         while idx < self.covered_frames.len() {
-            if let Some(clipped) = self.covered_frames[idx].0.intersection(slid) {
+            if let Some(clipped) = self.covered_frames[idx].0.intersection(clip_rect) {
                 self.covered_frames[idx].0 = clipped;
                 idx += 1;
             } else {
                 self.covered_frames.swap_remove(idx);
             }
         }
-        let bounds = edges(self.place.physical_rect(slid));
+        let bounds = edges(self.place.physical_rect(clip_rect));
         for element in &mut self.elements[start..] {
             element.clip_to(bounds);
         }
@@ -129,7 +148,8 @@ impl Painter<'_> {
         surfaces_start: usize,
         in_place: bool,
     ) {
-        if framing.pose.alpha < 1.0 || self.rounded.is_some() {
+        if framing.pose.alpha < 1.0 || self.rounded.is_some() || framing.pose.rotation.abs() > 1e-4
+        {
             return;
         }
         let Some((cover_frame, cover_content)) = cover_region(window, framing, in_place) else {
@@ -171,8 +191,13 @@ impl Painter<'_> {
             alpha: pose.alpha * window.opacity,
             ..pose
         };
+        if pose.alpha <= 0.0 {
+            return;
+        }
+        let window_start = self.elements.len();
         if self.blackout.is_some_and(|out| out.contains(&window.id)) {
             self.blacked_out(window, pose);
+            self.rotate_elements(window_start..self.elements.len(), pose);
             return;
         }
         let bent = window.motion.and_then(|motion| motion.bent(self.now));
@@ -204,16 +229,18 @@ impl Painter<'_> {
         } else {
             Framing::new(window, pose, self.live_corner_scale)
         };
-        let covered = frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
+        let rotated = pose.rotation.abs() > 1e-4;
+        let covered =
+            !rotated && frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
         if dimmed > 0.0 {
             self.dim(window, &framing, dimmed);
         }
         let surfaces_start = self.elements.len();
-        let framed = window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none();
-        let in_place = self.surfaces(window, &framing, false, framed && !covered);
+        let rounded_frame = window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none();
+        let in_place = self.surfaces(window, &framing, false, rounded_frame && !covered);
         self.record_window_cover(window, &framing, surfaces_start, in_place);
         // One drawn as a card casts none, as cards do.
-        if framed {
+        if rounded_frame {
             // Keep the canvas floor behind this window's own border and shadow
             // so behind-window glass and gauges read the scene underneath, while
             // leaving `content_floor` right below the canvas' own elements so
@@ -238,6 +265,7 @@ impl Painter<'_> {
                 self.elements.push(floor);
             }
         }
+        self.rotate_elements(window_start..self.elements.len(), pose);
     }
 
     fn chrome_frame(&self, window: &Window, framing: &Framing) -> Rectangle<f64, Logical> {
@@ -373,7 +401,9 @@ impl Painter<'_> {
         } else {
             Framing::new(window, pose, self.live_corner_scale)
         };
-        let covered = frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
+        let rotated = pose.rotation.abs() > 1e-4;
+        let covered =
+            !rotated && frame_covered_by(pose.frame, framing.radius(), &self.covered_frames);
         if !covered && window.gets_shadow() && pose.round > 0.0 && self.rounded.is_none() {
             self.inner_rim(window, &framing);
         }
@@ -387,7 +417,7 @@ impl Painter<'_> {
             ),
             pose.frame,
         );
-        if pose.alpha >= 1.0 && self.rounded.is_none() {
+        if !rotated && pose.alpha >= 1.0 && self.rounded.is_none() {
             self.covered_frames.push((pose.frame, framing.radius()));
         }
         if !covered && window.gets_shadow() && pose.round > 0.0 {
@@ -408,7 +438,7 @@ impl Painter<'_> {
                 &window.ids.shadow[usize::from(active)],
                 Cast::Window {
                     active,
-                    radius: framing.corners,
+                    radius: framing.live_corners.round().max(0.0) as i32,
                 },
                 frame,
                 framing.decor,
@@ -930,5 +960,52 @@ pub(super) fn window_posing(place: Place, framing: &Framing) -> Posing {
         origin: real_origin.to_f64(),
         stretch,
         moved: (place.physical(framing.content.loc).to_i32_round() - real_origin).to_f64(),
+    }
+}
+
+pub(super) fn apply_workspace_travel(
+    pose: &mut Pose,
+    travel: WorkspaceTravel,
+    style: MotionStyle,
+    depth: f64,
+) {
+    if travel.reduced || (travel.travel_factor <= 1e-4 && travel.lift <= 1e-4) {
+        return;
+    }
+    match style {
+        MotionStyle::DepthPeel => {
+            if !travel.incoming {
+                let dist = travel.apart.abs().clamp(0.0, 1.0);
+                pose.frame = scale_rect_around_center(pose.frame, 1.0 - 0.10 * dist);
+                pose.alpha *= (1.0 - 0.40 * dist) as f32;
+                pose.frame.loc.x -= travel.offset * 0.28;
+            }
+        }
+        MotionStyle::MagneticFan => {
+            let speed = if travel.speed.is_finite() && travel.speed > 0.0 {
+                travel.speed.max(0.01)
+            } else {
+                1.0
+            };
+            let norm_vel = (travel.velocity / speed).clamp(-6.0, 6.0);
+            let dir = if travel.direction != 0.0 {
+                travel.direction
+            } else if norm_vel.abs() > 1e-4 {
+                norm_vel.signum()
+            } else {
+                0.0
+            };
+            let drive = (dir + 0.18 * norm_vel).clamp(-1.5, 1.5);
+            let bank_deg = (-2.6 * (drive / 1.45) * travel.travel_factor).clamp(-2.8, 2.8);
+            pose.rotation += bank_deg.to_radians();
+            pose.frame = scale_rect_around_center(pose.frame, 1.0 - 0.03 * travel.travel_factor);
+            pose.frame.loc.y -= (8.0 + 4.0 * depth) * travel.travel_factor;
+            pose.frame.loc.x += travel.apart * (28.0 * (depth - 0.5)) * travel.travel_factor;
+        }
+        MotionStyle::StackLift => {
+            let up = travel.lift.max(travel.travel_factor).clamp(0.0, 1.25);
+            pose.frame = scale_rect_around_center(pose.frame, 1.0 - 0.055 * up);
+            pose.frame.loc.y -= 11.0 * up;
+        }
     }
 }

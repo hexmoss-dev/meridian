@@ -136,7 +136,7 @@ impl State {
                     ..from
                 },
             ),
-            None => (Kind::Close, Pose { alpha: 0.0, ..from }),
+            None => (Kind::Fade, Pose { alpha: 0.0, ..from }),
         };
         let glass = pictured_glass(&icon.surface).map(|glass| {
             let drawn = scene::bbox(&icon.surface, origin);
