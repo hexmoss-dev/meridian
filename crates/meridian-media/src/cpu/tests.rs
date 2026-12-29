@@ -37,10 +37,11 @@ fn openh264_decode_planes_handles_resolution_change() {
 #[test]
 fn openh264_abi_and_soname_probe_validate_candidates() {
     assert!(!is_supported_openh264_version(1, 8));
-    assert!(!is_supported_openh264_version(2, 2));
-    assert!(is_supported_openh264_version(2, 3));
+    assert!(!is_supported_openh264_version(2, 3));
+    assert!(!is_supported_openh264_version(2, 5));
     assert!(is_supported_openh264_version(2, 6));
-    assert!(!is_supported_openh264_version(2, 7));
+    assert!(is_supported_openh264_version(2, 7));
+    assert!(!is_supported_openh264_version(2, 8));
     assert!(!is_supported_openh264_version(3, 0));
     assert_eq!(
         LIBRARIES,
@@ -63,31 +64,38 @@ fn openh264_validation_returns_typed_load_errors() {
         Err(Openh264LoadError::Library(_))
     ));
 
-    let unsupported = check_openh264_version(Openh264Version {
-        major: 2,
-        minor: 7,
-        revision: 0,
-        reserved: 0,
-    })
-    .unwrap_err();
-    assert!(matches!(
-        unsupported,
-        Openh264LoadError::UnsupportedVersion { major: 2, minor: 7 }
-    ));
-    assert_eq!(
-        unsupported.to_string(),
-        "unsupported OpenH264 ABI version 2.7"
-    );
-
-    assert!(
-        check_openh264_version(Openh264Version {
+    for minor in [5, 8] {
+        let unsupported = check_openh264_version(Openh264Version {
             major: 2,
-            minor: 6,
+            minor,
             revision: 0,
             reserved: 0,
         })
-        .is_ok()
-    );
+        .unwrap_err();
+        assert!(matches!(
+            unsupported,
+            Openh264LoadError::UnsupportedVersion {
+                major: 2,
+                minor: actual,
+            } if actual == minor
+        ));
+        assert_eq!(
+            unsupported.to_string(),
+            format!("unsupported OpenH264 ABI version 2.{minor}")
+        );
+    }
+
+    for minor in [6, 7] {
+        assert!(
+            check_openh264_version(Openh264Version {
+                major: 2,
+                minor,
+                revision: 0,
+                reserved: 0,
+            })
+            .is_ok()
+        );
+    }
 }
 
 #[test]

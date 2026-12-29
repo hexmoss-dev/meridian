@@ -55,9 +55,11 @@ struct Openh264Version {
 }
 
 fn is_supported_openh264_version(major: u32, minor: u32) -> bool {
-    // OpenH264 2.3..=2.6 (`libopenh264.so.7` and `libopenh264.so.8`) share the
-    // `SEncParamExt` and vtable ABI expected by `openh264-sys2`.
-    major == 2 && (3..=6).contains(&minor)
+    // OpenH264 2.6..=2.7 share the `SEncParamExt`, `SLayerBSInfo`, and vtable
+    // ABI expected by `openh264-sys2 0.9.10`. Earlier 2.x releases lack
+    // `SLayerBSInfo::rPsnr` (40 vs 56 bytes on 64-bit), while Meson-built
+    // 2.6.0 can still carry the `libopenh264.so.7` SONAME.
+    major == 2 && (6..=7).contains(&minor)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -111,7 +113,7 @@ fn load_api_from(candidates: &[&str]) -> Result<OpenH264API, CpuError> {
             continue;
         }
         // SAFETY: `validate_openh264_library` confirmed every required symbol
-        // and verified a compatible OpenH264 2.3..=2.6 ABI version on `name`.
+        // and verified a compatible OpenH264 2.6..=2.7 ABI version on `name`.
         match unsafe { OpenH264API::from_blob_path_unchecked(name) } {
             Ok(api) => return Ok(api),
             Err(error) => tried.push(format!("{name}: {error}")),

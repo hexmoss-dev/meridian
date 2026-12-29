@@ -122,7 +122,7 @@ meridian-words = { path = "crates/meridian-words" }
 meridian-vulkan = { path = "crates/meridian-vulkan", version = "0.10.0" }
 meridian-watchdog = { path = "crates/meridian-watchdog" }
 moxcms = "0.8"
-openh264 = { version = "0.9", default-features = false, features = ["libloading"] }
+openh264 = { version = "0.9.10", default-features = false, features = ["libloading"] }
 opus = "0.4"
 ordered-stream = "0.2"
 parley = { version = "0.13", features = ["complex-scripts"] }
