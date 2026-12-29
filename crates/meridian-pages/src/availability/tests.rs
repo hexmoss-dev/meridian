@@ -156,6 +156,9 @@ fn lists_name_gates_optional_and_modem_pages_consistently() {
     let none = Availability::none();
     assert!(none.lists_name("displays", false));
     assert!(none.lists_name("network", false));
+    assert!(none.lists_name("connectivity", false));
+    assert!(none.lists_name("connectivity/file-sharing", false));
+    assert!(!none.lists_name("connectivity/streaming", false));
     assert!(!none.lists_name("streaming", false));
     assert!(!none.lists_name("bluetooth", false));
     assert!(!none.lists_name("wifi", false));
@@ -163,6 +166,8 @@ fn lists_name_gates_optional_and_modem_pages_consistently() {
     assert!(none.lists_name("mobile-network", true));
 
     let all = Availability::all();
+    assert!(all.lists_name("connectivity", false));
+    assert!(all.lists_name("connectivity/streaming", false));
     assert!(all.lists_name("streaming", false));
     assert!(all.lists_name("bluetooth", false));
     assert!(all.lists_name("wifi", false));

@@ -7,10 +7,10 @@ use std::rc::Rc;
 
 use super::{Message, Page, Preload, Settings};
 use crate::{
-    about, appearance, autostart, behaviour, bluetooth, control_center, date_time, default_apps,
-    displays, dock, fonts, keyboard, mobile_network, mouse, multitasking, network, notifications,
-    panel, power, privacy, screen_time, search, shortcuts, sound, streaming, themes, users, wifi,
-    window_rules,
+    about, appearance, autostart, behaviour, bluetooth, connectivity, control_center, date_time,
+    default_apps, displays, dock, fonts, keyboard, mobile_network, mouse, multitasking, network,
+    notifications, panel, power, privacy, screen_time, search, shortcuts, sound, themes, users,
+    wifi, window_rules,
 };
 
 type Make = fn(&Sender<Message>) -> Box<dyn Page>;
@@ -255,10 +255,10 @@ pub(super) const SECTIONS: [(&str, &[Entry]); 5] = [
         tr_noop!("system"),
         &[
             preloaded_entry(
-                "streaming",
-                tr_noop!("streaming"),
+                "connectivity",
+                tr_noop!("connectivity"),
                 "network-transmit-symbolic",
-                streaming::page,
+                connectivity::page,
             ),
             entry(
                 "date-time",

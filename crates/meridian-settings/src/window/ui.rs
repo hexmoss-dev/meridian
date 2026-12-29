@@ -9,6 +9,7 @@ use std::{
 };
 
 use meridian_modem::Modem;
+use meridian_pages::Availability;
 use meridian_toolkit::{Display, surface::Output};
 
 use super::Message;
@@ -31,6 +32,7 @@ pub struct Ui {
     pub(super) height: Cell<f32>,
     pub(super) display: Option<Display>,
     pub(super) motor: bool,
+    pub(super) availability: Availability,
 }
 
 impl Default for Ui {
@@ -46,11 +48,16 @@ impl Default for Ui {
             height: Cell::new(0.0),
             display: None,
             motor: false,
+            availability: Availability::all(),
         }
     }
 }
 
 impl Ui {
+    pub fn availability(&self) -> Availability {
+        self.availability
+    }
+
     pub fn is_open(&self, id: &str) -> bool {
         self.open.as_deref() == Some(id)
     }
@@ -99,6 +106,11 @@ impl Ui {
     #[cfg(test)]
     pub(crate) fn set_sliding(&mut self, key: &'static str, value: Option<f64>) {
         self.sliding = value.map(|value| (key, value));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_availability(&mut self, availability: Availability) {
+        self.availability = availability;
     }
 }
 

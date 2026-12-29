@@ -1725,3 +1725,66 @@ folders-count =
         [one] { $count } folder
        *[other] { $count } folders
     }
+connectivity = Connectivity
+enable-connectivity = Enable Connectivity
+connectivity-description = Share files, clipboard, and screens with paired devices
+connectivity-addresses = Addresses
+connectivity-discovery = Discovery
+connectivity-discoverable = Discoverable on local network
+connectivity-refresh-discovery = Refresh nearby devices
+connectivity-paired-devices = Paired Devices
+connectivity-no-paired-devices = No paired devices yet
+connectivity-device-offline = Offline
+connectivity-pair = Pair
+connectivity-pair-by-address = Pair by Address
+connectivity-pair-by-address-2 = Pair by Address…
+connectivity-port = Port
+connectivity-request-code = Request Code
+connectivity-starting-pairing = Starting pairing…
+connectivity-enter-code-on-device = Enter this code on the other device to pair.
+connectivity-enter-code-on-peer = Enter this code on { $device } to pair.
+connectivity-enter-code-from-peer = Enter the 6-digit code shown on { $device }.
+connectivity-pair-address-prompt = Enter the device address and the 6-digit code shown there, or request a code.
+connectivity-waiting-peer-code = Waiting for { $device } to accept pairing. Enter the 6-digit code once it appears.
+connectivity-incoming-pair-request = { $device } wants to pair with this computer. Accept to show a 6-digit verification code.
+connectivity-accept = Accept
+connectivity-pairing-failed = Pairing failed. Check the code and try again.
+connectivity-service-not-running = Connectivity service is not running.
+connectivity-could-not-change-service = Could not update the Connectivity service.
+connectivity-could-not-update-device = Could not update paired device settings.
+connectivity-could-not-forget-device = Could not forget the paired device.
+connectivity-device-paired = Paired with { $device }
+connectivity-file-sharing = File Sharing
+connectivity-file-sharing-description = Send and receive files, folders, and links with paired devices
+connectivity-destination-folder = Destination Folder
+connectivity-reset-destination = Reset to default folder
+connectivity-accept-ask = Ask
+connectivity-accept-auto = Auto-Accept
+connectivity-clipboard-sync = Clipboard Sync
+connectivity-clipboard-locked = Paused while screen is locked
+connectivity-clipboard-per-device = Configure per paired device
+connectivity-clipboard-devices-count =
+    { $count ->
+        [one] Enabled for { $count } device
+       *[other] Enabled for { $count } devices
+    }
+connectivity-clipboard-last-synced = Last synced with { $device }
+connectivity-clipboard-text-only = Text Only
+connectivity-clipboard-text-only-subtitle = Skip images when syncing the clipboard
+connectivity-clipboard-max-size = Maximum Size
+connectivity-clipboard-direction = Clipboard Direction
+connectivity-direction-send = Send
+connectivity-direction-receive = Receive
+connectivity-direction-both = Both
+connectivity-size-mib = { $size } MiB
+connectivity-shelf = Shelf
+connectivity-shelf-description = Quickly drop, review, and grab shared files, folders, and links
+connectivity-shelf-auto-show = Auto-Show on Receive
+connectivity-shelf-auto-show-subtitle = Show incoming transfers unless busy or locked
+connectivity-shelf-top-hover = Top-Edge Hover
+connectivity-shelf-top-hover-subtitle = Reveal the shelf when resting the pointer at the top center
+connectivity-shelf-dwell = Hover Delay
+connectivity-shelf-dwell-subtitle = Milliseconds before the shelf reveals on top-edge hover
+connectivity-allow-streaming = Allow Streaming to This Computer
+connectivity-allow-streaming-subtitle = Still asks for your account password at each connection
+connectivity-forget-device = Forget Device

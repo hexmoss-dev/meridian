@@ -1783,3 +1783,68 @@ folders-count =
         [many] { $count } тек
        *[other] { $count } тек
     }
+connectivity = З'єднання
+enable-connectivity = Увімкнути з'єднання
+connectivity-description = Діліться файлами, буфером обміну та екраном зі сполученими пристроями
+connectivity-addresses = Адреси
+connectivity-discovery = Виявлення
+connectivity-discoverable = Видимий у локальній мережі
+connectivity-refresh-discovery = Оновити список пристроїв поблизу
+connectivity-paired-devices = Сполучені пристрої
+connectivity-no-paired-devices = Сполучених пристроїв ще немає
+connectivity-device-offline = Не в мережі
+connectivity-pair = Сполучити
+connectivity-pair-by-address = Сполучити за адресою
+connectivity-pair-by-address-2 = Сполучити за адресою…
+connectivity-port = Порт
+connectivity-request-code = Запитати код
+connectivity-starting-pairing = Підготовка сполучення…
+connectivity-enter-code-on-device = Введіть цей код на іншому пристрої для сполучення.
+connectivity-enter-code-on-peer = Введіть цей код на { $device } для сполучення.
+connectivity-enter-code-from-peer = Введіть 6-значний код, показаний на { $device }.
+connectivity-pair-address-prompt = Введіть адресу пристрою і показаний там 6-значний код або запитайте код.
+connectivity-waiting-peer-code = Очікування підтвердження від { $device }. Введіть 6-значний код, щойно він з'явиться.
+connectivity-incoming-pair-request = { $device } хоче сполучитися з цим комп'ютером. Прийміть, щоб показати 6-значний код перевірки.
+connectivity-accept = Прийняти
+connectivity-pairing-failed = Не вдалося виконати сполучення. Перевірте код і спробуйте ще раз.
+connectivity-service-not-running = Служба з'єднання не запущена.
+connectivity-could-not-change-service = Не вдалося змінити стан служби з'єднання.
+connectivity-could-not-update-device = Не вдалося оновити параметри сполученого пристрою.
+connectivity-could-not-forget-device = Не вдалося забути сполучений пристрій.
+connectivity-device-paired = Сполучено з { $device }
+connectivity-file-sharing = Обмін файлами
+connectivity-file-sharing-description = Надсилайте й отримуйте файли, теки та посилання між сполученими пристроями
+connectivity-destination-folder = Тека призначення
+connectivity-reset-destination = Скинути до типової теки
+connectivity-accept-ask = Запитувати
+connectivity-accept-auto = Приймати автоматично
+connectivity-clipboard-sync = Синхронізація буфера обміну
+connectivity-clipboard-locked = Призупинено, доки екран заблоковано
+connectivity-clipboard-per-device = Налаштовується для кожного пристрою
+connectivity-clipboard-devices-count =
+    { $count ->
+        [one] Увімкнено для { $count } пристрою
+        [few] Увімкнено для { $count } пристроїв
+        [many] Увімкнено для { $count } пристроїв
+       *[other] Увімкнено для { $count } пристроїв
+    }
+connectivity-clipboard-last-synced = Остання синхронізація: { $device }
+connectivity-clipboard-text-only = Лише текст
+connectivity-clipboard-text-only-subtitle = Пропускати зображення під час синхронізації буфера обміну
+connectivity-clipboard-max-size = Максимальний розмір
+connectivity-clipboard-direction = Напрямок синхронізації
+connectivity-direction-send = Надсилання
+connectivity-direction-receive = Отримання
+connectivity-direction-both = Обидва напрямки
+connectivity-size-mib = { $size } МіБ
+connectivity-shelf = Полиця
+connectivity-shelf-description = Швидко перетягуйте, переглядайте й забирайте спільні файли, теки та посилання
+connectivity-shelf-auto-show = Показувати під час отримання
+connectivity-shelf-auto-show-subtitle = Показувати вхідні передачі, якщо екран не зайнятий і не заблокований
+connectivity-shelf-top-hover = Наведення на верхній край
+connectivity-shelf-top-hover-subtitle = Відкривати полицю під час утримання вказівника біля верхнього центру екрана
+connectivity-shelf-dwell = Затримка наведення
+connectivity-shelf-dwell-subtitle = Мілісекунд до відкриття полиці під час наведення на верхній край
+connectivity-allow-streaming = Дозволити трансляцію цього комп'ютера
+connectivity-allow-streaming-subtitle = Усе одно запитує пароль облікового запису під час кожного підключення
+connectivity-forget-device = Забути пристрій

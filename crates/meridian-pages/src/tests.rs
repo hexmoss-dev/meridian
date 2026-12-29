@@ -1,4 +1,4 @@
-use super::{PAGES, Target, page, resolve};
+use super::{Availability, Needs, PAGES, Target, page, resolve};
 
 fn pages(text: &str) -> Vec<&'static str> {
     PAGES
@@ -161,6 +161,14 @@ fn every_subpage_id_is_unique_and_every_row_subpage_exists() {
 #[test]
 fn resolve_maps_legacy_aliases_and_subpage_paths() {
     assert_eq!(
+        resolve("streaming"),
+        Some(Target {
+            page: "connectivity",
+            subpage: Some("streaming"),
+            row: None,
+        })
+    );
+    assert_eq!(
         resolve("passwords"),
         Some(Target {
             page: "privacy",
@@ -169,18 +177,26 @@ fn resolve_maps_legacy_aliases_and_subpage_paths() {
         })
     );
     assert_eq!(
-        resolve("appearance/glass"),
+        resolve("connectivity"),
         Some(Target {
-            page: "appearance",
-            subpage: Some("glass"),
+            page: "connectivity",
+            subpage: None,
             row: None,
         })
     );
     assert_eq!(
-        resolve("power/screen-sleep"),
+        resolve("connectivity/file-sharing"),
         Some(Target {
-            page: "power",
-            subpage: Some("screen-sleep"),
+            page: "connectivity",
+            subpage: Some("file-sharing"),
+            row: None,
+        })
+    );
+    assert_eq!(
+        resolve("appearance/glass"),
+        Some(Target {
+            page: "appearance",
+            subpage: Some("glass"),
             row: None,
         })
     );
@@ -224,6 +240,36 @@ fn subpage_rows_carry_their_subpage_id_for_search_deep_linking() {
         ("dock", "landscape", Some("layout"), "edge-landscape"),
         ("dock", "folders", Some("folders"), "folders"),
         ("dock", "icon size", None, "icon-size"),
+        (
+            "connectivity",
+            "destination folder",
+            Some("file-sharing"),
+            "file-sharing-destination",
+        ),
+        (
+            "connectivity",
+            "clipboard sync",
+            Some("clipboard"),
+            "clipboard-sync",
+        ),
+        (
+            "connectivity",
+            "top-edge hover",
+            Some("shelf"),
+            "shelf-on-hover",
+        ),
+        (
+            "connectivity",
+            "hover delay",
+            Some("shelf"),
+            "shelf-dwell-ms",
+        ),
+        (
+            "connectivity",
+            "ask here each time",
+            Some("streaming"),
+            "confirm-connections",
+        ),
     ];
     for (page_name, query, expected_subpage, expected_key) in cases {
         let found = page(page_name)
@@ -238,4 +284,55 @@ fn subpage_rows_carry_their_subpage_id_for_search_deep_linking() {
             "query {query:?} on {page_name} key {expected_key}"
         );
     }
+}
+
+#[test]
+fn streaming_availability_gates_only_the_streaming_subpage_under_connectivity() {
+    let connectivity = page("connectivity").expect("connectivity page");
+    assert_eq!(connectivity.needs(), Needs::Nothing);
+    assert_eq!(connectivity.subpage_needs("streaming"), Needs::Streaming);
+    assert_eq!(connectivity.subpage_needs("file-sharing"), Needs::Nothing);
+
+    let none = Availability::none();
+    assert!(connectivity.matches_with("connectivity", none, false));
+    assert!(connectivity.matches_with("file sharing", none, false));
+    assert!(connectivity.matches_with("clipboard", none, false));
+    assert!(connectivity.matches_with("shelf", none, false));
+    assert!(
+        !connectivity.matches_with("streaming", none, false),
+        "streaming query must not match Connectivity when meridian-stream is absent"
+    );
+    assert!(
+        !connectivity.matches_with("ask here each time", none, false),
+        "streaming rows must not match when meridian-stream is absent"
+    );
+    assert_eq!(
+        connectivity
+            .rows_found_with("ask here", none, false)
+            .count(),
+        0
+    );
+    assert_eq!(
+        connectivity
+            .subpages_found_with("streaming", none, false)
+            .count(),
+        0
+    );
+
+    let all = Availability::all();
+    assert!(connectivity.matches_with("streaming", all, false));
+    assert_eq!(
+        connectivity
+            .subpages_found_with("streaming", all, false)
+            .map(|sub| sub.id)
+            .collect::<Vec<_>>(),
+        ["streaming"]
+    );
+    assert_eq!(
+        connectivity
+            .rows_found_with("ask here", all, false)
+            .map(|row| (row.subpage, row.key))
+            .collect::<Vec<_>>(),
+        [(Some("streaming"), "confirm-connections")]
+    );
 }

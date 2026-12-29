@@ -243,13 +243,20 @@ fn settings_search_hides_streaming_matches_when_stream_package_is_absent() {
         .map(|page| page.name)
         .collect();
     assert!(
-        !absent_streaming.contains(&"streaming"),
-        "streaming query must not match when meridian-stream is absent: {absent_streaming:?}"
+        !absent_streaming.contains(&"connectivity"),
+        "streaming query must not surface Connectivity when meridian-stream is absent: {absent_streaming:?}"
     );
+
+    let absent_connectivity: Vec<&str> =
+        matching_settings_pages("connectivity", without_stream, false)
+            .into_iter()
+            .map(|page| page.name)
+            .collect();
+    assert!(absent_connectivity.contains(&"connectivity"));
 
     let present_streaming: Vec<&str> = matching_settings_pages("streaming", with_stream, false)
         .into_iter()
         .map(|page| page.name)
         .collect();
-    assert!(present_streaming.contains(&"streaming"));
+    assert!(present_streaming.contains(&"connectivity"));
 }

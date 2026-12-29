@@ -23,6 +23,12 @@ impl SubpageView {
             content: content.into(),
         }
     }
+
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        let subtitle = subtitle.into();
+        self.subtitle = (!subtitle.is_empty()).then_some(subtitle);
+        self
+    }
 }
 
 /// Strictly bounded 2-level subpage stack for the active Settings page.
