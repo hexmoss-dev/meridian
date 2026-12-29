@@ -13,7 +13,7 @@ use super::{
     GlassPane, Painting, Spot,
     layer::{self, Layers, Look},
     model::{Model, PICTURES_KEPT_FOR, Resources},
-    node::{cast, look, pane, picture, rectangle},
+    node::{cast, look, pane, picture, rectangle, rim},
     path::{masked_by, outlined},
     premultiplied,
     reach::Reach,
@@ -63,6 +63,7 @@ pub(super) fn built(
         in_tiles: false,
         glass_coverage: GlassCoverage::default(),
         group_opacity: 1.0,
+        own_underlay: 0,
     };
     let whole = Placing {
         offset: (0.0, 0.0),
@@ -146,6 +147,7 @@ pub(super) struct Building<'a, 'b> {
     pub(super) in_tiles: bool,
     pub(super) glass_coverage: GlassCoverage,
     pub(super) group_opacity: f32,
+    pub(super) own_underlay: usize,
 }
 
 impl Building<'_, '_> {
@@ -157,6 +159,8 @@ impl Building<'_, '_> {
         let ids = node.attached.ids;
         let (spot, painting) = (self.spot, self.painting);
         let data = canvas.shown(id, &node.data, painting.now);
+        let before = drawn.len();
+        let mut underlay = false;
         match &*data {
             NodeData::Group(group) if group.sticky.is_some() => {
                 let shown_bounds = self.bounds;
@@ -192,21 +196,13 @@ impl Building<'_, '_> {
             }
             NodeData::Shadow(shadow) => {
                 drawn.extend(cast(ids[0], shadow, placing, spot, painting));
+                underlay = !shadow.inset;
             }
-            NodeData::Glass(glass) => {
-                if let Some(pane) = pane(ids[0], glass, placing, spot) {
-                    if pane.contrast.is_adaptive()
-                        && pane.frost > 0
-                        && pane.placed.opacity * self.group_opacity > 0.0
-                        && let Some(clipped) =
-                            pane.placed.rect.to_i32_up().intersection(self.bounds)
-                    {
-                        self.glass_coverage.push_adaptive_glass(clipped);
-                    }
-                    drawn.push(marker(pane.id, pane.placed.rect.loc.to_i32_round()));
-                    self.glass.push(pane);
-                }
+            NodeData::Rim(spec) => {
+                drawn.extend(rim(ids[0], spec, placing, spot, painting));
+                underlay = spec.outer;
             }
+            NodeData::Glass(glass) => self.glass_node(ids[0], glass, placing, drawn),
             NodeData::Text(text) => self.text(id, &node.attached.runs, text, placing, drawn),
             NodeData::Path(path) => self.path(id, ids[0], path, placing, drawn),
             NodeData::Icon(icon) => drawn.extend(self.icon(ids[0], icon, placing)),
@@ -229,6 +225,34 @@ impl Building<'_, '_> {
                 drawn.extend(element);
             }
         }
+        if underlay {
+            self.own_underlay += drawn.len() - before;
+        } else {
+            self.own_underlay = 0;
+        }
+    }
+
+    fn glass_node(
+        &mut self,
+        id: Id,
+        glass: &meridian_canvas::Glass,
+        placing: Placing,
+        drawn: &mut Vec<OutputElement>,
+    ) {
+        let skip_below = std::mem::take(&mut self.own_underlay);
+        let Some(mut pane) = pane(id, glass, placing, self.spot) else {
+            return;
+        };
+        pane.skip_below = skip_below;
+        if pane.contrast.is_adaptive()
+            && pane.frost > 0
+            && pane.placed.opacity * self.group_opacity > 0.0
+            && let Some(clipped) = pane.placed.rect.to_i32_up().intersection(self.bounds)
+        {
+            self.glass_coverage.push_adaptive_glass(clipped);
+        }
+        drawn.push(marker(pane.id, pane.placed.rect.loc.to_i32_round()));
+        self.glass.push(pane);
     }
 
     fn icon(&self, id: Id, icon: &Icon, placing: Placing) -> Option<OutputElement> {
@@ -417,6 +441,7 @@ impl Building<'_, '_> {
         let clips = self.clips.len();
         self.clips.extend(clip);
         let spinning = std::mem::take(&mut self.spinning);
+        let saved_underlay = std::mem::replace(&mut self.own_underlay, 0);
         let shown_bounds = self.bounds;
         // With nothing of it to draw, the sticky groups in it are drawn all
         // the same: they show in the bounds of the clip they keep in sight
@@ -428,6 +453,7 @@ impl Building<'_, '_> {
             }
         }
         self.bounds = shown_bounds;
+        self.own_underlay = saved_underlay;
         self.clips.truncate(clips);
         let still = !self.spinning;
         self.spinning |= spinning;
@@ -672,6 +698,7 @@ impl Building<'_, '_> {
                 0
             };
             prev_pane = next_pane;
+            let inner_len = inner.len();
             inner.reverse();
             let run_look = if Some(run) == casting {
                 look.clone()
@@ -688,15 +715,26 @@ impl Building<'_, '_> {
                 });
                 (origin, tagged)
             });
-            drawn.extend(self.picture(
+            let pictured_run = self.picture(
                 (composite.id, run_key),
                 inner,
                 &run_look,
                 run_tiled.as_ref(),
                 composite.bounds,
                 composite.moved,
-            ));
+            );
+            let pictured_len = pictured_run.len();
+            drawn.extend(pictured_run);
             if let Some(mut pane) = pane {
+                if let Some(glass_pane) = self.glass.iter_mut().find(|g| g.id == pane.id)
+                    && glass_pane.skip_below > 0
+                {
+                    glass_pane.skip_below = if inner_len == glass_pane.skip_below {
+                        pictured_len
+                    } else {
+                        0
+                    };
+                }
                 pane.alpha *= composite.opacity;
                 if let Some(resize) = composite.moved.0 {
                     pane.geometry = resize.physical(pane.geometry);

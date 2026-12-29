@@ -290,14 +290,24 @@ fn assert_frosted_plate(
     assert_eq!(glass.at_edge, [true; 4]);
     let bg = driver
         .drawn_background_of_key(key)
-        .expect("frosted shell card paints fill and 1 px rim");
+        .expect("frosted shell card paints fill");
     assert_eq!(
         bg.color,
         style.glass(meridian_toolkit::style::Tier::Card).fill
     );
-    let border = bg.border.expect("frosted card draws 1 px hairline rim");
-    assert_eq!(border.width, 1.0);
-    assert_eq!(border.color, style.overlay.rim);
+    assert!(
+        bg.border.is_none(),
+        "frosted card uses double-hairline SurfaceRim without plain border"
+    );
+    let expected_rim = style.floating_rim();
+    let (outer, inner) = driver.drawn_rims_of_key(key);
+    let outer = outer.expect("frosted card draws outer dark hairline rim");
+    assert!(outer.outer);
+    assert_eq!(outer.color, expected_rim.outer_color());
+    let inner = inner.expect("frosted card draws inner specular gradient rim");
+    assert!(!inner.outer);
+    assert_eq!(inner.color, expected_rim.inner_top());
+    assert_eq!(inner.bottom, Some(expected_rim.inner_bottom()));
 }
 
 #[test]

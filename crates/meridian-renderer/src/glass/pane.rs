@@ -399,6 +399,9 @@ pub struct Pane {
     /// an opaque display target: placed opaque directly under `inside` so
     /// elements behind the fading glass are culled instead of redrawn.
     pub behind: Option<(Id, Texture, Rc<History>)>,
+    /// Optional premultiplied surface tint blended over the glass inside the
+    /// same anti-aliased mask.
+    pub tint: [f32; 4],
 }
 
 impl Pane {
@@ -448,6 +451,7 @@ impl Pane {
             clip_origin,
             clip_size,
             clip_radii,
+            surface_tint: self.tint,
             ..pane_params_in(
                 self.area.size.to_f64(),
                 (origin.x, origin.y),
@@ -691,7 +695,58 @@ pub fn pane_params_in(
         clip_origin: [0.0; 2],
         clip_size: [0.0; 2],
         clip_radii: [0.0; 4],
+        surface_tint: [0.0; 4],
     }
+}
+
+fn eligible_for_glass_tint(
+    fill: &OutputElement,
+    shape: &Placed,
+    clip: Option<Rectangle<i32, Physical>>,
+) -> bool {
+    shape.opacity >= 1.0
+        && shape.fade <= 0.0
+        && fill.alpha >= 1.0
+        && fill.clip == clip
+        && fill.hole.is_none()
+        && shape.radii.iter().all(|&radius| radius >= 0.0)
+}
+
+fn rect_matches_within(a: Rectangle<f64, Physical>, b: Rectangle<f64, Physical>, tol: f64) -> bool {
+    (a.loc.x - b.loc.x).abs() <= tol
+        && (a.loc.y - b.loc.y).abs() <= tol
+        && ((a.loc.x + a.size.w) - (b.loc.x + b.size.w)).abs() <= tol
+        && ((a.loc.y + a.size.h) - (b.loc.y + b.size.h)).abs() <= tol
+}
+
+/// Returns the premultiplied fill color when `fill` is a uniform translucent
+/// fill matching `shape` and `clip` on an opaque non-fading glass pane, so
+/// the glass shader can blend the tint under one anti-aliased mask.
+#[must_use]
+pub fn match_glass_tint(
+    fill: &OutputElement,
+    shape: &Placed,
+    clip: Option<Rectangle<i32, Physical>>,
+) -> Option<[f32; 4]> {
+    if !eligible_for_glass_tint(fill, shape, clip) {
+        return None;
+    }
+    let (color, fill_radii) = match &fill.draw {
+        Draw::Solid(color) => (*color, [0.0; 4]),
+        draw => crate::rounded::uniform_rounded_fill_with_radii(draw)?,
+    };
+    let tol = 0.55;
+    if color[3] <= 0.0
+        || color[3] >= 1.0
+        || !rect_matches_within(fill.geometry.to_f64(), shape.rect, tol)
+    {
+        return None;
+    }
+    let same_radii = fill_radii
+        .into_iter()
+        .zip(shape.radii)
+        .all(|(a, b)| (f64::from(a) - b).abs() <= tol);
+    same_radii.then_some(color)
 }
 
 #[cfg(test)]

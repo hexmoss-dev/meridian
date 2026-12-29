@@ -289,6 +289,7 @@ impl Drawing<'_> {
             sticky_top,
             &mut children,
         );
+        self.surface_inner_rim(node, whole, &mut children);
         self.focus_ring(node, whole, drawn, &mut children);
         self.attention(node, whole, drawn, &mut children);
         let band = self.band(node);

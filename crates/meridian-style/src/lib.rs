@@ -35,7 +35,7 @@ pub use glass::{
 #[cfg(feature = "settings")]
 pub use settings::{Rendering, Session, choices};
 use shadows::shadow;
-pub use shadows::{Shadow, ShadowLayer, Shadows, WindowRim, WindowShadow};
+pub use shadows::{Shadow, ShadowLayer, Shadows, SurfaceRim, WindowRim, WindowShadow};
 
 pub type Color = [f32; 4];
 
@@ -795,6 +795,13 @@ impl Style {
     /// What selected text is drawn over.
     pub fn selection(&self) -> Color {
         alpha(self.accent.color, 0.3)
+    }
+
+    /// Double-hairline rim around floating cards and menus in this style's
+    /// scheme.
+    #[must_use]
+    pub const fn floating_rim(&self) -> SurfaceRim {
+        SurfaceRim::floating(matches!(self.scheme, Scheme::Dark))
     }
 
     /// The ring inside the edge of the view with the keyboard's focus: its

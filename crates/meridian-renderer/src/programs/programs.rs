@@ -1,4 +1,4 @@
-// Compiled from src/shaders by tests/programs.rs, fingerprint 90386da6f3ed0218.
+// Compiled from src/shaders by tests/programs.rs, fingerprint 6cf832de8e9330c2.
 
 include!("scene.rs");
 include!("text.rs");

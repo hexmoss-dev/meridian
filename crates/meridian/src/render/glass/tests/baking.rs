@@ -18,6 +18,7 @@ fn loupe_glass_scene(
         Found {
             index: 0,
             behind: 2,
+            skip_below: 0,
             behind_end: None,
             behind_window: false,
             glass: pane_glass(),
@@ -41,6 +42,7 @@ fn loupe_glass_scene(
         Found {
             index: 1,
             behind: 2,
+            skip_below: 0,
             behind_end: None,
             behind_window: false,
             glass: pane_glass(),
@@ -220,6 +222,7 @@ fn build_pane_emits_single_texture_glass_and_tracks_blur_in_bake_key() {
             window_clip,
             1.0,
             None,
+            [0.0; 4],
         )
         .elements_for(&Target::SDR);
         matches!(
@@ -250,6 +253,7 @@ fn build_pane_emits_single_texture_glass_and_tracks_blur_in_bake_key() {
             window_clip,
             &Target::SDR,
             false,
+            [0.0; 4],
         )
     };
     assert_ne!(
@@ -303,6 +307,7 @@ fn render_full_blur_pill_rgba(
         clip: None,
         normalize_alpha: true,
         behind: None,
+        tint: [0.0; 4],
     }
     .elements_for(&Target::SDR);
     full_scene.push(OutputElement::new(
@@ -467,6 +472,7 @@ fn hdr_solid_below_bypasses_srgb_solid_backdrop_fast_path() {
     let found = vec![Found {
         index: 0,
         behind: 1,
+        skip_below: 0,
         behind_end: None,
         behind_window: false,
         glass: Glass {

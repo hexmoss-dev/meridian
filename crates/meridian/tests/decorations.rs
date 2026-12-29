@@ -1073,3 +1073,288 @@ fn glass_sidebar_canvas_corner_matches_single_surface_corner() {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+struct FloatingCardSpec {
+    rect: meridian_canvas::Rect,
+    radius: f32,
+    fill: [f32; 4],
+    glass: bool,
+    rim: meridian_style::SurfaceRim,
+    shadow: Option<meridian_style::Shadow>,
+}
+
+fn floating_card_edits(
+    surface_size: (u32, u32),
+    spec: FloatingCardSpec,
+) -> Vec<meridian_canvas::Edit> {
+    use std::num::NonZeroU32;
+
+    use meridian_canvas::{
+        Contrast, Edit, Glass, Group, NodeData, NodeId, Point, Rectangle, Rim, Shadow,
+    };
+
+    let id = |n: u32| NodeId(NonZeroU32::new(n).expect("non-zero"));
+    let radii = [spec.radius; 4];
+    let mut edits = vec![
+        Edit::Size {
+            width: surface_size.0,
+            height: surface_size.1,
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+    ];
+    let mut children = Vec::new();
+    let mut push = |node: NodeData| {
+        let nid = id(u32::try_from(children.len() + 2).expect("small id"));
+        edits.push(Edit::Node { id: nid, node });
+        children.push(nid);
+    };
+    if let Some(shadow) = spec.shadow {
+        push(NodeData::Shadow(Shadow {
+            rect: spec.rect,
+            radii,
+            offset: Point {
+                x: shadow.x,
+                y: shadow.y,
+            },
+            blur: shadow.blur,
+            spread: shadow.spread,
+            color: shadow.color,
+            inset: false,
+        }));
+    }
+    push(NodeData::Rim(Rim {
+        rect: spec.rect,
+        radii,
+        color: spec.rim.outer_color(),
+        bottom: None,
+        outer: true,
+    }));
+    if spec.glass {
+        push(NodeData::Glass(Glass {
+            rect: spec.rect,
+            radii,
+            opacity: 1.0,
+            contrast: Contrast::None,
+            frost: 3,
+            fade: 0.0,
+            at_edge: [true; 4],
+            behind_window: false,
+        }));
+    }
+    push(NodeData::Rectangle(Rectangle {
+        rect: spec.rect,
+        radii,
+        color: spec.fill,
+        bottom: None,
+        border: None,
+    }));
+    push(NodeData::Rim(Rim {
+        rect: spec.rect,
+        radii,
+        color: spec.rim.inner_top(),
+        bottom: Some(spec.rim.inner_bottom()),
+        outer: false,
+    }));
+    edits.push(Edit::Children {
+        group: id(1),
+        children,
+    });
+    edits.push(Edit::Root(Some(id(1))));
+    edits
+}
+
+fn assert_double_hairline_edges(shot: &Image, origin_x: i32, scale: i32, dark: bool, label: &str) {
+    let mid_x = (origin_x + 90) * scale;
+    let top_y = 30 * scale;
+    let bot_y = (30 + 140) * scale - 1;
+    let wp = shot.pixel(10 * scale, 10 * scale);
+    let outside_1px = shot.pixel(mid_x, top_y - 1);
+    let top_inner = shot.pixel(mid_x, top_y);
+    let bot_inner = shot.pixel(mid_x, bot_y);
+    let center = shot.pixel(mid_x, (30 + 70) * scale);
+    let luma = |px: [u8; 3]| i32::from(px[0]) + i32::from(px[1]) + i32::from(px[2]);
+    assert!(
+        luma(outside_1px) < luma(wp) - 18,
+        "scale={scale} dark={dark} {label}: outer hairline at -1 physical px must darken over wallpaper ({outside_1px:?} vs {wp:?})"
+    );
+    assert!(
+        luma(top_inner) > luma(bot_inner) + 6 && luma(bot_inner) > luma(center) + 6,
+        "scale={scale} dark={dark} {label}: inner rim must form top > bottom > interior highlight (top={top_inner:?}, bot={bot_inner:?}, center={center:?})"
+    );
+}
+
+fn check_floating_card_double_hairline(scale: i32, dark: bool) {
+    use meridian_canvas::Rect;
+    use meridian_style::{Choices, Scheme, Style, Tier};
+    use support::canvas::Painted;
+
+    let wallpaper = if dark {
+        [0.82, 0.84, 0.88, 1.0]
+    } else {
+        [0.84, 0.87, 0.92, 1.0]
+    };
+    let session = Session::configured(|config| {
+        config.output_size = Some(meridian::geometry::Size::from((520 * scale, 240 * scale)));
+        config.desktop.glass = true;
+        config.desktop.look.dark = dark;
+        config.desktop.look.wallpaper.primary = wallpaper;
+    });
+    if scale > 1 {
+        let ask = Ask {
+            scale: Some(f64::from(scale)),
+            ..Ask::default()
+        };
+        displays::configure(session.connect(), "HEADLESS-1", &ask, false);
+    }
+
+    let style = Style::new(Choices {
+        scheme: if dark { Scheme::Dark } else { Scheme::Light },
+        glass: true,
+        glass_clarity: 1.0,
+        shadows: true,
+        ..Choices::default()
+    });
+    let rim = style.floating_rim();
+    let glass_fill = style.glass(Tier::Menu).fill;
+    let inv = 1.0 - glass_fill[3];
+    let matched_opaque = [
+        glass_fill[0] * glass_fill[3] + wallpaper[0] * inv,
+        glass_fill[1] * glass_fill[3] + wallpaper[1] * inv,
+        glass_fill[2] * glass_fill[3] + wallpaper[2] * inv,
+        1.0,
+    ];
+    let card_shadow = Some(style.shadows.card);
+
+    let mut opaque_layer = Painted::at_top_left(session.connect(), (240, 220));
+    opaque_layer.edit(&floating_card_edits(
+        (240, 220),
+        FloatingCardSpec {
+            rect: Rect {
+                x: 30.0,
+                y: 30.0,
+                width: 180.0,
+                height: 140.0,
+            },
+            radius: 14.5,
+            fill: matched_opaque,
+            glass: false,
+            rim,
+            shadow: card_shadow,
+        },
+    ));
+
+    let mut glass_layer = Painted::at_top_left(session.connect(), (480, 220));
+    glass_layer.edit(&floating_card_edits(
+        (480, 220),
+        FloatingCardSpec {
+            rect: Rect {
+                x: 260.0,
+                y: 30.0,
+                width: 180.0,
+                height: 140.0,
+            },
+            radius: 14.5,
+            fill: glass_fill,
+            glass: true,
+            rim,
+            shadow: card_shadow,
+        },
+    ));
+
+    session.settle();
+    let shot = session.screenshot();
+
+    let corner_diff = max_corner_diff(&shot, 30, 30, &shot, 260, 30, scale);
+    assert!(
+        corner_diff <= 3,
+        "scale={scale} dark={dark}: frosted floating card corner must match opaque reference (diff={corner_diff})"
+    );
+
+    let deep_center = shot.pixel((260 + 90) * scale, (30 + 70) * scale);
+    for (edge, px) in [
+        ("top", shot.pixel((260 + 90) * scale, (30 + 3) * scale)),
+        ("bottom", shot.pixel((260 + 90) * scale, (30 + 137) * scale)),
+        ("left", shot.pixel((260 + 3) * scale, (30 + 70) * scale)),
+    ] {
+        let halo_diff = px[0]
+            .abs_diff(deep_center[0])
+            .max(px[1].abs_diff(deep_center[1]))
+            .max(px[2].abs_diff(deep_center[2]));
+        assert!(
+            halo_diff <= 1,
+            "scale={scale} dark={dark}: frosted card interior near {edge} edge ({px:?}) must match center ({deep_center:?}) without shadow/rim blur bleed"
+        );
+    }
+
+    assert_double_hairline_edges(&shot, 30, scale, dark, "opaque");
+    assert_double_hairline_edges(&shot, 260, scale, dark, "frosted");
+
+    drop((opaque_layer, glass_layer));
+}
+
+#[test]
+fn floating_card_double_hairline_matches_opaque_corner_in_frosted_glass_without_blur_bleed() {
+    use meridian_canvas::Rect;
+    use meridian_style::{Choices, Scheme, Style};
+    use support::canvas::Painted;
+
+    for scale in [1, 2] {
+        for dark in [false, true] {
+            check_floating_card_double_hairline(scale, dark);
+        }
+    }
+
+    // Clear frosted pane (zero surface fill) with a dark outer rim and strong
+    // drop shadow over a bright wallpaper must not blur its own underlay inward.
+    let session = Session::configured(|config| {
+        config.output_size = Some(meridian::geometry::Size::from((300, 220)));
+        config.desktop.glass = true;
+        config.desktop.look.dark = true;
+        config.desktop.look.wallpaper.primary = [0.92, 0.92, 0.92, 1.0];
+    });
+    let style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        shadows: true,
+        ..Choices::default()
+    });
+    let mut layer = Painted::at_top_left(session.connect(), (260, 200));
+    layer.edit(&floating_card_edits(
+        (260, 200),
+        FloatingCardSpec {
+            rect: Rect {
+                x: 40.0,
+                y: 30.0,
+                width: 180.0,
+                height: 140.0,
+            },
+            radius: 14.5,
+            fill: [0.0, 0.0, 0.0, 0.0],
+            glass: true,
+            rim: style.floating_rim(),
+            shadow: Some(style.shadows.dialog),
+        },
+    ));
+    session.settle();
+    let shot = session.screenshot();
+    let center = shot.pixel(130, 100);
+    for (edge, px) in [
+        ("top", shot.pixel(130, 33)),
+        ("bottom", shot.pixel(130, 167)),
+        ("left", shot.pixel(43, 100)),
+    ] {
+        let diff = px[0]
+            .abs_diff(center[0])
+            .max(px[1].abs_diff(center[1]))
+            .max(px[2].abs_diff(center[2]));
+        assert!(
+            diff <= 1,
+            "clear frosted pane near {edge} edge ({px:?}) must match center ({center:?}) without blurring its own shadow or outer rim"
+        );
+    }
+    drop(layer);
+}

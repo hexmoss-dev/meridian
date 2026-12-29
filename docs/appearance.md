@@ -107,7 +107,9 @@ accent tinting:
   video controls lock to dark crystal with light ink in both styles while
   keeping nested menus matched to the active style.
 - Theme-toned frosted glass uses a calm blur anchored to the active light or
-  dark style with flat edges, fixed theme ink, and a 1 px hairline rim. It
+  dark style with flat edges, fixed theme ink, and a double-hairline rim (1
+  physical px dark outer outline and 1 logical px vertical-gradient inner
+  highlight, matching floating opaque cards and menus). It
   covers the Control Center, Notification Center, panel applet cards, the app launcher, Search,
   menus, dropdowns, popovers, tooltips, dock hover labels, toasts, banners,
   notification banners, the power menu, shell pickers, lock and login cards

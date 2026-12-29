@@ -3,14 +3,14 @@ use std::num::NonZeroU32;
 use crate::{
     Animation, Border, Cap, Channel, Clip, Color, Contrast, Curve, DropShadow, Edit, FillRule,
     Filter, FontId, Glass, Glyph, Group, Icon, Image, ImageId, Join, NodeData, NodeId, Paint, Path,
-    PathElement, Point, Radii, Rect, Rectangle, Shadow, Sine, Spinner, Sticky, Stroke, Text,
+    PathElement, Point, Radii, Rect, Rectangle, Rim, Shadow, Sine, Spinner, Sticky, Stroke, Text,
     Transform, limits,
 };
 
 use super::{
     ANIMATE, CHILDREN, DESTROY, GLASS, GLASS_AT_EDGE_BITS, GLASS_BEHIND_WINDOW_BIT,
-    GLASS_KNOWN_FLAGS, GLASS_PANE, GROUP, ICON, IMAGE, Malformed, PATH, RECTANGLE, ROOT, SHADOW,
-    SIZE, SPINNER, SYNTHESIZED_TEXT, TEXT, bounds,
+    GLASS_KNOWN_FLAGS, GLASS_PANE, GROUP, ICON, IMAGE, Malformed, PATH, RECTANGLE, RIM, ROOT,
+    SHADOW, SIZE, SPINNER, SYNTHESIZED_TEXT, TEXT, bounds,
 };
 
 /// The edits in a commit's bytes, one at a time, ending at the first that
@@ -254,6 +254,20 @@ impl Reader<'_, '_> {
                 node: NodeData::Spinner(Spinner {
                     rect: self.rect()?,
                     color: self.color()?,
+                }),
+            },
+            RIM => Edit::Node {
+                id: self.id()?,
+                node: NodeData::Rim(Rim {
+                    rect: self.rect()?,
+                    radii: self.radii()?,
+                    color: self.color()?,
+                    bottom: if self.bool()? {
+                        Some(self.color()?)
+                    } else {
+                        None
+                    },
+                    outer: self.bool()?,
                 }),
             },
             _ => return Err("no edit has this byte"),

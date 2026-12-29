@@ -153,3 +153,39 @@ impl WindowRim {
         }
     }
 }
+
+/// Double-hairline border around a floating surface: a 1 physical pixel dark
+/// outer outline paired with a 1 logical pixel vertical-gradient white inner
+/// specular rim.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceRim {
+    /// Outer dark hairline alpha, from 0 to 1.
+    pub outline: f32,
+    /// Inner translucent white specular rim shading from top to bottom.
+    pub inner: WindowRim,
+}
+
+impl SurfaceRim {
+    pub const fn of(active: bool, dark: bool) -> Self {
+        Self {
+            outline: WindowShadow::of(active, dark).outline,
+            inner: WindowRim::of(active, dark),
+        }
+    }
+
+    pub const fn floating(dark: bool) -> Self {
+        Self::of(true, dark)
+    }
+
+    pub const fn outer_color(self) -> Color {
+        black(self.outline)
+    }
+
+    pub const fn inner_top(self) -> Color {
+        crate::white(self.inner.top)
+    }
+
+    pub const fn inner_bottom(self) -> Color {
+        crate::white(self.inner.bottom)
+    }
+}

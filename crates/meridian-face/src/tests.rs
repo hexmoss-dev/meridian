@@ -161,6 +161,7 @@ fn pill_layout_corner_card_and_menu_use_shell_glass_when_enabled() {
         Contrast::AdaptiveDark
     );
 
+    let expected_rim = Style::new(choices).floating_rim();
     let card_bg = driver
         .drawn_background_of_key("face-test-card")
         .expect("media/notifications card background");
@@ -169,9 +170,17 @@ fn pill_layout_corner_card_and_menu_use_shell_glass_when_enabled() {
         "look::card should paint Tier::Card glass fill"
     );
     assert!(
-        card_bg.border.is_some(),
-        "frosted Tier::Card should keep a 1 px hairline border"
+        card_bg.border.is_none(),
+        "frosted Tier::Card uses double-hairline SurfaceRim without plain border"
     );
+    let (card_outer, card_inner) = driver.drawn_rims_of_key("face-test-card");
+    assert_eq!(
+        card_outer.expect("card outer rim").color,
+        expected_rim.outer_color()
+    );
+    let card_inner = card_inner.expect("card inner rim");
+    assert_eq!(card_inner.color, expected_rim.inner_top());
+    assert_eq!(card_inner.bottom, Some(expected_rim.inner_bottom()));
 
     let menu_bg = driver
         .drawn_background_of_key(Part::Menu)
@@ -183,9 +192,17 @@ fn pill_layout_corner_card_and_menu_use_shell_glass_when_enabled() {
         menu_glass
     );
     assert!(
-        menu_bg.border.is_some(),
-        "frosted Tier::Menu should keep a 1 px hairline border"
+        menu_bg.border.is_none(),
+        "frosted Tier::Menu uses double-hairline SurfaceRim without plain border"
     );
+    let (menu_outer, menu_inner) = driver.drawn_rims_of_key(Part::Menu);
+    assert_eq!(
+        menu_outer.expect("menu outer rim").color,
+        expected_rim.outer_color()
+    );
+    let menu_inner = menu_inner.expect("menu inner rim");
+    assert_eq!(menu_inner.color, expected_rim.inner_top());
+    assert_eq!(menu_inner.bottom, Some(expected_rim.inner_bottom()));
 
     // Cards and menus on Lock/Greeter sample the intra-canvas wallpaper, not
     // behind the surface window.
@@ -214,7 +231,7 @@ fn face_surfaces_fall_back_to_solid_rimmed_chrome_when_glass_is_off() {
         FaceProbe::new(&sender, choices, None, Some(Menu::Power))
     });
 
-    for key in ["face-password-pill", "face-layout-pill", "face-test-card"] {
+    for key in ["face-password-pill", "face-layout-pill"] {
         let bg = driver
             .drawn_background_of_key(key)
             .unwrap_or_else(|| panic!("expected solid background for {key}"));
@@ -230,6 +247,25 @@ fn face_surfaces_fall_back_to_solid_rimmed_chrome_when_glass_is_off() {
         );
     }
 
+    let expected_rim = style.floating_rim();
+    let card_bg = driver
+        .drawn_background_of_key("face-test-card")
+        .expect("expected solid background for face-test-card");
+    assert!(
+        close_color(card_bg.color, style.overlay.background),
+        "face-test-card with glass off should paint solid overlay fill"
+    );
+    assert!(card_bg.border.is_none());
+    let (card_outer, card_inner) = driver.drawn_rims_of_key("face-test-card");
+    assert_eq!(
+        card_outer.expect("card outer rim").color,
+        expected_rim.outer_color()
+    );
+    assert_eq!(
+        card_inner.expect("card inner rim").color,
+        expected_rim.inner_top()
+    );
+
     let corner_bg = driver
         .drawn_background_of_key(Part::Corner)
         .expect("expected solid background for Part::Corner");
@@ -243,7 +279,16 @@ fn face_surfaces_fall_back_to_solid_rimmed_chrome_when_glass_is_off() {
         close_color(menu_bg.color, style.floating.background),
         "open power menu with glass off should paint solid floating fill"
     );
-    assert!(menu_bg.border.is_some());
+    assert!(menu_bg.border.is_none());
+    let (menu_outer, menu_inner) = driver.drawn_rims_of_key(Part::Menu);
+    assert_eq!(
+        menu_outer.expect("menu outer rim").color,
+        expected_rim.outer_color()
+    );
+    assert_eq!(
+        menu_inner.expect("menu inner rim").color,
+        expected_rim.inner_top()
+    );
 }
 
 #[test]
@@ -454,7 +499,16 @@ fn face_glass_tracks_light_scheme_tokens_without_hardcoded_white_fills() {
         .drawn_background_of_key(Part::Layouts)
         .expect("open layouts menu background");
     assert!(close_color(layouts_bg.color, menu_glass));
-    assert!(layouts_bg.border.is_some());
+    assert!(layouts_bg.border.is_none());
+    let expected_rim = style.floating_rim();
+    let (outer, inner) = driver.drawn_rims_of_key(Part::Layouts);
+    assert_eq!(
+        outer.expect("layouts outer rim").color,
+        expected_rim.outer_color()
+    );
+    let inner = inner.expect("layouts inner rim");
+    assert_eq!(inner.color, expected_rim.inner_top());
+    assert_eq!(inner.bottom, Some(expected_rim.inner_bottom()));
 }
 
 #[test]

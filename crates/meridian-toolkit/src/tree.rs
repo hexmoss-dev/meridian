@@ -157,8 +157,10 @@ pub(crate) struct Glide {
 pub(crate) struct Sent {
     pub(crate) group: Option<(NodeId, NodeData)>,
     pub(crate) shadow: Option<(NodeId, NodeData)>,
+    pub(crate) outer_rim: Option<(NodeId, NodeData)>,
     pub(crate) glass: Option<(NodeId, NodeData)>,
     pub(crate) background: Option<(NodeId, NodeData)>,
+    pub(crate) inner_rim: Option<(NodeId, NodeData)>,
     pub(crate) background_leaving: Option<u32>,
     pub(crate) settled_cookies: Vec<(meridian_canvas::Channel, u32)>,
     pub(crate) settled_armed: bool,

@@ -590,9 +590,9 @@ fn rounded_rect_params(draw: &Draw<Texture>, alpha: f32) -> Option<(Radii, f32)>
     Some((radii, max_alpha))
 }
 
-/// Returns `(color, is_square)` when `draw` is a solid, non-hollow, uniform
+/// Returns `(color, radii)` when `draw` is a solid, non-hollow, uniform
 /// `rounded_rect` fill whose top and bottom colors are equal.
-pub fn uniform_rounded_fill(draw: &Draw<Texture>) -> Option<([f32; 4], bool)> {
+pub fn uniform_rounded_fill_with_radii(draw: &Draw<Texture>) -> Option<([f32; 4], [f32; 4])> {
     let Draw::Effect { shader, params, .. } = draw else {
         return None;
     };
@@ -618,9 +618,20 @@ pub fn uniform_rounded_fill(draw: &Draw<Texture>) -> Option<([f32; 4], bool)> {
     if color.map(f32::to_bits) != bottom.map(f32::to_bits) {
         return None;
     }
-    let is_square = [48, 52, 56, 60]
-        .into_iter()
-        .all(|o| read_param_f32(params, o) <= 0.0);
+    let radii = [
+        read_param_f32(params, 48),
+        read_param_f32(params, 52),
+        read_param_f32(params, 56),
+        read_param_f32(params, 60),
+    ];
+    Some((color, radii))
+}
+
+/// Returns `(color, is_square)` when `draw` is a solid, non-hollow, uniform
+/// `rounded_rect` fill whose top and bottom colors are equal.
+pub fn uniform_rounded_fill(draw: &Draw<Texture>) -> Option<([f32; 4], bool)> {
+    let (color, radii) = uniform_rounded_fill_with_radii(draw)?;
+    let is_square = radii.into_iter().all(|radius| radius <= 0.0);
     Some((color, is_square))
 }
 

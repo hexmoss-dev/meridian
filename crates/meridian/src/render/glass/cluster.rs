@@ -179,7 +179,7 @@ pub(super) fn prepare_found(
     // `emit_cluster_member`.
     let cluster_clip = if intra_window { None } else { clip };
     let cluster_key = (!found.behind_window
-        && found.behind == found.index + 1
+        && found.behind == found.index + 1 + found.skip_below
         && found.room.is_none()
         && needed.is_some()
         && !extents.is_empty())
@@ -415,7 +415,7 @@ fn pane_intervening_clean(
     let Some(needed) = prepared[owner].needed else {
         return false;
     };
-    let start = prepared[owner].found.index + 1;
+    let start = prepared[owner].found.behind;
     for (elem_idx, element) in elements.iter().enumerate().take(max_behind).skip(start) {
         if members.iter().any(|&m| prepared[m].found.index == elem_idx) {
             continue;

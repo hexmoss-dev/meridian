@@ -14,6 +14,10 @@ pub mod app_menu;
 
 /// `meridian_canvas_v1`: surfaces drawn by the compositor from a tree of nodes.
 pub mod canvas {
+    // Track the protocol XML in rustc's depfile so sccache and Cargo rebuild
+    // when interface versions change inside the proc-macro input.
+    const _: &[u8] = include_bytes!("../protocols/meridian-canvas-v1.xml");
+
     #[cfg(feature = "client")]
     pub mod client {
         use wayland_client;

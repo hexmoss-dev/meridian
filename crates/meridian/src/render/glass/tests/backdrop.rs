@@ -134,6 +134,7 @@ fn hdr_target_allocates_fp16_backdrop_and_recreates_on_target_switch() {
             vec![Found {
                 index: 0,
                 behind: 1,
+                skip_below: 0,
                 behind_end: None,
                 behind_window: false,
                 glass: Glass {
@@ -238,6 +239,7 @@ fn inward_bend_and_attached_edges_keep_backdrop_tight_without_initial_slack() {
             vec![Found {
                 index: 0,
                 behind: 1,
+                skip_below: 0,
                 behind_end: None,
                 behind_window: false,
                 glass: Glass {
@@ -813,6 +815,7 @@ fn title_pill_min_backdrop_reuses_single_backdrop_across_hover_switches() {
         let found = vec![Found {
             index: 0,
             behind: 1,
+            skip_below: 0,
             behind_end: None,
             behind_window: false,
             glass: Glass {
@@ -1441,6 +1444,7 @@ fn shell_bar_found(index: usize, rect: Rectangle<i32, Physical>, radius: f64) ->
     Found {
         index,
         behind: 2,
+        skip_below: 0,
         behind_end: None,
         behind_window: false,
         glass: Glass {

@@ -5,7 +5,7 @@ use crate::{
 
 use super::{
     ANIMATE, CHILDREN, DESTROY, GLASS, GLASS_AT_EDGE_BITS, GLASS_BEHIND_WINDOW_BIT, GLASS_PANE,
-    GROUP, ICON, IMAGE, PATH, RECTANGLE, ROOT, SHADOW, SIZE, SPINNER, SYNTHESIZED_TEXT, TEXT,
+    GROUP, ICON, IMAGE, PATH, RECTANGLE, RIM, ROOT, SHADOW, SIZE, SPINNER, SYNTHESIZED_TEXT, TEXT,
     bounds, byte_of,
 };
 
@@ -470,6 +470,18 @@ impl Writer<'_> {
                 self.id(id);
                 self.rect(spinner.rect);
                 self.color(spinner.color);
+            }
+            NodeData::Rim(rim) => {
+                self.u8(RIM);
+                self.id(id);
+                self.rect(rim.rect);
+                self.radii(rim.radii);
+                self.color(rim.color);
+                self.bool(rim.bottom.is_some());
+                if let Some(bottom) = rim.bottom {
+                    self.color(bottom);
+                }
+                self.bool(rim.outer);
             }
             NodeData::Path(path) => {
                 self.u8(PATH);

@@ -295,32 +295,7 @@ pub(crate) fn cast(shadow: Shadow) -> BoxShadow {
 }
 
 pub(crate) fn part(look: &mut Look, style: &Style, tier: Tier, plain: Card) {
-    let use_glass = match tier {
-        Tier::Bar | Tier::Card | Tier::Menu => {
-            crate::view::widget::material::app_glass_active(style)
-        }
-        Tier::Dialog | Tier::Backdrop => style.glass,
-    };
-    let glass = crate::view::widget::material::surface_glass(style, tier);
-    if use_glass {
-        look.glass = Some(Glass::for_tier(style, tier));
-        look.fill = Some(glass.fill.into());
-        look.foreground = Some(glass.foreground.into());
-        look.border = matches!(tier, Tier::Card | Tier::Menu).then(|| (1.0, plain.rim.into()));
-    } else if tier == Tier::Backdrop {
-        look.glass = None;
-        look.fill = Some(style.backdrop.background.into());
-        look.foreground = Some(style.card.foreground.into());
-    } else {
-        look.glass = None;
-        look.fill = Some(plain.background.into());
-        look.foreground = Some(plain.foreground.into());
-        look.border = Some((1.0, plain.rim.into()));
-    }
-    // A part casts its tier's shadow, glass or not.
-    if let Some(depth) = glass.depth {
-        look.box_shadow = Some(cast(depth));
-    }
+    crate::view::widget::material::part(look, style, tier, plain);
 }
 
 pub(crate) fn shaded(look: &mut Look, fill: Option<f32>, hover: f32, pressed: f32) {
@@ -508,6 +483,7 @@ pub(crate) fn strip_glass_surface(look: &mut Look) {
     look.pressed = None;
     look.focused = None;
     look.border = None;
+    look.surface_rim = None;
     look.box_shadow = None;
     look.glass = None;
     look.focus_within = false;
