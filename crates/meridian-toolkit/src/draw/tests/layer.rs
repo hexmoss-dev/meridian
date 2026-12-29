@@ -94,12 +94,12 @@ fn items_show_the_focus_by_their_fill_and_one_on_glass_is_set_into_it_only_while
 }
 
 #[test]
-fn a_shadow_goes_over_the_glass_it_is_cast_round_and_an_inset_one_over_the_fill() {
+fn an_outer_shadow_goes_under_glass_and_an_inset_one_over_the_fill() {
     let mut canvas = Canvas::new(looked(false));
     let edits = canvas.draw(None);
     assert_eq!(
         root_children(&canvas, &edits),
-        ["glass", "shadow", "rectangle"]
+        ["shadow", "glass", "rectangle"]
     );
     let mut canvas = Canvas::new(looked(true));
     let edits = canvas.draw(None);
@@ -1006,4 +1006,104 @@ fn snap_color_commits_recolor_animated_fill_border_text_and_fade_out_atomically(
         removed.iter().any(|e| matches!(e, Edit::Destroy(_))),
         "snap_color destroys removed background immediately: {removed:?}"
     );
+}
+
+#[test]
+fn floating_parts_and_menu_card_emit_double_hairline_rims_in_opaque_and_glass_modes() {
+    use meridian_style::{Choices, Scheme, Style, Tier};
+
+    use crate::{menu::menu_card, surface::WidgetMaterial};
+
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        for glass in [false, true] {
+            let style = Style::new(Choices {
+                scheme,
+                glass,
+                glass_apps: glass,
+                shadows: true,
+                ..Choices::default()
+            });
+            let expected = style.floating_rim();
+            let cases: [(&str, View<()>); 4] = [
+                (
+                    "menu_card",
+                    menu_card(label("Item").min_size(80.0, 24.0)).styled_in(&style),
+                ),
+                (
+                    "part_menu",
+                    empty::<()>()
+                        .min_size(120.0, 60.0)
+                        .part(Tier::Menu)
+                        .styled_in(&style),
+                ),
+                (
+                    "part_card",
+                    empty::<()>()
+                        .min_size(160.0, 80.0)
+                        .part(Tier::Card)
+                        .styled_in(&style),
+                ),
+                (
+                    "frosted_frame",
+                    empty::<()>()
+                        .min_size(160.0, 80.0)
+                        .frosted_frame()
+                        .styled_in(&style),
+                ),
+            ];
+            for (name, view) in cases {
+                let mut canvas = Canvas::new(view);
+                let edits = canvas.draw(None);
+                let rims: Vec<_> = edits
+                    .iter()
+                    .filter_map(|edit| match edit {
+                        Edit::Node {
+                            node: NodeData::Rim(rim),
+                            ..
+                        } => Some(*rim),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    rims.len(),
+                    2,
+                    "{name} ({scheme:?}, glass={glass}) must emit outer and inner rims: {rims:?}"
+                );
+                let outer = rims
+                    .iter()
+                    .find(|rim| rim.outer)
+                    .expect("outer dark hairline rim");
+                let inner = rims
+                    .iter()
+                    .find(|rim| !rim.outer)
+                    .expect("inner specular rim");
+                assert_eq!(
+                    outer.color,
+                    expected.outer_color(),
+                    "{name} outer rim color"
+                );
+                assert_eq!(outer.bottom, None, "{name} outer rim bottom");
+                assert_eq!(
+                    inner.color,
+                    expected.inner_top(),
+                    "{name} inner rim top color"
+                );
+                assert_eq!(
+                    inner.bottom,
+                    Some(expected.inner_bottom()),
+                    "{name} inner rim bottom color"
+                );
+                assert!(
+                    edits.iter().all(|edit| !matches!(
+                        edit,
+                        Edit::Node {
+                            node: NodeData::Rectangle(rect),
+                            ..
+                        } if rect.border.is_some()
+                    )),
+                    "{name} ({scheme:?}, glass={glass}) must not draw a conflicting Rectangle border"
+                );
+            }
+        }
+    }
 }

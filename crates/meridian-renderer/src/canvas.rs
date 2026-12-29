@@ -90,6 +90,10 @@ pub struct GlassPane {
     /// Enclosing rounded window clip in output pixels when the canvas was cut
     /// to a window shape.
     pub clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
+    /// Number of immediately underlying elements in the same group (outer
+    /// shadows and outer hairlines) that belong to this glass surface and must
+    /// be excluded from its backdrop blur.
+    pub skip_below: usize,
 }
 
 /// Where the canvas goes on the output: its origin in the output's pixels,

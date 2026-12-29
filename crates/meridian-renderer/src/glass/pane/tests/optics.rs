@@ -279,6 +279,7 @@ fn rimmed_reach_covers_edge_spill_at_low_refraction() {
         clip: None,
         normalize_alpha: false,
         behind: None,
+        tint: [0.0; 4],
     }
     .elements();
     assert!(
@@ -476,6 +477,7 @@ fn pane_emits_single_texture_glass_and_sets_magnification_reach() {
             clip: None,
             normalize_alpha: false,
             behind: None,
+            tint: [0.0; 4],
         }
         .elements()
     };

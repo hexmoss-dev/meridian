@@ -15,6 +15,7 @@ fn layer_glass_found(
     Found {
         index,
         behind: index + 1,
+        skip_below: 0,
         behind_end: None,
         behind_window: false,
         glass: Glass {

@@ -400,6 +400,7 @@ fn dependent_upper_glass_runs_in_later_wave_after_lower_atlas_batch_splices() {
     found.push(Found {
         index: 0,
         behind: 1,
+        skip_below: 0,
         behind_end: None,
         behind_window: false,
         glass: Glass {

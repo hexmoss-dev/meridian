@@ -18,6 +18,7 @@ fn intra_window_found(
     Found {
         index,
         behind: index + 1,
+        skip_below: 0,
         behind_end: Some(behind_end),
         behind_window: false,
         glass: Glass {
@@ -160,6 +161,7 @@ fn behind_window_found(
     Found {
         index,
         behind,
+        skip_below: 0,
         behind_end: None,
         behind_window: true,
         glass: Glass {

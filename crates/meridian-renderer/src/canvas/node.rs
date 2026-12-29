@@ -2,7 +2,7 @@
 //! glass panes, and group look parameters.
 
 use meridian_canvas::{
-    Contrast as CanvasContrast, Filter, Glass, Group, Image, Rect, Rectangle as Filled, Shadow,
+    Contrast as CanvasContrast, Filter, Glass, Group, Image, Rect, Rectangle as Filled, Rim, Shadow,
 };
 use meridian_vulkan::Texture;
 
@@ -67,6 +67,7 @@ pub(super) fn pane(id: Id, glass: &Glass, placing: Placing, spot: Spot) -> Optio
         frost: u32::from(glass.frost),
         behind_window: glass.behind_window,
         clip: None,
+        skip_below: 0,
     })
 }
 
@@ -188,6 +189,56 @@ pub(super) fn rectangle(
                 .element(spot.scale),
         );
     }
+}
+
+pub(super) fn rim(
+    id: Id,
+    rim: &Rim,
+    placing: Placing,
+    spot: Spot,
+    painting: Painting<'_>,
+) -> Option<OutputElement> {
+    let area = placing.rect(rim.rect);
+    if area.size.w <= 0.0 || area.size.h <= 0.0 {
+        return None;
+    }
+    let bottom = rim.bottom.unwrap_or(rim.color);
+    if rim.color[3] <= 0.0 && bottom[3] <= 0.0 {
+        return None;
+    }
+    let radii = placing.radii(rim.radii);
+    let logical = rectangle_logical(area, spot);
+    let color = premultiplied(rim.color, painting);
+    let bottom = premultiplied(bottom, painting);
+    if rim.outer {
+        let factor = spot.scale.x.min(spot.scale.y).max(f64::EPSILON);
+        let px = 1.0 / factor;
+        let tucked = px.min(logical.size.w * 0.25).min(logical.size.h * 0.25);
+        let outset = Rectangle::new(
+            Point::from((logical.loc.x - px, logical.loc.y - px)),
+            (logical.size.w + 2.0 * px, logical.size.h + 2.0 * px).into(),
+        );
+        let grow = |r: f64| if r > 0.0 { r + px } else { 0.0 };
+        let outer_radii = crate::rounded::Radii {
+            top_left: grow(radii.top_left),
+            top_right: grow(radii.top_right),
+            bottom_right: grow(radii.bottom_right),
+            bottom_left: grow(radii.bottom_left),
+        };
+        return Some(
+            RoundedRect::new(id, outset, color, outer_radii, 1.0)
+                .shaded_to(bottom)
+                .hollowed([px + tucked; 4])
+                .element(spot.scale),
+        );
+    }
+    let width = placing.scale.0.min(placing.scale.1);
+    Some(
+        RoundedRect::new(id, logical, color, radii, 1.0)
+            .shaded_to(bottom)
+            .hollowed([width; 4])
+            .element(spot.scale),
+    )
 }
 
 pub(super) fn picture(

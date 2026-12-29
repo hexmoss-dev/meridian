@@ -908,11 +908,16 @@ fn builtin_text_context_menu_receives_card_glass_and_solid_styling() {
                     Some(style.floating.background.into()),
                     "{scheme:?} app_glass=false builtin text menu must have floating card fill"
                 );
-                assert!(
-                    pop.look.border.is_some(),
-                    "{scheme:?} app_glass=false builtin text menu must have rim border"
-                );
             }
+            assert!(
+                pop.look.border.is_none(),
+                "{scheme:?} glass_apps={glass_apps} builtin text menu must not duplicate rectangle border"
+            );
+            assert_eq!(
+                pop.look.surface_rim,
+                Some(style.floating_rim()),
+                "{scheme:?} glass_apps={glass_apps} builtin text menu must use floating double-hairline rim"
+            );
             assert!(
                 pop.look.box_shadow.is_some(),
                 "{scheme:?} glass_apps={glass_apps} builtin text menu must cast shadow"

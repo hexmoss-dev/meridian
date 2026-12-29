@@ -1,5 +1,5 @@
 use meridian_canvas::{
-    Animation, Border, Channel, Curve, Edit, Glass, Group, NodeData, NodeId, Rect, Rectangle,
+    Animation, Border, Channel, Curve, Edit, Glass, Group, NodeData, NodeId, Rect, Rectangle, Rim,
     Shadow,
 };
 use meridian_motion::Spring;
@@ -130,11 +130,18 @@ impl Drawing<'_> {
             .spring
             .filter(|_| !(node.look.held_instant && self.held))
             .or(self.transition);
-        let (glass, shadow, background, inset) = self.own_visuals(node, whole);
+        let (glass, shadow, outer_rim, background, inset) = self.own_visuals(node, whole);
         let recolor = self.recolor.filter(|_| !self.mode.snap_color);
-        // An inset shadow goes over the fill, as CSS draws it. An outer one
-        // only shows outside the view, so it goes over the view's glass,
-        // which blurs what is under it.
+        if !inset {
+            if let (Some(recolor), Some(shadow_data)) = (recolor, shadow.as_ref()) {
+                self.glide_color_on_existing(&mut node.sent.shadow, shadow_data, recolor);
+            }
+            self.send_some(&mut node.sent.shadow, shadow.clone(), spring, ids);
+        }
+        if let (Some(recolor), Some(rim_data)) = (recolor, outer_rim.as_ref()) {
+            self.glide_color_on_existing(&mut node.sent.outer_rim, rim_data, recolor);
+        }
+        self.send_some(&mut node.sent.outer_rim, outer_rim, spring, ids);
         if let (Some(recolor), Some(glass_data)) = (recolor, glass.as_ref()) {
             self.glide_color_on_existing(&mut node.sent.glass, glass_data, recolor);
         }
@@ -145,12 +152,6 @@ impl Drawing<'_> {
             let cookie = self.ids.cookie();
             node.sent.lens_flight = crate::lens::LensFlight::Active(cookie);
             self.push_animate(crate::lens::flight_animation(glass_id, cookie));
-        }
-        if !inset {
-            if let (Some(recolor), Some(shadow_data)) = (recolor, shadow.as_ref()) {
-                self.glide_color_on_existing(&mut node.sent.shadow, shadow_data, recolor);
-            }
-            self.send_some(&mut node.sent.shadow, shadow.clone(), spring, ids);
         }
         let was = node
             .sent
@@ -180,24 +181,71 @@ impl Drawing<'_> {
         before
     }
 
+    pub(super) fn surface_inner_rim<M>(
+        &mut self,
+        node: &mut Node<M>,
+        whole: Rect,
+        children: &mut Vec<NodeId>,
+    ) {
+        let look = &node.look;
+        let touched = touched(node);
+        let shown = !look.touched_only || touched.hovered || touched.pressed || touched.focused;
+        let inner_rim = (!look.lens_only && shown)
+            .then_some(look.surface_rim)
+            .flatten()
+            .map(|rim| {
+                NodeData::Rim(Rim {
+                    rect: whole,
+                    radii: look.drawn_radii(whole.width, whole.height),
+                    color: rim.inner_top(),
+                    bottom: Some(rim.inner_bottom()),
+                    outer: false,
+                })
+            });
+        let spring = look
+            .spring
+            .filter(|_| !(look.held_instant && self.held))
+            .or(self.transition);
+        if let (Some(recolor), Some(rim_data)) = (
+            self.recolor.filter(|_| !self.mode.snap_color),
+            inner_rim.as_ref(),
+        ) {
+            self.glide_color_on_existing(&mut node.sent.inner_rim, rim_data, recolor);
+        }
+        self.send_some(&mut node.sent.inner_rim, inner_rim, spring, children);
+    }
+
     fn own_visuals<M>(
         &self,
         node: &Node<M>,
         whole: Rect,
-    ) -> (Option<NodeData>, Option<NodeData>, Option<NodeData>, bool) {
+    ) -> (
+        Option<NodeData>,
+        Option<NodeData>,
+        Option<NodeData>,
+        Option<NodeData>,
+        bool,
+    ) {
         if let Some((lens_glass, lens_fill, lens_shadow)) =
             crate::lens::lens_layer_visuals(node, whole)
         {
-            return (Some(lens_glass), Some(lens_shadow), Some(lens_fill), false);
+            return (
+                Some(lens_glass),
+                Some(lens_shadow),
+                None,
+                Some(lens_fill),
+                false,
+            );
         }
         let (look, place) = (&node.look, node.place);
         if look.lens_only {
-            return (None, None, None, false);
+            return (None, None, None, None, false);
         }
+        let radii = look.drawn_radii(whole.width, whole.height);
         let shadow = look.box_shadow.map(|shadow| {
             NodeData::Shadow(Shadow {
                 rect: whole,
-                radii: look.drawn_radii(whole.width, whole.height),
+                radii,
                 offset: shadow.offset,
                 blur: shadow.blur,
                 spread: shadow.spread,
@@ -207,10 +255,19 @@ impl Drawing<'_> {
         });
         let touched = touched(node);
         let shown = !look.touched_only || touched.hovered || touched.pressed || touched.focused;
+        let outer_rim = look.surface_rim.filter(|_| shown).map(|rim| {
+            NodeData::Rim(Rim {
+                rect: whole,
+                radii,
+                color: rim.outer_color(),
+                bottom: None,
+                outer: true,
+            })
+        });
         let glass = look.glass.filter(|_| shown).map(|glass| {
             NodeData::Glass(Glass {
                 rect: whole,
-                radii: look.drawn_radii(whole.width, whole.height),
+                radii,
                 opacity: glass.opacity,
                 contrast: glass.contrast,
                 frost: glass.frost,
@@ -222,7 +279,7 @@ impl Drawing<'_> {
         let background =
             background(look, touched, shown, place, self.foreground).map(NodeData::Rectangle);
         let inset = look.box_shadow.is_some_and(|shadow| shadow.inset);
-        (glass, shadow, background, inset)
+        (glass, shadow, outer_rim, background, inset)
     }
 
     fn glide_color_on_existing(&mut self, slot: &mut Slot, data: &NodeData, recolor: Spring) {

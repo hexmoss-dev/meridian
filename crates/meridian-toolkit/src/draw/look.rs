@@ -80,6 +80,7 @@ fn has_box_paint(look: &Look) -> bool {
         || look.drop_fill.is_some()
         || look.focused.is_some()
         || look.border.is_some()
+        || look.surface_rim.is_some()
         || look.hovered_border.is_some()
         || look.drop_border.is_some()
         || look.glass.is_some()
@@ -266,7 +267,9 @@ pub(super) fn casts_out<M>(node: &Node<M>) -> bool {
             .iter()
             .any(|&radius| radius > 0.0);
     node.look.clip
-        && (node.look.box_shadow.is_some_and(|shadow| !shadow.inset) || rounded_glass)
+        && (node.look.box_shadow.is_some_and(|shadow| !shadow.inset)
+            || node.look.surface_rim.is_some()
+            || rounded_glass)
         && !matches!(
             node.shown,
             Shown::Scroll(_) | Shown::Entry(_) | Shown::CodeEditor(_) | Shown::Marquee(_)

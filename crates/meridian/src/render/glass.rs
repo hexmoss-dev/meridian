@@ -162,6 +162,7 @@ fn collect_deferred_canvases(canvases: &[WlSurface]) -> Vec<DeferredCanvas> {
 struct Found {
     index: usize,
     behind: usize,
+    skip_below: usize,
     behind_end: Option<usize>,
     behind_window: bool,
     glass: Glass,
@@ -808,10 +809,15 @@ fn find_in_canvas(
                     };
                     let floor = at(canvas.model.floor);
                     let content_floor = at(canvas.model.content_floor).or(floor);
+                    let skip_below = if pane.behind_window {
+                        0
+                    } else {
+                        pane.skip_below
+                    };
                     let behind = if pane.behind_window {
                         floor.map_or(index + 1, |floor| floor + 1)
                     } else {
-                        index + 1
+                        (index + 1 + skip_below).min(elements.len())
                     };
                     let behind_end = (!pane.behind_window && canvas.model.window.is_some())
                         .then_some(content_floor)
@@ -820,6 +826,7 @@ fn find_in_canvas(
                     Some(Found {
                         index,
                         behind,
+                        skip_below,
                         behind_end,
                         behind_window: pane.behind_window,
                         glass: Glass {
@@ -914,6 +921,7 @@ fn place(
     Some(Found {
         index,
         behind: index + 1,
+        skip_below: 0,
         behind_end: None,
         behind_window: false,
         glass,

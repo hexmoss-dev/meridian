@@ -312,6 +312,7 @@ impl Building<'_, '_> {
                     .any(|&child| self.subtree_needs_resize_picture(child, depth + 1))
             }
             NodeData::Rectangle(_)
+            | NodeData::Rim(_)
             | NodeData::Image(_)
             | NodeData::Shadow(_)
             | NodeData::Glass(_)
@@ -349,6 +350,11 @@ impl Building<'_, '_> {
                     .border
                     .is_some_and(|border| border.width > 0.0 && border.color[3] > 0.0);
                 (usize::from(fill) + usize::from(border)).min(limit)
+            }
+            NodeData::Rim(rim) => {
+                let visible =
+                    rim.color[3] > 0.0 || rim.bottom.is_some_and(|bottom| bottom[3] > 0.0);
+                usize::from(visible).min(limit)
             }
             NodeData::Glass(_) | NodeData::Text(_) | NodeData::Path(_) => limit,
             NodeData::Icon(_) | NodeData::Image(_) | NodeData::Shadow(_) | NodeData::Spinner(_) => {

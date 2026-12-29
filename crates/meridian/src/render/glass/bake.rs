@@ -2,7 +2,9 @@ use std::{rc::Rc, time::Instant};
 
 use foldhash::HashMap;
 use meridian_kms::drm::buffer::DrmFourcc;
-use meridian_renderer::glass::pane::{Contrast, Optics, Pane, Placed, glass_thickness};
+use meridian_renderer::glass::pane::{
+    Contrast, Optics, Pane, Placed, glass_thickness, match_glass_tint,
+};
 use meridian_vulkan::{Renderer, Texture, VulkanError};
 
 use super::{
@@ -65,6 +67,7 @@ pub(super) struct BakeKey {
     normalize_alpha: bool,
     bt2020: bool,
     simple_corners: bool,
+    tint: [u32; 4],
 }
 
 impl BakeKey {
@@ -82,6 +85,7 @@ impl BakeKey {
         window_clip: WindowClip,
         target: &Target,
         simple_corners: bool,
+        tint: [f32; 4],
     ) -> Self {
         let bt2020 = target.description.named == Some(NamedPrimaries::Bt2020)
             || target.description.primaries == NamedPrimaries::Bt2020.primaries();
@@ -123,6 +127,7 @@ impl BakeKey {
             normalize_alpha: window_clip.normalize_alpha,
             bt2020,
             simple_corners,
+            tint: tint.map(f32::to_bits),
         }
     }
 }
@@ -295,10 +300,23 @@ fn emit_cluster_member(
     let can_cull_behind = single_member
         && !oversized
         && count == 1
-        && member.found.behind == index + 1
+        && member.found.behind == index + 1 + member.found.skip_below
         && member.found.behind_end.is_none()
         && clear[3] >= 1.0
         && *target == Target::SDR;
+    let tint = if count == 1 && index > 0 {
+        let matched = match_glass_tint(&elements[index - 1], &member.found.placed[0], clip);
+        if matched.is_some() {
+            let fill = &mut elements[index - 1];
+            fill.geometry.size = (0, 0).into();
+            fill.opaque.clear();
+            fill.hole = None;
+            fill.alpha = 0.0;
+        }
+        matched.unwrap_or([0.0; 4])
+    } else {
+        [0.0; 4]
+    };
     let built = build_glazed_elements(
         renderer,
         view,
@@ -309,6 +327,7 @@ fn emit_cluster_member(
         window_clip,
         (target, whole, magnified),
         can_cull_behind,
+        tint,
     );
     let pane_els: Vec<OutputElement> = built
         .into_iter()
@@ -336,6 +355,7 @@ fn build_glazed_elements(
     window_clip: WindowClip,
     (target, whole, magnified): (&Target, Rectangle<i32, Physical>, bool),
     can_cull_behind: bool,
+    tint: [f32; 4],
 ) -> Vec<OutputElement> {
     if magnified
         && let Some(baked) = baked_pane_elements(
@@ -347,6 +367,7 @@ fn build_glazed_elements(
             (optics, refraction, rimmed),
             window_clip,
             (target, whole),
+            tint,
         )
     {
         return baked;
@@ -361,7 +382,7 @@ fn build_glazed_elements(
         glass,
         (optics, refraction),
         window_clip,
-        (target, can_cull_behind),
+        (target, can_cull_behind, tint),
     )
 }
 
@@ -386,6 +407,7 @@ pub(super) fn build_pane(
     window_clip: WindowClip,
     white: f32,
     behind: Option<(Id, Texture, Rc<History>)>,
+    tint: [f32; 4],
 ) -> Pane {
     Pane {
         id,
@@ -404,6 +426,7 @@ pub(super) fn build_pane(
         clip: window_clip.clip,
         normalize_alpha: window_clip.normalize_alpha,
         behind,
+        tint,
     }
 }
 
@@ -414,7 +437,7 @@ fn pane_elements(
     glass: &Glass,
     (optics, refraction): (Optics, f32),
     window_clip: WindowClip,
-    (target, can_cull_behind): (&Target, bool),
+    (target, can_cull_behind, tint): (&Target, bool, [f32; 4]),
 ) -> Vec<OutputElement> {
     let rimmed = glass.bends && (glass.contrast != Contrast::None || glass.frost == 0);
     placed
@@ -433,6 +456,7 @@ fn pane_elements(
                 window_clip,
                 target.white(),
                 sharp_behind,
+                tint,
             )
             .elements_for(target)
         })
@@ -455,6 +479,7 @@ fn baked_pane_elements(
     (optics, refraction, rimmed): (Optics, f32, bool),
     window_clip: WindowClip,
     (target, whole): (&Target, Rectangle<i32, Physical>),
+    tint: [f32; 4],
 ) -> Option<Vec<OutputElement>> {
     let fourcc = backdrop_fourcc(target);
     let blur_count = view.blur_count;
@@ -480,6 +505,7 @@ fn baked_pane_elements(
             window_clip,
             target,
             simple_corners,
+            tint,
         );
         if slots.baked[slot_idx]
             .as_ref()
@@ -495,6 +521,7 @@ fn baked_pane_elements(
                 (optics, refraction, rimmed),
                 window_clip,
                 (target, fourcc),
+                tint,
             )
         {
             if !error.is_device_lost() {
@@ -525,6 +552,7 @@ fn bake_pane_slot(
     (optics, refraction, rimmed): (Optics, f32, bool),
     window_clip: WindowClip,
     (target, fourcc): (&Target, DrmFourcc),
+    tint: [f32; 4],
 ) -> Result<(), VulkanError> {
     let area = key.area;
     let raw = build_pane(
@@ -536,6 +564,7 @@ fn bake_pane_slot(
         window_clip,
         target.white(),
         None,
+        tint,
     )
     .elements_for(target);
     let opaque: Vec<Rectangle<i32, Physical>> = if shape.opacity >= 1.0 {

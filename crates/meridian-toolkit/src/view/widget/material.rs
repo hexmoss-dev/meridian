@@ -22,25 +22,47 @@ pub(crate) fn surface_glass(style: &meridian_style::Style, tier: Tier) -> meridi
 fn apply_surface_part(
     look: &mut Look,
     style: &meridian_style::Style,
-    glass: meridian_style::Glass,
+    tier: Tier,
     pane: Glass,
-    rim_on_glass: bool,
     plain: meridian_style::Card,
 ) {
-    if app_glass_active(style) {
+    let use_glass = match tier {
+        Tier::Bar | Tier::Card | Tier::Menu => app_glass_active(style),
+        Tier::Dialog | Tier::Backdrop => style.glass,
+    };
+    let glass = surface_glass(style, tier);
+    let floating_rim = matches!(tier, Tier::Card | Tier::Menu);
+    if use_glass {
         look.glass = Some(pane);
         look.fill = Some(glass.fill.into());
         look.foreground = Some(glass.foreground.into());
-        look.border = rim_on_glass.then(|| (1.0, plain.rim.into()));
+        look.border = None;
+        look.surface_rim = floating_rim.then(|| style.floating_rim());
+    } else if tier == Tier::Backdrop {
+        look.glass = None;
+        look.fill = Some(style.backdrop.background.into());
+        look.foreground = Some(style.card.foreground.into());
+        look.border = None;
+        look.surface_rim = None;
     } else {
         look.glass = None;
         look.fill = Some(plain.background.into());
         look.foreground = Some(plain.foreground.into());
-        look.border = Some((1.0, plain.rim.into()));
+        look.border = (!floating_rim).then(|| (1.0, plain.rim.into()));
+        look.surface_rim = floating_rim.then(|| style.floating_rim());
     }
     if let Some(depth) = glass.depth {
         look.box_shadow = Some(controls::cast(depth));
     }
+}
+
+pub(crate) fn part(
+    look: &mut Look,
+    style: &meridian_style::Style,
+    tier: Tier,
+    plain: meridian_style::Card,
+) {
+    apply_surface_part(look, style, tier, Glass::for_tier(style, tier), plain);
 }
 
 pub(crate) fn app_part(
@@ -49,14 +71,7 @@ pub(crate) fn app_part(
     tier: Tier,
     plain: meridian_style::Card,
 ) {
-    apply_surface_part(
-        look,
-        style,
-        surface_glass(style, tier),
-        Glass::for_tier(style, tier),
-        matches!(tier, Tier::Card | Tier::Menu),
-        plain,
-    );
+    part(look, style, tier, plain);
 }
 
 pub(crate) fn adaptive_bar_part(
@@ -67,9 +82,8 @@ pub(crate) fn adaptive_bar_part(
     apply_surface_part(
         look,
         style,
-        surface_glass(style, Tier::Bar),
+        Tier::Bar,
         Glass::for_adaptive_bar(style),
-        false,
         plain,
     );
 }

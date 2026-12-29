@@ -46,7 +46,7 @@ use crate::{
     },
 };
 
-const VERSION: u32 = 17;
+const VERSION: u32 = 18;
 
 pub fn create_global(display: &DisplayHandle) {
     display.create_global::<State, MeridianCanvasManagerV1, _>(VERSION, ManagerGlobal);

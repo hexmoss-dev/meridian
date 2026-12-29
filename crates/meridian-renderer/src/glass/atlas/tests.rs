@@ -161,6 +161,7 @@ fn assert_pane_matches_standalone(
             clip: None,
             normalize_alpha: false,
             behind: None,
+            tint: [0.0; 4],
         }
         .elements()
     };

@@ -497,4 +497,25 @@ fn window_shadow_outline_and_inner_rim_tokens_keep_focus_hierarchy_and_surface_b
         light_active, WHITE,
         "white inner rim over white window must vanish naturally"
     );
+
+    let light_style = Style::new(Choices::default());
+    let dark_style = dark();
+    assert_eq!(light_style.floating_rim(), SurfaceRim::floating(false));
+    assert_eq!(dark_style.floating_rim(), SurfaceRim::floating(true));
+    assert_eq!(
+        light_style.floating_rim().outer_color(),
+        black(WindowShadow::ACTIVE.outline)
+    );
+    assert_eq!(
+        dark_style.floating_rim().outer_color(),
+        black(WindowShadow::ACTIVE_DARK.outline)
+    );
+    assert_eq!(
+        dark_style.floating_rim().inner_top(),
+        white(WindowRim::ACTIVE_DARK.top)
+    );
+    assert_eq!(
+        dark_style.floating_rim().inner_bottom(),
+        white(WindowRim::ACTIVE_DARK.bottom)
+    );
 }

@@ -655,8 +655,10 @@ impl Drawing<'_> {
         let tree::Sent {
             group,
             shadow,
+            outer_rim,
             glass,
             background,
+            inner_rim,
             content,
             code_editor,
             ring_group,
@@ -671,8 +673,10 @@ impl Drawing<'_> {
         let own = group
             .into_iter()
             .chain(shadow)
+            .chain(outer_rim)
             .chain(glass)
             .chain(background)
+            .chain(inner_rim)
             .chain(ring_group)
             .chain(ring)
             .chain(band)

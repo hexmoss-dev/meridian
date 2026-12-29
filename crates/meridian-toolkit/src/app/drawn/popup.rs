@@ -614,26 +614,41 @@ impl Popup {
 }
 
 pub(super) fn shadow_room<M>(node: &Node<M>) -> Room {
-    let (shadow, margin) = if let Some(shadow) = node.look.box_shadow.filter(|shadow| !shadow.inset)
-    {
-        (shadow, crate::Insets::default())
+    let has_outset = |candidate: &Node<M>| {
+        candidate
+            .look
+            .box_shadow
+            .is_some_and(|shadow| !shadow.inset)
+            || candidate.look.surface_rim.is_some()
+    };
+    let (target, margin) = if has_outset(node) {
+        (node, crate::Insets::default())
     } else if node.children.len() == 1
         && node.look.fill.is_none()
         && node.look.glass.is_none()
         && let Some(child) = node.children.first()
-        && let Some(shadow) = child.look.box_shadow.filter(|shadow| !shadow.inset)
+        && has_outset(child)
     {
-        (shadow, child.layout.margin)
+        (child, child.layout.margin)
     } else {
         return Room::default();
     };
-    let reach = shadow.blur + shadow.spread;
-    let side = |toward: f32, kept: f32| (reach + toward - kept).max(0.0).ceil() as u32;
+    let shadow = target.look.box_shadow.filter(|shadow| !shadow.inset);
+    let rim = if target.look.surface_rim.is_some() {
+        1.0
+    } else {
+        0.0
+    };
+    let side = |toward: f32, kept: f32| {
+        let shadow_reach = shadow.map_or(0.0, |shadow| shadow.blur + shadow.spread + toward);
+        (shadow_reach.max(rim) - kept).max(0.0).ceil() as u32
+    };
+    let offset = shadow.map_or(meridian_canvas::Point::default(), |shadow| shadow.offset);
     Room {
-        top: side(-shadow.offset.y, margin.top),
-        right: side(shadow.offset.x, margin.right),
-        bottom: side(shadow.offset.y, margin.bottom),
-        left: side(-shadow.offset.x, margin.left),
+        top: side(-offset.y, margin.top),
+        right: side(offset.x, margin.right),
+        bottom: side(offset.y, margin.bottom),
+        left: side(-offset.x, margin.left),
     }
 }
 

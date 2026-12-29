@@ -73,6 +73,7 @@
 //! | 24 | spinner | id, rectangle, color |
 //! | 25 | synthesized text | id, x, y, font `u32`, size, color, skew `f32`, embolden `u8`, list of glyphs (id `u32`, x, y) |
 //! | 26 | glass pane | id, rectangle, radii, opacity, contrast `u8`, frost `u8` (0 for clear optical lens), fade `f32`, flags `u8` |
+//! | 27 | rim | id, rectangle, radii, color, bottom color option, outer `u8` |
 //!
 //! A channel is 0 translation (two values), 1 scale (two), 2 opacity (one),
 //! 3 bounds (four), 4 color (four), 5 turn (one), 6 radii (four), 7 border
@@ -185,6 +186,7 @@ pub enum NodeData {
     Image(Image),
     Path(Path),
     Spinner(Spinner),
+    Rim(Rim),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -276,6 +278,24 @@ pub struct Rectangle {
 pub struct Border {
     pub width: f32,
     pub color: Color,
+}
+
+/// A hairline border drawn around a rounded rectangle: either a 1 physical
+/// pixel outer outline tucked slightly under the shape's edge (`outer`), or a
+/// 1 logical pixel inner specular rim shading from `color` at its top to
+/// `bottom` at its bottom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rim {
+    pub rect: Rect,
+    pub radii: Radii,
+    /// Its color, or the color at its top edge with a bottom one.
+    pub color: Color,
+    /// The color at its bottom edge, which the top one shades into straight
+    /// down.
+    pub bottom: Option<Color>,
+    /// True for a 1 physical pixel outer outline around `rect`; false for a
+    /// 1 logical pixel inner rim drawn inside `rect`.
+    pub outer: bool,
 }
 
 /// The shadow of a rounded rectangle: cast outside it, or, inset, inside
@@ -584,18 +604,18 @@ pub enum Channel {
     Turn,
     /// A group's or glass'.
     Opacity,
-    /// The rectangle of a rectangle, shadow, glass, icon, image or
+    /// The rectangle of a rectangle, rim, shadow, glass, icon, image or
     /// spinner, or of a group's clip: x, y, width and height.
     Bounds,
-    /// The color of a rectangle, shadow, text, path or spinner, or an icon's
-    /// foreground.
+    /// The color of a rectangle, rim, shadow, text, path or spinner, or an
+    /// icon's foreground.
     Color,
-    /// The corner radii of a rectangle, shadow, glass, image or a group's
-    /// clip: top left, top right, bottom right and bottom left.
+    /// The corner radii of a rectangle, rim, shadow, glass, image or a
+    /// group's clip: top left, top right, bottom right and bottom left.
     Radii,
     /// The color of a rectangle's border.
     BorderColor,
-    /// The bottom gradient color of a rectangle.
+    /// The bottom gradient color of a rectangle or rim.
     BottomColor,
     /// An icon's success palette slot (`palette[1]`).
     SuccessColor,

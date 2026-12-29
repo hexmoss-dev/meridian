@@ -3,7 +3,7 @@ use std::{num::NonZeroU32, time::Instant};
 use meridian_canvas::{
     Animation, Border, Cap, Channel, Clip, Contrast, Curve, Decoder, DropShadow, Edit, Effect,
     FillRule, Filter, FontId, Glass, Glyph, Group, Icon, Image, ImageId, Invalid, Join, Motion,
-    NodeData, NodeId, Paint, Path, PathElement, Point, Rect, Rectangle, Shadow, Sine, Spinner,
+    NodeData, NodeId, Paint, Path, PathElement, Point, Rect, Rectangle, Rim, Shadow, Sine, Spinner,
     Sticky, Stroke, Text, Transform, Tree, limits,
 };
 
@@ -234,6 +234,30 @@ fn every_kind() -> Vec<Edit> {
                 height: 32.0,
             },
             color: [1.0, 1.0, 1.0, 0.8],
+        }),
+        NodeData::Rim(Rim {
+            rect: Rect {
+                x: 12.0,
+                y: 16.0,
+                width: 180.0,
+                height: 120.0,
+            },
+            radii: [14.0; 4],
+            color: [0.0, 0.0, 0.0, 0.9],
+            bottom: None,
+            outer: true,
+        }),
+        NodeData::Rim(Rim {
+            rect: Rect {
+                x: 12.0,
+                y: 16.0,
+                width: 180.0,
+                height: 120.0,
+            },
+            radii: [14.0; 4],
+            color: [1.0, 1.0, 1.0, 0.38],
+            bottom: Some([1.0, 1.0, 1.0, 0.28]),
+            outer: false,
         }),
     ];
     let mut edits = vec![
@@ -1515,7 +1539,7 @@ fn glass_pane_rejects_unknown_flags_and_clamps_out_of_bounds_frost() {
 #[test]
 fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
     const {
-        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 16);
+        assert!(meridian_canvas::WIRE_PROTOCOL_VERSION >= 18);
     }
     let mut tags: Vec<u8> = every_kind()
         .iter()
@@ -1525,7 +1549,9 @@ fn wire_opcodes_keep_backward_compatible_tags_and_minimum_version() {
     tags.dedup();
     assert_eq!(
         tags,
-        [1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
+        [
+            1, 2, 3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27
+        ]
     );
 }
 

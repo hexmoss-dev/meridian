@@ -682,6 +682,7 @@ fn pane_always_emits_single_texture_glass_across_clarity_range() {
             clip: None,
             normalize_alpha: false,
             behind: None,
+            tint: [0.0; 4],
         }
         .elements();
         assert!(
@@ -880,6 +881,7 @@ fn fading_pane_edge_luma(
         clip: None,
         normalize_alpha: false,
         behind: None,
+        tint: [0.0; 4],
     }
     .elements();
     crate::scene::draw_into(

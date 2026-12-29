@@ -298,7 +298,7 @@ pub mod glass {
         spirv: include_bytes!("glass.frag.spv"),
         sampled: true,
         second: false,
-        params: 160,
+        params: 176,
     };
 
     #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -324,10 +324,11 @@ pub mod glass {
         pub clip_origin: [f32; 2],
         pub clip_size: [f32; 2],
         pub clip_radii: [f32; 4],
+        pub surface_tint: [f32; 4],
     }
 
     impl meridian_vulkan::Params for Params {
-        const SIZE: usize = 160;
+        const SIZE: usize = 176;
 
         fn write(&self, block: &mut [u8]) {
             meridian_vulkan::put(block, 0, &self.blur_size);
@@ -351,6 +352,7 @@ pub mod glass {
             meridian_vulkan::put(block, 128, &self.clip_origin);
             meridian_vulkan::put(block, 136, &self.clip_size);
             meridian_vulkan::put(block, 144, &self.clip_radii);
+            meridian_vulkan::put(block, 160, &self.surface_tint);
         }
     }
 }
@@ -361,7 +363,7 @@ pub mod glass_inside {
         spirv: include_bytes!("glass_inside.frag.spv"),
         sampled: true,
         second: false,
-        params: 160,
+        params: 176,
     };
 
 }

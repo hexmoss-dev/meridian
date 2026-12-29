@@ -349,12 +349,14 @@ impl NodeData {
             (NodeData::Glass(glass), Channel::Opacity) => [glass.opacity, 0.0, 0.0, 0.0],
             (NodeData::Group(group), Channel::Bounds) => rect(&group.clip.as_ref()?.rect),
             (NodeData::Rectangle(shape), Channel::Bounds) => rect(&shape.rect),
+            (NodeData::Rim(rim), Channel::Bounds) => rect(&rim.rect),
             (NodeData::Shadow(shadow), Channel::Bounds) => rect(&shadow.rect),
             (NodeData::Glass(glass), Channel::Bounds) => rect(&glass.rect),
             (NodeData::Icon(icon), Channel::Bounds) => rect(&icon.rect),
             (NodeData::Image(image), Channel::Bounds) => rect(&image.rect),
             (NodeData::Spinner(spinner), Channel::Bounds) => rect(&spinner.rect),
             (NodeData::Rectangle(shape), Channel::Color) => shape.color,
+            (NodeData::Rim(rim), Channel::Color) => rim.color,
             (NodeData::Shadow(shadow), Channel::Color) => shadow.color,
             (NodeData::Text(text), Channel::Color) => text.color,
             (NodeData::Icon(icon), Channel::Color) => icon.palette[0],
@@ -365,11 +367,13 @@ impl NodeData {
             },
             (NodeData::Rectangle(shape), Channel::BorderColor) => shape.border.as_ref()?.color,
             (NodeData::Rectangle(shape), Channel::BottomColor) => shape.bottom?,
+            (NodeData::Rim(rim), Channel::BottomColor) => rim.bottom?,
             (NodeData::Icon(icon), Channel::SuccessColor) => icon.palette[1],
             (NodeData::Icon(icon), Channel::WarningColor) => icon.palette[2],
             (NodeData::Icon(icon), Channel::ErrorColor) => icon.palette[3],
             (NodeData::Group(group), Channel::Radii) => group.clip.as_ref()?.radii,
             (NodeData::Rectangle(shape), Channel::Radii) => shape.radii,
+            (NodeData::Rim(rim), Channel::Radii) => rim.radii,
             (NodeData::Shadow(shadow), Channel::Radii) => shadow.radii,
             (NodeData::Glass(glass), Channel::Radii) => glass.radii,
             (NodeData::Image(image), Channel::Radii) => image.radii,
@@ -404,12 +408,14 @@ impl NodeData {
                 }
             }
             (NodeData::Rectangle(shape), Channel::Bounds) => set_rect(&mut shape.rect),
+            (NodeData::Rim(rim), Channel::Bounds) => set_rect(&mut rim.rect),
             (NodeData::Shadow(shadow), Channel::Bounds) => set_rect(&mut shadow.rect),
             (NodeData::Glass(glass), Channel::Bounds) => set_rect(&mut glass.rect),
             (NodeData::Icon(icon), Channel::Bounds) => set_rect(&mut icon.rect),
             (NodeData::Image(image), Channel::Bounds) => set_rect(&mut image.rect),
             (NodeData::Spinner(spinner), Channel::Bounds) => set_rect(&mut spinner.rect),
             (NodeData::Rectangle(shape), Channel::Color) => shape.color = values,
+            (NodeData::Rim(rim), Channel::Color) => rim.color = values,
             (NodeData::Shadow(shadow), Channel::Color) => shadow.color = values,
             (NodeData::Text(text), Channel::Color) => text.color = values,
             (NodeData::Icon(icon), Channel::Color) => icon.palette[0] = values,
@@ -428,6 +434,11 @@ impl NodeData {
                     *bottom = values;
                 }
             }
+            (NodeData::Rim(rim), Channel::BottomColor) => {
+                if let Some(bottom) = &mut rim.bottom {
+                    *bottom = values;
+                }
+            }
             (NodeData::Icon(icon), Channel::SuccessColor) => icon.palette[1] = values,
             (NodeData::Icon(icon), Channel::WarningColor) => icon.palette[2] = values,
             (NodeData::Icon(icon), Channel::ErrorColor) => icon.palette[3] = values,
@@ -437,6 +448,7 @@ impl NodeData {
                 }
             }
             (NodeData::Rectangle(shape), Channel::Radii) => shape.radii = radii,
+            (NodeData::Rim(rim), Channel::Radii) => rim.radii = radii,
             (NodeData::Shadow(shadow), Channel::Radii) => shadow.radii = radii,
             (NodeData::Glass(glass), Channel::Radii) => glass.radii = radii,
             (NodeData::Image(image), Channel::Radii) => image.radii = radii,

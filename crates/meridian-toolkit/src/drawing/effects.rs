@@ -9,7 +9,7 @@ use meridian_renderer::{
         SLACK,
         backdrop::Backdrop,
         blur_unit, evened, grown,
-        pane::{Pane, derived_refraction, glass_thickness},
+        pane::{Pane, derived_refraction, glass_thickness, match_glass_tint},
         reach, thinned,
     },
     rounded::{Radii, RoundedRect},
@@ -59,11 +59,12 @@ impl OwnCanvas {
                 frosted.remove(&pane.id);
                 continue;
             }
+            let behind = (index + 1 + pane.skip_below).min(elements.len());
             let bent_reach = pane.placed.bend_reach(refraction);
             let needed = grown(pane_bounds, reach(blur.0, blur.1) + bent_reach)
                 .intersection(window)
                 .filter(|needed| {
-                    elements[index + 1..]
+                    elements[behind..]
                         .iter()
                         .filter_map(meridian_renderer::OutputElement::area)
                         .any(|area| area.overlaps(*needed))
@@ -77,13 +78,26 @@ impl OwnCanvas {
             else {
                 continue;
             };
-            if let Err(error) =
-                kept.backdrop
-                    .update(renderer, &elements[index + 1..], needed, CLEAR)
+            if let Err(error) = kept
+                .backdrop
+                .update(renderer, &elements[behind..], needed, CLEAR)
             {
                 tracing::warn!("cannot blur under glass: {error}");
                 continue;
             }
+            let tint = if index > 0 {
+                let matched = match_glass_tint(&elements[index - 1], &pane.placed, clip);
+                if matched.is_some() {
+                    let fill = &mut elements[index - 1];
+                    fill.geometry.size = (0, 0).into();
+                    fill.opaque.clear();
+                    fill.hole = None;
+                    fill.alpha = 0.0;
+                }
+                matched.unwrap_or([0.0; 4])
+            } else {
+                [0.0; 4]
+            };
             let backdrop = &kept.backdrop;
             let mut glass = Pane {
                 id: pane.id,
@@ -103,6 +117,7 @@ impl OwnCanvas {
                 clip: (!defer_corners).then_some(pane.clip).flatten(),
                 normalize_alpha: false,
                 behind: None,
+                tint,
             }
             .elements();
             // What the canvas draws under it may leave some of the blur
@@ -119,11 +134,11 @@ impl OwnCanvas {
 
     pub(super) fn glass(
         &self,
-        elements: &[meridian_renderer::OutputElement],
+        elements: &mut Vec<meridian_renderer::OutputElement>,
         panes: &[canvas::GlassPane],
         scale: Scale<f64>,
         defer_corners: bool,
-    ) -> Vec<meridian_renderer::OutputElement> {
+    ) {
         let drawing = &*self.drawing;
         let blurs = drawing
             .bound
@@ -151,38 +166,6 @@ impl OwnCanvas {
             .collect();
         let mut bases = self.bases.borrow_mut();
         bases.retain(|pane, _| behind.iter().any(|(shown, _)| shown.id == *pane));
-        let mut under =
-            |pane: &canvas::GlassPane, clip: Option<Rectangle<i32, Physical>>, color: [f32; 4]| {
-                let id = *bases.entry(pane.id).or_default();
-                let (rect, [top_left, top_right, bottom_right, bottom_left]) = if defer_corners {
-                    (
-                        pane.placed.rect.to_logical(scale),
-                        pane.placed.radii.map(|radius| (radius / scale.x).max(0.0)),
-                    )
-                } else {
-                    (
-                        pane.shape.rect.to_f64(),
-                        pane.shape.radii.map(|radius| f64::from(radius.max(0))),
-                    )
-                };
-                let mut element = RoundedRect::new(
-                    id,
-                    rect,
-                    color,
-                    Radii {
-                        top_left,
-                        top_right,
-                        bottom_right,
-                        bottom_left,
-                    },
-                    pane.shape.opacity,
-                )
-                .element(scale);
-                if let Some(cut) = clip {
-                    element.clip_to(cut);
-                }
-                element
-            };
         if let Some((manager, _)) = blurs {
             let region: Vec<Bounds> = behind
                 .iter()
@@ -205,20 +188,28 @@ impl OwnCanvas {
                 }
                 self.blurred.replace(region);
             }
-            return behind
-                .iter()
-                .filter_map(|(pane, clip)| Some(under(pane, *clip, pane.contrast.veil()?)))
-                .collect();
+            for (pane, clip) in &behind {
+                let Some(veil) = pane.contrast.veil() else {
+                    continue;
+                };
+                let id = *bases.entry(pane.id).or_default();
+                let replacement = glass_base_element(id, pane, *clip, scale, defer_corners, veil);
+                replace_or_push(elements, pane.id, replacement);
+            }
+            return;
         }
         if let Some(effect) = self.effect.borrow_mut().take() {
             effect.destroy();
             self.blurred.borrow_mut().clear();
         }
-        let look = drawing.look.borrow();
-        behind
-            .iter()
-            .map(|(pane, clip)| under(pane, *clip, look.glass))
-            .collect()
+        let fallback = drawing.look.borrow().glass;
+        for (pane, clip) in &behind {
+            let index = elements.iter().position(|element| element.id == pane.id);
+            let color = fuse_glass_fallback(elements, index, pane, *clip, fallback);
+            let id = *bases.entry(pane.id).or_default();
+            let replacement = glass_base_element(id, pane, *clip, scale, defer_corners, color);
+            replace_or_push(elements, pane.id, replacement);
+        }
     }
 
     pub(super) fn shadow(
@@ -348,6 +339,83 @@ fn clipped_strips(
         true
     });
     out
+}
+
+fn glass_base_element(
+    id: meridian_renderer::scene::Id,
+    pane: &canvas::GlassPane,
+    clip: Option<Rectangle<i32, Physical>>,
+    scale: Scale<f64>,
+    defer_corners: bool,
+    color: [f32; 4],
+) -> meridian_renderer::OutputElement {
+    let (rect, [top_left, top_right, bottom_right, bottom_left]) = if defer_corners {
+        (
+            pane.placed.rect.to_logical(scale),
+            pane.placed.radii.map(|radius| (radius / scale.x).max(0.0)),
+        )
+    } else {
+        (
+            pane.shape.rect.to_f64(),
+            pane.shape.radii.map(|radius| f64::from(radius.max(0))),
+        )
+    };
+    let mut element = RoundedRect::new(
+        id,
+        rect,
+        color,
+        Radii {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        },
+        pane.shape.opacity,
+    )
+    .element(scale);
+    if let Some(cut) = clip {
+        element.clip_to(cut);
+    }
+    element
+}
+
+fn fuse_glass_fallback(
+    elements: &mut [meridian_renderer::OutputElement],
+    index: Option<usize>,
+    pane: &canvas::GlassPane,
+    clip: Option<Rectangle<i32, Physical>>,
+    fallback: [f32; 4],
+) -> [f32; 4] {
+    let Some(index) = index.filter(|&i| i > 0) else {
+        return fallback;
+    };
+    let Some(tint) = match_glass_tint(&elements[index - 1], &pane.placed, clip) else {
+        return fallback;
+    };
+    let fill = &mut elements[index - 1];
+    fill.geometry.size = (0, 0).into();
+    fill.opaque.clear();
+    fill.hole = None;
+    fill.alpha = 0.0;
+    let inv = 1.0 - tint[3];
+    [
+        tint[0] + fallback[0] * inv,
+        tint[1] + fallback[1] * inv,
+        tint[2] + fallback[2] * inv,
+        tint[3] + fallback[3] * inv,
+    ]
+}
+
+fn replace_or_push(
+    elements: &mut Vec<meridian_renderer::OutputElement>,
+    pane_id: meridian_renderer::scene::Id,
+    replacement: meridian_renderer::OutputElement,
+) {
+    if let Some(index) = elements.iter().position(|element| element.id == pane_id) {
+        elements[index] = replacement;
+    } else {
+        elements.push(replacement);
+    }
 }
 
 #[cfg(test)]

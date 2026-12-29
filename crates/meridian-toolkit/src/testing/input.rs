@@ -256,6 +256,29 @@ impl<C: Component + 'static> Driver<C> {
         })
     }
 
+    /// Drawn `(outer_rim, inner_rim)` nodes of the visible node keyed `key`
+    /// (with each `rect` in surface coordinates).
+    #[must_use]
+    pub fn drawn_rims_of_key(
+        &self,
+        key: impl Hash,
+    ) -> (Option<meridian_canvas::Rim>, Option<meridian_canvas::Rim>) {
+        let key = Key::of(key);
+        self.surfaces
+            .iter()
+            .find_map(|laid| {
+                find_node_of_key(&laid.root, crate::input::Frame::SURFACE, key).map(
+                    |(node, frame)| {
+                        (
+                            rim_at(node.sent.outer_rim.as_ref(), frame),
+                            rim_at(node.sent.inner_rim.as_ref(), frame),
+                        )
+                    },
+                )
+            })
+            .unwrap_or((None, None))
+    }
+
     /// Drawn background rectangles across open surfaces and popovers (with each
     /// `rect` in surface coordinates), in pre-order.
     #[must_use]
@@ -589,6 +612,22 @@ fn glass_at<M>(node: &Node<M>, frame: crate::input::Frame) -> Option<meridian_ca
     glass.radii = glass.radii.map(|radius| radius * frame.scale);
     glass.fade *= frame.scale;
     Some(glass)
+}
+
+fn rim_at(
+    slot: Option<&(meridian_canvas::NodeId, meridian_canvas::NodeData)>,
+    frame: crate::input::Frame,
+) -> Option<meridian_canvas::Rim> {
+    let (_, meridian_canvas::NodeData::Rim(rim)) = slot? else {
+        return None;
+    };
+    let mut rim = *rim;
+    rim.rect.x = frame.x + rim.rect.x * frame.scale;
+    rim.rect.y = frame.y + rim.rect.y * frame.scale;
+    rim.rect.width *= frame.scale;
+    rim.rect.height *= frame.scale;
+    rim.radii = rim.radii.map(|radius| radius * frame.scale);
+    Some(rim)
 }
 
 fn find_node_of_key<M>(

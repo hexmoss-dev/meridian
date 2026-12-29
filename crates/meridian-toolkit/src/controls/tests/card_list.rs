@@ -99,17 +99,36 @@ fn a_view_made_in_the_style_is_made_in_the_surface_s() {
 #[test]
 fn what_is_said_of_a_part_after_it_wins_over_the_part_s_own() {
     let red = [1.0, 0.0, 0.0, 1.0];
+    let styled = style(false);
     let edits = drawn_edits(
         empty::<()>()
             .part(Tier::Card)
             .background(red)
-            .styled_in(&style(false)),
+            .styled_in(&styled),
         100.0,
         40.0,
     );
     let fill = rectangles(&edits)[0];
     assert_eq!(fill.color, red);
-    assert!(fill.border.is_some(), "the card's rim is kept");
+    assert!(fill.border.is_none());
+    let rims: Vec<_> = nodes(&edits)
+        .into_iter()
+        .filter_map(|node| match node {
+            NodeData::Rim(rim) => Some(rim),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rims.len(), 2, "the card's double-hairline rim is kept");
+    let expected = styled.floating_rim();
+    assert!(
+        rims.iter()
+            .any(|rim| rim.outer && rim.color == expected.outer_color())
+    );
+    assert!(rims.iter().any(|rim| {
+        !rim.outer
+            && rim.color == expected.inner_top()
+            && rim.bottom == Some(expected.inner_bottom())
+    }));
 }
 
 #[test]

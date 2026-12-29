@@ -682,6 +682,7 @@ fn sidebar_search_frame(
     let sb_found = Found {
         index: 7,
         behind: 9,
+        skip_below: 0,
         behind_end: None,
         behind_window: true,
         glass: Glass {
@@ -1068,6 +1069,7 @@ fn frosted_shell_frame_found(
     Found {
         index,
         behind,
+        skip_below: 0,
         behind_end: None,
         behind_window: true,
         glass: Glass {
@@ -1106,6 +1108,7 @@ fn mounted_crystal_tile_found(
     Found {
         index,
         behind,
+        skip_below: 0,
         behind_end: None,
         behind_window: true,
         glass: Glass {

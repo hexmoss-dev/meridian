@@ -52,6 +52,8 @@ uniform float thickness;
 uniform vec2 clip_origin;
 uniform vec2 clip_size;
 uniform vec4 clip_radii;
+// Optional premultiplied surface tint blended over glass under the same mask.
+uniform vec4 surface_tint;
 
 // Rec. 709 and BT.2020 luma weights; a negative white selects BT.2020 so
 // glass::Params stays compact while HDR works even when white == 1.0.
@@ -434,6 +436,15 @@ float shape_coverage(vec2 p) {
                        flare(p, radii.w, vec2(0.0, size.y), left_down * out_axis, -left_down * in_axis))));
 }
 
+vec4 apply_tint(vec4 base) {
+    if (surface_tint.a <= 0.0)
+        return base;
+    return vec4(
+        surface_tint.rgb + base.rgb * (1.0 - surface_tint.a),
+        surface_tint.a + base.a * (1.0 - surface_tint.a)
+    );
+}
+
 void main() {
     vec2 pixel = v_coords * blur_size;
     vec2 sample_px = magnify_pixel(pixel);
@@ -445,7 +456,7 @@ void main() {
         vec4 raw = raw_at(sample_px);
         if (normalize_alpha > 0.5 && raw.a > 1e-4)
             raw = vec4(raw.rgb / raw.a, 1.0);
-        color = raw * alpha;
+        color = apply_tint(raw) * alpha;
     } else {
         color = at(sample_px);
         float out_a = normalize_alpha > 0.5 ? (color.a > 1e-4 ? 1.0 : 0.0) : color.a;
@@ -459,12 +470,12 @@ void main() {
                         ? through_light_glass_enc(raw_linear, luma)
                         : through_dark_glass_enc(raw_linear, luma)));
             float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
-            color = vec4(sdr * white_enc * out_a, out_a) * alpha;
+            color = apply_tint(vec4(sdr * white_enc * out_a, out_a)) * alpha;
         } else {
             if (normalize_alpha > 0.5 && color.a > 1e-4) {
                 color = vec4(color.rgb / color.a, 1.0);
             }
-            color = to_encoded(color) * alpha;
+            color = apply_tint(to_encoded(color)) * alpha;
         }
     }
 #else
@@ -507,12 +518,12 @@ void main() {
                 luma,
                 true
             );
-            color = vec4((rimmed_sdr + headroom) * white_enc * out_a, out_a) * weight;
+            color = apply_tint(vec4((rimmed_sdr + headroom) * white_enc * out_a, out_a)) * weight;
         } else {
             vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4
                 ? vec4(color.rgb / color.a, 1.0)
                 : color;
-            color = to_encoded(norm) * weight;
+            color = apply_tint(to_encoded(norm)) * weight;
         }
     } else if (contrast > 0.5 && color.a > 0.0) {
         vec3 raw_linear = color.rgb / (color.a * sdr_white);
@@ -533,12 +544,12 @@ void main() {
             );
         }
         float white_enc = sdr_white == 1.0 ? 1.0 : pow(max(sdr_white, 1e-6), 1.0 / 2.2);
-        color = vec4(sdr * white_enc * out_a, out_a) * weight;
+        color = apply_tint(vec4(sdr * white_enc * out_a, out_a)) * weight;
     } else {
         vec4 norm = normalize_alpha > 0.5 && color.a > 1e-4
             ? vec4(color.rgb / color.a, 1.0)
             : color;
-        color = to_encoded(norm) * weight;
+        color = apply_tint(to_encoded(norm)) * weight;
     }
 #endif
 

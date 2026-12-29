@@ -458,17 +458,7 @@ impl OwnCanvas {
             spot.scale.x,
             defer_corners,
         );
-        let glass_under = self.glass(&elements, &model.glass, spot.scale, defer_corners);
-        if !glass_under.is_empty() {
-            if let Some(floor_idx) = elements
-                .iter()
-                .position(|element| element.id == model.floor)
-            {
-                elements.splice(floor_idx..floor_idx, glass_under);
-            } else {
-                elements.extend(glass_under);
-            }
-        }
+        self.glass(&mut elements, &model.glass, spot.scale, defer_corners);
         canvas::shape_corners(model, renderer, &mut elements);
         if let Some(rim) = frame.and_then(|frame| self.inner_rim(frame, shape, spot.scale)) {
             elements.insert(0, rim);

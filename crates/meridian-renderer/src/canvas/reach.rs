@@ -188,6 +188,9 @@ impl<'a> Reach<'a> {
         let reach = match &*shown {
             NodeData::Group(group) => self.group(group, node.children(), depth),
             NodeData::Rectangle(filled) => sized(filled.rect),
+            NodeData::Rim(rim) => {
+                sized(rim.rect).map(|rect| if rim.outer { grown(rect, 1.0) } else { rect })
+            }
             NodeData::Shadow(shadow) if shadow.inset => sized(shadow.rect),
             NodeData::Shadow(shadow) => {
                 let cast = moved(

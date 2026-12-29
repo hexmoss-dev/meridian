@@ -57,8 +57,10 @@ gamma-encoded diagonal optical rim. It is divided into three roles:
 Theme-toned frosted glass (`Tier::Card` and `Tier::Menu`) anchors its fill to
 the active light or dark style's sidebar tone (opacity 80% to 68% in light
 mode, 82% to 70% in dark mode across clarity) over a calm `frost` 3 blur with
-flat edges (`Contrast::None`, zero bevel refraction, zero shader rim), a 1 px
-hairline border, fixed scheme ink, zero backdrop probing, and zero ink shadows.
+flat edges (`Contrast::None`, zero bevel refraction, zero shader rim), a
+double-hairline rim (1 physical px dark outer outline and 1 logical px
+vertical-gradient inner highlight), fixed scheme ink, zero backdrop probing,
+and zero ink shadows.
 It covers the Control Center, built-in and custom panel applet cards, App
 Launcher, Search, context menus, dropdown, combo, and font-picker popovers,
 tooltips, dock hover name pills, toasts, signal-tinted in-app banners,
@@ -122,7 +124,7 @@ sheen in light mode and zero untinted solid fill in dark mode): adaptive at
 apps (scheme-anchored on standard pages, luminance-anchored on custom-background
 pages, and dark-anchored inside dark-scrim lightboxes and on video controls).
 `Tier::Card` and `Tier::Menu` drive theme-toned frosted containers (`frost` 3,
-sidebar-toned fill, flat edges, 1 px hairline rim), covering the Control
+sidebar-toned fill, flat edges, double-hairline rim), covering the Control
 Center, panel applet cards, App Launcher, Search, pickers, notification
 banners, the power menu, and all in-app menus, popovers, tooltips, and drawers.
 Mounted physical crystal controls on notification banners and the power menu
@@ -140,7 +142,7 @@ directly from backdrop chroma. Running the rim in gamma-encoded space keeps
 faint dark-backdrop glints thin without inflating them into a uniform gray
 outline. Edges that meet the edge of the display, a flare, or a fade omit the
 rim, and theme-toned frosted containers (`Tier::Card` and `Tier::Menu`) use a
-1 px hairline border without shader rims.
+double-hairline rim without shader rims.
 
 ## Ink polarity, clarity and tint
 

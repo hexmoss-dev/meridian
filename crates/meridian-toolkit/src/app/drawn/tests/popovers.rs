@@ -1321,3 +1321,47 @@ fn shadow_room_measures_direct_root_and_transparent_single_child_wrapper() {
         }
     );
 }
+
+#[test]
+fn shadow_room_reserves_outer_rim_gutter_without_shadows() {
+    use crate::{
+        View, WidgetLayout,
+        app::drawn::popup::shadow_room,
+        empty, label,
+        menu::menu_card,
+        overlay,
+        style::{Choices, Style, Tier},
+        surface::{Room, WidgetMaterial},
+        tree::Node,
+    };
+
+    let style = Style::new(Choices {
+        glass: false,
+        shadows: false,
+        ..Choices::default()
+    });
+    let expected = Room {
+        top: 1,
+        right: 1,
+        bottom: 1,
+        left: 1,
+    };
+    let direct_menu: Node<()> = Node::new(menu_card(label("Item")).styled_in(&style));
+    assert_eq!(shadow_room(&direct_menu), expected);
+
+    let direct_card = Node::new(
+        empty::<()>()
+            .min_size(120.0, 80.0)
+            .part(Tier::Card)
+            .styled_in(&style),
+    );
+    assert_eq!(shadow_room(&direct_card), expected);
+
+    let wrapped_card = Node::new(
+        View::from(
+            overlay![empty::<()>().min_size(120.0, 80.0).part(Tier::Card)].min_size(120.0, 400.0),
+        )
+        .styled_in(&style),
+    );
+    assert_eq!(shadow_room(&wrapped_card), expected);
+}

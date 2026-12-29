@@ -582,6 +582,7 @@ fn zero_scale_ancestor_disables_resize_without_nan() {
         in_tiles: false,
         glass_coverage: crate::ink_shadow::GlassCoverage::default(),
         group_opacity: 1.0,
+        own_underlay: 0,
     };
     for ancestor_scale in [(0.0, 1.0), (1.0, 0.0)] {
         let placing = Placing {
@@ -3268,4 +3269,190 @@ fn deferred_glass_corners_compose_once_and_restore_from_element_cache() {
         max_diff <= 1,
         "deferred single-mask glass corner must match single-layer corner, max_diff={max_diff}"
     );
+}
+
+#[test]
+fn rim_nodes_set_glass_skip_below_for_preceding_outer_shadow_and_rim() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let card_rect = Rect {
+        x: 40.0,
+        y: 40.0,
+        width: 140.0,
+        height: 100.0,
+    };
+    let radii = [14.5; 4];
+    let mut glass_model = tree(
+        vec![
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Shadow(meridian_canvas::Shadow {
+                    rect: card_rect,
+                    radii,
+                    offset: At { x: 0.0, y: 4.0 },
+                    blur: 12.0,
+                    spread: 0.0,
+                    color: [0.0, 0.0, 0.0, 0.3],
+                    inset: false,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(3),
+                node: NodeData::Rim(meridian_canvas::Rim {
+                    rect: card_rect,
+                    radii,
+                    color: [0.0, 0.0, 0.0, 0.45],
+                    bottom: None,
+                    outer: true,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(4),
+                node: NodeData::Glass(meridian_canvas::Glass {
+                    rect: card_rect,
+                    radii,
+                    opacity: 1.0,
+                    contrast: meridian_canvas::Contrast::None,
+                    frost: 3,
+                    fade: 0.0,
+                    at_edge: [true; 4],
+                    behind_window: false,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(5),
+                node: NodeData::Rectangle(Filled {
+                    rect: card_rect,
+                    radii,
+                    color: [0.14, 0.15, 0.17, 0.80],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(6),
+                node: NodeData::Rim(meridian_canvas::Rim {
+                    rect: card_rect,
+                    radii,
+                    color: [1.0, 1.0, 1.0, 0.22],
+                    bottom: Some([1.0, 1.0, 1.0, 0.10]),
+                    outer: false,
+                }),
+            },
+        ],
+        vec![node_id(2), node_id(3), node_id(4), node_id(5), node_id(6)],
+    );
+    let _ = elements(
+        &mut glass_model,
+        &resources,
+        &mut gpu.renderer,
+        at_one(),
+        painting_at(Instant::now(), &drawing),
+    );
+    assert_eq!(glass_model.glass.len(), 1);
+    assert_eq!(glass_model.glass[0].skip_below, 2);
+}
+
+#[test]
+fn rim_nodes_render_physical_outer_hairline_and_vertical_inner_gradient() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let card_rect = Rect {
+        x: 40.0,
+        y: 40.0,
+        width: 140.0,
+        height: 100.0,
+    };
+    let radii = [14.5; 4];
+
+    for scale in [1_i32, 2_i32] {
+        let mut opaque_model = tree(
+            vec![
+                meridian_canvas::Edit::Node {
+                    id: node_id(2),
+                    node: NodeData::Rectangle(Filled {
+                        rect: Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            width: 240.0,
+                            height: 200.0,
+                        },
+                        radii: [0.0; 4],
+                        color: [0.65, 0.65, 0.65, 1.0],
+                        bottom: None,
+                        border: None,
+                    }),
+                },
+                meridian_canvas::Edit::Node {
+                    id: node_id(3),
+                    node: NodeData::Rim(meridian_canvas::Rim {
+                        rect: card_rect,
+                        radii,
+                        color: [0.0, 0.0, 0.0, 0.45],
+                        bottom: None,
+                        outer: true,
+                    }),
+                },
+                meridian_canvas::Edit::Node {
+                    id: node_id(4),
+                    node: NodeData::Rectangle(Filled {
+                        rect: card_rect,
+                        radii,
+                        color: [0.14, 0.15, 0.17, 1.0],
+                        bottom: None,
+                        border: None,
+                    }),
+                },
+                meridian_canvas::Edit::Node {
+                    id: node_id(5),
+                    node: NodeData::Rim(meridian_canvas::Rim {
+                        rect: card_rect,
+                        radii,
+                        color: [1.0, 1.0, 1.0, 0.22],
+                        bottom: Some([1.0, 1.0, 1.0, 0.10]),
+                        outer: false,
+                    }),
+                },
+            ],
+            vec![node_id(2), node_id(3), node_id(4), node_id(5)],
+        );
+        let spot = Spot {
+            origin: Point::from((0.0, 0.0)),
+            scale: Scale::from(f64::from(scale)),
+            alpha: 1.0,
+        };
+        let drawn = elements(
+            &mut opaque_model,
+            &resources,
+            &mut gpu.renderer,
+            spot,
+            painting_at(now, &drawing),
+        );
+        let pixels = shown(&mut gpu, drawn);
+        let luma = |x: i32, y: i32| pixels[((y * DISPLAY.0 + x) * 4) as usize];
+        let mid_x = 110 * scale;
+        let top_y = 40 * scale;
+        let bot_y = 140 * scale - 1;
+        let bg = luma(10, 10);
+        let outer_1px = luma(mid_x, top_y - 1);
+        let outer_2px = luma(mid_x, top_y - 2);
+        assert!(
+            outer_1px + 30 < bg,
+            "scale={scale}: 1 physical px outside top edge must draw outer hairline (outer={outer_1px}, bg={bg})"
+        );
+        assert!(
+            outer_2px.abs_diff(bg) <= 1,
+            "scale={scale}: 2 physical px outside top edge must remain backdrop (outer_2px={outer_2px}, bg={bg})"
+        );
+        let top_rim = luma(mid_x, top_y);
+        let bot_rim = luma(mid_x, bot_y);
+        let interior = luma(mid_x, 90 * scale);
+        assert!(
+            top_rim > bot_rim + 8 && bot_rim > interior + 8,
+            "scale={scale}: inner rim must form a top-brighter vertical gradient (top={top_rim}, bot={bot_rim}, interior={interior})"
+        );
+    }
 }
