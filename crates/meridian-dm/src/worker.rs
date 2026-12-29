@@ -238,17 +238,58 @@ fn work(seat: &Seat, user: &str) -> Result<ExitStatus, WorkError> {
     let Some(Order::Go) = order() else {
         return Err(WorkError::NotLetGo);
     };
-    pam.open_session()?;
-    let _tty_restore = seat.vt.map(TtyRestore::new);
-    let mut session = spawn(&account, &command, pam.environment(), seat.vt).map_err(|source| {
-        WorkError::Start {
-            command: command.clone(),
-            source,
+    run_authenticated_session(
+        pam,
+        || {
+            let Some(vt) = seat.vt else {
+                return Ok(None);
+            };
+            let prepared =
+                prepare_tty(vt, account.uid, account.gid).map_err(|source| WorkError::Start {
+                    command: command.clone(),
+                    source,
+                })?;
+            Ok(Some((prepared.tty, prepared.restore)))
+        },
+        |session_pam| session_pam.open_session().map_err(WorkError::Pam),
+        |session_pam, tty| {
+            let mut session =
+                spawn(&account, &command, session_pam.environment(), tty).map_err(|source| {
+                    WorkError::Start {
+                        command: command.clone(),
+                        source,
+                    }
+                })?;
+            session.wait().map_err(|source| WorkError::Lost {
+                command: command.clone(),
+                source,
+            })
+        },
+    )
+}
+
+fn run_authenticated_session<P, R>(
+    session_pam: P,
+    prepare_tty: impl FnOnce() -> Result<Option<(SessionTty, R)>, WorkError>,
+    open_session: impl FnOnce(&mut P) -> Result<(), WorkError>,
+    run_child: impl FnOnce(&P, Option<SessionTty>) -> Result<ExitStatus, WorkError>,
+) -> Result<ExitStatus, WorkError> {
+    // Declared before `pam` so `pam_close_session` relabels the TTY back to
+    // `tty_device_t` before `restore_tty_path` restores ownership and mode.
+    let mut tty_restore: Option<R> = None;
+    let mut pam = session_pam;
+    let tty = match prepare_tty()? {
+        Some((tty, restore)) => {
+            tty_restore = Some(restore);
+            Some(tty)
         }
-    })?;
-    session
-        .wait()
-        .map_err(|source| WorkError::Lost { command, source })
+        None => None,
+    };
+    open_session(&mut pam)?;
+    let status = run_child(&pam, tty)?;
+    drop(pam);
+    drop(tty_restore);
+    Ok(status)
 }
 
 fn prepare(
@@ -270,6 +311,35 @@ fn prepare(
         pam.set_env(name, value)?;
     }
     Ok(account)
+}
+
+struct SessionTty {
+    terminal: fs::File,
+    path: Option<CString>,
+}
+
+struct PreparedTty {
+    tty: SessionTty,
+    restore: TtyRestore,
+}
+
+fn prepare_tty(vt: u32, uid: libc::uid_t, fallback_gid: libc::gid_t) -> io::Result<PreparedTty> {
+    let path = format!("/dev/tty{vt}");
+    let terminal = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(&path)?;
+    let restore = TtyRestore::new(vt);
+    let tty_gid = users::tty_gid().unwrap_or(fallback_gid);
+    prepare_tty_fd(terminal.as_fd(), uid, tty_gid)?;
+    Ok(PreparedTty {
+        tty: SessionTty {
+            terminal,
+            path: CString::new(path).ok(),
+        },
+        restore,
+    })
 }
 
 #[expect(
@@ -371,7 +441,7 @@ fn configure_shell(
     account: &Account,
     command: &str,
     environment: Vec<(String, String)>,
-    vt: Option<u32>,
+    tty: Option<SessionTty>,
 ) -> io::Result<(Command, Option<CString>)> {
     let mut shell = if users::is_login_shell(&account.shell) {
         let mut shell = Command::new(&account.shell);
@@ -385,17 +455,9 @@ fn configure_shell(
         .arg(format!("exec {command}"))
         .env_clear()
         .envs(environment);
-    let tty_path = if let Some(vt) = vt {
-        let path = format!("/dev/tty{vt}");
-        let terminal = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOCTTY)
-            .open(&path)?;
-        let tty_gid = users::tty_gid().unwrap_or(account.gid);
-        prepare_tty_fd(terminal.as_fd(), account.uid, tty_gid)?;
-        shell.stdin(Stdio::from(terminal));
-        CString::new(path).ok()
+    let tty_path = if let Some(tty) = tty {
+        shell.stdin(Stdio::from(tty.terminal));
+        tty.path
     } else {
         shell.stdin(Stdio::null());
         None
@@ -418,9 +480,9 @@ fn spawn(
     account: &Account,
     command: &str,
     environment: Vec<(String, String)>,
-    vt: Option<u32>,
+    tty: Option<SessionTty>,
 ) -> io::Result<Child> {
-    let (mut shell, tty_path) = configure_shell(account, command, environment, vt)?;
+    let (mut shell, tty_path) = configure_shell(account, command, environment, tty)?;
     let (uid, gid, groups) = (account.uid, account.gid, account.groups.clone());
     let home = CString::new(account.home.as_str()).ok();
     // SAFETY: only calls that are safe between fork and exec.
