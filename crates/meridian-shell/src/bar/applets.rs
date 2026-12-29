@@ -508,6 +508,7 @@ impl Bars {
                     self.shell.screenshots.open_to_record();
                 }
             }
+            "global-menu" if !self.global_menu.visible() => {}
             "clock" | "global-menu" | "window" | "keyboard-layout" | "system-monitor"
             | "now-playing" | "privacy" | "network" | "bluetooth" | "volume" | "battery"
             | "control-center" => {

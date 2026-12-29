@@ -58,6 +58,7 @@ pub(in crate::bar) struct OpenGlobalMenu {
 pub(in crate::bar) struct GlobalMenuState {
     pub(in crate::bar) open: Option<OpenGlobalMenu>,
     pub(in crate::bar) left_out: HashMap<(String, String), Vec<u32>>,
+    pub(in crate::bar) in_overview: bool,
     next_serial: u32,
 }
 
@@ -65,6 +66,77 @@ impl GlobalMenuState {
     fn alloc_serial(&mut self) -> u32 {
         self.next_serial = self.next_serial.wrapping_add(1).max(1);
         self.next_serial
+    }
+
+    pub(in crate::bar) const fn visible(&self) -> bool {
+        !self.in_overview
+    }
+
+    pub(in crate::bar) fn set_overview(&mut self, open: bool) -> Option<OpenGlobalMenu> {
+        self.in_overview = open;
+        open.then(|| self.open.take()).flatten()
+    }
+
+    pub(in crate::bar) fn prepare_open(
+        &mut self,
+        output: String,
+        instance: String,
+        window_id: u32,
+        target: GlobalMenuTarget,
+        explicit_serial: Option<u32>,
+    ) -> Option<(u32, bool)> {
+        if self.in_overview {
+            return None;
+        }
+        let same_session = self
+            .open
+            .as_ref()
+            .filter(|open| open.window_id == window_id)
+            .map(|open| open.serial);
+        let (serial, started_session) = match same_session {
+            Some(serial) => (serial, false),
+            None => (explicit_serial.unwrap_or_else(|| self.alloc_serial()), true),
+        };
+        self.open = Some(OpenGlobalMenu {
+            output,
+            instance,
+            window_id,
+            target,
+            serial,
+        });
+        Some((serial, started_session))
+    }
+
+    pub(in crate::bar) fn prepare_step(
+        &self,
+        menus: &[TopMenuSnapshot],
+        delta: isize,
+    ) -> Option<(OpenGlobalMenu, u32)> {
+        if self.in_overview {
+            return None;
+        }
+        let open = self.open.clone()?;
+        let GlobalMenuTarget::Top(current_id) = open.target else {
+            return None;
+        };
+        let overflowed = self
+            .left_out
+            .get(&(open.output.clone(), open.instance.clone()))
+            .map_or(&[][..], Vec::as_slice);
+        let next_id = step_top_menu_id(menus, overflowed, current_id, delta)?;
+        (next_id != current_id).then_some((open, next_id))
+    }
+
+    pub(in crate::bar) fn prepare_activate(&mut self, window_id: u32) -> Option<u32> {
+        if self.in_overview {
+            return None;
+        }
+        let existing = self
+            .open
+            .as_ref()
+            .filter(|open| open.window_id == window_id)
+            .map(|open| open.serial);
+        Some(existing.unwrap_or_else(|| self.alloc_serial()))
     }
 
     pub(in crate::bar) fn retain_outputs(&mut self, live: &[&str]) {
@@ -209,6 +281,9 @@ impl Bars {
         surface: BarSurface,
         spot: &Spot,
     ) -> Option<View<Message>> {
+        if !self.global_menu.visible() {
+            return None;
+        }
         let window = self.focused()?;
         let snapshot = self
             .shell
@@ -429,6 +504,22 @@ impl Bars {
         }
     }
 
+    pub(in crate::bar) fn overview_changed(&mut self, open: bool) {
+        if let Some(closed) = self.global_menu.set_overview(open) {
+            self.shell
+                .wayland
+                .app_menu_closed(closed.window_id, closed.serial);
+        }
+        if open
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|spot| meridian_applets::kind(&spot.instance) == "global-menu")
+        {
+            self.menu_closed();
+        }
+    }
+
     pub(in crate::bar) fn close_global_menu(&mut self) {
         if let Some(open) = self.global_menu.open.take() {
             self.shell
@@ -451,67 +542,52 @@ impl Bars {
             .global_menu
             .open
             .as_ref()
-            .filter(|open| open.window_id == window_id)
-            .map(|open| open.serial);
-        let serial = if let Some(serial) = same_session {
-            serial
-        } else {
+            .is_some_and(|open| open.window_id == window_id);
+        if !self.global_menu.visible() {
+            return;
+        }
+        if !same_session {
             self.menu_closed();
-            let serial = explicit_serial.unwrap_or_else(|| self.global_menu.alloc_serial());
-            self.shell.wayland.app_menu_opened(window_id, serial);
-            serial
+        }
+        let Some((serial, started_session)) =
+            self.global_menu
+                .prepare_open(output, instance, window_id, target, explicit_serial)
+        else {
+            return;
         };
+        if started_session {
+            self.shell.wayland.app_menu_opened(window_id, serial);
+        }
         if let GlobalMenuTarget::Top(top_id) = target {
             self.shell
                 .wayland
                 .app_menu_about_to_show(window_id, top_id, serial);
         }
-        self.global_menu.open = Some(OpenGlobalMenu {
-            output,
-            instance,
-            window_id,
-            target,
-            serial,
-        });
     }
 
     pub(in crate::bar) fn step_global_menu(&mut self, delta: isize) {
-        let Some(open) = self.global_menu.open.clone() else {
+        let Some(window_id) = self.global_menu.open.as_ref().map(|open| open.window_id) else {
             return;
         };
-        let GlobalMenuTarget::Top(current_id) = open.target else {
+        let Some(snapshot) = self.shell.wayland.window_menu(window_id) else {
             return;
         };
-        let Some(snapshot) = self.shell.wayland.window_menu(open.window_id) else {
+        let Some((open, next_id)) = self.global_menu.prepare_step(&snapshot.menus, delta) else {
             return;
         };
-        let overflowed = self
-            .global_menu
-            .left_out
-            .get(&(open.output.clone(), open.instance.clone()))
-            .map_or(&[][..], Vec::as_slice);
-        let Some(next_id) = step_top_menu_id(&snapshot.menus, overflowed, current_id, delta) else {
-            return;
-        };
-        if next_id != current_id {
-            self.open_global_menu(
-                open.output,
-                open.instance,
-                open.window_id,
-                GlobalMenuTarget::Top(next_id),
-                Some(open.serial),
-            );
-        }
+        self.open_global_menu(
+            open.output,
+            open.instance,
+            open.window_id,
+            GlobalMenuTarget::Top(next_id),
+            Some(open.serial),
+        );
     }
 
     pub(in crate::bar) fn activate_global_menu_item(&mut self, window_id: u32, item_id: u32) {
-        let existing = self
-            .global_menu
-            .open
-            .as_ref()
-            .filter(|open| open.window_id == window_id)
-            .map(|open| open.serial);
-        let serial = existing.unwrap_or_else(|| self.global_menu.alloc_serial());
+        let Some(serial) = self.global_menu.prepare_activate(window_id) else {
+            return;
+        };
         self.shell
             .wayland
             .app_menu_activate(window_id, item_id, serial);
@@ -535,6 +611,11 @@ impl Bars {
     }
 
     pub(in crate::bar) fn sync_global_menu_state(&mut self) {
+        if !self.global_menu.visible() {
+            self.close_global_menu();
+            let _ = self.shell.wayland.take_open_menu();
+            return;
+        }
         if let Some(open) = &self.global_menu.open {
             let focused_id = self.focused().map(|win| win.id);
             let overflowed = self
