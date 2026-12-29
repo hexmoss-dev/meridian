@@ -10,7 +10,7 @@ use crate::{
     access::Role,
     menu::MenuItem,
     navigation,
-    view::{Align, Axis, Boxed, Insets, Kind, Sink, View, Widget},
+    view::{Align, Axis, Boxed, Insets, Key, Kind, Sink, View, Widget},
 };
 
 use super::{Dispatch, Page, TOOLBAR_SPACING, chrome::Chrome, toolbar::STACKED_BOTTOM_SPACING};
@@ -560,9 +560,7 @@ fn floating_bottom_bar<M: 'static>(
     told: &Dispatch<M>,
     toolbar_key: String,
 ) -> View<M> {
-    if view.key.is_none() {
-        view = view.key("bottom-bar");
-    }
+    let key = view.key.take().unwrap_or_else(|| Key::of("bottom-bar"));
     let horizontal = if expands_across(&view) {
         Align::Fill
     } else {
@@ -572,8 +570,14 @@ fn floating_bottom_bar<M: 'static>(
     if let Some(alt) = &mut view.alternate {
         alt.layout.align = [horizontal, Align::End];
     }
+    // Wrap in a keyed outer slot so attach_bottom_bar_size never overwrites a
+    // RelocatedSized or caller on_sized callback on `view`, while keeping the
+    // bar's key and slide-fade transition directly under the bottom overlay.
+    let mut slot: View<M> = crate::overlay![view].into();
+    slot.key = Some(key);
+    slot.layout.align = [horizontal, Align::End];
     told.attach_bottom_bar_size(
-        view.margin(Insets {
+        slot.margin(Insets {
             top: 0.0,
             right: TOOLBAR_SPACING,
             bottom: bottom_inset,

@@ -1375,3 +1375,151 @@ fn disabled_on_press_maybe_none_toolbar_buttons_overflow_into_window_menu() {
         "disabled text button with on_press_maybe(None) must overflow into window menu as a disabled MenuItem"
     );
 }
+
+#[test]
+fn lone_leading_controls_relocate_when_cramped_and_restore_on_widen_via_layout() {
+    struct LeadingApp;
+
+    impl App for LeadingApp {
+        type Message = ();
+
+        fn update(&mut self, (): ()) {}
+
+        fn body(&self, _: &Context) -> Body<()> {
+            let page = Page::new(empty().expand())
+                .title("Processes Overview")
+                .leading(button("Applications").key("lead-apps").on_press(()))
+                .leading(button("Process Tree").key("lead-tree").on_press(()))
+                .leading(button("All Processes").key("lead-all").on_press(()))
+                .action(icon_button("edit-find-symbolic", "Search").on_press(()));
+            Body::sidebar(empty().expand(), page)
+        }
+    }
+
+    let mut driver = AppDriver::with_size(1100.0, 600.0, |_| LeadingApp);
+    let (toolbar, _, _) = find_key(driver.primary_root(), Key::of("toolbar")).expect("toolbar");
+    assert!(
+        find_key(toolbar, Key::of("lead-apps")).is_some(),
+        "leading controls start in the top toolbar when wide"
+    );
+    assert!(find_key(driver.primary_root(), Key::of("bottom-leading")).is_none());
+
+    // Cramped width still above SPLIT_WIDTH (600 px) so sidebar stays docked and
+    // squeezes the page toolbar, relocating lone page.leading into the bottom bar.
+    driver.resize(620.0, 600.0);
+    assert!(
+        find_key(driver.primary_root(), Key::of("bottom-leading")).is_some(),
+        "cramped split page must relocate lone leading controls to bottom-leading"
+    );
+
+    driver.resize(1100.0, 600.0);
+    assert!(
+        find_key(driver.primary_root(), Key::of("bottom-leading")).is_none(),
+        "widening must restore lone leading controls out of bottom-leading"
+    );
+    let (toolbar, _, _) = find_key(driver.primary_root(), Key::of("toolbar")).expect("toolbar");
+    assert!(
+        find_key(toolbar, Key::of("lead-apps")).is_some(),
+        "leading controls must return to the top toolbar on resize wider"
+    );
+}
+
+#[test]
+fn lone_custom_popover_relocates_when_cramped_and_restores_on_widen_via_layout() {
+    struct PopoverApp;
+
+    impl App for PopoverApp {
+        type Message = ();
+
+        fn update(&mut self, (): ()) {}
+
+        fn body(&self, _: &Context) -> Body<()> {
+            let filter = button("Filter Options")
+                .key("custom-filter")
+                .popover_on_press(Side::Bottom, label("Custom filter panel"), None);
+            Body::page(
+                Page::new(empty().expand())
+                    .title("Workspace Documents")
+                    .action(filter),
+            )
+        }
+    }
+
+    let mut driver = AppDriver::with_size(900.0, 600.0, |_| PopoverApp);
+    let (toolbar, _, _) = find_key(driver.primary_root(), Key::of("toolbar")).expect("toolbar");
+    assert!(find_key(toolbar, Key::of("custom-filter")).is_some());
+    assert!(find_key(driver.primary_root(), Key::of("bottom-popovers")).is_none());
+
+    driver.resize(280.0, 600.0);
+    assert!(
+        find_key(driver.primary_root(), Key::of("bottom-popovers")).is_some(),
+        "cramped toolbar must relocate lone custom popover to bottom-popovers"
+    );
+
+    driver.resize(900.0, 600.0);
+    assert!(
+        find_key(driver.primary_root(), Key::of("bottom-popovers")).is_none(),
+        "widening must restore lone custom popover out of bottom-popovers"
+    );
+    let (toolbar, _, _) = find_key(driver.primary_root(), Key::of("toolbar")).expect("toolbar");
+    assert!(
+        find_key(toolbar, Key::of("custom-filter")).is_some(),
+        "lone custom popover must return to the top toolbar on resize wider"
+    );
+}
+
+#[test]
+fn switching_from_leading_to_narrow_bottom_bar_clears_stale_leading_relocation() {
+    struct AdaptiveLeadingApp;
+
+    impl App for AdaptiveLeadingApp {
+        type Message = ();
+
+        fn update(&mut self, (): ()) {}
+
+        fn body(&self, cx: &Context) -> Body<()> {
+            let page = Page::new(empty().expand())
+                .title("Processes Overview")
+                .action(icon_button("edit-find-symbolic", "Search").on_press(()));
+            let page = if cx.narrow() {
+                page.bottom_bar(
+                    navigation::capsule([
+                        button("Apps").key("narrow-apps").on_press(()),
+                        button("Tree").key("narrow-tree").on_press(()),
+                        button("All").key("narrow-all").on_press(()),
+                    ])
+                    .key("narrow-switcher"),
+                )
+            } else {
+                page.leading(button("Applications").key("lead-apps").on_press(()))
+                    .leading(button("Process Tree").key("lead-tree").on_press(()))
+                    .leading(button("All Processes").key("lead-all").on_press(()))
+            };
+            Body::sidebar(empty().expand(), page)
+        }
+    }
+
+    let mut driver = AppDriver::with_size(1100.0, 600.0, |_| AdaptiveLeadingApp);
+    // Cramp above SPLIT_WIDTH so leading_dropped becomes true.
+    driver.resize(620.0, 600.0);
+    assert!(find_key(driver.primary_root(), Key::of("bottom-leading")).is_some());
+
+    // Cross below SPLIT_WIDTH so cx.narrow() switches controls into page.bottom_bar
+    // and page.leading becomes empty (has_sec_leading = false).
+    driver.resize(500.0, 600.0);
+    assert!(find_key(driver.primary_root(), Key::of("narrow-switcher")).is_some());
+    assert!(find_key(driver.primary_root(), Key::of("bottom-leading")).is_none());
+
+    // Widen straight back: stale leading_dropped must already be cleared so
+    // controls appear directly in the top toolbar instead of sticking at the bottom.
+    driver.resize(1100.0, 600.0);
+    assert!(
+        find_key(driver.primary_root(), Key::of("bottom-leading")).is_none(),
+        "stale leading_dropped must not strand controls at the bottom after returning from narrow mode"
+    );
+    let (toolbar, _, _) = find_key(driver.primary_root(), Key::of("toolbar")).expect("toolbar");
+    assert!(
+        find_key(toolbar, Key::of("lead-apps")).is_some(),
+        "leading controls must render in the top toolbar after returning from narrow mode"
+    );
+}

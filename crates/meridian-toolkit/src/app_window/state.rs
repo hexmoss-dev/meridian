@@ -367,6 +367,23 @@ impl AppWindow {
 
     pub(super) fn record_toolbar_caps(&self, key: &str, caps: ToolbarCapabilities) {
         self.toolbar_caps.borrow_mut().insert(key.to_owned(), caps);
+        let mut relocations = self.relocations.borrow_mut();
+        if let Some(entry) = relocations.get_mut(key) {
+            if !caps.has_switcher {
+                entry.switcher_needed = None;
+            }
+            if !caps.has_popovers {
+                entry.popovers_dropped = false;
+                entry.popovers_width = 0.0;
+            }
+            if !caps.has_sec_leading {
+                entry.leading_dropped = false;
+                entry.leading_width = 0.0;
+            }
+            if entry.is_empty() {
+                relocations.remove(key);
+            }
+        }
     }
 
     pub(super) fn relocation_for(&self, key: &str) -> ToolbarRelocation {
