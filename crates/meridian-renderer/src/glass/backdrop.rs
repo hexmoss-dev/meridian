@@ -417,10 +417,13 @@ impl Backdrop {
             return Ok(false);
         };
         let offset = Point::from((-area.loc.x, -area.loc.y));
+        // Clip to the full backdrop area (not `within`) so shifting or
+        // shrinking `within` inside an already-populated backdrop keeps
+        // tracker element identity intact and avoids redundant re-blurs.
         let mut clipped = Vec::with_capacity(self.last_below);
         for element in below {
-            if element.area().is_some_and(|bounds| bounds.overlaps(within)) {
-                clipped.push(element.clone().clipped(within).moved(offset));
+            if element.area().is_some_and(|bounds| bounds.overlaps(area)) {
+                clipped.push(element.clone().clipped(area).moved(offset));
             }
         }
         self.last_below = clipped.len();
@@ -429,27 +432,38 @@ impl Backdrop {
         let local_area = Rectangle::from_size(self.area.size);
         let local_within = Rectangle::new(within.loc + offset, within.size);
         let clear_bits = clear.map(f32::to_bits);
+        let reset = age == 0 || self.last_clear != Some(clear_bits);
         let guard = guard_rect(local_within, local_area, (self.halvings, self.spread));
+        let missing = if reset {
+            Vec::new()
+        } else {
+            missing_valid_rects(local_within, self.valid)
+        };
+        let (mut drawn, skipped_outside, outside_hits_guard) = damage.frame_within_extra(
+            clipped,
+            self.area.size,
+            age,
+            clear,
+            (local_within, guard),
+            &missing,
+        );
         let stale_border = guard_clear_rects(
             local_within,
             guard,
             local_area,
-            age == 0 || self.last_clear != Some(clear_bits),
-            GuardHistory {
-                valid: self.valid,
-                clean: self.clean,
-            },
+            reset,
+            outside_hits_guard,
+            self.clean,
         );
-        let (mut drawn, skipped_outside) =
-            damage.frame_within(clipped, self.area.size, age, clear, local_within);
-        extend_missing_valid(&mut drawn, local_within, self.valid);
         if !stale_border.is_empty() {
             drawn.damage.extend(stale_border.iter().copied());
             drawn.clear.extend(stale_border);
         }
+        let prev_valid = self.valid.unwrap_or(local_area);
+        let keep_wider = !reset && !skipped_outside && prev_valid.contains_rect(local_within);
         if drawn.is_empty() {
             self.drawn = true;
-            if skipped_outside {
+            if !keep_wider && skipped_outside {
                 self.valid = Some(local_within);
                 self.clean = Some(guard);
             }
@@ -459,26 +473,19 @@ impl Backdrop {
         let mut frame = renderer.frame(behind, behind.size())?;
         scene::draw(&mut frame, &drawn, self.area.size, Transform::Normal, clear)?;
         frame.record()?;
-        let blurred = if let Some(chain) = chain {
-            let (bw, bh) = behind.size();
-            let behind_size = Size::from((bw.cast_signed(), bh.cast_signed()));
-            let behind_damage: Vec<_> = drawn
-                .damage
-                .iter()
-                .filter_map(|&rect| {
-                    scene::scale_rect(rect, self.area.size, behind_size).map(|(scaled, _)| scaled)
-                })
-                .collect();
-            chain.blur(renderer, behind, &behind_damage)?
-        } else {
-            drawn.damage.clone()
-        };
+        let blurred = blur_damage(
+            renderer,
+            behind,
+            chain.as_mut(),
+            self.area.size,
+            &drawn.damage,
+        )?;
         self.drawn = true;
         self.last_clear = Some(clear_bits);
         if local_within == local_area {
             self.valid = None;
             self.clean = None;
-        } else {
+        } else if !keep_wider {
             self.valid = Some(local_within);
             self.clean = Some(guard);
         }
@@ -514,7 +521,7 @@ impl Backdrop {
         if !valid.contains_rect(local_within) {
             return false;
         }
-        elements_match(damage.elements(), below, within, offset)
+        elements_match(damage.elements(), below, self.area, offset)
     }
 
     /// What is behind the glass before blurring, in physical pixels over
@@ -547,6 +554,25 @@ impl Backdrop {
     }
 }
 
+fn blur_damage(
+    renderer: &mut Renderer,
+    behind: &Texture,
+    chain: Option<&mut Chain>,
+    area_size: Size<i32, Physical>,
+    damage: &[Rectangle<i32, Physical>],
+) -> Result<Vec<Rectangle<i32, Physical>>, VulkanError> {
+    let Some(chain) = chain else {
+        return Ok(damage.to_vec());
+    };
+    let (bw, bh) = behind.size();
+    let behind_size = Size::from((bw.cast_signed(), bh.cast_signed()));
+    let behind_damage: Vec<_> = damage
+        .iter()
+        .filter_map(|&rect| scene::scale_rect(rect, area_size, behind_size).map(|(s, _)| s))
+        .collect();
+    chain.blur(renderer, behind, &behind_damage)
+}
+
 fn guard_rect(
     local_within: Rectangle<i32, Physical>,
     local_area: Rectangle<i32, Physical>,
@@ -561,41 +587,31 @@ fn guard_rect(
         .unwrap_or(local_within)
 }
 
-#[derive(Clone, Copy)]
-struct GuardHistory {
-    valid: Option<Rectangle<i32, Physical>>,
-    clean: Option<Rectangle<i32, Physical>>,
-}
-
 fn guard_clear_rects(
     local_within: Rectangle<i32, Physical>,
     guard: Rectangle<i32, Physical>,
     local_area: Rectangle<i32, Physical>,
     reset: bool,
-    previous: GuardHistory,
+    outside_hits_guard: bool,
+    previous_clean: Option<Rectangle<i32, Physical>>,
 ) -> Vec<Rectangle<i32, Physical>> {
     let border = Rectangle::subtract_rects_many([guard], [local_within]);
-    if border.is_empty() || reset {
+    if border.is_empty() || reset || outside_hits_guard {
         return border;
     }
-    let valid_region = previous.valid.unwrap_or(local_area);
-    let clean_region = previous.clean.unwrap_or(local_area);
-    let already_clear = Rectangle::subtract_rects_many([clean_region], [valid_region]);
-    Rectangle::subtract_rects_many(border, already_clear)
+    let clean_region = previous_clean.unwrap_or(local_area);
+    Rectangle::subtract_rects_many(border, [clean_region])
 }
 
-fn extend_missing_valid(
-    drawn: &mut scene::Drawn<'_, Texture>,
+fn missing_valid_rects(
     local_within: Rectangle<i32, Physical>,
     prev_valid: Option<Rectangle<i32, Physical>>,
-) {
-    if let Some(prev) = prev_valid
-        && !prev.contains_rect(local_within)
-    {
-        let missing = Rectangle::subtract_rects_many([local_within], [prev]);
-        let unpainted = Rectangle::subtract_rects_many(missing, drawn.damage.iter().copied());
-        drawn.damage.extend(unpainted.iter().copied());
-        drawn.clear.extend(unpainted);
+) -> Vec<Rectangle<i32, Physical>> {
+    match prev_valid {
+        Some(prev) if !prev.contains_rect(local_within) => {
+            Rectangle::subtract_rects_many([local_within], [prev])
+        }
+        _ => Vec::new(),
     }
 }
 

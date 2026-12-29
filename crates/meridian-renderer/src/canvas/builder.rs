@@ -5,6 +5,7 @@ mod groups;
 
 use std::cell::RefCell;
 
+use foldhash::{HashSet, HashSetExt};
 use meridian_canvas::{Group, Icon, NodeData, NodeId, Paint, Path, Text, limits};
 use meridian_vulkan::Renderer;
 
@@ -50,6 +51,7 @@ pub(super) fn built(
         layers: &mut layers,
         shapes: &mut shapes,
         glass: Vec::new(),
+        glass_ids: HashSet::new(),
         renderer,
         spot,
         painting,
@@ -135,6 +137,7 @@ pub(super) struct Building<'a, 'b> {
     pub(super) layers: &'a mut Layers,
     pub(super) shapes: &'a mut Shapes,
     pub(super) glass: Vec<GlassPane>,
+    pub(super) glass_ids: HashSet<Id>,
     pub(super) renderer: &'a mut Renderer,
     pub(super) spot: Spot,
     pub(super) painting: Painting<'b>,
@@ -261,6 +264,7 @@ impl Building<'_, '_> {
             self.glass_coverage.push_adaptive_glass(clipped);
         }
         drawn.push(marker(pane.id, pane.placed.rect.loc.to_i32_round()));
+        self.glass_ids.insert(pane.id);
         self.glass.push(pane);
     }
 
@@ -469,6 +473,27 @@ impl Building<'_, '_> {
         still
     }
 
+    fn visit_group_children(
+        &mut self,
+        children: &[NodeId],
+        placed: Placing,
+        scope: (usize, Option<Rectangle<i32, Physical>>, Option<Clipped>),
+        (in_tiles, unsnapped, opacity): (bool, bool, f32),
+        drawn: &mut Vec<OutputElement>,
+    ) -> bool {
+        let was_in_tiles = self.in_tiles;
+        let was_in_flight = self.in_flight;
+        let saved_opacity = self.group_opacity;
+        self.in_tiles = in_tiles;
+        self.in_flight |= unsnapped;
+        self.group_opacity *= opacity;
+        let still = self.children(children, placed, scope, drawn);
+        self.in_tiles = was_in_tiles;
+        self.in_flight = was_in_flight;
+        self.group_opacity = saved_opacity;
+        still
+    }
+
     fn group(
         &mut self,
         id: NodeId,
@@ -487,9 +512,8 @@ impl Building<'_, '_> {
         // effects are drawn once at their target scale and scaled as a picture;
         // pure GPU primitives (icons, images, rounded rects) scale directly
         // without allocating offscreen layers.
-        let resize = self
-            .resize(id, group, placing)
-            .filter(|_| self.needs_resize_picture(id, group));
+        let resize_info = self.resize(id, group, placing);
+        let resize = resize_info.filter(|_| self.needs_resize_picture(id, group));
         let turn = self.turn(group, placing);
         let (placed, bounds, unsnapped) = self.placed(id, group, placing, resize, turn.is_some());
         // Drawn into one picture whole, to be scaled or turned.
@@ -516,23 +540,27 @@ impl Building<'_, '_> {
         let (first, cuts) = (drawn.len(), self.cuts.len());
         let (stuck_before, clips) = (self.stuck.len(), self.clips.len());
         let clip = cut.map(|(clip, _)| (placed.rect(clip.rect).loc.y, bounds));
-        let was_in_tiles = self.in_tiles;
-        let was_in_flight = self.in_flight;
-        let saved_opacity = self.group_opacity;
-        self.in_tiles = tiles.is_some() && source.is_some();
-        self.in_flight |= unsnapped;
-        self.group_opacity *= group.opacity;
-        let still = self.children(node.children(), placed, (depth, within, clip), drawn);
-        self.in_tiles = was_in_tiles;
-        self.in_flight = was_in_flight;
-        self.group_opacity = saved_opacity;
+        let still = self.visit_group_children(
+            node.children(),
+            placed,
+            (depth, within, clip),
+            (
+                tiles.is_some() && source.is_some(),
+                unsnapped,
+                group.opacity,
+            ),
+            drawn,
+        );
         let cut_to = cut.map(|(_, cut)| cut);
         let stuck = self.take_stuck(drawn, (first, stuck_before, clips), cut_to, group.opacity);
-        if let Some((_, resize)) = resize {
-            for pane in &mut self.glass[panes_before..] {
-                resize.pane(pane);
-            }
-        }
+        self.apply_group_glass_room(
+            id,
+            group,
+            placing,
+            resize_info,
+            resize.is_some(),
+            panes_before,
+        );
         let kept = self.live_kept_fade(
             (id, node.children()),
             placed,
@@ -561,14 +589,7 @@ impl Building<'_, '_> {
                 self.glass.len() > panes_before,
             );
         if direct {
-            self.layers.remove_node(id);
-            if group.opacity < 1.0 {
-                for element in &mut drawn[first..] {
-                    element.alpha *= group.opacity;
-                    element.opaque.clear();
-                }
-            }
-            drawn.extend(stuck);
+            self.finish_direct_group(id, group.opacity, first, stuck, drawn);
             return;
         }
         let composite = GroupComposite {
@@ -583,6 +604,24 @@ impl Building<'_, '_> {
         };
         let group_drawn = drawn.drain(first..).collect();
         self.composite_group(&composite, &look, group_drawn, stuck, drawn);
+    }
+
+    fn finish_direct_group(
+        &mut self,
+        id: NodeId,
+        opacity: f32,
+        first: usize,
+        stuck: Vec<OutputElement>,
+        drawn: &mut Vec<OutputElement>,
+    ) {
+        self.layers.remove_node(id);
+        if opacity < 1.0 {
+            for element in &mut drawn[first..] {
+                element.alpha *= opacity;
+                element.opaque.clear();
+            }
+        }
+        drawn.extend(stuck);
     }
 
     fn live_kept_fade(
@@ -669,8 +708,9 @@ impl Building<'_, '_> {
         if let Some((_, cut)) = cut {
             // Tiles are cut as they are shown, and hold what is in them
             // whole; glass under them is cut square with them.
+            let has_glass = !self.glass_ids.is_empty();
             for element in &mut drawn[first..] {
-                if !pictured || self.glass.iter().any(|pane| pane.id == element.id) {
+                if !pictured || (has_glass && self.glass_ids.contains(&element.id)) {
                     element.clip_to(cut);
                 }
             }
@@ -693,8 +733,9 @@ impl Building<'_, '_> {
         // runs, each pane between what is under it and what is over it,
         // faded and cut square with the group. Its shadows are cast from
         // the lowest run that draws anything.
+        let has_glass = !self.glass_ids.is_empty();
         let runs = runs(group_drawn, |element| {
-            self.glass.iter().any(|pane| pane.id == element.id)
+            has_glass && self.glass_ids.contains(&element.id)
         });
         let casting = runs.iter().position(|(inner, _)| !inner.is_empty());
         let keyed_runs = composite.has_glass
@@ -727,16 +768,24 @@ impl Building<'_, '_> {
                 });
                 (origin, tagged)
             });
-            let pictured_run = self.picture(
-                (composite.id, run_key),
-                inner,
-                &run_look,
-                run_tiled.as_ref(),
-                composite.bounds,
-                composite.moved,
-            );
-            let pictured_len = pictured_run.len();
-            drawn.extend(pictured_run);
+            let pictured_len = if let Some(direct) =
+                direct_shadow_run(&inner, &run_look, run_tiled.is_some(), composite)
+            {
+                drawn.push(direct);
+                1
+            } else {
+                let pictured_run = self.picture(
+                    (composite.id, run_key),
+                    inner,
+                    &run_look,
+                    run_tiled.as_ref(),
+                    composite.bounds,
+                    composite.moved,
+                );
+                let len = pictured_run.len();
+                drawn.extend(pictured_run);
+                len
+            };
             if let Some(mut pane) = pane {
                 if let Some(glass_pane) = self.glass.iter_mut().find(|g| g.id == pane.id)
                     && glass_pane.skip_below > 0
@@ -750,6 +799,9 @@ impl Building<'_, '_> {
                 pane.alpha *= composite.opacity;
                 if let Some(resize) = composite.moved.0 {
                     pane.geometry = resize.physical(pane.geometry);
+                }
+                if let Some(turn) = composite.moved.1 {
+                    pane.compose_rotation(turn.rotation());
                 }
                 drawn.push(pane);
             }
@@ -802,6 +854,44 @@ impl Building<'_, '_> {
             }
         }
     }
+}
+
+fn direct_shadow_run(
+    inner: &[OutputElement],
+    look: &Look,
+    tiled: bool,
+    composite: &GroupComposite,
+) -> Option<OutputElement> {
+    if tiled || !look.plain() || inner.len() != 1 {
+        return None;
+    }
+    let element = &inner[0];
+    if !matches!(
+        &element.draw,
+        Draw::Effect { shader, .. } if shader.name == crate::gpu::programs::box_shadow::SHADER.name
+    ) {
+        return None;
+    }
+    let mut direct = element.clone();
+    if let Some(resize) = composite.moved.0 {
+        direct.geometry = resize.physical(direct.geometry);
+        direct.clip = direct.clip.map(|clip| resize.physical(clip));
+        direct.hole = direct.hole.and_then(|hole| {
+            crate::scene::opaque_within(resize.exact(hole.to_f64()), (1.0, 1.0))
+                .and_then(|inset| inset.intersection(direct.geometry))
+        });
+    }
+    if composite.moved.0.is_none() && composite.moved.1.is_none() {
+        direct.clip_to(composite.bounds);
+    }
+    direct.alpha *= composite.opacity;
+    if composite.opacity < 1.0 {
+        direct.opaque.clear();
+    }
+    if let Some(turn) = composite.moved.1 {
+        direct.compose_rotation(turn.rotation());
+    }
+    Some(direct)
 }
 
 fn from_base(

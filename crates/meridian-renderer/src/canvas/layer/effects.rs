@@ -211,7 +211,7 @@ impl Passes {
                         None,
                     ),
                 );
-                scene::draw_into(
+                scene::record_into(
                     renderer,
                     cut,
                     vec![cutting],

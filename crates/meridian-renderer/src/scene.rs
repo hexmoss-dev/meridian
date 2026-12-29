@@ -325,6 +325,181 @@ impl<T: Image> Draw<T> {
     }
 }
 
+/// 2D in-plane rotation applied to an element's quad about `pivot` in
+/// output physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rotation {
+    /// Clockwise angle in radians in screen coordinates (+x right, +y down).
+    pub radians: f32,
+    /// Rotation pivot in output physical pixels.
+    pub pivot: Point<f64, Physical>,
+    /// Optional post-rotation screen-space scissor clip (e.g. a sliding
+    /// workspace seam). Pre-rotation local crops stay on [`Element::clip`].
+    pub clip: Option<Rectangle<i32, Physical>>,
+}
+
+impl Rotation {
+    pub const fn new(radians: f32, pivot: Point<f64, Physical>) -> Self {
+        Self {
+            radians,
+            pivot,
+            clip: None,
+        }
+    }
+
+    pub fn matrix(self) -> glam::Mat3 {
+        let pivot = glam::Vec2::new(self.pivot.x as f32, self.pivot.y as f32);
+        glam::Mat3::from_translation(pivot)
+            * glam::Mat3::from_angle(self.radians)
+            * glam::Mat3::from_translation(-pivot)
+    }
+
+    /// Combines an inner rotation followed by `outer` into a single 2D
+    /// rotation (returning `None` only if the angles cancel back to 0).
+    pub fn compose(inner: Self, outer: Self) -> Option<Self> {
+        let radians = inner.radians + outer.radians;
+        let clip = match (inner.clip, outer.clip) {
+            (Some(a), Some(b)) => Some(a.intersection(b).unwrap_or_default()),
+            (a, b) => a.or(b),
+        };
+        if radians.abs() <= 1e-4 {
+            return None;
+        }
+        if (inner.pivot.x - outer.pivot.x).abs() <= 1e-4
+            && (inner.pivot.y - outer.pivot.y).abs() <= 1e-4
+        {
+            return Some(Self {
+                radians,
+                pivot: outer.pivot,
+                clip,
+            });
+        }
+        let rot_pt = |x: f64, y: f64, theta: f64, p: Point<f64, Physical>| {
+            let (s, c) = theta.sin_cos();
+            let (dx, dy) = (x - p.x, y - p.y);
+            (p.x + dx * c - dy * s, p.y + dx * s + dy * c)
+        };
+        let (x1, y1) = rot_pt(0.0, 0.0, f64::from(inner.radians), inner.pivot);
+        let (tx, ty) = rot_pt(x1, y1, f64::from(outer.radians), outer.pivot);
+        let (sin, cos) = f64::from(radians).sin_cos();
+        let denom = 2.0 * (1.0 - cos);
+        if denom.abs() <= 1e-9 {
+            return Some(Self {
+                radians,
+                pivot: outer.pivot,
+                clip,
+            });
+        }
+        let half_cot = sin / denom;
+        let pivot = Point::from((0.5 * tx - half_cot * ty, half_cot * tx + 0.5 * ty));
+        Some(Self {
+            radians,
+            pivot,
+            clip,
+        })
+    }
+
+    /// Axis-aligned bounding box of `rect` after rotation, padded 1 px outward
+    /// for anti-aliased edges and linear filter taps.
+    pub fn bounds(self, rect: Rectangle<i32, Physical>) -> Rectangle<i32, Physical> {
+        if rect.is_empty() {
+            return Rectangle::default();
+        }
+        let (sin, cos) = f64::from(self.radians).sin_cos();
+        let (px, py) = (self.pivot.x, self.pivot.y);
+        // Rotated rounded-rect quads expand 1 px pre-rotation for edge AA.
+        let x0 = f64::from(rect.loc.x) - 1.0;
+        let y0 = f64::from(rect.loc.y) - 1.0;
+        let x1 = f64::from(rect.loc.x + rect.size.w) + 1.0;
+        let y1 = f64::from(rect.loc.y + rect.size.h) + 1.0;
+        let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| {
+            let (dx, dy) = (x - px, y - py);
+            (px + dx * cos - dy * sin, py + dx * sin + dy * cos)
+        });
+        let min_x = (corners
+            .iter()
+            .map(|c| c.0)
+            .fold(f64::INFINITY, f64::min)
+            .floor() as i32)
+            .saturating_sub(1);
+        let min_y = (corners
+            .iter()
+            .map(|c| c.1)
+            .fold(f64::INFINITY, f64::min)
+            .floor() as i32)
+            .saturating_sub(1);
+        let max_x = (corners
+            .iter()
+            .map(|c| c.0)
+            .fold(f64::NEG_INFINITY, f64::max)
+            .ceil() as i32)
+            .saturating_add(1);
+        let max_y = (corners
+            .iter()
+            .map(|c| c.1)
+            .fold(f64::NEG_INFINITY, f64::max)
+            .ceil() as i32)
+            .saturating_add(1);
+        Rectangle::new(
+            (min_x, min_y).into(),
+            ((max_x - min_x).max(0), (max_y - min_y).max(0)).into(),
+        )
+    }
+
+    /// Conservative axis-aligned opaque rectangle strictly inscribed inside
+    /// `rect` after rotation, inset pre-rotation to clear the 1 px AA skirt
+    /// and linear filter taps, and clipped to any post-rotation screen clip.
+    pub fn inscribe(self, rect: Rectangle<i32, Physical>) -> Option<Rectangle<i32, Physical>> {
+        const MARGIN: f64 = 1.5;
+        if rect.is_empty() {
+            return None;
+        }
+        let x0 = f64::from(rect.loc.x) + MARGIN;
+        let y0 = f64::from(rect.loc.y) + MARGIN;
+        let x1 = f64::from(rect.loc.x + rect.size.w) - MARGIN;
+        let y1 = f64::from(rect.loc.y + rect.size.h) - MARGIN;
+        let hw = 0.5 * (x1 - x0);
+        let hh = 0.5 * (y1 - y0);
+        if hw <= 1.0 || hh <= 1.0 {
+            return None;
+        }
+        let (sin, cos) = f64::from(self.radians).sin_cos();
+        let (c, s) = (cos.abs(), sin.abs());
+        if c <= s + 1e-3 {
+            return None;
+        }
+        let denom = c * c - s * s;
+        let ax = (hw * c - hh * s) / denom - 1e-3;
+        let ay = (hh * c - hw * s) / denom - 1e-3;
+        if ax <= 0.5 || ay <= 0.5 {
+            return None;
+        }
+        let (cx, cy) = (f64::midpoint(x0, x1), f64::midpoint(y0, y1));
+        let (dx, dy) = (cx - self.pivot.x, cy - self.pivot.y);
+        let rcx = self.pivot.x + dx * cos - dy * sin;
+        let rcy = self.pivot.y + dx * sin + dy * cos;
+        let ix0 = (rcx - ax).ceil() as i32;
+        let iy0 = (rcy - ay).ceil() as i32;
+        let ix1 = (rcx + ax).floor() as i32;
+        let iy1 = (rcy + ay).floor() as i32;
+        if ix1 <= ix0 || iy1 <= iy0 {
+            return None;
+        }
+        let inscribed = Rectangle::new((ix0, iy0).into(), (ix1 - ix0, iy1 - iy0).into());
+        match self.clip {
+            Some(screen_clip) => inscribed.intersection(screen_clip),
+            None => Some(inscribed),
+        }
+    }
+
+    fn same_as(self, other: Self) -> bool {
+        self.radians.to_bits() == other.radians.to_bits()
+            && self.pivot.x.to_bits() == other.pivot.x.to_bits()
+            && self.pivot.y.to_bits() == other.pivot.y.to_bits()
+            && self.clip == other.clip
+    }
+}
+
 /// One thing drawn on an output.
 #[derive(Debug, Clone)]
 pub struct Element<T> {
@@ -348,9 +523,44 @@ pub struct Element<T> {
     /// in output pixels: for a shader reading its texture elsewhere than
     /// where it draws, as glass bending what is behind along its edge.
     pub reach: i32,
+    /// Optional 2D quad rotation about a screen pivot; `None` stays on the
+    /// axis-aligned fast path.
+    pub rotation: Option<Rotation>,
 }
 
 impl<T> Element<T> {
+    /// Applies a 2D quad rotation, inscribing any opaque cover into rotated
+    /// screen coordinates while preserving local pre-rotation `hole` skip.
+    pub fn set_rotation(&mut self, rotation: Rotation) {
+        if self.rotation.is_some() || self.alpha < 1.0 || self.hole.is_some() {
+            self.opaque.clear();
+        } else if !self.opaque.is_empty() {
+            let local = self
+                .clip
+                .map_or(Some(self.geometry), |cut| self.geometry.intersection(cut));
+            self.opaque = match local {
+                Some(local) => std::mem::take(&mut self.opaque)
+                    .into_iter()
+                    .filter_map(|rect| rect.intersection(local))
+                    .filter_map(|rect| rotation.inscribe(rect))
+                    .collect(),
+                None => Vec::new(),
+            };
+        }
+        self.rotation = Some(rotation);
+    }
+
+    /// Composes `outer` on top of any existing rotation, preserving inscribed
+    /// occlusion on a first rotation and local pre-rotation `hole` skip.
+    pub fn compose_rotation(&mut self, outer: Rotation) {
+        match self.rotation {
+            None => self.set_rotation(outer),
+            Some(inner) => {
+                self.rotation = Rotation::compose(inner, outer);
+                self.opaque.clear();
+            }
+        }
+    }
     /// Shown only within `clip` too.
     #[must_use]
     pub fn clipped(mut self, clip: Rectangle<i32, Physical>) -> Self {
@@ -358,8 +568,25 @@ impl<T> Element<T> {
         self
     }
 
-    /// Shows only within `clip` too.
+    /// Shows only within `clip` too. When already rotated, `clip` applies in
+    /// post-rotation output coordinates so workspace seams stay axis-aligned.
     pub fn clip_to(&mut self, clip: Rectangle<i32, Physical>) {
+        if let Some(rotation) = &mut self.rotation {
+            rotation.clip = Some(
+                rotation
+                    .clip
+                    .map_or(clip, |kept| kept.intersection(clip).unwrap_or_default()),
+            );
+            self.opaque
+                .retain_mut(|rect| match rect.intersection(clip) {
+                    Some(cut) => {
+                        *rect = cut;
+                        true
+                    }
+                    None => false,
+                });
+            return;
+        }
         self.clip = Some(
             self.clip
                 .map_or(clip, |kept| kept.intersection(clip).unwrap_or_default()),
@@ -379,14 +606,31 @@ impl<T> Element<T> {
         if let Some(hole) = &mut self.hole {
             hole.loc += offset;
         }
+        if let Some(rotation) = &mut self.rotation {
+            rotation.pivot += offset.to_f64();
+            if let Some(clip) = &mut rotation.clip {
+                clip.loc += offset;
+            }
+        }
         self
     }
 
-    /// Where it shows, in output pixels: its geometry within its clip.
+    /// Where it shows, in output pixels: its geometry within its clip, or
+    /// its rotated screen bounding box intersected with any post-rotation clip.
     pub fn area(&self) -> Option<Rectangle<i32, Physical>> {
-        match self.clip {
+        let base = match self.clip {
             Some(clip) => self.geometry.intersection(clip),
             None => Some(self.geometry).filter(|geometry| !geometry.is_empty()),
+        }?;
+        match self.rotation {
+            Some(rotation) => {
+                let bounds = rotation.bounds(base);
+                match rotation.clip {
+                    Some(screen_clip) => bounds.intersection(screen_clip),
+                    None => (!bounds.is_empty()).then_some(bounds),
+                }
+            }
+            None => Some(base),
         }
     }
 }
@@ -403,6 +647,7 @@ impl<T: Image> Element<T> {
             hole: None,
             held: None,
             reach: 0,
+            rotation: None,
         }
     }
 
@@ -420,6 +665,7 @@ impl<T: Image> Element<T> {
             hole: self.hole,
             held: None,
             reach: self.reach,
+            rotation: self.rotation,
         }
     }
 
@@ -448,11 +694,17 @@ impl<T: Image> Element<T> {
 
     /// Whether both draw the same where they are, but for content.
     pub fn same_as(&self, other: &Self) -> bool {
+        let same_rotation = match (self.rotation, other.rotation) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.same_as(b),
+            _ => false,
+        };
         self.geometry == other.geometry
             && self.clip == other.clip
             && self.hole == other.hole
             && self.reach == other.reach
             && self.alpha.to_bits() == other.alpha.to_bits()
+            && same_rotation
             && self.draw.same_as(&other.draw)
     }
 
@@ -461,6 +713,9 @@ impl<T: Image> Element<T> {
         previous: (Option<u64>, Option<u64>),
     ) -> Option<Vec<Rectangle<i32, Physical>>> {
         let area = self.area()?;
+        if self.rotation.is_some() {
+            return Some(vec![area]);
+        }
         let mut rects = Vec::new();
         for (sampled, prev) in [
             (self.draw.sampled(), previous.0),

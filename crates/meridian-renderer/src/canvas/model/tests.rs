@@ -164,6 +164,7 @@ fn set_pace_updates_spinner_animating_state_without_new_edits() {
     let reduced = super::Pace {
         speed: 1.0,
         reduced: true,
+        ..super::Pace::default()
     };
     let mut bytes = Vec::new();
     let id = NodeId(std::num::NonZeroU32::MIN);
@@ -190,5 +191,65 @@ fn set_pace_updates_spinner_animating_state_without_new_edits() {
     assert!(
         model.animating(),
         "resumes spinning immediately once pace allows motion"
+    );
+}
+
+#[test]
+fn magnetic_fan_pace_allows_spatial_overshoot_while_keeping_opacity_critically_damped() {
+    use meridian_canvas::MotionStyle;
+
+    let node = NodeId(std::num::NonZeroU32::MIN);
+    let mut bytes = Vec::new();
+    Edit::Node {
+        id: node,
+        node: NodeData::Group(Group::default()),
+    }
+    .write(&mut bytes);
+    Edit::Animate(Animation {
+        node,
+        channel: Channel::Translation,
+        target: [100.0, 0.0, 0.0, 0.0],
+        velocity: None,
+        curve: Curve::Spring { response: 0.4 },
+        cookie: 0,
+    })
+    .write(&mut bytes);
+    Edit::Animate(Animation {
+        node,
+        channel: Channel::Opacity,
+        target: [0.0, 0.0, 0.0, 0.0],
+        velocity: None,
+        curve: Curve::Spring { response: 0.4 },
+        cookie: 0,
+    })
+    .write(&mut bytes);
+
+    let start = Instant::now();
+    let mut model = Model::default();
+    let pace = Pace {
+        style: MotionStyle::MagneticFan,
+        ..Pace::default()
+    };
+    let (started, refused) = model.apply(&bytes, start, pace);
+    assert!(started && refused.is_none());
+
+    let mut max_tx = 0.0_f32;
+    let mut min_opacity = 1.0_f32;
+    for msec in (10..=900).step_by(10) {
+        let now = start + Duration::from_millis(msec);
+        if let Some(motion) = model.motions.get(&(node, Channel::Translation)) {
+            max_tx = max_tx.max(motion.value(now)[0]);
+        }
+        if let Some(motion) = model.motions.get(&(node, Channel::Opacity)) {
+            min_opacity = min_opacity.min(motion.value(now)[0]);
+        }
+    }
+    assert!(
+        max_tx > 100.5,
+        "magnetic-fan translation should overshoot slightly: max_tx={max_tx}"
+    );
+    assert!(
+        min_opacity >= -1e-4,
+        "opacity must stay critically damped without negative overshoot: min_opacity={min_opacity}"
     );
 }

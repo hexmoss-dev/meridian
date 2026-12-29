@@ -94,6 +94,9 @@ pub struct GlassPane {
     /// shadows and outer hairlines) that belong to this glass surface and must
     /// be excluded from its backdrop blur.
     pub skip_below: usize,
+    /// Union of resting and animated output extents while an ancestor group
+    /// scales or translates, so desktop glass backdrops allocate and blur once.
+    pub room: Option<Rectangle<i32, Physical>>,
 }
 
 /// Where the canvas goes on the output: its origin in the output's pixels,
@@ -206,6 +209,7 @@ pub fn elements(
     let bounds = if fits { surface } else { shown };
     let stretching = painting.stretch != Scale::from(1.0);
     canvas.stretched = stretching;
+    canvas.surface_alpha = spot.alpha;
     let stamp_key = (!canvas.animating() && !canvas.spinning).then(|| {
         elements_key(
             canvas,
@@ -217,7 +221,8 @@ pub fn elements(
     });
     let key = (!stretching).then_some(stamp_key).flatten();
     if let Some(key) = key
-        && let Some(cached) = cached_elements_hit(canvas, &key, spot, own_scale, painting.now)
+        && let Some(cached) =
+            cached_elements_hit(canvas, &key, (spot, surface.loc), own_scale, painting.now)
     {
         return cached;
     }
@@ -251,6 +256,8 @@ pub fn elements(
         if promote {
             canvas.pictures.elements = Some(CachedElements {
                 key,
+                origin: spot.origin,
+                surface_loc: surface.loc,
                 elements: drawn.clone(),
                 glass: canvas.glass.clone(),
                 pending_corners: canvas.pending_corners,
@@ -264,23 +271,53 @@ pub fn elements(
 fn cached_elements_hit(
     canvas: &mut Model,
     key: &ElementsKey,
-    spot: Spot,
+    (spot, surface_loc): (Spot, Point<i32, Physical>),
     own_scale: Scale<f64>,
     now: Instant,
 ) -> Option<Vec<OutputElement>> {
-    let (cached_elements, cached_glass, cached_pending_corners, active_layers) = canvas
-        .pictures
-        .elements
-        .as_ref()
-        .filter(|cached| &cached.key == key)
-        .map(|cached| {
-            (
-                cached.elements.clone(),
-                cached.glass.clone(),
-                cached.pending_corners,
-                cached.active_layers.clone(),
-            )
-        })?;
+    let (delta, mut cached_elements, mut cached_glass, mut cached_pending_corners, active_layers) =
+        canvas
+            .pictures
+            .elements
+            .as_ref()
+            .filter(|cached| {
+                if &cached.key != key {
+                    return false;
+                }
+                let delta = surface_loc - cached.surface_loc;
+                ((spot.origin.x - cached.origin.x) - f64::from(delta.x)).abs() < 1e-4
+                    && ((spot.origin.y - cached.origin.y) - f64::from(delta.y)).abs() < 1e-4
+            })
+            .map(|cached| {
+                (
+                    surface_loc - cached.surface_loc,
+                    cached.elements.clone(),
+                    cached.glass.clone(),
+                    cached.pending_corners,
+                    cached.active_layers.clone(),
+                )
+            })?;
+    if delta != Point::default() {
+        for element in &mut cached_elements {
+            *element = element.clone().moved(delta);
+        }
+        let shift = delta.to_f64();
+        for pane in &mut cached_glass {
+            pane.placed.rect.loc += shift;
+            if let Some((clip_rect, _)) = &mut pane.clip {
+                clip_rect.loc += shift;
+            }
+            if let Some(room) = &mut pane.room {
+                room.loc += delta;
+            }
+        }
+        if let Some(pending) = &mut cached_pending_corners {
+            pending.whole.loc += delta;
+            for corner in pending.corners.iter_mut().flatten() {
+                corner.loc += delta;
+            }
+        }
+    }
     canvas.glass = cached_glass;
     canvas.pending_corners = cached_pending_corners;
     canvas.content_stamp = Some(content_stamp(key, own_scale));
@@ -373,10 +410,21 @@ fn rect_bits<Kind>(rect: Rectangle<f64, Kind>) -> [u64; 4] {
     ]
 }
 
-fn shape_bits(shape: Option<(Rectangle<f64, Physical>, Radii)>) -> Option<([u64; 4], [u64; 4])> {
+fn shape_rel_bits(
+    shape: Option<(Rectangle<f64, Physical>, Radii)>,
+    surface_loc: Point<i32, Physical>,
+) -> Option<([i32; 4], [u64; 2], [u64; 4])> {
     shape.map(|(rect, radii)| {
+        let loc = rect.loc.to_i32_round();
+        let end = (rect.loc + rect.size.to_point()).to_i32_round();
         (
-            rect_bits(rect),
+            [
+                loc.x - surface_loc.x,
+                loc.y - surface_loc.y,
+                end.x - loc.x,
+                end.y - loc.y,
+            ],
+            [rect.size.w.to_bits(), rect.size.h.to_bits()],
             [
                 radii.top_left.to_bits(),
                 radii.top_right.to_bits(),
@@ -385,6 +433,17 @@ fn shape_bits(shape: Option<(Rectangle<f64, Physical>, Radii)>) -> Option<([u64;
             ],
         )
     })
+}
+
+fn fract_bits(value: f64) -> u64 {
+    let f = value - value.floor();
+    // Normalize -0.0 and tiny roundoff near 1.0 to +0.0.
+    let normalized = if f.abs() < 1e-6 || (1.0 - f).abs() < 1e-6 {
+        0.0
+    } else {
+        f
+    };
+    normalized.to_bits()
 }
 
 fn elements_key(
@@ -398,6 +457,7 @@ fn elements_key(
         .tree
         .get(root)
         .map_or(0, meridian_canvas::Node::changed);
+    let bounds_rel = Rectangle::new(bounds.loc - surface.loc, bounds.size);
     ElementsKey {
         root,
         root_changed,
@@ -405,15 +465,15 @@ fn elements_key(
         icons: painting.icons.changes(),
         glyphs: painting.glyphs.changes(),
         hinting: painting.glyphs.hinting(),
-        origin: (spot.origin.x.to_bits(), spot.origin.y.to_bits()),
+        origin_fract: (fract_bits(spot.origin.x), fract_bits(spot.origin.y)),
         scale: (spot.scale.x.to_bits(), spot.scale.y.to_bits()),
         alpha: spot.alpha.to_bits(),
-        bounds,
-        surface,
+        bounds_rel,
+        surface_size: surface.size,
         target: *painting.target,
         display: painting.display,
         defer_glass_corners: painting.defer_glass_corners,
-        shape: shape_bits(painting.shape),
+        shape_rel: shape_rel_bits(painting.shape, surface.loc),
         simple_corners: renderer.simple_corners,
         floor: canvas.floor,
         ceiling: canvas.ceiling,
@@ -462,7 +522,6 @@ fn content_stamp(key: &ElementsKey, own_scale: Scale<f64>) -> u64 {
     hash = mix(hash, key.hinting as u64);
     hash = mix(hash, own_scale.x.to_bits());
     hash = mix(hash, own_scale.y.to_bits());
-    hash = mix(hash, u64::from(key.alpha));
     hash = mix(hash, u64::from(key.display));
     hash = mix(hash, u64::from(key.simple_corners));
     hash = mix(hash, key.target.white().to_bits().into());

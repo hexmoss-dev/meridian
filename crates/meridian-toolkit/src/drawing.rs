@@ -124,6 +124,7 @@ impl Look {
                     f64::INFINITY
                 },
                 reduced: rendering.reduced_motion,
+                style: Default::default(),
             },
             glass: [glass[0], glass[1], glass[2], 1.0],
             clarity,

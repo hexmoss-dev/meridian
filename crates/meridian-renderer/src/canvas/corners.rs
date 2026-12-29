@@ -68,6 +68,7 @@ pub(super) fn clip_glass_to_window(
         spot.surface(window),
         round.map(|radius| radius / spot.scale.x),
     );
+    let whole_rect = whole_f.to_i32_up();
     canvas.glass.retain_mut(|pane| {
         let placed = clip_pane_to_window((pane.placed.rect, pane.placed.radii), window, whole_f);
         let own = (pane.shape.rect.to_f64(), pane.shape.radii.map(f64::from));
@@ -75,6 +76,7 @@ pub(super) fn clip_glass_to_window(
             return false;
         };
         (pane.placed.rect, pane.placed.radii) = placed;
+        pane.room = pane.room.and_then(|room| room.intersection(whole_rect));
         pane.clip = window_clip;
         pane.shape.rect = own.0.to_i32_round();
         pane.shape.radii = own.1.map(|radius| radius.round() as i32);

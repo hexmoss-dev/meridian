@@ -732,3 +732,207 @@ fn view_camera_maps_viewport_corners_for_every_transform() {
         }
     }
 }
+
+#[test]
+fn rotated_textured_quads_anti_alias_straight_edges() {
+    let mut gpu = gpu();
+    gpu.renderer
+        .register(&rounded_texture::SHADER)
+        .expect("rounded_texture registered");
+    let tex_size = Size::from((24, 24));
+    let white = gpu
+        .renderer
+        .create_texture(ABGR, (24, 24), "white-square")
+        .expect("texture");
+    draw_into(
+        &mut gpu.renderer,
+        &white,
+        vec![solid(Id::new(), rect(0, 0, 24, 24), [1.0; 4])],
+        tex_size,
+        Transform::Normal,
+        [1.0; 4],
+    )
+    .expect("fill white");
+
+    let quad = rect(20, 12, 24, 24);
+    let rot = Rotation::new(4.0_f32.to_radians(), Point::from((32.0, 24.0)));
+
+    for rounded in [false, true] {
+        let mut el = Element::new(
+            Id::new(),
+            quad,
+            Draw::Texture(Sampled {
+                image: white.clone(),
+                src: Rectangle::from_size((24.0, 24.0).into()),
+                transform: Transform::Normal,
+                content: None,
+            }),
+        );
+        if rounded {
+            el = crate::rounded::rounded_surface(
+                el,
+                quad.to_f64(),
+                crate::rounded::Radii::all(4.0),
+                false,
+                false,
+                None,
+            );
+        }
+        el.set_rotation(rot);
+        let mut tracker = Tracker::default();
+        gpu.frame(&mut tracker, &[el], 0);
+        let pixels = gpu.pixels();
+        let pixels = pixels.as_slice();
+        // Along the straight middle band of the tilted left/right edges, AA
+        // produces intermediate gray pixels between pure black (0) and white (255).
+        let mid_y = 20..28;
+        let aa_pixels = mid_y
+            .flat_map(|y| (16..48).map(move |x| at(pixels, x, y)[0]))
+            .filter(|&r| r > 8 && r < 247)
+            .count();
+        assert!(
+            aa_pixels >= 6,
+            "rotated texture (rounded={rounded}) straight edges must be anti-aliased, got only {aa_pixels} AA pixels"
+        );
+    }
+}
+
+#[test]
+fn rotated_hollow_rounded_rect_skips_interior_hole_and_preserves_rim() {
+    let mut gpu = gpu();
+    gpu.renderer
+        .register(&crate::gpu::programs::rounded_rect::SHADER)
+        .expect("rounded_rect registered");
+
+    let box_logical =
+        Rectangle::<f64, crate::geometry::Logical>::new((8.0, 4.0).into(), (48.0, 40.0).into());
+    let rot = Rotation::new(3.0_f32.to_radians(), Point::from((32.0, 24.0)));
+    let mut rim = crate::rounded::RoundedRect::new(
+        Id::new(),
+        box_logical,
+        [1.0, 0.0, 0.0, 1.0],
+        crate::rounded::Radii::all(6.0),
+        1.0,
+    )
+    .hollowed([3.0; 4])
+    .element(crate::geometry::Scale::from(1.0));
+    assert!(rim.hole.is_some(), "hollow rounded rect must carry a hole");
+    rim.set_rotation(rot);
+    assert!(
+        rim.hole.is_some(),
+        "rotated hollow rounded rect keeps pre-rotation hole"
+    );
+
+    let bg = solid(Id::new(), rect(0, 0, 64, 48), [0.0, 1.0, 0.0, 1.0]);
+    let mut tracker = Tracker::default();
+    gpu.frame(&mut tracker, &[rim, bg], 0);
+    let pixels = gpu.pixels();
+    let pixels = pixels.as_slice();
+
+    // Center inside the hole must remain untouched green.
+    for y in 16..32 {
+        for x in 20..44 {
+            let p = at(pixels, x, y);
+            assert_eq!(p, [0, 255, 0, 255], "hole pixel ({x},{y}) touched: {p:?}");
+        }
+    }
+    // All four rotated sides must contain red rim pixels.
+    let has_red = |xs: std::ops::Range<i32>, ys: std::ops::Range<i32>| {
+        ys.flat_map(|y| xs.clone().map(move |x| at(pixels, x, y)))
+            .any(|p| p[0] > 180)
+    };
+    assert!(has_red(20..44, 2..10), "top rotated rim missing");
+    assert!(has_red(20..44, 38..46), "bottom rotated rim missing");
+    assert!(has_red(6..14, 16..32), "left rotated rim missing");
+    assert!(has_red(50..58, 16..32), "right rotated rim missing");
+}
+
+#[test]
+fn rotated_rounded_texture_and_solid_interior_fast_path_match_unsplit_with_zero_seams() {
+    let mut gpu = gpu();
+    gpu.renderer
+        .register(&rounded_texture::SHADER)
+        .expect("rounded_texture registered");
+    gpu.renderer
+        .register(&crate::gpu::programs::rounded_rect::SHADER)
+        .expect("rounded_rect registered");
+
+    let quad = rect(8, 6, 48, 36);
+    let rot = Rotation::new(2.5_f32.to_radians(), Point::from((32.0, 24.0)));
+    let bg = solid(Id::new(), rect(0, 0, 64, 48), [0.0, 0.0, 1.0, 1.0]);
+
+    // 1) Translucent rounded_rect (50% red over blue -> [128, 0, 128, 255]) tests seam parity:
+    // any overlap or gap at ROTATED_EDGE_INSET would double-blend or expose pure blue.
+    let quad_logical =
+        Rectangle::<f64, crate::geometry::Logical>::new((8.0, 6.0).into(), (48.0, 36.0).into());
+    let mut rect_el = crate::rounded::RoundedRect::new(
+        Id::new(),
+        quad_logical,
+        [0.5, 0.0, 0.0, 0.5],
+        crate::rounded::Radii::all(6.0),
+        1.0,
+    )
+    .element(crate::geometry::Scale::from(1.0));
+    rect_el.set_rotation(rot);
+    let mut tracker = Tracker::default();
+    gpu.frame(&mut tracker, &[rect_el, bg.clone()], 0);
+    let pixels = gpu.pixels();
+    let pixels = pixels.as_slice();
+    for y in 16..32 {
+        for x in 18..46 {
+            let p = at(pixels, x, y);
+            assert!(
+                p[0].abs_diff(128) <= 3 && p[1] == 0 && p[2].abs_diff(128) <= 3,
+                "translucent rotated rounded_rect seam defect at ({x},{y}): {p:?}"
+            );
+        }
+    }
+
+    // 2) Opaque rounded_texture over blue: interior fast path blends clean with zero seam cracks.
+    let tex = gpu
+        .renderer
+        .create_texture(ABGR, (48, 36), "red-box")
+        .expect("texture");
+    draw_into(
+        &mut gpu.renderer,
+        &tex,
+        vec![solid(Id::new(), rect(0, 0, 48, 36), [1.0, 0.0, 0.0, 1.0])],
+        Size::from((48, 36)),
+        Transform::Normal,
+        [1.0, 0.0, 0.0, 1.0],
+    )
+    .expect("fill red");
+    let mut tex_el = crate::rounded::rounded_surface(
+        Element::new(
+            Id::new(),
+            quad,
+            Draw::Texture(Sampled {
+                image: tex,
+                src: Rectangle::from_size((48.0, 36.0).into()),
+                transform: Transform::Normal,
+                content: None,
+            }),
+        ),
+        quad.to_f64(),
+        crate::rounded::Radii::all(6.0),
+        false,
+        false,
+        None,
+    );
+    tex_el.opaque = vec![rect(14, 12, 36, 24)];
+    tex_el.set_rotation(rot);
+    let mut tracker = Tracker::default();
+    gpu.frame(&mut tracker, &[tex_el, bg], 0);
+    let pixels = gpu.pixels();
+    let pixels = pixels.as_slice();
+    for y in 14..34 {
+        for x in 16..48 {
+            let p = at(pixels, x, y);
+            assert_eq!(
+                p,
+                [255, 0, 0, 255],
+                "rotated rounded_texture interior/strip seam defect at ({x},{y}): {p:?}"
+            );
+        }
+    }
+}

@@ -46,6 +46,7 @@ fn spinner_respects_pace_speed_and_rests_under_reduced_or_disabled_motion() {
     let fast = Pace {
         speed: 2.0,
         reduced: false,
+        ..Pace::default()
     };
     assert_arc(
         arc_at(clock.elapsed_at(half, fast), fast),
@@ -56,6 +57,7 @@ fn spinner_respects_pace_speed_and_rests_under_reduced_or_disabled_motion() {
     let reduced = Pace {
         speed: 1.0,
         reduced: true,
+        ..Pace::default()
     };
     assert!(!moves(reduced));
     assert_arc(
@@ -66,6 +68,7 @@ fn spinner_respects_pace_speed_and_rests_under_reduced_or_disabled_motion() {
     let off = Pace {
         speed: f64::INFINITY,
         reduced: false,
+        ..Pace::default()
     };
     assert!(!moves(off));
     assert_arc(arc_at(clock.elapsed_at(full, off), off), RESTING_ARC);
@@ -80,6 +83,7 @@ fn changing_spinner_speed_preserves_phase_without_jumping() {
     let fast = Pace {
         speed: 2.0,
         reduced: false,
+        ..Pace::default()
     };
     let mut clock = SpinnerClock::start(t0);
     let before = arc_at(clock.elapsed_at(t1, normal), normal);

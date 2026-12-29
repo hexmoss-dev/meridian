@@ -2,12 +2,15 @@
 //! bottom first, with the matrices the compositor's shaders were written
 //! for, which the GLES renderer they come from gave them.
 
+mod rotated;
+
 use glam::{Affine2, Mat3, Vec2, Vec3};
 use meridian_vulkan::{
     self as vulkan, Ended, Params, Renderer, Shader, Standard, Texture, VulkanError,
 };
 
-use super::{Draw, Drawn, Element, Image, Input, Sampled, Tracker};
+use self::rotated::{FrameClip, draw_rotated_element};
+use super::{Draw, Drawn, Element, Image, Input, Rotation, Sampled, Tracker};
 use crate::{
     geometry::{Buffer, Physical, Point, Rectangle, Size, Transform},
     gpu::programs::{rounded_rect, rounded_texture},
@@ -190,8 +193,13 @@ pub fn draw_view(
     if !cleared.is_empty() {
         frame.solid(affine(projection), &cleared, clear, false);
     }
+    let clip = FrameClip {
+        size,
+        transform,
+        view,
+    };
     for (element, rects) in &drawn.draws {
-        element_into(frame, projection, size, element, rects)?;
+        element_into(frame, projection, clip, element, rects)?;
     }
     for held in &drawn.held {
         frame.hand_back(held.clone());
@@ -441,10 +449,14 @@ fn within_drawn(
 fn element_into(
     frame: &mut vulkan::Frame<'_>,
     projection: Mat3,
-    size: Size<i32, Physical>,
+    clip: FrameClip,
     element: &Element<Texture>,
     rects: &[Rectangle<i32, Physical>],
 ) -> Result<(), VulkanError> {
+    if let Some(rotation) = element.rotation {
+        return draw_rotated_element(frame, projection, clip, element, rotation, rects);
+    }
+    let size = clip.size;
     let dst = element.geometry;
     let whole = (element.alpha - 1.0).abs() < f32::EPSILON;
     // Blending only where what is under the element may show.
@@ -647,9 +659,9 @@ fn draw_split_rounded_texture(
     Ok(())
 }
 
-struct SolidSplit {
-    color: [f32; 4],
-    uncut: Vec<Rectangle<i32, Physical>>,
+pub(super) struct SolidSplit {
+    pub(super) color: [f32; 4],
+    pub(super) uncut: Vec<Rectangle<i32, Physical>>,
 }
 
 fn draw_split_rounded_rect(
@@ -715,7 +727,7 @@ fn plain_rounded_texture(shader: &Shader, params: &[u8]) -> bool {
 /// Output pixels where a plain SDR `rounded_texture` effect evaluates to full
 /// coverage (`1.0`) and full fade (`1.0`), so translucent interior tiles can
 /// draw directly through `frame.texture` without running the SDF shader.
-fn rounded_texture_uncut(
+pub(super) fn rounded_texture_uncut(
     shader: &Shader,
     params: &[u8],
     sampled: &Sampled<Texture>,
@@ -764,7 +776,7 @@ fn rounded_texture_uncut(
     (!uncut.is_empty()).then_some(uncut)
 }
 
-fn rounded_rect_uncut(
+pub(super) fn rounded_rect_uncut(
     shader: &Shader,
     params: &[u8],
     src: Rectangle<f64, Buffer>,

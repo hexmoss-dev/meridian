@@ -482,6 +482,7 @@ impl Animations {
         Pace {
             speed: self.pace(),
             reduced: self.reduced,
+            style: Default::default(),
         }
     }
 

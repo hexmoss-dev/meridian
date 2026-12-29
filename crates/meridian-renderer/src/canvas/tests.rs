@@ -1040,17 +1040,30 @@ fn static_canvas_elements_cache_invalidates_on_edits_and_inputs() {
     model.apply(&edit_bytes, now, model::Pace::default());
     assert!(model.pictures.elements.is_none() && model.pictures.last_elements_key.is_none());
     let edited = promote(&mut model, &mut gpu.renderer, at_one());
+    let edited_loc = edited[0].geometry.loc;
     let edited_key = model.pictures.elements.as_ref().expect("re-cached").key;
     assert_ne!(edited_key.root_changed, base_key.root_changed);
     assert_ne!(shown(&mut gpu, base), shown(&mut gpu, edited));
 
+    // Translating by whole physical pixels reuses the warm cache directly.
+    let translated = Spot {
+        origin: Point::from((16.0, 8.0)),
+        ..at_one()
+    };
+    let slid = draw(&mut model, &mut gpu.renderer, translated);
+    assert_eq!(
+        model.pictures.elements.as_ref().expect("still cached").key,
+        edited_key
+    );
+    assert_eq!(slid[0].geometry.loc, edited_loc + Point::from((16, 8)));
+
     for step in 1..=3 {
-        let moving = Spot {
+        let fading = Spot {
             origin: Point::from((f64::from(step) * 4.0, 0.0)),
-            alpha: 0.5,
+            alpha: 0.2 * step as f32,
             ..at_one()
         };
-        let _ = draw(&mut model, &mut gpu.renderer, moving);
+        let _ = draw(&mut model, &mut gpu.renderer, fading);
         assert!(
             model.pictures.elements.is_none(),
             "changing keys each frame must not promote into elements cache"
@@ -1062,9 +1075,10 @@ fn static_canvas_elements_cache_invalidates_on_edits_and_inputs() {
         alpha: 0.5,
         ..at_one()
     };
-    let _ = draw(&mut model, &mut gpu.renderer, shifted);
-    let shifted_key = model.pictures.elements.as_ref().expect("shifted key").key;
-    assert_ne!(shifted_key.origin, edited_key.origin);
+    let _ = promote(&mut model, &mut gpu.renderer, shifted);
+    let shifted_cached = model.pictures.elements.as_ref().expect("shifted cache");
+    let shifted_key = shifted_cached.key;
+    assert_ne!(shifted_cached.origin, Point::from((0.0, 0.0)));
     assert_ne!(shifted_key.alpha, edited_key.alpha);
 
     drawing.0.prepare(crate::text::Hinting::None);

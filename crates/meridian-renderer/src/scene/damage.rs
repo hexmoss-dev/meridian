@@ -202,11 +202,32 @@ impl<T: Image> Tracker<T> {
         clear: [f32; 4],
         within: Rect,
     ) -> (Drawn<'_, T>, bool) {
+        let (drawn, skipped_outside, _) =
+            self.frame_within_extra(elements, size, age, clear, (within, within), &[]);
+        (drawn, skipped_outside)
+    }
+
+    /// Plans a frame restricted to `within`, also drawing `extra` rectangles
+    /// inside `within` (such as newly exposed strips when `within` grows).
+    /// Returns `(drawn, skipped_outside, outside_hits_guard)`.
+    pub(crate) fn frame_within_extra(
+        &mut self,
+        elements: Vec<Element<T>>,
+        size: Size<i32, Physical>,
+        age: usize,
+        clear: [f32; 4],
+        (within, guard): (Rect, Rect),
+        extra: &[Rect],
+    ) -> (Drawn<'_, T>, bool, bool) {
         let (mut total, has_held) = self.plan_history(elements, size, age, clear, None, true);
-        if total.is_empty() {
-            return (empty_drawn(), false);
-        }
         let skipped_outside = total.iter().any(|rect| !within.contains_rect(*rect));
+        let outside_hits_guard = skipped_outside && {
+            let guard_border = Rect::subtract_rects_many([guard], [within]);
+            !guard_border.is_empty()
+                && total
+                    .iter()
+                    .any(|rect| guard_border.iter().any(|border| rect.overlaps(*border)))
+        };
         if skipped_outside {
             total.retain_mut(|rect| match rect.intersection(within) {
                 Some(clipped) => {
@@ -216,11 +237,21 @@ impl<T: Image> Tracker<T> {
                 None => false,
             });
         }
+        for rect in extra.iter().filter_map(|rect| rect.intersection(within)) {
+            total.push(rect);
+        }
+        if total.len() > 1 {
+            total = shaped(total, within);
+        }
         if total.is_empty() {
             self.held_scratch.clear();
-            return (empty_drawn(), skipped_outside);
+            return (empty_drawn(), skipped_outside, outside_hits_guard);
         }
-        (self.finish_drawn(total, None, has_held), skipped_outside)
+        (
+            self.finish_drawn(total, None, has_held),
+            skipped_outside,
+            outside_hits_guard,
+        )
     }
 
     /// Like [`Self::frame`], planning for optional magnified `view`.
@@ -677,7 +708,8 @@ impl<T: Image> Tracker<T> {
             let instance = self.instances.entry(element.id).or_insert(0);
             let key = (element.id, *instance);
             *instance += 1;
-            let Some(visible) = self.element_visible(on, element.hole) else {
+            let hole = element.rotation.is_none().then_some(element.hole).flatten();
+            let Some(visible) = self.element_visible(on, hole) else {
                 continue;
             };
             self.add_opaque(element, on);
@@ -707,7 +739,8 @@ impl<T: Image> Tracker<T> {
             let instance = self.instances.entry(element.id).or_insert(0);
             let key = (element.id, *instance);
             *instance += 1;
-            let Some(visible) = self.element_visible(on, element.hole) else {
+            let hole = element.rotation.is_none().then_some(element.hole).flatten();
+            let Some(visible) = self.element_visible(on, hole) else {
                 continue;
             };
             let counts = element.content_counts();
