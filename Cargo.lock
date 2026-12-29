@@ -3822,6 +3822,7 @@ dependencies = [
  "meridian-config",
  "meridian-dirs",
  "meridian-loop",
+ "meridian-motion",
  "meridian-testing",
  "tempfile",
  "tracing",

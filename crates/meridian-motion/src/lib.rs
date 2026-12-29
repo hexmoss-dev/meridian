@@ -30,13 +30,54 @@ pub const THROWN_AWAY: &str = "application/x-meridian-thrown-away";
 /// next page.
 pub const SPRING_LOADING: Duration = Duration::from_millis(600);
 
+/// Desktop-wide spring and spatial choreography preset.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum MotionStyle {
+    /// Critically damped, zero-overshoot transitions with z-order peel stagger
+    /// in Overview and stationary inactive windows elsewhere.
+    #[default]
+    DepthPeel,
+    /// Lightly underdamped buoyant springs with curved arcs and subtle
+    /// mid-flight tilt that settles flat at rest.
+    MagneticFan,
+    /// Crisp near-critically-damped springs with brief vertical detach
+    /// elevation and clean set-down before lateral glides.
+    StackLift,
+}
+
+impl MotionStyle {
+    pub const ALL: [Self; 3] = [Self::DepthPeel, Self::MagneticFan, Self::StackLift];
+
+    /// As settings and the portal name it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::DepthPeel => "depth-peel",
+            Self::MagneticFan => "magnetic-fan",
+            Self::StackLift => "stack-lift",
+        }
+    }
+
+    /// The preset of that name, if there is one.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "depth-peel" => Some(Self::DepthPeel),
+            "magnetic-fan" => Some(Self::MagneticFan),
+            "stack-lift" => Some(Self::StackLift),
+            _ => None,
+        }
+    }
+}
+
 /// A spring pulling a value to where it goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spring {
     /// How long it seems to take, in seconds: one swing of it undamped. It
     /// settles in about one and a half of this, and from rest never goes
-    /// past its end.
+    /// past its end when critically damped (`damping == 1.0`).
     pub response: f64,
+    /// Damping ratio (`1.0` critically damped, `< 1.0` underdamped, `> 1.0`
+    /// overdamped).
+    pub damping: f64,
 }
 
 impl Spring {
@@ -50,13 +91,104 @@ impl Spring {
     pub const SLOW: Self = Self::new(0.6);
 
     pub const fn new(response: f64) -> Self {
-        Self { response }
+        Self {
+            response,
+            damping: 1.0,
+        }
+    }
+
+    /// A spring with explicit response period and damping ratio.
+    pub const fn damped(response: f64, damping: f64) -> Self {
+        Self { response, damping }
+    }
+
+    /// Returns a critically damped copy (`damping == 1.0`) with the same
+    /// response, ensuring zero overshoot for opacity, colors, 1:1 self-resizes,
+    /// and reduced motion.
+    #[must_use]
+    pub const fn critically_damped(self) -> Self {
+        Self {
+            response: self.response,
+            damping: 1.0,
+        }
+    }
+
+    /// Maps this canonical spring tier (`QUICK`, `SWIFT`, `SMOOTH`, `SLOW`, or
+    /// custom response) to the preset parameters for `style`.
+    #[must_use]
+    pub fn for_style(self, style: MotionStyle) -> Self {
+        if !self.response.is_finite() || self.response <= 0.0 {
+            return self;
+        }
+        // Very short pointer-tracking springs (< 0.10 s) stay critically damped
+        // so hover magnification and cursor-linked tracking never jitter.
+        if self.response < 0.10 {
+            return Self::new(self.response);
+        }
+        let r = self.response;
+        match style {
+            MotionStyle::DepthPeel => {
+                let response = if r < 0.16 {
+                    r * 1.025
+                } else if r <= 0.24 {
+                    0.21
+                } else if r <= 0.35 {
+                    0.31
+                } else if r <= 0.50 {
+                    0.41
+                } else {
+                    r
+                };
+                Self::damped(response, 1.0)
+            }
+            MotionStyle::MagneticFan => {
+                if r < 0.16 {
+                    Self::damped(r * 0.95, 0.90)
+                } else if r <= 0.24 {
+                    Self::damped(0.19, 0.88)
+                } else if r <= 0.35 {
+                    Self::damped(0.28, 0.82)
+                } else if r <= 0.50 {
+                    Self::damped(0.36, 0.76)
+                } else {
+                    Self::damped(0.54 * (r / 0.60), 0.84)
+                }
+            }
+            MotionStyle::StackLift => {
+                if r < 0.16 {
+                    Self::damped(r * 0.90, 0.96)
+                } else if r <= 0.24 {
+                    Self::damped(0.18, 0.96)
+                } else if r <= 0.35 {
+                    Self::damped(0.27, 0.95)
+                } else if r <= 0.50 {
+                    Self::damped(0.35, 0.94)
+                } else {
+                    Self::damped(0.52 * (r / 0.60), 0.96)
+                }
+            }
+        }
+    }
+
+    /// Analytic step response from rest (`0 -> 1`) after `elapsed` seconds.
+    pub fn eval_from_rest(self, elapsed: f64) -> f64 {
+        if elapsed <= 0.0 {
+            return 0.0;
+        }
+        1.0 + self.after(-1.0, 0.0, elapsed).0
     }
 
     /// How long it takes from rest to be 99% of the way there, in
     /// milliseconds.
     pub const fn settled_millis(self) -> u64 {
-        (self.response * 1060.0 + 0.5) as u64
+        let damping = if self.damping < 0.2 {
+            0.2
+        } else if self.damping < 1.0 {
+            self.damping
+        } else {
+            1.0
+        };
+        (self.response * 1060.0 / damping + 0.5) as u64
     }
 
     /// As it is at `speed` times the usual pace; there at once at an
@@ -65,6 +197,7 @@ impl Spring {
     pub fn at_speed(self, speed: f64) -> Self {
         Self {
             response: self.response / speed.max(0.01),
+            damping: self.damping,
         }
     }
 
@@ -73,17 +206,47 @@ impl Spring {
     pub fn after(self, away: f64, velocity: f64, after: f64) -> (f64, f64) {
         if !self.response.is_finite()
             || self.response <= 0.0
+            || !self.damping.is_finite()
+            || self.damping <= 0.0
             || !away.is_finite()
             || !velocity.is_finite()
             || !after.is_finite()
         {
             return (0.0, 0.0);
         }
-        let pull = TAU / self.response;
-        let decay = (-pull * after).exp();
-        let drift = velocity + pull * away;
-        let pos = (away + drift * after) * decay;
-        let vel = (velocity - pull * drift * after) * decay;
+        if after <= 0.0 {
+            return (away, velocity);
+        }
+        let omega = TAU / self.response;
+        let zeta = self.damping;
+        let (pos, vel) = if (zeta - 1.0).abs() < 1e-4 {
+            let decay = (-omega * after).exp();
+            let drift = velocity + omega * away;
+            (
+                (away + drift * after) * decay,
+                (velocity - omega * drift * after) * decay,
+            )
+        } else if zeta < 1.0 {
+            let omega_d = omega * (1.0 - zeta * zeta).max(1e-6).sqrt();
+            let decay = (-zeta * omega * after).exp();
+            let a = away;
+            let b = (velocity + zeta * omega * away) / omega_d;
+            let (sin_t, cos_t) = (omega_d * after).sin_cos();
+            let pos = (a * cos_t + b * sin_t) * decay;
+            let vel = ((-zeta * omega * a + omega_d * b) * cos_t
+                + (-zeta * omega * b - omega_d * a) * sin_t)
+                * decay;
+            (pos, vel)
+        } else {
+            let root = (zeta * zeta - 1.0).max(1e-6).sqrt();
+            let r1 = -omega * (zeta - root);
+            let r2 = -omega * (zeta + root);
+            let c2 = (velocity - r1 * away) / (r2 - r1);
+            let c1 = away - c2;
+            let e1 = (r1 * after).exp();
+            let e2 = (r2 * after).exp();
+            (c1 * e1 + c2 * e2, c1 * r1 * e1 + c2 * r2 * e2)
+        };
         if pos.is_finite() && vel.is_finite() {
             (pos, vel)
         } else {
@@ -92,20 +255,37 @@ impl Spring {
     }
 
     fn within(self, away: f64, velocity: f64, after: f64) -> f64 {
-        let pull = TAU / self.response;
-        (away.abs() + (velocity + pull * away).abs() * after) * (-pull * after).exp()
+        let omega = TAU / self.response;
+        let zeta = self.damping.max(0.05);
+        if (zeta - 1.0).abs() < 1e-4 {
+            (away.abs() + (velocity + omega * away).abs() * after) * (-omega * after).exp()
+        } else if zeta < 1.0 {
+            let omega_d = omega * (1.0 - zeta * zeta).max(1e-6).sqrt();
+            let a = away;
+            let b = (velocity + zeta * omega * away) / omega_d;
+            a.hypot(b) * (-zeta * omega * after).exp()
+        } else {
+            let root = (zeta * zeta - 1.0).max(1e-6).sqrt();
+            let r1 = -omega * (zeta - root);
+            let r2 = -omega * (zeta + root);
+            let c2 = (velocity - r1 * away) / (r2 - r1);
+            let c1 = away - c2;
+            c1.abs() * (r1 * after).exp() + c2.abs() * (r2 * after).exp()
+        }
     }
 
     fn reach(self, away: f64, velocity: f64) -> f64 {
         away.abs() + velocity.abs() * self.response / TAU
     }
 
-    fn settling(self, away: f64, velocity: f64) -> Duration {
+    pub fn settling(self, away: f64, velocity: f64) -> Duration {
         let reach = self.reach(away, velocity);
         let step = self.response / 16.0;
-        let limit = self.response * 20.0;
+        let limit = self.response * (20.0 / self.damping.clamp(0.2, 1.0));
         if !self.response.is_finite()
             || self.response <= 0.0
+            || !self.damping.is_finite()
+            || self.damping <= 0.0
             || !step.is_finite()
             || step <= 0.0
             || !limit.is_finite()
@@ -235,7 +415,7 @@ impl Animated {
 
     /// Whether it has come to rest where it goes.
     pub fn done(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.start) >= self.length
+        self.length.is_zero() || now >= self.ends()
     }
 
     /// Whether from `now` on it stays within `share` of how far it had to

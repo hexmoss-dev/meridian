@@ -196,8 +196,17 @@ symbols. Meridian installs both, so they are there on any distribution.
 ## Animations
 
 The Animations group turns animations on or off, sets how fast they play, from
-half as fast to twice as fast, and how windows minimize: Scale by default, or
-Magic Lamp (opt-in).
+half as fast to twice as fast, chooses how windows minimize (Scale by default,
+or Magic Lamp), and picks the desktop-wide Motion Style: Depth Peel by default
+(critically damped, zero-overshoot transitions across windows, workspaces,
+shell surfaces, and toolkit controls, with z-order peel stagger in Overview and
+stationary inactive windows elsewhere), Magnetic Fan (lightly underdamped
+buoyant springs with curved arcs and subtle mid-flight tilt that settles flat
+at rest), or Stack Lift (crisp vertical detach lift and clean set-down before
+lateral glides, and the chosen window diving back ahead of the stack on
+Overview exit). All three styles share the center-focused Overview layout, keep
+the Overview wallpaper anchored full-bleed with a subtle `1.0` to `1.03` scale
+breath, and follow pointer and touch scrub gestures continuously.
 Animations is also a control for the Control Center.
 
 Meridian's animations run on a few shared springs. Menus and cards are there at

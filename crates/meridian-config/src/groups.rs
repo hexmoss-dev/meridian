@@ -9,8 +9,8 @@ mod windows;
 
 pub use appearance::{
     Accent, Antialiasing, Appearance, BorderGradient, Corners, Density, Fonts, Glass, Hinting,
-    MinimizeEffect, Motion, Placement, Shading, StandaloneAppearance, Style, Submenus, Surfaces,
-    Themes, Wallpaper, WallpaperAccent, WindowBorders,
+    MinimizeEffect, Motion, MotionStyle, Placement, Shading, StandaloneAppearance, Style, Submenus,
+    Surfaces, Themes, Wallpaper, WallpaperAccent, WindowBorders,
 };
 pub use desktop::{
     AppletSource, AppletSourceKind, AppletValue, BatteryPercentagePlace, Connectivity,

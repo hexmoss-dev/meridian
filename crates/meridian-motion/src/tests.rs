@@ -142,3 +142,83 @@ fn spring_handles_nan_subnormal_and_huge_response_without_hanging_or_panicking()
     assert!(done);
     handle.join().expect("spring thread");
 }
+
+#[test]
+fn motion_style_names_round_trip_and_default_to_depth_peel() {
+    assert_eq!(MotionStyle::default(), MotionStyle::DepthPeel);
+    for style in MotionStyle::ALL {
+        assert_eq!(MotionStyle::named(style.name()), Some(style));
+    }
+    assert_eq!(MotionStyle::named("unknown"), None);
+}
+
+#[test]
+fn preset_springs_match_damping_character_and_preserve_velocity_handoff() {
+    let start = Instant::now();
+
+    // Depth Peel stays critically damped with zero overshoot from rest.
+    let peel = Spring::SMOOTH.for_style(MotionStyle::DepthPeel);
+    assert!((peel.response - 0.41).abs() < 1e-6);
+    assert!((peel.damping - 1.0).abs() < 1e-6);
+    let peel_anim = Animated::at(0.0).toward(1.0, peel, start);
+    for step in 0..240 {
+        let v = peel_anim.value(later(start, f64::from(step) * 0.005));
+        assert!(v <= 1.0 + 1e-9, "DepthPeel overshot: {v}");
+    }
+
+    // Magnetic Fan uses lightly underdamped springs with gentle overshoot and clean settle.
+    let fan = Spring::SMOOTH.for_style(MotionStyle::MagneticFan);
+    assert!((fan.response - 0.36).abs() < 1e-6);
+    assert!((fan.damping - 0.76).abs() < 1e-6);
+    let fan_anim = Animated::at(0.0).toward(1.0, fan, start);
+    let fan_peak = (0..240)
+        .map(|step| fan_anim.value(later(start, f64::from(step) * 0.005)))
+        .fold(0.0, f64::max);
+    assert!(fan_peak > 1.01 && fan_peak < 1.06, "fan peak {fan_peak}");
+    assert!(fan_anim.done(later(start, 2.0)));
+    assert!((fan_anim.value(later(start, 2.0)) - 1.0).abs() < 1e-9);
+
+    // Mid-flight reversal on an underdamped spring preserves position and velocity.
+    let turn = later(start, 0.08);
+    let (at, vel) = (fan_anim.value(turn), fan_anim.velocity(turn));
+    let reversed = fan_anim.toward(0.0, fan, turn);
+    assert!((reversed.value(turn) - at).abs() < 1e-9);
+    assert!((reversed.velocity(turn) - vel).abs() < 1e-9);
+
+    // Stack Lift is faster and near-critically-damped.
+    let lift = Spring::SMOOTH.for_style(MotionStyle::StackLift);
+    assert!((lift.response - 0.35).abs() < 1e-6);
+    assert!((lift.damping - 0.94).abs() < 1e-6);
+    let lift_anim = Animated::at(0.0).toward(1.0, lift, start);
+    let lift_peak = (0..240)
+        .map(|step| lift_anim.value(later(start, f64::from(step) * 0.005)))
+        .fold(0.0, f64::max);
+    assert!((1.0..1.01).contains(&lift_peak), "lift peak {lift_peak}");
+
+    // Critically damped copy eliminates overshoot for reduced motion / opacity / 1:1 resize.
+    let calm = fan.critically_damped();
+    assert!((calm.damping - 1.0).abs() < 1e-9);
+    let calm_anim = Animated::at(0.0).toward(1.0, calm, start);
+    for step in 0..240 {
+        let v = calm_anim.value(later(start, f64::from(step) * 0.005));
+        assert!(v <= 1.0 + 1e-9, "critically damped overshot: {v}");
+    }
+}
+
+#[test]
+fn delayed_animated_holds_initial_value_until_start_and_then_settles() {
+    let now = Instant::now();
+    let delayed_start = later(now, 0.08);
+    let anim = Animated::let_go(0.0, 0.0, 1.0, Spring::SMOOTH, delayed_start);
+    assert!(!anim.done(now));
+    assert!((anim.value(now) - 0.0).abs() < 1e-9);
+    assert!((anim.velocity(now) - 0.0).abs() < 1e-9);
+    let mid_delay = later(now, 0.04);
+    assert!(!anim.done(mid_delay));
+    assert!((anim.value(mid_delay) - 0.0).abs() < 1e-9);
+    let after_start = later(delayed_start, 0.10);
+    assert!(anim.value(after_start) > 0.2 && anim.value(after_start) < 1.0);
+    let settled = later(delayed_start, 2.0);
+    assert!(anim.done(settled));
+    assert!((anim.value(settled) - 1.0).abs() < 1e-9);
+}

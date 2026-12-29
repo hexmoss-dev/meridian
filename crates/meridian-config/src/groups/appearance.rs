@@ -276,6 +276,7 @@ pub struct Motion {
     #[key(range = Self::SPEED)]
     pub speed: f64,
     pub minimize_effect: MinimizeEffect,
+    pub style: MotionStyle,
     /// Less motion: windows stay where they are, and only fade. Apps are
     /// told the same.
     pub reduced_motion: bool,
@@ -291,6 +292,7 @@ impl Default for Motion {
             animations: true,
             speed: 1.0,
             minimize_effect: MinimizeEffect::Scale,
+            style: MotionStyle::DepthPeel,
             reduced_motion: false,
         }
     }
@@ -309,6 +311,20 @@ pub enum MinimizeEffect {
     Scale,
     /// Bent down into it, as through a funnel, when the icon is below.
     MagicLamp,
+}
+
+/// Desktop-wide spring and spatial choreography preset across the compositor,
+/// shell, and toolkit apps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Choices)]
+#[serde(rename_all = "kebab-case")]
+pub enum MotionStyle {
+    /// Critically damped transitions with z-order peel stagger in Overview.
+    #[default]
+    DepthPeel,
+    /// Lightly underdamped springs with curved arcs and subtle mid-flight tilt.
+    MagneticFan,
+    /// Crisp vertical detach elevation and clean set-down before lateral glides.
+    StackLift,
 }
 
 /// The glass of the dock, the top bar, the menus, the shell's cards, and

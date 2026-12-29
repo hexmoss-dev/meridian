@@ -399,6 +399,7 @@ fn look_uses_app_glass_optics_when_app_glass_enabled_and_shell_optics_otherwise(
         animations: true,
         speed: 1.0,
         reduced_motion: false,
+        motion_style: Default::default(),
     };
     let base = meridian_style::Choices {
         glass: true,

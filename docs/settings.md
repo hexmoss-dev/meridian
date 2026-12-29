@@ -129,7 +129,7 @@ clarity, and opt-in tint with the accent),
 (the layouts and their xkb options, key repeat, and the on-screen
 keyboard: how it is set out in landscape and portrait, gliding, suggestions, autocorrect and the words added),
 `mobile-network` (access points added by hand), `motion` (whether
-animations play, how fast, how windows minimize, and less motion),
+animations play, how fast, how windows minimize, the desktop-wide motion style, and less motion),
 `mouse` (when the pointer
 hides, and the mouse's and the touchpad's speed, acceleration, scrolling and
 clicks), `notifications` (the Do

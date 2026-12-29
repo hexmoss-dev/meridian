@@ -8,14 +8,23 @@ use futures_util::{Stream, StreamExt};
 use meridian_config::{
     Group, Store,
     groups::{
-        Appearance, Corners, Density as ConfigDensity, Fonts, Glass, HourFormat, Motion, Panel,
-        StandaloneAppearance, Style, Submenus, Surfaces, Themes, WallpaperAccent,
+        Appearance, Corners, Density as ConfigDensity, Fonts, Glass, HourFormat, Motion,
+        MotionStyle as ConfigMotionStyle, Panel, StandaloneAppearance, Style, Submenus, Surfaces,
+        Themes, WallpaperAccent,
     },
 };
 
 use zbus::{Connection, Message, OwnedVariant};
 
-use crate::{Choices, Density, Scheme};
+use crate::{Choices, Density, MotionStyle, Scheme};
+
+fn motion_style_of(style: ConfigMotionStyle) -> MotionStyle {
+    match style {
+        ConfigMotionStyle::DepthPeel => MotionStyle::DepthPeel,
+        ConfigMotionStyle::MagneticFan => MotionStyle::MagneticFan,
+        ConfigMotionStyle::StackLift => MotionStyle::StackLift,
+    }
+}
 
 fn density_of(density: ConfigDensity) -> Density {
     match density {
@@ -25,13 +34,14 @@ fn density_of(density: ConfigDensity) -> Density {
     }
 }
 
-/// The choices the appearance, glass and surface settings hold, with the
-/// accents the shell took from the `wallpaper`.
+/// The choices the appearance, glass, surface, and motion settings hold, with
+/// the accents the shell took from the `wallpaper`.
 pub fn choices(
     appearance: &Appearance,
     wallpaper: &WallpaperAccent,
     glass: &Glass,
     surfaces: &Surfaces,
+    motion: &Motion,
 ) -> Choices {
     Choices {
         scheme: match appearance.style {
@@ -54,6 +64,7 @@ pub fn choices(
         density: density_of(appearance.density),
         inline_submenus: appearance.submenus == Submenus::Inline,
         colored_window_buttons: appearance.colored_window_buttons,
+        motion_style: motion_style_of(motion.style),
     }
 }
 
@@ -116,7 +127,8 @@ enum Source {
 
 /// How the session has an app that draws itself draw: how glyphs are
 /// fitted to the pixel grid, the icon theme, whether animations play, at
-/// what speed, and whether less motion is asked for.
+/// what speed, which motion preset is active, and whether less motion is
+/// asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rendering {
     pub hinting: String,
@@ -124,6 +136,7 @@ pub struct Rendering {
     pub animations: bool,
     pub speed: f64,
     pub reduced_motion: bool,
+    pub motion_style: MotionStyle,
 }
 
 const INTERFACE: &str = "org.gnome.desktop.interface";
@@ -133,7 +146,7 @@ const MERIDIAN_GLASS: &str = "org.hexmoss.meridian.glass";
 const MERIDIAN_MOTION: &str = "org.hexmoss.meridian.motion";
 const MERIDIAN_PANEL: &str = "org.hexmoss.meridian.panel";
 const MERIDIAN_SURFACES: &str = "org.hexmoss.meridian.surfaces";
-const LOOK_KEYS: [&str; 25] = [
+const LOOK_KEYS: [&str; 26] = [
     "color-scheme",
     "accent-color",
     "font-name",
@@ -143,6 +156,7 @@ const LOOK_KEYS: [&str; 25] = [
     "icon-theme",
     "enable-animations",
     "speed",
+    "style",
     "reduced-motion",
     "contrast",
     "corners",
@@ -192,6 +206,7 @@ fn config_rendering(config: &Store) -> Rendering {
         animations: motion.animations,
         speed: motion.speed,
         reduced_motion: motion.reduced_motion,
+        motion_style: motion_style_of(motion.style),
     }
 }
 
@@ -216,7 +231,15 @@ fn cached_choices(config: &Store, watched: bool, cache: &RefCell<Cached>) -> Cho
         cache,
         watched,
         |cached| &mut cached.choices,
-        || choices(&config.get(), &config.get(), &config.get(), &config.get()),
+        || {
+            choices(
+                &config.get(),
+                &config.get(),
+                &config.get(),
+                &config.get(),
+                &config.get(),
+            )
+        },
     )
 }
 
@@ -381,6 +404,7 @@ impl Session {
                     .value(APPEARANCE, "reduced-motion")
                     .and_then(|value| u32::try_from(value).ok())
                     == Some(1),
+                motion_style: portal.motion_style(),
             },
         }
     }
@@ -590,6 +614,7 @@ impl Portal {
         let (corner_scale, simple_corners) = self.corners(fallback);
         let (density, inline_submenus) = self.layout();
         let colored_window_buttons = self.colored_window_buttons();
+        let motion_style = self.motion_style();
         let (surface_tint, shadows) = self.surfaces(fallback);
         let glass = self.glass(fallback);
         Choices {
@@ -608,8 +633,16 @@ impl Portal {
             density,
             inline_submenus,
             colored_window_buttons,
+            motion_style,
             ..defaults
         }
+    }
+
+    fn motion_style(&self) -> MotionStyle {
+        self.value(MERIDIAN_MOTION, "style")
+            .and_then(|value| String::try_from(value).ok())
+            .and_then(|name| MotionStyle::named(&name))
+            .unwrap_or_default()
     }
 
     fn colored_window_buttons(&self) -> bool {

@@ -13,7 +13,13 @@ response; it settles within about one and a half of that:
 The spring follows from what moves: the larger the thing and the more of the
 screen it covers, the slower its spring. A button answering a press uses the
 quick one, a dialog or a list row the swift one, a page being pushed the smooth one,
-and the overview the slow one.
+and full-screen transitions the slow one. A desktop-wide Motion Style preset
+(Depth Peel by default, Magnetic Fan, or Stack Lift) tunes spring damping and
+spatial choreography across the compositor, shell, and toolkit while keeping
+1:1 pointer and touch scrub tracking, calm crossfades under reduced motion, and
+immediate snapping when animations are off. Overview enter and exit keep the
+wallpaper anchored full-bleed with a subtle scale breath across all three
+styles.
 
 ## What moves how
 
