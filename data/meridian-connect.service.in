@@ -1,0 +1,14 @@
+[Unit]
+Description=Meridian peer discovery, file sharing, and clipboard sync
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+ExecStart=@libexecdir@/meridian-connect
+Restart=on-failure
+RestartSec=2
+LimitCORE=0
+
+[Install]
+WantedBy=meridian-session.target

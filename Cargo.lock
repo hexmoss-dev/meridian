@@ -2889,6 +2889,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "meridian-connect"
+version = "0.10.1"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hex",
+ "meridian-config",
+ "meridian-control",
+ "meridian-desktop",
+ "meridian-dirs",
+ "meridian-files",
+ "meridian-log",
+ "meridian-loop",
+ "meridian-malloc",
+ "meridian-paired",
+ "meridian-tailscale",
+ "meridian-watchdog",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "snow",
+ "spake2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "url",
+ "uuid",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus 6.11.0",
+ "zeroize",
+]
+
+[[package]]
 name = "meridian-control"
 version = "0.10.1"
 dependencies = [

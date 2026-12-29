@@ -107,8 +107,8 @@ Suggests:       openh264%{?_isa}
 Meridian is a Wayland desktop environment written in Rust with a Vulkan
 renderer. This package installs the compositor, session launcher, shell,
 screen locker, settings application, authentication agent, on-screen keyboard,
-screen recorder, brightness and audio daemon, DDC/CI helper, and memory
-management service.
+screen recorder, connectivity service, brightness and audio daemon, DDC/CI
+helper, and memory management service.
 
 %package dm
 Summary:        Display manager and greeter for Meridian
@@ -312,6 +312,7 @@ export POLKIT_AGENT_HELPER="%{_prefix}/lib/polkit-1/polkit-agent-helper-1"
 # render cursor bitmaps and Ogg Vorbis files; neither binary is packaged.
 %{cargo_build} \
   -p meridian \
+  -p meridian-connect \
   -p meridian-cursor-theme \
   -p meridian-daemon \
   -p meridian-dm \
@@ -356,11 +357,11 @@ for program in mdm meridian meridian-greeter meridian-lock meridian-recorder \
   install -Dpm 0755 "target/rpm/${program}" "%{buildroot}%{_bindir}/${program}"
 done
 
-for helper in meridian-compositor meridian-daemon meridian-ddc-helper \
-              meridian-dmem meridian-keyboard meridian-keyring \
-              meridian-picture-loader meridian-polkit-agent \
-              meridian-stream-serve meridian-uinput-helper \
-              xdg-desktop-portal-meridian; do
+for helper in meridian-compositor meridian-connect meridian-daemon \
+              meridian-ddc-helper meridian-dmem meridian-keyboard \
+              meridian-keyring meridian-picture-loader \
+              meridian-polkit-agent meridian-stream-serve \
+              meridian-uinput-helper xdg-desktop-portal-meridian; do
   install -Dpm 0755 "target/rpm/${helper}" "%{buildroot}%{_libexecdir}/${helper}"
 done
 
@@ -411,7 +412,8 @@ install -Dpm 0644 data/meridian-.service.d/part.conf \
 install -Dpm 0644 'data/session-meridian\x2dapplets.slice' \
   '%{buildroot}%{_userunitdir}/session-meridian\x2dapplets.slice'
 for unit in meridian-shell meridian-lock meridian-polkit-agent meridian-keyboard \
-            meridian-daemon meridian-portal meridian-stream meridian-keyring; do
+            meridian-daemon meridian-connect meridian-portal meridian-stream \
+            meridian-keyring; do
   render_template "data/${unit}.service.in" "%{buildroot}%{_userunitdir}/${unit}.service"
 done
 for socket in meridian-keyring meridian-keyring-ssh; do
@@ -505,12 +507,15 @@ done
 
 %post
 %systemd_post meridian-dmem.service meridian-ddc.socket
+%systemd_user_post meridian-connect.service
 
 %preun
 %systemd_preun meridian-dmem.service meridian-ddc.socket
+%systemd_user_preun meridian-connect.service
 
 %postun
 %systemd_postun_with_restart meridian-dmem.service meridian-ddc.socket
+%systemd_user_postun_with_restart meridian-connect.service
 
 %post dm
 %systemd_post meridian-dm.service
@@ -549,6 +554,7 @@ done
 %{_bindir}/meridian-settings
 %{_bindir}/meridian-shell
 %caps(cap_sys_nice=p) %{_libexecdir}/meridian-compositor
+%{_libexecdir}/meridian-connect
 %{_libexecdir}/meridian-daemon
 %{_libexecdir}/meridian-ddc-helper
 %{_libexecdir}/meridian-dmem
@@ -563,6 +569,7 @@ done
 %dir %{_userunitdir}/meridian-.service.d
 %{_userunitdir}/meridian-.service.d/part.conf
 %{_userunitdir}/session-meridian\\x2dapplets.slice
+%{_userunitdir}/meridian-connect.service
 %{_userunitdir}/meridian-daemon.service
 %{_userunitdir}/meridian-keyboard.service
 %{_userunitdir}/meridian-lock.service

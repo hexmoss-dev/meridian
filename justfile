@@ -34,7 +34,7 @@ release := "target/release"
 check_dir := "target/check"
 programs := "mdm meridian meridian-greeter meridian-lock meridian-recorder meridian-settings meridian-shell meridian-stream"
 pam_module := "libpam_meridian_keyring.so"
-helpers := "meridian-compositor meridian-daemon meridian-ddc-helper meridian-dmem meridian-keyboard meridian-keyring meridian-picture-loader meridian-polkit-agent meridian-stream-serve meridian-uinput-helper xdg-desktop-portal-meridian"
+helpers := "meridian-compositor meridian-connect meridian-daemon meridian-ddc-helper meridian-dmem meridian-keyboard meridian-keyring meridian-picture-loader meridian-polkit-agent meridian-stream-serve meridian-uinput-helper xdg-desktop-portal-meridian"
 # Cursor themes beside Meridian's icon theme, which holds the graphite cursors.
 cursor_themes := "Meridian-Light Meridian-Classic Meridian-Colour"
 # Fills in where the programs are installed, for the files that start them.
@@ -163,7 +163,7 @@ install:
     install -Dm644 data/meridian-session.target {{userunitdir}}/meridian-session.target
     install -Dm644 data/meridian-.service.d/part.conf {{userunitdir}}/meridian-.service.d/part.conf
     install -Dm644 'data/session-meridian\x2dapplets.slice' '{{userunitdir}}/session-meridian\x2dapplets.slice'
-    for part in meridian-shell meridian-lock meridian-polkit-agent meridian-keyboard meridian-daemon meridian-portal meridian-stream; do {{paths}} data/$part.service.in | install -Dm644 /dev/stdin {{userunitdir}}/$part.service; done
+    for part in meridian-shell meridian-lock meridian-polkit-agent meridian-keyboard meridian-daemon meridian-connect meridian-portal meridian-stream; do {{paths}} data/$part.service.in | install -Dm644 /dev/stdin {{userunitdir}}/$part.service; done
     # Autostart entries an earlier install left would start them twice.
     rm -f {{sysconfdir}}/xdg/autostart/meridian-shell.desktop {{sysconfdir}}/xdg/autostart/meridian-lock.desktop {{sysconfdir}}/xdg/autostart/meridian-polkit-agent.desktop
     # The keyring, started by the session, by the login handing it the
@@ -246,7 +246,7 @@ uninstall:
     rm -rf {{datadir}}/sounds/Meridian
     rm -f {{userunitdir}}/meridian-session.target {{userunitdir}}/meridian-.service.d/part.conf
     rm -f '{{userunitdir}}/session-meridian\x2dapplets.slice'
-    for part in meridian-shell meridian-lock meridian-polkit-agent meridian-keyboard meridian-daemon meridian-portal meridian-stream; do rm -f {{userunitdir}}/$part.service; done
+    for part in meridian-shell meridian-lock meridian-polkit-agent meridian-keyboard meridian-daemon meridian-connect meridian-portal meridian-stream; do rm -f {{userunitdir}}/$part.service; done
     rm -f {{userunitdir}}/meridian-keyring.service
     for socket in meridian-keyring meridian-keyring-ssh; do rm -f {{userunitdir}}/$socket.socket {{userunitdir}}/sockets.target.wants/$socket.socket; done
     rm -f {{datadir}}/dbus-1/services/org.hexmoss.meridian.Daemon.service {{datadir}}/dbus-1/services/io.github.meridian_de.Daemon.service {{datadir}}/dbus-1/services/org.meridian.Daemon.service {{datadir}}/dbus-1/services/org.freedesktop.impl.portal.desktop.meridian.service
