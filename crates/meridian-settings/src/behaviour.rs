@@ -410,27 +410,16 @@ impl Behaviour {
 
     fn desktop_section(&self) -> View<Shown> {
         let icons = self.desktop_icons_on;
-        let overview_icons = config::switch::<groups::Windows>(
-            |windows| &mut windows.overview_shows_desktop_icons,
-            "overview-shows-desktop-icons",
-            tr!("icons-in-the-overview"),
-            tr!("the-desktops-icons-stay-on-the-workspaces"),
-        );
-        let overview_icons = overview_icons.enabled(icons);
         group(
             tr!("desktop"),
             "",
-            [
-                switch_row(
-                    tr!("icons-on-the-desktop"),
-                    icons,
-                    Shown::Behaviour(Message::DesktopIcons(!icons)),
-                )
-                .subtitle(tr!("the-files-of-the-desktop-folder-and"))
-                .key("desktop-icons")
-                .into(),
-                overview_icons,
-            ],
+            [switch_row(
+                tr!("icons-on-the-desktop"),
+                icons,
+                Shown::Behaviour(Message::DesktopIcons(!icons)),
+            )
+            .subtitle(tr!("the-files-of-the-desktop-folder-and"))
+            .key("desktop-icons")],
         )
         .key("desktop")
     }

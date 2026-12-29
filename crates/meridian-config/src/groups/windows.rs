@@ -44,8 +44,6 @@ pub struct Windows {
     pub overview_hides_top_bar: bool,
     /// The dock fades out while the overview is open.
     pub overview_hides_dock: bool,
-    /// The desktop's icons stay in the overview's workspace cards.
-    pub overview_shows_desktop_icons: bool,
     /// The titlebar buttons at a window's left and right, by name, either
     /// side of a colon: "appmenu:minimize,maximize,close". `appmenu` is the
     /// app's menu, for apps that draw their own titlebar.
@@ -80,7 +78,6 @@ impl Default for Windows {
             hot_corner: true,
             overview_hides_top_bar: false,
             overview_hides_dock: false,
-            overview_shows_desktop_icons: true,
             // Read from the window's edge inwards on each side.
             button_layout: "appmenu:minimize,maximize,close".to_owned(),
         }
