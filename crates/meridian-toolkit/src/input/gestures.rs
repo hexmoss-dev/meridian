@@ -477,7 +477,7 @@ pub(super) fn ended<M: Clone + 'static>(
     press: &mut Press,
     cancelled: bool,
     times: (Instant, Instant),
-    pace: f64,
+    pace: crate::draw::Pace,
     told: &mut Vec<M>,
     felt: &mut Vec<Haptic>,
 ) -> Pressed {
@@ -507,7 +507,7 @@ pub(super) fn cancel_press<M: 'static>(
     root: &mut Node<M>,
     press: &mut Press,
     times: (Instant, Instant),
-    pace: f64,
+    pace: crate::draw::Pace,
     told: &mut Vec<M>,
     felt: &mut Vec<Haptic>,
 ) {
@@ -519,7 +519,7 @@ fn end_press_common<M: 'static>(
     press: &mut Press,
     cancelled: bool,
     times: (Instant, Instant),
-    pace: f64,
+    pace: crate::draw::Pace,
     told: &mut Vec<M>,
     felt: &mut Vec<Haptic>,
 ) -> bool {
@@ -587,7 +587,7 @@ fn end_code_scroll<M>(
     recent: &[(Instant, (f32, f32))],
     cancelled: bool,
     (at, now): (Instant, Instant),
-    pace: f64,
+    pace: crate::draw::Pace,
 ) {
     let velocity = if cancelled {
         (0.0, 0.0)
@@ -595,7 +595,7 @@ fn end_code_scroll<M>(
         let (vx, vy) = drag_velocity(recent, at);
         (-vx, -vy)
     };
-    fling_code(root, editor, velocity, now, pace);
+    fling_code(root, editor, velocity, now, pace.spatial_pace());
 }
 
 fn end_scroll<M>(
@@ -604,7 +604,7 @@ fn end_scroll<M>(
     recent: &[(Instant, f32)],
     cancelled: bool,
     (at, now): (Instant, Instant),
-    pace: f64,
+    pace: crate::draw::Pace,
 ) {
     let speed = if cancelled { 0.0 } else { speed(recent, at) };
     if scrolled(root, scroll).is_some_and(|scrolled| scrolled.paged.is_some()) {
@@ -795,7 +795,7 @@ impl Fingers {
             .into_iter()
             .partition(|press| press.by == other);
         self.presses = kept;
-        let pace = self.motion_pace().spatial_pace();
+        let pace = self.motion_pace();
         for mut press in cancelled {
             ended(
                 root,

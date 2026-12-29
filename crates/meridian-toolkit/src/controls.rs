@@ -25,7 +25,7 @@ pub(crate) use slider::{SLIDER, SLIDER_KNOB};
 pub use slider::{balance_slider, level, level_slider, slider, volume_slider};
 
 use meridian_canvas::{Color, Point};
-use meridian_motion::Spring;
+use meridian_motion::{MotionStyle, Spring};
 use meridian_style::{Card, Shadow, Style, Tier};
 
 use crate::Widget;
@@ -64,32 +64,48 @@ pub fn symbol<M>(name: impl Into<String>, size: impl Into<Length>) -> View<M> {
         .into()
 }
 
+fn indicator_unchecked_scale(style: MotionStyle) -> f32 {
+    match style {
+        MotionStyle::DepthPeel => 0.5,
+        MotionStyle::MagneticFan => 0.3,
+        MotionStyle::StackLift => 0.4,
+    }
+}
+
 /// One choice among others: a faint ring, or, chosen, a disc in the
 /// accent with a dot in it.
 #[track_caller]
 pub fn radio<M>(chosen: bool) -> View<M> {
-    let disc = crate::overlay![
-        empty()
-            .min_size(RADIO_DOT, RADIO_DOT)
-            .radius(RADIO_DOT / 2.0)
-            .background(Paint::Foreground(1.0))
-            .align(Align::Center, Align::Center)
-            .scale(if chosen { 1.0 } else { 0.5 })
-            .opacity(if chosen { 1.0 } else { 0.0 })
-            .animate(Spring::QUICK)
-    ]
-    .min_size(RADIO, RADIO)
-    .align(Align::Center, Align::Center)
-    .radius(RADIO / 2.0)
-    .color_transition(Spring::QUICK)
-    .role(Role::RadioButton)
-    .toggled(chosen);
+    let disc: View<M> = View::from(
+        crate::overlay![
+            empty()
+                .min_size(RADIO_DOT, RADIO_DOT)
+                .radius(RADIO_DOT / 2.0)
+                .background(Paint::Foreground(1.0))
+                .align(Align::Center, Align::Center)
+                .scale(if chosen { 1.0 } else { 0.5 })
+                .styled(move |look, style| {
+                    look.scale = if chosen {
+                        1.0
+                    } else {
+                        indicator_unchecked_scale(style.motion_style)
+                    };
+                })
+                .opacity(if chosen { 1.0 } else { 0.0 })
+                .animate(Spring::QUICK)
+        ]
+        .min_size(RADIO, RADIO)
+        .align(Align::Center, Align::Center)
+        .radius(RADIO / 2.0)
+        .color_transition(Spring::QUICK)
+        .press_scale()
+        .role(Role::RadioButton)
+        .toggled(chosen),
+    );
     let disc: View<M> = if chosen {
-        disc.background(paint::ACCENT)
-            .foreground(paint::ON_ACCENT)
-            .into()
+        disc.background(paint::ACCENT).foreground(paint::ON_ACCENT)
     } else {
-        disc.border(RING, Paint::Foreground(RADIO_RING)).into()
+        disc.border(RING, Paint::Foreground(RADIO_RING))
     };
     disc.min_touch_target()
 }
@@ -165,32 +181,49 @@ pub fn check_state<M>(state: CheckState) -> View<M> {
     let filled = state != CheckState::Unchecked;
     let checked = state == CheckState::Checked;
     let mixed = state == CheckState::Mixed;
-    let tick = icon("object-select-symbolic", CHECK_TICK)
-        .align(Align::Center, Align::Center)
-        .scale(if checked { 1.0 } else { 0.5 })
-        .opacity(if checked { 1.0 } else { 0.0 })
-        .animate(Spring::QUICK);
+    let tick = View::from(
+        icon("object-select-symbolic", CHECK_TICK)
+            .align(Align::Center, Align::Center)
+            .scale(if checked { 1.0 } else { 0.5 })
+            .opacity(if checked { 1.0 } else { 0.0 })
+            .animate(Spring::QUICK),
+    )
+    .styled(move |look, style| {
+        look.scale = if checked {
+            1.0
+        } else {
+            indicator_unchecked_scale(style.motion_style)
+        };
+    });
     let dash = empty()
         .min_size(CHECK_DASH_WIDTH, CHECK_DASH_HEIGHT)
         .radius(CHECK_DASH_HEIGHT / 2.0)
         .background(Paint::Foreground(1.0))
         .align(Align::Center, Align::Center)
         .scale(if mixed { 1.0 } else { 0.5 })
+        .styled(move |look, style| {
+            look.scale = if mixed {
+                1.0
+            } else {
+                indicator_unchecked_scale(style.motion_style)
+            };
+        })
         .opacity(if mixed { 1.0 } else { 0.0 })
         .animate(Spring::QUICK);
-    let disc = crate::overlay![tick, dash]
-        .min_size(RADIO, RADIO)
-        .align(Align::Center, Align::Center)
-        .radius(meridian_style::control_radius(RADIO))
-        .color_transition(Spring::QUICK)
-        .role(Role::CheckBox)
-        .toggled_state(state);
+    let disc: View<M> = View::from(
+        crate::overlay![tick, dash]
+            .min_size(RADIO, RADIO)
+            .align(Align::Center, Align::Center)
+            .radius(meridian_style::control_radius(RADIO))
+            .color_transition(Spring::QUICK)
+            .press_scale()
+            .role(Role::CheckBox)
+            .toggled_state(state),
+    );
     let disc: View<M> = if filled {
-        disc.background(paint::ACCENT)
-            .foreground(paint::ON_ACCENT)
-            .into()
+        disc.background(paint::ACCENT).foreground(paint::ON_ACCENT)
     } else {
-        disc.border(RING, Paint::Foreground(RADIO_RING)).into()
+        disc.border(RING, Paint::Foreground(RADIO_RING))
     };
     disc.min_touch_target()
 }
@@ -263,6 +296,7 @@ pub fn switch<M>(on: bool) -> View<M> {
             .min_size(width, height)
             .align(Align::Center, Align::Center)
             .color_transition(Spring::SWIFT)
+            .press_scale()
             .role(Role::Switch)
             .toggled(on),
     )

@@ -1,20 +1,23 @@
 use meridian_canvas::{Edit, NodeId, Point};
 use meridian_motion::Spring;
 
-use super::super::{Drawing, Fade, ParentFade, look::cuts};
+use super::super::{Drawing, Fade, FoldBounds, ParentFade, animate::AttachedSet, look::cuts};
 use super::transitions::{
     Folds, child_sticky_top, departing_fade, entering_fade, max_fade_response, place_departing_id,
     scroll_content_bounds, stack_transitions,
 };
-use crate::tree::{Node, Shown};
+use crate::{
+    tree::{Node, Shown},
+    view::FadePose,
+};
 
 struct ChildrenPass<'a> {
     drawn: bool,
     is_stack: bool,
     room: f32,
     cut_spring: Option<Spring>,
-    stack_in: Option<(Spring, Point)>,
-    stack_out: Option<(Spring, Point)>,
+    stack_in: Option<(Spring, FadePose)>,
+    stack_out: Option<(Spring, FadePose)>,
     parent_fade: Option<ParentFade>,
     folds: &'a Folds,
 }
@@ -22,7 +25,7 @@ struct ChildrenPass<'a> {
 impl Drawing<'_> {
     #[expect(
         clippy::too_many_arguments,
-        reason = "internal traversal helper passing cut and sticky offset"
+        reason = "internal traversal helper passing cut, fold, and sticky offset"
     )]
     pub(super) fn inside<M>(
         &mut self,
@@ -31,11 +34,13 @@ impl Drawing<'_> {
         parent_fade: Option<ParentFade>,
         children_out: Option<&mut Option<u32>>,
         mut cut: Vec<NodeId>,
+        fold_bounds: Option<FoldBounds>,
         sticky_top: f32,
         children: &mut Vec<NodeId>,
     ) {
         let folds = Folds::of(node, drawn);
         let glided = self.scroll(node);
+        sync_carousel_page_poses(node);
         if cuts(node) {
             let own = cut.len();
             self.children(
@@ -79,7 +84,7 @@ impl Drawing<'_> {
                     });
                     node.sent.children.clear();
                 }
-                children.push(self.cut(node, cut));
+                children.push(self.cut(node, cut, fold_bounds));
             }
             children.extend(pinned_ids);
             self.bar(node, glided, children);
@@ -116,7 +121,7 @@ impl Drawing<'_> {
         sticky_top: f32,
         ids: &mut Vec<NodeId>,
     ) {
-        let transitions = stack_transitions(node);
+        let transitions = stack_transitions(node, self.mode.pace);
         // A scroll view's content is cut to its room, which glides as the
         // view does, for what folds or glides in it not to be cut short.
         let cut_spring = node
@@ -157,6 +162,7 @@ impl Drawing<'_> {
         } else {
             None
         };
+        let attached_ids = AttachedSet::of(&sent.children, &sent.cut_children);
         for (index, child) in children.iter_mut().enumerate() {
             child.cut_spring = if index == 0 { pass.cut_spring } else { None };
             child.scroll_bounds = match shown {
@@ -172,9 +178,11 @@ impl Drawing<'_> {
                 top: sticky_top,
                 until: pass.room - child.place.height,
             });
-            let attached = child.sent.group.as_ref().is_some_and(|(id, _)| {
-                sent.children.contains(id) || sent.cut_children.contains(id)
-            });
+            let attached = child
+                .sent
+                .group
+                .as_ref()
+                .is_some_and(|&(id, _)| attached_ids.contains(id));
             child.sent.listed = false;
             if shown.shows(child) {
                 let takes_cookie = slowest_fade_child.is_none_or(|slowest| slowest == index);
@@ -224,7 +232,7 @@ impl Drawing<'_> {
             let fade = if cf.children_only {
                 Fade::ChildrenOut(cookie)
             } else {
-                Fade::Out(cf.spring, cookie, cf.scale, cf.offset)
+                Fade::Out(cf.spring, cookie, cf.pose())
             };
             child.leaving = None;
             let (id, faded) = self.node_in(child, Some(fade), sticky_top);
@@ -260,7 +268,7 @@ impl Drawing<'_> {
         &mut self,
         child: &mut Node<M>,
         attached: bool,
-        stack_out: Option<(Spring, Point)>,
+        stack_out: Option<(Spring, FadePose)>,
         ids: &mut Vec<NodeId>,
     ) {
         if self.allows_leaving()
@@ -273,16 +281,25 @@ impl Drawing<'_> {
                 ids,
             );
         } else if self.allows_leaving()
-            && let Some((spring, leave_offset)) = stack_out.filter(|_| attached)
+            && let Some((spring, leave_pose)) = stack_out.filter(|_| attached)
         {
-            self.leave_child(
-                child,
-                |cookie| Fade::Out(spring, cookie, None, leave_offset),
-                ids,
-            );
+            self.leave_child(child, |cookie| Fade::Out(spring, cookie, leave_pose), ids);
         } else {
             child.sent.budget_skipped = false;
             child.leaving = None;
+            child.sent.attention_cookie = None;
+            if let Some((id, _)) = child.sent.attention_node.take() {
+                if let Some((group, _)) = child.sent.group
+                    && child.sent.children.contains(&id)
+                {
+                    child.sent.children.retain(|&cid| cid != id);
+                    self.edits.push(Edit::Children {
+                        group,
+                        children: child.sent.children.clone(),
+                    });
+                }
+                self.destroy(id);
+            }
         }
     }
 
@@ -353,5 +370,37 @@ impl Drawing<'_> {
             );
             at += 1;
         }
+    }
+}
+
+fn sync_carousel_page_poses<M>(node: &mut Node<M>) {
+    let Shown::Scroll(scrolled) = &node.shown else {
+        return;
+    };
+    let Some(paged) = scrolled.paged else {
+        return;
+    };
+    let shown = match scrolled.axis {
+        crate::view::Axis::Across => node.place.width,
+        crate::view::Axis::Down => node.place.height,
+    }
+    .max(1.0);
+    let offset_pages = scrolled.offset / shown;
+    let Some(content) = node.children.first_mut() else {
+        return;
+    };
+    let mut changed = false;
+    for (idx, page) in content.children.iter_mut().enumerate() {
+        let weight = (offset_pages - idx as f32).abs().clamp(0.0, 1.0);
+        let instant = paged.held;
+        if page.spatial_pose_weight.to_bits() != weight.to_bits() || page.pose_instant != instant {
+            page.spatial_pose_weight = weight;
+            page.pose_instant = instant;
+            page.sent.subtree_clean = false;
+            changed = true;
+        }
+    }
+    if changed {
+        content.sent.subtree_clean = false;
     }
 }

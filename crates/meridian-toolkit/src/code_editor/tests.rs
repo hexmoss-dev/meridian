@@ -1663,6 +1663,7 @@ fn code_editor_touch_fling_stops_at_lift_off_under_reduced_motion() {
     fingers.set_pace(crate::draw::Pace {
         speed: 1.0,
         reduced: true,
+        ..crate::draw::Pace::default()
     });
     let finger = crate::view::Finger::Touch(1);
     let mut t = Instant::now();

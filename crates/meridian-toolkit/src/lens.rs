@@ -8,7 +8,7 @@ use meridian_canvas::{
     Animation, Channel, Color, Curve, Glass as CanvasGlass, NodeData, NodeId, Rect, Rectangle,
     Shadow,
 };
-use meridian_motion::Spring;
+use meridian_motion::{MotionStyle, Spring};
 use meridian_style::Style;
 
 use crate::{
@@ -21,33 +21,47 @@ use crate::{
 /// into a floating tear-off drag preview.
 pub(crate) const TAB_TEAR_OFF_Y: f32 = 44.0;
 
-const LENS_SPRING: Spring = Spring::new(0.14);
 const VELOCITY_REF: f32 = 900.0;
 const VELOCITY_WINDOW: Duration = Duration::from_millis(80);
 const STRETCH_SCALE: f32 = 1000.0;
 const LENS_FLIGHT_PERIOD: f32 = 0.22;
 const FALLBACK_FRAME_SECS: f32 = 1.0 / 60.0;
 
+fn lens_spring(style: MotionStyle) -> Spring {
+    match style {
+        MotionStyle::DepthPeel => Spring::damped(0.14, 1.0),
+        MotionStyle::MagneticFan => Spring::damped(0.14, 0.80),
+        MotionStyle::StackLift => Spring::damped(0.13, 0.94),
+    }
+}
+
 /// Clear refractive optical lens configuration attached to an interactive
-/// control thumb, pill, or tab capsule when [`Style::app_glass`] is enabled.
+/// control thumb or pill when [`Style::app_glass`] is enabled.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct HeldLens {
     pub(crate) glass: Glass,
     pub(crate) fill: Color,
     pub(crate) shadow: BoxShadow,
     pub(crate) lift_scale: (f32, f32),
+    pub(crate) lift_y: f32,
     pub(crate) max_stretch_x: f32,
     pub(crate) max_squeeze_y: f32,
     pub(crate) flight_key: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct LensSpec {
+    lift_scale: (f32, f32),
+    lift_y: f32,
+    max_stretch_x: f32,
+    max_squeeze_y: f32,
 }
 
 impl HeldLens {
     fn from_style_when(
         enabled: bool,
         style: &Style,
-        lift_scale: (f32, f32),
-        max_stretch_x: f32,
-        max_squeeze_y: f32,
+        spec: LensSpec,
         flight_key: Option<u64>,
     ) -> Option<Self> {
         if !enabled {
@@ -58,48 +72,108 @@ impl HeldLens {
             glass: Glass::for_lens(style),
             fill: token.fill,
             shadow: controls::cast(token.depth),
-            lift_scale,
-            max_stretch_x,
-            max_squeeze_y,
+            lift_scale: spec.lift_scale,
+            lift_y: spec.lift_y,
+            max_stretch_x: spec.max_stretch_x,
+            max_squeeze_y: spec.max_squeeze_y,
             flight_key,
         })
     }
 
     pub(crate) fn slider_thumb(style: &Style) -> Option<Self> {
-        Self::from_style_when(
-            style.app_glass() || style.glass,
-            style,
-            (1.60, 1.25),
-            0.24,
-            0.11,
-            None,
-        )
+        let spec = match style.motion_style {
+            MotionStyle::DepthPeel => LensSpec {
+                lift_scale: (1.60, 1.25),
+                lift_y: 0.0,
+                max_stretch_x: 0.24,
+                max_squeeze_y: 0.11,
+            },
+            MotionStyle::MagneticFan => LensSpec {
+                lift_scale: (1.66, 1.28),
+                lift_y: 0.0,
+                max_stretch_x: 0.28,
+                max_squeeze_y: 0.13,
+            },
+            MotionStyle::StackLift => LensSpec {
+                lift_scale: (1.58, 1.22),
+                lift_y: -2.5,
+                max_stretch_x: 0.22,
+                max_squeeze_y: 0.10,
+            },
+        };
+        Self::from_style_when(style.app_glass() || style.glass, style, spec, None)
     }
 
     pub(crate) fn level_pill(style: &Style) -> Option<Self> {
-        Self::from_style_when(style.app_glass(), style, (1.12, 1.04), 0.22, 0.08, None)
+        let spec = match style.motion_style {
+            MotionStyle::DepthPeel => LensSpec {
+                lift_scale: (1.12, 1.04),
+                lift_y: 0.0,
+                max_stretch_x: 0.22,
+                max_squeeze_y: 0.08,
+            },
+            MotionStyle::MagneticFan => LensSpec {
+                lift_scale: (1.15, 1.05),
+                lift_y: 0.0,
+                max_stretch_x: 0.26,
+                max_squeeze_y: 0.10,
+            },
+            MotionStyle::StackLift => LensSpec {
+                lift_scale: (1.12, 1.04),
+                lift_y: -2.0,
+                max_stretch_x: 0.20,
+                max_squeeze_y: 0.07,
+            },
+        };
+        Self::from_style_when(style.app_glass(), style, spec, None)
     }
 
     pub(crate) fn switch_thumb(style: &Style, on: bool) -> Option<Self> {
-        Self::from_style_when(
-            style.app_glass(),
-            style,
-            (1.16, 1.08),
-            0.20,
-            0.08,
-            Some(u64::from(on)),
-        )
+        let spec = match style.motion_style {
+            MotionStyle::DepthPeel => LensSpec {
+                lift_scale: (1.16, 1.08),
+                lift_y: 0.0,
+                max_stretch_x: 0.20,
+                max_squeeze_y: 0.08,
+            },
+            MotionStyle::MagneticFan => LensSpec {
+                lift_scale: (1.20, 1.10),
+                lift_y: 0.0,
+                max_stretch_x: 0.24,
+                max_squeeze_y: 0.10,
+            },
+            MotionStyle::StackLift => LensSpec {
+                lift_scale: (1.14, 1.06),
+                lift_y: -1.5,
+                max_stretch_x: 0.18,
+                max_squeeze_y: 0.07,
+            },
+        };
+        Self::from_style_when(style.app_glass(), style, spec, Some(u64::from(on)))
     }
 
     pub(crate) fn toggle_pill(style: &Style, chosen: usize) -> Option<Self> {
-        Self::from_style_when(
-            style.app_glass(),
-            style,
-            (1.04, 1.04),
-            0.12,
-            0.05,
-            Some(chosen as u64),
-        )
+        let spec = match style.motion_style {
+            MotionStyle::DepthPeel => LensSpec {
+                lift_scale: (1.04, 1.04),
+                lift_y: 0.0,
+                max_stretch_x: 0.12,
+                max_squeeze_y: 0.05,
+            },
+            MotionStyle::MagneticFan => LensSpec {
+                lift_scale: (1.06, 1.05),
+                lift_y: 0.0,
+                max_stretch_x: 0.14,
+                max_squeeze_y: 0.06,
+            },
+            MotionStyle::StackLift => LensSpec {
+                lift_scale: (1.04, 1.04),
+                lift_y: -1.5,
+                max_stretch_x: 0.10,
+                max_squeeze_y: 0.04,
+            },
+        };
+        Self::from_style_when(style.app_glass(), style, spec, Some(chosen as u64))
     }
 }
 
@@ -121,16 +195,42 @@ pub(crate) struct LensMotion {
     last_step: Instant,
     stretch: f64,
     stretch_velocity: f64,
+    style: MotionStyle,
+    speed: f64,
 }
 
 impl LensMotion {
+    #[cfg(test)]
     pub(crate) fn new(x: f32, at: Instant) -> Self {
+        Self::with_style(x, at, MotionStyle::DepthPeel)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_style(x: f32, at: Instant, style: MotionStyle) -> Self {
         Self {
             samples: vec![(at, x)],
             last_step: at,
             stretch: 0.0,
             stretch_velocity: 0.0,
+            style,
+            speed: 1.0,
         }
+    }
+
+    pub(crate) fn with_pace(x: f32, at: Instant, pace: crate::draw::Pace) -> Self {
+        Self {
+            samples: vec![(at, x)],
+            last_step: at,
+            stretch: 0.0,
+            stretch_velocity: 0.0,
+            style: pace.effective_style(),
+            speed: pace.spatial_pace(),
+        }
+    }
+
+    pub(crate) fn set_pace(&mut self, pace: crate::draw::Pace) {
+        self.style = pace.effective_style();
+        self.speed = pace.spatial_pace();
     }
 
     pub(crate) fn moved(&mut self, x: f32, at: Instant) -> u16 {
@@ -139,6 +239,32 @@ impl LensMotion {
         self.samples.push((at, x));
         let velocity_x = self.horizontal_velocity();
         self.advance(target_stretch(velocity_x), at)
+    }
+
+    /// Steps stationary decay so a held control relaxes back to neutral stretch
+    /// once pointer movement stops; returns whether another frame tick is needed.
+    pub(crate) fn tick(&mut self, now: Instant) -> bool {
+        self.samples
+            .retain(|&(when, _)| now.saturating_duration_since(when) <= VELOCITY_WINDOW);
+        let velocity_x = self.horizontal_velocity();
+        let target = target_stretch(velocity_x);
+        if self.stretch <= 1e-3
+            && self.stretch_velocity.abs() <= 1e-3
+            && target <= 1e-3
+            && self.samples.len() < 2
+        {
+            self.stretch = 0.0;
+            self.stretch_velocity = 0.0;
+            self.last_step = now;
+            return false;
+        }
+        let _ = self.advance(target, now);
+        if self.stretch <= 1e-3 && self.stretch_velocity.abs() <= 1e-3 && target <= 1e-3 {
+            self.stretch = 0.0;
+            self.stretch_velocity = 0.0;
+            return self.samples.len() >= 2 && velocity_x.abs() > 1.0;
+        }
+        true
     }
 
     pub(crate) fn quantized(&self) -> u16 {
@@ -160,6 +286,12 @@ impl LensMotion {
     }
 
     fn advance(&mut self, target: f32, at: Instant) -> u16 {
+        if !self.speed.is_finite() || self.speed <= 0.0 {
+            self.stretch = f64::from(target).clamp(0.0, 1.0);
+            self.stretch_velocity = 0.0;
+            self.last_step = at;
+            return self.quantized();
+        }
         let raw_dt = at.saturating_duration_since(self.last_step).as_secs_f64();
         let dt = if raw_dt > 0.0 {
             raw_dt.min(0.1)
@@ -172,7 +304,10 @@ impl LensMotion {
         if dt > 0.0 {
             let target = f64::from(target);
             let away = self.stretch - target;
-            let (next_away, next_vel) = LENS_SPRING.after(away, self.stretch_velocity, dt);
+            let (next_away, next_vel) =
+                lens_spring(self.style)
+                    .at_speed(self.speed)
+                    .after(away, self.stretch_velocity, dt);
             self.stretch = (target + next_away).clamp(0.0, 1.0);
             self.stretch_velocity = next_vel;
         }
@@ -226,6 +361,24 @@ pub(crate) fn effective_scale<M>(node: &Node<M>, sunk: f32, reduced_motion: bool
         .filter(|_| node.touched.held)
         .unwrap_or(1.0);
     (base * held, base * held)
+}
+
+/// Returns vertical lift offset (`px`, negative lifts upward) for a held or
+/// in-flight control lens under presets that detach vertically.
+pub(crate) fn effective_lift_y<M>(node: &Node<M>, reduced_motion: bool) -> f32 {
+    if reduced_motion {
+        return 0.0;
+    }
+    let Some(lens) = node.look.held_lens else {
+        return 0.0;
+    };
+    if node.touched.held || node.touched.lens_drag_x.is_some() {
+        lens.lift_y
+    } else if node.sent.lens_flight != LensFlight::Idle {
+        lens.lift_y * 0.65
+    } else {
+        0.0
+    }
 }
 
 /// Returns `(glass, fill, shadow)` canvas nodes when `node`'s clear optical

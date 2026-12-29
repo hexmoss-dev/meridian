@@ -124,7 +124,7 @@ impl Look {
                     f64::INFINITY
                 },
                 reduced: rendering.reduced_motion,
-                style: Default::default(),
+                style: rendering.motion_style,
             },
             glass: [glass[0], glass[1], glass[2], 1.0],
             clarity,
@@ -432,8 +432,16 @@ impl OwnDrawing {
         let pace = look.pace;
         let now = Instant::now();
         if prev.corner_scale.to_bits() != look.corner_scale.to_bits() {
-            let next = if initialized && pace.speed.is_finite() {
-                let spring = meridian_motion::Spring::QUICK.at_speed(pace.speed);
+            let spatial = if pace.reduced {
+                f64::INFINITY
+            } else {
+                pace.speed
+            };
+            let next = if initialized && spatial.is_finite() {
+                let spring = meridian_motion::Spring::QUICK
+                    .for_style(pace.style)
+                    .critically_damped()
+                    .at_speed(spatial);
                 self.corner_motion
                     .get()
                     .toward(f64::from(look.corner_scale), spring, now)

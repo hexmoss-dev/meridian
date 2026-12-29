@@ -583,7 +583,21 @@ fn floating_bottom_bar<M: 'static>(
             bottom: bottom_inset,
             left: TOOLBAR_SPACING,
         })
-        .slide_fade_transition(Spring::SWIFT, 0.0, 16.0),
+        .slide_fade_transition(Spring::SWIFT, 0.0, 16.0)
+        .styled(|look, style| {
+            if let Some(fade) = &mut look.fade
+                && !fade.children_only
+            {
+                let (scale, dy, lift) = match style.motion_style {
+                    meridian_motion::MotionStyle::DepthPeel => (None, 16.0, 0.0),
+                    meridian_motion::MotionStyle::MagneticFan => (Some(0.96), 20.0, 0.0),
+                    meridian_motion::MotionStyle::StackLift => (None, 14.0, 4.0),
+                };
+                fade.scale = scale;
+                fade.offset = meridian_canvas::Point { x: 0.0, y: dy };
+                fade.lift = lift;
+            }
+        }),
         toolbar_key,
     )
 }

@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use meridian_motion::Spring;
+use meridian_motion::{MotionStyle, Spring};
 use meridian_style::Tier;
 
 use crate::{
@@ -66,10 +66,27 @@ pub(super) fn crossfade_keyed_page<M>(
     stack_key: &'static str,
 ) -> View<M> {
     match page_key {
-        Some(key) => crate::stack(key, [view.key(key)])
-            .crossfade(Spring::QUICK)
-            .key(stack_key)
-            .into(),
+        Some(key) => {
+            let posed = view.key(key).styled(|look, style| {
+                let (scale, dy) = match style.motion_style {
+                    MotionStyle::DepthPeel => (Some(0.985), 0.0),
+                    MotionStyle::MagneticFan => (None, 8.0),
+                    MotionStyle::StackLift => (None, 6.0),
+                };
+                look.fade = Some(crate::view::FadeTransition {
+                    spring: Spring::QUICK,
+                    scale,
+                    offset: meridian_canvas::Point { x: 0.0, y: dy },
+                    turn: 0.0,
+                    lift: 0.0,
+                    children_only: false,
+                });
+            });
+            crate::stack(key, [posed])
+                .crossfade(Spring::QUICK)
+                .key(stack_key)
+                .into()
+        }
         None => view,
     }
 }
@@ -369,7 +386,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             sidebar
         };
         let panel = self.panel_of(top, rows, search, narrow, true);
-        let panel = slid(panel, docked_shown || out);
+        let panel = slid(panel, docked_shown || out, narrow);
         let panel = if out {
             self.attach_floating_sidebar_controls(panel, &away, clear_search)
         } else {
@@ -448,15 +465,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                     .into()
             }
         };
-        let mut first = if has_detail {
-            first.enabled(false).hidden_from_access()
-        } else {
-            first
-        };
+        let mut first = crate::navigation::style_stacked_page(first, 0, has_detail);
         first.look_mut().glass_scope = Some(crate::view::GlassScope::Scheme);
         let mut pages = vec![first];
         if let Some(detail) = detail {
-            pages.push(detail);
+            pages.push(crate::navigation::style_stacked_page(detail, 1, false));
         }
         let shown = usize::from(has_detail);
         crate::carousel(Axis::Across, pages)
@@ -495,7 +508,7 @@ impl<M: Clone + 'static> Chrome<'_, M> {
             (detail, list, search, top)
         };
         let panel = self.panel_of(top, panel_content, panel_search, false, true);
-        let panel = slid(panel, docked);
+        let panel = slid(panel, docked, false);
         let bounds = self.window.list_bounds_resolved();
         crate::view::side_panel(
             crate::tree::SidePanel::new(
@@ -530,14 +543,11 @@ impl<M: Clone + 'static> Chrome<'_, M> {
                 } else {
                     PageMode::StackedBuried
                 };
+                let page_key = page.key;
                 let view = self
                     .page_in_mode(page, true, (at > 0).then(|| back(at)), mode, true, false)
                     .key(("page", at));
-                if at < top {
-                    view.enabled(false).hidden_from_access()
-                } else {
-                    view
-                }
+                crate::navigation::style_stacked_page_keyed(view, at, page_key, at < top)
             })
             .collect();
         views.reverse();
@@ -565,12 +575,23 @@ impl<M: Clone + 'static> Chrome<'_, M> {
         away: Sink<M>,
     ) -> [View<M>; 2] {
         let panel = self.panel_of(self.info_top(!docked, &away), info, None, !docked, false);
-        let panel = slid(panel, shown);
-        let panel = if shown {
-            panel.slide_fade_transition(SLIDE, width, 0.0)
-        } else {
-            panel
-        };
+        let floating = !docked;
+        let panel = slid(panel, shown, floating)
+            .slide_fade_transition(SLIDE, width, 0.0)
+            .styled(move |look, style| {
+                if let Some(fade) = &mut look.fade
+                    && !fade.children_only
+                {
+                    let (scale, dy) = match style.motion_style {
+                        MotionStyle::DepthPeel => (None, 0.0),
+                        MotionStyle::MagneticFan => (Some(0.96), 0.0),
+                        MotionStyle::StackLift => (None, if floating { -6.0 } else { -4.0 }),
+                    };
+                    fade.scale = scale;
+                    fade.offset = meridian_canvas::Point { x: width, y: dy };
+                    fade.lift = 0.0;
+                }
+            });
         let panel = if out {
             let panel = away.clone().attach_shortcut(panel, "Escape");
             let panel = away.clone().attach_shortcut(panel, INFO_KEY);
@@ -866,11 +887,27 @@ fn style_panel(look: &mut crate::view::Look, style: &meridian_style::Style, floa
 }
 
 #[track_caller]
-fn slid<M>(panel: View<M>, shown: bool) -> View<M> {
+fn slid<M>(panel: View<M>, shown: bool, floating: bool) -> View<M> {
     if shown {
         return panel;
     }
-    panel.opacity(0.0).enabled(false).hidden_from_access()
+    panel
+        .styled(move |look, style| {
+            look.spatial_pose = match style.motion_style {
+                MotionStyle::DepthPeel => None,
+                MotionStyle::MagneticFan => Some((0.96, meridian_canvas::Point::default())),
+                MotionStyle::StackLift => Some((
+                    1.0,
+                    meridian_canvas::Point {
+                        x: 0.0,
+                        y: if floating { -6.0 } else { -4.0 },
+                    },
+                )),
+            };
+        })
+        .opacity(0.0)
+        .enabled(false)
+        .hidden_from_access()
 }
 
 #[track_caller]

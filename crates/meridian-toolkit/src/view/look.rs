@@ -343,6 +343,7 @@ pub(crate) struct Look {
     pub(crate) hovered_border: Option<(f32, Paint)>,
     pub(crate) drop_border: Option<(f32, Paint)>,
     pub(crate) opacity: f32,
+    pub(crate) keep_opacity_when_disabled: bool,
     pub(crate) glass: Option<Glass>,
     pub(crate) glass_scope: Option<GlassScope>,
     pub(crate) box_shadow: Option<BoxShadow>,
@@ -356,6 +357,7 @@ pub(crate) struct Look {
     pub(crate) offset_velocity: Option<Point>,
     pub(crate) drawn_at: Option<Point>,
     pub(crate) scale: f32,
+    pub(crate) spatial_pose: Option<(f32, Point)>,
     pub(crate) turn: f32,
     pub(crate) owned_turn: Option<(bool, f32)>,
     pub(crate) held_scale: Option<f32>,
@@ -377,14 +379,34 @@ pub(crate) struct Look {
     pub(crate) fade: Option<FadeTransition>,
     pub(crate) fade_on_load: Option<Spring>,
     pub(crate) held: Option<Point>,
+    pub(crate) follow_sibling: Option<std::num::NonZeroU16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Arrival {
     pub(crate) from: Point,
     pub(crate) scale: f32,
+    pub(crate) turn: Option<f32>,
+    pub(crate) lift: f32,
     pub(crate) opacity: Option<f32>,
     pub(crate) key: Key,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct FadePose {
+    pub(crate) scale: Option<f32>,
+    pub(crate) offset: Point,
+    pub(crate) turn: f32,
+    pub(crate) lift: f32,
+}
+
+impl FadePose {
+    pub(crate) fn is_active(self) -> bool {
+        self.scale.is_some()
+            || self.offset != Point::default()
+            || self.turn != 0.0
+            || self.lift > 0.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -392,7 +414,20 @@ pub(crate) struct FadeTransition {
     pub(crate) spring: Spring,
     pub(crate) scale: Option<f32>,
     pub(crate) offset: Point,
+    pub(crate) turn: f32,
+    pub(crate) lift: f32,
     pub(crate) children_only: bool,
+}
+
+impl FadeTransition {
+    pub(crate) const fn pose(self) -> FadePose {
+        FadePose {
+            scale: self.scale,
+            offset: self.offset,
+            turn: self.turn,
+            lift: self.lift,
+        }
+    }
 }
 
 impl Look {
@@ -416,6 +451,8 @@ impl Look {
         hovered_border: None,
         drop_border: None,
         opacity: 1.0,
+        keep_opacity_when_disabled: false,
+        follow_sibling: None,
         glass: None,
         glass_scope: None,
         box_shadow: None,
@@ -429,6 +466,7 @@ impl Look {
         offset_velocity: None,
         drawn_at: None,
         scale: 1.0,
+        spatial_pose: None,
         turn: 0.0,
         owned_turn: None,
         held_scale: None,

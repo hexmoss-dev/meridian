@@ -30,6 +30,9 @@ use crate::{
 impl Fingers {
     pub(crate) fn set_pace(&mut self, pace: crate::draw::Pace) {
         self.pace = pace;
+        for press in &mut self.presses {
+            press.motion.set_pace(pace);
+        }
     }
 
     pub(crate) fn motion_pace(&self) -> crate::draw::Pace {
@@ -354,7 +357,7 @@ impl Fingers {
         if cancelled.is_empty() {
             return false;
         }
-        let pace = self.motion_pace().spatial_pace();
+        let pace = self.motion_pace();
         for mut press in cancelled {
             cancel_press(root, &mut press, times, pace, told, &mut self.felt);
         }
@@ -376,7 +379,7 @@ impl Fingers {
         self.long_press_touch = None;
         self.torn_off.clear();
         self.end_pinch(root, Phase::Canceled, told);
-        let pace = self.motion_pace().spatial_pace();
+        let pace = self.motion_pace();
         for mut press in std::mem::take(&mut self.presses) {
             if let Held::Lifted(turned_down, _) = &press.held {
                 turned_down.set(true);
@@ -425,7 +428,12 @@ impl Fingers {
         }
         for press in self.presses.iter_mut().filter(|press| press.by == by) {
             press.at = (x, y);
-            press.motion.moved(x, at);
+            if matches!(
+                press.held,
+                Held::Touch { .. } | Held::Gesture { .. } | Held::Scrub { .. }
+            ) {
+                press.motion.moved(x, at);
+            }
             match moved(root, press, at, now, told, &mut self.felt) {
                 Some(Away::Lift(lift)) => lifts.push(lift),
                 Some(Away::Window) => self.asks.push(WindowAsk::Move),
@@ -449,7 +457,7 @@ impl Fingers {
             .into_iter()
             .partition(|press| press.by == Finger::Pointer);
         self.presses = kept;
-        let pace = self.motion_pace().spatial_pace();
+        let pace = self.motion_pace();
         for mut press in lost {
             if let Held::Lifted(turned_down, Some(tab_slot)) = &press.held {
                 self.torn_off.push((*tab_slot, Rc::downgrade(turned_down)));
@@ -485,7 +493,7 @@ impl Fingers {
             .into_iter()
             .partition(|press| press.by != Finger::Pointer);
         self.presses = kept;
-        let pace = self.motion_pace().spatial_pace();
+        let pace = self.motion_pace();
         for mut press in cancelled {
             if let Held::Lifted(turned_down, Some(tab_slot)) = &press.held {
                 self.torn_off.push((*tab_slot, Rc::downgrade(turned_down)));
@@ -566,7 +574,7 @@ impl Fingers {
             set_from: set_share(root, target),
             held,
             since: at,
-            motion: crate::lens::LensMotion::new(x, at),
+            motion: crate::lens::LensMotion::with_pace(x, at, self.pace),
             felt: None,
             keys,
             clicks,
@@ -618,7 +626,7 @@ impl Fingers {
             *done = true;
         }
         self.double_click(root, &press, at, told);
-        let pace = self.motion_pace().spatial_pace();
+        let pace = self.motion_pace();
         let pressed = ended(
             root,
             &mut press,
@@ -792,6 +800,19 @@ impl Fingers {
         told: &mut Vec<M>,
     ) -> Option<Instant> {
         self.tick_long_presses(root, now, told);
+        let mut lens_active = false;
+        if root.holds.held_scaled {
+            for press in &mut self.presses {
+                if matches!(
+                    press.held,
+                    Held::Touch { .. } | Held::Gesture { .. } | Held::Scrub { .. }
+                ) && press.motion.tick(now)
+                {
+                    lens_active = true;
+                }
+            }
+        }
+        let lens_due = lens_active.then(|| now + std::time::Duration::from_millis(16));
         let banding: Vec<Instant> = self
             .presses
             .iter_mut()
@@ -826,6 +847,7 @@ impl Fingers {
             )
             .chain(self.bars(root, now))
             .chain(step_code_glides(root, now, told))
+            .chain(lens_due)
             .chain(banding)
             .chain(edging)
             .min()

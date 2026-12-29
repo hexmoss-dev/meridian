@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use meridian_canvas::{Color, Point};
-use meridian_motion::Spring;
+use meridian_motion::{MotionStyle, Spring};
 use meridian_text::Font;
 
 use super::WHITE;
@@ -316,39 +316,7 @@ fn track_and_knob<M: 'static>(
         .hover_background(Paint::Foreground(TRACK_HOVERED))
         .color_transition(Spring::QUICK)
         .align(Align::Fill, Align::Center);
-    let mut knob = empty()
-        .min_size(knob_size, knob_size)
-        .radius(meridian_style::control_radius(knob_size))
-        .background(paint::KNOB)
-        .hover_background(Paint::Color(WHITE))
-        .color_transition(Spring::QUICK)
-        .styled(|look, style| {
-            let light = if style.glass {
-                style.glass_dark_ink()
-            } else {
-                style.scheme == meridian_style::Scheme::Light
-            };
-            let (ring, drop) = if light {
-                (KNOB_RING.0, 0.14)
-            } else {
-                (KNOB_RING.1, 0.3)
-            };
-            look.border = Some((1.0, [0.0, 0.0, 0.0, ring].into()));
-            look.held_lens = crate::lens::HeldLens::slider_thumb(style);
-            if style.shadows_enabled {
-                look.box_shadow = Some(BoxShadow {
-                    offset: Point { x: 0.0, y: 1.0 },
-                    blur: 3.0,
-                    spread: 0.0,
-                    color: [0.0, 0.0, 0.0, drop],
-                    inset: false,
-                });
-            }
-        })
-        .held_scale(HELD_KNOB)
-        .animate(Spring::QUICK)
-        .align(Align::Fraction(value), Align::Center);
-    knob.look_mut().held_instant = true;
+    let knob = slider_knob(value, knob_size);
     let slid = Rc::new(slid);
     let set = Rc::clone(&slid);
     let slider = crate::overlay![track, knob]
@@ -373,6 +341,48 @@ fn track_and_knob<M: 'static>(
             (share <= 0.0 || share >= 1.0 || Some(share) == parks).then_some(Haptic::Control)
         });
     adjusted(slider.into(), value, move |share| set(share, false))
+}
+
+fn slider_knob<M>(value: f32, knob_size: f32) -> View<M> {
+    let mut knob = empty()
+        .min_size(knob_size, knob_size)
+        .radius(meridian_style::control_radius(knob_size))
+        .background(paint::KNOB)
+        .hover_background(Paint::Color(WHITE))
+        .color_transition(Spring::QUICK)
+        .styled(|look, style| {
+            let light = if style.glass {
+                style.glass_dark_ink()
+            } else {
+                style.scheme == meridian_style::Scheme::Light
+            };
+            let (ring, drop) = if light {
+                (KNOB_RING.0, 0.14)
+            } else {
+                (KNOB_RING.1, 0.3)
+            };
+            look.border = Some((1.0, [0.0, 0.0, 0.0, ring].into()));
+            look.held_lens = crate::lens::HeldLens::slider_thumb(style);
+            look.held_scale = Some(match style.motion_style {
+                MotionStyle::DepthPeel => HELD_KNOB,
+                MotionStyle::MagneticFan => 1.36,
+                MotionStyle::StackLift => 1.26,
+            });
+            if style.shadows_enabled {
+                look.box_shadow = Some(BoxShadow {
+                    offset: Point { x: 0.0, y: 1.0 },
+                    blur: 3.0,
+                    spread: 0.0,
+                    color: [0.0, 0.0, 0.0, drop],
+                    inset: false,
+                });
+            }
+        })
+        .held_scale(HELD_KNOB)
+        .animate(Spring::QUICK)
+        .align(Align::Fraction(value), Align::Center);
+    knob.look_mut().held_instant = true;
+    knob
 }
 
 /// The pieces filling a slider's `track` thick track from its start to

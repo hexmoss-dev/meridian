@@ -115,8 +115,10 @@ fn labelled_content<M>(text: &str, icon_name: Option<&str>, ellipsize: bool) -> 
 
 impl<M> Button<M> {
     fn made(view: View<M>, square: bool, text: Option<String>, icon_name: Option<String>) -> Self {
-        let view = view.styled(|_, _| {}).color_transition(Spring::QUICK);
-        let view = if square { view.press_scale() } else { view };
+        let view = view
+            .styled(|_, _| {})
+            .color_transition(Spring::QUICK)
+            .press_scale();
         Self {
             // Its material first, for every look said of it later to win.
             view,

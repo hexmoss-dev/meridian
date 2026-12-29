@@ -584,10 +584,27 @@ impl<M> Node<M> {
             } => Some(shown),
             _ => None,
         };
-        for child in &mut self.children {
-            if active_only.is_none_or(|shown| child.key == Some(shown)) {
-                child.allocate(whole, typesetter);
+        let is_overlay = matches!(self.shown, Shown::Overlay);
+        for idx in 0..self.children.len() {
+            if active_only.is_some_and(|shown| self.children[idx].key != Some(shown)) {
+                continue;
             }
+            let given = if is_overlay
+                && idx > 0
+                && let Some(target_idx) = self.children[idx].look.follow_sibling
+                && let Some(first) = self.children.first()
+                && let Some(target) = first.children.get((target_idx.get() - 1) as usize)
+            {
+                Place {
+                    x: first.place.x + target.place.x,
+                    y: first.place.y + target.place.y,
+                    width: target.place.width,
+                    height: target.place.height,
+                }
+            } else {
+                whole
+            };
+            self.children[idx].allocate(given, typesetter);
         }
     }
 

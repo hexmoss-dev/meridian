@@ -399,7 +399,7 @@ fn look_uses_app_glass_optics_when_app_glass_enabled_and_shell_optics_otherwise(
         animations: true,
         speed: 1.0,
         reduced_motion: false,
-        motion_style: Default::default(),
+        motion_style: meridian_motion::MotionStyle::DepthPeel,
     };
     let base = meridian_style::Choices {
         glass: true,
@@ -464,7 +464,7 @@ fn corner_motion_morphs_after_initial_look_and_snaps_when_animations_off() {
         pace: Pace {
             speed: if animations { 1.0 } else { f64::INFINITY },
             reduced: false,
-            style: Default::default(),
+            ..Pace::default()
         },
         ..Look::default()
     };

@@ -1,13 +1,14 @@
 use meridian_canvas::{Channel, NodeId, Point};
-use meridian_motion::Spring;
+use meridian_motion::{MotionStyle, Spring};
 
 use super::super::{
-    Fade, ParentFade,
+    Fade, Pace, ParentFade,
+    animate::AwayPose,
     look::{posed, unfolds},
 };
 use crate::{
     tree::{Departing, Node, Place, Scrolled, Shown},
-    view::{Axis, Insets, Look},
+    view::{Axis, FadePose, FadeTransition, Insets, Look},
 };
 
 pub(super) fn scroll_content_bounds<M>(
@@ -58,25 +59,60 @@ pub(super) fn child_sticky_top<M>(shown: &Shown<M>, index: usize, inherited: f32
 
 const STACK_SLIDE: f32 = 24.0;
 
-fn stack_slide_offset(axis: Axis, dir: f32) -> Point {
+fn stack_slide_offset(axis: Axis, delta: f32, cross: f32) -> Point {
     match axis {
-        Axis::Across => Point {
-            x: dir * STACK_SLIDE,
-            y: 0.0,
-        },
-        Axis::Down => Point {
-            x: 0.0,
-            y: dir * STACK_SLIDE,
-        },
+        Axis::Across => Point { x: delta, y: cross },
+        Axis::Down => Point { x: cross, y: delta },
     }
 }
 
 pub(super) struct StackTransitions {
-    pub(super) enter: Option<(Spring, Point)>,
-    pub(super) leave: Option<(Spring, Point)>,
+    pub(super) enter: Option<(Spring, FadePose)>,
+    pub(super) leave: Option<(Spring, FadePose)>,
 }
 
-pub(super) fn stack_transitions<M>(node: &mut Node<M>) -> StackTransitions {
+fn stack_slide_poses(axis: Axis, dir: f32, pace: Pace) -> (FadePose, FadePose) {
+    if pace.snaps_spatial() {
+        return (FadePose::default(), FadePose::default());
+    }
+    match pace.effective_style() {
+        MotionStyle::DepthPeel => (
+            FadePose {
+                offset: stack_slide_offset(axis, dir * STACK_SLIDE, 0.0),
+                ..FadePose::default()
+            },
+            FadePose {
+                offset: stack_slide_offset(axis, -dir * STACK_SLIDE, 0.0),
+                scale: Some(0.96),
+                ..FadePose::default()
+            },
+        ),
+        MotionStyle::MagneticFan => (
+            FadePose {
+                offset: stack_slide_offset(axis, dir * STACK_SLIDE, -6.0),
+                turn: dir * 1.2,
+                ..FadePose::default()
+            },
+            FadePose {
+                offset: stack_slide_offset(axis, -dir * STACK_SLIDE, 0.0),
+                ..FadePose::default()
+            },
+        ),
+        MotionStyle::StackLift => (
+            FadePose {
+                offset: stack_slide_offset(axis, dir * STACK_SLIDE, 0.0),
+                lift: 8.0,
+                ..FadePose::default()
+            },
+            FadePose {
+                offset: stack_slide_offset(axis, -dir * 16.0, 0.0),
+                ..FadePose::default()
+            },
+        ),
+    }
+}
+
+pub(super) fn stack_transitions<M>(node: &mut Node<M>, pace: Pace) -> StackTransitions {
     let Shown::Stack {
         crossfade,
         slide: slide_cfg,
@@ -108,12 +144,13 @@ pub(super) fn stack_transitions<M>(node: &mut Node<M>) -> StackTransitions {
         } else {
             node.sent.stack_slide_dir
         };
+        let (enter_pose, leave_pose) = stack_slide_poses(axis, dir, pace);
         return StackTransitions {
-            enter: Some((spring, stack_slide_offset(axis, dir))),
-            leave: Some((spring, stack_slide_offset(axis, -dir))),
+            enter: Some((spring, enter_pose)),
+            leave: Some((spring, leave_pose)),
         };
     }
-    let fade = crossfade.map(|spring| (spring, Point::default()));
+    let fade = crossfade.map(|spring| (spring, FadePose::default()));
     StackTransitions {
         enter: fade,
         leave: fade,
@@ -125,7 +162,7 @@ pub(super) fn entering_fade<M>(
     drawn: bool,
     attached: bool,
     is_stack: bool,
-    stack_in: Option<(Spring, Point)>,
+    stack_in: Option<(Spring, FadePose)>,
     parent_fade: Option<ParentFade>,
     folds: &Folds,
 ) -> Option<Fade> {
@@ -136,7 +173,7 @@ pub(super) fn entering_fade<M>(
             .map(|spring| Fade::Unfold(spring, Point::default()));
     let stack_entering = stack_in
         .filter(|_| drawn && (!attached || child.leaving.is_some()))
-        .map(|(spring, offset)| Fade::In(spring, None, offset));
+        .map(|(spring, pose)| Fade::In(spring, pose));
     let unfolding = (drawn && unfolds(child))
         .then_some(child.look.spring)
         .flatten()
@@ -149,26 +186,20 @@ pub(super) fn entering_fade<M>(
         if fade.children_only {
             Fade::ChildrenIn
         } else {
-            Fade::In(fade.spring, fade.scale, fade.offset)
+            Fade::In(fade.spring, fade.pose())
         }
     });
-    let nested_pose = match parent_fade {
-        Some(ParentFade::PoseIn) => Some(true),
-        Some(ParentFade::PoseOut) => Some(false),
-        _ => None,
-    }
-    .and_then(|entering| {
-        let fade = child.look.fade.filter(|fade| {
-            !fade.children_only && (fade.scale.is_some() || fade.offset != Point::default())
-        })?;
-        if entering {
-            child
-                .sent
-                .group
-                .is_none()
-                .then_some(Fade::PoseIn(fade.spring, fade.scale, fade.offset))
-        } else {
-            Some(Fade::PoseOut(fade.spring, fade.scale, fade.offset))
+    let nested_pose = parent_fade.and_then(|parent_fade| {
+        let fade = child
+            .look
+            .fade
+            .filter(|fade| !fade.children_only && fade.pose().is_active())?;
+        match parent_fade {
+            ParentFade::PoseIn => (child.sent.group.is_none() || child.sent.pose_hidden)
+                .then_some(Fade::PoseIn(fade.spring, fade.pose())),
+            ParentFade::PoseOut => Some(Fade::PoseOut(fade.spring, fade.pose())),
+            ParentFade::PoseGone => Some(Fade::PoseGone(fade.pose())),
+            ParentFade::ChildrenIn => None,
         }
     });
     stack_unfolding
@@ -180,7 +211,6 @@ pub(super) fn entering_fade<M>(
 
 #[derive(Default)]
 pub(super) struct Folds {
-    spacing: f32,
     folding: Vec<(f32, f32)>,
     unfolding: Vec<(f32, f32)>,
 }
@@ -196,39 +226,50 @@ impl Folds {
             return Self::default();
         };
         let span = |node: &Node<M>| (node.place.y, node.place.height);
-        let folding = (node.departing.iter())
-            .filter(|departing| departing.cookie.is_none() && departing.node.look.folds)
-            .map(|departing| span(&departing.node))
-            .collect();
-        let unfolding = (node.children.iter())
-            .filter(|child| drawn && unfolds(child))
-            .map(span)
-            .collect();
-        Self {
+        let folding = Self::prefix_sums(
+            node.departing
+                .iter()
+                .filter(|departing| departing.cookie.is_none() && departing.node.look.folds)
+                .map(|departing| span(&departing.node)),
             spacing,
-            folding,
-            unfolding,
-        }
+        );
+        let unfolding = Self::prefix_sums(
+            node.children
+                .iter()
+                .filter(|child| drawn && unfolds(child))
+                .map(span),
+            spacing,
+        );
+        Self { folding, unfolding }
     }
 
-    fn room(&self, rows: &[(f32, f32)], y: f32, at: bool) -> f32 {
-        (rows.iter())
-            .filter(|&&(top, _)| if at { top <= y } else { top < y })
-            .map(|(_, height)| height + self.spacing)
-            .sum()
+    fn prefix_sums(rows: impl Iterator<Item = (f32, f32)>, spacing: f32) -> Vec<(f32, f32)> {
+        let mut entries: Vec<(f32, f32)> = rows.collect();
+        entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut total = 0.0;
+        for (_, height) in &mut entries {
+            total += *height + spacing;
+            *height = total;
+        }
+        entries
+    }
+
+    fn room(rows: &[(f32, f32)], y: f32, at: bool) -> f32 {
+        let idx = rows.partition_point(|&(top, _)| if at { top <= y } else { top < y });
+        idx.checked_sub(1).map_or(0.0, |last| rows[last].1)
     }
 
     pub(super) fn unfolding_from(&self, y: f32) -> Point {
         Point {
             x: 0.0,
-            y: self.room(&self.folding, y, true) - self.room(&self.unfolding, y, false),
+            y: Self::room(&self.folding, y, true) - Self::room(&self.unfolding, y, false),
         }
     }
 
     pub(super) fn folding_to(&self, y: f32) -> Point {
         Point {
             x: 0.0,
-            y: self.room(&self.unfolding, y, false) - self.room(&self.folding, y, false),
+            y: Self::room(&self.unfolding, y, false) - Self::room(&self.folding, y, false),
         }
     }
 }
@@ -264,23 +305,49 @@ pub(super) fn update_settled_cookies(
     }
 }
 
-pub(super) fn fade_zoomed(fade: Option<Fade>, look: &Look, place: Place) -> Option<(Point, Point)> {
-    match fade {
-        Some(
-            Fade::In(_, zoom, offset)
-            | Fade::Out(_, _, zoom, offset)
-            | Fade::PoseIn(_, zoom, offset)
-            | Fade::PoseOut(_, zoom, offset),
-        ) => (zoom.is_some() || offset != Point::default()).then(|| {
-            let (mut translation, scale) = posed(look, place, zoom.unwrap_or(1.0));
-            translation.x += offset.x;
-            translation.y += offset.y;
-            (translation, scale)
-        }),
-        Some(Fade::Gone(zoom)) => zoom.map(|zoom| posed(look, place, zoom)),
-        Some(Fade::Unfold(..) | Fade::Fold(..) | Fade::ChildrenIn | Fade::ChildrenOut(_))
-        | None => None,
+pub(super) fn resolve_root_fade(fade: Option<Fade>, own: Option<FadeTransition>) -> Option<Fade> {
+    let own = own.filter(|own| !own.children_only && own.pose().is_active());
+    match (fade, own) {
+        (Some(Fade::In(_, pose)), Some(own)) if !pose.is_active() => {
+            Some(Fade::In(own.spring, own.pose()))
+        }
+        (Some(Fade::Out(_, cookie, pose)), Some(own)) if !pose.is_active() => {
+            Some(Fade::Out(own.spring, cookie, own.pose()))
+        }
+        (Some(Fade::Gone(pose)), Some(own)) if !pose.is_active() => Some(Fade::Gone(own.pose())),
+        _ => fade,
     }
+}
+
+pub(super) fn fade_away_pose(
+    fade: Option<Fade>,
+    look: &Look,
+    place: Place,
+    resting_turn: f32,
+) -> Option<AwayPose> {
+    let pose = match fade {
+        Some(
+            Fade::In(_, pose)
+            | Fade::Out(_, _, pose)
+            | Fade::PoseIn(_, pose)
+            | Fade::PoseOut(_, pose)
+            | Fade::PoseGone(pose)
+            | Fade::Gone(pose),
+        ) => pose,
+        Some(Fade::Unfold(..) | Fade::Fold(..) | Fade::ChildrenIn | Fade::ChildrenOut(_))
+        | None => return None,
+    };
+    pose.is_active().then(|| {
+        let (mut translation, scale) = posed(look, place, pose.scale.unwrap_or(1.0));
+        translation.x += pose.offset.x;
+        translation.y += pose.offset.y;
+        AwayPose {
+            translation: [translation.x, translation.y, 0.0, 0.0],
+            scale: [scale.x, scale.y, 0.0, 0.0],
+            turn: (pose.turn != 0.0).then_some([resting_turn + pose.turn, 0.0, 0.0, 0.0]),
+            lift: pose.lift,
+        }
+    })
 }
 
 pub(super) fn child_parent_fade(
@@ -290,8 +357,11 @@ pub(super) fn child_parent_fade(
     match fade {
         Some(Fade::In(..)) => Some(ParentFade::PoseIn),
         Some(Fade::Out(..)) => Some(ParentFade::PoseOut),
+        Some(Fade::Gone(..)) => Some(ParentFade::PoseGone),
         Some(Fade::ChildrenIn) => Some(ParentFade::ChildrenIn),
-        Some(Fade::PoseIn(..) | Fade::PoseOut(..) | Fade::ChildrenOut(_)) => None,
+        Some(Fade::PoseIn(..) | Fade::PoseOut(..) | Fade::PoseGone(..) | Fade::ChildrenOut(_)) => {
+            None
+        }
         _ => inherited,
     }
 }
@@ -321,10 +391,10 @@ pub(super) fn departing_fade<M>(departing: &Departing<M>, cookie: u32) -> Fade {
         if fade.children_only {
             Fade::ChildrenOut(cookie)
         } else {
-            Fade::Out(fade.spring, cookie, fade.scale, fade.offset)
+            Fade::Out(fade.spring, cookie, fade.pose())
         }
     } else {
-        Fade::Out(departing.spring, cookie, None, Point::default())
+        Fade::Out(departing.spring, cookie, FadePose::default())
     }
 }
 

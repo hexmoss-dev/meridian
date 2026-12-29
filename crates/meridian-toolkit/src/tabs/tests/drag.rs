@@ -121,7 +121,7 @@ fn assert_dragged_tab_flat<M>(dragged_pill: &Node<M>) {
     );
 }
 
-fn assert_in_bar_tab_drag(app_glass: bool) {
+fn assert_in_bar_tab_drag(app_glass: bool, motion_style: meridian_motion::MotionStyle) {
     use std::time::{Duration, Instant};
 
     let area = Place {
@@ -134,6 +134,7 @@ fn assert_in_bar_tab_drag(app_glass: bool) {
         app: true,
         glass: true,
         glass_apps: app_glass,
+        motion_style,
         ..meridian_style::Choices::default()
     });
     let make = |dragged: Option<usize>| -> View<usize> {
@@ -251,9 +252,15 @@ fn assert_tab_tear_off_is_solid(
 }
 
 #[test]
-fn in_bar_tab_drag_translates_actual_tab_with_frosted_glass_and_solid_tear_off() {
-    assert_in_bar_tab_drag(true);
-    assert_in_bar_tab_drag(false);
+fn in_bar_tab_drag_stays_flat_across_all_motion_presets_with_solid_tear_off() {
+    for style in [
+        meridian_motion::MotionStyle::DepthPeel,
+        meridian_motion::MotionStyle::MagneticFan,
+        meridian_motion::MotionStyle::StackLift,
+    ] {
+        assert_in_bar_tab_drag(true, style);
+        assert_in_bar_tab_drag(false, style);
+    }
 }
 
 #[test]
@@ -438,4 +445,71 @@ fn pinned_tabs_block_in_bar_and_carried_drops_before_them() {
             .taken
     );
     assert_eq!(told, [Msg::Over(1)]);
+}
+
+#[test]
+fn tab_bar_active_indicator_glides_between_tabs_while_staying_flat_and_glassless() {
+    let make = |shown: usize| -> View<usize> {
+        tab_bar_items(
+            [
+                TabItem::new("A").key(1_u64),
+                TabItem::new("Very Long Document Title").key(2_u64),
+                TabItem::new("Notes").key(3_u64),
+            ],
+            shown,
+            |i| i,
+            |i| 10 + i,
+        )
+        .into()
+    };
+    let area = Place {
+        x: 0.0,
+        y: 0.0,
+        width: 600.0,
+        height: 50.0,
+    };
+    let mut typesetter = Typesetter::default();
+    let mut ids = Ids::default();
+    let mut edits = Vec::new();
+    let mut root = Node::new(make(0));
+    root.allocate(area, &mut typesetter);
+    drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+
+    let overlay = &root.children[0].children[0];
+    let indicator = &overlay.children[1];
+    assert_eq!(
+        indicator.key,
+        Some(crate::view::Key::of("tab-active-indicator"))
+    );
+    assert!(indicator.look.glass.is_none() && indicator.look.box_shadow.is_none());
+    let indicator_id = indicator
+        .sent
+        .group
+        .as_ref()
+        .map(|(id, _)| *id)
+        .expect("indicator group");
+    let x0 = indicator.place.x;
+
+    edits.clear();
+    root.update(make(2), &mut Vec::new());
+    root.allocate(area, &mut typesetter);
+    drawn_with(&mut root, &mut typesetter, &mut ids, &mut edits);
+
+    let indicator = &root.children[0].children[0].children[1];
+    assert!(
+        indicator.place.x > x0 + 100.0,
+        "indicator must track newly selected tab's x coordinate: x0={x0}, next={}",
+        indicator.place.x
+    );
+    let quick = Spring::QUICK.response as f32;
+    assert!(
+        edits.iter().any(|edit| matches!(
+            edit,
+            Edit::Animate(anim)
+                if anim.node == indicator_id
+                    && anim.channel == Channel::Translation
+                    && matches!(anim.curve, Curve::Spring { response } if (response - quick).abs() < 1e-4)
+        )),
+        "switching active tab must glide active indicator on Spring::QUICK: {edits:?}"
+    );
 }

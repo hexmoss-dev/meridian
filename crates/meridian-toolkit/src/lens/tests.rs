@@ -38,6 +38,12 @@ fn lens_motion_damps_velocity_stretch_and_relaxes_when_pointer_stops() {
         relaxed < step2 / 2,
         "spring must relax stretch when velocity drops to zero: peak={step2}, relaxed={relaxed}"
     );
+
+    let mut fan = LensMotion::with_style(0.0, t0, meridian_motion::MotionStyle::MagneticFan);
+    let mut lift = LensMotion::with_style(0.0, t0, meridian_motion::MotionStyle::StackLift);
+    let fan_step = fan.moved(90.0, t0 + Duration::from_millis(16));
+    let lift_step = lift.moved(90.0, t0 + Duration::from_millis(16));
+    assert!(fan_step > 0 && lift_step > 0 && fan_step <= 1000 && lift_step <= 1000);
 }
 
 #[test]
@@ -119,4 +125,111 @@ fn scrub_and_in_bar_tab_geometry_clamp_and_detect_tear_off() {
     assert!(!crossed_tear_off(70.0, 0.0, 34.0, TAB_TEAR_OFF_Y));
     assert!(crossed_tear_off(80.0, 0.0, 34.0, TAB_TEAR_OFF_Y));
     assert!(crossed_tear_off(-45.0, 0.0, 34.0, TAB_TEAR_OFF_Y));
+}
+
+#[test]
+fn held_lens_parameters_differ_across_motion_presets() {
+    use meridian_motion::MotionStyle;
+
+    let style_for = |motion_style: MotionStyle| {
+        Style::new(Choices {
+            app: true,
+            glass: true,
+            glass_apps: true,
+            motion_style,
+            ..Choices::default()
+        })
+    };
+    let dp = style_for(MotionStyle::DepthPeel);
+    let mf = style_for(MotionStyle::MagneticFan);
+    let sl = style_for(MotionStyle::StackLift);
+
+    let dp_slider = HeldLens::slider_thumb(&dp).expect("DepthPeel slider lens");
+    let mf_slider = HeldLens::slider_thumb(&mf).expect("MagneticFan slider lens");
+    let sl_slider = HeldLens::slider_thumb(&sl).expect("StackLift slider lens");
+    assert_eq!(dp_slider.lift_y, 0.0);
+    assert!(mf_slider.max_stretch_x > dp_slider.max_stretch_x);
+    assert!(sl_slider.lift_y < -2.0);
+    assert_eq!(sl_slider.shadow, dp_slider.shadow);
+
+    let dp_sw = HeldLens::switch_thumb(&dp, true).expect("DepthPeel switch lens");
+    let mf_sw = HeldLens::switch_thumb(&mf, true).expect("MagneticFan switch lens");
+    let sl_sw = HeldLens::switch_thumb(&sl, true).expect("StackLift switch lens");
+    assert!(mf_sw.max_stretch_x > dp_sw.max_stretch_x);
+    assert!(sl_sw.lift_y < -1.0);
+    assert_eq!(sl_sw.shadow, dp_sw.shadow);
+
+    let dp_tog = HeldLens::toggle_pill(&dp, 0).expect("DepthPeel toggle lens");
+    let mf_tog = HeldLens::toggle_pill(&mf, 0).expect("MagneticFan toggle lens");
+    let sl_tog = HeldLens::toggle_pill(&sl, 0).expect("StackLift toggle lens");
+    assert!(mf_tog.max_stretch_x > dp_tog.max_stretch_x);
+    assert!(sl_tog.lift_y < -1.0);
+    assert_eq!(sl_tog.shadow, dp_tog.shadow);
+}
+
+#[test]
+fn lens_motion_tick_relaxes_stationary_hold_to_zero_and_honors_pace_speed() {
+    use crate::draw::Pace;
+    use meridian_motion::MotionStyle;
+
+    let t0 = Instant::now();
+    // Unmoved press needs no idle timer ticks.
+    let mut idle = LensMotion::with_pace(0.0, t0, Pace::default());
+    assert!(!idle.tick(t0 + Duration::from_millis(16)));
+    assert_eq!(idle.quantized(), 0);
+
+    // Dragging then stopping without further pointer events decays back to 0 via tick().
+    let mut held = LensMotion::with_pace(0.0, t0, Pace::default());
+    let peak = held.moved(120.0, t0 + Duration::from_millis(16));
+    assert!(peak > 100, "drag should build stretch: {peak}");
+    let mut now = t0 + Duration::from_millis(16);
+    let mut settled = false;
+    for _ in 0..40 {
+        now += Duration::from_millis(16);
+        if !held.tick(now) {
+            settled = true;
+            break;
+        }
+    }
+    assert!(
+        settled && held.quantized() == 0,
+        "stationary tick must relax stretch to 0 and stop scheduling ticks: settled={settled}, stretch={}",
+        held.quantized()
+    );
+
+    // Higher pace speed advances faster; reduced motion snaps immediately.
+    let mut normal = LensMotion::with_pace(
+        0.0,
+        t0,
+        Pace {
+            speed: 1.0,
+            reduced: false,
+            style: MotionStyle::DepthPeel,
+        },
+    );
+    let mut fast = LensMotion::with_pace(
+        0.0,
+        t0,
+        Pace {
+            speed: 2.5,
+            reduced: false,
+            style: MotionStyle::DepthPeel,
+        },
+    );
+    let mut reduced = LensMotion::with_pace(
+        0.0,
+        t0,
+        Pace {
+            speed: 1.0,
+            reduced: true,
+            style: MotionStyle::MagneticFan,
+        },
+    );
+    let n1 = normal.moved(60.0, t0 + Duration::from_millis(16));
+    let f1 = fast.moved(60.0, t0 + Duration::from_millis(16));
+    let r1 = reduced.moved(60.0, t0 + Duration::from_millis(16));
+    assert!(
+        f1 > n1 && r1 >= f1,
+        "faster pace must approach target sooner and reduced motion must snap: normal={n1}, fast={f1}, reduced={r1}"
+    );
 }

@@ -495,7 +495,8 @@ fn settled_transition_marks_subtree_clean_and_skips_redraw() {
         "active transition keeps subtree dirty until settled"
     );
 
-    canvas.now += Duration::from_millis(Spring::QUICK.settled_millis() + 10);
+    let quick = Spring::QUICK.for_style(meridian_motion::MotionStyle::DepthPeel);
+    canvas.now += Duration::from_millis(quick.settled_millis() + 10);
     let edits = canvas.draw(None);
     assert_eq!(edits, []);
     assert!(
@@ -763,9 +764,10 @@ fn transition_settling_window_scales_with_pace_and_skips_when_disabled() {
     let view = |key: u32| -> View<()> {
         View::from(crate::column![label("Alpha"), label("Beta")]).transition(Spring::QUICK, key)
     };
-    let quick_1x = Spring::QUICK.settled_millis();
-    let quick_half = Spring::QUICK.at_speed(0.5).settled_millis();
-    let quick_double = Spring::QUICK.at_speed(2.0).settled_millis();
+    let quick = Spring::QUICK.for_style(meridian_motion::MotionStyle::DepthPeel);
+    let quick_1x = quick.settled_millis();
+    let quick_half = quick.at_speed(0.5).settled_millis();
+    let quick_double = quick.at_speed(2.0).settled_millis();
     assert!(quick_double < quick_1x && quick_1x < quick_half);
 
     // Slow pace (0.5x) keeps subtree dirty past 1.0x until the scaled window finishes.
@@ -801,10 +803,12 @@ fn transition_settling_window_scales_with_pace_and_skips_when_disabled() {
         crate::draw::Pace {
             speed: f64::INFINITY,
             reduced: false,
+            ..crate::draw::Pace::default()
         },
         crate::draw::Pace {
             speed: 1.0,
             reduced: true,
+            ..crate::draw::Pace::default()
         },
     ] {
         let mut keyed = Canvas::new(view(1));
@@ -825,12 +829,579 @@ fn transition_settling_window_scales_with_pace_and_skips_when_disabled() {
     slow_fold.mode.pace.speed = 0.5;
     let _ = slow_fold.draw(None);
     let _ = slow_fold.draw(Some(crate::column![folding(1)].into()));
-    let swift_1x = Spring::SWIFT.settled_millis();
-    let swift_half = Spring::SWIFT.at_speed(0.5).settled_millis();
+    let swift = Spring::SWIFT.for_style(meridian_motion::MotionStyle::DepthPeel);
+    let swift_1x = swift.settled_millis();
+    let swift_half = swift.at_speed(0.5).settled_millis();
     slow_fold.now += Duration::from_millis(swift_1x + 10);
     let _ = slow_fold.draw(None);
     assert!(slow_fold.root.sent.fold_transition.is_some());
     slow_fold.now += Duration::from_millis(swift_half - swift_1x + 10);
     let _ = slow_fold.draw(None);
     assert!(slow_fold.root.sent.fold_transition.is_none());
+}
+
+#[test]
+fn resolve_root_fade_honors_own_spring_when_root_supplies_active_fade_pose() {
+    use crate::draw::Fade;
+    use crate::view::FadePose;
+
+    let mut canvas = Canvas::new(empty().min_size(120.0, 80.0).fade_pose(
+        Spring::SMOOTH,
+        Some(0.92),
+        0.0,
+        12.0,
+        0.0,
+    ));
+    let open = canvas.draw_fade(None, Some(Fade::In(Spring::QUICK, FadePose::default())));
+    let smooth = Spring::SMOOTH.response as f32;
+    let open_anims = animations(&open);
+    assert!(
+        open_anims.iter().any(|a| a.channel == Channel::Opacity
+            && matches!(a.curve, Curve::Spring { response } if (response - smooth).abs() < 1e-4)),
+        "root Fade::In must use own.spring when own supplies active pose: {open_anims:?}"
+    );
+    let close = canvas.draw_fade(None, Some(Fade::Out(Spring::QUICK, 9, FadePose::default())));
+    let close_anims = animations(&close);
+    assert!(
+        close_anims.iter().any(|a| a.channel == Channel::Opacity
+            && a.cookie == 9
+            && matches!(a.curve, Curve::Spring { response } if (response - smooth).abs() < 1e-4)),
+        "root Fade::Out must use own.spring when own supplies active pose: {close_anims:?}"
+    );
+}
+
+#[test]
+fn stack_slide_follows_motion_presets_and_reduced_motion() {
+    use meridian_motion::MotionStyle;
+
+    let stack_switch = |style: MotionStyle, reduced: bool| -> Vec<Animation> {
+        let view = |shown: usize| -> View<()> {
+            crate::stack(
+                shown,
+                [
+                    empty().min_size(80.0, 40.0).key(0_usize),
+                    empty().min_size(80.0, 40.0).key(1_usize),
+                ],
+            )
+            .slide(Spring::SWIFT, crate::Axis::Across)
+            .into()
+        };
+        let mut canvas = Canvas::new(view(0));
+        canvas.mode.pace = crate::draw::Pace {
+            speed: 1.0,
+            reduced,
+            style,
+        };
+        let _ = canvas.draw(None);
+        animations(&canvas.draw(Some(view(1))))
+    };
+    let dp_stack = stack_switch(MotionStyle::DepthPeel, false);
+    assert!(
+        dp_stack
+            .iter()
+            .any(|a| a.channel == Channel::Scale && (a.target[0] - 0.96).abs() < 1e-4),
+        "DepthPeel Stack::slide recesses leaving child: {dp_stack:?}"
+    );
+    let mf_stack = stack_switch(MotionStyle::MagneticFan, false);
+    assert!(
+        mf_stack.iter().any(|a| a.channel == Channel::Turn),
+        "MagneticFan Stack::slide tilts entering child: {mf_stack:?}"
+    );
+    let sl_stack = stack_switch(MotionStyle::StackLift, false);
+    assert!(
+        sl_stack
+            .iter()
+            .any(|a| a.channel == Channel::Translation && a.velocity.is_some_and(|v| v[1] < -1.0)),
+        "StackLift Stack::slide applies lift impulse: {sl_stack:?}"
+    );
+    let rm_stack = stack_switch(MotionStyle::MagneticFan, true);
+    assert!(
+        rm_stack.iter().all(|a| a.channel == Channel::Opacity),
+        "reduced_motion Stack::slide emits Opacity only: {rm_stack:?}"
+    );
+}
+
+#[test]
+fn dialogs_lightbox_and_toasts_follow_motion_presets_and_reduced_motion() {
+    use crate::draw::drawn_in_style;
+    use meridian_motion::MotionStyle;
+
+    let styled = |motion_style: MotionStyle| {
+        meridian_style::Style::new(meridian_style::Choices {
+            motion_style,
+            shadows: true,
+            ..meridian_style::Choices::default()
+        })
+    };
+    let modal_fade = |motion_style: MotionStyle| {
+        let s = styled(motion_style);
+        let dlg: View<()> = crate::dialog("Info", (), empty().min_size(200.0, 100.0)).into();
+        let node = drawn_in_style(dlg, &s, 800.0, 600.0);
+        node.children[1].look.fade.expect("dialog sheet fade")
+    };
+    let dp_dlg = modal_fade(MotionStyle::DepthPeel);
+    let mf_dlg = modal_fade(MotionStyle::MagneticFan);
+    let sl_dlg = modal_fade(MotionStyle::StackLift);
+    assert_eq!(dp_dlg.scale, Some(0.94));
+    assert_eq!(dp_dlg.turn, 0.0);
+    assert_eq!(dp_dlg.lift, 0.0);
+    assert_eq!(mf_dlg.scale, Some(0.91));
+    assert!((mf_dlg.turn - 1.4).abs() < 1e-4 && (mf_dlg.offset.y - 14.0).abs() < 1e-4);
+    assert_eq!(sl_dlg.scale, Some(0.95));
+    assert!((sl_dlg.lift - 8.0).abs() < 1e-4 && (sl_dlg.offset.y + 10.0).abs() < 1e-4);
+
+    // Lightbox stage & chrome per preset.
+    let lightbox_open = |motion_style: MotionStyle, reduced: bool| -> Vec<Animation> {
+        let s = styled(motion_style);
+        let scene = |open: bool| -> View<()> {
+            let mut layers: Vec<View<()>> = vec![empty().expand()];
+            if open {
+                layers.push(
+                    crate::lightbox(empty().min_size(80.0, 60.0), ())
+                        .top(empty().min_size(80.0, 32.0))
+                        .into(),
+                );
+            }
+            View::from(crate::overlay(layers)).styled_in(&s)
+        };
+        let mut canvas = Canvas::new(scene(false));
+        canvas.width = 400.0;
+        canvas.mode.pace = crate::draw::Pace {
+            speed: 1.0,
+            reduced,
+            style: motion_style,
+        };
+        let _ = canvas.draw(None);
+        animations(&canvas.draw(Some(scene(true))))
+    };
+    assert!(
+        lightbox_open(MotionStyle::MagneticFan, false)
+            .iter()
+            .any(|a| a.channel == Channel::Turn),
+        "MagneticFan lightbox tilts stage"
+    );
+    assert!(
+        lightbox_open(MotionStyle::StackLift, false)
+            .iter()
+            .any(|a| a.channel == Channel::Translation && a.velocity.is_some_and(|v| v[1] < -1.0)),
+        "StackLift lightbox launches vertical lift velocity"
+    );
+    assert!(
+        lightbox_open(MotionStyle::MagneticFan, true)
+            .iter()
+            .all(|a| a.channel == Channel::Opacity),
+        "reduced_motion lightbox emits Opacity only"
+    );
+
+    // Toast per preset.
+    let toast_fade = |motion_style: MotionStyle| {
+        let s = styled(motion_style);
+        let view: View<()> = crate::toast("Saved", ()).into();
+        let node = drawn_in_style(view, &s, 400.0, 200.0);
+        node.look.fade.expect("toast fade")
+    };
+    assert_eq!(toast_fade(MotionStyle::DepthPeel).scale, Some(0.95));
+    assert_eq!(toast_fade(MotionStyle::DepthPeel).offset.y, 0.0);
+    assert_eq!(toast_fade(MotionStyle::MagneticFan).scale, Some(0.92));
+    assert_eq!(toast_fade(MotionStyle::MagneticFan).offset.y, 20.0);
+    assert_eq!(toast_fade(MotionStyle::StackLift).scale, None);
+    assert_eq!(toast_fade(MotionStyle::StackLift).lift, 6.0);
+}
+
+#[test]
+fn stacked_page_navigation_adapts_per_motion_preset() {
+    use meridian_motion::MotionStyle;
+
+    let style_for = |motion_style: MotionStyle| {
+        meridian_style::Style::new(meridian_style::Choices {
+            motion_style,
+            shadows: true,
+            ..meridian_style::Choices::default()
+        })
+    };
+
+    let push_page =
+        |motion_style: MotionStyle, pace: crate::draw::Pace| -> (f32, f32, Vec<Animation>, bool) {
+            let s = style_for(motion_style);
+            let nav = |count: usize| -> View<()> {
+                let pages = (0..count)
+                    .map(|i| empty().min_size(300.0, 200.0).key(("p", i)))
+                    .collect::<Vec<_>>();
+                crate::navigation(pages, |_| ()).styled_in(&s)
+            };
+            let mut canvas = Canvas::new(nav(1));
+            canvas.width = 300.0;
+            canvas.mode.pace = pace;
+            let _ = canvas.draw(None);
+            let edits = canvas.draw(Some(nav(2)));
+            let row = &canvas.root.children[0];
+            let buried = &row.children[0];
+            let incoming = &row.children[1];
+            let (_, sent) = buried.sent.group.as_ref().expect("buried page group");
+            let scale = sent.channel(Channel::Scale).expect("scale")[0];
+            let tx = sent.channel(Channel::Translation).expect("translation")[0];
+            let centered = (1.0 - scale) * buried.place.width / 2.0;
+            let offset_x = tx - buried.place.x - centered;
+            (
+                scale,
+                offset_x,
+                animations(&edits),
+                incoming.look.box_shadow.is_some(),
+            )
+        };
+
+    let normal = |style| crate::draw::Pace {
+        speed: 1.0,
+        reduced: false,
+        style,
+    };
+
+    let (dp_scale, dp_off, dp_anims, dp_shadow) =
+        push_page(MotionStyle::DepthPeel, normal(MotionStyle::DepthPeel));
+    assert!((dp_scale - 0.94).abs() < 1e-4 && dp_off.abs() < 1e-4);
+    assert!(!dp_anims.iter().any(|a| a.channel == Channel::Turn) && !dp_shadow);
+
+    let (mf_scale, mf_off, mf_anims, mf_shadow) =
+        push_page(MotionStyle::MagneticFan, normal(MotionStyle::MagneticFan));
+    assert!((mf_scale - 1.0).abs() < 1e-4 && (mf_off - 24.0).abs() < 1e-4);
+    assert!(
+        !mf_anims.iter().any(|a| a.channel == Channel::Turn)
+            && mf_anims.iter().any(|a| a.channel == Channel::Opacity)
+            && !mf_shadow,
+        "MagneticFan pushed page uses clip-safe lateral slide and opacity without corner-clipping turn"
+    );
+
+    let (sl_scale, sl_off, sl_anims, sl_shadow) =
+        push_page(MotionStyle::StackLift, normal(MotionStyle::StackLift));
+    assert!((sl_scale - 1.0).abs() < 1e-4 && (sl_off - 12.0).abs() < 1e-4);
+    assert!(
+        sl_anims.iter().any(|a| a.channel == Channel::Opacity)
+            && !sl_anims.iter().any(|a| a.channel == Channel::Scale),
+        "StackLift pushed page uses clip-safe vertical rise and opacity without full-window scale blur"
+    );
+    assert!(
+        !sl_shadow,
+        "StackLift pushed page lifts without adding an extra bold drop shadow"
+    );
+
+    // Reduced motion and animations=false both suppress buried spatial scale/offset and arrivals.
+    for style in [
+        MotionStyle::DepthPeel,
+        MotionStyle::MagneticFan,
+        MotionStyle::StackLift,
+    ] {
+        for pace in [
+            crate::draw::Pace {
+                speed: 1.0,
+                reduced: true,
+                style,
+            },
+            crate::draw::Pace {
+                speed: f64::INFINITY,
+                reduced: false,
+                style,
+            },
+        ] {
+            let (scale, off, anims, has_shadow) = push_page(style, pace);
+            assert!(
+                (scale - 1.0).abs() < 1e-4 && off.abs() < 1e-4,
+                "buried page must stay at scale 1.0 and offset 0.0 when spatial motion snaps: {style:?} {pace:?} -> ({scale}, {off})"
+            );
+            assert!(!anims.iter().any(|a| a.channel == Channel::Turn) && !has_shadow);
+        }
+    }
+}
+
+fn drawer_pose_in_style(
+    motion_style: meridian_motion::MotionStyle,
+    open: bool,
+    pace: crate::draw::Pace,
+) -> (Option<f32>, f32, f32) {
+    fn find_drawer<M>(node: &crate::tree::Node<M>) -> Option<&crate::tree::Node<M>> {
+        if matches!(node.shown, crate::tree::Shown::SidePanel(_))
+            && let Some(drawer) = node
+                .children
+                .iter()
+                .find(|child| child.key == Some(crate::view::Key::of("sidebar")))
+        {
+            return Some(drawer);
+        }
+        node.children.iter().find_map(find_drawer)
+    }
+    let _loop = meridian_loop::Loop::new().expect("loop");
+    let style = meridian_style::Style::new(meridian_style::Choices {
+        motion_style,
+        shadows: true,
+        ..meridian_style::Choices::default()
+    });
+    let noop: std::rc::Rc<dyn Fn(crate::app_window::AppWindowMessage)> = std::rc::Rc::new(|_| {});
+    let mut win = crate::app_window::AppWindow::on_run(None, crate::about::About::default(), &noop);
+    win.update(crate::app_window::AppWindowMessage::Sized(500.0, 400.0));
+    if open {
+        win.update(crate::app_window::AppWindowMessage::Sidebar);
+    }
+    let body = crate::app_window::Body::sidebar(
+        empty::<()>(),
+        crate::app_window::Page::new(empty()).title("Main"),
+    );
+    let surface = win.managed_window(
+        crate::view::Key::of("drawer-test"),
+        crate::surface::WindowOptions::default(),
+        body,
+        noop,
+        std::rc::Rc::new(|| {}),
+        1.0,
+    );
+    let mut view = surface.into_root();
+    view.in_style(&style);
+    let mut canvas = Canvas::new(view);
+    canvas.width = 500.0;
+    canvas.mode.pace = pace;
+    let _ = canvas.draw(None);
+    let drawer = find_drawer(&canvas.root).expect("floating sidebar drawer");
+    let (_, sent) = drawer.sent.group.as_ref().expect("drawer group");
+    let scale = sent.channel(Channel::Scale).expect("scale")[0];
+    let ty = sent.channel(Channel::Translation).expect("translation")[1];
+    let centered_y = (1.0 - scale) * drawer.place.height / 2.0;
+    (
+        drawer.look.box_shadow.map(|b| b.blur),
+        scale,
+        ty - drawer.place.y - centered_y,
+    )
+}
+
+#[test]
+fn floating_drawer_uses_resting_shadow_and_adapts_hidden_pose_per_motion_preset() {
+    use meridian_motion::MotionStyle;
+
+    let normal = |style| crate::draw::Pace {
+        speed: 1.0,
+        reduced: false,
+        style,
+    };
+
+    let (sl_blur, _, _) =
+        drawer_pose_in_style(MotionStyle::StackLift, true, normal(MotionStyle::StackLift));
+    let (dp_blur, _, _) =
+        drawer_pose_in_style(MotionStyle::DepthPeel, true, normal(MotionStyle::DepthPeel));
+    assert!(sl_blur.is_some());
+    assert_eq!(sl_blur, dp_blur);
+
+    let (_, dp_closed_scale, dp_closed_y) = drawer_pose_in_style(
+        MotionStyle::DepthPeel,
+        false,
+        normal(MotionStyle::DepthPeel),
+    );
+    let (_, mf_closed_scale, mf_closed_y) = drawer_pose_in_style(
+        MotionStyle::MagneticFan,
+        false,
+        normal(MotionStyle::MagneticFan),
+    );
+    let (_, sl_closed_scale, sl_closed_y) = drawer_pose_in_style(
+        MotionStyle::StackLift,
+        false,
+        normal(MotionStyle::StackLift),
+    );
+    assert!((dp_closed_scale - 1.0).abs() < 1e-4 && dp_closed_y.abs() < 1e-4);
+    assert!((mf_closed_scale - 0.96).abs() < 1e-4 && mf_closed_y.abs() < 1e-4);
+    assert!((sl_closed_scale - 1.0).abs() < 1e-4 && (sl_closed_y + 6.0).abs() < 1e-4);
+
+    // Reduced motion and animations=false keep closed drawers at neutral scale 1.0 and offset 0.0.
+    for style in [
+        MotionStyle::DepthPeel,
+        MotionStyle::MagneticFan,
+        MotionStyle::StackLift,
+    ] {
+        for pace in [
+            crate::draw::Pace {
+                speed: 1.0,
+                reduced: true,
+                style,
+            },
+            crate::draw::Pace {
+                speed: f64::INFINITY,
+                reduced: false,
+                style,
+            },
+        ] {
+            let (_, scale, off_y) = drawer_pose_in_style(style, false, pace);
+            assert!(
+                (scale - 1.0).abs() < 1e-4 && off_y.abs() < 1e-4,
+                "closed drawer must stay at scale 1.0 and offset_y 0.0 under {pace:?}: ({scale}, {off_y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn content_fitted_side_panel_reaches_subtree_clean_after_settling() {
+    let view = || -> View<()> {
+        crate::view::side_panel(
+            crate::tree::SidePanel::new(0.25, (140.0, 280.0), 120.0, true, true, true)
+                .fit_content(true),
+            vec![
+                empty().min_size(200.0, 100.0).key("main"),
+                empty().min_size(160.0, 100.0).key("sidebar"),
+            ],
+        )
+    };
+    let mut canvas = Canvas::new(view());
+    canvas.width = 600.0;
+    let _ = canvas.draw(None);
+    assert!(
+        canvas.root.sent.subtree_clean,
+        "content-fitted SidePanel must reach subtree_clean once settled"
+    );
+    assert_eq!(canvas.draw(None), []);
+}
+
+#[test]
+fn navigation_buried_opacity_swipe_back_reveal_carousel_settle_and_same_depth_replacement() {
+    use meridian_motion::MotionStyle;
+
+    let style_for = |motion_style: MotionStyle| {
+        meridian_style::Style::new(meridian_style::Choices {
+            motion_style,
+            ..meridian_style::Choices::default()
+        })
+    };
+    let nav = |style: &meridian_style::Style, top_key: &'static str| -> View<()> {
+        crate::navigation(
+            [
+                empty().min_size(200.0, 120.0).key("root"),
+                empty().min_size(200.0, 120.0).key(top_key),
+            ],
+            |_| (),
+        )
+        .styled_in(style)
+    };
+
+    // DepthPeel: buried page keeps full 1.0 opacity (never 0.5 insensitive dim) and clears scale during swipe-back.
+    let dp = style_for(MotionStyle::DepthPeel);
+    let mut canvas = Canvas::new(nav(&dp, "detail-a"));
+    canvas.width = 400.0;
+    let _ = canvas.draw(None);
+
+    let buried = &canvas.root.children[0].children[0];
+    let (_, buried_sent) = buried.sent.group.as_ref().expect("buried group");
+    let opacity = buried_sent.channel(Channel::Opacity).expect("opacity")[0];
+    assert!(
+        (opacity - 1.0).abs() < 1e-4,
+        "buried navigation page must stay at full 1.0 opacity, got {opacity}"
+    );
+    let rest_scale = buried_sent.channel(Channel::Scale).expect("scale")[0];
+    assert!((rest_scale - 0.94).abs() < 1e-4);
+
+    // Mid-swipe back interpolates buried page spatial_pose smoothly halfway back to 1.0.
+    if let Shown::Scroll(scrolled) = &mut canvas.root.shown {
+        scrolled.offset = 200.0;
+        if let Some(paged) = &mut scrolled.paged {
+            paged.held = true;
+        }
+    }
+    let _ = canvas.draw(None);
+    let mid_scale = canvas.root.children[0].children[0]
+        .sent
+        .group
+        .as_ref()
+        .expect("buried group")
+        .1
+        .channel(Channel::Scale)
+        .expect("scale")[0];
+    assert!(
+        (mid_scale - 0.97).abs() < 1e-3,
+        "halfway swipe-back must interpolate buried scale halfway to 1.0, got {mid_scale}"
+    );
+
+    // Releasing onto page 0 clears buried spatial_pose to 1.0 immediately.
+    if let Shown::Scroll(scrolled) = &mut canvas.root.shown {
+        scrolled.offset = 0.0;
+        if let Some(paged) = &mut scrolled.paged {
+            paged.held = false;
+            paged.page = 0;
+        }
+    }
+    let _ = canvas.draw(None);
+    let revealed_scale = canvas.root.children[0].children[0]
+        .sent
+        .group
+        .as_ref()
+        .expect("buried group")
+        .1
+        .channel(Channel::Scale)
+        .expect("scale")[0];
+    assert!(
+        (revealed_scale - 1.0).abs() < 1e-4,
+        "revealed page must clear buried scale to 1.0, got {revealed_scale}"
+    );
+
+    // MagneticFan: carousel settle uses monotonic Curve::Decay (zero void overshoot)
+    // and replacing a page at the same depth with a new key animates arrival.
+    let mf = style_for(MotionStyle::MagneticFan);
+    let mut mf_canvas =
+        Canvas::new(crate::navigation([empty().key("root")], |_| ()).styled_in(&mf));
+    mf_canvas.width = 400.0;
+    mf_canvas.mode.pace = crate::draw::Pace {
+        speed: 1.0,
+        reduced: false,
+        style: MotionStyle::MagneticFan,
+    };
+    let _ = mf_canvas.draw(None);
+    let pushed = mf_canvas.draw(Some(nav(&mf, "detail-a")));
+    let content_id = group_of(&mf_canvas.root.children[0]);
+    assert!(
+        animations(&pushed).iter().any(|a| a.node == content_id
+            && a.channel == Channel::Translation
+            && matches!(a.curve, Curve::Decay { .. })),
+        "MagneticFan carousel settle must use monotonic Decay with zero edge overshoot: {:?}",
+        animations(&pushed)
+    );
+
+    let replaced = mf_canvas.draw(Some(nav(&mf, "detail-b")));
+    let top_id = group_of(&mf_canvas.root.children[0].children[1]);
+    assert!(
+        animations(&replaced)
+            .iter()
+            .any(|a| a.node == top_id && a.channel == Channel::Opacity),
+        "replacing keyed page at same depth must trigger arrival animation: {:?}",
+        animations(&replaced)
+    );
+}
+
+#[test]
+fn hidden_stack_child_destroys_orphaned_attention_node() {
+    let view = |shown: usize, attention: u32| -> View<()> {
+        crate::stack(
+            shown,
+            [
+                empty()
+                    .min_size(80.0, 40.0)
+                    .attention(attention)
+                    .key(0_usize),
+                empty().min_size(80.0, 40.0).key(1_usize),
+            ],
+        )
+        .into()
+    };
+    let mut canvas = Canvas::new(view(0, 0));
+    let _ = canvas.draw(None);
+    let _ = canvas.draw(Some(view(0, 1)));
+    let attention_id = canvas.root.children[0]
+        .sent
+        .attention_node
+        .as_ref()
+        .map(|(id, _)| *id)
+        .expect("visible stack child created attention overlay");
+
+    let switched = canvas.draw(Some(view(1, 1)));
+    assert!(
+        canvas.root.children[0].sent.attention_node.is_none(),
+        "hiding stack child must clear orphaned attention_node"
+    );
+    assert!(
+        switched
+            .iter()
+            .any(|edit| matches!(edit, Edit::Destroy(id) if *id == attention_id)),
+        "hiding stack child must emit Edit::Destroy for orphaned attention_node: {switched:?}"
+    );
 }

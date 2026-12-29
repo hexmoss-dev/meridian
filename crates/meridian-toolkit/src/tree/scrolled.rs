@@ -56,6 +56,7 @@ impl Scrolled {
             hide_scrollbar,
             cross_bleed,
             anchors: Vec::new(),
+            pace: crate::draw::Pace::default(),
         }
     }
 
@@ -176,18 +177,26 @@ impl Scrolled {
         spring: Spring,
         now: Instant,
     ) {
+        let spatial = self.pace.spatial_pace();
+        let style = self.pace.effective_style();
         let (from, carried) = self
             .glide
             .map_or((self.offset, 0.0), |glide| glide.state(now));
+        let curve = if self.paged.is_some() && style == meridian_motion::MotionStyle::MagneticFan {
+            Curve::Decay { rate: 8.5 }
+        } else {
+            Curve::Spring {
+                response: spring.response as f32,
+            }
+        };
         self.glide = Some(Glide {
             from,
             to,
             velocity,
             carried,
-            pace: 0.0,
-            curve: Curve::Spring {
-                response: spring.response as f32,
-            },
+            pace: spatial,
+            style,
+            curve,
             since: now,
             cookie: None,
         });
@@ -206,12 +215,13 @@ impl Glide {
             cookie: 0,
         };
         let pace = if self.pace > 0.0 { self.pace } else { 1.0 };
-        Motion::new(
+        Motion::new_with_style(
             &animation,
             [self.from, 0.0, 0.0, 0.0],
             [self.carried, 0.0, 0.0, 0.0],
             self.since,
             pace,
+            self.style,
         )
     }
 

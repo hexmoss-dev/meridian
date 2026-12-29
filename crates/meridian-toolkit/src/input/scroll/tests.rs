@@ -35,6 +35,7 @@ fn glide_state_tracks_pace_and_carries_running_velocity() {
         velocity: None,
         carried: 0.0,
         pace: 2.0,
+        style: meridian_motion::MotionStyle::DepthPeel,
         curve: Curve::Spring {
             response: Spring::QUICK.response as f32,
         },
@@ -61,6 +62,7 @@ fn glide_state_tracks_pace_and_carries_running_velocity() {
         velocity: None,
         carried: fast_vel,
         pace: 2.0,
+        style: fast.style,
         curve: fast.curve,
         since: t,
         cookie: None,
@@ -75,5 +77,49 @@ fn glide_state_tracks_pace_and_carries_running_velocity() {
         "carried velocity should avoid mid-wheel stall: chained={}, zero={}",
         chained.at(t2),
         zero_vel.at(t2)
+    );
+}
+
+#[test]
+fn glide_follows_motion_style_damping_for_carousel_and_scroll_springs() {
+    use meridian_motion::MotionStyle;
+
+    let now = Instant::now();
+    let make = |style: MotionStyle| Glide {
+        from: 0.0,
+        to: 300.0,
+        velocity: None,
+        carried: 0.0,
+        pace: 1.0,
+        style,
+        curve: Curve::Spring {
+            response: Spring::SMOOTH.response as f32,
+        },
+        since: now,
+        cookie: None,
+    };
+    let dp = make(MotionStyle::DepthPeel);
+    let mf = make(MotionStyle::MagneticFan);
+    let sl = make(MotionStyle::StackLift);
+
+    let peak = |glide: Glide| {
+        (1..=120)
+            .map(|step| glide.at(now + Duration::from_millis(step * 10)))
+            .fold(0.0_f32, f32::max)
+    };
+    let dp_peak = peak(dp);
+    let mf_peak = peak(mf);
+    let sl_peak = peak(sl);
+    assert!(
+        dp_peak <= 300.1,
+        "DepthPeel glide stays critically damped without overshoot: {dp_peak}"
+    );
+    assert!(
+        mf_peak > 303.0,
+        "MagneticFan glide overshoots past target on underdamped spring: {mf_peak}"
+    );
+    assert!(
+        sl_peak <= mf_peak,
+        "StackLift glide settles crisper than MagneticFan: sl={sl_peak}, mf={mf_peak}"
     );
 }

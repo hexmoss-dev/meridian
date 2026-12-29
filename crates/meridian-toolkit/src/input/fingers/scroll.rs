@@ -90,7 +90,7 @@ impl Fingers {
             notches,
             across,
             now,
-            self.motion_pace().spatial_pace(),
+            self.motion_pace(),
         );
         self.track_wheeled_pages(root, paged, at, now);
         self.notify_dragged_scrolls(root, &dragged_scrolls, told);
@@ -181,13 +181,7 @@ impl Fingers {
 
     pub(super) fn let_go_of_pages<M>(&mut self, root: &mut Node<M>, at: Instant, now: Instant) {
         if let Some((id, recent)) = self.wheeled.take() {
-            rest(
-                root,
-                id,
-                speed(&recent, at),
-                now,
-                self.motion_pace().spatial_pace(),
-            );
+            rest(root, id, speed(&recent, at), now, self.motion_pace());
         }
     }
 

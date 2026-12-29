@@ -82,13 +82,26 @@ impl Canvas {
     }
 
     fn draw(&mut self, view: Option<View<()>>) -> Vec<Edit> {
-        self.draw_with_pictures(view, &mut super::Framed)
+        self.draw_with_pictures_and_fade(view, &mut super::Framed, None)
+    }
+
+    fn draw_fade(&mut self, view: Option<View<()>>, fade: Option<super::Fade>) -> Vec<Edit> {
+        self.draw_with_pictures_and_fade(view, &mut super::Framed, fade)
     }
 
     fn draw_with_pictures(
         &mut self,
         view: Option<View<()>>,
         pictures: &mut dyn super::Pictures,
+    ) -> Vec<Edit> {
+        self.draw_with_pictures_and_fade(view, pictures, None)
+    }
+
+    fn draw_with_pictures_and_fade(
+        &mut self,
+        view: Option<View<()>>,
+        pictures: &mut dyn super::Pictures,
+        fade: Option<super::Fade>,
     ) -> Vec<Edit> {
         let mut gone = std::mem::take(&mut self.gone);
         if let Some(view) = view {
@@ -131,7 +144,7 @@ impl Canvas {
         for node in gone {
             drawing.forget(node);
         }
-        drawing.root(&mut self.root, None);
+        drawing.root(&mut self.root, fade);
         self.ids.sent();
         edits
     }

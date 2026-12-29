@@ -465,6 +465,7 @@ fn make_test_shown<M>(
         fading: None,
         leaving: None,
         fading_out: false,
+        faded_in: false,
         left: false,
         hidden: false,
     }

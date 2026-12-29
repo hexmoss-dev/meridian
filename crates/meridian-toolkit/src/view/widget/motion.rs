@@ -159,6 +159,8 @@ pub trait WidgetMotion: Widget {
             look.arrival = Some(Arrival {
                 from: Point { x, y },
                 scale: existing.map_or(1.0, |a| a.scale),
+                turn: existing.and_then(|a| a.turn),
+                lift: existing.map_or(0.0, |a| a.lift),
                 opacity: existing.and_then(|a| a.opacity),
                 key: Key::of(arrival),
             });
@@ -178,6 +180,49 @@ pub trait WidgetMotion: Widget {
             look.arrival = Some(Arrival {
                 from: existing.map_or_else(Point::default, |a| a.from),
                 scale,
+                turn: existing.and_then(|a| a.turn),
+                lift: existing.map_or(0.0, |a| a.lift),
+                opacity: existing.and_then(|a| a.opacity),
+                key: Key::of(arrival),
+            });
+            view
+        })
+    }
+
+    /// Has it start turned by `degrees` about its center each time `arrival`
+    /// is another, gliding to its resting turn on its spring. Ignored under
+    /// reduced motion.
+    #[must_use]
+    fn enter_turned(self, degrees: f32, arrival: impl Hash) -> Self {
+        self.with_view(move |mut view| {
+            let look = view.look_mut();
+            let existing = look.arrival;
+            look.arrival = Some(Arrival {
+                from: existing.map_or_else(Point::default, |a| a.from),
+                scale: existing.map_or(1.0, |a| a.scale),
+                turn: Some(degrees),
+                lift: existing.map_or(0.0, |a| a.lift),
+                opacity: existing.and_then(|a| a.opacity),
+                key: Key::of(arrival),
+            });
+            view
+        })
+    }
+
+    /// Adds a vertical detach impulse (`lift` logical pixels upward) and a
+    /// brief centered scale pop each time `arrival` is another. Ignored under
+    /// reduced motion.
+    #[must_use]
+    fn enter_lift(self, lift: f32, arrival: impl Hash) -> Self {
+        let lift = if lift.is_finite() { lift.max(0.0) } else { 0.0 };
+        self.with_view(move |mut view| {
+            let look = view.look_mut();
+            let existing = look.arrival;
+            look.arrival = Some(Arrival {
+                from: existing.map_or_else(Point::default, |a| a.from),
+                scale: existing.map_or(1.0, |a| a.scale),
+                turn: existing.and_then(|a| a.turn),
+                lift,
                 opacity: existing.and_then(|a| a.opacity),
                 key: Key::of(arrival),
             });
@@ -197,6 +242,8 @@ pub trait WidgetMotion: Widget {
             look.arrival = Some(Arrival {
                 from: existing.map_or_else(Point::default, |a| a.from),
                 scale: existing.map_or(1.0, |a| a.scale),
+                turn: existing.and_then(|a| a.turn),
+                lift: existing.map_or(0.0, |a| a.lift),
                 opacity: Some(from),
                 key: Key::of(arrival),
             });
@@ -240,6 +287,8 @@ pub trait WidgetMotion: Widget {
                 spring,
                 scale: None,
                 offset: Point::default(),
+                turn: 0.0,
+                lift: 0.0,
                 children_only: false,
             });
             view
@@ -256,6 +305,8 @@ pub trait WidgetMotion: Widget {
                 spring,
                 scale: Some(scale),
                 offset: Point::default(),
+                turn: 0.0,
+                lift: 0.0,
                 children_only: false,
             });
             view
@@ -281,8 +332,66 @@ pub trait WidgetMotion: Widget {
                 spring,
                 scale: None,
                 offset,
+                turn: 0.0,
+                lift: 0.0,
                 children_only: false,
             });
+            view
+        })
+    }
+
+    /// Has it enter and leave on `spring` with combined `scale`, `(x, y)`
+    /// offset, and `turn` (degrees about its center). Spatial transforms snap
+    /// to rest under reduced motion while opacity still fades.
+    #[must_use]
+    fn fade_pose(
+        self,
+        spring: Spring,
+        scale: Option<f32>,
+        x: impl Into<Length>,
+        y: impl Into<Length>,
+        turn: f32,
+    ) -> Self {
+        let offset = Point {
+            x: x.into().0,
+            y: y.into().0,
+        };
+        let turn = if turn.is_finite() { turn } else { 0.0 };
+        self.with_view(move |mut view| {
+            let lift = view.look.fade.map_or(0.0, |existing| existing.lift);
+            view.look_mut().fade = Some(FadeTransition {
+                spring,
+                scale,
+                offset,
+                turn,
+                lift,
+                children_only: false,
+            });
+            view
+        })
+    }
+
+    /// Attaches a `StackLift` vertical detach impulse (`lift` logical pixels)
+    /// and brief centered scale pop on fade-in to this widget's fade
+    /// transition. Ignored under reduced motion.
+    #[must_use]
+    fn fade_lift(self, lift: f32) -> Self {
+        let lift = if lift.is_finite() { lift.max(0.0) } else { 0.0 };
+        self.with_view(move |mut view| {
+            let look = view.look_mut();
+            match &mut look.fade {
+                Some(fade) => fade.lift = lift,
+                None => {
+                    look.fade = Some(FadeTransition {
+                        spring: Spring::SWIFT,
+                        scale: None,
+                        offset: Point::default(),
+                        turn: 0.0,
+                        lift,
+                        children_only: false,
+                    });
+                }
+            }
             view
         })
     }

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use meridian_motion::Spring;
+use meridian_motion::{MotionStyle, Spring};
 use meridian_style::Tier;
 use meridian_text::Font;
 
@@ -51,6 +51,21 @@ pub(crate) fn toast_sink_at<M>(
     )
     .styled(|look, style| {
         crate::view::widget::material::app_part(look, style, Tier::Menu, style.floating);
+        if let Some(fade) = &mut look.fade
+            && !fade.children_only
+        {
+            let (scale, offset_y, lift) = match style.motion_style {
+                MotionStyle::DepthPeel => (Some(0.95), 0.0, 0.0),
+                MotionStyle::MagneticFan => (Some(0.92), 20.0, 0.0),
+                MotionStyle::StackLift => (None, 16.0, 6.0),
+            };
+            fade.scale = scale;
+            fade.offset = meridian_canvas::Point {
+                x: 0.0,
+                y: offset_y,
+            };
+            fade.lift = lift;
+        }
     })
     .align(Align::Center, Align::End)
     .margin(Insets {

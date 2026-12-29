@@ -3,6 +3,7 @@
 mod measure;
 mod pictures;
 mod popup;
+mod popup_motion;
 mod submit;
 
 use std::time::Instant;
@@ -14,6 +15,7 @@ use popup::popover;
 #[cfg(test)]
 use popup::{DrawContext, anchored, tooltips};
 pub(super) use popup::{is_tooltip_anchor, popover as popover_mut, popover_ref};
+pub(super) use popup_motion::PopupMotion;
 #[cfg(test)]
 use submit::in_safe_triangle;
 
