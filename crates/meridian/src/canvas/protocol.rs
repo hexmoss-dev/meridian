@@ -711,6 +711,7 @@ impl State {
             shape: None,
             stretch: Scale::from(1.0),
             display: false,
+            defer_glass_corners: false,
         };
         let renderer = &mut gpu.renderer;
         let elements = surface

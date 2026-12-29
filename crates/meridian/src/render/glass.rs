@@ -117,6 +117,48 @@ impl GlassOptics {
     }
 }
 
+pub(in crate::render::glass) struct DeferredCanvas {
+    pub(in crate::render::glass) surface: WlSurface,
+    pub(in crate::render::glass) ceiling: Id,
+    pub(in crate::render::glass) content_floor: Id,
+    pub(in crate::render::glass) floor: Id,
+    pub(in crate::render::glass) area: Rectangle<i32, Physical>,
+}
+
+/// Finishes deferred rounded window corners for every live canvas in `canvases`
+/// that still holds pending corners, returning the net change in `elements.len()`.
+pub fn finish_canvas_corners(
+    renderer: &mut Renderer,
+    canvases: &[WlSurface],
+    elements: &mut Vec<OutputElement>,
+) -> isize {
+    let mut delta = 0_isize;
+    for surface in canvases.iter().filter(|surface| surface.is_alive()) {
+        if let Some(splice) = crate::canvas::shape_corners(surface, renderer, elements) {
+            delta += splice.delta();
+        }
+    }
+    delta
+}
+
+fn collect_deferred_canvases(canvases: &[WlSurface]) -> Vec<DeferredCanvas> {
+    canvases
+        .iter()
+        .filter(|surface| surface.is_alive())
+        .filter_map(|surface| {
+            let (ceiling, content_floor, floor, area) =
+                crate::canvas::pending_corners_info(surface)?;
+            Some(DeferredCanvas {
+                surface: surface.clone(),
+                ceiling,
+                content_floor,
+                floor,
+                area,
+            })
+        })
+        .collect()
+}
+
 struct Found {
     index: usize,
     behind: usize,
@@ -226,7 +268,8 @@ pub fn frost(
             *attached |= at_screen;
         }
     }
-    glaze_all(
+    let deferred_canvases = collect_deferred_canvases(canvases);
+    glaze_scene(
         renderer,
         (target, whole, output.current_scale()),
         found,
@@ -234,6 +277,7 @@ pub fn frost(
         (loupe_view, Some(output)),
         panes,
         elements,
+        deferred_canvases,
     );
 }
 
@@ -303,11 +347,13 @@ pub fn frost_alone_with(
         )
         .collect();
     panes.index_by_id.clear();
+    let deferred_canvases = collect_deferred_canvases(canvases);
     if found.is_empty() {
         panes.let_go_of_own_spare(Instant::now());
+        finish_canvas_corners(renderer, canvases, elements);
         return;
     }
-    glaze_all(
+    glaze_scene(
         renderer,
         (target, Rectangle::from_size(size), scale),
         found,
@@ -321,6 +367,7 @@ pub fn frost_alone_with(
         (None, None),
         panes,
         elements,
+        deferred_canvases,
     );
 }
 
@@ -388,11 +435,13 @@ pub fn frost_with_backdrop_with(
         )
         .collect();
     panes.index_by_id.clear();
+    let deferred_canvases = collect_deferred_canvases(canvases);
     if found.is_empty() {
         panes.let_go_of_own_spare(Instant::now());
+        finish_canvas_corners(renderer, canvases, elements);
         return;
     }
-    glaze_all(
+    glaze_scene(
         renderer,
         (target, Rectangle::from_size(size), scale),
         found,
@@ -406,6 +455,7 @@ pub fn frost_with_backdrop_with(
         (None, None),
         panes,
         elements,
+        deferred_canvases,
     );
 }
 
@@ -533,7 +583,11 @@ fn cull_occluded_prepared(
         .collect()
 }
 
-fn glaze_all(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the renderer, target/output bounds, found panes, optics, panes cache, scene elements, and deferred corner canvases"
+)]
+fn glaze_scene(
     renderer: &mut Renderer,
     (target, whole, scale): (&Target, Rectangle<i32, Physical>, f64),
     mut found: Vec<Found>,
@@ -541,6 +595,7 @@ fn glaze_all(
     (loupe_view, output): (Option<View>, Option<&Output>),
     panes: &mut Panes,
     elements: &mut Vec<OutputElement>,
+    deferred_canvases: Vec<DeferredCanvas>,
 ) {
     found.sort_by_key(|found| std::cmp::Reverse(found.index));
     let mut prepared: Vec<Prepared> = found
@@ -588,6 +643,7 @@ fn glaze_all(
         panes,
         elements,
         clusters,
+        deferred_canvases,
     );
 }
 
@@ -779,7 +835,9 @@ fn find_in_canvas(
                         room: None,
                         min_backdrop: None,
                         within,
-                        clip: pane.clip,
+                        clip: (!canvas.model.has_pending_corners())
+                            .then_some(pane.clip)
+                            .flatten(),
                         app,
                         content_stamp: canvas.model.content_stamp,
                         stretched: canvas.model.stretched,
@@ -913,6 +971,28 @@ fn encode(
     );
     scene::pass(renderer, &glass::SHADER, &params, Some(blurred), encoded)?;
     Ok(())
+}
+
+#[cfg(test)]
+fn glaze_all(
+    renderer: &mut Renderer,
+    target_and_bounds: (&Target, Rectangle<i32, Physical>, f64),
+    found: Vec<Found>,
+    clear_and_optics: ([f32; 4], GlassOptics),
+    view_and_output: (Option<View>, Option<&Output>),
+    panes: &mut Panes,
+    elements: &mut Vec<OutputElement>,
+) {
+    glaze_scene(
+        renderer,
+        target_and_bounds,
+        found,
+        clear_and_optics,
+        view_and_output,
+        panes,
+        elements,
+        Vec::new(),
+    );
 }
 
 #[cfg(test)]

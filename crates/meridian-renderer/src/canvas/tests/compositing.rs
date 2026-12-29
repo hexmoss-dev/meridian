@@ -3143,3 +3143,129 @@ fn stretched_disjoint_sibling_glass_pills_group_into_two_layers_while_stacked_pa
         "upper pill marker must remain ahead of lower header band marker"
     );
 }
+
+fn deferred_sidebar_model(with_glass: bool) -> Model {
+    let mut edits = vec![meridian_canvas::Edit::Node {
+        id: node_id(2),
+        node: NodeData::Rectangle(Filled {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 180.0,
+            },
+            radii: [0.0; 4],
+            color: [0.88, 0.90, 0.94, 1.0],
+            bottom: None,
+            border: None,
+        }),
+    }];
+    let mut children = vec![node_id(2)];
+    if with_glass {
+        edits.push(meridian_canvas::Edit::Node {
+            id: node_id(3),
+            node: NodeData::Glass(meridian_canvas::Glass {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 110.0,
+                    height: 180.0,
+                },
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: meridian_canvas::Contrast::None,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [true; 4],
+                behind_window: true,
+            }),
+        });
+        edits.push(meridian_canvas::Edit::Node {
+            id: node_id(4),
+            node: NodeData::Rectangle(Filled {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 110.0,
+                    height: 180.0,
+                },
+                radii: [0.0; 4],
+                color: [0.88, 0.90, 0.94, 0.84],
+                bottom: None,
+                border: None,
+            }),
+        });
+        children.extend([node_id(3), node_id(4)]);
+    }
+    tree(edits, children)
+}
+
+#[test]
+fn deferred_glass_corners_compose_once_and_restore_from_element_cache() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let spot = Spot {
+        origin: Point::from((40.0, 40.0)),
+        scale: Scale::from(1.0),
+        alpha: 1.0,
+    };
+    let shape = (
+        Rectangle::new((40.0, 40.0).into(), (240.0, 180.0).into()),
+        Radii::all(15.0),
+    );
+    let painting = Painting {
+        shape: Some(shape),
+        defer_glass_corners: true,
+        ..painting_at(now, &drawing)
+    };
+
+    let mut plain_model = deferred_sidebar_model(false);
+    let plain_els = elements(
+        &mut plain_model,
+        &resources,
+        &mut gpu.renderer,
+        spot,
+        painting,
+    );
+    assert!(!plain_model.has_pending_corners());
+    let plain_px = shown(&mut gpu, plain_els);
+
+    let mut deferred_model = deferred_sidebar_model(true);
+    let mut cached_px = Vec::new();
+    // Run three consecutive identical frames so frame 3 exercises the cached
+    // element list hit and confirms `pending_corners` restores across cache hits.
+    for frame in 0..3 {
+        let mut els = elements(
+            &mut deferred_model,
+            &resources,
+            &mut gpu.renderer,
+            spot,
+            painting,
+        );
+        assert!(
+            deferred_model.has_pending_corners(),
+            "frame {frame} must carry pending corners"
+        );
+        let splice = crate::canvas::shape_corners(&mut deferred_model, &mut gpu.renderer, &mut els)
+            .expect("shape_corners must resolve deferred corners");
+        assert!(splice.old_len > 0);
+        assert!(!deferred_model.has_pending_corners());
+        cached_px = shown(&mut gpu, els);
+    }
+
+    let mut max_diff = 0_u8;
+    for y in 36..80 {
+        for x in 36..80 {
+            let offset = ((y * DISPLAY.0 + x) * 4) as usize;
+            for ch in 0..4 {
+                max_diff = max_diff.max(plain_px[offset + ch].abs_diff(cached_px[offset + ch]));
+            }
+        }
+    }
+    assert!(
+        max_diff <= 1,
+        "deferred single-mask glass corner must match single-layer corner, max_diff={max_diff}"
+    );
+}

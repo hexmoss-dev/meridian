@@ -16,7 +16,9 @@ use meridian_canvas::{
 };
 use meridian_vulkan::Texture;
 
-use super::{GlassPane, Layer, Layers, Shapes, reach::ReachScratch, spinner::SpinnerClock};
+use super::{
+    GlassPane, Layer, Layers, PendingCorners, Shapes, reach::ReachScratch, spinner::SpinnerClock,
+};
 use crate::{
     OutputElement,
     face::Face,
@@ -301,6 +303,9 @@ pub struct Model {
     pub tint: Option<Marked>,
     pub floor: Id,
     pub content_floor: Id,
+    pub ceiling: Id,
+    /// Window corners deferred until glass resolution finishes on this frame.
+    pub pending_corners: Option<PendingCorners>,
     /// Accumulated progress of each spinner so speed changes do not jump.
     pub spinners: HashMap<NodeId, SpinnerClock>,
     /// Whether a visible spinner was drawn last time.
@@ -330,6 +335,8 @@ impl Default for Model {
             tint: None,
             floor: Id::new(),
             content_floor: Id::new(),
+            ceiling: Id::new(),
+            pending_corners: None,
             spinners: HashMap::new(),
             spinning: false,
             content_stamp: None,
@@ -379,9 +386,11 @@ pub(super) struct ElementsKey {
     pub surface: Rectangle<i32, Physical>,
     pub target: Target,
     pub display: bool,
+    pub defer_glass_corners: bool,
     pub shape: Option<([u64; 4], [u64; 4])>,
     pub simple_corners: bool,
     pub floor: Id,
+    pub ceiling: Id,
     pub gauge: Option<[u64; 4]>,
     pub tint: Option<[u64; 4]>,
 }
@@ -391,6 +400,7 @@ pub(super) struct CachedElements {
     pub key: ElementsKey,
     pub elements: Vec<OutputElement>,
     pub glass: Vec<GlassPane>,
+    pub pending_corners: Option<PendingCorners>,
     pub active_layers: Vec<(NodeId, u64)>,
 }
 
@@ -485,10 +495,22 @@ impl Pictures {
 }
 
 impl Model {
+    /// Whether this canvas deferred rounded window corners past glass
+    /// resolution for the last drawn frame.
+    pub fn has_pending_corners(&self) -> bool {
+        self.pending_corners.is_some()
+    }
+
+    /// Window bounding rectangle for deferred rounded corners, if any.
+    pub fn pending_corners_area(&self) -> Option<Rectangle<i32, Physical>> {
+        self.pending_corners.map(|pending| pending.whole)
+    }
+
     /// Drops all cached GPU pictures kept for this canvas so they are redrawn
     /// on a recreated device.
     pub fn clear_pictures(&mut self) {
         self.pictures = Pictures::default();
+        self.pending_corners = None;
         self.sight = None;
         self.apart.clear();
     }
@@ -744,6 +766,22 @@ impl Model {
             )
             .filter_map(|(ttl, pictures)| pictures.until(ttl))
             .min()
+    }
+
+    /// Drops cached rounded window corner layers across every kept sight so
+    /// textures held in their damage trackers (such as glass backdrops) are
+    /// released immediately.
+    pub fn clear_shaped_corners(&mut self) {
+        for pictures in std::iter::once(&mut self.pictures)
+            .chain(self.apart.iter_mut().map(|(_, pictures)| pictures))
+        {
+            if !pictures.shaped.is_empty() {
+                pictures.shaped.clear();
+                pictures.elements = None;
+                pictures.last_elements_key = None;
+            }
+        }
+        self.pending_corners = None;
     }
 
     /// Lets go of the pictures not drawn through for a while: all of those

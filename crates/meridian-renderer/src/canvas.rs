@@ -2,6 +2,7 @@
 //! it, at the output's own scale, with its animations where they are.
 
 mod builder;
+mod corners;
 mod layer;
 pub mod model;
 mod node;
@@ -21,11 +22,13 @@ use meridian_vulkan::Renderer;
 
 use self::{
     builder::built,
+    corners::{cut_to, round_stretched},
     model::{CachedElements, ElementsKey, Model, Resources, Sight},
-    surface::{cut_to, faded, round_stretched, stretched, whole},
+    surface::{faded, marker, stretched, whole},
     transform::Placing,
 };
 pub use self::{
+    corners::{CornerSplice, PendingCorners, shape_corners},
     layer::{Layer, Layers},
     shapes::Shapes,
 };
@@ -66,6 +69,10 @@ pub struct Painting<'a> {
     pub stretch: Scale<f64>,
     /// Whether it goes into a display's frame.
     pub display: bool,
+    /// Defer rounded corner clipping for corners overlapped by glass or
+    /// multiple runs until the caller resolves glass and invokes
+    /// [`shape_corners`].
+    pub defer_glass_corners: bool,
 }
 
 /// A pane of glass of a canvas, as it was last drawn: its element, which
@@ -157,6 +164,7 @@ pub fn elements(
         canvas.pictures.elements = None;
         canvas.pictures.last_elements_key = None;
         canvas.content_stamp = None;
+        canvas.pending_corners = None;
         canvas.stretched = false;
         return Vec::new();
     };
@@ -235,6 +243,7 @@ pub fn elements(
                 key,
                 elements: drawn.clone(),
                 glass: canvas.glass.clone(),
+                pending_corners: canvas.pending_corners,
                 active_layers: canvas.pictures.layers.active_keys(),
             });
         }
@@ -249,7 +258,7 @@ fn cached_elements_hit(
     own_scale: Scale<f64>,
     now: Instant,
 ) -> Option<Vec<OutputElement>> {
-    let (cached_elements, cached_glass, active_layers) = canvas
+    let (cached_elements, cached_glass, cached_pending_corners, active_layers) = canvas
         .pictures
         .elements
         .as_ref()
@@ -258,10 +267,12 @@ fn cached_elements_hit(
             (
                 cached.elements.clone(),
                 cached.glass.clone(),
+                cached.pending_corners,
                 cached.active_layers.clone(),
             )
         })?;
     canvas.glass = cached_glass;
+    canvas.pending_corners = cached_pending_corners;
     canvas.content_stamp = Some(content_stamp(key, own_scale));
     refresh_marks(canvas, spot);
     canvas.pictures.layers.touch_active(
@@ -308,13 +319,24 @@ fn render_elements(
         drawn = if stretching {
             round_stretched(canvas, renderer, drawn, (shape, spot))
         } else {
-            cut_to(canvas, renderer, drawn, (shape, spot), bounds)
+            cut_to(
+                canvas,
+                renderer,
+                drawn,
+                (shape, spot),
+                bounds,
+                painting.defer_glass_corners,
+            )
         };
     } else {
         canvas.pictures.shaped.clear();
+        canvas.pending_corners = None;
     }
     if spot.alpha < 1.0 && !stretching {
         drawn = faded(canvas, renderer, drawn, spot.alpha, bounds, painting.now);
+    }
+    if canvas.pending_corners.is_some() {
+        drawn.push(marker(canvas.ceiling, surface.loc));
     }
     drawn.reverse();
     for element in &mut drawn {
@@ -380,9 +402,11 @@ fn elements_key(
         surface,
         target: *painting.target,
         display: painting.display,
+        defer_glass_corners: painting.defer_glass_corners,
         shape: shape_bits(painting.shape),
         simple_corners: renderer.simple_corners,
         floor: canvas.floor,
+        ceiling: canvas.ceiling,
         gauge: canvas.gauge.map(|marked| rect_bits(marked.rect)),
         tint: canvas.tint.map(|marked| rect_bits(marked.rect)),
     }

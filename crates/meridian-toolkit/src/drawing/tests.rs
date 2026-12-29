@@ -11,6 +11,7 @@ fn a_frame_outline_follows_continuous_and_simple_corners() {
             dark: false,
         },
         (200, 200),
+        120,
     );
     // Only the one-pixel outline around the frame, without the blurred
     // layers under it.
@@ -45,6 +46,7 @@ fn a_frame_outline_follows_continuous_and_simple_corners() {
             shape: None,
             stretch: Scale::from(1.0),
             display: false,
+            defer_glass_corners: false,
         };
         let spot = Spot {
             origin: Point::default(),
@@ -642,7 +644,7 @@ fn own_drawing_flushes_released_dmabufs_on_draw_and_drains_when_idle() {
 }
 
 fn outline_alpha(frame: Frame) -> f32 {
-    framed(frame, (200, 160))
+    framed(frame, (200, 160), 120)
         .into_iter()
         .find_map(|edit| match edit {
             Edit::Node {
@@ -778,7 +780,8 @@ fn framed_outline_and_own_canvas_inner_rim_follow_scheme_focus_and_radius() {
                 radius: scaled_radius,
                 ..make(true, false)
             },
-            (248, 208)
+            (248, 208),
+            120,
         ))
     );
 
@@ -799,7 +802,8 @@ fn framed_outline_and_own_canvas_inner_rim_follow_scheme_focus_and_radius() {
                 radius: scaled_radius,
                 ..make(true, true)
             },
-            (248, 208)
+            (248, 208),
+            120,
         ))
     );
 
@@ -873,4 +877,209 @@ fn own_canvas_inner_rim_is_inserted_after_frost_so_intra_window_glass_does_not_s
         glass_near_edge[2].abs_diff(plain_interior[2]) <= 3,
         "glass_near_edge={glass_near_edge:02x?} plain={plain_interior:02x?}"
     );
+}
+
+fn own_sidebar_corner_model(now: Instant, dark: bool, with_glass: bool) -> Model {
+    use meridian_canvas::{Contrast, Glass};
+
+    let id = |n: u32| NodeId(NonZeroU32::new(n).expect("id"));
+    let rect = |w| Rect {
+        x: 24.0,
+        y: 24.0,
+        width: w,
+        height: 160.0,
+    };
+    let fill = if dark {
+        [
+            0x20 as f32 / 255.0,
+            0x22 as f32 / 255.0,
+            0x26 as f32 / 255.0,
+            1.0,
+        ]
+    } else {
+        [
+            0xeb as f32 / 255.0,
+            0xec as f32 / 255.0,
+            0xf4 as f32 / 255.0,
+            1.0,
+        ]
+    };
+    let mut edits = vec![
+        Edit::Size {
+            width: 248,
+            height: 208,
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: NodeData::Rectangle(Filled {
+                rect: rect(200.0),
+                radii: [0.0; 4],
+                color: fill,
+                bottom: None,
+                border: None,
+            }),
+        },
+    ];
+    let mut children = vec![id(2)];
+    if with_glass {
+        edits.push(Edit::Node {
+            id: id(3),
+            node: NodeData::Glass(Glass {
+                rect: rect(120.0),
+                radii: [0.0; 4],
+                opacity: 1.0,
+                contrast: Contrast::None,
+                frost: 4,
+                fade: 0.0,
+                at_edge: [true; 4],
+                behind_window: true,
+            }),
+        });
+        edits.push(Edit::Node {
+            id: id(4),
+            node: NodeData::Rectangle(Filled {
+                rect: rect(120.0),
+                radii: [0.0; 4],
+                color: [fill[0], fill[1], fill[2], 0.84],
+                bottom: None,
+                border: None,
+            }),
+        });
+        children.extend([id(3), id(4)]);
+    }
+    edits.push(Edit::Children {
+        group: id(1),
+        children,
+    });
+    edits.push(Edit::Root(Some(id(1))));
+    let mut bytes = Vec::new();
+    for edit in edits {
+        edit.write_within_limits(&mut bytes);
+    }
+    let mut model = Model::default();
+    model.apply(&bytes, now, Pace::default());
+    model
+}
+
+fn render_own_corner(
+    drawing: &OwnDrawing,
+    canvas: &OwnCanvas,
+    now: Instant,
+    (scale_120, dark, with_glass): (u32, bool, bool),
+    bg: [f32; 4],
+) -> (Vec<u8>, Size<i32, meridian_renderer::geometry::Physical>) {
+    let s = (scale_120 / 120).cast_signed();
+    let size = Size::from((248 * s, 208 * s));
+    let mut model = own_sidebar_corner_model(now, dark, with_glass);
+    let mut renderer = drawing.renderer.borrow_mut();
+    let elements = canvas.elements(&mut model, &mut renderer, size, scale_120, now);
+    let target = gpu::texture_of(
+        &mut renderer,
+        "own-corner",
+        DrmFourcc::Argb8888,
+        (size.w, size.h),
+    )
+    .expect("tex");
+    scene::draw_into(
+        &mut renderer,
+        &target,
+        elements,
+        size,
+        Transform::Normal,
+        bg,
+    )
+    .expect("draw");
+    let pixels = renderer
+        .read(
+            &target,
+            Region {
+                x: 0,
+                y: 0,
+                width: size.w as u32,
+                height: size.h as u32,
+            },
+        )
+        .expect("read")
+        .stored()
+        .expect("stored")
+        .to_vec();
+    (pixels, size)
+}
+
+#[test]
+fn own_canvas_corner_outline_and_glass_sidebar_match_smooth_single_mask() {
+    let drawing = Rc::new(DrawingHarness::new().drawing);
+    let surface = drawing
+        .bound
+        .compositor
+        .create_surface(&drawing.handle, crate::surface::Shared::default());
+    let canvas = drawing.canvas(&surface, crate::surface::Shared::default(), true);
+    let now = Instant::now();
+
+    for (scale_120, scale_name) in [(120_u32, "1x"), (240_u32, "2x")] {
+        let s = (scale_120 / 120).cast_signed();
+        for (dark, scheme_name) in [(false, "light"), (true, "dark")] {
+            let bg = if dark {
+                [0.12_f32, 0.13, 0.15, 1.0]
+            } else {
+                [0.92_f32, 0.93, 0.96, 1.0]
+            };
+            let glass_fill = if dark {
+                [32.0 / 255.0, 34.0 / 255.0, 38.0 / 255.0, 1.0]
+            } else {
+                [235.0 / 255.0, 236.0 / 255.0, 244.0 / 255.0, 1.0]
+            };
+            drawing.set_look(Look {
+                dark,
+                glass: glass_fill,
+                ..Look::default()
+            });
+            canvas.set_frame(Some(Frame {
+                room: 24,
+                radius: 15.0,
+                active: true,
+                dark,
+            }));
+
+            let (plain, size) =
+                render_own_corner(&drawing, &canvas, now, (scale_120, dark, false), bg);
+            let (glass, _) = render_own_corner(&drawing, &canvas, now, (scale_120, dark, true), bg);
+            let mut max_diff = 0_u8;
+            for y in (20 * s)..(64 * s) {
+                for x in (20 * s)..(64 * s) {
+                    let a = pixel_at(&plain, size.w as u32, x as u32, y as u32);
+                    let b = pixel_at(&glass, size.w as u32, x as u32, y as u32);
+                    max_diff = max_diff.max(
+                        a[0].abs_diff(b[0])
+                            .max(a[1].abs_diff(b[1]))
+                            .max(a[2].abs_diff(b[2])),
+                    );
+                }
+            }
+            assert!(
+                max_diff <= 2,
+                "own {scale_name} {scheme_name}: plain vs glass max_diff={max_diff}"
+            );
+
+            if scale_120 == 240 && dark {
+                let on_outline = pixel_at(&plain, size.w as u32, 240, (24 * s - 1) as u32)[2];
+                let just_outside = pixel_at(&plain, size.w as u32, 240, (24 * s - 2) as u32)[2];
+                assert!(
+                    just_outside >= on_outline.saturating_add(10),
+                    "2x dark outer outline must be 1 physical px wide: row-1={on_outline} row-2={just_outside}"
+                );
+            }
+            if scale_120 == 120 && !dark {
+                let on_arc = pixel_at(&plain, size.w as u32, 24 + 19, 24)[2];
+                assert!(
+                    on_arc <= 210,
+                    "1x light tucked outer outline on corner arc washed out: {on_arc}"
+                );
+            }
+        }
+    }
 }

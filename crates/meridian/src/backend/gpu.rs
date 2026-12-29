@@ -356,6 +356,12 @@ impl Gpu {
         }
         if !shell.desktop.glass {
             panes.clear_backdrops();
+            let delta = glass::finish_canvas_corners(
+                &mut self.renderer,
+                &shell.canvases,
+                &mut painted.elements,
+            );
+            painted.wallpaper = painted.wallpaper.saturating_add_signed(delta);
             return painted;
         }
         let drawn_panels = glass::panels(shell, output, now);
@@ -389,6 +395,15 @@ impl Gpu {
             .flatten();
         let (glazed, canvases) = glass_surfaces(shell, Some(now));
         let before = painted.elements.len();
+        if shell.desktop.glass_apps_active_only {
+            let suppressed: Vec<_> = shell
+                .canvases
+                .iter()
+                .filter(|surface| !canvases.contains(surface))
+                .cloned()
+                .collect();
+            glass::finish_canvas_corners(&mut self.renderer, &suppressed, &mut painted.elements);
+        }
         glass::frost(
             &mut self.renderer,
             (output, target),
@@ -403,7 +418,9 @@ impl Gpu {
             panes,
             &mut painted.elements,
         );
-        painted.wallpaper += painted.elements.len() - before;
+        glass::finish_canvas_corners(&mut self.renderer, &shell.canvases, &mut painted.elements);
+        let delta = painted.elements.len().cast_signed() - before.cast_signed();
+        painted.wallpaper = painted.wallpaper.saturating_add_signed(delta);
         painted
     }
 

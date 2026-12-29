@@ -280,6 +280,7 @@ struct Painter<'a> {
     covered_frames: Vec<(Rectangle<f64, Logical>, f64)>,
     promoted_popups: Vec<WlSurface>,
     placed_glyphs: Vec<text::Placed>,
+    defer_glass_corners: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -334,6 +335,7 @@ impl<'a> Painter<'a> {
             covered_frames: Vec::new(),
             promoted_popups: Vec::new(),
             placed_glyphs: Vec::new(),
+            defer_glass_corners: false,
         }
     }
 
@@ -584,6 +586,7 @@ impl<'a> Painter<'a> {
             shape,
             stretch,
             display: true,
+            defer_glass_corners: self.defer_glass_corners,
         };
         scene::surface_elements(self.renderer, surface, at, scale, alpha, painting)
     }

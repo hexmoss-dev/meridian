@@ -119,6 +119,7 @@ fn a_canvas_drawn_alone_between_a_displays_frame_and_its_drawing_leaves_the_fram
         shape: None,
         stretch: Scale::from(1.0),
         display,
+        defer_glass_corners: false,
     };
     let spot = |scale: f64, origin: f64| Spot {
         origin: Point::from((origin, origin)),
@@ -299,6 +300,7 @@ fn a_scroll_view_shows_its_content_from_tiles_drawn_before_as_it_scrolls() {
         shape: None,
         stretch: Scale::from(1.0),
         display: true,
+        defer_glass_corners: false,
     };
     let spot = Spot {
         origin: Point::from((0.0, 0.0)),
@@ -538,6 +540,7 @@ fn painting_at(
         shape: None,
         stretch: Scale::from(1.0),
         display: true,
+        defer_glass_corners: false,
     }
 }
 

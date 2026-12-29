@@ -214,6 +214,11 @@ impl Snapshot {
             optics,
             &mut elements,
         );
+        super::glass::finish_canvas_corners(
+            renderer,
+            std::slice::from_ref(window.wl_surface()),
+            &mut elements,
+        );
         Ok(Some(Self {
             id: Id::new(),
             texture: draw(renderer, size, elements)?,
@@ -241,6 +246,11 @@ impl Snapshot {
             ..
         } = paint_window_snapshot(renderer, assets, look, window, blocked, scale);
         glaze(renderer, size, &mut elements);
+        super::glass::finish_canvas_corners(
+            renderer,
+            std::slice::from_ref(window.wl_surface()),
+            &mut elements,
+        );
         Ok(Self {
             id: Id::new(),
             texture: draw(renderer, size, elements)?,
@@ -280,6 +290,7 @@ impl Snapshot {
                 shape: None,
                 stretch: Scale::from(1.0),
                 display: false,
+                defer_glass_corners: false,
             },
         );
         Ok(Self {
@@ -407,6 +418,7 @@ fn paint_window_snapshot(
         area: Some(Rectangle::from_size(size)),
     };
     let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
+    painter.defer_glass_corners = true;
     painter.window(window, pose, f32::from(u8::from(blocked)));
     PaintedWindow {
         pose,
@@ -453,6 +465,7 @@ pub fn picture(
         area: None,
     };
     let mut painter = Painter::new(renderer, assets, look, &Target::SDR, place, Instant::now());
+    painter.defer_glass_corners = true;
     painter.window(window, pose, f32::from(u8::from(blocked)));
     let elements = painter.finished();
     let size: Size<i32, Physical> = (size.w, size.h).into();
