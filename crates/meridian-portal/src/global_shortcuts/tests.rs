@@ -5,7 +5,11 @@ use crate::portal::{self, Properties};
 
 use super::{
     CONFIGURE_COOLDOWN, ConflictSource, Held, MAX_SESSIONS, Proposed, allow_configure,
-    propose_shortcuts, question_shortcuts, sync_held_accelerators,
+    propose_shortcuts, question_shortcuts,
+    sync::{
+        activation_token, apply_kept_descriptions, apply_saved_shortcuts, refused_retry_ids,
+        settings_command, sync_held_accelerators,
+    },
     triggers::{Asked, accelerator_of, accelerators_match, asked_of},
     validate_create,
 };
@@ -431,4 +435,120 @@ fn configure_shortcuts_is_rate_limited_by_cooldown() {
     assert!(allow_configure(&mut last, t0));
     assert!(!allow_configure(&mut last, t0 + CONFIGURE_COOLDOWN / 2));
     assert!(allow_configure(&mut last, t0 + CONFIGURE_COOLDOWN));
+}
+
+#[test]
+fn activation_token_validates_and_bounds_option_values() {
+    assert_eq!(activation_token(&Properties::new()), None);
+    let empty = Properties::from([("activation_token".to_owned(), portal::owned(""))]);
+    assert_eq!(activation_token(&empty), None);
+    let control = Properties::from([("activation_token".to_owned(), portal::owned("tok\n1"))]);
+    assert_eq!(activation_token(&control), None);
+    let nul = Properties::from([("activation_token".to_owned(), portal::owned("tok\0a"))]);
+    assert_eq!(activation_token(&nul), None);
+    let oversized = Properties::from([(
+        "activation_token".to_owned(),
+        portal::owned("x".repeat(300)),
+    )]);
+    assert_eq!(activation_token(&oversized), None);
+    let valid = Properties::from([("activation_token".to_owned(), portal::owned("tok-abc-123"))]);
+    assert_eq!(activation_token(&valid).as_deref(), Some("tok-abc-123"));
+}
+
+#[test]
+fn settings_command_forwards_activation_token_and_clears_when_absent() {
+    use std::ffi::OsStr;
+
+    let with_token = settings_command(Some("token-xyz"));
+    let envs: Vec<(&OsStr, Option<&OsStr>)> = with_token.get_envs().collect();
+    assert!(envs.contains(&(
+        OsStr::new("XDG_ACTIVATION_TOKEN"),
+        Some(OsStr::new("token-xyz"))
+    )));
+
+    let without_token = settings_command(None);
+    let envs: Vec<(&OsStr, Option<&OsStr>)> = without_token.get_envs().collect();
+    assert!(envs.contains(&(OsStr::new("XDG_ACTIVATION_TOKEN"), None)));
+}
+
+#[test]
+fn saved_and_kept_descriptions_update_without_clobbering_other_apps() {
+    let mut apps = vec![
+        AppShortcut {
+            app_id: "org.example.Pulse".to_owned(),
+            id: "pause".to_owned(),
+            description: "Pause".to_owned(),
+            accelerator: "<Control><Alt>p".to_owned(),
+        },
+        AppShortcut {
+            app_id: "org.example.Other".to_owned(),
+            id: "pause".to_owned(),
+            description: "Other Pause".to_owned(),
+            accelerator: String::new(),
+        },
+    ];
+    let mut updates = std::collections::HashMap::new();
+    updates.insert("pause".to_owned(), "Pause / Unpause".to_owned());
+    assert!(apply_kept_descriptions(
+        &mut apps,
+        "org.example.Pulse",
+        &updates
+    ));
+    assert!(!apply_kept_descriptions(
+        &mut apps,
+        "org.example.Pulse",
+        &updates
+    ));
+    assert_eq!(apps[0].description, "Pause / Unpause");
+    assert_eq!(apps[0].accelerator, "<Control><Alt>p");
+    assert_eq!(apps[1].description, "Other Pause");
+
+    let added = vec![AppShortcut {
+        app_id: "org.example.Pulse".to_owned(),
+        id: "play".to_owned(),
+        description: "Play / Restart".to_owned(),
+        accelerator: String::new(),
+    }];
+    assert!(apply_saved_shortcuts(&mut apps, &added));
+    assert_eq!(apps.len(), 3);
+    assert_eq!(apps[2].description, "Play / Restart");
+}
+
+#[test]
+fn refused_retry_ids_only_selects_non_conflicting_refused_entries() {
+    let mut kept = groups::Shortcuts::default();
+    kept.actions
+        .insert("pick-color".to_owned(), vec!["<Control><Alt>d".to_owned()]);
+    let held = vec![
+        Held {
+            id: "free-race".to_owned(),
+            description: "Free".to_owned(),
+            accelerator: "<Control><Alt>c".to_owned(),
+            shortcut: None,
+        },
+        Held {
+            id: "still-desktop".to_owned(),
+            description: "Desktop".to_owned(),
+            accelerator: "<Control><Alt>d".to_owned(),
+            shortcut: None,
+        },
+        Held {
+            id: "already-bound".to_owned(),
+            description: "Bound".to_owned(),
+            accelerator: "<Control><Alt>b".to_owned(),
+            shortcut: None,
+        },
+    ];
+    let changed = vec![
+        "free-race".to_owned(),
+        "still-desktop".to_owned(),
+        "already-bound".to_owned(),
+    ];
+    let refused =
+        std::collections::HashSet::from(["free-race".to_owned(), "still-desktop".to_owned()]);
+    let retry = refused_retry_ids(&held, &changed, &refused, &kept, false);
+    assert_eq!(
+        retry,
+        vec![("free-race".to_owned(), "<Control><Alt>c".to_owned())]
+    );
 }

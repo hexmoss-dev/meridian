@@ -3,6 +3,7 @@
 //! may have; what they allow is kept with Meridian's keybindings, where
 //! Settings changes it, and the compositor takes the keys from the session.
 
+mod sync;
 mod triggers;
 
 use meridian_locale::tr;
@@ -23,14 +24,20 @@ use meridian_config::{
 use meridian_toolkit::accelerator;
 use zbus::{ObjectPath, OwnedObjectPath};
 
-use self::triggers::{Asked, SESSION_RESERVED, accelerators_match, asked_of};
+use self::{
+    sync::{
+        SYNC_TIMEOUT, activation_token, open_settings, save_allowed, sync_kept_descriptions,
+        sync_kept_sessions, take_keys,
+    },
+    triggers::{Asked, SESSION_RESERVED, accelerators_match, asked_of},
+};
 use crate::{
     portal::{self, Bus, Call, OBJECT_PATH, Properties, Refusal, Registration, Response, Return},
-    protocols::shortcuts::meridian_shortcut_v1::{self, MeridianShortcutV1},
+    protocols::shortcuts::meridian_shortcut_v1::MeridianShortcutV1,
     question::{self, Extra, Question, Text},
     request::Request,
     session,
-    wayland::{Sink, Wayland},
+    wayland::Wayland,
 };
 
 const NAME: &str = "org.freedesktop.impl.portal.GlobalShortcuts";
@@ -93,9 +100,6 @@ const MAX_SHORTCUTS_PER_APP: usize = 64;
 const MAX_PENDING_BINDS: usize = 8;
 // Rate-limits spawning meridian-settings from ConfigureShortcuts.
 const CONFIGURE_COOLDOWN: Duration = Duration::from_secs(2);
-// Bounds waiting on the compositor wl_display.sync round-trip so a dropped
-// Wayland connection cannot hold bind_turn forever.
-const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 
 type Described = Vec<(String, Properties)>;
 
@@ -152,11 +156,10 @@ struct AppSession {
     bound_once: Cell<bool>,
     held: RefCell<Vec<Held>>,
     bound: Arc<Mutex<HashSet<String>>>,
+    refused: Arc<Mutex<HashSet<String>>>,
     presses: mpsc::UnboundedSender<(String, bool, u32)>,
     cancel_bind: RefCell<Vec<oneshot::Sender<()>>>,
     pending_binds: Cell<usize>,
-    sync_running: Cell<bool>,
-    sync_dirty: Cell<bool>,
     bind_turn: AsyncMutex<()>,
     _registration: session::Exported,
     _listening: meridian_loop::Task,
@@ -176,14 +179,6 @@ impl Drop for PendingBindGuard {
         self.0
             .pending_binds
             .set(self.0.pending_binds.get().saturating_sub(1));
-    }
-}
-
-struct SyncGuard(Rc<AppSession>);
-
-impl Drop for SyncGuard {
-    fn drop(&mut self) {
-        self.0.sync_running.set(false);
     }
 }
 impl AppSession {
@@ -253,6 +248,8 @@ struct Shortcuts {
     wayland: Option<Rc<Wayland>>,
     sessions: RefCell<HashMap<String, Rc<AppSession>>>,
     last_configure: Cell<Option<Instant>>,
+    sync_running: Cell<bool>,
+    sync_dirty: Cell<bool>,
     weak: Weak<Self>,
 }
 
@@ -263,6 +260,8 @@ impl GlobalShortcuts {
             wayland: wayland.cloned(),
             sessions: RefCell::default(),
             last_configure: Cell::new(None),
+            sync_running: Cell::new(false),
+            sync_dirty: Cell::new(false),
             weak: weak.clone(),
         });
         let weak = Rc::downgrade(&shortcuts);
@@ -370,12 +369,15 @@ impl Shortcuts {
             }
             "ConfigureShortcuts" => call
                 .args::<(OwnedObjectPath, String, Properties)>()
-                .and_then(|(path, _, _)| self.session(path.as_str()))
-                .map(|_| {
+                .and_then(|(path, _, options)| {
+                    self.session(path.as_str())?;
+                    Ok(activation_token(&options))
+                })
+                .map(|token| {
                     let mut last = self.last_configure.get();
                     if allow_configure(&mut last, Instant::now()) {
                         self.last_configure.set(last);
-                        open_settings();
+                        open_settings(token.as_deref());
                     }
                     Return::empty()
                 }),
@@ -438,11 +440,10 @@ impl Shortcuts {
                 bound_once: Cell::new(false),
                 held: RefCell::default(),
                 bound: Arc::default(),
+                refused: Arc::default(),
                 presses,
                 cancel_bind: RefCell::default(),
                 pending_binds: Cell::new(0),
-                sync_running: Cell::new(false),
-                sync_dirty: Cell::new(false),
                 bind_turn: AsyncMutex::new(()),
                 _registration: registration,
                 _listening: listening,
@@ -559,6 +560,26 @@ impl Shortcuts {
         if !self.is_active(session) {
             return Ok(portal::response(Response::Other, portal::Results::new()));
         }
+        if remembers {
+            let description_updates: HashMap<String, String> = asked
+                .iter()
+                .filter(|item| !item.description.is_empty())
+                .filter(|item| {
+                    kept.apps.iter().any(|existing| {
+                        existing.app_id == session.app_id
+                            && existing.id == item.id
+                            && existing.description != item.description
+                    })
+                })
+                .map(|item| (item.id.clone(), item.description.clone()))
+                .collect();
+            if !description_updates.is_empty() {
+                sync_kept_descriptions(&session.app_id, description_updates).await;
+                if !self.is_active(session) {
+                    return Ok(portal::response(Response::Other, portal::Results::new()));
+                }
+            }
+        }
         let held = asked
             .into_iter()
             .map(|asked| Held {
@@ -590,133 +611,14 @@ impl Shortcuts {
         let Some(wayland) = self.wayland.clone() else {
             return;
         };
-        let sessions: Vec<Rc<AppSession>> = self.sessions.borrow().values().cloned().collect();
-        for session in sessions {
-            session.sync_dirty.set(true);
-            if session.sync_running.replace(true) {
-                continue;
-            }
-            let (bus, wayland, weak) = (self.bus.clone(), Rc::clone(&wayland), self.weak.clone());
-            meridian_loop::spawn(async move {
-                sync_kept_session(weak, bus, wayland, session).await;
-            });
-        }
-    }
-}
-
-async fn sync_kept_session(
-    weak: Weak<Shortcuts>,
-    bus: Bus,
-    wayland: Rc<Wayland>,
-    session: Rc<AppSession>,
-) {
-    let _guard = SyncGuard(Rc::clone(&session));
-    while session.sync_dirty.replace(false) {
-        let _turn = session.bind_turn.lock().await;
-        if !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
+        self.sync_dirty.set(true);
+        if self.sync_running.replace(true) {
             return;
         }
-        let (kept, _) = Shortcuts::read_kept().await;
-        if !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
-            return;
-        }
-        let changed =
-            sync_held_accelerators(&session.app_id, &mut session.held.borrow_mut(), &kept.apps);
-        if changed.is_empty() {
-            continue;
-        }
-        let synced = meridian_loop::within(
-            SYNC_TIMEOUT,
-            take_keys(&wayland, &session, |id| {
-                changed.iter().any(|changed| changed == id)
-            }),
-        )
-        .await;
-        if synced.is_none() || !weak.upgrade().is_some_and(|s| s.is_active(&session)) {
-            session.held.borrow_mut().clear();
-            wayland.flush();
-            return;
-        }
-        let path = ObjectPath::try_from(session.path.as_str()).expect("a session's path");
-        bus.emit(
-            OBJECT_PATH,
-            NAME,
-            "ShortcutsChanged",
-            &(path, session.described()),
-        );
-    }
-}
-
-async fn take_keys(wayland: &Wayland, session: &AppSession, which: impl Fn(&str) -> bool) {
-    for held in session.held.borrow_mut().iter_mut() {
-        if !which(&held.id) {
-            continue;
-        }
-        if let Some(shortcut) = held.shortcut.take() {
-            shortcut.destroy();
-        }
-        let id = held.id.clone();
-        session
-            .bound
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-        if held.accelerator.is_empty() {
-            continue;
-        }
-        let (bound, presses) = (Arc::clone(&session.bound), session.presses.clone());
-        held.shortcut = wayland.bind_shortcut(
-            &held.accelerator,
-            Sink::new(move |event| match event {
-                meridian_shortcut_v1::Event::Bound => {
-                    bound
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(id.clone());
-                }
-                meridian_shortcut_v1::Event::Pressed { time } => {
-                    let _ = presses.unbounded_send((id.clone(), true, time));
-                }
-                meridian_shortcut_v1::Event::Released { time } => {
-                    let _ = presses.unbounded_send((id.clone(), false, time));
-                }
-                _ => {}
-            }),
-        );
-    }
-    let (sink, mut answered) = Sink::channel();
-    wayland.sync(sink);
-    answered.next().await;
-}
-
-async fn save_allowed(app_id: &str, proposed: &[Proposed]) {
-    let allowed: Vec<AppShortcut> = proposed
-        .iter()
-        .map(|entry| AppShortcut {
-            app_id: app_id.to_owned(),
-            id: entry.id.clone(),
-            description: entry.description.clone(),
-            accelerator: entry.accelerator.clone(),
-        })
-        .collect();
-    let kept = meridian_loop::off_thread(move || {
-        Store::desktop().update(|shortcuts: &mut groups::Shortcuts| {
-            for entry in allowed {
-                if !shortcuts
-                    .apps
-                    .iter()
-                    .any(|existing| existing.app_id == entry.app_id && existing.id == entry.id)
-                {
-                    shortcuts.apps.push(entry);
-                }
-            }
-        })
-    })
-    .await;
-    match kept {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => tracing::warn!("cannot keep the shortcuts allowed: {error}"),
-        Err(_) => tracing::warn!("saving allowed shortcuts panicked"),
+        let (bus, weak) = (self.bus.clone(), self.weak.clone());
+        meridian_loop::spawn(async move {
+            sync_kept_sessions(weak, bus, wayland).await;
+        });
     }
 }
 
@@ -936,33 +838,6 @@ fn allow_configure(last: &mut Option<Instant>, now: Instant) -> bool {
     }
     *last = Some(now);
     true
-}
-
-fn open_settings() {
-    let mut command = std::process::Command::new("meridian-settings");
-    command.arg("shortcuts");
-    for name in meridian_watchdog::VARIABLES {
-        command.env_remove(name);
-    }
-    meridian_loop::unblock_signals(&mut command);
-    if let Err(error) = async_process::Command::from(command).spawn() {
-        tracing::warn!("cannot open Settings at the shortcuts: {error}");
-    }
-}
-
-fn sync_held_accelerators(app_id: &str, held: &mut [Held], kept: &[AppShortcut]) -> Vec<String> {
-    let mut changed = Vec::new();
-    for entry in held {
-        let next = kept
-            .iter()
-            .find(|kept| kept.app_id == app_id && kept.id == entry.id)
-            .map_or("", |kept| kept.accelerator.as_str());
-        if next != entry.accelerator {
-            entry.accelerator = next.to_owned();
-            changed.push(entry.id.clone());
-        }
-    }
-    changed
 }
 
 fn validate_create(active: usize, exists: bool, path: &str) -> Result<(), Refusal> {

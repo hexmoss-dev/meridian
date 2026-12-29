@@ -273,3 +273,15 @@ fn an_apps_shortcut_removed_is_asked_for_again() {
         kept(&settings).apps.is_empty()
     });
 }
+
+#[test]
+fn an_apps_shortcut_replaces_a_desktop_shortcut_atomically() {
+    let settings = apps();
+    let (x, y) = settings.place_within(&[APPS], Role::Panel, "Mute");
+    settings.click_to_open(x, y);
+    settings.chord(&["Super_L", "h"]);
+    settings.click_on(Role::Button, "Replace");
+    wait_until("the app's shortcut took minimize's chord", || {
+        kept(&settings).apps == [mute("<Super>h")] && of(&settings, "minimize").is_empty()
+    });
+}

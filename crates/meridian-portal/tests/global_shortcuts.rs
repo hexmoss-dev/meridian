@@ -950,3 +950,209 @@ fn excess_pending_bind_shortcuts_are_rejected_with_limits_exceeded() {
     );
     drop(pending);
 }
+
+#[test]
+fn swapping_chords_between_shortcuts_in_one_sync_binds_both() {
+    let shortcuts = Shortcuts::start();
+    let compositor = shortcuts.portal.session.compositor();
+    let session = shortcuts.create(APP);
+    let (code, described) = shortcuts.bind(
+        &session,
+        &[
+            ("play", "Play", "CTRL+ALT+p"),
+            ("pause", "Pause", "CTRL+ALT+s"),
+        ],
+        Some(&["Tab", "space"]),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        triggers(&described),
+        pairs(&[("play", "Ctrl+Alt+P"), ("pause", "Ctrl+Alt+S")])
+    );
+
+    shortcuts
+        .portal
+        .session
+        .config()
+        .update(|kept: &mut groups::Shortcuts| {
+            for entry in &mut kept.apps {
+                if entry.app_id == APP && entry.id == "play" {
+                    entry.accelerator = "<Control><Alt>s".to_owned();
+                } else if entry.app_id == APP && entry.id == "pause" {
+                    entry.accelerator = "<Control><Alt>p".to_owned();
+                }
+            }
+        })
+        .expect("swapped chords written");
+
+    let changed = shortcuts.heard.wait_changed(&session);
+    assert_eq!(
+        triggers(&changed),
+        pairs(&[("play", "Ctrl+Alt+S"), ("pause", "Ctrl+Alt+P")]),
+        "swapping chords across earlier and later entries must bind both"
+    );
+
+    compositor.chord(&["Control_L", "Alt_L", "s"]);
+    assert_eq!(
+        shortcuts.heard.wait_used(&session, "play", 2),
+        ["Activated", "Deactivated"]
+    );
+    compositor.chord(&["Control_L", "Alt_L", "p"]);
+    assert_eq!(
+        shortcuts.heard.wait_used(&session, "pause", 2),
+        ["Activated", "Deactivated"]
+    );
+}
+
+#[test]
+fn moving_chord_between_app_sessions_in_one_sync_binds_new_owner() {
+    let shortcuts = Shortcuts::start();
+    let compositor = shortcuts.portal.session.compositor();
+    let first = shortcuts.create(APP);
+    let (code1, _) = shortcuts.bind(
+        &first,
+        &[("mute", "Mute", "CTRL+ALT+m")],
+        Some(&["Tab", "space"]),
+    );
+    assert_eq!(code1, 0);
+    let second = shortcuts.create(OTHER_APP);
+    let (code2, _) = shortcuts.bind(&second, &[("talk", "Talk", "")], Some(&["Tab", "space"]));
+    assert_eq!(code2, 0);
+
+    shortcuts
+        .portal
+        .session
+        .config()
+        .update(|kept: &mut groups::Shortcuts| {
+            for entry in &mut kept.apps {
+                if entry.app_id == APP && entry.id == "mute" {
+                    entry.accelerator.clear();
+                } else if entry.app_id == OTHER_APP && entry.id == "talk" {
+                    entry.accelerator = "<Control><Alt>m".to_owned();
+                }
+            }
+        })
+        .expect("moved chord written");
+
+    let changed = shortcuts.heard.wait_changed(&second);
+    assert_eq!(triggers(&changed), pairs(&[("talk", "Ctrl+Alt+M")]));
+
+    compositor.chord(&["Control_L", "Alt_L", "m"]);
+    assert_eq!(
+        shortcuts.heard.wait_used(&second, "talk", 2),
+        ["Activated", "Deactivated"]
+    );
+}
+
+#[test]
+fn rebinding_existing_shortcut_updates_persisted_description() {
+    let shortcuts = Shortcuts::start();
+    let first = shortcuts.create(APP);
+    let (code, _) = shortcuts.bind(
+        &first,
+        &[("pause", "Pause", "CTRL+ALT+m")],
+        Some(&["Tab", "space"]),
+    );
+    assert_eq!(code, 0);
+    shortcuts.close(&first);
+
+    let second = shortcuts.create(APP);
+    let (code2, described) = shortcuts.bind(&second, &[("pause", "Pause / Unpause", "")], None);
+    assert_eq!(code2, 0);
+    assert_eq!(
+        described[0].1.get("description").and_then(get::<String>),
+        Some("Pause / Unpause".to_owned())
+    );
+    assert_eq!(shortcuts.portal.dialogs("Shortcuts"), 0);
+    shortcuts.close(&second);
+
+    let stored = shortcuts
+        .portal
+        .session
+        .config()
+        .get::<groups::Shortcuts>()
+        .apps;
+    assert_eq!(
+        stored
+            .iter()
+            .find(|entry| entry.app_id == APP && entry.id == "pause")
+            .map(|entry| entry.description.as_str()),
+        Some("Pause / Unpause"),
+        "persisted description in shortcuts.toml must update when app changes label"
+    );
+
+    let third = shortcuts.create(APP);
+    let reply = shortcuts.portal.call(
+        INTERFACE,
+        "ListShortcuts",
+        (object_path(&shortcuts.path("request")), object_path(&third)),
+    );
+    let (list_code, results) = response(&reply);
+    assert_eq!(list_code, 0);
+    let listed: Described = results.get("shortcuts").and_then(get).unwrap_or_default();
+    assert_eq!(
+        listed[0].1.get("description").and_then(get::<String>),
+        Some("Pause / Unpause".to_owned())
+    );
+}
+
+#[test]
+fn replacing_desktop_shortcut_with_app_shortcut_binds_after_compositor_reload() {
+    let shortcuts = Shortcuts::start();
+    let compositor = shortcuts.portal.session.compositor();
+    shortcuts
+        .portal
+        .session
+        .config()
+        .update(|kept: &mut groups::Shortcuts| {
+            kept.actions
+                .insert("pick-color".to_owned(), vec!["<Control><Alt>c".to_owned()]);
+        })
+        .expect("desktop shortcut configured");
+
+    let session = shortcuts.create(APP);
+    let (code, _) = shortcuts.bind(
+        &session,
+        &[("capture", "Capture", "")],
+        Some(&["Tab", "space"]),
+    );
+    assert_eq!(code, 0);
+
+    shortcuts
+        .portal
+        .session
+        .config()
+        .update(|kept: &mut groups::Shortcuts| {
+            kept.actions.insert("pick-color".to_owned(), Vec::new());
+            for entry in &mut kept.apps {
+                if entry.app_id == APP && entry.id == "capture" {
+                    entry.accelerator = "<Control><Alt>c".to_owned();
+                }
+            }
+        })
+        .expect("replaced desktop shortcut with app shortcut");
+
+    wait_until("app shortcut bound after desktop release", || {
+        shortcuts
+            .heard
+            .signals
+            .snapshot()
+            .iter()
+            .any(|(name, msg)| {
+                name == "ShortcutsChanged"
+                    && msg
+                        .body()
+                        .deserialize::<(OwnedObjectPath, Described)>()
+                        .is_ok_and(|(path, described)| {
+                            path.as_str() == session
+                                && triggers(&described) == pairs(&[("capture", "Ctrl+Alt+C")])
+                        })
+            })
+    });
+
+    compositor.chord(&["Control_L", "Alt_L", "c"]);
+    assert_eq!(
+        shortcuts.heard.wait_used(&session, "capture", 2),
+        ["Activated", "Deactivated"]
+    );
+}
