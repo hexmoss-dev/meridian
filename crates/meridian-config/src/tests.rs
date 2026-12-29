@@ -1247,7 +1247,7 @@ fn notifications_ignores_removed_dot_keys() {
 
 #[test]
 fn glass_apps_clarity_round_trips_enforces_range_and_ignores_legacy_refraction_keys() {
-    use crate::groups::{Glass, MinimizeEffect, Motion, Surfaces, Windows};
+    use crate::groups::{Glass, MinimizeEffect, Motion, MotionStyle, Surfaces, Windows};
 
     let (_root, store) = store();
     let defaults = store.get::<Glass>();
@@ -1263,6 +1263,23 @@ fn glass_apps_clarity_round_trips_enforces_range_and_ignores_legacy_refraction_k
     assert!(windows.cascade_windows);
     assert_eq!(store.get::<Motion>().minimize_effect, MinimizeEffect::Scale);
     assert_eq!(MinimizeEffect::default(), MinimizeEffect::Scale);
+    assert_eq!(store.get::<Motion>().style, MotionStyle::DepthPeel);
+    assert_eq!(MotionStyle::default(), MotionStyle::DepthPeel);
+    for (style, serialized) in [
+        (MotionStyle::MagneticFan, "style = \"magnetic-fan\""),
+        (MotionStyle::StackLift, "style = \"stack-lift\""),
+    ] {
+        store
+            .update::<Motion>(|motion| motion.style = style)
+            .expect("written");
+        let text = fs::read_to_string(store.file("motion")).expect("motion file");
+        assert!(text.contains(serialized), "{text}");
+        assert_eq!(store.get::<Motion>().style, style);
+    }
+    store
+        .update::<Motion>(|motion| motion.style = MotionStyle::DepthPeel)
+        .expect("reset");
+    assert_eq!(store.get::<Motion>().style, MotionStyle::DepthPeel);
     let surfaces = store.get::<Surfaces>();
     assert!(surfaces.tint);
     assert!((surfaces.tint_strength - 0.25).abs() < f64::EPSILON);

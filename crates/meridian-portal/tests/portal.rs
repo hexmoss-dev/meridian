@@ -350,6 +350,10 @@ mod settings {
             Some(false)
         );
         assert!(get::<f64>(&namespaces["org.hexmoss.meridian.motion"]["speed"]).is_some());
+        assert_eq!(
+            get::<String>(&namespaces["org.hexmoss.meridian.motion"]["style"]).as_deref(),
+            Some("depth-peel")
+        );
         let mut panel: Vec<&str> = namespaces["org.hexmoss.meridian.panel"]
             .keys()
             .map(String::as_str)

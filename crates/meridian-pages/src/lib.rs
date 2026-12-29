@@ -418,7 +418,7 @@ pub const PAGES: &[Page] = &[
         name: "appearance",
         title: tr_noop!("appearance"),
         icon: "preferences-desktop-appearance-symbolic",
-        keywords: "dark light style accent colour color wallpaper background glass translucent titlebar buttons animations corners rounded radius shadows flat density compact comfortable submenus",
+        keywords: "dark light style accent colour color wallpaper background glass translucent titlebar buttons animations overview corners rounded radius shadows flat density compact comfortable submenus",
         subpages: &[
             subpage(
                 "glass",
@@ -443,7 +443,7 @@ pub const PAGES: &[Page] = &[
             subpage(
                 "animations",
                 tr_noop!("animations"),
-                "animations motion speed minimize scale magic lamp",
+                "animations motion speed style overview minimize scale magic lamp",
             ),
         ],
         rows: &[
@@ -491,6 +491,7 @@ pub const PAGES: &[Page] = &[
             ),
             subrow(tr_noop!("animations"), "animations", "motion"),
             subrow(tr_noop!("minimize-effect"), "animations", "minimize-effect"),
+            subrow(tr_noop!("motion-style"), "animations", "motion-style"),
         ],
     },
     Page {

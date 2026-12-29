@@ -32,7 +32,10 @@ fn the_portal_s_scheme_accent_and_rendering_are_chosen() {
         ("density", "comfortable".into()),
         ("submenus", "inline".into()),
     ]);
-    let motion = values(vec![("speed", 2.0.into())]);
+    let motion = values(vec![
+        ("speed", 2.0.into()),
+        ("style", "magnetic-fan".into()),
+    ]);
     let surfaces = values(vec![("tint", true.into()), ("tint-strength", 0.0.into())]);
     let reply = HashMap::from([
         ("org.freedesktop.appearance".to_owned(), appearance),
@@ -47,6 +50,7 @@ fn the_portal_s_scheme_accent_and_rendering_are_chosen() {
     assert!((chosen.corner_scale - 1.5).abs() < f32::EPSILON);
     assert!(chosen.simple_corners);
     assert_eq!(chosen.density, crate::Density::Comfortable);
+    assert_eq!(chosen.motion_style, crate::MotionStyle::MagneticFan);
     assert!(chosen.inline_submenus);
     assert!((chosen.surface_tint - 0.02).abs() < 1e-6);
     assert_eq!(session.text(), ("Inter 11".to_owned(), 1.25));
@@ -58,6 +62,7 @@ fn the_portal_s_scheme_accent_and_rendering_are_chosen() {
             animations: true,
             speed: 2.0,
             reduced_motion: true,
+            motion_style: crate::MotionStyle::MagneticFan,
         }
     );
     assert!(session.clock_24h());
@@ -118,13 +123,21 @@ fn the_appearance_s_style_and_accent_are_chosen() {
         Accent, Appearance, Corners, Density as ConfigDensity, Glass, Style, Submenus, Surfaces,
         WallpaperAccent,
     };
-    let (wallpaper, glass, surfaces) = (
+    let (wallpaper, glass, surfaces, motion) = (
         WallpaperAccent::default(),
         Glass::default(),
         Surfaces::default(),
+        meridian_config::groups::Motion::default(),
     );
     assert_eq!(
-        choices(&Appearance::default(), &wallpaper, &glass, &surfaces).scheme,
+        choices(
+            &Appearance::default(),
+            &wallpaper,
+            &glass,
+            &surfaces,
+            &motion
+        )
+        .scheme,
         Scheme::Light
     );
     let appearance = Appearance {
@@ -138,13 +151,18 @@ fn the_appearance_s_style_and_accent_are_chosen() {
         colored_window_buttons: false,
         ..Appearance::default()
     };
-    let chosen = choices(&appearance, &wallpaper, &glass, &surfaces);
+    let fan_motion = meridian_config::groups::Motion {
+        style: meridian_config::groups::MotionStyle::MagneticFan,
+        ..motion
+    };
+    let chosen = choices(&appearance, &wallpaper, &glass, &surfaces, &fan_motion);
     assert_eq!((chosen.scheme, chosen.accent), (Scheme::Dark, 0x2f6fed));
     assert!(chosen.shell_dark);
     assert!(chosen.corner_scale.abs() < f32::EPSILON && chosen.simple_corners);
     assert_eq!(chosen.density, crate::Density::Compact);
     assert!(chosen.inline_submenus);
     assert!(!chosen.colored_window_buttons);
+    assert_eq!(chosen.motion_style, crate::MotionStyle::MagneticFan);
     assert!(chosen.glass);
     assert!(chosen.glass_apps);
     assert!(!chosen.glass_apps_active_only);
@@ -153,14 +171,20 @@ fn the_appearance_s_style_and_accent_are_chosen() {
     assert!((chosen.surface_tint - meridian_accent::surface_tint(0.25)).abs() < 1e-6);
     assert!(!chosen.shadows);
     assert_eq!(
-        choices(&Appearance::default(), &wallpaper, &glass, &surfaces),
+        choices(
+            &Appearance::default(),
+            &wallpaper,
+            &glass,
+            &surfaces,
+            &motion
+        ),
         crate::Choices::default()
     );
 }
 
 #[test]
 fn surfaces_are_tinted_whether_or_not_there_is_glass() {
-    use meridian_config::groups::{Appearance, Glass, Surfaces, WallpaperAccent};
+    use meridian_config::groups::{Appearance, Glass, Motion, Surfaces, WallpaperAccent};
     let tinted = Surfaces {
         tint: true,
         tint_strength: 1.0,
@@ -177,6 +201,7 @@ fn surfaces_are_tinted_whether_or_not_there_is_glass() {
             &WallpaperAccent::default(),
             &glass,
             &tinted,
+            &Motion::default(),
         );
         assert!((chosen.surface_tint - 0.08).abs() < 1e-6);
         assert!(chosen.glass_tint.abs() < f32::EPSILON);
@@ -194,6 +219,7 @@ fn surfaces_are_tinted_whether_or_not_there_is_glass() {
         &WallpaperAccent::default(),
         &glass,
         &untinted_surfaces,
+        &Motion::default(),
     );
     assert!(chosen.surface_tint.abs() < f32::EPSILON && chosen.glass_tint > 0.0);
 }
@@ -292,6 +318,7 @@ fn session_text_and_rendering_cache_while_following_and_invalidate_on_change() {
     config
         .update::<Motion>(|motion| {
             motion.speed = 2.0;
+            motion.style = meridian_config::groups::MotionStyle::StackLift;
             motion.reduced_motion = true;
         })
         .expect("update motion");
@@ -301,6 +328,11 @@ fn session_text_and_rendering_cache_while_following_and_invalidate_on_change() {
     let rendering = session.rendering();
     assert!((rendering.speed - 2.0).abs() < f64::EPSILON);
     assert!(rendering.reduced_motion);
+    assert_eq!(rendering.motion_style, crate::MotionStyle::StackLift);
+    assert_eq!(
+        session.choices().motion_style,
+        crate::MotionStyle::StackLift
+    );
     assert!(cached.borrow().rendering.is_some());
 
     let before = notified.get();

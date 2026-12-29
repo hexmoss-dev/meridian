@@ -320,6 +320,18 @@ impl Appearance {
                 ],
             )
             .enabled(motion.animations),
+            config::choices::<groups::Motion, _>(
+                |motion| &mut motion.style,
+                "motion-style",
+                tr!("motion-style"),
+                "",
+                vec![
+                    (groups::MotionStyle::DepthPeel, tr!("depth-peel")),
+                    (groups::MotionStyle::MagneticFan, tr!("magnetic-fan")),
+                    (groups::MotionStyle::StackLift, tr!("stack-lift")),
+                ],
+            )
+            .enabled(motion.animations),
         ];
         section(tr!("animations")).rows(rows).key("motion").into()
     }

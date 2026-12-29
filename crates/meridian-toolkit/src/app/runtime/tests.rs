@@ -237,6 +237,7 @@ fn motion_pace_reflects_animations_reduced_motion_and_speed() {
         animations: true,
         speed: 1.5,
         reduced_motion: false,
+        motion_style: Default::default(),
     };
     let normal = super::motion_pace(&base);
     assert!((normal.speed - 1.5).abs() < f64::EPSILON);

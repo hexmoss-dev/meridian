@@ -32,6 +32,7 @@ pub use glass::{
     GLASS_LIGHT_INK_THRESHOLD, Glass, Inset, LIGHT_GLASS_INK, Lens, PolarityChange, SWITCH_SETTLE,
     Tier, glass_polarity,
 };
+pub use meridian_motion::MotionStyle;
 #[cfg(feature = "settings")]
 pub use settings::{Rendering, Session, choices};
 use shadows::shadow;
@@ -174,6 +175,8 @@ pub struct Choices {
     /// Whether window titlebar buttons use red, yellow, and green fills
     /// (`true`) or neutral circles (`false`).
     pub colored_window_buttons: bool,
+    /// Desktop-wide spring and spatial choreography preset.
+    pub motion_style: MotionStyle,
 }
 
 impl Choices {
@@ -228,6 +231,7 @@ impl Default for Choices {
             density: Density::Default,
             inline_submenus: false,
             colored_window_buttons: true,
+            motion_style: MotionStyle::DepthPeel,
         }
     }
 }
@@ -459,6 +463,8 @@ pub struct Style {
     pub colored_window_buttons: bool,
     /// Whether app glass renders only on the focused window.
     pub glass_apps_active_only: bool,
+    /// Desktop-wide spring and spatial choreography preset.
+    pub motion_style: MotionStyle,
     accent_rgb: u32,
     glass_apps: bool,
     glass_dark_ink: Option<bool>,
@@ -644,6 +650,7 @@ impl Style {
             inline_submenus: choices.inline_submenus,
             colored_window_buttons: choices.colored_window_buttons,
             glass_apps_active_only: choices.glass_apps_active_only,
+            motion_style: choices.motion_style,
         }
     }
 
