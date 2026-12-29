@@ -276,17 +276,20 @@ fn spiral_desktop_installed(session: &Session) {
 }
 
 #[test]
-fn desktop_icons_toggled_and_hidden_in_the_overview() {
+fn desktop_icons_toggled_without_overview_option() {
     let settings = Settings::prepared(
         Session::builder().size(1600, 1500),
         spiral_desktop_installed,
     )
     .tall(1430);
     settings.open(Page::Behaviour);
-    settings.click_on(Role::ToggleButton, "Icons in the Overview");
-    wait_until("overview-shows-desktop-icons off", || {
-        !windows(&settings).overview_shows_desktop_icons
-    });
+    let _ = settings.view(&[], Role::ToggleButton, "Icons on the Desktop");
+    let views = settings.access().views(APPLICATION);
+    assert!(
+        !views
+            .iter()
+            .any(|view| view.name == "Icons in the Overview")
+    );
     settings.click_on(Role::ToggleButton, "Icons on the Desktop");
     wait_until("desktop icons autostart hidden", || {
         std::fs::read_to_string(
