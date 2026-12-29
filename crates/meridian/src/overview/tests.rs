@@ -46,23 +46,13 @@ fn reopening_mid_close_preserves_closing_velocity_and_fast_flicks_do_not_oversho
 #[test]
 fn backdrop_and_highlight_follow_dark_and_light_theme() {
     let bits = |rgba: [f32; 4]| rgba.map(f32::to_bits);
-    assert_eq!(bits(backdrop_color(true, true)), bits(DIM_COLOR));
-    assert_eq!(
-        bits(backdrop_color(true, false)),
-        bits(crate::settings::BACKDROP)
-    );
-    assert_eq!(bits(backdrop_color(false, true)), bits(LIGHT_DIM_COLOR));
-    assert_eq!(bits(backdrop_color(false, false)), bits(LIGHT_BACKDROP));
+    assert_eq!(bits(backdrop_color(true)), bits(DIM_COLOR));
+    assert_eq!(bits(backdrop_color(false)), bits(LIGHT_DIM_COLOR));
 
     // Light frosted scrim stays translucent and bright (premultiplied rgb <= alpha).
-    let light_scrim = backdrop_color(false, true);
+    let light_scrim = backdrop_color(false);
     assert!(light_scrim[3] > 0.25 && light_scrim[3] < 0.5);
     assert!(light_scrim[0] > 0.25 && light_scrim[2] <= light_scrim[3]);
-
-    // Light opaque backdrop is bright and fully opaque.
-    let light_opaque = backdrop_color(false, false);
-    assert!((light_opaque[3] - 1.0).abs() < 1e-6);
-    assert!(light_opaque[0] > 0.85 && light_opaque[1] > 0.85 && light_opaque[2] > 0.85);
 
     assert_eq!(bits(highlight_color(true)), bits(HIGHLIGHT_COLOR));
     assert_eq!(bits(highlight_color(false)), bits(LIGHT_HIGHLIGHT_COLOR));
@@ -103,7 +93,7 @@ fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
     };
 
     assert_eq!(
-        bits(backdrop_color(light.shell_is_dark(), true)),
+        bits(backdrop_color(light.shell_is_dark())),
         bits(LIGHT_DIM_COLOR)
     );
     assert_eq!(
@@ -114,16 +104,8 @@ fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
     assert_eq!(
         bits(backdrop_color(
             light_shell_dark.desktop.look.shell_is_dark(),
-            true
         )),
         bits(DIM_COLOR)
-    );
-    assert_eq!(
-        bits(backdrop_color(
-            light_shell_dark.desktop.look.shell_is_dark(),
-            false
-        )),
-        bits(crate::settings::BACKDROP)
     );
     assert_eq!(
         bits(highlight_color(
@@ -135,7 +117,6 @@ fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
     assert_eq!(
         bits(backdrop_color(
             light_shell_dark_glass.desktop.look.shell_is_dark(),
-            true
         )),
         bits(DIM_COLOR)
     );
@@ -146,10 +127,7 @@ fn overview_colors_stay_dark_when_shell_dark_is_enabled_in_light_mode() {
         bits(HIGHLIGHT_COLOR)
     );
 
-    assert_eq!(
-        bits(backdrop_color(dark.shell_is_dark(), true)),
-        bits(DIM_COLOR)
-    );
+    assert_eq!(bits(backdrop_color(dark.shell_is_dark())), bits(DIM_COLOR));
     assert_eq!(
         bits(highlight_color(dark.shell_is_dark())),
         bits(HIGHLIGHT_COLOR)
@@ -201,14 +179,6 @@ fn glass_close_button_lifts_on_hover_and_highlight_tokens_adapt_to_scheme() {
     assert_ne!(
         glass_highlight_fill(true).map(f32::to_bits),
         glass_highlight_fill(false).map(f32::to_bits)
-    );
-}
-
-#[test]
-fn light_backdrop_is_pure_neutral_without_blue_cast() {
-    assert_eq!(
-        LIGHT_BACKDROP.map(f32::to_bits),
-        [0.933_f32, 0.933, 0.933, 1.0].map(f32::to_bits)
     );
 }
 
@@ -293,12 +263,17 @@ fn workspace_stamp_changes_on_wallpaper_and_look_updates() {
 }
 
 fn blank_overview() -> Overview {
+    let now = Instant::now();
     Overview {
         active: true,
+        effect: crate::settings::MotionStyle::DepthPeel,
+        direction: Direction::Enter,
+        hero: None,
         places: Vec::new(),
         selected: None,
         pressed: None,
         shown: Animated::at(1.0),
+        veil: Channel::at(1.0, now),
         title: None,
         title_window: None,
         title_pill: Id::new(),
@@ -318,6 +293,7 @@ fn blank_overview() -> Overview {
         thrown: None,
         views: Vec::new(),
         strip: Vec::new(),
+        strip_channels: Vec::new(),
         flights: Vec::new(),
         landing: None,
         under_pointer: None,
@@ -440,6 +416,7 @@ fn drop_target_rejects_stream_workspaces_and_stream_card_drags() {
             1,
             ordinary,
             card,
+            card,
         )],
         strip: vec![
             thumbnail(
@@ -464,4 +441,282 @@ fn drop_target_rejects_stream_workspaces_and_stream_card_drags() {
 
     overview.pressed.as_mut().unwrap().card = Some(stream);
     assert_eq!(overview.drop_target(Point::from((400.0, 50.0)), now), None);
+}
+
+fn test_output_1920() -> Output {
+    use crate::outputs::{Mode, PhysicalProperties, Subpixel};
+
+    let output = Output::new(
+        "DP-1".to_owned(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: String::new(),
+            model: String::new(),
+            serial_number: String::new(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (1920, 1080).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(1.0),
+        None,
+    );
+    output
+}
+
+fn staged_overview(effect: MotionStyle, now: Instant) -> (Overview, [Pose; 3]) {
+    let output = test_output_1920();
+    let mut workspaces = crate::workspaces::Workspaces::default();
+    let ws1 = workspaces.rows()[0].ids()[0];
+    let ws2 = workspaces.add_stream("").unwrap();
+    let stage = Rectangle::new((0.0, 32.0).into(), (1920.0, 1048.0).into());
+    let desktop_frames = [
+        Rectangle::new((160.0, 140.0).into(), (900.0, 620.0).into()),
+        Rectangle::new((760.0, 180.0).into(), (920.0, 640.0).into()),
+        Rectangle::new((420.0, 220.0).into(), (960.0, 660.0).into()),
+    ];
+    let spread_frames = [
+        Rectangle::new((120, 240).into(), (500, 340).into()),
+        Rectangle::new((1300, 240).into(), (500, 340).into()),
+        Rectangle::new((700, 220).into(), (520, 360).into()),
+    ];
+    let desktop_poses = desktop_frames.map(placed_pose);
+    let places = (0..3)
+        .map(|i| {
+            let spread = spread_frames[i];
+            let frame_f = spread.to_f64();
+            let resting = placed_pose(frame_f);
+            Place {
+                id: WindowId((i + 1) as u32),
+                frame: spread,
+                laid_from: desktop_frames[i].size.to_i32_round(),
+                group: 0..3,
+                row: 0,
+                workspace: ws1,
+                view: 0,
+                motion: Motion::new(Kind::Spread, resting, Some(resting), now, f64::INFINITY),
+                z_norm: i as f64 / 2.0,
+                is_hero: i == 2,
+                timing_center: Point::from((
+                    frame_f.loc.x + frame_f.size.w * 0.5,
+                    frame_f.loc.y + frame_f.size.h * 0.5,
+                )),
+                enter: Channel::at(0.0, now),
+                lift: Channel::at(0.0, now),
+            }
+        })
+        .collect();
+    let strip = vec![
+        thumbnail(
+            output.clone(),
+            ws1,
+            Rectangle::new((820.0, 46.0).into(), (128.0, 72.0).into()),
+        ),
+        thumbnail(
+            output.clone(),
+            ws2,
+            Rectangle::new((972.0, 46.0).into(), (128.0, 72.0).into()),
+        ),
+    ];
+    let overview = Overview {
+        effect,
+        hero: Some(WindowId(3)),
+        selected: Some(WindowId(3)),
+        places,
+        views: vec![View::new(output, vec![ws1, ws2], 2, ws1, stage, stage)],
+        strip,
+        strip_channels: vec![Channel::at(0.0, now), Channel::at(0.0, now)],
+        shown: Animated::at(0.0),
+        veil: Channel::at(0.0, now),
+        ..blank_overview()
+    };
+    (overview, desktop_poses)
+}
+
+#[test]
+fn overview_scrub_tracks_all_three_effects_and_hands_off_continuously() {
+    let now = Instant::now();
+    for effect in [
+        MotionStyle::DepthPeel,
+        MotionStyle::StackLift,
+        MotionStyle::MagneticFan,
+    ] {
+        let (mut overview, desktop) = staged_overview(effect, now);
+        overview.held = Some(0.0);
+        assert!((overview.backdrop_pose(now).wallpaper_scale - 1.0).abs() < 1e-6);
+        for (i, &here) in desktop.iter().enumerate() {
+            let pose = overview.pose(WindowId((i + 1) as u32), now, here).unwrap();
+            assert_eq!(
+                pose.rotation, 0.0,
+                "{effect:?} resting desktop must be upright"
+            );
+            assert!((pose.frame.loc.x - here.frame.loc.x).abs() < 1e-6);
+        }
+
+        overview.held = Some(0.2);
+        let mid_backdrop = overview.backdrop_pose(now);
+        assert!(mid_backdrop.wallpaper_scale > 1.005 && mid_backdrop.wallpaper_scale < 1.03);
+        let early_strip = overview.strip_thumbnail_pose(0, now);
+        assert!(
+            early_strip.offset_y < 0.0,
+            "{effect:?} strip must animate down from top during early scrub"
+        );
+        let mid_poses: Vec<_> = (0..3)
+            .map(|i| {
+                overview
+                    .pose(WindowId((i + 1) as u32), now, desktop[i])
+                    .unwrap()
+            })
+            .collect();
+        if effect == MotionStyle::StackLift {
+            assert!(
+                (0..3).any(|i| {
+                    mid_poses[i].frame.size.w > desktop[i].frame.size.w
+                        && mid_poses[i].frame.loc.y < desktop[i].frame.loc.y
+                }),
+                "StackLift Beat 1 must elevate and scale windows during early detach scrub"
+            );
+        }
+        if effect == MotionStyle::MagneticFan {
+            assert!(
+                mid_poses[0].rotation.abs() > 0.005 && mid_poses[1].rotation.abs() > 0.005,
+                "MagneticFan must tilt surrounding windows mid-scrub: left={}, right={}",
+                mid_poses[0].rotation,
+                mid_poses[1].rotation
+            );
+            assert!(
+                mid_poses[0].rotation * mid_poses[1].rotation < 0.0,
+                "opposite sides must tilt in opposite directions"
+            );
+        } else {
+            assert!(mid_poses.iter().all(|pose| pose.rotation == 0.0));
+        }
+
+        // Release to open must hand off continuously with zero position jump at `now`.
+        let scrubbed = overview.held.take();
+        overview.shown = Animated::landing(0.2, 2.0, 1.0, Spring::SMOOTH, now);
+        overview.launch_release_open_channels(scrubbed, 2.0, 1.0, now);
+        for i in 0..3 {
+            let after = overview
+                .pose(WindowId((i + 1) as u32), now, desktop[i])
+                .unwrap();
+            assert!(
+                (after.frame.loc.x - mid_poses[i].frame.loc.x).abs() < 1e-4
+                    && (after.frame.loc.y - mid_poses[i].frame.loc.y).abs() < 1e-4,
+                "{effect:?} window {i} jumped on scrub release"
+            );
+        }
+
+        // Settled at u = 1.0 must be upright and reach full 1.03 wallpaper breath.
+        overview.held = Some(1.0);
+        assert!((overview.backdrop_pose(now).wallpaper_scale - 1.03).abs() < 1e-6);
+        for (i, &here) in desktop.iter().enumerate() {
+            let end = overview.pose(WindowId((i + 1) as u32), now, here).unwrap();
+            assert_eq!(
+                end.rotation, 0.0,
+                "{effect:?} resting overview must be upright"
+            );
+        }
+    }
+}
+
+#[test]
+fn animations_disabled_snaps_all_motion_styles_immediately() {
+    let now = Instant::now();
+    for effect in [
+        MotionStyle::DepthPeel,
+        MotionStyle::StackLift,
+        MotionStyle::MagneticFan,
+    ] {
+        let (mut overview, desktop) = staged_overview(effect, now);
+        let speed = f64::INFINITY;
+        overview.shown = Animated::landing(0.0, 0.0, 1.0, Spring::SMOOTH.at_speed(speed), now);
+        overview.veil = Channel::landing(0.0, 0.0, 1.0, veil_timing(effect), speed, now);
+        overview.launch_enter_channels(&[], &[], (0.0, 0.0), speed, now);
+        assert!(
+            overview.open_still(now),
+            "{effect:?} must snap open immediately"
+        );
+        assert!(!overview.animating(now));
+        assert!((overview.backdrop_pose(now).wallpaper_scale - 1.03).abs() < 1e-6);
+        for (i, &here) in desktop.iter().enumerate() {
+            let pose = overview.pose(WindowId((i + 1) as u32), now, here).unwrap();
+            assert_eq!(pose.rotation, 0.0);
+        }
+
+        overview.active = false;
+        overview.shown = overview
+            .shown
+            .toward(0.0, Spring::SMOOTH.at_speed(speed), now);
+        overview.launch_exit_channels(&[WindowId(3)], None, None, speed, now);
+        assert!(
+            overview.over(now),
+            "{effect:?} must snap closed immediately"
+        );
+        assert!((overview.backdrop_pose(now).wallpaper_scale - 1.0).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn window_layer_rank_elevates_stack_lift_hero_ahead_on_exit() {
+    let now = Instant::now();
+    let (mut overview, _) = staged_overview(MotionStyle::StackLift, now);
+    overview.active = false;
+    overview.hero = Some(WindowId(2));
+    overview.selected = None;
+    assert_eq!(overview.window_layer_rank(WindowId(2), now), 1);
+    assert_eq!(overview.window_layer_rank(WindowId(1), now), 3);
+
+    overview.active = true;
+    overview.selected = Some(WindowId(3));
+    assert_eq!(overview.window_layer_rank(WindowId(3), now), 2);
+
+    // During scrub-down exit, stale selected focus-ring window must not outrank hero.
+    overview.direction = effect::Direction::Exit;
+    overview.hero = Some(WindowId(2));
+    overview.selected = Some(WindowId(3));
+    assert_eq!(overview.window_layer_rank(WindowId(2), now), 1);
+    assert_eq!(overview.window_layer_rank(WindowId(3), now), 3);
+}
+
+#[test]
+fn reduced_motion_with_magnetic_fan_eliminates_stagger_and_oscillation() {
+    let now = Instant::now();
+    let (mut overview, desktop) = staged_overview(MotionStyle::MagneticFan, now);
+    overview.reduced = true;
+    overview.veil = Channel::landing(0.0, 0.0, 1.0, effect::reduced_timing(), 1.0, now);
+    overview.launch_enter_channels(&[], &[], (0.0, 0.0), 1.0, now);
+
+    // Zero stagger: all windows share identical enter progress at every sample.
+    let sample = now + Duration::from_millis(50);
+    let first = overview.places[0].enter.value(sample);
+    assert!(first > 0.1 && first < 0.95, "mid-fade progress: {first}");
+    for place in &overview.places {
+        assert!(
+            (place.enter.value(sample) - first).abs() < 1e-9,
+            "reduced motion must not stagger windows: {:?} vs {first}",
+            place.enter.value(sample)
+        );
+    }
+
+    // Zero oscillation / overshoot, rotation, or lift across the full timeline.
+    for msec in (0..=1200).step_by(20) {
+        let t = now + Duration::from_millis(msec);
+        for (i, place) in overview.places.iter().enumerate() {
+            let v = place.enter.value(t);
+            assert!(
+                (-1e-6..=1.0 + 1e-6).contains(&v),
+                "reduced motion overshot at {msec}ms: {v}"
+            );
+            let pose = overview
+                .pose(WindowId((i + 1) as u32), t, desktop[i])
+                .expect("pose");
+            assert_eq!(pose.rotation, 0.0);
+        }
+    }
+    assert!(overview.open_still(now + Duration::from_millis(1200)));
 }

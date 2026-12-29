@@ -290,7 +290,10 @@ fn uniform_element_fill(
     area: Rectangle<i32, Physical>,
     needed: Rectangle<i32, Physical>,
 ) -> Option<[f32; 4]> {
-    if !area.contains_rect(needed) || element.hole.is_some_and(|hole| hole.overlaps(needed)) {
+    if element.rotation.is_some()
+        || !area.contains_rect(needed)
+        || element.hole.is_some_and(|hole| hole.overlaps(needed))
+    {
         return None;
     }
     if let Draw::Solid(color) = &element.draw {
@@ -557,6 +560,34 @@ fn cluster_update_within(
     .unwrap_or(cluster_needed)
 }
 
+pub(super) fn prepare_intra_below(
+    below: &[OutputElement],
+    intra_window: bool,
+    surface_alpha: f32,
+) -> Cow<'_, [OutputElement]> {
+    if !intra_window {
+        return Cow::Borrowed(below);
+    }
+    let unfade = surface_alpha > 1e-4 && surface_alpha < 1.0 - 1e-4;
+    let unrotate = below.iter().any(|element| element.rotation.is_some());
+    if !unfade && !unrotate {
+        return Cow::Borrowed(below);
+    }
+    Cow::Owned(
+        below
+            .iter()
+            .cloned()
+            .map(|mut element| {
+                element.rotation = None;
+                if unfade {
+                    element.alpha = (element.alpha / surface_alpha).clamp(0.0, 1.0);
+                }
+                element
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn prepare_cluster_backdrop(
     renderer: &mut Renderer,
     panes: &mut Panes,
@@ -571,8 +602,9 @@ pub(super) fn prepare_cluster_backdrop(
 ) -> bool {
     let tracked_within = intra_window.then_some(cluster.within).flatten();
     let solid_clear = if intra_window { [0.0; 4] } else { clear };
+    let captured_below = prepare_intra_below(below, intra_window, cluster.surface_alpha);
     if fourcc == DrmFourcc::Abgr8888
-        && let Some(solid_color) = uniform_solid_below(below, cluster_needed, solid_clear)
+        && let Some(solid_color) = uniform_solid_below(&captured_below, cluster_needed, solid_clear)
     {
         let stamp = intra_window.then_some(cluster.content_stamp).flatten();
         return log_glass_err(
@@ -595,7 +627,7 @@ pub(super) fn prepare_cluster_backdrop(
             tracked_within,
         },
         (fourcc, now),
-        below,
+        &captured_below,
     ) {
         return true;
     }
@@ -628,21 +660,28 @@ pub(super) fn prepare_cluster_backdrop(
     } else {
         clear
     };
-    let update_within =
-        cluster_update_within(cluster_needed, whole, glazed.backdrop.area, intra_window);
+    let update_within = if !glazed.backdrop.is_drawn()
+        && !intra_window
+        && !oversized
+        && (cluster.stretched || cluster.has_room)
+    {
+        glazed.backdrop.area
+    } else {
+        cluster_update_within(cluster_needed, whole, glazed.backdrop.area, intra_window)
+    };
     let ok = log_glass_err(
         glazed
             .backdrop
-            .update(renderer, below, update_within, update_clear)
+            .update(renderer, &captured_below, update_within, update_clear)
             .map(|_| ()),
         "cannot blur what is behind glass",
     );
     if ok {
         let under_bounds = cluster.sample_bounds.unwrap_or(cluster_needed);
         glazed.last_stamp = intra_window.then_some(cluster.content_stamp).flatten();
-        glazed.last_below_len = below.len();
+        glazed.last_below_len = captured_below.len();
         glazed.last_under_glass = intra_window
-            .then(|| under_glass_stamp(below, under_bounds))
+            .then(|| under_glass_stamp(&captured_below, under_bounds))
             .flatten();
     }
     ok

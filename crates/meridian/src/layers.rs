@@ -16,7 +16,7 @@ use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::Ancho
 use wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::{
-    animation::{Kind, Pose},
+    animation::{Kind, MotionStyle, Pose, scale_rect_around_center},
     compositor::{SurfaceAttributes, TraversalAction, with_states, with_surface_tree_downward},
     content_type::window_content,
     geometry::{Logical, Point, Rectangle, Size},
@@ -421,8 +421,33 @@ impl State {
         else {
             return;
         };
+        let animations = self.shell.desktop.animations;
         let from = snapshot.pose();
-        let to = Pose { alpha: 0.0, ..from };
+        let to = if animations.reduced {
+            Pose { alpha: 0.0, ..from }
+        } else {
+            match animations.effective_style() {
+                MotionStyle::DepthPeel => Pose {
+                    frame: scale_rect_around_center(from.frame, 0.96),
+                    alpha: 0.0,
+                    ..from
+                },
+                MotionStyle::MagneticFan => Pose {
+                    frame: scale_rect_around_center(from.frame, 0.94),
+                    alpha: 0.0,
+                    ..from
+                },
+                MotionStyle::StackLift => {
+                    let mut frame = scale_rect_around_center(from.frame, 0.96);
+                    frame.loc.y += 4.0;
+                    Pose {
+                        frame,
+                        alpha: 0.0,
+                        ..from
+                    }
+                }
+            }
+        };
         let glass = pictured_glass(popup.wl_surface()).map(|glass| {
             let drawn = scene::bbox(popup.wl_surface(), origin);
             (glass, origin - drawn.loc)

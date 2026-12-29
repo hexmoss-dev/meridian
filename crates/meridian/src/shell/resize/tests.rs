@@ -16,6 +16,7 @@ fn subsurface_extended_floating_window_does_not_trigger_self_resize_snapshot() {
             .is_some_and(|window| window.mapped && window.geometry().size == Size::from((640, 480)))
     });
     state.frame();
+    state.shell.windows[0].motion = None;
 
     let (id, root) = {
         let window = &state.shell.windows[0];
@@ -66,6 +67,7 @@ fn true_floating_collapse_and_expand_still_animate_self_resize() {
             .is_some_and(|window| window.mapped && window.geometry().size == Size::from((400, 300)))
     });
     state.frame();
+    state.shell.windows[0].motion = None;
 
     let id = state.shell.windows[0].id;
     client.send(WindowCmd::CommitRoot(700, 300));

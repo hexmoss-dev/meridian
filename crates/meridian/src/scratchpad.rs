@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use crate::{
-    animation::Spring,
+    animation::{Kind, Pose, Spring},
     geometry::{Logical, Point},
     layers::usable_area,
     outputs::{Output, carried},
@@ -13,7 +13,7 @@ use crate::{
     shell::output_area,
     state::State,
     window::{Window, WindowId, center},
-    workspaces::{Row, SCRATCHPAD},
+    workspaces::{Going, Row, SCRATCHPAD, apply_scratchpad_pose},
 };
 
 /// What the scratchpad keeps besides its windows.
@@ -31,6 +31,26 @@ impl Scratchpad {
 }
 
 impl State {
+    fn scratchpad_going(&self, now: Instant) -> Option<Going> {
+        let animations = self.shell.desktop.animations;
+        if !animations.enabled {
+            return None;
+        }
+        let style = animations.effective_style();
+        let spring = if animations.reduced {
+            animations.spring_calm(Spring::SWIFT)
+        } else {
+            Spring::SWIFT.for_style(style).at_speed(animations.pace())
+        };
+        Some(Going {
+            spring,
+            style,
+            speed: animations.pace(),
+            reduced: animations.reduced,
+            now,
+        })
+    }
+
     pub(crate) fn toggle_scratchpad(&mut self) {
         let empty = !self
             .shell
@@ -47,7 +67,10 @@ impl State {
     pub(crate) fn show_scratchpad(&mut self, output: &Output) {
         self.close_overview(None);
         self.shell.scratchpad.before = self.focused();
-        self.shell.workspaces.call_scratchpad_up(output.name());
+        let going = self.scratchpad_going(Instant::now());
+        self.shell
+            .workspaces
+            .call_scratchpad_up(output.name(), going);
         let area = usable_area(output);
         let held: Vec<WindowId> = self
             .shell
@@ -56,6 +79,9 @@ impl State {
             .filter(|window| window.workspace == SCRATCHPAD && window.mapped)
             .map(|window| window.id)
             .collect();
+        self.shell
+            .closing
+            .retain(|closing| !closing.window.is_some_and(|win| held.contains(&win)));
         for &id in &held {
             let from = self
                 .shell
@@ -84,10 +110,8 @@ impl State {
         let Some(output) = self.shell.workspaces.scratchpad().map(str::to_owned) else {
             return;
         };
-        let spring = self.shell.desktop.animations.spring(Spring::SWIFT);
-        self.shell
-            .workspaces
-            .send_scratchpad_away(spring, Instant::now());
+        let going = self.scratchpad_going(Instant::now());
+        self.shell.workspaces.send_scratchpad_away(going);
         let before = self.shell.scratchpad.before.take();
         if give_back {
             let back = before
@@ -121,6 +145,39 @@ impl State {
             .is_some_and(|output| self.shell.scratchpad_over(&output))
     }
 
+    fn capture_leaving_scratchpad_poses(
+        &self,
+        family: &[WindowId],
+        now: Instant,
+    ) -> Vec<(WindowId, Pose)> {
+        let scratchpad_pose = self.shell.workspaces.scratchpad_pose(now);
+        family
+            .iter()
+            .filter_map(|&member| {
+                let window = self.shell.window(member).filter(|w| w.drawn())?;
+                let mut pose = window.pose(now);
+                pose.alpha *= self.shell.workspaces.window_opacity(window, now);
+                if let Some(sp) = scratchpad_pose {
+                    apply_scratchpad_pose(&mut pose, sp);
+                }
+                Some((member, pose))
+            })
+            .collect()
+    }
+
+    fn tuck_family_into_hidden_scratchpad(&mut self, family: &[WindowId], now: Instant) {
+        let style = self.shell.desktop.animations.effective_style();
+        for &member in family {
+            self.play_exit_snapshot(
+                member,
+                family,
+                Kind::ScratchpadHide,
+                |from| from.scratchpad_hidden(style),
+                now,
+            );
+        }
+    }
+
     pub(crate) fn move_to_scratchpad(&mut self) {
         let Some(focused) = self.focused() else {
             return;
@@ -142,7 +199,17 @@ impl State {
         } else {
             SCRATCHPAD
         };
+        let now = Instant::now();
         let family = self.family(id);
+        let hiding = !leaving && self.shell.workspaces.scratchpad().is_none();
+        let leaving_poses = if leaving {
+            self.capture_leaving_scratchpad_poses(&family, now)
+        } else {
+            Vec::new()
+        };
+        if hiding {
+            self.tuck_family_into_hidden_scratchpad(&family, now);
+        }
         if !leaving {
             for &member in &family {
                 if self.shell.window(member).is_some_and(Window::fitted) {
@@ -150,9 +217,29 @@ impl State {
                 }
             }
         }
-        for member in family {
+        if leaving {
+            self.shell
+                .closing
+                .retain(|closing| !closing.window.is_some_and(|win| family.contains(&win)));
+        }
+        for &member in &family {
             if let Some(window) = self.shell.window_mut(member) {
                 window.workspace = target;
+                if hiding {
+                    window.motion = None;
+                    window.reshape_from = None;
+                    window.pending_reshape = None;
+                    window.reshaped = None;
+                }
+            }
+            if hiding {
+                self.shell.set_reshape_rate(member, None);
+            }
+        }
+        for (member, from) in leaving_poses {
+            let motion = self.shell.motion_at(Kind::ScratchpadPop, from, None, now);
+            if let Some(window) = self.shell.window_mut(member) {
+                window.motion = motion;
             }
         }
         self.shell.find_covering();

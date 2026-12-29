@@ -15,9 +15,10 @@ fn mapped_window() -> (
     let (mut event_loop, mut state) = headless_state_with(1, (800, 600), true);
     let (client, ids) =
         MappedHarness::spawn(&mut state, &mut event_loop, vec![TestWindowSpec::default()]);
-    // Let initial in_use focus animation settle so only reshape_from/until_drawn remain.
+    // Let initial focus and appear animations settle so only reshape_from/until_drawn remain.
     if let Some(window) = state.shell.window_mut(ids[0]) {
         window.in_use = crate::animation::Animated::at(1.0);
+        window.motion = None;
     }
     (event_loop, state, client, ids[0])
 }

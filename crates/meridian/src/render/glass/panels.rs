@@ -169,18 +169,25 @@ fn overview_strip_panels(
     shell: &crate::state::Shell,
     overview: &crate::overview::Overview,
     output: &Output,
+    now: Instant,
     panels: &mut Vec<Panel>,
 ) {
-    for thumbnail in overview
+    for (global_idx, thumbnail) in overview
         .strip
         .iter()
-        .filter(|thumbnail| &thumbnail.output == output && thumbnail.texture.is_some())
+        .enumerate()
+        .filter(|(_, thumbnail)| &thumbnail.output == output && thumbnail.texture.is_some())
     {
         let Some(stream) = shell.streams.of_workspace(thumbnail.workspace) else {
             continue;
         };
+        let pose = overview.strip_thumbnail_pose(global_idx, now);
+        if pose.alpha <= 0.004 {
+            continue;
+        }
+        let drawn_frame = pose.applied(thumbnail.frame);
         if overview.stream_closer() == Some(thumbnail.workspace) {
-            let close = crate::render::stream::close_button(thumbnail.frame);
+            let close = crate::render::stream::close_button(drawn_frame);
             panels.push(bar_panel(
                 shell,
                 stream.ids.close,
@@ -190,7 +197,7 @@ fn overview_strip_panels(
             ));
         }
         if !shell.workspaces.is_active(thumbnail.workspace) {
-            let chip = crate::render::stream::chip_rect(stream, thumbnail.frame, true);
+            let chip = crate::render::stream::chip_rect(stream, drawn_frame, true);
             panels.push(bar_panel(
                 shell,
                 stream.ids.chip,
@@ -317,7 +324,7 @@ fn overview_panels(
     let place = Place::of(output);
     overview_selected_panels(shell, overview, (output_rect, place, now), panels);
     overview_close_panel(shell, overview, (output_rect, place, now), panels);
-    overview_strip_panels(shell, overview, output, panels);
+    overview_strip_panels(shell, overview, output, now, panels);
 }
 
 /// The panels Meridian draws on glass on `output`, while glass is on.

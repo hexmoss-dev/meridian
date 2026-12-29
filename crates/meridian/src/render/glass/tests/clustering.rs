@@ -706,6 +706,7 @@ fn sidebar_search_frame(
         content_stamp: None,
         stretched: false,
         resizing: false,
+        surface_alpha: 1.0,
         min_backdrop: None,
     };
     let elements = vec![
@@ -1093,6 +1094,7 @@ fn frosted_shell_frame_found(
         content_stamp: None,
         stretched: false,
         resizing: false,
+        surface_alpha: 1.0,
         min_backdrop: None,
     }
 }
@@ -1132,6 +1134,7 @@ fn mounted_crystal_tile_found(
         content_stamp: None,
         stretched: false,
         resizing: false,
+        surface_alpha: 1.0,
         min_backdrop: None,
     }
 }
@@ -1403,6 +1406,96 @@ fn disjoint_behind_window_shell_frames_and_tiles_stay_separate() {
             glazed.backdrop.area.size.w < 1400 && glazed.backdrop.area.size.h < 700,
             "disjoint shell frames must not merge into an oversized bounding box: {:?}",
             glazed.backdrop.area
+        );
+    }
+}
+
+#[test]
+fn animating_behind_window_frame_and_tiles_with_room_coalesce_and_skip_reblur() {
+    let mut renderer = renderer::open_test_software();
+    let whole = Rectangle::from_size((2880, 1800).into());
+    let resting_card = Rectangle::new((1800, 100).into(), (760, 920).into());
+    let (left_tile_id, right_tile_id, card_id, floor_id, wall_id) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    let scale = 2.0_f64;
+    let mut panes = Panes::default();
+
+    let run_scale = |renderer: &mut Renderer, panes: &mut Panes, factor: f64| {
+        let scaled_rect = |r: Rectangle<i32, Physical>| {
+            let cx = f64::from(resting_card.loc.x) + f64::from(resting_card.size.w) * 0.5;
+            let cy = f64::from(resting_card.loc.y) + f64::from(resting_card.size.h) * 0.5;
+            let x = cx + (f64::from(r.loc.x) - cx) * factor;
+            let y = cy + (f64::from(r.loc.y) - cy) * factor;
+            Rectangle::new(
+                (x.round() as i32, y.round() as i32).into(),
+                (
+                    (f64::from(r.size.w) * factor).round() as i32,
+                    (f64::from(r.size.h) * factor).round() as i32,
+                )
+                    .into(),
+            )
+        };
+        let card = scaled_rect(resting_card);
+        let left_tile = scaled_rect(Rectangle::new((1832, 160).into(), (340, 104).into()));
+        let right_tile = scaled_rect(Rectangle::new((2188, 160).into(), (340, 104).into()));
+        let mut elements = vec![
+            OutputElement::new(
+                left_tile_id,
+                Rectangle::new(left_tile.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                right_tile_id,
+                Rectangle::new(right_tile.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                card_id,
+                Rectangle::new(card.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(
+                floor_id,
+                Rectangle::new(card.loc, (0, 0).into()),
+                Draw::Solid([0.0; 4]),
+            ),
+            OutputElement::new(wall_id, whole, Draw::Solid([0.14, 0.22, 0.36, 1.0])),
+        ];
+        let room = (factor < 0.999).then_some(resting_card);
+        let mut left_found = mounted_crystal_tile_found(0, 4, left_tile, Contrast::Dark, 3, scale);
+        let mut right_found =
+            mounted_crystal_tile_found(1, 4, right_tile, Contrast::Dark, 3, scale);
+        let mut card_found = frosted_shell_frame_found(2, 4, card, 3, scale);
+        left_found.room = room;
+        right_found.room = room;
+        card_found.room = room;
+        glaze_all(
+            renderer,
+            (&Target::SDR, whole, scale),
+            vec![left_found, right_found, card_found],
+            ([0.0; 4], GlassOptics::default()),
+            (None, None),
+            panes,
+            &mut elements,
+        );
+    };
+
+    run_scale(&mut renderer, &mut panes, 0.92);
+    assert_eq!(
+        panes.surfaces.len(),
+        1,
+        "animating behind_window frame + crystal tiles with room must coalesce into 1 backdrop"
+    );
+    let anchor = *panes.surfaces.keys().next().expect("anchor");
+    let rev0 = panes.surfaces[&anchor].backdrop.history.count();
+
+    for factor in [0.95, 0.98, 1.0] {
+        run_scale(&mut renderer, &mut panes, factor);
+        assert_eq!(panes.surfaces.len(), 1);
+        assert_eq!(
+            panes.surfaces[&anchor].backdrop.history.count(),
+            rev0,
+            "scaling animating card to {factor} inside resting room must not re-blur static wallpaper"
         );
     }
 }

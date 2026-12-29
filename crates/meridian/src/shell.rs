@@ -119,20 +119,71 @@ impl State {
             .find(|window| window.drawn())
             .map(|window| window.id);
         let kept_out = self.shell.kept_out().contains(&id);
-        let modal = window.modal();
         let Some(snapshot) = self.backend.gpu_mut().snapshot(&mut self.shell, id) else {
             return;
         };
-        // A modal dialog goes as it came.
-        let to = if modal {
-            from.shrunk()
-        } else {
+        let style = self.shell.desktop.animations.effective_style();
+        let (kind, to) = if down.abs() > 1e-3 {
             let mut to = Pose { alpha: 0.0, ..from };
             to.frame.loc.y += down;
-            to
+            (Kind::Fade, to)
+        } else {
+            (Kind::Close, from.closed(style))
         };
-        if let Some(motion) = self.shell.motion(Kind::Close, from, Some(to)) {
+        if let Some(motion) = self.shell.motion(kind, from, Some(to)) {
             self.shell.closing.push(Closing {
+                window: Some(id),
+                snapshot,
+                motion: rate.map_or(motion, |rate| motion.carrying(rate, now)),
+                under,
+                kept_out,
+            });
+        }
+    }
+
+    pub(crate) fn play_exit_snapshot(
+        &mut self,
+        id: WindowId,
+        exclude: &[WindowId],
+        kind: Kind,
+        target_pose: impl FnOnce(Pose) -> Pose,
+        now: Instant,
+    ) {
+        if !self.shell.desktop.animations.enabled {
+            return;
+        }
+        let Some(window) = self
+            .shell
+            .window(id)
+            .filter(|window| window.drawn() && self.shell.shows(window))
+        else {
+            return;
+        };
+        let from = window.pose(now);
+        let rate = window
+            .motion
+            .map(|going| going.rate(now, window.target_pose()));
+        let under = self
+            .shell
+            .windows
+            .iter()
+            .skip_while(|window| window.id != id)
+            .skip(1)
+            .find(|window| {
+                !exclude.contains(&window.id) && window.drawn() && self.shell.shows(window)
+            })
+            .map(|window| window.id);
+        let kept_out = self.shell.kept_out().contains(&id);
+        let Some(snapshot) = self.backend.gpu_mut().snapshot(&mut self.shell, id) else {
+            return;
+        };
+        let to = target_pose(from);
+        if let Some(motion) = self.shell.motion_at(kind, from, Some(to), now) {
+            self.shell
+                .closing
+                .retain(|closing| closing.window != Some(id));
+            self.shell.closing.push(Closing {
+                window: Some(id),
                 snapshot,
                 motion: rate.map_or(motion, |rate| motion.carrying(rate, now)),
                 under,
@@ -457,18 +508,8 @@ impl State {
         if opening {
             self.carry_window();
         }
-        if opening && parent.is_some() {
-            let appearing = self
-                .shell
-                .window(id)
-                .filter(|window| window.modal())
-                .and_then(|window| {
-                    let here = window.target_pose();
-                    self.shell.motion(Kind::Appear, here.shrunk(), None)
-                });
-            if let Some(window) = self.shell.window_mut(id) {
-                window.set_out(appearing.as_ref());
-            }
+        if opening && background.is_none() && !stream && self.carried_window() != Some(id) {
+            self.start_appear_motion(id);
         }
         if let Some(mode) = background {
             self.map_in_background(id, mode);
@@ -479,6 +520,26 @@ impl State {
         self.notify(WindowChange::Open, id);
         self.focus_mapped(id, opening, stream);
         self.tidy_workspaces();
+    }
+
+    fn start_appear_motion(&mut self, id: WindowId) {
+        let style = self.shell.desktop.animations.effective_style();
+        let appearing = self
+            .shell
+            .window(id)
+            .filter(|window| {
+                window.in_place_of.is_none()
+                    && !window.fullscreen()
+                    && !window.swallowed
+                    && self.shell.workspaces.shows(window)
+            })
+            .and_then(|window| {
+                let here = window.target_pose();
+                self.shell.motion(Kind::Appear, here.closed(style), None)
+            });
+        if let Some(window) = self.shell.window_mut(id) {
+            window.set_out(appearing.as_ref());
+        }
     }
 
     fn place_opening_toplevel(&mut self, id: WindowId, background: bool) {

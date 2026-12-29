@@ -312,7 +312,7 @@ impl Panes {
         let fill = if linear { srgb_to_light(color) } else { color };
         let texture = renderer::texture_of(renderer, "solid glass", fourcc, (1, 1))?;
         let rect = Rectangle::from_size((1, 1).into());
-        scene::draw_into(
+        scene::record_into(
             renderer,
             &texture,
             vec![OutputElement::new(Id::new(), rect, Draw::Solid(fill))],

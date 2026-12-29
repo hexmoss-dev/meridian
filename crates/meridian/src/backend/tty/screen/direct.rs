@@ -12,7 +12,7 @@ use crate::{
     dmabuf::Dmabuf,
     geometry::{Buffer, Physical, Point, Rectangle, Size, Transform},
     render::{OutputElement, target::Target},
-    scene::{self, Draw},
+    scene::{self, ClientBuffer, Draw, Sampled},
 };
 
 impl Screen {
@@ -36,45 +36,19 @@ impl Screen {
             turn.transform_size(Size::<i32, Physical>::from((size.w, size.h))),
         );
         let element = elements.first()?;
-        let (Draw::Texture(sampled), Some(held)) = (&element.draw, scene::client_buffer(element))
-        else {
-            tracing::trace!(
-                output = self.output.name(),
-                kind = element.kind(),
-                geometry = ?element.geometry,
-                alpha = element.alpha,
-                "the topmost element is no client's buffer, so the frame is drawn"
-            );
-            return None;
-        };
+        let (_, held) = direct_element_eligible(element, whole, turn)?;
         let dmabuf = &held.dmabuf;
         let format = dmabuf.format();
-        let opaque = OPAQUE_FOURCCS.contains(&format.fourcc)
-            || element
-                .opaque
-                .iter()
-                .any(|region| region.contains_rect(whole));
-        let unturned = sampled.transform == turn && !dmabuf.y_inverted();
-        let whole_buffer =
-            direct_source_rect(element.geometry, whole, sampled.src, dmabuf.size(), turn).is_some();
-        let unblended = element.alpha.to_bits() == 1.0f32.to_bits()
-            && element.clip.is_none_or(|clip| clip.contains_rect(whole))
-            && opaque;
         let taken = self.plane.takes(format)
             && yuv::reads_rightly(&self.plane, device.caps().fixed_bt601, held)
             && !self.unscannable.iter().any(|weak| *weak == dmabuf.weak());
-        let shown = unturned && whole_buffer && unblended && taken;
-        if !shown {
+        if !taken {
             tracing::trace!(
                 output = self.output.name(),
-                unturned,
-                whole_buffer,
-                unblended,
-                taken,
                 "a client's buffer is drawn, not shown as it is"
             );
         }
-        shown.then_some(element)
+        taken.then_some(element)
     }
 
     /// Queues the client buffer `element` shows on the primary plane as it
@@ -278,6 +252,31 @@ pub(super) fn submit_direct_commit(
         *torn = async_flip;
         changes.needs_commit()
     })
+}
+
+pub(super) fn direct_element_eligible(
+    element: &OutputElement,
+    whole: Rectangle<i32, Physical>,
+    turn: Transform,
+) -> Option<(&Sampled<meridian_vulkan::Texture>, &ClientBuffer)> {
+    let (Draw::Texture(sampled), Some(held)) = (&element.draw, scene::client_buffer(element))
+    else {
+        return None;
+    };
+    let dmabuf = &held.dmabuf;
+    let format = dmabuf.format();
+    let opaque = OPAQUE_FOURCCS.contains(&format.fourcc)
+        || element
+            .opaque
+            .iter()
+            .any(|region| region.contains_rect(whole));
+    let unturned = sampled.transform == turn && !dmabuf.y_inverted() && element.rotation.is_none();
+    let whole_buffer =
+        direct_source_rect(element.geometry, whole, sampled.src, dmabuf.size(), turn).is_some();
+    let unblended = element.alpha.to_bits() == 1.0f32.to_bits()
+        && element.clip.is_none_or(|clip| clip.contains_rect(whole))
+        && opaque;
+    (unturned && whole_buffer && unblended).then_some((sampled, held))
 }
 
 /// KMS 16.16 fixed-point `[src_x, src_y, src_w, src_h]` for direct scanout of

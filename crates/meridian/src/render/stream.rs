@@ -14,7 +14,7 @@ use super::{
 use crate::{
     geometry::{Logical, Point, Rectangle},
     glass::premultiplied,
-    overview::{DARK_INK, WHITE_INK, WorkspaceThumbnail},
+    overview::{DARK_INK, WHITE_INK},
     scene::Id,
     stream_workspaces::{Asking, MAX_BARS, Question, Stream},
     typeset::Text,
@@ -216,32 +216,27 @@ impl Painter<'_> {
     pub(super) fn stream_in_strip(
         &mut self,
         stream: &Stream,
-        (thumbnail, radius): (&WorkspaceThumbnail, f64),
+        (frame, radius): (Rectangle<f64, Logical>, f64),
         (shown, closer, color): (bool, bool, [f32; 4]),
         (glass, alpha): (bool, f32),
     ) {
         if closer {
-            self.stream_close(stream, thumbnail.frame, glass, alpha);
+            self.stream_close(stream, frame, glass, alpha);
         }
         let (gap, width) = STRIP_RING;
         let gap = if shown { gap + 1.0 } else { gap };
         self.stream_ring(
             stream.ids.strip_ring,
-            (thumbnail.frame, radius),
+            (frame, radius),
             (gap, width),
             color,
             alpha,
         );
         if !shown {
-            self.stream_chip(stream, thumbnail.frame, (true, glass), alpha);
+            self.stream_chip(stream, frame, (true, glass), alpha);
         }
         if !shown || stream.lost.is_some() {
-            self.stream_shade(
-                stream.ids.strip_shade,
-                (thumbnail.frame, radius),
-                STILL_SHADE,
-                alpha,
-            );
+            self.stream_shade(stream.ids.strip_shade, (frame, radius), STILL_SHADE, alpha);
         }
     }
 

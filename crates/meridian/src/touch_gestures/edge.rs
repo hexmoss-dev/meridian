@@ -187,7 +187,7 @@ impl State {
     }
 
     fn dock_zone(&self, output: &Output, edge: Edge) -> f64 {
-        if edge == Edge::Bottom && self.shell.dock_reach > 0 {
+        if self.shell.dock_reach > 0 && dock_on(output).is_some_and(|dock| dock.edge == edge) {
             return f64::from(self.shell.dock_reach).clamp(DOCK_ZONE_MIN, DOCK_ZONE_MAX);
         }
         let map = map_of(output);

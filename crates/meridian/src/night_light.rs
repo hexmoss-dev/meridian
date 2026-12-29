@@ -243,7 +243,7 @@ impl State {
         let hour = f64::from(now.hour()) + f64::from(now.minute()) / 60.0;
         let settings = self.shell.desktop.night_light;
         let target = warmth(&settings, nightness(&settings, hour));
-        let spring = self.shell.desktop.animations.spring(Spring::SLOW);
+        let spring = self.shell.desktop.animations.spring_calm(Spring::SLOW);
         let warmth = &mut self.shell.warmth;
         if (target - warmth.going.target()).abs() < 1.0 {
             return;

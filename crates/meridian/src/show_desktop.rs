@@ -55,17 +55,26 @@ impl State {
             {
                 self.dismiss_popups_of(&surface);
             }
-            let from = self.shell.window(id).map(|window| {
+            let (from, rate) = self.shell.window(id).map_or((None, None), |window| {
                 let pose = window.pose(now);
-                closing
+                let rate = window
+                    .motion
+                    .map(|going| going.rate(now, window.target_pose()));
+                let from = closing
                     .as_ref()
                     .and_then(|overview| overview.pose(id, now, pose))
-                    .unwrap_or(pose)
+                    .unwrap_or(pose);
+                (Some(from), rate)
             });
-            let motion = from.and_then(|from| {
-                let to = self.aside_pose(id)?;
-                self.shell.motion(Kind::Minimize, from, Some(to))
-            });
+            let motion = from
+                .and_then(|from| {
+                    let to = self.aside_pose(id)?;
+                    self.shell.motion_at(Kind::Minimize, from, Some(to), now)
+                })
+                .map(|motion| match rate {
+                    Some(rate) => motion.without_detach(now).carrying(rate, now),
+                    None => motion,
+                });
             if let Some(window) = self.shell.window_mut(id) {
                 window.aside = true;
                 window.set_out(motion.as_ref());
@@ -97,12 +106,22 @@ impl State {
         }
         let now = Instant::now();
         for id in ids {
-            let from = match self.shell.window(id) {
-                Some(window) if window.motion.is_some() => Some(window.pose(now)),
-                Some(_) => self.aside_pose(id),
-                None => None,
+            let (from, rate) = match self.shell.window(id) {
+                Some(window) if window.motion.is_some() => (
+                    Some(window.pose(now)),
+                    window
+                        .motion
+                        .map(|going| going.rate(now, window.target_pose())),
+                ),
+                Some(_) => (self.aside_pose(id), None),
+                None => (None, None),
             };
-            let motion = from.and_then(|from| self.shell.motion(Kind::Restore, from, None));
+            let motion = from
+                .and_then(|from| self.shell.motion_at(Kind::Restore, from, None, now))
+                .map(|motion| match rate {
+                    Some(rate) => motion.without_detach(now).carrying(rate, now),
+                    None => motion,
+                });
             if let Some(window) = self.shell.window_mut(id) {
                 window.aside = false;
                 window.set_out(motion.as_ref());

@@ -145,8 +145,15 @@ impl State {
         } else {
             Kind::Resize
         };
-        let mut motion = Motion::new(kind, pending.old_pose, None, pending.now, animations.speed)
-            .calmed(animations.reduced);
+        let mut motion = Motion::new_styled(
+            kind,
+            pending.old_pose,
+            None,
+            animations.effective_style(),
+            pending.now,
+            animations.speed,
+        )
+        .calmed(animations.reduced);
         if let Some(rate) = pending.old_rate {
             motion = motion.carrying(rate, pending.now);
         }

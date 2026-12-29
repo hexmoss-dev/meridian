@@ -484,7 +484,7 @@ impl State {
 
     fn swipe_desktop_let_go(&mut self, hold: &Hold, cancelled: bool, seen: Instant) {
         let now = Instant::now();
-        let speed = self.shell.desktop.animations.pace();
+        let spring = self.shell.desktop.animations.spring_calm(Spring::SMOOTH);
         let name = hold.output.name();
         let Some(row) = self.shell.workspaces.row_mut(&name) else {
             return;
@@ -501,7 +501,7 @@ impl State {
             )
         };
         let moved = target != hold.start;
-        row.let_go(target, velocity, Spring::SMOOTH.at_speed(speed), now);
+        row.let_go(target, velocity, spring, now);
         self.tidy_workspaces();
         if moved {
             self.focus(self.front_on(&name));

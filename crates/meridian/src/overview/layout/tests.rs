@@ -167,38 +167,145 @@ fn wide_windows_go_in_rows() {
 }
 
 #[test]
-fn a_card_is_the_shape_of_its_output_with_room_beside_it_to_peek_in() {
+fn stage_fills_usable_width_and_keeps_clear_of_strip_and_bottom() {
     let usable = frame(0, 32, 1920, 1048);
-    let card = card(usable, (1920, 1080).into(), false, f64::from(MARGIN));
-    let shape = card.size.w / card.size.h;
-    assert!((shape - 1920.0 / 1080.0).abs() < 0.01, "{card:?}");
-    let room = 1920.0 * PEEK + CARD_GAP;
-    assert!(card.loc.x >= room - 1.0, "{card:?}");
-    assert!(
-        1920.0 - (card.loc.x + card.size.w) >= room - 1.0,
-        "{card:?}"
-    );
-    assert!(card.loc.y >= f64::from(32 + MARGIN) - 1.0, "{card:?}");
-    assert!(
-        card.loc.y + card.size.h <= f64::from(1080 - MARGIN) + 1.0,
-        "{card:?}"
-    );
+    let plain = stage(usable, false, f64::from(MARGIN));
+    assert_eq!(plain.loc.x, f64::from(MARGIN));
+    assert_eq!(plain.size.w, f64::from(1920 - 2 * MARGIN));
+    assert_eq!(plain.loc.y, f64::from(32 + MARGIN));
+
+    let with_strip = stage(usable, true, f64::from(MARGIN));
+    let under = f64::from(32 + STRIP_TOP + WORKSPACE_HEIGHT + STRIP_BELOW);
+    assert_eq!(with_strip.loc.y, under);
+    assert!(plain.size.h > with_strip.size.h);
+
+    let stream = stream_frame(with_strip, (1920, 1080).into());
+    let aspect = stream.size.w / stream.size.h;
+    assert!((aspect - 1920.0 / 1080.0).abs() < 0.02, "{stream:?}");
+    assert!(with_strip.contains_rect(stream), "{stream:?}");
 }
 
 #[test]
-fn a_card_keeps_under_the_strip() {
-    let usable = frame(0, 0, 960, 640);
-    let below = |strip| card(usable, (960, 640).into(), strip, f64::from(MARGIN));
-    let under = f64::from(STRIP_TOP + WORKSPACE_HEIGHT + STRIP_BELOW);
-    assert!(below(true).loc.y >= under, "{:?}", below(true));
-    assert!(below(false).loc.y < under, "{:?}", below(false));
-    assert!(below(false).size.w > below(true).size.w);
+fn spread_centered_places_focused_window_at_center_front_without_overlap() {
+    let area = frame(48, 128, 1184, 520);
+    let windows = [
+        (WindowId(1), frame(0, 34, 1280, 686)),
+        (WindowId(2), frame(80, 90, 550, 460)),
+        (WindowId(3), frame(500, 120, 640, 450)),
+        (WindowId(4), frame(180, 140, 510, 420)),
+        (WindowId(5), frame(620, 80, 520, 400)),
+    ];
+    let placed = spread_centered(&windows, Some(WindowId(5)), area);
+    assert_eq!(placed.len(), 5);
+    for (id, at, _) in &placed {
+        assert!(area.contains_rect(*at), "{id:?} outside area: {at:?}");
+        for (other, elsewhere, _) in &placed {
+            assert!(
+                id == other || !at.overlaps(*elsewhere),
+                "{id:?} overlaps {other:?}"
+            );
+        }
+    }
+    let (_, focused_rect, focused_row) = placed
+        .iter()
+        .find(|(id, _, _)| *id == WindowId(5))
+        .expect("focused placed");
+    assert_eq!(*focused_row, 1, "focused window sits in front row");
+    let stage_cx = f64::from(area.loc.x) + f64::from(area.size.w) * 0.5;
+    let focused_cx = f64::from(focused_rect.loc.x) + f64::from(focused_rect.size.w) * 0.5;
+    assert!(
+        (focused_cx - stage_cx).abs() < 80.0,
+        "focused window should be centered: {focused_cx} vs {stage_cx}"
+    );
+
+    // Many windows (9) split cleanly across balanced back rows plus the centered front row.
+    let many: Vec<_> = (1..=9)
+        .map(|id| {
+            (
+                WindowId(id),
+                frame(i32::try_from(id).unwrap() * 80, 80, 640, 440),
+            )
+        })
+        .collect();
+    let placed_many = spread_centered(&many, Some(WindowId(5)), area);
+    assert_eq!(placed_many.len(), 9);
+    let max_row = placed_many.iter().map(|&(_, _, r)| r).max().unwrap();
+    assert_eq!(
+        max_row, 2,
+        "9 windows should form 2 back rows + 1 front row"
+    );
+    for (id, at, _) in &placed_many {
+        assert!(area.contains_rect(*at), "{id:?} outside area: {at:?}");
+        for (other, elsewhere, _) in &placed_many {
+            assert!(
+                id == other || !at.overlaps(*elsewhere),
+                "{id:?} overlaps {other:?}"
+            );
+        }
+    }
 }
 
 #[test]
-fn windows_spread_inside_the_card_short_of_its_edge() {
-    let card = Rectangle::new((100.0, 60.0).into(), (700.0, 450.0).into());
-    let area = inside(card);
-    assert!(card.to_i32_round().contains_rect(area));
-    assert_eq!(area.loc, (100 + CARD_PADDING, 60 + CARD_PADDING).into());
+fn dock_clear_area_reserves_bottom_left_and_right_docks_without_double_counting() {
+    let area = frame(0, 0, 1920, 1080);
+    let top_bar_only = frame(0, 32, 1920, 1048);
+
+    // Hidden dock leaves usable untouched.
+    assert_eq!(dock_clear_area(area, top_bar_only, None), top_bar_only);
+
+    // Autohide/Dodge bottom dock (exclusive_zone = 0, reach = 72).
+    let bottom_clear = dock_clear_area(area, top_bar_only, Some((DockEdge::Bottom, 72)));
+    assert_eq!(bottom_clear, frame(0, 32, 1920, 976));
+
+    // Always-visible bottom dock (usable already excluded 60, plate reaches 72).
+    let bottom_excl = frame(0, 32, 1920, 988);
+    assert_eq!(
+        dock_clear_area(area, bottom_excl, Some((DockEdge::Bottom, 72))),
+        frame(0, 32, 1920, 976)
+    );
+
+    // Left and right docks reserve horizontal room cleanly.
+    let left_clear = dock_clear_area(area, top_bar_only, Some((DockEdge::Left, 72)));
+    assert_eq!(left_clear, frame(72, 32, 1848, 1048));
+    let right_clear = dock_clear_area(area, top_bar_only, Some((DockEdge::Right, 72)));
+    assert_eq!(right_clear, frame(0, 32, 1848, 1048));
+
+    // Hovered bottom-row MagneticFan card + lift + title pill stay strictly above a bottom dock.
+    let dock_top = f64::from(area.size.h - 72);
+    let bottom_stage = stage(bottom_clear, true, BOTTOM_CLEARANCE);
+    let windows = [
+        (WindowId(1), frame(0, 32, 1200, 720)),
+        (WindowId(2), frame(80, 80, 900, 620)),
+        (WindowId(3), frame(300, 120, 1000, 680)),
+        (WindowId(4), frame(500, 100, 960, 640)),
+        (WindowId(5), frame(200, 140, 1100, 700)),
+    ];
+    let placed = spread_centered(&windows, Some(WindowId(5)), bottom_stage.to_i32_round());
+    let pill_size = Size::from((220.0, 32.0));
+    for (_, card, _) in placed {
+        let lifted = lift(card.to_f64());
+        assert!(
+            lifted.loc.y + lifted.size.h + HIGHLIGHT < dock_top,
+            "hovered card {lifted:?} overlapped bottom dock at y={dock_top}"
+        );
+        let pill = crate::overview::title_pill_rect(lifted, pill_size, bottom_clear);
+        assert!(
+            pill.loc.y + pill.size.h <= dock_top - crate::overview::title::TITLE_BELOW + 1e-6,
+            "title pill {pill:?} overlapped bottom dock at y={dock_top}"
+        );
+        assert!(
+            pill.loc.y >= lifted.loc.y + lifted.size.h,
+            "title pill {pill:?} was pushed back over lifted card {lifted:?}"
+        );
+    }
+
+    // Left and right dock stages and strips stay clear of the vertical dock plate.
+    for (edge, clear) in [(DockEdge::Left, left_clear), (DockEdge::Right, right_clear)] {
+        let side_stage = stage(clear, true, BOTTOM_CLEARANCE);
+        let side_strip = strip(clear, area.size, 3, 3);
+        assert!(clear.to_f64().contains_rect(side_stage), "{edge:?}");
+        for thumb in side_strip {
+            assert!(clear.to_f64().contains_rect(thumb), "{edge:?}: {thumb:?}");
+        }
+    }
 }

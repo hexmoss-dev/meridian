@@ -39,6 +39,7 @@ fn layer_glass_found(
         content_stamp: None,
         stretched: false,
         resizing: false,
+        surface_alpha: 1.0,
         min_backdrop: None,
     }
 }
@@ -980,7 +981,7 @@ fn ink_free_scratchpad_and_snap_preview_use_clear_contrast_while_cards_match_sch
         glass: true,
         ..Desktop::default()
     });
-    shell.workspaces.call_scratchpad_up(output.name());
+    shell.workspaces.call_scratchpad_up(output.name(), None);
     let snapping = Snapping::new(
         WindowId(1),
         output.clone(),

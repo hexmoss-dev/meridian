@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use crate::{
-    animation::{Animated, Spring},
+    animation::{Animated, MotionStyle, Spring},
     settings::WorkspaceCount,
 };
 
@@ -26,13 +26,44 @@ pub struct Row {
 pub(super) struct Travel {
     pub(super) away: f64,
     pub(super) settle: Option<Animated>,
+    pub(super) lift: Option<Animated>,
+    pub(super) direction: f64,
+    pub(super) speed: f64,
     pub(super) reduced: bool,
+}
+
+/// Horizontal workspace travel state for one visible window at a frame instant.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WorkspaceTravel {
+    pub offset: f64,
+    pub apart: f64,
+    pub velocity: f64,
+    pub travel_factor: f64,
+    pub lift: f64,
+    pub direction: f64,
+    pub speed: f64,
+    pub incoming: bool,
+    pub reduced: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TravelKinematics {
+    away: f64,
+    velocity: f64,
+    travel_factor: f64,
+    lift: f64,
+    direction: f64,
+    speed: f64,
+    settling: bool,
+    reduced: bool,
 }
 
 /// How a row goes over to the workspace made active.
 #[derive(Debug, Clone, Copy)]
 pub struct Going {
     pub spring: Spring,
+    pub style: MotionStyle,
+    pub speed: f64,
     /// Cross-fades workspaces in place instead of sliding.
     pub reduced: bool,
     pub now: Instant,
@@ -111,13 +142,122 @@ impl Row {
         Some((index - self.active_index() as f64 - away, travel.reduced))
     }
 
-    pub(super) fn offset(&self, id: WorkspaceId, now: Instant, width: f64) -> Option<f64> {
-        if self.travel.is_some() {
-            let (apart, reduced) = self.apart(id, now)?;
-            return (apart.abs() < 1.0).then_some(if reduced { 0.0 } else { apart * width });
+    fn travel_kinematics(&self, now: Instant) -> Option<TravelKinematics> {
+        let travel = self.travel?;
+        let away = travel
+            .settle
+            .map_or(travel.away, |settle| settle.value(now));
+        let velocity = travel.settle.map_or(0.0, |settle| settle.velocity(now));
+        let position = self.active_index() as f64 + away;
+        let travel_factor = if travel.reduced {
+            0.0
+        } else {
+            (std::f64::consts::PI * position.rem_euclid(1.0))
+                .sin()
+                .clamp(0.0, 1.0)
+        };
+        let lift = if travel.reduced {
+            0.0
+        } else {
+            travel.lift.map_or(0.0, |lift| lift.value(now).max(0.0))
+        };
+        Some(TravelKinematics {
+            away,
+            velocity,
+            travel_factor,
+            lift,
+            direction: travel.direction,
+            speed: travel.speed,
+            settling: travel.settle.is_some(),
+            reduced: travel.reduced,
+        })
+    }
+
+    pub(super) fn travel_state(
+        &self,
+        id: WorkspaceId,
+        now: Instant,
+        width: f64,
+    ) -> Option<WorkspaceTravel> {
+        if let Some(kin) = self.travel_kinematics(now) {
+            let index = self.index_of(id)? as f64;
+            let apart = index - self.active_index() as f64 - kin.away;
+            let incoming = if kin.settling {
+                id == self.active
+            } else {
+                id != self.active
+            };
+            return (apart.abs() < 1.0).then_some(WorkspaceTravel {
+                offset: if kin.reduced { 0.0 } else { apart * width },
+                apart,
+                velocity: kin.velocity,
+                travel_factor: kin.travel_factor,
+                lift: kin.lift,
+                direction: kin.direction,
+                speed: kin.speed,
+                incoming,
+                reduced: kin.reduced,
+            });
         }
         let leaving = self.leaving.is_some_and(|(leaving, _)| id == leaving);
-        (leaving || id == self.active).then_some(0.0)
+        (leaving || id == self.active).then_some(WorkspaceTravel {
+            incoming: id == self.active,
+            ..WorkspaceTravel::default()
+        })
+    }
+
+    pub(super) fn sticky_travel_state(&self, now: Instant, width: f64) -> Option<WorkspaceTravel> {
+        if self.streams.is_empty() {
+            return Some(WorkspaceTravel {
+                incoming: true,
+                ..WorkspaceTravel::default()
+            });
+        }
+        if let Some(kin) = self.travel_kinematics(now) {
+            let position = self.active_index() as f64 + kin.away;
+            let last_ordinary = (self.ordinary() - 1) as f64;
+            if position <= last_ordinary {
+                return Some(WorkspaceTravel {
+                    incoming: true,
+                    ..WorkspaceTravel::default()
+                });
+            }
+            let apart = last_ordinary - position;
+            let incoming = if kin.settling {
+                !self.is_stream(self.active)
+            } else {
+                self.is_stream(self.active)
+            };
+            return (apart.abs() < 1.0).then_some(WorkspaceTravel {
+                offset: if kin.reduced { 0.0 } else { apart * width },
+                apart,
+                velocity: kin.velocity,
+                travel_factor: kin.travel_factor,
+                lift: kin.lift,
+                direction: kin.direction,
+                speed: kin.speed,
+                incoming,
+                reduced: kin.reduced,
+            });
+        }
+        if let Some((leaving, _)) = self.leaving {
+            return (!self.is_stream(leaving) || !self.is_stream(self.active)).then_some(
+                WorkspaceTravel {
+                    incoming: !self.is_stream(self.active),
+                    ..WorkspaceTravel::default()
+                },
+            );
+        }
+        (!self.is_stream(self.active)).then_some(WorkspaceTravel {
+            incoming: true,
+            ..WorkspaceTravel::default()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn offset(&self, id: WorkspaceId, now: Instant, width: f64) -> Option<f64> {
+        self.travel_state(id, now, width)
+            .map(|travel| travel.offset)
     }
 
     pub(super) fn opacity(&self, id: WorkspaceId, now: Instant) -> f32 {
@@ -132,23 +272,10 @@ impl Row {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn sticky_offset(&self, now: Instant, width: f64) -> Option<f64> {
-        if self.streams.is_empty() {
-            return Some(0.0);
-        }
-        if let Some(travel) = self.travel {
-            let position = self.position(now)?;
-            let last_ordinary = (self.ordinary() - 1) as f64;
-            if position <= last_ordinary {
-                return Some(0.0);
-            }
-            let apart = last_ordinary - position;
-            return (apart.abs() < 1.0).then_some(if travel.reduced { 0.0 } else { apart * width });
-        }
-        if let Some((leaving, _)) = self.leaving {
-            return (!self.is_stream(leaving) || !self.is_stream(self.active)).then_some(0.0);
-        }
-        (!self.is_stream(self.active)).then_some(0.0)
+        self.sticky_travel_state(now, width)
+            .map(|travel| travel.offset)
     }
 
     pub(super) fn sticky_opacity(&self, now: Instant) -> f32 {
@@ -192,9 +319,34 @@ impl Row {
     /// Fingers take the row to `position`, a place in it.
     pub fn hold(&mut self, position: f64, reduced: bool) {
         self.leaving = None;
+        let away = position - self.active_index() as f64;
+        let direction = match self.travel {
+            Some(prev) if prev.settle.is_none() => {
+                let step = away - prev.away;
+                if step.abs() > 1e-6 {
+                    step.signum()
+                } else if prev.direction != 0.0 {
+                    prev.direction
+                } else if away.abs() > 1e-6 {
+                    away.signum()
+                } else {
+                    0.0
+                }
+            }
+            _ => {
+                if away.abs() > 1e-6 {
+                    away.signum()
+                } else {
+                    0.0
+                }
+            }
+        };
         self.travel = Some(Travel {
-            away: position - self.active_index() as f64,
+            away,
             settle: None,
+            lift: None,
+            direction,
+            speed: 1.0,
             reduced,
         });
     }
@@ -213,6 +365,19 @@ impl Row {
         let (Some(travel), Some(position)) = (self.travel, self.position(now)) else {
             return;
         };
+        let delta = index as f64 - position;
+        let direction = if velocity.abs() > 0.1 {
+            velocity.signum()
+        } else if delta.abs() > 1e-6 {
+            delta.signum()
+        } else {
+            travel.direction
+        };
+        let speed = if spring.response.is_finite() && spring.response > 1e-4 {
+            (Spring::SMOOTH.response / spring.response).clamp(0.1, 10.0)
+        } else {
+            1.0
+        };
         self.activate(index, None);
         self.travel = Some(Travel {
             settle: Some(Animated::landing(
@@ -222,6 +387,8 @@ impl Row {
                 spring,
                 now,
             )),
+            direction,
+            speed,
             ..travel
         });
     }
@@ -256,6 +423,30 @@ impl Row {
                 });
             }
             Some((going, position, velocity)) => {
+                let delta = index as f64 - position;
+                let direction = if delta.abs() > 1e-6 {
+                    delta.signum()
+                } else {
+                    0.0
+                };
+                let speed = if going.speed.is_finite() && going.speed > 0.0 {
+                    going.speed.max(0.01)
+                } else {
+                    1.0
+                };
+                let impulse = (going.style == MotionStyle::StackLift
+                    && left != id
+                    && going.speed.is_finite()
+                    && going.speed > 0.0)
+                    .then(|| {
+                        Animated::let_go(
+                            0.0,
+                            56.9 * speed,
+                            0.0,
+                            Spring::new(0.30).at_speed(speed),
+                            going.now,
+                        )
+                    });
                 self.travel = Some(Travel {
                     away: 0.0,
                     settle: Some(Animated::let_go(
@@ -265,6 +456,9 @@ impl Row {
                         going.spring,
                         going.now,
                     )),
+                    lift: impulse,
+                    direction,
+                    speed,
                     reduced: false,
                 });
             }

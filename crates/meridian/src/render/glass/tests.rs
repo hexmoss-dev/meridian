@@ -42,6 +42,7 @@ fn intra_window_found(
         content_stamp: None,
         stretched: false,
         resizing: false,
+        surface_alpha: 1.0,
         min_backdrop: None,
     }
 }
@@ -185,6 +186,7 @@ fn behind_window_found(
         content_stamp: None,
         stretched: false,
         resizing: false,
+        surface_alpha: 1.0,
         min_backdrop: None,
     }
 }

@@ -40,7 +40,7 @@ impl State {
             return;
         }
         let now = Instant::now();
-        let spring = self.shell.desktop.animations.spring(Spring::SLOW);
+        let spring = self.shell.desktop.animations.spring_calm(Spring::SLOW);
         let (id, from) = self
             .shell
             .idle_dim

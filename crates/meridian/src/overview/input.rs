@@ -73,19 +73,6 @@ impl Overview {
         self.window_at(windows, point, now, |place| self.is_shown(place))
     }
 
-    fn peek_window_at(
-        &self,
-        windows: &[Window],
-        streams: &Streams,
-        point: Point<f64, Logical>,
-        now: Instant,
-    ) -> Option<WindowId> {
-        let workspace = self
-            .peek_at(point, now)
-            .filter(|&workspace| streams.of_workspace(workspace).is_none())?;
-        self.window_at(windows, point, now, |place| place.workspace == workspace)
-    }
-
     fn window_at(
         &self,
         windows: &[Window],
@@ -103,7 +90,7 @@ impl Overview {
             })
             .filter(|window| {
                 self.pose(window.id, now, window.pose(now))
-                    .is_some_and(|pose| pose.frame.contains(point))
+                    .is_some_and(|pose| pose_contains(pose, point))
             })
             .min_by_key(|window| {
                 (
@@ -133,7 +120,6 @@ impl Overview {
         } else {
             self.place_at(windows, point, now)
                 .or(pictured.map(|(id, _, _)| id))
-                .or_else(|| self.peek_window_at(windows, streams, point, now))
         };
         let card = window
             .filter(|_| pictured.is_none())
@@ -237,7 +223,7 @@ impl State {
         let Some(hold) = overview.hold.as_mut() else {
             return;
         };
-        hold.moved(by / view.pitch(now), now);
+        hold.moved(by / view.pitch(), now);
         view.held = Some(rubber(hold.raw, view.last()));
     }
 
@@ -341,13 +327,6 @@ impl State {
                     flight.motion.shift(by);
                 } else if let Some(index) = overview.index_of(Some(id)) {
                     overview.places[index].motion.shift(by);
-                }
-                // Held over an ordinary card at the side, it waits there to slide over.
-                let over = overview
-                    .peek_at(point, now)
-                    .filter(|&workspace| !overview.is_stream(workspace));
-                if over != overview.waiting.map(|(workspace, _)| workspace) {
-                    overview.waiting = over.map(|workspace| (workspace, now));
                 }
                 return;
             }
@@ -467,10 +446,8 @@ impl State {
             self.overview_row_release(false);
             return;
         }
-        let on_strip = overview.workspace_at(point).is_some();
-        let workspace = overview
-            .workspace_at(point)
-            .or_else(|| overview.peek_at(point, now));
+        let workspace = overview.workspace_at(point);
+        let on_strip = workspace.is_some();
         overview.waiting = None;
         overview.riding = None;
         // As it shows while it is held.
@@ -517,7 +494,7 @@ impl State {
                     self.shell
                         .overview
                         .as_ref()
-                        .is_some_and(|overview| overview.card_shows(workspace, now))
+                        .is_some_and(|overview| overview.workspace_shown(workspace, now))
                 });
                 // Let go on a picture in the strip, it goes from the hand and
                 // grows in its place in the card peeking in, if one does.
@@ -608,4 +585,19 @@ pub fn close_button_area(
         middle - Point::from((size / 2.0, size / 2.0)),
         (size, size).into(),
     )
+}
+
+fn pose_contains(pose: Pose, point: Point<f64, Logical>) -> bool {
+    if pose.rotation.abs() <= 1e-4 {
+        return pose.frame.contains(point);
+    }
+    let center = pose.frame.loc + pose.frame.size.downscale(2.0).to_point();
+    let (sin, cos) = (-pose.rotation).sin_cos();
+    let dx = point.x - center.x;
+    let dy = point.y - center.y;
+    let unrotated = Point::from((
+        center.x + dx * cos - dy * sin,
+        center.y + dx * sin + dy * cos,
+    ));
+    pose.frame.contains(unrotated)
 }

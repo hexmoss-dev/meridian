@@ -173,6 +173,7 @@ struct Found {
     clip: Option<(Rectangle<f64, Physical>, [f64; 4])>,
     app: bool,
     content_stamp: Option<u64>,
+    surface_alpha: f32,
     stretched: bool,
     resizing: bool,
 }
@@ -528,10 +529,25 @@ fn prepared_visible_extents(
     elements: &[OutputElement],
     whole: Rectangle<i32, Physical>,
 ) -> Vec<Rectangle<i32, Physical>> {
-    let clip = elements[item.found.index].clip;
+    let element = &elements[item.found.index];
+    let clip = element.clip;
+    let rotation = element.rotation;
     item.extents
         .iter()
-        .filter_map(|&ext| clipped_extent(ext, clip).and_then(|rect| rect.intersection(whole)))
+        .filter_map(|&ext| {
+            let local = clipped_extent(ext, clip)?;
+            let bounds = match rotation {
+                Some(rotation) => {
+                    let rotated = rotation.bounds(local);
+                    match rotation.clip {
+                        Some(screen_clip) => rotated.intersection(screen_clip)?,
+                        None => rotated,
+                    }
+                }
+                None => local,
+            };
+            bounds.intersection(whole)
+        })
         .collect()
 }
 
@@ -839,7 +855,7 @@ fn find_in_canvas(
                             opacity: pane.placed.opacity * elements[index].alpha,
                             ..pane.placed
                         }],
-                        room: None,
+                        room: behind_end.is_none().then_some(pane.room).flatten(),
                         min_backdrop: None,
                         within,
                         clip: (!canvas.model.has_pending_corners())
@@ -847,6 +863,7 @@ fn find_in_canvas(
                             .flatten(),
                         app,
                         content_stamp: canvas.model.content_stamp,
+                        surface_alpha: canvas.model.surface_alpha,
                         stretched: canvas.model.stretched,
                         resizing,
                     })
@@ -931,6 +948,7 @@ fn place(
         clip: None,
         app: false,
         content_stamp: None,
+        surface_alpha: 1.0,
         stretched: false,
         resizing: false,
         min_backdrop: None,

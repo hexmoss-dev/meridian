@@ -135,10 +135,19 @@ fn they_play_at_the_speed_set() {
 }
 
 #[test]
-fn a_window_opens_at_once() {
+fn a_window_opens_with_the_active_motion_style_and_settles_opaque() {
     let session = animated(0.25);
     let _client = session.open(Solid::new("opened", 0xFF0000).size(320, 220));
     let window = session.wait_window("opened");
+    let first = session
+        .screenshot()
+        .pixel(window.x + window.width / 2, window.y + window.height / 2);
+    assert_ne!(
+        first,
+        [0xFF, 0, 0],
+        "animated window should fade in instead of snapping opaque on frame 0"
+    );
+    session.settle();
     let image = session.screenshot();
     for (x, y) in [
         (window.x + window.width / 2, window.y + window.height / 2),
@@ -149,7 +158,7 @@ fn a_window_opens_at_once() {
 }
 
 #[test]
-fn a_window_closed_fades_where_it_is() {
+fn a_window_closed_scales_and_fades_and_fades_in_place_under_reduced_motion() {
     let session = animated(0.25);
     let _client = session.open(Solid::new("closed", 0xFF0000).size(320, 220));
     let window = session.wait_window("closed");
@@ -169,7 +178,34 @@ fn a_window_closed_fades_where_it_is() {
         middle > 30 && middle < 240,
         "{middle} in the middle, not half faded"
     );
-    assert!((edge - middle).abs() <= 8, "{edge} at its edge: it shrank");
+    assert!(
+        edge < middle - 8,
+        "closing window should scale slightly toward center: edge={edge}, middle={middle}"
+    );
+
+    let reduced = calm();
+    let _client = reduced.open(Solid::new("closed-calm", 0xFF0000).size(320, 220));
+    let window = reduced.wait_window("closed-calm");
+    reduced.settle();
+    reduced.request(Request::Close(window.id));
+    thread::sleep(Duration::from_millis(250));
+    let image = reduced.screenshot();
+    let reddish = |x: i32, y: i32| {
+        let [red, green, _] = image.pixel(x, y);
+        i32::from(red) - i32::from(green)
+    };
+    let (middle, edge) = (
+        reddish(window.x + window.width / 2, window.y + window.height / 2),
+        reddish(window.x + 2, window.y + window.height / 2),
+    );
+    assert!(
+        middle > 30 && middle < 240,
+        "{middle} in the middle under reduced motion"
+    );
+    assert!(
+        (edge - middle).abs() <= 8,
+        "{edge} at edge vs {middle} in middle: reduced motion must fade in place"
+    );
 }
 
 #[test]
@@ -663,6 +699,7 @@ fn re_minimizing_during_unbend_glass_tail_still_bends_with_magic_lamp() {
             speed,
             minimize: MinimizeEffect::MagicLamp,
             reduced: false,
+            ..Animations::default()
         };
     });
     let color = [0x30, 0x60, 0xC0];
@@ -829,6 +866,7 @@ fn magic_lamp_behind_window_sidebar_reflects_live_backdrop_changes_mid_animation
             speed: 0.12,
             minimize: MinimizeEffect::MagicLamp,
             reduced: false,
+            ..Animations::default()
         };
     });
     let (_blue_c, blue_w) = session.open_window(

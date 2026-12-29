@@ -163,7 +163,7 @@ impl State {
                 .shell
                 .desktop
                 .animations
-                .spring(crate::animation::Spring::QUICK);
+                .spring_calm(crate::animation::Spring::QUICK);
             let current = self.shell.corner_scale.unwrap_or_else(|| {
                 crate::animation::Animated::at(f64::from(previous.look.corner_scale))
             });

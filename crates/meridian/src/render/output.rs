@@ -7,9 +7,9 @@ use super::{
     target::Target,
 };
 use crate::{
-    animation::Pose,
+    animation::{MotionStyle, Pose},
     geometry::Rectangle,
-    layers::{BELOW, Layer},
+    layers::Layer,
     outputs::Output,
     overview::Overview,
     scene::Id,
@@ -87,6 +87,8 @@ pub fn output_elements(
         .map(output_area)
         .reduce(Rectangle::merge)
         .unwrap_or_default();
+    let overview_clear = shell.overview_clear_area(output);
+    let motion_style = shell.desktop.animations.effective_style();
     painter.paint_windows(
         output,
         SceneWindows {
@@ -97,20 +99,17 @@ pub fn output_elements(
             streams: &shell.streams,
             snapping: shell.snapping.as_ref(),
             overview: shell.overview.as_ref(),
+            overview_clear,
             scratchpad_pane: &shell.scratchpad.pane,
             glass: shell.desktop.glass,
+            motion_style,
         },
         &mut under_glass,
     );
+    painter.paint_overview_chrome(output, shell);
+    painter.layers(output, &[Layer::Bottom], shell);
     painter.paint_overview_backdrop(output, shell, bounds);
-    // In the overview they are in the cards, which shrink with them.
-    if shell
-        .overview
-        .as_ref()
-        .is_none_or(|overview| overview.cards(output, now).is_empty())
-    {
-        painter.layers(output, &BELOW, shell);
-    }
+    painter.layers(output, &[Layer::Background], shell);
     let wallpaper = painter.elements.len();
     painter.wallpaper(output, shell, bounds);
     let pending_lamps = std::mem::take(&mut painter.pending_lamps);
@@ -184,8 +183,13 @@ impl Painter<'_> {
             .filter(|leaving| leaving.over == window)
         {
             let pose = leaving.motion.pose(self.now, leaving.snapshot.pose());
+            if pose.alpha <= 0.0 {
+                continue;
+            }
+            let start = self.elements.len();
             let element = leaving.snapshot.element(self.place, pose);
             self.picture(element);
+            self.rotate_elements(start..self.elements.len(), pose);
         }
     }
 
@@ -206,8 +210,12 @@ impl Painter<'_> {
         let shown = |closing: &&Closing| !blackout || !closing.kept_out;
         for closing in gone.iter().rev().filter(stays).filter(shown) {
             let pose = closing.motion.pose(self.now, closing.snapshot.pose());
-            let element = closing.snapshot.element(self.place, pose);
-            self.picture(element);
+            if pose.alpha <= 0.0 {
+                continue;
+            }
+            let start = self.elements.len();
+            self.picture(closing.snapshot.element(self.place, pose));
+            self.rotate_elements(start..self.elements.len(), pose);
         }
     }
 
@@ -227,11 +235,25 @@ impl Painter<'_> {
         }
         // A window's menu goes right over it, under what is over the window.
         self.leaving_over(&shell.leaving, None);
-        for switcher in [&shell.switcher, &shell.switcher_leaving] {
-            self.switcher(output, switcher.as_ref(), shell.desktop.glass);
+        self.switcher(output, shell.switcher.as_ref(), shell.desktop.glass);
+        if !shell
+            .switcher
+            .as_ref()
+            .is_some_and(|switcher| switcher.shown(self.now))
+        {
+            self.switcher(output, shell.switcher_leaving.as_ref(), shell.desktop.glass);
         }
-        for layouts in [&shell.snap_layouts, &shell.snap_layouts_leaving] {
-            self.snap_layouts(output, layouts.as_ref(), shell.desktop.glass);
+        self.snap_layouts(output, shell.snap_layouts.as_ref(), shell.desktop.glass);
+        if !shell
+            .snap_layouts
+            .as_ref()
+            .is_some_and(|layouts| layouts.shown(self.now))
+        {
+            self.snap_layouts(
+                output,
+                shell.snap_layouts_leaving.as_ref(),
+                shell.desktop.glass,
+            );
         }
         if shell.desktop_shows(output) {
             self.desktop_menus(output, shell);
@@ -269,7 +291,7 @@ impl Painter<'_> {
             &crate::stream_workspaces::Streams,
             Option<&Overview>,
         ),
-        (selected, glass): (Option<(WindowId, Pose)>, bool),
+        (selected, glass, motion_style, depth): (Option<(WindowId, Pose)>, bool, MotionStyle, f64),
     ) {
         let now = self.now;
         let dimmed = window.dimmed.value(now) as f32;
@@ -287,8 +309,8 @@ impl Painter<'_> {
             }
             return;
         }
-        let Some(offset) = workspaces
-            .window_offset(window, output, now)
+        let Some(travel) = workspaces
+            .window_travel(window, output, now)
             .filter(|_| window.drawn())
         else {
             return;
@@ -296,11 +318,21 @@ impl Painter<'_> {
         let opacity = workspaces.window_opacity(window, now);
         if let Some(stream) = stream {
             let mut pose = window.pose(now);
-            pose.frame.loc.x += offset;
+            pose.frame.loc.x += travel.offset;
             let accent = self.accent();
             self.stream_lost(stream, (pose.frame, 0.0, 1.0), accent, (glass, opacity));
         }
-        self.window_on_workspace(window, dimmed, output, offset, opacity);
+        let scratchpad_pose = (window.workspace == SCRATCHPAD)
+            .then(|| workspaces.scratchpad_pose(now))
+            .flatten();
+        self.window_on_workspace(
+            window,
+            dimmed,
+            output,
+            travel,
+            scratchpad_pose,
+            (opacity, motion_style, depth),
+        );
     }
 
     #[expect(
@@ -322,7 +354,7 @@ impl Painter<'_> {
             &crate::stream_workspaces::Streams,
             Option<&Overview>,
         ),
-        (selected, glass): (Option<(WindowId, Pose)>, bool),
+        (selected, glass, motion_style, depth): (Option<(WindowId, Pose)>, bool, MotionStyle, f64),
         scratchpad: &mut Option<(&Id, f32)>,
         under_glass: &mut Vec<OutputElement>,
     ) {
@@ -338,7 +370,7 @@ impl Painter<'_> {
             output,
             window,
             (workspaces, streams, overview),
-            (selected, glass),
+            (selected, glass, motion_style, depth),
         );
         if let Some(snapping) = snapping.filter(|snapping| snapping.window == window.id) {
             self.snap_preview(snapping, glass);
@@ -361,8 +393,10 @@ impl Painter<'_> {
             streams,
             snapping,
             overview,
+            overview_clear,
             scratchpad_pane,
             glass,
+            motion_style,
         } = scene;
         let windows_ids: Vec<WindowId> = if gone.is_empty() {
             Vec::new()
@@ -377,7 +411,7 @@ impl Painter<'_> {
             && let Some(pose) = overview.pose(id, now, window.pose(now))
             && pose.frame.overlaps(output_area(output).to_f64())
         {
-            self.overview_title(output, overview, pose, glass);
+            self.overview_title(overview_clear, overview, pose, glass);
         }
         // Topmost first, so each goes right after the window it stays under.
         self.closings_under(gone, &windows_ids, None);
@@ -385,30 +419,49 @@ impl Painter<'_> {
         let mut scratchpad = workspaces
             .scratchpad_shown(&output.name(), now)
             .map(|alpha| (scratchpad_pane, alpha));
+        let depth_peel_slide =
+            overview.is_none() && motion_style == MotionStyle::DepthPeel && workspaces.sliding();
         let needs_sort = overview.is_some()
+            || depth_peel_slide
             || windows
                 .iter()
-                .any(|window| window.workspace == SCRATCHPAD || window.minimized);
+                .any(|window| window.workspace == SCRATCHPAD || window.minimize_front);
+        let total = windows.len();
+        let depth_of = |idx: usize| {
+            if total <= 1 {
+                1.0
+            } else {
+                1.0 - idx as f64 / (total - 1) as f64
+            }
+        };
         if needs_sort {
-            for window in order_windows(windows, overview, selected, now) {
+            for (idx, window) in order_windows(
+                windows,
+                overview,
+                depth_peel_slide.then_some((workspaces, output)),
+                now,
+            )
+            .into_iter()
+            .enumerate()
+            {
                 self.paint_ordered_window(
                     output,
                     window,
                     (leaving, gone, &windows_ids, snapping),
                     (workspaces, streams, overview),
-                    (selected, glass),
+                    (selected, glass, motion_style, depth_of(idx)),
                     &mut scratchpad,
                     under_glass,
                 );
             }
         } else {
-            for window in windows.iter_mut().rev() {
+            for (idx, window) in windows.iter_mut().rev().enumerate() {
                 self.paint_ordered_window(
                     output,
                     window,
                     (leaving, gone, &windows_ids, snapping),
                     (workspaces, streams, overview),
-                    (selected, glass),
+                    (selected, glass, motion_style, depth_of(idx)),
                     &mut scratchpad,
                     under_glass,
                 );
@@ -429,8 +482,10 @@ struct SceneWindows<'a> {
     streams: &'a crate::stream_workspaces::Streams,
     snapping: Option<&'a Snapping>,
     overview: Option<&'a Overview>,
+    overview_clear: Rectangle<i32, crate::geometry::Logical>,
     scratchpad_pane: &'a Id,
     glass: bool,
+    motion_style: MotionStyle,
 }
 
 fn selected_in_overview(
@@ -448,22 +503,24 @@ fn selected_in_overview(
 fn order_windows<'a>(
     windows: &'a mut [Window],
     overview: Option<&Overview>,
-    selected: Option<(WindowId, Pose)>,
+    depth_peel: Option<(&crate::workspaces::Workspaces, &Output)>,
     now: Instant,
 ) -> Vec<&'a mut Window> {
-    // Minimizing, windows go over the ones left shown, which the focus
-    // passing to them raised; a window dragged in the overview, or going
-    // into a workspace's picture, goes over them all, and the one selected
-    // there over the rest, with its highlight.
-    let above = |id| overview.is_some_and(|overview| overview.above(id, now));
-    let lifted = |id| selected.is_some_and(|(selected, _)| selected == id);
+    let rank = |id| overview.map_or(3, |overview| overview.window_layer_rank(id, now));
     let mut order: Vec<_> = windows.iter_mut().rev().collect();
     order.sort_by_key(|window| {
+        let tier = rank(window.id);
+        let outgoing_workspace = depth_peel.is_some_and(|(workspaces, output)| {
+            workspaces
+                .window_travel(window, output, now)
+                .is_some_and(|travel| !travel.incoming)
+        });
         (
-            !above(window.id),
-            !lifted(window.id),
             window.workspace != SCRATCHPAD,
-            !window.minimized,
+            tier > 0 && !window.above,
+            outgoing_workspace,
+            tier,
+            !window.minimize_front,
         )
     });
     order

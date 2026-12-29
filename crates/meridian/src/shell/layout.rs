@@ -108,23 +108,36 @@ impl State {
         if self.turn_back(id) {
             if let Some(window) = self.shell.window_mut(id) {
                 window.minimized = false;
+                window.minimize_front = false;
                 window.sync_x11_hidden();
             }
             return true;
         }
         let now = Instant::now();
-        let (from, lamp) = match self.shell.window(id) {
-            Some(window) if window.motion.is_some() => (Some(window.pose(now)), None),
-            _ => (self.docked(id), self.lamp(id)),
+        let (from, rate, lamp) = match self.shell.window(id) {
+            Some(window) if window.motion.is_some() => (
+                Some(window.pose(now)),
+                window
+                    .motion
+                    .map(|going| going.rate(now, window.target_pose())),
+                None,
+            ),
+            _ => (self.docked(id), None, self.lamp(id)),
         };
         let kind = if lamp.is_some() {
             Kind::Unbend
         } else {
             Kind::Restore
         };
-        let motion = from.and_then(|from| self.shell.motion(kind, from, None));
+        let motion = from
+            .and_then(|from| self.shell.motion_at(kind, from, None, now))
+            .map(|motion| match rate {
+                Some(rate) => motion.without_detach(now).carrying(rate, now),
+                None => motion,
+            });
         if let Some(window) = self.shell.window_mut(id) {
             window.minimized = false;
+            window.minimize_front = false;
             window.sync_x11_hidden();
             window.lamp = lamp.filter(|_| motion.is_some());
             window.set_out(motion.as_ref());
@@ -176,7 +189,7 @@ impl State {
         let members = self.modal_family(root);
         let mut minimized_any = false;
         let mut focused_member = None;
-        for member in members.into_iter().rev() {
+        for &member in members.iter().rev() {
             if self.minimize_one(member) {
                 minimized_any = true;
                 if self.focused() == Some(member) {
@@ -188,6 +201,14 @@ impl State {
             return;
         }
         if let Some(focused) = focused_member {
+            for member in members {
+                if let Some(window) = self.shell.window_mut(member)
+                    && window.minimized
+                    && window.motion.is_some()
+                {
+                    window.minimize_front = true;
+                }
+            }
             self.set_activated(focused, false);
             self.focus_front();
         }
@@ -210,7 +231,13 @@ impl State {
         let Some(window) = self.shell.window(id) else {
             return false;
         };
-        let from = window.drawn().then(|| window.pose(Instant::now()));
+        let now = Instant::now();
+        let (from, rate) = (
+            window.drawn().then(|| window.pose(now)),
+            window
+                .motion
+                .map(|going| going.rate(now, window.target_pose())),
+        );
         self.take_preview(id);
         if !self.turn_back(id) {
             let lamp = from.and_then(|_| self.lamp(id));
@@ -221,7 +248,11 @@ impl State {
             };
             let motion = from
                 .zip(self.docked(id))
-                .and_then(|(from, to)| self.shell.motion(kind, from, Some(to)));
+                .and_then(|(from, to)| self.shell.motion_at(kind, from, Some(to), now))
+                .map(|motion| match rate {
+                    Some(rate) => motion.without_detach(now).carrying(rate, now),
+                    None => motion,
+                });
             if let Some(window) = self.shell.window_mut(id) {
                 window.lamp = lamp.filter(|_| motion.is_some());
                 window.set_out(motion.as_ref());
@@ -231,6 +262,7 @@ impl State {
             return false;
         };
         window.minimized = true;
+        window.minimize_front = false;
         window.sync_x11_hidden();
         self.overview_forget(id);
         self.shell.focus_order.retain(|&other| other != id);

@@ -7,11 +7,12 @@
 
 mod list;
 mod row;
+mod scratchpad;
 
 use std::time::Instant;
 
 use crate::{
-    animation::{Animated, Spring},
+    animation::{Kind, Spring},
     layers::zones_leave,
     outputs::Output,
     seat::{events::InputTime, pointer::PointerGrab},
@@ -21,9 +22,11 @@ use crate::{
     window::{Window, WindowId, center},
 };
 
+use self::scratchpad::ScratchpadTransition;
 pub use self::{
     list::WorkspaceList,
-    row::{Going, Row},
+    row::{Going, Row, WorkspaceTravel},
+    scratchpad::{ScratchpadPose, apply_scratchpad_pose},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,7 +44,7 @@ pub struct Workspaces {
     rows: Vec<Row>,
     next: u64,
     scratchpad: Option<String>,
-    scratchpad_leaving: Option<(String, Animated)>,
+    scratchpad_transition: Option<ScratchpadTransition>,
     /// The window a pointer or a finger moves, taken along to the workspace
     /// switched to: drawn in place while the row slides under it.
     pub carried: Option<WindowId>,
@@ -56,7 +59,7 @@ impl Default for Workspaces {
             rows: vec![Row::single(String::new(), first)],
             next: 1,
             scratchpad: None,
-            scratchpad_leaving: None,
+            scratchpad_transition: None,
             carried: None,
         }
     }
@@ -108,28 +111,43 @@ impl Workspaces {
         self.scratchpad.as_deref()
     }
 
-    pub(crate) fn call_scratchpad_up(&mut self, output: String) {
-        self.scratchpad = Some(output);
-        self.scratchpad_leaving = None;
+    pub(crate) fn call_scratchpad_up(&mut self, output: String, going: Option<Going>) {
+        self.scratchpad = Some(output.clone());
+        let previous = self.scratchpad_transition.take();
+        self.scratchpad_transition =
+            going.map(|going| ScratchpadTransition::enter(output, going, previous));
     }
 
-    pub(crate) fn send_scratchpad_away(&mut self, spring: Spring, now: Instant) {
-        self.scratchpad_leaving = self
-            .scratchpad
-            .take()
-            .map(|output| (output, Animated::at(1.0).toward(0.0, spring, now)));
+    pub(crate) fn send_scratchpad_away(&mut self, going: Option<Going>) {
+        let Some(output) = self.scratchpad.take() else {
+            return;
+        };
+        let previous = self.scratchpad_transition.take();
+        self.scratchpad_transition =
+            going.map(|going| ScratchpadTransition::leave(output, going, previous));
+    }
+
+    /// Current scratchpad enter/exit transition pose while animating.
+    pub fn scratchpad_pose(&self, now: Instant) -> Option<ScratchpadPose> {
+        self.scratchpad_transition
+            .as_ref()
+            .map(|transition| transition.sample(now))
     }
 
     /// How much of the scratchpad's glass shows over `output` at `now`:
-    /// all of it called up there, less as it fades away.
+    /// all of it once settled up, fading in on enter and out on leave.
     pub fn scratchpad_shown(&self, output: &str, now: Instant) -> Option<f32> {
-        if self.scratchpad.as_deref() == Some(output) {
-            return Some(1.0);
-        }
-        self.scratchpad_leaving
+        if let Some(transition) = self
+            .scratchpad_transition
             .as_ref()
-            .filter(|(leaving, _)| leaving == output)
-            .map(|(_, fade)| fade.value(now).clamp(0.0, 1.0) as f32)
+            .filter(|transition| transition.output == output)
+        {
+            if !transition.entering && transition.crossed_hidden(now) {
+                return None;
+            }
+            return Some(transition.progress_at(now).clamp(0.0, 1.0) as f32);
+        }
+        (self.scratchpad.as_deref() == Some(output)).then_some(1.0)
     }
 
     /// Whether a window is on a workspace: its own, or any ordinary one on
@@ -158,20 +176,43 @@ impl Workspaces {
     /// is, or in place on every ordinary one when it is sticky. A workspace
     /// slides across its own display only.
     pub fn window_offset(&self, window: &Window, output: &Output, now: Instant) -> Option<f64> {
+        self.window_travel(window, output, now)
+            .map(|travel| travel.offset)
+    }
+
+    /// Horizontal offset and workspace travel kinematics for `window` on
+    /// `output` at `now`.
+    pub fn window_travel(
+        &self,
+        window: &Window,
+        output: &Output,
+        now: Instant,
+    ) -> Option<WorkspaceTravel> {
         if self.carried == Some(window.id) {
-            return Some(0.0);
+            return Some(WorkspaceTravel {
+                incoming: true,
+                ..WorkspaceTravel::default()
+            });
         }
         if window.workspace == SCRATCHPAD {
-            return (self.scratchpad.is_some() || self.scratchpad_leaving.is_some()).then_some(0.0);
+            let visible = self.scratchpad.is_some()
+                || self
+                    .scratchpad_transition
+                    .as_ref()
+                    .is_some_and(|t| t.entering || !t.crossed_hidden(now));
+            return visible.then_some(WorkspaceTravel {
+                incoming: true,
+                ..WorkspaceTravel::default()
+            });
         }
         let row = self.row_of(window.workspace)?;
         let width = f64::from(output_area(output).size.w);
-        let offset = if window.sticky {
-            row.sticky_offset(now, width)?
+        let travel = if window.sticky {
+            row.sticky_travel_state(now, width)?
         } else {
-            row.offset(window.workspace, now, width)?
+            row.travel_state(window.workspace, now, width)?
         };
-        (offset == 0.0 || row.output == output.name()).then_some(offset)
+        (travel.offset == 0.0 || row.output == output.name()).then_some(travel)
     }
 
     /// How opaque a window is drawn at `now`, as its workspace fades in or
@@ -181,12 +222,10 @@ impl Workspaces {
             return 1.0;
         }
         if window.workspace == SCRATCHPAD {
-            return match &self.scratchpad_leaving {
-                Some((_, fade)) if self.scratchpad.is_none() => {
-                    fade.value(now).clamp(0.0, 1.0) as f32
-                }
-                _ => 1.0,
-            };
+            return self
+                .scratchpad_transition
+                .as_ref()
+                .map_or(1.0, |t| t.progress_at(now).clamp(0.0, 1.0) as f32);
         }
         self.row_of(window.workspace).map_or(1.0, |row| {
             if window.sticky {
@@ -198,7 +237,7 @@ impl Workspaces {
     }
 
     pub fn sliding(&self) -> bool {
-        self.scratchpad_leaving.is_some()
+        self.scratchpad_transition.is_some()
             || self
                 .rows
                 .iter()
@@ -208,14 +247,17 @@ impl Workspaces {
     /// Lets go of the slides that have played; whether one did.
     pub fn finish_slides(&mut self, now: Instant) -> bool {
         let mut finished = self
-            .scratchpad_leaving
-            .take_if(|(_, fade)| fade.done(now))
+            .scratchpad_transition
+            .take_if(|transition| transition.done(now))
             .is_some();
         for row in &mut self.rows {
             finished |= row.leaving.take_if(|(_, fade)| fade.done(now)).is_some();
             finished |= row
                 .travel
-                .take_if(|travel| travel.settle.is_some_and(|settle| settle.done(now)))
+                .take_if(|travel| {
+                    travel.settle.is_some_and(|settle| settle.done(now))
+                        && travel.lift.is_none_or(|lift| lift.done(now))
+                })
                 .is_some();
         }
         if !self.sliding() {
@@ -296,11 +338,11 @@ impl Workspaces {
             self.scratchpad = None;
         }
         if self
-            .scratchpad_leaving
+            .scratchpad_transition
             .as_ref()
-            .is_some_and(|(leaving, _)| leaving == output)
+            .is_some_and(|transition| transition.output == output)
         {
-            self.scratchpad_leaving = None;
+            self.scratchpad_transition = None;
         }
         let Some(into) = into.filter(|&into| into != output && self.row(into).is_some()) else {
             return Vec::new();
@@ -526,8 +568,21 @@ impl State {
         self.shell.overview.take_if(|overview| !overview.active);
         self.close_overview(None);
         let animations = self.shell.desktop.animations;
+        let style = animations.effective_style();
+        let spring = if animations.reduced {
+            animations.spring_calm(Spring::SMOOTH)
+        } else {
+            let response = match style {
+                crate::animation::MotionStyle::DepthPeel => 0.42,
+                crate::animation::MotionStyle::MagneticFan => 0.40,
+                crate::animation::MotionStyle::StackLift => 0.34,
+            };
+            Spring::new(response).at_speed(animations.pace())
+        };
         let going = animations.enabled.then(|| Going {
-            spring: animations.spring(Spring::SMOOTH),
+            spring,
+            style,
+            speed: animations.pace(),
             reduced: animations.reduced,
             now: Instant::now(),
         });
@@ -536,6 +591,15 @@ impl State {
 
     pub(crate) fn activate_workspace(&mut self, id: WorkspaceId, going: Option<Going>) {
         self.shell.workspaces.carried = self.carry_held_window(id);
+        let windows = &self.shell.windows;
+        self.shell.closing.retain(|closing| {
+            !closing.window.is_some_and(|win_id| {
+                windows
+                    .iter()
+                    .find(|window| window.id == win_id)
+                    .is_some_and(|window| window.workspace == id)
+            })
+        });
         self.shell.workspaces.activate(id, going);
         self.tidy_workspaces();
         self.repoint(InputTime::now());
@@ -561,7 +625,7 @@ impl State {
             return None;
         }
         self.row_of_window(held)?.index_of(to)?;
-        self.send_to_workspace(held, to);
+        self.send_to_workspace_inner(held, to, false);
         Some(held)
     }
 
@@ -614,13 +678,56 @@ impl State {
         else {
             return;
         };
-        self.send_to_workspace(id, target);
+        self.send_to_workspace_inner(id, target, false);
         self.show_workspace(target);
         self.focus(Some(id));
         self.tidy_workspaces();
     }
 
     pub(crate) fn send_to_workspace(&mut self, id: WindowId, target: WorkspaceId) {
+        self.send_to_workspace_inner(id, target, true);
+    }
+
+    fn workspace_send_direction(&self, id: WindowId, target: WorkspaceId) -> Option<f64> {
+        let window = self.shell.window(id)?;
+        if window.sticky
+            || window.workspace == target
+            || !self.shell.workspaces.is_active(window.workspace)
+            || self.shell.workspaces.is_active(target)
+        {
+            return None;
+        }
+        if let Some(row) = self.shell.workspaces.row_of(window.workspace)
+            && let (Some(from_idx), Some(to_idx)) =
+                (row.index_of(window.workspace), row.index_of(target))
+        {
+            return Some(if to_idx < from_idx { -1.0 } else { 1.0 });
+        }
+        let from_out = self
+            .shell
+            .workspaces
+            .output_of(window.workspace)
+            .and_then(|name| self.output_named(name));
+        let to_out = self
+            .shell
+            .workspaces
+            .output_of(target)
+            .and_then(|name| self.output_named(name));
+        match (from_out, to_out) {
+            (Some(from), Some(to)) => {
+                let from_cx = output_area(&from).loc.x + output_area(&from).size.w / 2;
+                let to_cx = output_area(&to).loc.x + output_area(&to).size.w / 2;
+                Some(match to_cx.cmp(&from_cx) {
+                    std::cmp::Ordering::Less => -1.0,
+                    std::cmp::Ordering::Greater => 1.0,
+                    std::cmp::Ordering::Equal => 0.0,
+                })
+            }
+            _ => Some(0.0),
+        }
+    }
+
+    fn send_to_workspace_inner(&mut self, id: WindowId, target: WorkspaceId, animate_exit: bool) {
         let on_stream = self
             .shell
             .window(id)
@@ -638,6 +745,23 @@ impl State {
             .output_of(target)
             .and_then(|name| self.output_named(name));
         let moving = self.family(id);
+        let exit_dir =
+            (animate_exit && !self.overview_active() && self.shell.workspaces.carried != Some(id))
+                .then(|| self.workspace_send_direction(id, target))
+                .flatten();
+        if let Some(dir) = exit_dir {
+            let now = Instant::now();
+            let style = self.shell.desktop.animations.effective_style();
+            for &member in &moving {
+                self.play_exit_snapshot(
+                    member,
+                    &moving,
+                    Kind::WorkspaceSend,
+                    |from| from.workspace_sent(dir, style),
+                    now,
+                );
+            }
+        }
         for window in &mut self.shell.windows {
             if moving.contains(&window.id) {
                 window.workspace = target;

@@ -189,6 +189,9 @@ pub struct Leaving {
 /// A window that is gone, as it showed last.
 #[derive(Debug)]
 pub struct Closing {
+    /// Window that produced this snapshot, so resurfacing it clears any stale
+    /// exit snapshot before both could draw together.
+    pub window: Option<WindowId>,
     pub snapshot: Snapshot,
     pub motion: Motion,
     /// The window it stays under; on top of all when none, or once that
@@ -237,8 +240,15 @@ impl Shell {
         now: Instant,
     ) -> Option<Motion> {
         self.desktop.animations.enabled.then(|| {
-            Motion::new(kind, from, to, now, self.desktop.animations.speed)
-                .calmed(self.desktop.animations.reduced)
+            Motion::new_styled(
+                kind,
+                from,
+                to,
+                self.desktop.animations.effective_style(),
+                now,
+                self.desktop.animations.speed,
+            )
+            .calmed(self.desktop.animations.reduced)
         })
     }
 
@@ -404,7 +414,7 @@ impl Shell {
     /// Dims the windows a modal dialog blocks, and clears those none does
     /// any more.
     pub fn dim_blocked(&mut self, now: Instant) {
-        let spring = self.desktop.animations.spring(Spring::QUICK);
+        let spring = self.desktop.animations.spring_calm(Spring::QUICK);
         let blocked: Vec<bool> = self
             .windows
             .iter()
@@ -523,10 +533,18 @@ impl Shell {
         self.on_screen_keyboard.finish(now);
         self.wallpaper_fade
             .take_if(|fade| fade.alpha(now).is_none());
+        let switcher_shown = self
+            .switcher
+            .as_ref()
+            .is_some_and(|switcher| switcher.shown(now));
         self.switcher_leaving
-            .take_if(|switcher| !switcher.animating(now));
+            .take_if(|switcher| switcher_shown || !switcher.animating(now));
+        let layouts_shown = self
+            .snap_layouts
+            .as_ref()
+            .is_some_and(|layouts| layouts.shown(now));
         self.snap_layouts_leaving
-            .take_if(|layouts| !layouts.animating(now));
+            .take_if(|layouts| layouts_shown || !layouts.animating(now));
         self.snap_layouts.take_if(|layouts| {
             !self
                 .windows
@@ -536,6 +554,9 @@ impl Shell {
         let mut held = Vec::new();
         for window in &mut self.windows {
             window.motion.take_if(|motion| motion.done(now));
+            if !window.minimized || window.motion.is_none() {
+                window.minimize_front = false;
+            }
             // A client that never draws at the size asked shows as it is.
             window
                 .until_drawn
@@ -583,11 +604,15 @@ impl Shell {
             return;
         };
         let rate = self.take_reshape_rate(id);
+        let target_unrounded = self
+            .window(id)
+            .is_some_and(|window| window.target_pose().round <= 0.0);
         let now = Instant::now();
         let motion = self
             .motion_at(Kind::Reshape, from, None, now)
             .map(|motion| match rate {
-                Some(rate) => motion.carrying(rate, now),
+                Some(rate) => motion.without_detach(now).carrying(rate, now),
+                None if target_unrounded => motion.without_detach(now),
                 None => motion,
             });
         if let Some(window) = self.window_mut(id) {

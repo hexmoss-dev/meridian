@@ -8,9 +8,9 @@ use super::{
     OPAQUE_FOURCCS, Screen, on_panel_area,
 };
 use crate::{
-    geometry::{Physical, Rectangle, Size},
+    geometry::{Physical, Rectangle, Size, Transform},
     render::{OutputElement, target::Target},
-    scene::{self, ClientBuffer, Draw, Id},
+    scene::{self, ClientBuffer, Draw, Id, Sampled},
 };
 
 impl Screen {
@@ -115,29 +115,13 @@ impl Screen {
         element: &OutputElement,
         whole: Rectangle<i32, Physical>,
     ) -> bool {
-        let Draw::Texture(sampled) = &element.draw else {
-            return false;
-        };
-        let Some(held) = scene::client_buffer(element) else {
+        let Some((_, held)) =
+            overlay_element_eligible(element, whole, self.output.current_transform())
+        else {
             return false;
         };
         let format = held.dmabuf.format();
-        let opaque = OPAQUE_FOURCCS.contains(&format.fourcc)
-            || element
-                .opaque
-                .iter()
-                .any(|region| region.contains_rect(element.geometry));
-        !element.geometry.is_empty()
-            && any_overlay_fits(&self.overlays, format, device.caps().fixed_bt601, held)
-            && whole.contains_rect(element.geometry)
-            && element.alpha.to_bits() == 1.0f32.to_bits()
-            && element
-                .clip
-                .is_none_or(|clip| clip.contains_rect(element.geometry))
-            && sampled.transform == self.output.current_transform()
-            && !held.dmabuf.y_inverted()
-            && !sampled.src.is_empty()
-            && opaque
+        any_overlay_fits(&self.overlays, format, device.caps().fixed_bt601, held)
             && !self
                 .unscannable
                 .iter()
@@ -180,6 +164,37 @@ fn element_overlaps_overlay(above: &OutputElement, target: Rectangle<i32, Physic
         return false;
     }
     !above.hole.is_some_and(|hole| hole.contains_rect(target))
+}
+
+fn overlay_element_eligible(
+    element: &OutputElement,
+    whole: Rectangle<i32, Physical>,
+    turn: Transform,
+) -> Option<(&Sampled<meridian_vulkan::Texture>, &ClientBuffer)> {
+    if element.rotation.is_some() {
+        return None;
+    }
+    let Draw::Texture(sampled) = &element.draw else {
+        return None;
+    };
+    let held = scene::client_buffer(element)?;
+    let format = held.dmabuf.format();
+    let opaque = OPAQUE_FOURCCS.contains(&format.fourcc)
+        || element
+            .opaque
+            .iter()
+            .any(|region| region.contains_rect(element.geometry));
+    let ok = !element.geometry.is_empty()
+        && whole.contains_rect(element.geometry)
+        && element.alpha.to_bits() == 1.0f32.to_bits()
+        && element
+            .clip
+            .is_none_or(|clip| clip.contains_rect(element.geometry))
+        && sampled.transform == turn
+        && !held.dmabuf.y_inverted()
+        && !sampled.src.is_empty()
+        && opaque;
+    ok.then_some((sampled, held))
 }
 
 fn overlay_takes(plane: &Plane, format: Format, fixed_bt601: bool, held: &ClientBuffer) -> bool {

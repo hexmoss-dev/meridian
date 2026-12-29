@@ -32,4 +32,19 @@ fn title_pill_rect_clamps_inside_output_usable_bounds() {
         clamped_left.loc.x >= f64::from(usable.loc.x) + TITLE_BELOW - 1e-6,
         "pill pushed past usable left: {clamped_left:?}"
     );
+
+    // Dock-clear area trims bottom/left/right dock plates so the title pill never overlaps a dock.
+    let above_bottom_dock = Rectangle::new((0, 32).into(), (1280, 616).into());
+    let clamped_dock = title_pill_rect(bottom_window, size, above_bottom_dock);
+    assert!(
+        clamped_dock.loc.y + clamped_dock.size.h <= f64::from(32 + 616) - TITLE_BELOW + 1e-6,
+        "pill overlapped bottom dock: {clamped_dock:?}"
+    );
+    let clear_of_right_dock = Rectangle::new((0, 32).into(), (1208, 688).into());
+    let right_window = Rectangle::new((1140.0, 200.0).into(), (100.0, 100.0).into());
+    let clamped_right = title_pill_rect(right_window, size, clear_of_right_dock);
+    assert!(
+        clamped_right.loc.x + clamped_right.size.w <= 1208.0 - TITLE_BELOW + 1e-6,
+        "pill overlapped right dock: {clamped_right:?}"
+    );
 }

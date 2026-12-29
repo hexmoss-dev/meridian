@@ -1,21 +1,22 @@
 use super::{
-    BLACK, Painter, icon,
+    BLACK, Painter, edges, icon,
     rounded::{Radii, RoundedRect},
     stream,
     titlebar::ICON_SIZE,
-    wallpaper, whole,
+    wallpaper,
     window::Framing,
 };
 use crate::{
     animation::Pose,
-    geometry::{Logical, Point, Rectangle},
+    geometry::{Logical, Point, Rectangle, Transform},
     outputs::Output,
     overview::{self, Overview, WorkspaceThumbnail},
-    scene::{Draw, Element, Id},
+    scene::{Draw, Element, Id, Sampled},
     state::Shell,
     window::{CORNER_RADIUS, Window, WindowId},
     workspaces::{Row, WorkspaceId},
 };
+use meridian_vulkan::Texture;
 
 struct Covered {
     workspace: WorkspaceId,
@@ -23,13 +24,10 @@ struct Covered {
     id: Id,
 }
 
+type WallpaperTexture = Option<(Id, Texture)>;
+
 impl Painter<'_> {
-    pub(super) fn paint_overview_backdrop(
-        &mut self,
-        output: &Output,
-        shell: &Shell,
-        bounds: Rectangle<i32, Logical>,
-    ) {
+    pub(super) fn paint_overview_chrome(&mut self, output: &Output, shell: &Shell) {
         let Some(overview) = shell.overview.as_ref() else {
             return;
         };
@@ -37,7 +35,7 @@ impl Painter<'_> {
             && let Some(stream) = shell.streams.of_workspace(workspace)
             && let Some(question) = &stream.question
         {
-            let alpha = shown * overview.progress(self.now) as f32;
+            let alpha = shown * overview.chrome_alpha(self.now);
             self.stream_question(
                 stream,
                 (question, question.places(card)),
@@ -49,11 +47,24 @@ impl Painter<'_> {
             shell.workspaces.row(&output.name()).map(Row::active),
             overview.drop_target(shell.pointer, self.now),
         ];
-        self.overview_backdrop(output, overview, shell, bounds, &ringed);
+        self.overview_strip(output, overview, shell, &ringed);
     }
-    pub(super) fn overview_title(
+
+    pub(super) fn paint_overview_backdrop(
         &mut self,
         output: &Output,
+        shell: &Shell,
+        bounds: Rectangle<i32, Logical>,
+    ) {
+        let Some(overview) = shell.overview.as_ref() else {
+            return;
+        };
+        self.overview_backdrop(output, overview, shell, bounds);
+    }
+
+    pub(super) fn overview_title(
+        &mut self,
+        clear_area: Rectangle<i32, Logical>,
         overview: &Overview,
         pose: Pose,
         glass: bool,
@@ -62,9 +73,9 @@ impl Painter<'_> {
             return;
         };
         let size = title.size.to_f64();
-        let pill = overview::title_pill_rect(pose.frame, size, crate::layers::usable_area(output));
+        let pill = overview::title_pill_rect(pose.frame, size, clear_area);
         let at = pill.loc;
-        let alpha = overview.progress(self.now) as f32;
+        let alpha = overview.chrome_alpha(self.now);
         let text = at
             + Point::from((
                 overview::TITLE_PAD_X,
@@ -109,6 +120,7 @@ impl Painter<'_> {
         selected: Option<(WindowId, Pose)>,
         glass: bool,
     ) {
+        let chrome_start = self.elements.len();
         if overview.closer() == Some(window.id) && self.rounded.is_none() {
             self.overview_close_button(overview, pose, glass);
         }
@@ -119,11 +131,13 @@ impl Painter<'_> {
         if self.rounded.is_none() {
             self.overview_highlight(overview, window, selected, glass);
         }
+        let chrome_end = self.elements.len();
+        self.rotate_elements(chrome_start..chrome_end, pose);
         self.window(window, pose, dimmed);
     }
 
     fn overview_close_button(&mut self, overview: &Overview, pose: Pose, glass: bool) {
-        let alpha = overview.progress(self.now) as f32;
+        let alpha = overview.chrome_alpha(self.now);
         let hovered = glass && overview.close_hovered();
         let pressed = glass && overview.close_pressed();
         let area = overview::close_button_area(pose.frame, hovered, pressed);
@@ -201,7 +215,7 @@ impl Painter<'_> {
         let Some((_, pose)) = selected else {
             return;
         };
-        let shown = overview.progress(self.now) as f32;
+        let shown = overview.chrome_alpha(self.now);
         let inner_radius = Framing::new(window, pose, self.live_corner_scale).radius();
         let dark = self.look.shell_is_dark();
         for shape in overview_highlight_shapes(
@@ -215,27 +229,21 @@ impl Painter<'_> {
         }
     }
 
-    fn overview_backdrop(
+    fn load_overview_wallpaper(
         &mut self,
         output: &Output,
-        overview: &Overview,
         shell: &Shell,
         bounds: Rectangle<i32, Logical>,
-        ringed: &[Option<WorkspaceId>],
-    ) {
-        let shown = overview.progress(self.now) as f32;
-        self.overview_strip(output, overview, shell, ringed, shown);
-        let glass = shell.desktop.glass;
-        let cards = overview.cards(output, self.now);
+    ) -> (WallpaperTexture, WallpaperTexture) {
         let backing = wallpaper::backing(
             self.renderer,
             &self.assets.wallpaper,
-            glass,
+            shell.desktop.glass,
             output,
             &shell.wallpaper.look,
             shell.wallpaper.picture.as_ref(),
             bounds,
-            cards.iter().map(|card| card.index + 1).max().unwrap_or(0),
+            1,
         )
         .unwrap_or_else(|error| {
             if !error.is_device_lost() {
@@ -243,35 +251,67 @@ impl Painter<'_> {
             }
             None
         });
-        for card in cards {
-            self.card_layers(output, shell, &card, 1.0);
-            if let Some(backing) = &backing {
-                self.rounded_texture(
-                    backing.cards[card.index],
-                    card.frame,
-                    &backing.texture,
-                    (card.radius, true),
-                    card.alpha,
-                );
-            }
+        match backing {
+            Some(backing) => (
+                backing
+                    .cards
+                    .first()
+                    .copied()
+                    .map(|id| (id, backing.texture)),
+                backing.frosted,
+            ),
+            None => (None, None),
+        }
+    }
+
+    fn overview_backdrop(
+        &mut self,
+        output: &Output,
+        overview: &Overview,
+        shell: &Shell,
+        bounds: Rectangle<i32, Logical>,
+    ) {
+        let backdrop = overview.backdrop_pose(self.now);
+        let zoomed = backdrop.wallpaper_scale > 1.0 + 1e-6;
+        if backdrop.dim_alpha <= 0.0 && backdrop.blur_alpha <= 0.0 && !zoomed {
+            return;
         }
         let physical_area = Rectangle::from_size(self.place.output_size(output));
-        let frosted = backing.and_then(|backing| backing.frosted);
-        // The middle card grows out of the output, so what is under it
-        // needs no fade of its own; with reduced motion the card only fades.
-        let alpha = if shell.desktop.animations.reduced {
-            shown
-        } else {
-            1.0
-        };
-        let color = overview::backdrop_color(self.look.shell_is_dark(), frosted.is_some());
-        self.solid(overview.dim, physical_area, color.map(|c| c * alpha));
-        if let Some((id, texture)) = frosted {
-            let mut element = Element::new(id, physical_area, Draw::Texture(whole(&texture)));
-            element.alpha = alpha;
-            if alpha >= 1.0 {
+        let (sharp, frosted) = self.load_overview_wallpaper(output, shell, bounds);
+        if backdrop.dim_alpha > 0.0 {
+            let scrim = overview::backdrop_color(self.look.shell_is_dark());
+            self.solid(
+                overview.dim,
+                physical_area,
+                scrim.map(|c| c * backdrop.dim_alpha),
+            );
+        }
+        let mut covered_by_frosted = false;
+        if let Some((id, texture)) = frosted
+            && backdrop.blur_alpha > 0.0
+        {
+            let mut element = Element::new(
+                id,
+                physical_area,
+                Draw::Texture(zoomed_sample(&texture, backdrop.wallpaper_scale)),
+            );
+            element.alpha = backdrop.blur_alpha;
+            if backdrop.blur_alpha >= 1.0 {
                 element.opaque = vec![physical_area];
+                covered_by_frosted = true;
             }
+            self.picture(element);
+        }
+        if zoomed
+            && !covered_by_frosted
+            && let Some((id, texture)) = sharp
+        {
+            let mut element = Element::new(
+                id,
+                physical_area,
+                Draw::Texture(zoomed_sample(&texture, backdrop.wallpaper_scale)),
+            );
+            element.opaque = vec![physical_area];
             self.picture(element);
         }
     }
@@ -279,20 +319,26 @@ impl Painter<'_> {
     fn strip_marks(
         &mut self,
         thumbnail: &WorkspaceThumbnail,
+        drawn_frame: Rectangle<f64, Logical>,
         wanting: bool,
         covered: &[Covered],
         shown: f32,
     ) {
         let origin = self.place.origin.to_f64();
         let [r, g, b, _] = meridian_accent::rgba(self.look.accent);
+        let sx = drawn_frame.size.w / thumbnail.frame.size.w.max(1.0);
+        let sy = drawn_frame.size.h / thumbnail.frame.size.h.max(1.0);
         for covered in covered
             .iter()
             .filter(|covered| covered.workspace == thumbnail.workspace)
         {
             if let Some(picture) = thumbnail.picture_of(covered.frame) {
+                let rel = picture.loc - thumbnail.frame.loc;
+                let loc = drawn_frame.loc + Point::from((rel.x * sx, rel.y * sy));
+                let size = (picture.size.w * sx, picture.size.h * sy).into();
                 self.shape(RoundedRect::new(
                     covered.id,
-                    Rectangle::new(picture.loc - origin, picture.size),
+                    Rectangle::new(loc - origin, size),
                     BLACK,
                     Radii::default(),
                     shown,
@@ -300,11 +346,14 @@ impl Painter<'_> {
             }
         }
         if wanting {
-            let (across, inset) = (overview::ATTENTION_MARK, overview::ATTENTION_INSET);
-            let frame = thumbnail.frame;
+            let scale = sx.min(sy);
+            let (across, inset) = (
+                overview::ATTENTION_MARK * scale,
+                overview::ATTENTION_INSET * scale,
+            );
             let corner = Point::from((
-                frame.loc.x + frame.size.w - inset - across,
-                frame.loc.y + inset,
+                drawn_frame.loc.x + drawn_frame.size.w - inset - across,
+                drawn_frame.loc.y + inset,
             ));
             self.shape(RoundedRect::new(
                 thumbnail.mark,
@@ -319,12 +368,12 @@ impl Painter<'_> {
     fn paint_strip_thumbnail(
         &mut self,
         thumbnail: &WorkspaceThumbnail,
+        (drawn_frame, radius): (Rectangle<f64, Logical>, f64),
         overview: &Overview,
         shell: &Shell,
         (wanting, covered, ringed): (&[WorkspaceId], &[Covered], &[Option<WorkspaceId>]),
         (origin, accent, shown): (Point<f64, Logical>, [f32; 4], f32),
     ) {
-        let radius = overview.picture_radius(thumbnail);
         if let Some(stream) = shell.streams.of_workspace(thumbnail.workspace) {
             let active = shell.workspaces.is_active(thumbnail.workspace);
             let thrown = shell
@@ -336,13 +385,14 @@ impl Painter<'_> {
             let closer = overview.stream_closer() == Some(thumbnail.workspace);
             self.stream_in_strip(
                 stream,
-                (thumbnail, radius),
+                (drawn_frame, radius),
                 (active, closer, color),
                 (shell.desktop.glass, shown),
             );
         }
         self.strip_marks(
             thumbnail,
+            drawn_frame,
             wanting.contains(&thumbnail.workspace),
             covered,
             shown,
@@ -351,12 +401,20 @@ impl Painter<'_> {
             .iter()
             .rposition(|&ringed| ringed == Some(thumbnail.workspace))
         {
-            self.overview_strip_ring(thumbnail, origin, radius, ring, shown, shell.desktop.glass);
+            self.overview_strip_ring(
+                thumbnail,
+                drawn_frame,
+                origin,
+                radius,
+                ring,
+                shown,
+                shell.desktop.glass,
+            );
         }
         if let Some(texture) = &thumbnail.texture {
             self.rounded_texture(
                 thumbnail.element,
-                thumbnail.frame,
+                drawn_frame,
                 texture,
                 (radius, false),
                 shown,
@@ -370,7 +428,6 @@ impl Painter<'_> {
         overview: &Overview,
         shell: &Shell,
         ringed: &[Option<WorkspaceId>],
-        shown: f32,
     ) {
         let wanting: Vec<WorkspaceId> = shell
             .windows
@@ -392,24 +449,48 @@ impl Painter<'_> {
         });
         let origin = self.place.origin.to_f64();
         let accent = meridian_accent::rgba(self.look.accent);
-        for thumbnail in overview
+        let strip_clip = edges(
+            self.place
+                .physical_rect(shell.overview_clear_area(output).to_f64()),
+        );
+        for (global_idx, thumbnail) in overview
             .strip
             .iter()
-            .filter(|thumbnail| &thumbnail.output == output && thumbnail.texture.is_some())
+            .enumerate()
+            .filter(|(_, thumbnail)| &thumbnail.output == output && thumbnail.texture.is_some())
         {
+            let pose = overview.strip_thumbnail_pose(global_idx, self.now);
+            if pose.alpha <= 0.004 {
+                continue;
+            }
+            let drawn_frame = pose.applied(thumbnail.frame);
+            let radius =
+                Overview::picture_radius(thumbnail) * pose.scale_x.min(pose.scale_y).max(0.1);
+            let start = self.elements.len();
             self.paint_strip_thumbnail(
                 thumbnail,
+                (drawn_frame, radius),
                 overview,
                 shell,
                 (&wanting, &covered, ringed),
-                (origin, accent, shown),
+                (origin, accent, pose.alpha),
             );
+            if pose.offset_y < -0.5 {
+                for element in &mut self.elements[start..] {
+                    element.clip_to(strip_clip);
+                }
+            }
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "draws the hollow luminous active or drop-target ring around one animated strip thumbnail"
+    )]
     fn overview_strip_ring(
         &mut self,
         thumbnail: &WorkspaceThumbnail,
+        frame: Rectangle<f64, Logical>,
         origin: Point<f64, Logical>,
         radius: f64,
         ring: usize,
@@ -419,8 +500,8 @@ impl Painter<'_> {
         let [r, g, b, _] = meridian_accent::rgba(self.look.accent);
         let reach = Point::from((overview::WORKSPACE_RING, overview::WORKSPACE_RING));
         let area = Rectangle::new(
-            thumbnail.frame.loc - origin - reach,
-            thumbnail.frame.size + reach.to_size().upscale(2.0),
+            frame.loc - origin - reach,
+            frame.size + reach.to_size().upscale(2.0),
         );
         let radii = Radii::all(radius + overview::WORKSPACE_RING);
         let dark = self.look.shell_is_dark();
@@ -452,6 +533,23 @@ impl Painter<'_> {
                     .hollowed([overview::WORKSPACE_RING; 4]),
             );
         }
+    }
+}
+
+fn zoomed_sample(texture: &Texture, scale: f64) -> Sampled<Texture> {
+    let (width, height) = texture.size();
+    let (w, h) = (f64::from(width), f64::from(height));
+    let scale = scale.max(1.0);
+    let src_w = w / scale;
+    let src_h = h / scale;
+    Sampled {
+        image: texture.clone(),
+        src: Rectangle::new(
+            ((w - src_w) * 0.5, (h - src_h) * 0.5).into(),
+            (src_w, src_h).into(),
+        ),
+        transform: Transform::Normal,
+        content: None,
     }
 }
 

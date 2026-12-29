@@ -20,6 +20,8 @@ fn activate(workspaces: &mut Workspaces, index: usize, going: Option<Going>) {
 fn going(now: Instant, reduced: bool) -> Going {
     Going {
         spring: Spring::SMOOTH,
+        style: crate::animation::MotionStyle::DepthPeel,
+        speed: 1.0,
         reduced,
         now,
     }
@@ -393,7 +395,7 @@ fn detaching_the_scratchpad_output_clears_scratchpad_state() {
     let mut workspaces = Workspaces::default();
     workspaces.attach("left", &[]);
     workspaces.attach("right", &["left".to_owned()]);
-    workspaces.call_scratchpad_up("right".to_owned());
+    workspaces.call_scratchpad_up("right".to_owned(), None);
     assert_eq!(workspaces.scratchpad(), Some("right"));
     assert!(workspaces.is_active(SCRATCHPAD));
 
@@ -403,8 +405,14 @@ fn detaching_the_scratchpad_output_clears_scratchpad_state() {
     assert_eq!(workspaces.scratchpad_shown("right", Instant::now()), None);
 
     let now = Instant::now();
-    workspaces.call_scratchpad_up("left".to_owned());
-    workspaces.send_scratchpad_away(Spring::SWIFT, now);
+    workspaces.call_scratchpad_up("left".to_owned(), None);
+    workspaces.send_scratchpad_away(Some(Going {
+        spring: Spring::SWIFT,
+        style: crate::animation::MotionStyle::DepthPeel,
+        speed: 1.0,
+        reduced: true,
+        now,
+    }));
     assert!(workspaces.scratchpad_shown("left", now).is_some());
     workspaces.detach("left", None);
     assert_eq!(workspaces.scratchpad_shown("left", now), None);
@@ -423,4 +431,126 @@ fn grow_to_and_fixed_tidy_are_capped_at_max_workspaces() {
     assert_eq!(row(&fixed).ordinary(), MAX_WORKSPACES);
     fixed.tidy(WorkspaceCount::Fixed(usize::MAX), |_| false);
     assert_eq!(row(&fixed).ordinary(), MAX_WORKSPACES);
+}
+
+#[test]
+fn stack_lift_workspace_switch_emits_lift_impulse_and_settles_to_zero() {
+    use crate::animation::MotionStyle;
+
+    let mut workspaces = Workspaces::default();
+    let (first, second, _) = three(&mut workspaces);
+    let now = Instant::now();
+    activate(
+        &mut workspaces,
+        1,
+        Some(Going {
+            spring: Spring::SMOOTH.for_style(MotionStyle::StackLift),
+            style: MotionStyle::StackLift,
+            speed: 1.0,
+            reduced: false,
+            now,
+        }),
+    );
+    let early = after(now, 60);
+    let travel = row(&workspaces)
+        .travel_state(second, early, 1000.0)
+        .expect("incoming workspace travel");
+    assert!(
+        travel.lift > 0.35,
+        "StackLift workspace switch should fire lift impulse: {travel:?}"
+    );
+    let outgoing = row(&workspaces)
+        .travel_state(first, early, 1000.0)
+        .expect("outgoing workspace travel");
+    assert!(outgoing.lift > 0.35);
+
+    let settled = after(now, 3000);
+    assert!(workspaces.finish_slides(settled));
+    let at_rest = row(&workspaces)
+        .travel_state(second, settled, 1000.0)
+        .expect("at rest");
+    assert_eq!(at_rest.lift, 0.0);
+    assert_eq!(at_rest.travel_factor, 0.0);
+}
+
+#[test]
+fn magnetic_fan_workspace_switch_never_overshoots_and_stack_lift_settles_with_slide() {
+    use crate::animation::MotionStyle;
+
+    // 1) Critically damped workspace travel under MagneticFan never overshoots
+    // past the destination workspace or peeks workspace 3.
+    let mut workspaces = Workspaces::default();
+    let (_, second, third) = three(&mut workspaces);
+    let now = Instant::now();
+    let calm_smooth = Spring::SMOOTH
+        .for_style(MotionStyle::MagneticFan)
+        .critically_damped();
+    activate(
+        &mut workspaces,
+        1,
+        Some(Going {
+            spring: calm_smooth,
+            style: MotionStyle::MagneticFan,
+            speed: 1.0,
+            reduced: false,
+            now,
+        }),
+    );
+    for msec in (10..=900).step_by(10) {
+        let t = after(now, msec);
+        let travel = row(&workspaces)
+            .travel_state(second, t, 1440.0)
+            .expect("destination visible");
+        assert!(
+            travel.apart >= -1e-6,
+            "workspace switch overshot at {msec}ms: apart={}",
+            travel.apart
+        );
+        assert!(
+            row(&workspaces).travel_state(third, t, 1440.0).is_none(),
+            "workspace 3 must not peek during WS 0 -> WS 1 switch at {msec}ms"
+        );
+    }
+
+    // 2) Smooth sine bell for travel_factor has zero derivative cusp at 0.5.
+    workspaces.rows[0].hold(0.49, false);
+    let f49 = row(&workspaces)
+        .travel_state(second, now, 1000.0)
+        .expect("0.49")
+        .travel_factor;
+    workspaces.rows[0].hold(0.50, false);
+    let f50 = row(&workspaces)
+        .travel_state(second, now, 1000.0)
+        .expect("0.50")
+        .travel_factor;
+    assert!((f50 - 1.0).abs() < 1e-6);
+    assert!(
+        f50 - f49 < 0.002,
+        "travel_factor near 0.5 must be smooth (sin bell), got delta={}",
+        f50 - f49
+    );
+
+    // 3) StackLift wsLift impulse settles at or before primary workspace slide.
+    let mut sl_ws = Workspaces::default();
+    let _ = three(&mut sl_ws);
+    let sl_spring = Spring::SMOOTH
+        .for_style(MotionStyle::StackLift)
+        .critically_damped();
+    activate(
+        &mut sl_ws,
+        1,
+        Some(Going {
+            spring: sl_spring,
+            style: MotionStyle::StackLift,
+            speed: 1.0,
+            reduced: false,
+            now,
+        }),
+    );
+    let travel = sl_ws.rows[0].travel.expect("travel");
+    let settle_end = travel.settle.expect("settle").ends();
+    assert!(
+        travel.lift.expect("lift").done(settle_end),
+        "StackLift wsLift must settle by workspace slide end"
+    );
 }
