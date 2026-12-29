@@ -25,7 +25,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-meridian-toolkit = "0.9"
+meridian-toolkit = "0.10"
 ```
 
 The toolkit brings the main loop it runs on. `use meridian_toolkit::prelude::*;`
