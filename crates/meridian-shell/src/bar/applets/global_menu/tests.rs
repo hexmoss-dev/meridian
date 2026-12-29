@@ -6,8 +6,8 @@ use meridian_protocols::app_menu::snapshot::{
 };
 
 use super::{
-    GlobalMenuTarget, open_target_is_valid, outputs_with_global_menu, resolve_open_target,
-    snapshot_sections, step_top_menu_id,
+    GlobalMenuState, GlobalMenuTarget, open_target_is_valid, outputs_with_global_menu,
+    resolve_open_target, snapshot_sections, step_top_menu_id,
 };
 
 fn top_menu(id: u32, label: &str) -> TopMenuSnapshot {
@@ -194,4 +194,69 @@ fn snapshot_sections_splits_separators_and_preserves_item_metadata() {
     assert_eq!(sections[1][1].label(), "Dark");
     assert!(sections[1][1].is_enabled());
     assert_eq!(sections[1][2].label(), "Recent");
+}
+
+#[test]
+fn global_menu_hides_closes_and_blocks_actions_while_overview_is_active() {
+    let menus = vec![top_menu(10, "App"), top_menu(20, "File")];
+    let mut state = GlobalMenuState::default();
+    assert!(state.visible());
+
+    let opened = state.prepare_open(
+        "DP-1".to_owned(),
+        "global-menu".to_owned(),
+        7,
+        GlobalMenuTarget::Top(10),
+        None,
+    );
+    assert_eq!(opened, Some((1, true)));
+    assert!(state.open.is_some());
+
+    // Entering Overview hides the applet and closes the active popup session.
+    let closed = state.set_overview(true);
+    assert!(
+        !state.visible(),
+        "global menu must hide while Overview is open"
+    );
+    assert_eq!(
+        closed.as_ref().map(|menu| (menu.window_id, menu.serial)),
+        Some((7, 1)),
+        "open global menu session must close on Overview enter"
+    );
+    assert!(state.open.is_none());
+
+    // Open, step, and activate are refused while Overview is active.
+    assert_eq!(
+        state.prepare_open(
+            "DP-1".to_owned(),
+            "global-menu".to_owned(),
+            7,
+            GlobalMenuTarget::Top(20),
+            None,
+        ),
+        None
+    );
+    assert!(state.open.is_none());
+    assert_eq!(state.prepare_step(&menus, 1), None);
+    assert_eq!(state.prepare_activate(7), None);
+
+    // Exiting Overview restores visibility and normal menu operations.
+    assert_eq!(state.set_overview(false), None);
+    assert!(
+        state.visible(),
+        "global menu must reappear on Overview exit"
+    );
+    let reopened = state.prepare_open(
+        "DP-1".to_owned(),
+        "global-menu".to_owned(),
+        7,
+        GlobalMenuTarget::Top(10),
+        None,
+    );
+    assert_eq!(reopened, Some((2, true)));
+    assert_eq!(
+        state.prepare_step(&menus, 1).map(|(_, next_id)| next_id),
+        Some(20)
+    );
+    assert_eq!(state.prepare_activate(7), Some(2));
 }

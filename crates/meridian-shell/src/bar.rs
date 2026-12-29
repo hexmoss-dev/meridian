@@ -121,21 +121,24 @@ fn follow(shell: &Rc<Shell>, sender: &Sender<Message>) -> Listeners {
     let enabled = Enabled::new(move || told.send(Message::Settings));
     sender.send(Message::Enabled(Rc::clone(&enabled)));
     let told = sender.clone();
-    let meridian =
-        meridian_control::follow(&["on-screen-keyboard", "keyboard-layout"], move |event| {
-            match event["event"].as_str() {
-                Some("on-screen-keyboard") => {
-                    told.send(Message::Keyboard(
-                        event["available"] == true,
-                        event["shown"] == true,
-                    ));
-                }
-                Some("keyboard-layout") => {
-                    told.send(Message::Layouts(Layouts::told(event)));
-                }
-                _ => {}
+    let meridian = meridian_control::follow(
+        &["on-screen-keyboard", "keyboard-layout", "overview"],
+        move |event| match event["event"].as_str() {
+            Some("on-screen-keyboard") => {
+                told.send(Message::Keyboard(
+                    event["available"] == true,
+                    event["shown"] == true,
+                ));
             }
-        });
+            Some("keyboard-layout") => {
+                told.send(Message::Layouts(Layouts::told(event)));
+            }
+            Some("overview") => {
+                told.send(Message::Overview(event["open"] == true));
+            }
+            _ => {}
+        },
+    );
     let told = sender.clone();
     let recording = shell
         .screenshots
@@ -181,6 +184,7 @@ enum Message {
     Tint(String, Option<Color>),
     Keyboard(bool, bool),
     Layouts(Layouts),
+    Overview(bool),
     Recording(bool),
     Recorded,
     Privacy(Privacy),
@@ -677,6 +681,7 @@ impl Component for Bars {
             }
             Message::Keyboard(available, shown) => self.keyboard = (available, shown),
             Message::Layouts(layouts) => self.layouts = layouts,
+            Message::Overview(open) => self.overview_changed(open),
             Message::Recording(recording) => self.recording = recording,
             Message::Privacy(privacy) => {
                 self.privacy = privacy;
