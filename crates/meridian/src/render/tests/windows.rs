@@ -246,6 +246,7 @@ fn spawn_window(
 fn has_chrome(elements: &[OutputElement], window: &crate::window::Window) -> bool {
     elements.iter().any(|el| {
         el.id == window.ids.inner_rim
+            || el.id == window.ids.outer_rim
             || window.ids.border.contains(&el.id)
             || window.ids.shadow.iter().any(|slice| slice.contains(&el.id))
     })
@@ -608,32 +609,49 @@ fn paint_elements(state: &mut State, output: &Output, now: Instant) -> Vec<Outpu
 }
 
 #[test]
-fn inner_rim_renders_above_surface_dims_unfocused_and_hides_in_fullscreen_or_custom_border() {
+fn inner_and_outer_rim_order_tokens_and_monotonic_focus_lerp() {
     let (mut event_loop, mut state, output) = headless_state();
-    state.shell.desktop.look.border = None;
     let (win_id, client) = spawn_window(&mut state, &mut event_loop, (320, 220), "Rim");
     let now = Instant::now();
 
     state.shell.window_mut(win_id).expect("window").in_use = crate::animation::Animated::at(1.0);
     let focused = paint_elements(&mut state, &output, now);
     let window = state.shell.window(win_id).expect("window");
-    let (rim_id, surface_id) = (window.ids.inner_rim, scene::surface_id(window.wl_surface()));
+    let (rim_id, outer_id, surface_id) = (
+        window.ids.inner_rim,
+        window.ids.outer_rim,
+        scene::surface_id(window.wl_surface()),
+    );
+    let shadow_ids = window.ids.shadow;
     let rim_pos = focused.iter().position(|el| el.id == rim_id).expect("rim");
     let surface_pos = focused
         .iter()
         .position(|el| el.id == surface_id)
         .expect("surface");
+    let outer_pos = focused
+        .iter()
+        .position(|el| el.id == outer_id)
+        .expect("outer_rim");
+    let shadow_pos = focused
+        .iter()
+        .position(|el| shadow_ids.iter().any(|slices| slices.contains(&el.id)))
+        .expect("shadow");
     assert!(
-        rim_pos < surface_pos,
-        "rim {rim_pos} above surface {surface_pos}"
+        rim_pos < surface_pos && surface_pos < outer_pos && outer_pos < shadow_pos,
+        "order must be inner_rim ({rim_pos}) < surface ({surface_pos}) < outer_rim ({outer_pos}) < shadow ({shadow_pos})"
     );
     assert!(focused[rim_pos].hole.is_some() && focused[rim_pos].opaque.is_empty());
+    assert!(focused[outer_pos].hole.is_some() && focused[outer_pos].opaque.is_empty());
     let (active_top, active_bottom) =
         rounded_rect_top_bottom_alpha(&focused[rim_pos].draw).expect("rounded_rect");
     let light_active = meridian_style::WindowRim::ACTIVE;
     assert!((active_top - light_active.top).abs() < 1e-4);
     assert!((active_bottom - light_active.bottom).abs() < 1e-4);
+    let (light_outer, _) =
+        rounded_rect_top_bottom_alpha(&focused[outer_pos].draw).expect("outer_rim");
+    assert!((light_outer - meridian_style::WindowShadow::ACTIVE.outline).abs() < 1e-4);
 
+    // Dark scheme lifts outer hairline strength and lerps monotonically across focus.
     state.shell.desktop.look.dark = true;
     let dark_focused = paint_elements(&mut state, &output, now);
     let dark_rim = dark_focused.iter().find(|el| el.id == rim_id).expect("rim");
@@ -642,6 +660,37 @@ fn inner_rim_renders_above_surface_dims_unfocused_and_hides_in_fullscreen_or_cus
     let dark_active = meridian_style::WindowRim::ACTIVE_DARK;
     assert!((dark_top - dark_active.top).abs() < 1e-4);
     assert!((dark_bottom - dark_active.bottom).abs() < 1e-4);
+    let dark_outer_active = rounded_rect_top_bottom_alpha(
+        &dark_focused
+            .iter()
+            .find(|el| el.id == outer_id)
+            .expect("dark outer_rim")
+            .draw,
+    )
+    .expect("outer_rim")
+    .0;
+    assert!((dark_outer_active - meridian_style::WindowShadow::ACTIVE_DARK.outline).abs() < 1e-4);
+
+    state.shell.window_mut(win_id).expect("window").in_use = crate::animation::Animated::at(0.5);
+    let dark_mid = paint_elements(&mut state, &output, now);
+    let dark_outer_mid = rounded_rect_top_bottom_alpha(
+        &dark_mid
+            .iter()
+            .find(|el| el.id == outer_id)
+            .expect("mid outer_rim")
+            .draw,
+    )
+    .expect("outer_rim")
+    .0;
+    let dark_inactive_token = meridian_style::WindowShadow::INACTIVE_DARK.outline;
+    let expected_mid = f32::midpoint(
+        meridian_style::WindowShadow::ACTIVE_DARK.outline,
+        dark_inactive_token,
+    );
+    assert!(
+        (dark_outer_mid - expected_mid).abs() < 1e-4 && dark_outer_mid > dark_inactive_token,
+        "focus lerp must stay monotonic without dipping below inactive: {dark_outer_mid}"
+    );
     state.shell.desktop.look.dark = false;
 
     state.shell.window_mut(win_id).expect("window").in_use = crate::animation::Animated::at(0.0);
@@ -652,30 +701,187 @@ fn inner_rim_renders_above_surface_dims_unfocused_and_hides_in_fullscreen_or_cus
     assert!(active_top > inactive_top && inactive_top > 0.0);
     assert!(active_bottom > inactive_bottom && inactive_bottom > 0.0);
 
+    drop((state, event_loop));
+    client.join().expect("client");
+}
+
+#[test]
+fn default_rims_hide_in_fullscreen_disabled_and_custom_border() {
+    let (mut event_loop, mut state, output) = headless_state();
+    let (win_id, client) = spawn_window(&mut state, &mut event_loop, (320, 220), "RimGates");
+    let now = Instant::now();
+    let (rim_id, outer_id, border_ids) = {
+        let window = state.shell.window(win_id).expect("window");
+        (
+            window.ids.inner_rim,
+            window.ids.outer_rim,
+            window.ids.border,
+        )
+    };
+
     state
         .shell
         .window_mut(win_id)
         .expect("window")
         .fullscreen_on = Some(output.clone());
-    assert!(
-        paint_elements(&mut state, &output, now)
-            .iter()
-            .all(|el| el.id != rim_id)
-    );
+    let full = paint_elements(&mut state, &output, now);
+    assert!(full.iter().all(|el| el.id != rim_id && el.id != outer_id));
 
     state
         .shell
         .window_mut(win_id)
         .expect("window")
         .fullscreen_on = None;
+    state.shell.desktop.look.border = None;
+    let disabled = paint_elements(&mut state, &output, now);
+    assert!(
+        disabled
+            .iter()
+            .all(|el| el.id != rim_id && el.id != outer_id)
+    );
+
     state.shell.desktop.look.border = Some(WindowBorder {
         width: 1,
         colors: None,
     });
+    let default_border = paint_elements(&mut state, &output, now);
+    assert!(default_border.iter().any(|el| el.id == rim_id));
+    assert!(default_border.iter().any(|el| el.id == outer_id));
+    assert!(default_border.iter().all(|el| !border_ids.contains(&el.id)));
+
+    state.shell.desktop.look.border = Some(WindowBorder {
+        width: 2,
+        colors: None,
+    });
+    let wide_border = paint_elements(&mut state, &output, now);
     assert!(
-        paint_elements(&mut state, &output, now)
+        wide_border
             .iter()
-            .all(|el| el.id != rim_id)
+            .all(|el| el.id != rim_id && el.id != outer_id)
+    );
+    assert!(wide_border.iter().any(|el| border_ids.contains(&el.id)));
+
+    let green = crate::settings::BorderGradient {
+        start: [0.0, 1.0, 0.0, 1.0],
+        end: [0.0, 1.0, 0.0, 1.0],
+        angle: 0.0,
+    };
+    state.shell.desktop.look.border = Some(WindowBorder {
+        width: 1,
+        colors: Some([green, green]),
+    });
+    let colored_border = paint_elements(&mut state, &output, now);
+    assert!(
+        colored_border
+            .iter()
+            .all(|el| el.id != rim_id && el.id != outer_id)
+    );
+    assert!(colored_border.iter().any(|el| border_ids.contains(&el.id)));
+
+    drop((state, event_loop));
+    client.join().expect("client");
+}
+
+#[test]
+fn window_chrome_edges_match_snapped_frame_at_fractional_scale() {
+    let (mut event_loop, mut state, output) = headless_state();
+    output.change_current_state(None, None, Some(1.5), None);
+    let (win_id, client) = spawn_window(&mut state, &mut event_loop, (801, 465), "Frac");
+    {
+        let window = state.shell.window_mut(win_id).expect("window");
+        window.decorated = true;
+        window.location = (101, 101).into();
+        window.in_use = crate::animation::Animated::at(1.0);
+    }
+    let now = Instant::now();
+    let elements = paint_elements(&mut state, &output, now);
+    let window = state.shell.window(win_id).expect("window");
+    let frame = window.frame().to_f64();
+    let expected = edges(Place::of(&output).physical_rect(frame));
+
+    let inner = elements
+        .iter()
+        .find(|el| el.id == window.ids.inner_rim)
+        .expect("inner_rim");
+    assert_eq!(
+        inner.geometry, expected,
+        "inner_rim must snap edges identically to window content at 1.5x"
+    );
+
+    let titlebar = elements
+        .iter()
+        .find(|el| el.id == window.ids.titlebar)
+        .expect("titlebar");
+    assert_eq!(titlebar.geometry.loc.x, expected.loc.x);
+    assert_eq!(titlebar.geometry.size.w, expected.size.w);
+    assert_eq!(titlebar.geometry.loc.y, expected.loc.y);
+
+    // outer_rim pads `expected` symmetrically by `pad = 2` at 1.5x hairline.
+    let outer = elements
+        .iter()
+        .find(|el| el.id == window.ids.outer_rim)
+        .expect("outer_rim");
+    let pad = expected.loc.x - outer.geometry.loc.x;
+    assert_eq!(pad, 2);
+    assert_eq!(outer.geometry.loc.y, expected.loc.y - pad);
+    assert_eq!(outer.geometry.size.w, expected.size.w + 2 * pad);
+    assert_eq!(outer.geometry.size.h, expected.size.h + 2 * pad);
+
+    drop((state, event_loop));
+    client.join().expect("client");
+}
+
+#[test]
+fn gapped_tiled_window_clips_chrome_to_asked_content_before_commit() {
+    let (mut event_loop, mut state, output) = headless_state();
+    let (win_id, client) = spawn_window(&mut state, &mut event_loop, (600, 500), "Gapped");
+    state.tile(win_id, &output, Tile::LEFT);
+    turn_until(&mut state, &mut event_loop, |state| {
+        state
+            .shell
+            .window(win_id)
+            .is_some_and(|w| w.frame().size.w > 0 && w.motion.is_none())
+    });
+    let committed_w = state.shell.window(win_id).expect("window").frame().size.w;
+    let shrunk_w = committed_w - 120;
+    {
+        let window = state.shell.window_mut(win_id).expect("window");
+        window.gapped = true;
+        let content_h = window.geometry().size.h;
+        window.ask_size(Some((shrunk_w, content_h).into()));
+    }
+    let now = Instant::now();
+    let elements = paint_elements(&mut state, &output, now);
+    let window = state.shell.window(win_id).expect("window");
+    let frame_x = window.frame().loc.x;
+
+    let inner = elements
+        .iter()
+        .find(|el| el.id == window.ids.inner_rim)
+        .expect("inner_rim");
+    assert_eq!(inner.geometry.loc.x, frame_x);
+    assert_eq!(
+        inner.geometry.size.w, shrunk_w,
+        "inner_rim must shrink to asked_content width before client commits"
+    );
+
+    let outer = elements
+        .iter()
+        .find(|el| el.id == window.ids.outer_rim)
+        .expect("outer_rim");
+    assert_eq!(
+        outer.geometry.loc.x + outer.geometry.size.w,
+        frame_x + shrunk_w + 2
+    );
+
+    let right_shadow = elements
+        .iter()
+        .find(|el| window.ids.shadow.iter().any(|s| s[7] == el.id))
+        .expect("right shadow slice");
+    assert_eq!(
+        right_shadow.geometry.loc.x,
+        frame_x + shrunk_w,
+        "right shadow edge must align with shrunk tile edge"
     );
 
     drop((state, event_loop));

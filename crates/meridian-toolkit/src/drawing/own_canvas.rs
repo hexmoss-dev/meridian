@@ -10,9 +10,7 @@ use std::{
 };
 
 use drm_fourcc::DrmFourcc;
-use meridian_canvas::{
-    Border, Edit, Group, NodeData, NodeId, Point as At, Rect, Rectangle as Filled, Shadow,
-};
+use meridian_canvas::{Edit, Group, NodeData, NodeId, Point as At, Rect, Rim, Shadow};
 use meridian_renderer::{
     canvas::{self, Painting, Spot, model::Model},
     geometry::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform},
@@ -609,8 +607,11 @@ fn frame_shape(
     (rect, Radii::all(f64::from(frame.radius) * scale.x))
 }
 
-pub(super) fn framed(frame: Frame, (width, height): (u32, u32), scale: u32) -> Vec<Edit> {
-    let id = |id: u32| NodeId(NonZeroU32::new(id).expect("a frame's ids start at 1"));
+fn framed_geometry(
+    frame: Frame,
+    (width, height): (u32, u32),
+    scale: u32,
+) -> (Rect, Rect, f32, f32) {
     let scale_f = f64::from(scale.max(1)) / 120.0;
     let px = (1.0 / scale_f) as f32;
     let room_px = (f64::from(frame.room) * scale_f).round();
@@ -628,44 +629,40 @@ pub(super) fn framed(frame: Frame, (width, height): (u32, u32), scale: u32) -> V
         width: (rect.width - 2.0 * tucked).max(0.0),
         height: (rect.height - 2.0 * tucked).max(0.0),
     };
-    let inner_radius = (frame.radius - tucked).max(0.0);
-    let cast = |spread: f32, blur: f32, alpha: f32| {
-        NodeData::Shadow(Shadow {
-            rect: inner_rect,
-            radii: [inner_radius; 4],
-            offset: At::default(),
-            blur,
-            spread: spread + tucked,
-            color: [0.0, 0.0, 0.0, alpha],
-            inset: false,
-        })
-    };
-    let shadow = WindowShadow::of(frame.active, frame.dark);
+    (rect, inner_rect, (frame.radius - tucked).max(0.0), tucked)
+}
+
+fn framed_shadow_node(
+    rect: Rect,
+    radius: f32,
+    tucked: f32,
+    layer: meridian_style::ShadowLayer,
+) -> NodeData {
     // A blur radius is twice the deviation, as CSS's.
+    NodeData::Shadow(Shadow {
+        rect,
+        radii: [radius; 4],
+        offset: At::default(),
+        blur: 2.0 * layer.deviation,
+        spread: layer.spread + tucked,
+        color: [0.0, 0.0, 0.0, layer.alpha],
+        inset: false,
+    })
+}
+
+pub(super) fn framed(frame: Frame, (width, height): (u32, u32), scale: u32) -> Vec<Edit> {
+    let id = |id: u32| NodeId(NonZeroU32::new(id).expect("a frame's ids start at 1"));
+    let (rect, inner_rect, inner_radius, tucked) = framed_geometry(frame, (width, height), scale);
+    let shadow = WindowShadow::of(frame.active, frame.dark);
     let [near, far] = shadow
         .layers
-        .map(|layer| cast(layer.spread, 2.0 * layer.deviation, layer.alpha));
-    let outer_radius = if frame.radius > 0.0 {
-        frame.radius + px
-    } else {
-        0.0
-    };
-    // The 1-physical-px outer hairline tucks 1 physical pixel under the window
-    // edge so rounded corners do not lose contrast across the anti-aliased seam.
-    let outline = NodeData::Rectangle(Filled {
-        rect: Rect {
-            x: rect.x - px,
-            y: rect.y - px,
-            width: rect.width + 2.0 * px,
-            height: rect.height + 2.0 * px,
-        },
-        radii: [outer_radius; 4],
-        color: [0.0; 4],
+        .map(|layer| framed_shadow_node(inner_rect, inner_radius, tucked, layer));
+    let outline = NodeData::Rim(Rim {
+        rect,
+        radii: [frame.radius; 4],
+        color: [0.0, 0.0, 0.0, shadow.outline],
         bottom: None,
-        border: Some(Border {
-            width: px + tucked,
-            color: [0.0, 0.0, 0.0, shadow.outline],
-        }),
+        outer: true,
     });
     vec![
         Edit::Size { width, height },

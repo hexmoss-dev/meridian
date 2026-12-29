@@ -9,8 +9,6 @@ uniform float radius;
 // deviation of its blur, unused here, and how dark it is.
 uniform vec3 first;
 uniform vec3 second;
-// How dark a sharp line one pixel wide around the frame is.
-uniform float outline;
 // How far in under the frame's edge the shadow reaches.
 uniform float tucked;
 
@@ -28,9 +26,9 @@ void main() {
     vec2 p = v_coords * image;
     vec2 blurs = blurred(p, vec2(0.0, 1.0), image);
     float kept = (1.0 - first.z * blurs.x) * (1.0 - second.z * blurs.y);
-    float window = coverage(p - vec2(margin + tucked), vec2(frame - 2.0 * tucked), vec4(max(radius - tucked, 0.0)));
-    float line = coverage(p - vec2(margin - 1.0), vec2(frame + 2.0), vec4(radius + 1.0)) - window;
-    float shadow = 1.0 - kept * (1.0 - outline * line);
+    vec2 m = edge_metrics(p - vec2(margin), vec2(frame), vec4(radius));
+    float window = ramp_coverage(m.x + tucked, m.y);
+    float shadow = 1.0 - kept;
     vec4 color = vec4(0.0, 0.0, 0.0, clamp(shadow * (1.0 - window), 0.0, 1.0)) * alpha;
 
     gl_FragColor = debug_tinted(color);

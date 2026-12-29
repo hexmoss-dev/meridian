@@ -29,7 +29,7 @@ pub fn titlebar(
     glyphs: [bool; 3],
     alpha: f32,
 ) -> OutputElement {
-    let dst: Rectangle<i32, Physical> = area.to_physical_precise_round(scale);
+    let dst: Rectangle<i32, Physical> = super::edges(area.to_physical(scale));
     let pixel = (bar.w / f64::from(dst.size.w.max(1))) as f32;
     let center = |button: Option<f32>| button.unwrap_or(-1.0);
     let params = titlebar::Params {

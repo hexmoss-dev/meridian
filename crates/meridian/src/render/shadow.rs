@@ -35,7 +35,6 @@ struct Layer {
 
 struct Look {
     layers: [Layer; 2],
-    outline: f64,
     radius: i32,
     drop: f64,
     tucked: f64,
@@ -51,7 +50,6 @@ const fn window(shadow: WindowShadow) -> Look {
     }
     Look {
         layers: [layer(shadow.layers[0]), layer(shadow.layers[1])],
-        outline: shadow.outline as f64,
         radius: CORNER_RADIUS,
         drop: 0.0,
         tucked: 1.0,
@@ -78,7 +76,6 @@ impl Look {
                     alpha: 0.0,
                 },
             ],
-            outline: 0.0,
             radius,
             drop: 4.0,
             tucked: 0.0,
@@ -90,11 +87,7 @@ impl Look {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cast {
     /// A window's, the focused one's or another's, rounded by this much.
-    Window {
-        active: bool,
-        dark: bool,
-        radius: i32,
-    },
+    Window { active: bool, radius: i32 },
     /// A card's rounded by this much.
     Card { radius: i32 },
 }
@@ -102,13 +95,9 @@ pub enum Cast {
 impl Cast {
     fn look(self) -> Look {
         match self {
-            Self::Window {
-                active,
-                dark,
+            Self::Window { active, radius } => Look {
                 radius,
-            } => Look {
-                radius,
-                ..window(WindowShadow::of(active, dark))
+                ..if active { ACTIVE } else { INACTIVE }
             },
             Self::Card { radius } => Look::card(radius),
         }
@@ -220,7 +209,6 @@ impl Baked {
             radius: placed.radius,
             first,
             second,
-            outline: look.outline as f32,
             tucked: (look.tucked * scale) as f32,
             weights,
             reach,
@@ -229,37 +217,30 @@ impl Baked {
         Ok(baked)
     }
 
-    /// Where each of the eight pieces is taken from and drawn to, around a
-    /// frame of this size at the origin. Pieces with nothing to draw are left
-    /// out.
-    pub fn slices(&self, width: i32, height: i32) -> Vec<Slice> {
+    fn corner_slices(
+        &self,
+        (width, height): (i32, i32),
+        (left, right, top, bottom): (i32, i32, i32, i32),
+    ) -> [Option<Slice>; 4] {
         let (margin, corner) = (self.margin, self.corner);
         let far = self.size - margin - corner;
-        // A frame too small for two corners gets each cut at its middle.
-        let left = corner.min(width / 2);
-        let right = corner.min(width - left);
-        let top = corner.min(height / 2);
-        let bottom = corner.min(height - top);
+        let rx = far + corner - right;
+        let by = far + corner - bottom;
         [
-            (
+            make_slice(
                 rect(0, 0, margin + left, margin + top),
                 rect(-margin, -margin, margin + left, margin + top),
             ),
-            (
-                rect(far + corner - right, 0, right + margin, margin + top),
+            make_slice(
+                rect(rx, 0, right + margin, margin + top),
                 rect(width - right, -margin, right + margin, margin + top),
             ),
-            (
-                rect(0, far + corner - bottom, margin + left, bottom + margin),
+            make_slice(
+                rect(0, by, margin + left, bottom + margin),
                 rect(-margin, height - bottom, margin + left, bottom + margin),
             ),
-            (
-                rect(
-                    far + corner - right,
-                    far + corner - bottom,
-                    right + margin,
-                    bottom + margin,
-                ),
+            make_slice(
+                rect(rx, by, right + margin, bottom + margin),
                 rect(
                     width - right,
                     height - bottom,
@@ -267,28 +248,55 @@ impl Baked {
                     bottom + margin,
                 ),
             ),
-            (
+        ]
+    }
+
+    fn edge_slices(
+        &self,
+        (width, height): (i32, i32),
+        (left, right, top, bottom): (i32, i32, i32, i32),
+    ) -> [Option<Slice>; 4] {
+        let (margin, corner) = (self.margin, self.corner);
+        let far = self.size - margin - corner;
+        [
+            make_slice(
                 rect(margin + corner, 0, 1, margin),
                 rect(left, -margin, width - left - right, margin),
             ),
-            (
+            make_slice(
                 rect(margin + corner, far + corner, 1, margin),
                 rect(left, height, width - left - right, margin),
             ),
-            (
+            make_slice(
                 rect(0, margin + corner, margin, 1),
                 rect(-margin, top, margin, height - top - bottom),
             ),
-            (
+            make_slice(
                 rect(far + corner, margin + corner, margin, 1),
                 rect(width, top, margin, height - top - bottom),
             ),
         ]
-        .into_iter()
-        .filter(|(_, dest)| dest.size.w > 0 && dest.size.h > 0)
-        .map(|(source, dest)| Slice { source, dest })
-        .collect()
     }
+
+    /// Where each of the eight pieces is taken from and drawn to, around a
+    /// frame of this size at the origin, at fixed slot indices so slice ids
+    /// stay stable when narrow frames drop edge strips.
+    pub fn slices(&self, width: i32, height: i32) -> [Option<Slice>; 8] {
+        // A frame too small for two corners gets each cut at its middle.
+        let left = self.corner.min(width / 2);
+        let right = self.corner.min(width - left);
+        let top = self.corner.min(height / 2);
+        let bottom = self.corner.min(height - top);
+        let corners = self.corner_slices((width, height), (left, right, top, bottom));
+        let edges = self.edge_slices((width, height), (left, right, top, bottom));
+        [
+            corners[0], corners[1], corners[2], corners[3], edges[0], edges[1], edges[2], edges[3],
+        ]
+    }
+}
+
+fn make_slice(source: Rectangle<i32, Buffer>, dest: Rectangle<i32, Logical>) -> Option<Slice> {
+    (dest.size.w > 0 && dest.size.h > 0).then_some(Slice { source, dest })
 }
 
 /// Each pixel's share of the Gaussian of each of two `deviations`, by how
@@ -437,7 +445,6 @@ impl Shadows {
         let look = cast.look();
         let baked = Baked::measure(&look);
         let size = (frame.size.to_f64().downscale(scale)).to_i32_round();
-        let tucked = look.tucked > 0.0;
         let x_axis = SliceAxis {
             far: size.w,
             from: frame.loc.x,
@@ -445,7 +452,6 @@ impl Shadows {
             origin: origin.x,
             scale,
             out_scale: output_scale.x,
-            tucked,
         };
         let y_axis = SliceAxis {
             far: size.h,
@@ -454,13 +460,13 @@ impl Shadows {
             origin: origin.y,
             scale,
             out_scale: output_scale.y,
-            tucked,
         };
         baked
             .slices(size.w, size.h)
             .into_iter()
             .zip(ids)
             .filter_map(|(slice, id)| {
+                let slice = slice?;
                 let left = x_axis.place(slice.dest.loc.x);
                 let top = y_axis.place(slice.dest.loc.y);
                 let right = x_axis.place(slice.dest.loc.x + slice.dest.size.w);
@@ -494,7 +500,6 @@ struct SliceAxis {
     origin: i32,
     scale: f64,
     out_scale: f64,
-    tucked: bool,
 }
 
 impl SliceAxis {
@@ -510,17 +515,7 @@ impl SliceAxis {
         } else {
             start + f64::from(at) * self.scale * self.out_scale
         };
-        // Opaque windows tuck edge slices a physical pixel inward so scaled
-        // windows never show a gap; translucent cards keep edge slices flush
-        // outside the card so shadows never paint over the rim.
-        let snapped = if self.tucked && at == 0 {
-            placed.ceil()
-        } else if self.tucked && at == self.far {
-            placed.floor()
-        } else {
-            placed.round()
-        };
-        snapped as i32
+        placed.round() as i32
     }
 }
 

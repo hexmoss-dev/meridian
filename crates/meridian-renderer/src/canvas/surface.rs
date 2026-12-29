@@ -426,88 +426,119 @@ fn bake_stretched_run(
     )
 }
 
-fn flush_barrier(
-    runs: &mut Vec<(Vec<OutputElement>, Vec<OutputElement>)>,
-    below: &mut Vec<OutputElement>,
-    marks: &mut Vec<OutputElement>,
-    mark_rects: &mut Vec<Rectangle<i32, Physical>>,
-    above: &mut Vec<OutputElement>,
-    glass: &[GlassPane],
-) {
-    if marks.is_empty() {
-        return;
-    }
-    // Keep behind_window markers at the end of a shared disjoint barrier so
-    // intra-window markers stay contiguous in the reversed scene list.
-    marks.sort_by_key(|mark| {
-        glass
-            .iter()
-            .any(|pane| pane.id == mark.id && pane.behind_window)
-    });
-    runs.push((std::mem::take(below), std::mem::take(marks)));
-    mark_rects.clear();
-    *below = std::mem::take(above);
+struct SplitRun {
+    inner: Vec<OutputElement>,
+    marks: Vec<OutputElement>,
+    underlay_for: Option<Id>,
 }
 
-fn stretched_runs(
-    drawn: Vec<OutputElement>,
-    floor: Id,
-    glass: &[GlassPane],
-) -> Vec<(Vec<OutputElement>, Vec<OutputElement>)> {
-    let mut grouped = Vec::new();
-    let mut below = Vec::new();
-    let mut marks = Vec::new();
-    let mut mark_rects: Vec<Rectangle<i32, Physical>> = Vec::new();
-    let mut above: Vec<OutputElement> = Vec::new();
+struct StretchedSplit<'a> {
+    grouped: Vec<SplitRun>,
+    below: Vec<OutputElement>,
+    marks: Vec<OutputElement>,
+    mark_rects: Vec<Rectangle<i32, Physical>>,
+    above: Vec<OutputElement>,
+    glass: &'a [GlassPane],
+}
+
+impl<'a> StretchedSplit<'a> {
+    fn new(glass: &'a [GlassPane]) -> Self {
+        Self {
+            grouped: Vec::new(),
+            below: Vec::new(),
+            marks: Vec::new(),
+            mark_rects: Vec::new(),
+            above: Vec::new(),
+            glass,
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.marks.is_empty() {
+            return;
+        }
+        // Keep behind_window markers at the end of a shared disjoint barrier so
+        // intra-window markers stay contiguous in the reversed scene list.
+        self.marks.sort_by_key(|mark| {
+            self.glass
+                .iter()
+                .any(|pane| pane.id == mark.id && pane.behind_window)
+        });
+        self.grouped.push(SplitRun {
+            inner: std::mem::take(&mut self.below),
+            marks: std::mem::take(&mut self.marks),
+            underlay_for: None,
+        });
+        self.mark_rects.clear();
+        self.below = std::mem::take(&mut self.above);
+    }
+
+    fn push_underlay_pane(&mut self, element: OutputElement, pane: &GlassPane) {
+        self.flush();
+        let keep = self.below.len().saturating_sub(pane.skip_below);
+        let underlay = self.below.split_off(keep);
+        if !self.below.is_empty() {
+            self.grouped.push(SplitRun {
+                inner: std::mem::take(&mut self.below),
+                marks: Vec::new(),
+                underlay_for: None,
+            });
+        }
+        self.grouped.push(SplitRun {
+            inner: underlay,
+            marks: vec![element],
+            underlay_for: Some(pane.id),
+        });
+    }
+
+    fn push_pane(&mut self, element: OutputElement, pane: &GlassPane) {
+        if pane.skip_below > 0 {
+            self.push_underlay_pane(element, pane);
+            return;
+        }
+        let rect = pane.placed.rect.to_i32_up();
+        let conflicts = self.mark_rects.iter().any(|r| r.overlaps(rect))
+            || self
+                .above
+                .iter()
+                .any(|el| el.area().is_some_and(|area| area.overlaps(rect)));
+        if conflicts {
+            self.flush();
+        }
+        self.marks.push(element);
+        self.mark_rects.push(rect);
+    }
+}
+
+fn stretched_runs(drawn: Vec<OutputElement>, floor: Id, glass: &[GlassPane]) -> Vec<SplitRun> {
+    let mut split = StretchedSplit::new(glass);
     for element in drawn {
         if element.id == floor {
-            flush_barrier(
-                &mut grouped,
-                &mut below,
-                &mut marks,
-                &mut mark_rects,
-                &mut above,
-                glass,
-            );
-            grouped.push((std::mem::take(&mut below), vec![element]));
+            split.flush();
+            split.grouped.push(SplitRun {
+                inner: std::mem::take(&mut split.below),
+                marks: vec![element],
+                underlay_for: None,
+            });
             continue;
         }
         if let Some(pane) = glass.iter().find(|pane| pane.id == element.id) {
-            let rect = pane.placed.rect.to_i32_up();
-            let conflicts = mark_rects.iter().any(|r| r.overlaps(rect))
-                || above
-                    .iter()
-                    .any(|el| el.area().is_some_and(|area| area.overlaps(rect)));
-            if conflicts {
-                flush_barrier(
-                    &mut grouped,
-                    &mut below,
-                    &mut marks,
-                    &mut mark_rects,
-                    &mut above,
-                    glass,
-                );
-            }
-            marks.push(element);
-            mark_rects.push(rect);
+            split.push_pane(element, pane);
             continue;
         }
-        if marks.is_empty() {
-            below.push(element);
+        if split.marks.is_empty() {
+            split.below.push(element);
         } else {
-            above.push(element);
+            split.above.push(element);
         }
     }
-    flush_barrier(
-        &mut grouped,
-        &mut below,
-        &mut marks,
-        &mut mark_rects,
-        &mut above,
-        glass,
-    );
-    grouped.push((below, Vec::new()));
-    grouped
+    split.flush();
+    split.grouped.push(SplitRun {
+        inner: split.below,
+        marks: Vec::new(),
+        underlay_for: None,
+    });
+    split.grouped
 }
 
 fn build_stretched_runs(
@@ -552,14 +583,20 @@ fn build_stretched_runs(
     let mut has_held = false;
     let mut layer_index = 0;
     for run in split {
+        let underlay_for = run.underlay_for;
         let (built_run, held) = bake_stretched_run(
             renderer,
-            run,
+            (run.inner, run.marks),
             &mut canvas.pictures.stretched,
             &mut layer_index,
             &look,
             all,
         );
+        if let Some(pane_id) = underlay_for
+            && let Some(pane) = canvas.glass.iter_mut().find(|pane| pane.id == pane_id)
+        {
+            pane.skip_below = built_run.elements.len();
+        }
         has_held |= held;
         cached_runs.push(built_run);
     }
@@ -660,9 +697,7 @@ pub(super) fn faded(
     now: Instant,
 ) -> Vec<OutputElement> {
     let floor = canvas.floor;
-    let runs = runs(drawn, |element| {
-        element.id == floor || canvas.glass.iter().any(|pane| pane.id == element.id)
-    });
+    let split = split_faded_runs(drawn, floor, &canvas.glass);
     let look = Look {
         clip: None,
         blur: (0.0, 0.0),
@@ -676,16 +711,25 @@ pub(super) fn faded(
     canvas
         .pictures
         .faded
-        .resize_with(runs.len(), Layer::default);
+        .resize_with(split.len(), Layer::default);
     let mut kept = Vec::new();
-    for ((mut inner, mark), layer) in runs.into_iter().zip(&mut canvas.pictures.faded) {
+    for ((mut inner, mark, underlay_for), layer) in
+        split.into_iter().zip(&mut canvas.pictures.faded)
+    {
         inner.reverse();
+        let mut baked_len = 0;
         match layer.elements(renderer, inner, &look, (bounds, false), "faded canvas") {
             Ok(mut elements) => {
                 elements.reverse();
+                baked_len = elements.len();
                 kept.extend(elements);
             }
             Err(error) => tracing::warn!("cannot fade a canvas as one picture: {error}"),
+        }
+        if let Some(pane_id) = underlay_for
+            && let Some(pane) = canvas.glass.iter_mut().find(|pane| pane.id == pane_id)
+        {
+            pane.skip_below = baked_len;
         }
         if let Some(mut mark) = mark {
             mark.alpha *= alpha;
@@ -694,6 +738,44 @@ pub(super) fn faded(
         }
     }
     kept
+}
+
+type FadedRun = (Vec<OutputElement>, Option<OutputElement>, Option<Id>);
+
+fn push_faded_pane(
+    out: &mut Vec<FadedRun>,
+    run: &mut Vec<OutputElement>,
+    element: OutputElement,
+    pane: &GlassPane,
+) {
+    if pane.skip_below == 0 {
+        out.push((std::mem::take(run), Some(element), None));
+        return;
+    }
+    let keep = run.len().saturating_sub(pane.skip_below);
+    let underlay = run.split_off(keep);
+    if !run.is_empty() {
+        out.push((std::mem::take(run), None, None));
+    }
+    out.push((underlay, Some(element), Some(pane.id)));
+}
+
+fn split_faded_runs(drawn: Vec<OutputElement>, floor: Id, glass: &[GlassPane]) -> Vec<FadedRun> {
+    let mut out = Vec::new();
+    let mut run = Vec::new();
+    for element in drawn {
+        if element.id == floor {
+            out.push((std::mem::take(&mut run), Some(element), None));
+            continue;
+        }
+        if let Some(pane) = glass.iter().find(|pane| pane.id == element.id) {
+            push_faded_pane(&mut out, &mut run, element, pane);
+            continue;
+        }
+        run.push(element);
+    }
+    out.push((run, None, None));
+    out
 }
 
 // Split `drawn` at glass boundaries so a picture holds only what is under

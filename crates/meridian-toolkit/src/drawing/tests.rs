@@ -648,9 +648,9 @@ fn outline_alpha(frame: Frame) -> f32 {
         .into_iter()
         .find_map(|edit| match edit {
             Edit::Node {
-                node: NodeData::Rectangle(rect),
+                node: NodeData::Rim(rim),
                 ..
-            } => rect.border.map(|border| border.color[3]),
+            } if rim.outer => Some(rim.color[3]),
             _ => None,
         })
         .expect("outline node")
@@ -1066,11 +1066,12 @@ fn own_canvas_corner_outline_and_glass_sidebar_match_smooth_single_mask() {
             );
 
             if scale_120 == 240 && dark {
-                let on_outline = pixel_at(&plain, size.w as u32, 240, (24 * s - 1) as u32)[2];
-                let just_outside = pixel_at(&plain, size.w as u32, 240, (24 * s - 2) as u32)[2];
+                let row1 = pixel_at(&plain, size.w as u32, 240, (24 * s - 1) as u32)[2];
+                let row2 = pixel_at(&plain, size.w as u32, 240, (24 * s - 2) as u32)[2];
+                let just_outside = pixel_at(&plain, size.w as u32, 240, (24 * s - 3) as u32)[2];
                 assert!(
-                    just_outside >= on_outline.saturating_add(10),
-                    "2x dark outer outline must be 1 physical px wide: row-1={on_outline} row-2={just_outside}"
+                    row1.abs_diff(row2) <= 2 && just_outside >= row2.saturating_add(10),
+                    "2x dark outer outline must be 1 logical px (2 physical px) wide: row-1={row1} row-2={row2} row-3={just_outside}"
                 );
             }
             if scale_120 == 120 && !dark {

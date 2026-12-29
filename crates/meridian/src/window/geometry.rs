@@ -61,11 +61,11 @@ impl Window {
         (point.x - x).hypot(point.y - y) <= radius
     }
 
-    /// How wide its part of `border` is: none unless it is round with
-    /// Meridian's shadow.
+    /// How wide its part of `border` is: none unless a custom outer border is
+    /// active on a round window with Meridian's shadow.
     pub fn border_width(&self, border: Option<WindowBorder>) -> i32 {
         border
-            .filter(|_| self.gets_shadow() && !self.square())
+            .filter(|border| border.is_custom() && self.gets_shadow() && !self.square())
             .map_or(0, |border| border.width)
     }
 

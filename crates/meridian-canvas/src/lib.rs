@@ -280,7 +280,7 @@ pub struct Border {
     pub color: Color,
 }
 
-/// A hairline border drawn around a rounded rectangle: either a 1 physical
+/// A hairline border drawn around a rounded rectangle: either a 1 logical
 /// pixel outer outline tucked slightly under the shape's edge (`outer`), or a
 /// 1 logical pixel inner specular rim shading from `color` at its top to
 /// `bottom` at its bottom.
@@ -293,7 +293,7 @@ pub struct Rim {
     /// The color at its bottom edge, which the top one shades into straight
     /// down.
     pub bottom: Option<Color>,
-    /// True for a 1 physical pixel outer outline around `rect`; false for a
+    /// True for a 1 logical pixel outer outline around `rect`; false for a
     /// 1 logical pixel inner rim drawn inside `rect`.
     pub outer: bool,
 }

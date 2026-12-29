@@ -237,6 +237,8 @@ pub struct ElementIds {
     pub blackout_picture: Id,
     /// Its border focused, then not.
     pub border: [Id; 2],
+    /// Its outer 1 px dark hairline when no custom border is set.
+    pub outer_rim: Id,
     /// Its inner 1 px specular rim when no custom border is set.
     pub inner_rim: Id,
 }
@@ -251,6 +253,7 @@ impl Default for ElementIds {
             blackout: Id::new(),
             blackout_picture: Id::new(),
             border: [Id::new(), Id::new()],
+            outer_rim: Id::new(),
             inner_rim: Id::new(),
         }
     }

@@ -334,7 +334,10 @@ impl Default for Look {
             cursor_theme: String::new(),
             cursor_size: 0,
             hinting: Hinting::default(),
-            border: None,
+            border: Some(WindowBorder {
+                width: 1,
+                colors: None,
+            }),
             toolkits: None,
         }
     }
@@ -365,6 +368,13 @@ pub struct WindowBorder {
 }
 
 impl WindowBorder {
+    /// Whether this border overrides the default double-hairline rim with
+    /// custom colors or a wider outer line.
+    #[must_use]
+    pub const fn is_custom(self) -> bool {
+        self.colors.is_some() || self.width > 1
+    }
+
     /// The neutral line of the style, premultiplied: dark on light, light
     /// on dark, faint either way.
     pub fn neutral(dark: bool) -> BorderGradient {

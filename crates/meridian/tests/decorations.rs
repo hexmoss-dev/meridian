@@ -463,7 +463,7 @@ fn titlebar_buttons_are_drawn_for_meridian_whatever_the_icon_theme() {
 }
 
 #[test]
-fn the_outline_of_a_frame_is_one_pixel_of_the_output_when_it_is_scaled() {
+fn the_outline_of_a_frame_is_one_logical_pixel_when_it_is_scaled() {
     let session = Session::start();
     let name = session.outputs()[0].name.clone();
     let scaled = Ask {
@@ -479,10 +479,14 @@ fn the_outline_of_a_frame_is_one_pixel_of_the_output_when_it_is_scaled() {
     let image = session.shot(Shot::Output(name));
     let x = 2 * (window.x + window.width / 2);
     let below = 2 * (window.y + window.height);
-    let (line, next) = (image.pixel(x, below)[0], image.pixel(x, below + 1)[0]);
+    let (first, second, next) = (
+        image.pixel(x, below)[0],
+        image.pixel(x, below + 1)[0],
+        image.pixel(x, below + 2)[0],
+    );
     assert!(
-        line + 6 <= next,
-        "the first pixel out of the frame is its outline, {line} then {next}"
+        first.abs_diff(second) <= 4 && second + 6 <= next,
+        "one logical pixel (2 physical px at 2x) outside the frame is its outline, {first}, {second} then {next}"
     );
 }
 
@@ -535,12 +539,9 @@ fn the_other_windows_take_their_own_border() {
     assert_color(&image, below, [0x00, 0x00, 0xFF]);
 }
 
-fn below_a_window(border: bool) -> [u8; 3] {
+fn below_a_window(border: Option<WindowBorder>) -> [u8; 3] {
     let session = Session::configured(|config| {
-        config.desktop.look.border = border.then_some(WindowBorder {
-            width: 1,
-            colors: None,
-        });
+        config.desktop.look.border = border;
     });
     let (_client, window) = open(&session, Decorations::Server);
     session.settle();
@@ -552,7 +553,19 @@ fn below_a_window(border: bool) -> [u8; 3] {
 
 #[test]
 fn the_neutral_border_is_a_faint_grey_in_the_light_style() {
-    let (line, shaded) = (below_a_window(true), below_a_window(false));
+    let shaded = below_a_window(None);
+    let default_rim = below_a_window(Some(WindowBorder {
+        width: 1,
+        colors: None,
+    }));
+    assert!(
+        darker(default_rim, shaded),
+        "default rim {default_rim:?} must darken over bare shadow {shaded:?}"
+    );
+    let line = below_a_window(Some(WindowBorder {
+        width: 2,
+        colors: None,
+    }));
     let [r, g, b] = line;
     assert!(r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2, "grey: {line:?}");
     // A little darker than the shadow there alone.
@@ -671,7 +684,6 @@ fn default_inner_rim_lifts_dark_windows_vanishes_on_white_and_dims_unfocused() {
 
     let session = Session::configured(|config| {
         config.desktop.behaviour.cascade_windows = false;
-        config.desktop.look.border = None;
     });
     let (_dark_client, dark) = session.open_window(
         Solid::new("dark", 0x17_181a)
@@ -725,7 +737,6 @@ fn dark_scheme_frame_uses_dark_outer_outline_and_dark_inner_rim_tokens() {
 
     let session = Session::configured(|config| {
         config.desktop.behaviour.cascade_windows = false;
-        config.desktop.look.border = None;
         config.desktop.look.dark = true;
     });
     let (_first_client, first) = session.open_window(
@@ -774,7 +785,6 @@ fn default_inner_rim_hides_in_fullscreen_and_when_custom_border_is_enabled() {
 
     let session = Session::configured(|config| {
         config.desktop.behaviour.cascade_windows = false;
-        config.desktop.look.border = None;
     });
     let (_dark_client, dark) = session.open_window(
         Solid::new("dark", 0x17_181a)
@@ -791,6 +801,7 @@ fn default_inner_rim_hides_in_fullscreen_and_when_custom_border_is_enabled() {
     assert_color(&shot, (full.width / 2, full.height - 1), DARK);
 
     session.fullscreen(dark.id, Switch::Off);
+    // Default 1 px neutral config preserves the double-hairline inner rim.
     session.change_settings(|desktop| {
         desktop.look.border = Some(WindowBorder {
             width: 1,
@@ -800,8 +811,121 @@ fn default_inner_rim_hides_in_fullscreen_and_when_custom_border_is_enabled() {
     session.settle();
     let restored = session.window(dark.id);
     let shot = session.screenshot();
+    assert!(
+        at(&shot, &restored, restored.width / 2, 0)[0] >= DARK[0].saturating_add(40),
+        "default 1 px neutral border must keep inner rim: {:?}",
+        at(&shot, &restored, restored.width / 2, 0)
+    );
+
+    // Custom colors or width > 1 replace the inner rim.
+    session.change_settings(|desktop| {
+        desktop.look.border = Some(WindowBorder {
+            width: 2,
+            colors: None,
+        });
+    });
+    session.settle();
+    let restored = session.window(dark.id);
+    let shot = session.screenshot();
     assert!(close_to(at(&shot, &restored, restored.width / 2, 0), DARK));
     assert!(close_to(at(&shot, &restored, 0, restored.height / 2), DARK));
+
+    session.change_settings(|desktop| {
+        desktop.look.border = Some(WindowBorder {
+            width: 1,
+            colors: Some([plain([0.0, 1.0, 0.0, 1.0]), plain([0.0, 0.0, 1.0, 1.0])]),
+        });
+    });
+    session.settle();
+    let restored = session.window(dark.id);
+    let shot = session.screenshot();
+    assert!(close_to(at(&shot, &restored, restored.width / 2, 0), DARK));
+    assert!(close_to(at(&shot, &restored, 0, restored.height / 2), DARK));
+}
+
+#[test]
+fn default_session_config_draws_double_hairline_on_dark_canvas_window() {
+    use meridian::config::SettingsSource;
+    use meridian_canvas::{Edit, Group, NodeData, NodeId, Rect, Rectangle};
+    use std::num::NonZeroU32;
+    use support::canvas::Painted;
+
+    let dir = tempfile::tempdir().expect("temp config dir");
+    let store = meridian_config::Store::at(dir.path());
+    store
+        .update::<meridian_config::groups::Appearance>(|appearance| {
+            appearance.style = meridian_config::groups::Style::Dark;
+        })
+        .expect("dark style");
+    store
+        .update::<meridian_config::groups::Wallpaper>(|wallpaper| {
+            wallpaper.placement = meridian_config::groups::Placement::None;
+            "#90949c".clone_into(&mut wallpaper.color);
+        })
+        .expect("wallpaper");
+
+    // Leave WindowBorders at its live default (enabled=true, default_colors=true, width=1).
+    let session = Session::configured(|config| {
+        config.settings = SettingsSource::Files(store.clone());
+    });
+    let mut painted = Painted::window(session.connect(), "dark-csd-rim", 0);
+    let id = |n: u32| NodeId(NonZeroU32::new(n).expect("non-zero node id"));
+    painted.edit(&[
+        Edit::Size {
+            width: 300,
+            height: 200,
+        },
+        Edit::Node {
+            id: id(1),
+            node: NodeData::Group(Group::default()),
+        },
+        Edit::Node {
+            id: id(2),
+            node: NodeData::Rectangle(Rectangle {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 300.0,
+                    height: 200.0,
+                },
+                radii: [0.0; 4],
+                color: [24.0 / 255.0, 26.0 / 255.0, 28.0 / 255.0, 1.0],
+                bottom: None,
+                border: None,
+            }),
+        },
+        Edit::Children {
+            group: id(1),
+            children: vec![id(2)],
+        },
+        Edit::Root(Some(id(1))),
+    ]);
+    let info = session
+        .windows()
+        .into_iter()
+        .find(|w| w.app_id == "dark-csd-rim")
+        .expect("canvas window");
+    session.move_window(info.id, 100, 100);
+    session.focus(info.id);
+    session.settle();
+    let info = session.window(info.id);
+    let shot = session.screenshot();
+
+    let bg = shot.pixel(10, 10);
+    let outer = shot.pixel(info.x + info.width / 2, info.y - 1);
+    let top = at(&shot, &info, info.width / 2, 0);
+    let side = at(&shot, &info, 0, info.height / 2);
+    let bot = at(&shot, &info, info.width / 2, info.height - 1);
+    let interior = at(&shot, &info, info.width / 2, info.height / 2);
+    assert!(
+        outer[0] <= 35 && outer[0] + 80 < bg[0],
+        "dark outer hairline must stay crisp under default session config (outer={outer:?}, bg={bg:?})"
+    );
+    assert!(
+        top[0] > side[0] && side[0] > bot[0] && bot[0] >= interior[0].saturating_add(40),
+        "dark canvas window must show WindowRim::ACTIVE_DARK under default session config (top={top:?}, side={side:?}, bot={bot:?}, interior={interior:?})"
+    );
+    drop(painted);
 }
 
 #[test]
@@ -813,7 +937,6 @@ fn inner_rim_does_not_leak_into_intra_window_glass_backdrop() {
     let session = Session::configured(|config| {
         config.desktop.glass = true;
         config.desktop.behaviour.cascade_windows = false;
-        config.desktop.look.border = None;
     });
     let mut painted = Painted::window(session.connect(), "rim-glass-test", 0);
     let id = |n: u32| NodeId(NonZeroU32::new(n).expect("non-zero node id"));
@@ -982,7 +1105,7 @@ fn check_glass_canvas_corners(scale: i32, dark: bool, neutral_border: bool) {
             [0.92, 0.93, 0.96, 1.0]
         };
         config.desktop.look.border = neutral_border.then_some(WindowBorder {
-            width: 1,
+            width: 2,
             colors: None,
         });
     });
@@ -1357,4 +1480,264 @@ fn floating_card_double_hairline_matches_opaque_corner_in_frosted_glass_without_
         );
     }
     drop(layer);
+}
+
+fn curved_corner_arc_stats(
+    shot: &Image,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+) -> (i32, i32, i32, i32) {
+    let mut row_mins = Vec::new();
+    let mut row_maxs = Vec::new();
+    for y in y0..y1 {
+        let mut mn = i32::MAX;
+        let mut mx = i32::MIN;
+        for x in x0..x1 {
+            let px = shot.pixel(x, y);
+            let luma = (i32::from(px[0]) + i32::from(px[1]) + i32::from(px[2])) / 3;
+            mn = mn.min(luma);
+            mx = mx.max(luma);
+        }
+        row_mins.push(mn);
+        row_maxs.push(mx);
+    }
+    let worst_min = row_mins.iter().copied().max().unwrap_or(255);
+    let min_jump = row_mins
+        .windows(2)
+        .map(|w| (w[0] - w[1]).abs())
+        .max()
+        .unwrap_or(0);
+    let worst_max = row_maxs.iter().copied().min().unwrap_or(0);
+    let max_jump = row_maxs
+        .windows(2)
+        .map(|w| (w[0] - w[1]).abs())
+        .max()
+        .unwrap_or(0);
+    (worst_min, min_jump, worst_max, max_jump)
+}
+
+fn check_menu_corner_arc(scale: i32, rim: meridian_style::SurfaceRim) {
+    use meridian_canvas::Rect;
+    use support::canvas::Painted;
+
+    let fill = [45.0 / 255.0, 45.0 / 255.0, 45.0 / 255.0, 1.0];
+    let wallpaper = [91.0 / 255.0, 91.0 / 255.0, 91.0 / 255.0, 1.0];
+    let session = Session::configured(|config| {
+        config.output_size = Some(meridian::geometry::Size::from((300 * scale, 220 * scale)));
+        config.desktop.glass = true;
+        config.desktop.look.dark = true;
+        config.desktop.look.wallpaper.primary = wallpaper;
+    });
+    if scale > 1 {
+        let ask = Ask {
+            scale: Some(f64::from(scale)),
+            ..Ask::default()
+        };
+        displays::configure(session.connect(), "HEADLESS-1", &ask, false);
+    }
+    let mut layer = Painted::at_top_left(session.connect(), (260, 200));
+    layer.edit(&floating_card_edits(
+        (260, 200),
+        FloatingCardSpec {
+            rect: Rect {
+                x: 30.0,
+                y: 30.0,
+                width: 190.0,
+                height: 150.0,
+            },
+            radius: 15.0,
+            fill,
+            glass: false,
+            rim,
+            shadow: None,
+        },
+    ));
+    session.settle();
+    let shot = session.screenshot();
+
+    // Bottom-right corner arc of the 190x150 menu at (30, 30) -> far corner (220, 180).
+    let (worst_min, min_jump, _worst_max, max_jump) = curved_corner_arc_stats(
+        &shot,
+        (220 - 22) * scale,
+        (180 - 20) * scale,
+        (220 + 3) * scale,
+        (180 - 2) * scale,
+    );
+    if scale == 2 {
+        assert!(
+            worst_min <= 22 && min_jump <= 12,
+            "2x curved outer hairline must not strobe into gaps (worst_min={worst_min}, min_jump={min_jump})"
+        );
+        assert!(
+            max_jump <= 8,
+            "2x curved inner rim must stay smooth (max_jump={max_jump})"
+        );
+    } else {
+        assert!(
+            min_jump <= 24,
+            "1x curved outer hairline jump too jagged (worst_min={worst_min}, min_jump={min_jump})"
+        );
+    }
+    drop(layer);
+}
+
+fn check_fractional_menu_corner(style: &meridian_style::Style, rim: meridian_style::SurfaceRim) {
+    use meridian_canvas::Rect;
+    use meridian_style::Tier;
+    use support::canvas::Painted;
+
+    let wp = [0.82_f32, 0.84, 0.88, 1.0];
+    let session = Session::configured(|config| {
+        config.output_size = Some(meridian::geometry::Size::from((660, 300)));
+        config.desktop.glass = true;
+        config.desktop.look.dark = true;
+        config.desktop.look.wallpaper.primary = wp;
+    });
+    let ask = Ask {
+        scale: Some(1.5),
+        ..Ask::default()
+    };
+    displays::configure(session.connect(), "HEADLESS-1", &ask, false);
+
+    let glass_fill = style.glass(Tier::Menu).fill;
+    let inv = 1.0 - glass_fill[3];
+    let matched_opaque = [
+        glass_fill[0] * glass_fill[3] + wp[0] * inv,
+        glass_fill[1] * glass_fill[3] + wp[1] * inv,
+        glass_fill[2] * glass_fill[3] + wp[2] * inv,
+        1.0,
+    ];
+
+    let mut opaque_layer = Painted::at_top_left(session.connect(), (200, 160));
+    opaque_layer.edit(&floating_card_edits(
+        (200, 160),
+        FloatingCardSpec {
+            rect: Rect {
+                x: 2.0,
+                y: 2.0,
+                width: 181.0,
+                height: 141.0,
+            },
+            radius: 15.0,
+            fill: matched_opaque,
+            glass: false,
+            rim,
+            shadow: None,
+        },
+    ));
+    let mut glass_layer = Painted::at_top_left(session.connect(), (410, 160));
+    glass_layer.edit(&floating_card_edits(
+        (410, 160),
+        FloatingCardSpec {
+            rect: Rect {
+                x: 212.0,
+                y: 2.0,
+                width: 181.0,
+                height: 141.0,
+            },
+            radius: 15.0,
+            fill: glass_fill,
+            glass: true,
+            rim,
+            shadow: None,
+        },
+    ));
+    session.settle();
+    let shot = session.screenshot();
+
+    // At 1.5x, (2, 2, 181, 141) spans physical [3..275, 3..215] and (212, 2) spans [318..590, 3..215].
+    let mut max_diff = 0_u8;
+    for (ox, gx, sy) in [(0, 315, 0), (235, 550, 175)] {
+        for dy in 0..44 {
+            for dx in 0..44 {
+                let pa = shot.pixel(ox + dx, sy + dy);
+                let pb = shot.pixel(gx + dx, sy + dy);
+                max_diff = max_diff.max(
+                    pa[0]
+                        .abs_diff(pb[0])
+                        .max(pa[1].abs_diff(pb[1]))
+                        .max(pa[2].abs_diff(pb[2])),
+                );
+            }
+        }
+    }
+    assert!(
+        max_diff <= 4,
+        "1.5x fractional scale frosted menu corner drifted from opaque reference (max_diff={max_diff})"
+    );
+    drop((opaque_layer, glass_layer));
+}
+
+fn check_short_menu_corner(rim: meridian_style::SurfaceRim) {
+    use meridian_canvas::Rect;
+    use support::canvas::Painted;
+
+    let scale = 2_i32;
+    let fill = [45.0 / 255.0, 45.0 / 255.0, 45.0 / 255.0, 1.0];
+    let wallpaper = [91.0 / 255.0, 91.0 / 255.0, 91.0 / 255.0, 1.0];
+    let session = Session::configured(|config| {
+        config.output_size = Some(meridian::geometry::Size::from((260 * scale, 100 * scale)));
+        config.desktop.glass = true;
+        config.desktop.look.dark = true;
+        config.desktop.look.wallpaper.primary = wallpaper;
+    });
+    let ask = Ask {
+        scale: Some(f64::from(scale)),
+        ..Ask::default()
+    };
+    displays::configure(session.connect(), "HEADLESS-1", &ask, false);
+
+    let mut layer = Painted::at_top_left(session.connect(), (240, 80));
+    layer.edit(&floating_card_edits(
+        (240, 80),
+        FloatingCardSpec {
+            rect: Rect {
+                x: 20.0,
+                y: 16.0,
+                width: 180.0,
+                height: 42.0,
+            },
+            radius: 15.0,
+            fill,
+            glass: false,
+            rim,
+            shadow: None,
+        },
+    ));
+    session.settle();
+    let shot = session.screenshot();
+
+    let (worst_min, min_jump, _worst_max, max_jump) = curved_corner_arc_stats(
+        &shot,
+        (200 - 22) * scale,
+        (58 - 20) * scale,
+        (200 + 3) * scale,
+        (58 - 2) * scale,
+    );
+    assert!(
+        worst_min <= 22 && min_jump <= 12 && max_jump <= 8,
+        "2x short 1-item menu corner rim must stay uniform (worst_min={worst_min}, min_jump={min_jump}, max_jump={max_jump})"
+    );
+    drop(layer);
+}
+
+#[test]
+fn floating_menu_corners_stay_uniform_across_scales_and_short_heights() {
+    use meridian_style::{Choices, Scheme, Style};
+
+    let style = Style::new(Choices {
+        scheme: Scheme::Dark,
+        glass: true,
+        glass_clarity: 1.0,
+        shadows: false,
+        ..Choices::default()
+    });
+    let rim = style.floating_rim();
+    for scale in [1_i32, 2_i32] {
+        check_menu_corner_arc(scale, rim);
+    }
+    check_fractional_menu_corner(&style, rim);
+    check_short_menu_corner(rim);
 }

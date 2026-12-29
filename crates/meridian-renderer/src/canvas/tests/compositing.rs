@@ -580,6 +580,7 @@ fn zero_scale_ancestor_disables_resize_without_nan() {
         stuck: Vec::new(),
         reach: Reach::new(&model, later),
         in_tiles: false,
+        in_flight: false,
         glass_coverage: crate::ink_shadow::GlassCoverage::default(),
         group_opacity: 1.0,
         own_underlay: 0,
@@ -3355,7 +3356,7 @@ fn rim_nodes_set_glass_skip_below_for_preceding_outer_shadow_and_rim() {
 }
 
 #[test]
-fn rim_nodes_render_physical_outer_hairline_and_vertical_inner_gradient() {
+fn rim_nodes_render_logical_outer_hairline_and_vertical_inner_gradient() {
     let mut gpu = Gpu::any().expect("a GPU");
     let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
     let resources = Resources::default();
@@ -3437,15 +3438,17 @@ fn rim_nodes_render_physical_outer_hairline_and_vertical_inner_gradient() {
         let top_y = 40 * scale;
         let bot_y = 140 * scale - 1;
         let bg = luma(10, 10);
-        let outer_1px = luma(mid_x, top_y - 1);
-        let outer_2px = luma(mid_x, top_y - 2);
+        for px in 1..=scale {
+            let outer_px = luma(mid_x, top_y - px);
+            assert!(
+                outer_px + 30 < bg,
+                "scale={scale}: -{px} physical px outside top edge must draw logical outer hairline (outer={outer_px}, bg={bg})"
+            );
+        }
+        let past_outer = luma(mid_x, top_y - scale - 1);
         assert!(
-            outer_1px + 30 < bg,
-            "scale={scale}: 1 physical px outside top edge must draw outer hairline (outer={outer_1px}, bg={bg})"
-        );
-        assert!(
-            outer_2px.abs_diff(bg) <= 1,
-            "scale={scale}: 2 physical px outside top edge must remain backdrop (outer_2px={outer_2px}, bg={bg})"
+            past_outer.abs_diff(bg) <= 1,
+            "scale={scale}: past 1 logical px outside top edge must remain backdrop (past={past_outer}, bg={bg})"
         );
         let top_rim = luma(mid_x, top_y);
         let bot_rim = luma(mid_x, bot_y);
@@ -3455,4 +3458,237 @@ fn rim_nodes_render_physical_outer_hairline_and_vertical_inner_gradient() {
             "scale={scale}: inner rim must form a top-brighter vertical gradient (top={top_rim}, bot={bot_rim}, interior={interior})"
         );
     }
+}
+
+#[test]
+fn fractional_scale_glass_pane_aligns_with_fill_and_rim_bounds() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+    let card_rect = Rect {
+        x: 1.0,
+        y: 1.0,
+        width: 195.0,
+        height: 151.0,
+    };
+    let radii = [15.0; 4];
+
+    for scale in [1.25_f64, 1.5, 1.75] {
+        let mut model = tree(
+            vec![
+                meridian_canvas::Edit::Node {
+                    id: node_id(2),
+                    node: NodeData::Rim(meridian_canvas::Rim {
+                        rect: card_rect,
+                        radii,
+                        color: [0.0, 0.0, 0.0, 0.90],
+                        bottom: None,
+                        outer: true,
+                    }),
+                },
+                meridian_canvas::Edit::Node {
+                    id: node_id(3),
+                    node: NodeData::Glass(meridian_canvas::Glass {
+                        rect: card_rect,
+                        radii,
+                        opacity: 1.0,
+                        contrast: meridian_canvas::Contrast::None,
+                        frost: 3,
+                        fade: 0.0,
+                        at_edge: [true; 4],
+                        behind_window: false,
+                    }),
+                },
+                meridian_canvas::Edit::Node {
+                    id: node_id(4),
+                    node: NodeData::Rectangle(Filled {
+                        rect: card_rect,
+                        radii,
+                        color: [0.14, 0.15, 0.17, 0.80],
+                        bottom: None,
+                        border: None,
+                    }),
+                },
+                meridian_canvas::Edit::Node {
+                    id: node_id(5),
+                    node: NodeData::Rim(meridian_canvas::Rim {
+                        rect: card_rect,
+                        radii,
+                        color: [1.0, 1.0, 1.0, 0.38],
+                        bottom: Some([1.0, 1.0, 1.0, 0.28]),
+                        outer: false,
+                    }),
+                },
+            ],
+            vec![node_id(2), node_id(3), node_id(4), node_id(5)],
+        );
+        let spot = Spot {
+            origin: Point::from((0.0, 0.0)),
+            scale: Scale::from(scale),
+            alpha: 1.0,
+        };
+        let drawn = elements(
+            &mut model,
+            &resources,
+            &mut gpu.renderer,
+            spot,
+            painting_at(now, &drawing),
+        );
+        let pane = model.glass.first().expect("glass pane");
+        let marker_pos = drawn
+            .iter()
+            .position(|el| el.id == pane.id)
+            .expect("glass marker");
+        // Front-to-back order: inner_rim (marker-2), fill (marker-1), marker, outer_rim (marker+1).
+        let fill_rect = drawn[marker_pos - 1].geometry.to_f64();
+        let inner_rim_rect = drawn[marker_pos - 2].geometry.to_f64();
+        assert_eq!(
+            pane.placed.rect, fill_rect,
+            "scale={scale}: glass rect must match snapped fill rect"
+        );
+        assert_eq!(
+            pane.placed.rect, inner_rim_rect,
+            "scale={scale}: glass rect must match snapped inner rim rect"
+        );
+    }
+}
+
+fn glass_underlay_card_model() -> Model {
+    let bg_rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 240.0,
+        height: 180.0,
+    };
+    let card_rect = Rect {
+        x: 40.0,
+        y: 40.0,
+        width: 140.0,
+        height: 100.0,
+    };
+    let radii = [14.0; 4];
+    tree(
+        vec![
+            meridian_canvas::Edit::Node {
+                id: node_id(2),
+                node: NodeData::Rectangle(Filled {
+                    rect: bg_rect,
+                    radii: [0.0; 4],
+                    color: [0.2, 0.4, 0.8, 1.0],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(3),
+                node: NodeData::Shadow(meridian_canvas::Shadow {
+                    rect: card_rect,
+                    radii,
+                    offset: At { x: 0.0, y: 4.0 },
+                    blur: 12.0,
+                    spread: 0.0,
+                    color: [0.0, 0.0, 0.0, 0.3],
+                    inset: false,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(4),
+                node: NodeData::Rim(meridian_canvas::Rim {
+                    rect: card_rect,
+                    radii,
+                    color: [0.0, 0.0, 0.0, 0.45],
+                    bottom: None,
+                    outer: true,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(5),
+                node: NodeData::Glass(meridian_canvas::Glass {
+                    rect: card_rect,
+                    radii,
+                    opacity: 1.0,
+                    contrast: meridian_canvas::Contrast::None,
+                    frost: 3,
+                    fade: 0.0,
+                    at_edge: [true; 4],
+                    behind_window: false,
+                }),
+            },
+            meridian_canvas::Edit::Node {
+                id: node_id(6),
+                node: NodeData::Rectangle(Filled {
+                    rect: card_rect,
+                    radii,
+                    color: [0.14, 0.15, 0.17, 0.80],
+                    bottom: None,
+                    border: None,
+                }),
+            },
+        ],
+        vec![node_id(2), node_id(3), node_id(4), node_id(5), node_id(6)],
+    )
+}
+
+#[test]
+fn stretched_and_faded_canvas_split_glass_underlay_and_update_skip_below() {
+    let mut gpu = Gpu::any().expect("a GPU");
+    let drawing = (Glyphs::default(), Icons::default(), RefCell::default());
+    let resources = Resources::default();
+    let now = Instant::now();
+
+    let mut stretched_model = glass_underlay_card_model();
+    for pass in 0..2 {
+        let drawn = elements(
+            &mut stretched_model,
+            &resources,
+            &mut gpu.renderer,
+            at_one(),
+            Painting {
+                stretch: Scale::from(0.5),
+                ..painting_at(now, &drawing)
+            },
+        );
+        let pane = stretched_model.glass.first().expect("glass pane");
+        let marker_pos = drawn
+            .iter()
+            .position(|el| el.id == pane.id)
+            .expect("glass marker");
+        assert_eq!(
+            pane.skip_below, 1,
+            "pass {pass}: collapsed underlay must update skip_below to 1"
+        );
+        let behind = marker_pos + 1 + pane.skip_below;
+        assert!(
+            behind < drawn.len() && drawn[behind].id != stretched_model.floor,
+            "pass {pass}: skip_below must land on the background element"
+        );
+    }
+
+    let mut faded_model = glass_underlay_card_model();
+    let faded_spot = Spot {
+        alpha: 0.5,
+        ..at_one()
+    };
+    let drawn = elements(
+        &mut faded_model,
+        &resources,
+        &mut gpu.renderer,
+        faded_spot,
+        painting_at(now, &drawing),
+    );
+    let pane = faded_model.glass.first().expect("glass pane");
+    let marker_pos = drawn
+        .iter()
+        .position(|el| el.id == pane.id)
+        .expect("glass marker");
+    assert_eq!(
+        pane.skip_below, 1,
+        "faded underlay must update skip_below to 1"
+    );
+    let behind = marker_pos + 1 + pane.skip_below;
+    assert!(
+        behind < drawn.len() && drawn[behind].id != faded_model.floor,
+        "faded skip_below must land on the faded background run"
+    );
 }

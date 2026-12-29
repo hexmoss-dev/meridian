@@ -61,6 +61,7 @@ pub(super) fn built(
         stuck: Vec::new(),
         reach: Reach::with_scratch(canvas, painting.now, reach_scratch),
         in_tiles: false,
+        in_flight: false,
         glass_coverage: GlassCoverage::default(),
         group_opacity: 1.0,
         own_underlay: 0,
@@ -145,6 +146,7 @@ pub(super) struct Building<'a, 'b> {
     pub(super) stuck: Vec<(Id, usize)>,
     pub(super) reach: Reach<'a>,
     pub(super) in_tiles: bool,
+    pub(super) in_flight: bool,
     pub(super) glass_coverage: GlassCoverage,
     pub(super) group_opacity: f32,
     pub(super) own_underlay: usize,
@@ -202,7 +204,7 @@ impl Building<'_, '_> {
                 drawn.extend(rim(ids[0], spec, placing, spot, painting));
                 underlay = spec.outer;
             }
-            NodeData::Glass(glass) => self.glass_node(ids[0], glass, placing, drawn),
+            NodeData::Glass(glass) => self.glass_node(id, ids[0], glass, placing, drawn),
             NodeData::Text(text) => self.text(id, &node.attached.runs, text, placing, drawn),
             NodeData::Path(path) => self.path(id, ids[0], path, placing, drawn),
             NodeData::Icon(icon) => drawn.extend(self.icon(ids[0], icon, placing)),
@@ -234,13 +236,20 @@ impl Building<'_, '_> {
 
     fn glass_node(
         &mut self,
+        node_id: NodeId,
         id: Id,
         glass: &meridian_canvas::Glass,
         placing: Placing,
         drawn: &mut Vec<OutputElement>,
     ) {
         let skip_below = std::mem::take(&mut self.own_underlay);
-        let Some(mut pane) = pane(id, glass, placing, self.spot) else {
+        let snap = !self.in_flight
+            && !self.canvas.channel_moving(
+                node_id,
+                meridian_canvas::Channel::Bounds,
+                self.painting.now,
+            );
+        let Some(mut pane) = pane(id, glass, placing, self.spot, snap) else {
             return;
         };
         pane.skip_below = skip_below;
@@ -482,7 +491,7 @@ impl Building<'_, '_> {
             .resize(id, group, placing)
             .filter(|_| self.needs_resize_picture(id, group));
         let turn = self.turn(group, placing);
-        let (placed, bounds) = self.placed(id, group, placing, resize, turn.is_some());
+        let (placed, bounds, unsnapped) = self.placed(id, group, placing, resize, turn.is_some());
         // Drawn into one picture whole, to be scaled or turned.
         let whole = resize.is_some() || turn.is_some();
         let cut = group
@@ -508,11 +517,14 @@ impl Building<'_, '_> {
         let (stuck_before, clips) = (self.stuck.len(), self.clips.len());
         let clip = cut.map(|(clip, _)| (placed.rect(clip.rect).loc.y, bounds));
         let was_in_tiles = self.in_tiles;
+        let was_in_flight = self.in_flight;
         let saved_opacity = self.group_opacity;
         self.in_tiles = tiles.is_some() && source.is_some();
+        self.in_flight |= unsnapped;
         self.group_opacity *= group.opacity;
         let still = self.children(node.children(), placed, (depth, within, clip), drawn);
         self.in_tiles = was_in_tiles;
+        self.in_flight = was_in_flight;
         self.group_opacity = saved_opacity;
         let cut_to = cut.map(|(_, cut)| cut);
         let stuck = self.take_stuck(drawn, (first, stuck_before, clips), cut_to, group.opacity);

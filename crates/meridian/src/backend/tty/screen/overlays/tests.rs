@@ -170,3 +170,31 @@ fn choose_overlay_routes_yuv_buffer_only_to_yuv_capable_plane() {
         "YUV buffer must bind only to a plane whose color encoding matches"
     );
 }
+
+#[test]
+fn hollow_inner_rim_does_not_block_interior_overlay_promotion() {
+    use meridian_renderer::rounded::{Radii, RoundedRect};
+
+    let frame = Rectangle::new((100.0, 100.0).into(), (600.0, 400.0).into());
+    let inner_rim = RoundedRect::new(Id::new(), frame, [1.0; 4], Radii::all(15.0), 1.0)
+        .hollowed([1.0; 4])
+        .element(crate::geometry::Scale::from(1.0));
+    assert!(inner_rim.hole.is_some());
+
+    // Video subsurface strictly inside the floating window's hollow interior
+    // is not occluded by `inner_rim`.
+    let interior_video = Rectangle::new((140, 140).into(), (500, 300).into());
+    assert!(!element_overlaps_overlay(&inner_rim, interior_video));
+
+    // A subsurface extending to the rounded window edge overlaps the rim.
+    let edge_video = Rectangle::new((100, 100).into(), (600, 400).into());
+    assert!(element_overlaps_overlay(&inner_rim, edge_video));
+
+    // A non-hollow element covering the same area still blocks promotion.
+    let solid = crate::scene::Element::new(
+        Id::new(),
+        Rectangle::new((100, 100).into(), (600, 400).into()),
+        Draw::Solid([0.0, 0.0, 0.0, 0.5]),
+    );
+    assert!(element_overlaps_overlay(&solid, interior_video));
+}

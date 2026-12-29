@@ -58,7 +58,7 @@ impl Building<'_, '_> {
         placing: Placing,
         resize: Option<(Placing, Resize)>,
         turned: bool,
-    ) -> (Placing, Rectangle<i32, Physical>) {
+    ) -> (Placing, Rectangle<i32, Physical>, bool) {
         let whole = || {
             if self.bounds.is_empty() {
                 self.surface
@@ -67,9 +67,9 @@ impl Building<'_, '_> {
             }
         };
         if let Some((rest, _)) = resize {
-            (rest, whole())
+            (rest, whole(), false)
         } else if turned {
-            (self.spot.snapped(placing.within(group)), whole())
+            (self.spot.snapped(placing.within(group)), whole(), false)
         } else {
             let within = self.kept_in_sight(placing.within(group), group.sticky, placing);
             // Direct GPU primitives translating in flight stay unsnapped so
@@ -80,9 +80,9 @@ impl Building<'_, '_> {
                     .channel_moving(id, Channel::Translation, self.painting.now)
                 && !self.needs_resize_picture(id, group)
             {
-                (within, self.bounds)
+                (within, self.bounds, true)
             } else {
-                (self.spot.snapped(within), self.bounds)
+                (self.spot.snapped(within), self.bounds, false)
             }
         }
     }

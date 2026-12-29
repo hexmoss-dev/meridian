@@ -149,8 +149,14 @@ impl Spot {
 
     fn physical(&self, rect: Rectangle<f64, Logical>) -> Rectangle<i32, Physical> {
         let exact = self.exact(rect);
-        let loc = exact.loc.to_i32_round();
-        let end = (exact.loc + exact.size).to_i32_round();
+        // Nudge exact half-pixels past 1-ULP division drift from `Spot::snapped`
+        // at non-dyadic scales like 1.75x so half-steps round consistently.
+        let round = |value: f64| (value + value.signum() * 1e-9).round() as i32;
+        let loc = Point::from((round(exact.loc.x), round(exact.loc.y)));
+        let end = Point::from((
+            round(exact.loc.x + exact.size.w),
+            round(exact.loc.y + exact.size.h),
+        ));
         Rectangle::new(loc, (end - loc).to_size())
     }
 }

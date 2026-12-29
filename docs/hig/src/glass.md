@@ -58,7 +58,7 @@ Theme-toned frosted glass (`Tier::Card` and `Tier::Menu`) anchors its fill to
 the active light or dark style's sidebar tone (opacity 80% to 68% in light
 mode, 82% to 70% in dark mode across clarity) over a calm `frost` 3 blur with
 flat edges (`Contrast::None`, zero bevel refraction, zero shader rim), a
-double-hairline rim (1 physical px dark outer outline and 1 logical px
+double-hairline rim (1 logical px dark outer outline and 1 logical px
 vertical-gradient inner highlight), fixed scheme ink, zero backdrop probing,
 and zero ink shadows.
 It covers the Control Center, built-in and custom panel applet cards, App

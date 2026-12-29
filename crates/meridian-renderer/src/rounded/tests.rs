@@ -574,3 +574,126 @@ fn rounded_surface_clips_and_converts_solid_elements_on_hdr_output() {
         "interior solid element must stay Draw::Solid with converted HDR color"
     );
 }
+
+#[test]
+fn short_continuous_squircle_rims_keep_uniform_corner_thickness() {
+    use crate::{
+        geometry::Size,
+        gpu::{self, testing::Gpu},
+        scene,
+    };
+
+    // 1-item menu geometry (190x42 logical, r=15 -> span 21 == height/2) at 2x:
+    // dual-SDF outsetting clamps the grown outer box while leaving the card
+    // unclamped, bulging the outer rim at 45 degrees by +12.2%.
+    const SIZE: (i32, i32) = (400, 110);
+    let mut gpu = Gpu::any().expect("a GPU");
+    gpu.renderer.simple_corners = false;
+    let card = Rectangle::new((5.0, 5.0).into(), (190.0, 42.0).into());
+    let radii = Radii::all(15.0);
+    let scale = Scale::from(2.0);
+    let outer = RoundedRect::new(Id::new(), card, [1.0; 4], radii, 1.0)
+        .outlined(1.0, 0.0)
+        .element(scale);
+    let inner = RoundedRect::new(Id::new(), card, [1.0; 4], radii, 1.0)
+        .hollowed([1.0; 4])
+        .element(scale);
+
+    let read_alpha = |gpu: &mut Gpu, element: OutputElement| {
+        let target = gpu::texture(&mut gpu.renderer, "short-rim", SIZE).expect("tex");
+        scene::draw_into(
+            &mut gpu.renderer,
+            &target,
+            vec![element],
+            Size::from(SIZE),
+            Transform::Normal,
+            [0.0; 4],
+        )
+        .expect("draw");
+        let image = crate::gpu::testing::read(
+            &mut gpu.renderer,
+            &target,
+            Rectangle::from_size(Size::from(SIZE)),
+        )
+        .expect("read");
+        move |x: i32, y: i32| {
+            f64::from(image.pixels[usize::try_from((y * SIZE.0 + x) * 4 + 3).expect("within")])
+                / 255.0
+        }
+    };
+
+    for (label, element, expected_px) in [("outer", outer, 2.0), ("inner", inner, 2.0)] {
+        let alpha = read_alpha(&mut gpu, element);
+        // Integrate alpha across straight top edge (x = 200) and along the
+        // 45-degree corner diagonal from (10, 10) inward (step sqrt(2) px).
+        let straight: f64 = (6..16).map(|y| alpha(200, y)).sum();
+        let diag: f64 =
+            (0..22).map(|k| alpha(8 + k, 8 + k)).sum::<f64>() * std::f64::consts::SQRT_2;
+        assert!(
+            (straight - expected_px).abs() <= 0.08,
+            "{label}: straight thickness={straight:.3}, expected={expected_px}"
+        );
+        assert!(
+            (diag - straight).abs() <= 0.12,
+            "{label}: 45-deg corner thickness={diag:.3} diverges from straight={straight:.3}"
+        );
+    }
+}
+
+#[test]
+fn outlined_hairline_pads_diagonal_corner_aa_and_element_in_snaps_edges() {
+    use crate::{
+        gpu::{self, testing::Gpu},
+        scene,
+    };
+
+    let mut gpu = Gpu::any().expect("a GPU");
+    let card = Rectangle::new((10.0, 10.0).into(), (40.0, 40.0).into());
+    let at_1x = RoundedRect::new(Id::new(), card, [0.0, 0.0, 0.0, 1.0], Radii::default(), 1.0)
+        .outlined_hairline(1.0, 1.0)
+        .element(Scale::from(1.0));
+    assert_eq!(
+        at_1x.geometry,
+        Rectangle::new((8, 8).into(), (44, 44).into())
+    );
+
+    let at_2x = RoundedRect::new(Id::new(), card, [0.0, 0.0, 0.0, 1.0], Radii::default(), 1.0)
+        .outlined_hairline(1.0, 1.0)
+        .element(Scale::from(2.0));
+    assert_eq!(
+        at_2x.geometry,
+        Rectangle::new((17, 17).into(), (86, 86).into())
+    );
+
+    // The diagonal AA fringe of a square hairline reaches past 1 px around the
+    // outer corner and must not be hard-clipped by the quad bounds.
+    let target = gpu::texture(&mut gpu.renderer, "square-hairline-aa", (64, 64)).expect("tex");
+    scene::draw_into(
+        &mut gpu.renderer,
+        &target,
+        vec![at_1x],
+        (64, 64).into(),
+        Transform::Normal,
+        [0.0; 4],
+    )
+    .expect("draw");
+    let image = gpu::testing::read(
+        &mut gpu.renderer,
+        &target,
+        Rectangle::from_size((64, 64).into()),
+    )
+    .expect("read");
+    let fringe_alpha = image.pixels[((9 * 64 + 8) * 4 + 3) as usize];
+    assert!(
+        fringe_alpha > 0,
+        "diagonal AA pixel at (8, 9) must stay inside padded outline quad"
+    );
+
+    // At 1.5x, (101, 101, 801, 501) snaps edges to (152..1353, 152..903) -> size (1201, 751),
+    // whereas to_physical_precise_round produces size (1202, 752).
+    let fractional = Rectangle::new((101.0, 101.0).into(), (801.0, 501.0).into());
+    let snapped = Rectangle::new((152, 152).into(), (1201, 751).into());
+    let rect =
+        RoundedRect::new(Id::new(), fractional, [1.0; 4], Radii::all(15.0), 1.0).hollowed([1.0; 4]);
+    assert_eq!(rect.element_in(snapped, Scale::from(1.5)).geometry, snapped);
+}

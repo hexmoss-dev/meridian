@@ -1341,10 +1341,10 @@ fn shadow_room_reserves_outer_rim_gutter_without_shadows() {
         ..Choices::default()
     });
     let expected = Room {
-        top: 1,
-        right: 1,
-        bottom: 1,
-        left: 1,
+        top: 2,
+        right: 2,
+        bottom: 2,
+        left: 2,
     };
     let direct_menu: Node<()> = Node::new(menu_card(label("Item")).styled_in(&style));
     assert_eq!(shadow_room(&direct_menu), expected);

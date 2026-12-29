@@ -154,7 +154,7 @@ impl WindowRim {
     }
 }
 
-/// Double-hairline border around a floating surface: a 1 physical pixel dark
+/// Double-hairline border around a floating surface: a 1 logical pixel dark
 /// outer outline paired with a 1 logical pixel vertical-gradient white inner
 /// specular rim.
 #[derive(Debug, Clone, Copy, PartialEq)]
